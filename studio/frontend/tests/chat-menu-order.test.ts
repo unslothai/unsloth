@@ -7,12 +7,13 @@ import test from "node:test";
 import { installLocalStorageFake, readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { store } = installLocalStorageFake();
+const { store, fireWindowEvent } = installLocalStorageFake();
 const {
   PLUS_MENU_ORDER,
   PLUS_MENU_PINS_STORAGE_KEY,
   keepSavedSlot,
   normalizePlusMenuOrder,
+  plusMenuAtDefaults,
   splitPlusMenuItems,
   usePlusMenuPrefsStore,
 } = await import("../src/features/chat/stores/plus-menu-prefs-store.ts");
@@ -23,6 +24,16 @@ test("deep research and browser use are menu items, shown by default", () => {
   const { pins } = usePlusMenuPrefsStore.getInitialState();
   assert.equal(pins.deepResearch, true);
   assert.equal(pins.browserUse, true);
+});
+
+test("memory starts under More, after MCP, and joins an older saved menu after skills", () => {
+  const { pins, order } = usePlusMenuPrefsStore.getInitialState();
+  assert.equal(pins.memory, false);
+  const { overflow } = splitPlusMenuItems(order, pins);
+  assert.equal(overflow[overflow.indexOf("mcp") + 1], "memory");
+  const saved = PLUS_MENU_ORDER.filter((id) => id !== "memory").reverse();
+  const restored = normalizePlusMenuOrder(saved);
+  assert.equal(restored[restored.indexOf("skills") + 1], "memory");
 });
 
 test("a saved order drops unknown ids and slots new ones after their default neighbour", () => {
@@ -121,4 +132,43 @@ test("moving another row keeps Deep research where it was in More, not at the to
   // A saved slot past the end of the list lands at its end; an order without it puts it first.
   assert.deepEqual(keepSavedSlot(["mcp"], ["mcp", "skills", "deepResearch"], "deepResearch"), ["mcp", "deepResearch"]);
   assert.deepEqual(keepSavedSlot(["mcp"], ["mcp"], "deepResearch"), ["deepResearch", "mcp"]);
+});
+
+test("a menu change in another tab applies here, so this tab never sends a stale copy", () => {
+  store.set(
+    PLUS_MENU_PINS_STORAGE_KEY,
+    JSON.stringify({ state: { pins: { mcp: true }, pinnedPromptIds: ["p9"] }, version: 1 }),
+  );
+  fireWindowEvent("storage", { key: PLUS_MENU_PINS_STORAGE_KEY });
+  const menu = usePlusMenuPrefsStore.getState();
+  assert.equal(menu.pins.mcp, true);
+  assert.deepEqual(menu.pinnedPromptIds, ["p9"]);
+});
+
+test("Reset to default greys out only while the menu is at its defaults", () => {
+  const initial = usePlusMenuPrefsStore.getInitialState();
+  assert.equal(plusMenuAtDefaults(initial.pins, initial.order), true);
+  assert.equal(plusMenuAtDefaults({ ...initial.pins, mcp: !initial.pins.mcp }, initial.order), false);
+  assert.equal(plusMenuAtDefaults(initial.pins, [...initial.order].reverse()), false);
+});
+
+test("Enhance prompt is a Chat menu item under More, after Memory, with an empty-draft hint", () => {
+  const { pins, order } = usePlusMenuPrefsStore.getInitialState();
+  assert.equal(pins.enhancePrompt, false);
+  assert.equal(order[order.indexOf("memory") + 1], "enhancePrompt");
+  const saved = PLUS_MENU_ORDER.filter((id) => id !== "enhancePrompt");
+  const restored = normalizePlusMenuOrder(saved);
+  assert.equal(restored[restored.indexOf("memory") + 1], "enhancePrompt");
+  assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /id: "enhancePrompt",/);
+  const thread = readSrc("components/assistant-ui/thread.tsx");
+  assert.match(thread, /enhancePrompt: enhancePromptNode,/);
+  assert.doesNotMatch(thread, /id === "savedPrompts" \? enhancePromptNode/);
+  assert.match(thread, /!composerHasText\s*\?\s*"Rewrites your message/);
+});
+
+test("Composer settings in the + menu opens Settings at the Chat menu section", () => {
+  for (const file of ["components/assistant-ui/thread.tsx", "features/chat/shared-composer.tsx"]) {
+    assert.match(readSrc(file), /openDialog\("chat", \{\s*scrollTarget: "chat-menu",/);
+  }
+  assert.match(readSrc("features/settings/tabs/chat-tab.tsx"), /scrollTarget !== "chat-menu"/);
 });

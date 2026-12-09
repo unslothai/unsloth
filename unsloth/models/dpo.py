@@ -13,12 +13,14 @@ __all__ = [
     "PatchDPOTrainer",
     "PatchKTOTrainer",
     "fused_preference_loss_enabled",
+    "unsloth_fused_dpo_compute_loss_v1",
     "unsloth_fused_dpo_concatenated_forward",
     "unsloth_fused_orpo_concatenated_forward",
 ]
 
 import inspect
 import os
+import sys
 import weakref
 
 import torch
@@ -30,6 +32,52 @@ def PatchDPOTrainer():
 
 def PatchKTOTrainer():
     return
+
+
+# TRL >= 0.29 (self.loss_types) ignores label_smoothing for sigmoid; older TRL ran it as cDPO. We only warn.
+_SIGMOID_LABEL_SMOOTHING_WARNED = [False]
+
+
+def warn_sigmoid_label_smoothing(trainer):
+    if _SIGMOID_LABEL_SMOOTHING_WARNED[0]:
+        return False
+    loss_types = getattr(trainer, "loss_types", None)
+    if loss_types is None:
+        return False
+    if isinstance(loss_types, str):
+        loss_types = [loss_types]
+    try:
+        label_smoothing = float(getattr(trainer, "label_smoothing", 0.0) or 0.0)
+    except (TypeError, ValueError):
+        return False
+    if "sigmoid" not in loss_types or not label_smoothing > 0.0:
+        return False
+    _SIGMOID_LABEL_SMOOTHING_WARNED[0] = True
+    print(
+        f"Unsloth: label_smoothing = {label_smoothing} has no effect with loss_type = 'sigmoid' on this TRL "
+        "version (TRL 0.29 and later ignore it there). For conservative / robust DPO with label noise "
+        "use loss_type = 'robust', which reads label_smoothing as the flip probability in [0, 0.5)."
+    )
+    return True
+
+
+def wrap_dpo_label_smoothing_warning(trainer_cls):
+    init = trainer_cls.__dict__.get("__init__")
+    if init is None or getattr(init, "_unsloth_label_smoothing_warning", False):
+        return False
+    import functools
+
+    @functools.wraps(init)
+    def __init__(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        try:
+            warn_sigmoid_label_smoothing(self)
+        except Exception:
+            pass
+
+    __init__._unsloth_label_smoothing_warning = True
+    trainer_cls.__init__ = __init__
+    return True
 
 
 # Opt-in: UNSLOTH_FUSED_PREFERENCE_LOSS=1 scores DPO / ORPO / CPO completions from the
@@ -81,6 +129,45 @@ def _uses_fsdp1(trainer, model):
     return cache[model]
 
 
+def _global_module_hooks():
+    # torch's register_module_{forward,full_backward}(_pre)_hook tables apply to the head too.
+    from torch.nn.modules import module as _module
+    return bool(
+        getattr(_module, "_global_forward_hooks", None)
+        or getattr(_module, "_global_forward_pre_hooks", None)
+        or getattr(_module, "_global_backward_hooks", None)
+        or getattr(_module, "_global_backward_pre_hooks", None)
+    )
+
+
+def _vocab_parallel_head(unwrapped, head):
+    if head is None or not head.__dict__.get("_unsloth_vocab_parallel"):
+        return None
+    tp = sys.modules.get("unsloth.models.tp_native")
+    if tp is None or not tp._vocab_logprobs_enabled():
+        return None
+    weight = getattr(head, "weight", None)
+    if type(weight).__name__ != "DTensor" or _global_module_hooks():
+        return None
+    if (
+        head._forward_hooks
+        or head._forward_pre_hooks
+        or head._backward_hooks
+        or getattr(head, "_backward_pre_hooks", None)
+    ):
+        return None
+    # FSDP2 swaps the head's parameter during unshard, so a weight captured before the forward goes stale.
+    is_fsdp2 = getattr(sys.modules.get("unsloth.models.fsdp2_native"), "is_native_fsdp2", None)
+    if callable(is_fsdp2) and is_fsdp2(unwrapped):
+        return None
+    config = getattr(unwrapped, "config", None)
+    for holder in (config, getattr(config, "text_config", None)):
+        unpadded = getattr(holder, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+            return None
+    return unwrapped, (weight, None)
+
+
 def _output_head(trainer, model):
     # FSDP1 frees or reshards the unwrapped head's parameter view outside its own forward.
     if isinstance(model, torch.nn.Module) and _uses_fsdp1(trainer, model):
@@ -92,25 +179,40 @@ def _output_head(trainer, model):
     get_head = getattr(unwrapped, "get_output_embeddings", None)
     if get_head is None:
         return None, None
+    # UNSLOTH_FSDP2_SHARD_REF: a held reference root keeps a DTensor head until gathered.
+    if getattr(unwrapped, "_unsloth_ref_hold_root", 0) and hasattr(unwrapped, "unshard"):
+        unwrapped.unshard()
     try:
         head = get_head()
     except Exception:
         return None, None
+    vocab_head = _vocab_parallel_head(unwrapped, head)
+    if vocab_head is not None:
+        return vocab_head
     # A LoRA / modules_to_save head computes more than weight @ h; leave it to its own forward.
     if head is None or hasattr(head, "base_layer") or hasattr(head, "modules_to_save"):
         return None, None
-    # The kernel reads weight / bias directly: only a plain, unhooked nn.Linear is exactly F.linear(h, W, b).
+    # Only a plain unhooked nn.Linear is exactly F.linear(h, W, b); the kernel skips the head so its
+    # module backward hooks never run, but weight or AccumulateGrad hooks still see the kernel dW
     if (
         type(head) is not torch.nn.Linear
         or hasattr(head, "_hf_hook")
         or "forward" in vars(head)
         or head._forward_hooks
         or head._forward_pre_hooks
+        or head._backward_hooks
+        or getattr(head, "_backward_pre_hooks", None)
+        or _global_module_hooks()
     ):
         return None, None
     weight = getattr(head, "weight", None)
     if not isinstance(weight, torch.Tensor) or weight.dim() != 2:
         return None, None
+    config = getattr(unwrapped, "config", None)
+    for holder in (config, getattr(config, "text_config", None)):
+        unpadded = getattr(holder, "unpadded_vocab_size", None)
+        if type(unpadded) is int and 0 < unpadded < weight.shape[0]:
+            return None, None
     if weight.dtype not in _FLOAT_HEAD_DTYPES or hasattr(weight, "quant_state"):
         return None, None
     if type(weight).__name__ == "DTensor":
@@ -231,6 +333,76 @@ def _token_logps(
     return per_token_logps, mean_logits, lssp
 
 
+_STATS_KWARGS = frozenset(
+    (
+        "return_entropy",
+        "return_mean_logits",
+        "return_log_sum_sq_probs",
+        "return_is_top1",
+        "entropy_requires_grad",
+    )
+)
+
+
+def _zoo_stats_kernel():
+    """zoo's ``fused_linear_logprobs`` when it can return the metric statistics in the log-prob pass, plus whether
+    it takes ``is_top1_half_logits``; None on an older zoo."""
+    try:
+        from unsloth_zoo.fused_losses.fused_linear import fused_linear_logprobs
+        from unsloth_zoo.fused_losses.preference_loss import _use_fused_linear
+        params = inspect.signature(fused_linear_logprobs).parameters
+    except Exception:
+        return None
+    if not _STATS_KWARGS.issubset(params):
+        return None
+    return fused_linear_logprobs, _use_fused_linear, "is_top1_half_logits" in params
+
+
+def _token_logps_and_stats(
+    hidden_states,
+    is_hidden,
+    head,
+    transforms,
+    labels,
+    mask,
+    want_lssp = False,
+):
+    """``_token_logps`` plus the per-token entropy and argmax == label match, all from one pass over the
+    head's row chunks; None when this zoo or head cannot (the caller then projects the metrics on its own)."""
+    if not is_hidden:
+        return None
+    kernel = _zoo_stats_kernel()
+    if kernel is None:
+        return None
+    fused_linear_logprobs, use_fused_linear, has_top1_half = kernel
+    weight, bias = head
+    if not use_fused_linear(weight):
+        return None
+    out = fused_linear_logprobs(
+        hidden_states,
+        weight,
+        labels.to(hidden_states.device),
+        bias = bias,
+        mask = mask.to(device = hidden_states.device, dtype = torch.bool),
+        logit_scale_multiply = float(transforms[0]),
+        logit_scale_divide = float(transforms[1]),
+        logit_softcapping = float(transforms[2]),
+        return_entropy = True,
+        return_mean_logits = True,
+        return_log_sum_sq_probs = bool(want_lssp),
+        return_is_top1 = True,
+        entropy_requires_grad = False,
+        # A half head's argmax runs on its rounded logits, as the model's own logits are.
+        **({"is_top1_half_logits": True} if has_top1_half else {}),
+    )
+    if want_lssp:
+        per_token_logps, entropy, mean_logits, log_sum_sq_probs, is_top1 = out
+    else:
+        per_token_logps, entropy, mean_logits, is_top1 = out
+        log_sum_sq_probs = None
+    return per_token_logps, mean_logits, log_sum_sq_probs, entropy.detach(), is_top1.bool()
+
+
 def unsloth_fused_dpo_concatenated_forward(
     trainer,
     model,
@@ -349,9 +521,8 @@ def unsloth_fused_dpo_concatenated_forward(
             )
 
     if getattr(args, "rpo_alpha", None) is not None or "sft" in loss_type:
-        # F.cross_entropy(chosen logits[:, :-1], labels[:, :-1], ignore_index = 0), mean over kept tokens.
-        chosen_labels = labels[:num_examples, :-1]
-        keep = chosen_labels != 0
+        # Mask by completion, not token id: legacy TRL's ``ignore_index = 0`` dropped real id-0 tokens.
+        keep = loss_mask[:num_examples, :-1]
         output["nll_loss"] = -(unrolled_logps[:num_examples, :-1] * keep).sum() / keep.sum()
 
     if "ipo" in loss_type:
@@ -359,21 +530,22 @@ def unsloth_fused_dpo_concatenated_forward(
 
     ld_alpha = getattr(args, "ld_alpha", None)
     if ld_alpha is not None and not is_ref_model:
-        completion_lengths = loss_mask.sum(dim = 1)
-        chosen_lengths = completion_lengths[:num_examples]
-        rejected_lengths = completion_lengths[num_examples:]
-        public_lengths = torch.min(chosen_lengths, rejected_lengths)
-        public_lengths = torch.cat([public_lengths, public_lengths], dim = 0)
-        seq_len = per_token_logps.size(1)
-        position_ids = torch.arange(seq_len, device = per_token_logps.device).expand_as(
-            per_token_logps
-        )
-        ld_mask = position_ids < public_lengths.unsqueeze(1)
-        mask = position_ids < completion_lengths.unsqueeze(1)
-        front_mask = (ld_mask & mask).float()
-        rear_mask = (~ld_mask & mask).float()
-        front_logps = (per_token_logps * front_mask).sum(dim = 1)
-        rear_logps = (per_token_logps * rear_mask).sum(dim = 1)
+        # LD positions count from the first completion token (TRL 1.x), not absolute position.
+        if padding_free:
+            comp_mask = loss_mask.new_zeros(attention_mask.shape)
+            comp_mask[attention_mask.bool()] = torch.roll(loss_mask, shifts = 1, dims = 1)[0]
+        else:
+            comp_mask = torch.roll(loss_mask, shifts = 1, dims = 1)
+        comp_mask = comp_mask[:, 1:]
+        comp_pos = comp_mask.cumsum(dim = 1)
+        comp_lens = comp_mask.sum(dim = 1)
+        public_lengths = torch.minimum(comp_lens[:num_examples], comp_lens[num_examples:])
+        public_lengths = torch.cat([public_lengths, public_lengths], dim = 0).unsqueeze(1)
+        front_mask = comp_mask & (comp_pos <= public_lengths)
+        rear_mask = comp_mask & (comp_pos > public_lengths)
+        ld_logps = per_token_logps[:, 1:]
+        front_logps = (ld_logps * front_mask).sum(dim = 1)
+        rear_logps = (ld_logps * rear_mask).sum(dim = 1)
         all_logps = front_logps + ld_alpha * rear_logps
 
     output["chosen_logps"] = all_logps[:num_examples]
@@ -498,3 +670,479 @@ def unsloth_fused_orpo_concatenated_forward(
     chosen_logits = mean_logits[:len_chosen]
     rejected_logits = mean_logits[len_chosen:]
     return (chosen_logps, rejected_logps, chosen_logits, rejected_logits, nll_loss)
+
+
+# TRL >= 1.0 DPOTrainer._compute_loss scores [chosen; rejected] from full batch x seq x vocab logits;
+# under UNSLOTH_FUSED_PREFERENCE_LOSS=1 the replacement below reproduces it from hidden states.
+_DPO_V1_INPUT_KEYS = frozenset(
+    (
+        "input_ids",
+        "attention_mask",
+        "completion_mask",
+        "ref_chosen_logps",
+        "ref_rejected_logps",
+    )
+)
+_DPO_V1_LOSS_TYPES = frozenset(
+    (
+        "sigmoid",
+        "hinge",
+        "ipo",
+        "exo_pair",
+        "nca_pair",
+        "robust",
+        "bco_pair",
+        "sppo_hard",
+        "aot",
+        "aot_unpaired",
+        "apo_zero",
+        "apo_down",
+        "discopop",
+        "sft",
+        "sigmoid_norm",
+    )
+)
+
+
+def _metric_rows(n_rows, vocab_size):
+    # One float32 logits chunk plus its log_softmax and exp: keep each near 256 MB.
+    rows = (256 * 1024 * 1024) // max(3 * 4 * vocab_size, 1)
+    return max(1, min(int(rows), max(n_rows, 1)))
+
+
+@torch.no_grad()
+def _entropy_and_argmax(hidden_or_logits, is_hidden, head, transforms, mask):
+    """Per-position entropy and argmax of the (transformed) logits on ``mask`` rows only,
+    one chunk of rows at a time. Positions off ``mask`` are 0 / -1."""
+    import torch.nn.functional as F
+
+    flat = hidden_or_logits.reshape(-1, hidden_or_logits.shape[-1])
+    flat_mask = mask.reshape(-1).to(device = flat.device, dtype = torch.bool)
+    index = flat_mask.nonzero(as_tuple = True)[0]
+    # float32 at least, float64 kept (TRL computes its metrics in the logits dtype).
+    stat_dtype = torch.promote_types(flat.dtype, torch.float32)
+    entropy = torch.zeros(flat_mask.shape[0], dtype = stat_dtype, device = flat.device)
+    argmax = torch.full((flat_mask.shape[0],), -1, dtype = torch.long, device = flat.device)
+    if index.numel() == 0:
+        return entropy.reshape(mask.shape), argmax.reshape(mask.shape)
+    weight, bias = head
+    vocab_size = weight.shape[0] if is_hidden else flat.shape[-1]
+    rows = _metric_rows(index.numel(), vocab_size)
+    scale_multiply, scale_divide, softcapping = transforms
+    with torch.autocast(device_type = flat.device.type, enabled = False):
+        for start in range(0, index.numel(), rows):
+            idx = index[start : start + rows]
+            if is_hidden:
+                chunk = flat[idx].to(device = weight.device, dtype = weight.dtype)
+                logits = F.linear(chunk, weight, bias).to(stat_dtype)
+                if scale_multiply != 0.0:
+                    logits = logits * scale_multiply
+                if scale_divide != 0.0:
+                    logits = logits / scale_divide
+                if softcapping != 0.0:
+                    logits = softcapping * torch.tanh(logits / softcapping)
+            else:
+                logits = flat[idx].to(stat_dtype)
+            logps = torch.log_softmax(logits, dim = -1)
+            entropy[idx] = (-(torch.exp(logps) * logps).sum(-1)).to(entropy.device)
+            argmax[idx] = logits.argmax(dim = -1).to(argmax.device)
+            del logits, logps
+    return entropy.reshape(mask.shape), argmax.reshape(mask.shape)
+
+
+def _padding_free_active(trainer):
+    """Trainer's flag: TRL >= 1.0 resets it to False and pads when args.padding_free is set."""
+    args = getattr(trainer, "args", None)
+    return bool(getattr(trainer, "padding_free", getattr(args, "padding_free", False)))
+
+
+def _dpo_v1_supported(trainer, model, inputs, return_outputs, trl_semantics):
+    if not isinstance(trl_semantics, dict):
+        return False
+    if not fused_preference_loss_enabled() or _zoo_kernels() is None:
+        return False
+    if return_outputs:
+        # prediction_step wants the real logits back in `outputs`.
+        return False
+    if getattr(trainer, "use_liger_kernel", False) or getattr(trainer, "aux_loss_enabled", False):
+        return False
+    if getattr(trainer, "is_encoder_decoder", False) or getattr(trainer, "is_vision_model", False):
+        return False
+    if _padding_free_active(trainer):
+        return False
+    if not set(inputs).issubset(_DPO_V1_INPUT_KEYS):
+        return False
+    if "input_ids" not in inputs or "completion_mask" not in inputs:
+        return False
+    # alpha_divergence clamps by the logps dtype, which is float32 here and half in TRL.
+    f_divergence_types = ("reverse_kl", "forward_kl", "js_divergence")
+    if trl_semantics.get("legacy_fdiv", True):
+        # Before TRL 1.10 these scores drop their constants and replace the log ratios in some
+        # losses; only reverse_kl, where the score is the log ratio, is the same everywhere.
+        f_divergence_types = ("reverse_kl",)
+    if getattr(trainer, "f_divergence_type", None) not in f_divergence_types:
+        return False
+    loss_types = getattr(trainer, "loss_types", None)
+    loss_weights = getattr(trainer, "loss_weights", None)
+    if not loss_types or loss_weights is None or len(loss_types) != len(loss_weights):
+        return False
+    if not set(loss_types).issubset(_DPO_V1_LOSS_TYPES):
+        return False
+    return True
+
+
+def _dpo_v1_heads(trainer, model):
+    """(unwrapped, head, transforms) for the policy, and the same for a separate reference model
+    (``None`` when the reference is the policy with its adapter disabled or precomputed)."""
+    unwrapped, head = _output_head(trainer, model)
+    if head is None:
+        return None
+    transforms = _logit_transforms(unwrapped)
+    if transforms is None:
+        return None
+    ref = None
+    if not trainer.precompute_ref_logps:
+        try:
+            from accelerate.utils import is_peft_model
+        except Exception:
+            return None
+        if not (is_peft_model(model) and trainer.ref_model is None):
+            if trainer.ref_model is None:
+                return None
+            ref_unwrapped, ref_head = _output_head(trainer, trainer.ref_model)
+            if ref_head is None:
+                return None
+            ref_transforms = _logit_transforms(ref_unwrapped)
+            if ref_transforms is None:
+                return None
+            ref = (ref_unwrapped, ref_head, ref_transforms)
+    return (unwrapped, head, transforms), ref
+
+
+def unsloth_fused_dpo_compute_loss_v1(
+    trainer,
+    model,
+    inputs,
+    return_outputs = False,
+    trl_semantics = None,
+):
+    """Chunked TRL 1.x DPO loss for text-only decoders; None means run the TRL loss instead;
+    trl_semantics mirrors installed TRL quirks: legacy_fdiv pre-1.10, entropy_mean pre-1.3,
+    tp_size 1.13 and newer"""
+    if not _dpo_v1_supported(trainer, model, inputs, return_outputs, trl_semantics):
+        return None
+    heads = _dpo_v1_heads(trainer, model)
+    if heads is None:
+        return None
+    (unwrapped, head, transforms), ref = heads
+
+    import math
+    import torch.nn.functional as F
+    from trl.trainer.dpo_trainer import disable_gradient_checkpointing, use_adapter
+    from accelerate.utils import is_peft_model
+
+    self = trainer
+    mode = "train" if self.model.training else "eval"
+    device = self.accelerator.device
+
+    _non_model_keys = {"completion_mask", "ref_chosen_logps", "ref_rejected_logps"}
+    model_kwargs = {k: v for k, v in inputs.items() if k not in _non_model_keys}
+    model_kwargs["use_cache"] = False
+
+    input_ids = inputs["input_ids"]
+    completion_mask = inputs["completion_mask"]
+    shift_labels = input_ids[..., 1:]
+    shift_completion_mask = completion_mask[..., 1:]
+    score_mask = shift_completion_mask.bool()
+    use_weighting = bool(getattr(self, "use_weighting", False))
+
+    hidden, is_hidden = _forward_hidden_states(model, unwrapped, head[0], (), model_kwargs)
+    shift_hidden = hidden[..., :-1, :]
+    stats = _token_logps_and_stats(
+        shift_hidden,
+        is_hidden,
+        head,
+        transforms,
+        shift_labels,
+        score_mask,
+        want_lssp = use_weighting,
+    )
+    if stats is not None:
+        per_token_logps, mean_logits, log_sum_sq_probs, per_token_entropy, is_top1 = stats
+    else:
+        per_token_logps, mean_logits, log_sum_sq_probs = _token_logps(
+            shift_hidden,
+            is_hidden,
+            head,
+            transforms,
+            shift_labels,
+            score_mask,
+            want_lssp = use_weighting,
+        )
+        per_token_entropy, predictions = _entropy_and_argmax(
+            shift_hidden.detach(), is_hidden, head, transforms, score_mask
+        )
+        is_top1 = predictions == shift_labels.to(predictions.device)
+        del predictions
+    del stats, hidden, shift_hidden
+
+    if self.ld_alpha is None:
+        logps = per_token_logps.sum(dim = 1)
+    else:
+        comp_pos = shift_completion_mask.cumsum(dim = 1)
+        comp_lens = shift_completion_mask.sum(dim = 1).long()
+        chosen_lens, rejected_lens = comp_lens.chunk(2, dim = 0)
+        shared_lens = torch.minimum(chosen_lens, rejected_lens)
+        shared_lens = torch.cat([shared_lens, shared_lens], dim = 0).to(device)
+        shared_mask = (comp_pos > 0) & (comp_pos <= shared_lens.unsqueeze(1))
+        tail_mask = comp_pos > shared_lens.unsqueeze(1)
+        shared_logps = (per_token_logps * shared_mask).sum(dim = 1)
+        tail_logps = (per_token_logps * tail_mask).sum(dim = 1)
+        logps = shared_logps + self.ld_alpha * tail_logps
+    chosen_logps, rejected_logps = logps.chunk(2, dim = 0)
+
+    if self.precompute_ref_logps:
+        ref_chosen_logps, ref_rejected_logps = (
+            inputs["ref_chosen_logps"],
+            inputs["ref_rejected_logps"],
+        )
+    else:
+        ref_model_kwargs = dict(model_kwargs)
+        with (
+            torch.no_grad(),
+            disable_gradient_checkpointing(self.model, self.args.gradient_checkpointing_kwargs),
+        ):
+            if ref is None:
+                peft_model = self.accelerator.unwrap_model(model)
+                with use_adapter(
+                    peft_model, adapter_name = "ref" if "ref" in peft_model.peft_config else None
+                ):
+                    ref_hidden, ref_is_hidden = _forward_hidden_states(
+                        self.model, unwrapped, head[0], (), ref_model_kwargs
+                    )
+                    # Inside use_adapter: a LoRA head (vocab-parallel) projects with the reference adapter state.
+                    ref_per_token_logps, _, _ = _token_logps(
+                        ref_hidden[..., :-1, :],
+                        ref_is_hidden,
+                        head,
+                        transforms,
+                        shift_labels,
+                        score_mask,
+                    )
+            else:
+                ref_unwrapped, ref_head, ref_transforms = ref
+                ref_hidden, ref_is_hidden = _forward_hidden_states(
+                    self.ref_model, ref_unwrapped, ref_head[0], (), ref_model_kwargs
+                )
+                ref_per_token_logps, _, _ = _token_logps(
+                    ref_hidden[..., :-1, :],
+                    ref_is_hidden,
+                    ref_head,
+                    ref_transforms,
+                    shift_labels,
+                    score_mask,
+                )
+            del ref_hidden
+        if self.ld_alpha is None:
+            ref_logps = ref_per_token_logps.sum(dim = 1)
+        else:
+            ref_shared_logps = (ref_per_token_logps * shared_mask).sum(dim = 1)
+            ref_tail_logps = (ref_per_token_logps * tail_mask).sum(dim = 1)
+            ref_logps = ref_shared_logps + self.ld_alpha * ref_tail_logps
+        ref_chosen_logps, ref_rejected_logps = ref_logps.chunk(2, dim = 0)
+
+    chosen_logratios = chosen_logps - ref_chosen_logps
+    rejected_logratios = rejected_logps - ref_rejected_logps
+
+    if self.f_divergence_type == "reverse_kl":
+        chosen_scores = chosen_logratios
+        rejected_scores = rejected_logratios
+    elif self.f_divergence_type == "forward_kl":
+        chosen_scores = 1 - torch.exp(-chosen_logratios)
+        rejected_scores = 1 - torch.exp(-rejected_logratios)
+    else:  # js_divergence
+        chosen_scores = math.log(2) + F.logsigmoid(chosen_logratios)
+        rejected_scores = math.log(2) + F.logsigmoid(rejected_logratios)
+
+    delta_score = chosen_scores - rejected_scores
+
+    loss = 0.0
+    for loss_type, loss_weight in zip(self.loss_types, self.loss_weights):
+        if loss_type == "sigmoid":
+            per_sequence_loss = -F.logsigmoid(self.beta * delta_score)
+        elif loss_type == "hinge":
+            per_sequence_loss = torch.relu(1 - self.beta * delta_score)
+        elif loss_type == "ipo":
+            chosen_mask, rejected_mask = completion_mask.chunk(2, dim = 0)
+            chosen_avg_score = chosen_scores / chosen_mask.sum(dim = 1).clamp(min = 1.0)
+            rejected_avg_score = rejected_scores / rejected_mask.sum(dim = 1).clamp(min = 1.0)
+            ipo_delta = chosen_avg_score - rejected_avg_score
+            per_sequence_loss = (ipo_delta - 1 / (2 * self.beta)) ** 2
+        elif loss_type == "exo_pair":
+            epsilon = torch.tensor(self.label_smoothing, device = device)
+            qw = torch.sigmoid(self.beta * delta_score)
+            log_qw = F.logsigmoid(self.beta * delta_score)
+            log_pw = torch.log1p(-epsilon)
+            ql = torch.sigmoid(-self.beta * delta_score)
+            log_ql = F.logsigmoid(-self.beta * delta_score)
+            log_pl = torch.log(epsilon)
+            per_sequence_loss = qw * (log_qw - log_pw) + ql * (log_ql - log_pl)
+        elif loss_type == "nca_pair":
+            chosen_rewards = self.beta * chosen_logratios
+            rejected_rewards = self.beta * rejected_logratios
+            per_sequence_loss = (
+                -F.logsigmoid(chosen_rewards)
+                - 0.5 * F.logsigmoid(-chosen_rewards)
+                - 0.5 * F.logsigmoid(-rejected_rewards)
+            )
+        elif loss_type == "robust":
+            clean_loss_term = -(1 - self.label_smoothing) * F.logsigmoid(self.beta * delta_score)
+            flipped_loss_term = -self.label_smoothing * F.logsigmoid(-self.beta * delta_score)
+            per_sequence_loss = (clean_loss_term - flipped_loss_term) / (
+                1 - 2 * self.label_smoothing
+            )
+        elif loss_type == "bco_pair":
+            chosen_rewards = self.beta * chosen_logratios
+            rejected_rewards = self.beta * rejected_logratios
+            per_sequence_loss = -F.logsigmoid(chosen_rewards) - F.logsigmoid(-rejected_rewards)
+        elif loss_type == "sppo_hard":
+            winner_margin_error = (chosen_logratios - 0.5 / self.beta) ** 2
+            loser_margin_error = (rejected_logratios + 0.5 / self.beta) ** 2
+            per_sequence_loss = winner_margin_error + loser_margin_error
+        elif loss_type == "aot":
+            logratios = chosen_logps - rejected_logps
+            ref_logratios = ref_chosen_logps - ref_rejected_logps
+            logratios_sorted, _ = torch.sort(logratios, dim = 0)
+            ref_logratios_sorted, _ = torch.sort(ref_logratios, dim = 0)
+            delta = logratios_sorted - ref_logratios_sorted
+            per_sequence_loss = (
+                -F.logsigmoid(self.beta * delta) * (1 - self.label_smoothing)
+                - F.logsigmoid(-self.beta * delta) * self.label_smoothing
+            )
+        elif loss_type == "aot_unpaired":
+            chosen_logratios_sorted, _ = torch.sort(chosen_logratios, dim = 0)
+            rejected_logratios_sorted, _ = torch.sort(rejected_logratios, dim = 0)
+            delta = chosen_logratios_sorted - rejected_logratios_sorted
+            per_sequence_loss = (
+                -F.logsigmoid(self.beta * delta) * (1 - self.label_smoothing)
+                - F.logsigmoid(-self.beta * delta) * self.label_smoothing
+            )
+        elif loss_type == "apo_zero":
+            losses_chosen = 1 - torch.sigmoid(self.beta * chosen_logratios)
+            losses_rejected = torch.sigmoid(self.beta * rejected_logratios)
+            per_sequence_loss = losses_chosen + losses_rejected
+        elif loss_type == "apo_down":
+            losses_chosen = torch.sigmoid(self.beta * chosen_logratios)
+            losses_rejected = 1 - torch.sigmoid(self.beta * (chosen_logratios - rejected_logratios))
+            per_sequence_loss = losses_chosen + losses_rejected
+        elif loss_type == "discopop":
+            logits = delta_score * self.beta
+            log_ratio_modulation = torch.sigmoid(logits / self.args.discopop_tau)
+            logistic_component = -F.logsigmoid(logits)
+            # exp(-logits) overflows to inf * 0 = NaN; log space there, each where-branch fed a safe input (NaN grads).
+            overflow = logits < -0.9 * math.log(torch.finfo(logits.dtype).max)
+            direct = torch.where(overflow, torch.zeros_like(logits), logits)
+            log_space = torch.where(overflow, logits, torch.full_like(logits, -1.0))
+            modulated_exp_component = torch.where(
+                overflow,
+                torch.exp(F.logsigmoid(log_space / self.args.discopop_tau) - log_space),
+                torch.exp(-direct) * log_ratio_modulation,
+            )
+            per_sequence_loss = (
+                logistic_component * (1 - log_ratio_modulation) + modulated_exp_component
+            )
+        elif loss_type == "sft":
+            # F.cross_entropy over the chosen completion tokens == -mean of their logps.
+            chosen_token_logps, _ = per_token_logps.chunk(2, dim = 0)
+            chosen_mask, _ = score_mask.chunk(2, dim = 0)
+            batch_loss = -chosen_token_logps[chosen_mask].mean()
+            per_sequence_loss = batch_loss.expand(chosen_token_logps.size(0))
+        else:  # sigmoid_norm
+            chosen_mask, rejected_mask = completion_mask.chunk(2, dim = 0)
+            chosen_avg_score = chosen_scores / chosen_mask.sum(dim = 1).clamp(min = 1.0)
+            rejected_avg_score = rejected_scores / rejected_mask.sum(dim = 1).clamp(min = 1.0)
+            delta = chosen_avg_score - rejected_avg_score
+            per_sequence_loss = -F.logsigmoid(self.beta * delta)
+
+        if use_weighting:
+            completion_lengths = shift_completion_mask.sum(dim = 1).clamp_min(1)
+            with torch.no_grad():
+                # log_sum_sq_probs = logsumexp(2 l) - 2 logsumexp(l), TRL's log_denom.
+                aligned_logps = (per_token_logps - log_sum_sq_probs) * shift_completion_mask
+            mean_logps = aligned_logps.sum(dim = 1) / completion_lengths
+            weights = torch.exp(mean_logps)
+            chosen_weights, rejected_weights = weights.chunk(2, dim = 0)
+            # SFT expands a scalar, and hinge backward needs the original ReLU output.
+            per_sequence_loss = per_sequence_loss * (chosen_weights * rejected_weights)
+
+        loss += per_sequence_loss.mean() * loss_weight
+
+    # Metrics, as TRL logs them, from the chunked statistics.
+    mask = shift_completion_mask
+    if trl_semantics.get("entropy_mean", False):
+        entropy = per_token_entropy[mask.bool()].mean()
+        entropy = self.accelerator.gather_for_metrics(entropy).mean().item()
+    else:
+        entropy_sum = (per_token_entropy * mask).sum()
+        total_tokens = mask.sum()
+        entropy_sum = self.accelerator.gather_for_metrics(entropy_sum).sum()
+        total_tokens = self.accelerator.gather_for_metrics(total_tokens).sum()
+        entropy = (entropy_sum / total_tokens).item() if total_tokens > 0 else 0.0
+    self._metrics[mode]["entropy"].append(entropy)
+
+    if mode == "train":
+        num_tokens_in_batch = (
+            self.accelerator.gather_for_metrics(inputs["attention_mask"].sum()).sum().item()
+        )
+        if trl_semantics.get("tp_size", False):
+            num_tokens_in_batch = num_tokens_in_batch // self._tp_size
+        self._total_train_tokens += num_tokens_in_batch
+    self._metrics[mode]["num_tokens"] = [self._total_train_tokens]
+
+    chosen_means, rejected_means = mean_logits.detach().chunk(2, dim = 0)
+    chosen_mask, rejected_mask = shift_completion_mask.chunk(2, dim = 0)
+    total_chosen_logits = chosen_means[chosen_mask.bool()].sum()
+    total_chosen_tokens = chosen_mask.sum()
+    total_rejected_logits = rejected_means[rejected_mask.bool()].sum()
+    total_rejected_tokens = rejected_mask.sum()
+    total_chosen_logits = self.accelerator.gather_for_metrics(total_chosen_logits).sum().item()
+    total_chosen_tokens = self.accelerator.gather_for_metrics(total_chosen_tokens).sum().item()
+    total_rejected_logits = self.accelerator.gather_for_metrics(total_rejected_logits).sum().item()
+    total_rejected_tokens = self.accelerator.gather_for_metrics(total_rejected_tokens).sum().item()
+    avg_chosen_logits = (
+        total_chosen_logits / total_chosen_tokens if total_chosen_tokens > 0 else 0.0
+    )
+    avg_rejected_logits = (
+        total_rejected_logits / total_rejected_tokens if total_rejected_tokens > 0 else 0.0
+    )
+    self._metrics[mode]["logits/chosen"].append(avg_chosen_logits)
+    self._metrics[mode]["logits/rejected"].append(avg_rejected_logits)
+
+    half = len(shift_completion_mask) // 2
+    chosen_bool = shift_completion_mask[:half].bool()
+    correct_predictions = is_top1[:half].to(chosen_bool.device) & chosen_bool
+    total_tokens = chosen_bool.sum()
+    correct_tokens = correct_predictions.sum()
+    correct_tokens = self.accelerator.gather_for_metrics(correct_tokens)
+    total_tokens = self.accelerator.gather_for_metrics(total_tokens)
+    total_sum = total_tokens.sum()
+    accuracy = (correct_tokens.sum() / total_sum).item() if total_sum > 0 else 0.0
+    self._metrics[mode]["mean_token_accuracy"].append(accuracy)
+
+    chosen_rewards = self.beta * chosen_logratios.detach()
+    rejected_rewards = self.beta * rejected_logratios.detach()
+    agg_chosen_rewards = self.accelerator.gather(chosen_rewards)
+    agg_rejected_rewards = self.accelerator.gather(rejected_rewards)
+    self._metrics[mode]["rewards/chosen"].append(agg_chosen_rewards.mean().item())
+    self._metrics[mode]["rewards/rejected"].append(agg_rejected_rewards.mean().item())
+    reward_accuracies = (chosen_rewards > rejected_rewards).float()
+    agg_reward_accuracies = self.accelerator.gather(reward_accuracies)
+    self._metrics[mode]["rewards/accuracies"].append(agg_reward_accuracies.mean().item())
+    margins = chosen_rewards - rejected_rewards
+    agg_margins = self.accelerator.gather(margins)
+    self._metrics[mode]["rewards/margins"].append(agg_margins.mean().item())
+    self._metrics[mode]["logps/chosen"].append(self.accelerator.gather(chosen_logps).mean().item())
+    self._metrics[mode]["logps/rejected"].append(
+        self.accelerator.gather(rejected_logps).mean().item()
+    )
+    return loss

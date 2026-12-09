@@ -8,6 +8,7 @@ import { shouldUseNativeMacWindowTitlebar } from "@/components/tauri/window-titl
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import type { UpdateStatus } from "@/hooks/use-tauri-update";
+import { useT } from "@/i18n";
 import type { CopySupportDiagnosticsResult } from "@/lib/tauri-diagnostics";
 
 import { AnimatePresence, motion } from "motion/react";
@@ -16,6 +17,8 @@ interface UpdateScreenProps {
   status: UpdateStatus;
   logs: string[];
   progress: number;
+  // An engine update is installing alongside this one.
+  withEngines?: boolean;
   error: string | null;
   onRetry: () => void;
   onSkipRestart: () => void;
@@ -43,31 +46,37 @@ function Logo() {
   );
 }
 
-function statusLabel(status: UpdateStatus): string {
+type Translate = ReturnType<typeof useT>;
+
+function statusLabel(status: UpdateStatus, t: Translate, withEngines: boolean): string {
   switch (status) {
     case "updating-backend":
-      return "Updating backend...";
+      return t(
+        withEngines
+          ? "desktopUpdate.updatingUnslothAndBackend"
+          : "desktopUpdate.updatingBackend",
+      );
     case "downloading":
-      return "Downloading app update...";
+      return t("desktopUpdate.downloadingApp");
     case "installing":
-      return "Installing update...";
+      return t("desktopUpdate.installing");
     case "error":
-      return "Update failed";
+      return t("desktopUpdate.failed");
     default:
-      return "Updating...";
+      return t("desktopUpdate.updating");
   }
 }
 
-function statusSubtext(status: UpdateStatus, progress: number): string {
+function statusSubtext(status: UpdateStatus, progress: number, t: Translate): string {
   switch (status) {
     case "updating-backend":
-      return "This may take a few minutes. Do not close the app.";
+      return t("desktopUpdate.updatingBackendDetail");
     case "downloading":
-      return `${progress}% downloaded`;
+      return t("desktopUpdate.percentDownloaded", { percent: progress });
     case "installing":
-      return "The app will restart shortly.";
+      return t("desktopUpdate.restartShortly");
     case "error":
-      return "Something went wrong during the update.";
+      return t("desktopUpdate.failedDetail");
     default:
       return "";
   }
@@ -77,11 +86,13 @@ export function UpdateScreen({
   status,
   logs,
   progress,
+  withEngines = false,
   error,
   onRetry,
   onSkipRestart,
   onCopyDiagnostics,
 }: UpdateScreenProps) {
+  const t = useT();
   const isError = status === "error";
   const backendDownload =
     status === "updating-backend"
@@ -96,7 +107,7 @@ export function UpdateScreen({
         <div
           data-tauri-drag-region={true}
           aria-hidden="true"
-          className="pointer-events-auto fixed inset-x-0 top-0 z-50 h-[var(--studio-mac-titlebar-height,34px)] select-none"
+          className="pointer-events-auto modal-pe-live fixed inset-x-0 top-0 z-50 h-[var(--studio-mac-titlebar-height,34px)] select-none"
         />
       )}
       <div className="flex min-h-0 w-full max-w-md flex-1 items-center justify-center px-6">
@@ -119,16 +130,16 @@ export function UpdateScreen({
                   : "text-sm font-bold text-foreground"
               }
             >
-              {statusLabel(status)}
+              {statusLabel(status, t, withEngines)}
             </p>
             <p className="text-sm text-muted-foreground">
-              {statusSubtext(status, progress)}
+              {statusSubtext(status, progress, t)}
             </p>
 
             {backendDownload && (
               <div className="mt-2 w-full max-w-sm text-xs text-muted-foreground">
                 <p className="break-words">
-                  Downloading {backendDownload.file}
+                  {t("desktopUpdate.downloadingFile", { file: backendDownload.file })}
                 </p>
                 <p>{backendDownload.detail}</p>
               </div>
@@ -139,8 +150,8 @@ export function UpdateScreen({
                 <progress
                   aria-label={
                     backendDownload
-                      ? `Downloading ${backendDownload.file}`
-                      : "Downloading app update"
+                      ? t("desktopUpdate.downloadingFile", { file: backendDownload.file })
+                      : t("desktopUpdate.downloadingAppLabel")
                   }
                   max={100}
                   value={downloadProgress}
@@ -170,16 +181,20 @@ export function UpdateScreen({
 
             {isError && (
               <DiagnosticsCopyActions onCopyDiagnostics={onCopyDiagnostics}>
-                <Button size="hero" onClick={onRetry}>
-                  Retry
+                <Button variant="dark" size="hero" onClick={onRetry}>
+                  {t("desktopStartup.retry")}
                 </Button>
                 <Button variant="muted" size="hero" onClick={onSkipRestart}>
-                  Skip & Restart
+                  {t("desktopUpdate.skipRestart")}
                 </Button>
               </DiagnosticsCopyActions>
             )}
 
-            <LogDetails label="update details" lines={logs} />
+            <LogDetails
+              showLabel={t("desktopStartup.details.showUpdate")}
+              hideLabel={t("desktopStartup.details.hideUpdate")}
+              lines={logs}
+            />
           </div>
         </motion.div>
       </div>

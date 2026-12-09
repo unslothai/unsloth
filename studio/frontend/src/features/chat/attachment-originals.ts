@@ -2,13 +2,16 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { CompleteAttachment, PendingAttachment } from "@assistant-ui/react";
-import { uploadChatAttachmentOriginal } from "./api/chat-api";
+import { fileToBase64 } from "@/lib/audio-utils";
+import { decodeBase64Bytes } from "@/lib/base64-bytes";
+import { fetchChatAttachmentBlob, uploadChatAttachmentOriginal } from "./api/chat-api";
 
 export interface ChatAttachmentOriginal {
   sha256: string;
   sizeBytes: number;
 }
 
+const SHA256_RE = /^[0-9a-f]{64}$/;
 const ORIGINAL_EXTENSIONS = /\.(pdf|docx|xlsx|xlsm|pptx)$/i;
 const ORIGINAL_TYPES: Record<string, string> = {
   "application/pdf": "pdf",
@@ -39,8 +42,7 @@ export async function withAttachmentOriginal(
   epoch: number,
   forPythonTool: boolean,
 ): Promise<CompleteAttachment> {
-  // Any other document is kept only for the python tool, which gets a copy in its sandbox: an
-  // upload no one reads would only delay the send.
+  // Other documents are uploaded only for the python tool's sandbox.
   const upload =
     complete.type === "document" && !attachmentOriginal(complete)
       ? (originalUpload(pending.file) ?? (forPythonTool ? pending.file : null))
@@ -78,8 +80,52 @@ export async function persistAttachmentOriginals(
   );
 }
 
-// Originals no message names yet are swept an hour after upload; sending one staged half that long
-// uploads it again, which restarts its clock.
+function backupAttachments(messages: readonly unknown[]) {
+  return messages.flatMap((message) => {
+    const { id: messageId, attachments } = (message ?? {}) as { id?: unknown; attachments?: unknown };
+    if (typeof messageId !== "string" || !Array.isArray(attachments)) return [];
+    return attachments.flatMap((attachment: { id?: unknown; name?: unknown }) => {
+      const original = attachmentOriginal(attachment);
+      return original && SHA256_RE.test(original.sha256) && typeof attachment.id === "string"
+        ? [{ messageId, attachmentId: attachment.id, name: String(attachment.name ?? ""), original }]
+        : [];
+    });
+  });
+}
+
+const BACKUP_ORIGINALS_MAX_BYTES = 256 * 1024 * 1024;
+
+export async function backupAttachmentOriginals(
+  messages: readonly unknown[],
+): Promise<Record<string, string>> {
+  const originals: Record<string, string> = {};
+  let remaining = BACKUP_ORIGINALS_MAX_BYTES;
+  for (const { messageId, attachmentId, name, original } of backupAttachments(messages)) {
+    if (Object.hasOwn(originals, original.sha256)) continue;
+    const entryBytes = 4 * Math.ceil(original.sizeBytes / 3) + original.sha256.length + ',"":""'.length;
+    if (entryBytes > remaining) continue;
+    const blob = await fetchChatAttachmentBlob(messageId, attachmentId, true);
+    if (blob?.type === "application/octet-stream" && blob.size === original.sizeBytes) {
+      originals[original.sha256] = await fileToBase64(new File([blob], name));
+      remaining -= entryBytes;
+    }
+  }
+  return originals;
+}
+
+export async function restoreAttachmentOriginals(backup: Record<string, unknown>): Promise<void> {
+  const originals = backup.attachmentOriginals as Record<string, unknown> | undefined;
+  if (!originals || typeof originals !== "object" || !Array.isArray(backup.messages)) return;
+  const restored = new Set<string>();
+  for (const { name, original } of backupAttachments(backup.messages)) {
+    const data = originals[original.sha256];
+    if (typeof data !== "string" || restored.has(original.sha256)) continue;
+    await uploadChatAttachmentOriginal(new File([decodeBase64Bytes(data)], name));
+    restored.add(original.sha256);
+  }
+}
+
+// Unreferenced originals are swept after an hour; re-upload at half that to restart the clock.
 const STAGED_UPLOAD_MAX_AGE_MS = 30 * 60 * 1000;
 
 export function reuseStagedUpload(stagedAt: number | undefined, now = Date.now()): boolean {

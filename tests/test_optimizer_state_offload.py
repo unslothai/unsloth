@@ -492,6 +492,51 @@ def test_load_state_dict_keeps_state_on_host(fused):
     assert _state_devices(optimizer) == {"cpu"}
 
 
+def _bf16_adamw():
+    path = os.path.join(_ROOT, "unsloth", "optimizers", "bf16_adamw.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_state_offload_bf16_adamw", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_bf16_adamw_load_state_dict_keeps_state_on_host():
+    pytest.importorskip("triton")
+    module = _module()
+    AdamWBF16 = _bf16_adamw().AdamWBF16
+    params = [
+        torch.nn.Parameter(torch.randn(1 << 20, device = "cuda", dtype = torch.bfloat16))
+        for _ in range(4)
+    ]
+    source = AdamWBF16(params, lr = 1e-3)
+    for p in params:
+        p.grad = torch.ones_like(p)
+    source.step()
+    buffer = io.BytesIO()
+    torch.save(source.state_dict(), buffer)
+    buffer.seek(0)
+    saved = torch.load(buffer, map_location = "cpu", weights_only = True)
+    clones = [torch.nn.Parameter(p.detach().clone()) for p in params]
+    optimizer = AdamWBF16(clones, lr = 1e-3)
+    module.offload_optimizer_state(optimizer, chunk_bytes = 9 << 20)
+    torch.cuda.synchronize()
+    base = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    optimizer.load_state_dict(saved)
+    torch.cuda.synchronize()
+    assert torch.cuda.max_memory_allocated() - base < 1 << 20
+    assert _state_devices(optimizer) == {"cpu"}
+    for p, q in zip(params, clones):
+        p.grad = torch.ones_like(p)
+        q.grad = torch.ones_like(q)
+    source.step()
+    optimizer.step()
+    for p, q in zip(params, clones):
+        assert torch.equal(p, q)
+    assert _state_devices(optimizer) == {"cpu"}
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_resumed_bitsandbytes_first_step_stays_chunked():
     bnb = pytest.importorskip("bitsandbytes")
@@ -614,6 +659,29 @@ def test_weight_quant_q_galore_restores_only_active_state(monkeypatch):
     assert restored == [[active], None, None]
 
 
+def test_weight_quant_q_galore_restores_state_a_later_pre_hook_activates(monkeypatch):
+    module = _module()
+
+    class QGaLoreAdamW8bit(torch.optim.AdamW):
+        pass
+
+    QGaLoreAdamW8bit.__module__ = "unsloth.optimizers.q_galore_adamw"
+    active, idle = torch.nn.Parameter(torch.randn(16)), torch.nn.Parameter(torch.randn(16))
+    optimizer = QGaLoreAdamW8bit([{"params": [active, idle], "weight_quant": True}])
+    offloader = _hooked(module, optimizer, chunk_bytes = None)
+    restored = []
+    monkeypatch.setattr(offloader, "restore", lambda params = None: restored.append(params))
+
+    def fill_missing(optimizer, args, kwargs):
+        # A hook registered after the offloader creates the gradient the step then uses.
+        idle.grad = torch.ones_like(idle)
+
+    optimizer.register_step_pre_hook(fill_missing)
+    active.grad = torch.ones_like(active)
+    assert optimizer.step() is None
+    assert restored == [[active, idle]]
+
+
 @pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
 def test_q_galore_weight_quant_inactive_state_stays_on_host(monkeypatch):
     module = _module()
@@ -704,3 +772,113 @@ def test_q_galore_multi_chunk_offload(monkeypatch, weight_quant):
             assert torch.equal(p, q)
         assert torch.equal(p.grad, q.grad)
     assert _state_devices(optimizer) == {"cpu"}
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_q_galore_weight_quant_later_pre_hook_gradient(monkeypatch):
+    module = _module()
+    q_galore = _q_galore(monkeypatch)
+
+    def run(offload):
+        torch.manual_seed(17)
+        params = [torch.nn.Parameter(torch.randn(256, 256, device = "cuda")) for _ in range(2)]
+        groups = [{"params": params, "rank": 16, "weight_quant": True, "stochastic_round": False}]
+        optimizer = q_galore.QGaLoreAdamW8bit(groups, lr = 1e-3)
+        q_galore.QGaLoreAdamW8bit.init_weight_quantization(torch.nn.ParameterList(params), groups)
+        if offload:
+            module.offload_optimizer_state(optimizer)
+        for _ in range(2):
+            for p in params:
+                q_galore._materialize_weight(p)
+                p.grad = torch.full_like(p, 0.01)
+            optimizer.step()
+            optimizer.zero_grad(set_to_none = True)
+
+        def fill_missing(optimizer, args, kwargs):
+            q_galore._materialize_weight(params[1])
+            params[1].grad = torch.full_like(params[1], 0.01)
+
+        optimizer.register_step_pre_hook(fill_missing)
+        q_galore._materialize_weight(params[0])
+        params[0].grad = torch.full_like(params[0], 0.01)
+        optimizer.step()
+        return params, optimizer
+
+    base, _ = run(False)
+    params, optimizer = run(True)
+    for p, q in zip(params, base):
+        assert torch.equal(p._q_data, q._q_data)
+        assert torch.equal(p._q_scales, q._q_scales)
+    assert _state_devices(optimizer) == {"cpu"}
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA")
+def test_load_state_dict_tracks_dtensor_state_on_host():
+    import copy
+
+    import torch.distributed as dist
+    from torch.distributed.tensor import DeviceMesh, DTensor, Shard
+    from torch.testing._internal.distributed.fake_pg import FakeStore
+
+    module = _module()
+    if dist.is_initialized():
+        pytest.skip("a process group is already initialized")
+    dist.init_process_group(backend = "fake", rank = 0, world_size = 2, store = FakeStore())
+    try:
+        mesh = DeviceMesh("cuda", [0, 1])
+
+        def make(local):
+            param = torch.nn.Parameter(DTensor.from_local(local, mesh, [Shard(0)]))
+            return param, torch.optim.AdamW([param], lr = 1e-2)
+
+        param, optimizer = make(torch.randn(4, 8, device = "cuda"))
+        module.offload_optimizer_state(optimizer)
+        param.grad = DTensor.from_local(torch.ones(4, 8, device = "cuda"), mesh, [Shard(0)])
+        optimizer.step()
+        assert optimizer.state[param]["exp_avg"]._local_tensor.device.type == "cpu"
+
+        resumed, optimizer2 = make(param._local_tensor.detach().clone())
+        offloader = module.offload_optimizer_state(optimizer2)
+        # A checkpoint round trip: the loaded state shares no tensors with the live optimizer.
+        optimizer2.load_state_dict(copy.deepcopy(optimizer.state_dict()))
+        state = optimizer2.state[resumed]
+        assert state["exp_avg"]._local_tensor.device.type == "cpu"
+        assert (resumed, "exp_avg") in offloader.offloaded
+        assert (resumed, "exp_avg_sq") in offloader.offloaded
+        resumed.grad = DTensor.from_local(torch.ones(4, 8, device = "cuda"), mesh, [Shard(0)])
+        param.grad = DTensor.from_local(torch.ones(4, 8, device = "cuda"), mesh, [Shard(0)])
+        optimizer2.step()
+        optimizer.step()
+        assert torch.equal(resumed._local_tensor, param._local_tensor)
+        assert state["exp_avg"]._local_tensor.device.type == "cpu"
+    finally:
+        dist.destroy_process_group()
+
+
+def test_pinned_state_asks_for_exact_pinned_blocks(monkeypatch):
+    # Asked once, before the first pinned buffer; never for pageable state.
+    module = _module()
+    calls = []
+    fake = types.ModuleType("unsloth_zoo.gradient_checkpointing")
+    fake._maybe_enable_exact_pinned = lambda: calls.append("exact") or True
+    monkeypatch.setitem(sys.modules, "unsloth_zoo.gradient_checkpointing", fake)
+    real_empty = torch.empty
+
+    def empty(
+        *args,
+        pin_memory = False,
+        **kwargs,
+    ):
+        if pin_memory:
+            calls.append("pin")
+        return real_empty(*args, **kwargs)
+
+    monkeypatch.setattr(module.torch, "empty", empty)
+    p = torch.nn.Parameter(torch.zeros(8))
+    offloader = module._StateOffloader(torch.optim.SGD([p], lr = 0.1), pin_memory = True)
+    for key in ("exp_avg", "exp_avg_sq"):
+        offloader._host_buffer(p, key, torch.ones(8))
+    assert calls == ["exact", "pin", "pin"]
+    pageable = module._StateOffloader(torch.optim.SGD([p], lr = 0.1), pin_memory = False)
+    pageable._host_buffer(p, "other", torch.ones(8))
+    assert calls == ["exact", "pin", "pin"]

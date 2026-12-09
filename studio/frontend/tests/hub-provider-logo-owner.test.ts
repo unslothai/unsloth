@@ -14,7 +14,6 @@ test("every Meta org shows the Meta mark, whatever the repo is named", () => {
   for (const owner of ["meta-models", "meta-llama", "facebook"]) {
     assert.equal(matchProviderLogoByOwner(owner)?.id, "meta-llama", owner);
   }
-  // Muse Glimmer matches no prefix; the org alone decides.
   assert.equal(
     resolveOwnerProviderLogo("meta-models", "Muse-Glimmer-30B-GGUF")?.logoPath,
     "/hub/profile/logo/meta.svg",
@@ -26,10 +25,37 @@ test("every Meta org shows the Meta mark, whatever the repo is named", () => {
   );
 });
 
+test("official maker orgs use their bundled logos", () => {
+  assert.equal(
+    resolveOwnerProviderLogo("Qwen", "Qwen3-8B")?.logoPath,
+    "/hub/profile/logo/qwen.png",
+  );
+  assert.equal(
+    resolveOwnerProviderLogo("google", "gemma-3-4b-it")?.logoPath,
+    "/hub/profile/logo/google.png",
+  );
+  const orgs: Record<string, string> = {
+    nvidia: "nvidia",
+    "deepseek-ai": "deepseek-ai",
+    microsoft: "microsoft",
+    moonshotai: "moonshotai",
+    "zai-org": "zai-org",
+    "xai-org": "xai-org",
+    MiniMaxAI: "minimax",
+    HuggingFaceTB: "huggingface",
+    "ibm-granite": "ibm",
+    CohereLabs: "cohere",
+    openai: "openai",
+    mistralai: "mistralai",
+  };
+  for (const [owner, id] of Object.entries(orgs)) {
+    assert.equal(resolveOwnerProviderLogo(owner, "any-repo")?.id, id, owner);
+  }
+});
+
 test("owners match in full, never as a prefix", () => {
   assert.equal(matchProviderLogoByOwner("META-MODELS")?.id, "meta-llama");
   assert.equal(matchProviderLogoByOwner("  meta-models  ")?.id, "meta-llama");
-  // Unrelated accounts that merely start with the same letters stay untouched.
   assert.equal(matchProviderLogoByOwner("metavoice"), null);
   assert.equal(matchProviderLogoByOwner("meta-models-community"), null);
   assert.equal(matchProviderLogoByOwner("facebookresearch"), null);

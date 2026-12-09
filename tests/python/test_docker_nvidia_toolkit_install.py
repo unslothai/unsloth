@@ -297,25 +297,25 @@ def test_no_driver_means_stop_and_say_how_to_get_one(tmp_path: Path):
     res = _run(env)
     assert res.returncode == 2
     assert "no NVIDIA driver found" in res.stderr
-    assert "570.26" in res.stderr
+    assert "550.54.14" in res.stderr
     assert not any(c.startswith(("apt-get", "nvidia-ctk", "docker run")) for c in _calls(log))
 
 
 def test_an_old_driver_is_reported_after_the_toolkit_is_in_place(tmp_path: Path):
-    _, log, env = _setup(tmp_path, driver_version = "550.54.15")
+    _, log, env = _setup(tmp_path, driver_version = "535.274.02")
     res = _run(env)
     assert res.returncode == 3
-    assert "550.54.15 is below 570.26" in res.stderr
+    assert "535.274.02 is below 550.54.14" in res.stderr
     calls = _calls(log)
     assert "nvidia-ctk runtime configure --runtime=docker" in calls
     assert any(c.startswith("docker run") for c in calls)
 
 
 def test_a_current_driver_is_confirmed(tmp_path: Path):
-    _, _, env = _setup(tmp_path, driver_version = "570.26")
+    _, _, env = _setup(tmp_path, driver_version = "550.54.14")
     res = _run(env)
     assert res.returncode == 0, res.stdout + res.stderr
-    assert "570.26 meets the 570.26 minimum" in res.stdout
+    assert "550.54.14 meets the 550.54.14 minimum" in res.stdout
 
 
 def test_rootless_docker_is_refused_before_anything_runs(tmp_path: Path):
@@ -378,7 +378,7 @@ def test_nvidia_smi_is_found_in_the_wsl_library_dir_after_sudo(tmp_path: Path):
     res = _run(env)
     assert res.returncode == 0, res.stdout + res.stderr
     assert "nvidia-ctk runtime configure --runtime=docker" in _calls(log)
-    assert "meets the 570.26 minimum" in res.stdout
+    assert "meets the 550.54.14 minimum" in res.stdout
 
 
 def test_a_failed_source_list_download_keeps_the_existing_file(tmp_path: Path):
@@ -536,9 +536,8 @@ def test_docker_desktop_on_macos_says_cpu_only(tmp_path: Path):
 
 
 def test_macos_says_cpu_only_whatever_runs_the_daemon(tmp_path: Path):
-    """colima and Rancher Desktop keep their socket outside /var/run, which took a Mac
-    to the endpoint check: it told the user to configure that daemon by hand, for a
-    toolkit no Mac can use."""
+    """On macOS, colima and Rancher Desktop sockets sit outside /var/run, so the endpoint check must
+    not ask users to configure a daemon for a toolkit no Mac can use."""
     _, _, env = _setup(tmp_path, driver = False, uid = 1000)
     _stub(tmp_path / "bin" / "uname", 'if [ "$1" = -s ]; then echo Darwin; else echo arm64; fi\n')
     res = _run(env, extra_env = {"DOCKER_HOST": "unix:///Users/u/.colima/default/docker.sock"})
@@ -685,8 +684,7 @@ def test_a_mac_never_asks_the_daemon_which_backend_it_is(tmp_path: Path):
 
 
 def test_a_mac_with_an_uninspectable_context_gets_the_error_not_nothing_to_install(tmp_path: Path):
-    """Same rule as the endpoint check further down: a context lookup failure is an
-    error, not a local daemon."""
+    """As in the endpoint check further down, a context lookup failure is an error, not a local daemon."""
     _, _, env = _setup(tmp_path, driver = False, uid = 1000)
     _stub(tmp_path / "bin" / "uname", 'if [ "$1" = -s ]; then echo Darwin; else echo arm64; fi\n')
     res = _run(env, extra_env = {"DOCKER_CONTEXT": "missing-in-root-config"})
@@ -696,7 +694,7 @@ def test_a_mac_with_an_uninspectable_context_gets_the_error_not_nothing_to_insta
 
 
 def test_the_old_driver_message_names_the_host_platform_even_without_verification(tmp_path: Path):
-    _, _, env = _setup(tmp_path, driver_version = "550.54.15")
+    _, _, env = _setup(tmp_path, driver_version = "535.274.02")
     _stub(tmp_path / "bin" / "uname", 'if [ "$1" = -s ]; then echo Linux; else echo aarch64; fi\n')
     res = _run(env, extra_env = {"UNSLOTH_TOOLKIT_VERIFY": "0"})
     assert res.returncode == 3

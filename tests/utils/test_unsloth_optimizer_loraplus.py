@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +15,8 @@ def _peft_model(
     torch,
     nn,
     embeddings = False,
+    normalization = False,
+    output_head = False,
 ):
     from peft import LoraConfig, get_peft_model
 
@@ -24,15 +26,24 @@ def _peft_model(
             self.embed_tokens = nn.Embedding(8, 4)
             self.q_proj = nn.Linear(4, 4)
             self.v_proj = nn.Linear(4, 4)
+            self.norm = nn.LayerNorm(4)
+            self.lm_head = nn.Linear(4, 8, bias = False)
 
         def forward(self, x):
-            return self.v_proj(self.q_proj(self.embed_tokens(x)))
+            return self.lm_head(self.norm(self.v_proj(self.q_proj(self.embed_tokens(x)))))
 
     torch.manual_seed(0)
+    saved = []
+    if embeddings:
+        saved.append("embed_tokens")
+    if normalization:
+        saved.append("norm")
+    if output_head:
+        saved.append("lm_head")
     config = LoraConfig(
         r = 2,
         target_modules = ["q_proj", "v_proj"],
-        modules_to_save = ["embed_tokens"] if embeddings else None,
+        modules_to_save = saved or None,
     )
     return get_peft_model(Tiny(), config)
 
@@ -42,7 +53,6 @@ def _trainer(
     weight_decay = 0.0,
     **extra,
 ):
-    from transformers import Trainer
     from trl import SFTConfig
 
     args = SFTConfig(
@@ -56,8 +66,11 @@ def _trainer(
     args.loraplus_lr_ratio = None
     for key, value in extra.items():
         setattr(args, key, value)
-    trainer = SimpleNamespace(args = args, model = model, optimizer = None)
-    trainer.get_decay_parameter_names = MethodType(Trainer.get_decay_parameter_names, trainer)
+    trainer = object.__new__(UnslothTrainer)
+    trainer.args = args
+    trainer.model = model
+    trainer.optimizer = None
+    trainer.lr_scheduler = None
     return trainer
 
 
@@ -93,6 +106,149 @@ def test_loraplus_composes_with_embedding_lr_and_weight_decay():
     assert all(lrs[n] == pytest.approx(LR * 4) for n in lrs if ".lora_B." in n), lrs
     assert any(g["weight_decay"] == 0.1 for g in optimizer.param_groups)
     assert all(g["params"] for g in optimizer.param_groups), "no empty groups"
+
+
+def test_an_embedding_nested_in_a_saved_block_keeps_the_base_lr():
+    torch = pytest.importorskip("torch")
+    from peft import LoraConfig, get_peft_model
+
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.position_embedding = torch.nn.Embedding(4, 4)
+            self.proj = torch.nn.Linear(4, 4)
+
+    class Tiny(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(8, 4)
+            self.q_proj = torch.nn.Linear(4, 4)
+            self.tower = Block()
+
+    model = get_peft_model(
+        Tiny(),
+        LoraConfig(r = 2, target_modules = ["q_proj"], modules_to_save = ["embed_tokens", "tower"]),
+    )
+    trainer = _trainer(model, embedding_learning_rate = 5e-6)
+    if UnslothTrainer.__module__ == "unsloth._cpu_init":
+        optimizer = trainer.create_optimizer()
+    else:
+        optimizer = trainer.create_optimizer(model)
+
+    lrs = _lr_of(model, optimizer)
+    saved = "base_model.model.tower.modules_to_save.default."
+    assert lrs[saved + "position_embedding.weight"] == pytest.approx(LR)
+    assert lrs[saved + "proj.weight"] == pytest.approx(LR)
+    assert lrs["base_model.model.embed_tokens.modules_to_save.default.weight"] == pytest.approx(
+        5e-6
+    )
+
+
+@pytest.mark.parametrize("embeddings", [False, True])
+def test_non_embedding_modules_to_save_do_not_use_the_embedding_lr(embeddings):
+    torch = pytest.importorskip("torch")
+    model = _peft_model(torch, torch.nn, embeddings = embeddings, normalization = True)
+    trainer = _trainer(model, embedding_learning_rate = 5e-6)
+    if UnslothTrainer.__module__ == "unsloth._cpu_init":
+        optimizer = trainer.create_optimizer()
+    else:
+        optimizer = trainer.create_optimizer(model)
+
+    lrs = _lr_of(model, optimizer)
+    if embeddings:
+        assert lrs["base_model.model.embed_tokens.modules_to_save.default.weight"] == pytest.approx(
+            5e-6
+        )
+    assert lrs["base_model.model.norm.modules_to_save.default.weight"] == pytest.approx(LR)
+    assert lrs["base_model.model.norm.modules_to_save.default.bias"] == pytest.approx(LR)
+
+
+def test_q_galore_does_not_put_saved_norms_in_the_embedding_group():
+    torch = pytest.importorskip("torch")
+    model = _peft_model(torch, torch.nn, embeddings = True, normalization = True, output_head = True)
+    trainer = _trainer(model, embedding_learning_rate = 5e-6)
+    config = SimpleNamespace(
+        rank = 2,
+        update_proj_gap = 200,
+        scale = 0.25,
+        proj_quant = False,
+        proj_quant_group_size = -1,
+        proj_quant_n_bit = 4,
+        weight_quant = False,
+        stochastic_round = False,
+        weight_group_size = 128,
+        cos_threshold = 0.4,
+        gamma_proj = 2.0,
+        queue_size = 5,
+        target_modules = ["q_proj", "v_proj"],
+    )
+
+    optimizer = trainer._create_q_galore_optimizer(config, embedding_lr = 5e-6, model = model)
+
+    lrs = _lr_of(model, optimizer)
+    assert lrs["base_model.model.embed_tokens.modules_to_save.default.weight"] == pytest.approx(
+        5e-6
+    )
+    assert lrs["base_model.model.norm.modules_to_save.default.weight"] == pytest.approx(LR)
+    assert lrs["base_model.model.norm.modules_to_save.default.bias"] == pytest.approx(LR)
+    assert lrs["base_model.model.lm_head.modules_to_save.default.weight"] == pytest.approx(5e-6)
+
+
+@pytest.mark.parametrize("marked", [False, True])
+def test_saved_norm_checkpoint_resumes_with_its_moments(marked):
+    torch = pytest.importorskip("torch")
+    from transformers import get_scheduler
+
+    model = _peft_model(torch, torch.nn, embeddings = True, normalization = True)
+    model.lm_head.weight.requires_grad_(marked)
+    embedding_lr = 5e-6
+    trainer = _trainer(model, 0.1, embedding_learning_rate = embedding_lr)
+    trainer.args.warmup_steps = 0
+    trainer.args.warmup_ratio = 0.0
+    decay = trainer.get_decay_parameter_names(model)
+    previous = {}
+    named = {p: name for name, p in model.named_parameters() if p.requires_grad}
+    for param, name in named.items():
+        had_embedding_lr = name.endswith("modules_to_save.default.weight") or (
+            marked and param is model.lm_head.weight
+        )
+        previous.setdefault((had_embedding_lr, name in decay), []).append(param)
+    old = torch.optim.AdamW(
+        [
+            dict(
+                params = previous[is_embedding, decays],
+                lr = embedding_lr if is_embedding else LR,
+                weight_decay = 0.1 if decays else 0.0,
+            )
+            for is_embedding, decays in sorted(previous, key = lambda key: (key[0], not key[1]))
+        ]
+    )
+    if marked:
+        for group in old.param_groups:
+            group["unsloth_embedding_split"] = True
+    old_scheduler = get_scheduler("linear", old, num_warmup_steps = 0, num_training_steps = 4)
+    model(torch.arange(4)).square().mean().backward()
+    old.step()
+    old_scheduler.step()
+
+    optimizer = trainer.create_optimizer()
+    scheduler = trainer.create_scheduler(4)
+    optimizer.load_state_dict(old.state_dict())
+    scheduler.load_state_dict(old_scheduler.state_dict())
+
+    assert optimizer.state.keys() == old.state.keys()
+    for param in named:
+        torch.testing.assert_close(optimizer.state[param]["exp_avg"], old.state[param]["exp_avg"])
+        torch.testing.assert_close(
+            optimizer.state[param]["exp_avg_sq"], old.state[param]["exp_avg_sq"]
+        )
+    norm = "base_model.model.norm.modules_to_save.default.weight"
+    embed = "base_model.model.embed_tokens.modules_to_save.default.weight"
+    assert _lr_of(model, optimizer)[norm] == pytest.approx(LR * 0.75)
+    assert _lr_of(model, optimizer)[embed] == pytest.approx(embedding_lr * 0.75)
+    optimizer.step()
+    scheduler.step()
+    assert _lr_of(model, optimizer)[norm] == pytest.approx(LR * 0.5)
 
 
 def test_embeddings_stay_at_the_base_lr_when_only_loraplus_is_set():
@@ -179,3 +335,34 @@ def test_training_arguments_store_and_validate_the_ratio():
     for bad in (0, -1.0):
         with pytest.raises(ValueError, match = "loraplus_lr_ratio"):
             UnslothTrainingArguments(output_dir = "/tmp/unsloth-loraplus-test", loraplus_lr_ratio = bad)
+
+
+def _q_galore_config():
+    import unsloth.trainer
+    if not hasattr(unsloth.trainer, "QGaloreConfig"):
+        pytest.skip("the CPU / MLX trainer shims refuse q_galore_config in their own arguments")
+    return unsloth.trainer.QGaloreConfig()
+
+
+def test_a_ratio_with_q_galore_is_refused():
+    pytest.importorskip("torch")
+    config = _q_galore_config()
+    with pytest.raises(ValueError, match = "q_galore_config"):
+        UnslothTrainingArguments(
+            output_dir = "/tmp/unsloth-loraplus-test",
+            q_galore_config = config,
+            loraplus_lr_ratio = 16,
+        )
+    args = UnslothTrainingArguments(output_dir = "/tmp/unsloth-loraplus-test", q_galore_config = config)
+    assert args.loraplus_lr_ratio is None
+
+
+def test_a_ratio_set_after_construction_with_q_galore_is_refused():
+    torch = pytest.importorskip("torch")
+    model = torch.nn.Linear(4, 4)
+    trainer = _trainer(model, q_galore_config = _q_galore_config())
+    trainer._create_q_galore_optimizer = lambda *a, **k: "q-galore"
+    assert UnslothTrainer.create_optimizer(trainer, model) == "q-galore"
+    trainer.args.loraplus_lr_ratio = 16
+    with pytest.raises(ValueError, match = "q_galore_config"):
+        UnslothTrainer.create_optimizer(trainer, model)

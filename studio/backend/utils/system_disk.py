@@ -29,8 +29,7 @@ def _device(path: Path) -> int:
 
 
 def _locate(path: Path) -> tuple[Path, int]:
-    """(nearest existing ancestor, its device). Climbs only past MISSING paths: a fresh install
-    has no cache dir yet, but an unreadable one must not report its parent's volume."""
+    """Nearest existing ancestor, its device; climbs only past missing paths, not unreadable."""
     for candidate in (path, *path.parents):
         try:
             return candidate, _device(candidate)
@@ -45,10 +44,7 @@ def _locate(path: Path) -> tuple[Path, int]:
 
 
 def models_disk_usage(cache: Optional[Path] = None) -> Optional[dict]:
-    """The HF hub cache's volume, or None when it is the system disk or unreadable.
-
-    realpath first: a not-yet-created cache behind a symlink climbs the target's parents.
-    """
+    """Resolve symlinks first: a missing cache behind a symlink would climb the target's parents."""
     cache = _hub_cache() if cache is None else cache
     if cache is None:
         return None

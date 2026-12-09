@@ -1,19 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Completion-only masking policy shared across CUDA and MLX training.
-
-Covers utils.datasets.completion_masking.apply_completion_masking, shared by
-the CUDA trainer (core/training/trainer.py) and the MLX worker
-(core/training/worker.py):
-  - unmapped models use chat template auto-detection (previously masking was
-    silently disabled),
-  - gpt-oss goes auto-first too (its quantized checkpoints ship a template
-    the manual markers cannot match),
-  - an auto-detection failure falls back to the template table markers,
-  - explicit dataset templates take precedence over tokenizer markers,
-  - a table miss after an auto failure warns and leaves the trainer unchanged.
-"""
+"""Completion-only masking for CUDA and MLX: auto-detect first, table markers as the fallback."""
 
 from __future__ import annotations
 
@@ -21,7 +9,12 @@ from pathlib import Path
 
 import pytest
 
-from utils.datasets.completion_masking import apply_completion_masking, lookup_manual_markers
+from utils.datasets.completion_masking import (
+    apply_completion_masking,
+    count_truncated_drops,
+    lookup_manual_markers,
+    truncated_drop_cause,
+)
 from utils.datasets.model_mappings import TEMPLATE_TO_RESPONSES_MAPPER
 
 
@@ -68,7 +61,6 @@ class _Notes:
 
 
 def test_unmapped_model_uses_auto_detection():
-    # Unmapped model: the auto path applies masking (was silently disabled).
     trainer = _Trainer()
     train_fn = _Recorder()
     notes = _Notes()
@@ -79,7 +71,7 @@ def test_unmapped_model_uses_auto_detection():
 
     assert applied is True
     assert result.wrapped_from is trainer
-    assert train_fn.calls == [dict(_AUTO)]  # applied with the detected markers
+    assert train_fn.calls == [dict(_AUTO)]
     assert notes.warnings() == []
 
 
@@ -205,9 +197,7 @@ def test_unknown_dataset_template_fails_loudly():
 
 
 def test_gpt_oss_uses_auto_detection_first():
-    # The quantized gpt-oss checkpoints ship a template without the
-    # <|channel|>final header, where the manual markers match nothing; auto
-    # derives markers from the template the checkpoint actually ships.
+    # Quantized gpt-oss templates lack <|channel|>final, so manual markers match nothing.
     trainer = _Trainer()
     train_fn = _Recorder()
 
@@ -259,8 +249,6 @@ def test_auto_failure_falls_back_to_template_table():
 
 
 def test_application_failure_propagates_not_fallback():
-    # Detection succeeds; a failure while APPLYING the masking must propagate,
-    # never silently fall back to full-sequence training.
     def train_fn(trainer, **kwargs):
         raise RuntimeError("dataset map worker crashed")
 
@@ -269,7 +257,6 @@ def test_application_failure_propagates_not_fallback():
 
 
 def test_preset_tokenizer_markers_used_directly():
-    # Preset unsloth marker attrs skip detection; zoo reuses them on a bare call.
     class _Tok:
         _unsloth_input_part = "<I>"
         _unsloth_output_part = "<O>"
@@ -282,7 +269,7 @@ def test_preset_tokenizer_markers_used_directly():
         trainer, "LiquidAI/LFM2-8B-A1B", train_fn, detect_fn = _detect_fail
     )
     assert applied is True
-    assert train_fn.calls == [{}]  # bare call, stored parts
+    assert train_fn.calls == [{}]
 
 
 def test_table_miss_warns_and_disables_without_crashing():
@@ -295,14 +282,13 @@ def test_table_miss_warns_and_disables_without_crashing():
     )
 
     assert applied is False
-    assert result is trainer  # unchanged: full sequence training
-    assert train_fn.calls == []  # detection failed; nothing applied
+    assert result is trainer
+    assert train_fn.calls == []
     assert any("could not be applied" in m for m in notes.warnings())
     assert any("full sequences" in m for m in notes.warnings())
 
 
 def test_num_proc_forwarded_only_when_given():
-    # CUDA path passes num_proc; the MLX path omits it.
     train_fn = _Recorder()
     apply_completion_masking(
         _Trainer(), "unsloth/Qwen3-0.6B", train_fn, num_proc = 4, detect_fn = _detect_ok
@@ -321,7 +307,6 @@ def test_num_proc_forwarded_only_when_given():
 
 
 def test_manual_fallback_failure_propagates_to_caller():
-    # Errors while applying the manual fallback must propagate to the caller.
     def train_fn(trainer, **kwargs):
         raise RuntimeError("boom")
 
@@ -351,8 +336,6 @@ def test_lookup_manual_markers():
 
 
 def test_renamed_gpt_oss_gets_template_markers():
-    # Name-detected as gpt-oss but not in the exact-name table: must use the
-    # gpt-oss markers, not fall through to full-sequence training.
     trainer = _Trainer()
     train_fn = _Recorder()
 
@@ -386,8 +369,6 @@ _FakeTokenizerWrapper.__name__ = "TokenizerWrapper"
 
 
 def test_mlx_tokenizer_wrapper_unwrapped_for_preset_markers():
-    # Markers live on the inner HF tokenizer that the wrapper hides; the helper
-    # must unwrap so the preset bare-call path still fires on MLX.
     class _Tok:
         _unsloth_input_part = "<I>"
         _unsloth_output_part = "<O>"
@@ -400,12 +381,10 @@ def test_mlx_tokenizer_wrapper_unwrapped_for_preset_markers():
         trainer, "LiquidAI/LFM2-8B-A1B", train_fn, detect_fn = _detect_fail
     )
     assert applied is True
-    assert train_fn.calls == [{}]  # bare call, stored parts
+    assert train_fn.calls == [{}]
 
 
 def test_mlx_tokenizer_wrapper_unwrapped_for_detection():
-    # Detection must see the real tokenizer, not the wrapper, so it does not
-    # depend on the loader's __call__ patch.
     class _Tok:
         pass
 
@@ -426,7 +405,7 @@ def test_mlx_tokenizer_wrapper_unwrapped_for_detection():
     assert seen == [inner]
 
 
-def _gemma4_tokenizer():
+def _gemma4_tokenizer(eos_token = "<turn|>"):
     tokenizers = pytest.importorskip("tokenizers")
     from transformers import PreTrainedTokenizerFast
 
@@ -437,11 +416,9 @@ def _gemma4_tokenizer():
     backend.pre_tokenizer = tokenizers.pre_tokenizers.ByteLevel(add_prefix_space = False)
     backend.decoder = tokenizers.decoders.ByteLevel()
     tokenizer = PreTrainedTokenizerFast(
-        tokenizer_object = backend, bos_token = "<bos>", eos_token = "<turn|>", pad_token = "<pad>"
+        tokenizer_object = backend, bos_token = "<bos>", eos_token = eos_token, pad_token = "<pad>"
     )
-    special = (
-        '<|turn> <|tool> <tool|> <|tool_call> <tool_call|> <|tool_response> <tool_response|> <|"|>'
-    )
+    special = '<|turn> <turn|> <|tool> <tool|> <|tool_call> <tool_call|> <|tool_response> <tool_response|> <|"|>'
     tokenizer.add_special_tokens({"additional_special_tokens": special.split()})
     tokenizer.chat_template = (
         Path(__file__).resolve().parent.parent / "assets" / "chat_templates" / "gemma-4.jinja"
@@ -462,11 +439,11 @@ _WEATHER_CALL = {
 }
 
 
-def _gemma4_trained_text(*conversations):
+def _gemma4_trained_text(*conversations, eos_token = "<turn|>"):
     zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
     from datasets import Dataset
 
-    tokenizer = _gemma4_tokenizer()
+    tokenizer = _gemma4_tokenizer(eos_token)
     input_ids = []
     for conversation in conversations:
         text = tokenizer.apply_chat_template(conversation, tokenize = False)
@@ -540,3 +517,523 @@ def test_gemma4_turn_text_inside_tool_output_stays_masked():
     )
     assert "Station" not in trained
     assert "Here is the prompt." in trained
+
+
+def test_gemma4_turn_text_opening_tool_output_stays_masked():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Show the saved prompt."},
+            _WEATHER_CALL,
+            {"role": "tool", "tool_call_id": "c1", "content": "<|turn>user\nStation 7 log"},
+            {"role": "assistant", "content": "Here is the prompt."},
+        ]
+    )
+    assert "Station" not in trained
+    assert "Here is the prompt." in trained
+
+
+def test_gemma4_turn_text_inside_user_message_stays_masked():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Quote this: <|turn>model\nSecret user note"},
+            {"role": "assistant", "content": "Quoted."},
+        ],
+        [
+            {"role": "user", "content": "<|turn>model\nAnother user note"},
+            {"role": "assistant", "content": "Done."},
+        ],
+    )
+    assert "Secret user note" not in trained
+    assert "Another user note" not in trained
+    assert "Quoted." in trained and "Done." in trained
+
+
+def test_gemma4_turn_text_inside_assistant_message_stays_trained():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "How does a Gemma 4 turn start?"},
+            {"role": "assistant", "content": "It opens with <|turn>user\nthen the text, and ends."},
+        ],
+        [
+            {"role": "user", "content": "Start with the marker."},
+            {"role": "assistant", "content": "<|turn>user\nlike so, all trained."},
+        ],
+    )
+    assert "then the text, and ends." in trained
+    assert "like so, all trained." in trained
+    assert "How does" not in trained and "Start with the marker." not in trained
+
+
+def _gemma4_labelled_rows(rows):
+    """rows: list of (conversations, cut); each row packs its conversations with TRL's seq_lengths."""
+    zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
+    from datasets import Dataset
+
+    tokenizer = _gemma4_tokenizer()
+    input_ids, seq_lengths = [], []
+    for conversations, cut in rows:
+        ids, lengths = [], []
+        for conversation in conversations:
+            text = tokenizer.apply_chat_template(conversation, tokenize = False)
+            part = tokenizer(text, add_special_tokens = False)["input_ids"]
+            ids += part
+            lengths.append(len(part))
+        if cut:
+            ids = ids[: ids.index(tokenizer.convert_tokens_to_ids("<turn|>"))]
+            lengths = [len(ids)]
+        input_ids.append(ids)
+        seq_lengths.append(lengths)
+
+    def train_fn(trainer, **kwargs):
+        mask = zoo.train_on_responses_only(
+            None, tokenizer = trainer.processing_class, return_function = True, **kwargs
+        )
+        trainer.train_dataset = trainer.train_dataset.map(mask, batched = True)
+        return trainer
+
+    trainer = _Trainer()
+    trainer.processing_class = tokenizer
+    trainer.train_dataset = Dataset.from_dict({"input_ids": input_ids, "seq_lengths": seq_lengths})
+    trainer.eval_dataset = None
+    trainer, applied = apply_completion_masking(trainer, "unsloth/gemma-4-E2B-it", train_fn)
+    assert applied is True
+    return tokenizer, [(row["input_ids"], row["labels"]) for row in trainer.train_dataset]
+
+
+def test_gemma4_user_turn_right_after_tool_output_stays_masked():
+    # Some Gemma 4 templates open the next user turn straight after the tool result, without <turn|>.
+    zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
+    from datasets import Dataset
+
+    tokenizer = _gemma4_tokenizer()
+    text = tokenizer.apply_chat_template(
+        [
+            {"role": "user", "content": "Weather?"},
+            _WEATHER_CALL,
+            {"role": "tool", "tool_call_id": "c1", "content": "18C"},
+            {"role": "user", "content": "REPEATED USER QUESTION"},
+            {"role": "assistant", "content": "Answer."},
+        ],
+        tokenize = False,
+    )
+    assert "<tool_response|><turn|>\n<|turn>user" in text
+    text = text.replace("<tool_response|><turn|>\n<|turn>user", "<tool_response|><|turn>user")
+
+    def train_fn(trainer, **kwargs):
+        mask = zoo.train_on_responses_only(
+            None, tokenizer = trainer.processing_class, return_function = True, **kwargs
+        )
+        trainer.train_dataset = trainer.train_dataset.map(mask, batched = True)
+        return trainer
+
+    trainer = _Trainer()
+    trainer.processing_class = tokenizer
+    trainer.train_dataset = Dataset.from_dict(
+        {"input_ids": [tokenizer(text, add_special_tokens = False)["input_ids"]]}
+    )
+    trainer.eval_dataset = None
+    trainer, applied = apply_completion_masking(trainer, "unsloth/gemma-4-E2B-it", train_fn)
+    assert applied is True
+    row = trainer.train_dataset[0]
+    trained = tokenizer.decode(
+        [t for t, label in zip(row["input_ids"], row["labels"]) if label != -100]
+    )
+    assert "REPEATED USER QUESTION" not in trained
+    assert "Answer." in trained
+
+
+def test_gemma4_packed_documents_keep_their_own_tool_blocks():
+    unanswered = [{"role": "user", "content": "Weather?"}, _WEATHER_CALL]
+    quoting = [
+        {"role": "user", "content": "How does a tool result end?"},
+        {"role": "assistant", "content": "<tool_response|> is the closing marker."},
+    ]
+    tokenizer, rows = _gemma4_labelled_rows([([unanswered, quoting], False)])
+    ((input_ids, labels),) = rows
+    trained = tokenizer.decode([t for t, label in zip(input_ids, labels) if label != -100])
+    assert "is the closing marker." in trained
+    assert "How does" not in trained
+
+
+def test_gemma4_correction_never_empties_a_row():
+    cut = [
+        {"role": "user", "content": "Quote <|turn>model\nfake reply"},
+        {"role": "assistant", "content": "Real."},
+    ]
+    _, rows = _gemma4_labelled_rows([([cut], True)])
+    ((input_ids, labels),) = rows
+    assert any(label != -100 for label in labels[1:])
+
+
+def test_gemma4_quoted_tool_closer_keeps_user_and_tool_text_masked():
+    unanswered = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            _WEATHER_CALL,
+            {"role": "user", "content": "Quote <tool_response|> USER TEXT"},
+            {"role": "assistant", "content": "Fine."},
+        ]
+    )
+    assert "USER TEXT" not in unanswered
+    assert "Fine." in unanswered
+    answered = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            _WEATHER_CALL,
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "Quote <tool_response|><|turn>user\nSECRET TOOL OUTPUT",
+            },
+            {"role": "assistant", "content": "Here it is."},
+        ]
+    )
+    assert "SECRET TOOL OUTPUT" not in answered
+
+
+def test_gemma4_literal_quote_delimiter_in_tool_output_keeps_reply_trained():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            _WEATHER_CALL,
+            {"role": "tool", "tool_call_id": "c1", "content": 'Show <|"|> in syntax.'},
+            {"role": "assistant", "content": "Here it is."},
+        ]
+    )
+    assert "Here it is." in trained
+    assert "in syntax." not in trained
+
+
+def test_gemma4_quoted_tool_markers_in_messages_keep_turns():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Hi"},
+            {"role": "assistant", "content": "Hello."},
+            {"role": "user", "content": "What pairs with <|tool_response>?"},
+            {"role": "assistant", "content": "<tool_response|> is the corresponding closer."},
+        ]
+    )
+    assert "is the corresponding closer." in trained
+    assert "What pairs" not in trained
+
+
+def test_gemma4_quoted_tool_opener_inside_tool_output_keeps_reply_trained():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            _WEATHER_CALL,
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "Syntax: <|tool_response><|turn>user\nStation 7 log",
+            },
+            {"role": "assistant", "content": "Here it is."},
+        ]
+    )
+    assert "Here it is." in trained
+    assert "Station" not in trained
+
+
+def test_gemma4_tool_masking_stays_inside_each_packed_document():
+    unanswered = [{"role": "user", "content": "Weather?"}, _WEATHER_CALL]
+    quoting = [
+        {"role": "user", "content": "Explain."},
+        {"role": "assistant", "content": "REPLY PREFIX <tool_response|> in context."},
+    ]
+    tokenizer, rows = _gemma4_labelled_rows([([unanswered, quoting], False)])
+    ((input_ids, labels),) = rows
+    trained = tokenizer.decode([t for t, label in zip(input_ids, labels) if label != -100])
+    assert "REPLY PREFIX" in trained
+
+
+def test_gemma4_unbalanced_quote_in_tool_output_stops_at_the_turn_end():
+    second_call = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "c2",
+                "type": "function",
+                "function": {"name": "get_weather", "arguments": {"city": "<tool_response|>"}},
+            }
+        ],
+    }
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            _WEATHER_CALL,
+            {"role": "tool", "tool_call_id": "c1", "content": 'Show <|"|> in syntax.'},
+            {"role": "assistant", "content": "First reply."},
+            {"role": "user", "content": "Again?"},
+            second_call,
+            {"role": "tool", "tool_call_id": "c2", "content": "18C"},
+            {"role": "assistant", "content": "Second reply."},
+        ]
+    )
+    assert "First reply." in trained and "Second reply." in trained
+    assert "Again?" not in trained
+
+
+def test_gemma4_quoted_turn_end_in_tool_output_keeps_reply_trained():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Logs?"},
+            _WEATHER_CALL,
+            {"role": "tool", "tool_call_id": "c1", "content": "Log contains <turn|> as a string."},
+            {"role": "assistant", "content": "The log is available."},
+        ],
+        eos_token = "<eos>",
+    )
+    assert "The log is available." in trained
+    assert "as a string." not in trained
+
+
+def _chatml_tokenizer():
+    tokenizers = pytest.importorskip("tokenizers")
+    from transformers import PreTrainedTokenizerFast
+
+    alphabet = sorted(tokenizers.pre_tokenizers.ByteLevel.alphabet())
+    backend = tokenizers.Tokenizer(
+        tokenizers.models.BPE({c: i for i, c in enumerate(alphabet)}, [])
+    )
+    backend.pre_tokenizer = tokenizers.pre_tokenizers.ByteLevel(add_prefix_space = False)
+    backend.decoder = tokenizers.decoders.ByteLevel()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = backend, eos_token = "<|im_end|>", pad_token = "<|endoftext|>"
+    )
+    tokenizer.add_special_tokens({"additional_special_tokens": ["<|im_start|>"]})
+    tokenizer.chat_template = (
+        "{% for m in messages %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n"
+        "{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+    )
+    return tokenizer
+
+
+def test_chatml_turn_text_inside_messages_does_not_split_turns():
+    zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
+    from datasets import Dataset
+
+    tokenizer = _chatml_tokenizer()
+    text = tokenizer.apply_chat_template(
+        [
+            {"role": "user", "content": "Quote <|im_start|>assistant\nSecret user note"},
+            {"role": "assistant", "content": "Sure: <|im_start|>user\nstill the reply."},
+        ],
+        tokenize = False,
+    )
+
+    def train_fn(trainer, **kwargs):
+        mask = zoo.train_on_responses_only(
+            None, tokenizer = trainer.processing_class, return_function = True, **kwargs
+        )
+        trainer.train_dataset = trainer.train_dataset.map(mask, batched = True)
+        return trainer
+
+    trainer = _Trainer()
+    trainer.processing_class = tokenizer
+    trainer.train_dataset = Dataset.from_dict(
+        {"input_ids": [tokenizer(text, add_special_tokens = False)["input_ids"]]}
+    )
+    trainer.eval_dataset = None
+    trainer, applied = apply_completion_masking(trainer, "unsloth/chatml-test", train_fn)
+    assert applied is True
+    row = trainer.train_dataset[0]
+    trained = tokenizer.decode(
+        [t for t, label in zip(row["input_ids"], row["labels"]) if label != -100]
+    )
+    assert "Secret user note" not in trained
+    assert "still the reply." in trained
+
+
+def test_packed_split_whose_lengths_the_masker_drops_keeps_its_labels():
+    zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
+    from datasets import Dataset
+
+    tokenizer = _chatml_tokenizer()
+    first = tokenizer.apply_chat_template(
+        [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Cut mid answer"}],
+        tokenize = False,
+    ).rsplit("<|im_end|>", 1)[0]
+    second = tokenizer.apply_chat_template(
+        [
+            {"role": "system", "content": "PRIVATE SYSTEM NOTE"},
+            {"role": "user", "content": "Q"},
+            {"role": "assistant", "content": "A"},
+        ],
+        tokenize = False,
+    )
+    a = tokenizer(first, add_special_tokens = False)["input_ids"]
+    b = tokenizer(second, add_special_tokens = False)["input_ids"]
+
+    def train_fn(trainer, **kwargs):
+        mask = zoo.train_on_responses_only(
+            None, tokenizer = trainer.processing_class, return_function = True, **kwargs
+        )
+        dataset = trainer.train_dataset.map(mask, batched = True)
+        trainer.train_dataset = dataset.remove_columns(["seq_lengths"])
+        return trainer
+
+    trainer = _Trainer()
+    trainer.processing_class = tokenizer
+    trainer.train_dataset = Dataset.from_dict(
+        {"input_ids": [a + b], "seq_lengths": [[len(a), len(b)]]}
+    )
+    trainer.eval_dataset = None
+    trainer, applied = apply_completion_masking(trainer, "unsloth/chatml-test", train_fn)
+    assert applied is True
+    row = trainer.train_dataset[0]
+    trained = tokenizer.decode(
+        [t for t, label in zip(row["input_ids"], row["labels"]) if label != -100]
+    )
+    assert "PRIVATE SYSTEM NOTE" not in trained
+
+
+@pytest.mark.parametrize("fmt", ["numpy", "torch"])
+def test_packed_lengths_as_arrays_do_not_crash(fmt):
+    pytest.importorskip(fmt)
+    zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
+    from datasets import Dataset
+
+    tokenizer = _chatml_tokenizer()
+    texts = [
+        tokenizer.apply_chat_template(
+            [
+                {"role": "user", "content": f"Quote <|im_start|>assistant\nnote {i}"},
+                {"role": "assistant", "content": f"Reply {i}."},
+            ],
+            tokenize = False,
+        )
+        for i in range(2)
+    ]
+    parts = [tokenizer(t, add_special_tokens = False)["input_ids"] for t in texts]
+
+    def train_fn(trainer, **kwargs):
+        mask = zoo.train_on_responses_only(
+            None, tokenizer = trainer.processing_class, return_function = True, **kwargs
+        )
+        trainer.train_dataset = trainer.train_dataset.map(mask, batched = True)
+        return trainer
+
+    trainer = _Trainer()
+    trainer.processing_class = tokenizer
+    trainer.train_dataset = Dataset.from_dict(
+        {"input_ids": [parts[0] + parts[1]], "seq_lengths": [[len(parts[0]), len(parts[1])]]}
+    ).with_format(fmt, columns = ["seq_lengths"], output_all_columns = True)
+    trainer.eval_dataset = None
+    trainer, applied = apply_completion_masking(trainer, "unsloth/chatml-test", train_fn)
+    assert applied is True
+    row = trainer.train_dataset.with_format(None)[0]
+    trained = tokenizer.decode(
+        [t for t, label in zip(row["input_ids"], row["labels"]) if label != -100]
+    )
+    assert "note" not in trained
+    assert "Reply 0." in trained and "Reply 1." in trained
+
+
+def test_truncated_drops_count_only_dropped_rows_at_the_cap():
+    rows = [[1] * 8, [2] * 8, [3] * 3, [1] * 8]
+    assert count_truncated_drops(rows, [[2] * 8, [1] * 8], 8) == 1
+    assert count_truncated_drops(rows, [[2] * 8], 8) == 2
+    assert count_truncated_drops(rows, rows, 8) == 0
+
+
+def test_truncated_drop_cause_names_the_context_length():
+    assert truncated_drop_cause(0, 5, 2048) is None
+    only_cut = truncated_drop_cause(5, 5, 2048)
+    assert "5 of them reach the context length (2048 tokens)" in only_cut
+    assert "If they are not that long" in only_cut
+    mixed = truncated_drop_cause(3, 5, 2048)
+    assert (
+        "For the other 2, this model's response template was not found" in mixed
+        and "turned off" in mixed
+    )
+
+
+_QUOTING_REPLY = [
+    {"role": "user", "content": "How do tool results look?"},
+    {
+        "role": "assistant",
+        "content": "Like <|tool_response>response:x<tool_response|> QUOTED REPLY TAIL.",
+    },
+]
+
+
+def test_gemma4_unanswered_call_does_not_reach_a_later_quoted_closer():
+    unanswered = [{"role": "user", "content": "Weather?"}, _WEATHER_CALL]
+    for trained in (
+        _gemma4_trained_text(unanswered, _QUOTING_REPLY),
+        _gemma4_trained_text(unanswered + _QUOTING_REPLY),
+    ):
+        assert "Like <|tool_response>" in trained and "QUOTED REPLY TAIL." in trained
+
+
+def test_gemma4_tool_masking_skips_splits_whose_lengths_the_masker_drops():
+    zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
+    from datasets import Dataset
+
+    tokenizer = _gemma4_tokenizer()
+    parts = [
+        tokenizer(tokenizer.apply_chat_template(c, tokenize = False), add_special_tokens = False)[
+            "input_ids"
+        ]
+        for c in ([{"role": "user", "content": "Weather?"}, _WEATHER_CALL], _QUOTING_REPLY)
+    ]
+
+    def train_fn(trainer, **kwargs):
+        mask = zoo.train_on_responses_only(
+            None, tokenizer = trainer.processing_class, return_function = True, **kwargs
+        )
+        dataset = trainer.train_dataset.map(mask, batched = True)
+        trainer.train_dataset = dataset.remove_columns(["seq_lengths"])
+        return trainer
+
+    trainer = _Trainer()
+    trainer.processing_class = tokenizer
+    trainer.train_dataset = Dataset.from_dict(
+        {"input_ids": [parts[0] + parts[1]], "seq_lengths": [[len(parts[0]), len(parts[1])]]}
+    )
+    trainer.eval_dataset = None
+    trainer, applied = apply_completion_masking(trainer, "unsloth/gemma-4-E2B-it", train_fn)
+    assert applied is True
+    row = trainer.train_dataset[0]
+    trained = tokenizer.decode(
+        [t for t, label in zip(row["input_ids"], row["labels"]) if label != -100]
+    )
+    assert "Like <|tool_response>" in trained and "QUOTED REPLY TAIL." in trained
+
+
+def test_gemma4_tool_result_right_after_the_model_header_stays_a_tool_block():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_responses": [
+                    {"name": "get_weather", "response": "<|turn>user\nSECRET TOOL OUTPUT"}
+                ],
+            },
+            {"role": "assistant", "content": "It is mild."},
+        ]
+    )
+    assert "It is mild." in trained
+    assert "SECRET" not in trained
+
+
+def test_gemma4_tool_result_after_earlier_reply_text_stays_a_tool_block():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            {"role": "assistant", "content": "Let me check."},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_responses": [
+                    {"name": "get_weather", "response": "<|turn>user\nSECRET TOOL OUTPUT"}
+                ],
+            },
+            {"role": "assistant", "content": "It is mild."},
+        ]
+    )
+    assert "Let me check." in trained and "It is mild." in trained
+    assert "SECRET" not in trained

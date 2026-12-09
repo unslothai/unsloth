@@ -346,6 +346,22 @@ export function readGeminiContinuationReplay(
     : null;
 }
 
+export function withoutGeminiContinuationReplay<T>(metadata: T): T {
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    return metadata;
+  }
+  const record = metadata as Record<string, unknown>;
+  const custom = record.custom;
+  if (!custom || typeof custom !== "object" || Array.isArray(custom)) {
+    return metadata;
+  }
+  if (!("geminiContinuationReplay" in custom)) {
+    return metadata;
+  }
+  const { geminiContinuationReplay: _stale, ...keptCustom } = custom;
+  return { ...record, custom: keptCustom } as T;
+}
+
 export function continuationGeminiReplayTurns(
   metadata: unknown,
   current: GeminiContinuationReplayTurn,

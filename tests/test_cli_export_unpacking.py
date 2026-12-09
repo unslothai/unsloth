@@ -51,6 +51,9 @@ class _FakeExportBackend:
 
 def _install_fake_studio_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     """Inject a fake studio.backend.core.export into sys.modules so the CLI's lazy import binds to it; parent packages stubbed to skip the structlog-dependent tree."""
+    # The CLI puts studio/backend on sys.path, whose tests/ package then shadows the repo's for any
+    # process spawned later in this worker (`No module named 'tests.<file>'`): restore it afterwards.
+    monkeypatch.setattr(sys, "path", list(sys.path))
     # Load the real CLI first: the stubs below shadow studio.backend.utils, which it imports.
     importlib.import_module("unsloth_cli.commands.export")
 
@@ -86,6 +89,33 @@ def cli_app(monkeypatch: pytest.MonkeyPatch) -> typer.Typer:
 @pytest.fixture
 def runner() -> CliRunner:
     return CliRunner()
+
+
+def test_an_export_run_leaves_sys_path_as_it_found_it(runner: CliRunner, tmp_path: Path) -> None:
+    """The run puts studio/backend first on sys.path, and studio/backend/tests is a package: left
+    there, every later `spawn` child in the worker resolves `tests.<file>` to it and dies. First in
+    the file, so the tests below cannot have leaked the path before it looks."""
+    before = list(sys.path)
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    backend_dir = str(Path(__file__).resolve().parents[1] / "studio" / "backend")
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        _install_fake_studio_backend(monkeypatch)
+        # Another collected module may already have put it there, and the CLI skips a path it finds.
+        # In place, on the copy the helper above swapped in: only that helper's restore may undo it.
+        sys.path[:] = [p for p in sys.path if p != backend_dir]
+        clean = list(sys.path)
+        from unsloth_cli.commands import export as export_cmd
+
+        app = typer.Typer()
+        app.command("export")(export_cmd.export)
+        app.command("noop")(lambda: None)
+        result = runner.invoke(
+            app, ["export", str(ckpt), str(tmp_path / "out"), "--format", "lora"]
+        )
+        assert result.exit_code == 0, result.output
+        assert backend_dir in sys.path and backend_dir not in clean
+    assert sys.path == before
 
 
 @pytest.mark.parametrize(
@@ -182,3 +212,48 @@ def test_cli_export_forwards_hf_token_to_checkpoint_load(
 
     assert result.exit_code == 0, f"CLI error:\n{result.output}"
     assert _FakeExportBackend.last_load.get("hf_token") == "hf_cli_token"
+
+
+@pytest.mark.parametrize("format_flag", ["merged-16bit", "merged-4bit", "gguf", "lora"])
+@pytest.mark.parametrize("destination", ["result", "./result", "nested/result", "../sibling"])
+def test_relative_destination_is_resolved_from_the_working_directory(
+    cli_app: typer.Typer,
+    runner: CliRunner,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    format_flag: str,
+    destination: str,
+) -> None:
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+
+    result = runner.invoke(cli_app, ["export", str(ckpt), destination, "--format", format_flag])
+
+    assert result.exit_code == 0, result.output
+    expected = (project / destination).resolve()
+    assert _FakeExportBackend.last_call["kwargs"]["save_directory"] == str(expected)
+
+
+def test_absolute_and_home_destinations_still_resolve(
+    cli_app: typer.Typer, runner: CliRunner, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ckpt = tmp_path / "ckpt"
+    ckpt.mkdir()
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(tmp_path)
+
+    runner.invoke(cli_app, ["export", str(ckpt), str(tmp_path / "abs")])
+    assert _FakeExportBackend.last_call["kwargs"]["save_directory"] == str(
+        (tmp_path / "abs").resolve()
+    )
+
+    runner.invoke(cli_app, ["export", str(ckpt), "~/models/out"])
+    assert _FakeExportBackend.last_call["kwargs"]["save_directory"] == str(
+        (home / "models" / "out").resolve()
+    )

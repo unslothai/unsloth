@@ -7,11 +7,20 @@ The folder is only ever pointed at: the managed workspace stays where it was, a 
 removes that and nothing else, and a folder that moved or was replaced is never followed.
 """
 
+import asyncio
 import os
+import base64
+import hashlib
+import hmac
+import json
 import platform
 import shutil
+import sqlite3
 import stat
+import subprocess
+import sys
 import uuid
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -78,6 +87,407 @@ def _identity(path):
     return (st.st_dev, st.st_ino)
 
 
+def test_create_with_working_folder_saves_identity_and_survives_reload(env):
+    project = {"id": "p2", "name": "Existing repo", "createdAt": 1, "updatedAt": 1}
+    saved = studio_db.upsert_chat_project(
+        project, working_folder = (str(env.repo), _identity(env.repo))
+    )
+    assert saved["workingFolder"] == str(env.repo)
+    assert studio_db.available_project_working_folder(studio_db.get_chat_project("p2")) == str(
+        env.repo
+    )
+    assert env.tools._get_workdir("project-p2") == str(env.repo)
+    assert (env.repo / "main.py").read_text() == "print('hi')\n"
+    studio_db.delete_chat_project("p2")
+    assert (env.repo / "main.py").is_file()
+
+
+def test_apfs_working_folder_survives_remount_and_rejects_another_volume(env, monkeypatch):
+    path = str(env.repo)
+    device, inode = _identity(path)
+    current_device = device
+    volume_uuid = "first-volume"
+
+    def apfs_identity(folder, device_inode):
+        assert folder == path
+        assert device_inode == (current_device, inode)
+        return f"apfs:{volume_uuid}:{inode}:creation-time"
+
+    monkeypatch.setattr(
+        studio_db, "project_working_folder_stable_identity", apfs_identity, raising = False
+    )
+    saved = studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+    assert saved["workingFolderIdentity"] == f"{device}:{inode}"
+
+    lstat = os.lstat
+
+    def remounted_lstat(folder, *args, **kwargs):
+        info = lstat(folder, *args, **kwargs)
+        if os.fspath(folder) != path:
+            return info
+        return SimpleNamespace(st_mode = info.st_mode, st_dev = current_device, st_ino = info.st_ino)
+
+    monkeypatch.setattr(os, "lstat", remounted_lstat)
+    current_device += 1
+    reloaded = studio_db.get_chat_project(env.project["id"])
+    assert studio_db.available_project_working_folder(reloaded) == path
+    assert reloaded["workingFolderStableIdentity"] == f"apfs:first-volume:{inode}:creation-time"
+
+    volume_uuid = "second-volume"
+    assert studio_db.project_working_folder_status(reloaded) == "replaced"
+    assert studio_db.available_project_working_folder(reloaded) is None
+
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE chat_projects SET working_folder_identity = ? WHERE id = ?",
+            (f"{current_device}:{inode}", env.project["id"]),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    reselected_on_older_build = studio_db.get_chat_project(env.project["id"])
+    assert reselected_on_older_build["workingFolderStableIdentity"] is None
+    assert studio_db.available_project_working_folder(reselected_on_older_build) == path
+
+
+@pytest.mark.skipif(not hasattr(os, "fstatvfs"), reason = "needs POSIX statvfs")
+def test_linux_working_folder_survives_a_new_device_number(env, monkeypatch):
+    from utils.paths import project_folder_identity
+
+    path = str(env.repo)
+    device, inode = _identity(path)
+    shift = 0
+    fsid = 0xABC
+    lstat, fstat = os.lstat, os.fstat
+
+    def moved(info):
+        if info.st_ino != inode:
+            return info
+        return SimpleNamespace(st_mode = info.st_mode, st_dev = device + shift, st_ino = inode)
+
+    monkeypatch.setattr(project_folder_identity.sys, "platform", "linux")
+    monkeypatch.setattr(os, "lstat", lambda *a, **k: moved(lstat(*a, **k)))
+    monkeypatch.setattr(os, "fstat", lambda *a, **k: moved(fstat(*a, **k)))
+    monkeypatch.setattr(os, "fstatvfs", lambda fd: SimpleNamespace(f_fsid = fsid))
+    studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+
+    shift = 1
+    reloaded = studio_db.get_chat_project(env.project["id"])
+    assert studio_db.project_working_folder_status(reloaded) == "ok"
+    assert studio_db.available_project_working_folder(reloaded) == path
+
+    fsid = 0xDEF
+    assert studio_db.project_working_folder_status(reloaded) == "replaced"
+    assert studio_db.available_project_working_folder(reloaded) is None
+
+    fsid, shift = 0, 0
+    studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+    shift = 1
+    without_fsid = studio_db.get_chat_project(env.project["id"])
+    assert without_fsid["workingFolderStableIdentity"] is None
+    assert studio_db.project_working_folder_status(without_fsid) == "replaced"
+
+
+def test_stable_identity_reads_the_real_filesystem(tmp_path):
+    from utils.paths.project_folder_identity import project_working_folder_stable_identity
+
+    st = os.stat(tmp_path)
+    got = project_working_folder_stable_identity(str(tmp_path), (st.st_dev, st.st_ino))
+    if sys.platform == "darwin":
+        assert got is not None and got.startswith("apfs:") and f":{st.st_ino}:" in got
+    elif sys.platform.startswith("linux") and os.statvfs(tmp_path).f_fsid:
+        assert got == f"fsid:{os.statvfs(tmp_path).f_fsid:x}:{st.st_ino}"
+    else:
+        assert got is None
+    assert project_working_folder_stable_identity(str(tmp_path), (st.st_dev, st.st_ino + 1)) is None
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("hdiutil") is None, reason = "needs macOS hdiutil"
+)
+def test_real_apfs_remount_keeps_the_folder_and_another_volume_is_rejected(env, tmp_path):
+    def hdiutil(*args):
+        subprocess.run(["hdiutil", *map(str, args)], check = True, capture_output = True)
+
+    mount, other = tmp_path.resolve() / "vol", tmp_path.resolve() / "other"
+    mount.mkdir()
+    images = [tmp_path / "first.dmg", tmp_path / "second.dmg"]
+    for image in images:
+        hdiutil("create", "-size", "16m", "-fs", "APFS", "-volname", image.stem, image)
+    hdiutil("attach", "-nobrowse", "-mountpoint", mount, images[0])
+    try:
+        folder = mount / "repo"
+        folder.mkdir()
+        st = os.stat(folder)
+        studio_db.set_chat_project_working_folder(
+            env.project["id"], str(folder), (st.st_dev, st.st_ino)
+        )
+        hdiutil("detach", "-force", mount)
+        hdiutil("attach", "-nobrowse", "-mountpoint", mount, images[1])
+        folder.mkdir()
+        project = studio_db.get_chat_project(env.project["id"])
+        assert studio_db.project_working_folder_status(project) == "replaced"
+        # Keep the second volume attached elsewhere so the first gets a new device number.
+        hdiutil("detach", "-force", mount)
+        other.mkdir()
+        hdiutil("attach", "-nobrowse", "-mountpoint", other, images[1])
+        hdiutil("attach", "-nobrowse", "-mountpoint", mount, images[0])
+        if os.stat(folder).st_dev == st.st_dev:
+            pytest.skip("the remount kept the device number")
+        assert studio_db.project_working_folder_status(project) == "ok"
+        assert studio_db.available_project_working_folder(project) == str(folder)
+    finally:
+        for mounted in (mount, other):
+            subprocess.run(["hdiutil", "detach", "-force", str(mounted)], capture_output = True)
+
+
+def _save_legacy_folder(project_id, path, identity):
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE chat_projects SET working_folder = ?, working_folder_identity = ?, "
+            "working_folder_stable_identity = NULL WHERE id = ?",
+            (path, identity, project_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_a_folder_picked_by_an_older_build_gains_the_stable_identity(env, monkeypatch):
+    path = str(env.repo)
+    device, inode = _identity(path)
+    monkeypatch.setattr(
+        studio_db,
+        "project_working_folder_stable_identity",
+        lambda folder, device_inode: f"stable:{device_inode[1]}",
+    )
+
+    _save_legacy_folder(env.project["id"], path, f"{device}:{inode + 1}")
+    mismatched = studio_db.get_chat_project(env.project["id"])
+    assert studio_db.project_working_folder_status(mismatched) == "replaced"
+    assert studio_db.get_chat_project(env.project["id"])["workingFolderStableIdentity"] is None
+
+    _save_legacy_folder(env.project["id"], path, f"{device}:{inode}")
+    legacy = studio_db.get_chat_project(env.project["id"])
+    assert legacy["workingFolderStableIdentity"] is None
+    assert studio_db.project_working_folder_status(legacy) == "ok"
+    upgraded = studio_db.get_chat_project(env.project["id"])
+    assert upgraded["workingFolderStableIdentity"] == f"stable:{inode}"
+
+    lstat = os.lstat
+
+    def rebooted_lstat(folder, *args, **kwargs):
+        info = lstat(folder, *args, **kwargs)
+        if os.fspath(folder) != path:
+            return info
+        return SimpleNamespace(st_mode = info.st_mode, st_dev = device + 1, st_ino = info.st_ino)
+
+    monkeypatch.setattr(os, "lstat", rebooted_lstat)
+    assert studio_db.project_working_folder_status(legacy) == "replaced"
+    assert studio_db.available_project_working_folder(upgraded) == path
+
+
+def test_failed_stable_probe_falls_back_to_the_device_check(env, monkeypatch):
+    path = str(env.repo)
+    device, inode = _identity(path)
+    probe = {"value": "fsid:abc:1"}
+    monkeypatch.setattr(
+        studio_db, "project_working_folder_stable_identity", lambda *_: probe["value"]
+    )
+    studio_db.set_chat_project_working_folder(env.project["id"], path, (device, inode))
+    saved = studio_db.get_chat_project(env.project["id"])
+    assert saved["workingFolderStableIdentity"] == "fsid:abc:1"
+
+    probe["value"] = None
+    assert studio_db.project_working_folder_status(saved) == "ok"
+    moved = {**saved, "workingFolderIdentity": f"{device + 1}:{inode}"}
+    assert studio_db.project_working_folder_status(moved) == "replaced"
+
+
+def test_create_cannot_change_an_existing_projects_folder(env):
+    with pytest.raises(studio_db.ProjectWorkingFolderConflictError):
+        studio_db.upsert_chat_project(
+            {**env.project, "name": "Unexpected rename"},
+            working_folder = (str(env.repo), _identity(env.repo)),
+        )
+    saved = studio_db.get_chat_project("p1")
+    assert saved["workingFolder"] is None
+    assert saved["name"] == "Repo"
+
+
+def test_failed_folder_save_rolls_back_project_creation(env):
+    conn = studio_db.get_connection()
+    try:
+        conn.execute("""CREATE TRIGGER reject_workspace BEFORE UPDATE OF working_folder
+            ON chat_projects BEGIN SELECT RAISE(ABORT, 'workspace unavailable'); END""")
+        conn.commit()
+    finally:
+        conn.close()
+    with pytest.raises(sqlite3.IntegrityError, match = "workspace unavailable"):
+        studio_db.upsert_chat_project(
+            {"id": "p2", "name": "Repo", "createdAt": 1, "updatedAt": 1},
+            working_folder = (str(env.repo), _identity(env.repo)),
+        )
+    assert studio_db.get_chat_project("p2") is None
+
+
+def test_create_route_requires_a_verified_lease(env, monkeypatch):
+    from routes import chat_history
+    from utils import native_path_leases
+
+    seen = []
+
+    def verify(lease, **checks):
+        seen.append((lease, checks))
+        return _grant(env.repo)
+
+    monkeypatch.setattr(native_path_leases, "verify_native_path_lease", verify)
+    body = chat_history.ChatProjectCreate(
+        id = "p2", name = "Repo", createdAt = 1, updatedAt = 1, nativePathLease = "picked-folder"
+    )
+    saved = chat_history.save_project(body, current_subject = "u")
+    assert saved.workingFolder == str(env.repo)
+    assert seen[0][0] == "picked-folder"
+    assert seen[0][1]["expected_path_type"] == "directory"
+    assert seen[0][1]["operation"] == "link-documents"
+
+
+def test_create_route_rejects_invalid_folder_before_creating_project(env, monkeypatch):
+    from routes import chat_history
+
+    def refuse(lease):
+        raise HTTPException(status_code = 400, detail = "Folder selection expired")
+
+    monkeypatch.setattr(chat_history, "_resolve_project_working_folder", refuse)
+    body = chat_history.ChatProjectCreate(
+        id = "p2", name = "Repo", createdAt = 1, updatedAt = 1, nativePathLease = "expired"
+    )
+    with pytest.raises(HTTPException) as caught:
+        chat_history.save_project(body, current_subject = "u")
+    assert caught.value.status_code == 400
+    assert studio_db.get_chat_project("p2") is None
+
+
+def test_create_failure_after_spending_the_grant_is_an_http_error(env, monkeypatch):
+    from routes import chat_history
+
+    monkeypatch.setattr(
+        chat_history,
+        "_resolve_project_working_folder",
+        lambda lease: (str(env.repo), _identity(env.repo)),
+    )
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(chat_history, "upsert_chat_project", locked)
+    body = chat_history.ChatProjectCreate(
+        id = "p2", name = "Repo", createdAt = 1, updatedAt = 1, nativePathLease = "picked"
+    )
+    with pytest.raises(HTTPException) as caught:
+        chat_history.save_project(body, current_subject = "u")
+    assert caught.value.status_code == 500
+    plain = chat_history.ChatProjectCreate(id = "p3", name = "Repo", createdAt = 1, updatedAt = 1)
+    with pytest.raises(sqlite3.OperationalError):
+        chat_history.save_project(plain, current_subject = "u")
+
+
+def test_resolution_failure_after_spending_the_grant_is_an_http_error(env, monkeypatch):
+    from routes import chat_history
+
+    def vanished(lease):
+        raise FileNotFoundError("the folder was removed after its grant was verified")
+
+    monkeypatch.setattr(chat_history, "_resolve_project_working_folder", vanished)
+    body = chat_history.ChatProjectCreate(
+        id = "p2", name = "Repo", createdAt = 1, updatedAt = 1, nativePathLease = "picked"
+    )
+    with pytest.raises(HTTPException) as caught:
+        chat_history.save_project(body, current_subject = "u")
+    assert caught.value.status_code == 500
+    assert studio_db.get_chat_project("p2") is None
+
+
+def test_create_with_local_folder_requires_owner(env, monkeypatch):
+    from routes import chat_history
+
+    monkeypatch.setattr(chat_history, "is_owner_context", lambda: False)
+    body = chat_history.ChatProjectCreate(
+        id = "p2", name = "Repo", createdAt = 1, updatedAt = 1, nativePathLease = "picked"
+    )
+    with pytest.raises(HTTPException) as caught:
+        chat_history.save_project(body, current_subject = "managed-account")
+    assert caught.value.status_code == 403
+    assert studio_db.get_chat_project("p2") is None
+
+
+def test_http_create_consumes_real_signed_grant_and_tools_write_to_selected_folder(
+    env, monkeypatch
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes import chat_history
+    from utils import native_path_leases as leases
+
+    secret = b"workspace-test-key-material-32!!!"
+
+    def b64(value):
+        return base64.urlsafe_b64encode(value).decode().rstrip("=")
+
+    monkeypatch.setenv(leases.LEASE_SECRET_ENV, b64(secret))
+    monkeypatch.setattr(leases, "_CACHED_LEASE_SECRET", None)
+    monkeypatch.setattr(leases, "_USED_NONCES", {})
+    now = int(time.time() * 1000)
+    device, inode = _identity(env.repo)
+    payload = {
+        "version": 1,
+        "operation": "link-documents",
+        "canonical_path": str(env.repo),
+        "path_kind": "document-folder",
+        "path_type": "directory",
+        "source_kind": "dialog",
+        "token_id_hash": hashlib.sha256(b"test-picker").hexdigest(),
+        "issued_at_ms": now,
+        "expires_at_ms": now + 120_000,
+        "nonce": os.urandom(16).hex(),
+        "display_label": "repo",
+        "size_bytes": None,
+        "modified_ms": None,
+        "device_id": format(device, "x"),
+        "file_id": format(inode, "x"),
+    }
+    encoded = b64(json.dumps(payload).encode())
+    lease = encoded + "." + b64(hmac.new(secret, encoded.encode(), hashlib.sha256).digest())
+    app = FastAPI()
+    app.include_router(chat_history.router, prefix = "/api/chat")
+    app.dependency_overrides[chat_history.get_current_subject] = lambda: "owner-test"
+    body = {"id": "p2", "name": "Repo", "createdAt": 1, "updatedAt": 1, "nativePathLease": lease}
+    with TestClient(app) as client:
+        response = client.post("/api/chat/projects", json = body)
+        assert response.status_code == 200, response.text
+        assert response.json()["workingFolder"] == str(env.repo)
+        assert "nativePathLease" not in response.json()
+        assert client.post("/api/chat/projects", json = {**body, "id": "p3"}).status_code == 400
+        assert studio_db.get_chat_project("p3") is None
+        assert (
+            client.post(
+                "/api/chat/projects",
+                json = {**body, "id": "p4", "nativePathLease": "forged.signature"},
+            ).status_code
+            == 400
+        )
+        assert studio_db.get_chat_project("p4") is None
+    result = env.tools._python_exec(
+        "from pathlib import Path\nPath('written.txt').write_text('saved')\nprint('done')",
+        session_id = "project-p2",
+    )
+    assert "done" in result, result
+    assert (env.repo / "written.txt").read_text() == "saved"
+    assert not (Path(response.json()["sandboxPath"]) / "written.txt").exists()
+
+
 def _use_repo(env):
     return studio_db.set_chat_project_working_folder("p1", str(env.repo), _identity(env.repo))
 
@@ -95,6 +505,161 @@ def test_tools_run_in_the_users_folder_and_back(env):
     cleared = studio_db.set_chat_project_working_folder("p1", None)
     assert cleared["workingFolder"] is None
     assert env.tools._get_workdir("project-p1") == managed
+
+
+@pytest.mark.parametrize("missing", ["workspace", "sandbox"])
+def test_linked_folder_remains_usable_when_managed_storage_is_offline(env, tmp_path, missing):
+    from core.inference import gallery_projects
+    from routes import chat_history
+
+    _use_repo(env)
+    # Resolve once before disconnecting storage to exercise an existing tool session too.
+    assert env.tools._get_workdir("project-p1") == str(env.repo)
+    root = Path(env.project["rootPath"])
+    absent = root if missing == "workspace" else root / "sandbox"
+    absent.rename(tmp_path / "offline-storage")
+
+    opened = chat_history.get_project("p1", current_subject = "u")
+    assert opened.rootPath == str(root)
+    assert opened.workingFolder == str(env.repo)
+    assert env.tools._get_workdir("project-p1") == str(env.repo)
+    assert gallery_projects._sandbox_dir("p1") == str(env.repo)
+    assert (env.repo / "main.py").read_text() == "print('hi')\n"
+    assert not absent.exists()
+
+
+def test_replaced_linked_folder_does_not_bypass_offline_workspace_check(env, tmp_path):
+    from core.inference import gallery_projects
+    from routes import chat_history
+
+    _use_repo(env)
+    root = Path(env.project["rootPath"])
+    root.rename(tmp_path / "offline-storage")
+    env.repo.rename(env.repo.with_name("repo-moved"))
+    env.repo.mkdir()
+
+    with pytest.raises(HTTPException) as exc:
+        chat_history.get_project("p1", current_subject = "u")
+    assert exc.value.status_code == 503
+    with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+        env.tools._get_workdir("project-p1")
+    with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+        gallery_projects._sandbox_dir("p1")
+    assert not root.exists()
+    assert list(env.repo.iterdir()) == []
+
+
+@pytest.mark.parametrize("cached", [False, True])
+@pytest.mark.parametrize("missing", ["workspace", "sandbox"])
+def test_offline_project_tools_do_not_create_a_fallback_workspace(env, tmp_path, cached, missing):
+    if cached:
+        assert env.tools._get_workdir("project-p1") == env.project["sandboxPath"]
+    root = Path(env.project["rootPath"])
+    absent = root if missing == "workspace" else root / "sandbox"
+    offline = tmp_path / "offline-storage"
+    absent.rename(offline)
+
+    with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+        env.tools._get_workdir("project-p1")
+    with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+        env.tools.resolve_sandbox_workdir("project-p1")
+    for execute, code in (
+        (env.tools._python_exec, "print(1)"),
+        (env.tools._bash_exec, "echo test"),
+    ):
+        result = execute(code, session_id = "project-p1")
+        assert result.startswith("Execution error:"), result
+        assert str(absent) in result
+        assert "Reconnect" in result and "restore" in result
+    assert not (Path(env.tools.sandbox_root()) / "project-p1").exists()
+    assert not absent.exists()
+
+    offline.rename(absent)
+    assert env.tools._get_workdir("project-p1") == env.project["sandboxPath"]
+
+
+@pytest.mark.parametrize("missing", ["workspace", "sandbox", "linked"])
+def test_selected_project_folder_disappearing_is_not_recreated(env, monkeypatch, missing):
+    if missing == "linked":
+        _use_repo(env)
+        absent = env.repo
+    else:
+        root = Path(env.project["rootPath"])
+        absent = root if missing == "workspace" else root / "sandbox"
+    (absent / "keep.txt").write_text("original files")
+    offline = absent.with_name(absent.name + "-offline")
+    resolve = env.tools._project_workdir_for
+
+    def disconnect_after_resolving(session_id):
+        workdir = resolve(session_id)
+        absent.rename(offline)
+        return workdir
+
+    monkeypatch.setattr(env.tools, "_project_workdir_for", disconnect_after_resolving)
+
+    with pytest.raises(studio_db.ProjectWorkspaceUnavailableError):
+        env.tools._get_workdir("project-p1")
+    assert not absent.exists()
+    assert (offline / "keep.txt").read_text() == "original files"
+    assert not (Path(env.tools.sandbox_root()) / "project-p1").exists()
+
+
+@pytest.mark.parametrize("managed_available", [False, True])
+def test_linked_folder_disappearing_during_resolution_checks_managed_fallback(
+    env, monkeypatch, managed_available
+):
+    _use_repo(env)
+    root = Path(env.project["rootPath"])
+    if not managed_available:
+        root.rename(root.with_name(root.name + "-offline"))
+    available = studio_db.available_project_working_folder
+    calls = 0
+
+    def disconnect_after_first_check(project):
+        nonlocal calls
+        folder = available(project)
+        calls += 1
+        if calls == 1:
+            assert folder == str(env.repo)
+            env.repo.rename(env.repo.with_name("repo-offline"))
+        return folder
+
+    monkeypatch.setattr(studio_db, "available_project_working_folder", disconnect_after_first_check)
+
+    if managed_available:
+        assert env.tools._get_workdir("project-p1") == env.project["sandboxPath"]
+    else:
+        with pytest.raises(studio_db.ProjectWorkspaceUnavailableError) as caught:
+            env.tools._get_workdir("project-p1")
+        assert caught.value.path == os.path.realpath(root)
+        assert not root.exists()
+    assert calls >= 2
+    assert not env.repo.exists()
+    assert (env.repo.with_name("repo-offline") / "main.py").is_file()
+
+
+def test_offline_project_does_not_interrupt_unrelated_chat_cleanup(env, tmp_path, monkeypatch):
+    from routes import chat_history
+
+    # A chat may have the same id as a project's tool session but owns a separate sandbox.
+    monkeypatch.setattr(studio_db, "get_chat_thread", lambda tid: {"id": tid})
+    sessions = ("project-p1", "unrelated-chat")
+    workdirs = [Path(env.tools._get_workdir(session)) for session in sessions]
+    for workdir in workdirs:
+        (workdir / "chat.txt").write_text("chat files")
+    root = Path(env.project["rootPath"])
+    (root / "sandbox" / "keep.txt").write_text("project files")
+    offline = tmp_path / "offline-storage"
+    root.rename(offline)
+    monkeypatch.setattr(studio_db, "get_chat_thread", lambda tid: None)
+    monkeypatch.setattr(chat_history, "get_chat_thread", lambda tid: None)
+
+    removed, kept = asyncio.run(chat_history._remove_sandboxes(sessions, delete_files = True))
+
+    assert (removed, kept) == (2, [])
+    assert all(not workdir.exists() for workdir in workdirs)
+    assert not root.exists()
+    assert (offline / "sandbox" / "keep.txt").read_text() == "project files"
 
 
 def test_setting_and_clearing_are_idempotent(env):
@@ -161,6 +726,307 @@ def test_tools_in_the_users_folder_skip_the_isolation_scan(env, monkeypatch):
         "python", {"code": "import os; print(os.getcwd())"}, session_id = "project-p1"
     )
     assert os.path.realpath(env.repo) in ran
+
+
+def _keep_sandbox(env, on = True):
+    from routes import chat_history
+    patch = chat_history.ChatProjectPatch(sandboxWorkingFolder = on)
+    return chat_history.patch_project("p1", patch, current_subject = "u")
+
+
+@pytest.mark.parametrize("kind", ["terminal", "python"])
+@pytest.mark.parametrize("isolated", [False, True], ids = ["default", "os-sandbox"])
+def test_tool_temps_stay_outside_the_chosen_git_repo(env, kind, isolated):
+    from core.inference import os_sandbox
+
+    if kind == "terminal" and sys.platform == "win32":
+        pytest.skip("the Terminal command uses a POSIX shell")
+    if not shutil.which("git"):
+        pytest.skip("requires git")
+    if isolated:
+        capability = os_sandbox.capability_snapshot(
+            execution_kind = kind,
+            selected_executable = sys.executable if kind == "python" else shutil.which("bash"),
+        )
+        if not capability.available:
+            pytest.skip(capability.reason)
+
+    def git(*args):
+        return subprocess.check_output(["git", "-C", str(env.repo), *args], text = True)
+
+    git("init", "-q")
+    git("add", "main.py")
+    before = git("status", "--porcelain")
+    _use_repo(env)
+    assert env.tools._get_workdir("project-p1") == str(env.repo.resolve())
+    if isolated:
+        studio_db.update_chat_project("p1", {"sandboxWorkingFolder": True})
+
+    if kind == "terminal":
+        args = {"command": 'mktemp "$TMPDIR/build.XXXXXXXXXX"'}
+    else:
+        args = {
+            "code": "from pathlib import Path\n"
+            "from tempfile import mkdtemp\n"
+            "scratch = Path(mkdtemp(prefix='TemporaryDirectory.'))\n"
+            "(scratch / '.keep-directory').touch()\n"
+            "print(scratch)"
+        }
+    result = env.tools.execute_tool(kind, args, session_id = "project-p1")
+    assert result and not result.startswith("Execution error"), result
+    scratch = Path(result.splitlines()[0])
+    assert scratch.is_absolute()
+    assert env.repo.resolve() not in scratch.resolve().parents
+    assert "__FILES__" not in result
+    assert not (env.repo / "unsloth-tmp").exists()
+    assert git("status", "--porcelain") == before
+    record = env.tools._last_tool_execution_record
+    assert record.os_isolation == isolated
+    assert record.cleanup_status == "complete"
+
+
+def test_bypass_scratch_is_reused_and_preserves_a_legacy_folder(env):
+    _use_repo(env)
+    legacy = env.repo / "unsloth-tmp"
+    legacy.mkdir()
+    existing = legacy / "keep.txt"
+    existing.write_text("existing project file")
+
+    args = {"code": "import tempfile\nprint(tempfile.mkdtemp())"}
+    paths = []
+    for _ in range(2):
+        result = env.tools.execute_tool(
+            "python", args, session_id = "project-p1", disable_sandbox = True
+        )
+        path = Path(result.strip())
+        assert path.is_absolute(), result
+        assert env.repo.resolve() not in path.resolve().parents
+        paths.append(path)
+    assert paths[0] != paths[1] and paths[0].parent == paths[1].parent
+    assert list(legacy.iterdir()) == [existing]
+    assert existing.read_text() == "existing project file"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "AF_UNIX socket paths are POSIX only")
+def test_project_tool_scratch_leaves_room_for_unix_sockets(env, monkeypatch, tmp_path):
+    long_root = tmp_path / ("t" * max(1, 90 - len(str(tmp_path))))
+    long_root.mkdir()
+    monkeypatch.setattr(env.tools, "tmp_root", lambda: long_root)
+    _use_repo(env)
+    code = (
+        "import multiprocessing, tempfile\n"
+        "if __name__ == '__main__':\n"
+        "    with multiprocessing.Manager() as manager:\n"
+        "        print('manager', manager.list([1])[0])\n"
+        "    print(tempfile.gettempdir())\n"
+    )
+    for disable_sandbox in (False, True):
+        result = env.tools.execute_tool(
+            "python", {"code": code}, session_id = "project-p1", disable_sandbox = disable_sandbox
+        )
+        assert "manager 1" in result, result
+        scratch = Path(result.strip().splitlines()[-1])
+        assert env.repo.resolve() not in scratch.resolve().parents
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the Terminal command uses a POSIX shell")
+def test_a_background_job_keeps_its_temp_dir_after_the_call(env):
+    _use_repo(env)
+    command = "(sleep 1; mktemp > bg.log 2>&1 || echo FAILED >> bg.log) > /dev/null 2>&1 &"
+    env.tools.execute_tool(
+        "terminal", {"command": command}, session_id = "project-p1", disable_sandbox = True
+    )
+    log = env.repo / "bg.log"
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline and not (log.exists() and log.read_text().strip()):
+        time.sleep(0.1)
+    scratch = Path(log.read_text().strip())
+    assert scratch.is_file(), log.read_text()
+    assert env.repo.resolve() not in scratch.resolve().parents
+
+
+def test_the_folder_sandbox_setting_is_off_by_default_and_persists(env):
+    assert studio_db.get_chat_project("p1")["sandboxWorkingFolder"] is False
+    assert _keep_sandbox(env).sandboxWorkingFolder is True
+    assert _keep_sandbox(env).sandboxWorkingFolder is True
+    # A saved-record upsert (import, rename) leaves it alone, and the migration reruns cleanly.
+    studio_db.upsert_chat_project({**env.project, "name": "Renamed", "updatedAt": 2})
+    studio_db._schema_ready.clear()
+    assert studio_db.get_chat_project("p1")["sandboxWorkingFolder"] is True
+    assert _keep_sandbox(env, False).sandboxWorkingFolder is False
+
+
+def test_a_null_folder_sandbox_patch_is_refused(env):
+    from routes import chat_history
+    with pytest.raises(HTTPException) as err:
+        chat_history.patch_project(
+            "p1",
+            chat_history.ChatProjectPatch(sandboxWorkingFolder = None),
+            current_subject = "u",
+        )
+    assert err.value.status_code == 400
+
+
+def test_an_api_caller_cannot_change_the_folder_sandbox(env):
+    from routes import chat_history
+    from utils.account_context import OWNER, as_api_caller, run_as
+
+    _keep_sandbox(env)
+    for on in (False, True):
+        with pytest.raises(HTTPException) as err:
+            run_as(
+                as_api_caller(OWNER),
+                chat_history.patch_project,
+                "p1",
+                chat_history.ChatProjectPatch(sandboxWorkingFolder = on),
+                current_subject = "u",
+            )
+        assert err.value.status_code == 403
+    assert studio_db.get_chat_project("p1")["sandboxWorkingFolder"] is True
+    renamed = run_as(
+        as_api_caller(OWNER),
+        chat_history.patch_project,
+        "p1",
+        chat_history.ChatProjectPatch(name = "Renamed"),
+        current_subject = "u",
+    )
+    assert renamed.name == "Renamed"
+
+
+def test_a_project_can_keep_the_os_sandbox_in_the_users_folder(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    reached = []
+
+    def refuse(plan):
+        reached.append(plan.workdir)
+        raise os_sandbox.WorkdirUnsafeError(f"the session workdir {plan.workdir} is unsafe")
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", refuse)
+    _use_repo(env)
+    _keep_sandbox(env)
+    terminal = env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    python = env.tools.execute_tool("python", {"code": "print(1)"}, session_id = "project-p1")
+    assert "unsafe" in terminal and "unsafe" in python
+    assert reached == [os.path.realpath(env.repo)] * 2
+
+    _keep_sandbox(env, False)
+    out = env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    assert "unsafe" not in out and len(reached) == 2
+
+
+def test_an_unreadable_folder_sandbox_setting_keeps_the_sandbox(env, monkeypatch):
+    import sys
+    from core.inference import os_sandbox
+
+    reached = []
+
+    def refuse(plan):
+        reached.append(plan.workdir)
+        raise os_sandbox.WorkdirUnsafeError("stop here")
+
+    real = studio_db.get_chat_project
+
+    def locked(project_id):
+        if sys._getframe(1).f_code.co_name == "_chosen_project":
+            raise sqlite3.OperationalError("database is locked")
+        return real(project_id)
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", refuse)
+    monkeypatch.setattr(studio_db, "get_chat_project", locked)
+    _use_repo(env)
+    env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    env.tools.execute_tool("python", {"code": "print(1)"}, session_id = "project-p1")
+    assert reached == [os.path.realpath(env.repo)] * 2
+
+
+def test_a_sandboxed_users_folder_refuses_instead_of_running_on_the_host(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    modes = []
+
+    def unavailable(plan):
+        modes.append(plan.requested_mode)
+        raise os_sandbox.SandboxUnavailableError("no sandbox on this host")
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", unavailable)
+    _use_repo(env)
+    _keep_sandbox(env)
+    out = env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    ran = env.tools.execute_tool(
+        "python", {"code": "import os; print(os.getcwd())"}, session_id = "project-p1"
+    )
+    assert modes == ["required", "required"]
+    assert os.path.realpath(env.repo) not in out + ran
+
+
+def test_windows_cmd_isolated_is_required_when_the_project_keeps_the_sandbox(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    seen = []
+
+    def stop(plan, **kw):
+        seen.append((plan.requested_mode, kw.get("user_folder"), kw.get("folder_sandboxed")))
+        raise os_sandbox.SandboxUnavailableError("stop here")
+
+    monkeypatch.setattr(env.tools, "_terminal_profile", lambda keep_host = False: "cmd_isolated")
+    monkeypatch.setattr(env.tools, "_windows_system_cmd", lambda: "cmd.exe", raising = False)
+    monkeypatch.setattr(env.tools, "_prepare_tool_launch", stop)
+    _use_repo(env)
+    _keep_sandbox(env)
+    env.tools.execute_tool("terminal", {"command": "dir"}, session_id = "project-p1")
+    assert seen == [("required", True, True)]
+
+
+@pytest.mark.skipif(
+    platform.system() not in ("Linux", "Darwin"), reason = "needs bubblewrap or Seatbelt"
+)
+def test_a_sandboxed_users_folder_cannot_read_outside_it(env, repo_parent):
+    from core.inference import os_sandbox
+
+    if not os_sandbox.capability_snapshot().available:
+        pytest.skip("the OS sandbox is unavailable on this host")
+    secret = repo_parent / "outside.txt"
+    secret.write_text("host-secret\n")
+    code = f"print(open({str(secret)!r}).read())"
+    _use_repo(env)
+    on_host = env.tools.execute_tool("python", {"code": code}, session_id = "project-p1")
+    assert "host-secret" in on_host
+    _keep_sandbox(env)
+    sandboxed = env.tools.execute_tool("python", {"code": code}, session_id = "project-p1")
+    assert "host-secret" not in sandboxed
+    inside = env.tools.execute_tool(
+        "python", {"code": "print(open('main.py').read())"}, session_id = "project-p1"
+    )
+    assert "print('hi')" in inside
+
+
+@pytest.mark.skipif(
+    platform.system() not in ("Linux", "Darwin"), reason = "needs bubblewrap or Seatbelt"
+)
+def test_a_sandboxed_users_folder_keeps_the_sandbox_home_out_of_git(env):
+    import subprocess
+    from core.inference import os_sandbox
+
+    if not os_sandbox.capability_snapshot().available or not shutil.which("git"):
+        pytest.skip("needs the OS sandbox and git on this host")
+    git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+    subprocess.run([*git, "init", "-q"], cwd = env.repo, check = True)
+    subprocess.run([*git, "add", "main.py"], cwd = env.repo, check = True)
+    subprocess.run([*git, "commit", "-qm", "init"], cwd = env.repo, check = True)
+    _use_repo(env)
+    _keep_sandbox(env)
+    code = "import os; p = os.path.expanduser('~/.cache/pip'); os.makedirs(p); open(p + '/x', 'w').write('x')"
+    env.tools.execute_tool("python", {"code": code}, session_id = "project-p1")
+    env.tools.execute_tool("terminal", {"command": "pwd"}, session_id = "project-p1")
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd = env.repo,
+        capture_output = True,
+        text = True,
+        check = True,
+    ).stdout
+    assert ".cache" not in status
 
 
 def test_a_folder_reached_through_a_new_ancestor_link_is_not_followed(env):
@@ -280,6 +1146,47 @@ def test_agents_md_is_read_from_the_users_folder(env, monkeypatch):
     assert "Use tabs." in agents_md.agents_md_text(studio_db.get_chat_project("p1"))
 
 
+def test_the_prompt_names_the_users_folder_exactly_when_the_tools_run_there(env, monkeypatch):
+    """The nudge says the cwd is the user's project, where a model otherwise answered "What
+    project/files?"; it must not say so for the managed folder, a replaced folder, another
+    account or a plain chat."""
+    runs_there = env.tools.session_runs_in_user_folder
+    assert not runs_there("project-p1")
+    assert not runs_there("thread-1")
+    assert not runs_there(None)
+
+    _use_repo(env)
+    assert runs_there("project-p1")
+    assert env.tools._get_workdir("project-p1") == os.path.realpath(env.repo)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(env.tools, "is_owner_context", lambda: False)
+        assert not runs_there("project-p1")
+
+    env.repo.rename(env.repo.with_name("repo-moved"))
+    env.repo.mkdir()
+    assert not runs_there("project-p1")
+
+
+def test_the_route_reads_the_folder_from_the_requests_session(env):
+    from models.inference import ChatCompletionRequest, ChatCountTokensRequest
+    from routes.inference import _tools_run_in_user_folder
+
+    _use_repo(env)
+    base = {
+        "model": "test-model",
+        "messages": [{"role": "user", "content": "What files are in my project?"}],
+    }
+    code = [t for t in env.tools.ALL_TOOLS if t["function"]["name"] == "terminal"]
+    web = [t for t in env.tools.ALL_TOOLS if t["function"]["name"] == "web_search"]
+    for request_type in (ChatCompletionRequest, ChatCountTokensRequest):
+        project = request_type(**base, session_id = "project-p1")
+        assert asyncio.run(_tools_run_in_user_folder(project, code))
+        assert not asyncio.run(_tools_run_in_user_folder(request_type(**base), code))
+        # Nothing can look in the folder, so the project row is not read at all.
+        assert not asyncio.run(_tools_run_in_user_folder(project, web))
+
+
 def test_add_to_project_lands_where_the_tools_run(env, tmp_path):
     from core.inference import gallery_projects
 
@@ -351,6 +1258,143 @@ def test_route_refuses_studios_own_folders_and_other_accounts(env, monkeypatch, 
     with pytest.raises(HTTPException) as exc:
         chat_history.set_project_working_folder("p1", body, current_subject = "u")
     assert exc.value.status_code == 403
+
+
+@pytest.fixture
+def saved_project_home(env, monkeypatch):
+    from utils import project_workspace_settings
+
+    monkeypatch.delenv("UNSLOTH_STUDIO_PROJECTS_HOME")
+    monkeypatch.setenv("UNSLOTH_STUDIO_DOCUMENTS_HOME", str(env.repo.parent / "Documents"))
+    home = env.repo / "Code"
+    home.mkdir()
+    project_workspace_settings.set_projects_home(str(home))
+    return home
+
+
+@pytest.mark.parametrize("reset", [False, True], ids = ["current", "previous"])
+def test_working_folder_can_use_unrelated_sibling_in_saved_project_home(
+    env, saved_project_home, monkeypatch, reset
+):
+    from routes import chat_history
+    from utils import native_path_leases, project_workspace_settings
+
+    managed = studio_db.upsert_chat_project(
+        {"id": "managed", "name": "Managed", "createdAt": 1, "updatedAt": 1}
+    )
+    candidate = saved_project_home / "repo"
+    candidate.mkdir()
+    (candidate / "main.py").write_text("print('unrelated repo')\n")
+    if reset:
+        project_workspace_settings.set_projects_home(None)
+    monkeypatch.setattr(
+        native_path_leases, "verify_native_path_lease", lambda lease, **_: _grant(candidate)
+    )
+    body = chat_history.ChatProjectWorkingFolder(nativePathLease = "lease")
+
+    chat_history.set_project_working_folder("p1", body, current_subject = "u")
+
+    assert studio_db.get_chat_project("p1")["workingFolder"] == str(candidate)
+    assert Path(managed["rootPath"]).is_dir()
+    assert (candidate / "main.py").read_text() == "print('unrelated repo')\n"
+
+
+@pytest.mark.parametrize("reset", [False, True], ids = ["current", "previous"])
+@pytest.mark.parametrize("relation", ["same", "parent"])
+def test_working_folder_cannot_contain_a_saved_project_home(
+    env, saved_project_home, monkeypatch, reset, relation
+):
+    from routes import chat_history
+    from utils import native_path_leases, project_workspace_settings
+
+    if reset:
+        project_workspace_settings.set_projects_home(None)
+    candidate = saved_project_home if relation == "same" else saved_project_home.parent
+    monkeypatch.setattr(
+        native_path_leases, "verify_native_path_lease", lambda lease, **_: _grant(candidate)
+    )
+    body = chat_history.ChatProjectWorkingFolder(nativePathLease = "lease")
+    with pytest.raises(HTTPException) as exc:
+        chat_history.set_project_working_folder("p1", body, current_subject = "u")
+    assert exc.value.status_code == 400
+    assert "Unsloth's own folders" in exc.value.detail
+    assert studio_db.get_chat_project("p1")["workingFolder"] is None
+
+
+@pytest.mark.parametrize("state", ["live", "archived", "pending-delete", "kept"])
+@pytest.mark.parametrize("relative", [".", "sandbox", "sandbox/nested"])
+def test_working_folder_cannot_overlap_workspace_in_previous_project_home(
+    env, saved_project_home, monkeypatch, state, relative
+):
+    from routes import chat_history
+    from utils import native_path_leases, project_workspace_settings
+
+    managed = studio_db.upsert_chat_project(
+        {"id": "managed", "name": "Managed", "createdAt": 1, "updatedAt": 1}
+    )
+    root = Path(managed["rootPath"])
+    candidate = root / relative
+    candidate.mkdir(parents = True, exist_ok = True)
+    if state == "archived":
+        studio_db.update_chat_project("managed", {"archived": True})
+    elif state in ("pending-delete", "kept"):
+        studio_db.delete_chat_project("managed")
+        env.tools.record_orphaned_project(
+            "managed", str(root / "sandbox"), state == "pending-delete", str(root)
+        )
+    project_workspace_settings.set_projects_home(None)
+    monkeypatch.setattr(
+        native_path_leases, "verify_native_path_lease", lambda lease, **_: _grant(candidate)
+    )
+    body = chat_history.ChatProjectWorkingFolder(nativePathLease = "lease")
+
+    with pytest.raises(HTTPException) as exc:
+        chat_history.set_project_working_folder("p1", body, current_subject = "u")
+
+    assert exc.value.status_code == 400
+    assert "Unsloth's own folders" in exc.value.detail
+    assert studio_db.get_chat_project("p1")["workingFolder"] is None
+
+
+@pytest.mark.parametrize("pending_delete", [False, True], ids = ["kept", "pending-delete"])
+@pytest.mark.parametrize("relative", [".", "sandbox"])
+def test_linking_an_unrelated_folder_preserves_offline_orphan_protection(
+    env, saved_project_home, monkeypatch, pending_delete, relative
+):
+    from routes import chat_history
+    from utils import native_path_leases, project_workspace_settings
+
+    managed = studio_db.upsert_chat_project(
+        {"id": "managed", "name": "Managed", "createdAt": 1, "updatedAt": 1}
+    )
+    root = Path(managed["rootPath"])
+    studio_db.delete_chat_project("managed")
+    env.tools.record_orphaned_project("managed", str(root / "sandbox"), pending_delete, str(root))
+    project_workspace_settings.set_projects_home(None)
+    unrelated = env.repo / "unrelated"
+    unrelated.mkdir()
+    monkeypatch.setattr(
+        native_path_leases, "verify_native_path_lease", lambda lease, **_: _grant(unrelated)
+    )
+    body = chat_history.ChatProjectWorkingFolder(nativePathLease = "lease")
+    disconnected = saved_project_home.with_name("disconnected")
+    saved_project_home.rename(disconnected)
+    try:
+        assert env.tools.list_orphaned_projects() == []
+        env.tools.collect_orphaned_project_workspaces()
+        chat_history.set_project_working_folder("p1", body, current_subject = "u")
+    finally:
+        disconnected.rename(saved_project_home)
+    monkeypatch.setattr(
+        native_path_leases, "verify_native_path_lease", lambda lease, **_: _grant(root / relative)
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_history.set_project_working_folder("p1", body, current_subject = "u")
+
+    assert exc.value.status_code == 400
+    assert "Unsloth's own folders" in exc.value.detail
+    assert studio_db.get_chat_project("p1")["workingFolder"] == str(unrelated)
 
 
 def test_route_refuses_the_shared_temp_root(env, monkeypatch):

@@ -51,3 +51,14 @@ def _no_process_wide_release_handlers(monkeypatch):
         if before[sig] is not None:
             signal.signal(sig, before[sig])
     assert not changed, f"the test left process-wide handlers installed for {changed}"
+
+
+@pytest.fixture(autouse = True)
+def _private_inflight_registry(monkeypatch, tmp_path):
+    """launch.INFLIGHT is the real registry of kernels to reclaim, <workspace or repo>/logs/kaggle_inflight.json.
+    A test that pushes a fake kernel and dies before its delete leaves that entry for every later test, and later
+    tests' sweeps then try to delete it too. Each test gets its own registry, subprocesses included."""
+    monkeypatch.setenv("UNSLOTH_WORKSPACE", str(tmp_path))
+    launch = sys.modules.get("launch")
+    if launch is not None and hasattr(launch, "INFLIGHT"):
+        monkeypatch.setattr(launch, "INFLIGHT", tmp_path / "logs" / "kaggle_inflight.json")

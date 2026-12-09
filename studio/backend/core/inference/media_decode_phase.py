@@ -17,13 +17,7 @@ def decode_phase(
     on_decode: Any,
     attrs: "tuple[str, ...]" = DECODE_ATTRS,
 ):
-    """Call ``on_decode`` (at most once, must not raise) when a decoder is first entered.
-
-    The decode runs inside ``pipe()`` after the last step callback, so nothing outside can see it.
-    This is a HOST position: denoise kernels may still be queued, so a caller moving the step count
-    must treat it as a boundary mark (``_CompletedStepTicker.mark_boundary``). Wrappers are removed
-    on every exit, restoring any compiled decode the speed layer put in the instance ``__dict__``.
-    """
+    """Calls on_decode once at decoder entry; it must not raise; host position may trail queued kernels"""
     fired = {"done": False}
     restore: list = []
 
@@ -34,6 +28,9 @@ def decode_phase(
                 on_decode()
             return original(*args, **kwargs)
 
+        _decode.__wrapped__ = (
+            original  # the decode stack stays walkable (diffusion_vae_oom checks its scope)
+        )
         return _decode
 
     for name in attrs:
@@ -63,8 +60,7 @@ def decode_phase(
 
 @contextlib.contextmanager
 def denoise_phase(pipe: Any, on_denoise: Any):
-    """Call ``on_denoise`` once when the loop is entered: every diffusers pipeline opens
-    ``self.progress_bar`` right after the prompt encode and latent setup. A HOST position."""
+    """Call on_denoise once at loop entry, where diffusers opens self.progress_bar; host-side."""
     original = getattr(pipe, "progress_bar", None)
     if not callable(original):
         yield

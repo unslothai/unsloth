@@ -32,8 +32,7 @@ _MEASURED = [
 
 @pytest.mark.parametrize("n_heads, head_dim, doc_len, last_ok", _MEASURED)
 def test_guard_matches_the_measured_crash_threshold(n_heads, head_dim, doc_len, last_ok):
-    """The predicted limit must sit within one document of the observed one, and must never
-    sit ABOVE it -- a guard that trips late is a guard that does not exist."""
+    """Predicted limit must sit within one document of the observed one, never above it."""
 
     def trips(n_docs):
         return ad._varlen_backward_overflows_int32(n_docs, n_docs * doc_len, n_heads, head_dim)
@@ -93,7 +92,7 @@ def _run(
 
     def _fake_flash_varlen(*args, **kwargs):
         taken["backend"] = ad.FLASH_VARLEN
-        return torch.zeros((4, 16, 128))
+        return torch.zeros_like(args[0])
 
     def _fake_sdpa(*args, **kwargs):
         taken["backend"] = ad.SDPA
@@ -127,7 +126,7 @@ def test_oversized_partition_falls_back_to_sdpa(monkeypatch, backend):
 
 
 # 8129 documents at 16 heads / head_dim 128 is the last count that ran.
-@pytest.mark.parametrize("backend", [ad.XFORMERS, ad.FLASH_VARLEN])
+@pytest.mark.parametrize("backend", [ad.XFORMERS])
 def test_softcapped_model_raises_instead_of_silently_dropping_the_softcap(monkeypatch, backend):
     """Softcapped models must raise, not fall back to SDPA, which has no softcap and gives wrong logits."""
     with pytest.raises(RuntimeError) as excinfo:
@@ -137,7 +136,15 @@ def test_softcapped_model_raises_instead_of_silently_dropping_the_softcap(monkey
     assert "Pack fewer documents per row" in message
 
 
-@pytest.mark.parametrize("backend", [ad.XFORMERS, ad.FLASH_VARLEN])
+def test_softcapped_flash_varlen_splits_instead_of_raising(monkeypatch):
+    """Flash varlen runs whole-document groups under the limit (test_varlen_int32_split.py)."""
+    assert (
+        _run(monkeypatch, ad.FLASH_VARLEN, n_docs = 20000, requires_grad = True, softcap = 50.0)
+        == ad.FLASH_VARLEN
+    )
+
+
+@pytest.mark.parametrize("backend", [ad.XFORMERS])
 def test_softcap_of_none_or_zero_still_falls_back(monkeypatch, backend):
     """Only a real softcap blocks the fallback; every other model keeps the rescue."""
     assert _run(monkeypatch, backend, n_docs = 20000, requires_grad = True, softcap = 0.0) == ad.SDPA
@@ -186,8 +193,7 @@ def test_padded_tail_segment_counts_toward_the_bound(monkeypatch, backend):
     q = torch.zeros((1, 16, total, 128), requires_grad = True)
     config = ad.AttentionConfig(backend = backend, n_kv_heads = 16, n_groups = 1)
     ad.run_attention(config = config, context = context, Q = q, K = q, V = q)
-    # SDPA attends packed rows one segment length at a time (#12740): the 8127 one-token
-    # documents and the padded tail are two calls, and neither may reach the varlen kernel.
+    # Per segment SDPA (#12740): 8127 one-token docs and padded tail, two calls, never varlen.
     assert taken and set(taken) == {ad.SDPA}
 
 
@@ -205,9 +211,7 @@ def test_forward_only_is_never_downgraded(monkeypatch, backend):
 
 @pytest.mark.parametrize("backend", [ad.XFORMERS, ad.FLASH_VARLEN])
 def test_gradient_checkpointing_picks_the_same_backend_in_both_passes(monkeypatch, backend):
-    """torch.utils.checkpoint runs its first forward under no_grad and recomputes with grad on.
-    If the guard keyed only on the tensors, the two passes would take different backends and
-    the backward would see activations the reported loss never came from."""
+    """Forward and recompute must pick the same backend; tensor-only keys let them differ."""
 
     def go(grad_enabled):
         with torch.set_grad_enabled(grad_enabled):

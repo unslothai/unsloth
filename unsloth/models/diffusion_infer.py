@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Shared pieces of the diffusion samplers' fast path: in-loop cancellation and throttled canvas frames, the
-active-block-only output head, and regional compile of the backbone for inference."""
+"""Diffusion fast-path helpers: in-loop cancel, throttled frames, active-block head, regional compile."""
 
 import contextlib
 import functools
@@ -105,7 +104,6 @@ class Progress:
             self._flush(wait = True)
 
     def close(self):
-        """Deliver the last queued frame, then never call on_frame again."""
         if self.on_frame is not None and not self.closed:
             self._flush(wait = True)
         self.closed = True
@@ -126,8 +124,7 @@ _CAPTURE_LOCKS = {}
 
 
 def side_stream(device):
-    """One warm-up / capture side stream per device for the whole process: cuBLAS keeps a workspace per stream,
-    so a fresh stream per capture grows memory call after call."""
+    """One side stream per device, reused: fresh streams make cuBLAS workspace memory grow."""
     device = torch.device(device)
     index = device.index if device.index is not None else torch.cuda.current_device()
     stream = _SIDE_STREAMS.get(index)
@@ -137,17 +134,14 @@ def side_stream(device):
 
 
 def capture_lock(device):
-    """Serialises warm-up + capture on a device's shared side stream: two first-time captures from different
-    threads would otherwise interleave on it and invalidate each other."""
+    """Serialize warm-up and capture on the side stream; concurrent threads would invalidate."""
     device = torch.device(device)
     index = device.index if device.index is not None else torch.cuda.current_device()
     return _CAPTURE_LOCKS.setdefault(index, threading.Lock())
 
 
 def drop_on_move(module, attr):
-    """Forget ``module.<attr>`` whenever the module's tensors are moved or cast (``to`` / ``cpu`` / ``cuda`` /
-    ``half`` / ``float`` all go through ``Module._apply``): a cache kept as a plain attribute is not moved with
-    them, so it would keep the old device's memory alive until the next generate."""
+    """Drop module.<attr> on each move or cast: a plain attribute is not moved and pins the old device."""
     cls = type(module)
     attrs = cls.__dict__.get("_unsloth_drop_on_apply")
     if attrs is None:
@@ -170,9 +164,8 @@ def graphs_disabled():
 
 
 def host_synced_moe(base):
-    """True when an MoE block would run an expert loop that copies counts to the host (not the grouped
-    dispatch): that forward cannot be captured, and a failed capture is not free (on some torch versions it
-    leaves the CUDA RNG unusable), so graphs are not attempted."""
+    """True if an MoE expert loop copies counts to the host: it cannot be captured, so graphs are
+    skipped; a failed capture can leave the CUDA RNG unusable on some torch versions."""
     for module in base.modules():
         experts = getattr(module, "experts", None)
         if isinstance(experts, torch.nn.ModuleList) and len(experts):
@@ -276,8 +269,7 @@ class BlockHead:
             with head_returns_hidden(head):
                 return base(x).logits
 
-        # Not a bound method: a BlockHead -> GraphedForward -> BlockHead cycle would keep the graphs and their
-        # memory pool alive after the call until a full gc pass.
+        # Not a bound method: a BlockHead cycle keeps graphs and memory pool alive until gc.
         self._forward = forward
         self.graphed = GraphedForward(forward, owner = base) if graphs else None
 
@@ -304,9 +296,7 @@ def resolve_compile(compile, device):
 
 @contextlib.contextmanager
 def inference_compile(base, mode):
-    """Compile each decoder layer for this generate call and put the previous call path back afterwards, so a
-    later training step never runs an inference-mode (CUDA Graph) layer. The compiled wrapper is cached on the
-    layer, so dynamo reuses its graphs across calls. mode None does nothing."""
+    """Compiles decoder layers for one generate call, then restores them so training never runs graphs."""
     if mode is None or mode == "graphs":
         yield 0
         return

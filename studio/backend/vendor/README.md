@@ -74,7 +74,7 @@ has changed verification behaviour, which here applies process-wide.
   `NOTICE` file, and the source files are unmodified.
 
 `core/systemone/laya_runtime.py` uses it to serve the Decision API (`POST /v1/systemone`). It is pure
-Python over torch, transformers, safetensors, huggingface_hub and numpy, all of which Studio already
+Python over torch, transformers, safetensors, huggingface_hub and numpy, all of which Unsloth Studio already
 installs, so shipping the source replaces the `laya` pin in `requirements/extras-no-deps.txt` and the
 runtime `pip install` the Decision API used to fall back to.
 
@@ -82,7 +82,7 @@ runtime `pip install` the Decision API used to fall back to.
 
 Only through `laya_runtime._laya()`, which loads `vendor/laya/__init__.py` by file path and registers
 it as the top-level `laya` module (its files import each other relatively). It never goes through
-`sys.path`, so a `laya` left in the venv by an older Studio, or installed by the user, does not replace
+`sys.path`, so a `laya` left in the venv by an older Unsloth Studio, or installed by the user, does not replace
 this copy: `laya_runtime` drives laya internals (`Agent._to_internal`, `laya.common.collate_items`),
 so the version it runs must be the one it was written against.
 
@@ -92,3 +92,130 @@ Replace `laya/` with the new wheel's `laya/` directory, copy its licence to `LIC
 `version`, `wheel`, `wheel_sha256` and the per-file hashes in `laya_manifest.json`. Then check every
 laya internal `laya_runtime.py` reaches into, and run `SYSTEMONE_TEST_LAYA=<snapshot> pytest
 tests/test_systemone.py`, which compares the fast path against `laya.Agent.predict`.
+
+## diffusers MiniMax-H3-Image models (Apache-2.0)
+
+- Upstream: https://github.com/huggingface/diffusers/pull/15230, merged into diffusers `main`
+- Commit: `875373ac7f5856071e345a3e394c74efccc6b9e6` (the merge; recorded in `diffusers_minimax_h3_image_manifest.json`). Upstream's
+  two files are byte-identical at the PR head `529403c21a36d03551f09bfd4d432cb64ab6d450` they were first vendored from.
+- Files: `diffusers_minimax_h3_image/transformer_minimax_h3_image.py` (`MiniMaxH3ImageTransformer2DModel`) and
+  `diffusers_minimax_h3_image/autoencoder_kl_minimax_h3_image.py` (`AutoencoderKLMiniMaxH3Image`), from
+  `src/diffusers/models/` of that commit, with their Apache-2.0 headers.
+- Licence: `LICENSE.diffusers` beside this file, copied unmodified from the diffusers repository at that commit.
+
+`core/inference/diffusion_minimax_h3_image.py` uses them only when the installed diffusers does not ship the two
+classes (feature-detected by name), so MiniMax-H3-Image runs on the pinned diffusers today and moves to diffusers'
+own classes as soon as a release carries them. The pipeline itself (canvas rule, packed layout, sampler, decode) is
+ported into that module, not vendored: the PR ships it as Modular Diffusers blocks.
+
+### Local patch
+
+Relative imports (`from ...configuration_utils`, `from ..attention`, `from .vae`) are rewritten onto the installed
+`diffusers` package, and `PackedColwiseParallel` (only read by diffusers' tensor-parallel hooks, which diffusers
+before 0.43 does not have) falls back to a stub when it cannot be imported. Both files also gain `from __future__ import annotations` after the
+licence header: upstream annotates with PEP 604 unions (`int | None`), which Python 3.9 (the backend's floor) cannot
+evaluate at import. diffusers' `register_to_config` and `ConfigMixin` read parameter names and defaults through
+`inspect.signature`, never the annotations, so the string annotations change nothing at runtime. Nothing else
+differs; the upstream hashes are under `patches` in the manifest.
+
+### How it is imported
+
+Only through `diffusion_minimax_h3_image._load_vendored()`, which loads each file by path under a private module
+name (`unsloth_studio_vendor_minimax_h3_image.*`), never through `sys.path`. `utils/native_tls.py` appends this
+directory to `sys.path` for truststore, so `diffusers_minimax_h3_image/__init__.py` (Unsloth's, not upstream's, listed
+under `guard_files` in the manifest) raises `ImportError`: the directory is never importable as a top-level package,
+which would load the same classes a second time under another name. `_load_vendored()` never runs it.
+
+### Updating
+
+When diffusers releases the classes, the vendored copy stops being used without a change here; drop it once the
+pinned diffusers carries them. To move to a newer PR commit, copy the two files from it, re-apply the import and
+`__future__` patch, and update the hashes and `upstream_commit` in `diffusers_minimax_h3_image_manifest.json`;
+`tests/test_vendored_truststore.py` and `tests/test_diffusion_minimax_h3_image.py` check the manifest.
+
+## oMLX fused Qwen4 runtime (Apache-2.0)
+
+- Upstream: https://github.com/jundot/omlx (oMLX, by jundot and contributors)
+- Commit: `020e17c5b327fd263f30bf9251e6922b940ae366` (recorded in `omlx_qwen4_exp_manifest.json`)
+- Files: oMLX's vendored `mlx_vlm.models.qwen4_exp` package
+  (`omlx/patches/mlx_vlm_qwen4_exp_compat/vendor/mlx_vlm/models/qwen4_exp/*.py`) in `omlx_qwen4_exp/`, and the oMLX
+  helper modules it imports (`omlx/patches/{module_cache,row_exact_gemv,row_exact_qmv,moe_verify_gather,kv_roll}.py`,
+  `omlx/patches/mlx_vlm_mtp/qwen38_fp8.py`, `omlx/patches/mlx_vlm_qwen4_exp_compat/ple_load_resources.py`) in
+  `omlx_qwen4_exp/_omlx/`. Each file keeps its upstream header; oMLX ships no `NOTICE` file. Upstream pins
+  Neywa-Labs/mlx-vlm `36494b4` (0.8.1); the package runs on PyPI mlx-vlm 0.8.1.
+- Licence: `LICENSE.omlx` beside this file, copied unmodified from the oMLX repository at that commit.
+
+It is oMLX's Qwen4 (qwen4_moe / qwen4_exp) text model with Metal kernels for the hyper-connection inputs and the
+dense attention rows (`hc_fused.py`, `attn_fused.py`, `hc_projection.py`), gathered QSA attention (`qsa_fast.py`),
+tensor-unit (NAX) prefill kernels for GPUs that have NAX (`qsa_nax.py`, `hc_prefill_nax.py`), compiled hyper-connection decode, the
+packed device-side n-gram (PLE) table, and the Lightning MTP head (`Qwen4ExpMTPModule`). Every kernel runs only where
+oMLX's own checks allow it (Metal device, GPU class, NAX detection) and falls back to plain MLX ops per call.
+
+### Local patch
+
+oMLX's package imports its server (`omlx.*`). Those imports are rewritten onto `omlx_qwen4_exp/_omlx/`, in
+`omlx_qwen4_exp/__init__.py`, `omlx_qwen4_exp/hc_fused.py`, `omlx_qwen4_exp/language.py`, `omlx_qwen4_exp/qsa_fast.py`,
+`omlx_qwen4_exp/qsa_nax.py`, `omlx_qwen4_exp/qwen4_exp.py` and `omlx_qwen4_exp/_omlx/kv_roll.py`; nothing else in them
+changes. `_omlx/shims.py` (Unsloth's, listed under `local_files` in the manifest) holds what the package needs from
+the rest of oMLX: the model-type check, the gathered-prefill route and text-mRoPE check, the KV capacity ladder, the
+pure-Python NAX probe and the MTP checkpoint-prefix scan, copied from oMLX, the row-exact verify flag and its
+`QuantizedLinear` routing (below), and stubs for what only oMLX's server has. oMLX's batch scheduler hooks
+(`install_capacity_methods`), MTP host (`prompt_priming`, draft depth) and compiled kernel extension (`omlx.custom_kernels.{attention,sparse_index}`, a C++/nanobind build) are
+reported absent; every call site already checks for them and takes its pure-MLX path, as in an oMLX install without
+the extension. oMLX's SSD-backed PLE offload stays in `language.py` but Studio always selects resident PLE.
+
+`omlx_qwen4_exp/qwen4_exp.py` also gains `Model.quantization_path_aliases`. oMLX's `sanitize` reads mlx-lm's Qwen4
+layout (unprefixed keys, folded norms, `block_inject_weight` merged into `input_mix_weight_down`, one n-gram table per
+head), but the split `block_inject_weight` and the per-head `ngram_embedding.shards.N` have no quantization entry of
+their own in such a pack, so a quantized mlx-lm-layout pack failed to load. The aliases point them at the entries they
+were split from; mlx-vlm reads them only after the module's own path.
+
+`omlx_qwen4_exp/language.py`'s `LanguageModel.__call__` opens its own speculative cache transaction for a
+`return_hidden` call only while oMLX's Lightning MTP runtime is on, which Studio never turns on. Studio drafts through
+unsloth-zoo's engine and mlx-vlm's `verify_forward`, which open the transaction around the call themselves; a second
+one inside made theirs stale. With the runtime off a `return_hidden` call returns the pre-mixer hyper-connection state as
+mlx-vlm's `qwen4_exp` does.
+
+The same `__call__` arms oMLX's row-exact verify mode (`row_exact_verify` in `_omlx/shims.py`) for a batch-one block of
+more than one row whose cache is under speculation, which is how Studio's loops present a verify block. oMLX's MTP host
+arms it the same way (`omlx/patches/mlx_lm_mtp/batch_generator.py`, for models with `_omlx_mtp_row_exact_verify`):
+every multi-row `nn.QuantizedLinear` call then runs `row_exact_qmv` and the attention, indexer and projection arms
+take their row-exact paths, so each verify row's logits equal its serial decode step's bit for bit and greedy MTP
+output equals MTP-off output. Unarmed, a verify block runs multi-row kernels whose last bits differ from a decode
+step's, which flips a greedy pick wherever the top two logits are that close. `shims.install_row_exact_linear` is the
+row-exact branch of oMLX's `qwen35_verify_qmm.apply_verify_qmm_patch` (its fast verify kernels are not vendored); it
+wraps `nn.QuantizedLinear.__call__` when the fused model is built, marked so unsloth-zoo's pinned scopes still see the
+stock call, and changes nothing outside an armed verify. `UNSLOTH_MLX_QWEN4_ROW_EXACT=0` keeps the multi-row
+arithmetic. Below two rows the verify arithmetic is not the decode step's either, so
+`Qwen4ExpModel.__call__` runs a batch-one, one-row call under speculation (a round trimmed to its pending token) as
+the serial decode step, as oMLX's host runs its one-row windows; mlx-vlm's ordinary forward records its cache
+transitions in the open transaction. `core/inference/mlx_qwen4_moe.py` also splits a fused verify block wider than
+mlx-vlm's `DECODE_BLOCK_SIZE` evenly (9 rows as 5 + 4) instead of leaving mlx-vlm's one-row tail.
+
+`language.py`'s two `model.safetensors.index.json` reads name `encoding="utf-8"` (Studio's text I/O check).
+
+`language.py`'s `_ngram_tables_per_head` also recognizes a per-head (mlx-lm layout) pack that was loaded and saved
+again, whose tables are then `language_model.model.layers.N.ple.ple_embedding.ngram_embedding.shards.H`: one shard
+per n-gram head and no shard past the last head, where the padded 128-way split has them all.
+
+`omlx_qwen4_exp/hc_projection.py` gains `stock_quantized_linear`, which `hc_fused._quantized_ok` and
+`compatible_projections` use in place of `type(projection) is nn.QuantizedLinear`. Studio holds unsloth-zoo's
+generation scopes around every request, and on GPUs with NAX its NAX small-row scope (like its dense prefill scope) swaps
+each eligible QuantizedLinear's class for a subclass of its own until the request ends. The exact type check then
+refused the hyper-connection projections, so Studio decoded on the canonical path while plain mlx-vlm took the fused
+kernels. The check accepts only those `unsloth_zoo.*` subclasses, which reroute the call over the same packed tensors
+the kernels read.
+
+### How it is imported
+
+Only through `core/inference/mlx_qwen4_moe.py`, which loads `omlx_qwen4_exp/__init__.py` by file path as
+`mlx_vlm.models.qwen4_exp` (its files import mlx-vlm relatively, as oMLX's copy does), keeps mlx-vlm's own package
+aside for `UNSLOTH_MLX_QWEN4_FUSED=0`, and never goes through `sys.path`. Imported as a top-level `omlx_qwen4_exp`
+(the vendor directory is on `sys.path` for truststore) its relative mlx-vlm imports fail, so it cannot load twice.
+
+### Updating
+
+Copy the same files from a newer oMLX commit, re-apply the import rewrite, add any new `omlx.*` symbol to
+`_omlx/shims.py` (or copy the module into `_omlx/` when it is self-contained), and update the hashes and
+`upstream_commit` in `omlx_qwen4_exp_manifest.json`. `tests/test_vendored_truststore.py` checks the manifest and
+`tests/test_mlx_qwen4_fused.py` that no `omlx.*` import is left and that logits still match mlx-vlm's qwen4_exp.

@@ -20,13 +20,11 @@ import {
 } from "./sections/run-config-override";
 import { TrainingStartOverlay } from "./training-start-overlay";
 
-/** Retry budget for the run-config lookup. The row is inserted at start_training(), but a
-* lookup issued in the same instant can still miss it; a few short retries cover that. */
+/** A lookup issued as the run starts can briefly miss the row. */
 const RUN_CONFIG_FETCH_RETRIES = 5;
 const RUN_CONFIG_FETCH_RETRY_MS = 1000;
 
-/** The fetched run config only applies while it belongs to the active job;
- * a stale record from a previous run falls back to the form store. */
+/** A stale record from a previous run falls back to the form store. */
 function activeRunOverride(
   fetched: { jobId: string; override: RunConfigOverride | undefined } | null,
   jobId: string | null,
@@ -42,9 +40,11 @@ export function LiveTrainingView(): ReactElement {
     useShallow((state) => ({
       jobId: state.jobId,
       phase: state.phase,
+      drafterProgress: state.drafterProgress,
       message: state.message,
       error: state.error,
       warnings: state.warnings,
+      parallel: state.parallel,
       currentStep: state.currentStep,
       totalSteps: state.totalSteps,
       currentEpoch: state.currentEpoch,
@@ -79,15 +79,12 @@ export function LiveTrainingView(): ReactElement {
     })),
   );
 
-  // Show the ACTIVE run's saved config, not the editable form store the user may have changed
-  // since starting (#6853). start_training() commits the run row before the pump, so the job id
-  // alone gates the fetch; the bounded retry below covers the uncommitted window, and until it
-  // loads ProgressSection falls back to the form store.
+  // Show the active run's saved config, not the editable form store.
+  const [hiddenJobId, setHiddenJobId] = useState<string | null>(null);
   const [fetchedRunConfig, setFetchedRunConfig] = useState<{
     jobId: string;
     override: RunConfigOverride | undefined;
   } | null>(null);
-  // Retry budget for the transient 404 below, keyed by job so a new run starts fresh.
   const [fetchAttempt, setFetchAttempt] = useState<{
     jobId: string;
     count: number;
@@ -98,7 +95,7 @@ export function LiveTrainingView(): ReactElement {
     }
     const jobId = runtime.jobId;
     if (fetchedRunConfig !== null && fetchedRunConfig.jobId === jobId) {
-      return; // already resolved for this job
+      return;
     }
     const attempts = fetchAttempt?.jobId === jobId ? fetchAttempt.count : 0;
     const controller = new AbortController();
@@ -111,8 +108,7 @@ export function LiveTrainingView(): ReactElement {
         });
       })
       .catch(() => {
-        // A lookup racing the row commit can miss transiently, and nothing else in the deps changes on
-        // failure, so retry explicitly. Bounded so a genuinely absent row falls back to the form store.
+        // Nothing in the deps changes on failure, so retry explicitly; bounded for a truly absent row.
         if (controller.signal.aborted || attempts >= RUN_CONFIG_FETCH_RETRIES) {
           return;
         }
@@ -136,6 +132,7 @@ export function LiveTrainingView(): ReactElement {
 
   const viewData: TrainingViewData = {
     phase: runtime.phase,
+    drafterProgress: runtime.drafterProgress,
     currentStep: runtime.currentStep,
     totalSteps: runtime.totalSteps,
     currentLoss: runtime.currentLoss,
@@ -153,10 +150,10 @@ export function LiveTrainingView(): ReactElement {
     error: runtime.error,
     warnings: runtime.warnings,
     isTrainingRunning: runtime.isTrainingRunning,
+    parallel: runtime.parallel,
     modelName: runtime.startModelName ?? config.selectedModel ?? "",
     projectName: activeProjectName,
-    // Prefer the saved run's method: the form may have been edited (e.g. LoRA -> Full) after the
-    // run started, which would relabel the run and hide its saved LoRA rows in the popover.
+    // The form may have been edited since start (e.g. LoRA -> Full).
     trainingMethod:
       runConfigOverride?.trainingMethod ?? config.trainingMethod ?? "",
     isDecision:
@@ -175,10 +172,12 @@ export function LiveTrainingView(): ReactElement {
     runtime.phase === "configuring";
   const isWaitingForFirstStep =
     runtime.phase === "training" && !runtime.firstStepReceived;
+  const overlayHidden = hiddenJobId !== null && hiddenJobId === runtime.jobId;
   const showOverlay =
-    runtime.isStarting ||
-    isPreparingPhase ||
-    (isWaitingForFirstStep && runtime.currentStep <= 0);
+    !overlayHidden &&
+    (runtime.isStarting ||
+      isPreparingPhase ||
+      (isWaitingForFirstStep && runtime.currentStep <= 0));
 
   return (
     <div className={cn("relative", showOverlay && "min-h-[72dvh]")}>
@@ -212,6 +211,7 @@ export function LiveTrainingView(): ReactElement {
         <TrainingStartOverlay
           message={runtime.message}
           currentStep={runtime.currentStep}
+          onHide={runtime.jobId ? () => setHiddenJobId(runtime.jobId) : undefined}
         />
       ) : null}
     </div>

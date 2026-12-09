@@ -27,7 +27,7 @@ import {
 } from "./training-config-policy";
 
 export const TRAINING_CONFIG_PERSISTENCE_NAME = "unsloth_training_config_v1";
-export const TRAINING_CONFIG_PERSISTENCE_VERSION = 23;
+export const TRAINING_CONFIG_PERSISTENCE_VERSION = 25;
 
 const NON_PERSISTED_STATE_KEYS: ReadonlySet<keyof TrainingConfigState> =
   new Set([
@@ -37,11 +37,13 @@ const NON_PERSISTED_STATE_KEYS: ReadonlySet<keyof TrainingConfigState> =
     "modelDefaultsError",
     "isCheckingDataset",
     "isDatasetImage",
+    "datasetTotalRows",
     "isDatasetAudio",
     "datasetCheckFailed",
     "manualDatasetOptionsValid",
     "trainOnCompletionsDefaultPendingFor",
     "maxPositionEmbeddings",
+    "trainingGguf",
     "decisionCheckpoints",
     "decisionLayout",
     "s3Config",
@@ -138,7 +140,7 @@ function migrateThroughVersion12(
     if (legacyToken) {
       stageLegacyHfTokenForMigration(legacyToken);
     }
-    // Keep the legacy value persisted until authenticated migration confirms the backend write.
+    // Keep the legacy value until authenticated migration confirms the backend write.
   }
 }
 
@@ -242,8 +244,7 @@ function migrateThroughVersion21(
   version: number,
 ): void {
   if (version < 21) {
-    // currentStep belonged to the onboarding wizard and was persisted, so without
-    // this it survives every rehydrate and partialize writes it straight back.
+    // currentStep belonged to the removed onboarding wizard and would otherwise persist forever.
     Reflect.deleteProperty(state, "currentStep");
   }
 }
@@ -312,6 +313,16 @@ function migrateThroughVersion23(
       draft_steps: state.drafterDraftSteps,
     }),
   );
+}
+
+// Before 25 the default was 0 and nothing recorded who set it, so a saved 0 is almost always the old
+// default; it moves to Auto once (an explicit Off from before 25 too, and is kept after that).
+function migrateThroughVersion25(
+  state: PersistedTrainingConfig,
+  version: number,
+): void {
+  if (version >= 25) return;
+  if (state.offloadLayers === 0) state.offloadLayers = "auto";
 }
 
 function isDatasetFormat(value: unknown): value is DatasetFormat {
@@ -415,6 +426,7 @@ export function migrateTrainingConfig(
   migrateThroughVersion21(state, version);
   migrateThroughVersion22(state, version);
   migrateThroughVersion23(state, version);
+  migrateThroughVersion25(state, version);
   return state as unknown as TrainingConfigStore;
 }
 
@@ -451,11 +463,22 @@ export function mergeTrainingConfig(
     baselineTrainOnCompletions === undefined
       ? modelDefaultsAppliedFor
       : null;
+  const choices = persistedState.trainingToggleChoices;
+  const trainingToggleChoices: TrainingConfigState["trainingToggleChoices"] = {};
+  for (const key of ["packing", "trainOnCompletions"] as const) {
+    const explicit = choices?.[key];
+    if (typeof explicit === "boolean") trainingToggleChoices[key] = explicit;
+    // Older drafts did not record provenance. Preserve saved booleans instead of guessing away an opt-out.
+    else if (choices === undefined && typeof persistedState[key] === "boolean") {
+      trainingToggleChoices[key] = persistedState[key];
+    }
+  }
   const merged: TrainingConfigStore = {
     ...current,
     ...persistedState,
     wandbToken: current.wandbToken,
     trainOnCompletions,
+    trainingToggleChoices,
     modelDefaultsAppliedFor,
     advancedSettingsBaseline,
     trainOnCompletionsDefaultPendingFor,

@@ -19,6 +19,7 @@ TOOL = {
 class FakeExternalClient:
     calls: list = []
     tool_extra: dict = {}
+    reasoning_tokens: int = 0
 
     def __init__(self, **kwargs):
         FakeExternalClient.calls.append({"ctor": kwargs})
@@ -27,6 +28,9 @@ class FakeExternalClient:
         FakeExternalClient.calls[-1]["stream"] = kwargs
 
         async def gen():
+            thought = FakeExternalClient.reasoning_tokens
+            if thought:
+                yield f"data: {json.dumps({'choices': [{'index': 0, 'delta': {'reasoning_content': 'Plan.'}}]})}"
             for chunk in (
                 {"choices": [{"index": 0, "delta": {"content": "Reading it."}}]},
                 {
@@ -59,7 +63,18 @@ class FakeExternalClient:
                         }
                     ]
                 },
-                {"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 7}},
+                {
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 11,
+                        "completion_tokens": 7,
+                        **(
+                            {"completion_tokens_details": {"reasoning_tokens": thought}}
+                            if thought
+                            else {}
+                        ),
+                    },
+                },
             ):
                 yield f"data: {json.dumps(chunk)}"
             yield "data: [DONE]"
@@ -68,6 +83,12 @@ class FakeExternalClient:
 
     async def served_context_window(self, model):
         return None
+
+    async def served_chat_template(self, model):
+        return None
+
+    async def served_engine(self, model):
+        return None, None
 
     async def close(self):
         return None
@@ -90,6 +111,7 @@ def v1(monkeypatch):
 
     FakeExternalClient.calls = []
     FakeExternalClient.tool_extra = {}
+    FakeExternalClient.reasoning_tokens = 0
     inf._CONNECTION_TOOL_EXTRAS.clear()
     allowed = []
 
@@ -124,7 +146,14 @@ def v1(monkeypatch):
         inf.auth_storage,
         "validate_api_key_account",
         lambda raw, touch = True: {
-            USER_KEY: ({"role": "owner", "key_name": "Coding agents (unsloth start)"}, "s"),
+            USER_KEY: (
+                {
+                    "role": "owner",
+                    "key_name": "Coding agents (unsloth start)",
+                    "key_purpose": "unsloth_start",
+                },
+                "s",
+            ),
             SCRIPT_KEY: ({"role": "owner", "key_name": "my script"}, "s"),
         }.get(raw),
     )
@@ -285,6 +314,22 @@ def test_responses_streams_a_connection_model_for_codex(v1):
     assert upstream["stream"]["model"] == "models/gemini-2.5-flash"
     assert upstream["stream"]["tools"][0]["function"]["name"] == "Read"
     assert v1.allowed == [True]
+
+
+def test_responses_streams_a_connection_models_own_reasoning_count(v1):
+    """The provider's reasoning_tokens stand; the local GGUF never tokenizes another model's thought."""
+    FakeExternalClient.reasoning_tokens = 3
+    resp = v1.post(
+        "/v1/responses",
+        json = {"model": CONNECTION_MODEL, "stream": True, "input": "read a.txt"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    events = _sse(resp.text)
+    assert events[-1]["type"] == "response.completed", events[-1]
+    usage = events[-1]["response"]["usage"]
+    assert usage["output_tokens"] == 7
+    assert usage["output_tokens_details"]["reasoning_tokens"] == 3
 
 
 def test_responses_answers_a_connection_model_without_streaming(v1):
@@ -532,6 +577,44 @@ def test_a_signature_is_only_replayed_for_its_own_account(v1):
     assert "extra_content" not in messages[0]["tool_calls"][0]
 
 
+def test_one_accounts_signatures_cannot_evict_anothers(v1, monkeypatch):
+    import routes.inference as inf
+
+    monkeypatch.setattr(inf, "_CONNECTION_TOOL_EXTRAS_MAX", 8)
+    inf._remember_connection_extra("alice", "call", "call_1", SIGNED["extra_content"])
+    for i in range(20):
+        inf._remember_connection_extra("bob", "call", f"call_{i}", {"n": i})
+
+    assert inf._connection_extra("alice", "call", "call_1") == SIGNED["extra_content"]
+    assert inf._connection_extra("bob", "call", "call_0") is None
+    assert inf._connection_extra("bob", "call", "call_19") == {"n": 19}
+
+
+def test_signature_cache_bounds_the_number_of_accounts(v1, monkeypatch):
+    import routes.inference as inf
+
+    monkeypatch.setattr(inf, "_CONNECTION_TOOL_EXTRAS_SUBJECTS_MAX", 3)
+    for i in range(5):
+        inf._remember_connection_extra(f"user{i}", "call", "call_1", {"n": i})
+
+    assert len(inf._CONNECTION_TOOL_EXTRAS) == 3
+    assert inf._connection_extra("user0", "call", "call_1") is None
+    assert inf._connection_extra("user4", "call", "call_1") == {"n": 4}
+
+
+def test_signature_cache_replay_keeps_an_account_recent(v1, monkeypatch):
+    import routes.inference as inf
+
+    monkeypatch.setattr(inf, "_CONNECTION_TOOL_EXTRAS_SUBJECTS_MAX", 3)
+    for i in range(3):
+        inf._remember_connection_extra(f"user{i}", "call", "call_1", {"n": i})
+    assert inf._connection_extra("user0", "call", "call_1") == {"n": 0}
+    inf._remember_connection_extra("user3", "call", "call_1", {"n": 3})
+
+    assert inf._connection_extra("user0", "call", "call_1") == {"n": 0}
+    assert inf._connection_extra("user1", "call", "call_1") is None
+
+
 def test_chat_completions_without_stream_returns_one_completion_object(v1):
     FakeExternalClient.tool_extra = SIGNED
     resp = v1.post(
@@ -552,6 +635,39 @@ def test_chat_completions_without_stream_returns_one_completion_object(v1):
     assert body["choices"][0]["finish_reason"] == "tool_calls"
     assert body["usage"]["completion_tokens"] == 7
     assert FakeExternalClient.calls[-1]["stream"]["stream"] is True
+
+
+def test_chat_completions_without_stream_rejects_empty_provider_error(v1, monkeypatch):
+    async def failed_stream(self, **kwargs):
+        yield 'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}'
+        yield 'data: {"error":{}}'
+
+    monkeypatch.setattr(FakeExternalClient, "stream_chat_completion", failed_stream)
+    resp = v1.post(
+        "/v1/chat/completions",
+        json = {"model": CONNECTION_MODEL, "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert resp.status_code == 502, resp.text
+    assert resp.json()["error"]["message"] == "The connection failed."
+
+
+def test_messages_without_stream_rejects_empty_provider_error(v1, monkeypatch):
+    async def failed_stream(self, **kwargs):
+        yield 'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}'
+        yield 'data: {"error":{}}'
+
+    monkeypatch.setattr(FakeExternalClient, "stream_chat_completion", failed_stream)
+    resp = v1.post(
+        "/v1/messages",
+        json = {
+            "model": CONNECTION_MODEL,
+            "max_tokens": 50,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+
+    assert resp.status_code >= 400, resp.text
 
 
 def test_messages_forwards_an_output_format_to_the_connection(v1):
@@ -916,8 +1032,7 @@ def test_messages_keep_text_order_when_the_finish_chunk_carries_text(v1, monkeyp
 
 
 def test_messages_keep_default_thinking_out_of_the_stop_filter(v1, monkeypatch):
-    # No thinking controls sent, yet the provider thinks by default: a stop word in the thought
-    # must neither cut the answer nor leak the markup.
+    # Stop words in default-on thinking must neither cut the answer nor leak the markup.
     import routes.inference as inf
 
     monkeypatch.setattr(
@@ -1045,6 +1160,30 @@ def test_responses_fail_on_a_provider_error_beside_choices(v1, monkeypatch, stre
         assert "Rate limited." in resp.text
 
 
+@pytest.mark.parametrize("stream", [True, False])
+def test_responses_fail_on_an_empty_provider_error_beside_choices(v1, monkeypatch, stream):
+    import routes.inference as inf
+
+    class MidStreamError(FakeExternalClient):
+        def stream_chat_completion(self, **kwargs):
+            async def gen():
+                yield 'data: {"choices": [{"index": 0, "delta": {"content": "par"}}]}'
+                yield 'data: {"error": {}, "choices": [{"index": 0, "delta": {"content": "tial"}}]}'
+                yield "data: [DONE]"
+
+            return gen()
+
+    monkeypatch.setattr(inf, "ExternalProviderClient", MidStreamError)
+    resp = v1.post(
+        "/v1/responses", json = {"model": CONNECTION_MODEL, "input": "hi", "stream": stream}
+    )
+
+    if stream:
+        assert _sse(resp.text)[-1]["type"] == "response.failed"
+    else:
+        assert resp.status_code >= 400, resp.text
+
+
 def test_responses_keep_a_literal_think_tag_inside_the_answer(v1, monkeypatch):
     import routes.inference as inf
 
@@ -1112,3 +1251,16 @@ def test_messages_carry_preserve_thinking_to_a_vllm_connection(v1, monkeypatch):
         m for m in FakeExternalClient.calls[-1]["stream"]["messages"] if m["role"] == "assistant"
     )
     assert assistant["reasoning_content"] == "earlier thought"
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [("top_k", 250), ("temperature", 3.0), ("top_p", 1.5), ("max_tokens", 0)],
+)
+def test_messages_rejects_a_sampling_value_chat_refuses_with_a_400(v1, field, value):
+    resp = v1.post("/v1/messages", json = _messages_body(**{field: value}))
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["type"] == "error"
+    assert field in resp.json()["error"]["message"]
+    assert FakeExternalClient.calls == []

@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from typing import Dict, Optional
 
@@ -41,18 +42,33 @@ ATTENTION_TARGET_MODULES = {"q_proj", "k_proj", "v_proj", "o_proj"}
 MLP_TARGET_MODULES = {"gate_proj", "up_proj", "down_proj"}
 
 # Empirically calibrated bytes/param - see VRAM_ESTIMATION.md for rationale.
-OPTIMIZER_BYTES_PER_PARAM: Dict[str, int] = {
+OPTIMIZER_BYTES_PER_PARAM: Dict[str, float] = {
     "adamw_8bit": 4,
     "paged_adamw_8bit": 4,
     "adamw_bnb_8bit": 4,
     "paged_adamw_32bit": 8,
     "adamw_torch": 6,
     "adamw_torch_fused": 6,
+    "adamw_torch_8bit": 4,
+    # 1.0625 B of 4-bit codes + scales per element, at adamw_8bit's 4 / 2.03 calibration.
+    "adamw_4bit_unsloth": 2.1,
+    "adamw_torch_4bit": 2.1,
+    # Per state: 2 bytes at 8-bit, 4 at 32-bit (adamw_8bit's 4 and paged_adamw_32bit's 8, over two states).
+    "lion_8bit": 2,
+    "paged_lion_8bit": 2,
+    "lion_32bit": 4,
+    "paged_lion_32bit": 4,
+    "ademamix_8bit": 6,
+    "paged_ademamix_8bit": 6,
+    "ademamix": 12,
+    "paged_ademamix_32bit": 12,
     "sgd": 4,
+    "muon": 4,
+    # Priced like muon: the flat rate also covers embeddings / lm_head, which still take AdamW's two moments.
+    "muon_8bit": 4,
 }
 
-# (full_ft_multiplier, lora_multiplier) - fraction of num_layers.
-# LoRA: frozen layers skip activation storage, but ~1 is in flight during backprop.
+# Multipliers are fractions of num_layers; LoRA frozen layers skip storage, ~1 in flight.
 GC_LAYER_MULTIPLIERS = {
     "none": (None, None),
     "true": (2.0, 1.0),
@@ -111,6 +127,8 @@ class TrainingVramConfig:
     optimizer: str = "adamw_8bit"
     load_in_4bit: bool = True
     attention_implementation: str = "flash_attention_2"
+    # GPU bytes of weights kept as stored (fp8 / packed NVFP4); replaces the computed 16-bit or NF4 size.
+    model_weights_override: Optional[int] = None
 
 
 @dataclass
@@ -169,8 +187,6 @@ def _max_scalar(value):
 
 
 def _compute_dense_layer_indices(text_config, total_layers: int) -> tuple:
-    """Layer indices that use dense MLP instead of MoE. Position matters."""
-    # Exaone-MoE / Laguna / Hy_v3 / GLM-MoE-DSA / GLM4-MoE-Lite / Ernie4_5_VL_MoE prefer per-position `mlp_layer_types` over prefix `first_k_dense_replace`.
     layer_types = getattr(text_config, "mlp_layer_types", None)
     if layer_types:
         return tuple(
@@ -201,6 +217,11 @@ def _compute_dense_layer_indices(text_config, total_layers: int) -> tuple:
     first_k = getattr(text_config, "first_k_dense_replace", None)
     if first_k is not None:
         return tuple(range(min(int(first_k), total_layers)))
+
+    # LFM2-MoE / AFMoE keep a dense MLP on layers below num_dense_layers (modeling_lfm2_moe.py, modeling_afmoe.py).
+    num_dense = getattr(text_config, "num_dense_layers", None)
+    if isinstance(num_dense, int) and not isinstance(num_dense, bool):
+        return tuple(range(min(num_dense, total_layers)))
 
     sparse_step = getattr(text_config, "decoder_sparse_step", None)
     mlp_only = getattr(text_config, "mlp_only_layers", None) or []
@@ -505,8 +526,12 @@ def _text_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[
     return dims
 
 
+# LFM2 linears: ShortConv in_proj / out_proj, attention out_proj, MLP w1 / w2 / w3 (LFM2-MoE experts are fused).
+_LFM2_MODEL_TYPES = frozenset(("lfm2", "lfm2_moe"))
+
+
 def _lora_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[int, int]]:
-    if arch.model_type != "lfm2":
+    if arch.model_type not in _LFM2_MODEL_TYPES:
         return _text_linear_dims(arch, layer_idx)
 
     hd = arch.hidden_size
@@ -537,12 +562,14 @@ def _lora_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[
 
 def _is_lora_attention_linear(arch: ModelArchConfig, name: str) -> bool:
     return name in ATTENTION_TARGET_MODULES or (
-        arch.model_type == "lfm2" and name in {"in_proj", "out_proj"}
+        arch.model_type in _LFM2_MODEL_TYPES and name in {"in_proj", "out_proj"}
     )
 
 
 def _is_lora_mlp_linear(arch: ModelArchConfig, name: str) -> bool:
-    return name in MLP_TARGET_MODULES or (arch.model_type == "lfm2" and name in {"w1", "w2", "w3"})
+    return name in MLP_TARGET_MODULES or (
+        arch.model_type in _LFM2_MODEL_TYPES and name in {"w1", "w2", "w3"}
+    )
 
 
 def _module_path_matches(skip_module: str, alias: str) -> bool:
@@ -791,14 +818,14 @@ def _compute_layer_elements(arch: ModelArchConfig):
         per_layer_dense_mlp = []
         for layer_idx in range(n_layers):
             layer_dense_mlp = 0
-            for name, (in_dim, out_dim) in _text_linear_dims(
+            for name, (in_dim, out_dim) in _lora_linear_dims(
                 arch,
                 layer_idx,
             ).items():
                 elements = in_dim * out_dim
-                if name in ATTENTION_TARGET_MODULES:
+                if _is_lora_attention_linear(arch, name):
                     attn_total += elements
-                elif name in MLP_TARGET_MODULES:
+                elif _is_lora_mlp_linear(arch, name):
                     layer_dense_mlp += elements
             per_layer_dense_mlp.append(layer_dense_mlp)
         if n_experts > 1:
@@ -857,6 +884,59 @@ def compute_model_weights_bytes(
         )
 
     return int((total_quantizable + non_quantizable) * 2)
+
+
+def _cfg_get(
+    config,
+    key,
+    default = None,
+):
+    if isinstance(config, dict):
+        return config.get(key, default)
+    return getattr(config, key, default)
+
+
+def frozen_table_params(hf_config, full_finetuning = False) -> int:
+    """Params of the frozen n-gram / engram tables kept off the GPU, as unsloth_zoo places them; 0 when none."""
+    if hf_config is None:
+        return 0
+    mode = os.environ.get("UNSLOTH_FROZEN_TABLE", "auto").strip().lower()
+    if mode == "gpu":
+        return 0
+    text = _cfg_get(hf_config, "text_config", None) or hf_config
+    total = 0
+
+    def small(params):
+        # auto keeps tables up to 256 MiB on the GPU, counting 1 byte per param.
+        return 0 if mode == "auto" and params <= (256 << 20) else params
+
+    # Checkpoint per-head vocabs are primes just above base; base stands in for them.
+    base = _cfg_get(text, "ngram_vocab_size_base")
+    ngram_size = _cfg_get(text, "ngram_size")
+    heads_per_ngram = _cfg_get(text, "heads_per_ngram")
+    if (
+        all(isinstance(v, int) and v > 0 for v in (base, ngram_size, heads_per_ngram))
+        and ngram_size > 1
+        and not (full_finetuning and mode not in ("disk", "ram"))
+    ):
+        heads = (ngram_size - 1) * heads_per_ngram
+        dim = _cfg_get(text, "ple_embed_dim") or _cfg_get(text, "hidden_size") or 0
+        divisor = _cfg_get(text, "make_ngram_vocab_size_divisible_by") or 1
+        layers = _cfg_get(text, "ple_layer_ids")
+        layers = layers if isinstance(layers, (list, tuple)) else ()
+        rows = -(-(heads * base) // divisor) * divisor
+        total += sum(small(rows * (int(dim) // heads)) for _ in layers)
+    rows = _cfg_get(text, "engram_num_embeddings")
+    layer_ids = _cfg_get(text, "engram_layer_ids")
+    head_dim = _cfg_get(text, "engram_head_dim")
+    if (
+        isinstance(rows, (list, tuple))
+        and isinstance(layer_ids, (list, tuple))
+        and isinstance(head_dim, int)
+        and os.environ.get("UNSLOTH_DSV41_FROZEN_ENGRAM", "1") != "0"
+    ):
+        total += sum(small(int(r) * head_dim) for r in rows[: len(layer_ids)] if isinstance(r, int))
+    return int(total)
 
 
 def compute_total_params(arch: ModelArchConfig) -> int:
@@ -1067,7 +1147,7 @@ def compute_lora_adapter_bytes(lora_params: int) -> int:
 def compute_optimizer_bytes(trainable_params: int, optimizer: str) -> int:
     optimizer_key = optimizer.lower().replace("-", "_")
     bytes_per_param = OPTIMIZER_BYTES_PER_PARAM.get(optimizer_key, 4)
-    return trainable_params * bytes_per_param
+    return int(trainable_params * bytes_per_param)
 
 
 def compute_gradient_bytes(trainable_params: int) -> int:
@@ -1182,6 +1262,8 @@ def estimate_training_vram(arch: ModelArchConfig, config: TrainingVramConfig) ->
     load_in_4bit = config.load_in_4bit or method == "qlora"
 
     model_weights = compute_model_weights_bytes(arch, method, load_in_4bit)
+    if config.model_weights_override is not None:
+        model_weights = config.model_weights_override
 
     lora_params = 0
     lora_adapter_bytes = 0

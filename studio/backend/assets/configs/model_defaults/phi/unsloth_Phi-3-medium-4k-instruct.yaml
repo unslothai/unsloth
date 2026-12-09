@@ -1,12 +1,9 @@
-# Model defaults for unsloth/Phi-3-medium-4k-instruct
-# Based on Phi_3_Medium-Conversational.ipynb
 # Also applies to: "unsloth/Phi-3-medium-4k-instruct-bnb-4bit", "microsoft/Phi-3-medium-4k-instruct",
 
 training:
   max_seq_length: 2048
-  # num_epochs: 4
   num_epochs: 0
-  learning_rate: 2e-4
+  learning_rate: 1e-3
   batch_size: 2
   gradient_accumulation_steps: 4
   warmup_steps: 5

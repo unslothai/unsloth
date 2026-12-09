@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import logging
 import ntpath
@@ -58,7 +59,9 @@ class MxcPolicyError(RuntimeError):
 
 
 def dacl_fallback_enabled() -> bool:
-    """Opt-in to the AppContainer tier (temporarily adds ACEs); env var if set, else the saved choice."""
+    """Opt-in to the AppContainer tier (temporarily adds ACEs); always off on MXC 1.1.0, which has none."""
+    if not mxc_runtime.selected_pin().has_host_prep:
+        return False
     if DACL_FALLBACK_ENV in os.environ:
         return os.environ[DACL_FALLBACK_ENV].strip() == "1"
     try:
@@ -218,12 +221,7 @@ def _trusted_terminal_path_dirs(plan) -> list[str]:
 
 
 def _runtime_read_roots(executable: str, extra: list[str] = ()) -> list[str]:
-    # Preserve the lexical executable for launch. Grants may use canonical roots,
-    # but never broaden to the user profile or a drive root.
-    # uv's managed Python base_prefix can be a version-independent junction.
-    # Resolve this interpreter-owned root before validation so the grant names
-    # the concrete runtime, not a redirect uv can retarget on upgrade. Keep
-    # strict reparse rejection for executables, workdirs and other grant inputs.
+    # Resolve base_prefix first: uv junction can be retargeted on upgrade. Never broaden grants to the profile or drive root; reject reparse points in inputs
     base_prefix = os.path.realpath(sys.base_prefix)
     roots = [os.path.dirname(os.path.abspath(executable)), sys.prefix, base_prefix, *extra]
     roots.extend(site.getsitepackages())
@@ -232,9 +230,14 @@ def _runtime_read_roots(executable: str, extra: list[str] = ()) -> list[str]:
     if system_root:
         roots.append(system_root)
     result: list[str] = []
+    seen: set[str] = set()
     for root in roots:
         if not root:
             continue
+        # sys.prefix is also site.getsitepackages()[0] on Windows; other spellings keep their checks.
+        if root in seen:
+            continue
+        seen.add(root)
         if not os.path.isdir(root):
             continue
         canonical = _safe_canonical_path(root, directory = True)
@@ -287,6 +290,46 @@ def _model_read_roots(workdir: str, granted: list[str]) -> list[str]:
     return result
 
 
+def _approved_grant_problem(folder: str) -> str | None:
+    """Why an approved folder may not join this launch's grants, or None. MXC grants are inherited folder grants."""
+    from storage.studio_db import is_denied_system_path
+
+    if is_denied_system_path(folder):
+        return "a denied system path"
+    if os_sandbox.overlaps_studio_state(folder):
+        return "it overlaps Studio state"
+    journal = os.path.realpath(mxc_runtime.dacl_state_path())
+    if _within(journal, folder):
+        return "it contains the DACL restore journal"
+    # Bounded scan first, so the unbounded walk below only sees small trees.
+    if os_sandbox._holds_a_nested_credential(folder):
+        return "it holds a credential, a link out, or too many entries to check"
+    return mxc_read_grants.ineligible_reason(folder, deep = True)
+
+
+def _approved_grants(paths) -> list[str]:
+    result: list[str] = []
+    for path in paths or ():
+        if not isinstance(path, str) or not path or not os.path.isabs(path):
+            continue
+        try:
+            if os.path.isdir(path):
+                folder = _safe_canonical_path(path, directory = True)
+            else:
+                # A file grant becomes its parent folder, which must pass the same checks.
+                _safe_canonical_path(path, directory = False)
+                folder = _safe_canonical_path(os.path.dirname(path), directory = True)
+        except (MxcPolicyError, OSError) as exc:
+            logger.info("Not granting an approved path to the MXC profile: %s", exc)
+            continue
+        problem = _approved_grant_problem(folder)
+        if problem:
+            logger.info("Not granting approved %s to the MXC profile: %s", folder, problem)
+            continue
+        result.append(folder)
+    return _without_nested(list(dict.fromkeys(result)))
+
+
 def is_cmd_argv(argv) -> bool:
     """``cmd [/d] [/s] /c <payload>``: the Terminal shape whose payload must reach cmd unescaped."""
     if len(argv) < 3 or not all(isinstance(part, str) for part in argv):
@@ -298,11 +341,7 @@ def is_cmd_argv(argv) -> bool:
 
 
 def cmd_command_line(cmd_path: str, payload: str) -> str:
-    """cmd's own quoting: /s strips exactly the outer pair, so embedded quotes arrive as written.
-
-    list2cmdline escapes them as \\", which cmd does not understand: a quoted path then names a file
-    that cannot exist, and a denied read looks the same as a command that never ran.
-    """
+    """Quotes for cmd: /s strips only the outer pair, and list2cmdline escapes break paths, so a denied read looks like a command that never ran"""
     if "\0" in payload:
         raise MxcPolicyError("the Terminal command contains a NUL character")
     if "\n" in payload or "\r" in payload:
@@ -385,7 +424,7 @@ def _selected_runtime(plan) -> str:
 
 
 def canonical_config_bytes(config: dict) -> bytes:
-    """Serialize exactly the deterministic stable-v0.8 request sent to WXC."""
+    """Serialize exactly the deterministic request sent to WXC."""
     return json.dumps(
         config,
         ensure_ascii = False,
@@ -395,7 +434,12 @@ def canonical_config_bytes(config: dict) -> bytes:
 
 
 def compute_policy_hash(config: dict) -> str:
-    return "sha256:" + hashlib.sha256(canonical_config_bytes(config)).hexdigest()
+    return policy_hash_of_bytes(canonical_config_bytes(config))
+
+
+def policy_hash_of_bytes(config_bytes: bytes) -> str:
+    """The policy hash of bytes canonical_config_bytes already produced."""
+    return "sha256:" + hashlib.sha256(config_bytes).hexdigest()
 
 
 def verify_launch_identities(request: dict) -> None:
@@ -408,6 +452,16 @@ def verify_launch_identities(request: dict) -> None:
         _checked_cwd_alias(request["cwdAlias"], request["workdirIdentity"])
     _safe_canonical_path(request["cwd"], directory = True)
     _scan_workdir(request["cwd"], required = request["requireCompleteScan"])
+    for grant in request.get("approvedGrants") or ():
+        # A folder swapped for a link after approval refuses the launch; it never runs on the host.
+        if _safe_canonical_path(grant["path"], directory = True) != grant["path"]:
+            raise MxcPolicyError(
+                f"an approved MXC grant changed before WXC dispatch: {grant['path']}"
+            )
+        if _object_identity(grant["path"], directory = True) != grant["identity"]:
+            raise MxcPolicyError(
+                f"an approved MXC grant changed before WXC dispatch: {grant['path']}"
+            )
 
 
 def _with_session_packages(env: dict[str, str], workdir: str) -> dict[str, str]:
@@ -418,17 +472,84 @@ def _with_session_packages(env: dict[str, str], workdir: str) -> dict[str, str]:
         # Windows environment names are case-insensitive, and the inherited PATH is often spelled Path.
         return next((k for k in env if k.upper() == name), name)
 
-    env[key("PIP_TARGET")] = packages
+    env[key("PIP_PREFIX")] = packages
+    env[key("PIP_IGNORE_INSTALLED")] = "1"
     env[key("PYTHONNOUSERSITE")] = "1"
     # Appended, so an installed package or script cannot shadow the sandbox shim or a trusted command.
     for name, value in (
-        ("PYTHONPATH", packages),
+        ("PYTHONPATH", os.pathsep.join(os_sandbox.session_package_paths(packages))),
         ("PATH", os.path.join(packages, "Scripts")),
         ("PATH", os.path.join(packages, "bin")),
     ):
         name = key(name)
         env[name] = os.pathsep.join(part for part in (env.get(name, ""), value) if part)
     return env
+
+
+def _egress_denied_cidrs() -> list[str]:
+    from .providers import _METADATA_IPS
+    from .sandbox_egress import _LOCAL_NAT64, _NAT64, _THIS_NETWORK
+
+    ipv4 = [_THIS_NETWORK] + [
+        ipaddress.ip_network(cidr) for cidr in ("169.254.0.0/16", "224.0.0.0/4", "240.0.0.0/4")
+    ]
+    ipv4 += [ipaddress.ip_network(ip) for ip in _METADATA_IPS if ip.version == 4]
+    ipv4 = list(ipaddress.collapse_addresses(ipv4))
+    ipv6 = [_LOCAL_NAT64] + [
+        ipaddress.ip_network(cidr) for cidr in ("::/128", "fe80::/10", "ff00::/8")
+    ]
+    ipv6 += [ipaddress.ip_network(ip) for ip in _METADATA_IPS if ip.version == 6]
+    for network in ipv4:
+        address = int(network.network_address)
+        ipv6.append(
+            ipaddress.ip_network((int(_NAT64.network_address) | address, 96 + network.prefixlen))
+        )
+        ipv6.append(
+            ipaddress.ip_network(((0x2002 << 112) | (address << 80), 16 + network.prefixlen))
+        )
+    return [str(network) for network in (*ipv4, *ipaddress.collapse_addresses(ipv6))]
+
+
+def _egress_rules(plan) -> dict:
+    if not getattr(plan, "egress_proxy", False):
+        return {}
+    if not getattr(plan, "egress_rules_probe", False):
+        from . import mxc_probe
+
+        # The fallback tiers refuse a policy with egress rules, and wxc-exec does not report the tier.
+        cancel_event = plan.cancel_event
+        available, _ = mxc_probe.probe(
+            plan.argv[0],
+            execution_kind = "terminal",
+            cancel_event = cancel_event,
+            egress_rules = True,
+        )
+        if cancel_event is not None and cancel_event.is_set():
+            raise MxcPolicyError("execution cancelled during MXC egress qualification")
+        if not available:
+            return {}
+    return {"deny": [{"to": [{"cidr": cidr} for cidr in _egress_denied_cidrs()]}]}
+
+
+def _download_rc_dir() -> str:
+    directory = mxc_runtime._studio_root() / "mxc-runtime" / "download-rc"
+    directory.mkdir(parents = True, exist_ok = True)
+    # MXC filters addresses. curl can restrict redirect schemes, and GNU Wget can only cap the count.
+    files = (
+        (".curlrc", 'proto = "=http,https"\nproto-redir = "=http,https"\n'),
+        ("wgetrc", "netrc = off\nmax_redirect = 0\n"),
+    )
+    for name, text in files:
+        path = directory / name
+        try:
+            current = path.read_text(encoding = "utf-8")
+        except OSError:
+            current = None
+        if current != text:
+            staged = directory / f"{name}.{uuid.uuid4().hex}"
+            staged.write_text(text, encoding = "utf-8")
+            os.replace(staged, path)
+    return _safe_canonical_path(str(directory), directory = True)
 
 
 def build_launch_request(
@@ -454,9 +575,32 @@ def build_launch_request(
     selected_runtime = _selected_runtime(plan)
     runtime_roots = _runtime_read_roots(selected_runtime, _trusted_terminal_path_dirs(plan))
     readonly = _without_nested(runtime_roots + _model_read_roots(workdir, runtime_roots))
-    _reject_grants_over_dacl_journal([workdir, *readonly])
-    # Tier 3 walks every readonly tree per launch; a one-time grant on the runtime folders skips it.
-    # Read fresh: a grant made on a stale cached "on" would outlive another process's opt-out.
+    egress_rules = _egress_rules(plan)
+    rc_dir = _download_rc_dir() if egress_rules else None
+    if rc_dir:
+        readonly = _without_nested(readonly + [rc_dir])
+    # User-approved paths for this launch only: per-launch grants like the workdir's, never the persistent cache.
+    approved_write = [
+        path
+        for path in _approved_grants(getattr(plan, "approved_write_paths", ()))
+        if not _within(path, workdir)
+    ]
+    private_temp_dir = getattr(plan, "private_temp_dir", None)
+    private_temp = (
+        [_safe_canonical_path(private_temp_dir, directory = True)]
+        if private_temp_dir is not None
+        else []
+    )
+    readwrite = [workdir, *approved_write, *private_temp]
+    approved_read = [
+        path
+        for path in _approved_grants(getattr(plan, "approved_read_paths", ()))
+        if not any(_within(path, root) for root in readwrite)
+    ]
+    if approved_read:
+        readonly = _without_nested(readonly + approved_read)
+    _reject_grants_over_dacl_journal([*readwrite, *readonly])
+    # Tier 3 walks every readonly tree per launch, so a one-time grant skips it. Read fresh: a grant on a stale cached on would outlive another process opt-out
     mxc_read_grants.refresh_saved_switches()
     if dacl_fallback_enabled():
         mxc_read_grants.ensure(runtime_roots)
@@ -472,10 +616,21 @@ def build_launch_request(
     if cwd_alias is not None:
         cwd_alias = _checked_cwd_alias(cwd_alias, workdir_identity)
     run_id = run_id or uuid.uuid4().hex
-    workload_env = _with_session_packages(dict(plan.env), workdir)
-    # MXC's Windows ProcessContainer validator requires LOCALAPPDATA to be
-    # present. Point it inside the session instead of exposing the real profile.
+    workload_env = dict(plan.env)
+    # Downloads use the tool binaries on the isolated PATH, with no session-installed executables.
+    if not rc_dir:
+        workload_env = _with_session_packages(workload_env, workdir)
+    # MXC ProcessContainer validator requires LOCALAPPDATA; point it inside the session, not at the real profile
     workload_env.setdefault("LOCALAPPDATA", workdir)
+    if rc_dir:
+        wgetrc = os.path.join(rc_dir, "wgetrc")
+        workload_env.update(
+            CURL_HOME = rc_dir,
+            WGETRC = wgetrc,
+            SYSTEM_WGETRC = wgetrc,
+            # cmd would otherwise run a curl.bat the workload left in the current directory.
+            NoDefaultCurrentDirectoryInExePath = "1",
+        )
     ui_policy = _studio_ui_policy()
     config = {
         "version": MXC_SCHEMA_VERSION,
@@ -492,16 +647,14 @@ def build_launch_request(
             else max(1, int(plan.timeout_seconds * 1000)),
         },
         "filesystem": {
-            "readwritePaths": [workdir],
+            "readwritePaths": readwrite,
             "readonlyPaths": readonly,
             "deniedPaths": [],
         },
+        # 0.8.0 blocked host loopback too, and "deny" is the only value the DACL tier accepts.
         "network": {
-            "defaultPolicy": "allow",
-            "allowLocalNetwork": True,
-            "allowedHosts": [],
-            "blockedHosts": [],
-            "enforcementMode": "capabilities",
+            "egress": {"default": "allow", **egress_rules},
+            "ingress": {"default": "allow", "hostLoopback": "deny"},
         },
         "processContainer": {
             "leastPrivilege": False,
@@ -511,6 +664,7 @@ def build_launch_request(
         "ui": ui_policy["ui"],
         "fallback": {"allowDaclMutation": dacl_fallback_enabled()},
     }
+    config_bytes = canonical_config_bytes(config)
     request = {
         "runtimePath": os.path.realpath(selected_runtime),
         "runtimeIdentity": _object_identity(selected_runtime, directory = False),
@@ -518,9 +672,15 @@ def build_launch_request(
         "workdirIdentity": workdir_identity,
         "cwdAlias": cwd_alias,
         "config": config,
-        "configBytes": canonical_config_bytes(config),
-        "policyHash": compute_policy_hash(config),
+        "configBytes": config_bytes,
+        "policyHash": policy_hash_of_bytes(config_bytes),
         "requireCompleteScan": required,
+        "egressRules": bool(egress_rules),
         "launchLimitations": limitations,
+        "approvedGrants": [
+            {"path": path, "identity": _object_identity(path, directory = True)}
+            for path in (*approved_write, *approved_read, *private_temp)
+            if path in readwrite or path in readonly
+        ],
     }
     return request

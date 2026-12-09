@@ -22,10 +22,15 @@ from _node_harness import (
 ADAPTER = source_path("studio/frontend/src/features/chat/api/chat-adapter.ts")
 CAPABILITIES = source_path("studio/frontend/src/features/chat/provider-capabilities.ts")
 MODEL_SIZE = source_path("studio/frontend/src/lib/model-size.ts")
+COMPACTION = source_path("studio/frontend/src/features/chat/utils/auto-compaction.ts")
+MODEL_CONFIG = source_path(
+    "studio/frontend/src/features/model-picker/model-config/per-model-config.ts"
+)
+EXTERNAL_PROVIDERS = source_path("studio/frontend/src/features/chat/external-providers.ts")
 
 TEMP = WORKDIR / "temp" / "token_count_prompt_parity"
 
-SOURCES = (ADAPTER, CAPABILITIES, MODEL_SIZE)
+SOURCES = (ADAPTER, CAPABILITIES, MODEL_SIZE, COMPACTION, MODEL_CONFIG, EXTERNAL_PROVIDERS)
 
 
 def _prune_helpers() -> str:
@@ -48,6 +53,12 @@ def _outbound_builder() -> str:
 def _extras_builder() -> str:
     """Joined on blank lines, else a slice starting on the previous brace is not seen as a declaration."""
     parts = [
+        read(COMPACTION),
+        slice_between(
+            read(MODEL_CONFIG),
+            "export function isServedByLlamaCpp(",
+            "export function resumesThought(",
+        ),
         read(MODEL_SIZE).split("\n", 2)[2],
         slice_between(
             read(ADAPTER),
@@ -109,9 +120,18 @@ const useBrowserAgentStore: any = { getState: () => state.browserAgent };
 // The composer's Skills switch (#13687), unset as on a fresh install: skillsForTools() then
 // offers the skill snapshot, the same list the request reads.
 const useSkillsSwitchStore: any = { getState: () => ({ on: null }) };
+// No global system prompt, as on a fresh install; the count and the request both read it.
+const useGlobalSystemPromptStore: any = {
+  getState: () => ({ systemPrompt: "", systemVariables: "" }),
+};
 
 // Browser use off: the count must match a turn that offers no browser tools.
 function browserAgentToolsForTurn(): string[] {
+  return [];
+}
+
+// Computer use off too; the count and the request both call computerUseToolsForTurn().
+function computerUseToolsForTurn(): string[] {
   return [];
 }
 
@@ -207,6 +227,26 @@ def _count_script(seed_patch: str) -> str:
     )
 
 
+@pytest.mark.parametrize("auto_compact", [True, False])
+@pytest.mark.parametrize("supports_tools", [True, False])
+def test_count_carries_the_completion_compaction_policy(auto_compact, supports_tools):
+    out = _run(
+        f"""
+        import {{ buildLocalTokenCountExtras, seed }} from "./harness.ts";
+        seed({{
+          loadedIsGguf: true,
+          autoCompactEnabled: {str(auto_compact).lower()},
+          supportsTools: {str(supports_tools).lower()},
+          params: {{ checkpoint: "local-model", maxTokens: 512 }},
+        }});
+        console.log(JSON.stringify(await buildLocalTokenCountExtras("thread-a")));
+        """
+    )
+    assert out["context_overflow"] == ("truncate_oldest" if auto_compact else "error")
+    assert out["max_tokens"] == 512
+    assert out["thread_id"] == "thread-a"
+
+
 USER_TURN = "draw me a bar chart"
 SYSTEM_PROMPT = "You are a helpful assistant."
 WITH_PROMPT = (
@@ -285,10 +325,21 @@ def test_the_recount_sends_the_reasoning_mode_the_completion_would(seed_patch, e
 def test_the_request_path_clamps_the_effort_the_same_way():
     """Both payloads have to clamp against the loaded template's levels, or the count
     sends a level the backend drops and prices the template default instead."""
+    import re
+
     src = " ".join(read(ADAPTER).split())
+    # Any extra argument (#22271 added the model's own effort default) is fine as long as
+    # both sites pass the same store fields; one site drifting is what this guards.
+    calls = re.findall(
+        r"clampReasoningEffortToLevels\( (reasoningEffort, reasoningEffortLevels,[^()]*)\)", src
+    )
+    assert len(calls) == 2, (
+        "expected the request build and the token recount to clamp the local effort against "
+        f"the loaded levels, found {len(calls)} such calls: {calls}"
+    )
     assert (
-        src.count("clampReasoningEffortToLevels( reasoningEffort, reasoningEffortLevels, )") == 2
-    ), "the request build and the token recount must clamp from the same store fields"
+        calls[0] == calls[1]
+    ), f"the request build and the token recount must clamp from the same store fields: {calls}"
 
 
 RAG_ON = (

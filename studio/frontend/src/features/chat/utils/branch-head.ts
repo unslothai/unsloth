@@ -11,7 +11,7 @@ function branchHeadKey(threadId: string): string {
 }
 
 // best effort like composer drafts because storage can be blocked or full.
-function readBranchHead(threadId: string): string | null {
+export function readBranchHead(threadId: string): string | null {
   try {
     return window.localStorage.getItem(branchHeadKey(threadId));
   } catch {

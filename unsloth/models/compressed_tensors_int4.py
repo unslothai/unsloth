@@ -11,14 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Keep compressed-tensors ``pack-quantized`` INT4/INT8 Linears packed for LoRA training.
-
-The checkpoint's own ``weight_packed`` / ``weight_scale`` / ``weight_zero_point`` / ``weight_g_idx``
-load straight into ``Int4PackedLinear`` (no decompress, no re-quantization). ``.weight`` is the packed
-int32 tensor carrying an ``Int4QuantState``, so Unsloth's LoRA kernels treat it like a bitsandbytes
-weight and decode it exactly per use (kernels/int4_packed.py). ``UNSLOTH_COMPRESSED_TENSORS_INT4=nf4``
-selects the older NF4 re-quantization instead.
-"""
+"""Keep compressed-tensors INT4/INT8 packed for LoRA; UNSLOTH_COMPRESSED_TENSORS_INT4=nf4 requantizes."""
 
 import contextlib
 import functools
@@ -139,7 +132,8 @@ class Int4PackedLinear(nn.Linear):
     def weight(self):
         # The packed int32 words with `.quant_state`: the bitsandbytes contract Unsloth's kernels read.
         packed = self._parameters["weight_packed"]
-        if packed.__dict__.get("quant_state") is None:
+        # getattr, not packed.__dict__: Dynamo graph-breaks on a tensor's __dict__.
+        if getattr(packed, "quant_state", None) is None:
             self.quant_state
         return packed
 
@@ -271,7 +265,7 @@ def make_int4_packed_linear(
 
 
 def finalize_int4_packed_linears(model, dtype = None) -> int:
-    from ..kernels.int4_packed import int4_repack_
+    from ..kernels.int4_packed import int4_fast_self_check, int4_repack_
 
     count = 0
     for module in model.modules():
@@ -286,6 +280,9 @@ def finalize_int4_packed_linears(model, dtype = None) -> int:
             qs = module.quant_state
             if qs.layout is None and int4_repack_(module._parameters["weight_packed"], qs):
                 module.__dict__["_int4_layout"] = qs.layout
+            if qs.layout is not None:
+                # Once per (layout, device, zero points, dtype); later layers hit the cache.
+                int4_fast_self_check(module._parameters["weight_packed"], qs)
             count += 1
     return count
 

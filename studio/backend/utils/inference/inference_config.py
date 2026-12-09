@@ -6,9 +6,11 @@
 from pathlib import Path
 from typing import Dict, Any, Optional
 from functools import lru_cache
+import glob
 import json
 import math
 import os
+import re
 import yaml
 import structlog
 from loggers import get_logger
@@ -42,12 +44,12 @@ def _load_family_defaults():
         _FAMILY_PATTERNS = []
 
 
-def get_family_inference_params(model_id: str) -> Dict[str, Any]:
-    """Recommended inference params by model family: extracts the family from the identifier (e.g. "unsloth/Qwen3.5-9B-GGUF" to "qwen3.5") and returns matching params from inference_defaults.json, or {}."""
+def get_inference_family(model_id: str) -> Optional[str]:
+    """The inference_defaults.json family an identifier matches (e.g. "unsloth/Qwen3.5-9B-GGUF" to "qwen3.5"), or None."""
     _load_family_defaults()
 
     if not _FAMILY_PATTERNS or not _FAMILY_DEFAULTS:
-        return {}
+        return None
 
     normalized = model_id.lower()
     if "/" in normalized:
@@ -55,11 +57,34 @@ def get_family_inference_params(model_id: str) -> Dict[str, Any]:
 
     # Match patterns, ordered longest-match-first in the JSON.
     for pattern in _FAMILY_PATTERNS:
-        if pattern in normalized:
-            params = _FAMILY_DEFAULTS.get(pattern, {})
-            if params:
-                return dict(params)
+        if pattern in normalized and _FAMILY_DEFAULTS.get(pattern):
+            return pattern
+    return None
 
+
+def get_family_inference_params(model_id: str) -> Dict[str, Any]:
+    """Recommended inference params by model family: extracts the family from the identifier (e.g. "unsloth/Qwen3.5-9B-GGUF" to "qwen3.5") and returns matching params from inference_defaults.json, or {}."""
+    family = get_inference_family(model_id)
+    return dict(_FAMILY_DEFAULTS[family]) if family else {}
+
+
+# Qwen4's 1-bit and smallest 2-bit quants loop on long generations at the family sampling; a min_p floor and a
+# presence penalty stop that. Matched on the quant label of the loaded file only, so other Qwen4 quants and other
+# families keep their defaults.
+_QWEN4_LOW_BIT_LABEL_RE = re.compile(r"(?:^|[-_./\\:\s])(?:ud-)?(iq1_s|iq1_m|iq2_xxs)(?:$|[-_.\s])")
+_QWEN4_LOW_BIT_SAMPLING = {"min_p": 0.01, "presence_penalty": 1.5}
+
+
+def low_bit_sampling_overrides(
+    model_identifier: Optional[str], variant: Optional[str] = None
+) -> Dict[str, Any]:
+    """Qwen4 1-bit and IQ2_XXS quants only: {min_p, presence_penalty}. The quant comes from ``variant`` (a GGUF
+    variant label such as UD-IQ1_S) or, for a local file, the identifier's file name. {} for everything else."""
+    if not isinstance(model_identifier, str) or get_inference_family(model_identifier) != "qwen4":
+        return {}
+    for text in (variant, model_identifier):
+        if isinstance(text, str) and _QWEN4_LOW_BIT_LABEL_RE.search(text.lower()):
+            return dict(_QWEN4_LOW_BIT_SAMPLING)
     return {}
 
 
@@ -77,8 +102,20 @@ def _has_specific_yaml(model_identifier: str) -> bool:
     return any(
         config_path.is_file()
         for name in names
-        for config_path in defaults_dir.rglob(name.replace("/", "_") + ".yaml")
+        for config_path in defaults_dir.rglob(glob.escape(name.replace("/", "_")) + ".yaml")
     )
+
+
+def with_low_bit_sampling(
+    config: Optional[Dict[str, Any]],
+    model_identifier: Optional[str],
+    variant: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """``config`` (a load_inference_config result) with the Qwen4 low-bit overrides applied; unchanged otherwise."""
+    overrides = low_bit_sampling_overrides(model_identifier, variant)
+    if not config or not overrides:
+        return config
+    return {**config, **overrides}
 
 
 def load_inference_config(model_identifier: str) -> Dict[str, Any]:
@@ -129,10 +166,15 @@ def load_inference_config(model_identifier: str) -> Dict[str, Any]:
         ),
     }
 
+    # A local file's name carries its quant; Hub loads pass the variant through with_low_bit_sampling.
+    if not has_own_yaml:
+        inference_config.update(low_bit_sampling_overrides(model_identifier))
+
     return inference_config
 
 
-# field -> (env var, static default, min, max, is_int). Per field an operator pin via UNSLOTH_SAMPLING_* wins even over an explicit client value, then the client value, then the per-model recommendation, then the static schema default.
+# field -> (env var, default, min, max, is_int). Precedence: UNSLOTH_SAMPLING_* pin,
+# client value, per-model recommendation, static default.
 # ── Effective sampling resolution for `unsloth run` / `unsloth start` ──────────
 _SAMPLING_FIELDS = {
     "temperature": ("UNSLOTH_SAMPLING_TEMPERATURE", 0.6, 0.0, 2.0, False),
@@ -143,7 +185,6 @@ _SAMPLING_FIELDS = {
     "presence_penalty": ("UNSLOTH_SAMPLING_PRESENCE_PENALTY", 0.0, 0.0, 2.0, False),
 }
 
-# Public, ordered tuple of the sampling fields callers resolve.
 SAMPLING_FIELD_NAMES = tuple(_SAMPLING_FIELDS)
 
 # The five fields the Chat UI's mergeBackendRecommendedInference (presets/preset-policy.ts) seeds, auto-recommended here for request parity. repetition_penalty stays manual-only (client-sent or the UNSLOTH_SAMPLING_REPETITION_PENALTY pin), matching the UI where it is never auto-filled per model.
@@ -188,12 +229,14 @@ def _operator_sampling_override(field: str):
 
 
 @lru_cache(maxsize = 128)
-def _recommended_sampling(model_id: str) -> Dict[str, Any]:
+def _recommended_sampling(model_id: str, variant: Optional[str] = None) -> Dict[str, Any]:
     """Per-model recommended sampling, resolved through the SAME path the Unsloth Chat UI uses. The UI seeds its sampling from the ``.inference`` block of the load/status responses, which is exactly :func:`load_inference_config` (model-specific YAML, then family defaults from inference_defaults.json, then default.yaml), so sourcing recommendations here keeps the values the server applies identical to what the UI shows. Only the fields the UI actually adopts (:data:`_UI_RECOMMENDED_FIELDS`) are recommended; each value is validated (finite and in range) before use. Cached by model id."""
     if not model_id:
         return {}
     try:
         cfg = load_inference_config(model_id) or {}
+        if variant:
+            cfg = with_low_bit_sampling(cfg, model_id, variant) or {}
     except Exception as e:
         logger.debug(f"Could not load recommended sampling for '{model_id}': {e}")
         return {}
@@ -205,17 +248,45 @@ def _recommended_sampling(model_id: str) -> Dict[str, Any]:
     return recommended
 
 
+def _saved_sampling(model_id: Optional[str]) -> Dict[str, Any]:
+    """The user's saved defaults for this model; a store that cannot be read means none, never a failed request."""
+    if not model_id:
+        return {}
+    try:
+        from utils.model_sampling_defaults import saved_sampling_defaults
+        return saved_sampling_defaults(model_id)
+    except Exception as e:
+        logger.debug(f"Could not read saved sampling defaults for '{model_id}': {e}")
+        return {}
+
+
 def resolve_effective_sampling(
     model_id: Optional[str],
     explicit: Dict[str, Any],
     *,
     fill_defaults: bool = True,
     thinking: Optional[bool] = None,
+    variant: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Resolve the effective sampling params for a request. ``explicit`` maps each field in :data:`SAMPLING_FIELD_NAMES` to the client-sent value, or ``None`` when the client omitted it. Precedence, highest first: an operator ``UNSLOTH_SAMPLING_*`` pin, the client's explicit value, the per-model recommendation, then the static schema default. When ``fill_defaults`` is False a field with none of the first three is omitted rather than set to the static default, so a raw proxy body (``/v1/completions``) keeps llama-server's own default for that field."""
-    recommended = _recommended_sampling(model_id or "")
+    """Resolve the effective sampling params for a request. ``explicit`` maps each field in :data:`SAMPLING_FIELD_NAMES` to the client-sent value, or ``None`` when the client omitted it. Precedence, highest first: an operator ``UNSLOTH_SAMPLING_*`` pin, the client's explicit value, the defaults the user saved for this model, the per-model recommendation, then the static schema default. When ``fill_defaults`` is False a field with none of the first four is omitted rather than set to the static default, so a raw proxy body (``/v1/completions``) keeps llama-server's own default for that field."""
+    # One-argument call unless a variant is known, so existing callers and stubs see the same call.
+    recommended = (
+        _recommended_sampling(model_id or "", variant)
+        if isinstance(variant, str) and variant
+        else _recommended_sampling(model_id or "")
+    )
     if thinking is not None and "qwen3" in (model_id or "").lower():
         recommended = {**recommended, **_QWEN3_THINKING_SAMPLING[thinking]}
+    elif thinking is False and get_inference_family(model_id or "") == "qwen4":
+        recommended = {
+            **recommended,
+            **_QWEN3_THINKING_SAMPLING[False],
+            "presence_penalty": 1.5,
+            **low_bit_sampling_overrides(model_id, variant),
+        }
+    saved = _saved_sampling(model_id)
+    if saved:
+        recommended = {**recommended, **saved}
     effective: Dict[str, Any] = {}
     for field, (_env, default, _lo, _hi, _int) in _SAMPLING_FIELDS.items():
         override = _operator_sampling_override(field)

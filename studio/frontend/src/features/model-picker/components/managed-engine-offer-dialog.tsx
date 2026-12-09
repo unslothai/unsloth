@@ -17,17 +17,19 @@ import { cn } from "@/lib/utils";
 import { CpuIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useState } from "react";
+import { engineDisplayName } from "@/lib/managed-engine";
 import { isEngineReady } from "../api/engines";
 import { useManagedEngineOfferStore } from "../hooks/managed-engine-offer";
 import { useEngines } from "../hooks/use-engines";
 import { EngineInstall } from "./inference-engines";
 
-const ENGINE_NAMES = { vllm: "vLLM", sglang: "SGLang" };
 const QUANTIZATION_NAMES: Record<string, string> = {
   "compressed-tensors": "compressed-tensors",
   awq: "AWQ",
   gptq: "GPTQ",
   "auto-round": "AutoRound",
+  fbgemm_fp8: "FBGEMM FP8",
+  exl3: "EXL3",
 };
 
 /** Root-mounted: a Default-engine load only vLLM / SGLang can run waits here for an engine. */
@@ -54,7 +56,11 @@ export function ManagedEngineOfferDialog() {
   const visible = offered.filter(
     (engine) => ready.length === 0 || shown.includes(engine.engine),
   );
-  const names = (offer?.engines ?? []).map((name) => ENGINE_NAMES[name]);
+  const nameOf = (id: string) =>
+    engines.some((row) => row.engine === id && row.name?.trim())
+      ? engineDisplayName(id, engines)
+      : (offer?.names?.[id] ?? engineDisplayName(id, engines));
+  const names = (offer?.engines ?? []).map(nameOf);
   const displayName = modelName?.split("/").pop() || "This model";
   const quantization =
     QUANTIZATION_NAMES[offer?.quantization ?? ""] ?? offer?.quantization;
@@ -99,7 +105,7 @@ export function ManagedEngineOfferDialog() {
             {visible.map((engine) => (
               <section
                 key={engine.engine}
-                aria-label={ENGINE_NAMES[engine.engine]}
+                aria-label={nameOf(engine.engine)}
                 // The title already names a lone engine; a choice of two needs each labelled.
                 className={cn(
                   "space-y-2",
@@ -108,7 +114,7 @@ export function ManagedEngineOfferDialog() {
               >
                 {visible.length > 1 && (
                   <p className="text-center text-ui-13 font-medium">
-                    {ENGINE_NAMES[engine.engine]}
+                    {nameOf(engine.engine)}
                   </p>
                 )}
                 <EngineInstall
@@ -124,10 +130,11 @@ export function ManagedEngineOfferDialog() {
           <AlertDialogCancel variant="ghost">Cancel</AlertDialogCancel>
           {ready.map((engine) => (
             <AlertDialogAction
+              variant="dark"
               key={engine.engine}
               onClick={() => resolve(engine.engine)}
             >
-              Load with {ENGINE_NAMES[engine.engine]}
+              Load with {nameOf(engine.engine)}
             </AlertDialogAction>
           ))}
         </AlertDialogFooter>

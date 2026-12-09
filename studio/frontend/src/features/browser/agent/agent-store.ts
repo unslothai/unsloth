@@ -3,6 +3,7 @@
 
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
+import { syncAcrossWindows } from "@/lib/sync-across-windows";
 import type { Question } from "./gate";
 import {
   type AgentPermissions,
@@ -16,16 +17,42 @@ import {
   ruleFor,
 } from "./permissions";
 
-/** `always`: the bar offers Always allow, as the answer can be kept for this chat. */
+/** `always`: the bar offers Always allow: kept for this chat, or for a script as its site's Scripts rule. */
 export type AgentPrompt = Question & { id: number; always: boolean };
 /** `always`: allowed, and not asked again for this kind of action on this site in this chat. */
 export type Answer = false | "once" | "always";
+
+/** Action in flight for the agent bar; `detail` is a host, query, key, or element ref then name. */
+export type AgentStep = {
+  kind:
+    | "open"
+    | "back"
+    | "forward"
+    | "reload"
+    | "read"
+    | "find"
+    | "click"
+    | "type"
+    | "select"
+    | "press"
+    | "scroll"
+    | "screenshot"
+    | "evaluate"
+    | "history"
+    | "move"
+    | "drag"
+    | "tabs"
+    | "readFile"
+    | "editFile";
+  detail: string;
+};
 
 /** One chat's use of the browser tools; chats run theirs side by side, each in its own tab. */
 export type AgentChat = {
   /** The tab the agent drives in this chat; the model can't reach any other. */
   tabId: string | null;
   working: boolean;
+  step: AgentStep | null;
   question: AgentPrompt | null;
   /** The chat run the agent is acting for, until it ends; Stop applies to it. */
   runKey: string | null;
@@ -35,7 +62,7 @@ export type AgentChat = {
   endedAt: number;
 };
 
-export const IDLE_AGENT: AgentChat = { tabId: null, working: false, question: null, runKey: null, stoppedRun: null, endedAt: 0 };
+export const IDLE_AGENT: AgentChat = { tabId: null, working: false, step: null, question: null, runKey: null, stoppedRun: null, endedAt: 0 };
 
 type BrowserAgentState = {
   /** The composer's Browser tool: offer the model the browser tools. */
@@ -99,13 +126,14 @@ export const useBrowserAgentStore = create<BrowserAgentState>()(
           enabled: saved.enabled === true,
           permissions: checkedPermissions(saved.permissions),
           historyAccess: saved.historyAccess === "allow" || saved.historyAccess === "never" ? saved.historyAccess : "ask",
-          scriptAccess: saved.scriptAccess === "never" ? "never" : "ask",
+          scriptAccess: saved.scriptAccess === "allow" || saved.scriptAccess === "never" ? saved.scriptAccess : "ask",
           showCursor: saved.showCursor !== false,
         };
       },
     },
   ),
 );
+syncAcrossWindows(useBrowserAgentStore);
 
 // A new chat's key -> its saved one, so a run that captured the old key still reaches its chat.
 const adopted = new Map<string, string>();
@@ -211,8 +239,7 @@ export function setActiveAction(chat: string, controller: AbortController | null
   else activeActions.delete(liveChat(chat));
 }
 
-// A download the agent started can be reported after its run ends (a slow response, a native
-// view's prompt), so the agent's rule outlasts the run by this much.
+// Grace period: a download can be reported after its run ends, so the rule outlasts the run.
 const DOWNLOAD_GRACE_MS = 120_000;
 
 const runEndListeners = new Set<(chat: string) => void>();
@@ -233,7 +260,7 @@ export function endBrowserAgentRun(runKey: string): void {
 /** The agent bar's Stop: the action running now ends too, not just the ones after it. */
 export function stopBrowserAgent(chat: string): void {
   const { runKey, question } = agentChat(chat);
-  patchAgentChat(chat, { stoppedRun: runKey, working: false });
+  patchAgentChat(chat, { stoppedRun: runKey, working: false, step: null });
   if (question) answers.get(question.id)?.(false);
   activeActions.get(liveChat(chat))?.abort();
 }

@@ -1,6 +1,4 @@
-//! The macOS File, View, Go and Help menus. Their actions run in the renderer, which enables only
-//! the ones it can handle right now, so they stay disabled through install, login and startup.
-//! macOS searches every item from Help > Search, so Go lists each workspace and Settings page.
+//! The macOS File, View, Go and Help menus. The renderer enables only actions it can handle now.
 
 #[cfg(target_os = "macos")]
 use tauri::{menu::MenuItem, Manager};
@@ -9,10 +7,9 @@ use tauri::{menu::MenuItem, Manager};
 #[cfg(target_os = "macos")]
 pub const APP_MENU_ACTION_EVENT: &str = "app-menu-action";
 
-/// A menu row: an action, a separator or a submenu of rows.
 #[cfg(target_os = "macos")]
 enum Row {
-    /// (action sent to the renderer, label, accelerator; "" for none)
+    /// (action, label, accelerator; "" for none)
     Action(&'static str, &'static str, &'static str),
     Separator,
     Submenu(&'static str, &'static [Row]),
@@ -64,14 +61,17 @@ const GO_ROWS: &[Row] = &[
     Row::Submenu("Settings", SETTINGS_ROWS),
 ];
 
-/// The Settings pages, in the order and with the names of the dialog's tabs.
+/// In the order and with the names of the Settings dialog's tabs.
 #[cfg(target_os = "macos")]
 const SETTINGS_ROWS: &[Row] = &[
     Row::Action("settings-general", "General", ""),
-    Row::Action("settings-profile", "Profile", ""),
+    Row::Action("settings-profile", "Account", ""),
     Row::Action("settings-appearance", "Appearance", ""),
     Row::Action("settings-resources", "System", ""),
     Row::Action("settings-chat", "Chat", ""),
+    Row::Action("settings-personalization", "Personalization", ""),
+    Row::Action("settings-import-export", "Import & export", ""),
+    Row::Action("settings-data", "Data & Archive", ""),
     Row::Action("settings-sandbox", "Sandbox", ""),
     Row::Action("settings-api-keys", "API", ""),
     Row::Action("settings-remote-lan", "Remote & LAN", ""),
@@ -80,9 +80,10 @@ const SETTINGS_ROWS: &[Row] = &[
     Row::Action("settings-agents", "Agents", ""),
     Row::Action("settings-voice", "Voice", ""),
     Row::Action("settings-browser", "Browser", ""),
+    Row::Action("settings-computer-use", "Computer use", ""),
     Row::Action("settings-keyboard-shortcuts", "Shortcuts", ""),
-    Row::Action("settings-data", "Data", ""),
     Row::Action("settings-library", "Library", ""),
+    Row::Action("settings-knowledge", "Knowledge", ""),
     Row::Action("settings-debugging", "Logs", ""),
     Row::Action("settings-about", "About", ""),
 ];
@@ -102,32 +103,34 @@ const HELP_ROWS: &[Row] = &[
     Row::Action("help-send-feedback", "Send Feedback", ""),
 ];
 
-/// Menu ids are the action names, prefixed so they cannot collide with other menu ids.
+/// Prefixed so they cannot collide with other menu ids.
 #[cfg(target_os = "macos")]
 const ID_PREFIX: &str = "app-menu:";
+
+/// Not an action row: main.rs reloads the window itself, so it works when the renderer is gone.
+/// No accelerator: a key equivalent would also fire from a focused browser panel page.
+#[cfg(target_os = "macos")]
+pub const RELOAD_WINDOW_MENU_ID: &str = "reload-window";
 
 #[cfg(target_os = "macos")]
 struct ActionItem {
     action: &'static str,
     item: MenuItem<tauri::Wry>,
     submenu: tauri::menu::Submenu<tauri::Wry>,
-    /// The chord it shows, which muda cannot report back.
+    /// muda cannot report the accelerator back.
     accelerator: Option<String>,
 }
 
-/// The action items, replaced in place when a chord is cleared.
 #[cfg(target_os = "macos")]
 pub struct AppMenuActions(std::sync::Mutex<Vec<ActionItem>>);
 
-/// Put the Unsloth rows at the top of the File, View and Help menus, keeping each menu's native
-/// items (Close, Enter Full Screen) below them, and add Go after View. Help keeps its role, so
-/// macOS still adds Search.
+/// Unsloth rows go above each menu's native items. Help keeps its role so macOS still adds Search.
 #[cfg(target_os = "macos")]
 pub fn setup_app_menus(
     app: &tauri::App,
     menu: &tauri::menu::Menu<tauri::Wry>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use tauri::menu::{PredefinedMenuItem, SubmenuBuilder};
+    use tauri::menu::{MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 
     let find = |title: &str| -> tauri::Result<Option<(usize, tauri::menu::Submenu<tauri::Wry>)>> {
         Ok(menu
@@ -158,6 +161,12 @@ pub fn setup_app_menus(
             submenu.remove(item)?;
         }
         append_rows(app, &submenu, rows, &mut actions)?;
+        if title == "View" {
+            let reload =
+                MenuItemBuilder::with_id(RELOAD_WINDOW_MENU_ID, "Reload Window").build(app)?;
+            submenu.append(&reload)?;
+            submenu.append(&PredefinedMenuItem::separator(app)?)?;
+        }
         if title == "File" {
             // The native close, so Cmd+W still goes through the window's close handling.
             submenu.append(&PredefinedMenuItem::close_window(app, Some("Close"))?)?;
@@ -208,7 +217,6 @@ fn append_rows(
     Ok(())
 }
 
-/// Forward a menu click to the renderer. Ignores ids this module does not own.
 #[cfg(target_os = "macos")]
 pub fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
     use tauri::Emitter;
@@ -216,15 +224,13 @@ pub fn handle_menu_event(app: &tauri::AppHandle, id: &str) {
     let Some(action) = id.strip_prefix(ID_PREFIX) else {
         return;
     };
-    // The window may be hidden after Close; bring it back for the action to show.
     crate::show_main_window(app);
     if let Err(error) = app.emit_to("main", APP_MENU_ACTION_EVENT, action) {
         log::warn!("Could not send menu action {action}: {error}");
     }
 }
 
-/// Enable exactly the listed actions, and show the chord each is bound to now (None for none).
-/// A no-op where there are no app menus.
+/// Enable exactly the listed actions and show each one's current chord. No-op without app menus.
 #[tauri::command]
 pub fn set_app_menu_actions(
     app: tauri::AppHandle,
@@ -253,8 +259,7 @@ pub fn set_app_menu_actions(
     let _ = (app, enabled, accelerators);
 }
 
-/// muda's `set_accelerator(None)` leaves the native key equivalent in place, so clearing one
-/// swaps in a fresh item without it. A chord muda cannot parse is cleared too.
+/// muda's `set_accelerator(None)` leaves the native key equivalent, so clearing swaps in a new item.
 #[cfg(target_os = "macos")]
 fn set_item_accelerator(
     app: &tauri::AppHandle,

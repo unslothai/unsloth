@@ -1,12 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Hugging Face Hub API, read-only, over ModelScope: ``HF_ENDPOINT`` points here.
-
-A loopback server on its own thread serves this process and its workers, since a
-synchronous Hub call made on the main event loop could never be answered by it;
-the browser uses a mount in the main app, whose catalog routes need Studio auth.
-"""
+"""Read-only Hub API over ModelScope for HF_ENDPOINT: loopback server on its own thread, not the
+main event loop; browser uses the main-app mount, whose catalog routes need Studio auth"""
 
 from __future__ import annotations
 
@@ -32,6 +28,7 @@ BROWSER_PREFIX = "/api/hub/modelscope"
 _KINDS = {"models": "model", "datasets": "dataset"}
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _FILTER_SCAN_PAGES = 4
+_NEWEST_WINDOW_PAGES = 2
 # The browser cannot follow a redirect to ModelScope (no CORS), so small files are relayed.
 _RELAY_LIMIT = 16 * 1024 * 1024
 _UPLOAD_REFUSAL = (
@@ -107,19 +104,40 @@ def build_router(*, browser: bool) -> APIRouter:
             page = max(1, int(query.get("p") or 1))
         except ValueError:
             page = 1
+        text, author = query.get("search") or "", query.get("author") or ""
+        # No creation sort upstream: re-sorting the newest edits is exact (a newer repo was
+        # edited inside the window). Searches keep last_modified: one call per keystroke pause.
+        newest = query.get("sort") == "createdAt" and page == 1 and not text
+
+        def keep(items: list) -> list:
+            entries = [ms.hub_entry(kind, item) for item in items]
+            return [entry for entry in entries if ms.matches(entry, filters, pipeline_tag)]
 
         async def run() -> Response:
-            found, current, more = [], page, False
-            for _ in range(_FILTER_SCAN_PAGES if filters or pipeline_tag else 1):
-                items, total = await ms.search(
-                    kind, query.get("search") or "", query.get("author") or "", sort, current
+            if newest:
+                pages = await asyncio.gather(
+                    *(
+                        ms.search(kind, text, author, sort, number)
+                        for number in range(1, _NEWEST_WINDOW_PAGES + 1)
+                    )
                 )
-                entries = [ms.hub_entry(kind, item) for item in items]
-                found.extend(entry for entry in entries if ms.matches(entry, filters, pipeline_tag))
-                more = bool(items) and current * ms.PAGE_SIZE < total
-                current += 1
-                if not more or found:
-                    break
+                found = sorted(
+                    (entry for items, _ in pages for entry in keep(items)),
+                    key = lambda entry: entry["createdAt"],
+                    reverse = True,
+                )
+                items, total = pages[-1]
+                current = _NEWEST_WINDOW_PAGES + 1
+                more = bool(items) and _NEWEST_WINDOW_PAGES * ms.PAGE_SIZE < total
+            else:
+                found, current, more = [], page, False
+                for _ in range(_FILTER_SCAN_PAGES if filters or pipeline_tag else 1):
+                    items, total = await ms.search(kind, text, author, sort, current)
+                    found.extend(keep(items))
+                    more = bool(items) and current * ms.PAGE_SIZE < total
+                    current += 1
+                    if not more or found:
+                        break
             response = JSONResponse(found)
             if more:
                 pairs = [(k, v) for k, v in query.multi_items() if k != "p"] + [("p", str(current))]
@@ -303,8 +321,7 @@ _listener_url: Optional[str] = None
 
 
 def internal_endpoint() -> str:
-    """The loopback listener's base URL. Started on first use and kept for the process, so
-    workers spawned under it keep working after the source changes."""
+    """Loopback listener URL, kept for the process so spawned workers survive source changes."""
     global _listener_url
     with _listener_lock:
         if _listener_url is not None:

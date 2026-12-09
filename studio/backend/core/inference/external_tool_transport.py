@@ -1,15 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Transport that drives the shared Unsloth tool loop over any external provider.
-
-``ExternalProviderClient.stream_chat_completion`` is the single point every
-external provider passes through: the OpenAI-compatible route yields its lines
-directly, and the Anthropic, Gemini, Responses and Kimi sub-streams are each
-translated into OpenAI chunk shape and re-yielded through it. Wrapping that one
-generator therefore covers self-hosted llama.cpp / vLLM / Ollama / custom
-endpoints and the hosted APIs alike.
-"""
+"""Tool loop over ExternalProviderClient.stream_chat_completion, which every external provider uses"""
 
 from __future__ import annotations
 
@@ -20,11 +12,20 @@ import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
-from core.inference.external_provider import ExternalProviderClient, _is_kimi_k3
+from core.inference.cloud_compaction import (
+    fit_steps as _fit_steps,
+    sse_line_refuses_tools,
+    stream_with_overflow_retry,
+)
+from core.inference.external_provider import (
+    CONTINUATION_FLAG_PROVIDERS,
+    ExternalProviderClient,
+    _is_kimi_k3,
+    with_studio_timings,
+)
 
 
-# /inference/cancel and the model-load path only set a threading.Event, so an asyncio consumer has to poll it. Same
-# interval as the Codex client's watcher.
+# The cancel paths only set a threading.Event, so poll it (same interval as the Codex client).
 _CANCEL_POLL_S = 0.05
 
 
@@ -44,11 +45,9 @@ class OAICompatTransport:
     """
 
     heals_text_tool_calls = True
-    # the client sanitizes raw upstream lines on arrival
-    # ExternalProviderClient sanitizes every raw upstream line at the point it arrives, before any translation. What it
-    # yields on top of that is this server's own synthesized frames (a provider-hosted image or web-search result),
-    # which a second pass in the loop could no longer tell apart.
+    # The client already sanitized upstream lines; what remains here is our own synthesized frames.
     sanitizes_provider_frames = True
+    before_send: Callable[[list[dict[str, Any]]], list[dict[str, Any]]] | None = None
 
     def __init__(
         self,
@@ -57,25 +56,49 @@ class OAICompatTransport:
         model: str,
         continue_final_message: bool | None = None,
         message_fitter: Callable[
-            [list[dict[str, Any]]],
+            [list[dict[str, Any]], list[dict[str, Any]] | None],
             Awaitable[tuple[list[dict[str, Any]], int | None, str | None]],
         ]
         | None = None,
+        overflow_refitter: Callable[..., Any] | None = None,
+        tools_refused_refitter: Callable[..., Any] | None = None,
+        first_turn_overrides: dict[str, Any] | None = None,
+        reply_limit: Callable[[list[dict[str, Any]], list[dict[str, Any]] | None], int]
+        | None = None,
+        native_tool_format: Any = None,
+        thought_closers_for: Callable[[dict[str, Any]], tuple[str, ...]] | None = None,
         **request_kwargs: Any,
     ) -> None:
+        """message_fitter: coroutine or async generator yielding progress lines, then (messages,
+        max_tokens, line); overflow_refitter: same shape, once per provider turn on too-long refusal
+        before output; first_turn_overrides: replace kwargs on turn 1 only; reply_limit (only if
+        no max_tokens) sizes it from the fitted prompt's leftover window."""
         self._client = client
         self._model = model
         self._continue_final_message = continue_final_message
         self._message_fitter = message_fitter
+        self._overflow_refitter = overflow_refitter
+        # Same shape as overflow_refitter: refits for a resend without tools when the server refuses them.
+        self._tools_refused_refitter = tools_refused_refitter
+        self._tools_withdrawn = False
+        self._first_turn_overrides = dict(first_turn_overrides or {})
+        self._reply_limit = reply_limit
         self._request_kwargs = request_kwargs
+        self.native_tool_format = native_tool_format
+        self._thought_closers_for = thought_closers_for
         # Anthropic can leave a hosted call pending beside a client call; its continuation accepts only tool results.
         self.tool_result_only_continuation = client.provider_type == "anthropic"
         self._initial_message_count: int | None = None
+        self.sent_messages: list[dict[str, Any]] | None = None
         self._last_tools: list[dict[str, Any]] | None = None
         # Always, as the local GGUF loop does: preserve_thinking hides earlier turns, never this turn's tool rounds.
-        self.preserves_reasoning = client.provider_type in ("llama_cpp", "vllm") or _is_kimi_k3(
-            client.provider_type, model
-        )
+        self.preserves_reasoning = client.provider_type in (
+            "llama_cpp",
+            "unsloth_studio",
+            "vllm",
+            "minimax",
+            "deepseek",
+        ) or _is_kimi_k3(client.provider_type, model)
 
     def stream(
         self,
@@ -85,6 +108,8 @@ class OAICompatTransport:
         tool_choice: Any,
         cancel_event: threading.Event,
     ) -> AsyncIterator[str]:
+        if self._tools_withdrawn:
+            tools, tool_choice = None, None
         if tools:
             self._last_tools = tools
         elif self.tool_result_only_continuation and self._last_tools:
@@ -120,28 +145,135 @@ class OAICompatTransport:
         self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None, tool_choice: Any
     ) -> AsyncIterator[str]:
         request_kwargs = dict(self._request_kwargs)
+        unfitted = messages
+        if self._first_turn_overrides:
+            request_kwargs.update(self._first_turn_overrides)
+            self._first_turn_overrides = {}
         if self._message_fitter is not None:
-            messages, max_tokens, truncation_line = await self._message_fitter(messages)
+            fit = None
+            async for step in _fit_steps(self._message_fitter(messages, tools)):
+                if isinstance(step, str):
+                    yield step
+                else:
+                    fit = step
+            messages, max_tokens, truncation_line = fit
             request_kwargs["max_tokens"] = max_tokens
             if truncation_line:
                 yield truncation_line
+        if self.before_send is not None:
+            messages = self.before_send(messages)
+        if self._reply_limit is not None:
+            # Sized from this round's fitted prompt: a replayed summary shrinks it, tool results grow it.
+            request_kwargs["max_tokens"] = self._reply_limit(messages, tools)
+        self.sent_messages = messages
 
-        # "Resume the trailing assistant turn", so it is only ever true of the first request. Once a tool runs the
-        # conversation ends with a role="tool" result (or a role="user" no-op note), and vLLM / llama.cpp would splice
-        # the generation prompt off the end of *that* message: the model continues the tool output instead of answering
-        # it, or the chat template raises and the server 400s. Re-read the fitted tail every turn rather than replaying
-        # the flag the transport was constructed with.
-        continue_final_message = bool(self._continue_final_message) and bool(
-            messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "assistant"
-        )
-        upstream = self._client.stream_chat_completion(
-            messages = messages,
-            model = self._model,
+        def _send(
+            messages: list[dict[str, Any]],
+            request_kwargs: dict[str, Any],
             tools = tools,
             tool_choice = tool_choice,
-            continue_final_message = continue_final_message,
-            **request_kwargs,
-        )
+        ):
+            # Re-derived per turn: a last tool/user message must not resume an assistant turn.
+            continue_final_message = bool(self._continue_final_message) and bool(
+                messages
+                and isinstance(messages[-1], dict)
+                and messages[-1].get("role") == "assistant"
+            )
+            self.prefilled_thought_closers = ()
+            if self._thought_closers_for is not None and not (
+                continue_final_message and self._client.provider_type in CONTINUATION_FLAG_PROVIDERS
+            ):
+
+                def on_prompt(body):
+                    self.prefilled_thought_closers = self._thought_closers_for(body)
+
+                request_kwargs = {**request_kwargs, "on_prompt": on_prompt}
+            lines = self._client.stream_chat_completion(
+                messages = messages,
+                model = self._model,
+                tools = tools,
+                tool_choice = tool_choice,
+                continue_final_message = continue_final_message,
+                **request_kwargs,
+            )
+            # Managed FastFlowLM reports its own speeds; Anthropic and Copilot usage cannot split thinking from the reply.
+            if getattr(self._client, "_managed_loopback", False) or getattr(
+                self._client, "folds_unseen_reasoning", False
+            ):
+                return lines
+            return with_studio_timings(lines)
+
+        async def _recover(send_tools = tools, send_choice = tool_choice):
+            fit = None
+            async for step in _fit_steps(self._overflow_refitter(unfitted, send_tools)):
+                if not isinstance(step, str):
+                    fit = step
+            if fit is None or fit[0] is None:
+                return None
+            refit_messages, max_tokens, truncation_line = fit
+            if self.before_send is not None:
+                refit_messages = self.before_send(refit_messages)
+            if self._reply_limit is not None:
+                # The refit sizes the reply from the request's window, not the smaller one served.
+                max_tokens = self._reply_limit(refit_messages, send_tools)
+            self.sent_messages = refit_messages
+
+            async def _resend():
+                if truncation_line:
+                    yield truncation_line
+                async for line in _send(
+                    refit_messages,
+                    {**request_kwargs, "max_tokens": max_tokens},
+                    tools = send_tools,
+                    tool_choice = send_choice,
+                ):
+                    yield line
+
+            return _resend
+
+        async def _withdraw_tools():
+            fit = None
+            async for step in _fit_steps(self._tools_refused_refitter(unfitted)):
+                if not isinstance(step, str):
+                    fit = step
+            if fit is None or fit[0] is None:
+                return None
+            self._tools_withdrawn = True
+            refit_messages, max_tokens, truncation_line = fit
+            if self.before_send is not None:
+                refit_messages = self.before_send(refit_messages)
+            if self._reply_limit is not None:
+                max_tokens = self._reply_limit(refit_messages, None)
+            self.sent_messages = refit_messages
+            resend_kwargs = {**request_kwargs, "max_tokens": max_tokens}
+
+            async def _resend():
+                if truncation_line:
+                    yield truncation_line
+
+                def first():
+                    return _send(refit_messages, resend_kwargs, tools = None, tool_choice = None)
+
+                # A server smaller than the estimate can still refuse the tool-free prompt as too long.
+                resent = (
+                    stream_with_overflow_retry(first, lambda: _recover(None, None))
+                    if self._overflow_refitter is not None
+                    else first()
+                )
+                async for line in resent:
+                    yield line
+
+            return _resend
+
+        def _start():
+            if self._overflow_refitter is not None:
+                return stream_with_overflow_retry(lambda: _send(messages, request_kwargs), _recover)
+            return _send(messages, request_kwargs)
+
+        if tools and self._tools_refused_refitter is not None:
+            upstream = stream_with_overflow_retry(_start, _withdraw_tools, sse_line_refuses_tools)
+        else:
+            upstream = _start()
         try:
             async for line in upstream:
                 yield line
@@ -155,19 +287,7 @@ class OAICompatTransport:
     async def _cancellable(
         upstream: AsyncIterator[str], cancel_event: threading.Event
     ) -> AsyncIterator[str]:
-        """Relay ``upstream``, ending as soon as ``cancel_event`` is set.
-
-        ``stream_chat_completion`` takes no cancel_event, and /inference/cancel
-        and the model-load path only set the flag: nothing else can reach the
-        provider socket. Relying on the route closing this generator does not
-        cover them, because a closed generator is only noticed at the next yield
-        and Stop arrives while the read is parked. Without this race the read
-        stays parked until the provider emits again, so Stop keeps consuming
-        billed tokens and a model load waits behind a stalled upstream.
-        Cancelling the pending read raises inside the upstream generator at its
-        own await, which runs the ``finally`` that closes the httpx response;
-        calling aclose() here instead would hit "generator already executing".
-        """
+        """Races each read against cancel_event; do not aclose() here, it raises generator already executing."""
         iterator = upstream.__aiter__()
         watcher = asyncio.ensure_future(_await_cancel(cancel_event))
         try:
@@ -190,8 +310,7 @@ class OAICompatTransport:
                 yield line
         finally:
             watcher.cancel()
-            # The pre-existing teardown: the route or the loop closing this generator still reaches the provider stream
-            # through here.
+            # Teardown path: the route or loop closing this generator still reaches the provider stream here.
             aclose = getattr(upstream, "aclose", None)
             if aclose is not None:
                 with contextlib.suppress(RuntimeError, GeneratorExit, StopAsyncIteration):

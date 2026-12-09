@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  CopyIcon,
+  ShieldCheckIcon,
+  XIcon,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
@@ -14,7 +21,6 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Spinner } from "@/components/ui/spinner";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
@@ -31,7 +37,7 @@ import {
 import { SANDBOX_SETUP_POLL_MS, sandboxSetupView } from "./sandbox-setup-state";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 
-/** Mounted once at the chat-page root so it outlives the menu that opened it. */
+/** Mounted at the chat-page root so it outlives the menu that opened it. */
 export const useSandboxSetupDialogStore = create<{
   open: boolean;
   setOpen: (open: boolean) => void;
@@ -70,11 +76,12 @@ function SandboxSetupContent({
   const [capability, setCapability] = useState<SandboxCapability | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [job, setJob] = useState<SandboxSetupJob | null>(null);
-  const [consent, setConsent] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [showSteps, setShowSteps] = useState(false);
   const [stillUnavailable, setStillUnavailable] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const mounted = useRef(true);
-  // Only the newest check applies (a retry can overtake a slow first read).
+  // Only the newest check applies: a retry can overtake a slow first read.
   const checks = useRef(0);
   // A level picked while the setup ran wins over turning High on at the end.
   const levelAtOpen = useRef(useChatRuntimeStore.getState().sandboxLevel);
@@ -157,7 +164,7 @@ function SandboxSetupContent({
     return () => window.clearTimeout(timer);
   }, [job, t, finish]);
 
-  const view = sandboxSetupView({ capability, job, consent, loadFailed });
+  const view = sandboxSetupView({ capability, job, consent: true, loadFailed });
 
   const install = async () => {
     const operation = capability?.setupAction;
@@ -167,7 +174,7 @@ function SandboxSetupContent({
     try {
       const started = await startSandboxSetup(
         operation,
-        { consentDaclFallback: view.showConsent && consent },
+        { consentDaclFallback: view.showConsent },
         t("sandboxSetup.startError"),
       );
       if (!mounted.current) return;
@@ -185,7 +192,8 @@ function SandboxSetupContent({
 
   const copy = async () => {
     if (await copyToClipboard(view.command)) {
-      // The command itself stays out of the popup; Settings > Sandbox shows it in full.
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
       toast.success(t("sandboxSetup.copiedRunIt"));
     } else {
       toast.error(t("sandboxSetup.copyFailed"));
@@ -194,6 +202,16 @@ function SandboxSetupContent({
 
   return (
     <AlertDialogContent>
+      <Button
+        size="icon-xs"
+        variant="ghost"
+        className="absolute top-3 right-3"
+        aria-label={t("sandboxSetup.close")}
+        title={t("sandboxSetup.close")}
+        onClick={() => onOpenChange(false)}
+      >
+        <XIcon />
+      </Button>
       <AlertDialogHeader>
         <AlertDialogTitle>{t("sandboxSetup.levelTitle")}</AlertDialogTitle>
         <AlertDialogDescription>
@@ -216,19 +234,9 @@ function SandboxSetupContent({
           </p>
         ) : null}
         {view.showConsent ? (
-          <div className="flex flex-col gap-2">
-            <p className={`${NOTE_CLASS} text-muted-foreground`}>
-              {t("sandboxSetup.windowsNote")}
-            </p>
-            <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                checked={consent}
-                disabled={view.running}
-                onCheckedChange={(checked) => setConsent(checked === true)}
-              />
-              {t("settings.sandbox.optInLabel")}
-            </label>
-          </div>
+          <p className={`${NOTE_CLASS} text-muted-foreground`}>
+            {t("sandboxSetup.limitsNote")}
+          </p>
         ) : null}
         {view.running ? (
           <p
@@ -277,6 +285,47 @@ function SandboxSetupContent({
             {t("sandboxSetup.ownerOnly")}
           </p>
         ) : null}
+        {view.command ? (
+          <div className="flex flex-col gap-2">
+            <button
+              type="button"
+              aria-expanded={showSteps}
+              className={`${NOTE_CLASS} flex w-fit items-center gap-1 text-muted-foreground hover:text-foreground`}
+              onClick={() => setShowSteps((v) => !v)}
+            >
+              {t("sandboxSetup.manualToggle")}
+              <ChevronDownIcon
+                className={`size-3 transition-transform ${showSteps ? "rotate-180" : ""}`}
+              />
+            </button>
+            {showSteps ? (
+              <ol
+                className={`${NOTE_CLASS} flex list-decimal flex-col gap-1.5 pl-5 text-muted-foreground`}
+              >
+                <li>{t("sandboxSetup.stepAdmin")}</li>
+                <li>
+                  {t("sandboxSetup.stepPaste")}
+                  <div className="relative mt-1">
+                    <code className="block max-h-24 select-text overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted/50 p-2 pr-9 font-mono text-ui-11">
+                      {view.command}
+                    </code>
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      className="absolute top-1 right-1"
+                      aria-label={t("sandboxSetup.copyCommand")}
+                      title={t("sandboxSetup.copyCommand")}
+                      onClick={() => void copy()}
+                    >
+                      {copied ? <CheckIcon /> : <CopyIcon />}
+                    </Button>
+                  </div>
+                </li>
+                <li>{t("sandboxSetup.stepReturn")}</li>
+              </ol>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <AlertDialogFooter className="flex-wrap">
@@ -291,20 +340,10 @@ function SandboxSetupContent({
             disabled={view.installDisabled}
             onClick={() => void install()}
           >
-            {view.running ? <Spinner /> : null}
+            {view.running ? <Spinner /> : <ShieldCheckIcon />}
             {view.install === "windows"
               ? t("sandboxSetup.windowsSetup")
               : t("sandboxSetup.install")}
-          </Button>
-        ) : null}
-        {view.command ? (
-          <Button
-            size="sm"
-            variant="outline"
-            title={view.command}
-            onClick={() => void copy()}
-          >
-            {t("sandboxSetup.copyCommand")}
           </Button>
         ) : null}
         <Button
@@ -332,6 +371,11 @@ function SandboxSetupContent({
         >
           {t("sandboxSetup.useLow")}
         </Button>
+        {view.install && !view.running ? (
+          <p className="order-last w-full text-ui-11 text-muted-foreground sm:text-right">
+            {t("sandboxSetup.adminHint")}
+          </p>
+        ) : null}
       </AlertDialogFooter>
     </AlertDialogContent>
   );

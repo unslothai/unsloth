@@ -10,10 +10,10 @@
 # GNU Affero General Public License for more details.
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
-"""Train-mode forwards for DeepSeek-V3-derived remote MoE ports (Kimi-K2.7, sarvam) whose gate
-asserts `not self.training` and whose block only computes under no-grad `moe_infer`. Keyed on
-structure, never repo name; no-op for transformers' own models."""
+"""Train-mode forwards for DeepSeek-V3-derived remote MoE ports, keyed on structure never repo name;
+no-op for the native transformers models."""
 
+import contextlib
 import functools
 import os
 import threading
@@ -134,17 +134,50 @@ def is_remote_deepseek_moe(module) -> bool:
     )
 
 
+_ROUTER_SCORE_FUNCTIONS = frozenset(
+    (
+        torch.sigmoid,
+        torch.Tensor.sigmoid,
+        torch.special.expit,
+        torch.softmax,
+        torch.Tensor.softmax,
+        torch.nn.functional.softmax,
+    )
+)
+
+
+class _CopyRouterScores(torch.overrides.TorchFunctionMode):
+    """Kimi-Linear adds its score bias in place to the sigmoid / softmax output that op's backward
+    saved: hand the gate a copy instead. Only the scores are copied and no saved-tensor hooks are
+    pushed, so gradient checkpointing and activation offload still own the gate's saved tensors."""
+
+    def __torch_function__(
+        self,
+        func,
+        types,
+        args = (),
+        kwargs = None,
+    ):
+        out = func(*args, **(kwargs or {}))
+        if func in _ROUTER_SCORE_FUNCTIONS and isinstance(out, torch.Tensor) and out.requires_grad:
+            out = out.clone()
+        return out
+
+
 def _gate_forward_without_training_assert(original):
     @functools.wraps(original)
     def forward(self, hidden_states):
-        if not self.training:
-            return original(self, hidden_states)
-        # Gate has no children: flipping `training` only bypasses the assert.
-        self.training = False
-        try:
-            return original(self, hidden_states)
-        finally:
-            self.training = True
+        # The block shim calls the gate with training already off, so this covers both paths.
+        copies = _CopyRouterScores() if torch.is_grad_enabled() else contextlib.nullcontext()
+        with copies:
+            if not self.training:
+                return original(self, hidden_states)
+            # Gate has no children: flipping `training` only bypasses the assert.
+            self.training = False
+            try:
+                return original(self, hidden_states)
+            finally:
+                self.training = True
 
     forward._unsloth_remote_moe_shim = True
     return forward
@@ -170,11 +203,36 @@ def _moe_train_dispatch(block, x, topk_idx, topk_weight):
     flat_idx = topk_idx.reshape(-1)
     order = torch.argsort(flat_idx, stable = True)
     sorted_tokens = x[order // top_k]
-    counts = torch.bincount(flat_idx, minlength = len(experts)).tolist()
+    token_counts = torch.bincount(flat_idx, minlength = len(experts))
+    counts = token_counts.tolist()
+    # Under CP a peer may route an idle expert; run it on no tokens (zero grad) or DDP stalls.
+    from ..context_parallel import forget_expert_tokens, get_cp_manager, record_expert_tokens
+
+    manager = get_cp_manager()
+    every_expert = manager is not None
+    if not every_expert and torch.is_grad_enabled():
+        # Without CP an unrouted expert keeps its None gradient: the step must not drop the others.
+        forget_expert_tokens(block)
+    if every_expert:
+        # Lets the step drop zero grads of experts no rank routed to. CP-appended padding is excluded; caller
+        # padding counts (the Ulysses mixers route it as one process does).
+        real_token_mask = getattr(manager, "real_token_mask", None)
+        real = real_token_mask(num_tokens) if callable(real_token_mask) else None
+        if real is not None:
+            real = real.to(flat_idx.device).unsqueeze(1).expand(-1, top_k).reshape(-1)
+            unreal = len(experts)  # pad routes go to an extra bin, dropped below (no host sync)
+            token_counts_real = torch.bincount(
+                flat_idx.masked_fill(~real, unreal), minlength = unreal + 1
+            )[:unreal]
+        else:
+            token_counts_real = token_counts
+        record_expert_tokens(block, token_counts_real)
     outputs = []
     start = 0
     for expert_index, count in enumerate(counts):
         if count == 0:
+            if every_expert:
+                outputs.append(experts[expert_index](sorted_tokens[:0]))
             continue
         expert = experts[expert_index]
         outputs.append(expert(sorted_tokens[start : start + count]))
@@ -185,7 +243,8 @@ def _moe_train_dispatch(block, x, topk_idx, topk_weight):
         outs = sorted_tokens.new_zeros((0, x.shape[-1]))
     unsorted = torch.empty_like(outs)
     unsorted[order] = outs
-    weighted = unsorted.view(num_tokens, top_k, -1).to(torch.float32) * topk_weight.to(
+    # Explicit width: view cannot infer -1 when the shard routes no tokens.
+    weighted = unsorted.view(num_tokens, top_k, outs.shape[-1]).to(torch.float32) * topk_weight.to(
         torch.float32
     ).unsqueeze(-1)
     return weighted.sum(dim = 1).to(x.dtype)
@@ -257,7 +316,8 @@ def prepare_remote_moe_for_training(model, verbose = True):
             shimmed_classes.add(cls)
             _rebind_accelerate_hook(module)
             continue
-        if is_remote_deepseek_gate(module) and cls in shimmable_gates:
+        # Renamed ports (Kimi-Linear's KimiMoEGate) are matched through their inference-only block.
+        if cls in shimmable_gates and _is_remote_code(cls):
             cls.forward = _gate_forward_without_training_assert(cls.forward)
             patched.append(cls.__name__)
             shimmed_classes.add(cls)
@@ -324,9 +384,8 @@ def packed_expert_target_parameters(model, target_parameters, requested_leaves):
     return kept or None
 
 
-# Eval routing without a host sync. The remote `moe_infer` reads per-expert token counts back to the host and
-# loops over experts, so each MoE layer syncs and launches one GEMM chain per active expert. The grouped version
-# keeps the counts on the device and runs every expert in three grouped GEMMs; every routed token is computed.
+# Eval routing without a host sync: remote moe_infer reads counts back and loops experts, one GEMM
+# chain per active expert; grouped GEMMs keep counts on device and compute every routed token.
 
 
 _EXPERT_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
@@ -384,9 +443,21 @@ def _grouped_mm_candidates(weight):
     return candidates
 
 
+# _grouped_mm_for ran out of memory: no verdict, so nothing is cached and the next call probes again.
+_NO_VERDICT = object()
+
+
+def _probe_out_of_memory(error):
+    oom = getattr(torch, "OutOfMemoryError", None)
+    return (isinstance(oom, type) and isinstance(error, oom)) or "out of memory" in str(
+        error
+    ).lower()
+
+
 def _grouped_mm_for(weights):
     """The first grouped GEMM that reproduces a plain matmul on these weights' device / dtype / layout (a tiny
-    call each), or None, logged once, so a refusal keeps the original loop instead of failing generation."""
+    call each), or None, logged once, so a refusal keeps the original loop instead of failing generation.
+    _NO_VERDICT when a probe ran out of memory (the next candidate is not tried: it would be cached instead)."""
     first = weights[0]
     if not first.is_cuda:
         return None
@@ -409,6 +480,8 @@ def _grouped_mm_for(weights):
                     raise RuntimeError("mismatch against a plain matmul")
             return grouped_mm
         except Exception as error:
+            if _probe_out_of_memory(error):
+                return _NO_VERDICT
             errors.append(
                 f"{grouped_mm.__name__.strip('_')}: {type(error).__name__}: {error}"[:200]
             )
@@ -421,8 +494,7 @@ def _grouped_experts_live(
     stacked,
     every = True,
 ):
-    """The experts are still plain linears whose weights alias `stacked`. A LoRA wrap, `model.to(...)` or a
-    reload breaks the alias; `every = False` checks only the first expert (cheap, per forward)."""
+    """Stacked alias breaks on LoRA wrap, model.to() or reload; every = False checks 1st expert."""
     experts = block.experts
     if len(experts) != stacked[0].shape[0]:
         return False
@@ -439,16 +511,14 @@ def _grouped_experts_live(
 
 
 def _grouped_experts(block):
-    """Stack the expert weights once into [E, out, in] buffers and point each expert's weights at its slice,
-    so no weight is held twice. The Parameter objects stay the same (an optimizer built earlier still owns
-    them). None when the experts are not plain bf16 / fp16 linears on a device torch._grouped_mm serves."""
+    """Stacks expert weights into [E, out, in] buffers the experts alias; Parameters kept so an
+    earlier optimizer owns them. None unless bf16 / fp16 linears on a torch._grouped_mm device."""
     cached = block.__dict__.get("_unsloth_grouped_experts", _MISSING)
     if cached is not _MISSING and (
         cached is None or _grouped_experts_live(block, cached, every = False)
     ):
         return cached
-    # One thread stacks and re-points the weights; a concurrent first generate waits instead of capturing a
-    # graph over half re-pointed experts.
+    # A concurrent first generate waits, so no graph is captured over half re-pointed experts.
     with _STACK_LOCK:
         cached = block.__dict__.get("_unsloth_grouped_experts", _MISSING)
         if cached is not _MISSING and (
@@ -470,6 +540,8 @@ def _stack_experts(block):
         and all(_plain_expert(expert, first.gate_proj.weight.dtype) for expert in experts)
     ):
         grouped_mm = _grouped_mm_for((first.gate_proj.weight, first.down_proj.weight))
+        if grouped_mm is _NO_VERDICT:
+            return None  # the loop for this call; not cached, so the next call probes again
     elif first is not None and any(p.is_cuda for p in first.parameters()):
         _log_fallback("experts are not plain bias-free nn.Linear layers (quantized or adapters)")
     if grouped_mm is not None:
@@ -534,8 +606,7 @@ def _is_host_synced_moe_infer(cls) -> bool:
 
 
 def prepare_remote_moe_for_inference(model):
-    """Patch remote MoE blocks whose eval `moe_infer` syncs the host per layer (LLaDA2) to the grouped dispatch.
-    Training, LoRA-wrapped or quantized experts and CPU tensors keep the original path."""
+    """LLaDA2-style eval moe_infer goes grouped; training, LoRA, quantized, CPU keep original."""
     patched = []
     for module in model.modules():
         cls = type(module)
@@ -546,8 +617,7 @@ def prepare_remote_moe_for_inference(model):
         ):
             cls.moe_infer = _grouped_moe_infer(cls.__dict__["moe_infer"])
             patched.append(cls.__name__)
-        # Re-decide stacks that went stale (LoRA added, model moved or reloaded, dtype changed) or were
-        # refused earlier (e.g. first seen on the CPU), so a stale buffer is neither used nor kept alive.
+        # Stale or refused stacks are re-decided; stale buffers are never used or kept alive.
         cached = module.__dict__.get("_unsloth_grouped_experts", _MISSING)
         if cached is not _MISSING and (cached is None or not _grouped_experts_live(module, cached)):
             module.__dict__.pop("_unsloth_grouped_experts")

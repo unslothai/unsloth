@@ -7,11 +7,15 @@ import test from "node:test";
 
 import {
   MONITOR_DETAIL_METRICS,
+  formatGiBUsage,
   formatPower,
   formatTemperature,
+  gpuTelemetryByDevice,
   gpuTelemetryRows,
   selectedDetailMetrics,
+  swapUsage,
   temperatureLevel,
+  usageLevel,
 } from "../src/components/monitor-details.ts";
 
 const ALL = selectedDetailMetrics(undefined);
@@ -121,4 +125,56 @@ test("the detailed view is opt-in and adds no request of its own", () => {
   // Rows render from the /api/system poll the monitor already runs.
   assert.doesNotMatch(monitor, /useGpuUtilization|api\/train\/hardware/);
   assert.match(monitor, /showDetails && displayedGpu\?\.available/);
+});
+
+test("the Detailed view row follows the Live monitor cards without a divider", () => {
+  const tab = readFileSync(
+    new URL("../src/features/settings/tabs/resources-tab.tsx", import.meta.url),
+    "utf8",
+  );
+  const row = tab.match(
+    /<SettingsRow\s+label=\{t\("settings\.resources\.liveMonitor\.detailedView"\)\}[^>]*>/,
+  );
+  assert.ok(row);
+  assert.doesNotMatch(row[0], /border-t/);
+});
+
+test("a card finds its own readings by identity, not by its place in a filtered list", () => {
+  const igpu = { index: 0, name: "AMD Radeon 780M", temperature_c: 44 };
+  const card = { index: 1, name: "NVIDIA GeForce RTX 4090", gpu_utilization_pct: 97 };
+  const silent = { index: 2, name: "NVIDIA GeForce RTX 4090" };
+  const rows = gpuTelemetryByDevice([igpu, card, silent], ALL);
+  assert.equal(rows.get(card)?.loadPct, 97);
+  assert.equal(rows.get(card)?.name, "GPU 1: NVIDIA GeForce RTX 4090");
+  assert.equal(rows.get(igpu)?.temperatureC, 44);
+  assert.equal(rows.has(silent), false);
+  assert.deepEqual([...rows.values()], gpuTelemetryRows([igpu, card, silent], ALL));
+});
+
+test("memory warns at 70% and turns critical at 90%", () => {
+  assert.equal(usageLevel(69.9), "ok");
+  assert.equal(usageLevel(70), "warm");
+  assert.equal(usageLevel(90), "hot");
+});
+
+test("swap gets a row only once it holds something, and never from a missing reading", () => {
+  assert.deepEqual(swapUsage(5.37, 8), { usedGb: 5.37, totalGb: 8, percent: 67.125 });
+  assert.equal(swapUsage(0, 8), null);
+  assert.equal(swapUsage(0.09, 8), null);
+  assert.equal(swapUsage(undefined, undefined), null);
+  assert.equal(swapUsage(Number.NaN, 8), null);
+  assert.deepEqual(swapUsage(2.5, 2), { usedGb: 2.5, totalGb: 2.5, percent: 100 });
+  assert.deepEqual(swapUsage(2.5, undefined), { usedGb: 2.5, totalGb: 2.5, percent: 100 });
+  const monitor = readFileSync(
+    new URL("../src/components/floating-monitor.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(monitor, /swapUsage\(systemInfo\.memory\?\.swap_used_gb, systemInfo\.memory\?\.swap_total_gb\)/);
+  assert.match(monitor, /testId="floating-monitor-swap"/);
+});
+
+test("a used / total readout carries the unit once and never invents a zero", () => {
+  assert.equal(formatGiBUsage(11.2, 12), "11.2 / 12.0 GiB");
+  assert.equal(formatGiBUsage(3.2, 24), "3.20 / 24.0 GiB");
+  assert.equal(formatGiBUsage(null, 12), "-- / 12.0 GiB");
 });

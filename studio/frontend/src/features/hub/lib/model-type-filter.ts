@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Capability filter for the On Device list. Takes Discover's capability picks and
-// shares its detection, so both filter panels behave the same.
+// Capability filter for the On Device list; shares Discover's detection so both panels match.
 
 import type {
   CachedInventoryRow,
@@ -11,6 +10,7 @@ import type {
 import {
   type HubCapabilityFilter,
   detectCapabilities,
+  isVideoFamilyName,
 } from "./model-capabilities";
 import { matchesHubCapability } from "./view-models";
 
@@ -33,11 +33,22 @@ export function matchesInventoryCapabilities(
     return true;
   }
   const tags = row.tags ?? undefined;
-  const pipelineTag = row.pipelineTag ?? undefined;
   const id = rowName(row);
+  // A diffusion GGUF this host cannot build still makes images or video.
+  const task =
+    row.task === "image-diffusion-unsupported"
+      ? isVideoFamilyName(id)
+        ? "text-to-video"
+        : "text-to-image"
+      : row.task;
+  const pipelineTag = row.pipelineTag ?? task ?? undefined;
   const view = {
     capabilities: detectCapabilities(tags, pipelineTag, id),
     result: { tags, pipelineTag, id },
   };
-  return picks.some((key) => matchesHubCapability(view, key));
+  return picks.some(
+    (key) =>
+      !(key === "text" && row.capabilities.supportsVision) &&
+      matchesHubCapability(view, key),
+  );
 }

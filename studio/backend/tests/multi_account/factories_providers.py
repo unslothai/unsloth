@@ -1,26 +1,36 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+from __future__ import annotations
+
+import json
+import time
+
 from .factory_base import Factory, seeder
 
 PROVIDER_ID = "prov-openai-config"
 MIGRATE_PROVIDER_ID = "prov-openai-migrate"
+WINDOW_PROVIDER_ID = "prov-openai-window"
+WINDOW_MODEL = "prov-window-model"
 CODEX_PROVIDER_ID = "prov-codex-config"
 CODEX_FLOW_ID = "prov-codex-flow"
+COPILOT_PROVIDER_ID = "prov-copilot-config"
+COPILOT_FLOW_ID = "prov-copilot-flow"
 MCP_SERVER_ID = "prov-mcp-server"
 PROMPT_ENTRY_ID = "prov-prompt-entry"
 PROMPT_LIST_ID = "prov-prompt-list"
 RETIRABLE_USERNAME = "prov-retirable"
+RENAMABLE_USERNAMES = ("prov-renamable", "prov-renamed")
 
 SENTINEL = "prov-sentinel café / 日本語"
 EDITED = "prov-edited"
 SAVED_API_KEY = "prov-saved-api-key"
 MIGRATED_API_KEY = "prov-migrated-api-key"
 
-# Managed accounts may only hold a public HTTP MCP address, so the probe goes to a dead public port.
+# Managed accounts may only hold a public HTTP MCP address.
 MCP_URL = "http://8.8.8.8:9/mcp"
 
-# Filled by the migrate seeder: the key must be encrypted with this process's RSA public key.
+# Filled by the seeder: must be encrypted with this process's RSA key.
 MIGRATION_BODY: dict = {"encrypted_api_key": ""}
 
 
@@ -46,7 +56,12 @@ def _encrypt_api_key(plaintext: str) -> str:
     return base64.b64encode(ciphertext).decode("ascii")
 
 
-def _create_provider(provider_id: str, provider_type: str, display_name: str) -> None:
+def _create_provider(
+    provider_id: str,
+    provider_type: str,
+    display_name: str,
+    models: tuple[str, ...] = (),
+) -> None:
     from core.inference.providers import get_base_url
     from storage import providers_db
 
@@ -56,8 +71,8 @@ def _create_provider(provider_id: str, provider_type: str, display_name: str) ->
         provider_type = provider_type,
         display_name = display_name,
         base_url = get_base_url(provider_type),
-        models = [],
-        available_models = [],
+        models = list(models),
+        available_models = list(models),
     )
 
 
@@ -98,6 +113,15 @@ def seed_provider_without_key(account) -> dict[str, str]:
     run_as(account, _create_provider, MIGRATE_PROVIDER_ID, "openai", SENTINEL)
     MIGRATION_BODY["encrypted_api_key"] = _encrypt_api_key(MIGRATED_API_KEY)
     return {"provider_id": MIGRATE_PROVIDER_ID}
+
+
+@seeder("prov-provider-with-model")
+def seed_provider_with_model(account) -> dict[str, str]:
+    from utils.account_context import run_as
+
+    # openai reports no served window, so the route answers without a network read.
+    run_as(account, _create_provider, WINDOW_PROVIDER_ID, "openai", SENTINEL, (WINDOW_MODEL,))
+    return {"provider_id": WINDOW_PROVIDER_ID}
 
 
 @seeder("prov-codex-provider")
@@ -163,6 +187,68 @@ def seed_codex_flow(account) -> dict[str, str]:
     return {"provider_id": CODEX_PROVIDER_ID, "flow_id": CODEX_FLOW_ID}
 
 
+def _seed_copilot(
+    account,
+    *,
+    flow: dict | None = None,
+    bundle: dict | None = None,
+) -> None:
+    from routes import github_copilot_auth as copilot_auth
+    from storage import credential_secrets
+    from utils.account_context import run_as
+
+    run_as(account, _create_provider, COPILOT_PROVIDER_ID, "github_copilot", SENTINEL)
+    for kind, value in ((copilot_auth.FLOW_KIND, flow), (copilot_auth.OAUTH_KIND, bundle)):
+        if value is not None:
+            run_as(
+                account,
+                credential_secrets.upsert_secret,
+                kind,
+                COPILOT_PROVIDER_ID,
+                json.dumps(value),
+            )
+
+
+def _copilot_flow(next_poll_in: float) -> dict:
+    now = time.time()
+    return {
+        "id": COPILOT_FLOW_ID,
+        "device_code": "prov-device-code",
+        "client_id": "prov-client-id",
+        "expires_at": now + 900,
+        "interval": 5,
+        "next_poll": now + next_poll_in,
+    }
+
+
+@seeder("prov-copilot-provider")
+def seed_copilot_provider(account) -> dict[str, str]:
+    _seed_copilot(account)
+    return {"provider_id": COPILOT_PROVIDER_ID}
+
+
+@seeder("prov-copilot-connected")
+def seed_copilot_connected(account) -> dict[str, str]:
+    _seed_copilot(
+        account,
+        bundle = {
+            "client_id": "prov-client-id",
+            "access_token": "prov-access-token",
+            "expires_at": None,
+            "refresh_token": None,
+            "refresh_expires_at": None,
+        },
+    )
+    return {"provider_id": COPILOT_PROVIDER_ID}
+
+
+@seeder("prov-copilot-flow")
+def seed_copilot_flow(account) -> dict[str, str]:
+    # The next poll is due later, so the route answers from the stored flow without calling GitHub.
+    _seed_copilot(account, flow = _copilot_flow(next_poll_in = 900))
+    return {"provider_id": COPILOT_PROVIDER_ID, "flow_id": COPILOT_FLOW_ID}
+
+
 @seeder("prov-mcp-refresh")
 def seed_mcp_refresh(account) -> dict[str, str]:
     from storage import mcp_servers_db
@@ -224,6 +310,17 @@ def seed_account(account) -> dict[str, str]:
     return {"account_id": account.account_id}
 
 
+@seeder("prov-renamable-account")
+def seed_renamable_account(account) -> dict[str, str]:
+    from auth import storage
+
+    for row in storage.list_accounts():
+        if row["username"] in RENAMABLE_USERNAMES:
+            storage.delete_account(row["account_id"], lambda _context: None)
+    issued = storage.issue_account_setup_code(username = RENAMABLE_USERNAMES[0])
+    return {"account_id": issued["account"]["account_id"]}
+
+
 @seeder("prov-retirable-account")
 def seed_retirable_account(account) -> dict[str, str]:
     """A managed account of its own, whose deletion retires a private root the matrix's unchanged-workspace assertion would misread as erased."""
@@ -236,7 +333,6 @@ def seed_retirable_account(account) -> dict[str, str]:
             storage.delete_account(row["account_id"], lambda _context: None)
     issued = storage.issue_account_setup_code(username = RETIRABLE_USERNAME)
     account_id = issued["account"]["account_id"]
-    # First database use creates the private root, so the retire has a directory to move.
     run_as(AccountContext(account_id, RETIRABLE_USERNAME, "user"), studio_db.list_prompt_entries)
     return {"account_id": account_id}
 
@@ -260,6 +356,11 @@ _PROMPT_UPSERT_REASON = (
     "PUT is an upsert keyed only by id inside the caller's own database, so a foreign caller "
     "writes its own row and never sees alice's; the snapshot proves hers is untouched"
 )
+_COPILOT_START_REASON = (
+    "the test build configures no GitHub OAuth client id, so the owning account gets the 503 "
+    "that precedes any device-code request to GitHub; every other caller is refused by "
+    "_require_provider before that"
+)
 _PROMPT_DELETE_REASON = (
     "DELETE is an idempotent no-op scoped to the caller's own database, so a foreign caller "
     "gets 204 after deleting nothing; the snapshot proves alice's row survived"
@@ -272,9 +373,17 @@ _ACCOUNTS_DELETE_REASON = (
     "owner administration route behind require_owner, inverted like its siblings; the target is "
     "a disposable account because a real owner delete renames the target's whole private root"
 )
+_ACCOUNTS_RENAME_REASON = (
+    "owner administration route behind require_owner, inverted like its siblings; the target is "
+    "a disposable account because a rename signs the target out"
+)
 _ACCOUNTS_SELF_REASON = (
     "owner administration route behind require_owner, so the contract inverts: the owner "
     "succeeds against alice, both managed accounts are refused, and it cannot administer itself"
+)
+_SPEECH_MODELS_REASON = (
+    "a saved key would send the lookup to api.openai.com, so the keyless connection's 400 "
+    "shows the caller reached alice's row; every other caller is refused before that"
 )
 
 FACTORIES = {
@@ -292,6 +401,17 @@ FACTORIES = {
         MIGRATION_BODY,
         fragment = '"has_api_key":true',
     ),
+    "routes.providers:POST:/{provider_id}/served-window": Factory(
+        "prov-provider-with-model",
+        query = {"model": WINDOW_MODEL},
+        fragment = '"context_length":null',
+    ),
+    "routes.providers:GET:/{provider_id}/speech-models": Factory(
+        "prov-provider-without-key",
+        success = 400,
+        fragment = "Save an OpenAI API key",
+        reason = _SPEECH_MODELS_REASON,
+    ),
     "routes.openai_codex_auth:GET:/{provider_id}/codex/models": Factory(
         "prov-codex-provider", fragment = '"source":"curated"'
     ),
@@ -308,6 +428,20 @@ FACTORIES = {
     ),
     "routes.openai_codex_auth:DELETE:/{provider_id}/oauth/flows/{flow_id}": Factory(
         "prov-codex-flow", success = 204
+    ),
+    "routes.github_copilot_auth:POST:/{provider_id}/github/start": Factory(
+        "prov-copilot-provider",
+        success = 503,
+        reason = _COPILOT_START_REASON,
+    ),
+    "routes.github_copilot_auth:POST:/{provider_id}/github/flows/{flow_id}/poll": Factory(
+        "prov-copilot-flow", fragment = '"status":"pending"'
+    ),
+    "routes.github_copilot_auth:DELETE:/{provider_id}/github/flows/{flow_id}": Factory(
+        "prov-copilot-flow", success = 204
+    ),
+    "routes.github_copilot_auth:DELETE:/{provider_id}/github": Factory(
+        "prov-copilot-connected", success = 204
     ),
     "routes.mcp_servers:POST:/{server_id}/refresh": Factory(
         "prov-mcp-refresh", fragment = '"ok":false'
@@ -366,6 +500,14 @@ FACTORIES = {
         wrong = (403,),
         self_expected = (400,),
         reason = _ACCOUNTS_SELF_REASON,
+    ),
+    "routes.accounts:PUT:/{account_id}/username": Factory(
+        "prov-renamable-account",
+        {"username": RENAMABLE_USERNAMES[1]},
+        owner = (200,),
+        right = (403,),
+        wrong = (403,),
+        reason = _ACCOUNTS_RENAME_REASON,
     ),
     "routes.accounts:PUT:/{account_id}/model-access": Factory(
         "prov-account",

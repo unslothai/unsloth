@@ -15,19 +15,19 @@ import {
   useState,
 } from "react";
 import {
+  SUPPORTED_LIBRARY_SOURCES_HINT,
   SUPPORTED_SOURCES_HINT,
+  isSupportedLibrarySourceName,
   isSupportedSourceName,
+  partitionLibrarySupported,
   partitionSupported,
 } from "./source-drop-policy";
 import { type RagUploadItem, uploadItemFromIntent } from "./use-rag-documents";
 
 export interface SourceDropOptions {
-  /** Receives what the drop yielded; never called with an empty list. */
   onItems: (items: RagUploadItem[]) => void;
-  /** Set while the surface cannot take files, such as during an upload the
-   * uploader would not keep separate from a second one. The drop is refused
-   * with this message rather than started. */
   disabledReason?: string;
+  allowMedia?: boolean;
 }
 
 export interface SourceDropProps {
@@ -47,40 +47,44 @@ function isFileDrag(event: ReactDragEvent): boolean {
   return Array.from(event.dataTransfer?.types ?? []).includes("Files");
 }
 
-/** Drop files onto a RAG surface, from the browser or from the desktop, where a
- * drop arrives as a path rather than bytes. */
 export function useSourceDrop({
   onItems,
   disabledReason,
+  allowMedia = false,
 }: SourceDropOptions): SourceDrop {
   const disabled = disabledReason !== undefined;
-  // A native drop registers its paths before upload() flips `uploading`, so
-  // that window needs its own flag or a second drop starts a second upload.
+  const isSupported = allowMedia
+    ? isSupportedLibrarySourceName
+    : isSupportedSourceName;
+  const partition = allowMedia ? partitionLibrarySupported : partitionSupported;
+  const supportedHint = allowMedia
+    ? SUPPORTED_LIBRARY_SOURCES_HINT
+    : SUPPORTED_SOURCES_HINT;
+  // A native drop registers before upload() flips `uploading`, so it needs its own flag.
   const registering = useRef(false);
   // Count enter/leave pairs: children fire dragleave on the parent.
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
 
-  const reportUnsupported = useCallback((names: string[]) => {
-    if (names.length === 0) return;
-    toast.info(
-      names.length === 1
-        ? `Can't add ${names[0]}`
-        : `Can't add ${names.length} files`,
-      { description: SUPPORTED_SOURCES_HINT },
-    );
-  }, []);
+  const reportUnsupported = useCallback(
+    (names: string[]) => {
+      if (names.length === 0) return;
+      toast.info(
+        names.length === 1
+          ? `Can't add ${names[0]}`
+          : `Can't add ${names.length} files`,
+        { description: supportedHint },
+      );
+    },
+    [supportedHint],
+  );
 
   const addNativePaths = useCallback(
     async (paths: string[]) => {
-      const { supported, unsupported } = partitionSupported(
-        paths,
-        nativeFileName,
-      );
+      const { supported, unsupported } = partition(paths, nativeFileName);
       reportUnsupported(unsupported);
       if (supported.length === 0) return;
       registering.current = true;
-      // Per path, so one rejected file does not discard the rest of the drop.
       const settled = await Promise.allSettled(
         supported.map(registerNativeAttachmentPath),
       ).finally(() => {
@@ -101,10 +105,9 @@ export function useSourceDrop({
       }
       if (items.length > 0) onItems(items);
     },
-    [onItems, reportUnsupported],
+    [onItems, partition, reportUnsupported],
   );
 
-  /** Why a drop cannot be taken right now, or undefined when it can. */
   const refusal = useCallback(
     () =>
       disabledReason ??
@@ -131,8 +134,7 @@ export function useSourceDrop({
     setDragging(false);
   }, []);
 
-  // Every drag is cancelled, not just a file one: nothing above these surfaces
-  // cancels a link drop, so the browser would navigate away from Unsloth.
+  // Cancel every drag, not just files, or a link drop navigates away from Unsloth.
   const dropProps: SourceDropProps = {
     onDragEnter: (event) => {
       event.preventDefault();
@@ -159,16 +161,16 @@ export function useSourceDrop({
         toast.info(reason);
         return;
       }
-      void filesFromDrop(event.dataTransfer, isSupportedSourceName).then(
+      void filesFromDrop(event.dataTransfer, isSupported).then(
         ({ files, truncated, hadFolder }) => {
-          const { supported, unsupported } = partitionSupported(
+          const { supported, unsupported } = partition(
             files,
             (file) => file.name,
           );
           if (!hadFolder) reportUnsupported(unsupported);
           if (hadFolder && supported.length === 0) {
             toast.info("No supported files in that folder", {
-              description: SUPPORTED_SOURCES_HINT,
+              description: supportedHint,
             });
           }
           if (truncated > 0) {

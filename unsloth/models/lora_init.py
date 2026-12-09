@@ -19,26 +19,28 @@ _FLOATS = (torch.float32, torch.float16, torch.bfloat16)
 
 @contextlib.contextmanager
 def _tf32(enabled):
+    # torch >= 2.9: reading allow_tf32 raises once fp32_precision was set (transformers 5 tf32=True), and writing it
+    # pins matmul off "none" so a later global fp32_precision="tf32" no longer reaches it. The new API restores exactly.
     flags = torch.backends.cuda.matmul
-    old = flags.allow_tf32
-    flags.allow_tf32 = enabled
+    if hasattr(flags, "fp32_precision"):
+        name, value = "fp32_precision", "tf32" if enabled else "ieee"
+    else:
+        name, value = "allow_tf32", enabled
+    old = getattr(flags, name)
+    setattr(flags, name, value)
     try:
         yield
     finally:
-        flags.allow_tf32 = old
+        setattr(flags, name, old)
 
 
 _EPS32 = torch.finfo(torch.float32).eps / 2  # unit roundoff u
 
 
 def _orthonormalize_(Y, shift, failures, householder):
-    """Y <- Y R^-1 in place, fp32 shifted CholeskyQR (Fukaya et al. 2020); no host sync.
-
-    Columns are scaled to unit norm first (Gram diagonal = 1, no overflow). The shift is Rump-Ogita's
-    breakdown bound 2.2 (n + 1) u tr(G) plus a sqrt(m) u n allowance for the Gram's rounding error.
-    Breakdown flags are appended to `failures` and checked once per call; any breakdown reruns the
-    whole call with Householder QR, which cannot fail on finite input.
-    """
+    """Y <- Y R^-1 in place via fp32 shifted CholeskyQR (Fukaya et al. 2020), no host sync; columns
+    unit-normed first; shift is Rump-Ogita's 2.2 (n + 1) u tr(G) plus sqrt(m) u n for the Gram's
+    rounding error; breakdowns in failures rerun with Householder QR."""
     if householder:
         Y.copy_(torch.linalg.qr(Y).Q)
         return
@@ -192,10 +194,18 @@ def mica_basis(W, r):
 
 
 def _routed(base):
-    # Routed compressed-tensors linears: loader_utils' wrapper (the saved original) densifies them first.
-    return type(base).__name__ == "_UnslothNVFP4Linear" or getattr(
-        base, "_unsloth_compressed_tensors_fp8", False
+    # Routed compressed-tensors linears: loader_utils' wrapper (the saved original) densifies them first. Packed
+    # GGUF linears: gguf_packed's wrapper refuses inits that rewrite the base, which stays in its GGUF blocks.
+    return (
+        type(base).__name__ == "_UnslothNVFP4Linear"
+        or getattr(base, "_unsloth_compressed_tensors_fp8", False)
+        or getattr(base, "_unsloth_gguf_packed_linear", False)
     )
+
+
+def _pp_placeholder(weight):
+    # pipeline_sharded_loading's zero-stride stand-in for a weight another pipeline rank reads.
+    return bool(getattr(weight, "_unsloth_pp_placeholder", False))
 
 
 def _check_float_weight(weight, init):
@@ -219,12 +229,7 @@ def _pissa_init(self, adapter_name, init_lora_weights):
     _check_float_weight(weight, init_lora_weights)
     dtype = weight.dtype
     r = self.r[adapter_name]
-    if (
-        dtype not in _FLOATS
-        or r > min(weight.shape)
-        or weight.device.type == "meta"
-        or not torch.isfinite(weight).all()
-    ):
+    if dtype not in _FLOATS or r > min(weight.shape) or weight.device.type == "meta":
         return _ORIGINAL["pissa_init"](self, adapter_name, init_lora_weights)
     if init_lora_weights == "pissa":
         n_iter, n_oversamples = 6, None
@@ -234,6 +239,11 @@ def _pissa_init(self, adapter_name, init_lora_weights):
             return _ORIGINAL["pissa_init"](self, adapter_name, init_lora_weights)
         # PEFT's svd_lowrank(q = r, niter = N), device-independent so reloads rebuild the same residual.
         n_iter, n_oversamples = int(parts[-1]), 0
+    if _pp_placeholder(weight):
+        # Other stage owns it, inits from real weight; split drops its adapter; no global RNG.
+        return
+    if not torch.isfinite(weight).all():
+        return _ORIGINAL["pissa_init"](self, adapter_name, init_lora_weights)
     _STATE["pissa"] = True
     self._unsloth_fast_pissa = getattr(self, "_unsloth_fast_pissa", set()) | {adapter_name}
     W = transpose(weight.to(torch.float32), self.fan_in_fan_out)
@@ -258,6 +268,8 @@ def _mica_init(self, adapter_name):
         return _ORIGINAL["mica_init"](self, adapter_name)
     weight = self.get_base_layer().weight
     _check_float_weight(weight, "mica")
+    if _pp_placeholder(weight):
+        return  # another pipeline stage owns this layer (see _pissa_init)
     r = self.r[adapter_name]
     if (
         self.lora_B[adapter_name].weight.device.type == "meta"
@@ -323,8 +335,7 @@ def fast_lora_init(force = False):
 
 
 def record_fast_pissa(model):
-    """PEFT re-runs PiSSA when loading an adapter, and only the same algorithm rebuilds the residual base
-    training saw: saves of this model mark their adapter folders so Unsloth's loaders can tell."""
+    """PEFT re-runs PiSSA on load; marked saves let Unsloth loaders use the same algorithm."""
     original = model.save_pretrained
     if getattr(original, "_unsloth_fast_pissa", False):
         return

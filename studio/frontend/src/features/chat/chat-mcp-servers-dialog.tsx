@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
-  Delete02Icon,
   Edit03Icon,
   PlusSignIcon,
+  Upload01Icon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { UploadIcon } from "lucide-react";
 import {
   type ChangeEvent,
   useCallback,
@@ -37,12 +37,21 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { changedImageMappings } from "./api/mcp-image";
 import { subscribeToMcpServerMutationSettlements } from "./api/mcp-server-mutation-tracker";
 import {
   type McpImageInputMapping,
+  DEFAULT_MCP_OAUTH_CALLBACK_HOST,
+  type McpOauthCallbackHost,
   type McpServerConfig,
   createMcpServer,
   decodeMcpStdioCommand,
@@ -77,6 +86,7 @@ type FormState = {
   useOauth: boolean;
   oauthClientId: string;
   oauthClientSecret: string;
+  oauthCallbackHost: McpOauthCallbackHost;
   imageInputMappings: McpImageInputMapping[];
 };
 
@@ -101,6 +111,7 @@ const EMPTY_FORM: FormState = {
   useOauth: false,
   oauthClientId: "",
   oauthClientSecret: "",
+  oauthCallbackHost: DEFAULT_MCP_OAUTH_CALLBACK_HOST,
   imageInputMappings: [],
 };
 
@@ -136,8 +147,7 @@ function headersToObject(
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-// A non-HTTP address is a local stdio command. Case-insensitive to match the backend's is_stdio(),
-// so all layers split http-vs-command identically.
+// Case-insensitive to match the backend's is_stdio().
 function isHttpAddress(value: string): boolean {
   const trimmed = value.trim().toLowerCase();
   return trimmed.startsWith("http://") || trimmed.startsWith("https://");
@@ -193,6 +203,7 @@ function oauthPayload(form: FormState, stdio: boolean) {
   return {
     useOauth: true,
     oauthClientId: form.oauthClientId.trim() || null,
+    oauthCallbackHost: form.oauthCallbackHost,
     ...(form.oauthClientSecret
       ? { oauthClientSecret: form.oauthClientSecret }
       : {}),
@@ -210,8 +221,7 @@ function isValidAddress(value: string): boolean {
       return false;
     }
   }
-  // The backend owns stdio parsing and validation. In particular, the browser must not split an
-  // executable or duplicate platform-specific quoting rules.
+  // The backend owns stdio parsing; never split executables or quoting in the browser.
   return true;
 }
 
@@ -268,7 +278,7 @@ function ArgumentsEditor({
                 disabled={disabled}
                 aria-label={`Remove argument ${index + 1}`}
               >
-                <HugeiconsIcon icon={Delete02Icon} className="size-3.5" />
+                <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
               </Button>
             </div>
           ))}
@@ -362,7 +372,7 @@ function HeadersEditor({
                 disabled={disabled}
                 aria-label={copy.remove}
               >
-                <HugeiconsIcon icon={Delete02Icon} className="size-3.5" />
+                <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
               </Button>
             </div>
           ))}
@@ -549,6 +559,8 @@ export function ChatMcpServersDialog({
       useOauth: server.use_oauth ?? false,
       oauthClientId: server.oauth_client_id ?? "",
       oauthClientSecret: "",
+      oauthCallbackHost:
+        server.oauth_callback_host ?? DEFAULT_MCP_OAUTH_CALLBACK_HOST,
       imageInputMappings: server.image_input_mappings ?? [],
     };
 
@@ -958,7 +970,7 @@ export function ChatMcpServersDialog({
         {showForm ? (
           <div className="flex flex-col gap-4">
             {view.kind === "create" && (
-              <div className="flex items-center justify-between gap-3 rounded-md border border-dashed px-3 py-2">
+              <div className="flex items-center justify-between gap-3 rounded-lg border border-dashed px-3 py-2">
                 <span className="text-xs text-muted-foreground">
                   Import servers from a config file.
                 </span>
@@ -971,7 +983,7 @@ export function ChatMcpServersDialog({
                   disabled={importing || formPending}
                   title="Import servers from a mcpServers JSON config (Claude Desktop, Cursor, VS Code…)"
                 >
-                  {importing ? <Spinner /> : <UploadIcon className="size-3.5" />}
+                  {importing ? <Spinner /> : <HugeiconsIcon icon={Upload01Icon} className="size-3.5" />}
                   Import config
                 </Button>
               </div>
@@ -1090,6 +1102,7 @@ export function ChatMcpServersDialog({
                   </span>
                 </div>
                 <Switch
+                  className="mt-[var(--ui-title-cap-inset)]"
                   id="mcp-oauth"
                   checked={form.useOauth}
                   disabled={formPending}
@@ -1101,7 +1114,7 @@ export function ChatMcpServersDialog({
             )}
 
             {form.transport === "http" && form.useOauth && (
-              <div className="grid gap-3 rounded-md border p-3">
+              <div className="grid gap-3 rounded-lg border p-3">
                 <div className="grid gap-2">
                   <Label htmlFor="mcp-oauth-client-id">OAuth client ID</Label>
                   <Input
@@ -1133,6 +1146,37 @@ export function ChatMcpServersDialog({
                     }
                     placeholder={oauthSecretPlaceholder()}
                   />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="mcp-oauth-callback-host">
+                    OAuth callback host
+                  </Label>
+                  <Select
+                    value={form.oauthCallbackHost}
+                    onValueChange={(value) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        oauthCallbackHost: value as McpOauthCallbackHost,
+                      }))
+                    }
+                  >
+                    <SelectTrigger
+                      id="mcp-oauth-callback-host"
+                      className="h-9 w-full text-sm"
+                      disabled={formPending}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="127.0.0.1">127.0.0.1</SelectItem>
+                      <SelectItem value="localhost">localhost</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <span className="text-xs text-muted-foreground">
+                    Sign-in returns to http://{form.oauthCallbackHost}
+                    :&lt;port&gt;/callback. Pick the host your server or
+                    registered client accepts.
+                  </span>
                 </div>
               </div>
             )}
@@ -1210,10 +1254,10 @@ export function ChatMcpServersDialog({
                 disabled={importing}
                 title="Import servers from a mcpServers JSON config (Claude Desktop, Cursor, VS Code…)"
               >
-                {importing ? <Spinner /> : <UploadIcon className="size-3.5" />}
+                {importing ? <Spinner /> : <HugeiconsIcon icon={Upload01Icon} className="size-3.5" />}
                 Import config
               </Button>
-              <Button size="sm" onClick={startCreate} disabled={importing}>
+              <Button variant="secondary" size="sm" onClick={startCreate} disabled={importing}>
                 <HugeiconsIcon icon={PlusSignIcon} className="size-3.5" />
                 Add server
               </Button>
@@ -1223,11 +1267,11 @@ export function ChatMcpServersDialog({
                 <Spinner />
               </div>
             ) : servers.filter((server) => !server.builtin_id).length === 0 ? (
-              <div className="rounded-md border border-dashed py-6 text-center text-sm text-muted-foreground">
+              <div className="rounded-xl border border-dashed py-6 text-center text-sm text-muted-foreground">
                 No custom MCP servers configured yet.
               </div>
             ) : (
-              <ul className="flex flex-col divide-y rounded-md border">
+              <ul className="flex flex-col divide-y rounded-xl border">
                 {servers.filter((server) => !server.builtin_id).map((server) => (
                   <li
                     key={server.id}
@@ -1281,7 +1325,7 @@ export function ChatMcpServersDialog({
                         aria-label="Delete server"
                         disabled={importing || busyIds.has(server.id)}
                       >
-                        <HugeiconsIcon icon={Delete02Icon} className="size-3.5" />
+                        <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
                       </Button>
                     </div>
                   </li>

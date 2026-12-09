@@ -13,45 +13,57 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { useIsAccountOwner } from "@/features/auth";
-import { useChatSearchStore } from "@/features/chat";
+import { useChatSearchStore } from "@/features/chat/stores/chat-search-store";
+import { requestFind } from "@/features/find-in-page";
+import { DIALOG_SETTINGS_SEARCH_INDEX } from "@/features/settings/dialog-search-index";
 import {
-  DIALOG_SETTINGS_SEARCH_INDEX,
   SETTINGS_TABS,
   type SettingsTab,
-  type ShortcutId,
-  settingsTabVisible,
-  triggerShortcut,
   useSettingsDialogStore,
+} from "@/features/settings/stores/settings-dialog-store";
+import type { ShortcutId } from "@/features/settings/lib/keyboard-shortcuts";
+import { settingsTabVisible } from "@/features/settings/settings-tab-visibility";
+import {
+  triggerShortcut,
   useShortcut,
   useShortcutAvailable,
   useShortcutLabel,
-} from "@/features/settings";
+} from "@/features/settings/hooks/use-shortcut";
 import { useT, type TranslationKey } from "@/i18n";
+import { paletteFilter } from "@/lib/palette-filter";
 import { cn } from "@/lib/utils";
 import { useCommandPaletteStore } from "@/stores/command-palette";
 import {
   Cancel01Icon,
   ChefHatIcon,
   DashboardCircleIcon,
-  DownloadSquare01Icon,
   FlimSlateIcon,
-  Folder01Icon,
-  Image03Icon,
+  ImageIcon,
   LibrariesIcon,
   Message01Icon,
+  Moon02Icon,
   PencilEdit02Icon,
   Search01Icon,
-  Settings02Icon,
   Sun03Icon,
   TestTube01Icon,
   ApiIcon,
+  Clock01Icon,
+  Download01Icon,
+  AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
-import { AiSpeechIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, Settings01Icon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { ProjectIcon } from "@/lib/project-icon";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Command as CommandPrimitive } from "cmdk";
-import { Moon } from "lucide-react";
-import { type ComponentProps, useEffect, useState } from "react";
+import { type ComponentProps, Suspense, lazy, useEffect, useState } from "react";
+import { scheduleAfterModalClose } from "./command-palette-helpers";
+
+const CommandPaletteSpotlight = lazy(() =>
+  import("./command-palette-spotlight").then((m) => ({
+    default: m.CommandPaletteSpotlight,
+  })),
+);
 
 // Surface, header and rows follow chat search (chat-search-dialog.tsx).
 const ROW_CLASS =
@@ -76,7 +88,6 @@ function PaletteShortcut({
   );
 }
 
-// matches sidebar: drop interior bubble paths
 const TestTubeOutlineIcon = TestTube01Icon.slice(0, 3) as typeof TestTube01Icon;
 
 // Through the root's workspace shortcuts: gated (Train, Video) and landing (Chat keeps its thread) as the chords do.
@@ -93,7 +104,7 @@ const WORKSPACES: {
   },
   {
     id: "switchToProjects",
-    icon: Folder01Icon,
+    icon: ProjectIcon,
     labelKey: "shell.navigation.projects",
   },
   {
@@ -116,7 +127,7 @@ const WORKSPACES: {
   },
   {
     id: "switchToImages",
-    icon: Image03Icon,
+    icon: ImageIcon,
     labelKey: "shell.navigation.images",
     aliases: ["generate"],
   },
@@ -134,7 +145,7 @@ const WORKSPACES: {
   },
   {
     id: "switchToExport",
-    icon: DownloadSquare01Icon,
+    icon: Download01Icon,
     labelKey: "shell.navigation.export",
     aliases: ["gguf", "checkpoint"],
   },
@@ -147,16 +158,20 @@ const SETTINGS_TAB_LABELS: Record<SettingsTab, TranslationKey> = {
   appearance: "settings.tabs.appearance",
   resources: "settings.tabs.resources",
   chat: "settings.tabs.chat",
+  personalization: "settings.tabs.personalization",
   voice: "settings.tabs.voice",
   connections: "settings.tabs.connections",
   library: "shell.navigation.library",
   data: "settings.tabs.data",
+  "import-export": "settings.tabs.importExport",
+  knowledge: "settings.tabs.knowledge",
   sandbox: "settings.tabs.sandbox",
   "api-keys": "settings.tabs.apiKeys",
   "remote-lan": "settings.tabs.remoteLan",
   agents: "settings.tabs.agents",
   "keyboard-shortcuts": "settings.tabs.keyboardShortcuts",
   browser: "browser.settingsTitle",
+  "computer-use": "computerUse.settings.title",
   debugging: "settings.tabs.debugging",
   about: "settings.tabs.about",
 };
@@ -228,19 +243,37 @@ function PaletteContent() {
   // Content stays mounted through the exit animation, so a quick reopen would keep the old filter.
   const isOpen = useCommandPaletteStore((s) => s.isOpen);
   const [wasOpen, setWasOpen] = useState(isOpen);
+  const [hasOpened, setHasOpened] = useState(isOpen);
   if (isOpen !== wasOpen) {
     setWasOpen(isOpen);
     if (isOpen) setQuery("");
+    if (isOpen && !hasOpened) setHasOpened(true);
   }
   const hasQuery = query.trim().length > 0;
   const newChatAvailable = useShortcutAvailable("newChat", false);
   const newChatLabel = useShortcutLabel("newChat");
+  const newTempChatAvailable = useShortcutAvailable("newTemporaryChat", false);
+  const newTempChatLabel = useShortcutLabel("newTemporaryChat");
+  const toggleSidebarLabel = useShortcutLabel("toggleSidebar");
+  const findInPageLabel = useShortcutLabel("findInPage");
   const searchLabel = useShortcutLabel("searchChats");
   const settingsLabel = useShortcutLabel("openSettings");
+  const shortcutsLabel = useShortcutLabel("openKeyboardShortcuts");
 
   const runAndClose = (action: () => void) => () => {
     close();
     action();
+  };
+
+  // Shortcut predicates refuse while a dialog is open; defer until it unmounts.
+  const runAfterClose = (action: () => void) => () => {
+    close();
+    scheduleAfterModalClose(
+      action,
+      () =>
+        typeof document !== "undefined" &&
+        document.querySelector('[data-slot="dialog-content"]') !== null,
+    );
   };
 
   const openSettings = (tab?: SettingsTab) =>
@@ -251,7 +284,7 @@ function PaletteContent() {
     });
 
   return (
-    <Command className="rounded-3xl p-0">
+    <Command className="rounded-3xl p-0" filter={paletteFilter}>
       <div className="flex items-center gap-3 border-b border-border/40 px-4 py-3">
         <HugeiconsIcon
           icon={Search01Icon}
@@ -271,7 +304,7 @@ function PaletteContent() {
           onKeyDown={(e) => {
             if (e.key === "Enter") e.stopPropagation();
           }}
-          className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+          className="flex size-6 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
           aria-label={t("common.close")}
         >
           <HugeiconsIcon
@@ -303,6 +336,20 @@ function PaletteContent() {
             <span>{t("shell.navigation.library")}</span>
           </PaletteItem>
           <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/tasks" }))}
+            keywords={["scheduled", "schedule", "tasks", "reminders"]}
+          >
+            <HugeiconsIcon icon={Clock01Icon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.tasks")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => void navigate({ to: "/translate" }))}
+            keywords={["translate", "translation", "language"]}
+          >
+            <HugeiconsIcon icon={AiTranslateIcon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.translate")}</span>
+          </PaletteItem>
+          <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/api-monitor" }))}
             keywords={["api", "monitor", "requests"]}
           >
@@ -310,7 +357,7 @@ function PaletteContent() {
             <span>{t("shell.navigation.api")}</span>
           </PaletteItem>
           <PaletteItem onSelect={openSettings()} keywords={["preferences"]}>
-            <HugeiconsIcon icon={Settings02Icon} strokeWidth={1.75} />
+            <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} />
             <span>{t("shell.navigation.settings")}</span>
             {settingsLabel && (
               <PaletteShortcut>{settingsLabel}</PaletteShortcut>
@@ -333,6 +380,20 @@ function PaletteContent() {
               )}
             </PaletteItem>
           )}
+          {newTempChatAvailable && (
+            <PaletteItem
+              onSelect={runAndClose(
+                () => void triggerShortcut("newTemporaryChat"),
+              )}
+              keywords={["temporary", "incognito", "private", "chat"]}
+            >
+              <HugeiconsIcon icon={PencilEdit02Icon} strokeWidth={1.75} />
+              <span>{t("shell.commandPalette.newTemporaryChat")}</span>
+              {newTempChatLabel && (
+                <PaletteShortcut>{newTempChatLabel}</PaletteShortcut>
+              )}
+            </PaletteItem>
+          )}
           <PaletteItem
             onSelect={runAndClose(() =>
               useChatSearchStore.getState().open({
@@ -345,6 +406,36 @@ function PaletteContent() {
             {searchLabel && <PaletteShortcut>{searchLabel}</PaletteShortcut>}
           </PaletteItem>
           <PaletteItem
+            onSelect={runAfterClose(() => requestFind(null))}
+            keywords={["find", "search", "page"]}
+          >
+            <HugeiconsIcon icon={Search01Icon} strokeWidth={1.75} />
+            <span>{t("shell.commandPalette.findInPage")}</span>
+            {findInPageLabel && (
+              <PaletteShortcut>{findInPageLabel}</PaletteShortcut>
+            )}
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAfterClose(() => void triggerShortcut("toggleSidebar"))}
+            keywords={["sidebar", "collapse", "expand", "panel"]}
+          >
+            <HugeiconsIcon icon={DashboardCircleIcon} strokeWidth={1.75} />
+            <span>{t("shell.commandPalette.toggleSidebar")}</span>
+            {toggleSidebarLabel && (
+              <PaletteShortcut>{toggleSidebarLabel}</PaletteShortcut>
+            )}
+          </PaletteItem>
+          <PaletteItem
+            onSelect={openSettings("keyboard-shortcuts")}
+            keywords={["shortcuts", "hotkeys", "keybindings", "keyboard"]}
+          >
+            <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} />
+            <span>{t("shell.commandPalette.keyboardShortcuts")}</span>
+            {shortcutsLabel && (
+              <PaletteShortcut>{shortcutsLabel}</PaletteShortcut>
+            )}
+          </PaletteItem>
+          <PaletteItem
             ref={anchorRef as React.Ref<HTMLDivElement>}
             onSelect={runAndClose(() => void toggleTheme())}
             keywords={["theme"]}
@@ -352,7 +443,11 @@ function PaletteContent() {
             {isDark ? (
               <HugeiconsIcon icon={Sun03Icon} strokeWidth={1.75} />
             ) : (
-              <Moon strokeWidth={1.75} className="size-4" />
+              <HugeiconsIcon
+                icon={Moon02Icon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
             )}
             <span>
               {isDark
@@ -361,7 +456,15 @@ function PaletteContent() {
             </span>
           </PaletteItem>
         </CommandGroup>
-        {/* Settings pages only once the user types. */}
+        {hasOpened && (
+          <Suspense fallback={null}>
+            <CommandPaletteSpotlight
+              isOpen={isOpen}
+              runAndClose={runAndClose}
+              runAfterClose={runAfterClose}
+            />
+          </Suspense>
+        )}
         {hasQuery && (
           <>
             <CommandSeparator />
@@ -379,7 +482,7 @@ function PaletteContent() {
                   )}
                   onSelect={openSettings(tab)}
                 >
-                  <HugeiconsIcon icon={Settings02Icon} strokeWidth={1.75} />
+                  <HugeiconsIcon icon={Settings01Icon} strokeWidth={1.75} />
                   <span className="text-muted-foreground">
                     {t("shell.navigation.settings")}
                   </span>

@@ -7,7 +7,7 @@ import {
   LR_DEFAULT_FULL,
   LR_DEFAULT_LORA,
 } from "@/config/training";
-import { getHfToken } from "@/features/hub";
+import { getHfToken } from "@/features/hub/stores/hf-token-store";
 import { translate } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { isAdapterMethod } from "@/types/training";
@@ -39,6 +39,7 @@ import { mapBackendModelConfigToTrainingPatch } from "../lib/model-defaults";
 import {
   MODEL_DEFAULT_STATE_KEYS,
   type ModelDefaultsPatch,
+  replacedModelDefaultEdits,
   trainingConfigPatchTouchesModelDefaults,
 } from "../lib/model-defaults-edit-policy";
 import {
@@ -70,6 +71,8 @@ import {
   hasSeparateStreamingEvalSplit,
   initialTrainingConfigState,
   resolveDeferredTrainOnCompletionsDefault,
+  resolveTrainingToggleDefaults,
+  trainingToggleDefaults,
   streamingCompatiblePatch,
 } from "./training-config-policy";
 import { selectTrainingMethodForHardware } from "./training-method-hardware-policy";
@@ -80,16 +83,55 @@ import {
 
 export { hasSeparateStreamingEvalSplit } from "./training-config-policy";
 
-// AbortController for in-flight dataset multimodal checks.
 let _datasetCheckController: AbortController | null = null;
 
 // AbortController for in-flight model default loads.
 let _modelConfigController: AbortController | null = null;
 
-// Has the user manually toggled trainOnCompletions since the last auto-set?
+// Request behind the last applied defaults; in memory only, so a page reload asks again.
+type ModelDefaultsRequestKey = {
+  modelName: string;
+  knownCached: boolean;
+  localPath: string | null;
+  asDecision: boolean;
+  hfToken: string;
+};
+let _appliedModelDefaultsKey: ModelDefaultsRequestKey | null = null;
+
+function modelDefaultsRequestKey(
+  state: Pick<
+    TrainingConfigState,
+    "selectedModel" | "modelKnownCached" | "modelLocalPath" | "trainAsDecision"
+  >,
+  modelName: string,
+): ModelDefaultsRequestKey {
+  const selected = state.selectedModel === modelName;
+  return {
+    modelName,
+    knownCached: selected && state.modelKnownCached,
+    localPath: selected ? state.modelLocalPath : null,
+    asDecision: state.trainAsDecision,
+    hfToken: getHfToken(),
+  };
+}
+
+function modelDefaultsRequestKeysEqual(
+  a: ModelDefaultsRequestKey | null,
+  b: ModelDefaultsRequestKey,
+): boolean {
+  return (
+    a !== null &&
+    a.modelName === b.modelName &&
+    a.knownCached === b.knownCached &&
+    a.localPath === b.localPath &&
+    a.asDecision === b.asDecision &&
+    a.hfToken === b.hfToken
+  );
+}
+
 let _trainOnCompletionsManuallySet = false;
-// Model whose completions value came from the user (toggle or config import), not
-// its defaults; CPT entry captures that value even while the defaults are pending.
+// Model whose completions value the user set (toggle or import); CPT entry captures it even while
+// defaults are pending.
 let _trainOnCompletionsExplicitModel: string | null = null;
 
 let _trainingMethodEditGeneration = 0;
@@ -102,6 +144,16 @@ const _loraParamEditGenerations: Record<LoraParamKey, number> = {
   loraAlpha: 0,
   loraVariant: 0,
 };
+// Defaults the last model pick applied, so the next pick can tell which values the user changed.
+let _lastAppliedModelDefaults: Partial<TrainingConfigState> | null = null;
+const MODEL_DEFAULT_NOTICE_LABELS = {
+  maxSteps: "studio.params.maxSteps",
+  epochs: "studio.params.epochs",
+  batchSize: "studio.params.batchSize",
+  gradientAccumulation: "studio.params.gradAccum",
+  contextLength: "studio.params.contextLength",
+  learningRate: "studio.params.learningRate",
+} as const;
 let _modelDefaultsEditBaseline: {
   modelName: string;
   editGeneration: number;
@@ -226,13 +278,17 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           applyTrainingDefaults?: boolean;
           keepModelSubfolder?: boolean;
           fillMethodProvenance?: boolean;
+          // The model picked before this one: its defaults tell edited values from untouched ones.
+          previousDefaults?: Partial<TrainingConfigState> | null;
         },
       ) => {
         const applyTrainingDefaults = options?.applyTrainingDefaults ?? true;
         _modelConfigController?.abort();
+        _appliedModelDefaultsKey = null;
         const controller = new AbortController();
         const trainingMethodEditGeneration = _trainingMethodEditGeneration;
         const requestState = get();
+        const requestKey = modelDefaultsRequestKey(requestState, modelName);
         const requestedModelDefaultsEditGeneration =
           _modelDefaultsEditGeneration;
         const requestedTargetModulesEditGeneration =
@@ -244,23 +300,18 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             loraParamEditGenerations: { ..._loraParamEditGenerations },
           };
         }
-        // A cache restart re-requests the same model, so it must measure against the
-        // original selection's snapshot or it forgets the edits made since. False after
-        // a reload, where the provenance came off disk and nothing here has a claim on it.
+        // A cache restart measures against the original selection's snapshot; false after a reload.
         const requestedSelectionOwnsLoraSnapshot =
           _modelDefaultsEditBaseline?.modelName === modelName;
         const requestedLoraParamEditGenerations =
           requestedSelectionOwnsLoraSnapshot && _modelDefaultsEditBaseline
             ? { ..._modelDefaultsEditBaseline.loraParamEditGenerations }
             : { ..._loraParamEditGenerations };
-        const requestedKnownCached =
-          requestState.selectedModel === modelName &&
-          requestState.modelKnownCached;
-        const requestedLocalPath =
-          requestState.selectedModel === modelName
-            ? requestState.modelLocalPath
-            : null;
-        const requestedAsDecision = requestState.trainAsDecision;
+        const {
+          knownCached: requestedKnownCached,
+          localPath: requestedLocalPath,
+          asDecision: requestedAsDecision,
+        } = requestKey;
         const canApplyTrainingDefaults = () =>
           applyTrainingDefaults &&
           _modelDefaultsEditGeneration === requestedModelDefaultsEditGeneration;
@@ -284,7 +335,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         void getModelConfig(
           modelName,
           controller.signal,
-          getHfToken() || undefined,
+          requestKey.hfToken || undefined,
           {
             preferLocalCache,
             localPath: preferLocalCache ? requestedLocalPath : null,
@@ -296,6 +347,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             if (!requestMatchesSelection()) return;
             // Answered for the other side of the decision switch.
             if (get().trainAsDecision !== requestedAsDecision) return;
+            // A probe that could not read the repo (gated, offline) is asked again on the next visit.
+            if (modelDetails.audio_type_known !== false) {
+              _appliedModelDefaultsKey = requestKey;
+            }
 
             const isDecision = modelDetails.model_type === "decision";
             const settingsBeforeDecision = get().settingsBeforeDecision;
@@ -412,36 +467,21 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             const modelDefaultsPatch = mapBackendModelConfigToTrainingPatch(
               modelDetails.config,
             );
-            const patch = shouldApplyTrainingDefaults ? modelDefaultsPatch : {};
 
-            // Treat a model-config LR as authoritative so async auto-select won't overwrite it.
+            // A model-config LR is authoritative so async auto-select won't overwrite it.
             const modelConfigHasLR =
               modelDefaultsPatch.learningRate !== undefined;
             const modelAdapterLearningRate =
               modelDefaultsPatch.learningRate ?? null;
 
-            // YAML LRs are tuned for adapters (LoRA/QLoRA); full fine-tune uses its own default.
+            // YAML LRs are tuned for adapters; full fine-tune uses its own default.
             if (modelConfigHasLR && !isAdapterMethod(get().trainingMethod)) {
               modelDefaultsPatch.learningRate = isDecision
                 ? LR_DEFAULT_DECISION_FULL
                 : LR_DEFAULT_FULL;
             }
 
-            // Vision model + known image dataset: force trainOnCompletions off.
-            if (modelDetails.is_vision && get().isDatasetImage === true) {
-              modelDefaultsPatch.trainOnCompletions = false;
-            }
-
             const isAudio = !!modelDetails.is_audio;
-            // Pure audio model -> always uncheck trainOnCompletions.
-            if (isAudio && !modelDetails.is_vision) {
-              modelDefaultsPatch.trainOnCompletions = false;
-            }
-            // Audio-capable vision model (e.g. gemma3n) + audio dataset -> uncheck.
-            if (isAudio && modelDetails.is_vision && get().isDatasetAudio) {
-              modelDefaultsPatch.trainOnCompletions = false;
-            }
-
             const isEmbedding = !!modelDetails.is_embedding;
             const inferredModelType = resolveTrainingModelType({
               modelType: modelDetails.model_type,
@@ -450,6 +490,21 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               isVision: modelDetails.is_vision,
               isAudio: modelDetails.is_audio,
             });
+            const toggleState = {
+              ...get(),
+              isVisionModel: modelDetails.is_vision,
+              isAudioModel: isAudio,
+              isEmbeddingModel: isEmbedding,
+              modelType: inferredModelType,
+            };
+            // Shipped model recipes are recommendations, not an explicit user opting out.
+            Object.assign(modelDefaultsPatch, trainingToggleDefaults({
+              ...toggleState, trainingMethod: "qlora", datasetFormat: "auto", datasetStreaming: false,
+            }));
+            const patch: ModelDefaultsPatch = shouldApplyTrainingDefaults ? {
+              ...modelDefaultsPatch,
+              ...resolveTrainingToggleDefaults(toggleState),
+            } : {};
             const decisionCheckpoints = isDecision
               ? (modelDetails.decision_checkpoints ?? null)
               : null;
@@ -470,6 +525,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                     modelSizeBytes,
                     patch.contextLength ?? get().contextLength,
                     controller.signal,
+                    modelDetails.bnb_4bit === true,
                   )
                 : null;
 
@@ -484,9 +540,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             const cptTargetOverrides = shouldApplyCptTargetDefaults
               ? { targetModules: cptDefaultsPatch.targetModules }
               : {};
-            // Targets are pinned to what cptDefaultsPatch resolved FROM, so the summary's
-            // resolveCptTargetModules(baseline) reproduces the live set even when the model
-            // config carries none and cptTargetModules falls back to live state.
+            // Pinned to what cptDefaultsPatch resolved from, so the summary reproduces the live set.
             const cptBaselineOverride = {
               targetModules: [...cptTargetModules],
             };
@@ -576,6 +630,18 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
 
             // Fill a copied CPT run's missing history, but preserve values captured by
             // any method transition the user made while this request was pending.
+            // A switch from Full or CPT to LoRA/QLoRA made before this response used the generic rate: give it the recipe's.
+            const { trainingMethodProvenance: liveProvenance } = get();
+            const lateAdapterLearningRate =
+              options?.fillMethodProvenance &&
+              modelAdapterLearningRate !== null &&
+              liveProvenance.modelAdapterLearningRate === null &&
+              !liveProvenance.learningRateManuallySet &&
+              (requestState.trainingMethod === "full" || requestState.trainingMethod === "cpt") &&
+              (get().trainingMethod === "lora" || get().trainingMethod === "qlora") &&
+              get().learningRate === LR_DEFAULT_LORA
+                ? { learningRate: modelAdapterLearningRate }
+                : {};
             const fallbackProvenanceRefresh = options?.fillMethodProvenance
               ? {
                   modelAdapterLearningRate,
@@ -599,17 +665,42 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               nextStreamingState.datasetSource === "huggingface" &&
               nextStreamingState.maxSteps > 0;
 
+            const appliedDefaults = { ...patch, ...cptOverrides };
+            const replacedEdits = shouldApplyTrainingDefaults
+              ? replacedModelDefaultEdits(
+                  options?.previousDefaults ?? null,
+                  get(),
+                  appliedDefaults,
+                )
+              : [];
+            if (shouldApplyTrainingDefaults) {
+              _lastAppliedModelDefaults = appliedDefaults;
+            }
+            if (replacedEdits.length > 0) {
+              toast.info(
+                translate("studio.params.modelDefaultsReplacedEdits", {
+                  // A repo id or a local folder: the last segment, not a long host path.
+                  model: modelName.split(/[\\/]/).filter(Boolean).pop() ?? modelName,
+                  fields: replacedEdits
+                    .map((key) => translate(MODEL_DEFAULT_NOTICE_LABELS[key]))
+                    .join(", "),
+                }),
+              );
+            }
+
             set({
               ...patch,
               ...cptOverrides,
               ...cptTargetOverrides,
               ...deferredCompletionDefault,
+              ...lateAdapterLearningRate,
               ...(isDecision ? { datasetStreaming: false } : {}),
               ...(restoreStreaming
                 ? {
                     ...streamingCompatiblePatch(nextStreamingState),
                     datasetStreaming: true,
                     isDatasetImage: null,
+                    datasetTotalRows: null,
                     isDatasetAudio: false,
                     datasetCheckFailed: false,
                   }
@@ -662,6 +753,13 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 : {}),
               maxPositionEmbeddings:
                 modelDetails.max_position_embeddings ?? null,
+              trainingGguf: modelDetails.training_gguf_file
+                ? {
+                    model: modelName,
+                    file: modelDetails.training_gguf_file,
+                    quant: modelDetails.training_gguf_quant ?? null,
+                  }
+                : null,
             });
             if (restoreStreaming) {
               trainingDatasetCacheRejections.reset(get().dataset);
@@ -693,7 +791,12 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                           method === "full" ? LR_DEFAULT_FULL : LR_DEFAULT_LORA,
                       }
                     : {};
+                const transition =
+                  method !== get().trainingMethod
+                    ? buildTrainingMethodPatch(get(), method)
+                    : {};
                 set({
+                  ...transition,
                   trainingMethod: method,
                   ...lrPatch,
                   isLoadingModelDefaults: false,
@@ -732,7 +835,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               return;
             }
 
-            // Fallback vision check; pass the token so a gated/private VLM classifies right.
+            // Pass the token so a gated/private VLM classifies right.
             void checkVisionModel(modelName, getHfToken() || undefined)
               .then((isVision) => {
                 if (controller.signal.aborted || !requestMatchesSelection()) {
@@ -814,21 +917,17 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             const updates: Partial<TrainingConfigState> = {
               isDatasetImage: isImage,
               isDatasetAudio: isAudio,
+              datasetTotalRows:
+                typeof res.total_rows === "number" && res.total_rows > 0
+                  ? res.total_rows
+                  : null,
               isCheckingDataset: false,
               datasetCheckFailed: false,
               ...(streamingDisabled ? { datasetStreaming: false } : {}),
             };
             if (!_trainOnCompletionsManuallySet) {
               const { isVisionModel, isAudioModel } = current;
-              if (isVisionModel && isImage) {
-                updates.trainOnCompletions = false;
-              }
-              // Pure audio model → always uncheck regardless of dataset.
               if (isAudioModel && !isVisionModel) {
-                updates.trainOnCompletions = false;
-              }
-              // Audio-capable vision model (e.g. gemma3n) + audio dataset → uncheck.
-              if (isAudioModel && isVisionModel && isAudio) {
                 updates.trainOnCompletions = false;
               }
               if (updates.trainOnCompletions === false) {
@@ -838,6 +937,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                 };
               }
             }
+            Object.assign(updates, resolveTrainingToggleDefaults({ ...current, ...updates }));
             set(updates);
             if (streamingDisabled) {
               toast.info(
@@ -898,7 +998,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                   });
                   return;
                 }
-                // Retry budget spent: resolve remotely rather than spin on a churning inventory cache.
+                // Retry budget spent: resolve remotely rather than spin on a churning cache.
                 set({
                   datasetKnownCached: false,
                   datasetLocalPath: null,
@@ -931,6 +1031,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             }
             set({
               isDatasetImage: null,
+              datasetTotalRows: null,
               isDatasetAudio: false,
               isCheckingDataset: false,
               datasetCheckFailed: true,
@@ -966,6 +1067,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         datasetSliceEnd: null,
         uploadedEvalFile: null,
         isDatasetImage: null,
+        datasetTotalRows: null,
         isDatasetAudio: false,
         isCheckingDataset: false,
         datasetCheckFailed: false,
@@ -1096,6 +1198,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           modelDefaultsAppliedFor?: string | null;
           advancedSettingsBaseline?: null;
           trainOnCompletionsDefaultPendingFor?: null;
+          trainingToggleChoices?: TrainingConfigState["trainingToggleChoices"];
+          packing?: boolean;
+          trainOnCompletions?: boolean;
           trainingMethodProvenance?: TrainingConfigState["trainingMethodProvenance"];
         } = {
           selectedModel,
@@ -1110,6 +1215,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           patch.modelType = effectiveModelType;
         }
         if (selectionChanged) {
+          patch.trainingToggleChoices = selectedModel !== previousModel ? {} : currentState.trainingToggleChoices;
           patch.visionImageSize = DEFAULT_HYPERPARAMS.visionImageSize;
           patch.trustRemoteCode = false;
           patch.approvedRemoteCodeFingerprint = null;
@@ -1128,7 +1234,15 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             trainOnCompletionsBeforeCpt: null,
           };
         }
+        if (selectionChanged) Object.assign(patch, resolveTrainingToggleDefaults({ ...currentState, ...patch }));
         setUserEdit(patch);
+        if (
+          selectionChanged &&
+          patch.modelFormat === "gguf" &&
+          get().trainingMethod !== "lora"
+        ) {
+          get().setTrainingMethod("lora");
+        }
 
         if (!selectedModel) {
           _modelConfigController?.abort();
@@ -1152,7 +1266,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         const shouldLoadDefaults =
           selectionChanged || get().modelDefaultsAppliedFor !== selectedModel;
         if (shouldLoadDefaults) {
-          void loadAndApplyModelDefaults(selectedModel);
+          void loadAndApplyModelDefaults(selectedModel, {
+            previousDefaults:
+              selectionChanged && previousModel ? _lastAppliedModelDefaults : null,
+          });
         }
       };
 
@@ -1246,6 +1363,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             ...(cacheReferenceChanged && !state.datasetStreaming
               ? {
                   isDatasetImage: null,
+                  datasetTotalRows: null,
                   isDatasetAudio: false,
                   datasetCheckFailed: false,
                 }
@@ -1259,6 +1377,16 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           const state = get();
           if (!state.selectedModel) return;
           if (state.isLoadingModelDefaults) return;
+          if (
+            state.modelDefaultsAppliedFor === state.selectedModel &&
+            state.modelDefaultsError === null &&
+            modelDefaultsRequestKeysEqual(
+              _appliedModelDefaultsKey,
+              modelDefaultsRequestKey(state, state.selectedModel),
+            )
+          ) {
+            return;
+          }
           const defaultsAlreadyApplied =
             state.modelDefaultsAppliedFor === state.selectedModel;
           void loadAndApplyModelDefaults(state.selectedModel, {
@@ -1329,7 +1457,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               datasetFormat,
               trainOnCompletions: isRawTextDatasetFormat(datasetFormat)
                 ? false
-                : state.trainOnCompletions,
+                : resolveTrainingToggleDefaults({ ...state, datasetFormat }).trainOnCompletions,
               ...(isRawTextDatasetFormat(datasetFormat)
                 ? { trainOnCompletionsDefaultPendingFor: null }
                 : {}),
@@ -1357,6 +1485,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             datasetSliceStart: null,
             datasetSliceEnd: null,
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             isCheckingDataset: false,
             datasetCheckFailed: false,
@@ -1383,6 +1512,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             manualDatasetOptionsValid: true,
             datasetManualMapping: emptyManualMapping(),
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             isCheckingDataset: false,
           });
@@ -1398,6 +1528,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             datasetSplit,
             datasetManualMapping: emptyManualMapping(),
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             isCheckingDataset: false,
             ...streamingPatch,
@@ -1462,9 +1593,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             }
             setUserEdit({
               datasetStreaming: false,
+              ...resolveTrainingToggleDefaults({ ...state, datasetStreaming: false }),
               ...(changed
                 ? {
                     isDatasetImage: null,
+                    datasetTotalRows: null,
                     isDatasetAudio: false,
                     datasetCheckFailed: false,
                   }
@@ -1497,6 +1630,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             trainOnCompletionsDefaultPendingFor: null,
             evalSteps: dropsEval ? 0 : state.evalSteps,
             isDatasetImage: null,
+            datasetTotalRows: null,
             isDatasetAudio: false,
             datasetCheckFailed: false,
           });
@@ -1585,7 +1719,6 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         setWarmupSteps: (warmupSteps) => setUserEdit({ warmupSteps }),
         setMaxSteps: (maxSteps) => {
           const state = get();
-          // streamingCompatiblePatch already turns streaming off when maxSteps<=0.
           const streamingPatch = streamingCompatiblePatch({
             ...state,
             maxSteps,
@@ -1597,6 +1730,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           notifyStreamingCompat(streamingPatch);
         },
         setSaveSteps: (saveSteps) => setUserEdit({ saveSteps }),
+        setSaveTotalLimit: (saveTotalLimit) => setUserEdit({ saveTotalLimit }),
         setEvalSteps: (evalSteps) => {
           const state = get();
           const streamingPatch = streamingCompatiblePatch({
@@ -1625,18 +1759,48 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           setUserEdit({ drafterDraftSteps }),
         setDrafterCapability: (drafterCapability) =>
           set({ drafterCapability }),
-        setPacking: (packing) => setUserEdit({ packing }),
+        setPacking: (packing) => setUserEdit((state) => ({
+          packing,
+          trainingToggleChoices: { ...state.trainingToggleChoices, packing },
+        })),
         setTrainOnCompletions: (trainOnCompletions) => {
           _trainOnCompletionsManuallySet = true;
           _trainOnCompletionsExplicitModel = get().selectedModel;
           setUserEdit({
             trainOnCompletions,
+            trainingToggleChoices: { ...get().trainingToggleChoices, trainOnCompletions },
             trainOnCompletionsDefaultPendingFor: null,
             ...(trainOnCompletions ? { datasetStreaming: false } : {}),
           });
         },
         setGradientCheckpointing: (gradientCheckpointing) =>
           setUserEdit({ gradientCheckpointing }),
+        setGgufInt8Base: (ggufInt8Base) => setUserEdit({ ggufInt8Base }),
+        setLoraBasePrecision: (loraBasePrecision) =>
+          setUserEdit(
+            loraBasePrecision === "default"
+              ? { loraBasePrecision }
+              : { loraBasePrecision, qatScheme: "none" },
+          ),
+        setQatScheme: (qatScheme) =>
+          setUserEdit(
+            qatScheme === "none"
+              ? { qatScheme }
+              : {
+                  qatScheme,
+                  loraBasePrecision: "default",
+                  fullFinetuningPrecision: "default",
+                },
+          ),
+        setFullFinetuningPrecision: (fullFinetuningPrecision) =>
+          setUserEdit(
+            fullFinetuningPrecision === "default"
+              ? { fullFinetuningPrecision }
+              : { fullFinetuningPrecision, qatScheme: "none" },
+          ),
+        setOffloadOptimizerState: (offloadOptimizerState) =>
+          setUserEdit({ offloadOptimizerState }),
+        setAsyncCheckpoint: (asyncCheckpoint) => setUserEdit({ asyncCheckpoint }),
         setOffloadLayers: (offloadLayers) => setUserEdit({ offloadLayers }),
         setOffloadVramGb: (offloadVramGb) => setUserEdit({ offloadVramGb }),
         setOffloadVramGbForDevice: (gpuIndex, value) =>
@@ -1682,6 +1846,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           _trainOnCompletionsExplicitModel = selections.selectedModel;
           setUserEdit({
             ...hyperparameters,
+            trainingToggleChoices: {
+              ...(typeof config.packing === "boolean" ? { packing: config.packing } : {}),
+              ...(typeof config.train_on_completions === "boolean" ? { trainOnCompletions: config.train_on_completions } : {}),
+            },
             ...selections,
             earlyStoppingPatience: earlyStoppingPatienceFrom(
               config.early_stopping_patience,
@@ -1704,15 +1872,23 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
             _loraParamEditGenerations[key] += 1;
           }
           _modelDefaultsEditBaseline = null;
+          _appliedModelDefaultsKey = null;
           setUserEdit(initialTrainingConfigState);
         },
         resetToModelDefaults: () => {
-          const { selectedModel } = get();
+          const state = get();
+          const { selectedModel } = state;
           if (!selectedModel) return;
+          const evalSteps =
+            state.datasetEvalSplit || state.uploadedEvalFile ? 0.1 : 0;
           setUserEdit({
             modelDefaultsAppliedFor: null,
             advancedSettingsBaseline: null,
+            trainingToggleChoices: {},
             visionImageSize: DEFAULT_HYPERPARAMS.visionImageSize,
+            earlyStoppingPatience: DEFAULT_HYPERPARAMS.earlyStoppingPatience,
+            evalSteps,
+            ...streamingCompatiblePatch({ ...state, evalSteps }),
           });
           loadAndApplyModelDefaults(selectedModel, {
             keepModelSubfolder: true,
@@ -1740,6 +1916,15 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               patch.trainOnCompletions !== undefined;
             return {
               ...patch,
+              ...(patch.packing !== undefined || patch.trainOnCompletions !== undefined
+                ? {
+                    trainingToggleChoices: {
+                      ...state.trainingToggleChoices,
+                      ...(patch.packing !== undefined ? { packing: patch.packing } : {}),
+                      ...(patch.trainOnCompletions !== undefined ? { trainOnCompletions: patch.trainOnCompletions } : {}),
+                    },
+                  }
+                : {}),
               ...(importsPatience
                 ? {
                     earlyStoppingPatience: earlyStoppingPatienceFrom(
@@ -1788,8 +1973,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           ...sourcePatch,
         };
         if (Object.keys(patch).length > 0) {
-          // Sync localStorage hydration runs inside create(), before useTrainingConfigStore is assigned
-          // (TDZ). Defer to a microtask so the store exists when the persisted combo is reconciled.
+          // Hydration runs inside create() before the store is assigned (TDZ), so defer.
           queueMicrotask(() => useTrainingConfigStore.setState(patch));
         }
       },

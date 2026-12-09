@@ -138,7 +138,7 @@ def test_masking_goes_through_apply_completion_masking(monkeypatch):
         _unsloth_input_part = "<user>", _unsloth_output_part = "<assistant>"
     )
     labels, masking = token_preview_worker._mask(
-        tokenizer, "org/model", {"input_ids": [[1, 2, 3, 4]]}, "chatml_messages"
+        tokenizer, "org/model", {"input_ids": [[1, 2, 3, 4]]}
     )
     assert labels == [[-100, -100, 3, 4]]
     assert masking["applied"] is True
@@ -215,6 +215,56 @@ def test_a_tokenizer_load_failure_ends_the_worker(monkeypatch):
     assert stopped[-1] is True
 
 
+def _run_worker_until_the_tokenizer_load(monkeypatch, calls, guard):
+    """The worker entrypoint in this process, sidecar switch and tokenizer load recorded -> its reply."""
+    import queue
+    from utils import transformers_backports, transformers_version
+    from utils.security import dataset_media, hub_data_files
+
+    # The entrypoint writes both into os.environ; set here, they are restored afterwards.
+    monkeypatch.setenv("TOKENIZERS_PARALLELISM", "false")
+    monkeypatch.setenv("PYTHONWARNINGS", "ignore")
+    monkeypatch.setattr(hub_data_files, "install", lambda: None)
+    monkeypatch.setattr(dataset_media, "install", lambda: None)
+    monkeypatch.setattr(
+        transformers_version,
+        "activate_transformers_for_subprocess",
+        lambda *args: calls.append("activate"),
+    )
+    monkeypatch.setattr(transformers_backports, "install", guard)
+
+    def load(config):
+        calls.append("load")
+        raise OSError("no tokenizer files")
+
+    monkeypatch.setattr(token_preview_worker, "_load_tokenizer", load)
+    commands, replies = queue.Queue(), queue.Queue()
+    commands.put({"id": 1, "text": "hi"})
+    token_preview_worker.run_token_preview_process(
+        cmd_queue = commands, resp_queue = replies, config = {"model_name": "org/model"}
+    )
+    return replies.get_nowait()
+
+
+def test_the_worker_installs_the_transformers_backports_before_the_tokenizer_load(monkeypatch):
+    """The load parses the repo's config.json on the sidecar; unsloth's own import comes after it."""
+    calls = []
+    reply = _run_worker_until_the_tokenizer_load(monkeypatch, calls, lambda: calls.append("guard"))
+    assert calls == ["activate", "guard", "load"]
+    assert reply["fatal"] is True and "no tokenizer files" in reply["error"]
+
+
+def test_the_worker_loads_no_tokenizer_without_the_transformers_backports(monkeypatch):
+    calls = []
+
+    def guard():
+        raise ImportError("unsloth/import_fixes.py was not found")
+
+    reply = _run_worker_until_the_tokenizer_load(monkeypatch, calls, guard)
+    assert calls == ["activate"]
+    assert reply["fatal"] is True and "import_fixes.py was not found" in reply["error"]
+
+
 def test_a_quit_that_races_the_spawn_reaps_the_new_worker(monkeypatch):
     """The latch is checked before the spawn, but a quit can land between that check and adopt_pid,
     after the shutdown sweep took its snapshot. The worker must not outlive it."""
@@ -248,6 +298,47 @@ def test_a_quit_that_races_the_spawn_reaps_the_new_worker(monkeypatch):
         service._spawn_locked(("k",), {})
     assert started == [True]
     assert stopped and isinstance(stopped[-1], _Proc), "the adopted worker was left running"
+
+
+def test_the_worker_env_hides_every_accelerator_only_in_the_child(monkeypatch):
+    """CUDA, HIP and SYCL are hidden only in the worker env, never in the parent's os.environ."""
+    import multiprocessing as mp_module
+
+    from core.training import account_jobs
+    from utils import process_lifetime
+
+    service = token_preview._TokenPreviewService()
+    envs = []
+
+    class _Proc:
+        pid = 4243
+
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+        def is_alive(self):
+            return True
+
+    monkeypatch.delenv("ONEAPI_DEVICE_SELECTOR", raising = False)
+    monkeypatch.setattr(process_lifetime, "is_process_shutting_down", lambda: False)
+    monkeypatch.setattr(process_lifetime, "adopt_pid", lambda pid: None)
+    monkeypatch.setattr(
+        account_jobs,
+        "account_process_spec",
+        lambda module, fn, env, kw: envs.append(env) or ((), {}),
+    )
+    monkeypatch.setattr(token_preview._CTX, "Process", _Proc)
+    monkeypatch.setattr(token_preview._CTX, "Queue", lambda: mp_module.Queue())
+    service._spawn_locked(("k",), {})
+    assert envs, "the worker was not spawned"
+    env = envs[0]
+    assert env["CUDA_VISIBLE_DEVICES"] == "" and env["HIP_VISIBLE_DEVICES"] == ""
+    assert env["ONEAPI_DEVICE_SELECTOR"] == "opencl:cpu"
+    assert env.get("ZE_AFFINITY_MASK") != ""
+    assert "ONEAPI_DEVICE_SELECTOR" not in os.environ
 
 
 def test_a_supplied_cache_folder_is_never_the_tokenizer_source(captured):
@@ -534,3 +625,71 @@ def test_pretokenized_rows_show_their_own_ids_and_labels(monkeypatch):
     assert [token[0] for token in sample["tokens"]] == [1, 2, 3, 4]
     assert [token[2] for token in sample["tokens"]] == [False, False, True, True]
     assert sample["truncated_from"] == 5 and out["masking"]["applied"] is False
+
+
+@pytest.mark.parametrize("typed", [False, True])
+@pytest.mark.parametrize("dataset_template", [None, "alpaca"])
+def test_alpaca_preview_uses_the_training_marker(typed, dataset_template, monkeypatch):
+    import utils.datasets as datasets_pkg
+    from utils.datasets import chat_templates
+
+    class Tokenizer(_IdTokenizer):
+        chat_template = chat_templates.STUDIO_ALPACA_CHAT_TEMPLATE if dataset_template else "native"
+
+        def __call__(self, texts, **kwargs):
+            return {"input_ids": [[1, 2, 3] for _ in texts]}
+
+    monkeypatch.setattr(
+        datasets_pkg,
+        "format_and_template_dataset",
+        lambda dataset, **kwargs: {
+            "dataset": Dataset.from_dict({"text": ["example"]}),
+            "final_format": "alpaca",
+            "dataset_template": dataset_template,
+        },
+    )
+
+    def mask(tokenizer, model_name, encoded, template):
+        assert template == dataset_template
+        return [[-100, -100, 3]], {"applied": True}
+
+    monkeypatch.setattr(token_preview_worker, "_mask", mask)
+    args = (
+        {
+            "text": "example",
+            "final_format": "alpaca",
+            "alpaca_serialization": "native" if dataset_template is None else None,
+        }
+        if typed
+        else {"rows": [{"instruction": "prompt"}]}
+    )
+    args["train_on_completions"] = True
+    result = token_preview_worker._preview(Tokenizer(), {"model_name": "test/model"}, args)
+    assert result["samples"][0]["num_trained"] == 1
+
+
+@pytest.mark.parametrize(
+    "folders, succeeds",
+    [([None, "LLM"], True), ([None, "LLM", "tokenizer-compat"], True), ([None, "LLM"], False)],
+)
+def test_preview_uses_only_authorized_tokenizer_fallbacks(monkeypatch, folders, succeeds):
+    from unittest.mock import Mock, call
+
+    from transformers import AutoTokenizer
+
+    tokenizer = object()
+    root_error = ValueError("`trust_remote_code=True`" if succeeds else "bad tokenizer JSON")
+    llm = tokenizer if succeeds and len(folders) == 2 else OSError("missing LLM tokenizer")
+    load = Mock(side_effect = [root_error, llm, tokenizer])
+    monkeypatch.setattr(AutoTokenizer, "from_pretrained", load)
+    config = {"model_name": "org/qwen4", "hf_token": "test-token"}
+    if succeeds:
+        assert token_preview_worker._load_tokenizer(config) is tokenizer
+    else:
+        with pytest.raises(ValueError) as exc:
+            token_preview_worker._load_tokenizer(config)
+        assert exc.value is root_error
+    kwargs = {"token": "test-token", "trust_remote_code": False}
+    expected = [call("org/qwen4", **kwargs)]
+    expected += [call("org/qwen4", subfolder = folder, **kwargs) for folder in folders[1:]]
+    assert load.call_args_list == expected

@@ -167,7 +167,6 @@ def test_cached_decode_preserves_prefix_and_projections(monkeypatch):
     target = torch.randn(1, 1050, 16)
     cache = module.QwenImage21KVLayerCache()
     with torch.inference_mode():
-        # Text and condition-image prefix segments retain the stock causal rules.
         joined = torch.cat([prefix, target], dim = 1)
         before = stock(
             attn,
@@ -194,3 +193,89 @@ def test_cached_decode_preserves_prefix_and_projections(monkeypatch):
         actual = patched(attn, target, layer_cache = other_cache, kv_cache_mode = "cached")
         torch.testing.assert_close(actual, expected)
         assert other_cache.k.shape[1] == 7
+
+
+def _routed(calls):
+    def dispatch(query, key, value, **kwargs):
+        calls.append(query.shape[1])
+        return query.new_zeros((*query.shape[:-1], value.shape[-1]))
+
+    dispatch._unsloth_int8_dispatch = True
+    return dispatch
+
+
+@pytest.fixture
+def int8_route(monkeypatch):
+    torch = pytest.importorskip("torch")
+    from core.inference import diffusion_int8_attention_dispatch as D
+
+    monkeypatch.setattr(D, "_on_card", lambda x, route: True)
+    monkeypatch.setattr(chunks, "_kernel_runs", lambda *a: True)
+    D._DECISIONS.clear()
+    yield D.Int8Route(None, D.MIN_TOKENS, torch.bfloat16, 0, 128, "triton", cards = {0: 1024})
+    D._DECISIONS.clear()
+
+
+def _qkv(rows, keys = None):
+    torch = pytest.importorskip("torch")
+    q = torch.empty(1, rows, 32, 128, dtype = torch.bfloat16, device = "meta")
+    k = torch.empty(1, keys or rows, 32, 128, dtype = torch.bfloat16, device = "meta")
+    return q, k, torch.empty_like(k)
+
+
+def test_int8_route_takes_the_whole_query_not_short_chunks(monkeypatch, int8_route):
+    assert int8_route == "native"
+    calls = []
+    dispatch = _routed(calls)
+    kwargs = {"attn_mask": None, "dropout_p": 0.0, "backend": int8_route, "parallel_config": None}
+    assert chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
+    assert chunks.int8_takes_whole(dispatch, *_qkv(9216, 9472), **kwargs)
+    assert not chunks.int8_takes_whole(dispatch, *_qkv(chunks.QUERY_CHUNK_SIZE, 9216), **kwargs)
+    # plain native SDPA keeps the chunks the AOTriton slowdown needs
+    assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **{**kwargs, "backend": "native"})
+    assert not chunks.int8_takes_whole(lambda *a, **k: None, *_qkv(9216), **kwargs)
+    int8_route.cards[0] = int8_route.min_tokens = 16384
+    from core.inference import diffusion_int8_attention_dispatch as D
+
+    D._DECISIONS.clear()
+    assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
+    int8_route.cards[0] = int8_route.min_tokens = 1024
+    D._DECISIONS.clear()
+    monkeypatch.setattr(chunks, "_kernel_runs", lambda *a: False)
+    assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
+    monkeypatch.setattr(chunks, "_kernel_runs", lambda *a: True)
+    monkeypatch.setattr(chunks, "_thread_compiling", lambda: True)
+    assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
+    monkeypatch.setattr(chunks, "_thread_compiling", lambda: False)
+    monkeypatch.setenv(chunks.INT8_FULL_QUERY_ENV, "0")
+    assert not chunks.int8_takes_whole(dispatch, *_qkv(9216), **kwargs)
+
+
+@pytest.mark.parametrize("route_kind", ["int8", "native", "kill"])
+def test_processor_sends_int8_routed_query_whole(monkeypatch, route_kind):
+    torch = pytest.importorskip("torch")
+    module = pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
+    from core.inference import diffusion_int8_attention_dispatch as D
+
+    attn = module.QwenImage21Attention(dim = 16, heads = 2, dim_head = 8)
+    patched = chunks._processor_class()()
+    route = D.Int8Route(None, 1024, torch.float32, 0, 8, "triton", cards = {0: 1024})
+    patched._attention_backend = "native" if route_kind == "native" else route
+    if route_kind == "kill":
+        monkeypatch.setenv(chunks.INT8_FULL_QUERY_ENV, "0")
+    monkeypatch.setattr(D, "_on_card", lambda x, r: True)
+    monkeypatch.setattr(chunks, "_kernel_runs", lambda *a: True)
+    D._DECISIONS.clear()
+    calls = []
+    monkeypatch.setattr(module, "dispatch_attention_fn", _routed(calls))
+    monkeypatch.setattr(chunks, "_can_chunk", lambda *a: True)
+    with torch.inference_mode():
+        patched(attn, torch.randn(1, 1100, 16))
+    D._DECISIONS.clear()
+    assert calls == ([1100] if route_kind == "int8" else [512, 512, 76])
+
+
+def test_chunked_processor_stays_routable():
+    pytest.importorskip("diffusers.models.transformers.transformer_qwenimage21")
+    from core.inference import diffusion_int8_attention_dispatch as D
+    assert D._calls_dispatch(chunks._processor_class()())

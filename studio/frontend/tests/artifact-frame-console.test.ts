@@ -317,7 +317,7 @@ test("the frame reaches no composer of its own", () => {
   );
   const consumer = pageSource.indexOf("const pendingFixPrompt");
   const single = pageSource.indexOf("const SingleContent = memo");
-  const overlay = pageSource.indexOf("<BrowserOverlay />");
+  const overlay = pageSource.indexOf("<BrowserOverlay ");
   assert.ok(single < consumer && consumer < overlay);
 });
 

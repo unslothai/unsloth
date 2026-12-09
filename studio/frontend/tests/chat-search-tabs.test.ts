@@ -13,6 +13,8 @@ import {
   recentRows,
   stepTab,
   tabStepForKey,
+  queryTokens,
+  selectVisibleChats,
 } from "../src/features/chat/utils/chat-search-tabs.ts";
 
 const DIALOG = await readFile(
@@ -71,7 +73,6 @@ test("Recents are the newest rows of every kind together", () => {
 });
 
 test("Recents ranks a kind that is not listed newest first", () => {
-  // Oldest first, as if listed by creation, with the oldest one used most recently.
   const chats = [40, 50, 60, 70, 80].map((t) => row("chats", `c${t}`, t));
   chats.push(row("chats", "created first, used today", 90));
   const recents = recentRows({ chats, projects: [], files: [], models: [] }, 1);
@@ -101,11 +102,9 @@ test("Models lists every complete download the Hub knows of, plus the Library's 
 });
 
 test("Enter never runs a stale action or row, and a focused tab only switches", () => {
-  // Actions follow the live query, not the deferred one.
-  assert.ok(DIALOG.includes("haystackMatches(t(action.labelKey).toLowerCase(), queryTokens(query)),"));
-  // cmdk's root runs the highlighted row on Enter, so the tabs stop it, as the close button does.
+  assert.ok(DIALOG.includes("haystackMatches(foldSearchText(t(action.labelKey)), queryTokens(query)),"));
+  // cmdk's root runs the highlighted row on Enter, so the tabs stop propagation.
   assert.match(DIALOG, /onClick=\{\(\) => switchTab\(entry\)\}[\s\S]{0,200}?if \(e\.key === "Enter"\) e\.stopPropagation\(\);/);
-  // A kept selection must still be on screen, and is cleared with the pin.
   assert.match(DIALOG, /value=\{moved && shownKeys\.has\(selected\) \? selected : firstKey\}/);
   assert.equal(DIALOG.match(/setMoved\(false\);\n\s*setSelected\(""\);/g)?.length, 3);
 });
@@ -118,7 +117,6 @@ test("empty states wait for their source, and chats rank by last activity", () =
 });
 
 test("an action that becomes unavailable leaves the selection keys too", () => {
-  // Rows and keys share one list, so a key never points at an unmounted row.
   assert.match(DIALOG, /available\[action\.id\] &&\s*haystackMatches\(/);
   assert.doesNotMatch(DIALOG.slice(DIALOG.indexOf("function ActionItem(")), /useShortcutAvailable|return null/);
 });
@@ -134,7 +132,7 @@ test("the compact height counts every kind, not only chats", () => {
 });
 
 test("model rows are searchable by the labels they show", () => {
-  assert.equal(DIALOG.match(/FORMAT_LABELS\[row\.modelFormat\] \?\? "",/g)?.length, 2);
+  assert.equal(DIALOG.match(/FORMAT_LABELS\[row\.modelFormat\],\n\s*\),/g)?.length, 2);
   assert.match(DIALOG, /t\(modelLabelKey\(entry\.item\) \?\? "library\.modelKind\.model"\)/);
   assert.doesNotMatch(DIALOG, /shell\.search\.fineTuned/);
 });
@@ -166,4 +164,25 @@ test("tab arrows leave IME composition alone", () => {
     DIALOG,
     /if \(isImeComposing\(event\.nativeEvent\)\) return;\n[^\n]*\n\s*const step = tabStepForKey/,
   );
+});
+
+test("chats matched only in replies follow the ones matched in the user's messages", () => {
+  const chats = [
+    { id: "reply", userSearchText: "how do i build a web api", searchText: "how do i build a web api use fastapi" },
+    { id: "user", userSearchText: "fastapi auth", searchText: "fastapi auth" },
+    { id: "none", userSearchText: "pasta", searchText: "pasta" },
+  ];
+  const [userHits, replyHits] = selectVisibleChats(chats, "FastAPI");
+  assert.deepEqual(userHits.map((c) => c.id), ["user"]);
+  assert.deepEqual(replyHits.map((c) => c.id), ["reply"]);
+  assert.deepEqual(selectVisibleChats(chats, "  ")[0], chats);
+});
+
+test("chat search ignores accents and word order", () => {
+  assert.deepEqual(queryTokens(" Café  NOTES "), ["cafe", "notes"]);
+  const [userHits] = selectVisibleChats(
+    [{ id: "a", userSearchText: "notes cafe", searchText: "notes cafe" }],
+    "café notes",
+  );
+  assert.equal(userHits.length, 1);
 });

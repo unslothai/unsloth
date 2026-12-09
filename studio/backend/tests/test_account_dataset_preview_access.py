@@ -49,7 +49,6 @@ def shared_cache(monkeypatch, tmp_path):
         "repo_is_public",
         lambda repo_id, repo_type = "model": not repo_id.startswith("private/"),
     )
-    # The shared cache-read gate answers for the credential; the account gate is under test.
     from hub.utils import hf_tokens
 
     monkeypatch.setattr(
@@ -86,7 +85,7 @@ def offline_hub(monkeypatch):
     real_load_dataset = datasets.load_dataset
 
     def _offline_load_dataset(*args, **kwargs):
-        if "path" in kwargs:
+        if "path" in kwargs and not Path(kwargs["path"]).is_dir():
             raise ConnectionError("offline")
         return real_load_dataset(*args, **kwargs)
 

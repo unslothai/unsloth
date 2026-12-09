@@ -3,6 +3,7 @@
 
 "use client";
 
+import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import {
   Sheet,
   SheetCloseButton,
@@ -81,14 +82,27 @@ function formatRate(value: number | undefined): string | null {
   return `${value.toFixed(1)} tok/s`;
 }
 
+function withApprox(prefix: string, value: string | null): string | null {
+  return value == null ? null : `${prefix}${value}`;
+}
+
 function formatDate(value: Date | number | string | undefined): string | null {
   if (value == null) return null;
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  return new Intl.DateTimeFormat(undefined, {
-    dateStyle: "medium",
-    timeStyle: "medium",
-  }).format(date);
+  // dateStyle/timeStyle "medium" spelled out, since neither can be combined with timeZoneName.
+  return new Intl.DateTimeFormat(
+    undefined,
+    withTimeFormat({
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZoneName: "short",
+    }),
+  ).format(date);
 }
 
 const TOOL_CATEGORY_LABELS: Record<string, string> = {
@@ -109,6 +123,8 @@ const TOOL_CALL_LABELS: Record<string, string> = {
   terminal: "Terminal",
   edit_file: "Edit",
   image_generation: "Images",
+  generate_image: "Images",
+  generate_video: "Video",
   search_knowledge_base: "Docs",
   render_html: "Canvas",
 };
@@ -129,7 +145,13 @@ function toolCategoryFromCall(toolName: string): string | null {
   ) {
     return "code";
   }
-  if (normalized === "image_generation") return "images";
+  if (
+    normalized === "image_generation" ||
+    normalized === "generate_image" ||
+    normalized === "generate_video"
+  ) {
+    return "images";
+  }
   if (normalized === "search_knowledge_base") return "docs";
   if (normalized === "render_html") return "artifacts";
   if (normalized.startsWith("mcp__")) return "mcp";
@@ -222,7 +244,7 @@ function DetailSection({
   children: ReactNode;
 }) {
   return (
-    <section className="rounded-md bg-muted/45 p-3">
+    <section className="rounded-lg bg-muted/45 p-3">
       <h3 className="mb-2 font-heading text-foreground text-sm">{title}</h3>
       <div className="grid gap-2">{children}</div>
     </section>
@@ -320,10 +342,7 @@ export const MessageResponseModelBadge: FC<{ className?: string }> = ({
 
   return (
     <span
-      // Out of find-in-page's reach: this is a hover affordance, transparent and unclickable until
-      // the message is hovered, so a match here would be counted and walked to under a highlight
-      // nobody can see. The index leaves opacity alone otherwise, so a message still fading in
-      // stays findable.
+      // Hidden from find-in-page: this hover affordance is invisible until the message is hovered.
       {...{ [FIND_SKIP_ATTRIBUTE]: "" }}
       className={cn(
         "aui-response-model-badge pointer-events-none relative inline-flex min-h-5 max-w-full cursor-text select-text items-center text-muted-foreground/80 text-xs font-medium leading-5 opacity-0 transition-opacity duration-150 after:absolute after:inset-x-0 after:top-full after:h-1 after:content-[''] hover:opacity-100 group-hover/assistant-message:pointer-events-auto group-hover/assistant-message:opacity-100 group-focus-within/assistant-message:pointer-events-auto group-focus-within/assistant-message:opacity-100",
@@ -341,6 +360,7 @@ export const MessageResponseDetailsSheet: FC<{
   onOpenChange: (open: boolean) => void;
 }> = ({ open, onOpenChange }) => {
   const [mounted, setMounted] = useState(open);
+  useTimeFormat();
   if (open && !mounted) setMounted(true);
   useEffect(() => {
     if (open) return;
@@ -380,12 +400,13 @@ const MessageResponseDetailsSheetContent: FC<{
     (promptTokens != null && completionTokens != null
       ? promptTokens + completionTokens
       : undefined);
-  // Same gate as the timing tooltip: a one-token prompt or a missing rate has no speed to show.
   const promptRate = asNumber(serverTimings?.prompt_per_second);
   const promptSpeed =
     (asNumber(serverTimings?.prompt_n) ?? 0) > 1 && (promptRate ?? 0) > 0
       ? promptRate
       : undefined;
+  // Studio-measured provider prompt time is time to first token, network included.
+  const approx = serverTimings?.source === "studio" ? "~" : "";
   const totalTime =
     responseDetails?.durationMs ?? timing?.totalStreamTime ?? undefined;
   const summaryLabel =
@@ -422,7 +443,7 @@ const MessageResponseDetailsSheetContent: FC<{
         </SheetHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4">
-          <div className="min-w-0 rounded-md border border-border/70 bg-card p-3">
+          <div className="min-w-0 rounded-lg border border-border/70 bg-card p-3">
             <p className="min-w-0 break-words font-heading text-foreground text-sm">
               {summaryLabel}
             </p>
@@ -488,7 +509,7 @@ const MessageResponseDetailsSheetContent: FC<{
             />
             <DetailRow
               label="Prompt eval"
-              value={formatMs(asNumber(serverTimings?.prompt_ms))}
+              value={withApprox(approx, formatMs(asNumber(serverTimings?.prompt_ms)))}
               mono
             />
             <DetailRow

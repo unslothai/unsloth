@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 try:
     import triton
@@ -29,7 +30,9 @@ _FAST_BIAS_MAX_NUMEL = 2**31 - 1
 if _HAVE_TRITON:
 
     @triton.jit
-    def _bias_add_kernel(ptr, bias_ptr, n_elements, n_cols: "tl.constexpr", BLOCK: "tl.constexpr"):
+    def _bias_add_kernel(
+        ptr, bias_ptr, n_elements, n_cols: "tl.constexpr", BLOCK: "tl.constexpr"
+    ):  # n_cols out features, BLOCK block size
         pid = tl.program_id(0)
         offsets = pid * BLOCK + tl.arange(0, BLOCK)
         mask = offsets < n_elements
@@ -66,7 +69,7 @@ def fused_bias_add_(out: Any, bias: Any):
     """``out += bias``, bit-identical to ``add_``; the device guard matters (Triton uses the CURRENT device)."""
     import torch
 
-    if torch.compiler.is_compiling() or not fast_bias_enabled() or not _eligible(out, bias):
+    if _thread_compiling() or not fast_bias_enabled() or not _eligible(out, bias):
         return out.add_(bias)
 
     n_elements = out.numel()

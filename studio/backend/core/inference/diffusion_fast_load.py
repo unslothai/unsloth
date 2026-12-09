@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cold-start I/O for the image load path, byte-for-byte neutral: ``start_load_prefetch`` warms the page
-cache with the files the load reads next (parallel slice reads beat mmap page faults); ``fast_upload``
-moves plain host tensors (and the inner tensors of torchao-style wrapper subclasses) through a pinned
-ring and hands them to the existing ``.to`` via a ``TorchFunctionMode``, so placement semantics stay
-the module's own. Kill switches
-``UNSLOTH_DIFFUSION_PREFETCH=0`` / ``UNSLOTH_DIFFUSION_FAST_UPLOAD=0``.
-"""
+"""Byte-neutral image-load I/O. Off: UNSLOTH_DIFFUSION_PREFETCH=0, UNSLOTH_DIFFUSION_FAST_UPLOAD=0."""
 
 from __future__ import annotations
 
@@ -15,17 +9,25 @@ import contextlib
 import json
 import os
 import re
+import sys
 import threading
 from typing import Any, Iterable, Iterator, Optional, Sequence
 
 PREFETCH_ENV = "UNSLOTH_DIFFUSION_PREFETCH"
+# "0": every slice is read whole, its page-cache-resident chunks included.
+PREFETCH_SKIP_CACHED_ENV = "UNSLOTH_DIFFUSION_PREFETCH_SKIP_CACHED"
+PREFETCH_TE_ENV = "UNSLOTH_DIFFUSION_PREFETCH_TE"
 FAST_UPLOAD_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD"
+FAST_UPLOAD_GGUF_ENV = "UNSLOTH_DIFFUSION_FAST_UPLOAD_GGUF"
 _SWITCH_OFF = ("0", "off", "false", "no")
 
 _PREFETCH_THREADS = 8
 _PREFETCH_READ_BYTES = 64 << 20
 _PREFETCH_MIN_BYTES = 256 << 20
 _PREFETCH_THREAD_PREFIX = "unsloth-image-prefetch"
+_PREFETCH_TE_THREAD_PREFIX = _PREFETCH_THREAD_PREFIX + "-te"
+_PREFETCH_TE_THREADS = 1
+_PREFETCH_TE_READ_BYTES = 1 << 20
 
 _UPLOAD_THREADS = 8
 _UPLOAD_CHUNK_BYTES = 16 << 20
@@ -33,10 +35,11 @@ _UPLOAD_BUFFERS = 16
 _UPLOAD_MIN_TENSOR_BYTES = 1 << 20
 _UPLOAD_MIN_TOTAL_BYTES = 256 << 20
 
-# variant=None: from_pretrained never opens *.fp16.safetensors-style twins.
+# variant=None: from_pretrained never opens *.fp16.safetensors-style twins; variant="fp16" opens only those.
 _DEFAULT_WEIGHT_RE = re.compile(
     r"^(?:diffusion_pytorch_model|model)(?:-\d{5}-of-\d{5})?\.safetensors$"
 )
+_FP16_WEIGHT_RE = re.compile(r"^(?:diffusion_pytorch_model|model)\.fp16\.safetensors$")
 _DENOISER_COMPONENTS = ("transformer", "unet")
 
 
@@ -46,6 +49,10 @@ def _switch_on(env: str) -> bool:
 
 def prefetch_enabled() -> bool:
     return _switch_on(PREFETCH_ENV)
+
+
+def te_prefetch_enabled() -> bool:
+    return prefetch_enabled() and _switch_on(PREFETCH_TE_ENV)
 
 
 def fast_upload_enabled() -> bool:
@@ -75,6 +82,57 @@ class LoadPrefetch:
 def _uncached_bytes(path: str) -> int:
     from .video_ltx2 import _uncached_bytes as uncached
     return uncached(path)
+
+
+_LSB = bytes(b & 1 for b in range(256))  # mincore defines only bit 0 of each byte
+_LIBC: list = []
+
+
+def _mincore() -> Any:
+    if not _LIBC:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno = True)
+        libc.mincore.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p]
+        _LIBC.append(libc.mincore)
+    return _LIBC[0]
+
+
+def _chunk_resident(mapped: Any, start: int, length: int) -> bool:
+    """True when every page of the chunk is in the page cache; False when it cannot tell."""
+    import ctypes
+    import mmap
+
+    try:
+        page = mmap.PAGESIZE
+        first = start - start % page
+        span = start + length - first
+        pages = (span + page - 1) // page
+        mincore = _mincore()
+        anchor = ctypes.c_char.from_buffer(mapped, first)
+        try:
+            vector = (ctypes.c_ubyte * pages)()
+            if mincore(ctypes.addressof(anchor), ctypes.c_size_t(span), vector) != 0:
+                return False
+            return b"\x00" not in bytes(vector).translate(_LSB)
+        finally:
+            del anchor
+    except Exception:  # noqa: BLE001 - unknown residency: read it
+        return False
+
+
+def _residency_map(path: str) -> Any:
+    """A mapping for ``mincore``, or None (non-Linux, switch off, unmappable)."""
+    import sys
+
+    if not sys.platform.startswith("linux") or not _switch_on(PREFETCH_SKIP_CACHED_ENV):
+        return None
+    try:
+        import mmap
+        with open(path, "rb") as handle:
+            return mmap.mmap(handle.fileno(), 0, access = mmap.ACCESS_COPY)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _available_host_mib() -> Optional[int]:
@@ -114,11 +172,12 @@ def start_prefetch(
     logger: Any = None,
     threads: int = _PREFETCH_THREADS,
     min_bytes: int = _PREFETCH_MIN_BYTES,
+    after: Optional[LoadPrefetch] = None,
+    reserved_bytes: int = 0,
+    read_bytes: int = _PREFETCH_READ_BYTES,
+    thread_prefix: str = _PREFETCH_THREAD_PREFIX,
+    what: str = "",
 ) -> Optional[LoadPrefetch]:
-    """Read the uncached parts of ``paths`` into the page cache on worker threads, in the given order.
-
-    None when switched off, when nothing needs it, or when the uncached bytes exceed half the available
-    host RAM (the reads would evict what the load itself needs). Never raises."""
     if not prefetch_enabled():
         return None
     try:
@@ -146,15 +205,26 @@ def start_prefetch(
                 logger.info("diffusion.prefetch: skipped, the weights are on a rotational disk")
             return None
         available = _available_host_mib()
-        if available is None or need > (int(available) << 20) // 2:
+        reserved = max(0, int(reserved_bytes or 0))
+        threads = max(1, int(threads))
+        largest = max(os.path.getsize(path) for path in pending)
+        buffer_bytes = max(1 << 20, min(int(read_bytes), -(-largest // threads)))
+        if available is not None:
+            # each worker's read buffer counts too: fewer workers before none
+            room = (int(available) << 20) // 2 - need - reserved
+            threads = max(1, min(threads, room // buffer_bytes))
+        if (
+            available is None
+            or need + reserved + threads * buffer_bytes > (int(available) << 20) // 2
+        ):
             if logger is not None:
                 logger.info(
-                    "diffusion.prefetch: skipped, %.1f GiB uncached against %s MiB available host RAM",
-                    need / 2**30,
+                    "diffusion.prefetch: skipped%s, %.1f GiB uncached against %s MiB available host RAM",
+                    what,
+                    (need + reserved) / 2**30,
                     available,
                 )
             return None
-        threads = max(1, int(threads))
         # Thread i reads slice i of every file, files in load order, so the first file is warm first.
         plan: list[list[tuple[str, int, int]]] = [[] for _ in range(threads)]
         for path in pending:
@@ -168,20 +238,34 @@ def start_prefetch(
     stop = threading.Event()
 
     def _worker(jobs: list[tuple[str, int, int]]) -> None:
-        buffer = bytearray(_PREFETCH_READ_BYTES)
+        if after is not None:
+            while not stop.is_set() and not after.join(0.25):
+                pass
+        if stop.is_set():
+            return
+        buffer = bytearray(buffer_bytes)
         view = memoryview(buffer)
         try:
             for path, start, end in jobs:
                 if stop.is_set():
                     return
-                with open(path, "rb", buffering = 0) as handle:
-                    handle.seek(start)
-                    at = start
-                    while at < end and not stop.is_set():
-                        got = handle.readinto(view[: min(_PREFETCH_READ_BYTES, end - at)])
-                        if not got:
-                            break
-                        at += got
+                mapped = _residency_map(path)
+                try:
+                    with open(path, "rb", buffering = 0) as handle:
+                        at = start
+                        while at < end and not stop.is_set():
+                            want = min(buffer_bytes, end - at)
+                            if mapped is not None and _chunk_resident(mapped, at, want):
+                                at += want
+                                continue
+                            handle.seek(at)
+                            got = handle.readinto(view[:want])
+                            if not got:
+                                break
+                            at += got
+                finally:
+                    if mapped is not None:
+                        mapped.close()
         except Exception:  # noqa: BLE001 - a prefetch is only a hint
             pass
 
@@ -190,16 +274,17 @@ def start_prefetch(
         if not jobs:
             continue
         thread = threading.Thread(
-            target = _worker, args = (jobs,), name = f"{_PREFETCH_THREAD_PREFIX}-{index}", daemon = True
+            target = _worker, args = (jobs,), name = f"{thread_prefix}-{index}", daemon = True
         )
         thread.start()
         workers.append(thread)
     if logger is not None:
         logger.info(
-            "diffusion.prefetch: warming %.1f GiB of %d file(s) on %d threads",
+            "diffusion.prefetch: warming %.1f GiB of %d file(s) on %d threads%s",
             need / 2**30,
             len(pending),
             len(workers),
+            what,
         )
     return LoadPrefetch(pending, need, workers, stop)
 
@@ -237,9 +322,11 @@ def pipeline_component_files(
     *,
     skip_denoiser: bool,
     skip_components: Iterable[str] = (),
+    variant: Optional[str] = None,
 ) -> list[str]:
     """The weight files ``from_pretrained`` reads from a local diffusers snapshot: every component
-    ``model_index.json`` names, text encoders first, then the VAE, then the denoiser. Cache only."""
+    ``model_index.json`` names, text encoders first, then the VAE, then the denoiser. Cache only.
+    ``variant="fp16"`` names the ``.fp16`` twins instead."""
     if not snapshot:
         return []
     try:
@@ -277,8 +364,9 @@ def pipeline_component_files(
             entries = sorted(os.listdir(folder))
         except OSError:
             continue
+        pattern = _FP16_WEIGHT_RE if variant == "fp16" else _DEFAULT_WEIGHT_RE
         for entry in entries:
-            if _DEFAULT_WEIGHT_RE.match(entry):
+            if pattern.match(entry):
                 path = os.path.join(folder, entry)
                 if os.path.isfile(path):
                     files.append(path)
@@ -296,6 +384,91 @@ def te_precast_components(fam: Any, base: str, te_quant_mode: Any, target: Any) 
         return frozenset()
 
 
+def te_precast_files(
+    fam: Any,
+    base: Optional[str],
+    te_quant_mode: Any,
+    target: Any,
+    *,
+    cache_dir: Optional[str] = None,
+) -> list[str]:
+    if not base:
+        return []
+    try:
+        from .diffusion_comfy_components import active_component_overrides
+        from .diffusion_te_prequant import (
+            te_candidate_filenames,
+            te_candidate_is_readable,
+            te_prequant_mirror_path,
+            te_prequant_sources_for_base,
+        )
+
+        sources = te_prequant_sources_for_base(
+            fam, base, te_quant_mode = te_quant_mode, target = target
+        )
+        overrides = active_component_overrides()
+        supplied = set(getattr(overrides, "files", None) or ())
+        roots = tuple(dict.fromkeys((cache_dir, None)))
+        out: list[str] = []
+        for component, source in sources.items():
+            if component in supplied:
+                continue
+            if getattr(source, "kind", None) == "path":
+                path = os.path.expanduser(str(source.location))
+                if os.path.isfile(path):
+                    out.append(path)
+                continue
+            if getattr(source, "kind", None) != "repo":
+                continue
+            names = [n for n in te_candidate_filenames(source) if te_candidate_is_readable(n)]
+            hit = next(
+                (m for m in (te_prequant_mirror_path(source.location, n) for n in names) if m),
+                None,
+            )
+            if hit is None and names:
+                from huggingface_hub import try_to_load_from_cache
+
+                # Only names[0]: the loader requests it online even when a fallback is cached.
+                for root in roots:
+                    cached = try_to_load_from_cache(source.location, names[0], cache_dir = root)
+                    if isinstance(cached, str) and os.path.isfile(cached):
+                        hit = cached
+                        break
+            if hit is not None:
+                out.append(hit)
+        return out
+    except Exception:  # noqa: BLE001 - a prefetch is only a hint
+        return []
+
+
+def start_te_prefetch(
+    paths: Sequence[str],
+    *,
+    after: Optional[LoadPrefetch] = None,
+    logger: Any = None,
+    min_bytes: int = _PREFETCH_MIN_BYTES,
+) -> Optional[LoadPrefetch]:
+    """Single thread, 1 MiB reads: 8 threads x 64 MiB slowed the int8 probe warm-up from 32 to 51 s on a Colab L4."""
+    if not te_prefetch_enabled() or not paths or after is None:
+        return None
+    try:
+        return start_prefetch(
+            paths,
+            logger = logger,
+            after = after,
+            threads = _PREFETCH_TE_THREADS,
+            read_bytes = _PREFETCH_TE_READ_BYTES,
+            min_bytes = min_bytes,
+            reserved_bytes = after.need,
+            thread_prefix = _PREFETCH_TE_THREAD_PREFIX,
+            what = " (text encoder, after the load prefetch)",
+        )
+    except Exception as exc:  # noqa: BLE001
+        if logger is not None:
+            logger.debug("diffusion.prefetch: text encoder read-ahead skipped (%r)", exc)
+        return None
+
+
 def start_load_prefetch(
     fam: Any,
     base: Optional[str],
@@ -307,6 +480,7 @@ def start_load_prefetch(
     text_encoders_replaced: Iterable[str] = (),
     cache_dir: Optional[str] = None,
     logger: Any = None,
+    variant: Optional[str] = None,
 ) -> Optional[LoadPrefetch]:
     """Prefetch what a diffusers pipeline load of ``base`` will read. Never raises."""
     if not prefetch_enabled():
@@ -339,6 +513,7 @@ def start_load_prefetch(
             _snapshot_dir(base, base_local_dir, cache_dir),
             skip_denoiser = seeded,
             skip_components = text_encoders_replaced,
+            variant = variant,
         )
         return start_prefetch(paths, logger = logger)
     except Exception as exc:  # noqa: BLE001 - a prefetch is only a hint
@@ -347,10 +522,18 @@ def start_load_prefetch(
         return None
 
 
+def _gguf_parameter_class() -> Optional[type]:
+    if not _switch_on(FAST_UPLOAD_GGUF_ENV):
+        return None
+    module = sys.modules.get("diffusers.quantizers.gguf.utils")
+    return getattr(module, "GGUFParameter", None) if module is not None else None
+
+
 def _upload_candidates(modules: Sequence[Any], device: Any) -> list[Any]:
     """Plain, dense, contiguous CPU parameters and buffers worth a ring slot, each tensor once."""
     import torch
 
+    gguf = _gguf_parameter_class()
     out: list[Any] = []
     seen: set[int] = set()
     for module in modules:
@@ -361,8 +544,10 @@ def _upload_candidates(modules: Sequence[Any], device: Any) -> list[Any]:
             if id(tensor) in seen:
                 continue
             seen.add(id(tensor))
-            if type(tensor) not in (torch.Tensor, torch.nn.Parameter):
-                continue  # subclasses (torchao) keep their own .to
+            if type(tensor) not in (torch.Tensor, torch.nn.Parameter) and (
+                gguf is None or type(tensor) is not gguf
+            ):
+                continue
             if tensor.device.type != "cpu" or tensor.is_sparse or tensor.is_quantized:
                 continue
             if not tensor.is_contiguous() or tensor.storage_offset() < 0:
@@ -436,6 +621,13 @@ def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
 
     import torch
 
+    # GGUFParameter re-wraps every view: the ring needs plain aliases.
+    sources = [
+        src
+        if type(src) in (torch.Tensor, torch.nn.Parameter)
+        else torch.Tensor._make_subclass(torch.Tensor, src, False)
+        for src in sources
+    ]
     targets = [torch.empty_like(src, device = device) for src in sources]
     jobs = []
     for src, dst in zip(sources, targets):
@@ -452,6 +644,8 @@ def _ring_copy(sources: list[Any], device: Any) -> list[Any]:
     ]
     done: list[Any] = [None] * buffers
     stream = torch.cuda.Stream(device = device)
+    # The targets come from the current stream's pool: wait for its queued work before the side stream writes them.
+    stream.wait_stream(torch.cuda.current_stream(device))
 
     def _fill(slot: int, src8: Any, offset: int, size: int) -> None:
         event = done[slot]
@@ -515,18 +709,17 @@ def fast_upload(
     *,
     logger: Any = None,
 ) -> Iterator[int]:
-    """Inside the block, ``Tensor.to(device)`` on the modules' plain CPU tensors returns a ring-uploaded copy.
-
-    Wrap the existing placement call (``module.to(device)`` / ``pipe.to(device)``): it still decides
-    what moves and how parameters are re-wrapped; only the bytes arrive faster. Yields how many tensors
-    were staged (0 = the block runs exactly as without this wrapper)."""
+    """Inside the block, Tensor.to from CPU goes through a ring upload; placement itself is unchanged."""
     staged: dict[int, tuple[Any, Any]] = {}
     mode = None
     try:
         if fast_upload_enabled():
             import torch
+            from .host_pinning import host_pinning_allowed
+
             target = torch.device(device)
-            if target.type == "cuda" and torch.cuda.is_available():
+            # The ring is pinned memory: an integrated GPU takes the stock ``.to`` instead.
+            if target.type == "cuda" and torch.cuda.is_available() and host_pinning_allowed(target):
                 if target.index is None:
                     target = torch.device("cuda", torch.cuda.current_device())
                 sources = _upload_candidates(modules, target)
@@ -635,7 +828,11 @@ def _staged_to_class():
                         and not kwargs.get("copy", False)
                     ):
                         out = hit[1]
-                        if args[0].requires_grad and torch.is_grad_enabled():
+                        if type(args[0]) not in (torch.Tensor, torch.nn.Parameter):
+                            out = type(args[0])(
+                                out, requires_grad = False, quant_type = args[0].quant_type
+                            )
+                        elif args[0].requires_grad and torch.is_grad_enabled():
                             out = out.requires_grad_(True)
                         return out
                 elif self.wrapped and id(args[0]) in self.wrapped:

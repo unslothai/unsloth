@@ -6,7 +6,6 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { selectResidentEstimateSettings } from "../src/features/model-picker/model-config/resident-memory-request.ts";
 
-// Execute the shipped status patch without importing the browser store graph.
 const source = readFileSync(
   new URL(
     "../src/features/chat/lib/apply-inference-status-to-store.ts",
@@ -39,6 +38,8 @@ const loaded = {
   modelLoading: false,
   kvCacheDtype: "f16",
   loadedKvCacheDtype: "f16",
+  loadedEffectiveKvCacheDtype: "f16",
+  loadedEngramPrecision: null,
   speculativeType: "off",
   loadedSpeculativeType: "off",
   specDraftNMax: 3,
@@ -55,6 +56,7 @@ const loaded = {
   loadedGpuLayers: 12,
   loadedNCpuMoe: 0,
   loadedGpuIds: [0],
+  loadedSplitRatio: null,
   loadedLlamaExtraArgs: [],
   loadedCpuFallback: false,
   specFallbackReason: null,
@@ -62,6 +64,7 @@ const loaded = {
 };
 const status = {
   cache_type_kv: "q4_0",
+  effective_cache_type_kv: "q8_0",
   speculative_type: "mtp",
   spec_draft_n_max: 8,
   tensor_parallel: true,
@@ -69,7 +72,7 @@ const status = {
 
 function checkBaselines(state: typeof loaded) {
   const settings = selectResidentEstimateSettings(state);
-  assert.equal(settings?.cacheTypeKv, "q4_0");
+  assert.equal(settings?.cacheTypeKv, "q8_0");
   assert.equal(settings?.speculativeType, "mtp");
   assert.equal(settings?.specDraftNMax, 8);
   assert.equal(settings?.tensorParallel, true);
@@ -160,8 +163,7 @@ test("speculative defaults still seed on adoption when older backends omit the m
   assert.equal(next.loadedSpeculativeType, "auto");
 });
 
-// The slot echo is resolved, so unlike the controls above it only advances the
-// baseline. A blank control must continue to mean server default.
+// The slot echo only advances the baseline; a blank control must still mean server default.
 const slotStart = source.indexOf("    // Baseline only, never the control:");
 const slotEnd = source.indexOf(
   "    // Per-model: a change underneath this tab",

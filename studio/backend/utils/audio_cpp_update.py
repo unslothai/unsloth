@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -18,6 +19,7 @@ import structlog
 
 from utils import audio_cpp_freshness as _freshness
 from utils.prebuilt import update_flow as _flow
+from utils.prebuilt.freshness_flow import RELEASE_FAILURE_CACHE_TTL_SECONDS
 from utils.update_status import update_checks_disabled
 
 logger = structlog.get_logger(__name__)
@@ -30,6 +32,12 @@ _COMMIT = re.compile(r"[0-9a-f]{7,40}")
 _VERSION_COMMIT = re.compile(r"^git: ([0-9a-f]{7,40})\b", re.MULTILINE)
 _backfill_started = False
 _backfill_lock = threading.Lock()
+# The idle UI rechecks hourly, so a first read waits for the manifest; slower lookups fail open.
+_MANIFEST_WAIT_SECONDS = 5.0
+_manifests: dict[tuple[str, Optional[str]], dict] = {}
+_manifest_failed_at: dict[tuple[str, Optional[str]], float] = {}
+_manifest_fetching: set[tuple[str, Optional[str]]] = set()
+_manifest_lock = threading.Condition()
 
 
 class _AudioPhaseError(RuntimeError):
@@ -113,12 +121,73 @@ def release_status(binary: str, record: dict) -> dict:
     return status
 
 
+def _fetch_manifest(installer, key: tuple[str, Optional[str]]) -> None:
+    try:
+        _manifests[key] = installer._release_index(*key) or {}
+    except Exception as exc:  # noqa: BLE001 - the installer still refuses an unsupported bundle
+        _manifest_failed_at[key] = time.monotonic()
+        logger.debug("audio.cpp update: manifest lookup failed", error = str(exc))
+    finally:
+        with _manifest_lock:
+            _manifest_fetching.discard(key)
+            _manifest_lock.notify_all()
+
+
+def _below_every_glibc_floor(
+    installer,
+    names: list,
+    repo: str,
+    tag: Optional[str],
+    *,
+    force_refresh: bool = False,
+) -> bool:
+    if platform.system() != "Linux" or platform.libc_ver()[0] != "glibc":
+        return False
+    key = (repo, tag)
+    release = _manifests.get(key)
+    if release is None:
+        with _manifest_lock:
+            if key not in _manifest_fetching:
+                failed = _manifest_failed_at.get(key)
+                if (
+                    not force_refresh
+                    and failed is not None
+                    and time.monotonic() - failed < RELEASE_FAILURE_CACHE_TTL_SECONDS
+                ):
+                    return False
+                _manifest_fetching.add(key)
+                threading.Thread(
+                    target = _fetch_manifest,
+                    args = (installer, key),
+                    daemon = True,
+                    name = "audio-cpp-manifest",
+                ).start()
+            _manifest_lock.wait_for(lambda: key not in _manifest_fetching, _MANIFEST_WAIT_SECONDS)
+        release = _manifests.get(key)
+        if release is None:
+            return False
+    host = {
+        name
+        for name in names
+        for accel in ("cpu", "cuda", "vulkan")
+        if installer.resolve_release_asset(
+            [name], system = platform.system(), machine = platform.machine(), accelerator = accel
+        )
+    }
+    floors = [a.get("min_os") for a in release.get("assets") or [] if a.get("name") in host]
+    return bool(floors) and all(installer._glibc_below(floor) for floor in floors)
+
+
 def _host_has_prebuilt(
     names: Optional[list],
     accelerator: Optional[str],
     explicit: Optional[str] = None,
+    *,
+    repo: str,
+    tag: Optional[str],
+    force_refresh: bool = False,
 ) -> bool:
-    """Whether the newest release publishes a bundle for this host. Unknown names (offline, or a pinned tag) can only be answered by the installer, so they count as available. An explicit request is never downgraded to CPU by the installer, so only it is checked."""
+    """Unknown names (offline, a pinned tag) count as available: only the installer can answer. An explicit request is never downgraded to CPU, so only it is checked."""
     if not names:
         return True
     installer = _installer()
@@ -131,7 +200,7 @@ def _host_has_prebuilt(
             accelerator = accel,
         )
         for accel in accels
-    )
+    ) and not _below_every_glibc_floor(installer, names, repo, tag, force_refresh = force_refresh)
 
 
 def _update_size_bytes(
@@ -175,6 +244,69 @@ def _update_size_bytes(
     return size
 
 
+def _release_assets(
+    repo: str,
+    latest: str,
+    *,
+    force_refresh: bool = False,
+) -> Optional[dict]:
+    assets = _freshness.latest_release_assets(repo, force_refresh = force_refresh)
+    # The tag can come from the 24h disk cache while the asset list is fetched fresh, so after a newer release the two can disagree: keep only the offered release's assets.
+    prefixes = (f"audio-{latest}-bin-", f"audio-{latest}-cudart-")
+    return {
+        name: size for name, size in (assets or {}).items() if name.startswith(prefixes)
+    } or None
+
+
+def _install_plan(plan: dict, *, force_refresh: bool = False) -> dict:
+    """No runtime at all: offer a first install into the managed tree, but only where setup would have installed one and this host has a bundle for the known release. Otherwise ``plan`` stays not_installed."""
+    from core.inference import audio_cpp_server
+
+    skipped = any(os.environ.get(name) for name in _SETUP_SKIP_VARS)
+    if (
+        skipped
+        or os.environ.get("UNSLOTH_SKIP_AUDIO_CPP_INSTALL") == "1"
+        or update_checks_disabled()
+    ):
+        return plan
+    repo, pin = _target()
+    latest = pin or _freshness.latest_published_release(repo, force_refresh = force_refresh)
+    assets = (
+        None
+        if pin or latest is None
+        else _release_assets(repo, latest, force_refresh = force_refresh)
+    )
+    script = _installer_script()
+    if (
+        latest is None
+        or script is None
+        # The installer's own pick: a macOS release has Metal bundles only.
+        or not _host_has_prebuilt(
+            list(assets) if assets else None,
+            _installer().detect_accelerator(),
+            repo = repo,
+            tag = latest,
+            force_refresh = force_refresh,
+        )
+    ):
+        return plan
+    plan.update(
+        status = {"installed_tag": None, "latest_tag": latest, "update_size_bytes": None},
+        update_available = True,
+        skip_reason = None,
+        phase = dict(
+            install_dir = audio_cpp_server.managed_audio_cpp_dir(),
+            script = script,
+            accelerator = None,
+            from_tag = None,
+            to_tag = latest,
+            pin_release_tag = latest,
+            repo = repo,
+        ),
+    )
+    return plan
+
+
 def _plan(*, force_refresh: bool = False) -> dict:
     from core.inference import audio_cpp_server
 
@@ -182,7 +314,7 @@ def _plan(*, force_refresh: bool = False) -> dict:
     binary = audio_cpp_server.find_audio_cpp_server_binary()
     if binary is None:
         plan["skip_reason"] = "not_installed"
-        return plan
+        return _install_plan(plan, force_refresh = force_refresh)
     record = audio_cpp_server.read_install_record(binary)
     status = {"installed_tag": _tag(record), "latest_tag": None, "update_size_bytes": None}
     plan["status"] = status
@@ -218,19 +350,21 @@ def _plan(*, force_refresh: bool = False) -> dict:
         ):
             plan["skip_reason"] = "up_to_date"
             return plan
-        assets = _freshness.latest_release_assets(repo, force_refresh = force_refresh)
-        # The tag can come from the 24h disk cache while the asset list is fetched fresh, so after a newer release the two can disagree: keep only the offered release's assets.
-        prefixes = (f"audio-{latest}-bin-", f"audio-{latest}-cudart-")
-        assets = {
-            name: size for name, size in (assets or {}).items() if name.startswith(prefixes)
-        } or None
+        assets = _release_assets(repo, latest, force_refresh = force_refresh)
         names = list(assets) if assets else None
         status["update_size_bytes"] = _update_size_bytes(assets, record, installed, latest)
     installer = _installer()
     request = record.get("accelerator_request")
     resolved = record.get("accelerator")
     explicit = request if request in installer.ACCELERATORS and request != "auto" else None
-    if not _host_has_prebuilt(names, resolved if isinstance(resolved, str) else None, explicit):
+    if not _host_has_prebuilt(
+        names,
+        resolved if isinstance(resolved, str) else None,
+        explicit,
+        repo = repo,
+        tag = status["latest_tag"],
+        force_refresh = force_refresh,
+    ):
         plan["skip_reason"] = "no_prebuilt"
         return plan
     script = _installer_script()
@@ -371,7 +505,11 @@ def _install(phase: dict, set_progress, unloaded: bool) -> dict:
     new_repo, new_tag = _installed_identity()
     # Repo and tag together: switching UNSLOTH_AUDIO_CPP_REPO can replace a runtime with another repo's same tag.
     # A runtime that is already the offered release (a setup run got there first) is not a kept old tree.
-    if (new_repo, new_tag) == before and (new_repo, new_tag) != (
+    if before[1] is None and new_tag is None:
+        # A first install that exited 0 without a runtime (the release lookup could not answer).
+        message = "The audio runtime could not be installed right now. Try again later."
+        raise _AudioPhaseError(message, reload_required = unloaded)
+    elif (new_repo, new_tag) == before and (new_repo, new_tag) != (
         phase.get("repo"),
         phase.get("to_tag"),
     ):
@@ -380,6 +518,8 @@ def _install(phase: dict, set_progress, unloaded: bool) -> dict:
             f"audio.cpp could not be updated right now, so the existing {new_tag} "
             f"install was kept. Try again later.{reload_hint}"
         )
+    elif before[1] is None:
+        message = f"Installed the audio runtime {new_tag}.{reload_hint}"
     else:
         message = f"Updated audio.cpp to {new_tag}.{reload_hint}"
     logger.info("audio.cpp update: done", to_tag = new_tag)
@@ -437,8 +577,7 @@ def _spec_commit(installer, record: dict, repo: str, tag: str) -> Optional[str]:
 
 
 def _backfill_model_specs() -> bool:
-    """Fetch ``model_specs/`` for a managed install made before the installer fetched it. Returns
-    whether the folder was added; never raises."""
+    """Fetches model_specs/ for older managed installs; returns whether added, never raises."""
     from core.inference import audio_cpp_server
     try:
         binary = audio_cpp_server.find_audio_cpp_server_binary()

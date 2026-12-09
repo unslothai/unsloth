@@ -1,12 +1,9 @@
-# Model defaults for unsloth/Qwen3-Embedding-0.6B
-# Based on Qwen3_Embedding_(0_6B).py embedding notebook
 # Also applies to: unsloth/Qwen3-Embedding-4B
 
 training:
   max_seq_length: 512
-  # num_epochs: 2
   num_epochs: 0
-  learning_rate: 3e-5
+  learning_rate: 1.5e-4
   batch_size: 256
   gradient_accumulation_steps: 1
   warmup_ratio: 0.03

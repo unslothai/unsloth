@@ -46,6 +46,9 @@ for i, g in enumerate(gpus):
         "memory.total": str(total), "memory.free": str(free), "memory.used": str(total - free),
         "utilization.gpu": str(g.get("util", 0)), "temperature.gpu": "40",
         "power.draw": "100.0", "power.limit": "1000.0",
+        "pcie.link.width.max": str(g.get("link_width", 16)),
+        "pcie.link.width.current": str(g.get("link_width", 16)),
+        "pcie.link.gen.max": str(g.get("link_gen", 4)),
     }}
     out = []
     for name in fields:
@@ -110,11 +113,15 @@ class FakeSmi:
 
 @pytest.fixture
 def smi(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip(
+            "the fake nvidia-smi is a shebang script; CreateProcess cannot run it by bare name"
+        )
     fake = FakeSmi(tmp_path)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.delenv("UNSLOTH_GPU_QUERY_CACHE", raising = False)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
-    # No NVML child unless a test asks for one: it would read this host's real driver.
+    # No NVML child unless asked: it would read this host's real driver.
     monkeypatch.setenv("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
     monkeypatch.setattr(nvidia, "_nvidia_smi_executable", lambda: "nvidia-smi")
     gpu_query.reset()
@@ -141,6 +148,58 @@ def llama_probe(monkeypatch):
 
 def _free_by_index(result):
     return {d["index"]: round(d["vram_total_gb"] - d["vram_used_gb"], 2) for d in result["devices"]}
+
+
+def test_nvidia_free_and_link_follow_mask_order(smi):
+    first, second = smi.state["gpus"]
+    first.update(link_width = "[N/A]", link_gen = 0)
+    second.update(link_width = 8, link_gen = 3)
+    smi.set_free(0, 923)
+    b, a = nvidia.get_visible_gpu_utilization(None, "GPU-bbbb,GPU-aaaa")["devices"]
+    assert b["vram_free_bytes"] == 923 * 1024**2
+    assert (b["pcie_link_width"], b["pcie_link_gen"]) == (8, 3)
+    assert a["vram_free_bytes"] == 0
+    assert "pcie_link_width" not in a and "pcie_link_gen" not in a
+
+
+@pytest.mark.parametrize("rejected_rc", [2, 3, 255])
+def test_nvidia_retains_telemetry_on_drivers_rejecting_link_fields(monkeypatch, rejected_rc):
+    def run(argv, **kwargs):
+        if "pcie.link.gen.max" in argv[1]:
+            return subprocess.CompletedProcess(argv, rejected_rc, "")
+        return subprocess.CompletedProcess(argv, 0, "0, 42, 61, 100, 1024, 60, 200")
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", run)
+    (device,) = nvidia.get_visible_gpu_utilization([0])["devices"]
+    assert device["gpu_utilization_pct"] == 42
+    assert "pcie_link_width" not in device
+    assert "vram_free_bytes" not in device
+
+
+def test_nvidia_queries_negotiated_width_and_max_generation(monkeypatch):
+    values = {
+        "index": "0",
+        "uuid": "GPU-aaaa",
+        "utilization.gpu": "1",
+        "temperature.gpu": "40",
+        "memory.used": "100",
+        "memory.total": "16384",
+        "power.draw": "50.0",
+        "power.limit": "200.0",
+        "memory.free": "16284",
+        "pcie.link.width.max": "16",
+        "pcie.link.width.current": "8",
+        "pcie.link.gen.max": "5",
+        "pcie.link.gen.current": "1",
+    }
+
+    def run(argv, **kwargs):
+        query = next(a for a in argv if a.startswith("--query-gpu=")).split("=", 1)[1]
+        return subprocess.CompletedProcess(argv, 0, ", ".join(values[f] for f in query.split(",")))
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", run)
+    (device,) = nvidia.get_visible_gpu_utilization(None, "GPU-aaaa")["devices"]
+    assert (device["pcie_link_width"], device["pcie_link_gen"]) == (8, 5)
 
 
 def test_classification():
@@ -248,7 +307,7 @@ def test_different_queries_are_not_merged(smi):
 def test_fit_checks_always_read_afresh(smi, llama_probe):
     """Another process's allocation raises no Studio event, so the next fit check must see it."""
     assert llama_probe() == [(0, 180000, 183359), (1, 170000, 183359)]
-    smi.set_free(1000, 1000)  # another process took nearly all of both GPUs, no invalidation
+    smi.set_free(1000, 1000)
     assert llama_probe() == [(0, 1000, 183359), (1, 1000, 183359)]
     assert smi.calls("memory.free") == 2
 
@@ -322,7 +381,7 @@ def test_a_static_read_after_redetection_does_not_join_an_older_child(smi):
     started = smi.calls("-L")
     first.start()
     smi.wait_for_call("-L", started + 1)
-    smi.state["gpus"] = smi.state["gpus"][:1]  # a GPU went away; re-detection follows
+    smi.state["gpus"] = smi.state["gpus"][:1]
     smi.save()
     gpu_query.invalidate_static("redetect")
     assert nvidia.get_physical_gpu_count() == 1
@@ -337,7 +396,7 @@ def test_display_after_a_load_reads_afresh_inside_the_ttl(smi, monkeypatch):
 
     @gpu_memory_events.invalidates_gpu_memory("test load")
     def load_model():
-        smi.set_free(1024, 1024)  # the model now occupies the cards
+        smi.set_free(1024, 1024)
 
     load_model()
     with gpu_query.display_reads():
@@ -513,7 +572,7 @@ def test_slow_cli_never_shows_a_pre_load_reading_after_a_load(smi, monkeypatch):
 def test_a_failed_answer_replaces_the_cached_inventory(smi, monkeypatch):
     monkeypatch.setenv("UNSLOTH_GPU_QUERY_STATIC_TTL", "0")
     assert nvidia.get_physical_gpu_count() == 2
-    smi.set(exit = 6)  # real nvidia-smi on a host with no GPU: "No devices were found", exit 6
+    smi.set(exit = 6)  # nvidia-smi with no GPU: exit 6
     counts = []
     for _ in range(20):
         counts.append(nvidia.get_physical_gpu_count())
@@ -527,7 +586,7 @@ def test_an_expired_inventory_is_not_served_after_a_card_goes_away(smi, monkeypa
     monkeypatch.setenv("UNSLOTH_GPU_QUERY_STATIC_TTL", "0.2")
     assert nvidia.get_physical_gpu_count() == 2
     time.sleep(0.5)
-    smi.state["gpus"] = smi.state["gpus"][:1]  # an eGPU detached
+    smi.state["gpus"] = smi.state["gpus"][:1]
     smi.save()
     assert nvidia.get_physical_gpu_count() == 1
 
@@ -557,7 +616,7 @@ def test_a_check_true_failure_replaces_the_cached_answer(smi, monkeypatch):
 @pytest.mark.parametrize("code, failed", [(6, False), (9, True)])
 def test_no_devices_found_is_an_answer_not_a_failure(smi, code, failed):
     assert nvidia.get_backend_visible_gpu_info([0, 1], "0,1")["available"]
-    smi.set(exit = code)  # 6: "No devices were found"; 9: driver not loaded
+    smi.set(exit = code)  # 6: No devices were found; 9: driver not loaded
     gpu_query.invalidate_static("redetect")
     out = nvidia.get_backend_visible_gpu_info([0, 1], "0,1")
     assert out["available"] is False
@@ -574,7 +633,7 @@ def test_a_read_after_a_hung_child_does_not_wait_on_it(smi, monkeypatch):
     smi.set(delay = 8.0)
     with pytest.raises(subprocess.TimeoutExpired):
         run(0.5)
-    smi.set(delay = 0)  # the driver recovered; the first child is still running
+    smi.set(delay = 0)
     t0 = time.monotonic()
     assert run(0.5).stdout.split()[0] == "0,"
     assert time.monotonic() - t0 < 1.0
@@ -585,7 +644,7 @@ def test_display_reads_without_stale_wait_for_a_new_reading(smi, monkeypatch):
     with gpu_query.display_reads(max_stale = 0):
         first = _free_by_index(nvidia.get_visible_gpu_utilization([0, 1]))
     time.sleep(0.4)
-    smi.set_free(1000, 1000)  # another process allocated; no Studio event
+    smi.set_free(1000, 1000)
     with gpu_query.display_reads(max_stale = 0):
         after = _free_by_index(nvidia.get_visible_gpu_utilization([0, 1]))
     assert after != first
@@ -614,7 +673,7 @@ def test_an_older_answer_does_not_overwrite_a_newer_empty_one(smi, monkeypatch):
         return gpu_query.run_nvidia_smi(argv, capture_output = True, text = True, timeout = 5)
 
     smi.set(delay = 1.0)
-    older = threading.Thread(target = run)  # fit checks never share a child
+    older = threading.Thread(target = run)
     started = smi.calls("--query-gpu")
     older.start()
     smi.wait_for_call("--query-gpu", started + 1)
@@ -629,7 +688,7 @@ def test_slow_cli_never_answers_a_fit_check_from_an_old_reading(smi, llama_probe
     """Another process can allocate between readings, so no earlier sample may stand in."""
     monkeypatch.setattr(gpu_query, "_background_timeout", lambda: 4.0)
     assert llama_probe() == [(0, 180000, 183359), (1, 170000, 183359)]
-    smi.set_free(1000, 1000)  # another process took nearly all of both GPUs
+    smi.set_free(1000, 1000)
     smi.set(delay = 12.0)
     monkeypatch.setattr(gpu_query, "run_nvidia_smi", _with_timeout(gpu_query.run_nvidia_smi, 0.5))
     assert llama_probe() == []

@@ -2,10 +2,14 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import json
+import os
 import sqlite3
 import sys
+import time
 import types as _types
 from pathlib import Path
+
+import pytest
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -20,7 +24,6 @@ from utils.models import checkpoints as checkpoints_module
 from utils.training_runs import build_default_output_dir_name
 
 
-# No markers and no weight probe in a bulk listing: full_state stays unverified.
 _PLAIN_FEATURES = {
     "dora": False,
     "full_state": None,
@@ -368,3 +371,284 @@ def test_scan_checkpoints_keeps_root_adapter_first(tmp_path, monkeypatch):
             },
         )
     ]
+
+
+def test_scan_checkpoints_reads_training_loss_past_an_eval_entry(tmp_path, monkeypatch):
+    outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
+    run_dir = outputs_dir / "run_eval"
+    checkpoint_dir = run_dir / "checkpoint-50"
+    checkpoint_dir.mkdir(parents = True)
+    (checkpoint_dir / "adapter_config.json").write_text("{}")
+    # A step that both evaluates and saves: the Trainer logs the eval metrics last.
+    (checkpoint_dir / "trainer_state.json").write_text(
+        json.dumps(
+            {
+                "log_history": [
+                    {"epoch": 0.25, "loss": 0.5, "step": 25},
+                    {"epoch": 0.5, "grad_norm": 1.5, "loss": 0.25, "step": 50},
+                    {"epoch": 0.5, "eval_loss": 0.75, "eval_runtime": 2.0, "step": 50},
+                ]
+            }
+        )
+    )
+
+    models = checkpoints_module.scan_checkpoints(outputs_dir = str(outputs_dir))
+
+    assert models[0][1] == [("checkpoint-50", str(checkpoint_dir), 0.25)]
+
+
+def test_scan_checkpoints_reads_history_once_for_many_fallback_runs(tmp_path, monkeypatch):
+    # Full fine-tunes save config.json without _name_or_path, so every such run falls back to history.
+    outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
+    db_path = tmp_path / "studio.db"
+    _setup_training_runs_table(db_path)
+    expected = {}
+    conn = _make_history_connection(db_path)
+    try:
+        for index in range(12):
+            model = f"org/model-{index % 3}"
+            project = "Support" if index % 2 else None
+            run_name = build_default_output_dir_name(model, project, timestamp = 1771227800 + index)
+            run_dir = outputs_dir / run_name
+            run_dir.mkdir()
+            (run_dir / "config.json").write_text("{}")
+            expected[run_name] = model
+            conn.execute(
+                "INSERT INTO training_runs (id, model_name, config_json, output_dir, started_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    f"run-{index}",
+                    model,
+                    json.dumps({"project_name": project}),
+                    str(run_dir.resolve()) if index % 3 == 0 else None,
+                    f"2026-04-09T00:00:{index:02d}Z",
+                ),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    opened = []
+
+    def connect():
+        conn = _make_history_connection(db_path)
+        opened.append(conn)
+        return conn
+
+    parsed = []
+    real_loads = json.loads
+
+    class _CountingJson:
+        JSONDecodeError = json.JSONDecodeError
+        load = staticmethod(json.load)
+
+        @staticmethod
+        def loads(*args, **kwargs):
+            parsed.append(args[0] if args else None)
+            return real_loads(*args, **kwargs)
+
+    monkeypatch.setattr(checkpoints_module, "get_connection", connect)
+    monkeypatch.setattr(checkpoints_module, "json", _CountingJson)
+
+    models = checkpoints_module.scan_checkpoints(outputs_dir = str(outputs_dir))
+
+    assert {name: metadata["base_model"] for name, _, metadata in models} == expected
+    assert len(opened) == 1
+    assert len(parsed) <= 12 + len(models)
+
+
+def test_scan_checkpoints_tied_exact_match_follows_sqlite_order(tmp_path, monkeypatch):
+    outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
+    run_dir = outputs_dir / "custom-run"
+    run_dir.mkdir()
+    (run_dir / "config.json").write_text("{}")
+    db_path = tmp_path / "studio.db"
+    _setup_training_runs_table(db_path)
+    conn = _make_history_connection(db_path)
+    try:
+        for run_id, model in (("a", "first/base"), ("b", ""), ("c", "second/base")):
+            conn.execute(
+                "INSERT INTO training_runs (id, model_name, config_json, output_dir, started_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (run_id, model, "{}", str(run_dir.resolve()), "2026-04-09T00:00:00Z"),
+            )
+        conn.commit()
+        want = conn.execute(
+            "SELECT model_name FROM training_runs WHERE output_dir IN (?, ?) AND model_name != ''"
+            " ORDER BY started_at DESC",
+            (str(run_dir.resolve()), str(run_dir)),
+        ).fetchone()["model_name"]
+    finally:
+        conn.close()
+    monkeypatch.setattr(
+        checkpoints_module, "get_connection", lambda: _make_history_connection(db_path)
+    )
+
+    models = checkpoints_module.scan_checkpoints(outputs_dir = str(outputs_dir))
+
+    assert models[0][2]["base_model"] == want
+
+
+def _write_loss_state(path: Path, loss: str) -> None:
+    path.write_text('{"log_history": [{"loss": ' + loss + ', "step": 10}]}')
+
+
+def _counting_json_load(monkeypatch) -> list:
+    calls = []
+    real_load = checkpoints_module.json.load
+
+    def load(f, *args, **kwargs):
+        calls.append(f.name)
+        return real_load(f, *args, **kwargs)
+
+    monkeypatch.setattr(checkpoints_module.json, "load", load)
+    return calls
+
+
+def _skip_settle_window(monkeypatch) -> None:
+    real_time_ns = time.time_ns
+    monkeypatch.setattr(time, "time_ns", lambda: real_time_ns() + 3600 * 10**9)
+
+
+def test_checkpoint_loss_cache_skips_reparse_of_unchanged_file(tmp_path, monkeypatch):
+    _skip_settle_window(monkeypatch)
+    checkpoint_dir = tmp_path / "checkpoint-10"
+    checkpoint_dir.mkdir()
+    _write_loss_state(checkpoint_dir / "trainer_state.json", "1.25")
+    calls = _counting_json_load(monkeypatch)
+
+    assert checkpoints_module._read_checkpoint_loss(checkpoint_dir) == 1.25
+    assert checkpoints_module._read_checkpoint_loss(checkpoint_dir) == 1.25
+    assert len(calls) == 1
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason = "st_ctime is the creation time on Windows, so it does not move on a rewrite",
+)
+def test_checkpoint_loss_cache_sees_same_size_rewrite_with_restored_mtime(tmp_path, monkeypatch):
+    _skip_settle_window(monkeypatch)
+    checkpoint_dir = tmp_path / "checkpoint-10"
+    checkpoint_dir.mkdir()
+    state = checkpoint_dir / "trainer_state.json"
+    _write_loss_state(state, "1.25")
+    assert checkpoints_module._read_checkpoint_loss(checkpoint_dir) == 1.25
+
+    before = state.stat()
+    with open(state, "r+") as f:
+        f.write('{"log_history": [{"loss": 2.75, "step": 10}]}')
+    os.utime(state, ns = (before.st_atime_ns, before.st_mtime_ns))
+    assert state.stat().st_size == before.st_size
+
+    assert checkpoints_module._read_checkpoint_loss(checkpoint_dir) == 2.75
+
+
+def test_checkpoint_loss_cache_ignores_recently_written_files(tmp_path, monkeypatch):
+    checkpoint_dir = tmp_path / "checkpoint-10"
+    checkpoint_dir.mkdir()
+    _write_loss_state(checkpoint_dir / "trainer_state.json", "1.25")
+    calls = _counting_json_load(monkeypatch)
+
+    checkpoints_module._read_checkpoint_loss(checkpoint_dir)
+    checkpoints_module._read_checkpoint_loss(checkpoint_dir)
+
+    assert len(calls) == 2
+
+
+def test_scan_checkpoints_names_the_gguf_a_gguf_run_trained_on(tmp_path, monkeypatch):
+    outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
+    snapshot = tmp_path / "hub" / "models--unsloth--Qwen3.5-0.8B-GGUF" / "snapshots" / ("a" * 40)
+    run_dir = outputs_dir / "unsloth_Qwen3.5-0.8B-GGUF_1796402279"
+    run_dir.mkdir()
+    (run_dir / "adapter_config.json").write_text(
+        json.dumps(
+            {
+                "base_model_name_or_path": str(snapshot),
+                "peft_type": "LORA",
+                "r": 16,
+                "unsloth_gguf_file": str(snapshot / "Qwen3.5-0.8B-Q4_K_M.gguf"),
+            }
+        )
+    )
+    split = tmp_path / "hub" / "models--unsloth--Qwen4-GGUF" / "snapshots" / ("b" * 40)
+    checkpoint = outputs_dir / "split_run" / "checkpoint-5"
+    checkpoint.mkdir(parents = True)
+    (checkpoint / "adapter_config.json").write_text(
+        json.dumps({"peft_type": "LORA", "base_model_name_or_path": str(split / "UD-IQ1_S")})
+    )
+    (checkpoint / "unsloth_gguf.json").write_text(
+        json.dumps({"gguf_file": "Qwen4-UD-IQ1_S-00001-of-00002.gguf", "gguf_packed": True})
+    )
+    plain = outputs_dir / "plain_run"
+    plain.mkdir()
+    (plain / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}))
+
+    found = {name: meta for name, _, meta in checkpoints_module.scan_checkpoints(str(outputs_dir))}
+
+    assert found["unsloth_Qwen3.5-0.8B-GGUF_1796402279"]["gguf_base"] == {
+        "repo": "unsloth/Qwen3.5-0.8B-GGUF",
+        "filename": "Qwen3.5-0.8B-Q4_K_M.gguf",
+        "quant": "Q4_K_M",
+    }
+    assert found["split_run"]["gguf_base"] == {
+        "repo": "unsloth/Qwen4-GGUF",
+        "filename": "UD-IQ1_S/Qwen4-UD-IQ1_S-00001-of-00002.gguf",
+        "quant": "UD-IQ1_S",
+    }
+    assert "gguf_base" not in found["plain_run"]
+
+
+def _write_safetensors(path: Path, shapes: dict) -> int:
+    header, offset, params = {}, 0, 0
+    for name, shape in shapes.items():
+        count = 1
+        for dim in shape:
+            count *= dim
+        header[name] = {
+            "dtype": "F32",
+            "shape": list(shape),
+            "data_offsets": [offset, offset + 4 * count],
+        }
+        offset += 4 * count
+        params += count
+    raw = json.dumps(header).encode()
+    path.write_bytes(len(raw).to_bytes(8, "little") + raw + b"\0" * offset)
+    return params
+
+
+@pytest.mark.parametrize("weights_name", ["adapter_model.safetensors", "adapters.safetensors"])
+def test_scan_checkpoints_reports_adapter_size_for_the_export_estimate(
+    tmp_path, monkeypatch, weights_name
+):
+    outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
+    run_dir = outputs_dir / "unsloth_Qwen3-0.6B_1796566285"
+    run_dir.mkdir()
+    (run_dir / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": "unsloth/Qwen3-0.6B", "peft_type": "LORA", "r": 8})
+    )
+    params = _write_safetensors(
+        run_dir / weights_name,
+        {"q_proj.lora_A.weight": (8, 1024), "q_proj.lora_B.weight": (2048, 8)},
+    )
+    [(_, _, metadata)] = checkpoints_module.scan_checkpoints(outputs_dir = str(outputs_dir))
+    assert metadata["adapter_params"] == params == 8 * 1024 + 2048 * 8
+    assert metadata["adapter_bytes"] == (run_dir / weights_name).stat().st_size
+
+
+@pytest.mark.parametrize(
+    "weights",
+    [(10**12).to_bytes(8, "little") + b"{}", (2).to_bytes(8, "little") + b"[]"],
+    ids = ["oversized_header", "non_object_header"],
+)
+def test_scan_checkpoints_skips_adapter_size_for_a_broken_weights_file(
+    tmp_path, monkeypatch, weights
+):
+    outputs_dir = _make_outputs_dir(tmp_path, monkeypatch)
+    run_dir = outputs_dir / "broken-run"
+    run_dir.mkdir()
+    (run_dir / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA", "r": 8}))
+    (run_dir / "adapter_model.safetensors").write_bytes(weights)
+    [(_, _, metadata)] = checkpoints_module.scan_checkpoints(outputs_dir = str(outputs_dir))
+    assert metadata["peft_type"] == "LORA"
+    assert "adapter_params" not in metadata and "adapter_bytes" not in metadata
+    assert checkpoints_module.adapter_weight_stats(run_dir) == (None, None)

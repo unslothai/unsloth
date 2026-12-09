@@ -1,18 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Speed up large Qwen-Image-2.1 ROCm attention with query chunks.
-
-Unmasked, noncausal queries are independent; each chunk keeps all keys and values.
-"""
+"""Query-chunked Qwen-Image-2.1 ROCm attention; chunks keep all keys and values (unmasked, noncausal)."""
 
 from __future__ import annotations
 
 import functools
 import os
 from typing import Any
+from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 QUERY_CHUNK_ENV = "UNSLOTH_QWEN_IMAGE_ROCM_QUERY_CHUNKING"
+INT8_FULL_QUERY_ENV = "UNSLOTH_QWEN_IMAGE_ROCM_INT8_FULL_QUERY"
 QUERY_CHUNK_SIZE = 512
 MIN_QUERY_TOKENS = 8192
 # gfx1151 and gfx1201 are measured; gfx1200 runs gfx1201's AOTriton kernels and tuning.
@@ -27,7 +27,7 @@ def _device_supported(target: Any) -> bool:
         return False
     import torch
 
-    if not getattr(torch.version, "hip", None):
+    if not is_rocm_torch(torch):
         return False
     if setting in ("1", "true", "on", "yes"):
         return True
@@ -62,9 +62,46 @@ def _can_chunk(processor, attn, hidden_states, attention_mask, segments, key_val
         or attn.heads != 32
         or attn.inner_dim != 4096
         or torch.is_grad_enabled()
-        or torch.compiler.is_compiling()
+        or _thread_compiling()
         or not _native_backend(processor)
     )
+
+
+def _current_dispatch() -> Any:
+    """Read per call: the INT8 route swaps ``dispatch_attention_fn`` in after the processor class is built."""
+    from diffusers.models.transformers import transformer_qwenimage21 as q21_module
+    return q21_module.dispatch_attention_fn
+
+
+def int8_takes_whole(dispatch: Any, query: Any, key: Any, value: Any, **kwargs: Any) -> bool:
+    backend = kwargs.get("backend")
+    if (
+        backend is None
+        or type(backend) is str
+        or not getattr(dispatch, "_unsloth_int8_dispatch", False)
+    ):
+        return False
+    setting = (os.environ.get(INT8_FULL_QUERY_ENV) or "1").strip().lower()
+    if setting in ("0", "false", "off", "no"):
+        return False
+    from .diffusion_int8_attention_dispatch import Int8Route, _cached_reason
+
+    # traced calls keep the bound: nothing below can be read as a guard
+    if not isinstance(backend, Int8Route) or _thread_compiling():
+        return False
+    route_takes = (
+        _cached_reason(backend, (query, key, value), {**kwargs, "backend": backend.incumbent})
+        is None
+    )
+    return route_takes and _kernel_runs(query, key, value)
+
+
+def _kernel_runs(query: Any, key: Any, value: Any) -> bool:
+    """A failed or unverified kernel falls back to SDPA on the whole query, so the call must stay chunked."""
+    from . import diffusion_int8_attention as I8
+
+    reason, index, impl, _ = I8._call_route(query, key, value)
+    return reason is None and impl is not None and I8._verified_at(index, query, key, value, impl)
 
 
 def _chunk_attention(query: Any, key: Any, value: Any, dispatch: Any, **kwargs: Any) -> Any:
@@ -84,10 +121,12 @@ def _processor_class() -> type:
     from diffusers.models.transformers.transformer_qwenimage21 import (
         QwenImage21AttnProcessor,
         _qwenimage21_prepare_qkv,
-        dispatch_attention_fn,
     )
 
     class ChunkedQwenImage21AttnProcessor(QwenImage21AttnProcessor):
+        # reads dispatch_attention_fn through _current_dispatch, which the INT8 route's code scan cannot see
+        _calls_dispatch_attention_fn = True
+
         def __call__(
             self,
             attn,
@@ -115,16 +154,17 @@ def _processor_class() -> type:
             query, key, value, seq_len_q = _qwenimage21_prepare_qkv(
                 attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
             )
-            output = _chunk_attention(
-                query,
-                key,
-                value,
-                dispatch_attention_fn,
-                attn_mask = None,
-                dropout_p = 0.0,
-                backend = self._attention_backend,
-                parallel_config = self._parallel_config,
-            )
+            dispatch = _current_dispatch()
+            kwargs = {
+                "attn_mask": None,
+                "dropout_p": 0.0,
+                "backend": self._attention_backend,
+                "parallel_config": self._parallel_config,
+            }
+            if int8_takes_whole(dispatch, query, key, value, **kwargs):
+                output = dispatch(query, key, value, **kwargs)
+            else:
+                output = _chunk_attention(query, key, value, dispatch, **kwargs)
             output = output[:, :seq_len_q].flatten(2, 3).type_as(query)
             return attn.to_out[1](attn.to_out[0](output))
 

@@ -5,8 +5,8 @@ import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import type { SearchEngineId } from "./address";
 
-/** When the bookmarks toolbar shows, as Firefox offers it. */
 export type BookmarksToolbarMode = "always" | "newtab" | "never";
+export type ChatSide = "left" | "right";
 
 /** Whether sending annotations also attaches a screenshot of the page. */
 export type AnnotationScreenshots = "always" | "never";
@@ -23,9 +23,7 @@ interface BrowserPrefsState {
   searchEngine: SearchEngineId;
   showFullUrl: boolean;
   bookmarksToolbar: BookmarksToolbarMode;
-  /** Whether saving a bookmark opens its name and location editor. */
   showBookmarkEditor: boolean;
-  /** Sites taken off the new tab's Suggested, by host. */
   hiddenSuggestions: string[];
   /** Show ⌘/Ctrl-clicked links' tabs at once instead of in the background. */
   switchToNewTabs: boolean;
@@ -38,7 +36,11 @@ interface BrowserPrefsState {
   saveDownloadHistory: boolean;
   askWhereToSave: boolean;
   askBeforeDownloading: boolean;
+  /** Files that can run programs; asked about even with askBeforeDownloading off, unless this is off too. */
+  askBeforeProgramDownloads: boolean;
   annotationScreenshots: AnnotationScreenshots;
+  chatSide: ChatSide;
+  dockWidth: number | null;
   setOpenLinksInBrowser: (value: boolean) => void;
   setOpenFilesInBrowser: (value: boolean) => void;
   setSearchEngine: (value: SearchEngineId) => void;
@@ -56,7 +58,10 @@ interface BrowserPrefsState {
   setSaveDownloadHistory: (value: boolean) => void;
   setAskWhereToSave: (value: boolean) => void;
   setAskBeforeDownloading: (value: boolean) => void;
+  setAskBeforeProgramDownloads: (value: boolean) => void;
   setAnnotationScreenshots: (value: AnnotationScreenshots) => void;
+  setChatSide: (value: ChatSide) => void;
+  setDockWidth: (percentage: number) => void;
 }
 
 export const useBrowserPrefsStore = create<BrowserPrefsState>()(
@@ -78,7 +83,10 @@ export const useBrowserPrefsStore = create<BrowserPrefsState>()(
       saveDownloadHistory: true,
       askWhereToSave: false,
       askBeforeDownloading: true,
+      askBeforeProgramDownloads: true,
       annotationScreenshots: "never",
+      chatSide: "left",
+      dockWidth: null,
       setOpenLinksInBrowser: (openLinksInBrowser) => set({ openLinksInBrowser }),
       setOpenFilesInBrowser: (openFilesInBrowser) => set({ openFilesInBrowser }),
       setSearchEngine: (searchEngine) => set({ searchEngine }),
@@ -101,7 +109,10 @@ export const useBrowserPrefsStore = create<BrowserPrefsState>()(
       setSaveDownloadHistory: (saveDownloadHistory) => set({ saveDownloadHistory }),
       setAskWhereToSave: (askWhereToSave) => set({ askWhereToSave }),
       setAskBeforeDownloading: (askBeforeDownloading) => set({ askBeforeDownloading }),
+      setAskBeforeProgramDownloads: (askBeforeProgramDownloads) => set({ askBeforeProgramDownloads }),
       setAnnotationScreenshots: (annotationScreenshots) => set({ annotationScreenshots }),
+      setChatSide: (chatSide) => set({ chatSide }),
+      setDockWidth: (dockWidth) => set({ dockWidth }),
     }),
     {
       name: "unsloth_browser_prefs",
@@ -114,6 +125,11 @@ export const useBrowserPrefsStore = create<BrowserPrefsState>()(
     },
   ),
 );
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key === useBrowserPrefsStore.persist.getOptions().name) void useBrowserPrefsStore.persist.rehydrate();
+  });
+}
 
 /** The zoom a page is at unless the reader zooms it. */
 export function defaultZoom(): number {

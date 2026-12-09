@@ -20,10 +20,11 @@ import types
 import logging
 import os
 import sys
+import threading
 from collections import OrderedDict
 from collections.abc import Mapping
-from functools import wraps
-from typing import Any, Iterable, Optional, Sequence, Tuple
+from functools import lru_cache, wraps
+from typing import Any, Iterable, NamedTuple, Optional, Sequence, Tuple
 
 import torch
 
@@ -46,12 +47,25 @@ except Exception:
         _XFormersBidirectionalMask = None
 
 _XFORMERS_MASK_CACHE_MAXSIZE = 32
-_XFORMERS_MASK_CACHE: OrderedDict[Tuple[torch.device, Tuple[int, ...], int, bool], Any] = (
+_XFORMERS_MASK_CACHE: OrderedDict[Tuple[torch.device, Tuple[int, ...], int, bool, bool], Any] = (
     OrderedDict()
 )
 
 # Cache per device for get_packed_info_from_kwargs to avoid repeated D2H sync across layers
 _PACKED_INFO_CACHE: dict = {}
+
+# Set by prepare_packed_block instead of packed_seq_lengths: (cu_seqlens, max_seqlen-length tensor).
+PACKED_BLOCK_KWARG = "_unsloth_packed_varlen"
+
+
+class PackedVarlen(NamedTuple):
+    lengths: torch.Tensor
+    cu_seqlens: torch.Tensor
+    max_seqlen: Any
+
+
+# Per device: (lengths, cu_seqlens, host tuple) from the one D2H read in get_packed_info_from_kwargs
+_PACKED_HOST_LENGTHS_CACHE: dict = {}
 
 # Cache per device for build_sdpa_packed_attention_mask to avoid repeated D2H sync across layers
 _SDPA_MASK_CACHE: dict = {}
@@ -89,9 +103,8 @@ def move_xformers_attention_bias(attn_bias: Any, device: torch.device):
         ):
             return attn_bias
 
-        # Move the device-bearing metadata instead of the top-level mask: older xFormers versions demote
-        # causal masks in their inherited `to` method, and copies also keep later model shards from
-        # rewriting masks retained for backward.
+        # Move the metadata, not the mask: older xFormers demote causal masks in `to`, and copies keep
+        # later shards from rewriting masks retained for backward.
         moved_bias = copy.copy(attn_bias)
         moved_seqinfos = {}
         for name, seqinfo in seqinfos:
@@ -129,11 +142,15 @@ def _get_cached_block_mask(
 
     device = torch.device(device)
     window_key = _window_cache_key(sliding_window)
-    cache_key = (device, lengths, window_key, is_causal)
-    cached = _XFORMERS_MASK_CACHE.get(cache_key)
-    if cached is not None:
-        _XFORMERS_MASK_CACHE.move_to_end(cache_key)
-        return cached
+    # Outlives the batch: inference_mode-built masks must never reach a training step.
+    inference = _inference_mode()
+    for cache_key in ((device, lengths, window_key, is_causal, False),) + (
+        ((device, lengths, window_key, is_causal, True),) if inference else ()
+    ):
+        cached = _XFORMERS_MASK_CACHE.get(cache_key)
+        if cached is not None:
+            _XFORMERS_MASK_CACHE.move_to_end(cache_key)
+            return cached
 
     mask = mask_class.from_seqlens(list(lengths))
     if window_key and mask is not None and hasattr(mask, "make_local_attention"):
@@ -195,11 +212,58 @@ def configure_padding_free(config):
     setattr(config, "remove_unused_columns", False)
 
 
-def _enable_hf_packed_attention() -> None:
+def _longest_document(model, trainer) -> Optional[int]:
+    args = getattr(trainer, "args", None)
+    for value in (
+        getattr(args, "max_length", None),
+        getattr(args, "max_seq_length", None),
+        getattr(model, "max_seq_length", None),
+    ):
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return value
+    return None
+
+
+def _packed_row_tokens(model, trainer) -> Optional[int]:
+    """Tokens in one flattened row: the padding-free collator joins a whole device batch, the eval
+    batch too when there is an eval dataset (transformers' default eval batch is 8)."""
+    longest = _longest_document(model, trainer)
+    if longest is None:
+        return None
+    args = getattr(trainer, "args", None)
+    names = ["per_device_train_batch_size"]
+    if getattr(trainer, "eval_dataset", None) is not None:
+        names.append("per_device_eval_batch_size")
+    batches = [getattr(args, name, None) for name in names]
+    batches = [b for b in batches if isinstance(b, int) and not isinstance(b, bool) and b > 0]
+    return longest * max(batches, default = 1)
+
+
+def _enable_hf_packed_attention(model = None, trainer = None) -> None:
     # packed rows on the transformers modeling path run varlen instead of SDPA over a dense mask.
+    if model is not None:
+        _install_packed_mask_position_ids(model)
     try:
         from .hf_packed_attention import enable_hf_packed_attention
-        enable_hf_packed_attention()
+
+        # A whole-model torch.compile (torch_compile=True, or an already compiled model) inlines the
+        # blocks, where the varlen wrapper falls back to dense-mask SDPA: those keep flex.
+        outer_compile = bool(getattr(getattr(trainer, "args", None), "torch_compile", False)) or (
+            hasattr(model, "_orig_mod")
+        )
+        # A collator padding the flattened row to a multiple leaves a tail the varlen wrapper declines.
+        pad_multiple = getattr(getattr(trainer, "data_collator", None), "pad_to_multiple_of", None)
+        aligned_tail = isinstance(pad_multiple, int) and pad_multiple > 1
+        if (
+            enable_hf_packed_attention()
+            and model is not None
+            and not outer_compile
+            and not aligned_tail
+        ):
+            from ..models._utils import use_sdpa_for_packed_head_dim_flex
+            use_sdpa_for_packed_head_dim_flex(
+                model, _longest_document(model, trainer), _packed_row_tokens(model, trainer)
+            )
     except Exception as exc:
         logging.getLogger(__name__).info(f"Unsloth: packed varlen attention not enabled ({exc})")
 
@@ -224,6 +288,60 @@ def _mask_padding_free_boundary_labels(batch) -> None:
     batch["labels"] = mask_packed_boundary_labels(labels, batch["packed_seq_lengths"])
 
 
+def _host_lengths(batch):
+    """Host tuple of a CPU `packed_seq_lengths`, read before the move (BatchEncoding.to() moves in place)."""
+    if not isinstance(batch, Mapping):
+        return None
+    src = batch.get("packed_seq_lengths")
+    if not isinstance(src, torch.Tensor) or src.device.type != "cpu":
+        return None
+    try:
+        return tuple(int(x) for x in src.reshape(-1).tolist())
+    except Exception:
+        return None
+
+
+def _carry_host_lengths(host, after) -> None:
+    """Attach host `packed_seq_lengths` to the moved device tensor, avoiding a blocking `.tolist()`."""
+    if host is None or not isinstance(after, Mapping):
+        return
+    dst = after.get("packed_seq_lengths")
+    if not isinstance(dst, torch.Tensor) or dst.device.type == "cpu" or dst.numel() != len(host):
+        return
+    try:
+        dst._unsloth_lengths_tuple = host
+    except Exception:
+        pass
+
+
+def _install_host_lengths_carry() -> None:
+    try:
+        import accelerate.data_loader as accelerate_data_loader
+    except Exception:
+        return
+    original = getattr(accelerate_data_loader, "send_to_device", None)
+    if original is None or getattr(original, "_unsloth_host_lengths_carry", False):
+        return
+
+    @wraps(original)
+    def send_to_device(tensor, *args, **kwargs):
+        host = _host_lengths(tensor)
+        moved = original(tensor, *args, **kwargs)
+        _carry_host_lengths(host, moved)
+        return moved
+
+    send_to_device._unsloth_host_lengths_carry = True
+    accelerate_data_loader.send_to_device = send_to_device
+
+
+def _install_packed_router_aux_mask(model) -> None:
+    try:
+        from ..models.moe_router_aux import install_packed_router_aux_mask
+        install_packed_router_aux_mask(model)
+    except Exception as exc:
+        logging.getLogger(__name__).info(f"Unsloth: packed router aux mask not installed ({exc})")
+
+
 def enable_sample_packing(
     model,
     trainer,
@@ -241,8 +359,10 @@ def enable_sample_packing(
     collator = getattr(trainer, "data_collator", None)
     if collator is None or not hasattr(collator, "torch_call"):
         return
-    _enable_hf_packed_attention()
+    _enable_hf_packed_attention(model, trainer)
     _scope_flash_attention_impl(model, trainer, sequence_lengths_key)
+    _install_packed_router_aux_mask(model)
+    _install_packed_mask_position_ids(model)
     if getattr(collator, "_unsloth_packing_wrapped", False):
         return
 
@@ -273,6 +393,7 @@ def enable_sample_packing(
                     batch.pop("attention_mask")
         return batch
 
+    _install_host_lengths_carry()
     collator.torch_call = torch_call_with_lengths
     collator._unsloth_packing_wrapped = True
 
@@ -284,11 +405,13 @@ def enable_padding_free_metadata(model, trainer):
         return
     # Before the already-wrapped return: a reused collator's new trainer still needs scoping.
     _scope_flash_attention_impl(model, trainer)
+    _install_packed_router_aux_mask(model)
+    _install_packed_mask_position_ids(model)
     if getattr(collator, "_unsloth_padding_free_lengths_wrapped", False):
         return
 
     mark_allow_overlength(model)
-    _enable_hf_packed_attention()
+    _enable_hf_packed_attention(model, trainer)
     if hasattr(collator, "return_position_ids"):
         collator.return_position_ids = True
     if hasattr(trainer, "args") and hasattr(trainer.args, "remove_unused_columns"):
@@ -322,6 +445,7 @@ def enable_padding_free_metadata(model, trainer):
             _mask_padding_free_boundary_labels(batch)
         return batch
 
+    _install_host_lengths_carry()
     collator.torch_call = torch_call_with_padding_free_metadata
     collator._unsloth_padding_free_lengths_wrapped = True
 
@@ -351,7 +475,7 @@ def _hybrid_packing_enabled() -> bool:
     return _hybrid_packing_mode() == "on"
 
 
-# Auto-packed mixers (CUDA only). MoE router aux loss is computed over the whole packed row, not per document.
+# Auto-packed mixers (CUDA, and ROCm with a working flash varlen). MoE router aux loss is computed over the whole packed row, not per document.
 _HYBRID_AUTO_KINDS = ("gated_delta", "ple")
 
 HYBRID_PACKING_STATS = {
@@ -400,7 +524,7 @@ def _stateful_mixer_kind(module) -> Optional[str]:
     chunked scan) / "short_conv" / "ple" take boundary metadata, "unsupported" leaks with no kernel
     fix (Mamba1 selective scan, lightning attention, RWKV), None is stateless."""
     name = type(module).__name__
-    if name == "Qwen4ExpTextPLELayer":
+    if name in ("Qwen4ExpTextPLELayer", "Qwen4MoeTextPLELayer"):
         return "ple"
     if name.endswith("GatedDeltaNet"):
         if hasattr(module, "conv1d"):
@@ -422,6 +546,187 @@ def _stateful_mixer_kind(module) -> Optional[str]:
     return None
 
 
+# Pool / recur over the whole row (V4 compressed entries numbered row-wide), ignoring position_ids.
+_PACKING_BOUNDARY_BLIND_MODULES = (
+    "DeepseekV4CSACompressor",
+    "DeepseekV4HCACompressor",
+    "ZayaCCAProjection",
+    "RecurrentGemmaRglru",
+)
+_PACKING_BOUNDARY_BLIND_MODEL_TYPES = (
+    "deepseek_v4",
+    "zaya",
+    "recurrent_gemma",
+)
+# DeepSeek-V4.1: the engram n-gram hash and the compressors run over the whole row they get. Unsloth's native port
+# (unsloth/models/deepseek_v41) moves every packed document to its own row before they run and says so with
+# _unsloth_packed_rows_per_document, so packing is exact there. Any other implementation stays refused.
+_PER_DOCUMENT_ROW_MODULES = ("DeepseekV41NgramHashState", "DeepseekV41Compressor")
+_PER_DOCUMENT_ROW_MODEL_TYPES = ("deepseek_v41", "deepseek_v41_text")
+
+
+def packs_rows_per_document(model) -> bool:
+    """True when the model splits packed rows into one row per document itself (any sliding window, pooling or
+    n-gram hash then sees one document only). Off under GRPO routing replay: its per-token route table follows the
+    input layout, not the relaid-out rows."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str) or _routing_replay_requested():
+        return False
+    try:
+        return any(
+            getattr(m, "_unsloth_packed_rows_per_document", False) is True for m in modules()
+        )
+    except Exception:
+        return False
+
+
+def _routing_replay_requested() -> bool:
+    return any(
+        os.environ.get(name, "0") == "1"
+        for name in ("UNSLOTH_GRPO_ROUTING_REPLAY", "UNSLOTH_GRPO_ROUTING_REPLAY_R2")
+    )
+
+
+def _native_deepseek_v41_loads() -> bool:
+    # A model given by name loads through the native port unless transformers ships its own deepseek_v41.
+    if _routing_replay_requested():
+        return False
+    try:
+        from ..models.deepseek_v41 import transformers_has_deepseek_v41
+    except Exception:
+        return False
+    try:
+        return not transformers_has_deepseek_v41()
+    except Exception:
+        return False
+
+
+# A relayout forward always holds this many documents at full width: a padding-free batch of a usual per-device
+# batch size stays one forward (every forward reads the touched expert weights again), like its padded batch would.
+RELAYOUT_MIN_ROWS = 8
+
+
+def _ranks_run_collectives() -> bool:
+    try:
+        import torch.distributed as dist
+        return dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+    except Exception:
+        return True
+
+
+def splits_rows_per_document(model, model_types = ()) -> bool:
+    """packs_rows_per_document for an instance; for a model given by name, whether the native port loads."""
+    if callable(getattr(model, "modules", None)) and not isinstance(model, str):
+        return packs_rows_per_document(model)
+    return any(t in _PER_DOCUMENT_ROW_MODEL_TYPES for t in model_types or ()) and (
+        _native_deepseek_v41_loads()
+    )
+
+
+@lru_cache(maxsize = None)
+def _packer_keeps_document_lengths(strategy) -> bool:
+    # Behaviour, not version: legacy TRL packers and the "wrapped" strategy drop document lengths.
+    try:
+        from datasets import Dataset
+        from trl.data_utils import pack_dataset
+
+        rows = Dataset.from_dict({"input_ids": [[1, 2, 3], [4, 5, 6]]})
+        if strategy is None:
+            packed = pack_dataset(rows, 8)
+        else:
+            packed = pack_dataset(rows, 8, strategy = strategy)
+        return any(name in packed.column_names for name in ("seq_lengths", "position_ids"))
+    except Exception:
+        return False
+
+
+def set_relayout_min_rows(model, dataset_packed) -> None:
+    """Dataset-packed rows are full already: cap every relayout forward at the input's tokens (min_rows 1), else a
+    long document beside short ones would widen to RELAYOUT_MIN_ROWS full-width rows."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str):
+        return
+    for module in modules():
+        if getattr(module, "_unsloth_packed_rows_per_document", False) is True:
+            if dataset_packed:
+                module._unsloth_relayout_min_rows = 1
+            else:
+                module.__dict__.pop("_unsloth_relayout_min_rows", None)
+
+
+def per_document_packing_blocker(config) -> Optional[str]:
+    """Why dataset packing stays off for a model that splits packed rows per document, else None. It needs the
+    packer's document lengths (the position_ids resets the model splits on), and under multi-GPU training every
+    document of a batch goes into one relayout forward, so packed rows of short documents would pad past memory.
+    Padding-free batches stay bounded (the documents of one device batch)."""
+    try:
+        world = int(os.environ.get("WORLD_SIZE", "1").strip() or 1)
+    except ValueError:
+        world = 1
+    if world > 1 or _ranks_run_collectives():
+        return "multi-GPU training relayouts every packed document in one forward"
+    if not _packer_keeps_document_lengths(getattr(config, "packing_strategy", None)):
+        return "the dataset packer keeps no document lengths"
+    return None
+
+
+def relayout_groups(
+    lengths,
+    budget,
+    min_rows = RELAYOUT_MIN_ROWS,
+):
+    """Packed-row segment indices grouped longest first, each group one right-padded [rows, longest] batch of at most
+    max(budget, min_rows * its longest) tokens, kept in input order inside a group (routing replay and the
+    expert-parallel pad mask read rows in that order). Left-padded and plain batches stay one group, and so does
+    every batch under torch.distributed: ranks with other document lengths would run another number of forwards
+    and desync the expert all-to-all / FSDP all-gathers."""
+    if _ranks_run_collectives():
+        return [list(range(len(lengths)))] if lengths else []
+    order = sorted(range(len(lengths)), key = lambda k: -lengths[k])
+    groups, group, width = [], [], 0
+    for k in order:
+        if group and width * (len(group) + 1) > max(budget, min_rows * width):
+            groups.append(group)
+            group = []
+        if not group:
+            width = lengths[k]
+        group.append(k)
+    if group:
+        groups.append(group)
+    return [sorted(g) for g in groups]
+
+
+def packing_boundary_blocker(model, model_types = ()) -> Optional[str]:
+    modules = getattr(model, "modules", None)
+    instance = callable(modules) and not isinstance(model, str)
+    per_document = None
+    if instance:
+        for module in modules():
+            name = type(module).__name__
+            if name in _PACKING_BOUNDARY_BLIND_MODULES:
+                return name
+            if name in _PER_DOCUMENT_ROW_MODULES:
+                if per_document is None:
+                    per_document = packs_rows_per_document(model)
+                if not per_document:
+                    return name
+    if instance:
+        legacy = legacy_causal_mask_blocker(model)
+        if legacy is not None:
+            return legacy
+    for model_type in model_types or ():
+        if model_type in _PACKING_BOUNDARY_BLIND_MODEL_TYPES:
+            return model_type
+        if model_type in _PER_DOCUMENT_ROW_MODEL_TYPES:
+            if per_document is None:
+                per_document = (
+                    packs_rows_per_document(model) if instance else _native_deepseek_v41_loads()
+                )
+            if not per_document:
+                return model_type
+    return None
+
+
 def _iter_stateful_mixers(model):
     """(module, kind) for every stateful mixer, outermost first; submodules of a gated-delta
     mixer (its own short convs) are owned by that mixer's shim."""
@@ -437,18 +742,28 @@ def _iter_stateful_mixers(model):
     return found
 
 
-def _iter_gated_delta_modules(model):
-    return [
-        m for m, kind in _iter_stateful_mixers(model) if kind in ("gated_delta", "gated_delta_qkv")
-    ]
-
-
-def _iter_mamba2_modules(model):
-    return [m for m, kind in _iter_stateful_mixers(model) if kind == "ssd"]
-
-
-def _iter_short_conv_modules(model):
-    return [m for m, kind in _iter_stateful_mixers(model) if kind == "short_conv"]
+def _position_blind_mask_builder(model) -> Optional[str]:
+    """Name of the class whose forward calls a position_ids-blind `_update_causal_mask`, else None."""
+    modules = list(model.modules())
+    if not any(type(m).__name__.endswith("Attention") for m in modules):
+        return None
+    for module in modules:
+        cls = type(module)
+        builder = getattr(cls, "_update_causal_mask", None)
+        if not callable(builder):
+            continue
+        try:
+            if "position_ids" in inspect.signature(builder).parameters:
+                continue
+        except (TypeError, ValueError):
+            pass
+        try:
+            source = inspect.getsource(cls.forward)
+        except (OSError, TypeError):
+            source = None  # unreadable forward: assume it calls the builder
+        if source is None or "_update_causal_mask(" in source:
+            return cls.__name__
+    return None
 
 
 def _callable_accepts_named_seq_idx(fn) -> Optional[str]:
@@ -767,8 +1082,9 @@ def _varlen_seq_idx_applies(seq_idx, args, kwargs) -> bool:
     tensor = _varlen_input(args, kwargs)
     if tensor is None or tensor.dim() < 2 or seq_idx.shape[0] != tensor.shape[0]:
         return False
-    # causal_conv1d_fn takes (batch, dim, seqlen), the others (batch, seqlen, ...).
-    return total in (tensor.shape[1], tensor.shape[-1])
+    # causal_conv1d_fn takes (batch, dim, seqlen), the others (batch, seqlen, ...). Compared with ==:
+    # after a dynamic-shape recompile Dynamo evaluated `total in (...)` False for a matching row.
+    return total == tensor.shape[1] or total == tensor.shape[-1]
 
 
 def _wrap_mamba2_seq_idx_call(orig, *, hit_attr = "_unsloth_varlen_fused_hit"):
@@ -863,6 +1179,21 @@ _KWARGS_KERNELS = {
 _KWARGS_TRACE: list = [None]
 
 
+def _kernels_func_target(fn):
+    """With `kernels` installed, hub functions are `Func` modules whose class forward holds the closure."""
+    if not isinstance(fn, torch.nn.Module):
+        return None
+    for cls in type(fn).__mro__:
+        forward = vars(cls).get("forward")
+        try:
+            target = inspect.getclosurevars(forward).nonlocals.get("func") if forward else None
+        except (TypeError, ValueError):
+            target = None
+        if callable(target):
+            return target
+    return None
+
+
 def _hub_closure(fn) -> dict:
     """Kernel-hub wrapper closure nonlocals, unwrapping Unsloth's probes and pass-through wrappers; {} if none."""
     for _ in range(8):
@@ -878,6 +1209,7 @@ def _hub_closure(fn) -> dict:
             getattr(fn, "_unsloth_varlen_probe_of", None)
             or getattr(fn, "_unsloth_undisabled", None)
             or getattr(fn, "__wrapped__", None)
+            or _kernels_func_target(fn)
         )
     return {}
 
@@ -931,6 +1263,13 @@ def _kwargs_kernels_available(modules, recurrent_ids = ()) -> Optional[str]:
     return None
 
 
+def _kwargs_alias_namespace(namespace):
+    """The namespace Dynamo resolves `namespace`'s globals through (sys.modules[__name__]), when it differs."""
+    name = namespace.get("__name__") if isinstance(namespace, dict) else None
+    alias = getattr(sys.modules.get(name), "__dict__", None) if isinstance(name, str) else None
+    return alias if isinstance(alias, dict) and alias is not namespace else None
+
+
 def _install_kwargs_probes(namespace) -> None:
     if not isinstance(namespace, dict):
         return
@@ -953,6 +1292,33 @@ def _install_kwargs_probes(namespace) -> None:
 
         probe._unsloth_varlen_probe_of = fn
         namespace[name] = probe
+        # Dynamo reads an inlined function's globals through sys.modules[__name__]; Unsloth's compiled
+        # modules import transformers' __name__, so both namespaces must hold the same probe or the
+        # block compile guards one object and traces the other.
+        alias = _kwargs_alias_namespace(namespace)
+        if alias is not None and callable(alias.get(name)):
+            alias[name] = probe
+
+
+_FOLDS_IS_EXPORTING = []
+
+
+def _dynamo_folds_is_exporting() -> bool:
+    # torch 2.10 / 2.11 Dynamo constant-folds torch.compiler.is_exporting() to True inside any
+    # compiled region; 2.12+ reads the real flag. Probed once, eagerly, outside any trace.
+    if not _FOLDS_IS_EXPORTING:
+
+        def probe(x):
+            return x + 1 if torch.compiler.is_exporting() else x
+
+        try:
+            folds = bool(
+                torch.compile(probe, backend = "eager", fullgraph = True)(torch.zeros(1)).item()
+            )
+        except Exception:
+            folds = True  # unknown: keep the packed mixer eager, which is always correct
+        _FOLDS_IS_EXPORTING.append(folds)
+    return _FOLDS_IS_EXPORTING[0]
 
 
 def _wrap_kwargs_mixer_forward(module) -> None:
@@ -963,6 +1329,9 @@ def _wrap_kwargs_mixer_forward(module) -> None:
         varlen = getattr(module, "_unsloth_varlen", None)
         if varlen is None or not _varlen_seq_idx_applies(varlen[1], args, kwargs):
             return forward_orig(*args, **kwargs)
+        return _packed_forward(varlen, args, kwargs)
+
+    def _packed_forward(varlen, args, kwargs):
         varlen = _varlen_on(varlen, args, kwargs)
         if kwargs.get("seq_idx") is None:
             kwargs["seq_idx"] = varlen[1]
@@ -977,6 +1346,11 @@ def _wrap_kwargs_mixer_forward(module) -> None:
         if all(ok for _, ok in trace) and any(n != "causal_conv1d_fn" for n, _ in trace):
             module._unsloth_varlen_kwargs_hit = True
         return out
+
+    if _dynamo_folds_is_exporting():
+        # Dynamo folds is_exporting() to True, so this stays eager: the traced reference drops
+        # seq_idx; newer torch traces real kernels, where eager costs 6-20% per step.
+        _packed_forward = torch.compiler.disable(_packed_forward)
 
     module.forward = forward
     module._unsloth_varlen_kwargs_mode = True
@@ -1017,6 +1391,293 @@ def _install_packed_mask_positions(namespace, varlen_getter) -> None:
 
         build._unsloth_packed_positions = True
         namespace[name] = build
+
+
+_LEGACY_CAUSAL_MASK_BUILDERS = (
+    "_prepare_4d_causal_attention_mask(",
+    "_prepare_4d_causal_attention_mask_for_sdpa(",
+)
+# Per thread: nn.DataParallel replicas run their forwards concurrently.
+_MASK_POSITION_IDS = threading.local()
+
+
+def _mask_position_stack() -> list:
+    # Via sys.modules: a builder wrapped by a re-executed copy of this file must still see the live hooks.
+    local = getattr(sys.modules.get(__name__), "_MASK_POSITION_IDS", _MASK_POSITION_IDS)
+    stack = getattr(local, "stack", None)
+    if stack is None:
+        stack = local.stack = []
+    return stack
+
+
+_BLIND_MASK_CALLS: dict = {}
+_LEGACY_MASK_FORWARDS: dict = {}
+
+
+def _forward_function(cls):
+    forward = getattr(cls, "forward", None)
+    try:
+        return inspect.unwrap(forward) if callable(forward) else None
+    except ValueError:
+        return forward
+
+
+def _forward_tree(fn):
+    import ast
+    import textwrap
+    try:
+        return ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    except (OSError, TypeError, SyntaxError, IndentationError):
+        return None
+
+
+def _calls_without_position_ids(tree) -> set:
+    import ast
+
+    def names_position_ids(node) -> bool:
+        if isinstance(node, ast.Dict):
+            return any(isinstance(k, ast.Constant) and k.value == "position_ids" for k in node.keys)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "dict"
+        ):
+            return any(k.arg == "position_ids" for k in node.keywords)
+        return False
+
+    def carries(node) -> bool:
+        if names_position_ids(node):
+            return True
+        if isinstance(node, ast.Name):
+            return node.id in with_positions
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute) and node.func.attr == "copy":
+                return carries(node.func.value)
+            if isinstance(node.func, ast.Name) and node.func.id == "dict":
+                return any(carries(a) for a in node.args)
+        if isinstance(node, ast.Dict):
+            return any(k is None and carries(v) for k, v in zip(node.keys, node.values))
+        return False
+
+    with_positions = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if (
+                    isinstance(target, ast.Subscript)
+                    and isinstance(target.value, ast.Name)
+                    and isinstance(target.slice, ast.Constant)
+                    and target.slice.value == "position_ids"
+                ):
+                    with_positions.add(target.value.id)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "update"
+            and isinstance(node.func.value, ast.Name)
+            and (
+                any(k.arg == "position_ids" for k in node.keywords)
+                or any(names_position_ids(a) for a in node.args)
+            )
+        ):
+            with_positions.add(node.func.value.id)
+    assigns = [n for n in ast.walk(tree) if isinstance(n, (ast.Assign, ast.AnnAssign))]
+    for _ in range(3):
+        for node in assigns:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name) and node.value is not None and carries(node.value):
+                    with_positions.add(target.id)
+    blind = set()
+    for node in ast.walk(tree):
+        if not (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in _MASK_BUILDERS
+        ):
+            continue
+        if any(k.arg == "position_ids" for k in node.keywords):
+            continue
+        # Every builder takes config, embeddings, mask and cache first: more positionals may hold position_ids.
+        if len(node.args) > 4 or any(isinstance(a, ast.Starred) for a in node.args):
+            continue
+        spread = [k.value for k in node.keywords if k.arg is None]
+        if any(
+            not isinstance(s, ast.Name)
+            and not isinstance(s, ast.Dict)
+            and not isinstance(s, ast.Call)
+            for s in spread
+        ):
+            continue
+        if any(carries(s) for s in spread):
+            continue
+        blind.add(node.func.id)
+    return blind
+
+
+def _blind_mask_builder_calls(cls) -> tuple:
+    fn = _forward_function(cls)
+    if fn is None:
+        return ()
+    cached = _BLIND_MASK_CALLS.get(fn)
+    if cached is not None:
+        return cached
+    found = ()
+    namespace = getattr(fn, "__globals__", None)
+    if isinstance(namespace, dict) and any(callable(namespace.get(n)) for n in _MASK_BUILDERS):
+        tree = _forward_tree(fn)
+        if tree is not None:
+            found = tuple(
+                sorted(n for n in _calls_without_position_ids(tree) if callable(namespace.get(n)))
+            )
+    _BLIND_MASK_CALLS[fn] = found
+    return found
+
+
+def legacy_causal_mask_blocker(model) -> Optional[str]:
+    """Name of a class whose forward builds its causal mask without position_ids (packed rows leak under SDPA/eager)."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str):
+        return None
+    config = getattr(model, "config", None)
+    impl = str(getattr(config, "_attn_implementation", None) or "")
+    if "flash" in impl:
+        return None
+    seen = set()
+    for module in modules():
+        cls = type(module)
+        if cls in seen:
+            continue
+        seen.add(cls)
+        if _legacy_causal_mask_forward(cls):
+            return cls.__name__
+    return None
+
+
+def _legacy_causal_mask_forward(cls) -> bool:
+    fn = _forward_function(cls)
+    # Unsloth's own fast forwards build per-document masks themselves.
+    if fn is None or str(getattr(fn, "__module__", "")).startswith("unsloth."):
+        return False
+    key = (cls, fn)
+    cached = _LEGACY_MASK_FORWARDS.get(key)
+    if cached is not None:
+        return cached
+    try:
+        source = inspect.getsource(fn)
+    except (OSError, TypeError):
+        source = ""
+    legacy = any(name in source for name in _LEGACY_CAUSAL_MASK_BUILDERS)
+    builder = getattr(cls, "_update_causal_mask", None)
+    if not legacy and callable(builder) and "_update_causal_mask(" in source:
+        try:
+            legacy = "position_ids" not in inspect.signature(builder).parameters
+        except (TypeError, ValueError):
+            legacy = True
+    _LEGACY_MASK_FORWARDS[key] = legacy
+    return legacy
+
+
+def _push_mask_position_ids(module, args, kwargs):
+    position_ids = kwargs.get("position_ids")
+    if position_ids is None:
+        index = getattr(module, "_unsloth_position_ids_index", None)
+        if index is not None and len(args) > index:
+            position_ids = args[index]
+    mask_index = getattr(module, "_unsloth_attention_mask_index", None)
+    unmasked = kwargs.get("attention_mask") is None and (
+        mask_index is None or len(args) <= mask_index
+    )
+    _mask_position_stack().append((position_ids, unmasked))
+
+
+def _pop_mask_position_ids(module, args, kwargs, output):
+    stack = _mask_position_stack()
+    if stack:
+        stack.pop()
+
+
+def _wrap_mask_builder_with_forward_positions(namespace, name) -> None:
+    fn = namespace.get(name)
+    if not callable(fn) or getattr(fn, "_unsloth_forward_position_ids", False):
+        return
+    try:
+        params = list(inspect.signature(fn).parameters)
+        position_index = params.index("position_ids")
+    except (TypeError, ValueError):
+        return
+
+    @wraps(fn)
+    def build(
+        *args,
+        _fn = fn,
+        **kwargs,
+    ):
+        stack = _mask_position_stack()
+        position_ids, unmasked = stack[-1] if stack else (None, False)
+        if (
+            position_ids is not None
+            and kwargs.get("position_ids") is None
+            and len(args) <= position_index
+        ):
+            kwargs["position_ids"] = position_ids
+            # BioGPT makes a missing mask all-ones, hiding packed documents: keep it None.
+            mask = kwargs.get("attention_mask")
+            if (
+                unmasked
+                and isinstance(mask, torch.Tensor)
+                and mask.dim() == 2
+                and kwargs.get("past_key_values") is None
+                and bool(mask.all())
+            ):
+                kwargs["attention_mask"] = None
+        return _fn(*args, **kwargs)
+
+    build._unsloth_forward_position_ids = True
+    namespace[name] = build
+
+
+def install_packed_mask_position_ids(model) -> int:
+    """Pass a forward's position_ids to the mask builders it calls without them; idempotent, returns hooked count."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str):
+        return 0
+    hooked = 0
+    for module in modules():
+        if getattr(module, "_unsloth_mask_position_ids_hooked", False):
+            hooked += 1
+            continue
+        names = _blind_mask_builder_calls(type(module))
+        if not names:
+            continue
+        fn = _forward_function(type(module))
+        try:
+            params = list(inspect.signature(fn).parameters)
+            index = params.index("position_ids") - 1 if params and params[0] == "self" else None
+        except (TypeError, ValueError):
+            index = None
+        if index is None or index < 0:
+            continue
+        for name in names:
+            _wrap_mask_builder_with_forward_positions(fn.__globals__, name)
+        module._unsloth_position_ids_index = index
+        offset = 1 if params and params[0] == "self" else 0
+        module._unsloth_attention_mask_index = (
+            params.index("attention_mask") - offset if "attention_mask" in params else None
+        )
+        module.register_forward_pre_hook(_push_mask_position_ids, with_kwargs = True)
+        module.register_forward_hook(_pop_mask_position_ids, with_kwargs = True, always_call = True)
+        module._unsloth_mask_position_ids_hooked = True
+        hooked += 1
+    return hooked
+
+
+def _install_packed_mask_position_ids(model) -> None:
+    try:
+        install_packed_mask_position_ids(model)
+    except Exception as exc:
+        logging.getLogger(__name__).info(f"Unsloth: packed mask position_ids not installed ({exc})")
 
 
 def _wrap_qkv_conv_forward(conv, owner) -> None:
@@ -1069,6 +1730,13 @@ def _ple_input_with_gaps(tensor, varlen, gap, fill_value):
     return expanded.index_copy(1, positions, tensor), positions
 
 
+# Eager: the dynamic gapped length fails inductor's backward tiling (CantSplit) in the block compile.
+@torch.compiler.disable
+def _ple_gapped_call(fn, tensor, varlen, gap, fill_value, past_key_values):
+    expanded, positions = _ple_input_with_gaps(tensor, varlen, gap, fill_value)
+    return fn(expanded, past_key_values).index_select(1, positions)
+
+
 def _wrap_ple_boundaries(module) -> None:
     # PLE's dilated conv has no seq_idx kernel: pad zero history before each document, gather real outputs.
     conv_orig = module._short_conv
@@ -1081,30 +1749,34 @@ def _wrap_ple_boundaries(module) -> None:
             return None
         return varlen
 
+    # transformers >= 5.25 passes decoder kwargs to both; the gapped call drops them (rows no longer match the layout).
     @wraps(conv_orig)
-    def short_conv(hidden_states, past_key_values):
+    def short_conv(hidden_states, past_key_values, **kwargs):
         varlen = packed_input(hidden_states, past_key_values)
         if varlen is None:
-            return conv_orig(hidden_states, past_key_values)
-        expanded, positions = _ple_input_with_gaps(
-            hidden_states, varlen, module.short_conv_state_len, 0
+            return conv_orig(hidden_states, past_key_values, **kwargs)
+        output = _ple_gapped_call(
+            conv_orig, hidden_states, varlen, module.short_conv_state_len, 0, past_key_values
         )
-        output = conv_orig(expanded, past_key_values)
         module._unsloth_varlen_conv_hit = True
-        return output.index_select(1, positions)
+        return output
 
     @wraps(embedding_orig)
-    def ngram_embedding(input_ids, past_key_values):
+    def ngram_embedding(input_ids, past_key_values, **kwargs):
         varlen = packed_input(input_ids, past_key_values)
         if varlen is None:
-            return embedding_orig(input_ids, past_key_values)
+            return embedding_orig(input_ids, past_key_values, **kwargs)
         # Boundaries need not hold EOS: synthetic EOS history resets the n-gram hash like a separate forward.
-        expanded, positions = _ple_input_with_gaps(
-            input_ids, varlen, embedding.context_len, embedding.eos_token_id
+        output = _ple_gapped_call(
+            embedding_orig,
+            input_ids,
+            varlen,
+            embedding.context_len,
+            embedding.eos_token_id,
+            past_key_values,
         )
-        output = embedding_orig(expanded, past_key_values)
         module._unsloth_varlen_embedding_hit = True
-        return output.index_select(1, positions)
+        return output
 
     module._short_conv = short_conv
     embedding.forward = ngram_embedding
@@ -1253,7 +1925,30 @@ def _auto_hybrid_device_ok(module) -> bool:
     if _stateful_mixer_kind(module) == "ple":
         return True
     weight = next(module.parameters(), None)
-    return torch.version.hip is None and weight is not None and weight.device.type == "cuda"
+    if weight is None or weight.device.type != "cuda":
+        return False
+    if torch.version.hip is None:
+        return True
+    # ROCm: without flash varlen the full-attention layers run a dense T x T mask and packing is a wash (#17738).
+    from .hf_packed_attention import _torch_varlen
+
+    return _torch_varlen(weight.device) is not None
+
+
+def _hybrid_opt_in_device(modules) -> Optional[str]:
+    for module in modules:
+        if _auto_hybrid_device_ok(module):
+            continue
+        if torch.version.hip is not None:
+            return "ROCm"
+        weight = next(module.parameters(), None)
+        return weight.device.type if weight is not None else "this device"
+    return None
+
+
+def hybrid_packing_opt_in_device(model) -> Optional[str]:
+    """Device a hybrid model packs on through UNSLOTH_EXPERIMENTAL_HYBRID_PACKING=1 alone, else None."""
+    return getattr(model, "_unsloth_hybrid_opt_in_device", None)
 
 
 def _probe_target(modules):
@@ -1312,6 +2007,12 @@ def _hybrid_exactness_probe(module) -> Optional[str]:
         return f"exactness probe failed to run ({type(exc).__name__}: {str(exc)[:200]})"
     finally:
         _restore_mixers(saved)
+        # Through each module's train(), not its flag, on every exit (accepted, rejected or raised): a module may
+        # sync state there (Int4PackedLinear sets its quant_state.training, which gates the fast inference kernel).
+        # modules() is parent-first, so each recursive call is undone by the children's own; the flags are then
+        # set directly for a child shared by two parents, which a later parent's recursive train() can flip again.
+        for m, training in modes:
+            m.train(training)
         for m, training in modes:
             m.training = training
     if not dispatched:
@@ -1342,6 +2043,14 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
     unsupported = sorted({type(m).__name__ for m, kind in mixers if kind == "unsupported"})
     if unsupported:
         return _hybrid_reject(f"no varlen kernel path for {unsupported}")
+    blind = _position_blind_mask_builder(model)
+    if blind is not None:
+        import transformers
+        return _hybrid_reject(
+            f"{blind} builds its attention mask without position_ids on transformers "
+            f"{transformers.__version__}, so packed documents would attend to each other "
+            "(transformers >= 5.2.0 builds a per-document mask)"
+        )
     gated_delta_modules = [m for m, kind in mixers if kind in ("gated_delta", "gated_delta_qkv")]
     mamba2_modules = [m for m, kind in mixers if kind == "ssd"]
     short_conv_modules = [m for m, kind in mixers if kind == "short_conv"]
@@ -1372,7 +2081,8 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
         # Every stateful mixer, kwargs-mode ones included (transformers 5.16+ Qwen mixers move there).
         if not all(_auto_hybrid_device_ok(m) for m in hybrid_modules):
             return _hybrid_reject(
-                f"default-on only on CUDA (set {_HYBRID_PACKING_ENV_VAR}=1 to opt in on this device)"
+                f"default-on only on CUDA, or ROCm whose flash varlen passes its self-check "
+                f"(set {_HYBRID_PACKING_ENV_VAR}=1 to opt in on this device)"
             )
     rollback = _snapshot_mixers(hybrid_modules)
     if kwargs_modules or hub_short_convs:
@@ -1442,9 +2152,14 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
     kwargs_namespaces = list(_iter_mamba2_install_namespaces(kwargs_modules + hub_short_convs))
     namespace_rollback = {}
     for ns in mask_namespaces + kwargs_namespaces:
-        if isinstance(ns, dict) and id(ns) not in namespace_rollback:
-            names = tuple(_MASK_BUILDERS) + tuple(_KWARGS_KERNELS)
-            namespace_rollback[id(ns)] = (ns, {name: ns[name] for name in names if name in ns})
+        # The alias namespace too: _install_kwargs_probes mirrors into it, and a failed probe must undo that.
+        for space in (ns, _kwargs_alias_namespace(ns)):
+            if isinstance(space, dict) and id(space) not in namespace_rollback:
+                names = tuple(_MASK_BUILDERS) + tuple(_KWARGS_KERNELS)
+                namespace_rollback[id(space)] = (
+                    space,
+                    {name: space[name] for name in names if name in space},
+                )
     for ns in mask_namespaces:
         _install_packed_mask_positions(ns, lambda: _PACKED[0])
     for ns in kwargs_namespaces:
@@ -1525,6 +2240,25 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
             _install_mamba2_mask_clear(ns, _active_mixer_varlen, classes)
             _install_mamba2_seq_idx_fallbacks(ns)
 
+    def _restore_varlen_on_backward(out, modules, varlen):
+        if isinstance(out, torch.Tensor):
+            values = (out,)
+        elif isinstance(out, dict):
+            values = tuple(out.values())
+        elif isinstance(out, (tuple, list)):
+            values = tuple(out)
+        else:
+            return
+
+        def _hook(grad):
+            for module in modules:
+                module.__dict__["_unsloth_varlen"] = varlen
+            return None
+
+        for value in values:
+            if isinstance(value, torch.Tensor) and value.requires_grad:
+                value.register_hook(_hook)
+
     # Refresh the boundary stash on the outermost forward, once per step and outside gradient-checkpoint
     # recompute so it stays valid for recomputed inner forwards.
     if not getattr(model, "_unsloth_varlen_forward_wrapped", False):
@@ -1533,6 +2267,10 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
             forward_sig = inspect.signature(forward_orig)
         except (TypeError, ValueError):
             forward_sig = None
+        takes_use_cache = forward_sig is not None and (
+            "use_cache" in forward_sig.parameters
+            or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in forward_sig.parameters.values())
+        )
 
         # A bound method with no __wrapped__: accelerate's unwrap_model(keep_fp32_wrapper = False),
         # run by TRL every step, rebinds the forward it finds with MethodType(forward, model), which
@@ -1552,6 +2290,15 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 "_unsloth_varlen_handshake_done",
                 False,
             )
+            # A call without grad has no backward to replay, so it hands the stash back afterwards: a pending
+            # gradient-checkpoint recompute of the packed forward (GRPO's per-row verify runs in between) still
+            # needs those boundaries, as with generate below. Every mixer holds the same stash, so the first one
+            # tells when there is nothing to hand back (an unpacked call on an empty stash: each decode step).
+            saved = None
+            if not torch.is_grad_enabled() and (
+                varlen is not None or hybrid_modules[0].__dict__.get("_unsloth_varlen") is not None
+            ):
+                saved = [m.__dict__.get("_unsloth_varlen") for m in hybrid_modules]
             for module in hybrid_modules:
                 module._unsloth_varlen = varlen
                 if first_pack:
@@ -1560,18 +2307,29 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                     module._unsloth_varlen_fused_hit = False
                     module._unsloth_varlen_kwargs_hit = False
                     module._unsloth_varlen_embedding_hit = False
+            if varlen is not None and takes_use_cache and bound.get("use_cache") is None:
+                if "use_cache" in kwargs or "use_cache" not in bound:
+                    # A packed-forward cache makes transformers drop the per-document mask (QSA spans docs).
+                    kwargs["use_cache"] = False
             outer, _PACKED[0] = _PACKED[0], varlen
             try:
                 out = forward_orig(*args, **kwargs)
             finally:
                 _PACKED[0] = outer
+                for module, stash in zip(hybrid_modules, saved or ()):
+                    module.__dict__["_unsloth_varlen"] = stash
+            if torch.is_grad_enabled():
+                # Later grad forwards overwrite the stash; restore this forward's before checkpoint recompute reads it.
+                _restore_varlen_on_backward(out, hybrid_modules, varlen)
             # Handshake: on the first packed forward every module must have hit its boundary kernels.
+            # Set the flag only after the check passes; otherwise a retry after a caught failure trains silently.
             if first_pack:
-                model._unsloth_varlen_handshake_done = True
                 missing = [
                     type(m).__name__ for m in hybrid_modules if not _hybrid_varlen_dispatched(m)
                 ]
-                if missing:
+                if not missing:
+                    model._unsloth_varlen_handshake_done = True
+                else:
                     for m in hybrid_modules:
                         m._unsloth_varlen = None
                     _hybrid_reject("varlen kernels not dispatched (dispatch changed?)")
@@ -1601,9 +2359,57 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
         model.forward = types.MethodType(forward_with_varlen, model)
         model._unsloth_varlen_forward_wrapped = True
 
+    _install_compression_mask_varlen(model)
     _wrap_generate_clears_varlen(model, hybrid_modules)
+    model._unsloth_hybrid_opt_in_device = (
+        None if torch_varlen_only else _hybrid_opt_in_device(hybrid_modules)
+    )
     HYBRID_PACKING_STATS["patched"] += 1
     return True
+
+
+@lru_cache(maxsize = None)
+def _builds_compression_mask(cls) -> bool:
+    try:
+        source = inspect.getsource(cls.forward)
+    except (OSError, TypeError):
+        return False
+    return "create_compression_mask(" in source
+
+
+def _install_compression_mask_varlen(model) -> None:
+    """Qwen4 on transformers >= 5.26 builds its indexed-attention mask with create_compression_mask, which
+    keeps packed documents apart only from cu_seq_lens_q (position_ids no longer reach it). Hand the text
+    model the packed row's boundaries; the hook sits on the text model, so a vision tower never sees them."""
+    for module in model.modules():
+        if getattr(module, "_unsloth_compression_varlen_hook", False):
+            continue
+        if not _builds_compression_mask(type(module)):
+            continue
+
+        def pre_hook(mod, args, kwargs):
+            varlen = _PACKED[0]
+            if varlen is None or kwargs.get("cu_seq_lens_q") is not None:
+                return None
+            embeds = kwargs.get("inputs_embeds")
+            ids = kwargs.get("input_ids")
+            if ids is None and args:
+                ids = args[0]
+            row = embeds if embeds is not None else ids
+            if not isinstance(row, torch.Tensor) or row.shape[0] != 1:
+                return None
+            cu_seqlens = varlen[0].to(row.device)
+            total = row.shape[1]
+            if int(cu_seqlens[-1]) > total:
+                return None
+            if int(cu_seqlens[-1]) < total:
+                # A pad_to_multiple_of tail is its own segment.
+                cu_seqlens = torch.cat([cu_seqlens, cu_seqlens.new_full((1,), total)])
+            kwargs["cu_seq_lens_q"] = cu_seqlens
+            return args, kwargs
+
+        module.register_forward_pre_hook(pre_hook, with_kwargs = True)
+        module._unsloth_compression_varlen_hook = True
 
 
 def _wrap_generate_clears_varlen(model, hybrid_modules) -> None:
@@ -1627,32 +2433,225 @@ def _wrap_generate_clears_varlen(model, hybrid_modules) -> None:
     model._unsloth_varlen_generate_wrapped = True
 
 
-def get_packed_info_from_kwargs(
-    kwargs: dict, device: torch.device
-) -> Optional[Tuple[torch.Tensor, torch.Tensor, int]]:
-    """Return packed sequence metadata expected by the attention kernels."""
+def _stage_packed_metadata(seq_lengths: torch.Tensor) -> Tuple[torch.Tensor, Tuple[int, ...]]:
+    """Host int32 [2n+1] = lengths ++ cu_seqlens (same cumsum as the device path), plus the lengths as ints."""
+    host_lengths = seq_lengths.reshape(-1).to(torch.int32)
+    n = host_lengths.numel()
+    staged = torch.zeros(2 * n + 1, dtype = torch.int32, device = "cpu")
+    staged[:n] = host_lengths
+    torch.cumsum(host_lengths, dim = 0, dtype = torch.int32, out = staged[n + 1 :])
+    return staged, tuple(host_lengths.tolist())
 
+
+def _is_compiling() -> bool:
+    is_compiling = getattr(getattr(torch, "compiler", None), "is_compiling", None)
+    try:
+        return bool(is_compiling()) if is_compiling is not None else False
+    except Exception:
+        return False
+
+
+def _inference_mode() -> bool:
+    """Traced builds count as normal: torch.is_inference_mode_enabled graph-breaks dynamo."""
+    return not _is_compiling() and torch.is_inference_mode_enabled()
+
+
+def _built_in_inference_mode():
+    """None marks a traced grad-off build whose tensor provenance is not yet known."""
+    if _is_compiling():
+        return None if not torch.is_grad_enabled() else False
+    return torch.is_inference_mode_enabled()
+
+
+@torch.compiler.assume_constant_result
+def _cached_tensor_is_unsafe(tensor) -> bool:
+    # Constant evaluation loses inference context for intermediates created in this trace.
+    if torch.is_inference(tensor):
+        return True
+    for cache in (_PACKED_INFO_CACHE, _PADDED_CU_SEQLENS_CACHE, _SDPA_MASK_CACHE):
+        for entry in cache.values():
+            value = entry.get("result", entry.get("mask"))
+            values = value if isinstance(value, (tuple, list)) else (value,)
+            if any(tensor is item for item in values):
+                return False
+    return True
+
+
+def _holds_inference_tensor(value) -> bool:
+    if isinstance(value, torch.Tensor):
+        return _cached_tensor_is_unsafe(value) if _is_compiling() else torch.is_inference(value)
+    if isinstance(value, (tuple, list)):
+        return any(_holds_inference_tensor(item) for item in value)
+    return not isinstance(value, (int, float, bool, type(None)))
+
+
+def _cache_hit(entry) -> bool:
+    inference = entry["inference"]
+    if inference is None:
+        if _is_compiling():
+            return not torch.is_grad_enabled() or not _holds_inference_tensor(
+                entry.get("result", entry.get("mask"))
+            )
+        if torch.is_inference_mode_enabled():
+            return True
+        if _holds_inference_tensor(entry.get("result", entry.get("mask"))):
+            return False
+        entry["inference"] = False
+        return True
+    return not inference or _inference_mode()
+
+
+def _pinned_to_device(tensor: torch.Tensor, device) -> torch.Tensor:
+    """non_blocking copy from pinned memory; a plain (blocking) copy when pinning fails."""
+    try:
+        pinned = tensor.pin_memory()
+    except RuntimeError:
+        # No pinnable host memory (pinned limit, WSL, a CUDA-less build): pageable copy, same values.
+        return tensor.to(device = device)
+    return pinned.to(device = device, non_blocking = True)
+
+
+def _refresh_derived_packed_caches(previous, seq_lengths, result, device):
+    if previous is None or previous["seq_lengths"] is not seq_lengths:
+        return
+    segments = _SEGMENT_LENGTHS_CACHE.get(result[0].device)
+    if segments is not None and segments[0] is previous["result"][0]:
+        _SEGMENT_LENGTHS_CACHE[result[0].device] = (result[0], segments[1], segments[2])
+    padded_device = result[1].device
+    padded = _PADDED_CU_SEQLENS_CACHE.get(padded_device)
+    if padded is not None and padded["cu_seqlens"] is previous["result"][1]:
+        value = padded["result"]
+        if _holds_inference_tensor(value):
+            value = (value[0].clone(), value[1])
+        _PADDED_CU_SEQLENS_CACHE[padded_device] = {
+            "cu_seqlens": result[1],
+            "total": padded["total"],
+            "result": value,
+            "inference": _built_in_inference_mode(),
+        }
+    cached = _SDPA_MASK_CACHE.get(device)
+    if cached is None or cached["seq_lengths"] is not previous["result"][0]:
+        return
+    mask = cached["mask"]
+    if _holds_inference_tensor(mask):
+        mask = mask.clone()
+    _SDPA_MASK_CACHE[device] = {
+        "seq_lengths": result[0],
+        "params": cached["params"],
+        "mask": mask,
+        "inference": _built_in_inference_mode(),
+    }
+
+
+def get_packed_info_from_kwargs(
+    kwargs: dict,
+    device: torch.device,
+    position_ids: Optional[torch.Tensor] = None,
+) -> Optional[Tuple[torch.Tensor, torch.Tensor, int]]:
+    """Return packed metadata, optionally inferring a mask-free prefill's boundaries."""
+
+    prepared = kwargs.get(PACKED_BLOCK_KWARG)
+    if prepared is not None:
+        cu_seqlens, carrier = prepared
+        return PackedVarlen(cu_seqlens[1:] - cu_seqlens[:-1], cu_seqlens, carrier.shape[0])
     seq_lengths = kwargs.get("packed_seq_lengths")
     if seq_lengths is None:
-        return None
+        # Callers must exclude padding masks and cached decoding before opting in.
+        if position_ids is None or position_ids.dim() != 2:
+            return None
+        varlen = _varlen_from_position_ids(position_ids)
+        if varlen is None:
+            return None
+        cu_seqlens, _ = varlen
+        seq_lengths = cu_seqlens[1:] - cu_seqlens[:-1]
 
     entry = _PACKED_INFO_CACHE.get(device)
-    if entry is not None and entry["seq_lengths"] is seq_lengths:
+    if entry is not None and entry["seq_lengths"] is seq_lengths and _cache_hit(entry):
         return entry["result"]
 
-    lengths = seq_lengths.to(device = device, dtype = torch.int32, non_blocking = True)
-    cu_seqlens = torch.zeros(lengths.numel() + 1, dtype = torch.int32, device = device)
-    torch.cumsum(lengths, dim = 0, dtype = torch.int32, out = cu_seqlens[1:])
+    if _is_compiling():
+        # Under a user torch.compile, a host tuple of lengths specializes the graph on the segment
+        # count (one recompile per count under dynamic = True) and pin_memory cannot be traced.
+        lengths = seq_lengths.to(device = device, dtype = torch.int32, non_blocking = True)
+        cu_seqlens = torch.zeros(lengths.numel() + 1, dtype = torch.int32, device = device)
+        torch.cumsum(lengths, dim = 0, dtype = torch.int32, out = cu_seqlens[1:])
+        max_seqlen = int(lengths.max().item())
+        result = (lengths, cu_seqlens, max_seqlen)
+        _refresh_derived_packed_caches(entry, seq_lengths, result, device)
+        _PACKED_INFO_CACHE[device] = {
+            "seq_lengths": seq_lengths,
+            "result": result,
+            "inference": _built_in_inference_mode(),
+        }
+        return result
 
-    max_seqlen = int(lengths.max().item())
+    if (
+        isinstance(seq_lengths, torch.Tensor)
+        and seq_lengths.device.type == "cpu"
+        and torch.device(device).type == "cuda"
+    ):
+        # One pinned non_blocking H2D copy; pageable copies and .item() both drain the stream.
+        staged, host = _stage_packed_metadata(seq_lengths)
+        n = len(host)
+        moved = _pinned_to_device(staged, device)
+        lengths, cu_seqlens = moved[:n], moved[n:]
+    else:
+        lengths = seq_lengths.to(device = device, dtype = torch.int32, non_blocking = True)
+        cu_seqlens = torch.zeros(lengths.numel() + 1, dtype = torch.int32, device = device)
+        torch.cumsum(lengths, dim = 0, dtype = torch.int32, out = cu_seqlens[1:])
+        host = _attached_host_lengths(seq_lengths)
+        if host is None:
+            host = tuple(lengths.tolist())
+
+    max_seqlen = max(host)
+    # Compiled callers (Ulysses attention in a compiled block) read this eager cache entry: the document
+    # count changes every packed batch, so without the mark each new count recompiled them.
+    torch._dynamo.maybe_mark_dynamic(lengths, 0)
+    torch._dynamo.maybe_mark_dynamic(cu_seqlens, 0)
     result = (lengths, cu_seqlens, max_seqlen)
-    _PACKED_INFO_CACHE[device] = {"seq_lengths": seq_lengths, "result": result}
+    # Meta shapes carry symbolic host scalars without allocating device memory.
+    row_shape = torch.empty((sum(host), max_seqlen), device = "meta")
+    _refresh_derived_packed_caches(entry, seq_lengths, result, device)
+    _PACKED_INFO_CACHE[device] = {
+        "seq_lengths": seq_lengths,
+        "result": result,
+        "inference": _built_in_inference_mode(),
+        "row_shape": row_shape,
+    }
+    _PACKED_HOST_LENGTHS_CACHE[lengths.device] = (lengths, cu_seqlens, host)
     return result
 
 
+def _attached_host_lengths(seq_lengths) -> Optional[Tuple[int, ...]]:
+    """Host `_unsloth_lengths_tuple` attached by the producer (unsloth_zoo GRPO), used if the count matches."""
+    host = getattr(seq_lengths, "_unsloth_lengths_tuple", None)
+    if not isinstance(host, tuple) or len(host) != seq_lengths.numel():
+        return None
+    return host
+
+
+def _cached_host_lengths(seq_lengths, cu_seqlens = None) -> Optional[Tuple[int, ...]]:
+    """Host copy of the lengths get_packed_info_from_kwargs built (no device read), else None.
+    With cu_seqlens, also requires that it is the cumsum built beside those lengths."""
+    entry = _PACKED_HOST_LENGTHS_CACHE.get(getattr(seq_lengths, "device", None))
+    if entry is None or entry[0] is not seq_lengths:
+        return None
+    if cu_seqlens is not None and entry[1] is not cu_seqlens:
+        return None
+    return entry[2]
+
+
+def _host_segment_lengths(seq_lengths) -> Tuple[int, ...]:
+    host = _cached_host_lengths(seq_lengths)
+    if host is None:
+        host = _attached_host_lengths(seq_lengths)
+    if host is not None:
+        return host
+    return tuple(int(length) for length in seq_lengths.tolist())
+
+
 def _with_padding_segment(lengths: Tuple[int, ...], total_tokens: Optional[int]) -> Tuple[int, ...]:
-    # TRL pads the flattened padding-free row to pad_to_multiple_of after the lengths are
-    # taken; the tail gets its own block, since a row outside every block softmaxes to NaN.
+    # TRL pads the flattened row to pad_to_multiple_of after lengths are taken; the tail gets its own block or a softmax row goes NaN.
     if total_tokens is None:
         return lengths
     padding = total_tokens - sum(lengths)
@@ -1665,21 +2664,34 @@ def cover_padded_cu_seqlens(
     seq_info: Tuple[torch.Tensor, torch.Tensor, int], total_tokens: int
 ) -> Tuple[torch.Tensor, int]:
     """Flash varlen leaves rows past cu_seqlens[-1] unwritten, so the pad tail gets a segment."""
+    if isinstance(seq_info, PackedVarlen):
+        return seq_info.cu_seqlens, seq_info.max_seqlen
     _, cu_seqlens, max_seqlen = seq_info
     device = cu_seqlens.device
     entry = _PADDED_CU_SEQLENS_CACHE.get(device)
-    if entry is not None and entry["cu_seqlens"] is cu_seqlens and entry["total"] == total_tokens:
+    if (
+        entry is not None
+        and entry["cu_seqlens"] is cu_seqlens
+        and entry["total"] == total_tokens
+        and _cache_hit(entry)
+    ):
         return entry["result"]
 
-    padding = total_tokens - int(cu_seqlens[-1].item())
+    host = _cached_host_lengths(seq_info[0], cu_seqlens)
+    if host is not None:
+        padding = total_tokens - sum(host)
+    else:
+        padding = total_tokens - int(cu_seqlens[-1].item())
     result = (cu_seqlens, max_seqlen)
     if padding > 0:
-        tail = torch.tensor([total_tokens], dtype = cu_seqlens.dtype, device = device)
+        # new_full is a fill kernel; torch.tensor(..., device = cuda) is a blocking H2D copy.
+        tail = cu_seqlens.new_full((1,), total_tokens)
         result = (torch.cat([cu_seqlens, tail]), max(max_seqlen, padding))
     _PADDED_CU_SEQLENS_CACHE[device] = {
         "cu_seqlens": cu_seqlens,
         "total": total_tokens,
         "result": result,
+        "inference": _built_in_inference_mode(),
     }
     return result
 
@@ -1701,13 +2713,20 @@ def build_xformers_block_causal_mask(
         device = seq_lengths.device
         params = (sliding_window, total_tokens, is_causal)
         entry = _XFORMERS_BLOCK_MASK_CACHE.get(device)
-        if entry is not None and entry["seq_lengths"] is seq_lengths and entry["params"] == params:
+        if (
+            entry is not None
+            and entry["seq_lengths"] is seq_lengths
+            and entry["params"] == params
+            and _cache_hit(entry)
+        ):
             return entry["mask"]
 
-        lengths_tensor = seq_lengths.to("cpu", torch.int32)
-        if lengths_tensor.numel() == 0:
+        lengths = _cached_host_lengths(seq_lengths)
+        if lengths is None:
+            lengths_tensor = seq_lengths.to("cpu", torch.int32)
+            lengths = tuple(int(x) for x in lengths_tensor.tolist())
+        if len(lengths) == 0:
             return None
-        lengths = tuple(int(x) for x in lengths_tensor.tolist())
         lengths = _with_padding_segment(lengths, total_tokens)
         mask = _get_cached_block_mask(lengths, sliding_window, device, is_causal = is_causal)
 
@@ -1715,6 +2734,7 @@ def build_xformers_block_causal_mask(
             "seq_lengths": seq_lengths,
             "params": params,
             "mask": mask,
+            "inference": _built_in_inference_mode(),
         }
     else:
         mask = base_mask
@@ -1737,16 +2757,21 @@ def packed_block_mask(
     sliding_window: Optional[int] = None,
     is_causal: bool = True,
 ) -> torch.Tensor:
-    """Additive (length, length) mask of one packed segment: causal and / or sliding window."""
-    block = torch.zeros((length, length), dtype = dtype, device = device)
+    """Additive (length, length) mask of one packed segment: causal and / or sliding window.
+
+    q attends k when k <= q (causal) and q - k < sliding_window (only once length > sliding_window).
+    One in-place bool band keeps the transient at 1 byte per element on top of the result.
+    """
+    windowed = sliding_window is not None and sliding_window > 0 and length > sliding_window
+    if not is_causal and not windowed:
+        return torch.zeros((length, length), dtype = dtype, device = device)
+    allowed = torch.ones((length, length), dtype = torch.bool, device = device)
     if is_causal:
-        upper = torch.triu(torch.ones((length, length), device = device), diagonal = 1).bool()
-        block = block.masked_fill(upper, float("-inf"))
-    if sliding_window is not None and sliding_window > 0 and length > sliding_window:
-        idx = torch.arange(length, device = device)
-        dist = idx.unsqueeze(1) - idx.unsqueeze(0)
-        block = block.masked_fill(dist >= sliding_window, float("-inf"))
-    return block
+        allowed.tril_(0)
+    if windowed:
+        allowed.triu_(1 - sliding_window)
+    block = torch.full((length, length), float("-inf"), dtype = dtype, device = device)
+    return block.masked_fill_(allowed, 0.0)
 
 
 def packed_segment_lengths(
@@ -1757,9 +2782,7 @@ def packed_segment_lengths(
     entry = _SEGMENT_LENGTHS_CACHE.get(seq_lengths.device)
     if entry is not None and entry[0] is seq_lengths and entry[1] == total_tokens:
         return entry[2]
-    lengths = _with_padding_segment(
-        tuple(int(length) for length in seq_lengths.tolist()), total_tokens
-    )
+    lengths = _with_padding_segment(_host_segment_lengths(seq_lengths), total_tokens)
     _SEGMENT_LENGTHS_CACHE[seq_lengths.device] = (seq_lengths, total_tokens, lengths)
     return lengths
 
@@ -1777,13 +2800,15 @@ def build_sdpa_packed_attention_mask(
 
     params = (dtype, sliding_window, total_tokens, is_causal)
     entry = _SDPA_MASK_CACHE.get(device)
-    if entry is not None and entry["seq_lengths"] is seq_lengths and entry["params"] == params:
+    if (
+        entry is not None
+        and entry["seq_lengths"] is seq_lengths
+        and entry["params"] == params
+        and _cache_hit(entry)
+    ):
         return entry["mask"]
 
-    lengths = _with_padding_segment(
-        tuple(int(length) for length in seq_lengths.tolist()),
-        total_tokens,
-    )
+    lengths = _with_padding_segment(_host_segment_lengths(seq_lengths), total_tokens)
     total_tokens = sum(lengths)
     mask = torch.full(
         (total_tokens, total_tokens),
@@ -1809,6 +2834,7 @@ def build_sdpa_packed_attention_mask(
         "seq_lengths": seq_lengths,
         "params": params,
         "mask": result,
+        "inference": _built_in_inference_mode(),
     }
     return result
 
@@ -1896,6 +2922,7 @@ def clear_packed_caches():
     """Release cached masks/metadata to free device memory."""
     _XFORMERS_MASK_CACHE.clear()
     _PACKED_INFO_CACHE.clear()
+    _PACKED_HOST_LENGTHS_CACHE.clear()
     _SDPA_MASK_CACHE.clear()
     _SEGMENT_LENGTHS_CACHE.clear()
     _XFORMERS_BLOCK_MASK_CACHE.clear()
@@ -1916,4 +2943,10 @@ __all__ = [
     "mask_packed_sequence_boundaries",
     "mask_packed_boundary_labels",
     "clear_packed_caches",
+    "packing_boundary_blocker",
+    "packs_rows_per_document",
+    "relayout_groups",
+    "per_document_packing_blocker",
+    "splits_rows_per_document",
+    "set_relayout_min_rows",
 ]

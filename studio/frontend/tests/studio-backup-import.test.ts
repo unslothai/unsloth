@@ -22,8 +22,7 @@ type ImportSource = {
   chunks(): AsyncIterable<{ text: string; bytes: number }>;
 };
 
-/** Stands in for the api module's ChatThreadWriteError: chat-import receives this very class
- *  through the stub, so its instanceof check sees what a real rejection would look like. */
+/** Stands in for ChatThreadWriteError so chat-import's instanceof check sees a real class. */
 class ChatThreadWriteError extends Error {
   readonly status: number;
   constructor(message: string, status: number) {
@@ -43,17 +42,24 @@ type Module = {
 
 function harness(
   existingProjects: ProjectRecord[] = [],
-  rejectAt?: "thread" | "messages",
+  rejectAt?: "thread" | "messages" | "original",
 ) {
   const threads: ThreadRecord[] = [];
   const messages = new Map<string, MessageRecord[]>();
   const projects = [...existingProjects];
   const events = { historyUpdated: 0 };
   const deleted: string[] = [];
+  const savedHeads = new Map<string, string>();
+  const uploads: File[] = [];
+  const uploadsAtSave: number[] = [];
   const module = loadWithStubs<Module>(
     new URL("../src/features/chat/utils/chat-import.ts", import.meta.url),
     {
       "mdast-util-from-markdown": { fromMarkdown },
+      "./branch-head": {
+        writeBranchHead: (threadId: string, messageId: string) =>
+          savedHeads.set(threadId, messageId),
+      },
       "../api/chat-api": {
         notifyChatHistoryUpdated: () => { events.historyUpdated++; },
         listChatProjects: async () => projects,
@@ -63,6 +69,13 @@ function harness(
         },
         ChatThreadWriteError,
       },
+      ...originalsStubs({
+        uploadChatAttachmentOriginal: async (file: File) => {
+          if (rejectAt === "original") throw new Error("Attachment storage unavailable");
+          uploads.push(file);
+          return { sha256: "", sizeBytes: file.size };
+        },
+      }),
       "./chat-history-storage": {
         saveStoredChatThread: async (thread: ThreadRecord) => {
           if (rejectAt === "thread" && thread.title === "Rejected") {
@@ -81,6 +94,7 @@ function harness(
           ) {
             throw new Error("Message sync failed");
           }
+          uploadsAtSave.push(uploads.length);
           messages.set(threadId, records);
           return records;
         },
@@ -97,7 +111,20 @@ function harness(
     },
     { relativePassthrough: true },
   );
-  return { module, threads, messages, projects, events, deleted };
+  return { module, threads, messages, projects, events, deleted, savedHeads, uploads, uploadsAtSave };
+}
+
+function originalsStubs(chatApi: Record<string, unknown>) {
+  return {
+    "../attachment-originals": loadWithStubs(
+      new URL("../src/features/chat/attachment-originals.ts", import.meta.url),
+      {
+        "./api/chat-api": chatApi,
+        "@/lib/audio-utils": loadWithStubs(new URL("../src/lib/audio-utils.ts", import.meta.url), {}),
+        "@/lib/base64-bytes": loadWithStubs(new URL("../src/lib/base64-bytes.ts", import.meta.url), {}),
+      },
+    ),
+  };
 }
 
 function sourceOf(name: string, data: unknown): ImportSource {
@@ -252,7 +279,6 @@ test("a Studio backup restores one chat per thread, with titles, branches, archi
   assert.deepEqual(
     projects.map(({ id, name, instructions, rootPath }) => ({ id, name, instructions, rootPath })),
     [
-      // instructions dropped: they land in the system prompt, see the test below.
       { id: "p1", name: "Research", instructions: "", rootPath: undefined },
       { id: "p2", name: "Unused", instructions: "", rootPath: undefined },
     ],
@@ -273,12 +299,46 @@ test("a Studio backup restores one chat per thread, with titles, branches, archi
   assert.equal(recipeMessages[1].parentId, recipeMessages[0].id);
   assert.equal(recipe.forkedFromThreadId, trip.id);
   assert.equal(recipe.forkedFromMessageId, tripMessages[1].id);
-  // The divider's anchor is one of this thread's own messages, so it remaps to the new id.
   assert.equal(recipe.forkBoundaryMessageId, recipeMessages[1].id);
   assert.notEqual(recipe.forkBoundaryMessageId, "m5");
-  // A name rather than an id, so it restores as it stands and the next fork of this one
-  // is numbered rather than suffixed again.
   assert.equal(recipe.forkTitleBase, "Recipe");
+});
+
+test("a Studio backup longer than the longest string restores every chat, video, branch and project", async () => {
+  const piece = "A".repeat(1 << 24);
+  const videoChars = 12 * piece.length;
+  const data = backup();
+  Object.assign(data.threads[0], { branchHeadId: "m2" });
+  for (const index of [0, 2, 3]) {
+    data.messages[index].attachments = [
+      { id: `v${index}`, type: "video", name: "clip.mp4", content: [{ type: "file", data: "VIDEO" }] },
+    ] as unknown as MessageRecord["attachments"];
+  }
+  const parts = JSON.stringify(data, null, 2).split('"VIDEO"');
+  assert.ok((parts.length - 1) * videoChars > 2 ** 29);
+  const source: ImportSource = {
+    name: "unsloth-chats-2026-12-07.json",
+    async *chunks() {
+      for (const [index, text] of parts.entries()) {
+        if (index) for (let i = 0; i < 12; i++) yield { text: piece, bytes: piece.length };
+        const quoted = `${index ? '"' : ""}${text}${index < parts.length - 1 ? '"' : ""}`;
+        yield { text: quoted, bytes: quoted.length };
+      }
+    },
+  };
+  const { module, threads, messages, projects, savedHeads } = harness();
+
+  assert.deepEqual(await module.importConversationsFromSource(source), { imported: 2, failed: 0 });
+  const trip = threads.find(({ title }) => title === "Trip plan") as ThreadRecord;
+  assert.equal(trip.projectId, "p1");
+  assert.deepEqual(projects.map(({ id }) => id), ["p1", "p2"]);
+  const tripMessages = messages.get(trip.id) as MessageRecord[];
+  assert.equal(savedHeads.get(trip.id), tripMessages[1].id);
+  const videos = [...messages.values()].flat().flatMap(({ attachments }) => attachments ?? []);
+  assert.deepEqual(
+    videos.map((video) => (video as unknown as { content: { data: string }[] }).content[0].data.length),
+    [videoChars, videoChars, videoChars],
+  );
 });
 
 test("importing the same backup twice reuses the project and never reuses a thread or message id", async () => {
@@ -471,11 +531,8 @@ test("a fork keeps its badge when only the branch-point message is gone", async 
 });
 
 test("a settings snapshot this build rejects costs the settings, not the chat", async () => {
-  // routes/chat_history.py validates ChatThreadSettings with ge/le bounds, so a backup from a
-  // newer Studio that widened a range writes a value this build 422s. Restoring fewer chats than
-  // the backup holds is worse than restoring one without its settings. An unknown KEY cannot get
-  // this far any more (the restorable allowlist drops it), but an out-of-range value of a
-  // restorable key still can: temperature is bounded 0..2.
+  // The backend bounds settings with ge/le, so a newer backup's value can 422 this build;
+  // retry without settings rather than drop the chat.
   const saved: ThreadRecord[] = [];
   const attempts: (ThreadRecord["settings"] | undefined)[] = [];
   const module = loadWithStubs<Module>(
@@ -488,6 +545,7 @@ test("a settings snapshot this build rejects costs the settings, not the chat", 
         saveChatProject: async (project: ProjectRecord) => project,
         ChatThreadWriteError,
       },
+      ...originalsStubs({}),
       "./chat-history-storage": {
         saveStoredChatThread: async (thread: ThreadRecord) => {
           attempts.push(thread.settings);
@@ -521,16 +579,11 @@ test("a settings snapshot this build rejects costs the settings, not the chat", 
   assert.deepEqual(result, { imported: 2, failed: 0 });
   assert.deepEqual(saved.map(({ title }) => title).sort(), ["Old recipe", "Trip plan"]);
   assert.equal(saved.find(({ title }) => title === "Trip plan")?.settings, undefined);
-  // One rejected write, one retry without the snapshot, and nothing extra for the other chat.
   assert.equal(attempts.length, 3);
 });
 
 test("a backup cannot arm a restored chat with tools, bypassed approval or a system prompt", async () => {
-  // A backup is a file that arrived from somewhere. Restoring permissionMode "off"
-  // alongside the tool switches and a systemPrompt would let a sent file configure a
-  // chat that runs MCP and code tools unattended, under the importer's account, on
-  // their first message. permission_mode "off" is documented in llama_cpp.py as
-  // "never pauses" and sets confirm_tool_calls false in models/inference.py.
+  // A backup is untrusted: restoring permissionMode "off" would run tools unattended.
   const { module, threads } = harness();
   const data = backup();
   data.threads[0].settings = {
@@ -555,7 +608,6 @@ test("a backup cannot arm a restored chat with tools, bypassed approval or a sys
 
   assert.deepEqual(result, { imported: 2, failed: 0 });
   const trip = threads.find(({ title }) => title === "Trip plan") as ThreadRecord;
-  // The harmless half survives, so this is a filter and not a blanket drop.
   assert.deepEqual(trip.settings, { temperature: 0.4, reasoningEffort: "high" });
 });
 
@@ -574,9 +626,7 @@ test("a settings snapshot with nothing restorable in it leaves no settings behin
 });
 
 test("a restored project cannot carry instructions into the system prompt", async () => {
-  // chat-adapter.ts resolveProjectInstructions wraps a project's instructions in
-  // <project_instructions> and unshifts them as a role:"system" message on the next
-  // send, so a backup that carries them writes the importer's system prompt.
+  // Project instructions become a system message on the next send, so they are dropped.
   const { module, threads, projects } = harness();
   const data = backup();
   data.projects[0].instructions =
@@ -587,7 +637,6 @@ test("a restored project cannot carry instructions into the system prompt", asyn
   );
 
   assert.deepEqual(result, { imported: 2, failed: 0 });
-  // The project itself still restores, and the chat is still grouped into it.
   assert.deepEqual(projects.map(({ id }) => id).sort(), ["p1", "p2"]);
   assert.equal(projects.find(({ id }) => id === "p1")?.instructions, "");
   assert.equal(
@@ -597,9 +646,7 @@ test("a restored project cannot carry instructions into the system prompt", asyn
 });
 
 test("a backend that is merely down keeps the settings instead of quietly dropping them", async () => {
-  // The retry exists for a snapshot this build rejects. A 500 or a timeout says nothing about
-  // the snapshot, so retrying without it would trade the user's temperature and seed for an
-  // unrelated blip and still report the chat imported.
+  // Only a rejected snapshot is retried; a 500 or timeout says nothing about it.
   const attempts: (ThreadRecord["settings"] | undefined)[] = [];
   let failures = 1;
   const module = loadWithStubs<Module>(
@@ -612,6 +659,7 @@ test("a backend that is merely down keeps the settings instead of quietly droppi
         saveChatProject: async (project: ProjectRecord) => project,
         ChatThreadWriteError,
       },
+      ...originalsStubs({}),
       "./chat-history-storage": {
         saveStoredChatThread: async (thread: ThreadRecord) => {
           attempts.push(thread.settings);
@@ -639,15 +687,12 @@ test("a backend that is merely down keeps the settings instead of quietly droppi
     sourceOf("backup.json", data),
   );
 
-  // One write for the chat that failed, one for the other. No second, settings-less attempt.
   assert.deepEqual(attempts, [{ temperature: 0.7 }, undefined]);
   assert.deepEqual(result, { imported: 1, failed: 1 });
 });
 
 test("choosing Recents as the destination puts the chats in Recents, backup or not", async () => {
-  // projects-page.tsx offers Recents as an explicit destination and its toast says the
-  // chats went there, so null has to mean Recents rather than "no preference". Only an
-  // absent destination, which is what the Data tab passes, lets the backup group itself.
+  // null means Recents explicitly; only an absent destination lets the backup group itself.
   const chosen = harness();
   const result = await chosen.module.importConversationsFromSource(
     sourceOf("backup.json", backup()),
@@ -656,7 +701,6 @@ test("choosing Recents as the destination puts the chats in Recents, backup or n
 
   assert.deepEqual(result, { imported: 2, failed: 0 });
   assert.deepEqual(chosen.threads.map(({ projectId }) => projectId), [null, null]);
-  // Nor may it create the projects the user declined to import into.
   assert.deepEqual(chosen.projects, []);
 
   const unspecified = harness();
@@ -669,10 +713,7 @@ test("choosing Recents as the destination puts the chats in Recents, backup or n
 });
 
 test("a backup cannot restore a message that speaks with the system role", async () => {
-  // toOpenAIMessages in chat-adapter.ts serialises a stored role "system" into the next
-  // request unchanged, so restoring one would let the sender of a backup instruct the model on
-  // the importer's account. It comes back as a user turn: the text survives, the authority
-  // does not.
+  // A stored system role is sent unchanged, so it is restored as a user turn.
   const { module, threads, messages } = harness();
   const data = {
     exportedAt: "2026-09-18T00:00:00.000Z",
@@ -709,9 +750,7 @@ test("a backup cannot restore a message that speaks with the system role", async
 });
 
 test("a message whose content was stored as a plain string keeps its text", async () => {
-  // The backend stores content_json verbatim and _chat_message_from_row hands it back
-  // unchanged, so the export can carry a string from a legacy or previously imported
-  // row. Restoring that as [] would blank the message, and a backup is the last copy.
+  // The export can carry a legacy string content; restoring it as [] would blank the message.
   const { module, threads, messages } = harness();
   const data = {
     exportedAt: "2026-09-18T00:00:00.000Z",
@@ -737,8 +776,6 @@ test("a message whose content was stored as a plain string keeps its text", asyn
   assert.deepEqual(records.map(({ content }) => content), [
     [{ type: "text", text: "plain string turn" }],
     [{ type: "text", text: "array turn" }],
-    // Whitespace-only carries no text to lose, so it stays empty rather than
-    // becoming a blank bubble.
     [],
   ]);
 });
@@ -754,4 +791,165 @@ test("backup import preserves estimated-time provenance and marks missing dates"
   assert.equal(byText("Where to?")?.metadata?.createdAtEstimated, true);
   assert.equal(byText("Lisbon")?.metadata?.createdAtEstimated, true);
   assert.notEqual(byText("Porto")?.metadata?.createdAtEstimated, true);
+});
+
+test("Studio backup restores the selected reply across remapped ids", async () => {
+  const h = harness();
+  const thread = (id: string, branchHeadId?: string) => ({ id, title: id, branchHeadId });
+  const turn = (id: string, threadId: string, createdAt: number, parentId: string | null) => ({
+    id, threadId, parentId, createdAt, role: parentId ? "assistant" : "user", content: id,
+  });
+  const data = {
+    version: 1,
+    threads: [thread("a", "older"), thread("b", "older"), thread("c"), thread("d", "d-old")],
+    messages: [
+      turn("prompt", "a", 1, null),
+      turn("older", "a", 2, "prompt"),
+      turn("newer", "a", 3, "prompt"),
+      turn("other", "b", 1, null),
+      turn("d-prompt", "d", 1, null),
+      turn("d-old", "d", 2, "d-prompt"),
+      turn("d-new", "d", 3, "d-prompt"),
+    ],
+  };
+  assert.deepEqual(await h.module.importConversationsFromSource(sourceOf("backup.json", data)), {
+    imported: 4,
+    failed: 0,
+  });
+  const restoredId = (title: string, text: string): [string, string] => {
+    const threadId = h.threads.find((record) => record.title === title)?.id;
+    assert.ok(threadId);
+    const message = h.messages
+      .get(threadId)
+      ?.find(({ content }) => (content[0] as { text: string }).text === text);
+    assert.ok(message);
+    assert.notEqual(message.id, text);
+    return [threadId, message.id];
+  };
+  assert.deepEqual(
+    new Map(h.savedHeads),
+    new Map([restoredId("a", "older"), restoredId("d", "d-old")]),
+  );
+});
+
+test("Studio backup keeps no selected reply for a chat whose messages failed to save", async () => {
+  const h = harness([], "messages");
+  const data = {
+    version: 1,
+    threads: [{ id: "r", title: "Rejected", branchHeadId: "reply" }],
+    messages: [
+      { id: "prompt", threadId: "r", parentId: null, createdAt: 1, role: "user", content: "hi" },
+      { id: "reply", threadId: "r", parentId: "prompt", createdAt: 2, role: "assistant", content: "yo" },
+    ],
+  };
+  assert.deepEqual(await h.module.importConversationsFromSource(sourceOf("backup.json", data)), {
+    imported: 0,
+    failed: 1,
+  });
+  assert.equal(h.savedHeads.size, 0);
+});
+
+test("a Studio backup brings attached documents back byte for byte on another install", async () => {
+  globalThis.FileReader ??= class {
+    result: string | null = null;
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    async readAsDataURL(blob: Blob) {
+      this.result = `data:;base64,${Buffer.from(await blob.arrayBuffer()).toString("base64")}`;
+      this.onload?.();
+    }
+  } as unknown as typeof FileReader;
+  const pdf = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x00, 0xff, 0x80]);
+  const sha256 = "a".repeat(64);
+  const missing = "b".repeat(64);
+  const data = backup();
+  data.messages[0].attachments = [
+    { id: "doc", type: "document", name: "report.pdf", original: { sha256, sizeBytes: pdf.length } },
+    { id: "gone", type: "document", name: "gone.xlsx", original: { sha256: missing, sizeBytes: pdf.length } },
+  ] as unknown as MessageRecord["attachments"];
+  data.messages[3].attachments = [
+    { id: "again", type: "document", name: "report.pdf", original: { sha256, sizeBytes: pdf.length } },
+  ] as unknown as MessageRecord["attachments"];
+
+  let exported: Blob | undefined;
+  let fetchFailed = false;
+  const fetched: string[] = [];
+  const exporter = loadWithStubs<{ downloadChatExport: () => Promise<void> }>(
+    new URL("../src/features/chat/utils/export-chat-history.ts", import.meta.url),
+    {
+      "@/lib/native-files": { downloadBlobStreaming: async (blob: Blob) => { exported = blob; } },
+      "./branch-head": { readBranchHead: () => null },
+      "./chat-history-storage": { buildStoredChatExport: async () => data },
+      ...originalsStubs({
+        fetchChatAttachmentBlob: async (messageId: string, attachmentId: string) => {
+          if (fetchFailed) throw new Error("Attachment download unavailable");
+          fetched.push(`${messageId}/${attachmentId}`);
+          return attachmentId === "gone"
+            ? new Blob(["plain output"], { type: "text/plain;charset=utf-8" })
+            : new Blob([pdf], { type: "application/octet-stream" });
+        },
+      }),
+    },
+    { relativePassthrough: true },
+  );
+  await exporter.downloadChatExport();
+  assert.ok(exported);
+
+  const h = harness();
+  const source = sourceText("unsloth-chats-2026-12-01.json", await exported.text());
+  const result = await h.module.importConversationsFromSource(
+    source,
+  );
+  assert.deepEqual(result, { imported: 2, failed: 0 });
+  assert.deepEqual(h.uploads.map(({ name }) => name), ["report.pdf"]);
+  assert.deepEqual(new Uint8Array(await h.uploads[0].arrayBuffer()), pdf);
+  assert.deepEqual(fetched, ["m1/doc", "m1/gone"]);
+  assert.deepEqual(h.uploadsAtSave, [1, 1]);
+  const restored = [...h.messages.values()].flat().flatMap(({ attachments }) => attachments ?? []);
+  assert.deepEqual(
+    restored.map((attachment) => (attachment as { original?: { sha256: string } }).original?.sha256).sort(),
+    [sha256, sha256, missing],
+  );
+
+  const offline = harness([], "original");
+  await assert.rejects(offline.module.importConversationsFromSource(source), /Attachment storage unavailable/);
+  assert.equal(offline.threads.length, 0);
+  fetchFailed = true;
+  exported = undefined;
+  await assert.rejects(exporter.downloadChatExport(), /Attachment download unavailable/);
+  assert.equal(exported, undefined);
+});
+
+test("a backup embeds only as many originals as the importer can read back as one string", async () => {
+  const MiB = 1024 * 1024;
+  const fetched: string[] = [];
+  const { backupAttachmentOriginals } = loadWithStubs<{
+    backupAttachmentOriginals: (messages: unknown[]) => Promise<Record<string, string>>;
+  }>(new URL("../src/features/chat/attachment-originals.ts", import.meta.url), {
+    "./api/chat-api": {
+      fetchChatAttachmentBlob: async (_messageId: string, attachmentId: string) => {
+        fetched.push(attachmentId);
+        return { size: Number(attachmentId.split(":")[1]), type: "application/octet-stream" };
+      },
+    },
+    "@/lib/audio-utils": { fileToBase64: async () => "data" },
+    "@/lib/base64-bytes": {},
+  });
+  const sizes = [50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 50 * MiB, 1024];
+  const messages = [{
+    id: "m",
+    attachments: sizes.map((sizeBytes, i) => ({
+      id: `doc${i}:${sizeBytes}`,
+      type: "document",
+      name: `doc${i}.pdf`,
+      original: { sha256: String(i).repeat(64), sizeBytes },
+    })),
+  }];
+  const originals = await backupAttachmentOriginals(messages);
+  const kept = sizes.filter((_, i) => Object.hasOwn(originals, String(i).repeat(64)));
+  const chars = kept.reduce((sum, size) => sum + 4 * Math.ceil(size / 3), 0);
+  assert.ok(chars < 2 ** 29 - 24 - 64 * MiB, `${chars} base64 chars would not import`);
+  assert.equal(kept.at(-1), 1024);
+  assert.ok(kept.length >= 4);
+  assert.deepEqual(fetched.length, kept.length);
 });

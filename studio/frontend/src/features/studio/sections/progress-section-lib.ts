@@ -16,7 +16,6 @@ export const phaseColors: Record<TrainingPhase, string> = {
   configuring: "bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300",
   training:
     "bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300",
-  // Busy, not done: amber like the other working states, never completed green.
   finalizing:
     "bg-amber-100 text-amber-700 dark:bg-amber-900 dark:text-amber-300",
   training_drafter:
@@ -50,6 +49,20 @@ export function sessionStepsPerSecond(
     return null;
   }
   return sessionSteps / elapsedSeconds;
+}
+
+/** Steps per second implied by the backend's ETA, which times the steps after the session's first one (its
+ * compile and autotuning can take minutes); null when there is no ETA or no step left. */
+export function etaStepsPerSecond(
+  currentStep: number,
+  totalSteps: number,
+  etaSeconds: number | null | undefined,
+): number | null {
+  const remaining = totalSteps - currentStep;
+  if (etaSeconds == null || !Number.isFinite(etaSeconds) || etaSeconds <= 0 || remaining <= 0) {
+    return null;
+  }
+  return remaining / etaSeconds;
 }
 
 export function sessionEtaSeconds(

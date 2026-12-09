@@ -15,6 +15,16 @@ logger = get_logger(__name__)
 
 REMOTE_ACCESS_AUTO_START_KEY = "remote_access_auto_start"
 DEFAULT_REMOTE_ACCESS_AUTO_START = False
+REMOTE_ACCESS_ALLOW_TOOLS_KEY = "remote_access_allow_tools"
+REMOTE_ACCESS_ALLOW_MCP_KEY = "remote_access_allow_mcp"
+# Off unless the owner turns them on: a public URL runs no tool calls or local-command MCP servers by default.
+_REMOTE_ACCESS_ALLOW_KEYS = {
+    "tools": REMOTE_ACCESS_ALLOW_TOOLS_KEY,
+    "mcp": REMOTE_ACCESS_ALLOW_MCP_KEY,
+}
+# Read on every request while a tunnel is up, so each choice is read once and kept; None = not read yet.
+_allow_cache: dict[str, bool | None] = {"tools": None, "mcp": None}
+_allow_lock = threading.Lock()
 # Longest a Stop waits for a live start worker to claim settings ownership.
 _STOP_OWNERSHIP_WAIT = 5.0
 
@@ -45,8 +55,7 @@ class RemoteAccessStopResponseMiddleware:
 
         release = acquire_remote_access_stop_response()
         if release is None:
-            # Teardown has already linearized. Preserve downstream auth and
-            # idempotent route behavior without admitting new drain work.
+            # Teardown already linearized: keep auth and idempotent routes, admit no new drain work.
             await self.app(scope, receive, send)
             return
 
@@ -138,6 +147,45 @@ def set_remote_access_auto_start(enabled: bool) -> bool:
     return enabled
 
 
+def _remote_access_allows(kind: str) -> bool:
+    with _allow_lock:
+        cached = _allow_cache[kind]
+        if cached is not None:
+            return cached
+        try:
+            from storage.studio_db import get_app_setting
+            stored = get_app_setting(_REMOTE_ACCESS_ALLOW_KEYS[kind], None)
+        except Exception:
+            # Retry an unreadable setting on the next check.
+            return False
+        allowed = _coerce_bool(stored) is True
+        _allow_cache[kind] = allowed
+        return allowed
+
+
+def remote_access_allows_tools() -> bool:
+    return _remote_access_allows("tools")
+
+
+def remote_access_allows_mcp() -> bool:
+    return _remote_access_allows("mcp")
+
+
+def set_remote_access_allowed(*, tools: bool | None = None, mcp: bool | None = None) -> None:
+    updates = {"tools": tools, "mcp": mcp}
+    for value in updates.values():
+        if value is not None and not isinstance(value, bool):
+            raise ValueError("Remote access permissions must be true or false.")
+    chosen = {k: v for k, v in updates.items() if v is not None}
+    if not chosen:
+        return
+    from storage.studio_db import upsert_app_settings
+
+    with _allow_lock:
+        upsert_app_settings({_REMOTE_ACCESS_ALLOW_KEYS[k]: v for k, v in chosen.items()})
+        _allow_cache.update(chosen)
+
+
 def _admin_password_ready() -> bool:
     try:
         from auth.storage import DEFAULT_ADMIN_USERNAME, requires_password_change
@@ -178,8 +226,7 @@ def remote_access_status(app_state) -> dict:
         starting = _worker_is_current(_start_worker, _start_worker_admission, current)
         stopping = _worker_is_current(_stop_worker, _stop_worker_admission, current)
         generation_advanced = stopping and _stop_worker_admission[1] != current[1]
-    # A stop worker outlives its teardown. Only one that advanced the generation
-    # and left the tunnel off with nothing pending has actually performed it.
+    # Only a stop worker that advanced the generation, left the tunnel off, and has nothing pending did the teardown.
     if generation_advanced and status["state"] == "off" and not status.get("stop_pending"):
         stopping = False
     if stopping:
@@ -194,8 +241,7 @@ def remote_access_status(app_state) -> dict:
     owner = status["managed_by"]
     state = status["state"]
     stop_pending = bool(status.get("stop_pending"))
-    # Reported on its own too: a higher-precedence block hides the reason, but
-    # the desktop still offers setting the password that is pending.
+    # Reported separately: a higher-precedence block hides it, but the UI still offers the fix.
     password_pending = not _admin_password_ready()
     block_reason = None
     if not ready:
@@ -219,6 +265,7 @@ def remote_access_status(app_state) -> dict:
         None,
         "cloudflared is unavailable",
         "cloudflared did not produce a URL",
+        "Cloudflare rate limited the request",
         "Cloudflare URL was not reachable",
         "cloudflared did not register a connection",
         "cloudflared exited",
@@ -231,15 +278,15 @@ def remote_access_status(app_state) -> dict:
         "url": status["url"],
         "error": error,
         "auto_start": get_remote_access_auto_start(),
+        "allow_tools": remote_access_allows_tools(),
+        "allow_mcp": remote_access_allows_mcp(),
         "available": ready and not is_colab and intent != "disabled",
         "managed_by": owner,
         "can_start": can_start,
         "can_stop": can_stop,
         "block_reason": block_reason,
         "password_pending": password_pending,
-        # Plain GET/EventSource support, not Unsloth's own streams, which use POST.
-        # Measured on three quick tunnels: a streamed GET delivers nothing until it
-        # closes, and no response header changes that.
+        # Quick tunnels buffer streamed GETs until close (no header fixes it); Unsloth streams use POST.
         "streaming_supported": status["url"] is None,
     }
 
@@ -337,8 +384,7 @@ def stop_remote_access(app_state) -> dict:
         if current[0] != admission[0]:
             return
         if get_studio_tunnel_status()["managed_by"] == "settings":
-            # Every Stop admitted before this teardown decision must finish traversing cloudflared, so
-            # admission closes at the end of the drain, else a later request creates an unobserved lease.
+            # Close admission only after the drain, else a later Stop creates an unobserved lease.
             _drain_and_close_remote_access_stop_responses()
             current = get_studio_tunnel_control_token()
             if current[0] != admission[0] or get_studio_tunnel_status()["managed_by"] != "settings":

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { RunParallelInfo } from "./parallel";
+
 export type TrainingPhase =
   | "idle"
   | "downloading_model"
@@ -17,6 +19,14 @@ export type TrainingPhase =
   | "error"
   | "stopped";
 
+interface DrafterProgress {
+  state: "generating" | "training" | "done" | "failed";
+  completed_prompts?: number;
+  total_prompts?: number;
+  step: number | null;
+  total_steps: number | null;
+}
+
 export interface TrainingStatusResponse {
   job_id: string;
   start_request_id?: string | null;
@@ -27,6 +37,8 @@ export interface TrainingStatusResponse {
   message: string;
   error: string | null;
   warnings?: string[];
+  /** Multi-GPU layout of the run; null for legacy and single-process runs. */
+  parallel?: unknown;
   details?: {
     epoch?: number;
     step?: number;
@@ -35,6 +47,7 @@ export interface TrainingStatusResponse {
     learning_rate?: number;
     // null = explicit clear (run stopped without saving); absent = unchanged.
     output_dir?: string | null;
+    drafter?: DrafterProgress | null;
     model_download_repo_id?: string | null;
   } | null;
   metric_history?: {
@@ -89,12 +102,14 @@ export interface TrainingRuntimeState {
   message: string;
   error: string | null;
   warnings: string[];
+  parallel: RunParallelInfo | null;
   isHydrating: boolean;
   hasHydrated: boolean;
   isStarting: boolean;
   startRequestId: string | null;
   startError: string | null;
   startModelName: string | null;
+  drafterProgress: DrafterProgress | null;
   modelDownloadRepoId: string | null;
   startDatasetName: string | null;
   startHfToken: string | null;
@@ -124,7 +139,6 @@ export interface TrainingRuntimeState {
   stopRequested: boolean;
   configureRequest: number;
   selectedHistoryRunId: string | null;
-  // True while the studio "Current Run" tab is the active view, so the sidebar can highlight it.
   currentRunViewActive: boolean;
 }
 
@@ -162,6 +176,7 @@ export type TrainingRuntimeStore = TrainingRuntimeState &
   TrainingRuntimeActions;
 
 export interface TrainingViewData {
+  drafterProgress?: DrafterProgress | null;
   phase: TrainingPhase;
   currentStep: number;
   totalSteps: number;
@@ -171,8 +186,10 @@ export interface TrainingViewData {
   currentEpoch: number | null;
   currentNumTokens: number | null;
   outputDir: string | null;
-  // True when a newer run reused this run's output_dir (resume), so its on-disk contents differ.
+  // A newer run reused this output_dir (resume), so its on-disk contents differ.
   resumedLater?: boolean;
+  // False once a past run's output folder is gone. Unset for the live run.
+  artifactsAvailable?: boolean;
   progressPercent: number;
   elapsedSeconds: number | null;
   etaSeconds: number | null;
@@ -182,6 +199,7 @@ export interface TrainingViewData {
   error: string | null;
   warnings: string[];
   isTrainingRunning: boolean;
+  parallel?: RunParallelInfo | null;
 
   modelName: string;
   projectName: string | null;

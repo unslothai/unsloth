@@ -11,7 +11,9 @@ import {
 
 const loaded: Parameters<typeof selectResidentEstimateSettings>[0] = {
   modelLoading: false,
-  loadedKvCacheDtype: "q8_0",
+  loadedKvCacheDtype: null,
+  loadedEffectiveKvCacheDtype: "q8_0",
+  loadedEngramPrecision: "IQ4_NL",
   loadedNParallel: 2,
   loadedNBatch: 512,
   loadedNUbatch: 128,
@@ -24,7 +26,8 @@ const loaded: Parameters<typeof selectResidentEstimateSettings>[0] = {
   loadedGpuMemoryMode: "auto",
   loadedGpuLayers: null,
   loadedNCpuMoe: null,
-  loadedGpuIds: [0],
+  loadedGpuIds: [1, 0],
+  loadedSplitRatio: [3, 1],
   loadedLlamaExtraArgs: ["--no-kv-offload"],
   loadedCpuFallback: false,
   specFallbackReason: null,
@@ -49,7 +52,8 @@ test("pending controls cannot change the loaded placement or memory requirements
     gpuMemoryMode: "manual",
     gpuLayers: 99,
     nCpuMoe: 0,
-    selectedGpuIds: [1],
+    selectedGpuIds: [0, 1],
+    tensorSplit: [1, 2],
     llamaExtraArgs: ["--swa-full"],
   };
   const request = resolveResidentEstimateRequest(
@@ -60,6 +64,7 @@ test("pending controls cannot change the loaded placement or memory requirements
   assert.deepEqual(request, {
     modelPath: "model",
     ggufVariant: "Q4_K_M",
+    engramPrecision: "IQ4_NL",
     hfToken: undefined,
     nativePathToken: undefined,
     nCtx: 8192,
@@ -76,7 +81,8 @@ test("pending controls cannot change the loaded placement or memory requirements
     gpuMemoryMode: "auto",
     gpuLayers: null,
     nCpuMoe: null,
-    selectedGpuIds: [0],
+    selectedGpuIds: [1, 0],
+    tensorSplit: [3, 1],
     llamaExtraArgs: ["--no-kv-offload"],
   });
   const defaults = resolveResidentEstimateRequest(
@@ -147,12 +153,20 @@ test("an MLX resident is priced at its served window and loaded cache width", ()
   });
   assert.equal(request?.maxSeqLength, 8192);
   assert.equal(request?.mlxKvQuant, "4");
+  assert.equal(request?.mlxPleOffload, "off");
+  assert.equal(request?.mlxExpertOffload, "off");
+  const offloaded = resolveResidentEstimateRequest(pending, settings, 8192, {
+    kvQuant: null,
+    pleOffload: 1,
+    expertOffload: 0.5,
+  });
+  assert.equal(offloaded?.mlxPleOffload, 1);
+  assert.equal(offloaded?.mlxExpertOffload, 0.5);
   const auto = resolveResidentEstimateRequest(pending, settings, 8192, {
     kvQuant: null,
   });
   assert.equal(auto?.maxSeqLength, 8192);
   assert.equal(auto?.mlxKvQuant, null);
-  // A GGUF resident keeps its old shape: nothing MLX reads is added.
   const gguf = resolveResidentEstimateRequest(pending, settings, 8192);
   assert.ok(gguf && !("maxSeqLength" in gguf) && !("mlxKvQuant" in gguf));
 });
@@ -164,8 +178,7 @@ test("an MLX resident is credited without the llama.cpp settings it never record
   });
   assert.equal(request?.maxSeqLength, 20736);
   assert.equal(resolveResidentEstimateRequest(pending, null, 20736), null);
-  // The page reads an MLX resident's window from loadedContextLength: activeLoadedContext
-  // is GGUF-only, and reading it left the MLX branch unreachable.
+  // activeLoadedContext is GGUF-only, so MLX residents read loadedContextLength.
   const page = readFileSync(
     new URL(
       "../src/features/model-picker/components/model-config-page.tsx",

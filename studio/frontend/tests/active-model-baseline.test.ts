@@ -6,6 +6,7 @@ import test from "node:test";
 import type { ActiveModelConfigState } from "../src/features/model-picker/hooks/use-active-model-config.ts";
 import type { PerModelConfig } from "../src/features/model-picker/model-config/per-model-config.ts";
 import * as gpuTensorSplit from "../src/hooks/gpu-tensor-split.ts";
+import * as managedEngine from "../src/lib/managed-engine.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 function useActiveConfigFor(patch: Record<string, unknown>, gguf = true) {
@@ -28,14 +29,16 @@ function useActiveConfigFor(patch: Record<string, unknown>, gguf = true) {
           select(state),
       },
       "@/config/env": { usePlatformStore: () => ({ deviceType: "cuda" }) },
+      "@/lib/managed-engine": managedEngine,
       "@/features/npu": {
         isNpuModelId: (value: string | null | undefined) =>
           Boolean(value?.startsWith("lemonade:")),
       },
       react: { useMemo: (factory: () => unknown) => factory() },
+      "@/lib/local-path": { looksLikeLocalPath: (path: string) => path.startsWith("/") },
       "../model-config/per-model-config": {
         isServedByLlamaCpp: () => gguf,
-        residentIsServedByMlx: () => false,
+        residentIsServedByMlx: () => patch.loadedIsMlx === true,
       },
     },
   );
@@ -66,6 +69,8 @@ function configsEqual(persistedMode: string) {
       "./per-model-config": {
         normalizeMaxSeqLength: (value: number | null | undefined) =>
           value ?? null,
+        sameEngramPrecision: (a: string | null | undefined, b: string | null | undefined) =>
+          (a?.toUpperCase() ?? null) === (b?.toUpperCase() ?? null),
       },
     },
   ).perModelConfigsEqual;
@@ -96,6 +101,18 @@ test("the active GGUF baseline carries the arguments the server runs with", () =
   );
 });
 
+test("local MLX run settings retain the loaded weight precision", () => {
+  const params = { checkpoint: "/models/export", maxSeqLength: 4096, loadIn4bit: false };
+  assert.equal(useActiveConfigFor({ params, loadedIsMlx: true }, false).loadIn4bit, false);
+  assert.equal(
+    useActiveConfigFor(
+      { params: { ...params, checkpoint: "org/model" }, loadedIsMlx: true },
+      false,
+    ).loadIn4bit,
+    undefined,
+  );
+});
+
 test("a loaded NPU model's runtime length is not read back as a context pin", () => {
   const params = { checkpoint: "lemonade:qwen3-0.6b-FLM", maxSeqLength: 4096 };
   assert.equal(useActiveConfigFor({ params }, false).maxSeqLength, null);
@@ -104,6 +121,28 @@ test("a loaded NPU model's runtime length is not read back as a context pin", ()
       .maxSeqLength,
     4096,
   );
+});
+
+test("a freshly loaded NPU model under Auto is at the defaults, not an unsaved change", () => {
+  // The store as an Auto NPU load's status leaves it: no pin, no speculative mode, settings unset.
+  const config = useActiveConfigFor(
+    {
+      params: { checkpoint: "lemonade:qwen3.5-9b-FLM", maxSeqLength: 4096, loadIn4bit: true },
+      customContextLength: null,
+      speculativeType: null,
+      reasoningBudget: -1,
+      reasoningBudgetMessage: "",
+      npuPowerMode: null,
+      npuPrefillChunkLen: null,
+      npuImgPreResize: null,
+    },
+    false,
+  );
+  assert.equal(config.speculativeType, null);
+  assert.equal(config.customContextLength ?? config.maxSeqLength ?? null, null);
+  assert.ok(configsEqual("auto")({ ...config, customContextLength: null }, BASE));
+  const gguf = useActiveConfigFor({ speculativeType: null });
+  assert.equal(gguf.speculativeType, "auto");
 });
 
 test("unreported or non-llama.cpp arguments stay absent so the stored row can hydrate", () => {
@@ -126,8 +165,21 @@ test("following the global mode, a stored Auto (null) equals the mode it resolve
 });
 
 test("between stored configs a null mode stays distinct from an explicit one", () => {
-  // Presets: null means no mode carried, so an explicit Off must never fold into it.
   const offEqual = configsEqual("off");
   assert.ok(!offEqual(BASE, { ...BASE, speculativeType: "off" }));
   assert.ok(offEqual({ ...BASE, speculativeType: "mtp" }, { ...BASE, speculativeType: "MTP" }));
+});
+
+test("a GPU model loaded after an NPU one does not carry the NPU settings", () => {
+  const stale = { npuPowerMode: "turbo", npuPrefillChunkLen: 1024, npuImgPreResize: 448 };
+  const gpu = useActiveConfigFor(stale);
+  assert.equal(gpu.npuPowerMode, null);
+  assert.equal(gpu.npuPrefillChunkLen, null);
+  assert.equal(gpu.npuImgPreResize, null);
+  const npu = useActiveConfigFor({
+    ...stale,
+    params: { checkpoint: "lemonade:qwen3-0.6b-FLM", maxSeqLength: 8192 },
+  }, false);
+  assert.equal(npu.npuPowerMode, "turbo");
+  assert.equal(npu.npuPrefillChunkLen, 1024);
 });

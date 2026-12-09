@@ -1,29 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused int8 activation path between two torchao int8 GEMMs of a DiT feed-forward: one Triton kernel
-reads the int32 ``_int_mm`` output, applies dequant + GELU(tanh) / SwiGLU and writes int8 + the fp32 row scale.
-
-NUMERICS: bit-identical to EAGER torchao + ATen (every bf16 rounding kept, ATen's GELU(tanh) formula op for op (equal
-on every bf16 input), fp contraction off so
-``y * w_scale + bias`` rounds twice, row scale ``bf16(amax / 127.5)`` clamped at fp32 eps, quantizer multiplies by
-the correctly rounded reciprocal). The compiled stock path is NOT eager-exact (Inductor keeps fp32 chains).
-Activation-scale contract follows the incoming scale's dtype: fp32 on torchao >= 0.18; bf16 on <= 0.17, where
-``int32 * bf16`` rounds twice (int32 -> fp32 -> bf16) and ``1 / s`` and ``x * (1 / s)`` round to bf16.
-
-Anything but a plain dynamic symmetric per-row ``Int8Tensor`` on CUDA + Triton >= 3.2 keeps the stock path.
-
-ConvRot (Z-Image int8 default): w1 and w3 rotate the same input, so the SwiGLU's fused in-projection is a ConvRotLinear
-(one rotation + one activation quant for both halves). A rotated w2 needs its input rotated BEFORE the quant, which the
-kernel's fused quant cannot do, so that MLP computes the bf16 SiLU product with the stock epilogue ops and hands it to
-w2's own (rotating) forward. Same ops on the same values as the three stock rotated Linears.
-
-``int8_linear`` (also used by Z-Image's fused attention) runs a plain or rotated Int8Tensor Linear as torchao's act
-quant + ``_int_mm`` + epilogue without torchao 0.17's always-on zero-point pass, and the act quant itself as one probed
-Triton kernel (``int8_act_quant_rows``, bit-identical to torchao 0.17 and 0.18): Inductor's codegen of the same per-row
-quant ran 2-3x slower on B200 (Z-Image shapes, M 4224: K 3840 24-32 -> 11 us, K 10240 53-70 -> 32 us).
-Kill switch: ``UNSLOTH_DIFFUSION_INT8_FUSED=0`` (all of the above).
-"""
+"""Fused int8 FFN activation kernel, bit-identical to eager; only a plain dynamic symmetric per-row
+Int8Tensor on CUDA with Triton 3.2 or newer takes it, else stock path;
+UNSLOTH_DIFFUSION_INT8_FUSED=0 disables."""
 
 from __future__ import annotations
 
@@ -33,8 +13,11 @@ import threading
 import types
 from functools import lru_cache
 from typing import Any, Optional
+from .rocm_bf16 import is_rocm_torch
+from .triton_closure_globals import publishes_closure_globals
 
 INT8_FUSED_ENV = "UNSLOTH_DIFFUSION_INT8_FUSED"
+MLP_FAST_ACT_QUANT_ENV = "UNSLOTH_DIFFUSION_INT8_MLP_FAST_ACT_QUANT"
 _MIN_TRITON = (3, 2)
 # torch._int_mm needs more than 16 rows; torchao's own safe_int_mm handles the rest, so small M keeps the stock path.
 _MIN_ROWS = 17
@@ -51,8 +34,12 @@ _OP_HANDLE: Any = None
 _ACTQ_HANDLE: Any = None
 # device indices whose own probe passed; the kernel never runs on a device that failed or was never probed
 _ACTQ_DEVICES: frozenset = frozenset()
+_RQ_HANDLE: Any = None
+_RQ_DEVICES: frozenset = frozenset()
 # UNSLOTH_DIFFUSION_INT8_FUSED=0 at the last install: int8_linear is then module(x)
 _LINEAR_OFF = False
+# MLP_FAST_ACT_QUANT_ENV at the last install: a global, so traced forwards never read os.environ
+_MLP_FAST_ACTQ = True
 # torchao's safe_int_mm home, resolved at install (outside any trace) for the same reason.
 _INTMM_MODULE: Any = None
 # Marker on each patched module (no global registry: it would pin an unloaded transformer).
@@ -60,6 +47,8 @@ _MARK = "_unsloth_i8_fused_prev"
 _NO_PREV = object()
 # diffusion_int8_gemm's marker: int8_linear leaves those Linears to their fused-dequant GEMM forward
 _I8_GEMM_MARK = "_unsloth_i8_gemm_prev"
+# FluxSingleTransformerBlock's class forward (stock or the addcmul arch patch) at install, for the fused forward's fallback
+_FLUX_STOCK_ATTR = "_unsloth_i8_flux_stock"
 
 
 def int8_fused_disabled() -> bool:
@@ -92,6 +81,7 @@ def _triton_jit_toolchain_ok() -> bool:
 
 
 @lru_cache(maxsize = 1)
+@publishes_closure_globals
 def _kernels() -> Optional[types.SimpleNamespace]:
     """Compile-on-first-use Triton kernel, or None when Triton is unavailable."""
     try:
@@ -124,15 +114,14 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         b_ptr,
         offs,
         mask,
-        HAS_BIAS: tl.constexpr,
-        WS_FP32: tl.constexpr,
-        EVICT: tl.constexpr,
-        FINAL_ROUND: tl.constexpr,
-        FP32_SCALE: tl.constexpr,
-        PIN_RN: tl.constexpr,
+        HAS_BIAS: tl.constexpr,  # bias present
+        WS_FP32: tl.constexpr,  # weight scale is fp32
+        EVICT: tl.constexpr,  # load eviction policy
+        FINAL_ROUND: tl.constexpr,  # round to bf16 at the end
+        FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        PIN_RN: tl.constexpr,  # pin round-to-nearest mul/add (sm100+)
     ):
-        # torchao Int8Tensor linear epilogue: (int32 * x_scale).to(bf16) * w_scale (+ bias), then .to(bf16).
-        # FINAL_ROUND=False leaves the last rounding to the caller (it commutes with a row max).
+        # Epilogue as torchao: (int32 * x_scale) to bf16, * w_scale, + bias, then bf16; FINAL_ROUND=False defers the last round (it commutes with row max).
         c = tl.load(c_ptr + offs, mask = mask, other = 0, eviction_policy = EVICT)
         if FP32_SCALE:
             c = c.to(tl.float32)
@@ -179,14 +168,14 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         p_sb,
         p_ss,
         p_sh,
-        HAS_BIAS: tl.constexpr,
-        WS_FP32: tl.constexpr,
-        FP32_SCALE: tl.constexpr,
-        PIN_RN: tl.constexpr,
-        HAS_PREFIX: tl.constexpr,
-        HEAD_DIM: tl.constexpr,
-        CHUNK: tl.constexpr,
-        CHUNK_A: tl.constexpr,
+        HAS_BIAS: tl.constexpr,  # bias present
+        WS_FP32: tl.constexpr,  # weight scale is fp32
+        FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        PIN_RN: tl.constexpr,  # pin round-to-nearest mul/add (sm100+)
+        HAS_PREFIX: tl.constexpr,  # fused prefix (attn output) columns
+        HEAD_DIM: tl.constexpr,  # hd of the prefix
+        CHUNK: tl.constexpr,  # columns per loop step
+        CHUNK_A: tl.constexpr,  # prefix columns per loop step
     ):
         row = tl.program_id(0).to(tl.int64)
         xs = tl.load(xs_ptr + row).to(tl.float32)
@@ -319,11 +308,11 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         v0,
         offs,
         m,
-        HAS_BIAS: tl.constexpr,
-        WS_FP32: tl.constexpr,
-        EVICT: tl.constexpr,
-        FP32_SCALE: tl.constexpr,
-        PIN_RN: tl.constexpr,
+        HAS_BIAS: tl.constexpr,  # bias present
+        WS_FP32: tl.constexpr,  # weight scale is fp32
+        EVICT: tl.constexpr,  # load eviction policy
+        FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        PIN_RN: tl.constexpr,  # pin round-to-nearest mul/add (sm100+)
     ):
         g = _pre(
             crow + g0,
@@ -369,15 +358,13 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         V0,
         stride_c,
         stride_q,
-        HAS_BIAS: tl.constexpr,
-        WS_FP32: tl.constexpr,
-        FP32_SCALE: tl.constexpr,
-        PIN_RN: tl.constexpr,
-        CHUNK: tl.constexpr,
+        HAS_BIAS: tl.constexpr,  # bias present
+        WS_FP32: tl.constexpr,  # weight scale is fp32
+        FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        PIN_RN: tl.constexpr,  # pin round-to-nearest mul/add (sm100+)
+        CHUNK: tl.constexpr,  # columns per loop step
     ):
-        # c row = the fused GEMM output; the gate half starts at column G0, the value half at V0 (both N wide).
-        # Two int32 rows per output row make recomputing in pass 2 ALU-bound, so pass 1 parks the bf16 product in a
-        # scratch row (still in L2 when pass 2 reads it back).
+        # Pass 1 parks the bf16 product in a scratch row: recomputing two int32 rows is ALU-bound.
         row = tl.program_id(0).to(tl.int64)
         xs = tl.load(xs_ptr + row).to(tl.float32)
         base = tl.arange(0, CHUNK)
@@ -433,13 +420,11 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         K,
         stride_x,
         stride_q,
-        BLOCK: tl.constexpr,
-        ONE_PASS: tl.constexpr,
-        FP32_SCALE: tl.constexpr,
+        BLOCK: tl.constexpr,  # block size along the row
+        ONE_PASS: tl.constexpr,  # row fits one block
+        FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
     ):
-        # torchao Int8Tensor.from_hp(x, PerRow()), symmetric: s = bf16(max(bf16(amax / 127.5), fp32 eps)); torchao
-        # <= 0.17 keeps s in bf16 and rounds 1 / s and x * (1 / s) to bf16, >= 0.18 stores s as fp32 and keeps both
-        # in fp32 (FP32_SCALE). q = clamp(rint(x * (1 / s)), -128, 127).
+        # Matches torchao from_hp PerRow: torchao <=0.17 rounds s, 1/s and x*(1/s) to bf16; >=0.18 keeps them fp32; q = clamp(rint, -128, 127).
         row = tl.program_id(0).to(tl.int64)
         offs = tl.arange(0, BLOCK)
         xrow = x_ptr + row * stride_x
@@ -477,7 +462,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
                 tl.store(qrow + k + offs, p.to(tl.int8), mask = m)
 
     @triton.jit
-    def gelu_bf16(x_ptr, o_ptr, n, BLOCK: tl.constexpr):
+    def gelu_bf16(x_ptr, o_ptr, n, BLOCK: tl.constexpr):  # block size along the row
         offs = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
         m = offs < n
         y = tl.load(x_ptr + offs, mask = m, other = 0.0).to(tl.float32)
@@ -491,11 +476,11 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         b_ptr,
         o_ptr,
         N,
-        HAS_BIAS: tl.constexpr,
-        WS_FP32: tl.constexpr,
-        FP32_SCALE: tl.constexpr,
-        PIN_RN: tl.constexpr,
-        CHUNK: tl.constexpr,
+        HAS_BIAS: tl.constexpr,  # bias present
+        WS_FP32: tl.constexpr,  # weight scale is fp32
+        FP32_SCALE: tl.constexpr,  # scale kept in fp32 (torchao >= 0.18)
+        PIN_RN: tl.constexpr,  # pin round-to-nearest mul/add (sm100+)
+        CHUNK: tl.constexpr,  # columns per loop step
     ):
         row = tl.program_id(0).to(tl.int64)
         xs = tl.load(xs_ptr + row).to(tl.float32)
@@ -580,7 +565,7 @@ def _launch(c: Any, xs: Any, ws: Any, bias: Any, prefix: Any) -> tuple:
             p_ss,
             p_sh,
             HAS_BIAS = bias is not None,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             FP32_SCALE = xs.dtype == torch.float32,
             PIN_RN = _pin_rn(xs.device),
             HAS_PREFIX = prefix is not None,
@@ -619,7 +604,7 @@ def _launch_swiglu(
             c.stride(0),
             q.stride(0),
             HAS_BIAS = bias is not None,
-            WS_FP32 = ws.dtype == torch.float32,
+            WS_FP32 = ws.dtype != torch.bfloat16,
             FP32_SCALE = xs.dtype == torch.float32,
             PIN_RN = _pin_rn(xs.device),
             CHUNK = 2048,
@@ -673,8 +658,7 @@ def _op() -> Any:
     if custom_op is None:  # torch < 2.4
         return None
     try:
-        # Explicit schema: this module's annotations are strings (``from __future__ import annotations``) and torch is
-        # imported lazily, so schema inference from them would not resolve.
+        # Explicit schema: string annotations + lazy torch import break schema inference.
         @custom_op(
             qualname,
             mutates_args = (),
@@ -800,31 +784,69 @@ def _act_quant_op() -> Any:
     return getattr(getattr(torch.ops, _OP_NAMESPACE), _OP_NAME_ACTQ)
 
 
+# Bump when a device check changes in a way the source digest of this file does not see.
+_PERSIST_VERSION = 1
+
+
+def _persist_extra() -> dict:
+    return {"version": _PERSIST_VERSION, "min_triton": list(_MIN_TRITON)}
+
+
+def _store() -> Any:
+    from .diffusion_probe_cache import CardStore
+    return CardStore("int8_fused", ("diffusion_int8_fused.py",), extra = _persist_extra)
+
+
+# The device checks' verdicts per card across processes (card, driver, torch, Triton, torchao, env and this file
+# in the key): a returning process skips their compiles and host syncs.
+_STORE = _store()
+
+
+def _stored_check(index: int, slot: str, check: Any) -> bool:
+    """A stored bool verdict, else ``check(index)``: its finished answer is stored, an error never is (the stock
+    path runs and the next process checks again)."""
+    found = _STORE.get(index, slot)
+    if isinstance(found, bool):
+        return found
+    try:
+        ok = bool(check(index))
+    except Exception:  # noqa: BLE001 - any build / launch failure keeps the stock path
+        return False
+    _STORE.put(index, slot, ok)
+    return ok
+
+
 @lru_cache(maxsize = 8)
 def _act_quant_device_ok(index: int) -> bool:
     """The per-row act quant kernel must equal torchao's quant bit for bit on this device and torchao: outlier
     channels, a zero row, huge values, one-pass and looped widths, ragged M."""
     try:
-        import torch
-
         if _kernels() is None or _act_quant_op() is None:
             return False
-        dev = torch.device("cuda", index)
-        g = torch.Generator(device = "cpu").manual_seed(4)
-        for m, k in ((33, 3840), (257, 10240), (17, 2560), (130, 256 * 7), (19, 4096), (5, 4097)):
-            x = torch.randn(m, k, generator = g) * (torch.rand(1, k, generator = g) * 4)
-            x[:, :5] *= 60
-            x[1] = 0
-            x[2, 3] = 3e4
-            x = x.to(torch.bfloat16).to(dev)
-            q, s = _launch_act_quant(x)
-            rq, rs = reference_act_quant(x)
-            if not (torch.equal(q, rq) and s.dtype == rs.dtype and torch.equal(s, rs)):
-                return False
-        torch.cuda.synchronize(dev)
-        return True
-    except Exception:  # noqa: BLE001 - any failure keeps torchao's quant
+    except Exception:  # noqa: BLE001
         return False
+    return _stored_check(index, "act_quant", _act_quant_check)
+
+
+def _act_quant_check(index: int) -> bool:
+    import torch
+
+    dev = torch.device("cuda", index)
+    g = torch.Generator(device = "cpu").manual_seed(4)
+    for m, k in ((33, 3840), (257, 10240), (17, 2560), (130, 256 * 7), (19, 4096), (5, 4097)):
+        x = torch.randn(m, k, generator = g) * (torch.rand(1, k, generator = g) * 4)
+        x[:, :5] *= 60
+        x[1] = 0
+        x[2, 3] = 3e4
+        x = x.to(torch.bfloat16).to(dev)
+        q, s = _launch_act_quant(x)
+        rq, rs = reference_act_quant(x)
+        if not (torch.equal(q, rq) and s.dtype == rs.dtype and torch.equal(s, rs)):
+            return False
+    from .diffusion_cuda_graph import synchronize_outside_capture
+
+    synchronize_outside_capture(dev)
+    return True
 
 
 def _fast_act_quant(x2d: Any, weight: Any) -> tuple:
@@ -846,6 +868,13 @@ def _fast_act_quant(x2d: Any, weight: Any) -> tuple:
     return _act_quant(x2d, weight)
 
 
+def _mlp_act_quant(x2d: Any, weight: Any) -> tuple:
+    """``_fast_act_quant`` for ``_plain_int8_weight`` weights, torchao's quant under the kill switch."""
+    if _MLP_FAST_ACTQ:
+        return _fast_act_quant(x2d, weight)
+    return _act_quant(x2d, weight)
+
+
 @lru_cache(maxsize = 8)
 def _device_ok(index: int) -> bool:
     """CUDA NVIDIA, Triton new enough, toolchain present, kernel compiles and matches the reference once."""
@@ -853,7 +882,7 @@ def _device_ok(index: int) -> bool:
         import torch
     except Exception:  # noqa: BLE001
         return False
-    if not torch.cuda.is_available() or getattr(torch.version, "hip", None):
+    if not torch.cuda.is_available() or is_rocm_torch(torch):
         return False
     if (
         not (_triton_version_ok() and _triton_jit_toolchain_ok())
@@ -861,33 +890,34 @@ def _device_ok(index: int) -> bool:
         or _op() is None
     ):
         return False
-    try:
-        dev = torch.device("cuda", index)
-        g = torch.Generator(device = "cpu").manual_seed(0)
-        c = torch.randint(-(2**20), 2**20, (33, 200), generator = g, dtype = torch.int32)
-        c[1:5] = _bf16_tie_ints((4, 200), g)
-        c = c.to(dev)
-        xs = (torch.rand(33, generator = g) * 1e-3 + 1e-5).to(torch.bfloat16)
-        xs[1:5] *= 2**-10
-        ws = (torch.rand(200, generator = g) * 1e-4 + 1e-6).to(dev)
-        bias = (torch.randn(200, generator = g) * 0.1).to(torch.bfloat16).to(dev)
-        for x_scale in (xs.float().to(dev), xs.to(dev)):
-            for w_scale in (ws, ws.to(torch.bfloat16)):
-                q, s = _launch(c, x_scale, w_scale, bias, None)
-                q_ref, s_ref = reference_dq_gelu_quant(c, x_scale, w_scale, bias, None)
-                if not (s.dtype == s_ref.dtype and torch.equal(q, q_ref) and torch.equal(s, s_ref)):
-                    return False
-                q, s = _launch_swiglu(c, x_scale, w_scale, bias, 104, 0, 96)
-                q_ref, s_ref = reference_dq_swiglu_quant(c, x_scale, w_scale, bias, 104, 0, 96)
-                if not (s.dtype == s_ref.dtype and torch.equal(q, q_ref) and torch.equal(s, s_ref)):
-                    return False
-        return (
-            _act_quant_contract_ok(dev)
-            and _gelu_matches_aten(dev)
-            and _epilogue_matches_torchao(dev)
-        )
-    except Exception:  # noqa: BLE001 - any build / launch failure keeps the stock path
-        return False
+    return _stored_check(index, "fused_mlp", _device_check)
+
+
+def _device_check(index: int) -> bool:
+    import torch
+
+    dev = torch.device("cuda", index)
+    g = torch.Generator(device = "cpu").manual_seed(0)
+    c = torch.randint(-(2**20), 2**20, (33, 200), generator = g, dtype = torch.int32)
+    c[1:5] = _bf16_tie_ints((4, 200), g)
+    c = c.to(dev)
+    xs = (torch.rand(33, generator = g) * 1e-3 + 1e-5).to(torch.bfloat16)
+    xs[1:5] *= 2**-10
+    ws = (torch.rand(200, generator = g) * 1e-4 + 1e-6).to(dev)
+    bias = (torch.randn(200, generator = g) * 0.1).to(torch.bfloat16).to(dev)
+    for x_scale in (xs.float().to(dev), xs.to(dev)):
+        for w_scale in (ws, ws.to(torch.bfloat16), ws.to(torch.float16)):
+            q, s = _launch(c, x_scale, w_scale, bias, None)
+            q_ref, s_ref = reference_dq_gelu_quant(c, x_scale, w_scale, bias, None)
+            if not (s.dtype == s_ref.dtype and torch.equal(q, q_ref) and torch.equal(s, s_ref)):
+                return False
+            q, s = _launch_swiglu(c, x_scale, w_scale, bias, 104, 0, 96)
+            q_ref, s_ref = reference_dq_swiglu_quant(c, x_scale, w_scale, bias, 104, 0, 96)
+            if not (s.dtype == s_ref.dtype and torch.equal(q, q_ref) and torch.equal(s, s_ref)):
+                return False
+    return (
+        _act_quant_contract_ok(dev) and _gelu_matches_aten(dev) and _epilogue_matches_torchao(dev)
+    )
 
 
 def _bf16_tie_ints(shape: tuple, generator: Any) -> Any:
@@ -1015,9 +1045,9 @@ def _plain_int8_weight(w: Any) -> bool:
             return False
         if getattr(kw, "reduce_range", False) or getattr(w, "reduce_range", False):
             return False
-        if "SYMMETRIC" not in str(getattr(kw, "mapping_type", "")) or "ASYMMETRIC" in str(
-            getattr(kw, "mapping_type", "")
-        ):
+        # plain SYMMETRIC only: the kernels divide amax by 127.5, which SYMMETRIC_NO_CLIPPING_ERR does not
+        mapping = getattr(kw, "mapping_type", None)
+        if getattr(mapping, "name", str(mapping).rsplit(".", 1)[-1]) != "SYMMETRIC":
             return False
         if type(getattr(kw, "granularity", None)).__name__ != "PerRow":
             return False
@@ -1058,9 +1088,26 @@ def _resolve_intmm() -> Any:
             module = importlib.import_module(name)
         except ImportError:
             continue
-        if callable(getattr(module, "safe_int_mm", None)):
+        fn = getattr(module, "safe_int_mm", None)
+        if callable(fn) and not isinstance(
+            fn, type
+        ):  # a torchao stub's sentinel class is not the kernel
             return module
     return None
+
+
+def ensure_intmm_module() -> Any:
+    """Resolve and cache ``_INTMM_MODULE`` (idempotent). Must run eagerly, outside any trace: ``int8_linear`` runs on
+    every int8 Linear of a fused attention processor whether or not ``_finalize`` installed anything (an offloaded or
+    not yet resident denoiser), and an ``importlib.import_module`` reached from ``_int_mm`` under ``torch.compile`` is
+    a graph break in every one of them."""
+    global _INTMM_MODULE
+    module = _INTMM_MODULE
+    if module is None:
+        module = _resolve_intmm()
+        if module is not None:
+            _INTMM_MODULE = module
+    return module
 
 
 def _int_mm(a: Any, weight: Any) -> Any:
@@ -1093,19 +1140,22 @@ def _ff_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any
     """``FeedForward.forward`` for GELU(tanh) -> Linear with plain int8 weights."""
     import torch
 
-    proj = self.net[0].proj
-    down = self.net[2]
+    # a baked LoRA's layers run fused only while every adapter is off (None: PEFT's forward must add one)
+    proj = _lora_off_base(self.net[0].proj)
+    down = _lora_off_base(self.net[2])
     lead = hidden_states.shape[:-1]
     x2d = hidden_states.reshape(-1, hidden_states.shape[-1])
     if (
-        args
+        proj is None
+        or down is None
+        or args
         or kwargs
         or x2d.shape[0] < _MIN_ROWS
         or not hidden_states.is_cuda
         or hidden_states.dtype != torch.bfloat16
     ):
         return type(self).forward(self, hidden_states, *args, **kwargs)
-    xq, xs = _act_quant(x2d, proj.weight)
+    xq, xs = _mlp_act_quant(x2d, proj.weight)
     c = _int_mm(xq.reshape(-1, xq.shape[-1]), proj.weight)
     q, s = _OP_HANDLE.gelu(c, xs.reshape(-1), proj.weight.scale.flatten(), proj.bias, None)
     y = _linear_from_q(q, s, down.weight, down.bias, hidden_states.dtype)
@@ -1128,8 +1178,20 @@ def _flux_single_forward(
 
     text_seq_len = encoder_hidden_states.shape[1]
     rows = hidden_states.shape[0] * (hidden_states.shape[1] + text_seq_len)
-    if rows < _MIN_ROWS or hidden_states.dtype != torch.bfloat16 or not hidden_states.is_cuda:
-        return type(self).forward(
+    # a baked LoRA's layers run fused only while every adapter is off (None: PEFT's forward must add one)
+    proj_mlp = _lora_off_base(self.proj_mlp)
+    proj_out = _lora_off_base(self.proj_out)
+    if (
+        proj_mlp is None
+        or proj_out is None
+        or rows < _MIN_ROWS
+        or hidden_states.dtype != torch.bfloat16
+        or not hidden_states.is_cuda
+    ):
+        # diffusers marks this block allow_in_graph: Dynamo cannot call type(self).forward, and that failure
+        # sends the whole load to eager. The class forward captured at install traces inline.
+        stock = self.__dict__.get(_FLUX_STOCK_ATTR) or type(self).forward
+        return stock(
             self,
             hidden_states,
             encoder_hidden_states,
@@ -1141,8 +1203,8 @@ def _flux_single_forward(
     residual = hidden_states
     norm_hidden_states, gate = self.norm(hidden_states, emb = temb)
     x2d = norm_hidden_states.reshape(rows, -1)
-    xq, xs = _act_quant(x2d, self.proj_mlp.weight)
-    c = _int_mm(xq.reshape(rows, -1), self.proj_mlp.weight)
+    xq, xs = _mlp_act_quant(x2d, proj_mlp.weight)
+    c = _int_mm(xq.reshape(rows, -1), proj_mlp.weight)
     joint_attention_kwargs = joint_attention_kwargs or {}
     attn_output = self.attn(
         hidden_states = norm_hidden_states,
@@ -1154,9 +1216,9 @@ def _flux_single_forward(
     if prefix.stride(-1) != 1:
         prefix = prefix.contiguous()
     q, s = _OP_HANDLE.gelu(
-        c, xs.reshape(-1), self.proj_mlp.weight.scale.flatten(), self.proj_mlp.bias, prefix
+        c, xs.reshape(-1), proj_mlp.weight.scale.flatten(), proj_mlp.bias, prefix
     )
-    out = _linear_from_q(q, s, self.proj_out.weight, self.proj_out.bias, hidden_states.dtype)
+    out = _linear_from_q(q, s, proj_out.weight, proj_out.bias, hidden_states.dtype)
     out = out.reshape(*hidden_states.shape[:-1], out.shape[-1])
     gate = gate.unsqueeze(1)
     if getattr(self, "_unsloth_i8_addcmul", False):
@@ -1210,8 +1272,7 @@ def _split_spec(module: Any) -> Optional[tuple]:
     return None
 
 
-# SwiGLU kernel is bit-exact vs eager but moved FLUX.2-klein / Qwen-Image-2.1 compiled renders further from eager bf16
-# (LPIPS) than the stock path: Z-Image only until understood.
+# Off: bit-exact, but moved FLUX.2 / Qwen-Image compiled renders further from eager (LPIPS).
 _SWIGLU_ALL_LAYOUTS = False
 
 
@@ -1249,13 +1310,7 @@ def _torchao_epilogue(c: Any, xs: Any, ws: Any, bias: Any, out_dtype: Any) -> An
 
 
 def int8_linear(module: Any, x: Any) -> Any:
-    """``module(x)`` for a plain ``nn.Linear`` or ``ConvRotLinear`` holding a plain per-row ``Int8Tensor``: the module's
-    own input rotation, torchao's act quant, ``_int_mm`` and torchao's epilogue, minus one term. torchao 0.17 applies
-    the ASYMMETRIC zero-point correction whenever the activation carries a zero point, which its symmetric quant always
-    does (zeros): a row sum of the int8 weight and a full-output ``- 0`` on every call (~4 ms per Z-Image 1024px step
-    on B200). 0.18 skips it for symmetric activations, as this does; the values are the same (``y - 0 == y``).
-    Anything else (LoRA wrappers, legacy tensors, small M, CPU, a Linear running diffusion_int8_gemm's fused GEMM) is
-    ``module(x)``."""
+    """Skips the torchao 0.17 zero-point correction (a no-op for symmetric int8 activations); LoRA, legacy, small-M, CPU and other cases stay module(x)."""
     from torch import nn
 
     from .diffusion_convrot import is_rotated_linear
@@ -1294,8 +1349,9 @@ def int8_linear_core(module: Any, x: Any) -> Any:
     ):
         return _stock_call(module, x)
     if rotated:
-        x2d = _rotate(x2d, module.convrot_groupsize)
-    xq, xs = _fast_act_quant(x2d, weight)
+        xq, xs = _rotated_act_quant(x2d, module.convrot_groupsize, weight)
+    else:
+        xq, xs = _fast_act_quant(x2d, weight)
     y = _torchao_epilogue(
         _int_mm(xq.reshape(-1, xq.shape[-1]), weight), xs, weight.scale, module.bias, x.dtype
     )
@@ -1316,6 +1372,59 @@ def _rotate(x2d: Any, group: int) -> Any:
     )
 
 
+def _rotated_act_quant(x2d: Any, group: int, weight: Any) -> tuple:
+    """``_fast_act_quant(_rotate(x2d, group), weight)``: one fused rotation + quant kernel (``rotq_h16``) on a device
+    it was armed for (an arch the tiled ``rotq_i8`` does not cover), else the rotation GEMM + act quant."""
+    import torch
+
+    if (
+        _RQ_HANDLE is not None
+        and group == 256
+        and x2d.is_cuda
+        and x2d.device.index in _RQ_DEVICES
+        and x2d.dtype == torch.bfloat16
+        and x2d.dim() == 2
+        and x2d.shape[0] > 0
+        and x2d.shape[1] % 256 == 0
+    ):
+        q, s = _RQ_HANDLE(x2d, group, True)
+        return q, s.reshape(-1, 1)
+    return _fast_act_quant(_rotate(x2d, group), weight)
+
+
+def arm_rotated(index: int) -> bool:
+    """Arm ``rotq_h16`` for card ``index`` (outside any trace); False keeps the rotation GEMM + act quant."""
+    global _RQ_HANDLE, _RQ_DEVICES
+    if int8_fused_disabled():
+        return False
+    try:
+        from .diffusion_convrot_quant import _rotq_op, unlisted_device_ok
+
+        actq = _act_quant_op() if _act_quant_device_ok(index) else None
+        ok = unlisted_device_ok(index, actq)
+        handle = _rotq_op() if ok else None
+    except Exception:  # noqa: BLE001 - optimisation only
+        ok, handle = False, None
+    with _LOCK:
+        if ok and handle is not None:
+            _RQ_HANDLE = handle
+            _RQ_DEVICES = _RQ_DEVICES | {index}
+            return True
+        _RQ_DEVICES = _RQ_DEVICES - {index}
+    return False
+
+
+def _lora_off_base(module: Any) -> Any:
+    """``module`` if not a LoRA layer, its base Linear with every adapter off, else None (PEFT's forward runs)."""
+    d = module.__dict__
+    base = d.get("_modules", {}).get("base_layer")
+    if base is None or not isinstance(d.get("scaling"), dict):
+        return module
+    if not d.get("_disable_adapters", False) or d.get("merged_adapters"):
+        return None
+    return base
+
+
 def _swiglu_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) -> Any:
     """SwiGLU MLP with plain int8 weights: one act quant, one GEMM over [gate | value], fused SiLU-product quant.
     ConvRot parts: the shared input rotates once; a rotated down projection gets the bf16 product (see module doc)."""
@@ -1334,15 +1443,18 @@ def _swiglu_forward(self: Any, hidden_states: Any, *args: Any, **kwargs: Any) ->
     ok = ok and hidden_states.dtype == torch.bfloat16
     if ok:
         fused_in, parts, down_name, n, gate_col, value_col, in_group, down_group = rec
-        ok = all(_get(self, nm) is mod for nm, mod in parts)
+        ok = (
+            all(_get(self, nm) is mod for nm, mod in parts)
+            and all(_lora_off_base(mod) is not None for _nm, mod in parts)
+            and fused_in.weight.device == hidden_states.device
+        )
     if not ok:
         return type(self).forward(self, hidden_states, *args, **kwargs)
-    down = _get(self, down_name)
+    down = _lora_off_base(_get(self, down_name))
     if in_group:
-        x2d = _rotate(x2d, in_group)
-        xq, xs = _fast_act_quant(x2d, fused_in.weight)
+        xq, xs = _rotated_act_quant(x2d, in_group, fused_in.weight)
     else:
-        xq, xs = _act_quant(x2d, fused_in.weight)
+        xq, xs = _mlp_act_quant(x2d, fused_in.weight)
     c = _int_mm(xq.reshape(-1, xq.shape[-1]), fused_in.weight)
     if down_group:
         ws = fused_in.weight.scale.flatten()
@@ -1399,7 +1511,14 @@ def _prepare_swiglu(module: Any) -> bool:
     if split is None:
         return False
     gate_name, value_name, down_name = split
-    gate, value, down = _get(module, gate_name), _get(module, value_name), _get(module, down_name)
+    wrappers = [_get(module, gate_name), _get(module, value_name), _get(module, down_name)]
+    # judged by the base Linears; _swiglu_forward serves the fused path only while every adapter is off
+    from .diffusion_int8_gemm import lora_split
+
+    splits = [lora_split(m) for m in wrappers]
+    if any(sp is None for sp in splits):
+        return False
+    gate, value, down = (sp[0] for sp in splits)
     groups = _split_rotation_groups(gate, value, down)
     if groups is None:
         return False
@@ -1411,7 +1530,7 @@ def _prepare_swiglu(module: Any) -> bool:
     if fused is None or not _share_storage(fused, [gate, value]):
         return False
     n = gate.weight.shape[0]
-    parts = ((gate_name, gate), (value_name, value), (down_name, down))
+    parts = ((gate_name, wrappers[0]), (value_name, wrappers[1]), (down_name, wrappers[2]))
     module.__dict__[_SWIGLU_ATTR] = (fused, parts, down_name, n, 0, n, *groups)
     return True
 
@@ -1426,6 +1545,17 @@ def _split_rotation_groups(gate: Any, value: Any, down: Any) -> Optional[tuple]:
     if in_group is None or down_group is None:
         return None
     return in_group, down_group
+
+
+def _lora_bases(*modules: Any) -> Optional[tuple]:
+    """Each module, or a baked LoRA layer's base Linear (the fused forwards run it only while its adapters are off,
+    see ``_lora_off_base``); None when a LoRA layer is one the fused path cannot stand in for (merged, hooked, DoRA)."""
+    from .diffusion_int8_gemm import lora_split
+
+    splits = [lora_split(m) for m in modules]
+    if any(sp is None for sp in splits):
+        return None
+    return tuple(sp[0] for sp in splits)
 
 
 def _exact_linear(*modules: Any) -> bool:
@@ -1448,11 +1578,12 @@ def _ff_eligible(module: Any) -> bool:
     act, drop, down = net[0], net[1], net[2]
     if type(act) is not GELU or getattr(act, "approximate", None) != "tanh":
         return False
-    if type(drop).__name__ != "Dropout" or not _exact_linear(act.proj, down):
+    parts = _lora_bases(act.proj, down)
+    if type(drop).__name__ != "Dropout" or parts is None or not _exact_linear(*parts):
         return False
     if any(type(extra).__name__ != "Dropout" for extra in net[3:]):
         return False
-    return _plain_int8_weight(act.proj.weight) and _plain_int8_weight(down.weight)
+    return all(_plain_int8_weight(m.weight) for m in parts)
 
 
 def _flux_single_eligible(module: Any) -> bool:
@@ -1466,11 +1597,10 @@ def _flux_single_eligible(module: Any) -> bool:
             module.attn, "pre_only", False
         ):
             return False
-        if not _exact_linear(module.proj_mlp, module.proj_out):
+        parts = _lora_bases(module.proj_mlp, module.proj_out)
+        if parts is None or not _exact_linear(*parts):
             return False
-        return _plain_int8_weight(module.proj_mlp.weight) and _plain_int8_weight(
-            module.proj_out.weight
-        )
+        return all(_plain_int8_weight(m.weight) for m in parts)
     except Exception:  # noqa: BLE001
         return False
 
@@ -1478,9 +1608,11 @@ def _flux_single_eligible(module: Any) -> bool:
 def _flux_single_class_is_arch_patched(module: Any) -> bool:
     try:
         from . import diffusion_arch_patches as ap
-        return getattr(type(module), "forward", None) is getattr(
-            ap, "_flux_single_forward", object()
-        )
+
+        fwd = getattr(type(module), "forward", None)
+        # the ConvRot GELU wrapper (diffusion_flux_convrot_fused) keeps the forward it wraps
+        fwd = getattr(fwd, "_unsloth_stock", fwd)
+        return fwd is getattr(ap, "_flux_single_forward", object())
     except Exception:  # noqa: BLE001
         return False
 
@@ -1489,7 +1621,7 @@ def resident_cuda_device(module: Any) -> Any:
     """The one CUDA device every parameter of ``module`` lives on (NVIDIA, not ROCm), else None."""
     try:
         import torch
-        if getattr(torch.version, "hip", None):
+        if is_rocm_torch(torch):
             return None
         devices = {p.device for p in module.parameters()}
     except Exception:  # noqa: BLE001
@@ -1498,6 +1630,18 @@ def resident_cuda_device(module: Any) -> Any:
         return None
     dev = next(iter(devices))
     return dev if dev.type == "cuda" else None
+
+
+def resident_cuda_cards(module: Any) -> tuple:
+    """The CUDA ordinals ``module``'s weights sit on: its one resident card, or every card of a layer split (each
+    block on one card). Empty when any weight is off the GPU, or on ROCm."""
+    dev = resident_cuda_device(module)
+    if dev is not None:
+        import torch
+        return (dev.index if dev.index is not None else torch.cuda.current_device(),)
+    from .diffusion_int8_gemm import _split_cards
+
+    return _split_cards(module)
 
 
 def run_on_first_call(module: Any, key: str, fn: Any) -> None:
@@ -1514,8 +1658,7 @@ def run_on_first_call(module: Any, key: str, fn: Any) -> None:
         try:
             import torch
 
-            # Studio renders under inference_mode, where detaching / viewing a torchao weight subclass raises
-            # "Cannot set version_counter for inference tensor" and the fused SwiGLU / QKV silently stayed off.
+            # Under inference_mode, detaching torchao weight subclasses raises and fusion silently stays off.
             with torch.inference_mode(False), torch.no_grad():
                 fn(mod)
         except Exception:  # noqa: BLE001 - an optimisation: the stock path stays
@@ -1539,14 +1682,26 @@ def install(
     offload_active: bool = False,
 ) -> int:
     """Idempotent; returns the (candidate) count. Must run before the first compiled forward, which traces ``forward``."""
-    global _ACTQ_HANDLE, _ACTQ_DEVICES, _LINEAR_OFF
+    global _ACTQ_HANDLE, _ACTQ_DEVICES, _RQ_DEVICES, _LINEAR_OFF, _MLP_FAST_ACTQ
+    _MLP_FAST_ACTQ = (os.environ.get(MLP_FAST_ACT_QUANT_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
     if int8_fused_disabled():
         # process-global: a previous load's probe must not outlive the kill switch
         _ACTQ_HANDLE = None
         _ACTQ_DEVICES = frozenset()
+        _RQ_DEVICES = frozenset()
         _LINEAR_OFF = True
         return 0
     _LINEAR_OFF = False
+    # Before the offload / residency returns: int8_linear (fused attention processors) runs either way.
+    try:
+        ensure_intmm_module()
+    except Exception:  # noqa: BLE001 - _int_mm resolves on its own
+        pass
     if transformer is None or offload_active:
         return 0
     if resident_cuda_device(transformer) is not None:
@@ -1559,6 +1714,37 @@ def install(
     if candidates:
         run_on_first_call(transformer, "int8_fused", lambda t: _finalize(t, logger))
     return candidates
+
+
+def arm_linear(device: Any) -> bool:
+    """Arm ``int8_linear`` on ``device`` for a denoiser with no fused-MLP candidate (MOSS-Image calls it from its own
+    block forward): resolve torchao's ``safe_int_mm`` home and probe the act quant kernel. True when the probed kernel
+    serves this device; False keeps torchao's quant (``int8_linear`` still works, at the stock quant's speed)."""
+    global _ACTQ_HANDLE, _ACTQ_DEVICES, _INTMM_MODULE, _LINEAR_OFF
+    if int8_fused_disabled():
+        _LINEAR_OFF = True
+        return False
+    _LINEAR_OFF = False
+    try:
+        import torch
+
+        intmm = _resolve_intmm()
+        if intmm is None:
+            return False
+        _INTMM_MODULE = intmm
+        index = device.index if device.index is not None else torch.cuda.current_device()
+        if not _device_ok(index):
+            return False
+        actq = _act_quant_op() if _act_quant_device_ok(index) else None
+    except Exception:  # noqa: BLE001 - optimisation only
+        return False
+    with _LOCK:
+        if actq is None:
+            _ACTQ_DEVICES = _ACTQ_DEVICES - {index}
+            return False
+        _ACTQ_HANDLE = actq
+        _ACTQ_DEVICES = _ACTQ_DEVICES | {index}
+    return True
 
 
 def _swiglu_candidate(module: Any) -> bool:
@@ -1581,10 +1767,23 @@ def _swiglu_eligible(module: Any) -> bool:
         split = _split_spec(module)
         if split is None:
             return False
-        parts = tuple(_get(module, name) for name in split)
+        from .diffusion_int8_gemm import lora_split
+
+        splits = [lora_split(_get(module, name)) for name in split]
+        if any(sp is None for sp in splits):
+            return False
+        parts = tuple(sp[0] for sp in splits)
         if _split_rotation_groups(*parts) is None:
             return False
         return all(_plain_int8_weight(m.weight) for m in parts)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _has_rotated(transformer: Any) -> bool:
+    try:
+        from .diffusion_convrot import is_rotated_linear
+        return any(is_rotated_linear(m) for m in transformer.modules())
     except Exception:  # noqa: BLE001
         return False
 
@@ -1597,38 +1796,55 @@ def _has_eligible(transformer: Any) -> bool:
 
 
 def _finalize(transformer: Any, logger: Any = None) -> int:
-    global _OP_HANDLE, _ACTQ_HANDLE, _ACTQ_DEVICES, _INTMM_MODULE
+    global _OP_HANDLE, _ACTQ_HANDLE, _ACTQ_DEVICES
+    # Before every early return below: an offloaded denoiser keeps int8_linear in its attention processors.
+    intmm = ensure_intmm_module()
     dev = resident_cuda_device(transformer)
+    cards: tuple = ()
     if dev is None:
-        return 0
+        from .diffusion_int8_gemm import _split_cards
+        cards = _split_cards(transformer)
+        if not cards:
+            return 0
     # Before the probe: it compiles and launches both Triton kernels, pure latency for a bf16 / fp16 model.
     if not _has_eligible(transformer):
         return 0
-    intmm = _resolve_intmm()
     if (
         intmm is None
     ):  # an int8 GEMM home this file does not know: keep the stock path rather than fail the render
         return 0
-    _INTMM_MODULE = intmm
     import torch
 
-    if not _device_ok(dev.index if dev.index is not None else torch.cuda.current_device()):
-        return 0
+    if cards:
+        usable = {index for index in cards if _device_ok(index)}
+        if not usable:
+            return 0
+        indices = sorted(usable)
+    else:
+        if not _device_ok(dev.index if dev.index is not None else torch.cuda.current_device()):
+            return 0
+        indices = [dev.index if dev.index is not None else torch.cuda.current_device()]
     count = 0
     rearm = False
-    index = dev.index if dev.index is not None else torch.cuda.current_device()
-    actq = _act_quant_op() if _act_quant_device_ok(index) else None
+    if _has_rotated(transformer):
+        for index in indices:
+            arm_rotated(index)
+    actq_ok = {index: _act_quant_device_ok(index) for index in indices}
+    actq = _act_quant_op() if any(actq_ok.values()) else None
     with _LOCK:
         _OP_HANDLE = _op()
-        if actq is not None:
-            _ACTQ_HANDLE = actq
-            _ACTQ_DEVICES = _ACTQ_DEVICES | {index}
-        else:
-            _ACTQ_DEVICES = _ACTQ_DEVICES - {index}
+        for index, ok in actq_ok.items():
+            if ok and actq is not None:
+                _ACTQ_HANDLE = actq
+                _ACTQ_DEVICES = _ACTQ_DEVICES | {index}
+            else:
+                _ACTQ_DEVICES = _ACTQ_DEVICES - {index}
         for _name, module in transformer.named_modules():
             if _MARK in module.__dict__:
                 count += 1
                 continue
+            if cards and _module_card(module) not in usable:
+                continue  # its card failed the kernel probe (or holds no weights of it): stock path
             if _ff_eligible(module):
                 fn = _ff_forward
             elif _prepare_swiglu(module):
@@ -1636,13 +1852,13 @@ def _finalize(transformer: Any, logger: Any = None) -> int:
             elif _flux_single_eligible(module):
                 fn = _flux_single_forward
                 module._unsloth_i8_addcmul = _flux_single_class_is_arch_patched(module)
+                module.__dict__[_FLUX_STOCK_ATTR] = type(module).forward
             else:
                 continue
             bound = types.MethodType(fn, module)
             slot = _hooked_forward_slot(module)
             if slot is not None:
-                # A step cache (FBCache / MagCache) engaged before the speed layer: its hook owns the instance forward,
-                # so the swap goes under it. Overwriting the wrapper would drop the skip logic and the tail residuals.
+                # A step cache hook owns the instance forward: swap under it so its skip logic survives.
                 ref, attr = slot
                 stock_inner = _drop_compiled_inner(module)
                 module.__dict__[_MARK] = (
@@ -1666,6 +1882,103 @@ def _finalize(transformer: Any, logger: Any = None) -> int:
             count,
         )
     return count
+
+
+def _module_card(module: Any) -> Optional[int]:
+    for t in module.parameters():
+        dev = t.device
+        return dev.index if dev.type == "cuda" else None
+    return None
+
+
+_OFF_TREE_RECORDS = (
+    (_SWIGLU_ATTR, "swiglu"),
+    ("_unsloth_fused_qkv", "qkv"),
+    ("_unsloth_q21_fused_qkv", "qkv"),
+)
+
+
+def relocate_after_layer_split(transformer: Any, logger: Any = None) -> dict:
+    """After a layer split, off-tree fused Linears are rebuilt on their parts' new card or dropped
+    to the stock path, and cards failing the probe get stock forwards back; idempotent, must run
+    before the first forward."""
+    from .diffusion_zimage_fused import _fuse_linears, _share_storage
+
+    out = {"rebuilt": 0, "dropped": 0, "restored": 0}
+    global _ACTQ_DEVICES
+    cards = {}
+    with _LOCK:
+        for module in transformer.modules():
+            for attr, kind in _OFF_TREE_RECORDS:
+                rec = module.__dict__.get(attr)
+                if rec is None:
+                    continue
+                if kind == "swiglu":
+                    parts = [m for _n, m in rec[1][:2]] if len(rec[1]) == 3 else None
+                else:
+                    parts = list(rec[1:4])
+                if parts is None:
+                    continue  # the in-projection is the module's own Linear: it moved with the block
+                fused = rec[0]
+                here = parts[0].weight.device
+                if fused.weight.device == here:
+                    continue
+                rebuilt = _fuse_linears(parts)
+                if rebuilt is not None and _share_storage(rebuilt, parts):
+                    module.__dict__[attr] = (rebuilt, *rec[1:])
+                    out["rebuilt"] += 1
+                else:
+                    module.__dict__.pop(attr, None)
+                    out["dropped"] += 1
+            if _MARK in module.__dict__:
+                index = _module_card(module)
+                if index is not None:
+                    cards.setdefault(index, []).append(module)
+    rotated = _has_rotated(transformer)
+    for index, modules in cards.items():
+        if _device_ok(index):
+            if _act_quant_device_ok(index) and _ACTQ_HANDLE is not None:
+                _ACTQ_DEVICES = _ACTQ_DEVICES | {index}
+            if rotated:
+                arm_rotated(index)
+            continue
+        for module in modules:
+            _restore_module(module)
+            out["restored"] += 1
+    if logger is not None and any(out.values()):
+        logger.info(
+            "diffusion.int8_fused: layer split re-homed fused records (%d rebuilt, %d dropped, %d regions stock)",
+            out["rebuilt"],
+            out["dropped"],
+            out["restored"],
+        )
+    return out
+
+
+def drop_stranded_fused_records(transformer: Any) -> int:
+    """Drop fused records whose parts left their card after a failed split (``pipe.to("cpu")`` cannot free them).
+    Returns how many were dropped."""
+    dropped = 0
+    with _LOCK:
+        for module in transformer.modules():
+            for attr, kind in _OFF_TREE_RECORDS:
+                rec = module.__dict__.get(attr)
+                if rec is None:
+                    continue
+                if kind == "swiglu":
+                    parts = [m for _n, m in rec[1][:2]] if len(rec[1]) == 3 else None
+                else:
+                    parts = list(rec[1:4])
+                if parts is None:
+                    continue  # the in-projection is the module's own Linear: it moved with the block
+                try:
+                    stranded = any(p.weight.device != rec[0].weight.device for p in parts)
+                except Exception:  # noqa: BLE001 - an unreadable record cannot be trusted either
+                    stranded = True
+                if stranded:
+                    module.__dict__.pop(attr, None)
+                    dropped += 1
+    return dropped
 
 
 def _hooked_forward_slot(module: Any) -> Optional[tuple]:
@@ -1735,21 +2048,26 @@ def uninstall(transformer: Any = None) -> None:
     cancel_first_call(transformer, "int8_fused")
     with _LOCK:
         for module in transformer.modules():
-            prev = module.__dict__.pop(_MARK, None)
-            if prev is None:
-                continue
-            slot = _hooked_forward_slot(module)
-            if slot is not None and _is_fused_forward(getattr(*slot), module):
-                # Swapped under a hook, or a cache engaged after the swap: restore the hook's inner, keep its wrapper.
-                setattr(*slot, prev if prev is not _NO_PREV else _class_forward(module))
-            elif _is_fused_forward(module.__dict__.get("forward"), module):
-                if prev is _NO_PREV:
-                    module.__dict__.pop("forward", None)
-                else:
-                    module.forward = prev
-            _disarm_fused_inner(module, prev)
-            module.__dict__.pop("_unsloth_i8_addcmul", None)
-            module.__dict__.pop(_SWIGLU_ATTR, None)
+            _restore_module(module)
+
+
+def _restore_module(module: Any) -> None:
+    """One region's stock forward back (caller holds ``_LOCK`` or owns the module)."""
+    prev = module.__dict__.pop(_MARK, None)
+    if prev is None:
+        return
+    slot = _hooked_forward_slot(module)
+    if slot is not None and _is_fused_forward(getattr(*slot), module):
+        setattr(*slot, prev if prev is not _NO_PREV else _class_forward(module))
+    elif _is_fused_forward(module.__dict__.get("forward"), module):
+        if prev is _NO_PREV:
+            module.__dict__.pop("forward", None)
+        else:
+            module.forward = prev
+    _disarm_fused_inner(module, prev)
+    module.__dict__.pop("_unsloth_i8_addcmul", None)
+    module.__dict__.pop(_FLUX_STOCK_ATTR, None)
+    module.__dict__.pop(_SWIGLU_ATTR, None)
 
 
 def is_installed(module: Any) -> bool:
