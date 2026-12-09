@@ -169,9 +169,14 @@ _USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’]|['’](?=\w))"""
 # --oauth2-bearer takes a token.
 _CURL_USER = re.compile(
     # Only argument-free flags group before u/U ("-sSu"); "-HUser-Agent:x" is a header.
+    # -x / --proxy may embed "user:password@" without a scheme.
     r"(?is)\bcurl\b.*?\s(?:(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU]|--user|--proxy-user)"
-    r"(?:\s+|=)?[^\s:]*:|--oauth2-bearer(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
+    r"""(?:\s+|=)?(?:"[^"\n]*:|'[^'\n]*:|[^\s:]*:)"""
+    r"|(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*x|--proxy)(?:\s+|=)?['\"]?[^\s@]*:[^\s@]*@"
+    r"|--oauth2-bearer(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
 )
+# A subscript assignment names its credential in brackets: headers["X-API-Key"] = "...".
+_SUBSCRIPT_LABEL = re.compile(r"""\[\s*\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*\]\s*(?::|=(?!=))""")
 # Any HAR object naming Authorization, whatever members sit between its name and value.
 _HAR_AUTHORIZATION = re.compile(
     r'(?i)\{[^{}]*?\\?"name\\?"\s*:\s*\\?"(?:proxy-|x-)?authorization\\?"[^{}]*\}'
@@ -492,7 +497,7 @@ def _chat_query_holds_credential(query: str) -> bool:
     if _CURL_USER.search(query) or any(
         # Authorization values are judged by the header pass, which keeps a bare scheme.
         _credential_label(name) and not name.lower().endswith("authorization")
-        for name in _HAR_HEADER_NAME.findall(query)
+        for name in [*_HAR_HEADER_NAME.findall(query), *_SUBSCRIPT_LABEL.findall(query)]
     ):
         return True
     # HAR entries are compared in name-first order, so member order alone never refuses.
