@@ -329,13 +329,13 @@ export function attachThreadFastCopy(viewport: HTMLElement): () => void {
     const view = viewport.ownerDocument.defaultView;
     if (!view) return;
     const selection = view.getSelection();
-    const decision = decideThreadCopy(
-      event,
-      selection,
-      viewport,
-      engineClipboardIsMapped(view as Window & typeof globalThis),
-    );
+    // Gate first, probe second: the probe rewrites window.getSelection(), and Chromium mirrors a
+    // focused form control's own selection through it, so probing an editable-origin copy would
+    // erase that highlight before the browser serialises it. Only a fast-path candidate may touch
+    // the document; `true` keeps decideThreadCopy's ordering and is re-checked by the probe.
+    const decision = decideThreadCopy(event, selection, viewport, true);
     if (decision.kind !== "fast") return;
+    if (!engineClipboardIsMapped(view as Window & typeof globalThis)) return;
 
     let text: string;
     try {

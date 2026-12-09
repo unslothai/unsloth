@@ -6,7 +6,6 @@
 import asyncio
 import contextlib
 import threading
-from types import SimpleNamespace
 
 import routes.training as tr
 from models import TrainingStartRequest
@@ -56,10 +55,10 @@ def test_start_route_offloads_blocking_start(monkeypatch):
     monkeypatch.setattr(
         tr,
         "_reject_untrainable_model_request",
-        lambda request, *_args: SimpleNamespace(
+        lambda request, *_args: tr._ModelPreflightResult(
             model_name = request.model_name,
-            cached_model_pin = None,
             model_local_path = None,
+            cached_model_pin = None,
         ),
     )
     monkeypatch.setattr(tr, "_preflight_hf_dataset_request", lambda *_args: None)

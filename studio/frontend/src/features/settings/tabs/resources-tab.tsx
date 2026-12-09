@@ -83,7 +83,7 @@ import {
   otherVendorGpuRows,
 } from "../lib/other-vendor-gpus";
 import { MemoryShareBar } from "@/components/monitor-memory";
-import { inferenceGpuDisjoint, poolSplit } from "@/components/monitor-share";
+import { displayedInferenceCards, poolSplit } from "@/components/monitor-share";
 import { useLoadedModels } from "@/features/loaded-models/use-loaded-models";
 import {
   holdsModelsInVram,
@@ -287,9 +287,7 @@ interface GpuTorchMismatch {
   reason?: string;
   torch_version?: string | null;
   physical_count?: number;
-  /** An AMD device node this account cannot open, and the command that opens it. */
   permission_hint?: string | null;
-  /** The closed node fully explains a ROCm wheel, so the reinstall advice is wrong. */
   permission_hint_only?: boolean;
 }
 
@@ -690,10 +688,7 @@ export function ResourcesTab() {
     showShare: showUnslothShare,
     showBreakdown: showModelBreakdown,
     modelsInVram: discreteVram,
-    inferenceGpuElsewhere: inferenceGpuDisjoint(
-      systemInfo.gpu?.backend,
-      separateInferenceGpu?.backend,
-    ),
+    inferenceCards: displayedInferenceCards(systemInfo.gpu, systemInfo.inference_gpu),
     processGb: !hostUnread && processMb !== undefined ? processMb / 1024 : null,
     ramUsedGb: metrics.ramUsed,
     ramTotalGb: metrics.ramTotal,

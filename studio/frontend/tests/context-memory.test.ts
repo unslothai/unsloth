@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as React from "react";
+import * as jsxRuntime from "react/jsx-runtime";
+import { renderToStaticMarkup } from "react-dom/server";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+function memoryApi(body: object) {
+  const urls: URL[] = [];
+  const api = loadWithStubs<
+    typeof import("../src/features/settings/api/learned-memory.ts")
+  >(
+    new URL("../src/features/settings/api/learned-memory.ts", import.meta.url),
+    {
+      "@/features/auth": {
+        authFetch: async (path: string) => {
+          urls.push(new URL(path, "http://localhost"));
+          return Response.json(body);
+        },
+      },
+      "@/lib/format-fastapi-error": {},
+    },
+  );
+  return { api, urls };
+}
+
+test("reads selected facts and chat attribution independently of prompt wording", async () => {
+  const personal = {
+    scope: "personal",
+    key: "style",
+    value: 'Uses "two"\nlines.',
+  };
+  const project = { scope: "project", key: "style", value: "Rust" };
+  const omitted = {
+    scope: "project",
+    key: "sample",
+    value: "An omitted project fact",
+  };
+  const snapshot = {
+    status: "enabled",
+    omitted: 1,
+    facts: [personal, project],
+    saved_here: [omitted],
+  };
+  const { api, urls } = memoryApi({
+    ...snapshot,
+    text: "An arbitrary prompt format.",
+  });
+  assert.deepEqual(
+    await api.loadChatContextMemory("chat/A", 3000, "load error"),
+    snapshot,
+  );
+  assert.deepEqual(
+    urls.map((url) => url.pathname),
+    ["/api/chat/memory-context"],
+  );
+  assert.equal(urls[0].searchParams.get("thread_id"), "chat/A");
+  assert.equal(urls[0].searchParams.get("context_length"), "3000");
+});
+
+test("distinguishes why a chat has no memory", async () => {
+  for (const status of [
+    "settings_disabled",
+    "thread_disabled",
+    "missing_thread",
+  ]) {
+    const snapshot = { status, omitted: 0, facts: [], saved_here: [] };
+    const { api } = memoryApi(snapshot);
+    assert.deepEqual(
+      await api.loadChatContextMemory("chat", 8192, "load error"),
+      snapshot,
+    );
+  }
+});
+
+test("settings can read the original memory response", async () => {
+  const { api } = memoryApi({ text: "Legacy prompt.", omitted: 2 });
+  assert.deepEqual(await api.getMemoryContext("chat", 8192), {
+    text: "Legacy prompt.",
+    omitted: 2,
+  });
+  await assert.rejects(
+    api.loadChatContextMemory("chat", 8192, "localized error"),
+    {
+      message: "localized error",
+    },
+  );
+});
+
+test("a standalone consumer renders its own categories and memory without a chat runtime", () => {
+  const ui = { react: React, "react/jsx-runtime": jsxRuntime };
+  const { ContextSummary } = loadWithStubs<
+    typeof import("../src/components/context-summary.tsx")
+  >(new URL("../src/components/context-summary.tsx", import.meta.url), {
+    ...ui,
+    "@/i18n": {
+      useT: () => (key: string, values?: { tokens?: string }) =>
+        [key, values?.tokens].filter(Boolean).join(" "),
+    },
+    "@/lib/utils": {
+      cn: (...values: unknown[]) => values.filter(Boolean).join(" "),
+    },
+    "@/lib/copy-to-clipboard": {},
+    "lucide-react": {},
+  });
+  const { ContextMemorySection } = loadWithStubs<
+    typeof import("../src/components/context-memory-section.tsx")
+  >(new URL("../src/components/context-memory-section.tsx", import.meta.url), {
+    ...ui,
+    "@/components/ui/switch": {},
+    "@/i18n": { useT: () => (key: string) => key },
+  });
+  const panel = React.createElement(
+    ContextSummary,
+    {
+      technicalDetails: "Generation usage",
+      data: {
+        used: 1759,
+        capacity: 7024,
+        compactAt: 5268,
+        segments: [
+          {
+            key: "steps",
+            label: "Agent steps",
+            tokens: 1759,
+            color: "var(--color-sky-400)",
+          },
+        ],
+      },
+    },
+    React.createElement(ContextMemorySection, {
+      title: "Workspace memory",
+      load: async () => {
+        throw new Error("A collapsed section must not request memory.");
+      },
+    }),
+  );
+  const html = renderToStaticMarkup(panel);
+  assert.match(html, /Agent steps/);
+  assert.match(html, /25%/);
+  assert.match(html, /Workspace memory/);
+  const technical = html.match(/<details[^>]*>.*<\/details>/)?.[0];
+  assert.ok(technical);
+  assert.match(technical, /common\.technicalDetails/);
+  assert.match(technical, /<dt>Agent steps<\/dt><dd[^>]*>1,759<\/dd>/);
+  assert.match(technical, /context\.compactsAt 5,268/);
+  assert.match(technical, /Generation usage/);
+
+  const inline = renderToStaticMarkup(
+    React.createElement(ContextSummary, {
+      data: panel.props.data,
+      exactCounts: true,
+    }),
+  );
+  assert.match(inline, /aria-hidden="true">1,759<\/span>/);
+  assert.match(inline, /context\.compactsAt 5,268/);
+});

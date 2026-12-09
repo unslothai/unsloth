@@ -263,6 +263,86 @@ def test_the_page_route_never_jumps_a_waiting_video(client, backend, prompts):
     assert [row["prompt"] for row in prompts] == ["running", "waiting", "page"]
 
 
+def test_a_queued_ltx25_page_clip_with_a_start_frame_takes_the_frames_canvas(
+    client, backend, monkeypatch
+):
+    """No size given: LTX-2.5 renders a start frame on a canvas matching its aspect, so the queued clip's size and
+    batch key are that canvas (as /v1/videos computes it), not the first preset."""
+    import base64
+    import io
+    import types
+
+    from PIL import Image
+
+    from core.inference.video_families import detect_video_family
+    from core.inference.video_ltx25 import ltx25_canvas_for_aspect
+
+    running = _busy(client, backend)
+    fam = detect_video_family("Lightricks/LTX-2.5-Diffusers")
+    backend._state = types.SimpleNamespace(
+        family = fam, h3_task = None, engine = "diffusers", repo_id = "unsloth/LTX-2.3-GGUF"
+    )
+    monkeypatch.setattr(video_routes, "_refuse_page_request_for", lambda *a, **k: None)
+    buf = io.BytesIO()
+    Image.new("RGB", (900, 1600), (40, 90, 200)).save(buf, format = "PNG")
+    frame = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    tall = client.post(PAGE, json = {"prompt": "tall", "first_frame": frame})
+    sized = client.post(
+        PAGE, json = {"prompt": "sized", "first_frame": frame, "width": 768, "height": 512}
+    )
+    assert tall.status_code == 200 and sized.status_code == 200, (tall.json(), sized.json())
+    by_id = {entry.id: entry for entry in video_routes._ordered_queue()}
+    width, height = ltx25_canvas_for_aspect(900, 1600)
+    assert height > width
+    assert by_id[tall.json()["video_id"]].clip_key[1:3] == (width, height)
+    assert by_id[tall.json()["video_id"]].size == f"{width}x{height}"
+    # A size the request gives is kept.
+    assert by_id[sized.json()["video_id"]].clip_key[1:3] == (768, 512)
+
+
+def test_page_and_api_clips_admitted_on_one_resident_share_a_batch_shape(
+    client, backend, monkeypatch
+):
+    import types
+
+    from core.inference import video_batch
+    from core.inference.video_families import detect_video_family
+
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    running = _busy(client, backend)
+    fam = detect_video_family("Lightricks/LTX-2.5-Diffusers")
+    assert fam.name in video_batch.BATCH_FAMILIES
+    backend._state = types.SimpleNamespace(
+        family = fam, h3_task = None, engine = "diffusers", repo_id = "unsloth/LTX-2.3-GGUF"
+    )
+    page = client.post(PAGE, json = {"prompt": "page"})
+    assert page.status_code == 200, page.json()
+    blank = _queue(client, "blank")
+    named = _queue(client, "named", model = "unsloth/LTX-2.3-GGUF")
+    # Rebuilt at another precision: a clip admitted on it is judged on that build.
+    backend._state = types.SimpleNamespace(
+        family = fam,
+        h3_task = None,
+        engine = "diffusers",
+        repo_id = "unsloth/LTX-2.3-GGUF",
+        transformer_quant = "fp8",
+    )
+    other_build = _queue(client, "other build")
+    ordered = video_routes._ordered_queue()
+    by_id = {entry.id: entry for entry in ordered}
+    head = by_id[page.json()["video_id"]]
+    assert head.kind == "page" and head.pinned_model is not None
+    shapes = {routes_id: video_routes._batch_shape(by_id[routes_id]) for routes_id in by_id}
+    assert shapes[blank["id"]] == shapes[named["id"]] == shapes[head.id] is not None
+    assert shapes[other_build["id"]] not in (None, shapes[head.id])
+    rows = video_batch.admitted_rows(fam.name, 3, backend._state)
+    assert rows >= 2
+    mates = video_routes._batch_mates(head, ordered)
+    assert [e.id for e in mates] == [blank["id"], named["id"]][: rows - 1]
+    backend.loaded = True
+    _finish_running(client, backend, running)
+
+
 def test_a_busy_engine_queues_the_page_clip_instead_of_a_409(client, backend):
     _busy(client, backend)
     first = client.post(PAGE, json = {"prompt": "one"})

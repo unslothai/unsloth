@@ -30,7 +30,7 @@ Unsloth Studio reports on start whether the port answered from the public intern
 
 ### Before that, on a new machine
 
-Needs an NVIDIA driver of 570.26 or newer. On Linux you also need Docker and the NVIDIA Container Toolkit:
+Needs an NVIDIA driver of 550.54 (CUDA 12.4) or newer. On Linux you also need Docker and the NVIDIA Container Toolkit:
 
 ```bash
 curl -fsSL https://get.docker.com -o get-docker.sh && sh get-docker.sh
@@ -111,7 +111,7 @@ docker run --rm -e UNSLOTH_ALLOW_CPU=1 unsloth/unsloth:core python -c "import un
 
 Turing (T4, RTX 20) through Blackwell (B200, GB200, RTX 50, RTX PRO 6000) run precompiled SASS: `sm_75 sm_80 sm_86 sm_90 sm_100 sm_120` on `linux/amd64`, `sm_80 sm_90 sm_90a sm_100 sm_100a sm_120 sm_120a` on `linux/arm64`. SASS is forward-compatible within a major version, so Ada runs the `sm_86` binaries, B300 and GB300 the `sm_100` ones, and GB10 (DGX Spark) the `sm_120` ones. A source build inside the image compiles for `7.5;8.0;8.6;8.9;9.0;10.0;12.0+PTX`.
 
-Drivers: 570.26 or newer for CUDA 12.8 on every GPU, 580 or newer for B300, GB300 and GB10. On `linux/arm64` the bundled llama.cpp is a CUDA 13 build, because upstream ships no CUDA 12 one there, so training works from 570 but GGUF export and Unsloth Studio chat need 580.
+Drivers: 550.54 (CUDA 12.4) or newer on every GPU, 580 or newer for B300, GB300 and GB10. The image is built with CUDA 12.8; drivers from 550 to 569 run it through CUDA minor version compatibility, and on GPUs that do not support the image's CUDA 12.8 forward-compatibility driver (GeForce and most RTX cards) the container switches to the host driver at start and says so in its log (`UNSLOTH_CUDA_COMPAT=1` keeps the forward-compatibility driver, `0` always uses the host one). On `linux/arm64` the bundled llama.cpp is a CUDA 13 build, because upstream ships no CUDA 12 one there, so training works from 550 but GGUF export and Unsloth Studio chat need 580.
 
 Turing has no bfloat16; Unsloth falls back to float16 there. These images are CUDA only; for AMD use [`unsloth/unsloth-rocm`](https://hub.docker.com/r/unsloth/unsloth-rocm), a ROCm build of the training stack.
 

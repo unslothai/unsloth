@@ -38,6 +38,8 @@ _ENV = (
     "UNSLOTH_TP_SIZE",
     "UNSLOTH_PP_SIZE",
     "UNSLOTH_CP_SIZE",
+    "UNSLOTH_EP_SIZE",
+    "UNSLOTH_PARALLEL_AUTO_EP",
     "ACCELERATE_USE_FSDP",
     "FSDP_VERSION",
     "WORLD_SIZE",
@@ -118,8 +120,11 @@ def _stub_name_mapping(mapping = None, calls = None):
 
 @pytest.fixture
 def clean(monkeypatch):
+    # setenv first: delenv on an unset name records nothing, so a value auto writes during the test
+    # (os.environ["UNSLOTH_EP_SIZE"] = "2") would leak to the rest of the xdist worker.
     for key in _ENV:
-        monkeypatch.delenv(key, raising = False)
+        monkeypatch.setenv(key, "")
+        monkeypatch.delenv(key)
     env, auto = _modules()
     auto._STATE.update(choice = None, reason = None)
     monkeypatch.setitem(sys.modules, "unsloth.models.loader_utils", _stub_name_mapping())

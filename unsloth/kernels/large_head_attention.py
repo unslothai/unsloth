@@ -119,6 +119,15 @@ def _autotune_cache_kwargs():
 _AUTOTUNE_CACHE_KWARGS = _autotune_cache_kwargs()
 
 
+def _autotune_cache_switch(tuner):
+    # Triton >= 3.4 ORs cache_results with its global switch (TRITON_CACHE_AUTOTUNING, which vLLM
+    # sets); UNSLOTH_LH_AUTOTUNE_CACHE=0 must still keep these kernels off the disk cache.
+    if os.environ.get("UNSLOTH_LH_AUTOTUNE_CACHE", "1") == "0" and hasattr(tuner, "cache_results"):
+        tuner.cache_results = False
+    return tuner
+
+
+@_autotune_cache_switch
 @triton.autotune(configs = _fwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_fwd(
@@ -238,6 +247,7 @@ def _lh_bwd_pre(
     tl.store(DELTA + off_bh.to(tl.int64) * S + offs_m, delta, mask = row_ok)
 
 
+@_autotune_cache_switch
 @triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dq(
@@ -320,6 +330,7 @@ def _lh_bwd_dq(
     )
 
 
+@_autotune_cache_switch
 @triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dkdv(
@@ -1529,6 +1540,12 @@ def _make_router(original):
                 # Block compile scanned this mask eagerly (no padding, plain causal), so the
                 # graph needs no host sync; the masked SDPA it replaces repeats the kv heads.
                 intervals = _dense_intervals(B, S, True, query.device)
+            elif (
+                compiling and getattr(attention_mask, "_unsloth_block_intervals", None) is not None
+            ):
+                lo, hi = attention_mask._unsloth_block_intervals
+                if lo.shape == (B, S) and hi.shape == (B, S):
+                    intervals = lo, hi
             elif (
                 not compiling
                 and not capturing

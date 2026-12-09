@@ -7,6 +7,7 @@ import functools
 import inspect
 import math
 import os
+import warnings
 
 import torch
 
@@ -209,6 +210,20 @@ def _support_shift(trainer, route, hidden, ids):
     return shift.float() if shift.dtype in (torch.float16, torch.bfloat16) else shift
 
 
+@functools.lru_cache(maxsize = 4)
+def _takes_score_ids(kernel):
+    try:
+        return "score_ids" in inspect.signature(kernel).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _kernel_takes_score_ids():
+    from ._fused_rl_logprobs import _kernel
+    kernel = _kernel()
+    return kernel is not None and _takes_score_ids(kernel)
+
+
 def _student_support_logps(trainer, route, hidden, ids):
     from ._fused_rl_logprobs import _kernel
 
@@ -225,7 +240,7 @@ def _student_support_logps(trainer, route, hidden, ids):
         logit_scale_divide = divide,
         logit_softcapping = softcap,
     )
-    # A trainable 16-bit head stays per-id: its reference-row grad would cancel in 16 bits.
+    # A trainable 16-bit head skips the shift route: its reference-row grad would cancel in 16 bits.
     half_head_grad = torch.is_grad_enabled() and any(
         p is not None and p.requires_grad and p.dtype in (torch.float16, torch.bfloat16)
         for p in (head.weight, head.bias)
@@ -235,7 +250,22 @@ def _student_support_logps(trainer, route, hidden, ids):
         and not half_head_grad
         and os.environ.get("UNSLOTH_SERVER_DISTILLATION_ONE_PASS", "1") != "0"
     )
-    if not one_pass:
+    multi = (
+        K > 1
+        and half_head_grad
+        and os.environ.get("UNSLOTH_SERVER_DISTILLATION_MULTI_SCORE", "1") != "0"
+        and _kernel_takes_score_ids()
+    )
+    if multi:
+        # Kernel writes each id's logits grad in fp32 before the head GEMM.
+        rows = hidden.reshape(B * T, H).to(device)
+        flat = ids.reshape(B * T, K).to(device)
+        _, logps = _kernel()(rows, head.weight, flat[:, 0], score_ids = flat, **kwargs)
+        if not torch.compiler.is_compiling():
+            trainer.__dict__["_unsloth_server_distillation_multi_score_calls"] = (
+                trainer.__dict__.get("_unsloth_server_distillation_multi_score_calls", 0) + 1
+            )
+    elif not one_pass:
         rows = hidden.unsqueeze(2).expand(B, T, K, H).reshape(B * T * K, H)
         logps = _kernel()(rows.to(device), head.weight, ids.reshape(-1).to(device), **kwargs)
     else:
@@ -438,6 +468,22 @@ def _fused_compute_loss(self, model, inputs, route):
     return loss
 
 
+def _warn_zero_reverse_kl(trainer):
+    if (
+        getattr(trainer, "beta", None) == 1
+        and getattr(trainer, "loss_add_tail", True) is False
+        and not trainer.__dict__.get("_unsloth_zero_reverse_kl_warned", False)
+        and _trl_owns(trainer, *_TOP1_LOSS)
+    ):
+        trainer.__dict__["_unsloth_zero_reverse_kl_warned"] = True
+        warnings.warn(
+            "Unsloth: ServerDistillation with beta=1 and loss_add_tail=False trains nothing: the reverse KL "
+            "support is the sampled token alone, renormalised to probability 1 for student and teacher, so the "
+            "loss and its gradients are always 0. Set loss_add_tail=True (the default) or use beta < 1.",
+            stacklevel = 3,
+        )
+
+
 def wrap_server_distillation(trainer_cls):
     original = getattr(trainer_cls, "compute_loss", None)
     if original is None or getattr(original, "_unsloth_server_distillation", False):
@@ -457,6 +503,7 @@ def wrap_server_distillation(trainer_cls):
         return_outputs = False,
         num_items_in_batch = None,
     ):
+        _warn_zero_reverse_kl(self)
         if return_outputs:
             reason = "return_outputs needs the student logits"
             route = None

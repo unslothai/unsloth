@@ -1611,6 +1611,11 @@ def _promote_to_custom_source(model: LocalModelInfo) -> LocalModelInfo:
                 requires_variant = model.capabilities.requires_variant,
                 # Rebuilding from the format alone restored can_chat on rows the classifier had ruled out; the format is unchanged here, so carrying the old verdict through is idempotent.
                 can_chat_override = model.capabilities.can_chat,
+            ).model_copy(
+                update = {
+                    "can_train": model.capabilities.can_train,
+                    "train_block_reason": model.capabilities.train_block_reason,
+                }
             ),
         }
     )

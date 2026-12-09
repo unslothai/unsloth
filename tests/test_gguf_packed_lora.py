@@ -185,6 +185,90 @@ def test_checkpoint_recompute_keeps_its_decoded_weight_for_dx(monkeypatch, permu
         assert gp._reuse_recompute_weight() is False
 
 
+@pytest.mark.parametrize("early_stop", (True, False))
+@pytest.mark.parametrize("permuted", (False, True))
+def test_torch_checkpoint_reuses_the_recompute_decode_on_cpu(monkeypatch, permuted, early_stop):
+    # Two decodes per step instead of three, grads equal to dense.
+    import torch.utils.checkpoint as torch_checkpoint
+
+    permutation = (
+        torch.randperm(256, generator = torch.Generator().manual_seed(1)) if permuted else None
+    )
+    module, dense = _pair("Q4_K", permutation = permutation)
+    ops = gp.gguf_ops()
+    calls = {"decode": 0, "dx": 0, "linear": 0}
+    real = {name: getattr(ops, name) for name in ("dequantize", "linear_backward_input", "linear")}
+
+    def counted(name, key):
+        def call(*args, **kwargs):
+            calls[key] += 1
+            return real[name](*args, **kwargs)
+
+        return call
+
+    monkeypatch.setattr(ops, "dequantize", counted("dequantize", "decode"))
+    monkeypatch.setattr(ops, "linear_backward_input", counted("linear_backward_input", "dx"))
+    monkeypatch.setattr(ops, "linear", counted("linear", "linear"))
+
+    def run(x):
+        with torch_checkpoint.set_checkpoint_early_stop(early_stop):
+            y = torch_checkpoint.checkpoint(lambda t: module(t).sin(), x, use_reentrant = False)
+        assert gp._IN_TORCH_CHECKPOINT[0] is False
+        y.backward(torch.ones_like(y))
+        return x.grad
+
+    grads = {}
+    for reuse in (True, False):
+        monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", reuse)
+        for key in calls:
+            calls[key] = 0
+        x = torch.randn(3, 256, generator = torch.Generator().manual_seed(2)).requires_grad_(True)
+        grads[reuse] = run(x)
+        assert gp._TORCH_CHECKPOINT_DEPTH[0] == 0
+        assert sum(calls.values()) == (2 if reuse else 3), calls
+    assert torch.equal(grads[True], grads[False])
+    x = torch.randn(3, 256, generator = torch.Generator().manual_seed(2)).requires_grad_(True)
+    dense(x).sin().backward(torch.ones(3, 64))
+    assert torch.equal(grads[True], x.grad)
+
+    monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", True)
+    saved = []
+    x = torch.randn(3, 256).requires_grad_(True)
+    with torch.autograd.graph.saved_tensors_hooks(lambda t: saved.append(t) or t, lambda t: t):
+        y = module(x)
+    assert not any(t.is_floating_point() and tuple(t.shape) == (64, 256) for t in saved)
+    for key in calls:
+        calls[key] = 0
+    y.backward(torch.ones_like(y))
+    assert sum(calls.values()) == 1
+
+
+def test_torch_checkpoint_reuse_is_cpu_only(monkeypatch):
+    import types
+
+    import torch.utils.checkpoint as torch_checkpoint
+
+    module, _ = _pair("Q4_K")
+    assert gp._mirror_torch_checkpoint()
+    monkeypatch.setattr(gp, "_RECOMPUTE_REUSE", True)
+    seen = {}
+
+    def body(t):
+        seen["cpu"] = gp._reuse_torch_checkpoint_weight(t)
+        seen["cuda"] = gp._reuse_torch_checkpoint_weight(
+            types.SimpleNamespace(device = torch.device("cuda"))
+        )
+        seen["meta"] = gp._reuse_torch_checkpoint_weight(
+            types.SimpleNamespace(device = torch.device("meta"))
+        )
+        return module(t)
+
+    x = torch.randn(2, 256, requires_grad = True)
+    torch_checkpoint.checkpoint(body, x, use_reentrant = False).sum().backward()
+    assert seen == {"cpu": True, "cuda": False, "meta": False}
+    assert gp._reuse_torch_checkpoint_weight(x) is False  # outside the checkpoint
+
+
 def test_kernel_shim_default_follows_the_zoo(monkeypatch):
     import sys
     import types
@@ -508,7 +592,13 @@ def test_packed_llama_gguf_matches_transformers_dense_load(tmp_path):
         )
     census = packed._unsloth_gguf_packed_census
     assert census["packed_linear"] == 7 * _LAYERS
-    assert set(census["dequantized"]) == {"model.embed_tokens", "lm_head"}
+    from unsloth.models.gguf_packed_head import packed_output_head_enabled
+
+    if packed_output_head_enabled():
+        assert set(census["dequantized"]) == {"model.embed_tokens"}
+        assert census["packed_head"] == "lm_head"
+    else:
+        assert set(census["dequantized"]) == {"model.embed_tokens", "lm_head"}
     assert getattr(packed, "hf_quantizer", None) is None
     reference = dense.state_dict()
     for name, module in packed.named_modules():
@@ -1309,3 +1399,76 @@ def test_gguf_only_folder_config_comes_from_the_gguf(tmp_path, packed):
     # After the load, the folder is a plain path again: the GGUF scope must not leak.
     with pytest.raises(Exception):
         AutoConfig.from_pretrained(str(tmp_path))
+
+
+def _gguf_header(
+    path,
+    arch,
+    array_first = False,
+):
+    import struct
+
+    def text(value):
+        data = value.encode()
+        return struct.pack("<Q", len(data)) + data
+
+    kvs = []
+    if array_first:  # an array before the architecture: the reader gives up
+        kvs.append(text("tokenizer.ggml.tokens") + struct.pack("<IIQ", 9, 8, 1) + text("a"))
+    kvs.append(text("general.architecture") + struct.pack("<I", 8) + text(arch))
+    kvs.append(text("general.alignment") + struct.pack("<II", 4, 32))
+    path.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, len(kvs)) + b"".join(kvs))
+
+
+@pytest.mark.parametrize("arch", ["inkling2", "inkling2_loop"])
+def test_packed_gate_names_the_inkling2_minimum_on_old_transformers(monkeypatch, tmp_path, arch):
+    # Below the packed minimum an Inkling 2 GGUF needs 5.24.0, not the generic packed 5.18.0.
+    monkeypatch.setattr(gp, "gguf_packed_supported", lambda: "too old")
+    _gguf_header(tmp_path / "m.gguf", arch)
+    kwargs = {"gguf_packed": True, "gguf_file": "m.gguf"}
+    with pytest.raises(ImportError, match = r'"transformers>=5\.24\.0"') as info:
+        gp.check_gguf_packed_request(dict(kwargs), model_name = str(tmp_path))
+    assert info.value._unsloth_transformers_minimum
+
+
+@pytest.mark.parametrize("arch, array_first", [("llama", False), ("inkling2", True)])
+def test_packed_gate_keeps_the_generic_minimum(monkeypatch, tmp_path, arch, array_first):
+    monkeypatch.setattr(gp, "gguf_packed_supported", lambda: "too old")
+    _gguf_header(tmp_path / "m.gguf", arch, array_first)
+    with pytest.raises(RuntimeError, match = "needs transformers >= "):
+        gp.check_gguf_packed_request(
+            {"gguf_packed": True, "gguf_file": "m.gguf"}, model_name = str(tmp_path)
+        )
+    with pytest.raises(
+        RuntimeError, match = "needs transformers >= "
+    ):  # no model name: unread, generic
+        gp.check_gguf_packed_request({"gguf_packed": True, "gguf_file": "m.gguf"})
+
+
+def test_header_probe_stays_local_when_asked(monkeypatch):
+    import huggingface_hub
+
+    monkeypatch.setattr(gp, "gguf_packed_supported", lambda: "too old")
+
+    calls = []
+    monkeypatch.setattr(huggingface_hub, "HfFileSystem", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match = "needs transformers >= "):
+        gp.check_gguf_packed_request(
+            {"gguf_packed": True, "gguf_file": "m.gguf", "local_files_only": True},
+            model_name = "org/not-cached",
+        )
+    assert calls == []
+
+
+def test_header_reader_matches_the_gguf_writer(tmp_path):
+    gguf = pytest.importorskip("gguf")
+    path = tmp_path / "w.gguf"
+    writer = gguf.GGUFWriter(str(path), "inkling2_loop")
+    writer.add_block_count(1)
+    writer.add_token_list(["a", "b"])
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.close()
+    with open(path, "rb") as file:
+        assert gp._read_gguf_arch(file) == "inkling2_loop"

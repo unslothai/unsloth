@@ -3,6 +3,10 @@
 
 import { SAVED_SAMPLING_KEYS } from "../lib/sampling-memory";
 import { authFetch } from "@/features/auth";
+import {
+  type InferenceEngineId,
+  isManagedEngineId,
+} from "../../../lib/managed-engine.ts";
 import { getFullAccessAllowed } from "@/features/auth/login-client";
 import { AUTH_SESSION_CLEARED_EVENT, AUTH_SESSION_STORED_EVENT } from "@/features/auth/session-events";
 import {
@@ -29,6 +33,8 @@ import {
 import { isNpuModelId } from "@/features/npu/api";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import { persistReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
+import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
 import {
   loadedContextFields,
   type MlxKvQuant,
@@ -1192,6 +1198,16 @@ function pinOwnsLiveReasoningEffort(state: ChatRuntimeStore): boolean {
       state.params.checkpoint,
       state.reasoningEffortLevels,
     ) !== null
+  );
+}
+
+let globalReasoningEffortSaved = false;
+
+export function reasoningEffortSaved(): boolean {
+  return (
+    globalReasoningEffortSaved ||
+    activeThreadScopedSettings?.reasoningEffort !== undefined ||
+    isHeldThreadScopedField("reasoningEffort")
   );
 }
 
@@ -2790,7 +2806,7 @@ export function requestedGpuIdsFromResponse(resp: {
 }
 
 export function loadedGpuMemoryFields(resp: {
-  engine?: "auto" | "vllm" | "sglang";
+  engine?: InferenceEngineId;
   is_gguf?: boolean;
   is_diffusion?: boolean;
   gpu_memory_mode?: "auto" | "manual";
@@ -2806,7 +2822,7 @@ export function loadedGpuMemoryFields(resp: {
 }) {
   // Non-GGUF responses still say gpu_memory_mode "auto"; gate on is_gguf to keep the preference.
   if (!resp.is_gguf) {
-    const managed = resp.engine === "vllm" || resp.engine === "sglang";
+    const managed = isManagedEngineId(resp.engine);
     const gpuIds = managed
       ? (requestedGpuIdsFromResponse(resp) ?? resp.gpu_ids ?? [0])
       : null;
@@ -2934,6 +2950,12 @@ type ToolStatusEntry = {
 
 export type LoadedModelSummary = { id: string; quant?: string | null; checkpoint?: string };
 
+export type FailedModelLoad = {
+  id: string;
+  displayName?: string;
+  meta: ModelSelectorChangeMeta;
+};
+
 type ChatRuntimeStore = {
   settingsHydrated: boolean;
   threadScopedSettingsPending: boolean;
@@ -2959,6 +2981,8 @@ type ChatRuntimeStore = {
   modelsError: string | null;
   // Set only when a LOAD fails, so attach gates can tell it from "no model picked".
   lastModelLoadError: string | null;
+  // Last local load that failed, so Run settings can edit its settings with nothing loaded.
+  failedModelLoad: FailedModelLoad | null;
   activeGgufVariant: string | null;
   /** Resident per status, not the picker; undefined until first read to avoid a flash. */
   residentCheckpoint: string | null | undefined;
@@ -2967,7 +2991,7 @@ type ChatRuntimeStore = {
   loadedContextLength: number | null;
   maxContextLength: number | null;
   nativeContextLength: number | null;
-  loadedEngine: "auto" | "vllm" | "sglang";
+  loadedEngine: InferenceEngineId;
   loadedEnginePrecision: NonNullable<InferenceParams["enginePrecision"]>;
   loadedEngineParallelism: NonNullable<InferenceParams["engineParallelism"]>;
   loadedEngineLaunch: EngineLaunchFields;
@@ -2993,6 +3017,7 @@ type ChatRuntimeStore = {
   reasoningEffort: ReasoningEffort;
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningEffortDefault: ReasoningEffort | null;
   supportsPreserveThinking: boolean;
   preserveThinking: boolean;
   supportsTools: boolean;
@@ -3073,6 +3098,7 @@ type ChatRuntimeStore = {
       /** The tool the approval is for: only a card naming that tool may ask or answer. */
       toolName?: string;
       sandboxPaths?: SandboxPaths;
+      rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
   webFetchToolsEnabled: boolean;
@@ -3118,6 +3144,7 @@ type ChatRuntimeStore = {
   mlxExpertOffloadReason: string | null;
   loadedMlxOffloadDiskBytes: number | null;
   loadedKvCacheDtype: string | null;
+  loadedEffectiveKvCacheDtype: string | null;
   speculativeType: string | null;
   loadedSpeculativeType: string | null;
   specFallbackReason: string | null;
@@ -3210,6 +3237,7 @@ type ChatRuntimeStore = {
   pendingImageEditReference: PendingImageEditReference | null;
   contextUsage: ContextUsageSnapshot | null;
   contextUsageByThreadId: Record<string, ContextUsageSnapshot>;
+  externalContextWindows: Record<string, { window: number; displayOnly: boolean }>;
   modelLoading: boolean;
   loadingModelPick: (LoadingModelPick & { selectionSuperseded: boolean }) | null;
   activeLoadId: string | null;
@@ -3265,6 +3293,7 @@ type ChatRuntimeStore = {
   setHfToken: (token: string) => void;
   setModelsError: (error: string | null) => void;
   setLastModelLoadError: (error: string | null) => void;
+  setFailedModelLoad: (failed: FailedModelLoad | null) => void;
   setCheckpoint: (
     modelId: string,
     ggufVariant?: string | null,
@@ -3418,6 +3447,7 @@ type ChatRuntimeStore = {
     threadId: string,
     usage: ContextUsageSnapshot | null,
   ) => void;
+  setExternalContextWindow: (checkpoint: string, window: number | null, displayOnly: boolean) => void;
 };
 
 type PersistedChatSettings = Awaited<
@@ -4311,6 +4341,7 @@ function getHydratedSettingsState(
         value !== undefined &&
         scalarSettingMutationVersions[key] === versions.scalarSettings[key]
       ) {
+        if (key === "reasoningEffort") globalReasoningEffortSaved = true;
         hydratedDefaultsByHeldField.set(key, value);
       }
       continue;
@@ -4326,6 +4357,7 @@ function getHydratedSettingsState(
         nextState.deepResearchEnabled = false;
         continue;
       }
+      if (key === "reasoningEffort") globalReasoningEffortSaved = true;
       (nextState as Record<ScalarSettingKey, unknown>)[key] = value;
     }
   }
@@ -4441,6 +4473,7 @@ function setScalarSettingVersion<K extends ScalarSettingKey>(
         reasoningEffort: value as ReasoningEffort,
       };
     }
+    if (key === "reasoningEffort") globalReasoningEffortSaved = true;
     scalarSettingMutationVersions[key] += 1;
     saveSettingsPatch({ [key]: value });
   };
@@ -4989,6 +5022,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   hfToken: useHfTokenStore.getState().token,
   modelsError: null,
   lastModelLoadError: null,
+  failedModelLoad: null,
   activeGgufVariant: null,
   residentCheckpoint: undefined,
   loadedModels: [],
@@ -5017,6 +5051,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   reasoningEffort: "medium",
   supportsReasoningOff: false,
   reasoningEffortLevels: ["low", "medium", "high"],
+  reasoningEffortDefault: null,
   lastOpenRouterChosenModel: null,
   supportsPreserveThinking: false,
   preserveThinking: false,
@@ -5086,7 +5121,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   autoCompactEnabled: DEFAULT_AUTO_COMPACT_ENABLED,
   keepRunningWhenTabClosed: DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED,
   maxToolCallsPerMessage: DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE,
-  toolCallTimeout: 5,
+  toolCallTimeout: 10,
   kvCacheDtype: null,
   mlxKvQuant: null,
   loadedMlxKvQuantRequested: null,
@@ -5114,6 +5149,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   mlxExpertOffloadReason: null,
   loadedMlxOffloadDiskBytes: null,
   loadedKvCacheDtype: null,
+  loadedEffectiveKvCacheDtype: null,
   speculativeType: readPersistedSpeculativeType(),
   loadedSpeculativeType: null,
   specFallbackReason: null,
@@ -5192,6 +5228,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   pendingImageEditReference: null,
   contextUsage: null,
   contextUsageByThreadId: {},
+  externalContextWindows: {},
   modelLoading: false,
   loadingModelPick: null,
   activeLoadId: null,
@@ -5731,6 +5768,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setHfToken: (hfToken) => useHfTokenStore.getState().setToken(hfToken),
   setModelsError: (modelsError) => set({ modelsError }),
   setLastModelLoadError: (lastModelLoadError) => set({ lastModelLoadError }),
+  setFailedModelLoad: (failedModelLoad) => set({ failedModelLoad }),
   setCheckpoint: (modelId, ggufVariant, options) => {
     modelId = withoutNamedQuant(modelId, ggufVariant);
     let scheduleQwenMigration = false;
@@ -5829,6 +5867,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         : nextParams;
       return {
         params: restoredParams,
+        failedModelLoad: null,
         loadingModelPick:
           checkpointChanged && state.loadingModelPick
             ? { ...state.loadingModelPick, selectionSuperseded: true }
@@ -6142,6 +6181,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       reasoningEffort: restoredEffort ?? state.reasoningEffort,
       supportsReasoningOff: false,
       reasoningEffortLevels: ["low", "medium", "high"],
+      reasoningEffortDefault: null,
       supportsPreserveThinking: false,
       supportsTools: false,
       supportsBuiltinWebSearch: false,
@@ -6181,6 +6221,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       mlxExpertOffloadReason: null,
       loadedMlxOffloadDiskBytes: null,
       loadedKvCacheDtype: null,
+      loadedEffectiveKvCacheDtype: null,
       speculativeType: readPersistedSpeculativeType(),
       loadedSpeculativeType: null,
       specFallbackReason: null,
@@ -7283,6 +7324,23 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         delete next[state.activeThreadId];
       }
       return { contextUsage: stamped, contextUsageByThreadId: next };
+    }),
+  setExternalContextWindow: (checkpoint, window, displayOnly) =>
+    set((state) => {
+      const known = state.externalContextWindows[checkpoint];
+      if (window === null) {
+        if (!known) return state;
+        const { [checkpoint]: _cleared, ...rest } = state.externalContextWindows;
+        return { externalContextWindows: rest };
+      }
+      return known?.window === window && known.displayOnly === displayOnly
+        ? state
+        : {
+            externalContextWindows: {
+              ...state.externalContextWindows,
+              [checkpoint]: { window, displayOnly },
+            },
+          };
     }),
   setThreadContextUsage: (threadId, usage) =>
     set((state) => {

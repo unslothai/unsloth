@@ -195,6 +195,7 @@ export function useIntentAwareAutoScroll(): {
       };
       let lastDistanceFromBottom = distanceFromBottom();
       let lastScrollHeight = el.scrollHeight;
+      let lastStabilizerPx = 0;
 
       const atBottomStrict = (): boolean =>
         distanceFromBottom() <= AT_BOTTOM_THRESHOLD_PX;
@@ -427,6 +428,7 @@ export function useIntentAwareAutoScroll(): {
         lastScrollTop = el.scrollTop;
         lastDistanceFromBottom = distanceFromBottom();
         lastScrollHeight = el.scrollHeight;
+        lastStabilizerPx = stabilizerPx;
       };
 
       const onWheel = (e: WheelEvent) => {
@@ -517,9 +519,12 @@ export function useIntentAwareAutoScroll(): {
             performance.now() - scrollKeyAt < SCROLL_KEY_WINDOW_MS;
           // Leaving a pinned bottom in the same event the content changed, with no key or pointer
           // behind it, is a clamp (something below shrank as a new row landed), not the user.
+          // The stabilizer refills a shrink after it clamps, so its padding moving is a change too.
           const clamped =
             lastDistanceFromBottom <= AT_BOTTOM_THRESHOLD_PX &&
-            (scrollHeight !== lastScrollHeight || rowsToggledSinceScroll) &&
+            (scrollHeight !== lastScrollHeight ||
+              stabilizerPx !== lastStabilizerPx ||
+              rowsToggledSinceScroll) &&
             !keyed &&
             !pointerHeld;
           if (
@@ -542,6 +547,7 @@ export function useIntentAwareAutoScroll(): {
         lastClientHeight = clientHeight;
         lastDistanceFromBottom = distanceNow;
         lastScrollHeight = scrollHeight;
+        lastStabilizerPx = stabilizerPx;
         requestTick();
       };
 

@@ -22,7 +22,7 @@ def helpers():
     wanted = {"_cast_state_dict_16bit"}
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
     assert {n.name for n in nodes} == wanted
-    namespace = {"re": re, "torch": torch}
+    namespace = {"re": re, "torch": torch, "is_inkling2_config": lambda config: False}
     exec(compile(ast.Module(body = nodes, type_ignores = []), "<save>", "exec"), namespace)
     return namespace
 

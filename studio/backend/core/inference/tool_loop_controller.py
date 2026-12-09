@@ -631,6 +631,35 @@ def _declared_properties(tool_name: str, tool_schemas) -> Any:
     return None
 
 
+_EMPTY_OBJECT_BLOCKERS = (
+    "$ref",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "required",
+    "minProperties",
+)
+
+
+def _accepts_empty_object(tool_name: str, tool_schemas) -> bool:
+    """Only when `{}` is valid by the schema's own keys; a $ref or combinator could still demand one."""
+    for tool in tool_schemas or []:
+        function = tool.get("function") if isinstance(tool, Mapping) else None
+        if not isinstance(function, Mapping) or function.get("name") != tool_name:
+            continue
+        parameters = function.get("parameters")
+        if parameters is None:
+            return True
+        return (
+            isinstance(parameters, Mapping)
+            and parameters.get("type", "object") == "object"
+            and not any(parameters.get(key) for key in _EMPTY_OBJECT_BLOCKERS)
+        )
+    return False
+
+
 def _mcp_tool_specs(tool_names: Collection[str]) -> dict[str, Any]:
     """Neutralized specs of cached MCP tools by name; one catalog build serves every name."""
     try:
@@ -1455,6 +1484,28 @@ class ToolLoopController:
             return _canonical_tool_name(name, self._allowed_tool_names) or name
         return name
 
+    def fill_empty_arguments(self, tool_calls: list) -> None:
+        """Blank arguments become `{}` when the tool accepts an empty object (#21976)."""
+        for call in tool_calls:
+            function = call.get("function") if isinstance(call, Mapping) else None
+            if not isinstance(function, dict):
+                continue
+            arguments = function.get("arguments")
+            if isinstance(arguments, str) and not arguments.strip():
+                name = self.resolved_tool_name(function.get("name"))
+                if _accepts_empty_object(name, self._call_schemas(name)[0]):
+                    function["arguments"] = "{}"
+
+    def _call_schemas(self, tool_name: str) -> tuple[list, Any]:
+        extra_schema = None
+        if (
+            self._mcp_search
+            and tool_name.startswith(MCP_TOOL_PREFIX)
+            and tool_name not in {_tool_name_from_schema(tool) for tool in self._tools}
+        ):
+            extra_schema = _mcp_tool_spec(tool_name)
+        return self._tools + ([extra_schema] if extra_schema is not None else []), extra_schema
+
     def prepare_call(
         self,
         tool_call: Mapping[str, Any],
@@ -1479,20 +1530,14 @@ class ToolLoopController:
             ):
                 tool_name, name_healed = "web_search", True
         # Deferred schemas must not shift the cached prompt prefix.
-        extra_schema = None
-        if (
-            self._mcp_search
-            and tool_name.startswith(MCP_TOOL_PREFIX)
-            and tool_name not in {_tool_name_from_schema(tool) for tool in self._tools}
-        ):
-            extra_schema = _mcp_tool_spec(tool_name)
-            if extra_schema is not None:
-                self._allowed_tool_names.add(tool_name)
+        tool_schemas, extra_schema = self._call_schemas(tool_name)
+        if extra_schema is not None:
+            self._allowed_tool_names.add(tool_name)
         coerced = coerce_tool_arguments(
             function.get("arguments", {}),
             heal = self._auto_heal_tool_calls,
             tool_name = tool_name,
-            tool_schemas = self._tools + ([extra_schema] if extra_schema is not None else []),
+            tool_schemas = tool_schemas,
         )
         arguments = coerced.arguments
         if tool_name == "web_search" and UNPARSED_ARGUMENTS_KEY not in arguments:

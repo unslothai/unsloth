@@ -239,6 +239,17 @@ def test_stream_combines_tool_argument_fragments_and_preserves_usage():
     assert events[-1]["usageMetadata"]["cachedContentTokenCount"] == 8
 
 
+def test_stream_keeps_connection_refusal_text():
+    lines = [
+        b'data: {"choices":[{"delta":{"role":"assistant","refusal":null}}]}',
+        b'data: {"choices":[{"delta":{"refusal":"I cannot "}}]}',
+        b'data: {"choices":[{"delta":{"refusal":"help."},"finish_reason":"stop"}]}',
+        b"data: [DONE]",
+    ]
+    parts = [p for e in _gemini_stream(lines) for p in e["candidates"][0]["content"]["parts"]]
+    assert "".join(p.get("text", "") for p in parts) == "I cannot help."
+
+
 def test_interrupted_stream_is_an_error():
     with pytest.raises(ValueError, match = "before inference finished"):
         list(_gemini_stream([b'data: {"choices":[{"delta":{"content":"partial"}}]}']))

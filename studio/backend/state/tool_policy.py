@@ -17,6 +17,9 @@ _tool_policy_default: Optional[bool] = None
 _force_disabled: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tool_policy_force_disabled", default = False
 )
+_direct_local: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tool_policy_direct_local", default = False
+)
 
 
 def require_tool_access(
@@ -226,8 +229,25 @@ def account_tool_stream(stream):
     return scoped
 
 
-def get_tool_policy() -> Optional[bool]:
+def _tunnel_blocks_tools() -> bool:
+    from utils.host_policy import tunnel_connector_active
+
+    if _direct_local.get() or not tunnel_connector_active():
+        return False
+    from utils.remote_access_settings import remote_access_allows_tools
+
+    return not remote_access_allows_tools()
+
+
+def get_cli_tool_policy() -> Optional[bool]:
+    """The operator's --enable-tools / --disable-tools alone, without the tunnel's tool-call block."""
     if _force_disabled.get():
+        return False
+    return _tool_policy
+
+
+def get_tool_policy() -> Optional[bool]:
+    if _force_disabled.get() or _tunnel_blocks_tools():
         return False
     return _tool_policy
 
@@ -257,6 +277,24 @@ def tools_force_disabled() -> Iterator[None]:
         yield
     finally:
         _force_disabled.reset(token)
+
+
+class DirectLocalToolsMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        from starlette.requests import HTTPConnection
+        from utils.client_ip import is_direct_local_request
+
+        token = _direct_local.set(is_direct_local_request(HTTPConnection(scope)))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _direct_local.reset(token)
 
 
 def set_tool_policy(value: Optional[bool]) -> None:

@@ -1892,7 +1892,7 @@ def test_gguf_variants_mmproj_does_not_mark_quant_downloaded(monkeypatch, tmp_pa
     monkeypatch.setattr(
         GV,
         "_local_main_gguf_blobs_by_quant",
-        lambda _repo_id, repo_cache_dir = None: {},
+        lambda _repo_id, repo_cache_dir = None, hf_token = None: {},
     )
 
     snap = tmp_path / "models--org--repo" / "snapshots" / "rev"
@@ -2305,7 +2305,7 @@ def test_gguf_variants_ignore_big_endian_siblings(monkeypatch, tmp_path):
     monkeypatch.setattr(
         GV,
         "_local_main_gguf_blobs_by_quant",
-        lambda _repo_id, repo_cache_dir = None: {},
+        lambda _repo_id, repo_cache_dir = None, hf_token = None: {},
     )
 
     snap = tmp_path / "models--org--repo" / "snapshots" / "rev"
@@ -2337,7 +2337,7 @@ def test_gguf_variants_cached_big_endian_does_not_satisfy_variant(monkeypatch, t
     monkeypatch.setattr(
         GV,
         "_local_main_gguf_blobs_by_quant",
-        lambda _repo_id, repo_cache_dir = None: {},
+        lambda _repo_id, repo_cache_dir = None, hf_token = None: {},
     )
 
     snap = tmp_path / "models--org--repo" / "snapshots" / "rev"
@@ -3368,11 +3368,35 @@ def test_pipeline_class_guard_fires_before_any_download():
     assert "0.39.0" in krea and "3.10" in krea
 
 
+def _skip_below_the_pinned_diffusers():
+    try:
+        import diffusers
+    except ImportError:
+        return
+    from packaging.requirements import Requirement
+    from packaging.version import Version
+
+    pin_file = Path(__file__).resolve().parents[1] / "requirements" / "diffusers-pin.txt"
+    for line in pin_file.read_text(encoding = "utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        req = Requirement(line)
+        if req.marker is not None and not req.marker.evaluate():
+            continue
+        pinned = min(Version(spec.version) for spec in req.specifier)
+        installed = Version(diffusers.__version__)
+        if installed.release < pinned.release:
+            pytest.skip(f"diffusers {installed} is older than the pinned {pinned}")
+        return
+
+
 def test_pipeline_class_guard_passes_every_shipped_family():
     # Separate test so it can skip on CI images without diffusers.
     import pytest
 
     pytest.importorskip("diffusers")
+    _skip_below_the_pinned_diffusers()
 
     from core.inference.diffusion_families import _FAMILIES, assert_pipeline_class_available
 
@@ -3565,6 +3589,8 @@ def test_every_shipped_video_family_resolves_on_this_diffusers():
     # Drift guard: the video picker hides a family whose pipeline class the installed diffusers lacks, so a stale class name here would hide a working model.
     from core.inference.diffusion_families import family_pipeline_available
     from core.inference.video_families import _FAMILIES as _VIDEO_FAMILIES
+
+    _skip_below_the_pinned_diffusers()
     for fam in _VIDEO_FAMILIES:
         assert family_pipeline_available(
             fam
