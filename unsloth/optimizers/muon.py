@@ -577,13 +577,19 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
 # half-Gram card table): every product runs on m x m symmetric matrices through the half-Gram kernel, so a 5-step
 # 2048 x 6144 stack drops from ~25 m^3 to ~19 m^3 multiply-adds. float16 inside, restarted every
 # _GRAM_GPU_BLOCK steps (3-step blocks: ~16 m^3, but low-rank inputs lost up to ~5% accuracy to the a^3 gain on
-# float16 roundoff). UNSLOTH_MUON_GRAM_NS=0 keeps the direct half-Gram iteration.
+# float16 roundoff). Off by default; UNSLOTH_MUON_GRAM_NS=1 turns it on.
 _GRAM_GPU_ENV = "UNSLOTH_MUON_GRAM_NS"
 _GRAM_GPU_MIN_ASPECT = 1.5
 _GRAM_GPU_BLOCK = 2
 _GRAM_GPU_CALLS = {"triton": 0}
 # Iteration counts the float16 Gram recurrence was validated for; more steps grow directions float16 cannot hold.
 _GRAM_GPU_MAX_STEPS = 5
+
+
+def _gram_gpu_enabled():
+    """Opt-in (UNSLOTH_MUON_GRAM_NS=1): float16 inside, so gradients with rows many orders of magnitude below the
+    largest, or a step running out of memory after its first block, fare worse than on the default direct path."""
+    return os.environ.get(_GRAM_GPU_ENV, "0").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _gram_gpu_blocks(ns_steps):
@@ -618,7 +624,7 @@ def _use_gram_gpu(
     # A full float16 accumulation setting would reach the float16 Q @ Y of a bfloat16 step.
     if getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False):
         return False
-    if os.environ.get(_GRAM_GPU_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
+    if not _gram_gpu_enabled():
         return False
     if not _gram_gpu_coefficients_ok(ns_coefficients):
         return False
@@ -632,7 +638,7 @@ def _gram_gpu_planned_rows(device):
     """Smallest short side the memory planners price as Gram-space on this device, or None when it cannot run there
     (switched off, not CUDA, ROCm, a card off the half-Gram table)."""
     off = ("0", "false", "no", "off")
-    if os.environ.get(_GRAM_GPU_ENV, "1").strip().lower() in off:
+    if not _gram_gpu_enabled():
         return None
     mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
     if mode in off or device.type != "cuda" or torch.version.hip is not None:

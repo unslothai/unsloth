@@ -108,6 +108,10 @@ def test_dispatch(monkeypatch):
     _cuda_like(monkeypatch, M)
     wide = torch.empty(1, 2048, 6144, dtype = torch.bfloat16)
     with torch.no_grad():
+        assert not M._use_gram_gpu(
+            wide, torch.bfloat16, 5
+        )  # opt-in: off unless UNSLOTH_MUON_GRAM_NS=1
+        monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
         assert M._use_gram_gpu(wide, torch.bfloat16, 5)
         assert M._use_gram_gpu(torch.empty(2048, 3072, dtype = torch.bfloat16), torch.bfloat16, 5)
         # Square-ish: no FLOP saving over the direct half-Gram.
@@ -138,7 +142,7 @@ def test_dispatch(monkeypatch):
 def _on_cpu(monkeypatch, M, kernel, gram):
     _cuda_like(monkeypatch, M)
     monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.setattr(M, "_half_gram_kernel", lambda: kernel)
     monkeypatch.setattr(M, "_HALF_GRAM_BROKEN", [])
     monkeypatch.setattr(kernel, "sym_gram", gram)
@@ -370,14 +374,17 @@ def test_owner_round_planner_prices_the_direct_path_where_the_gram_space_cannot_
         M._ns_stack_bytes(10, 2048, 3072, 2, 2, 4096)[0] == direct
     )  # short side below the card's rows
     _cuda_like(monkeypatch, M)
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) == 2048  # L4 row
     assert M._gram_gpu_planned_rows(torch.device("cpu")) is None
-    for env in ("UNSLOTH_MUON_GRAM_NS", "UNSLOTH_MUON_HALF_GRAM"):
+    for env, on in (("UNSLOTH_MUON_GRAM_NS", "1"), ("UNSLOTH_MUON_HALF_GRAM", "1")):
         monkeypatch.setenv(env, "0")
         assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) is None
-        monkeypatch.delenv(env)
+        monkeypatch.setenv(env, on)
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")  # opt-in: unset prices the direct path
+    assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) is None
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
     assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) == 0
 
@@ -468,7 +475,7 @@ def test_out_of_memory_after_the_first_block_propagates(monkeypatch):
 def test_more_steps_than_validated_take_the_direct_path(monkeypatch):
     M = _load()
     _cuda_like(monkeypatch, M)
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     wide = torch.empty(1, 2048, 6144, dtype = torch.bfloat16)
     assert M._use_gram_gpu(wide, torch.bfloat16, 5, CO)
@@ -523,7 +530,7 @@ def test_small_cross_terms_keep_the_weak_rows_sign(monkeypatch):
 def test_full_float16_accumulation_takes_the_direct_path(monkeypatch):
     M = _load()
     _cuda_like(monkeypatch, M)
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS", raising = False)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
     wide = torch.empty(1, 2048, 6144, dtype = torch.bfloat16)
     assert M._use_gram_gpu(wide, torch.bfloat16, 5, CO)
