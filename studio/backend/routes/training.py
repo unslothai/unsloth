@@ -273,6 +273,26 @@ def _refuse_preference_objective_on_vision_model(
         )
 
 
+def _refuse_rl_on_text_diffusion_model(
+    objective: str, model_preflight: _ModelPreflightResult, hf_token: Optional[str]
+) -> None:
+    """Text-diffusion LMs train only with their own denoising objective; refuse RL before the load."""
+    if objective == "sft":
+        return
+    from utils.models.diffusion_lm import diffusion_lm_profile_for_model
+
+    # Never raises; an unreadable config falls through to the trainer's check after the load.
+    if diffusion_lm_profile_for_model(
+        model_preflight.model_local_path or model_preflight.model_name,
+        hf_token = hf_token or None,
+        local_files_only = bool(model_preflight.model_local_path),
+    ):
+        raise HTTPException(
+            status_code = 400,
+            detail = f"{objective.upper()} is not available for text-diffusion models; use SFT.",
+        )
+
+
 # ~30 min of 1s polls. Applied only once stepping: model load + tokenization can take far longer.
 _PROGRESS_STALL_TIMEOUT_POLLS = 1800
 
@@ -2535,6 +2555,9 @@ async def _admit_training_request(
     )
     await asyncio.to_thread(
         _refuse_preference_objective_on_vision_model, request.objective, model_preflight, hf_token
+    )
+    await asyncio.to_thread(
+        _refuse_rl_on_text_diffusion_model, request.objective, model_preflight, hf_token
     )
     cached_model_pin = model_preflight.cached_model_pin
     training_actual_model_repo_id = resume_actual_model_repo_id

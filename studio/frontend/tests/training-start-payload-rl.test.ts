@@ -227,3 +227,48 @@ test("the drafter is sent for SFT only: its phase reads tokenized SFT rows", () 
     assert.equal(payload.drafter, undefined, trainingObjective);
   }
 });
+
+test("a text-diffusion model trains SFT even with GRPO selected", () => {
+  const payload = buildTrainingStartPayload(
+    { ...BASE, selectedModel: "GSAI-ML/LLaDA-8B-Instruct", trainingObjective: "grpo" },
+    null,
+  );
+  assert.equal(payload.objective, "sft");
+  assert.equal(
+    buildTrainingStartPayload({ ...BASE, trainingObjective: "grpo" }, null).objective,
+    "grpo",
+  );
+});
+
+test("Start is blocked with no GRPO reward or every weight at 0", async () => {
+  const { validateTrainingConfig } = await import(
+    "../src/features/training/lib/validation.ts"
+  );
+  const grpo = {
+    ...BASE,
+    trainingObjective: "grpo" as const,
+    grpoRewards: [
+      { name: "exact-answer", weight: 0 },
+      { name: "strict-xml-format", weight: 0 },
+    ],
+  };
+  assert.deepEqual(validateTrainingConfig(grpo, "cuda"), {
+    ok: false,
+    errorKey: "rl.rewards.allZeroWeights",
+  });
+  const oneOn = { ...grpo, grpoRewards: [{ name: "exact-answer", weight: 1 }, grpo.grpoRewards[1]] };
+  assert.equal(validateTrainingConfig(oneOn, "cuda").ok, true);
+  assert.deepEqual(validateTrainingConfig({ ...grpo, grpoRewards: [] }, "cuda"), {
+    ok: false,
+    errorKey: "rl.rewards.empty",
+  });
+  const longPrompt = { ...oneOn, grpoSystemPrompt: "x".repeat(8001) };
+  assert.deepEqual(validateTrainingConfig(longPrompt, "cuda"), {
+    ok: false,
+    errorKey: "rl.prompt.systemPromptTooLong",
+  });
+  assert.equal(
+    validateTrainingConfig({ ...oneOn, grpoSystemPrompt: "x".repeat(8000) }, "cuda").ok,
+    true,
+  );
+});
