@@ -241,7 +241,8 @@ _QUERY_SPACED_LABEL = re.compile(
 )
 _SCHEME_ONLY_VALUE = re.compile(
     rf"""(?i)\s*(?:\\?["'“‘])?(?:{_SCHEME_ALTERNATION})"""
-    r"""(?:\\?["'”’](?![^\s,;}\])])|(?=\s*(?:$|[,;}\])])))"""
+    # A concatenation ("Bearer" + " " + token) is not scheme-only.
+    r"""(?:\\?["'”’](?![^\s,;}\])])(?!\s*\+)|(?=\s*(?:$|[,;}\])])))"""
 )
 # Anything beyond plain ASCII query text (quotes, escapes, brackets, line breaks, odd whitespace).
 _QUERY_AMBIGUOUS = re.compile(r"[^A-Za-z0-9 \t.:/@=+_!$*~%?&#,-]|[,&](?=\S)")
@@ -667,8 +668,12 @@ def _redact_public_query(
     def bearer(match: re.Match) -> str:
         # Chat keeps any word without a key shape ("bearer challenge"); Deep Research stays strict.
         value = match[1].rstrip(".,;:!?)]}\"'”’")
+        # A challenge's auth-params ("Bearer error_description=...") are not a token either.
         if _BEARER_PROSE.fullmatch(match[1]) or (
-            credentials_only and not _CREDENTIAL_SHAPE.match(value)
+            credentials_only
+            and (
+                not _CREDENTIAL_SHAPE.match(value) or re.match(r"[A-Za-z][\w-]*=(?!=|$)", match[1])
+            )
         ):
             return match[0]
         return " "
