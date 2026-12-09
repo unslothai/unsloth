@@ -356,21 +356,11 @@ def test_strata_companion_files_scoped_to_model_family():
         SimpleNamespace(
             rfilename = "Qwen4-35B-A3B-Balanced.strata", size = 20_000, lfs = {"sha256": "a1"}
         ),
-        SimpleNamespace(
-            rfilename = "Qwen4-35B-A3B-PLE-Q4.gguf", size = 10_000, lfs = {"sha256": "a2"}
-        ),
-        SimpleNamespace(
-            rfilename = "Qwen4-35B-A3B-MTP.strata", size = 500, lfs = {"sha256": "a3"}
-        ),
-        SimpleNamespace(
-            rfilename = "Hy4-Flash-SQ-64.strata", size = 15_000, lfs = {"sha256": "b1"}
-        ),
-        SimpleNamespace(
-            rfilename = "Hy4-Flash-Engram-Q8.strata", size = 4_000, lfs = {"sha256": "b2"}
-        ),
-        SimpleNamespace(
-            rfilename = "Hy4-Flash-Vision.strata", size = 800, lfs = {"sha256": "b3"}
-        ),
+        SimpleNamespace(rfilename = "Qwen4-35B-A3B-PLE-Q4.gguf", size = 10_000, lfs = {"sha256": "a2"}),
+        SimpleNamespace(rfilename = "Qwen4-35B-A3B-MTP.strata", size = 500, lfs = {"sha256": "a3"}),
+        SimpleNamespace(rfilename = "Hy4-Flash-SQ-64.strata", size = 15_000, lfs = {"sha256": "b1"}),
+        SimpleNamespace(rfilename = "Hy4-Flash-Engram-Q8.strata", size = 4_000, lfs = {"sha256": "b2"}),
+        SimpleNamespace(rfilename = "Hy4-Flash-Vision.strata", size = 800, lfs = {"sha256": "b3"}),
     ]
     plans = build_gguf_variant_plans(siblings)
     assert set(plans["balanced"].target_filenames) == {
@@ -418,7 +408,13 @@ def test_managed_engine_stages_complete_strata_plan(monkeypatch, tmp_path):
 
     snapshot_calls = []
 
-    def _fake_snapshot(repo_id, *, allow_patterns = None, token = None, cache_dir = None):
+    def _fake_snapshot(
+        repo_id,
+        *,
+        allow_patterns = None,
+        token = None,
+        cache_dir = None,
+    ):
         snapshot_calls.append((repo_id, allow_patterns))
         return str(tmp_path)
 
@@ -446,25 +442,32 @@ def test_cached_strata_rejects_incomplete_split_shards_and_truncated_files(monke
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: True)
 
     # Lone split shard without .part-ab must not be accepted as a cache hit
-    assert model_config._cached_strata_for_load("strata-engine/Ling-3.2-Air-Strata", "SQ-96") is None
+    assert (
+        model_config._cached_strata_for_load("strata-engine/Ling-3.2-Air-Strata", "SQ-96") is None
+    )
     assert model_config._detect_gguf_from_hf_cache("strata-engine/Ling-3.2-Air-Strata") is None
 
     # Adding .part-ab makes the offline contiguous split set complete
     part_b = snap / "Ling-3.2-Air-SQ-96.strata.part-ab"
     part_b.write_bytes(b"B" * 80)
-    assert (
-        model_config._cached_strata_for_load("strata-engine/Ling-3.2-Air-Strata", "SQ-96")
-        == str(part_a)
-    )
+    assert model_config._cached_strata_for_load(
+        "strata-engine/Ling-3.2-Air-Strata", "SQ-96"
+    ) == str(part_a)
 
     # Online verify_sizes rejects if remote plan expects a larger shard size or missing companion
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
     remote_siblings = [
-        SimpleNamespace(rfilename = "Ling-3.2-Air-SQ-96.strata.part-aa", size = 100, lfs = {"sha256": "1"}),
-        SimpleNamespace(rfilename = "Ling-3.2-Air-SQ-96.strata.part-ab", size = 200, lfs = {"sha256": "2"}),
+        SimpleNamespace(
+            rfilename = "Ling-3.2-Air-SQ-96.strata.part-aa", size = 100, lfs = {"sha256": "1"}
+        ),
+        SimpleNamespace(
+            rfilename = "Ling-3.2-Air-SQ-96.strata.part-ab", size = 200, lfs = {"sha256": "2"}
+        ),
     ]
     monkeypatch.setattr(
-        hub_gguf, "_hub_model_info", lambda repo_id, hf_token: SimpleNamespace(siblings = remote_siblings)
+        hub_gguf,
+        "_hub_model_info",
+        lambda repo_id, hf_token: SimpleNamespace(siblings = remote_siblings),
     )
     assert (
         model_config._cached_strata_for_load(

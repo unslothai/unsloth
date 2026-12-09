@@ -1285,7 +1285,10 @@ class ManagedEngine:
             if is_strata_filename(gguf_file):
                 allow_patterns = None
                 try:
-                    from hub.utils.gguf import gguf_variant_key, list_gguf_variants as _hub_list_variants
+                    from hub.utils.gguf import (
+                        gguf_variant_key,
+                        list_gguf_variants as _hub_list_variants,
+                    )
                     from hub.utils.gguf_plan import resolve_variant_plan
 
                     _, _, siblings = _hub_list_variants(model, hf_token = token or None)

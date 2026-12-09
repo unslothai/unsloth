@@ -211,11 +211,7 @@ def _strata_companion_prefix(path: str) -> str:
     return match.group("prefix").rstrip("-_").lower() if match else ""
 
 
-def _scope_strata_candidates(
-    candidates: list,
-    target_dir: str,
-    target_prefix: str,
-) -> list:
+def _scope_strata_candidates(candidates: list, target_dir: str, target_prefix: str) -> list:
     if not candidates:
         return []
     # Prefer companions in the pack's own directory; fall back to repo root if none in subdir.
@@ -248,8 +244,7 @@ def _is_strata_tokenizer_for_dir(path: str, target_dir: str) -> bool:
 
 
 def _strata_companion_files(
-    siblings: Sequence,
-    target_main_path: Optional[str] = None,
+    siblings: Sequence, target_main_path: Optional[str] = None
 ) -> tuple[ExpectedFile, ...]:
     """Companions a .strata pack needs or benefits from, scoped to its directory and model family."""
     target_dir = _strata_dir(target_main_path) if target_main_path else ""
@@ -273,7 +268,11 @@ def _strata_companion_files(
             mtp_candidates.append(sibling)
         elif is_strata_vision_filename(name):
             vision_candidates.append(sibling)
-        elif target_dir and name.replace("\\", "/").lower().startswith(f"{target_dir}/") and _is_strata_tokenizer_for_dir(name, target_dir):
+        elif (
+            target_dir
+            and name.replace("\\", "/").lower().startswith(f"{target_dir}/")
+            and _is_strata_tokenizer_for_dir(name, target_dir)
+        ):
             ef = expected_file_from_sibling(sibling)
             if ef is not None:
                 dir_tokenizer_files.append(ef)

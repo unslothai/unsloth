@@ -3690,11 +3690,13 @@ def _strata_split_parts_complete(path: Path) -> bool:
     if all(s.isalpha() and len(s) == len(suffixes[0]) for s in suffixes):
         if suffixes[0] != "a" * len(suffixes[0]):
             return False
+
         def _alpha_val(s: str) -> int:
             v = 0
             for ch in s:
                 v = v * 26 + (ord(ch) - ord("a"))
             return v
+
         vals = [_alpha_val(s) for s in suffixes]
         return vals == list(range(len(vals)))
     if all(s.isdigit() for s in suffixes):
@@ -3744,7 +3746,6 @@ def _cached_strata_for_load(
     manifest_expected = None
     try:
         from hub.utils.download_manifest import read_manifest
-
         manifest = read_manifest("model", repo_id, variant)
         if manifest is not None and manifest.expected_files:
             manifest_expected = manifest.expected_files
@@ -5072,7 +5073,7 @@ class ModelConfig:
                     from hub.utils.gguf_plan import _strata_companion_prefix, _strata_main_prefix
 
                     target_prefix = _strata_main_prefix(gguf_file)
-                    for vroot in (gguf_companion_roots or (str(gguf_dir),)):
+                    for vroot in gguf_companion_roots or (str(gguf_dir),):
                         vdir = Path(vroot)
                         if not vdir.is_dir():
                             continue
@@ -5244,7 +5245,9 @@ class ModelConfig:
 
                     # A verified cached file also proves that the requested variant exists.
                     verified_file = (
-                        _cached_strata_for_load(identifier, variant, verify_sizes = True, hf_token = hf_token)
+                        _cached_strata_for_load(
+                            identifier, variant, verify_sizes = True, hf_token = hf_token
+                        )
                         if is_strata_remote
                         else cached_gguf_for_load(
                             identifier, variant, verify_sizes = True, hf_token = hf_token
@@ -5276,7 +5279,9 @@ class ModelConfig:
                     if is_strata_remote:
                         best = _pick_best_strata([v.filename for v in variants]) or gguf_filename
                         variant = _gguf_variant_key(best)
-                        verified_file = _cached_strata_for_load(identifier, variant, verify_sizes = True, hf_token = hf_token)
+                        verified_file = _cached_strata_for_load(
+                            identifier, variant, verify_sizes = True, hf_token = hf_token
+                        )
                     else:
                         # _pick_best_gguf is order-sensitive: use the scope every resolver uses.
                         from hub.utils.gguf import default_gguf_scope
