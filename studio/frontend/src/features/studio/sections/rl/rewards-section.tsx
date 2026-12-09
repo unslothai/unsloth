@@ -46,6 +46,7 @@ import {
   previewCell,
   readRewardHead,
   rowWithReference,
+  tryItReferenceColumn,
   withAddedRewards,
   summarizeRule,
   useRewardPreview,
@@ -453,18 +454,23 @@ export function RewardsSection(): ReactElement {
     refreshLibrary();
   }, [refreshLibrary]);
 
+  const active = library.filter((r) => !r.shadowed);
+  const byName = new Map(active.map((r) => [r.name, r]));
+
   const answerColumn = Object.entries(mapping).find(
     ([, role]) => role === "answer",
   )?.[0];
-  // Shown only: the backend scores the raw row, as training reads it.
-  const rowReference = answerColumn
-    ? previewCell(previewRow?.[answerColumn])
+  // The column the first selected reward compares against, as the backend scores the raw row.
+  const referenceColumn = tryItReferenceColumn(
+    rewards.map((r) => byName.get(r.name)?.rule?.compare_to),
+    answerColumn,
+    previewRow,
+  );
+  const rowReference = referenceColumn
+    ? previewCell(previewRow?.[referenceColumn])
     : "";
   const reference =
-    referenceEdit ?? (answerColumn && previewRow ? rowReference : "72");
-
-  const active = library.filter((r) => !r.shadowed);
-  const byName = new Map(active.map((r) => [r.name, r]));
+    referenceEdit ?? (referenceColumn && previewRow ? rowReference : "72");
   const selectedNames = new Set(rewards.map((r) => r.name));
   const addable = active.filter((r) => r.valid && !selectedNames.has(r.name));
 
@@ -473,11 +479,12 @@ export function RewardsSection(): ReactElement {
     setRewards(rewards.map((r) => (r.name === name ? { ...r, weight } : r)));
 
   // Each reward compares against its own compare_to column, as in training; an edit replaces them all.
-  const referenceFor = (column: string) =>
-    // With no row the reference stands in for every column, as the backend scores it.
-    column === "answer" || referenceEdit !== null || !previewRow
-      ? reference
-      : previewCell(previewRow?.[column]);
+  const referenceFor = (column: string) => {
+    // With no row, or an edit, that reference stands in for every column, as the backend scores it.
+    if (referenceEdit !== null || !previewRow) return reference;
+    const source = column === "answer" ? answerColumn : column;
+    return source ? previewCell(previewRow[source]) : "";
+  };
   // The raw row, the run's role mapping and system prompt: the backend builds each reward's
   // inputs with training's own row conversion. An edited reference replaces the answer cell
   // and every compare_to column the selected rewards read; with no row it stands in for all
@@ -874,8 +881,10 @@ export function RewardsSection(): ReactElement {
           />
           <div className="flex flex-col gap-1.5">
             <Label className="text-xs font-medium text-muted-foreground">
-              {answerColumn && referenceEdit === null && rowReference
-                ? t("rl.rewards.tryReferenceFromRow", { column: answerColumn })
+              {referenceColumn && referenceEdit === null && rowReference
+                ? t("rl.rewards.tryReferenceFromRow", {
+                    column: referenceColumn,
+                  })
                 : t("rl.rewards.tryReference")}
             </Label>
             <Textarea
@@ -963,6 +972,8 @@ export function RewardsSection(): ReactElement {
             library={library}
             completion={completion}
             referenceFor={referenceFor}
+            row={previewRow}
+            mapping={mapping}
             onClose={() => setEditor(null)}
             onSaved={(record) => {
               refreshLibrary();

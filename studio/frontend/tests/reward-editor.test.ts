@@ -165,7 +165,9 @@ test("the compare_to field keeps what is typed, and with no row every column sho
     new URL("../src/features/studio/sections/rl/rewards-section.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(section, /column === "answer" \|\| referenceEdit !== null \|\| !previewRow/);
+  assert.match(section, /if \(referenceEdit !== null \|\| !previewRow\) return reference;/);
+  // With a row, each reward shows its own column; "answer" is the mapped answer role's cell.
+  assert.match(section, /const source = column === "answer" \? answerColumn : column;/);
 });
 
 test("a dirty draft hides the editor's corner close button, like the Escape and outside-click guards", () => {
@@ -193,4 +195,19 @@ test("saving or importing into the run never drops rewards already selected", ()
   );
   assert.match(section, /setRewards\(withAddedRewards\(current, names, MAX_GRPO_REWARDS\)\)/);
   assert.doesNotMatch(section, /\.slice\(0, MAX_GRPO_REWARDS\)/);
+});
+
+test("the reward editor scores a loaded row raw, as training reads a structured cell", () => {
+  const dialog = readFileSync(
+    new URL("../src/features/studio/sections/rl/reward-editor-dialog.tsx", import.meta.url),
+    "utf8",
+  );
+  // A dict cell is str()-ed in training; JSON text from the editor would not match it.
+  assert.match(dialog, /reference: row \? referenceEdit : reference \|\| null,/);
+  assert.match(dialog, /row: row && rowWithReference\(row, referenceEdit, \[rule\.compare_to\]\)/);
+  const section = readFileSync(
+    new URL("../src/features/studio/sections/rl/rewards-section.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(section, /row=\{previewRow\}\s+mapping=\{mapping\}/);
 });
