@@ -1246,7 +1246,7 @@ def test_a_run_asks_the_loaded_model_for_text_only(monkeypatch):
     assert answer == Answer(content = "Dawn light.", reasoning = "Short.", model = "gemma-3")
     payload = producer.payload
     assert "model" not in payload.model_fields_set
-    assert payload.stream is False
+    assert payload.stream is True
     assert payload.tool_choice == "none" and payload.enabled_tools == []
     assert payload.cancel_id == "run-1"
     system, user = payload.messages
@@ -1415,6 +1415,179 @@ def test_a_connection_run_gets_the_same_instructions_as_a_local_one(monkeypatch)
     assert external.payload.provider_id == "conn-1"
     assert "I prefer metric units." in external.payload.messages[0].content
     assert external.payload.messages[0].content == local.payload.messages[0].content
+
+
+def _facts_a_run_reads(monkeypatch, **task):
+    from core import chat_memory
+
+    producer = FakeProducer(completion("Fine."))
+    generate(monkeypatch, producer, make_task(**task))
+    payload = producer.payload
+    chat_memory.apply_to_request(payload, 8192)
+    assert chat_memory.offer(payload.thread_id) == []
+    system = payload.messages[0].content
+    return [line for line in system.splitlines() if line.startswith(("personal.", "project."))]
+
+
+@pytest.mark.usefixtures("projects_home")
+def test_a_run_reads_the_remembered_facts_chat_would(monkeypatch):
+    from core import chat_memory
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": True}, read_back = False)
+    _project_with("   ")
+    chat_memory.update(None, "units", "The user prefers metric units.", 0)
+    chat_memory.update("proj-1", "stack", "This project uses PostgreSQL.", 0)
+    _chat_with("chat-1", [("u1", None, "user", "Hi", 10), ("a1", "u1", "assistant", "Hello", 20)])
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-2",
+            "title": "Chat",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "projectId": "proj-1",
+        }
+    )
+    personal = 'personal.units: "The user prefers metric units."'
+    project = 'project.stack: "This project uses PostgreSQL."'
+
+    assert _facts_a_run_reads(monkeypatch) == [personal]
+    assert _facts_a_run_reads(monkeypatch, id = "t2", threadId = "chat-1") == [personal]
+    assert _facts_a_run_reads(monkeypatch, id = "t3", threadId = "chat-2") == [personal, project]
+    assert _facts_a_run_reads(monkeypatch, id = "t4", projectId = "proj-1") == [personal, project]
+    assert _facts_a_run_reads(monkeypatch, id = "t5", threadId = "chat-1", mcpServerIds = ["srv"]) == [
+        personal
+    ]
+
+    studio_db.upsert_app_settings({"memory_disabled:chat-1": True}, read_back = False)
+    assert _facts_a_run_reads(monkeypatch, id = "t6", threadId = "chat-1") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t7", threadId = "chat-2") == [personal, project]
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": False}, read_back = False)
+    assert _facts_a_run_reads(monkeypatch, id = "t8") == []
+    assert _facts_a_run_reads(monkeypatch, id = "t9", threadId = "chat-2") == []
+
+
+def test_a_connection_run_reads_as_many_remembered_facts_as_chat_would(monkeypatch):
+    from core import chat_memory
+    from models.inference import ChatCompletionRequest
+    from routes import providers as provider_routes
+    from storage import providers_db
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": True}, read_back = False)
+    for index in range(30):
+        chat_memory.update(None, f"fact_{index}", f"The user likes thing number {index}.", index)
+    _chat_with("chat-1", [("u1", None, "user", "Hi", 10), ("a1", "u1", "assistant", "Hello", 20)])
+    config = {"id": "conn-1", "is_enabled": 1, "display_name": "DS", "provider_type": "deepseek"}
+    monkeypatch.setattr(providers_db, "get_provider", lambda provider_id: config)
+    monkeypatch.setattr(
+        provider_routes,
+        "_model_catalog_cache",
+        {"fetched_at": 1, "providers": {"deepseek": {"deepseek-chat": {"context": 128000}}}},
+    )
+
+    def facts(payload):
+        chat_memory.apply_to_request(payload, payload.context_window)
+        system = payload.messages[0].content
+        return system[system.index("<remembered_facts>") :]
+
+    chat = ChatCompletionRequest.model_validate(
+        {
+            "messages": [{"role": "user", "content": "Hi"}],
+            "thread_id": "chat-1",
+            "context_overflow": "truncate_oldest",
+            "compaction_threshold": 96000,
+            "context_window": 128000,
+        }
+    )
+    producer = FakeProducer(completion("Fine."))
+    generate(
+        monkeypatch,
+        producer,
+        make_task(threadId = "chat-1", model = "external::conn-1::deepseek-chat"),
+    )
+
+    assert facts(producer.payload) == facts(chat)
+    assert "fact_0:" in facts(chat) and "fact_29:" in facts(chat)
+
+    studio_db.upsert_chat_settings({"autoCompactEnabled": False})
+    producer = FakeProducer(completion("Fine."))
+    generate(
+        monkeypatch,
+        producer,
+        make_task(id = "task-2", threadId = "chat-1", model = "external::conn-1::deepseek-chat"),
+    )
+    plain = ChatCompletionRequest.model_validate(
+        {"messages": [{"role": "user", "content": "Hi"}], "thread_id": "chat-1"}
+    )
+    assert facts(producer.payload) == facts(plain) != facts(chat)
+
+
+@pytest.mark.parametrize(
+    "provider_type, model, window",
+    [
+        ("deepseek", "deepseek-v4-flash", 1_000_000),
+        ("ollama", "qwen3.5:4b", 262_144),
+        ("ollama", "deepseek-r1:8b", 64_000),
+    ],
+)
+def test_a_connection_run_without_a_fetched_catalog_sizes_facts_like_chat(
+    monkeypatch, provider_type, model, window
+):
+    from core import chat_memory
+    from models.inference import ChatCompletionRequest
+    from routes import providers as provider_routes
+    from storage import providers_db
+
+    studio_db.upsert_app_settings({"learned_memory_enabled": True}, read_back = False)
+    for index in range(30):
+        chat_memory.update(None, f"fact_{index}", f"The user likes thing number {index}.", index)
+    _chat_with("chat-1", [("u1", None, "user", "Hi", 10), ("a1", "u1", "assistant", "Hello", 20)])
+    config = {"id": "conn-1", "is_enabled": 1, "display_name": "C", "provider_type": provider_type}
+    monkeypatch.setattr(providers_db, "get_provider", lambda provider_id: config)
+    monkeypatch.setattr(provider_routes, "_model_catalog_cache", None)
+    monkeypatch.setattr(provider_routes, "_read_model_catalog_file", lambda: None)
+
+    def facts(payload):
+        chat_memory.apply_to_request(payload, payload.context_window)
+        system = payload.messages[0].content
+        return system[system.index("<remembered_facts>") :]
+
+    chat = ChatCompletionRequest.model_validate(
+        {
+            "messages": [{"role": "user", "content": "Hi"}],
+            "thread_id": "chat-1",
+            "context_overflow": "truncate_oldest",
+            "compaction_threshold": min(2_000_000, int(window * 0.75)),
+            "context_window": window,
+        }
+    )
+    producer = FakeProducer(completion("Fine."))
+    generate(
+        monkeypatch, producer, make_task(threadId = "chat-1", model = f"external::conn-1::{model}")
+    )
+
+    assert producer.payload._scheduled_memory_limit == chat.compaction_threshold
+    assert facts(producer.payload) == facts(chat)
+    assert "fact_0:" in facts(chat) and "fact_29:" in facts(chat)
+
+
+def test_the_backend_catalog_snapshot_matches_the_one_chat_bundles():
+    from core.inference.model_catalog_snapshot import MODEL_CATALOG_CONTEXTS
+
+    path = (
+        Path(__file__).resolve().parents[2] / "frontend/src/features/chat/model-catalog-snapshot.ts"
+    )
+    bundled: dict = {}
+    for line in path.read_text(encoding = "utf-8").splitlines():
+        if line.startswith('  "') and line.endswith(": {"):
+            namespace = bundled.setdefault(json.loads(line.strip()[:-3]), {})
+        elif line.startswith('    "'):
+            model_id, entry = line.strip().rstrip(",").split(": ", 1)
+            namespace[json.loads(model_id)] = json.loads(entry).get("context")
+    assert bundled and {k: list(v.items()) for k, v in MODEL_CATALOG_CONTEXTS.items()} == {
+        k: list(v.items()) for k, v in bundled.items()
+    }
 
 
 @pytest.mark.usefixtures("projects_home")
@@ -2637,6 +2810,169 @@ def test_a_run_that_never_answers_is_stopped(monkeypatch):
         generate(monkeypatch, producer, cancel_event = cancel_event)
     assert failure.value.code == "timeout"
     assert cancel_event.is_set() and producer.cancelled
+
+
+def _local_stream(*parts, pause = 0.0):
+    from fastapi.responses import StreamingResponse
+    async def chunks():
+        for part in parts:
+            await asyncio.sleep(pause)
+            yield part.encode()
+
+    return StreamingResponse(chunks(), media_type = "text/event-stream")
+
+
+def _delta(text, model = "Qwen4-35B-A3B-GGUF"):
+    chunk = {"id": "c1", "model": model, "choices": [{"index": 0, "delta": {"content": text}}]}
+    return f"data: {json.dumps(chunk)}\n\n"
+
+
+def test_a_local_run_that_keeps_making_progress_outlasts_the_limit(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    stream = _local_stream(
+        ": prefill-progress\n\n",
+        ": tool-heartbeat\n\n",
+        _delta("Server "),
+        _delta("is fine."),
+        "data: [DONE]\n\n",
+        pause = 0.1,
+    )
+    producer = FakeProducer(stream)
+    monkeypatch.setattr(
+        inference_routes, "_loaded_slot_ident", lambda: "unsloth/Qwen4-35B-A3B-GGUF"
+    )
+
+    answer = generate(monkeypatch, producer)
+
+    assert answer.content == "Server is fine."
+    assert answer.model == "Qwen4-35B-A3B-GGUF"
+
+
+def _serving_llama(monkeypatch, reasoning):
+    monkeypatch.setattr(
+        inference_routes,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(
+            is_loaded = True,
+            supports_reasoning = reasoning,
+            reasoning_always_on = reasoning,
+            model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+            hf_variant = None,
+        ),
+    )
+
+
+def test_a_local_run_saves_streamed_thinking_apart_from_the_answer(monkeypatch):
+    _serving_llama(monkeypatch, reasoning = True)
+    stream = _local_stream(
+        _delta("<think>Check the server.</think>"),
+        _delta("All good."),
+        "data: [DONE]\n\n",
+    )
+
+    answer = generate(monkeypatch, FakeProducer(stream))
+
+    assert (answer.content, answer.reasoning) == ("All good.", "Check the server.")
+
+
+def test_a_local_model_without_reasoning_keeps_a_literal_think_block(monkeypatch):
+    _serving_llama(monkeypatch, reasoning = False)
+    stream = _local_stream(_delta("<think>A tag.</think>"), _delta(" Done."), "data: [DONE]\n\n")
+
+    answer = generate(monkeypatch, FakeProducer(stream))
+
+    assert (answer.content, answer.reasoning) == ("<think>A tag.</think> Done.", "")
+
+
+def test_a_local_run_with_only_keep_alives_is_stopped_as_stalled(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.05)
+    stream = _local_stream(*([": keep-alive\n\n"] * 20), _delta("Too late."), pause = 0.05)
+    cancel_event = threading.Event()
+
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, FakeProducer(stream), cancel_event = cancel_event)
+
+    assert failure.value.code == "timeout"
+    assert cancel_event.is_set()
+
+
+def test_a_local_run_that_stops_progressing_midway_is_stopped(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.05)
+
+    async def stalls():
+        yield _delta("Half ").encode()
+        await asyncio.sleep(3600)
+        yield _delta("never.").encode()
+
+    from fastapi.responses import StreamingResponse
+
+    producer = FakeProducer(StreamingResponse(stalls(), media_type = "text/event-stream"))
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, producer)
+    assert failure.value.code == "timeout"
+
+
+@pytest.mark.parametrize(
+    "chunk, progress",
+    [
+        (b": keep-alive\n\n", False),
+        (b"\n\n", False),
+        (b": prefill-progress\n\n", True),
+        (b": tool-heartbeat\n\n", True),
+        (b": admission-wait\n\n", True),
+        (b": keep-alive\n\ndata: {}\n\n", True),
+        ("data: [DONE]\n\n", True),
+    ],
+)
+def test_only_data_and_progress_comments_count_as_progress(chunk, progress):
+    assert scheduler_module._shows_progress(chunk) is progress
+
+
+def test_the_progress_markers_are_the_ones_the_routes_send():
+    sent = {
+        inference_routes._OPENAI_TOOL_HEARTBEAT_SSE,
+        inference_routes._OPENAI_PREFILL_PROGRESS_SSE,
+        inference_routes._OPENAI_ADMISSION_SSE_WAIT,
+        inference_routes._OPENAI_ADMISSION_SSE_DONE,
+    }
+    assert {marker.decode() + "\n\n" for marker in scheduler_module._PROGRESS_MARKERS} == sent
+    assert not scheduler_module._shows_progress(inference_routes._OPENAI_PASSTHROUGH_SSE_KEEPALIVE)
+
+
+def test_a_local_stream_error_is_reported_not_taken_for_a_cancel(monkeypatch):
+    from fastapi.responses import StreamingResponse
+
+    cancel_event = threading.Event()
+    error = {"error": {"message": "The prompt is too long for this model.", "code": 400}}
+
+    async def fails():
+        try:
+            yield f"data: {json.dumps(error)}\n\ndata: [DONE]\n\n".encode()
+        finally:
+            # As the route does once an in-band error ends its stream.
+            cancel_event.set()
+
+    producer = FakeProducer(StreamingResponse(fails(), media_type = "text/event-stream"))
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, producer, cancel_event = cancel_event)
+    assert failure.value.code is None
+    assert "too long" in str(failure.value)
+
+
+def test_a_run_admitted_late_gets_the_full_limit_to_answer(monkeypatch):
+    real_start = llama_keepwarm.InferenceActivityReservation.start
+
+    async def slow_admission(self, cancel_event = None):
+        await asyncio.sleep(0.15)
+        await real_start(self, cancel_event)
+
+    monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", slow_admission)
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    stream = _local_stream(_delta("Done."), "data: [DONE]\n\n", pause = 0.1)
+
+    assert generate(monkeypatch, FakeProducer(stream)).content == "Done."
 
 
 def test_a_timed_out_run_counts_as_inference_until_its_worker_unwinds(monkeypatch):

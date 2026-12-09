@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
   isVertexBaseUrl,
   normalizeProviderMaxOutputTokens,
   providerModelSupportsStudioTools,
@@ -57,12 +58,13 @@ export function reasoningEffortOnLoad(
   if (freshLoad && fallback && effortLevels.includes(fallback)) {
     return fallback;
   }
-  return clampReasoningEffortToLevels(previous, effortLevels);
+  return clampReasoningEffortToLevels(previous, effortLevels, fallback);
 }
 
 export function clampReasoningEffortToLevels(
   preferred: ExternalReasoningCapabilities["reasoningEffortLevels"][number],
   effortLevels: ExternalReasoningCapabilities["reasoningEffortLevels"],
+  modelDefault?: ExternalReasoningCapabilities["reasoningEffortLevels"][number] | null,
 ): ExternalReasoningCapabilities["reasoningEffortLevels"][number] {
   let candidate = preferred;
   if (
@@ -74,6 +76,9 @@ export function clampReasoningEffortToLevels(
   }
   if (effortLevels.includes(candidate)) {
     return candidate;
+  }
+  if (modelDefault && effortLevels.includes(modelDefault)) {
+    return modelDefault;
   }
   const rank = REASONING_EFFORT_SCALE.indexOf(
     candidate as (typeof REASONING_EFFORT_SCALE)[number],
@@ -1448,6 +1453,8 @@ export function getExternalReasoningCapabilities(
     case "vllm":
     case "llama_cpp":
       return catalogCapabilities(normalizedProvider, normalizedModel, true) ?? withEnableThinkingStyle();
+    case REMOTE_UNSLOTH_PROVIDER_TYPE:
+      return catalogCapabilities("llama_cpp", normalizedModel, true) ?? withEnableThinkingStyle();
     case "openai":
     case "openai_codex":
     case "anthropic": {
@@ -1512,5 +1519,9 @@ export function providerModelReplaysReasoning(
 export function providerSupportsPreserveThinking(
   providerType: string | null | undefined,
 ): boolean {
-  return providerType === "llama_cpp" || providerType === "vllm";
+  return (
+    providerType === "llama_cpp" ||
+    providerType === "vllm" ||
+    providerType === REMOTE_UNSLOTH_PROVIDER_TYPE
+  );
 }

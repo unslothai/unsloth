@@ -763,6 +763,8 @@ export const pl = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata wymaga pełnej instalacji Unsloth.",
+    useLlamaCpp: "Użyj llama.cpp",
     gpu: "Procesory GPU",
     gpuHelp: "Wybierz procesory GPU do użycia.",
     parallelism: "Tryb wielu GPU",
@@ -1192,6 +1194,10 @@ export const pl = {
       audio: "Audio",
       tasks: "Zaplanowane",
       translate: "Tłumacz",
+      imagesDescription: "Generuj obrazy",
+      videoDescription: "Generuj wideo",
+      audioDescription: "Generuj dźwięk",
+      exportDescription: "Eksportuj modele",
       trainChecking: "Sprawdzanie obsługi trenowania na tym komputerze...",
       videoChecking: "Sprawdzanie obsługi wideo na tym komputerze...",
       more: "Więcej",
@@ -1305,6 +1311,32 @@ export const pl = {
       title: "Nie znaleziono strony",
       description: "Ścieżka {path} nie istnieje.",
       backToChat: "Wróć do czatu",
+    },
+    sleep: {
+      sleep: "Uśpij",
+      inHour: "Za 1 godzinę",
+      inThreeHours: "Za 3 godziny",
+      thisEvening: "Dziś wieczorem",
+      tomorrow: "Jutro",
+      nextWeek: "W przyszłym tygodniu",
+      whenFinished: "Gdy ten czat się zakończy",
+      custom: "Niestandardowe…",
+      sleeping: "Uśpione",
+      sleepingCount: "Uśpione, {count}",
+      wake: "Obudź",
+      wakeChat: "Obudź {title}",
+      untilFinished: "Do zakończenia",
+      toastUntil: "Uśpiony do {time}",
+      toastUntilFinished: "Uśpiony do zakończenia tego czatu",
+      undo: "Cofnij",
+      failedToSleep: "Nie udało się uśpić czatu",
+      failedToWake: "Nie udało się obudzić czatu",
+      dialogTitle: "Uśpij do",
+      dialogTitleAt: "Uśpij do {date} o {time}",
+      dialogNoTimeLeft: "Na dziś nie zostało już czasu. Wybierz późniejszy dzień.",
+      dialogTime: "Godzina",
+      confirm: "Uśpij",
+      cancel: "Anuluj",
     },
     selection: {
       pinProjects: "Przypnij projekty",
@@ -2841,6 +2873,8 @@ export const pl = {
           "Zalecana naprawa: ta instalacja ma PyTorch {torch}, starszy niż zarządzany {managedTorch}, na którym obsługiwane są karty GPU z serii RTX 50.",
         recommendedDriver:
           "PyTorch {torch} jest starszy niż zarządzany {managedTorch}, na którym obsługiwane są karty GPU z serii RTX 50, ale ten sterownik GPU nie obsługuje CUDA 13. Najpierw zaktualizuj sterownik GPU, a potem napraw instalację.",
+        recommendedMpsTorch:
+          "Zalecana naprawa: ten Mac ma PyTorch {torch}, który nie ma połączonego jądra uwagi dla GPU Apple. Naprawa aktualizuje go do {managedTorch}, co znacznie przyspiesza uwagę dla obrazów i wideo.",
       },
       resetPreferences: {
         sectionTitle: "Strefa zagrożenia",
@@ -3736,6 +3770,7 @@ export const pl = {
         mcp: "MCP",
         skills: "Umiejętności",
         memory: "Pamięć",
+        enhancePrompt: "Ulepsz prompt",
         savedPrompts: "Zapisane prompty",
         compareChat: "Porównaj czat",
         exportChat: "Eksportuj czat",
@@ -4510,7 +4545,7 @@ export const pl = {
         "Dokumentacja, informacje o wersji, opinie i informacje o kompilacji.",
       studioVersion: "Wersja Unsloth",
       packageVersion: "Wersja pakietu",
-      desktopAppVersion: "Wersja aplikacji komputerowej",
+      backendVersion: "Wersja backendu",
       desktopAppVersionUnavailable: "Niedostępna",
       llamaCppVersion: "Wersja llama.cpp",
       audioCppVersion: "Wersja audio.cpp",
@@ -4587,6 +4622,11 @@ export const pl = {
         repoCheckoutFallback:
           "Jeśli nadal masz kopię repozytorium, uruchom z niej lokalny instalator:",
         restartAfterUpdate: "Po aktualizacji uruchom ponownie Unsloth.",
+        dockerInstallDetected: "Wykryto instalację w Dockerze. Uruchom te polecenia na hoście, nie wewnątrz kontenera.",
+        dockerUpdateInPlace: "Aktualizacja w miejscu, z <container> zastąpionym nazwą lub ID kontenera. Unsloth uruchomi się ponownie sam, a aktualizacja pozostanie do usunięcia kontenera:",
+        dockerUpdateCommand: "Polecenie aktualizacji w Dockerze",
+        dockerPullThenRecreate: "Aby przejść na najnowszy obraz, pobierz go, a następnie usuń kontener i uruchom go ponownie tym samym poleceniem docker run z tymi samymi wolumenami. Wolumeny zachowują dane Unsloth:",
+        dockerPullCommand: "Polecenie docker pull",
         desktopReady: "Aktualizacje aplikacji komputerowej",
         desktopReadyDescription:
           "Sprawdź, czy dostępna jest nowsza wersja aplikacji komputerowej.",
@@ -4597,7 +4637,7 @@ export const pl = {
         desktopAvailableDescription:
           "Zaktualizuj teraz, a aplikacja komputerowa uruchomi się ponownie po zakończeniu.",
         desktopExternalServer:
-          "Połączono z serwerem Unsloth na porcie {port}, którego ta aplikacja nie uruchomiła, na przykład `unsloth studio` w terminalu. Zatrzymaj go tam, gdzie został uruchomiony, a następnie zamknij i ponownie otwórz aplikację, aby ją zaktualizować.",
+          "Połączono z serwerem Unsloth na porcie {port}, którego ta aplikacja nie uruchomiła, na przykład `unsloth studio` w terminalu. Aktualizacja najpierw zatrzyma ten serwer.",
         desktopManualInstall:
           "Otwórz stronę wydania, aby zainstalować najnowszy pakiet dla systemu Linux.",
         desktopCheckFailed: "Nie udało się sprawdzić aktualizacji",
@@ -4610,6 +4650,7 @@ export const pl = {
         retryCheck: "Spróbuj ponownie",
         checking: "Sprawdzanie...",
         updateNow: "Aktualizuj teraz",
+        stopServerAndUpdate: "Zatrzymaj serwer i zaktualizuj",
         openReleasePage: "Otwórz stronę wydania",
         unknownInstall:
           "Nie udało się wykryć sposobu instalacji Unsloth. W przypadku instalacji instalatorem lub z PyPI użyj powyższych poleceń.",

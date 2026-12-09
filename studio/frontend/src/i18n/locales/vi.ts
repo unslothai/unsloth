@@ -761,6 +761,8 @@ export const vi = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata yêu cầu cài đặt đầy đủ Unsloth.",
+    useLlamaCpp: "Dùng llama.cpp",
     gpu: "GPU",
     gpuHelp: "Chọn GPU sẽ sử dụng.",
     parallelism: "Chế độ nhiều GPU",
@@ -1184,6 +1186,10 @@ export const vi = {
       audio: "Âm thanh",
       tasks: "Đã lên lịch",
       translate: "Dịch",
+      imagesDescription: "Tạo hình ảnh",
+      videoDescription: "Tạo video",
+      audioDescription: "Tạo âm thanh",
+      exportDescription: "Xuất mô hình",
       trainChecking: "Đang kiểm tra khả năng hỗ trợ huấn luyện của máy này...",
       videoChecking: "Đang kiểm tra khả năng hỗ trợ video của máy này...",
       more: "Thêm",
@@ -1296,6 +1302,32 @@ export const vi = {
       title: "Không tìm thấy trang",
       description: "{path} không tồn tại.",
       backToChat: "Quay lại trò chuyện",
+    },
+    sleep: {
+      sleep: "Tạm ẩn",
+      inHour: "Sau 1 giờ",
+      inThreeHours: "Sau 3 giờ",
+      thisEvening: "Tối nay",
+      tomorrow: "Ngày mai",
+      nextWeek: "Tuần sau",
+      whenFinished: "Khi cuộc trò chuyện này xong",
+      custom: "Tùy chỉnh…",
+      sleeping: "Đang tạm ẩn",
+      sleepingCount: "Đang tạm ẩn, {count}",
+      wake: "Hiện lại",
+      wakeChat: "Hiện lại {title}",
+      untilFinished: "Cho đến khi xong",
+      toastUntil: "Tạm ẩn đến {time}",
+      toastUntilFinished: "Tạm ẩn cho đến khi cuộc trò chuyện này xong",
+      undo: "Hoàn tác",
+      failedToSleep: "Không thể tạm ẩn cuộc trò chuyện",
+      failedToWake: "Không thể hiện lại cuộc trò chuyện",
+      dialogTitle: "Tạm ẩn đến",
+      dialogTitleAt: "Tạm ẩn đến {date} lúc {time}",
+      dialogNoTimeLeft: "Hôm nay không còn thời gian. Hãy chọn ngày muộn hơn.",
+      dialogTime: "Giờ",
+      confirm: "Tạm ẩn",
+      cancel: "Hủy",
     },
     selection: {
       pinProjects: "Ghim dự án",
@@ -2811,6 +2843,8 @@ export const vi = {
           "Nên sửa chữa: bản cài đặt này có PyTorch {torch}, cũ hơn {managedTorch} được quản lý mà GPU dòng RTX 50 được hỗ trợ.",
         recommendedDriver:
           "PyTorch {torch} cũ hơn {managedTorch} được quản lý mà GPU dòng RTX 50 được hỗ trợ, nhưng trình điều khiển GPU này không hỗ trợ CUDA 13. Hãy cập nhật trình điều khiển GPU trước, rồi sửa chữa bản cài đặt.",
+        recommendedMpsTorch:
+          "Nên sửa chữa: máy Mac này dùng PyTorch {torch}, không có nhân attention hợp nhất cho GPU Apple. Sửa chữa sẽ nâng cấp lên {managedTorch}, giúp attention cho ảnh và video nhanh hơn nhiều.",
       },
       resetPreferences: {
         sectionTitle: "Vùng nguy hiểm",
@@ -3697,6 +3731,7 @@ export const vi = {
         mcp: "MCP",
         skills: "Kỹ năng",
         memory: "Bộ nhớ",
+        enhancePrompt: "Cải thiện lời nhắc",
         savedPrompts: "Lời nhắc đã lưu",
         compareChat: "So sánh trò chuyện",
         exportChat: "Xuất cuộc trò chuyện",
@@ -4462,7 +4497,7 @@ export const vi = {
         "Tài liệu, ghi chú phát hành, phản hồi và thông tin bản dựng.",
       studioVersion: "Phiên bản Unsloth",
       packageVersion: "Phiên bản gói",
-      desktopAppVersion: "Phiên bản ứng dụng máy tính",
+      backendVersion: "Phiên bản backend",
       desktopAppVersionUnavailable: "Không khả dụng",
       llamaCppVersion: "Phiên bản llama.cpp",
       audioCppVersion: "Phiên bản audio.cpp",
@@ -4539,6 +4574,11 @@ export const vi = {
         repoCheckoutFallback:
           "Nếu bạn vẫn còn bản checkout của kho mã, hãy chạy trình cài đặt cục bộ từ đó:",
         restartAfterUpdate: "Khởi động lại Unsloth sau khi cập nhật.",
+        dockerInstallDetected: "Đã phát hiện cài đặt bằng Docker. Hãy chạy các lệnh này trên máy chủ, không phải bên trong container.",
+        dockerUpdateInPlace: "Cập nhật tại chỗ, thay <container> bằng tên hoặc ID của container. Unsloth tự khởi động lại, và bản cập nhật được giữ cho đến khi container bị xóa:",
+        dockerUpdateCommand: "Lệnh cập nhật Docker",
+        dockerPullThenRecreate: "Để chuyển sang image mới nhất, hãy pull image đó, sau đó xóa container và khởi động lại bằng cùng lệnh docker run và cùng các volume. Các volume giữ dữ liệu của Unsloth:",
+        dockerPullCommand: "Lệnh docker pull",
         desktopReady: "Cập nhật ứng dụng máy tính",
         desktopReadyDescription:
           "Kiểm tra xem có phiên bản ứng dụng máy tính mới hơn không.",
@@ -4548,7 +4588,7 @@ export const vi = {
         desktopAvailableDescription:
           "Cập nhật ngay, ứng dụng máy tính sẽ khởi động lại khi hoàn tất.",
         desktopExternalServer:
-          "Đang kết nối với một máy chủ Unsloth trên cổng {port} mà ứng dụng này không khởi động, ví dụ `unsloth studio` trong terminal. Hãy dừng máy chủ tại nơi đã khởi động nó, rồi thoát và mở lại ứng dụng để cập nhật.",
+          "Đang kết nối với một máy chủ Unsloth trên cổng {port} mà ứng dụng này không khởi động, ví dụ `unsloth studio` trong terminal. Việc cập nhật sẽ dừng máy chủ đó trước.",
         desktopManualInstall:
           "Mở trang phát hành để cài đặt gói Linux mới nhất.",
         desktopCheckFailed: "Không thể kiểm tra bản cập nhật",
@@ -4560,6 +4600,7 @@ export const vi = {
         retryCheck: "Thử lại",
         checking: "Đang kiểm tra...",
         updateNow: "Cập nhật ngay",
+        stopServerAndUpdate: "Dừng máy chủ và cập nhật",
         openReleasePage: "Mở trang phát hành",
         unknownInstall:
           "Không thể xác định cách Unsloth được cài đặt. Với bản cài đặt bằng trình cài đặt hoặc PyPI, hãy dùng các lệnh ở trên.",

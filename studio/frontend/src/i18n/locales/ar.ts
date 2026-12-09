@@ -698,6 +698,8 @@ export const ar = {
     },
   },
   managedEngines: {
+    strataFullInstall: "يتطلب Strata التثبيت الكامل لـ Unsloth.",
+    useLlamaCpp: "استخدام llama.cpp",
     gpu: "وحدات GPU",
     gpuHelp: "اختر وحدات GPU التي تريد استخدامها.",
     parallelism: "وضع تعدد وحدات GPU",
@@ -1083,6 +1085,10 @@ export const ar = {
       audio: "الصوت",
       tasks: "المجدولة",
       translate: "الترجمة",
+      imagesDescription: "توليد الصور",
+      videoDescription: "توليد الفيديو",
+      audioDescription: "توليد الصوت",
+      exportDescription: "تصدير النماذج",
       trainChecking: "جارٍ التحقق من دعم هذا الجهاز للتدريب...",
       videoChecking: "جارٍ التحقق من دعم هذا الجهاز للفيديو...",
       more: "المزيد",
@@ -1194,6 +1200,32 @@ export const ar = {
       title: "الصفحة غير موجودة",
       description: "{path} غير موجود.",
       backToChat: "العودة إلى المحادثة",
+    },
+    sleep: {
+      sleep: "غفوة",
+      inHour: "بعد ساعة",
+      inThreeHours: "بعد 3 ساعات",
+      thisEvening: "هذا المساء",
+      tomorrow: "غدًا",
+      nextWeek: "الأسبوع القادم",
+      whenFinished: "عند انتهاء هذه الدردشة",
+      custom: "مخصص…",
+      sleeping: "في غفوة",
+      sleepingCount: "في غفوة، {count}",
+      wake: "إيقاظ",
+      wakeChat: "إيقاظ {title}",
+      untilFinished: "حتى تنتهي",
+      toastUntil: "غفوة حتى {time}",
+      toastUntilFinished: "غفوة حتى تنتهي هذه الدردشة",
+      undo: "تراجع",
+      failedToSleep: "تعذّر وضع الدردشة في وضع الغفوة",
+      failedToWake: "تعذّر إيقاظ الدردشة",
+      dialogTitle: "غفوة حتى",
+      dialogTitleAt: "غفوة حتى {date} في {time}",
+      dialogNoTimeLeft: "لا يتبقى وقت اليوم. اختر يومًا لاحقًا.",
+      dialogTime: "الوقت",
+      confirm: "غفوة",
+      cancel: "إلغاء",
     },
     selection: {
       pinProjects: "تثبيت المشاريع",
@@ -2598,6 +2630,8 @@ export const ar = {
           "يُنصح بالإصلاح: يحتوي هذا التثبيت على PyTorch {torch}، وهو أقدم من الإصدار المُدار {managedTorch} الذي تدعم عليه وحدات RTX من الفئة 50.",
         recommendedDriver:
           "PyTorch {torch} أقدم من الإصدار المُدار {managedTorch} الذي تدعم عليه وحدات RTX من الفئة 50، لكن برنامج تشغيل وحدة معالجة الرسومات هذا لا يدعم CUDA 13. حدّث برنامج التشغيل أولًا، ثم أصلح التثبيت.",
+        recommendedMpsTorch:
+          "يُنصح بالإصلاح: يعمل هذا الـ Mac بـ PyTorch {torch}، الذي لا يحتوي على نواة انتباه مدمجة لوحدة معالجة الرسومات من Apple. يرقّيه الإصلاح إلى {managedTorch}، ما يجعل الانتباه في الصور والفيديو أسرع بكثير.",
       },
       resetPreferences: {
         sectionTitle: "منطقة الخطر",
@@ -3453,6 +3487,7 @@ export const ar = {
         mcp: "MCP",
         skills: "المهارات",
         memory: "الذاكرة",
+        enhancePrompt: "تحسين الموجّه",
         savedPrompts: "الموجّهات المحفوظة",
         compareChat: "مقارنة المحادثات",
         exportChat: "تصدير المحادثة",
@@ -4166,7 +4201,7 @@ export const ar = {
       description: "الوثائق وملاحظات الإصدار والآراء ومعلومات النسخة.",
       studioVersion: "إصدار Unsloth",
       packageVersion: "إصدار الحزمة",
-      desktopAppVersion: "إصدار تطبيق سطح المكتب",
+      backendVersion: "إصدار الواجهة الخلفية",
       desktopAppVersionUnavailable: "غير متاح",
       llamaCppVersion: "إصدار llama.cpp",
       audioCppVersion: "إصدار audio.cpp",
@@ -4241,6 +4276,11 @@ export const ar = {
         repoCheckoutFallback:
           "إذا كانت لا تزال لديك نسخة المستودع، شغّل المثبّت المحلي منها:",
         restartAfterUpdate: "أعد تشغيل Unsloth بعد التحديث.",
+        dockerInstallDetected: "تم اكتشاف تثبيت Docker. شغّل هذه الأوامر على المضيف، لا داخل الحاوية.",
+        dockerUpdateInPlace: "حدّث في مكانه، مع استبدال <container> باسم الحاوية أو معرّفها. يُعاد تشغيل Unsloth تلقائيًا، ويبقى التحديث حتى تُحذف الحاوية:",
+        dockerUpdateCommand: "أمر تحديث Docker",
+        dockerPullThenRecreate: "للانتقال إلى أحدث صورة، اسحبها، ثم احذف الحاوية وشغّلها مجددًا بأمر docker run نفسه والمجلدات (volumes) نفسها. تحتفظ المجلدات ببيانات Unsloth:",
+        dockerPullCommand: "أمر docker pull",
         desktopReady: "تحديثات تطبيق سطح المكتب",
         desktopReadyDescription:
           "تحقق مما إذا كان يتوفر إصدار أحدث من تطبيق سطح المكتب.",
@@ -4250,7 +4290,7 @@ export const ar = {
         desktopAvailableDescription:
           "حدّث الآن، وسيُعاد تشغيل تطبيق سطح المكتب عند اكتمال التحديث.",
         desktopExternalServer:
-          "متصل بخادم Unsloth على المنفذ {port} لم يشغّله هذا التطبيق، مثل `unsloth studio` في نافذة طرفية. أوقفه من المكان الذي شُغّل منه، ثم أغلق التطبيق وأعد فتحه للتحديث.",
+          "متصل بخادم Unsloth على المنفذ {port} لم يشغّله هذا التطبيق، مثل `unsloth studio` في نافذة طرفية. يؤدي التحديث إلى إيقاف هذا الخادم أولًا.",
         desktopManualInstall:
           "افتح صفحة الإصدار لتثبيت أحدث حزمة لنظام Linux.",
         desktopCheckFailed: "تعذّر التحقق من وجود تحديثات",
@@ -4262,6 +4302,7 @@ export const ar = {
         retryCheck: "إعادة المحاولة",
         checking: "جارٍ التحقق...",
         updateNow: "التحديث الآن",
+        stopServerAndUpdate: "إيقاف الخادم والتحديث",
         openReleasePage: "فتح صفحة الإصدار",
         unknownInstall:
           "تعذّر اكتشاف طريقة تثبيت Unsloth. لعمليات تثبيت المثبّت أو PyPI، استخدم الأوامر أعلاه.",

@@ -1674,15 +1674,18 @@ def _skip_free_unsharded_param():
 
 
 def _block_never_graphed(module):
-    """MoE blocks never record graphs; keeping their gathered weights would hold every expert unsharded."""
+    """MoE and 8-bit blocks never record graphs; keeping their gathered weights would hold them unsharded."""
     block_compile = sys.modules.get(f"{__package__}._block_compile") if __package__ else None
-    unsafe_moe = getattr(block_compile, "_graphs_unsafe_moe", None)
-    if not callable(unsafe_moe):
-        return False
-    try:
-        return bool(unsafe_moe(module))
-    except Exception:
-        return False
+    for name in ("_graphs_unsafe_moe", "_graphs_unsafe_int8"):
+        check = getattr(block_compile, name, None)
+        if not callable(check):
+            continue
+        try:
+            if check(module, note = False):
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _compiled_block_modules(model, roots = None):
@@ -1857,6 +1860,9 @@ def _post_shard(
                 # One root unit = the outermost module the loop calls: its pre-forward gathers every
                 # adapter before any block runs and keeps them gathered through backward.
                 from .llama import _fused_lora_modules
+                from .gguf_packed import drop_gguf_int8_outside_fused
+
+                drop_gguf_int8_outside_fused(model)
                 model._unsloth_fsdp2_fused_lora = len(_fused_lora_modules(model))
             else:
                 _acc._gate_fused_lora(shim, model, parents, FSDPModule, units)
@@ -3989,8 +3995,9 @@ def _generate_request_bytes(model, args, kwargs):
         vocab = getattr(config, "vocab_size", None)
         if not all(isinstance(v, int) and v > 0 for v in (layers, hidden, heads, vocab)):
             return None
-        kv_heads = getattr(config, "num_key_value_heads", None) or heads
-        head_dim = getattr(config, "head_dim", None) or hidden // heads
+        from ..utils.per_layer_config import kv_heads_and_head_dim
+
+        kv_heads, head_dim = kv_heads_and_head_dim(config, heads, hidden)
         inter = getattr(config, "intermediate_size", None) or 4 * hidden
         dtype = getattr(config, "torch_dtype", None) or getattr(config, "dtype", None)
         width = dtype.itemsize if isinstance(dtype, torch.dtype) else 4

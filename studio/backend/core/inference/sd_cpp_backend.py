@@ -337,10 +337,9 @@ def _apple_performance_cores() -> Optional[int]:
 from utils.cpu_threads import _linux_physical_cores  # noqa: E402  (tests patch it here)
 
 
-# 0 keeps one sd.cpp thread per physical core on an SMT host (the default runs one per logical CPU there).
+# 0 keeps one sd.cpp thread per physical core on a small SMT host (the default runs one per logical CPU there).
 SD_CPP_CPU_SMT_ENV = "UNSLOTH_DIFFUSION_CPU_SMT"
-# Many-core servers keep one thread per core: ggml's per-op barrier across many threads outweighs SMT gains.
-SD_CPP_CPU_SMT_MAX_CORES = 16
+SD_CPP_CPU_SMT_MAX_CORES = 4
 
 
 def _linux_hybrid_cpu(sysfs: str = "/sys/devices") -> bool:
@@ -414,9 +413,8 @@ def _smt_threads(physical: int, allowed: Optional[int], hybrid: bool, smt: bool)
 
 
 def _default_threads(smt: bool = True) -> int:
-    """``UNSLOTH_CPU_THREADS``, else macOS P-cores, else logical CPUs on a small non-hybrid SMT host, else physical
-    cores, else ``os.cpu_count() // 2``; capped by the cgroup quota. SMT measured 1.06-1.26x faster, pixel-identical,
-    on 2-4 core VMs; hybrid hosts keep the core count (ggml's even split would wait on E cores)."""
+    """Hybrid hosts keep one thread per core: ggml's even split would wait on E cores. SMT only pays up to
+    ``SD_CPP_CPU_SMT_MAX_CORES`` physical cores (measured 1.06-1.26x there, slower on 16 cores)."""
     try:
         configured = int(os.environ.get("UNSLOTH_CPU_THREADS") or 0)
     except ValueError:

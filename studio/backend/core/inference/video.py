@@ -57,6 +57,7 @@ from .diffusion_int8_attention import resolve_policy as int8_attention_policy
 from .diffusion_int8_attention import resolved_entry as int8_resolved_entry
 from .diffusion_attention import (
     SDPA_MATH_ONLY_MESSAGE,
+    sdpa_math_only_message,
     annotate_attention_resolved,
     apply_attention_backend,
     attention_resolved_entry,
@@ -1873,6 +1874,11 @@ class _CompletedStepTicker:
             return bool(event.query())
         except Exception:  # noqa: BLE001 -- an unqueryable marker counts as reached
             return True
+
+    @property
+    def enqueued(self) -> int:
+        with self._lock:
+            return self._enqueued
 
     def record(self, enqueued: int) -> None:
         """Note that step ``enqueued`` (1-based) has been submitted to the device."""
@@ -6905,6 +6911,102 @@ def _ltx25_denoise_price_mib(
         return None
 
 
+VIDEO_WAN_TI2V_DENOISE_PRICE_ENV = "UNSLOTH_VIDEO_WAN_TI2V_DENOISE_PRICE"
+# Measured on a T4 at 1280x704x121 (27,280 tokens), above the floor: one branch per call 2,859 MiB, a paired CFG step 5,456 MiB.
+_WAN_TI2V_BRANCH_KIB_PER_TOKEN = 98.0
+_WAN_TI2V_FIXED_MIB = 256
+_WAN_TI2V_PRICE_MARGIN = 1.15
+
+
+def wan_ti2v_tokens(pipe: Any, *, width: int, height: int, frames: int) -> int:
+    spatial = int(getattr(pipe, "vae_scale_factor_spatial", 16) or 16)
+    temporal = int(getattr(pipe, "vae_scale_factor_temporal", 4) or 4)
+    patch = getattr(getattr(getattr(pipe, "transformer", None), "config", None), "patch_size", None)
+    try:
+        p_t, p_h, p_w = (int(v) for v in patch)
+    except Exception:  # noqa: BLE001
+        p_t, p_h, p_w = 1, 2, 2
+    latent_frames = (max(1, int(frames)) - 1) // temporal + 1
+    return (
+        (latent_frames // max(1, p_t))
+        * (int(height) // spatial // max(1, p_h))
+        * (int(width) // spatial // max(1, p_w))
+    )
+
+
+def wan_ti2v_denoise_mib(
+    *,
+    tokens: int,
+    branches: str = "plain",
+    compute_bytes: int = 2,
+) -> int:
+    import math
+
+    held = 1 if branches == "plain" else 2
+    per_branch = _WAN_TI2V_BRANCH_KIB_PER_TOKEN * int(tokens) / 1024.0
+    widen = max(1.0, int(compute_bytes or 2) / 2.0)
+    return int(math.ceil(held * per_branch * widen * _WAN_TI2V_PRICE_MARGIN)) + _WAN_TI2V_FIXED_MIB
+
+
+def _wan_ti2v_request_plan(
+    state: Any,
+    *,
+    family: Optional[str],
+    width: Optional[int],
+    height: Optional[int],
+    frames: Optional[int],
+    cfg: bool,
+    floor_mib: int,
+    available_mib: int,
+) -> Optional[dict]:
+    if (os.environ.get(VIDEO_WAN_TI2V_DENOISE_PRICE_ENV) or "").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    ):
+        return None
+    if not (width and height and frames) or not str(family or "").startswith("wan2.2-ti2v"):
+        return None
+    if getattr(state, "offload_policy", None) not in (OFFLOAD_GROUP, OFFLOAD_STREAMING):
+        return None
+    if not str(getattr(state, "device", "") or "").startswith("cuda"):
+        return None
+    try:
+        from .diffusion_cfg_batch import router_for
+
+        pipe = getattr(state, "pipe", None)
+        tokens = wan_ti2v_tokens(pipe, width = int(width), height = int(height), frames = int(frames))
+        if tokens <= 0:
+            return None
+        dtype = getattr(getattr(pipe, "transformer", None), "dtype", None)
+        compute_bytes = 4 if str(dtype) == "torch.float32" else 2
+        router = router_for(pipe) if cfg else None
+        armed = router is not None and getattr(router, "disabled", None) is None
+        guided = (
+            ("paired" if getattr(router, "paired", None) is not None else "doubled")
+            if armed
+            else "plain"
+        )
+        plain_mib = wan_ti2v_denoise_mib(tokens = tokens, compute_bytes = compute_bytes)
+        guided_mib = wan_ti2v_denoise_mib(
+            tokens = tokens, branches = guided, compute_bytes = compute_bytes
+        )
+        # Not the recorded peak: a plain render's one-branch peak under this key would wave the next pair through.
+        plain_cfg = guided != "plain" and int(floor_mib) + guided_mib > int(available_mib)
+        return {
+            "tokens": tokens,
+            "guided": guided,
+            "branches": "plain" if plain_cfg else guided,
+            "plain_cfg": plain_cfg,
+            "denoise_mib": plain_mib if plain_cfg else guided_mib,
+            "guided_mib": guided_mib,
+            "plain_mib": plain_mib,
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def video_denoise_required_mib(
     *,
     floor_mib: int,
@@ -7353,7 +7455,10 @@ def _log_failed_generation(request_shape: Optional[dict[str, Any]], exc: BaseExc
                 _probe_target(request_shape), request_shape.get("attention_head_dims")
             )
         ):
-            logger.error("video.generate_failed_request: %s", SDPA_MATH_ONLY_MESSAGE)
+            logger.error(
+                "video.generate_failed_request: %s",
+                sdpa_math_only_message(_probe_target(request_shape)),
+            )
     except Exception:  # noqa: BLE001 - diagnostics never mask the real failure
         pass
 
@@ -18012,6 +18117,11 @@ class VideoBackend:
                             height = height,
                             frames = denoise_frames,
                             logger = logger,
+                            paired = batch_rows > 1
+                            or (
+                                bool(getattr(fam, "supports_cfg", True))
+                                and _request_uses_cfg(fam, guidance, guidance_2)
+                            ),
                         )
                     else:
                         video_stream_residency.arm_request(
@@ -18095,11 +18205,50 @@ class VideoBackend:
                                 calibration, int(width) * int(height) * int(frames) * batch_rows
                             )
                             logger.info("ltx25.fused_guidance: %s", ltx25_fused.get("reason"))
+                    from .diffusion_cfg_batch import release_plain_for_render
+
+                    release_plain_for_render(state.pipe)
+                    wan_plan = (
+                        _wan_ti2v_request_plan(
+                            state,
+                            family = fam.name,
+                            width = width,
+                            height = height,
+                            frames = frames,
+                            cfg = bool(getattr(fam, "supports_cfg", True))
+                            and _request_uses_cfg(fam, guidance, guidance_2),
+                            floor_mib = request_floor_mib,
+                            available_mib = int(available_bytes // (1024 * 1024)),
+                        )
+                        if batch_rows == 1 and request_denoise_mib is None
+                        else None
+                    )
+                    if wan_plan is not None:
+                        logger.info(
+                            "video.memory: Wan per-token denoise priced at %d MiB (%s, %d tokens) beside a %d MiB "
+                            "floor; %d MiB available",
+                            wan_plan["denoise_mib"],
+                            wan_plan["branches"],
+                            wan_plan["tokens"],
+                            int(request_floor_mib),
+                            int(available_bytes // (1024 * 1024)),
+                        )
+                        if wan_plan["plain_cfg"]:
+                            from .diffusion_cfg_batch import hold_plain_for_render
+                            hold_plain_for_render(
+                                state.pipe,
+                                f"the {wan_plan['guided']} CFG call is priced at {wan_plan['guided_mib']} MiB above the "
+                                f"{int(request_floor_mib)} MiB floor; "
+                                f"{int(available_bytes // (1024 * 1024))} MiB available",
+                                logger,
+                            )
                     apply_request_prefetch_depth(
                         state.pipe,
                         floor_mib = request_floor_mib,
                         available_mib = int(available_bytes // (1024 * 1024)),
-                        denoise_mib = request_denoise_mib,
+                        denoise_mib = request_denoise_mib
+                        if wan_plan is None
+                        else max(DEFAULT_BASE_OVERHEAD_MIB, wan_plan["denoise_mib"]),
                         measured_extra_mib = request_measured_mib,
                         logger = logger,
                     )
@@ -18697,15 +18846,39 @@ class VideoBackend:
                         if static_skip or cancel.is_set() or not is_oom_error(exc):
                             raise
                         from . import video_stream_residency
-                        if not video_stream_residency.may_stream_after_oom(state.pipe):
+
+                        stream_retry = video_stream_residency.may_stream_after_oom(state.pipe)
+                        if not stream_retry and not (
+                            video_stream_residency.lean_retry_applies(fam.name)
+                        ):
                             raise
+                        # a decode-phase OOM is the VAE's (its own retry): never re-render the denoise for it
+                        steps_started = (
+                            steps
+                            if ticker.boundary_marked or job_gen.get("phase") == "decode"
+                            else ticker.enqueued
+                        )
+                        # its traceback holds the failed attempt's tensors: dropped (below) before the retry frees
+                        failure = None if stream_retry else exc
                     from . import diffusion_cuda_graph, video_stream_residency
 
                     # outside the handler so the failed attempt's tensors are freed; graph pools escape empty_cache()
                     diffusion_cuda_graph.reset_all(
                         getattr(state.pipe, "_unsloth_cuda_graphs", ()) or ()
                     )
-                    video_stream_residency.stream_after_oom(state.pipe, logger = logger)
+                    if stream_retry:
+                        video_stream_residency.stream_after_oom(state.pipe, logger = logger)
+                    elif not video_stream_residency.lean_retry_after_oom(
+                        state.pipe, steps_started = steps_started, logger = logger
+                    ):
+                        raise failure
+                    else:
+                        failure = None
+                        import gc
+
+                        gc.collect()
+                        torch.cuda.empty_cache()
+                        video_stream_residency.restart_pending_peak(state.pipe)
                     from .diffusion_nvfp4_protect import restart_protect_generation
 
                     restart_protect_generation(pipe)

@@ -714,7 +714,13 @@ def branch_url(kind: str, repo: str, revision: str, path: str) -> str:
     return file_url(kind, repo, ref, path)
 
 
-SORTS = {"downloads": "downloads", "likes": "likes", "lastModified": "last_modified"}
+# createdAt: router.search re-sorts a last_modified window.
+SORTS = {
+    "downloads": "downloads",
+    "likes": "likes",
+    "lastModified": "last_modified",
+    "createdAt": "last_modified",
+}
 _EPOCH = "1970-01-01T00:00:00Z"
 
 

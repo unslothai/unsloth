@@ -698,6 +698,8 @@ export const hi = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata के लिए Unsloth का पूरा इंस्टॉलेशन ज़रूरी है।",
+    useLlamaCpp: "llama.cpp का उपयोग करें",
     gpu: "GPU",
     gpuHelp: "चुनें कि कौन-से GPU इस्तेमाल करने हैं।",
     parallelism: "मल्टी-GPU मोड",
@@ -1087,6 +1089,10 @@ export const hi = {
       audio: "ऑडियो",
       tasks: "शेड्यूल्ड",
       translate: "अनुवाद",
+      imagesDescription: "इमेज बनाएँ",
+      videoDescription: "वीडियो बनाएँ",
+      audioDescription: "ऑडियो बनाएँ",
+      exportDescription: "मॉडल एक्सपोर्ट करें",
       trainChecking: "इस मशीन पर ट्रेनिंग सपोर्ट की जाँच हो रही है...",
       videoChecking: "इस मशीन पर वीडियो सपोर्ट की जाँच हो रही है...",
       more: "अधिक",
@@ -1198,6 +1204,32 @@ export const hi = {
       title: "पेज नहीं मिला",
       description: "{path} मौजूद नहीं है।",
       backToChat: "चैट पर वापस जाएँ",
+    },
+    sleep: {
+      sleep: "स्नूज़ करें",
+      inHour: "1 घंटे बाद",
+      inThreeHours: "3 घंटे बाद",
+      thisEvening: "आज शाम",
+      tomorrow: "कल",
+      nextWeek: "अगले सप्ताह",
+      whenFinished: "चैट पूरी होने पर",
+      custom: "कस्टम…",
+      sleeping: "स्नूज़ किए गए",
+      sleepingCount: "स्नूज़ किए गए, {count}",
+      wake: "जगाएँ",
+      wakeChat: "{title} को जगाएँ",
+      untilFinished: "पूरी होने तक",
+      toastUntil: "{time} तक स्नूज़ किया गया",
+      toastUntilFinished: "चैट पूरी होने तक स्नूज़ किया गया",
+      undo: "पहले जैसा करें",
+      failedToSleep: "चैट को स्नूज़ नहीं किया जा सका",
+      failedToWake: "चैट को जगाया नहीं जा सका",
+      dialogTitle: "इस समय तक स्नूज़ करें",
+      dialogTitleAt: "{date} को {time} तक स्नूज़ करें",
+      dialogNoTimeLeft: "आज कोई समय नहीं बचा है। बाद का दिन चुनें।",
+      dialogTime: "समय",
+      confirm: "स्नूज़ करें",
+      cancel: "रद्द करें",
     },
     selection: {
       pinProjects: "प्रोजेक्ट पिन करें",
@@ -2603,6 +2635,8 @@ export const hi = {
           "मरम्मत की सलाह: इस इंस्टॉल में PyTorch {torch} है, जो प्रबंधित {managedTorch} से पुराना है, जिस पर RTX 50-सीरीज़ GPU समर्थित हैं।",
         recommendedDriver:
           "PyTorch {torch} प्रबंधित {managedTorch} से पुराना है, जिस पर RTX 50-सीरीज़ GPU समर्थित हैं, लेकिन यह GPU ड्राइवर CUDA 13 का समर्थन नहीं करता। पहले GPU ड्राइवर अपडेट करें, फिर इंस्टॉलेशन की मरम्मत करें।",
+        recommendedMpsTorch:
+          "मरम्मत की सलाह दी जाती है: इस Mac में PyTorch {torch} है, जिसमें Apple GPU के लिए फ़्यूज़्ड अटेंशन कर्नेल नहीं है। मरम्मत इसे {managedTorch} में अपग्रेड करती है, जिससे इमेज और वीडियो अटेंशन बहुत तेज़ हो जाता है।",
       },
       resetPreferences: {
         sectionTitle: "खतरनाक क्षेत्र",
@@ -3461,6 +3495,7 @@ export const hi = {
         mcp: "MCP",
         skills: "कौशल",
         memory: "मेमोरी",
+        enhancePrompt: "प्रॉम्प्ट बेहतर करें",
         savedPrompts: "सहेजे गए प्रॉम्प्ट",
         compareChat: "चैट की तुलना करें",
         exportChat: "चैट एक्सपोर्ट करें",
@@ -4174,7 +4209,7 @@ export const hi = {
       description: "दस्तावेज़, रिलीज़ नोट्स, प्रतिक्रिया, और बिल्ड जानकारी।",
       studioVersion: "Unsloth संस्करण",
       packageVersion: "पैकेज संस्करण",
-      desktopAppVersion: "डेस्कटॉप ऐप संस्करण",
+      backendVersion: "बैकएंड संस्करण",
       desktopAppVersionUnavailable: "उपलब्ध नहीं",
       llamaCppVersion: "llama.cpp संस्करण",
       audioCppVersion: "audio.cpp संस्करण",
@@ -4249,6 +4284,11 @@ export const hi = {
         repoCheckoutFallback:
           "यदि आपके पास अभी भी रेपो checkout है, तो उससे स्थानीय इंस्टॉलर चलाएं:",
         restartAfterUpdate: "अपडेट करने के बाद Unsloth को पुनः आरंभ करें।",
+        dockerInstallDetected: "Docker इंस्टॉल मिला। ये कमांड होस्ट पर चलाएँ, कंटेनर के अंदर नहीं।",
+        dockerUpdateInPlace: "वहीं अपडेट करें, <container> की जगह कंटेनर का नाम या ID लिखकर। Unsloth अपने आप फिर से शुरू होता है, और अपडेट तब तक रहता है जब तक कंटेनर हटाया नहीं जाता:",
+        dockerUpdateCommand: "Docker अपडेट कमांड",
+        dockerPullThenRecreate: "सबसे नई इमेज पर जाने के लिए उसे pull करें, फिर कंटेनर हटाएँ और उसी docker run कमांड और उन्हीं volumes के साथ फिर से शुरू करें। volumes Unsloth का डेटा रखते हैं:",
+        dockerPullCommand: "docker pull कमांड",
         desktopReady: "डेस्कटॉप ऐप अपडेट",
         desktopReadyDescription:
           "जाँचें कि डेस्कटॉप ऐप का कोई नया संस्करण उपलब्ध है या नहीं।",
@@ -4259,7 +4299,7 @@ export const hi = {
         desktopAvailableDescription:
           "अभी अपडेट करें। अपडेट पूरा होने पर डेस्कटॉप ऐप फिर से शुरू होगा।",
         desktopExternalServer:
-          "पोर्ट {port} पर एक ऐसे Unsloth सर्वर से जुड़ा है जिसे इस ऐप ने शुरू नहीं किया, जैसे टर्मिनल में `unsloth studio`। उसे वहीं रोकें जहाँ से वह शुरू हुआ था, फिर अपडेट करने के लिए ऐप बंद करके दोबारा खोलें।",
+          "पोर्ट {port} पर एक ऐसे Unsloth सर्वर से जुड़ा है जिसे इस ऐप ने शुरू नहीं किया, जैसे टर्मिनल में `unsloth studio`। अपडेट करने पर पहले वह सर्वर बंद किया जाएगा।",
         desktopManualInstall:
           "नवीनतम Linux पैकेज इंस्टॉल करने के लिए रिलीज़ पेज खोलें।",
         desktopCheckFailed: "अपडेट की जाँच नहीं हो सकी",
@@ -4272,6 +4312,7 @@ export const hi = {
         retryCheck: "फिर से कोशिश करें",
         checking: "जाँच हो रही है...",
         updateNow: "अभी अपडेट करें",
+        stopServerAndUpdate: "सर्वर रोकें और अपडेट करें",
         openReleasePage: "रिलीज़ पेज खोलें",
         unknownInstall:
           "यह पता नहीं लगाया जा सका कि Unsloth कैसे इंस्टॉल किया गया था। इंस्टॉलर या PyPI इंस्टॉल के लिए, ऊपर दिए गए कमांड का उपयोग करें।",

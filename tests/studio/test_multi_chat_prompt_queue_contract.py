@@ -644,7 +644,7 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
         "        if (handle2 && model2?.id) {",
     )
     assert (
-        side_one.index("const status1 = await ensureModelLoaded(model1)")
+        side_one.index("const status1 = await ensureModelLoaded(model1")
         < side_one.index("releaseCompareModelLifecycle();")
         < side_one.index("handle1.startRun()")
     )
@@ -657,7 +657,7 @@ def test_queued_settings_are_thread_scoped_without_cross_chat_fallback():
         side_two.index("acquireCompareModelLifecycle();")
         < side_two.index("await confirmStopRunningChatsIfNeeded(")
         < side_two.index("compareStopDecision = currentStopDecision")
-        < side_two.index("const status2 = await ensureModelLoaded(model2)")
+        < side_two.index("const status2 = await ensureModelLoaded(model2")
         < side_two.index("releaseCompareModelLifecycle();")
         < side_two.index("handle2.startRun()")
     )

@@ -219,8 +219,10 @@ def _spawn(world, mode):
 
 
 @pytest.fixture(autouse = True)
-def _needs_triton():
+def _needs_triton(monkeypatch):
     pytest.importorskip("triton")
+    # Owned stacks (distributed_ns) would take the Gram-space path; these tests pin the direct half-Gram.
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "0")
     if not torch.distributed.is_available():
         pytest.skip("torch.distributed unavailable")
 
