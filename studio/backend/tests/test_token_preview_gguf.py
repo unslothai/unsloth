@@ -69,7 +69,14 @@ def _call_route(request: TokenPreviewRequest):
 
 @pytest.fixture
 def captured(monkeypatch):
+    from routes import training as training_routes
+
     calls = []
+    monkeypatch.setattr(
+        training_routes,
+        "_ensure_token_preview_gguf_sidecar",
+        lambda gguf_file: calls.append(("sidecar", gguf_file, None)),
+    )
     monkeypatch.setattr(
         token_preview,
         "run_token_preview",
@@ -85,6 +92,8 @@ def test_a_gguf_folder_previews_the_gguf_it_would_train(tmp_path, captured):
         TokenPreviewRequest(model_name = str(tmp_path / "model"), model_format = "gguf", text = "hi")
     )
     key, config, record_load = captured[-1]
+    # The sidecar is installed by the server before the worker starts, not inside the worker.
+    assert captured[0] == ("sidecar", str(path), None)
     assert config["gguf_file"] == str(path)
     assert str(path) in key
     # A file on this device: nothing is fetched from the Hub.
@@ -200,3 +209,54 @@ def test_a_cached_hub_gguf_keeps_the_cache_read_authorization(tmp_path, captured
         )
     assert excinfo.value.status_code == 422 and "denied" in excinfo.value.detail
     assert captured == []
+
+
+def test_a_gguf_only_folder_previews_its_gguf_without_a_format(tmp_path, captured):
+    path, _ = _tiny_gguf(tmp_path / "model")
+    _call_route(TokenPreviewRequest(model_name = str(tmp_path / "model"), text = "hi"))
+    assert captured[-1][1]["gguf_file"] == str(path)
+
+
+def test_a_hub_cache_path_keeps_the_cache_read_authorization(tmp_path, captured, monkeypatch):
+    from hub.utils import hf_cache_state
+    from routes import training as training_routes
+
+    _tiny_gguf(tmp_path / "model")
+    seen = []
+    monkeypatch.setattr(
+        hf_cache_state, "cached_repo_ref_for_path", lambda path: ("org/private-GGUF", "model")
+    )
+    monkeypatch.setattr(
+        training_routes,
+        "cached_read_refused",
+        lambda token, **kwargs: seen.append(kwargs["repo_id"]) or True,
+    )
+    with pytest.raises(HTTPException) as excinfo:
+        _call_route(
+            TokenPreviewRequest(model_name = str(tmp_path / "model"), model_format = "gguf", text = "hi")
+        )
+    assert excinfo.value.status_code == 422 and seen == ["org/private-GGUF"]
+    assert captured == []
+
+
+def test_a_failed_sidecar_install_is_reported_without_a_worker(tmp_path, monkeypatch):
+    from routes import training as training_routes
+    from utils import transformers_version
+
+    path, _ = _tiny_gguf(tmp_path / "model")
+    calls = []
+    monkeypatch.setattr(
+        token_preview,
+        "run_token_preview",
+        lambda *args, **kwargs: calls.append(args) or {"samples": []},
+    )
+    monkeypatch.setattr(
+        transformers_version, "gguf_training_transformers_ready", lambda f = None: (True, "5.18.0")
+    )
+    monkeypatch.setattr(transformers_version, "_ensure_venv_t5_gguf_exists", lambda f = None: False)
+    with pytest.raises(HTTPException) as excinfo:
+        _call_route(
+            TokenPreviewRequest(model_name = str(tmp_path / "model"), model_format = "gguf", text = "hi")
+        )
+    assert excinfo.value.status_code == 422 and "5.18.0" in excinfo.value.detail
+    assert calls == []
