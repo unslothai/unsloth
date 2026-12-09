@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from core.inference import mcp_client
 from state import tool_policy
@@ -125,6 +127,58 @@ def test_the_operators_flag_is_still_readable_on_its_own(store, monkeypatch):
     host_policy.set_remote_connector_active(True)
     assert tool_policy.get_tool_policy() is False
     assert tool_policy.get_cli_tool_policy() is None
+
+
+def _policy_seen_by(client, headers):
+    seen = []
+
+    async def app(scope, receive, send):
+        seen.append(tool_policy.get_tool_policy())
+
+    scope = {
+        "type": "http",
+        "client": client,
+        "headers": [(k.encode(), v.encode()) for k, v in headers.items()],
+    }
+    asyncio.run(tool_policy.DirectLocalToolsMiddleware(app)(scope, None, None))
+    return seen[0]
+
+
+_LOCAL = {"host": "127.0.0.1:8888"}
+_TUNNEL = {"host": "abc.trycloudflare.com", "cf-connecting-ip": "203.0.113.7"}
+
+
+def test_this_machines_own_requests_keep_tools_while_the_tunnel_is_on(store, monkeypatch):
+    monkeypatch.setattr(tool_policy, "_tool_policy", True)
+    host_policy.set_remote_connector_active(True)
+    assert _policy_seen_by(("127.0.0.1", 50000), _LOCAL) is True
+    assert _policy_seen_by(("::1", 50000), {"host": "localhost:8888"}) is True
+    assert tool_policy.get_tool_policy() is False
+
+
+@pytest.mark.parametrize(
+    "client, headers",
+    [
+        (("127.0.0.1", 50000), _TUNNEL),
+        (("127.0.0.1", 50000), {"host": "127.0.0.1:8888", "x-forwarded-for": "198.51.100.2"}),
+        (("127.0.0.1", 50000), {"host": "rebound.example:8888"}),
+        (("192.168.1.30", 50000), {"host": "192.168.1.20:8888"}),
+    ],
+)
+def test_requests_from_off_this_machine_stay_paused_until_allowed(
+    store, monkeypatch, client, headers
+):
+    monkeypatch.setattr(tool_policy, "_tool_policy", True)
+    host_policy.set_remote_connector_active(True)
+    assert _policy_seen_by(client, headers) is False
+    ras.set_remote_access_allowed(tools = True)
+    assert _policy_seen_by(client, headers) is True
+
+
+def test_a_local_request_does_not_lift_a_disable_tools_flag(store, monkeypatch):
+    monkeypatch.setattr(tool_policy, "_tool_policy", False)
+    host_policy.set_remote_connector_active(True)
+    assert _policy_seen_by(("127.0.0.1", 50000), _LOCAL) is False
 
 
 @pytest.fixture()
