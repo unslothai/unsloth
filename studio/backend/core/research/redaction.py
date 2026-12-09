@@ -165,10 +165,12 @@ _QUERY_URL_PASSWORD = re.compile(
 _USERINFO_CHAR = r"""(?:(?!%2[Ff])[^/?#@"'”’])"""
 _USERINFO_WORD = r"""(?:(?!%2[Ff])[^\s/?#@"'”’])"""
 _USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’]|['’](?=\w))"""
-# curl -u / --user / --proxy-user / -U take "user:password" (docker -u uid:gid does not).
+# curl -u / --user / --proxy-user / -U take "user:password" (docker -u uid:gid does not);
+# --oauth2-bearer takes a token.
 _CURL_USER = re.compile(
     # Only argument-free flags group before u/U ("-sSu"); "-HUser-Agent:x" is a header.
-    r"(?is)\bcurl\b.*?\s(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU]|--user|--proxy-user)(?:\s+|=)?[^\s:]*:\S"
+    r"(?is)\bcurl\b.*?\s(?:(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU]|--user|--proxy-user)"
+    r"(?:\s+|=)?[^\s:]*:\S|--oauth2-bearer(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
 )
 # Any HAR object naming Authorization, whatever members sit between its name and value.
 _HAR_AUTHORIZATION = re.compile(

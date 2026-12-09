@@ -188,6 +188,7 @@ def test_query_of_only_credentials_is_not_sent(engines):
         "curl --user=admin:Hunter2b https://api.example.com 401",
         "curl -sSu admin:Hunter2b https://api.example.com",
         "curl -u 'admin':'Hunter2b' https://api.example.com",
+        'curl --oauth2-bearer "ya29.Hunter2b" https://www.googleapis.com/drive/v3/files',
         "curl https://api.example.com \\\n  -u admin:Hunter2b",
         'debug {"name":"Authorization","comment":"","value":"Basic Hunter2b"} 401',
         'debug {"name":"X-Api-Key","value":"Hunter2b"} 401',
