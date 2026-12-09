@@ -679,7 +679,6 @@ def test_dense_gemma4_is_left_to_the_converter(tmp_path):
 
 
 def test_gemma4_expert_lora_reads_the_scale_of_an_offloaded_layer(tmp_path, monkeypatch):
-    # offload_layers leaves an empty placeholder where a swapped layer's weights live until it is fetched back.
     import contextlib
     import sys
     import types
