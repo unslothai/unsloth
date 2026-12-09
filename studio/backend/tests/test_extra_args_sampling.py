@@ -37,7 +37,10 @@ def _isolate(monkeypatch):
     "args, expected",
     [
         (["--temp", "0.3", "--top_k", "5"], {"temperature": 0.3, "top_k": 5}),
-        (["--temperature=0.9", "--temp=0.3", "--repeat-penalty", "1.1"], {"temperature": 0.3, "repetition_penalty": 1.1}),
+        (
+            ["--temperature=0.9", "--temp=0.3", "--repeat-penalty", "1.1"],
+            {"temperature": 0.3, "repetition_penalty": 1.1},
+        ),
         (["--top-k", "-1", "--presence-penalty", "-0.5"], {"top_k": -1, "presence_penalty": -0.5}),
         (["--temp", "--top-k", "5"], {"top_k": 5}),
         (["--temp", "hot", "--top-p", "1.5", "--top-k", "5.5", "--presence-penalty", "-3"], {}),
@@ -83,6 +86,10 @@ class _Loaded:
 )
 def test_chat_completions_fill(monkeypatch, model, sent, use_extra_args, expected):
     monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", lambda: _Loaded())
-    payload = inference_routes.ChatCompletionRequest(messages = [{"role": "user", "content": "hi"}], **sent)
-    inference_routes._fill_recommended_sampling_openai(payload, model, use_extra_args = use_extra_args)
+    payload = inference_routes.ChatCompletionRequest(
+        messages = [{"role": "user", "content": "hi"}], **sent
+    )
+    inference_routes._fill_recommended_sampling_openai(
+        payload, model, use_extra_args = use_extra_args
+    )
     assert (payload.temperature, payload.top_k, payload.frequency_penalty) == expected

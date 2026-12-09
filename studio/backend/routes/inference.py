@@ -34601,17 +34601,26 @@ def _fill_recommended_sampling_openai(
     use_extra_args = True,
 ) -> None:
     """Fills only fields the client did not send; a second fill must pass the first fill's explicit set."""
-    from utils.inference.inference_config import resolve_effective_sampling, sampling_from_extra_args
+    from utils.inference.inference_config import (
+        resolve_effective_sampling,
+        sampling_from_extra_args,
+    )
 
     if explicit is None:
         explicit = _client_sampling(payload)
     extra_args = _loaded_llama_extra_args(model_id) if use_extra_args else None
-    effective = resolve_effective_sampling(model_id, explicit, thinking = thinking, extra_args = extra_args)
+    effective = resolve_effective_sampling(
+        model_id, explicit, thinking = thinking, extra_args = extra_args
+    )
     for field, value in effective.items():
         setattr(payload, field, value)
     # frequency_penalty is outside the shared resolution and always forwarded (default 0).
     frequency = sampling_from_extra_args(extra_args).get("frequency_penalty")
-    if hasattr(payload, "frequency_penalty") and frequency is not None and "frequency_penalty" not in payload.model_fields_set:
+    if (
+        hasattr(payload, "frequency_penalty")
+        and frequency is not None
+        and "frequency_penalty" not in payload.model_fields_set
+    ):
         payload.frequency_penalty = frequency
 
 
