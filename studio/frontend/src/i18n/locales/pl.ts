@@ -3933,6 +3933,9 @@ export const pl = {
         visibility: "Wywołania narzędzi",
         visibilityDescription:
           "Jak otwiera się aktywność narzędzi. Nadal możesz samodzielnie rozwinąć lub zwinąć dowolne wywołanie.",
+        followUpQuestions: "Pytania uzupełniające",
+        followUpQuestionsDescription:
+          "Pozwól modelowi zadać krótkie pytanie wielokrotnego wyboru, gdy prośba jest niejasna.",
         foldIntoThinking: "Grupuj wywołania narzędzi w sekcji Myślenie",
         foldIntoThinkingDescription:
           "Pokazuj wywołania narzędzi danej tury w jej bloku Myślenie zamiast w osobnych wierszach.",

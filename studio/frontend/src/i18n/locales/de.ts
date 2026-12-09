@@ -3683,6 +3683,9 @@ export const de = {
         visibility: "Tool-Aufrufe",
         visibilityDescription:
           "Wie die Tool-Aktivität geöffnet wird. Einzelne Aufrufe lassen sich weiterhin selbst aus- und einklappen.",
+        followUpQuestions: "Rückfragen",
+        followUpQuestionsDescription:
+          "Das Modell darf eine kurze Multiple-Choice-Frage stellen, wenn eine Anfrage unklar ist.",
         foldIntoThinking: "Tool-Aufrufe unter Denken gruppieren",
         foldIntoThinkingDescription:
           "Die Tool-Aufrufe eines Zuges im Denken-Block statt in eigenen Zeilen anzeigen.",

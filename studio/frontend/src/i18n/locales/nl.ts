@@ -3934,6 +3934,9 @@ export const nl = {
         visibility: "Toolaanroepen",
         visibilityDescription:
           "Hoe toolactiviteit wordt geopend. Je kunt elke aanroep nog steeds zelf uit- of samenvouwen.",
+        followUpQuestions: "Vervolgvragen",
+        followUpQuestionsDescription:
+          "Laat het model een korte meerkeuzevraag stellen als een verzoek onduidelijk is.",
         foldIntoThinking: "Toolaanroepen groeperen onder Denken",
         foldIntoThinkingDescription:
           "De toolaanroepen van een beurt in het Denken-blok tonen in plaats van op eigen rijen.",

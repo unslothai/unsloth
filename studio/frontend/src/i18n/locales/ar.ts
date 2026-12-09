@@ -3637,6 +3637,9 @@ export const ar = {
         visibility: "استدعاءات الأدوات",
         visibilityDescription:
           "كيفية فتح نشاط الأدوات. لا يزال بإمكانك توسيع أو طي أي استدعاء بنفسك.",
+        followUpQuestions: "أسئلة المتابعة",
+        followUpQuestionsDescription:
+          "اسمح للنموذج بطرح سؤال سريع متعدد الخيارات عندما يكون الطلب غير واضح.",
         foldIntoThinking: "تجميع استدعاءات الأدوات ضمن التفكير",
         foldIntoThinkingDescription:
           "عرض استدعاءات الأدوات في الدور داخل كتلة التفكير بدلًا من صفوف مستقلة.",

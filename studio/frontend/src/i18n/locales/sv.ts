@@ -3802,6 +3802,9 @@ export const sv = {
         visibility: "Verktygsanrop",
         visibilityDescription:
           "Hur verktygsaktivitet öppnas. Du kan fortfarande fälla ut eller ihop valfritt anrop själv.",
+        followUpQuestions: "Följdfrågor",
+        followUpQuestionsDescription:
+          "Låt modellen ställa en kort flervalsfråga när en förfrågan är otydlig.",
         foldIntoThinking: "Gruppera verktygsanrop under Resonemang",
         foldIntoThinkingDescription:
           "Visa en turs verktygsanrop i dess Resonemang-block i stället för på egna rader.",

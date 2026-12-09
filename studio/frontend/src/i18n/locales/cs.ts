@@ -3908,6 +3908,9 @@ export const cs = {
         visibility: "Volání nástrojů",
         visibilityDescription:
           "Jak se aktivita nástrojů otevírá. Jakékoli volání můžete i tak sami rozbalit nebo sbalit.",
+        followUpQuestions: "Doplňující otázky",
+        followUpQuestionsDescription:
+          "Povolit modelu položit rychlou otázku s výběrem možností, když je požadavek nejasný.",
         foldIntoThinking: "Seskupit volání nástrojů pod Přemýšlení",
         foldIntoThinkingDescription:
           "Zobrazovat volání nástrojů dané odpovědi uvnitř jeho bloku Přemýšlení místo na samostatných řádcích.",

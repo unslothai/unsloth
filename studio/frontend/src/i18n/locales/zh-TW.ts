@@ -3719,6 +3719,9 @@ export const zhTW = {
         visibility: "工具呼叫",
         visibilityDescription:
           "工具活動的展開方式。您仍可自行展開或收合任何呼叫。",
+        followUpQuestions: "追問",
+        followUpQuestionsDescription:
+          "當請求不明確時，允許模型提出一個簡短的選擇題。",
         foldIntoThinking: "將工具呼叫歸入「思考」之下",
         foldIntoThinkingDescription:
           "將一個回合的工具呼叫顯示在其「思考」區塊內，而不是各自獨立成列。",

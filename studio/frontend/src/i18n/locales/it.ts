@@ -3522,6 +3522,9 @@ export const it = {
         visibility: "Chiamate agli strumenti",
         visibilityDescription:
           "Come si apre l’attività degli strumenti. Puoi comunque espandere o comprimere ogni chiamata a mano.",
+        followUpQuestions: "Domande di approfondimento",
+        followUpQuestionsDescription:
+          "Consenti al modello di porre una breve domanda a scelta multipla quando una richiesta non è chiara.",
         foldIntoThinking: "Raggruppa le chiamate agli strumenti nel Ragionamento",
         foldIntoThinkingDescription:
           "Mostra le chiamate agli strumenti di un turno nel blocco Ragionamento invece che su righe proprie.",

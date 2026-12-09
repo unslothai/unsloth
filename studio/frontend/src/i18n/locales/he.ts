@@ -3710,6 +3710,9 @@ export const he = {
         visibility: "קריאות לכלים",
         visibilityDescription:
           "כיצד פעילות הכלים נפתחת. עדיין תוכל להרחיב או לכווץ כל קריאה בעצמך.",
+        followUpQuestions: "שאלות המשך",
+        followUpQuestionsDescription:
+          "אפשר למודל לשאול שאלה קצרה עם כמה אפשרויות כשהבקשה לא ברורה.",
         foldIntoThinking: "קבץ קריאות לכלים תחת 'חשיבה'",
         foldIntoThinkingDescription:
           "הצג את הקריאות לכלים של סבב בתוך מקטע החשיבה שלו במקום בשורות נפרדות.",

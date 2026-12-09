@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -52,4 +53,17 @@ test("the user's reply marks the matching option", () => {
   assert.equal(askUserChosen(options, " vue "), 1);
   assert.equal(askUserChosen(options, "Something else"), -1);
   assert.equal(askUserChosen(options, null), -1);
+});
+
+test("the Settings switch decides whether the chat asks for ask_user", () => {
+  const adapter = readFileSync(
+    new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),
+    "utf8",
+  );
+  assert.equal(adapter.match(/\.\.\.askUserTool\(\),/g)?.length, 3);
+  assert.match(
+    adapter,
+    /useChatPreferencesStore\.getState\(\)\.followUpQuestions\s+\? \[ASK_USER_TOOL_NAME\]\s+: \[\]/,
+  );
+  assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
 });
