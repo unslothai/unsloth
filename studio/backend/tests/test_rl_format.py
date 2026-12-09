@@ -364,7 +364,5 @@ def test_start_reward_worker_skips_rule_only_runs_and_uses_the_one_handed_in():
     py = [{"name": "p", "kind": "python"}]
     worker = rl.start_reward_worker(py, {"python_reward_isolation": "auto"}, worker_cls = Worker)
     assert worker.mode == "auto" and Worker.started == 1
-    funcs = rl._reward_funcs(
-        py, Worker, lambda specs, w: [w], lambda s: None, worker = worker
-    )
+    funcs = rl._reward_funcs(py, Worker, lambda specs, w: [w], lambda s: None, worker = worker)
     assert funcs == [worker] and Worker.started == 1
