@@ -7073,7 +7073,7 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                         holder_module = None
                     scale = None
                     if holder_module is not None:
-                        # A swapped-out layer's scale is an empty placeholder until the layer is fetched back.
+                        # Offloaded layers hold an empty placeholder scale until fetched back.
                         resident = contextlib.nullcontext()
                         try:
                             from unsloth_zoo.block_swap import (
