@@ -4,10 +4,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { placeTitleTooltip, resolveTitleTarget, titleStandIn } from "../src/lib/title-tooltip-placement.ts";
+import { centeredTitleWidth, placeTitleTooltip, resolveTitleTarget, titleStandIn } from "../src/lib/title-tooltip-placement.ts";
 
 const viewport = { width: 1000, height: 800 };
 const size = { width: 100, height: 30 };
+
+test("centred wrapping uses the nearer viewport edge on either side", () => {
+  assert.equal(centeredTitleWidth({ left: 20, width: 36 }, 390), 60);
+  assert.equal(centeredTitleWidth({ left: 334, width: 36 }, 390), 60);
+  assert.equal(centeredTitleWidth({ left: 0, width: 12 }, 390), 0);
+});
 
 test("a title tooltip sits centred below its element", () => {
   assert.deepEqual(placeTitleTooltip({ left: 400, top: 100, bottom: 120, width: 40 }, size, viewport), { left: 370, top: 126 });

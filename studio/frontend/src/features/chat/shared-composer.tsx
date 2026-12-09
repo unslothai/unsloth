@@ -2960,6 +2960,7 @@ export function SharedComposer({
                 <button
                   type="button"
                   aria-label="Tools and attachments"
+                  data-tooltip-wrap="center"
                   title={plusOpen ? undefined : "Add files and more"}
                   className="unsloth-composer-plus"
                 >

@@ -4,6 +4,12 @@
 const GAP = 6;
 const EDGE = 8;
 
+/** Width that fits on both sides of the trigger centre, including the viewport gutters. */
+export function centeredTitleWidth(anchor: Pick<DOMRect, "left" | "width">, viewport: number): number {
+  const center = anchor.left + anchor.width / 2;
+  return Math.max(0, 2 * (Math.min(center, viewport - center) - EDGE));
+}
+
 /** Centred below `anchor`, flipped above near the bottom edge, clamped to the viewport. */
 export function placeTitleTooltip(
   anchor: Pick<DOMRect, "left" | "top" | "bottom" | "width">,

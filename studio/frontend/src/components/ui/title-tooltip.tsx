@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import {
   type TitleStandIn,
+  centeredTitleWidth,
   placeTitleTooltip,
   resolveTitleTarget,
   titleStandIn,
@@ -17,7 +18,7 @@ const SHOW_DELAY_MS = 120;
 // An empty title is one this layer holds.
 const TITLED = '[title]:not([title=""])';
 
-type Shown = { text: string; anchor: DOMRect };
+type Shown = { text: string; trigger: HTMLElement };
 
 /** Disabled buttons are `pointer-events: none`, so the hit lands on their parent. */
 function pointIn(el: Element, x: number, y: number): boolean {
@@ -83,7 +84,7 @@ export function TitleTooltipLayer() {
       const title = el.getAttribute("title");
       if (title) {
         lift(el);
-        if (owned) setShown({ text: lifted ?? "", anchor: el.getBoundingClientRect() });
+        if (owned) setShown({ text: lifted ?? "", trigger: el });
         return;
       }
       // Our own lift writes "" over the old text; React clearing it removes it, or writes "" over "".
@@ -137,7 +138,7 @@ export function TitleTooltipLayer() {
       timer = window.setTimeout(() => {
         if (current !== el || !el.isConnected || lifted === null) return;
         owned = true;
-        setShown({ text: lifted, anchor: el.getBoundingClientRect() });
+        setShown({ text: lifted, trigger: el });
       }, SHOW_DELAY_MS);
     };
 
@@ -165,18 +166,35 @@ export function TitleTooltipLayer() {
     };
   }, []);
 
-  useEffect(() => {
+  const centerWrap = shown?.trigger.dataset.tooltipWrap === "center";
+  useLayoutEffect(() => {
     const tip = tipRef.current;
     if (!shown || !tip) return;
-    roundIfSingleLine(tip);
-    setPos(
-      placeTitleTooltip(
-        shown.anchor,
-        { width: tip.offsetWidth, height: tip.offsetHeight },
-        { width: window.innerWidth, height: window.innerHeight },
-      ),
-    );
-  }, [shown]);
+    const place = () => {
+      const anchor = shown.trigger.getBoundingClientRect();
+      if (centerWrap) {
+        // Measure the normal pill first so wide layouts keep their existing padding.
+        tip.style.removeProperty("max-width");
+        tip.style.removeProperty("padding-inline");
+        const available = centeredTitleWidth(anchor, window.innerWidth);
+        if (tip.offsetWidth > available) {
+          tip.style.maxWidth = `${available}px`;
+          tip.style.paddingInline = "0.25rem";
+        }
+      } else {
+        tip.style.removeProperty("max-width");
+        tip.style.removeProperty("padding-inline");
+      }
+      roundIfSingleLine(tip);
+      setPos(placeTitleTooltip(anchor, { width: tip.offsetWidth, height: tip.offsetHeight },
+        { width: window.innerWidth, height: window.innerHeight }));
+    };
+    place();
+    if (centerWrap) {
+      window.addEventListener("resize", place);
+      return () => window.removeEventListener("resize", place);
+    }
+  }, [shown, centerWrap]);
 
   if (!shown) return null;
   return createPortal(
@@ -186,6 +204,9 @@ export function TitleTooltipLayer() {
       data-title-tooltip=""
       className="tooltip-compact pointer-events-none fixed line-clamp-[12] w-fit max-w-xs break-words whitespace-pre-line"
       style={{
+        width: centerWrap ? "max-content" : undefined,
+        textAlign: centerWrap ? "center" : undefined,
+        textWrap: centerWrap ? "balance" : undefined,
         left: pos?.left ?? 0,
         top: pos?.top ?? 0,
         visibility: pos ? "visible" : "hidden",
