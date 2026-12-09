@@ -738,9 +738,11 @@ def fit_for_request(
     height: int,
     frames: int,
     logger: Any = None,
+    paired: bool = True,
 ) -> Optional[int]:
     """Re-fit ``pipe.transformer``'s resident set for one request; returns resident MiB or None. Never raises: a
-    failure streams every group again (plain group offload)."""
+    failure streams every group again (plain group offload). ``paired`` = the request can run work on a CFG replica
+    (two guidance branches or a batch split); False keeps the measured fit beside an idle replica."""
     module = getattr(pipe, "transformer", None)
     if module is None or floor_mib is None:
         return None
@@ -794,7 +796,7 @@ def fit_for_request(
                 _COUNTS["measured_fits"] += 1
         reserve = _user_budget_reserve_mib(int(total) >> 20)
         room = max(0, room - reserve)
-        beside_replica = _live_cfg_replica(pipe, module)
+        beside_replica = bool(paired) and _live_cfg_replica(pipe, module)
         if beside_replica:
             # resident groups beside a live CFG replica leave both cards idle part of every step: stream them all
             room = 0

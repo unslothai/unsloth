@@ -99,9 +99,9 @@ class _Card:
         self.held = max(0, self.held - int(mib))
         return {}
 
-    def fit(self):
+    def fit(self, **kw):
         return vr.fit_for_request(
-            self.pipe, device = "cuda:0", floor_mib = 3712, width = W, height = H, frames = F
+            self.pipe, device = "cuda:0", floor_mib = 3712, width = W, height = H, frames = F, **kw
         )
 
 
@@ -169,3 +169,26 @@ def test_the_decode_lend_still_applies_without_a_replica(monkeypatch):
     assert card.fit() == 10656
     assert card.module._unsloth_video_lend == (20000, 3200)
     assert card.module._unsloth_video_decode_room == 10656
+
+
+def test_an_unguided_request_keeps_the_resident_fit_beside_an_idle_replica(monkeypatch):
+    card = _Card(monkeypatch, router = _live())
+    assert card.fit(paired = False) == 10656
+    assert card.calls == [("keep", 10656)]
+
+
+def test_the_call_site_passes_whether_the_request_uses_the_replica():
+    import ast
+    from pathlib import Path
+
+    src = (Path(vr.__file__).with_name("video.py")).read_text()
+    calls = [
+        n
+        for n in ast.walk(ast.parse(src))
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "fit_for_request"
+    ]
+    assert calls and all(any(k.arg == "paired" for k in c.keywords) for c in calls)
+    paired = ast.unparse(next(k.value for k in calls[0].keywords if k.arg == "paired"))
+    assert "_request_uses_cfg" in paired and "batch_rows" in paired
