@@ -932,9 +932,9 @@ def _model_type_uses_causal_conv1d(model_type: str) -> bool:
 
 
 def rocm_mamba2_needs_triton_wheel(kernels: "SsmKernels") -> bool:
-    """A Mamba-2 load that cannot run without mamba_ssm, on a ROCm torch with Triton and no hipcc:
-    no ROCm wheel and no source build, so the extension-free wheel (Triton kernels only) instead of
-    a failed load. Its code then runs the mixer's torch path, with no causal-conv1d."""
+    """A Mamba-2 load that cannot run without mamba_ssm, on a ROCm torch with Triton where no source
+    build can run (no hipcc, or a torch past the pinned build): there is no ROCm wheel either, so the
+    extension-free wheel (Triton kernels only) instead of a failed load."""
     if not (kernels.mamba_ssm and kernels.mamba_ssm_fatal):
         return False
     ssm_types = {t for t in kernels.model_types if t in SSM_MODEL_TYPES}
@@ -944,7 +944,10 @@ def rocm_mamba2_needs_triton_wheel(kernels: "SsmKernels") -> bool:
         return False
     if sys.platform == "win32" or importlib.util.find_spec("triton") is None:
         return False
-    return _kernel_backend(_torch_env()) == "hip" and not shutil.which("hipcc")
+    env = _torch_env()
+    if _kernel_backend(env) != "hip":
+        return False
+    return not shutil.which("hipcc") or not pinned_source_build_supported(env)
 
 
 def mamba2_runs_on_triton(kernels: "SsmKernels") -> bool:

@@ -156,7 +156,17 @@ def test_rocm_triton_wheel_gates(rocm_no_hipcc, monkeypatch):
     monkeypatch.delenv("UNSLOTH_MAMBA_CUDA_KERNELS")
     # hipcc present: the source build gives causal-conv1d and the fast path.
     monkeypatch.setattr(ssm_runtime.shutil, "which", lambda name: "/opt/rocm/bin/hipcc")
-    assert not ssm_runtime.mamba2_runs_on_triton(fatal)
+    assert not ssm_runtime.rocm_mamba2_needs_triton_wheel(fatal)
+    # ...unless torch is past the pinned source build, which then cannot run either.
+    monkeypatch.setattr(
+        ssm_runtime,
+        "_torch_env",
+        lambda: {"hip_version": "7.13", "cuda_version": None, "torch_mm": "2.13"},
+    )
+    assert ssm_runtime.rocm_mamba2_needs_triton_wheel(fatal)
+    monkeypatch.setattr(
+        ssm_runtime, "_torch_env", lambda: {"hip_version": "7.13", "cuda_version": None}
+    )
     monkeypatch.setattr(ssm_runtime.shutil, "which", lambda name: None)
     monkeypatch.setattr(
         ssm_runtime, "_torch_env", lambda: {"cuda_version": "13.0", "cuda_major": "13"}
