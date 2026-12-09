@@ -6819,13 +6819,12 @@ def _dflash_default_draft_n_max(path: Optional[str], *, backend: str, spilled: b
     return max(1, min(n, block - 1)) if block and block > 1 else n
 
 
-# unslothai/llama.cpp#544 tap fix marker: its getenv kill switch, the only trace the fix leaves in libllama.
+# unslothai/llama.cpp#544 tap fix: its getenv kill switch is the only trace, in libllama or a static server.
 _DFLASH2_TAP_FIX_ENV = "LLAMA_DFLASH2_HC_MEAN"
 _DFLASH2_TAP_FIX_RE = re.compile(re.escape(_DFLASH2_TAP_FIX_ENV.encode()))
 
 
 def _llama_build_has_dflash2_tap_fix(binary: Optional[str]) -> bool:
-    """Whether libllama beside ``binary``, or the server itself when linked statically, has the tap fix."""
     if not binary:
         return False
     try:
@@ -6836,7 +6835,7 @@ def _llama_build_has_dflash2_tap_fix(binary: Optional[str]) -> bool:
         return server.is_file() and _lib_matches(
             str(server), st.st_mtime_ns, st.st_size, _DFLASH2_TAP_FIX_RE
         )
-    except Exception:  # noqa: BLE001 -- unreadable build: without the fix
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -6849,7 +6848,7 @@ def _dflash2_stream_mean_forced(env: Optional[Mapping[str, str]] = None) -> bool
 def _qwen4_dflash2_target(
     model_path: Optional[str], model_names: Iterable[Optional[str]] = ()
 ) -> bool:
-    """A qwen4exp Qwen4 GGUF, judged from its header: backend metadata may still describe the resident model."""
+    """Read the GGUF's own header: backend metadata may still describe the resident model."""
     if not model_path:
         return False
     try:
@@ -6864,7 +6863,7 @@ def _qwen4_dflash2_target(
             _read_gguf_string(str(model_path), k) for k in ("general.name", "general.basename")
         )
         return _is_qwen4_family((*model_names, model_path), header)
-    except Exception:  # noqa: BLE001 -- unreadable header: not this target
+    except Exception:  # noqa: BLE001
         return False
 
 

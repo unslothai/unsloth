@@ -4497,7 +4497,6 @@ def test_dflash2_stream_mean_forced_reads_the_env_like_atoi(value, expected):
         ("qwen4", (), True),
         ("qwen4", ("unsloth/Qwen4-35B-A3B-GGUF",), True),
         ("flash_next", (), False),
-        # Another family's name vetoes it, as for every Qwen4-only rule.
         ("qwen4", ("unsloth/Qwen3.8-Flash-Next-GGUF",), False),
         ("qwen4_other_arch", (), False),
         ("missing", (), False),
