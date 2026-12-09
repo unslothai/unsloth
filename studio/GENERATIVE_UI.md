@@ -147,9 +147,10 @@ Manual prompts to try with a local model:
 The fifth prompt is the fallback check: with On demand enabled, a local model
 should answer in Markdown and not call `render_openui`.
 
-A real-model tool call was not run in this workspace because no local inference
-server was active. The renderer and prompt are covered by the automated tests
-above; run the manual prompts after starting a model in Studio.
+A real-model tool call was not run in this workspace when the feature was first
+built. It has since been exercised end to end: a local Qwen model served through
+Studio's OpenAI-compatible provider made real `render_openui` calls, and the
+interfaces rendered in the chat UI. See Verified run below.
 
 ## Screenshots
 
@@ -158,6 +159,45 @@ The smoke harness rendered with the light and dark app themes:
 ![Generative UI, light theme](docs/images/generative-ui-light.png)
 
 ![Generative UI, dark theme](docs/images/generative-ui-dark.png)
+
+## Verified run
+
+Date: 2026-12-09. Source build of Studio (`run.py --frontend studio/frontend/dist`)
+on an isolated `UNSLOTH_STUDIO_HOME`, no external API keys. Model: a local
+Qwen4 35B A3B GGUF (IQ3_XXS) served by llama.cpp with `--jinja`, registered as an
+OpenAI-compatible provider pointed at `http://127.0.0.1:8090/v1`.
+
+What was observed:
+
+- Automatic mode: a bar chart, a line chart and a table with metric cards
+  rendered from real tool calls; the model's prose stayed outside the UI.
+- On demand mode: a plain "explain LoRA" prompt produced Markdown only; the
+  request still advertised `render_openui` and the mode sentence.
+- Off mode: the request contained no `render_openui` schema, no mode sentence
+  and no guide; the answer was Markdown.
+- A slider calculator hydrated with 7B -> 14/7/3.5 GB and, after dragging to
+  17B, showed 34/17/8.5 GB without a new request.
+- A malformed program (invalid `gap` value) produced the error card with the
+  parser message and the source disclosure; the chat did not crash.
+- Reopening a saved chat with Generative UI switched Off still rendered the
+  stored interface; only new calls are suppressed.
+
+![Real model bar chart](docs/images/generative-ui-live-bar.png)
+
+![Real model line chart](docs/images/generative-ui-live-line.png)
+
+![Real model table and metrics](docs/images/generative-ui-live-table.png)
+
+![Real model reactive slider calculator](docs/images/generative-ui-live-slider.png)
+
+![Malformed program fallback](docs/images/generative-ui-live-malformed.png)
+
+Environment blocker, unrelated to this feature: after a tool call, Studio's
+OpenAI-compatible relay sends the follow-up turn in a shape this llama.cpp build
+rejects with `item['content'] is not an array`. The same 400 happens with the
+built-in `python` tool, so it is a provider round-trip issue, not Generative UI.
+The interface still renders because the tool call arrives before the failed
+follow-up; the chat shows a normal retry banner after it.
 
 ## Known limitations
 

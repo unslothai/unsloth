@@ -37,8 +37,8 @@ nameCol = Col("Model", ["Qwen 4B", "Qwen 14B"])
 speedCol = Col("Tokens/s", [42, 18], "number")
 memoryCol = Col("Memory (GB)", [3.2, 9.6], "number")`,
   `Example 3 - Reactive calculator:
-$modelSize = [7]
 root = Stack([heading, calcCard])
+$modelSize = [7]
 heading = TextContent("GPU memory calculator", "large-heavy")
 calcCard = Card([sizeField, resultLabel, resultValue])
 sizeField = FormControl("Model size (billion parameters)", sizeSlider)
@@ -54,6 +54,7 @@ const ADDITIONAL_RULES = [
   'For a form, pass one FormControl per field and one Button with an @ToAssistant("...") action; never auto-submit.',
   "Prefer Stack rows and Cards for dashboards. Prefer Table for comparisons and BarChart or LineChart for trends.",
   "A Progress value and max are numbers; a Slider binds a number array such as $modelSize and is read as $modelSize[0].",
+  "Never define functions or helpers (no `function`, `=>` or custom calls). Only literals, references and the @-prefixed built-in expressions are allowed.",
 ];
 
 let cached: string | null = null;

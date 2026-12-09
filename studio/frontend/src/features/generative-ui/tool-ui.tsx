@@ -100,13 +100,26 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
   const cancelled = isToolCallCancelled(status);
   const { propStatus } = useToolArgsStatus<{ ui?: string }>();
   const payload = useMemo(() => readOpenUiPayload(args), [args]);
-  const [renderErrors, setRenderErrors] = useState<readonly string[]>([]);
+  // Parser errors belong to the program they were reported for: a streamed
+  // update must not inherit the previous version's failure.
+  const [renderErrorState, setRenderErrorState] = useState<{
+    ui: string;
+    errors: readonly string[];
+  }>({ ui: "", errors: [] });
+  const renderErrors =
+    renderErrorState.ui === payload.ui ? renderErrorState.errors : [];
   const threadRunning = useAuiState(({ thread }) => thread.isRunning);
   const streaming = running || propStatus.ui === "streaming";
 
-  const onError = useCallback((errors: readonly { message: string }[]) => {
-    setRenderErrors(errors.map((error) => error.message));
-  }, []);
+  const onError = useCallback(
+    (errors: readonly { message: string }[]) => {
+      setRenderErrorState({
+        ui: payload.ui,
+        errors: errors.map((error) => error.message),
+      });
+    },
+    [payload.ui],
+  );
 
   const sendFollowUp = useCallback(
     (message: string) => {
@@ -123,7 +136,9 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
       }
       composer.setText(message);
       try {
-        void composer.send();
+        void Promise.resolve(composer.send()).catch((error) => {
+          console.error("[generative-ui] follow-up failed", error);
+        });
       } catch (error) {
         console.error("[generative-ui] follow-up failed", error);
       }

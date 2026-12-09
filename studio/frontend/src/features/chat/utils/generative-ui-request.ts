@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  GENERATIVE_UI_TOOL_NAME,
   generativeUiEnabled,
   generativeUiModeInstructionFor,
 } from "@/features/generative-ui";
@@ -14,10 +13,6 @@ import { useChatPreferencesStore } from "../stores/chat-preferences-store";
  */
 export function generativeUiIsEnabled(): boolean {
   return generativeUiEnabled(useChatPreferencesStore.getState().generativeUi);
-}
-
-export function generativeUiToolSchemaNames(): string[] {
-  return generativeUiIsEnabled() ? [GENERATIVE_UI_TOOL_NAME] : [];
 }
 
 /** A few sentences next to the user's own system prompt; the guide lives in the tool. */

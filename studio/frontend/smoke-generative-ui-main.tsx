@@ -55,8 +55,8 @@ secondBar = Progress("KV cache", 18, 64, true)`,
   },
   {
     name: "Reactive calculator",
-    ui: `$modelSize = [7]
-root = Stack([heading, calcCard])
+    ui: `root = Stack([heading, calcCard])
+$modelSize = [7]
 heading = TextContent("GPU memory calculator", "large-heavy")
 calcCard = Card([sizeField, resultLabel, resultValue])
 sizeField = FormControl("Model size (billion parameters)", sizeSlider)
