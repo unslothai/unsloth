@@ -671,9 +671,7 @@ def _redact_public_query(
         # A challenge's auth-params ("Bearer error_description=...") are not a token either.
         if _BEARER_PROSE.fullmatch(match[1]) or (
             credentials_only
-            and (
-                not _CREDENTIAL_SHAPE.match(value) or re.match(r"[A-Za-z][\w-]*=(?!=|$)", match[1])
-            )
+            and (not _CREDENTIAL_SHAPE.match(value) or re.match(r"[A-Za-z][\w-]*=(?!=|$)", value))
         ):
             return match[0]
         return " "
