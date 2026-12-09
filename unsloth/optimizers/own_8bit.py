@@ -504,6 +504,8 @@ def embedding_state_8bit(optimizer, gindex, pindex, config):
     if (
         getattr(optimizer, "optimizer_name", None) != "adam"
         or getattr(optimizer, "is_paged", False)
+        # skip_zeros steps on bitsandbytes' own kernel, which has no floor
+        or config.get("skip_zeros", False)
         or not own_8bit_enabled("adam")
         or not _embedding_8bit_wanted()
     ):

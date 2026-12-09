@@ -55,15 +55,16 @@ class _Opt:
         bits = 8,
         name = "adam",
         paged = False,
+        skip_zeros = False,
     ):
         self.param_groups = [{"params": list(params)}]
-        self.args = types.SimpleNamespace(optim_bits = bits)
+        self.args = types.SimpleNamespace(optim_bits = bits, skip_zeros = skip_zeros)
         self.optimizer_name = name
         self.is_paged = paged
         self.mng = _Mng()
 
     def config(self, own, gindex, pindex):
-        merged = {"optim_bits": self.args.optim_bits}
+        merged = {"optim_bits": self.args.optim_bits, "skip_zeros": self.args.skip_zeros}
         p = self.param_groups[gindex]["params"][pindex]
         merged.update(self.mng.index2config.get((gindex, pindex), {}))
         merged.update(self.mng.pid2config.get(id(p), {}))
@@ -129,7 +130,14 @@ def test_kill_switches_restore_32bit(own, monkeypatch, env):
 
 
 @pytest.mark.parametrize(
-    "kw", [dict(cuda = False), dict(paged = True), dict(name = "lion"), dict(bits = 32)]
+    "kw",
+    [
+        dict(cuda = False),
+        dict(paged = True),
+        dict(name = "lion"),
+        dict(bits = 32),
+        dict(skip_zeros = True),
+    ],
 )
 def test_not_on_own_kernel_keeps_32bit(own, monkeypatch, kw):
     _, opt = _setup(monkeypatch, own, **kw)
