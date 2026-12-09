@@ -18860,8 +18860,11 @@ class VideoBackend:
                         from . import video_stream_residency
 
                         stream_retry = video_stream_residency.may_stream_after_oom(state.pipe)
-                        # fully streamed already: the lean retry needs a render still in its first step
-                        if not stream_retry and not video_stream_residency.lean_retry_enabled():
+                        # fully streamed already: the lean retry (Wan only, where it was measured) needs a render
+                        # still in its first step
+                        if not stream_retry and not (
+                            video_stream_residency.lean_retry_applies(fam.name)
+                        ):
                             raise
                         # a decode-phase OOM is the VAE's (its own retry): never re-render the denoise for it
                         steps_started = (

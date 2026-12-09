@@ -192,6 +192,14 @@ def test_no_retry_when_nothing_is_left_to_give_or_a_step_finished(monkeypatch):
     assert vsr.lean_retry_after_oom(None, steps_started = 0) is False
 
 
+def test_lean_retry_covers_wan_only(monkeypatch):
+    monkeypatch.delenv(vsr.VIDEO_OOM_LEAN_RETRY_ENV, raising = False)
+    assert vsr.lean_retry_applies("wan2.2-ti2v-5b") and vsr.lean_retry_applies("wan2.1-t2v-1.3b")
+    assert not vsr.lean_retry_applies("minimax-h3") and not vsr.lean_retry_applies("ltx-2.5")
+    monkeypatch.setenv(vsr.VIDEO_OOM_LEAN_RETRY_ENV, "0")
+    assert not vsr.lean_retry_applies("wan2.2-ti2v-5b")
+
+
 @pytest.mark.parametrize("value", ["0", "off", "false"])
 def test_oom_retry_kill_switch(monkeypatch, value):
     monkeypatch.setenv(vsr.VIDEO_OOM_LEAN_RETRY_ENV, value)
@@ -216,6 +224,7 @@ def test_generate_wires_the_lean_retry_after_the_resident_one():
     src = _render_retry_source()
     assert "may_stream_after_oom" in src and "stream_after_oom(state.pipe" in src
     assert "lean_retry_after_oom(state.pipe, steps_started=steps_started" in src
+    assert "lean_retry_applies(fam.name)" in src
     assert "ticker.enqueued" in src and "ticker.boundary_marked" in src
     assert "raise failure" in src
     retry_at = src.index("lean_retry_after_oom(")

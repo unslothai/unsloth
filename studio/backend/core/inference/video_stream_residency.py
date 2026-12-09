@@ -7,7 +7,7 @@ UNSLOTH_VIDEO_DIT_RESIDENT_BLOCKS=0 (top group only), UNSLOTH_VIDEO_DIT_RESIDENT
 (estimate only), UNSLOTH_VIDEO_DIT_RESIDENT_WARM_ONLY=0 (stored peaks widen a process's first render too),
 UNSLOTH_VIDEO_DIT_RESIDENT_OOM_RETRY=0 (an out-of-memory render with groups resident fails as is),
 UNSLOTH_VIDEO_DIT_DECODE_LEND=0 (the denoise keeps only what also fits beside the VAE decode). Low VRAM stays
-streamed unless UNSLOTH_DIFFUSION_LOW_VRAM_PROMOTE=1. UNSLOTH_VIDEO_OOM_LEAN_RETRY=0: a fully streamed render that runs
+streamed unless UNSLOTH_DIFFUSION_LOW_VRAM_PROMOTE=1. UNSLOTH_VIDEO_OOM_LEAN_RETRY=0: a fully streamed Wan render that runs
 out of memory before its first step finishes fails as is (no retry with the CFG branches one call each and one
 group prefetched ahead)."""
 
@@ -85,6 +85,15 @@ def oom_retry_enabled() -> bool:
 
 def lean_retry_enabled() -> bool:
     return not _off(VIDEO_OOM_LEAN_RETRY_ENV)
+
+
+# Families the lean OOM retry covers: measured on Wan2.2-TI2V-5B (8 GB fp16, streamed); other streamed families keep
+# their own out-of-memory handling.
+LEAN_RETRY_FAMILY_PREFIXES = ("wan",)
+
+
+def lean_retry_applies(family_name: Optional[str]) -> bool:
+    return lean_retry_enabled() and str(family_name or "").startswith(LEAN_RETRY_FAMILY_PREFIXES)
 
 
 def decode_lend_enabled() -> bool:
