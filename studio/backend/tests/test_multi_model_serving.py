@@ -6,6 +6,7 @@
 import asyncio
 import inspect
 import threading
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -697,8 +698,9 @@ def _short_load_fakes(monkeypatch, errors):
     return seen
 
 
+@pytest.mark.parametrize("cancel", [False, True])
 def test_idle_kept_models_go_with_the_active_one_when_only_together_they_make_room(
-    backends, monkeypatch
+    backends, monkeypatch, cancel
 ):
     # B and C alone free 12 of the 14 GB D is short; with A they cover it.
     primary, extra = backends
@@ -708,10 +710,24 @@ def test_idle_kept_models_go_with_the_active_one_when_only_together_they_make_ro
     other = _slot("org/C-GGUF", last_used = 2.0)
     other.llama._planned_vram_mib = {0: 6000}
     model_slots.slots.append(other)
+    saves = []
+
+    async def save(*, mlx, counted, cancelled):
+        saves.append((mlx, counted, inf.routed_slot.get(), primary.is_loaded))
+        for attempt in list(inf._pending_load_attempts.values()) if cancel else ():
+            attempt.cancel_event.set()
+        assert cancelled() is cancel
+
+    monkeypatch.setattr("core.inference.chat_swap_kv.save_chat_kv_before_unload", save)
     monkeypatch.setattr(inf, "_unload_primary", lambda: primary.unload_model())
     _short_load_fakes(monkeypatch, [GpuMemoryShortError("short", short_mib = 14000)])
     request = LoadRequest(model_path = "org/D-GGUF", alongside = True)
-    response = asyncio.run(inf.load_model_gated(request, None, "s"))
+    with pytest.raises(HTTPException) if cancel else nullcontext():
+        response = asyncio.run(inf.load_model_gated(request, None, "s"))
+    assert saves == [(False, False, None, True), (True, False, None, True)]
+    if cancel:
+        assert model_slots.slots == [extra, other] and primary.is_loaded
+        return
     assert response.evicted == ["org/B-GGUF", "org/C-GGUF", "org/A-GGUF"]
     assert model_slots.slots == [] and not extra.llama.is_active and not other.llama.is_active
     assert primary.model_identifier == "org/D-GGUF"

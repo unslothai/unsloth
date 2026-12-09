@@ -1098,12 +1098,12 @@ def test_an_unload_save_replaces_an_idle_save_past_the_cap(env, three_byte_cap):
     assert env.files[1].exists()
 
 
-@pytest.mark.parametrize("loader, saved", [(None, 1), ("someone-else", 0)])
+@pytest.mark.parametrize("loader, claim, saved", [(None, None, 1), ("x", None, 0), (None, "x", 1)])
 def test_a_cpu_only_primary_is_saved_for_the_account_that_loaded_it(
-    env, monkeypatch, loader, saved
+    env, monkeypatch, loader, claim, saved
 ):
     monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
-    monkeypatch.setattr(cs, "_chat_account", lambda: None)
+    monkeypatch.setattr(cs, "_chat_account", lambda: claim)
     env.holds_no_vram = True
     kw.note_model_loaded(env)
     if loader is not None:

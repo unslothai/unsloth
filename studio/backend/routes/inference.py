@@ -21479,9 +21479,13 @@ def _owner_session(fastapi_request) -> bool:
     return not _request_has_api_key(fastapi_request)
 
 
-def _raise_if_load_cancelled(attempt: _ScopedLoadAttempt, impl_kwargs: Optional[dict]) -> None:
+def _load_cancelled(attempt: _ScopedLoadAttempt, impl_kwargs: Optional[dict]) -> bool:
     request_cancel = (impl_kwargs or {}).get("load_cancel_event")
-    if attempt.cancel_event.is_set() or (request_cancel is not None and request_cancel.is_set()):
+    return attempt.cancel_event.is_set() or (request_cancel is not None and request_cancel.is_set())
+
+
+def _raise_if_load_cancelled(attempt: _ScopedLoadAttempt, impl_kwargs: Optional[dict]) -> None:
+    if _load_cancelled(attempt, impl_kwargs):
         raise HTTPException(status_code = 409, detail = "Model load cancelled")
 
 
@@ -22001,19 +22005,34 @@ async def load_model_gated(
                                 if new_slot and not swap_gates_held
                                 else nullcontext()
                             ):
+
+                                def _still_wanted() -> None:
+                                    # Waits outlast cancels, sidecar installs and users' returns.
+                                    _raise_if_sidecar_swap_in_progress()
+                                    _raise_if_load_cancelled(attempt, impl_kwargs)
+                                    _check_switch_precondition(fastapi_request)
+
                                 if background:
                                     await _wait_for_model_switch_idle(
                                         current_request_counted = current_request_counted
                                     )
-                                    # The drain can outlast a sidecar install or a cancel: never unload for nothing.
-                                    _raise_if_sidecar_swap_in_progress()
-                                    _raise_if_load_cancelled(attempt, impl_kwargs)
-                                    # A user back during the drain keeps their model.
-                                    _check_switch_precondition(fastapi_request)
-                                else:
-                                    _raise_or_cancel_active_generations(
-                                        force = request.force_cancel_active,
-                                        action = "Loading a model",
+                                elif _raise_or_cancel_active_generations(
+                                    force = request.force_cancel_active,
+                                    action = "Loading a model",
+                                ):
+                                    # Bounded like /load: the cancelled replies unwind before the save.
+                                    await _wait_for_model_switch_idle(
+                                        current_request_counted = current_request_counted,
+                                        timeout_s = _POST_CANCEL_DRAIN_TIMEOUT_S,
+                                    )
+                                _still_wanted()
+                                from core.inference.chat_swap_kv import save_chat_kv_before_unload
+
+                                for mlx in (False, True):
+                                    await save_chat_kv_before_unload(
+                                        mlx = mlx,
+                                        counted = current_request_counted,
+                                        cancelled = lambda: _load_cancelled(attempt, impl_kwargs),
                                     )
                                 victims = await asyncio.to_thread(
                                     model_slots.in_slot,
@@ -22023,11 +22042,13 @@ async def load_model_gated(
                                 reports = await asyncio.to_thread(
                                     lambda: {slot: _kept_slot_reports(slot) for slot in victims}
                                 )
+                                _still_wanted()
                                 dropped = await asyncio.to_thread(model_slots.evict_these, victims)
                                 note_keyed([r for slot in dropped for r in reports.get(slot, ())])
                                 evicted += [
                                     _model_key(s.request) for s in dropped if s.request is not None
                                 ]
+                                _still_wanted()
                                 # As a pick does before a switch: the active model goes first, so
                                 # the new one is placed on a GPU it no longer shares.
                                 await asyncio.to_thread(_unload_primary)

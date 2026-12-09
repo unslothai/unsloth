@@ -19,7 +19,7 @@ import contextlib
 import contextvars
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from loggers import get_logger
 
@@ -298,17 +298,14 @@ def _chat_account() -> Optional[str]:
 
 
 def _unload_account() -> Optional[str]:
-    account = _chat_account()
-    if account is not None:
-        return account
-    # A zero-VRAM primary drops its CHAT claim; fall back to the account that loaded it.
     from core.inference.llama_keepwarm import loaded_account
     from routes.inference import get_llama_cpp_backend
 
     llama = get_llama_cpp_backend()
-    if not getattr(llama, "holds_no_vram", False):
-        return None
-    return loaded_account(getattr(llama, "_gguf_path", None))
+    # A zero-VRAM primary drops its CHAT claim: a claim then is another load's, not its loader's.
+    if getattr(llama, "holds_no_vram", False):
+        return loaded_account(getattr(llama, "_gguf_path", None))
+    return _chat_account()
 
 
 def mlx_chat_identity(orchestrator):
@@ -370,10 +367,16 @@ def _switch_busy(counted: bool) -> bool:
     return model_switch_busy(counted)
 
 
-async def save_chat_kv_before_unload(*, mlx: bool = False, counted: bool = False) -> None:
+async def save_chat_kv_before_unload(
+    *,
+    mlx: bool = False,
+    counted: bool = False,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> None:
     """Save the outgoing chat model's KV: llama-server's, or with ``mlx`` the MLX worker's.
 
-    ``counted``: the calling request is itself tracked inference (a /v1 auto-switch)."""
+    ``counted``: the calling request is itself tracked inference (a /v1 auto-switch).
+    ``cancelled``: the switch was called off; read before, during and after the save."""
     from core.inference.llama_keepwarm import stash_unload_kv
 
     abort = threading.Event()
@@ -384,13 +387,16 @@ async def save_chat_kv_before_unload(*, mlx: bool = False, counted: bool = False
         saver = _mlx_saver() if mlx else _chat_saver()
         if saver is None or (saver[0][-1] == "mlx") != mlx or not _keep_kv():
             return
-        if _unload_account() != _account_id() or _switch_busy(counted):
+        if _unload_account() != _account_id() or _switch_busy(counted) or cancelled():
             return
         threading.Thread(
             target = _save_in_thread,
             args = (
                 saver[1],
-                lambda: abort.is_set() or time.monotonic() >= deadline or _switch_busy(counted),
+                lambda: abort.is_set()
+                or time.monotonic() >= deadline
+                or _switch_busy(counted)
+                or cancelled(),
                 abort,
                 loop,
                 future,
@@ -399,7 +405,7 @@ async def save_chat_kv_before_unload(*, mlx: bool = False, counted: bool = False
             daemon = True,
         ).start()
         manifest = await asyncio.wait_for(asyncio.shield(future), SWAP_KV_SAVE_BUDGET_S)
-        if manifest and _keep_kv():
+        if manifest and _keep_kv() and not cancelled():
             stash_unload_kv({"identity": saver[0], **manifest} if mlx else manifest)
         else:
             _delete(manifest)
