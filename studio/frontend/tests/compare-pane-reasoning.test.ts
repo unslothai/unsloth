@@ -57,7 +57,10 @@ test("compare's composer has no Thinking pill; each pane sets and sends its own"
   assert.doesNotMatch(composer, /unsloth-thinking-pill|showReasoningControl/);
   assert.match(composer, /ensureModelLoaded\(model1, "model1"\)/);
   assert.match(composer, /ensureModelLoaded\(model2, "model2"\)/);
-  assert.match(composer, /withComparePaneReasoning\(paneState, pane\)\.reasoningEnabled/);
+  assert.match(
+    composer,
+    /withComparePaneReasoning\(\s*\{\s*\.\.\.paneState,\s*supportsReasoning: resp\.supports_reasoning \?\? false,\s*reasoningAlwaysOn: resp\.reasoning_always_on \?\? false,\s*\.\.\.reasoningCapsFromLoad\(resp\),\s*\},\s*pane,\s*\)\.reasoningEnabled/,
+  );
   assert.match(
     readSrc("features/chat/api/chat-adapter.ts"),
     /const comparePane = options\.pairId \? options\.modelType : undefined;\s*runtime = withComparePaneQwenSampling\(\s*withComparePaneReasoning\(runtime, comparePane\),\s*comparePane,\s*\);/,

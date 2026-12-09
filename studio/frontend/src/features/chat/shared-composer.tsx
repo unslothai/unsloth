@@ -2022,7 +2022,16 @@ export function SharedComposer({
               resolveQwenThinkingParams(
                 resp.model,
                 (resp.reasoning_always_on ?? false) ||
-                  withComparePaneReasoning(paneState, pane).reasoningEnabled,
+                  // The store still holds the outgoing model's reasoning until the commit below.
+                  withComparePaneReasoning(
+                    {
+                      ...paneState,
+                      supportsReasoning: resp.supports_reasoning ?? false,
+                      reasoningAlwaysOn: resp.reasoning_always_on ?? false,
+                      ...reasoningCapsFromLoad(resp),
+                    },
+                    pane,
+                  ).reasoningEnabled,
               ),
               paneState.activePresetSource,
               paneState.presetEditedKeys,

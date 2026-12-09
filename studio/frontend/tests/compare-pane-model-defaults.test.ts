@@ -29,6 +29,9 @@ const { resolveQwenThinkingParams } = await import(
 const { loadedContextFields } = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
+const { reasoningCapsFromLoad } = await import(
+  "../src/features/chat/lib/apply-inference-status-to-store.ts"
+);
 const { useCompareReasoningStore, withComparePaneReasoning } = await import(
   "../src/features/chat/stores/compare-reasoning-store.ts"
 );
@@ -63,6 +66,7 @@ const commitPaneLoad = new Function(
   "resolveQwenThinkingParams",
   "recommendedValuesForPick",
   "withComparePaneReasoning",
+  "reasoningCapsFromLoad",
   "pane",
   `let upgradeUnloadedActive; ${composer.slice(start, end)}`,
 );
@@ -108,6 +112,7 @@ function compareLoad(model: string, gguf = true): void {
     resolveQwenThinkingParams,
     recommendedValuesForPick,
     withComparePaneReasoning,
+    reasoningCapsFromLoad,
     "model1",
   );
 }
@@ -271,4 +276,19 @@ test("a compare pane's request runs Qwen's sampling for its own thinking mode", 
     }),
     { temperature: 0.7, topP: 0.8, topK: 20 },
   );
+});
+
+test("a pane set to Off loads Qwen with non-thinking sampling after an always-thinking model", () => {
+  compareLoad(GEMMA);
+  useChatRuntimeStore.setState({
+    paramsByModel: {},
+    supportsReasoning: true,
+    reasoningAlwaysOn: false,
+    supportsReasoningOff: false,
+    reasoningStyle: "reasoning_effort",
+  });
+  useCompareReasoningStore.getState().setChoice("model1", { enabled: false });
+  compareLoad(QWEN35);
+  assert.deepEqual(sampling(), { temperature: 0.7, topP: 0.8, topK: 20 });
+  useCompareReasoningStore.setState({ byPane: {} });
 });
