@@ -376,6 +376,10 @@ export function PromptEnhanceSubmenu({
     <DropdownMenuSubTrigger disabled={disabled || running}>
       <HugeiconsIcon icon={MagicWand01Icon} strokeWidth={2} />
       Enhance prompt
+      {/* The sidebar's nav tag look. */}
+      <span className="ml-auto shrink-0 rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent">
+        New
+      </span>
     </DropdownMenuSubTrigger>
   );
 
