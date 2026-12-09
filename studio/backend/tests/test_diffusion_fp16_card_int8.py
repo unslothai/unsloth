@@ -378,6 +378,8 @@ def test_turing_auto_int8_names_the_measured_families(nvidia, monkeypatch, famil
     [
         "moss-image",
         "qwen-image-2.1",
+        "krea-2",
+        "minimax-h3-image",
         "flux.1",
         None,
         "unknown",
@@ -419,3 +421,58 @@ def test_turing_auto_int8_does_not_widen_the_explicit_scheme(nvidia, monkeypatch
     for family in _TURING_AUTO_FAMILIES:
         assert tq.fp16_card_int8_scheme(_target(torch.float16), "auto", family) is None
         assert tq.fp16_card_int8_scheme(_target(torch.float16), None, family) is None
+
+
+# AUTO on Turing per variant base: Qwen-Image-2.1-Turbo takes int8, the undistilled Qwen-Image-2.1 keeps fp16.
+_TURBO_BASES = (
+    "Qwen/Qwen-Image-2.1-Turbo",
+    "qwen/qwen-image-2.1-turbo",
+    "unsloth/Qwen-Image-2.1-Turbo",
+)
+
+
+@pytest.mark.parametrize("base", _TURBO_BASES)
+def test_turing_auto_int8_takes_the_measured_qwen_image_turbo_variant(nvidia, monkeypatch, base):
+    _cap(monkeypatch, (7, 5))
+    reason = tq.turing_auto_int8_reason(_target(torch.float16), "qwen-image-2.1", base = base)
+    assert reason and "T4" in reason and "LPIPS" in reason
+
+
+@pytest.mark.parametrize(
+    "base", [None, "Qwen/Qwen-Image-2.1", "unsloth/Qwen-Image-2.1", "someone/finetune"]
+)
+def test_turing_auto_int8_keeps_the_other_qwen_image_bases_on_fp16(nvidia, monkeypatch, base):
+    _cap(monkeypatch, (7, 5))
+    assert tq.turing_auto_int8_reason(_target(torch.float16), "qwen-image-2.1", base = base) is None
+
+
+@pytest.mark.parametrize(
+    "family", ["flux.1", "krea-2", "moss-image", "minimax-h3-image", "z-image"]
+)
+def test_a_turbo_base_name_does_not_leak_into_other_families(nvidia, monkeypatch, family):
+    _cap(monkeypatch, (7, 5))
+    plain = tq.turing_auto_int8_reason(_target(torch.float16), family)
+    assert (
+        tq.turing_auto_int8_reason(_target(torch.float16), family, base = "Qwen/Qwen-Image-2.1-Turbo")
+        == plain
+    )
+
+
+@pytest.mark.parametrize(
+    "cap", [(6, 1), (7, 0), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0), None]
+)
+def test_the_turbo_variant_is_turing_fp16_only(nvidia, monkeypatch, cap):
+    base = "Qwen/Qwen-Image-2.1-Turbo"
+    _cap(monkeypatch, cap)
+    for dtype in (torch.float16, torch.float32, torch.bfloat16):
+        assert tq.turing_auto_int8_reason(_target(dtype), "qwen-image-2.1", base = base) is None
+    _cap(monkeypatch, (7, 5))
+    assert tq.turing_auto_int8_reason(_target(torch.bfloat16), "qwen-image-2.1", base = base) is None
+    assert (
+        tq.turing_auto_int8_reason(
+            _target(torch.float16, device = "cpu"), "qwen-image-2.1", base = base
+        )
+        is None
+    )
+    monkeypatch.setenv(KILL_SWITCH, "0")
+    assert tq.turing_auto_int8_reason(_target(torch.float16), "qwen-image-2.1", base = base) is None

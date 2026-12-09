@@ -11337,7 +11337,7 @@ class DiffusionBackend:
                 )
                 # Turing AUTO int8: same build as an int8 request; offloading modes were not measured, keep fp16.
                 turing_auto_int8 = (
-                    turing_auto_int8_reason(target, getattr(fam, "name", None))
+                    turing_auto_int8_reason(target, getattr(fam, "name", None), base = base)
                     if transformer_quant == TQ_AUTO
                     and kind == "pipeline"
                     and not _memory_request_forces_offload(memory_mode, cpu_offload)

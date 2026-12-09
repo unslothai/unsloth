@@ -1634,11 +1634,31 @@ def fp16_card_fp8_scheme(
 
 
 _FAMILY_TURING_AUTO_INT8: dict[str, str] = _profile_table("turing_auto_int8", quant = True)
+_FAMILY_TURING_AUTO_INT8_VARIANTS: dict[str, tuple[tuple[str, str], ...]] = _profile_table(
+    "turing_auto_int8_variants", quant = True
+)
 
 
-def turing_auto_int8_reason(target: Any, family: Optional[str]) -> Optional[str]:
-    """Measured reason AUTO takes int8 for ``family`` on this Turing fp16 card, else None (AUTO keeps fp16)."""
-    reason = _FAMILY_TURING_AUTO_INT8.get(str(family or "").strip().lower())
+def _turing_auto_int8_variant_reason(family_key: str, base: Optional[str]) -> Optional[str]:
+    """The family's measured variant entry whose repo name ``base`` ends in (Hub id, mirror or local folder)."""
+    tail = str(base or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].strip().lower()
+    if not tail:
+        return None
+    for variant, reason in _FAMILY_TURING_AUTO_INT8_VARIANTS.get(family_key, ()):
+        if variant.rsplit("/", 1)[-1].strip().lower() == tail:
+            return reason
+    return None
+
+
+def turing_auto_int8_reason(
+    target: Any,
+    family: Optional[str],
+    base: Optional[str] = None,
+) -> Optional[str]:
+    """Measured reason AUTO takes int8 for ``family`` (or its ``base`` variant) on this Turing fp16 card, else None
+    (AUTO keeps fp16)."""
+    key = str(family or "").strip().lower()
+    reason = _FAMILY_TURING_AUTO_INT8.get(key) or _turing_auto_int8_variant_reason(key, base)
     if reason is None or fp16_card_int8_scheme(target, TQ_INT8, family) != TQ_INT8:
         return None
     return reason
