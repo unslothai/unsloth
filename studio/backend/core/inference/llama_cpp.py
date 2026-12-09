@@ -9020,6 +9020,26 @@ def _embedding_batch_ubatch(
     return (n_batch if batch_named else n_ctx), (n_ubatch if ubatch_named else n_ctx)
 
 
+# MEAN/CLS batches follow the context; non-causal attention cost is quadratic in it (#22358).
+_POOLED_AUTO_MAX_CTX = 8192
+
+
+def _pooled_auto_ctx_cap(
+    pooling_type: Optional[int],
+    native_ctx: Optional[int],
+    n_batch: Optional[int],
+    n_ubatch: Optional[int],
+    extra_args: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]] = None,
+) -> int:
+    if pooling_type not in (1, 2) or not native_ctx or native_ctx <= _POOLED_AUTO_MAX_CTX:
+        return 0
+    _, _, batch_named, ubatch_named = _named_batch_sizes(extra_args, env, n_batch, n_ubatch)
+    if batch_named and ubatch_named:
+        return 0
+    return _POOLED_AUTO_MAX_CTX
+
+
 # With MoE experts in host RAM, a larger micro-batch cuts PCIe expert copies; 4096 was slower.
 _MOE_SPILL_N_UBATCH = 2048
 # Smaller raises tried, largest first, when the full one would evict too many resident experts.
@@ -30318,10 +30338,21 @@ class LlamaCppBackend:
             # Reads user-set n_batch/n_ubatch before raises overwrite them; gates expert-spill.
             _user_named_batch = any(_named_batch_sizes(extra_args, None, n_batch, n_ubatch)[2:])
 
+            # Read before sizing overwrites n_batch; an explicit context (-c, n_ctx) disables it.
+            _pooled_auto_cap = (
+                _pooled_auto_ctx_cap(
+                    self._pooling_type, self._context_length, n_batch, n_ubatch, extra_args
+                )
+                if not n_ctx and parse_ctx_override(extra_args) is None
+                else 0
+            )
             # MEAN/CLS need one micro-batch (LAST splits); set before the raise looks user-set.
             if self._pooling_type in (1, 2):
                 n_batch, n_ubatch = _embedding_batch_ubatch(
-                    resolve_requested_ctx(extra_args, n_ctx) or self._context_length or 0,
+                    resolve_requested_ctx(extra_args, n_ctx)
+                    or _pooled_auto_cap
+                    or self._context_length
+                    or 0,
                     n_batch,
                     n_ubatch,
                     extra_args,
@@ -31353,6 +31384,16 @@ class LlamaCppBackend:
                         if tensor_parallel or split_mode_override == "tensor":
                             extra_args = strip_split_mode_only(extra_args)
                             planned_flash_attn = _replanned_flash_attn(tensor_parallel)
+
+                    if _pooled_auto_cap and not 0 < effective_ctx <= _pooled_auto_cap:
+                        logger.info(
+                            "Auto: embedding model context set to %d (native %s); mean and CLS "
+                            "pooling run each input in one micro-batch sized to the context. "
+                            "Set the context length to embed longer inputs.",
+                            _pooled_auto_cap,
+                            self._context_length,
+                        )
+                        effective_ctx = original_ctx = _pooled_auto_cap
 
                     # Mirrors _build_speculative_flags; uses _spec_canon since Auto may be dspark/dflash.
                     _mtp_effective = _spec_canon
@@ -33090,7 +33131,7 @@ class LlamaCppBackend:
                         # Tensor-parallel allocation; see _plan_tensor_parallel.
                         target_ctx = (
                             effective_ctx
-                            if explicit_ctx
+                            if explicit_ctx or _pooled_auto_cap
                             else (self._context_length or effective_ctx)
                         )
                         # Weights-only mtp_overhead_fn: pass the flat cushion for unsized KV, or the binary search spends that cushion on context.
@@ -34346,6 +34387,7 @@ class LlamaCppBackend:
                                     not _apple_ctx_unmeasured
                                     and self._moe_cache_on_any_spill(model_path)
                                 ),
+                                _pooled_auto_cap or max_available_ctx,
                             )
                         elif _apple_ctx_unmeasured:
                             # Never publish a ceiling below the launched context.
@@ -37163,7 +37205,8 @@ class LlamaCppBackend:
                     # Nor is a ceiling the fallback's own fitter may spill past.
                     _vram_fit_ctx = None
                     tp_tensor_split = None
-                    effective_ctx = requested_ctx  # fall back to original
+                    # Fall back to the original; a pooled Auto load keeps the context its batch fits.
+                    effective_ctx = requested_ctx or _pooled_auto_cap
                     if _kv_step_chosen is not None:
                         cache_type_kv, _scratch_cache_type_kv = _kv_step_base_types
                         _kv_step_chosen = None
@@ -37196,9 +37239,21 @@ class LlamaCppBackend:
 
                 def _refuse_partial_fit(capped_only: bool) -> None:
                     asked_ctx = _ctx_before_fit if capped_only else effective_ctx
-                    need_mib = (
+                    need_bytes = (
                         max(1, gguf_size - _host_input_embd) + mmproj_size + _kv_bytes(asked_ctx)
-                    ) // (1024 * 1024)
+                    )
+                    # Price compute buffers as the verdict does, or the copy understates it (#22358).
+                    try:
+                        need_bytes = max(
+                            need_bytes,
+                            model_size_fit
+                            + _kv_bytes(asked_ctx)
+                            + _mtp_bytes(asked_ctx)
+                            + _cc_bytes(asked_ctx),
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                    need_mib = need_bytes // (1024 * 1024)
                     free_mib = sum(free for _, free in gpus)
                     need_gb, free_gb = need_mib / 1024, free_mib / 1024
                     # The probe's own classifiers: an integrated CUDA SoC can report a real total.
