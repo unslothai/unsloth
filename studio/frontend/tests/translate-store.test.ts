@@ -469,6 +469,79 @@ test("restoring a history entry during a run shows that entry, not the stopped t
   assert.equal(state().output, "Vieux");
 });
 
+test("opening a history entry brings back the model, style, tone and names it was made with", async () => {
+  const stale = () => translationIsStale({ result: state().result, source: state().source, prefs: state().prefs });
+  try {
+    state().setPrefs({ modelId: "custom", customModel: gemma, mode: "literal", tone: "formal", keepNames: true });
+    state().setSource("Please send the report.");
+    await state().translate();
+    state().setPrefs({ modelId: "hy-mt3-1.8b", mode: "automatic", tone: "casual", keepNames: false });
+    await state().translate();
+    assert.equal(state().history.length, 2);
+    state().restore(state().history[1]);
+    assert.equal(state().prefs.modelId, "custom");
+    assert.equal(state().prefs.mode, "literal");
+    assert.equal(state().prefs.tone, "formal");
+    assert.equal(state().prefs.keepNames, true);
+    assert.equal(stale(), false);
+    state().setPrefs({ tone: "casual" });
+    assert.equal(stale(), true);
+
+    state().restore(state().history[0]);
+    assert.equal(state().prefs.modelId, "hy-mt3-1.8b");
+    assert.equal(state().prefs.mode, "automatic");
+    assert.equal(state().prefs.keepNames, false);
+    assert.equal(stale(), false);
+
+    state().setPrefs({ customModel: null });
+    state().restore(state().history[1]);
+    assert.equal(state().prefs.modelId, "hy-mt3-1.8b", "a custom model no longer picked is not brought back");
+    assert.equal(state().prefs.tone, "formal");
+    assert.equal(stale(), false);
+  } finally {
+    state().setPrefs({ modelId: "hy-mt3-1.8b", customModel: null, mode: "automatic", tone: "default", keepNames: false });
+  }
+});
+
+test("opening a history entry never reads as changed for a setting it cannot bring back", async () => {
+  const stale = () => translationIsStale({ result: state().result, source: state().source, prefs: state().prefs });
+  try {
+    state().setPrefs({ modelId: "chat" });
+    state().setSource("Chat model text");
+    await state().translate();
+    state().setPrefs({ modelId: "hy-mt3-1.8b", customPrompts: { dedicated: "Keep it short." } });
+    state().setSource("Custom prompt text");
+    await state().translate();
+    state().setPrefs({ customPrompts: {} });
+    state().restore(state().history[1]);
+    assert.equal(state().prefs.modelId, "hy-mt3-1.8b");
+    assert.equal(stale(), false);
+    state().restore(state().history[0]);
+    assert.deepEqual(state().prefs.customPrompts, {});
+    assert.equal(stale(), false);
+  } finally {
+    state().setPrefs({ modelId: "hy-mt3-1.8b", customPrompts: {} });
+  }
+});
+
+test("opening a history entry changes the model on this device only", async () => {
+  await resetModel();
+  try {
+    state().setPrefs({ modelId: "custom", customModel: gemma });
+    state().setSource("Device text");
+    await state().translate();
+    state().setPrefs({ modelId: "hy-mt3-1.8b" });
+    await settle();
+    shared.saves = [];
+    state().restore(state().history[0]);
+    await settle();
+    assert.equal(state().prefs.modelId, "custom");
+    assert.deepEqual(shared.saves, []);
+  } finally {
+    await resetModel();
+  }
+});
+
 test("a long typed draft replaces its shorter draft in the history", async () => {
   const first = `${"word ".repeat(1500)}end`;
   state().setSource(first);
@@ -516,7 +589,7 @@ test("Hy-MT2 never keeps a chat-only language; a chat model offers it again", as
     await state().translate();
     const entry = state().history[0];
     assert.equal(entry.target, "hmn");
-    state().setPrefs({ modelId: "hy-mt3-1.8b" });
+    state().setPrefs({ modelId: "hy-mt3-1.8b", customModel: null });
     state().restore(entry);
     assert.notEqual(state().prefs.target, "hmn");
     // The saved Hmong output is still labelled Hmong, so it reads aloud and moves on as Hmong.

@@ -315,6 +315,24 @@ function mutateHistory(
   });
 }
 
+function savedSettings(
+  raw: string | undefined,
+): Pick<Result, "modelKey" | "mode" | "tone" | "keepNames"> | null {
+  try {
+    const [modelKey, mode, tone, keepNames] = JSON.parse(raw ?? "");
+    if (
+      typeof modelKey === "string" &&
+      TRANSLATE_MODES.includes(mode) &&
+      TRANSLATE_TONES.includes(tone) &&
+      typeof keepNames === "boolean"
+    )
+      return { modelKey, mode, tone, keepNames };
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function resultOf(source: string, prefs: TranslatePrefs): Result {
   return {
     source,
@@ -655,6 +673,25 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
   restore: (entry) => {
     get().stop();
+    const saved = savedSettings(entry.settings);
+    if (saved) {
+      const { prefs } = get();
+      const modelId =
+        saved.modelKey ===
+        translateModelKey(CUSTOM_TRANSLATE_MODEL, prefs.customModel)
+          ? CUSTOM_TRANSLATE_MODEL
+          : usableModelId(saved.modelKey, null);
+      // Local only, like the languages: opening an entry must not switch the model on other devices.
+      const next = fitLanguages({
+        ...prefs,
+        mode: saved.mode,
+        tone: saved.tone,
+        keepNames: saved.keepNames,
+        ...(modelId && { modelId }),
+      });
+      set({ prefs: next });
+      writeJson(PREFS_KEY, next);
+    }
     const target = findTranslateLanguage(entry.target) ? entry.target : null;
     const from =
       entry.from && findTranslateLanguage(entry.from)
