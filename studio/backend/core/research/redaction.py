@@ -209,6 +209,9 @@ _HAR_AUTHORIZATION = re.compile(
 _HAR_VALUE = re.compile(r'(?i)\\?"value\\?"\s*:\s*\\?"((?:[^"\\]|\\[^"])*)')
 # A HAR header entry names its credential in "name" ({"name":"X-Api-Key","value":...}).
 _HAR_HEADER_NAME = re.compile(r'(?i)\\?"name\\?"\s*:\s*\\?"([^"\\]{1,100})\\?"')
+_SPACED_PUBLIC_LABEL = re.compile(
+    r"(?i)(?<![a-z0-9])(pre|post|non|prior|design|cancellation)[ \t]+(authorization|token)(?=\s*[:=])"
+)
 _JSON_ESCAPE = re.compile(r"\\+u([0-9A-Fa-f]{4})")
 # "scheme://service account:password@host": whitespace inside a username.
 _QUERY_URL_SPACED_USERNAME = re.compile(
@@ -553,6 +556,8 @@ def _chat_query_holds_credential(query: str) -> bool:
         )
     ):
         return True
+    # Spaced public modifiers read like their hyphenated forms ("prior authorization: ...").
+    query = _SPACED_PUBLIC_LABEL.sub(r"\1-\2", query)
     # HAR entries are compared in name-first order, so member order alone never refuses.
     query = _REVERSED_HAR_HEADER.sub(r"\g<name>\g<sep>\g<value>", query)
     plain = _redact_public_query(query, authorization = False, credentials_only = True)

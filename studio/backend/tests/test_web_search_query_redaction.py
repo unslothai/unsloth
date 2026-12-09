@@ -282,6 +282,8 @@ def test_ordinary_queries_reach_the_engines_unchanged(engines):
         "jwt bearer validation parameters clock skew",
         "oauth2 bearer implementation example",
         "OAuth2 bearer challenge RFC 6750",
+        "prior authorization: approval required for MRI",
+        "design token=blue figma",
         "connection to http://localhost:3000: failed for alice@example.com",
         "llama-server --api-key $KEY 401",
         "Authorization: Basic",
