@@ -554,6 +554,8 @@ def apply_unsloth_gradient_checkpointing(use_gradient_checkpointing, max_seq_len
 # Models that break with flex_attention as the global attention implementation: GPT-OSS inference (wrong decode outputs), Mllama (BlockMask Q_LEN != KV_LEN on decode), NemotronH (hybrid Mamba-2), Gemma3N (timm vision wrappers), ModernBERT (CUDA illegal access on B200).
 _FLEX_EXCLUDED_MODELS = ("gpt_oss", "mllama", "nemotron_h", "modernbert")
 _FLEX_PREFERRED_MODELS = ("gemma3", "gemma3_text", "shieldgemma2")
+# Interface-based but leave _supports_flex_attn unset; verified to train under flex.
+_FLEX_EXPLICIT_OPT_IN_MODELS = ("qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text")
 _SDPA_EXCLUDED_MODELS = ("gpt_oss", "deepseek_v4")
 # The loader forces supports_sdpa=False for these, whose bundled SDPA modules are wrong; kept here so _is_sdpa_excluded can honor them without a loader -> _utils cycle. Matched as substrings of a comma-joined string, so "gemma3," matches gemma3 but not gemma3n.
 DISABLE_SDPA_MODEL_NAMES = [
@@ -813,10 +815,31 @@ _PACKED_VARLEN_OVER_FLEX_ENV_VAR = "UNSLOTH_PACKED_VARLEN_OVER_FLEX"
 _EXPLICIT_FLEX_ATTR = "_unsloth_explicit_flex_attention"
 
 
+def _decoder_requests_flex(requested_attn_implementation, config):
+    """True when an explicit request puts the decoder (not only a vision tower) on flex_attention."""
+    requested = requested_attn_implementation
+    if requested == "flex_attention":
+        return True
+    if not isinstance(requested, dict):
+        return False
+    text_config = _text_sub_config(config)
+    if text_config is not None:
+        for field_name, child_config in _config_items(config):
+            if (
+                isinstance(field_name, str)
+                and field_name.endswith("_config")
+                and _is_same_config(child_config, text_config)
+                and field_name in requested
+            ):
+                return requests_flex_attention(requested[field_name])
+    return requests_flex_attention(requested.get(""))
+
+
 def requests_flex_attention(requested_attn_implementation):
     requested = requested_attn_implementation
     return requested == "flex_attention" or (
-        isinstance(requested, dict) and "flex_attention" in requested.values()
+        isinstance(requested, dict)
+        and any(requests_flex_attention(value) for value in requested.values())
     )
 
 
@@ -1881,10 +1904,11 @@ def _supports_flex_attention(
     model_type,
     dtype = None,
     automatic = True,
+    assume_flag = False,
 ):
     if os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") == "0":
         return False
-    if not getattr(model_class, "_supports_flex_attn", False):
+    if not assume_flag and not getattr(model_class, "_supports_flex_attn", False):
         return False
     if _is_flex_excluded(model_type):
         return False
@@ -3394,7 +3418,46 @@ def resolve_attention_implementation(
     )
     # Before the ladder, since every branch below reads supports_flex_attention.
     prefers_flex_for_head_dim = _prefers_flex_for_head_dim(config)
-    if prefers_flex_for_head_dim and not supports_flex_attention:
+    # qwen3_5 leaves the flag unset, so transformers refused an explicit request on cards where the
+    # head dim alone does not pick flex. Allowlisted: the flag outlives a failed load (GIT decoders
+    # carry the interface markers yet only take eager).
+    explicit_flex_opt_in = False
+    explicit_flex_refused = False
+    if not automatic_flex and model_type in _FLEX_EXPLICIT_OPT_IN_MODELS:
+        flex_enabled = (
+            os.environ.get("UNSLOTH_ENABLE_FLEX_ATTENTION", "1") != "0"
+            and _flex_attention_gpu_is_supported()
+        )
+        reason = None
+        if not flex_enabled:
+            reason = "a GPU older than Ampere, or UNSLOTH_ENABLE_FLEX_ATTENTION=0"
+        elif _decoder_requests_flex(requested_attn_implementation, config):
+            # Vision-only flex skips these: the decoder's dropout and head_dim 256 kernel do not apply.
+            if not _supports_flex_attention(
+                model_class, config, model_type, dtype, automatic = False, assume_flag = True
+            ):
+                reason = "attention dropout, or a PyTorch build without flex_attention"
+            elif not _flex_preferred_fits(config, dtype):
+                # Below that shared memory the head_dim 256 flex backward is wrong (#14439).
+                reason = (
+                    "this GPU lacks the shared memory for its head_dim flex kernel in this dtype"
+                )
+        explicit_flex_opt_in = reason is None
+        explicit_flex_refused = reason is not None
+        if explicit_flex_refused:
+            message = (
+                f"Unsloth: {model_type_name} cannot use flex_attention here ({reason}). "
+                'Use attn_implementation = "sdpa".'
+            )
+            # An earlier load's class flag would let transformers accept this one; refuse at load as it would.
+            if getattr(model_class, "_supports_flex_attn", False):
+                raise ValueError(message)
+            print(message)
+    if (
+        (prefers_flex_for_head_dim or explicit_flex_opt_in)
+        and not explicit_flex_refused
+        and not supports_flex_attention
+    ):
         if _enable_flex_attention_support(model_class, model_type):
             supports_flex_attention = _supports_flex_attention(
                 model_class, config, model_type, dtype, automatic = automatic_flex
@@ -13653,14 +13716,29 @@ def usable_cuda_bytes(device):
     free, total = torch.cuda.mem_get_info(device)
     allocated = torch.cuda.memory_allocated(device)
     usable = free + torch.cuda.memory_reserved(device) - allocated
-    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
-    try:
-        fraction = get_fraction(device) if get_fraction is not None else 1.0
-    except Exception:
-        fraction = 1.0
+    fraction = _memory_fraction(device)
     if fraction < 1.0:
         usable = min(usable, int(total * fraction) - allocated)
     return max(0, int(usable))
+
+
+def _memory_fraction(device):
+    """set_per_process_memory_fraction for `device` (1.0 when unset); torch < 2.6 has no getter, so the value
+    recorded when it was set."""
+    try:
+        get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
+        if get_fraction is not None:
+            return float(get_fraction(device))
+        from ..kernels.dequant_cache import _fraction
+
+        if device is not None:
+            device = (
+                torch.device("cuda", device) if isinstance(device, int) else torch.device(device)
+            )
+        index = getattr(device, "index", None)
+        return _fraction(index if index is not None else torch.cuda.current_device())
+    except Exception:
+        return 1.0
 
 
 def offload_embedding_if_tight(

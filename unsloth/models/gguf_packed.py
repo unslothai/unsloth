@@ -1072,13 +1072,22 @@ def _gguf_int8_mode(value):
 
 
 _GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO = _gguf_int8_mode(os.environ.get("UNSLOTH_GGUF_LORA_INT8"))
-# Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86).
+# Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86),
+# "datacenter" = the measured card only (A100 80GB, Qwen3-8B Q4_K_M, bs 4 x 2048: 1.24x packed 16-bit, A/A 0.2%).
 # sm_75: T4 1.21x and RTX 2080 Ti 1.28x on Qwen3-4B Q4_K_M (2048-row steps), last-10 loss within 0.2%.
 # sm_120: RTX 5090 1.59x on Qwen3-8B Q4_K_M (2 x 2048), loss within 0.3%; +3.2 GB peak, so the margin rule matters.
-_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False, (7, 5): True, (12, 0): True}
+# sm_121: GB10 1.27x on Qwen3-4B Q4_K_M (2 x 2048, 3 interleaved repeats), last-10 loss within 0.2%.
+_GGUF_INT8_AUTO_CAPS = {
+    (8, 9): True,
+    (8, 6): False,
+    (8, 0): "datacenter",
+    (7, 5): True,
+    (12, 0): True,
+    (12, 1): True,
+}
 
 
-def _gguf_int8_auto_class_ok(device):
+def _gguf_int8_auto_class_ok(device, model = None):
     try:
         capability = tuple(torch.cuda.get_device_capability(device))
     except Exception:
@@ -1086,11 +1095,29 @@ def _gguf_int8_auto_class_ok(device):
     any_card = _GGUF_INT8_AUTO_CAPS.get(capability)
     if any_card is None:
         return False
-    if any_card:
+    if any_card is True:
         return True
     try:
-        from .float8_training import _is_geforce
-        return bool(_is_geforce(torch.device(device).index or 0))
+        from .float8_training import _datacenter_entry, _is_geforce
+
+        index = torch.device(device).index or 0
+        if any_card == "datacenter":
+            from .float8_training import int8_lora_auto_datacenter_refusal
+
+            # Wrappers (DDP, PPO value heads) carry no config of their own.
+            config = next(
+                (
+                    r.config
+                    for r in _gguf_int8_roots(model)
+                    if getattr(r, "config", None) is not None
+                ),
+                None,
+            )
+            return (
+                _datacenter_entry(index, capability) is not None
+                and int8_lora_auto_datacenter_refusal(config, index) is None
+            )
+        return bool(_is_geforce(index))
     except Exception:
         return False
 
@@ -1109,9 +1136,9 @@ def _gguf_int8_capped_total(device):
         total = torch.cuda.get_device_properties(device).total_memory
     except Exception:
         return 0
-    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     try:
-        fraction = get_fraction(device) if get_fraction is not None else 1.0
+        from ._utils import _memory_fraction
+        fraction = _memory_fraction(device)
     except Exception:
         fraction = 1.0
     return int(total * min(fraction, 1.0))
@@ -1590,7 +1617,7 @@ def prepare_gguf_int8(model):
     if auto:
         measured = []
         for base in bases:
-            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device):
+            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device, model):
                 measured.append(base)
             else:
                 base.__dict__["_unsloth_gguf_int8_ok"] = False

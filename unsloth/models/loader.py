@@ -50,6 +50,8 @@ from .float8_training import (
     refuse_int8_training_in_float32,
     resolve_float8_training,
     resolve_fp8_lora,
+    _target_cuda_index,
+    check_int8_lora_model_gpus,
     int8_lora_from_env,
     fp8_checkpoint_kept_for_int8,
 )
@@ -99,7 +101,7 @@ from .loader_utils import (
     _is_offline_related_error,
     raise_if_fast_inference_under_fsdp2,
 )
-import os, contextlib, functools, re, sys
+import os, contextlib, contextvars, functools, re, sys, weakref
 from .tp_env import tensor_parallel_env_load, tensor_parallel_env_peft
 
 try:
@@ -1274,6 +1276,193 @@ def _patch_from_pretrained_rope_fix():
     PreTrainedModel.from_pretrained = classmethod(wrapped)
 
 
+# transformers >= 5.24 kernelizes every load by default (use_kernels = None means on) through the `kernels`
+# package, which resolves each Hub kernel on the Hub. The load dies after the weights are in when that fails:
+# offline (HF_HUB_OFFLINE, Studio's GGUF runs) with the kernel not cached, or online when the lookup cannot complete
+# (rate limited, publisher trust unverifiable, token refused). The model runs without the kernel.
+_OFFLINE_KERNEL_MISS = re.compile(
+    r"of '[^']+' is not available in the local cache and Hugging Face Hub is in offline mode"
+    # Offline with only other versions, or not the pinned ref, of the kernel cached.
+    r"|Version \d+ not found, available versions: "
+    r"|no numbered versions are available in the local cache"
+    r"|Cannot find a local snapshot for \S+ \(revision: "
+    r"|the ref is not in the local cache"
+)
+# True inside a from_pretrained whose caller left use_kernels (None = default), kernel_config and kernels_mode unset;
+# the model inside its own train() / eval() when its kernels came from such a load.
+_DEFAULT_HUB_KERNELS = contextvars.ContextVar("unsloth_default_hub_kernels", default = False)
+# Model -> what its default kernelize bound. Kept off the model so torch.save never pickles kernel functions.
+_HUB_KERNEL_FORWARDS = weakref.WeakKeyDictionary()
+
+
+def _raised_in_kernels(error):
+    """True if error was raised from inside the kernels package (resolution, download, trust or Hub HTTP errors)."""
+    package = sys.modules.get("kernels")
+    root = os.path.dirname(getattr(package, "__file__", None) or "")
+    if not root:
+        return False
+    tb = error.__traceback__
+    while tb is not None:
+        where = os.path.dirname(tb.tb_frame.f_code.co_filename)
+        if where == root or where.startswith(root + os.sep):
+            return True
+        tb = tb.tb_next
+    return False
+
+
+def _offline_kernel_miss(error, stop = None):
+    """The exception in error's chain that says a Hub kernel could not be resolved, else None. The chain is not
+    followed into `stop`, the exception already being handled when the call began."""
+    seen = set()
+    while error is not None and error is not stop and id(error) not in seen:
+        seen.add(id(error))
+        if _OFFLINE_KERNEL_MISS.search(str(error)) or _raised_in_kernels(error):
+            return error
+        error = error.__cause__ or error.__context__
+    return None
+
+
+def _set_use_kernels_or_skip(original, model, args, kwargs):
+    """original(model, *args, **kwargs). Under the default use_kernels, a Hub kernel that cannot be resolved resets
+    the model to its torch forwards instead of failing the load: the weights are already in, so nothing is reloaded.
+    An explicit use_kernels, kernel_config or kernels_mode is the caller's and is never overridden."""
+    use_kernels = args[0] if args else kwargs.get("use_kernels")
+    default = _DEFAULT_HUB_KERNELS.get()
+    if not (use_kernels and (default is True or default is model)):
+        if use_kernels:
+            # The caller's own kernelize: no longer the default load's.
+            _HUB_KERNEL_FORWARDS.pop(model, None)
+        return original(model, *args, **kwargs)
+    # Each layer the default kernelize bound -> its repo, and the kernel forward functions it bound.
+    layers, hub_forwards = _HUB_KERNEL_FORWARDS.get(model, ((), ()))
+
+    def is_hub(m, forward):
+        return (
+            getattr(forward, "__self__", None) is m
+            and m in layers
+            and getattr(forward, "__func__", None) in hub_forwards
+        )
+
+    if default is model and any(
+        "_kernel_repo" in m.__dict__ and layers.get(m) is not m.__dict__["_kernel_repo"]
+        for m in model.modules()
+    ):
+        # Another kernelize (kernels.kernelize, an explicitly kernelized child) bound Hub layers since the load.
+        _HUB_KERNEL_FORWARDS.pop(model, None)
+        return original(model, *args, **kwargs)
+    handling = sys.exc_info()[1]
+    # kernelize, and the reset after a failed one, drop instance-level forwards (and the one behind an accelerate
+    # hook); a load without kernels keeps them. The ones the default kernelize bound are the old mode's kernels.
+    forwards = [
+        (m, name, m.__dict__[name])
+        for m in model.modules()
+        for name in ("forward", "_old_forward")
+        if name in m.__dict__ and not is_hub(m, m.__dict__[name])
+    ]
+    # kernelize caches the device from device_map before resolving; a load without kernels never sets it.
+    kernels_device = model.__dict__.get("_kernels_device", forwards)
+    try:
+        output = original(model, *args, **kwargs)
+        bound = [
+            (m, forward)
+            for m in model.modules()
+            if "_kernel_repo" in m.__dict__
+            for forward in (m.__dict__.get("forward"), m.__dict__.get("_old_forward"))
+            if getattr(forward, "__self__", None) is m
+        ]
+        _HUB_KERNEL_FORWARDS[model] = (
+            weakref.WeakKeyDictionary({m: m.__dict__["_kernel_repo"] for m, _ in bound}),
+            {forward.__func__ for _, forward in bound},
+        )
+        return output
+    except Exception as error:
+        miss = _offline_kernel_miss(error, stop = handling)
+        if miss is None:
+            raise
+        message = (str(miss) or type(miss).__name__).strip().splitlines()[0].split(". ")[0]
+        offline = _OFFLINE_KERNEL_MISS.search(str(miss)) is not None
+        miss = handling = None
+    # Outside the except block, so the failed kernelize's frames are released first.
+    model.reset_kernels()
+    _HUB_KERNEL_FORWARDS.pop(model, None)
+    for module, name, forward in forwards:
+        setattr(module, name, forward)
+    # reset_kernels skips a layer whose kernel_condition no longer holds: unbind the old kernel left on it.
+    for m in model.modules():
+        for name in ("forward", "_old_forward") if "_kernel_repo" in m.__dict__ else ():
+            forward = m.__dict__.get(name)
+            if is_hub(m, forward):
+                if name == "forward":
+                    del m.__dict__["forward"]
+                else:
+                    m._old_forward = type(m).forward.__get__(m)
+                m.__dict__.pop("_kernel_repo", None)
+    if kernels_device is forwards:
+        model.__dict__.pop("_kernels_device", None)
+    else:
+        model._kernels_device = kernels_device
+    line = (
+        f"Unsloth: {message}; continuing without Hub kernels (use_kernels = False). "
+        + ("Load once online, or pass" if offline else "Pass")
+        + " use_kernels = False to skip this."
+    )
+    # Best effort: a non-ASCII cache path on a strict stdout (redirected Windows cp1252) or a closed pipe or stream must not
+    # fail the recovered load.
+    try:
+        try:
+            print(line)
+        except UnicodeEncodeError:
+            print(line.encode("ascii", "backslashreplace").decode("ascii"))
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _patch_from_pretrained_offline_kernels():
+    import functools
+    from transformers import PreTrainedModel
+
+    set_use_kernels = getattr(PreTrainedModel, "set_use_kernels", None)
+    original = PreTrainedModel.from_pretrained.__func__
+    if set_use_kernels is None or getattr(original, "_unsloth_offline_kernels", False):
+        return
+
+    @functools.wraps(set_use_kernels)
+    def set_use_kernels_or_skip(self, *args, **kwargs):
+        return _set_use_kernels_or_skip(set_use_kernels, self, args, kwargs)
+
+    train = PreTrainedModel.train
+
+    # train() / eval() re-kernelize a default-kernelized model for the new mode, e.g. when a trainer starts.
+    @functools.wraps(train)
+    def train_or_skip(self, *args, **kwargs):
+        if self not in _HUB_KERNEL_FORWARDS:
+            return train(self, *args, **kwargs)
+        token = _DEFAULT_HUB_KERNELS.set(self)
+        try:
+            return train(self, *args, **kwargs)
+        finally:
+            _DEFAULT_HUB_KERNELS.reset(token)
+
+    @functools.wraps(original)
+    def wrapped(cls, *args, **kwargs):
+        default = all(
+            kwargs.get(k) is None for k in ("use_kernels", "kernel_config", "kernels_mode")
+        )
+        token = _DEFAULT_HUB_KERNELS.set(default)
+        try:
+            return original(cls, *args, **kwargs)
+        finally:
+            _DEFAULT_HUB_KERNELS.reset(token)
+
+    wrapped._unsloth_offline_kernels = True
+    PreTrainedModel.set_use_kernels = set_use_kernels_or_skip
+    PreTrainedModel.train = train_or_skip
+    PreTrainedModel.from_pretrained = classmethod(wrapped)
+
+
+_patch_from_pretrained_offline_kernels()
+# After the kernels patch: the rope fix wrapper stays outermost (tests read it as from_pretrained.__func__).
 _patch_from_pretrained_rope_fix()
 patch_heap_walkers()
 
@@ -1629,6 +1818,7 @@ class FastLanguageModel(FastLlamaModel):
                 load_in_8bit = load_in_8bit,
                 load_in_fp8 = load_in_fp8,
                 qat_scheme = qat_scheme,
+                device = _target_cuda_index(device_map),
             )
         if kwargs.get("float8_training", None) not in (None, False) and qat_scheme is not None:
             raise ValueError(
@@ -2544,6 +2734,7 @@ class FastLanguageModel(FastLlamaModel):
         model = _mark_forced_float32(model, False)
         # Full finetuning delegates to FastModel above, so this path is always LoRA.
         model = _mark_full_finetuning(model, False)
+        check_int8_lora_model_gpus(model, fp8_lora)
         if fp8_lora is None and fp8_request in (None, False):
             fp8_lora = int8_lora_from_env(
                 model, qat_scheme = qat_scheme, fast_inference = fast_inference
@@ -2709,6 +2900,7 @@ class FastModel(FastBaseModel):
                 load_in_8bit = load_in_8bit,
                 load_in_fp8 = load_in_fp8,
                 qat_scheme = qat_scheme,
+                device = _target_cuda_index(device_map),
             )
         float8_training = resolve_float8_training(kwargs.pop("float8_training", None), dtype = dtype)
         if float8_training is not None and qat_scheme is not None:
@@ -4271,6 +4463,7 @@ class FastModel(FastBaseModel):
             )
         model = _mark_forced_float32(model, do_forced_float32)
         model = _mark_full_finetuning(model, full_finetuning)
+        check_int8_lora_model_gpus(model, fp8_lora)
         if fp8_lora is None and float8_training is None:
             fp8_lora = int8_lora_from_env(
                 model,
