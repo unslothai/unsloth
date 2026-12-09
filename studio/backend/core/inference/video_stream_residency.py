@@ -986,6 +986,24 @@ def stream_after_oom(pipe: Any, *, logger: Any = None) -> bool:
         return False
 
 
+def restart_pending_peak(pipe: Any) -> None:
+    """Re-baseline each streamed denoiser's pending peak for a retried render: call once the failed attempt's
+    traceback is dropped and collected, so the retry's own peak is what ``record_request_peak`` stores. Never raises."""
+    try:
+        import torch
+        for name in _DENOISER_ATTRS:
+            module = getattr(pipe, name, None)
+            pending = (
+                getattr(module, "_unsloth_video_pending", None) if module is not None else None
+            )
+            if pending is not None:
+                work, _start, dev = pending
+                torch.cuda.reset_peak_memory_stats(dev)
+                module._unsloth_video_pending = (work, int(torch.cuda.memory_allocated(dev)), dev)
+    except Exception:  # noqa: BLE001 -- an unmeasured retry keeps the old baseline
+        pass
+
+
 def lean_retry_after_oom(
     pipe: Any,
     *,
@@ -1017,16 +1035,6 @@ def lean_retry_after_oom(
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
-        # the retry's peak, not the failed attempt's, is what record_request_peak stores
-        for name in _DENOISER_ATTRS:
-            module = getattr(pipe, name, None)
-            pending = (
-                getattr(module, "_unsloth_video_pending", None) if module is not None else None
-            )
-            if pending is not None:
-                work, _start, dev = pending
-                torch.cuda.reset_peak_memory_stats(dev)
-                module._unsloth_video_pending = (work, int(torch.cuda.memory_allocated(dev)), dev)
         _COUNTS["lean_retries"] += 1
         if logger is not None:
             logger.warning(

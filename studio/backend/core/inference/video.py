@@ -18876,6 +18876,7 @@ class VideoBackend:
 
                         gc.collect()
                         torch.cuda.empty_cache()
+                        video_stream_residency.restart_pending_peak(state.pipe)
                     from .diffusion_nvfp4_protect import restart_protect_generation
 
                     restart_protect_generation(pipe)

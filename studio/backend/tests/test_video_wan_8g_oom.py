@@ -165,7 +165,7 @@ def test_oom_retry_needs_a_deeper_prefetch_to_give_up(monkeypatch):
     assert router.request_plain is None and pf.depth == 1
 
 
-def test_oom_retry_measures_the_retry_peak_not_the_failed_attempt(monkeypatch):
+def test_retry_peak_is_rebaselined_by_its_own_helper(monkeypatch):
     monkeypatch.delenv(vsr.VIDEO_OOM_LEAN_RETRY_ENV, raising = False)
     pipe, _, _ = _streamed_pipe(monkeypatch)
     calls = []
@@ -173,12 +173,22 @@ def test_oom_retry_measures_the_retry_peak_not_the_failed_attempt(monkeypatch):
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda dev: 1234)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     pipe.transformer._unsloth_video_pending = ("work", 99, "cuda:0")
+    # the lean retry itself leaves the baseline alone: the caller still holds the failed traceback then
     assert vsr.lean_retry_after_oom(pipe, steps_started = 0) is True
+    assert calls == [] and pipe.transformer._unsloth_video_pending == ("work", 99, "cuda:0")
+    vsr.restart_pending_peak(pipe)
     assert calls == ["cuda:0"] and pipe.transformer._unsloth_video_pending == (
         "work",
         1234,
         "cuda:0",
     )
+
+
+def test_generate_rebaselines_the_peak_after_dropping_the_failed_traceback():
+    src = _render_retry_source()
+    dropped = src.index("failure = None\n", src.index("lean_retry_after_oom("))
+    collected = src.index("torch.cuda.empty_cache()", dropped)
+    assert src.index("restart_pending_peak(state.pipe)") > collected
 
 
 def test_plain_hold_drops_a_failed_attempts_step_tensors(monkeypatch):
