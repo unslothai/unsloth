@@ -353,7 +353,7 @@ export function loadedContextFields(resp: {
   };
 }
 
-// Matches studio/backend/core/inference/llama_cpp.py _valid_cache_types (f16 is the UI default).
+// Matches studio/backend/core/inference/llama_cpp.py _valid_cache_types, minus f16, which the dropdowns list on its own.
 export const KV_CACHE_DTYPES = [
   "bf16",
   "q8_0",
@@ -364,6 +364,12 @@ export const KV_CACHE_DTYPES = [
   "iq4_nl",
   "f32",
 ] as const;
+
+/** Storable KV types: null is Auto (f16, or q8_0 when f16 cannot fit the context); "f16" pins f16. */
+export const STORABLE_KV_CACHE_DTYPES: ReadonlySet<string> = new Set<string>([
+  "f16",
+  ...KV_CACHE_DTYPES,
+]);
 
 /** CUDA, ROCm and Metal lack an iq4_nl FlashAttention kernel. A selected value stays listed. */
 export function kvCacheDtypeOptions(
@@ -407,7 +413,6 @@ export function normalizeMlxKvQuant(
   const name = String(supersededBits);
   return VALID_MLX_KV_QUANTS.has(name) ? (name as MlxKvQuant) : null;
 }
-const VALID_KV_CACHE_DTYPES = new Set<string>(KV_CACHE_DTYPES);
 
 export type MlxOffload = "off" | number | null;
 
@@ -1172,7 +1177,7 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
     speculativeType != null &&
     SEPARATE_DRAFT_MODEL_SPEC_TYPES.has(speculativeType) &&
     typeof partial.specDraftCacheDtype === "string" &&
-    VALID_KV_CACHE_DTYPES.has(partial.specDraftCacheDtype)
+    STORABLE_KV_CACHE_DTYPES.has(partial.specDraftCacheDtype)
       ? partial.specDraftCacheDtype
       : null;
   const specDraftModel =
@@ -1219,7 +1224,7 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
     npuImgPreResize: normalizeNpuImgPreResize(partial.npuImgPreResize),
     kvCacheDtype:
       typeof partial.kvCacheDtype === "string" &&
-      VALID_KV_CACHE_DTYPES.has(partial.kvCacheDtype)
+      STORABLE_KV_CACHE_DTYPES.has(partial.kvCacheDtype)
         ? partial.kvCacheDtype
         : null,
     speculativeType,

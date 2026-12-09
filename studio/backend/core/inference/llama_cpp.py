@@ -12485,6 +12485,11 @@ class LlamaCppBackend:
             intent.cache_type_kv, _invoked_extras
         ):
             return False
+        # Auto and a pinned f16 plan the same pair, but only Auto lets the loader step to q8_0.
+        if self._cache_type_kv_auto_stepped and _kv_step_user_owned(
+            intent.cache_type_kv, _invoked_extras
+        ):
+            return False
         # Virtualised Metal never launches a tensor split, so judge the normalized request, else an extras -sm tensor the pin leaves in place would never match.
         if _metal_device_is_paravirtual():
             if self._tensor_parallel:

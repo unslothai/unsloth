@@ -313,6 +313,25 @@ def test_dedupe_reads_auto_and_unset_as_the_same_load():
     assert _normalized_load_mode("AUTO ") is None
 
 
+def test_dedupe_reloads_a_stepped_auto_load_for_a_pinned_f16(monkeypatch):
+    for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"):
+        monkeypatch.delenv(name, raising = False)
+    backend = _loaded_backend()
+    # An Auto request stepped to q8_0 records the requested f16 pair, like a pinned f16 does.
+    backend._requested_cache_types = ("f16", "f16")
+    backend._cache_type_kv_auto_stepped = True
+    assert backend._runtime_matches_intent(_intent(), None) is True
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is False
+    assert (
+        backend._runtime_matches_intent(
+            _intent(), ["--cache-type-k", "f16", "--cache-type-v", "f16"]
+        )
+        is False
+    )
+    backend._cache_type_kv_auto_stepped = False
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
+
+
 @pytest.mark.parametrize(
     "changed",
     [
