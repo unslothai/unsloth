@@ -73,6 +73,16 @@ def _outgoing(sent) -> str:
         ("debug bearer kzvqmtprxwjyhfn 401", "debug 401"),
         ("splunk SPLUNK_TOKEN=01234567-89ab-cdef-0123-456789abcdef hec", "splunk SPLUNK_ hec"),
         ("debug Authorization: SplunkToken kzvqmtprxwjyhfn 401", "debug 401"),
+        (
+            "psycopg2 postgresql://admin:Hunter2b@db/prod Hunter2b rejected",
+            "psycopg2 postgresql://admin@db/prod rejected",
+        ),
+        ("login password=Hunter2xyz failed, Hunter2xyz rejected", "login failed, rejected"),
+        ("debug secret=Hunter2xyz Hunter2xyz rejected", "debug rejected"),
+        (
+            "psycopg2 postgresql://admin:Hunter2%21x@db/prod Hunter2!x rejected",
+            "psycopg2 postgresql://admin@db/prod rejected",
+        ),
         ("salesforce bearer 00Dxx0000001gPFEAY!AQ0ARzXsABCxyz1234567890 docs", "salesforce docs"),
     ],
 )
@@ -171,6 +181,13 @@ def test_query_of_only_credentials_is_not_sent(engines):
         'DATABASE_URL="postgresql://service account:Hunter2b@db.example.com/prod"',
         "postgresql:%2F%2Fadmin:Hunter2b@db.example.com/prod",
         "password = Hunter2a, Hunter2b",
+        "error: password = Hunter2a Hunter2b rejected",
+        "postgresql://managed service account:Hunter2b@db/prod",
+        'debug {"url":"postgresql://admin:Hunter2a\\u0048unter2b@db.example.com/prod"} 401',
+        'debug {"url":"postgresql://admin:Hunter2b\\u0040db.example.com/prod"} 401',
+        'debug {"url":"postgresql://admin:Hunter2a Hunter2b\\u0040db.example.com/prod"} 401',
+        'debug "\\"{\\\\\\"api key\\\\\\": \\\\\\"Hunter2b\\\\\\"}\\"" 401',
+        'debug "\\"{\\\\\\"password\\\\\\": \\\\\\"Hunter2b\\\\\\"}\\"" 401',
         'DATABASE_URL="postgresql://admin:Hunter2a%2FHorse;Hunter2b@db.example.com/prod"',
         "config password: >-\n  Hunter2a\n  Hunter2b\nend",
         "postgresql://u:Hunter2a@proxy/prod?upstream=postgresql://u@x.com:Hunter2b@db/prod",
@@ -229,6 +246,8 @@ def test_ordinary_queries_reach_the_engines_unchanged(engines):
         "what's new in python 3.14",
         "mongodb://h1,h2/db timeout",
         "mongodb://localhost:27017 refused contact admin@example.com",
+        "http://[::1]:3000 refused contact admin@example.com",
+        '"http://localhost:3000" connection refused contact admin@example.com',
         "why is http://localhost:3000/users/alice@example.com returning 404",
     ]
     for query in queries:

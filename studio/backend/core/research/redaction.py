@@ -9,7 +9,7 @@ import difflib
 import ipaddress
 import re
 from collections import Counter
-from urllib.parse import quote, quote_plus
+from urllib.parse import quote, quote_plus, unquote
 
 
 # Any occurrence inside untrusted evidence is escaped so gathered content cannot close a prompt block early.
@@ -158,34 +158,32 @@ _BEARER_PROSE = re.compile(rf"(?i){_BEARER_PROSE_WORD}(?:\\?/{_BEARER_PROSE_WORD
 # Chat search rewrites only plain "scheme://user:password@host" userinfo; any other userinfo shape,
 # and any credential near quotes, escapes or brackets, makes the whole query too risky to send.
 _QUERY_URL_PASSWORD = re.compile(
-    r"(?<=://)([\w.~%!$*+-]*):[\w.~%!$*+=:-]*@(?=[^\s/?#@]*(?:[\s/?#]|$))"
+    r"(?<=://)([\w.~%!$*+-]*):(?P<password>[\w.~%!$*+=:-]*)@(?=[^\s/?#@]*(?:[\s/?#]|$))"
 )
 # Userinfo scans stop at "/" or "%2F" so repeated URL candidates stay linear.
-_USERINFO_CHAR = r"(?:(?!%2[Ff])[^/?#@])"
-_USERINFO_WORD = r"(?:(?!%2[Ff])[^\s/?#@])"
+_USERINFO_CHAR = r"""(?:(?!%2[Ff])[^/?#@"'”’])"""
+_USERINFO_WORD = r"""(?:(?!%2[Ff])[^\s/?#@"'”’])"""
+_USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’])"""
 # "scheme://service account:password@host": whitespace inside a username.
 _QUERY_URL_SPACED_USERNAME = re.compile(
-    rf"(?::|%3A)(?:/|\\/|%2F){{2}}{_USERINFO_WORD}+[ \t]{_USERINFO_WORD}+:(?:(?!%2[Ff])[^\s/?#])*@",
+    rf"(?::|%3A)(?:/|\\/|%2F){{2}}{_USERNAME_WORD}+(?:[ \t]+{_USERNAME_WORD}+)+:(?:(?!%2[Ff])[^\s/?#])*@",
     re.I,
 )
 _QUERY_URL_SPACED_USERINFO = re.compile(
-    rf"(?::|%3A)(?:/|\\/|%2F){{2}}(?:(?!%2[Ff])[^\s/?#:])*:(?!\d*\s)(?:{_USERINFO_WORD}|@)*\s{_USERINFO_CHAR}*@",
+    rf"""(?::|%3A)(?:/|\\/|%2F){{2}}(?:(?!%2[Ff])[^\s/?#:\[])*:(?!\d*["'”’]?\s)"""
+    rf"(?:{_USERINFO_WORD}|@)*\s{_USERINFO_CHAR}*@",
     re.I,
 )
 # Any whitespace in userinfo (username or a port-like first password word); refused next to quotes
 # or other ambiguous syntax.
 _QUERY_URL_SPACED_ANY = re.compile(
-    rf"(?::|%3A)(?:/|\\/|%2F){{2}}(?={_USERINFO_CHAR}*:){_USERINFO_WORD}*\s{_USERINFO_CHAR}*@", re.I
+    rf"(?::|%3A)(?:/|\\/|%2F){{2}}(?!\[)(?={_USERINFO_CHAR}*:){_USERINFO_WORD}*\s{_USERINFO_CHAR}*@",
+    re.I,
 )
-_QUERY_LABEL = re.compile(r"""(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_-]{0,100})\\?["'”’]?\s*[:=]""")
+_QUERY_LABEL = re.compile(r"""(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_-]{0,100})\\*["'”’]?\s*[:=]""")
 _QUERY_SPACED_LABEL = re.compile(
     r"""(?i)(?<![a-z0-9])(?:api|access|private|client|secret|refresh|session|auth|bearer)\s+"""
-    r"""(?:key|token|secret)\\?["'”’]?\s*[:=]"""
-)
-# YAML ("key: two words") and INI ("key = two words") values may hold spaces; shell "KEY=value" cannot.
-_QUERY_LOOSE_ASSIGNMENT = re.compile(
-    r"""(?i)(?<![a-z0-9])((?:(?:api|access|private|client|secret|refresh|session|auth|bearer)\s+)?"""
-    r"""[a-z][a-z0-9_-]{0,100})(?:\s*:\s*|\s+=\s*|=\s+)[^\s,;]+[,;]?[ \t]+\S"""
+    r"""(?:key|token|secret)\\*["'”’]?\s*[:=]"""
 )
 _SCHEME_ONLY_VALUE = re.compile(
     rf"""(?i)\s*(?:\\?["'“‘])?(?:{_SCHEME_ALTERNATION})"""
@@ -370,9 +368,14 @@ def _has_credential_label(text: str) -> bool:
 
 def _authorities(token: str) -> list[str]:
     # The authority after each "scheme://" in a token, with encoded and escaped separators decoded.
-    token = re.sub(r"(?::|%3a)(?:/|%2f|\\/){2}", "://", token.lower())
-    token = token.replace("%3a", ":").replace("%40", "@")
-    return [re.split(r"[/?#\\]", part, maxsplit = 1)[0] for part in token.split("://")[1:]]
+    token = token.lower().replace("\\u003a", ":").replace("\\u002f", "/").replace("\\u0040", "@")
+    token = re.sub(r"(?::|%3a)(?:/|%2f|\\/){2}", "://", token)
+    token = token.replace("%3a", ":").replace("%40", "@").replace("\\/", "/")
+    # A bracketed IPv6 host ("[::1]:3000") holds colons that are not a password separator.
+    return [
+        re.sub(r"^\[[^\]/]*\]", "", re.split(r"[/?#]", part, maxsplit = 1)[0])
+        for part in token.split("://")[1:]
+    ]
 
 
 def _has_userinfo(token: str) -> bool:
@@ -382,11 +385,47 @@ def _has_userinfo(token: str) -> bool:
 def _has_split_userinfo(query: str) -> bool:
     # "scheme://user:pass word@host": the userinfo runs past a space into a later "@".
     tokens = query.split()
-    at = [index for index, token in enumerate(tokens) if "@" in token.lower().replace("%40", "@")]
+    at = [
+        index
+        for index, token in enumerate(tokens)
+        if "@" in token.lower().replace("%40", "@").replace("\\u0040", "@")
+    ]
     for index, token in enumerate(tokens[: max(at, default = 0)]):
         for part in _authorities(token):
-            if ":" in part and "@" not in part and not part.split(":", 1)[1].isdigit():
+            port = part.partition(":")[2].rstrip("\"'”’)]>,;.")
+            if ":" in part and "@" not in part and not port.isdigit():
                 return True
+    return False
+
+
+def _loose_credential(label: str, previous: str) -> bool:
+    name = re.search(r"[A-Za-z][A-Za-z0-9_-]*$", label)
+    name = name[0] if name else ""
+    if name.lower() == "key":
+        name = f"{previous} {name}"
+    lowered = name.lower()
+    return (_credential_label(name) or lowered.endswith("secret")) and not lowered.endswith(
+        "authorization"
+    )
+
+
+def _has_loose_assignment(query: str) -> bool:
+    # YAML ("key: two words") and INI ("key = two words") values may hold spaces and commas; shell
+    # "KEY=value" cannot. A credential assigned the loose way with more words after it is ambiguous.
+    tokens = query.split()
+    for index, token in enumerate(tokens):
+        word = lambda offset: tokens[index + offset] if 0 <= index + offset < len(tokens) else ""
+        if token in (":", "=") or token.startswith("="):
+            label, previous, values = word(-1), word(-2), 2 - bool(token[1:])
+        elif ":" in token:
+            label, _, value = token.partition(":")
+            previous, values = word(-1), 2 - bool(value)
+        elif token.endswith("="):
+            label, previous, values = token[:-1], word(-1), 2
+        else:
+            continue
+        if word(values) and _loose_credential(label, previous):
+            return True
     return False
 
 
@@ -400,11 +439,7 @@ def _risky_chat_query(query: str, redacted: str) -> bool:
         return True
     if _has_split_userinfo(query) or _QUERY_URL_SPACED_USERNAME.search(query):
         return True
-    if any(
-        (_credential_label(match[1]) or match[1].lower().endswith("secret"))
-        and not match[1].lower().endswith("authorization")
-        for match in _QUERY_LOOSE_ASSIGNMENT.finditer(query)
-    ):
+    if _has_loose_assignment(query):
         return True
     found = (
         redacted.split() != query.split()
@@ -443,6 +478,21 @@ def _sanitize_public_query(query: str, *, credentials_only: bool = False) -> str
         for match in _QUERY_AUTHORIZATION_ARRAY.finditer(query)
         for value in _array_values(match)
     ]
+    if credentials_only:
+        # A removed value may be echoed elsewhere ("...:pw@db ... pw rejected"); remove the echoes too.
+        found += [
+            value
+            for match in _QUERY_URL_PASSWORD.finditer(query)
+            for value in (match["password"], unquote(match["password"]))
+        ]
+        found += [m[1] for m in _QUERY_BEARER.finditer(query) if not _BEARER_PROSE.fullmatch(m[1])]
+        found += [
+            match["value"].strip("\"'“”‘’")
+            for pattern in (_QUERY_CREDENTIAL, _QUERY_NAMED_ASSIGNMENT)
+            for match in pattern.finditer(query)
+            if (pattern is _QUERY_CREDENTIAL or _credential_label(match["label"]))
+            and not _scheme_only(match["label"], match["value"])
+        ]
     for value in found:
         trimmed = value.rstrip(_TOKEN_PUNCTUATION + ".!?")
         for variant in {value, trimmed, trimmed.rstrip("=")}:
