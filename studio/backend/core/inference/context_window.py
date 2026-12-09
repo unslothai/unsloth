@@ -699,21 +699,13 @@ def _executed_call_sites(messages: list[dict]) -> "dict[tuple[int, str], object]
     return executed
 
 
-def compact_completed_tool_arguments(
-    messages: list[dict],
-    *,
-    protect_last: int = 0,
-    free_chars: Optional[int] = None,
-) -> tuple[list[dict], int]:
-    """Rewrites only the replayed copy, leaving the stored thread and tool arguments byte-identical;
-    `free_chars` compacts newest first, so the cached prefix survives longest (#21522)."""
+def _compactable_calls(messages: list[dict], protect_last: int) -> list[tuple[int, int, str, int]]:
+    """(message index, call position, receipt, chars saved) per answered call, oldest first."""
     answered = _executed_call_sites(messages)
     if not answered:
-        return messages, 0
-
+        return []
     limit = max(0, len(messages) - int(protect_last or 0))
-    replacements: dict[tuple[int, int], str] = {}
-    savings: list[tuple[int, int, int]] = []
+    found: list[tuple[int, int, str, int]] = []
     for index, message in enumerate(messages[:limit]):
         calls = message.get("tool_calls")
         if message.get("role") != "assistant" or not isinstance(calls, list):
@@ -727,32 +719,36 @@ def compact_completed_tool_arguments(
                 function.get("arguments"),
                 reply = answered[(index, str(call.get("id") or ""))],
             )
-            if replacement is None:
-                continue
-            replacements[(index, position)] = replacement
-            savings.append(
-                (index, position, len(str(function.get("arguments") or "")) - len(replacement))
-            )
-    if free_chars is not None:
-        chosen: dict[tuple[int, int], str] = {}
-        freed = 0
-        for index, position, saved in reversed(savings):
-            if freed >= free_chars:
-                break
-            chosen[(index, position)] = replacements[(index, position)]
-            freed += saved
-        replacements = chosen
-    if not replacements:
-        return messages, 0
+            if replacement is not None:
+                saved = len(str(function.get("arguments") or "")) - len(replacement)
+                found.append((index, position, replacement, saved))
+    return found
 
+
+def _newest_freeing(calls: list[tuple[int, int, str, int]], free_chars: int) -> int:
+    """How many of the newest calls it takes to save `free_chars` characters."""
+    freed = taken = 0
+    for *_, saved in reversed(calls):
+        if freed >= free_chars:
+            break
+        freed += saved
+        taken += 1
+    return taken
+
+
+def _with_receipts(
+    messages: list[dict], calls: list[tuple[int, int, str, int]]
+) -> tuple[list[dict], int]:
+    if not calls:
+        return messages, 0
+    replacements = {(index, position): receipt for index, position, receipt, _ in calls}
     out: list[dict] = []
     for index, message in enumerate(messages):
-        calls = message.get("tool_calls")
         if not any(key[0] == index for key in replacements):
             out.append(message)
             continue
         new_calls: list[dict] = []
-        for position, call in enumerate(calls):
+        for position, call in enumerate(message["tool_calls"]):
             replacement = replacements.get((index, position))
             if replacement is None:
                 new_calls.append(call)
@@ -761,6 +757,20 @@ def compact_completed_tool_arguments(
             new_calls.append({**call, "function": {**function, "arguments": replacement}})
         out.append({**message, "tool_calls": new_calls})
     return out, len(replacements)
+
+
+def compact_completed_tool_arguments(
+    messages: list[dict],
+    *,
+    protect_last: int = 0,
+    free_chars: Optional[int] = None,
+) -> tuple[list[dict], int]:
+    """Rewrites only the replayed copy, leaving the stored thread and tool arguments byte-identical;
+    `free_chars` compacts newest first, so the cached prefix survives longest (#21522)."""
+    calls = _compactable_calls(messages, protect_last)
+    if free_chars is not None:
+        calls = calls[len(calls) - _newest_freeing(calls, free_chars) :]
+    return _with_receipts(messages, calls)
 
 
 # Chars per token, roughly 3-4 for code and prose; the exact recount catches any shortfall.
@@ -774,23 +784,37 @@ def compact_newest_tool_arguments(
     fits: Callable[[list[dict]], bool],
     protect_last: int = 0,
 ) -> tuple[list[dict], int]:
-    """Newest calls covering only the shortfall, else every call when `fits` rejects or raises; no
-    headroom: it moved the change back past the checkpoints a hybrid model resumes from."""
-    every, every_count = compact_completed_tool_arguments(messages, protect_last = protect_last)
-    if not every_count:
+    """Fewest newest calls that `fits` accepts, from the character estimate up; every call when none
+    does or no larger count was verified before a recount raised. No headroom: it moved the change
+    back past the checkpoints a hybrid model resumes from."""
+    calls = _compactable_calls(messages, protect_last)
+    if not calls:
         return messages, 0
-    fewest, fewest_count = compact_completed_tool_arguments(
-        messages,
-        protect_last = protect_last,
-        free_chars = max(1, int(tokens_to_free)) * _ARG_CHARS_PER_TOKEN,
-    )
-    if fewest_count >= every_count:
-        return every, every_count
-    try:
-        enough = bool(fits(fewest))
-    except Exception:
-        enough = False
-    return (fewest, fewest_count) if enough else (every, every_count)
+
+    def newest(count: int) -> tuple[list[dict], int]:
+        return _with_receipts(messages, calls[len(calls) - count :])
+
+    def accepted(count: int) -> Optional[bool]:
+        """None when the recount raised: a failing tokenizer would fail every probe after it, slowly."""
+        try:
+            return bool(fits(newest(count)[0]))
+        except Exception:
+            return None
+
+    estimate = _newest_freeing(calls, max(1, int(tokens_to_free)) * _ARG_CHARS_PER_TOKEN)
+    verdict = accepted(estimate) if estimate < len(calls) else False
+    if verdict:
+        return newest(estimate)
+    # Bisect above a short estimate; `enough` stays verified or every call, so a raising recount stops there.
+    short, enough = estimate, len(calls)
+    while verdict is not None and enough - short > 1:
+        middle = (short + enough) // 2
+        verdict = accepted(middle)
+        if verdict:
+            enough = middle
+        elif verdict is not None:
+            short = middle
+    return newest(enough)
 
 
 def first_changed_message(before: list[dict], after: list[dict]) -> Optional[int]:

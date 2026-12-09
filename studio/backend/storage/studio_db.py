@@ -597,6 +597,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     # Last rename, move or (un)archive. Null until then.
     if "modified_at" not in chat_thread_cols:
         conn.execute("ALTER TABLE chat_threads ADD COLUMN modified_at INTEGER")
+    # Sleep: hidden from the sidebar until sleep_until (epoch ms) passes, or while sleep_event is set.
+    # A past sleep_until stays until a client has shown the chat as woken.
+    if "sleep_until" not in chat_thread_cols:
+        conn.execute("ALTER TABLE chat_threads ADD COLUMN sleep_until INTEGER")
+    if "sleep_event" not in chat_thread_cols:
+        conn.execute("ALTER TABLE chat_threads ADD COLUMN sleep_event TEXT")
     if "updated_at" not in chat_thread_cols:
         conn.execute("ALTER TABLE chat_threads ADD COLUMN updated_at INTEGER")
         # Floor at created_at: forked threads copy older ancestor messages, so the fork's creation time wins.
@@ -787,6 +793,28 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
                 (singleton, inventory_version, dirty, backfilled_at)
             VALUES (1, 0, 1, 0)
             ON CONFLICT(singleton) DO UPDATE SET dirty = 1;
+        END
+        """
+    )
+    # A new user message puts a sleeping chat back in use, whichever writer stores it. Saving a
+    # message that already exists is an update and wakes nothing. A compare sleeps as one row,
+    # so a message in either pane wakes both. Dropped first: a create would keep an older body.
+    conn.execute("DROP TRIGGER IF EXISTS chat_message_wakes_thread")
+    conn.execute(
+        """
+        CREATE TRIGGER chat_message_wakes_thread
+        AFTER INSERT ON chat_messages
+        WHEN NEW.role = 'user'
+        BEGIN
+            UPDATE chat_threads SET sleep_until = NULL, sleep_event = NULL
+            WHERE (sleep_until IS NOT NULL OR sleep_event IS NOT NULL)
+              AND (
+                  id = NEW.thread_id
+                  OR (
+                      COALESCE(pair_id, '') <> ''
+                      AND pair_id = (SELECT pair_id FROM chat_threads WHERE id = NEW.thread_id)
+                  )
+              );
         END
         """
     )
@@ -2342,6 +2370,8 @@ def _chat_thread_from_row(row: sqlite3.Row, include_settings: bool = True) -> di
         "forkTitleBase": data.get("fork_title_base"),
         "modifiedAt": data.get("modified_at"),
         "scheduledTaskId": data.get("scheduled_task_id") or None,
+        "sleepUntil": data.get("sleep_until"),
+        "sleepEvent": data.get("sleep_event") or None,
     }
     if include_settings:
         thread["settings"] = _json_loads(data.get("settings_json"), None)
@@ -2586,6 +2616,8 @@ def update_chat_thread(
             "settings_json",
             json.dumps(patch["settings"]) if patch.get("settings") is not None else None,
         ),
+        "sleepUntil": ("sleep_until", patch.get("sleepUntil")),
+        "sleepEvent": ("sleep_event", patch.get("sleepEvent")),
     }
     assignments = []
     values = []
@@ -2593,6 +2625,11 @@ def update_chat_thread(
         if key in patch:
             assignments.append(f"{column} = ?")
             values.append(value)
+    # An archived chat is not asleep: unarchiving must bring it back to the list.
+    if patch.get("archived"):
+        for key, column in (("sleepUntil", "sleep_until"), ("sleepEvent", "sleep_event")):
+            if key not in patch:
+                assignments.append(f"{column} = NULL")
     # Clear the fork base only on a real rename: a pair patches every thread, and re-sending a thread its own title would cost its next fork a number.
     if "title" in patch:
         assignments.append(
@@ -2824,6 +2861,30 @@ def _ensure_chat_history_revision_triggers(conn: sqlite3.Connection) -> None:
         END
         """
     )
+    # Reads backfill root_path and folder identities; only what a user sees counts as a change.
+    project_changed = " OR ".join(
+        f"OLD.{column} IS NOT NEW.{column}"
+        for column in (
+            "name",
+            "instructions",
+            "mcp_server_ids",
+            "archived",
+            "working_folder",
+            "sandbox_working_folder",
+            "created_at",
+            "updated_at",
+        )
+    )
+    for event, when in (("INSERT", ""), ("UPDATE", f"WHEN {project_changed}"), ("DELETE", "")):
+        conn.execute(
+            f"""
+            CREATE TRIGGER IF NOT EXISTS chat_history_revision_project_{event.lower()}
+            AFTER {event} ON chat_projects {when}
+            BEGIN
+                {everything}
+            END
+            """
+        )
 
 
 _chat_revision_probe: ContextVar[Optional[dict]] = ContextVar("chat_revision_probe", default = None)
@@ -2969,6 +3030,8 @@ def list_chat_sidebar_rows(
     manual_order: list[str] | None = None,
     limit: int = 20,
     cursor: str | None = None,
+    sleeping: bool = False,
+    now_ms: int | None = None,
 ) -> dict:
     """One page of sidebar rows, grouped (before the limit) and ordered as the frontend's groupThreads
     does. `updated` pages by keyset; `manual` follows applyManualOrder and pages by offset."""
@@ -2993,6 +3056,13 @@ def list_chat_sidebar_rows(
         filter_values.append(project_id)
     if unfiled_only:
         filters.append("rows.project_id IS NULL")
+    # Asleep is decided here, at read time: nothing has to be running when a chat's time comes.
+    # Archived lists show every archived chat.
+    if not archived:
+        filters.append("rows.asleep = ?")
+        filter_values.append(1 if sleeping else 0)
+    if now_ms is None:
+        now_ms = int(time.time() * 1000)
 
     # Last occurrence wins, as `new Map(order.map((id, i) => [id, i]))` does.
     ranks_json = json.dumps(manual_order or []) if sort == "manual" else "[]"
@@ -3007,6 +3077,10 @@ def list_chat_sidebar_rows(
                    NULLIF(modified_at, 0) AS modified_at,
                    CASE WHEN COALESCE(forked_from_thread_id, '') <> '' THEN 1 ELSE 0 END AS is_fork,
                    CASE WHEN COALESCE(scheduled_task_id, '') <> '' THEN 1 ELSE 0 END AS is_scheduled,
+                   CASE WHEN sleep_event IS NOT NULL OR COALESCE(sleep_until, 0) > ?
+                        THEN 1 ELSE 0 END AS asleep,
+                   sleep_until,
+                   sleep_event,
                    rowid AS member_rowid,
                    ROW_NUMBER() OVER (
                        PARTITION BY {_SIDEBAR_ROW_ID_SQL}
@@ -3019,12 +3093,19 @@ def list_chat_sidebar_rows(
             SELECT row_id,
                    MAX(is_pair) AS is_pair,
                    MAX(created_at) AS created_at,
-                   MAX(activity_at) AS updated_at,
+                   -- A chat whose sleep is over counts as active since it woke, so it leads the
+                   -- list from any depth instead of waiting on a page nobody loads.
+                   CASE WHEN MAX(asleep) = 0 AND MAX(sleep_until) IS NOT NULL
+                        THEN MAX(MAX(activity_at), MAX(sleep_until))
+                        ELSE MAX(activity_at) END AS updated_at,
                    MAX(modified_at) AS modified_at,
                    MAX(CASE WHEN member_rank = 1 THEN title END) AS title,
                    MAX(CASE WHEN member_rank = 1 THEN project_id END) AS project_id,
                    MAX(CASE WHEN member_rank = 1 THEN is_fork END) AS is_fork,
                    MAX(CASE WHEN member_rank = 1 THEN is_scheduled END) AS is_scheduled,
+                   MAX(asleep) AS asleep,
+                   MAX(sleep_until) AS sleep_until,
+                   MAX(sleep_event) AS sleep_event,
                    -- groupThreads sorts stably, so rows tied on updatedAt keep list order: their newest
                    -- member's created_at DESC, then storage order.
                    MAX(CASE WHEN member_rank = 1 THEN created_at END) AS lead_created_at,
@@ -3043,7 +3124,7 @@ def list_chat_sidebar_rows(
             {"WHERE " + " AND ".join(filters) if filters else ""}
         )
     """
-    base_values: list[object] = [1 if archived else 0, ranks_json, *filter_values]
+    base_values: list[object] = [now_ms, 1 if archived else 0, ranks_json, *filter_values]
 
     page_values = list(base_values)
     if sort == "updated":
@@ -3122,6 +3203,13 @@ def list_chat_sidebar_rows(
                 item["isScheduled"] = True
         else:
             item["threadTitles"] = [member["title"] or "" for member in members]
+        if row["asleep"]:
+            if row["sleep_event"]:
+                item["sleepEvent"] = row["sleep_event"]
+            elif row["sleep_until"]:
+                item["sleepUntil"] = row["sleep_until"]
+        elif row["sleep_until"]:
+            item["wokeAt"] = row["sleep_until"]
         rows.append(item)
 
     next_cursor = None

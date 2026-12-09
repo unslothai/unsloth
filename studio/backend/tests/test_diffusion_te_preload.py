@@ -385,11 +385,32 @@ def test_the_top_level_model_ignores_the_skipped_keys(family, saved):
         encoder, info = transformers.Qwen3ForCausalLM.from_pretrained(
             path, dtype = torch.float32, output_loading_info = True
         )
-    assert preload.preloaded(encoder)["kept_layers"] == max(READ)
+    entry = preload.preloaded(encoder)
+    assert entry["kept_layers"] == max(READ)
     assert not info["unexpected_keys"] and not info["missing_keys"], info
-    assert encoder._keys_to_ignore_on_load_unexpected == sorted(
-        encoder._keys_to_ignore_on_load_unexpected
-    )
+    ignore = encoder._keys_to_ignore_on_load_unexpected
+    assert entry["ignore"] in ignore and r"(^|\.)lm_head\.weight$" in ignore, ignore
+    # The truncate-cache fingerprint must not follow the per-process string hash: a list (transformers 4.x keeps
+    # ours) is digested by repr, so it has to be sorted; transformers 5.x turns it back into a set, which the
+    # fingerprint digests by type only.
+    from core.inference.diffusion_te_truncate_cache import _simple
+
+    if isinstance(ignore, list):
+        assert ignore == sorted(ignore), ignore
+    else:
+        assert isinstance(ignore, (set, frozenset)) and not _simple(ignore), type(ignore)
+
+
+def test_the_ignore_list_is_written_sorted_and_merged():
+    """What preload writes is a sorted list (transformers 4.x keeps it as is), merged with any set the model had."""
+    import types
+
+    model = types.SimpleNamespace(_keys_to_ignore_on_load_unexpected = {"b", "a"})
+    preload._add_ignore(model, "c", "a")
+    assert model._keys_to_ignore_on_load_unexpected == ["a", "b", "c"]
+    empty = types.SimpleNamespace()
+    preload._add_ignore(empty, "z", "y")
+    assert empty._keys_to_ignore_on_load_unexpected == ["y", "z"]
 
 
 def test_a_short_encoder_is_never_written_to_the_cast_cache(family, saved):

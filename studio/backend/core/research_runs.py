@@ -2202,6 +2202,8 @@ class ResearchSupervisor:
                             if isinstance(choice.get("finish_reason"), str):
                                 finish_reason = choice["finish_reason"]
                             text = delta.get("content")
+                            if isinstance(delta.get("refusal"), str):
+                                text = (text if isinstance(text, str) else "") + delta["refusal"]
                         except (AttributeError, IndexError, json.JSONDecodeError, TypeError):
                             continue
                         thought = delta.get("reasoning_content")

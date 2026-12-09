@@ -322,6 +322,18 @@ def _boundary_namespace(
     packing._enable_hf_packed_attention = lambda model = None, trainer = None: calls.append(
         (model, trainer)
     )
+    packing.set_relayout_min_rows = lambda model, dataset_packed: None
+    # The helpers swallow import errors, so a name they import that this stub lacks would silently turn the
+    # varlen enable into a no-op: require the stub to cover every name they import from unsloth.utils.packing.
+    imported = {
+        alias.name
+        for node in nodes
+        for sub in ast.walk(node)
+        if isinstance(sub, ast.ImportFrom) and sub.module == "unsloth.utils.packing"
+        for alias in sub.names
+    }
+    missing = sorted(name for name in imported if not hasattr(packing, name))
+    assert not missing, f"packing stub lacks {missing}"
     for name in ("unsloth", "unsloth.utils"):
         if name not in sys.modules:
             stub = types.ModuleType(name)

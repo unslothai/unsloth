@@ -21,6 +21,11 @@ from core.inference.studio_tool_loop import (
 
 
 _DONE = "data: [DONE]"
+_OPENROUTER_ERROR = {
+    "code": 502,
+    "message": "Network connection lost.",
+    "metadata": {"error_type": "provider_unavailable"},
+}
 
 
 def _tool_call_delta(
@@ -373,6 +378,90 @@ def test_call_without_finish_reason_is_still_executed(executed):
     _run(transport)
 
     assert [call["name"] for call in executed] == ["web_search"]
+
+
+@pytest.mark.parametrize("payload", [_OPENROUTER_ERROR, {}, 503])
+def test_provider_error_after_complete_call_ends_loop(executed, payload):
+    error = _raw({"error": payload})
+    healed = _sse(
+        {"content": '<tool_call>{"name":"web_search","arguments":{"query":"held"}}</tool_call>'}
+    )
+    complete = _tool_call_delta("web_search", '{"query":"x"}')
+    partial = _tool_call_delta("web_search", '{"query":"y', id = "c2", index = 1)
+    calls = _sse({"tool_calls": complete["tool_calls"] + partial["tool_calls"]})
+    transport = FakeTransport([[healed, calls, error], _answer_turn()])
+
+    lines = _run(transport)
+
+    assert executed == []
+    assert len(transport.requests) == transport.closed == 1
+    assert lines.count(error) == 1
+    starts = _events(lines, "tool_start")
+    ends = _events(lines, "tool_end")
+    assert [event["tool_call_id"] for event in starts] == ["c1", "c2"]
+    assert [event["tool_call_id"] for event in ends] == ["c1", "c2"]
+    assert all(event["arguments"] == {} for event in starts)
+    assert all(event["result"] == loop_mod._TOOL_PROVIDER_FAILED for event in ends)
+    assert _visible_text(lines) == ""
+    frames = list(_payloads(lines))
+    assert frames.index(ends[-1]) < frames.index({"type": "tool_status", "content": ""})
+    assert frames[-1] == {"error": payload}
+
+
+def test_provider_error_after_short_intent_prevents_nudge(executed):
+    error = _raw({"error": _OPENROUTER_ERROR})
+    transport = FakeTransport(
+        [[_sse({"content": "Let me check the file."}), error], _answer_turn()]
+    )
+
+    lines = _run(transport, nudge_tool_calls = True)
+
+    assert len(transport.requests) == 1
+    assert executed == []
+    assert lines.count(error) == 1
+
+
+@pytest.mark.parametrize("text", ["The inequality is x <", "Example: <tool_call> is reserved"])
+def test_provider_error_keeps_text_the_healer_held(executed, text):
+    error = _raw({"error": _OPENROUTER_ERROR})
+    transport = FakeTransport([[_sse({"content": text}), error], _answer_turn()])
+
+    lines = _run(transport)
+
+    assert _visible_text(lines) == text
+    assert executed == []
+    assert len(transport.requests) == 1
+    assert list(_payloads(lines))[-1] == {"error": _OPENROUTER_ERROR}
+
+
+@pytest.mark.parametrize("field", ["choices", "usage"])
+def test_provider_error_in_mixed_chunk_relays_only_error(executed, field):
+    if field == "choices":
+        error = _OPENROUTER_ERROR
+        mixed = _sse(_tool_call_delta("web_search", '{"query":"x"}'), error = error)
+    else:
+        error = "Network connection lost."
+        mixed = _raw({"error": error, "usage": {"prompt_tokens": 2}, "model": "external"})
+    transport = FakeTransport([[mixed, _sse({"content": "after error"})], _answer_turn()])
+
+    lines = _run(transport)
+
+    payloads = list(_payloads(lines))
+    assert payloads[0] == {"error": error}
+    assert sum("error" in payload for payload in payloads) == 1
+    if field == "usage":
+        assert payloads[1]["usage"]["prompt_tokens"] == 2
+    assert _visible_text(lines) == ""
+    assert executed == []
+    assert len(transport.requests) == 1
+
+
+@pytest.mark.parametrize("error", [None, ""], ids = ["null", "empty_string"])
+def test_empty_provider_error_does_not_end_loop(executed, error):
+    transport = FakeTransport([[_sse({"content": "First"}, error = error), *_answer_turn(" second")]])
+
+    assert _visible_text(_run(transport)) == "First second"
+    assert executed == []
 
 
 def test_structured_call_with_finish_reason_stop_is_executed(executed):

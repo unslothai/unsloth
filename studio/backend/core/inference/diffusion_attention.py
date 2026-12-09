@@ -234,7 +234,7 @@ def _probe_rocm_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
             except Exception:  # noqa: BLE001 - a diagnostic may never fail a load
                 pass
         return (SDPA_MATH,)
-    available = _run_rocm_sdpa_children(device, dtype)
+    available = _rocm_sdpa_children_stored(device, dtype)
     if available:
         _ROCM_PROBE_INCOMPLETE.pop(key, None)
         _ROCM_PROBE_FORCED_MATH.discard(key)
@@ -262,6 +262,62 @@ def _probe_rocm_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
                 return (SDPA_MATH,)
             except Exception:  # noqa: BLE001 - a diagnostic may never fail a load
                 pass
+    return available
+
+
+_SDPA_CHILD_SOURCES = ("diffusion_attention.py", "rocm_sdpa_probe.py")
+_SDPA_CHILD_STORE: list = []  # [Namespace or None]
+# Namespace tables are not thread-safe and two dtypes may probe one card at once; never held across the children.
+_SDPA_CHILD_STORE_LOCK = threading.Lock()
+
+
+def _sdpa_child_store() -> Any:
+    if not _SDPA_CHILD_STORE:
+        try:
+            from .diffusion_probe_cache import Namespace
+            _SDPA_CHILD_STORE.append(Namespace("rocm_sdpa_children", _SDPA_CHILD_SOURCES))
+        except Exception:  # noqa: BLE001
+            _SDPA_CHILD_STORE.append(None)
+    return _SDPA_CHILD_STORE[0]
+
+
+def _rocm_sdpa_children_stored(device: str, dtype: Any) -> tuple[str, ...]:
+    """``_run_rocm_sdpa_children``, answered from the probe cache when this card, arch, driver, torch, env and probe
+    source already gave a complete answer; an incomplete one (a child timed out or crashed) is never stored."""
+    arch = _rocm_device_arch(device)
+    slot = (
+        f"{arch}:{str(dtype).removeprefix('torch.')}:experimental={int(_rocm_children_experimental(device))}"
+        if arch
+        else None
+    )
+    with _SDPA_CHILD_STORE_LOCK:
+        ns = _sdpa_child_store() if slot else None
+        try:
+            hit = None if ns is None else ns.get(str(device), slot)
+        except Exception:  # noqa: BLE001
+            hit = None
+    if ns is not None:
+        known = (SDPA_MATH, SDPA_FLASH, SDPA_MEM_EFFICIENT)
+        if (
+            isinstance(hit, list)
+            and hit
+            and hit[0] == SDPA_MATH
+            and all(isinstance(name, str) and name in known for name in hit)
+        ):
+            _module_logger().info(
+                "diffusion.attention: ROCm SDPA kernels on %s (%s) from the probe cache: %s",
+                device,
+                str(dtype),
+                ", ".join(hit),
+            )
+            return tuple(hit)
+    available = _run_rocm_sdpa_children(device, dtype)
+    if available and ns is not None:
+        try:
+            with _SDPA_CHILD_STORE_LOCK:
+                ns.put(str(device), slot, list(available))
+        except Exception:  # noqa: BLE001 - a cache write never fails a load
+            pass
     return available
 
 
@@ -514,6 +570,33 @@ SDPA_MATH_ONLY_MESSAGE = (
     "resolution or the frame count, or install a backend with a working kernel for this GPU."
 )
 
+SDPA_MATH_ONLY_MPS_OLD_TORCH_MESSAGE = (
+    "PyTorch {torch} has no fused MPS attention kernel, so attention runs on the MPSGraph math path, which "
+    "materialises the full attention score matrix: several times slower, and peak memory grows with the "
+    "SQUARE of the token count -- resolution x frames for video. Upgrade to PyTorch 2.13 or newer: in the "
+    "desktop app, Settings > Repair install upgrades it; otherwise rerun the installer with "
+    "UNSLOTH_TORCH_UPGRADE=1. Until then, lower the resolution or the frame count."
+)
+SDPA_MATH_ONLY_MPS_MESSAGE = (
+    "attention here runs on the MPSGraph math path ({why}), which materialises the full attention score "
+    "matrix, so peak memory grows with the SQUARE of the token count -- resolution x frames for video. "
+    "Lower the resolution or the frame count."
+)
+
+
+def sdpa_math_only_message(target: Any = None) -> str:
+    if _target_device(target).split(":")[0] != "mps":
+        return SDPA_MATH_ONLY_MESSAGE
+    import torch
+
+    if _version_tuple(torch.__version__)[:2] < (2, 13):
+        return SDPA_MATH_ONLY_MPS_OLD_TORCH_MESSAGE.format(torch = torch.__version__)
+    if os.environ.get(MPS_PREFILL_ATTENTION_OFF_ENV, "0") != "0":
+        why = f"{MPS_PREFILL_ATTENTION_OFF_ENV} turns the fused kernel off"
+    else:
+        why = "the fused MPS kernel does not cover this model's attention head size"
+    return SDPA_MATH_ONLY_MPS_MESSAGE.format(why = why)
+
 
 def warn_if_sdpa_math_only(
     target: Any,
@@ -529,7 +612,7 @@ def warn_if_sdpa_math_only(
             getattr(target, "device", None),
             getattr(target, "dtype", None),
             ",".join(_family_sdpa_kernels(target, head_dims)) or "none",
-            SDPA_MATH_ONLY_MESSAGE,
+            sdpa_math_only_message(target),
         )
     return True
 

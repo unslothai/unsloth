@@ -12,6 +12,11 @@ import {
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import {
   BUILT_IN_ENHANCE_OPTIONS,
   PromptEnhanceError,
   type PromptEnhanceOption,
@@ -34,6 +39,7 @@ import { toast } from "@/lib/toast";
 import { useAui } from "@assistant-ui/react";
 import {
   ArrowLeft01Icon,
+  ArrowShrink02Icon,
   Delete02Icon,
   Edit03Icon,
   MagicWand01Icon,
@@ -176,13 +182,21 @@ type Draft = {
   pinned?: boolean;
 };
 
+const BUILT_IN_LOOKS: Record<string, { verb: string; icon: typeof SparklesIcon }> = {
+  improve: { verb: "Improving", icon: SparklesIcon },
+  rephrase: { verb: "Rephrasing", icon: Refresh01Icon },
+  shorten: { verb: "Shortening", icon: ArrowShrink02Icon },
+};
+
 export function PromptEnhanceSubmenu({
   inputRef,
   disabled,
+  disabledHint,
   onClose,
 }: {
   inputRef: RefObject<HTMLTextAreaElement | null>;
   disabled: boolean;
+  disabledHint?: string;
   /** Closes the + menu: Enter in a field is not a menu selection. */
   onClose: () => void;
 }) {
@@ -268,12 +282,10 @@ export function PromptEnhanceSubmenu({
   const builtIn = (o: PromptEnhanceOption) => (
     <DropdownMenuItem
       key={o.id}
-      onSelect={() =>
-        run(o.instruction, o.id === "improve" ? "Improving" : "Rephrasing")
-      }
+      onSelect={() => run(o.instruction, BUILT_IN_LOOKS[o.id]?.verb ?? "Enhancing")}
     >
       <HugeiconsIcon
-        icon={o.id === "improve" ? SparklesIcon : Refresh01Icon}
+        icon={BUILT_IN_LOOKS[o.id]?.icon ?? SparklesIcon}
         strokeWidth={2}
       />
       {rowText(o)}
@@ -359,6 +371,16 @@ export function PromptEnhanceSubmenu({
     setDraft(null);
   };
 
+  const trigger = (
+    <DropdownMenuSubTrigger disabled={disabled || running}>
+      <HugeiconsIcon icon={MagicWand01Icon} strokeWidth={2} />
+      Enhance prompt
+      <span className="ml-auto shrink-0 rounded-full bg-control-accent/10 px-2 py-1 text-ui-10 leading-none font-semibold text-control-accent">
+        New
+      </span>
+    </DropdownMenuSubTrigger>
+  );
+
   return (
     <DropdownMenuSub
       onOpenChange={(open) => {
@@ -368,10 +390,19 @@ export function PromptEnhanceSubmenu({
         }
       }}
     >
-      <DropdownMenuSubTrigger disabled={disabled || running}>
-        <HugeiconsIcon icon={MagicWand01Icon} strokeWidth={2} />
-        Enhance prompt
-      </DropdownMenuSubTrigger>
+      {disabled && disabledHint ? (
+        <Tooltip>
+          {/* A disabled row takes no pointer events. */}
+          <TooltipTrigger asChild={true}>
+            <div>{trigger}</div>
+          </TooltipTrigger>
+          <TooltipContent side="right" sideOffset={8} className="max-w-64">
+            {disabledHint}
+          </TooltipContent>
+        </Tooltip>
+      ) : (
+        trigger
+      )}
       <DropdownMenuSubContent
         collisionPadding={16}
         className="unsloth-plus-menu w-[calc(296px*var(--ui-space-scale,1))]"

@@ -323,6 +323,14 @@ def find_engram_table(
     return next((t for t in tables if t.precision.upper() == wanted), None)
 
 
+def estimate_table_bytes(repo_id: str, precision: str) -> Optional[int]:
+    listing = remembered_listing(repo_id)
+    table = find_engram_table(listing[0], precision) if listing else None
+    if table is None:
+        table = find_engram_table(engram_tables(cached_sizes(repo_id, []).items()), precision)
+    return table.size_bytes if table else None
+
+
 def bundled_table(
     shards: Iterable[tuple[str, int]], tables: Sequence[EngramTable]
 ) -> Optional[tuple[str, EngramTable]]:

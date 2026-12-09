@@ -95,6 +95,7 @@ import { MlWarmupSection } from "../components/ml-warmup-section";
 import { NotificationFrequencySelect } from "../components/notification-frequency-select";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
+import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { StudioVersionSection } from "../components/studio-version-section";
 import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
@@ -147,6 +148,7 @@ const PREFS_KEYS: string[] = [
   LIBRARY_CHATS_PREFS_STORAGE_KEY,
   SIDEBAR_ORGANIZATION_STORAGE_KEY,
   SIDEBAR_SYNC_BASELINE_KEY,
+  "unsloth_sidebar_collapse",
   "unsloth_settings_active_tab",
   SETTINGS_PANEL_PREFS_STORAGE_KEY,
   // Rebound chords, so a bad binding has an escape hatch.
@@ -245,6 +247,7 @@ async function resetAllPrefs() {
 }
 
 export function GeneralTab() {
+  const desktopAppVersion = useDesktopAppVersion();
   const isOwner = useIsAccountOwner();
   const t = useT();
   const hfToken = useChatRuntimeStore((s) => s.hfToken);
@@ -549,7 +552,7 @@ export function GeneralTab() {
         </p>
       </header>
 
-      <StudioVersionSection>
+      <StudioVersionSection desktopAppVersion={desktopAppVersion}>
         {isTauri ? (
           <div data-settings-label={t("settings.about.updates")}>
             <DesktopUpdateControl />
@@ -579,6 +582,7 @@ export function GeneralTab() {
             <div className="relative w-[calc(260px*var(--ui-space-scale,1))] min-w-0">
               <Input
                 type={showToken ? "text" : "password"}
+                data-own-reveal
                 name="hf-token"
                 autoComplete="new-password"
                 spellCheck={false}
