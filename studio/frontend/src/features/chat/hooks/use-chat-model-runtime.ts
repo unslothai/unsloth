@@ -2478,8 +2478,9 @@ export function useChatModelRuntime() {
             isLora = validation.is_lora ?? isLora;
             // validateModel cannot be aborted, so stop here if a replacement superseded this load.
             if (abortCtrl.signal.aborted) throw new Error("Cancelled");
+            // The backend offers an engine for GGUF repos only for their Strata packs.
             const engineOffer =
-              !isGguf && loadEngineFields.engine === "auto"
+              loadEngineFields.engine === "auto"
                 ? validation.managed_engine_offer
                 : null;
             if (engineOffer) {

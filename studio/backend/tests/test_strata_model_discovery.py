@@ -698,3 +698,13 @@ def test_cached_strata_snapshot_is_ready_and_its_pack_deletes(tmp_path):
     # The last pack is gone, so its sidecars cannot launch and are reclaimed with it.
     assert not any((snap / name).is_symlink() for name in names)
     assert not any((repo.repo_path / "blobs").iterdir())
+
+
+def test_qwen4_pack_without_its_ple_table_is_not_a_completed_variant(tmp_path):
+    from hub.utils.inventory_scan import _completed_gguf_variants
+
+    (tmp_path / "Qwen4-35B-A3B-Balanced.strata").write_bytes(b"x" * 64)
+    (tmp_path / "Hy4-Flash-SQ-64.strata").write_bytes(b"x" * 64)
+    assert _completed_gguf_variants(tmp_path) == {"SQ-64"}
+    (tmp_path / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"x" * 64)
+    assert _completed_gguf_variants(tmp_path) == {"SQ-64", "Balanced"}
