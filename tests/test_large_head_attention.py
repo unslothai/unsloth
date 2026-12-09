@@ -939,6 +939,7 @@ def test_compiled_right_padded_global_attention_matches_sdpa_gradients(monkeypat
     block = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(block)
     monkeypatch.setitem(sys.modules, block._LH_MODULE, LH)
+    monkeypatch.setattr(LH, "_PATCHED", [True])
 
     def unexpected_fallback(*args, **kwargs):
         raise AssertionError("verified intervals should reach the tiled kernel")

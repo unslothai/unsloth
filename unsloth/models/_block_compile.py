@@ -3020,8 +3020,12 @@ def _global_interval_mask(layer, hidden_states, kwargs):
     ):
         return kwargs
     lh = sys.modules.get(_LH_MODULE)
+    # The scan costs a host sync per forward: skip it when the head_dim 512 router cannot read the bounds.
+    impl = getattr(getattr(attn, "config", None), "_attn_implementation", None)
     if (
         lh is None
+        or not getattr(lh, "_PATCHED", [False])[0]
+        or impl not in (None, "sdpa")
         or not lh._enabled()
         or not lh._SELF_CHECK.get((str(hidden_states.device), hidden_states.dtype), False)
         or lh._is_capturing(hidden_states.device)

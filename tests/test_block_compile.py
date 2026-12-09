@@ -1869,6 +1869,7 @@ def test_global_interval_mask_passes_current_bounds_into_one_graph(monkeypatch):
     setattr(mask, mod._PLAIN_CAUSAL_ATTR, False)
     kwargs = {"attention_mask": mask}
     kernel = types.SimpleNamespace(
+        _PATCHED = [True],
         _enabled = lambda: True,
         _SELF_CHECK = {("cpu", hidden.dtype): True},
         _is_capturing = lambda device: False,
@@ -1909,6 +1910,13 @@ def test_global_interval_mask_passes_current_bounds_into_one_graph(monkeypatch):
     assert counter.frame_count == 1
     packed = {**kwargs, "packed_seq_lengths": torch.tensor([6, 6])}
     assert mod._global_interval_mask(layer, hidden, packed) is packed
+    # The router is not installed, or the layer does not run SDPA: no scan, the caller's kwargs as is.
+    monkeypatch.setattr(kernel, "_PATCHED", [False])
+    assert mod._global_interval_mask(layer, hidden, kwargs) is kwargs
+    monkeypatch.setattr(kernel, "_PATCHED", [True])
+    layer.self_attn.config = types.SimpleNamespace(_attn_implementation = "eager")
+    assert mod._global_interval_mask(layer, hidden, kwargs) is kwargs
+    del layer.self_attn.config
     monkeypatch.setattr(kernel, "intervals_from_mask", lambda *args, **kwargs: None)
     assert mod._global_interval_mask(layer, hidden, kwargs) is kwargs
     assert (
