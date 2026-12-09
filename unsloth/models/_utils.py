@@ -13975,8 +13975,6 @@ def _promote_disk_layers_to_spare_vram(
     free,
     margin = 2 * 1024**3,
 ):
-    """Disk-tier layers into the card memory a step of the attached adapters leaves unused (the reserve plus a
-    margin stays free). UNSLOTH_OFFLOAD_DISK_TO_VRAM=0 keeps them on disk. Returns the layers moved."""
     promote = getattr(swapper, "promote_disk_to_vram", None)
     if promote is None or os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
         "0",
@@ -14033,8 +14031,7 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     restore = _offload_restore_bytes(swapper)
     free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
     if not free or any(need > free.get(device, 0) for device, need in restore.items()):
-        # A model larger than the card keeps the load-time layer plan. The trainer, which knows the real batch,
-        # gives the room priced for adapters the caller did not attach to disk-tier layers.
+        # Keep the load-time plan; _promote_disk_layers_for_trainer spends the room the real batch leaves.
         model._unsloth_offload_disk_to_vram = True
         return swapper
     # Swapped layers are 0-element placeholders on the card: estimate the count from their host copies first.
@@ -14550,8 +14547,7 @@ def _trainer_batch(trainer):
 
 
 def _promote_disk_layers_for_trainer(trainer):
-    """get_peft_model kept an oversized model's plan: the room the trainer's real batch leaves serves disk-tier
-    layers from the card. Generating trainers keep them on disk (generation memory is not in the reserve)."""
+    """Disk-tier layers get the room the real batch leaves; generating trainers skip it (generation isn't reserved)."""
     model = getattr(trainer, "model", None)
     if model is None or not getattr(model, "_unsloth_offload_disk_to_vram", False):
         return 0
@@ -14571,11 +14567,10 @@ def _promote_disk_layers_for_trainer(trainer):
         getattr(trainer, "eval_dataset", None) is not None
         and str(getattr(strategy, "value", strategy) or "no") != "no"
     ):
-        # Evaluation keeps no grads, but a larger eval batch must still fit beside the promoted layers.
+        # Eval keeps no grads, but its larger batch must still fit beside the promoted layers.
         eval_batch = getattr(args, "per_device_eval_batch_size", None) or 0
         rows = max(rows, eval_batch * (rows // batch))
-    # Never less than get_peft_model's batch-2 / max_seq_length pricing: a shorter trainer length must not
-    # hand the card more than that plan allowed.
+    # Floor at get_peft_model's batch-2 pricing: a shorter trainer seq_len must not overfill the card.
     reserve = max(
         _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)[0],
         _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0],
@@ -14587,7 +14582,6 @@ def _promote_disk_layers_for_trainer(trainer):
 
 
 def replan_auto_offload_for_trainer(trainer):
-    """Swap more layers when the trainer's real batch does not fit the attach-time "auto" plan; never fewer."""
     model = getattr(trainer, "model", None)
     prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
     if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
