@@ -46,6 +46,7 @@ import {
   previewCell,
   readRewardHead,
   rowWithReference,
+  withAddedRewards,
   summarizeRule,
   useRewardPreview,
   useRlWorkspaceStore,
@@ -519,10 +520,7 @@ export function RewardsSection(): ReactElement {
   const addToRun = (names: string[]) => {
     // Read now, not when the request started: edits made meanwhile must survive.
     const current = useTrainingConfigStore.getState().grpoRewards;
-    const added = names
-      .filter((name) => !current.some((r) => r.name === name))
-      .map((name) => ({ name, weight: 1 }));
-    setRewards([...current, ...added].slice(0, MAX_GRPO_REWARDS));
+    setRewards(withAddedRewards(current, names, MAX_GRPO_REWARDS));
   };
 
   const exportSelected = async () => {
@@ -746,7 +744,7 @@ export function RewardsSection(): ReactElement {
         <Select
           value=""
           onValueChange={(name) =>
-            setRewards([...rewards, { name, weight: 1 }].slice(0, MAX_GRPO_REWARDS))
+            setRewards(withAddedRewards(rewards, [name], MAX_GRPO_REWARDS))
           }
           disabled={addable.length === 0 || atLimit}
         >

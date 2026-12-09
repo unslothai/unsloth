@@ -4648,7 +4648,13 @@ class UnslothTrainer:
 
         num_proc = dataset_map_num_proc(None)
         formatted, roles = format_rl_dataset(
-            dataset, objective, custom_format_mapping, keep_columns, num_proc, system_prompt
+            dataset,
+            objective,
+            custom_format_mapping,
+            keep_columns,
+            num_proc,
+            system_prompt,
+            on_warning = self._record_warning,
         )
         if eval_dataset is not None:
             eval_dataset, _ = format_rl_dataset(
@@ -4658,6 +4664,7 @@ class UnslothTrainer:
                 keep_columns,
                 num_proc,
                 system_prompt,
+                on_warning = lambda text: self._record_warning(f"Eval split: {text}"),
             )
         elif split_eval:
             split_result = self._resolve_eval_split_from_dataset(formatted)
