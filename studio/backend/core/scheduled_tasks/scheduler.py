@@ -205,9 +205,7 @@ def _run_instructions(task: dict, now_ms: int) -> str:
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
     instructions = project["instructions"].strip() if project and not project["archived"] else ""
-    chat_settings = (_target_chat(task) or {}).get("settings")
-    # Read as Chat does: a snapshot or prompt of the wrong type is absent.
-    chat_settings = chat_settings if isinstance(chat_settings, dict) else {}
+    chat_settings = _chat_settings(task)
     chat_prompt = chat_settings.get("systemPrompt")
     global_prompt = get_client_preferences().get("globalSystemPrompt")
     global_prompt = global_prompt if isinstance(global_prompt, dict) else {}
@@ -263,6 +261,62 @@ def _connection_memory_limit(config: dict, model: str) -> Optional[int]:
         threshold = min(2_000_000, int(window * 0.75)) if window else None
     requested = threshold or window
     return min(requested, window) if window and requested else requested
+
+
+_CHAT_SAMPLING_FIELDS = {
+    "temperature": "temperature",
+    "topP": "top_p",
+    "topK": "top_k",
+    "minP": "min_p",
+    "repetitionPenalty": "repetition_penalty",
+    "presencePenalty": "presence_penalty",
+    "seed": "seed",
+}
+
+
+def _chat_setting_readable(key: str, value: Any) -> bool:
+    if key in ("systemPrompt", "systemVariables"):
+        return isinstance(value, str)
+    if key not in _CHAT_SAMPLING_FIELDS:
+        return False
+    if key == "seed":
+        return value is None or (isinstance(value, int) and not isinstance(value, bool))
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _chat_settings(task: dict) -> dict:
+    from routes.inference import _loaded_slot_ident
+    from storage import studio_db
+
+    thread = _target_chat(task)
+    if thread is None:
+        return {}
+    saved = studio_db.list_chat_settings()
+    defaults = saved.get("inferenceParams")
+    sources = [defaults if isinstance(defaults, dict) else {}]
+    if saved.get("rememberParamsPerModel") is not False:
+        # Per model, unedited sampling follows each model's recommendation, so only the prompt is shared.
+        sources[0] = {key: sources[0].get(key) for key in ("systemPrompt", "systemVariables")}
+        by_model = saved.get("inferenceParamsByModel")
+        model = task.get("model") or _sole_kept_model() or _loaded_slot_ident()
+        entry = by_model.get(model) if isinstance(by_model, dict) and model else None
+        sources.append(entry if isinstance(entry, dict) else {})
+    sources.append(thread.get("settings") if isinstance(thread.get("settings"), dict) else {})
+    settings: dict = {}
+    for source in sources:
+        settings.update(
+            (key, value) for key, value in source.items() if _chat_setting_readable(key, value)
+        )
+    return settings
+
+
+def _chat_sampling(task: dict) -> dict:
+    settings = _chat_settings(task)
+    return {
+        field: settings[key]
+        for key, field in _CHAT_SAMPLING_FIELDS.items()
+        if settings.get(key) is not None
+    }
 
 
 _HISTORY_TURNS = 40
@@ -964,6 +1018,7 @@ async def generate_answer(
                     ),
                     **tool_fields,
                     **model_fields,
+                    **(_chat_sampling(task) if provider is None else {}),
                     **(
                         _reasoning_fields(task.get("reasoningEffort"), True)
                         if provider is not None

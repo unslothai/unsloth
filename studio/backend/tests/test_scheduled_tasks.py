@@ -3647,6 +3647,114 @@ def test_a_run_in_a_chat_ignores_a_system_prompt_chat_cannot_read(monkeypatch, s
     assert producer.payload.messages[0].content == note
 
 
+def _chat_snapshot(settings):
+    make_chat()
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-1",
+            "title": "Sheet export",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "settings": settings,
+        }
+    )
+
+
+def test_a_run_in_a_chat_without_its_own_system_prompt_uses_the_one_chat_inherits(monkeypatch):
+    _chat_snapshot({"temperature": 0.3})
+    studio_db.upsert_chat_settings_merge(
+        {
+            "inferenceParams": {
+                "systemPrompt": "Always answer in Spanish. Team {{team}}.",
+                "systemVariables": '{"team": "Ops"}',
+            }
+        }
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "UTC"}, db.now_ms())
+    producer = FakeProducer(completion("Hecho."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.messages[0].content == (
+        "Always answer in Spanish. Team Ops.\n\n" + note
+    )
+
+
+def test_a_run_in_a_chat_samples_with_that_chats_settings(monkeypatch):
+    _chat_snapshot(
+        {
+            "temperature": 0.1,
+            "temperatureEdited": True,
+            "topP": 0.5,
+            "topK": 7,
+            "minP": 0.2,
+            "repetitionPenalty": 1.3,
+            "presencePenalty": 0.4,
+            "seed": 7,
+        }
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    payload = producer.payload
+    assert (payload.temperature, payload.top_p, payload.top_k, payload.min_p) == (0.1, 0.5, 7, 0.2)
+    assert (payload.repetition_penalty, payload.presence_penalty, payload.seed) == (1.3, 0.4, 7)
+
+
+def test_a_run_in_a_chat_samples_with_what_chat_remembers_for_the_model(monkeypatch):
+    _chat_snapshot({"topP": 0.5, "seed": None})
+    studio_db.upsert_chat_settings_merge(
+        {
+            "inferenceParams": {"temperature": 1.5, "systemPrompt": "Be brief."},
+            "inferenceParamsByModel": {
+                "unsloth/Qwen3.5-0.8B-GGUF": {"temperature": 0.1, "topP": 0.9, "seed": 3}
+            },
+        }
+    )
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: "unsloth/Qwen3.5-0.8B-GGUF")
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    payload = producer.payload
+    assert (payload.temperature, payload.top_p, payload.seed) == (0.1, 0.5, None)
+    assert {"top_k", "min_p", "seed"}.isdisjoint(payload.model_fields_set)
+    assert payload.messages[0].content.startswith("Be brief.\n\n")
+
+
+def test_a_run_in_a_chat_samples_with_the_shared_settings_when_not_remembered_per_model(monkeypatch):
+    _chat_snapshot({})
+    studio_db.upsert_chat_settings_merge(
+        {"rememberParamsPerModel": False, "inferenceParams": {"temperature": 0.2, "topK": 5.0}}
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert (producer.payload.temperature, producer.payload.top_k) == (0.2, 5)
+
+
+def test_runs_with_no_saved_sampling_leave_it_to_the_model(monkeypatch):
+    studio_db.upsert_chat_settings_merge(
+        {"inferenceParams": {"temperature": 0.1, "systemPrompt": "Always answer in Spanish."}}
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "UTC"}, db.now_ms())
+    for task in (make_task(), make_task(id = "task-2", threadId = make_chat())):
+        producer = FakeProducer(completion("Done."))
+
+        generate(monkeypatch, producer, task = task)
+
+        sampling = {"temperature", "top_p", "top_k", "min_p", "repetition_penalty", "seed"}
+        assert sampling.isdisjoint(producer.payload.model_fields_set)
+    assert producer.payload.messages[0].content.startswith("Always answer in Spanish.")
+    generate(monkeypatch, producer, task = make_task(id = "task-3"))
+    assert producer.payload.messages[0].content == note
+
+
 def test_system_prompt_variables_with_nan_are_unreadable_as_in_chat():
     resolve = scheduler_module._resolve_prompt_variables
     assert resolve("{{a}}", '{"a": "x", "b": NaN}', {"timezone": "UTC"}, 0) == "{{a}}"
