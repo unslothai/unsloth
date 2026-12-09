@@ -109,7 +109,20 @@ test("the token count asks for the background tool schemas the completion gets",
   const start = adapter.indexOf("export async function buildLocalTokenCountExtras");
   const countExtras = adapter.slice(start, adapter.indexOf("\n}\n", start));
   const withTools = countExtras.slice(countExtras.indexOf("enable_tools: true,"));
-  assert.match(withTools, /^\s*background_tool_calls: true,$/m);
+  assert.match(withTools, /^\s*background_tool_calls: offersBackgroundTasks\(threadId\),$/m);
+});
+
+test("temporary chats never opt in to background tasks", () => {
+  const adapter = readFileSync(
+    new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),
+    "utf8",
+  );
+  const flags = adapter.match(/background_tool_calls: [^,\n]+,/g) ?? [];
+  assert.equal(flags.length, 3);
+  for (const flag of flags) {
+    assert.match(flag, /offersBackgroundTasks\(/);
+  }
+  assert.match(adapter, /offersBackgroundTasks\([^)]*\): boolean \{\n\s*return !!threadId && !isThreadIncognito\(/);
 });
 
 test("a notice printed by the command does not name the card's task", () => {
