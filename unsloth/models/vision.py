@@ -310,6 +310,7 @@ from .gguf_packed import (
     gguf_packed_auto_offload_plan,
     gguf_packed_no_disk_spill,
 )
+from ._utils import EXPERT_LORA_NOTE_ATTR, raise_if_expert_lora_shortfall
 from .loader_utils import (
     _bnb_bits_requested,
     explain_weight_conversion_error,
@@ -342,6 +343,7 @@ from .loader_utils import (
     raise_if_bnb_cpu_spill,
     requested_device_map,
     resolve_auto_block_swap,
+    auto_plan_expert_lora_note,
     ddp_auto_block_swap_launch,
     auto_offload_for_launch,
     resolve_unsloth_device_map,
@@ -5337,6 +5339,7 @@ class FastBaseModel:
             )
         _embedding_needed = None
         _ddp_auto_swap = False
+        _expert_lora_note = None
         _offload_layers_auto = _offload_layers == "auto"
         if _offload_layers == "auto":
             _gguf_plan_kwargs, _gguf_plan_skip = (
@@ -5393,6 +5396,7 @@ class FastBaseModel:
             )
             _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
+            _expert_lora_note = auto_plan_expert_lora_note()
             if _ddp_auto_swap:
                 # DDP refuses a CPU parameter.
                 offload_embedding = False
@@ -6494,6 +6498,8 @@ class FastBaseModel:
             auto = _offload_layers_auto,
         )
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
+        if _expert_lora_note:
+            setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
 
         # Run last: patch_model_and_tokenizer drops embedding _hf_hook; split models hit cross-device lookups
         _base = model.get_base_model() if hasattr(model, "get_base_model") else model
@@ -7069,7 +7075,11 @@ class FastBaseModel:
                 lora_config = lora_config,
             ),
         ):
-            model = _get_peft_model(model, lora_config)
+            try:
+                model = _get_peft_model(model, lora_config)
+            except torch.OutOfMemoryError as error:
+                raise_if_expert_lora_shortfall(model, error)
+                raise
         if fast["pissa"]:
             record_fast_pissa(model)
         snapshot_residual_lora_init(model, init_lora_weights)

@@ -13909,6 +13909,30 @@ def _wrapper_chain(model):
     return chain
 
 
+EXPERT_LORA_NOTE_ATTR = "_unsloth_auto_offload_expert_lora_note"
+
+
+def raise_if_expert_lora_shortfall(model, error):
+    """get_peft_model ran out of GPU memory on a model whose offload_layers = 'auto' plan found no layer count that
+    leaves room for LoRA on the expert stacks: raise the plan's reason and the way out instead of a bare OOM."""
+    note = next(
+        (
+            getattr(m, EXPERT_LORA_NOTE_ATTR)
+            for m in _wrapper_chain(model)
+            if getattr(m, EXPERT_LORA_NOTE_ATTR, None)
+        ),
+        None,
+    )
+    if note is None:
+        return
+    raise RuntimeError(
+        "Unsloth: get_peft_model ran out of GPU memory creating the adapters. offload_layers = 'auto' already "
+        f"planned this load for adapters on the attention / dense linears only: {note} Pass target_modules = "
+        '["q_proj", "k_proj", "v_proj", "o_proj"] (or other non-expert linears), lower the rank, or use a GPU with '
+        "more memory."
+    ) from error
+
+
 def _replan_load_auto_offload_for_adapters(model, swapper):
     """from_pretrained(offload_layers = "auto") plans before any adapter exists, so it reserves room for LoRA on
     every linear and expert stack. Once get_peft_model attached the real adapters (often attention / dense linears
