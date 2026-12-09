@@ -6,6 +6,7 @@ extends EditorPlugin
 
 const HostedScene := preload("hosted_scene.gd")
 const FRAME_USEC := 16667
+const SYNC_FRAME_USEC := 33334
 const MAX_READBACKS := 5
 const MAX_ENCODERS := 3
 var endpoint := ""
@@ -27,6 +28,8 @@ var host_pairing := ""
 var generation := 0
 var readbacks := 0
 var async_texture := true
+var scaled_view: SubViewport
+var scaled_rect: TextureRect
 var capture_sequence := 0
 var latest_sequence := 0
 var queued_image: Image
@@ -149,6 +152,8 @@ func _update_binding() -> void:
 
 func _reset_frames() -> void:
 	generation += 1
+	if scaled_rect:
+		scaled_rect.texture = null
 	queued_image = null
 	jpeg.clear()
 
@@ -171,11 +176,14 @@ func _process(_delta: float) -> void:
 		input_busy = input_request.request(endpoint + "/input", _headers()) == OK
 	if not active:
 		return
-	if now + 1000 >= next_frame and readbacks < MAX_READBACKS:
-		next_frame = maxi(now - 4000, next_frame) + FRAME_USEC
-		_capture()
+	var async_readback := async_texture and RenderingServer.get_rendering_device() != null
+	if not async_readback and (queued_image or (frame_busy and not jpeg.is_empty())):
+		return
+	if now + 1000 >= next_frame and readbacks < (MAX_READBACKS if async_readback else 1):
+		next_frame = maxi(now - 4000, next_frame) + (FRAME_USEC if async_readback else SYNC_FRAME_USEC)
+		_capture(async_readback)
 
-func _capture() -> void:
+func _capture(async_readback: bool) -> void:
 	var viewport := EditorInterface.get_editor_viewport_3d()
 	if not viewport:
 		return
@@ -186,13 +194,42 @@ func _capture() -> void:
 	if not texture:
 		return
 	capture_sequence += 1
-	if async_texture and RenderingServer.get_rendering_device():
+	if async_readback:
 		readbacks += 1
 		RenderingServer.call_on_render_thread(_read_texture.bind(texture.get_rid(), generation, capture_sequence))
-	else:
+		return
+	var size := Vector2i(texture.get_size())
+	if size.x < 2 or size.y < 2:
+		return
+	if size.x <= 1280 and size.y <= 720:
 		queued_image = texture.get_image()
 		queued_sequence = capture_sequence
 		_encode_latest()
+		return
+	readbacks += 1
+	# Scale the visible editor texture before transferring pixels to the CPU.
+	if not scaled_view:
+		scaled_view = SubViewport.new()
+		scaled_view.disable_3d = true
+		scaled_view.world_2d = World2D.new()
+		scaled_view.render_target_update_mode = SubViewport.UPDATE_DISABLED
+		add_child(scaled_view)
+		scaled_rect = TextureRect.new()
+		scaled_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		scaled_rect.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		scaled_view.add_child(scaled_rect)
+	var scale := minf(1280.0 / size.x, 720.0 / size.y)
+	scaled_view.size = Vector2i(maxi(2, roundi(size.x * scale)), maxi(2, roundi(size.y * scale)))
+	scaled_rect.size = scaled_view.size
+	scaled_rect.texture = texture
+	scaled_view.render_target_update_mode = SubViewport.UPDATE_ONCE
+	RenderingServer.frame_post_draw.connect(_read_scaled.bind(generation, capture_sequence), CONNECT_ONE_SHOT)
+
+func _read_scaled(session: int, sequence: int) -> void:
+	var image: Image
+	if session == generation and active:
+		image = scaled_view.get_texture().get_image()
+	_finish_readback(image, session, sequence)
 
 func _read_texture(texture: RID, session: int, sequence: int) -> void:
 	var rd := RenderingServer.get_rendering_device()

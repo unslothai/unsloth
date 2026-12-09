@@ -488,9 +488,9 @@ from routes.video_restyle import router as video_restyle_router
 from routes.npu import router as npu_router
 from routes.preview import router as preview_router
 from routes.editor_preview import (
-    BLENDER_EXCHANGE_PATH,
+    FRAME_UPLOAD_PATH,
     MAX_FRAME as EDITOR_PREVIEW_MAX_FRAME,
-    hosted_blender_upload_allowed,
+    adapter_upload_allowed,
     router as editor_preview_router,
 )
 from hub.routes import (
@@ -1821,7 +1821,7 @@ def _get_upload_passthrough_request_max_bytes(path: str) -> int:
 
 
 def _get_request_body_max_bytes(path: str) -> int:
-    if BLENDER_EXCHANGE_PATH.fullmatch(path):
+    if FRAME_UPLOAD_PATH.fullmatch(path):
         return EDITOR_PREVIEW_MAX_FRAME
     if path.startswith("/api/inference/audio/transcribe/raw"):
         return STT_AUDIO_RAW_MAX_BYTES
@@ -2176,10 +2176,10 @@ app.add_middleware(LlamaKeepWarmMiddleware)
 
 
 async def _large_body_caller_allowed(scope, path: str) -> bool:
-    frame_upload = BLENDER_EXCHANGE_PATH.fullmatch(path)
+    frame_upload = FRAME_UPLOAD_PATH.fullmatch(path)
     if frame_upload is not None and scope["method"] == "POST":
         # This route accepts the paired adapter's credential instead of a Studio login.
-        return hosted_blender_upload_allowed(Request(scope), frame_upload[1])
+        return adapter_upload_allowed(Request(scope), *frame_upload.groups())
     return await caller_may_send_large_body_async(scope, path)
 
 

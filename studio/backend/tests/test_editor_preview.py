@@ -304,3 +304,51 @@ def test_hosted_preview_shares_frames_with_signed_in_owner_only(app, monkeypatch
         remote.websocket_connect(socket_url, headers = {"origin": tunnel}, subprotocols = protocols),
     ):
         pytest.fail("Accepted an already used viewport ticket")
+
+
+@pytest.mark.parametrize("editor,action", [("blender", "frame"), ("roblox", "exchange")])
+def test_detailed_png_reaches_paired_editor_through_body_middleware(app, editor, action):
+    import main
+
+    middleware = next(
+        entry for entry in main.app.user_middleware if entry.cls is main.MaxBodyMiddleware
+    )
+    app.add_middleware(middleware.cls, *middleware.args, **middleware.kwargs)
+    with TestClient(app, base_url = "http://127.0.0.1:3101", client = ("127.0.0.1", 5000)) as http:
+        session_id, endpoint, headers = pair(http, editor)
+        upload = endpoint + "/" + action
+        assert http.get(endpoint + "/input", headers = headers).status_code == 200
+        state = app.state.editor_previews[session_id]
+        state.viewer = True
+        png = io.BytesIO()
+        Image.new("RGB", (1280, 720), (18, 80, 126)).save(png, "PNG", compress_level = 0)
+        payload = png.getvalue()
+        assert 1024 * 1024 < len(payload) <= editor_preview.MAX_FRAME
+        headers["Content-Type"] = "image/png"
+        reply = http.post(upload, headers = headers, content = payload)
+        assert reply.status_code == (204 if action == "frame" else 200)
+        assert state.frame == payload
+        for invalid in ({"Authorization": "Bearer invalid"}, {"X-Unsloth-Preview-Instance": "b" * 32}):
+            assert http.post(upload, headers = {**headers, **invalid}, content = payload).status_code == 401
+        oversized = bytes(editor_preview.MAX_FRAME + 1)
+        assert http.post(upload, headers = headers, content = oversized).status_code == 413
+
+
+def test_local_blender_negotiates_and_encodes_raw_frames(app, client):
+    session_id, endpoint, headers = pair(client, "blender")
+    reply = client.get(endpoint + "/input", headers = headers)
+    assert reply.headers["X-Unsloth-Frame-Format"] == "rgba-exchange"
+    state = app.state.editor_previews[session_id]
+    state.viewer = True
+    rgba = bytes((0, 0, 255, 255)) * 32 + bytes((255, 0, 0, 255)) * 32
+    reply = client.post(
+        endpoint + "/exchange",
+        headers = {**headers, "Content-Type": editor_preview.RAW_BLENDER_TYPE},
+        content = struct.pack(">HH", 8, 8) + rgba,
+    )
+    assert reply.status_code == 200
+    with Image.open(io.BytesIO(state.frame)) as encoded:
+        assert encoded.format == "JPEG"
+        assert encoded.size == (8, 8)
+        top, bottom = encoded.getpixel((4, 0)), encoded.getpixel((4, 7))
+        assert top[0] > top[2] and bottom[2] > bottom[0]

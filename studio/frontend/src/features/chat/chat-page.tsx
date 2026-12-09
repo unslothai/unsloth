@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { editorPreviewScope } from "./editor-preview/chat-scope";
 import { isWebKitGTK } from "@/components/ui/theme-view-transition";
 import { useAppShellReadySignal } from "@/components/app-readiness";
 import {
@@ -690,9 +691,13 @@ const ARTIFACT_SURFACE_POP_DELAY_MS = 150;
 const SingleContent = memo(function SingleContent({
   threadId,
   editorPreviewOpen,
+  previewChatKey,
+  previewThreadId,
   closeEditorPreview,
 }: {
   threadId?: string;
+  previewChatKey: string;
+  previewThreadId?: string | null;
   editorPreviewOpen: boolean;
   closeEditorPreview: () => void;
 }): ReactElement {
@@ -1128,7 +1133,7 @@ const SingleContent = memo(function SingleContent({
             style={showBrowserPanel ? { transform: "none" } : undefined}
           >
              {showEditorPreview ? (
-               <EditorPreviewPanel key={threadId ?? activeThreadId} threadId={threadId ?? activeThreadId} onClose={closeEditorPreview} />
+               <EditorPreviewPanel key={previewChatKey} threadId={previewThreadId} onClose={closeEditorPreview} />
              ) : showResearchPanel && openResearchRunId ? (
                <ResearchActivityPanel
                  key={openResearchRunId}
@@ -3808,6 +3813,17 @@ export function ChatPage({
   const newChat = newChatRef.current;
   const newChatShownId =
     newChat && view.mode === "single" && view.newThreadNonce === newChat.nonce ? newChat.threadId : null;
+  const previewScopeRef = useRef<ReturnType<typeof editorPreviewScope> | null>(null);
+  if (!baseBackgrounded) {
+    previewScopeRef.current = editorPreviewScope(
+      previewScopeRef.current,
+      search.new,
+      search.thread ?? (search.new ? newChatThreadId : persistedActiveThreadId),
+      Boolean(search.thread),
+    );
+  }
+  const previewChatKey = previewScopeRef.current?.key ?? "implicit:";
+  const previewThreadId = previewScopeRef.current?.threadId;
   const projectChatBlankedRef = useRef<{ projectId: string; nonce: string } | null>(null);
   if (view.mode === "project" && activeThreadId === null) {
     projectChatBlankedRef.current = { projectId: view.projectId, nonce: projectNewThreadNonce };
@@ -5376,6 +5392,8 @@ export function ChatPage({
                           <ChatFilesBridge />
                           <SingleContent
                             threadId={baseView.threadId}
+                            previewChatKey={previewChatKey}
+                            previewThreadId={previewThreadId}
                             editorPreviewOpen={editorPreviewOpen}
                             closeEditorPreview={closeEditorPreview}
                           />
@@ -5419,7 +5437,7 @@ export function ChatPage({
               <SheetHeader className="sr-only">
                 <SheetTitle>Editor preview</SheetTitle>
               </SheetHeader>
-              <EditorPreviewPanel key={view.threadId ?? activeThreadId} threadId={view.threadId ?? activeThreadId} onClose={closeEditorPreview} />
+              <EditorPreviewPanel key={previewChatKey} threadId={previewThreadId} onClose={closeEditorPreview} />
             </SheetContent>
           </Sheet>
         ) : null}

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 #include "Async/Async.h"
+#include "CommonRenderResources.h"
 #include "Containers/Ticker.h"
 #include "Editor.h"
 #include "EditorViewportClient.h"
@@ -12,7 +13,8 @@
 #include "IAssetViewport.h"
 #include "IImageWrapper.h"
 #include "IImageWrapperModule.h"
-#include "ImageUtils.h"
+#include "HDRHelper.h"
+#include "Math/Float16Color.h"
 #include "Interfaces/IHttpRequest.h"
 #include "Interfaces/IHttpResponse.h"
 #include "Internationalization/Regex.h"
@@ -22,7 +24,11 @@
 #include "Misc/Guid.h"
 #include "Misc/ScopeLock.h"
 #include "Modules/ModuleManager.h"
+#include "RenderGraphBuilder.h"
+#include "RenderGraphUtils.h"
 #include "RenderingThread.h"
+#include "RHIStaticStates.h"
+#include "ScreenPass.h"
 #include "RHIGPUReadback.h"
 #include "UnrealClient.h"
 
@@ -38,13 +44,17 @@ class FUnslothPreviewModule final : public IModuleInterface
         TArray<FColor> Pixels;
         FString Binding;
         uint32 Session = 0;
+        TArray<FFloat16Color> HDRPixels;
+        EDisplayOutputFormat OutputFormat = EDisplayOutputFormat::SDR_sRGB;
+        float PaperWhiteNits = 0.f;
     };
 
     struct FReadback
     {
-        FRHIGPUTextureReadback Texture{FName(TEXT("UnslothViewport"))};
+        TUniquePtr<FRHIGPUTextureReadback> Texture;
         FIntPoint Size = FIntPoint::ZeroValue;
-        EPixelFormat TextureFormat = PF_Unknown;
+        EDisplayOutputFormat OutputFormat = EDisplayOutputFormat::SDR_sRGB;
+        float PaperWhiteNits = 0.f;
         FString Binding;
         uint64 Sequence = 0;
         uint32 Session = 0;
@@ -52,6 +62,7 @@ class FUnslothPreviewModule final : public IModuleInterface
 
     FReadback Readbacks[3];
     uint64 CaptureSequence = 0; // Render thread only.
+    uint64 LastDeliveredSequence = 0; // Render thread only.
     uint32 ConnectionGeneration = 0;
     TAtomic<bool> bCaptureQueued{false};
     FCriticalSection FrameLock;
@@ -210,7 +221,7 @@ class FUnslothPreviewModule final : public IModuleInterface
                 [this](FHttpRequestPtr, FHttpResponsePtr, bool) { UploadRequest.Reset(); });
             if (!UploadRequest->ProcessRequest()) UploadRequest.Reset();
         }
-        if (bStreaming && !GEditor->PlayWorld)
+        if (bStreaming && !GEditor->PlayWorld && PendingJpeg.IsEmpty())
         {
             if (!Encoding.IsValid())
             {
@@ -219,7 +230,7 @@ class FUnslothPreviewModule final : public IModuleInterface
                     FScopeLock Lock(&FrameLock);
                     Frame = MoveTemp(PendingFrame);
                 }
-                if (Frame.Session == ConnectionGeneration && Frame.Binding == Binding && !Frame.Pixels.IsEmpty())
+                if (Frame.Session == ConnectionGeneration && Frame.Binding == Binding && (!Frame.Pixels.IsEmpty() || !Frame.HDRPixels.IsEmpty()))
                     Encode(MoveTemp(Frame));
             }
             if (Now + .001 >= NextCaptureAt && !bCaptureQueued)
@@ -272,52 +283,88 @@ class FUnslothPreviewModule final : public IModuleInterface
         Client.Invalidate();
     }
 
-    void Capture(FViewport& Viewport)
+    static void EnqueuePreviewReadback(FRHICommandListImmediate& RHICmdList, FRHIGPUTextureReadback& Readback,
+                                       FRHITexture* Source, FIntPoint SourceSize, FIntPoint Size, bool bHDR)
     {
-        const FIntPoint Size = Viewport.GetSizeXY();
-        if (Size.X < 1 || Size.Y < 1 || Size.X > 4096 || Size.Y > 4096) return;
-        FTextureRHIRef Source = Viewport.GetRenderTargetTexture();
-        if (!Source.IsValid()) return;
-        if (Source->GetDesc().Extent != Size || (Source->GetFormat() != PF_B8G8R8A8 && Source->GetFormat() != PF_R8G8B8A8))
+        const EPixelFormat Format = bHDR ? PF_FloatRGBA : PF_B8G8R8A8;
+        if (Source->GetDesc().Extent == Size && Source->GetFormat() == Format)
         {
-            // Keep the viewport's own color conversion when its output is HDR.
-            if (!Encoding.IsValid())
-            {
-                FFrame Frame{Size, {}, Binding, ConnectionGeneration};
-                if (Viewport.ReadPixels(Frame.Pixels) && Frame.Pixels.Num() == Size.X * Size.Y)
-                    Encode(MoveTemp(Frame));
-            }
+            Readback.EnqueueCopy(RHICmdList, Source);
             return;
         }
+        FRDGBuilder Graph(RHICmdList);
+        FRDGTextureRef Input = RegisterExternalTexture(Graph, Source, TEXT("UnslothViewportSource"));
+        auto Flags = TexCreate_RenderTargetable | TexCreate_ShaderResource;
+        if (!bHDR && EnumHasAnyFlags(Source->GetDesc().Flags, TexCreate_SRGB)) Flags |= TexCreate_SRGB;
+        FRDGTextureRef Output = Graph.CreateTexture(FRDGTextureDesc::Create2D(Size,
+            Format, FClearValueBinding::None, Flags), TEXT("UnslothViewportPreview"));
+        if (SourceSize == Size && Input->Desc.Format == Output->Desc.Format)
+        {
+            AddCopyTexturePass(Graph, Input, Output, FIntPoint::ZeroValue, FIntPoint::ZeroValue, Size);
+        }
+        else
+        {
+            const FScreenPassViewInfo ViewInfo;
+            const FScreenPassTextureViewport Visible(Input->Desc.Extent, FIntRect(FIntPoint::ZeroValue, SourceSize));
+            TShaderMapRef<FCopyRectPS> Shader(GetGlobalShaderMap(ViewInfo.FeatureLevel));
+            auto* Params = Graph.AllocParameters<FCopyRectPS::FParameters>();
+            Params->InputTexture = Input;
+            Params->InputSampler = TStaticSamplerState<SF_Bilinear>::GetRHI();
+            Params->RenderTargets[0] = FRenderTargetBinding(Output, ERenderTargetLoadAction::ENoAction);
+            AddDrawScreenPass(Graph, RDG_EVENT_NAME("UnslothScaleViewport"), ViewInfo,
+                FScreenPassTextureViewport(Output), Visible, Shader, Params);
+        }
+        AddEnqueueCopyPass(Graph, &Readback, Output);
+        Graph.Execute();
+    }
+
+    void Capture(FViewport& Viewport)
+    {
+        FTextureRHIRef Source = Viewport.GetRenderTargetTexture();
+        if (!Source.IsValid()) return;
+        // A pooled render target can be larger than the visible viewport.
+        const FIntPoint SourceSize = Viewport.GetSizeXY().ComponentMin(Source->GetDesc().Extent);
+        if (SourceSize.X < 1 || SourceSize.Y < 1) return;
+        const float Scale = FMath::Min3(1.f, 1280.f / SourceSize.X, 720.f / SourceSize.Y);
+        const FIntPoint Size(FMath::Max(1, FMath::RoundToInt(SourceSize.X * Scale)),
+                             FMath::Max(1, FMath::RoundToInt(SourceSize.Y * Scale)));
+        const auto OutputFormat = Viewport.GetDisplayOutputFormat();
+        const float PaperWhiteNits = Viewport.GetSceneHDREnabled() ? FMath::Max(1.f, Viewport.GetHDRPaperWhiteInNits()) : 0.f;
         bCaptureQueued = true;
         ENQUEUE_RENDER_COMMAND(UnslothViewportReadback)(
-            [this, Source = MoveTemp(Source), FrameBinding = Binding, Session = ConnectionGeneration, Size](FRHICommandListImmediate& RHICmdList)
+            [this, Source = MoveTemp(Source), FrameBinding = Binding, Session = ConnectionGeneration, SourceSize, Size, OutputFormat, PaperWhiteNits](FRHICommandListImmediate& RHICmdList)
         {
             FReadback* Available = nullptr;
             FReadback* Newest = nullptr;
             for (auto& Slot : Readbacks)
             {
                 if (!Slot.Sequence) Available = &Slot;
-                else if (Slot.Texture.IsReady() && Slot.Session == Session && Slot.Binding == FrameBinding &&
+                else if (Slot.Sequence > LastDeliveredSequence && Slot.Texture->IsReady() && Slot.Session == Session && Slot.Binding == FrameBinding &&
                     (!Newest || Slot.Sequence > Newest->Sequence)) Newest = &Slot;
             }
             for (auto& Slot : Readbacks)
             {
-                if (!Slot.Sequence || !Slot.Texture.IsReady()) continue;
+                if (!Slot.Sequence || !Slot.Texture->IsReady()) continue;
                 if (&Slot == Newest)
                 {
                     int32 Pitch = 0;
-                    if (const void* Data = Slot.Texture.Lock(Pitch))
+                    if (const void* Data = Slot.Texture->Lock(Pitch))
                     {
                         FFrame Frame{Slot.Size, {}, Slot.Binding, Session};
-                        Frame.Pixels.SetNumUninitialized(Slot.Size.X * Slot.Size.Y);
-                        const auto* Rows = static_cast<const FColor*>(Data);
+                        Frame.OutputFormat = Slot.OutputFormat;
+                        Frame.PaperWhiteNits = Slot.PaperWhiteNits;
+                        const bool bHDR = Slot.PaperWhiteNits > 0.f;
+                        const int32 Count = Slot.Size.X * Slot.Size.Y;
+                        const int32 PixelBytes = bHDR ? sizeof(FFloat16Color) : sizeof(FColor);
+                        if (bHDR) Frame.HDRPixels.SetNumUninitialized(Count);
+                        else Frame.Pixels.SetNumUninitialized(Count);
+                        auto* Dest = bHDR ? reinterpret_cast<uint8*>(Frame.HDRPixels.GetData()) :
+                                            reinterpret_cast<uint8*>(Frame.Pixels.GetData());
                         for (int32 Y = 0; Y < Slot.Size.Y; ++Y)
-                            FMemory::Memcpy(Frame.Pixels.GetData() + Y * Slot.Size.X, Rows + Y * Pitch,
-                                Slot.Size.X * sizeof(FColor));
-                        Slot.Texture.Unlock();
-                        if (Slot.TextureFormat == PF_R8G8B8A8)
-                            for (FColor& Pixel : Frame.Pixels) Swap(Pixel.R, Pixel.B);
+                            FMemory::Memcpy(Dest + Y * Slot.Size.X * PixelBytes,
+                                static_cast<const uint8*>(Data) + Y * Pitch * PixelBytes, Slot.Size.X * PixelBytes);
+                        Slot.Texture->Unlock();
+                        LastDeliveredSequence = Slot.Sequence;
                         FScopeLock Lock(&FrameLock);
                         PendingFrame = MoveTemp(Frame);
                     }
@@ -327,12 +374,16 @@ class FUnslothPreviewModule final : public IModuleInterface
             }
             if (Available)
             {
+                const bool bHDR = PaperWhiteNits > 0.f;
+                if (!Available->Texture || Available->Size != Size || (Available->PaperWhiteNits > 0.f) != bHDR)
+                    Available->Texture = MakeUnique<FRHIGPUTextureReadback>(FName(TEXT("UnslothViewport")));
                 Available->Size = Size;
-                Available->TextureFormat = Source->GetFormat();
+                Available->OutputFormat = OutputFormat;
+                Available->PaperWhiteNits = PaperWhiteNits;
                 Available->Binding = FrameBinding;
                 Available->Session = Session;
                 Available->Sequence = ++CaptureSequence;
-                Available->Texture.EnqueueCopy(RHICmdList, Source.GetReference());
+                EnqueuePreviewReadback(RHICmdList, *Available->Texture, Source.GetReference(), SourceSize, Size, bHDR);
             }
             bCaptureQueued = false;
         });
@@ -343,16 +394,19 @@ class FUnslothPreviewModule final : public IModuleInterface
         auto Wrapper = FModuleManager::LoadModuleChecked<IImageWrapperModule>("ImageWrapper").CreateImageWrapper(EImageFormat::JPEG);
         if (!Wrapper) return;
         EncodedBinding = MoveTemp(Frame.Binding);
-        Encoding = Async(EAsyncExecution::ThreadPool, [Source = Frame.Size, Wrapper, Pixels = MoveTemp(Frame.Pixels)]() mutable {
+        Encoding = Async(EAsyncExecution::ThreadPool, [Wrapper, Frame = MoveTemp(Frame)]() mutable {
             TArray<uint8> Result;
-            const float Scale = FMath::Min3(1.f, 1280.f / Source.X, 720.f / Source.Y);
-            const FIntPoint Size(FMath::Max(1, FMath::RoundToInt(Source.X * Scale)),
-                                 FMath::Max(1, FMath::RoundToInt(Source.Y * Scale)));
-            if (Size != Source)
+            const FIntPoint Size = Frame.Size;
+            auto& Pixels = Frame.Pixels;
+            if (!Frame.HDRPixels.IsEmpty())
             {
-                TArray<FColor> Resized;
-                FImageUtils::ImageResize(Source.X, Source.Y, Pixels, Size.X, Size.Y, Resized, true, true);
-                Pixels = MoveTemp(Resized);
+                TArray<FLinearColor> Linear;
+                Linear.Reserve(Frame.HDRPixels.Num());
+                for (const FFloat16Color& Pixel : Frame.HDRPixels) Linear.Emplace(Pixel.GetFloats());
+                ConvertPixelDataToSCRGB(Linear, Frame.OutputFormat);
+                Pixels.Reserve(Linear.Num());
+                // One unit of scRGB represents 80 nits.
+                for (const FLinearColor& Pixel : Linear) Pixels.Add((Pixel * (80.f / Frame.PaperWhiteNits)).ToFColorSRGB());
             }
             if (Wrapper->SetRaw(Pixels.GetData(), Pixels.Num() * sizeof(FColor),
                                 Size.X, Size.Y, ERGBFormat::BGRA, 8))
@@ -381,6 +435,11 @@ class FUnslothPreviewModule final : public IModuleInterface
     void ShutdownModule() override
     {
         Disconnect();
+        ENQUEUE_RENDER_COMMAND(UnslothDrainReadbacks)([this](FRHICommandListImmediate& RHICmdList)
+        {
+            for (const auto& Slot : Readbacks)
+                if (Slot.Sequence) Slot.Texture->Wait(RHICmdList, Slot.Texture->GetLastCopyGPUMask());
+        });
         FlushRenderingCommands();
         IConsoleManager::Get().UnregisterConsoleObject(ConnectCommand);
         IConsoleManager::Get().UnregisterConsoleObject(DisconnectCommand);
