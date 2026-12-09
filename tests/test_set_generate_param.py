@@ -40,76 +40,49 @@ set_generate_param = _load_function("_set_generate_param", {"copy": copy})
 
 
 def test_no_generation_config_sets_a_plain_kwarg():
-    kwargs = {}
-    set_generate_param(kwargs, "pad_token_id", 99)
-    assert kwargs == {"pad_token_id": 99}
-
-
-def test_no_generation_config_overwrite_false_still_sets_the_kwarg():
     kwargs = {"pad_token_id": 7}
     set_generate_param(kwargs, "pad_token_id", 99, overwrite = False)
     assert kwargs == {"pad_token_id": 99}
 
 
-def test_config_present_unset_field_gets_filled_in():
-    generation_config = SimpleNamespace(pad_token_id = None)
-    kwargs = {"generation_config": generation_config}
-    set_generate_param(kwargs, "pad_token_id", 99, overwrite = False)
-    assert "pad_token_id" not in kwargs
-    assert kwargs["generation_config"].pad_token_id == 99
+def test_config_unset_field_gets_filled_in_and_set_one_kept():
+    for current, expected in ((None, 99), (7, 7)):
+        kwargs = {"generation_config": SimpleNamespace(pad_token_id = current)}
+        set_generate_param(kwargs, "pad_token_id", 99, overwrite = False)
+        assert list(kwargs) == ["generation_config"]
+        assert kwargs["generation_config"].pad_token_id == expected
 
 
-def test_config_present_already_set_field_is_preserved_when_not_overwriting():
-    generation_config = SimpleNamespace(pad_token_id = 7)
-    kwargs = {"generation_config": generation_config}
-    set_generate_param(kwargs, "pad_token_id", 99, overwrite = False)
-    assert "pad_token_id" not in kwargs
-    assert kwargs["generation_config"].pad_token_id == 7
-
-
-def test_config_present_default_overwrite_forces_the_value():
-    generation_config = SimpleNamespace(cache_implementation = "static")
-    kwargs = {"generation_config": generation_config}
+def test_config_field_overwritten_on_a_copy():
+    caller = SimpleNamespace(cache_implementation = "static")
+    kwargs = {"generation_config": caller}
     set_generate_param(kwargs, "cache_implementation", "dynamic")
-    assert "cache_implementation" not in kwargs
-    assert kwargs["generation_config"].cache_implementation == "dynamic"
-
-
-def test_no_leftover_kwarg_is_ever_left_alongside_an_explicit_config():
-    for overwrite in (True, False):
-        generation_config = SimpleNamespace(compile_config = None)
-        kwargs = {"generation_config": generation_config, "compile_config": "stale"}
-        set_generate_param(kwargs, "compile_config", "computed", overwrite = overwrite)
-        assert "compile_config" not in kwargs
-
-
-def test_a_raw_kwarg_next_to_a_config_still_wins_and_moves_onto_it():
-    generation_config = SimpleNamespace(pad_token_id = 7)
-    kwargs = {"generation_config": generation_config, "pad_token_id": 99}
-    set_generate_param(kwargs, "pad_token_id", kwargs.get("pad_token_id", 0), overwrite = False)
-    assert "pad_token_id" not in kwargs
-    assert kwargs["generation_config"].pad_token_id == 99
-
-    generation_config = SimpleNamespace(cache_implementation = None, compile_config = None)
-    kwargs = {
-        "generation_config": generation_config,
-        "cache_implementation": "offloaded",
-        "compile_config": "mine",
-    }
-    set_generate_param(kwargs, "cache_implementation", "static")
     set_generate_param(kwargs, "compile_config", "computed")
     assert list(kwargs) == ["generation_config"]
-    assert kwargs["generation_config"].cache_implementation == "offloaded"
-    assert kwargs["generation_config"].compile_config == "mine"
+    assert kwargs["generation_config"].cache_implementation == "dynamic"
+    assert kwargs["generation_config"].compile_config == "computed"
+    assert caller.cache_implementation == "static" and not hasattr(caller, "compile_config")
 
 
-def test_an_explicit_none_next_to_a_config_still_wins():
-    # On the config, None would be refilled from the model's generation_config (static) by the merge.
-    generation_config = SimpleNamespace(cache_implementation = "static")
-    kwargs = {"generation_config": generation_config, "cache_implementation": None}
-    set_generate_param(kwargs, "cache_implementation", "static")
-    assert kwargs["cache_implementation"] is None
-    assert kwargs["generation_config"].cache_implementation == "static"
+def test_a_callers_kwarg_next_to_a_config_is_left_alone():
+    for name, caller_value in (
+        ("pad_token_id", 11),
+        ("cache_implementation", None),
+        ("disable_compile", False),
+    ):
+        caller = SimpleNamespace(**{name: "config"})
+        kwargs = {"generation_config": caller, name: caller_value}
+        set_generate_param(kwargs, name, "ours")
+        assert kwargs == {"generation_config": caller, name: caller_value}
+
+
+def test_a_forced_value_beats_a_callers_kwarg():
+    caller = SimpleNamespace(cache_implementation = "static")
+    kwargs = {"generation_config": caller, "cache_implementation": "static"}
+    set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
+    assert list(kwargs) == ["generation_config"]
+    assert kwargs["generation_config"].cache_implementation == "dynamic"
+    assert caller.cache_implementation == "static"
 
 
 def test_real_generation_config_merge_keeps_caller_and_unsloth_values():
@@ -124,15 +97,17 @@ def test_real_generation_config_merge_keeps_caller_and_unsloth_values():
     )
     model = transformers.LlamaForCausalLM(config)
     model.generation_config.cache_implementation = "static"
+    model.generation_config.disable_compile = True
     model.generation_config.pad_token_id = 5
 
     def merged(kwargs):
         kwargs = dict(kwargs)
         return model._prepare_generation_config(kwargs.pop("generation_config"), **kwargs)[0]
 
-    kwargs = {"generation_config": transformers.GenerationConfig(), "cache_implementation": None}
-    set_generate_param(kwargs, "cache_implementation", "static")
-    assert merged(kwargs).cache_implementation is None
+    for name, caller_value in (("cache_implementation", None), ("disable_compile", False)):
+        kwargs = {"generation_config": transformers.GenerationConfig(), name: caller_value}
+        set_generate_param(kwargs, name, True if name == "disable_compile" else "static")
+        assert getattr(merged(kwargs), name) is caller_value
 
     caller = transformers.GenerationConfig(pad_token_id = 7)
     kwargs = {"generation_config": caller}
@@ -142,22 +117,3 @@ def test_real_generation_config_merge_keeps_caller_and_unsloth_values():
     merged_config = merged(kwargs)
     assert (merged_config.pad_token_id, merged_config.cache_implementation) == (7, "dynamic")
     assert caller.cache_implementation is None
-
-
-def test_a_forced_value_beats_a_raw_kwarg_next_to_a_config():
-    generation_config = SimpleNamespace(cache_implementation = "static")
-    kwargs = {"generation_config": generation_config, "cache_implementation": "static"}
-    set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
-    assert "cache_implementation" not in kwargs
-    assert kwargs["generation_config"].cache_implementation == "dynamic"
-
-
-def test_the_callers_config_is_never_mutated():
-    generation_config = SimpleNamespace(pad_token_id = None, cache_implementation = "static")
-    kwargs = {"generation_config": generation_config, "pad_token_id": 11}
-    set_generate_param(kwargs, "pad_token_id", kwargs.get("pad_token_id", 0), overwrite = False)
-    set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
-    assert kwargs["generation_config"] is not generation_config
-    assert kwargs["generation_config"].pad_token_id == 11
-    assert generation_config.pad_token_id is None
-    assert generation_config.cache_implementation == "static"

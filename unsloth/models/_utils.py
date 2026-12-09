@@ -270,21 +270,18 @@ def _set_generate_param(
     overwrite = True,
     force = False,
 ):
-    # transformers 5 warns on a GenerationConfig field passed beside generation_config (TRL rollouts): set it on
-    # a copy (TRL reuses the config). A caller kwarg still wins unless force; overwrite = False keeps the config's.
+    # transformers 5 warns on a GenerationConfig field passed beside generation_config (TRL rollouts): set ours on
+    # a copy (TRL reuses the config). A caller's own kwarg stays a kwarg unless force: the model-default merge would
+    # refill a default-valued one (None, False) on the config. overwrite = False keeps the config's value.
     config = kwargs.get("generation_config")
     if config is None:
         kwargs[name] = value
         return
-    config = kwargs["generation_config"] = copy.copy(config)
     if name in kwargs:
-        caller_value = kwargs.pop(name)
         if not force:
-            if caller_value is None:
-                # The model-default merge refills None on the config; only a kwarg survives it.
-                kwargs[name] = None
-                return
-            value, overwrite = caller_value, True
+            return
+        kwargs.pop(name)
+    config = kwargs["generation_config"] = copy.copy(config)
     if overwrite or getattr(config, name, None) is None:
         setattr(config, name, value)
 
