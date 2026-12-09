@@ -208,10 +208,13 @@ function ToolFallbackTrigger({
   icon: ToolIcon,
   singleLine = false,
   detail,
+  suffix,
   className,
   ...props
 }: ComponentProps<typeof CollapsibleTrigger> & {
   detail?: string;
+  /** Muted text after the name, e.g. a background task's state. */
+  suffix?: string;
   // Relayed verbatim from provider SSE, so a non-string name lands here; formatMcpToolName needs a string.
   toolName: unknown;
   mcpServer?: string;
@@ -278,6 +281,15 @@ function ToolFallbackTrigger({
         >
           {label}:{" "}
           <span className="font-medium">{displayName}</span>
+          {suffix ? (
+            <span
+              data-slot="tool-fallback-trigger-suffix"
+              className="text-muted-foreground"
+            >
+              {" "}
+              · {suffix}
+            </span>
+          ) : null}
         </span>
         {isRunning && (
           <span

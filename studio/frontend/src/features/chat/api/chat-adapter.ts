@@ -2439,6 +2439,11 @@ export function buildLocalTokenCountReasoning(
   };
 }
 
+// Never for a temporary chat: discarding it deletes nothing, so its tasks would outlive their card.
+function offersBackgroundTasks(threadId: string | null | undefined): boolean {
+  return !!threadId && !isThreadIncognito(threadId);
+}
+
 /** The tool flags a completion would send, so the count includes the schemas and the action nudge. */
 export async function buildLocalTokenCountExtras(
   threadId: string | undefined,
@@ -2538,6 +2543,7 @@ export async function buildLocalTokenCountExtras(
     sandbox_level: sandboxLevel,
     // Off suppresses the loop, and the relay renders no schemas or nudge: same zero.
     max_tool_calls_per_message: maxToolCallsPerMessage,
+    background_tool_calls: offersBackgroundTasks(threadId),
     // Full access changes tool descriptions and adds a nudge, so the count needs the flag.
     bypass_permissions: bypassPermissions,
     enabled_tools: [
@@ -7330,6 +7336,7 @@ export function createOpenAIStreamAdapter(
                       runtime.toolCallTimeout >= 9999
                         ? 9999
                         : runtime.toolCallTimeout * 60,
+                    background_tool_calls: offersBackgroundTasks(resolvedThreadId),
                     // Self-hosted models often emit calls as text, so heal here too instead of the process default.
                     auto_heal_tool_calls: runtime.autoHealToolCalls,
                     // false, not omitted: omission follows UNSLOTH_TOOL_CALL_NUDGE, which the
@@ -7596,6 +7603,7 @@ export function createOpenAIStreamAdapter(
                     const mins = runtime.toolCallTimeout;
                     return mins >= 9999 ? 9999 : mins * 60;
                   })(),
+                  background_tool_calls: offersBackgroundTasks(resolvedThreadId),
                 }
               : // Explicit false keeps UI-off tools disabled; --enable-tools still overrides it
                 // and sees no exhaustive enabled_tools list, so it can supply the default catalog.

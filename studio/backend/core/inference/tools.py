@@ -7241,6 +7241,8 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "deep_research",
         "mcp_tool_search",
         "view_image",
+        # Reads, waits for or stops only the python/terminal calls this chat already started.
+        "background_task",
         # Gated in the chat tab instead, which knows what each ref on the live page is: submits,
         # purchases, sign-ins and new sites ask there, in every permission mode.
         *BROWSER_TOOL_NAMES,
@@ -7252,7 +7254,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 def never_needs_approval(name: str) -> bool:
     """search_conversation only reads this chat's own compacted turns (#11671)."""
-    return name in {"search_conversation", "update_memory"}
+    return name in {"search_conversation", "update_memory", "background_task"}
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -10612,6 +10614,16 @@ def _completion_reason(proc, timed_out: bool, cancel_event) -> str:
     ):
         return "cancelled"
     return "finished"
+
+
+def _record_task_end(task, proc, timed_out: bool, output: str, sandboxed: bool) -> None:
+    """A background task's exit, plus the sandbox note its result would have led with."""
+    task.exit_code = proc.returncode
+    if timed_out and task.stopped_by is None:
+        task.stopped_by = "ceiling"
+    task.note = (
+        _memory_exceeded_note(proc) + _file_size_exceeded_note(proc, output, sandboxed)
+    ).strip()
 
 
 def _memory_exceeded_note(proc) -> str:
@@ -15656,6 +15668,107 @@ def _render_html_result(arguments: dict) -> str:
     )
 
 
+def _run_code_tool_backgroundable(
+    name: str,
+    arguments: dict,
+    *,
+    cancel_event,
+    effective_timeout,
+    session_id: "str | None",
+    thread_id: str,
+    disable_sandbox: bool,
+    output_callback,
+    tool_execution_mode: str,
+    host_access_approved: bool,
+    python_analyses: "PythonCallAnalyses | None",
+) -> str:
+    """python/terminal in a chat with background tasks: past the window the call keeps running."""
+    from . import tool_tasks
+
+    source = arguments.get("code" if name == "python" else "command", "")
+
+    def _call(task, timeout, cancel, callback) -> str:
+        if name == "python":
+            return _python_exec(
+                source,
+                cancel,
+                timeout,
+                session_id,
+                disable_sandbox = disable_sandbox,
+                output_callback = callback,
+                thread_id = thread_id,
+                tool_execution_mode = tool_execution_mode,
+                host_access_approved = host_access_approved,
+                task = task,
+            )
+        return _bash_exec(
+            source,
+            cancel,
+            timeout,
+            session_id,
+            disable_sandbox = disable_sandbox,
+            output_callback = callback,
+            thread_id = thread_id,
+            tool_execution_mode = tool_execution_mode,
+            host_access_approved = host_access_approved,
+            use_host_gh_config = arguments.get("use_host_gh_config") is True,
+            task = task,
+        )
+
+    def _enter():
+        stack = contextlib.ExitStack()
+        stack.enter_context(_session_in_flight(session_id))
+        if name == "python":
+            stack.enter_context(using_python_call_analyses(python_analyses))
+        return stack
+
+    usable = (
+        isinstance(source, str) and bool(source.strip()) and not tool_tasks.background_disabled()
+    )
+    if usable:
+        # Before the window is chosen: under Max a retry would otherwise run a second copy.
+        duplicate = tool_tasks.running_duplicate(thread_id, name, source)
+        if duplicate is not None:
+            refusal = (
+                f"Not started: the same {name} call is already running as background task "
+                f'{duplicate.label}. Check it with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} {{"task_id": '
+                f'"{duplicate.label}"}}, or stop it first to run it again.'
+            )
+            # The id is the model's only handle on the running copy, so it outlasts the wording.
+            shorter = (f"Already running as task {duplicate.label}.", duplicate.label)
+            return next(
+                (text for text in (refusal, *shorter) if _model_text_fits(text)), duplicate.label
+            )
+    explicit = arguments.get("background") is True
+    if effective_timeout is None:
+        window = tool_tasks.EXPLICIT_GRACE_S if explicit else None
+    else:
+        window = (
+            min(tool_tasks.EXPLICIT_GRACE_S, effective_timeout) if explicit else effective_timeout
+        )
+    if not usable or window is None:
+        with _enter():
+            return _call(None, effective_timeout, cancel_event, output_callback)
+    if explicit and not tool_tasks.has_room(thread_id):
+        # Asked for the background with no slot free: holding the reply for the grace is pointless.
+        return _truncate(
+            "Not started: this chat already has the most background tasks running at once. Stop "
+            f"one with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} first."
+        )
+    return tool_tasks.run_backgroundable(
+        name,
+        source,
+        lambda task: _call(task, window, task.proc_cancel, task.tee),
+        thread_id = thread_id,
+        session_id = session_id,
+        window_s = window,
+        explicit = explicit,
+        turn_cancel = cancel_event,
+        card_callback = output_callback,
+        enter = _enter,
+    )
+
+
 def execute_tool(
     name: str,
     arguments: dict,
@@ -15679,6 +15792,7 @@ def execute_tool(
     mcp_image = None,
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
+    background_tasks: bool = False,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -15986,6 +16100,30 @@ def execute_tool(
             name,
         )
     # Both run with the session's sandbox as cwd, so a chat deleted mid-call must not unlink it from under them.
+    if name == "background_task":
+        from . import tool_tasks
+        result = tool_tasks.execute_background_task(
+            arguments,
+            thread_id = thread_id,
+            cancel_event = cancel_event,
+            timeout = effective_timeout,
+            output_callback = output_callback,
+        )
+        return _fit_result_to_room(result, name)
+    if name in ("python", "terminal") and background_tasks and thread_id:
+        return _run_code_tool_backgroundable(
+            name,
+            arguments,
+            cancel_event = cancel_event,
+            effective_timeout = effective_timeout,
+            session_id = session_id,
+            thread_id = thread_id,
+            disable_sandbox = disable_sandbox,
+            output_callback = output_callback,
+            tool_execution_mode = tool_execution_mode,
+            host_access_approved = host_access_approved,
+            python_analyses = python_analyses,
+        )
     if name == "python":
         with _session_in_flight(session_id), using_python_call_analyses(python_analyses):
             return _python_exec(
@@ -23463,6 +23601,31 @@ def _truncate(
     return head + common + f" -- continue with:\n  {resume})" + hint
 
 
+def _model_text_fits(text: str) -> bool:
+    """Whether `text` fits the request's priced room, measured as `_timed_out_result` measures it."""
+    room = _request_result_room()
+    if room is None:
+        return True
+    return _text_token_cost(text, _window_context_tokens()) + _appended_by_the_loop(text) <= room
+
+
+def _split_ui_envelope(result: str) -> "tuple[str, str]":
+    """(model-visible text, trailing file/image sentinels); the model never sees the second part."""
+    starts = [i for i in (result.find("\n__FILES__:"), result.find("\n__IMAGES__:")) if i != -1]
+    if not starts:
+        return result, ""
+    return result[: min(starts)], result[min(starts) :]
+
+
+def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
+    """`note` after the model-visible text, only if the whole still fits the request's room."""
+    body, envelope = _split_ui_envelope(result)
+    candidate = f"{body.rstrip(chr(10))}\n\n{note}"
+    if not _model_text_fits(candidate):
+        return result, False
+    return candidate + envelope, True
+
+
 def _fit_result_to_room(text, name = None):
     """Cap a tool that does not cap its own output, when this request priced its room.
 
@@ -24599,8 +24762,12 @@ def _drain_process_output(
     cancel_event = None,
     *,
     pgid = None,
+    handoff = None,
 ) -> "tuple[str, bool, tuple[int, int]]":
-    """Streams stdout to output_callback like communicate, keeping only a rolling tail past the head."""
+    """Streams stdout to output_callback like communicate, keeping only a rolling tail past the head.
+
+    `handoff` (a background task) is asked at the timeout; when it accepts, waiting goes on to its
+    ceiling instead of stopping the call."""
     chunks: list[str] = []
     tail: "deque[str]" = deque()
     kept = joined = tail_chars = omitted_chars = omitted_lines = 0
@@ -24644,10 +24811,37 @@ def _drain_process_output(
     reader.start()
     started_at = time.monotonic()
     timed_out = False
+    # Leader ended past the window: only the grace and busy caps bound the rest of the read.
+    exited_late = False
     try:
         _wait_process(proc, timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
+
+        def _still_running() -> bool:
+            try:
+                return proc.poll() is None
+            except Exception:  # noqa: BLE001 - unknown counts as running, as before
+                return True
+
+        if handoff is not None and handoff.try_handoff(_still_running):
+            timeout = handoff.ceiling_s
+            try:
+                _wait_process(
+                    proc,
+                    None if timeout is None else max(0.0, started_at + timeout - time.monotonic()),
+                )
+                timed_out = False
+                exited_late = True
+            except subprocess.TimeoutExpired:
+                pass
+        elif handoff is not None and not _still_running():
+            # Ended while the handoff was decided: a finished call, not a timeout.
+            timed_out = False
+            timeout = None
+            exited_late = True
+            handoff.declined = "exited"
+    if timed_out:
         _kill_process_tree(proc)
         # Also kill the pre-captured group in case the leader was reaped first.
         _killpg_captured(pgid)
@@ -24681,8 +24875,11 @@ def _drain_process_output(
                 timed_out = True
                 _killpg_captured(pgid)
                 break
+            if give_up and exited_late:
+                # Something outside the group still holds stdout; stop waiting for it.
+                break
             reader.join(timeout = 0.25)
-    reader.join(timeout = 5)
+    reader.join(timeout = 0.5 if exited_late else 5)
     output = "".join(chunks) + "".join(tail)
     if background_stopped:
         output += ("\n" if output and not output.endswith("\n") else "") + _BACKGROUND_STOPPED_NOTE
@@ -24765,10 +24962,24 @@ def _volume_timestamps_finely(workdir: str) -> bool:
     return True
 
 
+# Openings of a background handoff notice (tool_tasks._handoff_statuses), which the card parses.
+_HANDOFF_OPENINGS = (
+    "[Still running after ",
+    "[Started in the background as task ",
+    "[In the background as task ",
+)
+
+
 def _defuse_sentinels(text: str) -> str:
-    """Adds a space before printed __FILES__ and __IMAGES__ lines, so the program cannot fake them."""
+    """Adds a space before printed __FILES__, __IMAGES__ and handoff lines, so the program cannot fake them."""
     for marker in ("\n__FILES__:", "\n__IMAGES__:"):
         text = text.replace(marker, "\n " + marker[1:])
+    if "[" in text:
+        for opening in _HANDOFF_OPENINGS:
+            if opening in text:
+                text = text.replace("\n" + opening, "\n " + opening)
+                if text.startswith(opening):
+                    text = " " + text
     return text
 
 
@@ -25161,6 +25372,7 @@ def _python_exec(
     *,
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
+    task = None,
 ) -> str:
     """disable_sandbox skips safety analysis and rlimits, and uses the host env minus secrets."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
@@ -25278,7 +25490,8 @@ def _python_exec(
                     env = safe_env,
                     preexec_fn = base_preexec,
                     requested_mode = requested_mode,
-                    timeout_seconds = timeout,
+                    # A background task outlives the window: an isolated launch keeps its own clock.
+                    timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "python",
                     cancel_event = cancel_event,
                     private_temp_dir = private_temp_dir,
@@ -25314,8 +25527,10 @@ def _python_exec(
 
         # Always drain this way: it kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
-            proc, timeout, output_callback, cancel_event, pgid = pgid
+            proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
+        if task is not None:
+            _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:
@@ -25414,6 +25629,7 @@ def _bash_exec(
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
     use_host_gh_config: bool = False,
+    task = None,
 ) -> str:
     """disable_sandbox skips the command blocklist and rlimits; the host env minus secrets is used."""
     from storage.studio_db import ProjectWorkspaceUnavailableError
@@ -25593,7 +25809,8 @@ def _bash_exec(
                     env = safe_env,
                     preexec_fn = base_preexec,
                     requested_mode = requested_mode,
-                    timeout_seconds = timeout,
+                    # A background task outlives the window: an isolated launch keeps its own clock.
+                    timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "terminal",
                     cancel_event = cancel_event,
                     egress_proxy = bool(contained & _OS_SANDBOX_PROXIED_COMMANDS),
@@ -25646,8 +25863,10 @@ def _bash_exec(
 
         # Always drain via _drain_process_output: kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
-            proc, timeout, output_callback, cancel_event, pgid = pgid
+            proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
+        if task is not None:
+            _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:
