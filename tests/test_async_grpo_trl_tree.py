@@ -92,6 +92,7 @@ NAMES = (
     "_patch_tree_recurrent_namespace",
     "_unsloth_patch_tree_recurrent",
     "_async_grpo_masked_compute_loss",
+    "_async_grpo_trl_normalizes_by_window",
     "_import_trl_async_grpo_module",
     "patch_trl_async_grpo",
 )
