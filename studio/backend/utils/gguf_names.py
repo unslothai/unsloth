@@ -99,9 +99,7 @@ def is_mtp_drafter_path(path: str) -> bool:
     return p.endswith(".gguf") and DSPARK_BEFORE_QUANT_RE.search(p.rsplit("/", 1)[-1]) is not None
 
 
-# Qwen4-35B-A3B per-layer embeddings (PLE) lookup tables are Strata sidecars, not models. Strata's own
-# name pattern (strata_control/models.py PLE_TABLE): a looser "-PLE-" match hides real GGUFs such as
-# DarkKitsune/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-PLE-50pct.gguf.
+# Strata's own PLE_TABLE pattern: a looser "-PLE-" match hides real GGUFs (...-IQ3_XXS-PLE-50pct.gguf).
 PLE_TABLE_GGUF_RE = re.compile(r"qwen4-35b-a3b-ple-[a-z0-9_.-]*\.gguf", re.IGNORECASE)
 
 
@@ -118,8 +116,7 @@ _STRATA_PACK_RE = re.compile(
 )
 
 
-# Split ``.strata.part-*`` files are not packs: Strata's --model-path (plan_import) rejects them and only
-# joins parts inside its own catalog download.
+# Not .strata.part-*: Strata's --model-path (plan_import) rejects split packs.
 def is_strata_filename(path: str) -> bool:
     return path.lower().endswith(".strata")
 
@@ -164,7 +161,6 @@ def is_strata_loop_filename(path: str) -> bool:
 
 
 def extract_strata_variant_label(path: str) -> str:
-    """Extract a concise variant label from a .strata filename (e.g. Balanced, Compact, SQ-64)."""
     stem = _strata_stem(path)
     sq = _STRATA_SQ_RE.search(stem)
     if sq:

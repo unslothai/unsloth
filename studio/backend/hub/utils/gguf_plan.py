@@ -213,9 +213,7 @@ def _strata_companion_prefix(path: str) -> str:
 
 
 def strata_family_match(target_prefix: str, companion_prefix: str) -> int:
-    """How specifically a sidecar's family prefix names the pack's (-1: another family). Derived packs keep the
-    base sidecar names (nokeepai/Qwen4-35B-A3B-Unbound-Strata ships Qwen4-35B-A3B-PLE-Q4.gguf), so a prefix of the
-    pack's own prefix matches too; the longest wins."""
+    """Matched prefix length, -1 for another family. Derived packs keep the base sidecar names (Qwen4-35B-A3B-PLE-Q4.gguf)."""
     if not companion_prefix or not target_prefix:
         return 0
     if target_prefix == companion_prefix or target_prefix.startswith(
@@ -228,7 +226,6 @@ def strata_family_match(target_prefix: str, companion_prefix: str) -> int:
 def _scope_strata_candidates(candidates: list, target_dir: str, target_prefix: str) -> list:
     if not candidates:
         return []
-    # Prefer companions in the pack's own directory; fall back to repo root if none in subdir.
     in_dir = [s for s in candidates if _strata_dir(getattr(s, "rfilename", "")) == target_dir]
     if in_dir:
         scoped = in_dir
@@ -264,7 +261,6 @@ def _is_strata_tokenizer_for_dir(path: str, target_dir: str) -> bool:
 def _strata_companion_files(
     siblings: Sequence, target_main_path: Optional[str] = None
 ) -> tuple[ExpectedFile, ...]:
-    """Companions a .strata pack needs or benefits from, scoped to its directory and model family."""
     target_dir = _strata_dir(target_main_path) if target_main_path else ""
     target_prefix = _strata_main_prefix(target_main_path) if target_main_path else ""
 
@@ -306,7 +302,7 @@ def _strata_companion_files(
 
     companions: list[ExpectedFile] = []
     if ple_candidates:
-        # Prefer Q4 PLE (the default required lookup table), else smallest PLE table.
+        # Q4 is the default PLE table.
         chosen_ple = min(
             ple_candidates,
             key = lambda s: (
@@ -323,7 +319,6 @@ def _strata_companion_files(
         if ef is not None:
             companions.append(ef)
     if mtp_candidates:
-        # Prefer the canonical *-MTP.strata over hashed/experimental *-MTP-ptq-*.strata.
         chosen_mtp = min(
             mtp_candidates,
             key = lambda s: (
@@ -336,7 +331,6 @@ def _strata_companion_files(
         if ef is not None:
             companions.append(ef)
     if vision_candidates:
-        # Prefer newest versioned vision sidecar (e.g. -Vision-v2.strata) or canonical -Vision.strata.
         chosen_vision = min(
             vision_candidates,
             key = lambda s: (
@@ -354,7 +348,6 @@ def _strata_companion_files(
 
 
 def is_companion_gguf_path(path: str) -> bool:
-    """Companion (non-main) GGUF or Strata sidecar downloaded alongside a variant."""
     if is_strata_companion_filename(path) or _is_strata_tokenizer_path(path):
         return True
     return is_gguf_filename(path) and (

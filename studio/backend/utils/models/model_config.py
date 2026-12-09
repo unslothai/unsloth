@@ -2883,7 +2883,6 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             is_dir = False  # stat() unavailable in the lock window
         if not is_dir:
             return str(_local_gguf_load_path(p))
-    # Direct .strata file
     if _is_strata_filename(p.name):
         if not _is_main_strata_filename(p.name) or is_appledouble_metadata(p):
             return None
@@ -3649,7 +3648,6 @@ def _pick_best_strata(files: Iterable[str]) -> Optional[str]:
 
 
 def _strata_files_for_variant(files: Iterable[str], variant: str) -> list[str]:
-    """Match a Strata pack selector (label, variant key, stem, or filename) against repo files."""
     from hub.utils.gguf import drop_shadowed_appledouble_names
 
     main_files = [
@@ -3677,14 +3675,12 @@ def _is_nonempty_file(path: Path) -> bool:
 
 
 def _strata_requires_ple_table(path: Path) -> bool:
-    """Architectures whose .strata packs require a sibling PLE lookup table to launch (e.g. Qwen4)."""
     return "qwen4" in path.name.lower()
 
 
 def _strata_local_companions_complete(
     found_path: Path, *, search_root: Optional[Path] = None
 ) -> bool:
-    """Offline/local companion check when neither remote plan nor download manifest is available."""
     from hub.utils.gguf_plan import (
         _strata_companion_prefix,
         _strata_main_prefix,
@@ -3696,7 +3692,6 @@ def _strata_local_companions_complete(
     if search_root is not None and search_root.is_dir() and search_root != found_path.parent:
         dirs_to_check.append(search_root)
     elif found_path.parent.parent != found_path.parent:
-        # Nested pack inside a repo/folder whose PLE table lives at the repo root.
         dirs_to_check.append(found_path.parent.parent)
 
     has_ple = False
@@ -3729,7 +3724,6 @@ def _strata_local_companions_complete(
 
 
 def _strata_local_pack_ready(path: Path, *, search_root: Optional[Path] = None) -> bool:
-    """Verify a local .strata pack has all split shards and required companion files (e.g. Qwen4 PLE table)."""
     return _is_nonempty_file(path) and _strata_local_companions_complete(
         path, search_root = search_root
     )
@@ -3758,7 +3752,6 @@ def _cached_strata_for_load(
     verify_sizes: bool = False,
     hf_token: Optional[str] = None,
 ) -> Optional[str]:
-    """Return a cached main .strata file for *repo_id* matching *variant* only when all shards/companions are complete."""
     if not variant:
         return None
     remote_plan = None
@@ -3789,7 +3782,6 @@ def _cached_strata_for_load(
     for snap in _iter_hf_cache_snapshots(repo_id):
         found = _find_local_gguf_by_variant(str(snap), variant)
         if not found or not _is_main_strata_filename(found):
-            # In a mixed snapshot with a colliding GGUF, match directly against .strata files.
             strata_rels = [
                 f.relative_to(snap).as_posix()
                 for f in _iter_strata_files(snap, recursive = True)
@@ -5304,7 +5296,7 @@ class ModelConfig:
                     )
                     if audio_cpp_config is not None:
                         return audio_cpp_config
-                # list_gguf_variants() detects vision & resolves the variant (including mixed GGUF + Strata repos)
+                # list_gguf_variants() detects vision & resolves the variant
                 variants, has_vision = list_gguf_variants(identifier, hf_token = hf_token)
                 variant = gguf_variant
                 is_strata_remote = _is_strata_filename(gguf_filename)
@@ -5416,7 +5408,6 @@ class ModelConfig:
                         verified_gguf = (identifier, variant, verified_file, sizes)
 
                 if is_strata_remote:
-                    # Scope remote vision to the selected Strata pack's own model family.
                     selected_strata_path = None
                     if variant:
                         for v in variants:

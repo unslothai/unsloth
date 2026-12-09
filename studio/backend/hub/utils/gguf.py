@@ -1117,7 +1117,6 @@ def strata_variant_keys(
     for path in paths:
         base_cf = base_keys[path].casefold()
         if base_cf in reserved:
-            # Disambiguate against a GGUF sharing the same selector (e.g. Model-Q4_K_M.gguf + Model-Q4_K_M.strata).
             result[path] = path
         elif len(by_key[base_cf]) > 1:
             fam = gguf_variant_family(path)
