@@ -366,16 +366,23 @@ def _has_credential_label(text: str) -> bool:
     return bool(_QUERY_SPACED_LABEL.search(text))
 
 
+_AUTHORITY_START = re.compile(r"//|%2f%2f")
+# Literal delimiters only: an encoded "%2F" inside a password does not end its authority.
+_AUTHORITY = re.compile(r"""(?:[^/?#\s"'`”’<>\\]|'(?![\s,;:}\])]*(?:[,;}\])\s]|$)))*""")
+
+
 def _authorities(token: str) -> list[str]:
-    # The authority after each "scheme://" in a token, with encoded and escaped separators decoded.
+    # The authority after every "//" (scheme, scheme-relative or encoded), up to a literal delimiter.
     token = token.lower().replace("\\u003a", ":").replace("\\u002f", "/").replace("\\u0040", "@")
-    token = re.sub(r"(?::|%3a)(?:/|%2f|\\/){2}", "://", token)
-    token = token.replace("%3a", ":").replace("%40", "@").replace("\\/", "/")
-    # A bracketed IPv6 host ("[::1]:3000") holds colons that are not a password separator.
-    return [
-        re.sub(r"^\[[^\]/]*\]", "", re.split(r"[/?#]", part, maxsplit = 1)[0])
-        for part in re.split(r"(?:^|:)//", token)[1:]
-    ]
+    token = token.replace("\\/", "/").replace("%3a", ":").replace("%40", "@")
+    found, position = [], 0
+    # Each scan resumes past the previous authority, so repeated separators stay linear.
+    while start := _AUTHORITY_START.search(token, position):
+        authority = _AUTHORITY.match(token, start.end())
+        # A bracketed IPv6 host ("[::1]:3000") holds colons that are not a password separator.
+        found.append(re.sub(r"^\[[^\]/]*\]", "", authority[0]))
+        position = max(authority.end(), start.end())
+    return found
 
 
 def _has_userinfo(token: str) -> bool:
