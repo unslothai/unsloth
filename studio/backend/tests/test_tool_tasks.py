@@ -735,3 +735,45 @@ def test_a_call_refused_at_the_handoff_keeps_its_file_chips(thread_id, monkeypat
         assert "__FILES__" in refused[0] and "report.txt" in refused[0]
     finally:
         tool_tasks.stop_threads([other])
+
+
+def _tail_of_whole_ring(task, lines, max_chars):
+    text = tool_tasks._ANSI_RE.sub("", "".join(task.ring))
+    rows = [r.rstrip("\r").split("\r")[-1] for r in text.split("\n")]
+    rows = [
+        r[: tool_tasks._LINE_CHARS] + " ..." if len(r) > tool_tasks._LINE_CHARS else r for r in rows
+    ]
+    if rows and rows[-1] == "":
+        rows.pop()
+    rows = rows[-lines:] if lines > 0 else []
+    kept, used = [], 0
+    for row in reversed(rows):
+        if kept and used + len(row) + 1 > max_chars:
+            break
+        kept.append(row)
+        used += len(row) + 1
+    return kept[::-1]
+
+
+def test_tail_reads_only_the_newest_chunks_with_the_same_rows(monkeypatch):
+    import random
+
+    monkeypatch.setattr(tool_tasks, "_RING_CHARS", 400)
+    rng = random.Random(0)
+    parts = ["a", "bc", "\n", "\r", "\x1b[31m", "\x1b[0m", "x" * 2100, "\n\n", "\r\n"]
+    for _ in range(300):
+        task = tool_tasks.ToolTask(
+            uid = "u",
+            label = "l",
+            kind = "terminal",
+            command = "c",
+            account_id = "a",
+            thread_id = "t",
+            session_id = None,
+            state = "running",
+        )
+        for _ in range(rng.randint(0, 40)):
+            task.tee("".join(rng.choice(parts) for _ in range(rng.randint(1, 8))))
+        for lines in (0, 1, 3, 40):
+            for max_chars in (5, 12000):
+                assert task.tail(lines, max_chars)[0] == _tail_of_whole_ring(task, lines, max_chars)

@@ -173,8 +173,22 @@ class ToolTask:
     def tail(self, lines: int, max_chars: int) -> tuple[list[str], int]:
         """Latest `lines` lines (ANSI and carriage-return progress collapsed) and the total line count."""
         with self.lock:
-            text = "".join(self.ring)
-            total = self.total_lines + (1 if text and not text.endswith("\n") else 0)
+            # Only the newest chunks holding `lines` whole lines: the card polls this every 2 s.
+            picked: list[str] = []
+            newlines = 0
+            for chunk in reversed(self.ring):
+                if lines <= 0 or newlines > lines:
+                    break
+                picked.append(chunk)
+                newlines += chunk.count("\n")
+            whole = len(picked) == len(self.ring)
+            last = self.ring[-1] if self.ring else ""
+            total = self.total_lines + (1 if self.ring_chars and not last.endswith("\n") else 0)
+        if lines <= 0:
+            return [], total
+        text = "".join(reversed(picked))
+        if not whole:
+            text = text[text.index("\n") + 1 :]
         text = _ANSI_RE.sub("", text)
         rows = []
         for raw in text.split("\n"):
@@ -778,10 +792,16 @@ def _wait_for(
         if output_callback is not None and streamed < 200_000:
             with task.lock:
                 fresh = task.total_chars - seen_total
-                text = "".join(task.ring) if fresh > 0 else ""
+                picked: list[str] = []
+                size = 0
+                for part in reversed(task.ring):
+                    if size >= fresh:
+                        break
+                    picked.append(part)
+                    size += len(part)
                 seen_total = task.total_chars
             if fresh > 0:
-                chunk = text[-fresh:]
+                chunk = "".join(reversed(picked))[-fresh:]
                 streamed += len(chunk)
                 try:
                     output_callback(_ANSI_RE.sub("", chunk))
