@@ -709,7 +709,7 @@ export const en = {
     title: "More engines",
     description: "Extra engines for GPUs (Beta). They may run models faster, especially for batched inference. Install here, then choose in model's run settings.",
     picker: "Inference engine",
-    strataFullInstall: "Strata requires the full install of Unsloth Studio.",
+    strataFullInstall: "Strata requires the full install of Unsloth.",
     useLlamaCpp: "Use llama.cpp",
     precision: "Precision",
     precisionAuto: "Model default",

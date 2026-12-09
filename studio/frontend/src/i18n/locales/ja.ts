@@ -699,7 +699,7 @@ export const ja = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Strata を使うには Unsloth Studio のフルインストールが必要です。",
+    strataFullInstall: "Strata を使うには Unsloth のフルインストールが必要です。",
     useLlamaCpp: "llama.cpp を使用",
     gpu: "GPU",
     gpuHelp: "使用する GPU を選択します。",

@@ -761,7 +761,7 @@ export const vi = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Strata yêu cầu cài đặt đầy đủ Unsloth Studio.",
+    strataFullInstall: "Strata yêu cầu cài đặt đầy đủ Unsloth.",
     useLlamaCpp: "Dùng llama.cpp",
     gpu: "GPU",
     gpuHelp: "Chọn GPU sẽ sử dụng.",

@@ -760,7 +760,7 @@ export const tr = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Strata için Unsloth Studio’nun tam kurulumu gerekir.",
+    strataFullInstall: "Strata için Unsloth’un tam kurulumu gerekir.",
     useLlamaCpp: "llama.cpp kullan",
     gpu: "GPU'lar",
     gpuHelp: "Kullanılacak GPU'ları seçin.",
