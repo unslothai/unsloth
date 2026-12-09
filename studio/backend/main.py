@@ -3469,7 +3469,6 @@ def get_system_info(
         # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
         "int8_full_finetuning": _int8_full_finetuning(),
         "lora_precision_support": _lora_precision_support(),
-        # Windows CUDA / Apple Silicon MPS: an existing home older than the managed torch. Additive key, null otherwise.
         "repair_recommendation": _repair_recommendation(),
     }
 

@@ -570,7 +570,6 @@ SDPA_MATH_ONLY_MESSAGE = (
     "resolution or the frame count, or install a backend with a working kernel for this GPU."
 )
 
-# MPS has no attention backend to install: the fused kernel comes with torch 2.13+ (mps_prefill_supported).
 SDPA_MATH_ONLY_MPS_OLD_TORCH_MESSAGE = (
     "PyTorch {torch} has no fused MPS attention kernel, so attention runs on the MPSGraph math path, which "
     "materialises the full attention score matrix: several times slower, and peak memory grows with the "
@@ -586,7 +585,6 @@ SDPA_MATH_ONLY_MPS_MESSAGE = (
 
 
 def sdpa_math_only_message(target: Any = None) -> str:
-    """The math-only advice for ``target``'s device: on MPS the fix is a newer torch, not another backend."""
     if _target_device(target).split(":")[0] != "mps":
         return SDPA_MATH_ONLY_MESSAGE
     import torch

@@ -980,7 +980,7 @@ def test_family_head_dims_narrow_the_mps_answer(device, version, head_dims, math
 @pytest.mark.parametrize(
     "device, version, env, says, never",
     [
-        # No backend to install on a Mac: a torch without the fused MPS kernel is fixed by Repair / torch >= 2.13.
+        # No backend to install on a Mac: the fix is Repair or torch >= 2.13.
         (
             "mps",
             "2.10.0",
@@ -988,7 +988,6 @@ def test_family_head_dims_narrow_the_mps_answer(device, version, head_dims, math
             ("PyTorch 2.10.0", "2.13 or newer", "Repair install", "UNSLOTH_TORCH_UPGRADE=1"),
             ("install a backend", "VRAM", "GPU"),
         ),
-        # The managed torch: only a head size outside the prefill kernel, or its kill switch, leaves math.
         (
             "mps",
             "2.14.1",

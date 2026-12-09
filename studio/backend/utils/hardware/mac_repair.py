@@ -1,14 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple Silicon: whether an existing install should be repaired onto the managed PyTorch.
-
-An existing home keeps the torch it was installed with (2.10 on older homes); only a repair
-(UNSLOTH_TORCH_UPGRADE=1) moves it to install.sh's managed macOS build, torch 2.14.1. torch 2.13 is the
-first with a fused MPS attention kernel: older builds run image and video attention on the MPSGraph
-math path, several times slower. A hint only: nothing here starts an upgrade.
-Torch-free: package metadata and platform reads, so the polled /api/system may call it."""
-
 from __future__ import annotations
 
 import os
@@ -22,23 +14,21 @@ from utils.hardware.windows_repair import _UV_INDEX_LINE, _UV_TRUE, _dist_versio
 
 # First torch with the fused MPS (prefill) attention kernel; diffusion_attention.mps_prefill_supported agrees.
 MAC_FUSED_ATTENTION_TORCH = (2, 13)
-# Lower bound of install.sh's managed macOS torch for new installs and repairs ($_MACOS_NEW_INSTALL_TORCH).
+# install.sh's managed macOS torch lower bound ($_MACOS_NEW_INSTALL_TORCH).
 MAC_MANAGED_TORCH = "2.14.1"
 # install.sh's _macos_torch213_host_ok: torch 2.13+ ships macosx_14_0 wheels only.
 _MIN_MACOS_MAJOR = 14
-# install.sh's _macos_torch213_platform: the venv minors 2.13+ has macOS wheels for.
 _ROUTE_PYTHON_MINORS = ((3, 10), (3, 11), (3, 12), (3, 13), (3, 14))
 
 
 def _mps_device() -> bool:
-    """Whether torch runs on MPS here, without importing torch: an imported torch answers itself; otherwise the
-    macOS arm64 wheels always build MPS, and the route below already needs macOS 14."""
+    """Whether torch runs on MPS; an unimported torch counts as MPS, since arm64 wheels always build it."""
     torch = sys.modules.get("torch")
     if torch is None:
         return True
     try:
         return bool(torch.backends.mps.is_available())
-    except Exception:  # noqa: BLE001 -- unreadable counts as no MPS
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -48,9 +38,7 @@ def _macos_major() -> Optional[int]:
 
 
 def _uv_config_files(environ) -> list[str]:
-    """install.sh's _mirror_configured uv list: UV_CONFIG_FILE, the project config found walking up from the
-    installer's directory (Desktop runs install.sh from ~/.unsloth), the user file, /etc/xdg and /etc, then
-    every XDG_CONFIG_DIRS entry."""
+    """The uv config files install.sh's _mirror_configured reads; the project walk starts at ~/.unsloth."""
     home = environ.get("HOME") or ""
     files = []
     if environ.get("UV_CONFIG_FILE"):
@@ -85,8 +73,6 @@ def _uv_config_files(environ) -> list[str]:
 
 
 def _installer_admits_managed_torch(environ = os.environ) -> bool:
-    """install.sh's _pypi_unsloth_admits_torch gates before its PyPI read: offline, an exclude-newer cutoff, or a
-    configured package mirror (env or uv config file) keeps the resident torch, so Repair cannot reach 2.14."""
     if str(environ.get("UV_OFFLINE", "")).strip().lower() in _UV_TRUE:
         return False
     if environ.get("UV_EXCLUDE_NEWER") or environ.get("UV_EXCLUDE_NEWER_PACKAGE"):
@@ -107,8 +93,6 @@ def _installer_admits_managed_torch(environ = os.environ) -> bool:
 
 
 def _managed_route_host(environ = os.environ) -> bool:
-    """install.sh's macOS 2.14 route: arm64, macOS 14+, a GIL-enabled venv Python 3.10-3.14, no torch index
-    override (UNSLOTH_TORCH_INDEX_URL / _FAMILY pin the index), and a package source that admits 2.14."""
     major = _macos_major()
     return (
         _platform.machine() == "arm64"
@@ -129,15 +113,12 @@ def mac_repair_recommendation(
     mps_device: Callable[[], bool] = _mps_device,
     managed_route_host: Callable[[], bool] = _managed_route_host,
 ) -> Optional[dict]:
-    """``{"reason": "mps_torch_older_than_managed", "torch", "managed_torch"}`` when this Apple Silicon MPS install
-    has a torch without the fused MPS attention kernel and Repair can reach the managed one; else None."""
+    """Hint for an MPS torch without the fused attention kernel that Repair can upgrade; else None."""
     if platform != "darwin" or machine() != "arm64":
         return None
     torch_version = dist_version("torch")
     if not torch_version:
-        return (
-            None  # Chat only (--no-torch): MLX serves it, and attention speed is not the question
-        )
+        return None  # Chat only (--no-torch): MLX serves it; attention speed is moot
     torch_release = _release(torch_version)
     if torch_release is None or torch_release[:2] >= MAC_FUSED_ATTENTION_TORCH:
         return None

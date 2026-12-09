@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An existing Apple Silicon home on MPS gets a Repair recommendation when its torch predates the fused MPS
-attention kernel (2.13); Repair moves it to install.sh's managed 2.14.1."""
-
 from __future__ import annotations
 
 import re
@@ -52,13 +49,13 @@ def test_every_torch_without_the_fused_kernel_gets_the_hint(torch):
 @pytest.mark.parametrize(
     "kwargs",
     [
-        dict(torch = "2.14.1"),  # the managed torch
-        dict(torch = "2.13.0"),  # already has the fused MPS kernel
-        dict(torch = None),  # Chat only (--no-torch)
+        dict(torch = "2.14.1"),
+        dict(torch = "2.13.0"),
+        dict(torch = None),
         dict(torch = "garbage"),
         dict(machine = "x86_64"),  # Intel Mac, or a Rosetta Python
-        dict(mps = False),  # CPU-only torch
-        dict(route_host = False),  # Repair would keep the old torch
+        dict(mps = False),
+        dict(route_host = False),
         dict(platform = "linux"),
         dict(platform = "win32"),
     ],
@@ -100,7 +97,7 @@ def _route(
 def test_the_route_host_needs_arm64_macos14_and_a_gil_python(monkeypatch, tmp_path):
     env = {"HOME": str(tmp_path)}
     assert _route(monkeypatch, env) is True
-    assert _route(monkeypatch, env, mac = "13.6") is False  # torch 2.13+ wheels are macosx_14_0
+    assert _route(monkeypatch, env, mac = "13.6") is False
     assert _route(monkeypatch, env, mac = "") is False
     assert _route(monkeypatch, env, machine = "x86_64") is False
     assert _route(monkeypatch, env, gil_disabled = 1) is False  # no cp313t build
@@ -149,8 +146,6 @@ def test_an_index_in_a_uv_config_file_closes_the_route(monkeypatch, tmp_path, wh
 
 
 def test_the_versions_match_install_sh():
-    """Bumping install.sh's macOS new-install torch must bump the hint, and the fused-kernel floor is the one
-    diffusion attention reads."""
     text = INSTALL_SH.read_text(encoding = "utf-8")
     spec = re.search(r'_MACOS_NEW_INSTALL_TORCH="torch>=([\d.]+),', text)
     assert spec and spec.group(1) == mr.MAC_MANAGED_TORCH

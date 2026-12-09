@@ -60,7 +60,6 @@ test("an Apple Silicon torch without the fused MPS kernel names both versions an
   assert.match(text, /PyTorch 2\.10\.0/);
   assert.match(text, /upgrades it to 2\.14\.1/);
   assert.match(text, /attention much faster/);
-  // A Mac has no RTX card or CUDA driver to name.
   assert.doesNotMatch(text, /RTX|CUDA|driver/);
   assert.doesNotMatch(text, /\{/);
 });
