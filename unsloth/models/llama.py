@@ -5443,6 +5443,12 @@ class FastLlamaModel:
                     layers_to_transform = list(range(_total_layers - _n, _total_layers))
 
             peft_config = model.peft_config["default"].to_dict()
+            # Expert LoRA (target_parameters) was built with lora_dropout = 0; the same request matches it.
+            from ._moe_lora_dropout import lora_config_dropout
+
+            lora_dropout = lora_config_dropout(
+                lora_dropout, peft_config.get("target_parameters"), notice = False
+            )
             # A scalar-made adapter keeps the int in to_dict(); compare as a list.
             _stored_layers = peft_config.get("layers_to_transform")
             if isinstance(_stored_layers, int) and not isinstance(_stored_layers, bool):
@@ -5823,6 +5829,9 @@ class FastLlamaModel:
             layers_to_transform = layers_pattern = None
 
         validate_init_target_parameters(init_lora_weights, target_parameters)
+        from ._moe_lora_dropout import lora_config_dropout
+
+        lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
 
         arguments = dict(
             r = r,
