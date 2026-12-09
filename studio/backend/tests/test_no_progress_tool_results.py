@@ -625,7 +625,7 @@ def test_compacting_for_a_result_keeps_the_rest_of_its_batch(monkeypatch):
                     "id": f"call_{index}",
                     "function": {"name": "web_search", "arguments": json.dumps({"query": query})},
                 }
-                for index, query in enumerate(["q" * 6_000, "second", "third"])
+                for index, query in enumerate(["q" * 11_800, "second", "third"])
             ]
         }
     )
@@ -638,7 +638,11 @@ def test_compacting_for_a_result_keeps_the_rest_of_its_batch(monkeypatch):
     backend._effective_context_length = 65536
     monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
     monkeypatch.setattr(_lc, "tool_result_budget", fake_budget)
-    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "r" * 5_600)
+    # The first call starts starved; each result fills its budget, so the rescued second one needs the first call compacted.
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool",
+        lambda *_a, **kwargs: "r" * (4 * kwargs["result_budget_tokens"]),
+    )
 
     list(
         backend.generate_chat_completion_with_tools(
@@ -655,7 +659,7 @@ def test_compacting_for_a_result_keeps_the_rest_of_its_batch(monkeypatch):
     assert [call["id"] for call in calls] == ["call_0", "call_1", "call_2"], calls
     assert answered == ["call_0", "call_1", "call_2"]
     assert (
-        json.loads(calls[0]["function"]["arguments"])["query"] != "q" * 6_000
+        json.loads(calls[0]["function"]["arguments"])["query"] != "q" * 11_800
     ), "the first call was never compacted, so this asserts nothing"
 
 
