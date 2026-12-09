@@ -58867,6 +58867,11 @@ async def _coalesced_image_generate(
     holder = getattr(backend, "generation_holder", None)
     if holder is None or active_engine_name() != ENGINE_DIFFUSERS:
         return None
+    serving = getattr(backend, "card_replicas_serving", None)
+    if callable(serving) and serving():
+        # One-card copies on the other cards take waiting requests one each (diffusion_card_replicas).
+        batch_trace.fallback("card replicas serve waiting requests")
+        return None
     batch_trace.count("admitted")
     if not image_request_batching.collecting():
         try:

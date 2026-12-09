@@ -1,0 +1,630 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""One image pipeline per card (diffusers engine), CPU only with fake two-card hosts and fake replica processes:
+the measured verdict, the load plan (one-card primary only with an eligible verdict), the FIFO line (an idle primary
+takes a request at once, a waiting request starts a replica, conditioned requests keep the primary), a replica
+failure retried on the primary, the kill switch, and status.multi_gpu."""
+
+from __future__ import annotations
+
+import importlib
+import threading
+import time
+import types
+
+import pytest
+
+
+def _cr():
+    # Imported per test so each one fails on its own on a tree without the module.
+    return importlib.import_module("core.inference.diffusion_card_replicas")
+
+
+@pytest.fixture(autouse = True)
+def _clean_env(monkeypatch, tmp_path):
+    monkeypatch.delenv("UNSLOTH_STUDIO_IMAGE_REPLICAS", raising = False)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    cr = _cr()
+    monkeypatch.setattr(cr, "_store_path", lambda: tmp_path / "image_card_replicas.json")
+
+
+def _selection(
+    primary = 0,
+    secondaries = (1,),
+    automatic = True,
+):
+    from core.inference.diffusion_multigpu import MultiGpuSelection
+    return MultiGpuSelection(primary, tuple(secondaries), automatic = automatic)
+
+
+SIG = lambda ordinals: [["NVIDIA GeForce RTX 4060 Ti", 16380] for _ in ordinals]  # noqa: E731
+KLEIN = {"repo_id": "black-forest-labs/flux-3-image-klein", "transformer_quant": "int8"}
+
+
+# ----------------------------------------------------------------------------------------------------- the verdict
+
+
+def test_companion_split_whose_parts_fit_one_card_is_eligible():
+    # FLUX.3 klein INT8 on 2x RTX 4060 Ti 16 GB (Dec 9): denoiser card ~7.6 GB, encoder card ~4.9 GB reserved.
+    v = _cr().price_one_card(
+        "companion_split", {0: 7600, 1: 4900}, {0: 16380, 1: 16380}, lambda t: 1536
+    )
+    assert (
+        v.eligible
+        and v.need_mib == 7600 + 4900 + _cr().PROCESS_CONTEXT_MIB
+        and v.limit_mib == 16380 - 1536
+    )
+
+
+def test_split_that_needs_both_cards_is_not_eligible():
+    # Qwen-Image-2.1 INT8: 11.2 + 9.3 GB across the two cards does not fit one 16 GB card.
+    v = _cr().price_one_card(
+        "companion_split", {0: 10800, 1: 8900}, {0: 16380, 1: 16380}, lambda t: 1536
+    )
+    assert not v.eligible and "would need" in v.reason
+
+
+@pytest.mark.parametrize("chosen", ["cfg_replica", "layer_split", "offload", None])
+def test_a_per_request_denoiser_split_or_an_offloaded_card_is_never_eligible(chosen):
+    v = _cr().price_one_card(chosen, {0: 2000}, {0: 24000, 1: 24000}, lambda t: 1536)
+    assert not v.eligible
+
+
+def test_verdict_round_trips_through_the_store():
+    cr = _cr()
+    v = cr.price_one_card("one_card", {0: 5000}, {0: 16380, 1: 16380}, lambda t: 1536)
+    cr.write_verdict("k", v)
+    back = cr.read_verdict("k")
+    assert back is not None and back.eligible and back.need_mib == v.need_mib
+    assert cr.read_verdict("other") is None
+
+
+def test_measure_verdict_reads_each_used_card(monkeypatch):
+    cr = _cr()
+    import torch
+
+    peaks = {0: 7600 << 20, 1: 4900 << 20}
+    monkeypatch.setattr(torch.cuda, "max_memory_reserved", lambda o: peaks[int(o)])
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda o: types.SimpleNamespace(total_memory = 16380 << 20, name = "fake"),
+    )
+    monkeypatch.setattr(cr, "card_reserve_mib", lambda total: 1536)
+    decision = types.SimpleNamespace(chosen = "companion_split", primary = 0)
+    v = cr.measure_verdict(object(), lambda p: decision, lambda p: {"secondary": "cuda:1"})
+    assert v.eligible and v.need_mib == 7600 + 4900 + cr.PROCESS_CONTEXT_MIB
+
+
+# -------------------------------------------------------------------------------------------------------- the plan
+
+
+def _plan(
+    selection,
+    verdict = None,
+    kept = False,
+    args = KLEIN,
+):
+    return _cr().plan_for_load(
+        args,
+        selection,
+        kept_loaded = kept,
+        same_model = lambda s: tuple(s.secondaries),
+        signature = SIG,
+        verdict_of = lambda key: verdict,
+    )
+
+
+def test_no_verdict_keeps_automatic_placement_and_measures():
+    plan, key, _note = _plan(_selection())
+    assert plan is None and key
+
+
+def test_an_eligible_verdict_plans_a_one_card_primary_and_a_copy_per_other_card():
+    v = _cr().Verdict(True, "fits", "companion_split", 13268, 14844)
+    plan, key, note = _plan(_selection(), v)
+    assert key is None and plan.primary == 0 and plan.cards == (1,) and plan.need_mib == 13268
+    assert plan.drop_split and "one pipeline per card" in note
+
+
+def test_an_ineligible_verdict_keeps_automatic_placement_without_measuring_again():
+    plan, key, note = _plan(_selection(), _cr().Verdict(False, "too big", "companion_split"))
+    assert plan is None and key is None and "too big" in note
+
+
+@pytest.mark.parametrize(
+    "selection, kept",
+    [
+        (None, False),
+        (_selection(secondaries = ()), False),
+        (_selection(automatic = False), False),
+        (_selection(), True),
+    ],
+)
+def test_one_card_hosts_explicit_cards_and_kept_models_never_plan(selection, kept):
+    plan, key, _ = _plan(selection, _cr().Verdict(True, "fits", "one_card", 1, 2), kept = kept)
+    assert plan is None and key is None
+
+
+def test_kill_switch_and_force(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_IMAGE_REPLICAS", "off")
+    assert _plan(_selection(), _cr().Verdict(True, "fits", "one_card", 1, 2)) == (None, None, None)
+    monkeypatch.setenv("UNSLOTH_STUDIO_IMAGE_REPLICAS", "on")
+    plan, _key, _ = _plan(_selection(), None)
+    assert plan is not None and plan.cards == (1,)
+
+
+def test_the_verdict_key_follows_the_build_and_the_cards():
+    cr = _cr()
+    a = cr.load_key(KLEIN, SIG((0, 1)))
+    assert a == cr.load_key({**KLEIN, "hf_token": "x", "display_repo_id": "y"}, SIG((0, 1)))
+    assert a != cr.load_key({**KLEIN, "transformer_quant": "fp8"}, SIG((0, 1)))
+    assert a != cr.load_key(KLEIN, [["NVIDIA GeForce RTX 3090", 24576]] * 2)
+
+
+def test_child_load_drops_the_parents_card_choice_and_never_downloads():
+    out = _cr().child_load_kwargs(
+        {**KLEIN, "gpu_ids": [0, 1], "gpu_ordinal": 0, "_load_token": 3, "on_load_ready": print}
+    )
+    assert out == {**KLEIN, "local_files_only": True}
+
+
+@pytest.mark.parametrize(
+    "kwargs, ok",
+    [
+        ({"prompt": "a"}, True),
+        ({"prompt": "a", "loras": [("x", 0.0)]}, True),
+        ({"prompt": "a", "loras": [("x", 0.8)]}, False),
+        ({"prompt": "a", "init_image": "b64"}, False),
+        ({"prompt": "a", "reference_images": ["b64"]}, False),
+        ({"prompt": "a", "upscale": 2.0}, False),
+        ({"prompt": "a", "upscale": 1.0}, True),
+        ({"prompt": "a", "hires": object()}, False),
+    ],
+)
+def test_only_plain_text_to_image_goes_to_a_replica(kwargs, ok):
+    assert _cr().replica_serves(kwargs) is ok
+
+
+# -------------------------------------------------------------------------------------------------------- the line
+
+
+class _Rig:
+    """A primary and fake replica processes whose renders block until the test releases them."""
+
+    def __init__(
+        self,
+        cr,
+        monkeypatch,
+        fail_replica = None,
+    ):
+        self.cr = cr
+        self.entered: list = []  # (where, prompt) in the order renders began
+        self.gates = {"primary": threading.Semaphore(0), "replica": threading.Semaphore(0)}
+        self.started = 0
+        self.fail_replica = fail_replica
+        rig = self
+
+        class FakeServer:
+            ordinal = 1
+
+            def __init__(self):
+                self.alive = True
+
+            def is_alive(self):
+                return self.alive
+
+            def stop(self):
+                self.alive = False
+
+        class FakeLane:
+            def __init__(self, server):
+                self.server = server
+                self._generate_lock = threading.Lock()
+                self._active_generate_cancel = None
+                self.renders = 0
+
+            def _generate_impl(self, **kw):
+                rig.entered.append(("replica", kw["prompt"]))
+                rig.gates["replica"].acquire()
+                if rig.fail_replica is not None:
+                    raise rig.fail_replica
+                self.renders += 1
+                return {"images": [kw["prompt"]], "image_card": "cuda:1"}
+
+        def start(owner, pool, lane, mmap):
+            rig.started += 1
+            server = FakeServer()
+            assert pool.publish_server(lane, server)
+            return FakeLane(server)
+
+        monkeypatch.setattr(cr._PrimaryOwner, "_start_replica", start)
+        monkeypatch.setattr(
+            cr.ImageReplicaPool,
+            "_price_lane",
+            lambda self, lane, room: cr.ReplicaPrice(lane.ordinal, True, reason = "fake"),
+        )
+
+    def primary(self, **kw):
+        self.entered.append(("primary", kw["prompt"]))
+        self.gates["primary"].acquire()
+        return {"images": [kw["prompt"]], "image_card": "cuda:0"}
+
+    def pool(self):
+        plan = self.cr.ReplicaLoadPlan(0, (1,), "auto", "test plan")
+        return self.cr.ImageReplicaPool(self.primary, object(), plan, KLEIN, 1)
+
+
+def _submit(pool, results, **kw):
+    t = threading.Thread(target = lambda: results.append(pool.run_request(kw)), daemon = True)
+    t.start()
+    return t
+
+
+def _until(cond, timeout = 5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_one_request_at_a_time_never_starts_a_replica(monkeypatch):
+    rig = _Rig(_cr(), monkeypatch)
+    pool = rig.pool()
+    out: list = []
+    for i in range(3):
+        rig.gates["primary"].release()
+        _submit(pool, out, prompt = f"p{i}").join(5)
+    assert [o["image_card"] for o in out] == ["cuda:0"] * 3 and rig.started == 0
+    assert pool.describe()["servers"] == 1
+
+
+def test_a_waiting_request_starts_a_replica_and_renders_there(monkeypatch):
+    rig = _Rig(_cr(), monkeypatch)
+    pool = rig.pool()
+    out: list = []
+    a = _submit(pool, out, prompt = "a")
+    assert _until(lambda: ("primary", "a") in rig.entered)
+    b = _submit(pool, out, prompt = "b")
+    assert _until(lambda: ("replica", "b") in rig.entered)
+    rig.gates["replica"].release()
+    b.join(5)
+    rig.gates["primary"].release()
+    a.join(5)
+    assert sorted(o["image_card"] for o in out) == ["cuda:0", "cuda:1"] and rig.started == 1
+    d = pool.describe()
+    assert d["active"] and d["servers"] == 2 and d["renders"]["cuda:1"] == 1
+
+
+def test_fifo_a_conditioned_head_keeps_its_place_and_waits_for_the_primary(monkeypatch):
+    rig = _Rig(_cr(), monkeypatch)
+    pool = rig.pool()
+    out: list = []
+    a = _submit(pool, out, prompt = "a")
+    assert _until(lambda: ("primary", "a") in rig.entered)
+    warm = _submit(pool, out, prompt = "warm")  # starts the replica and occupies it
+    assert _until(lambda: ("replica", "warm") in rig.entered)
+    rig.gates["replica"].release()
+    warm.join(5)
+    edit = _submit(pool, out, prompt = "edit", init_image = "b64")
+    time.sleep(0.2)
+    plain = _submit(pool, out, prompt = "plain")
+    time.sleep(0.3)
+    # the replica is free, but the plain request is behind the edit, which only the primary serves
+    assert ("replica", "plain") not in rig.entered and ("primary", "edit") not in rig.entered
+    rig.gates["primary"].release()
+    a.join(5)
+    assert _until(lambda: ("primary", "edit") in rig.entered)
+    assert _until(lambda: ("replica", "plain") in rig.entered)
+    rig.gates["replica"].release()
+    rig.gates["primary"].release()
+    edit.join(5)
+    plain.join(5)
+    assert len(out) == 4
+
+
+def test_a_failing_replica_is_retired_and_its_request_renders_on_the_primary(monkeypatch):
+    cr = _cr()
+    rig = _Rig(cr, monkeypatch, fail_replica = cr.ReplicaFailure("CUDA out of memory"))
+    pool = rig.pool()
+    out: list = []
+    a = _submit(pool, out, prompt = "a")
+    assert _until(lambda: ("primary", "a") in rig.entered)
+    b = _submit(pool, out, prompt = "b")
+    assert _until(lambda: ("replica", "b") in rig.entered)
+    rig.gates["replica"].release()
+    rig.gates["primary"].release()
+    a.join(5)
+    rig.gates["primary"].release()
+    b.join(5)
+    assert [o["images"][0] for o in out if o["image_card"] == "cuda:0"] == ["a", "b"]
+    d = pool.describe()
+    assert d["failovers"] == 1 and d["cards"][1]["status"] == "dead" and d["servers"] == 1
+
+
+def test_a_request_error_on_a_healthy_replica_is_not_retried(monkeypatch):
+    rig = _Rig(_cr(), monkeypatch, fail_replica = ValueError("bad size"))
+    pool = rig.pool()
+    out: list = []
+    errors: list = []
+    a = _submit(pool, out, prompt = "a")
+    assert _until(lambda: ("primary", "a") in rig.entered)
+
+    def run_b():
+        try:
+            pool.run_request({"prompt": "b"})
+        except ValueError as exc:
+            errors.append(exc)
+
+    b = threading.Thread(target = run_b, daemon = True)
+    b.start()
+    assert _until(lambda: ("replica", "b") in rig.entered)
+    rig.gates["replica"].release()
+    b.join(5)
+    rig.gates["primary"].release()
+    a.join(5)
+    assert len(errors) == 1 and pool.describe()["failovers"] == 0
+
+
+# ------------------------------------------------------------------------------------------------- the backend
+
+
+def _backend_stub(
+    plan = None,
+    measure_key = None,
+    token = 7,
+):
+    from core.inference.diffusion import DiffusionBackend
+
+    cr = _cr()
+    b = types.SimpleNamespace(
+        _card_replicas_lock = threading.Lock(),
+        _card_replica_pool = None,
+        _card_replicas_next = cr.LoadReplicas(
+            token = token, child_kwargs = dict(KLEIN), plan = plan, measure_key = measure_key
+        )
+        if (plan is not None or measure_key is not None)
+        else None,
+        _load_token = token,
+        _loading = None,
+        _state = types.SimpleNamespace(pipe = object()),
+    )
+    for name in (
+        "_live_card_replica_pool",
+        "_note_card_replica_measure",
+        "_card_replicas_status",
+        "_stop_card_replicas",
+        "card_replicas_serving",
+        "_multi_gpu_status",
+        "_plan_card_replicas",
+    ):
+        setattr(b, name, types.MethodType(getattr(DiffusionBackend, name), b))
+    return b
+
+
+def test_without_a_plan_generate_is_the_same_call():
+    from core.inference import diffusion as d
+
+    calls: list = []
+    sentinel = {"images": ["px"]}
+
+    def generate(self, **kw):
+        calls.append(kw)
+        return sentinel
+
+    wrapped = d._card_replica_dispatch(generate)
+    b = _backend_stub()
+    assert wrapped(b, prompt = "a", seed = 1) is sentinel and calls == [{"prompt": "a", "seed": 1}]
+    assert b._card_replica_pool is None and not b.card_replicas_serving()
+
+
+def test_dispatch_keeps_generates_signature():
+    import inspect
+
+    from core.inference.diffusion import DiffusionBackend
+
+    params = inspect.signature(DiffusionBackend.generate).parameters
+    assert "prompt" in params and "live_preview" in params and "hires" in params
+
+
+def test_a_planned_load_routes_through_the_line(monkeypatch):
+    from core.inference import diffusion as d
+
+    cr = _cr()
+    rig = _Rig(cr, monkeypatch)
+    plan = cr.ReplicaLoadPlan(0, (1,), "auto", "test plan")
+
+    def generate(self, **kw):
+        return rig.primary(**kw)
+
+    wrapped = d._card_replica_dispatch(generate)
+    b = _backend_stub(plan = plan)
+    out: list = []
+    rig.gates["primary"].release()
+    t = threading.Thread(target = lambda: out.append(wrapped(b, prompt = "a")), daemon = True)
+    t.start()
+    t.join(5)
+    assert out[0]["image_card"] == "cuda:0" and b._card_replica_pool is not None
+    assert b.card_replicas_serving()
+    status = b._multi_gpu_status(object())
+    assert status["replicas"]["summary"] == "test plan" and status["replicas"]["servers"] == 1
+    b._stop_card_replicas()
+    assert b._card_replica_pool is None
+
+
+def test_a_measured_load_stores_its_verdict_once(monkeypatch):
+    cr = _cr()
+    b = _backend_stub(measure_key = "k1")
+    seen: list = []
+
+    def measure(pipe, chosen_of, placed_of):
+        seen.append(pipe)
+        return cr.Verdict(True, "fits", "companion_split", 13000, 14844)
+
+    monkeypatch.setattr(cr, "measure_verdict", measure)
+    b._note_card_replica_measure()
+    b._note_card_replica_measure()
+    assert len(seen) == 1 and cr.read_verdict("k1").eligible
+    assert b._multi_gpu_status(object())["replicas"]["measured"]["eligible"]
+
+
+def test_plan_card_replicas_loads_the_primary_on_one_card_only_with_a_plan(monkeypatch):
+    from core.inference import diffusion_multigpu as mg
+    from core.inference import diffusion as d
+
+    cr = _cr()
+    monkeypatch.setattr(mg, "automatic_selection", lambda primary: _selection())
+    monkeypatch.setattr(mg, "models_kept_loaded", lambda: False)
+    monkeypatch.setattr(mg, "same_model_secondaries", lambda s, logger = None: (1,))
+    monkeypatch.setattr(
+        d, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cuda")
+    )
+    monkeypatch.setattr(cr, "_card_signature", SIG)
+    real_plan = cr.plan_for_load
+    monkeypatch.setattr(cr, "plan_for_load", lambda *a, **k: real_plan(*a, signature = SIG, **k))
+    b = _backend_stub()
+    record, ordinals = b._plan_card_replicas(dict(KLEIN), 0, mg.AUTOMATIC_ORDINALS)
+    assert ordinals == mg.AUTOMATIC_ORDINALS and record.plan is None and record.measure_key
+    cr.write_verdict(record.measure_key, cr.Verdict(True, "fits", "companion_split", 13000, 14844))
+    record, ordinals = b._plan_card_replicas(dict(KLEIN), 0, mg.AUTOMATIC_ORDINALS)
+    assert ordinals == [] and record.plan.cards == (1,)
+    monkeypatch.setenv("UNSLOTH_STUDIO_IMAGE_REPLICAS", "off")
+    assert b._plan_card_replicas(dict(KLEIN), 0, mg.AUTOMATIC_ORDINALS) == (
+        None,
+        mg.AUTOMATIC_ORDINALS,
+    )
+
+
+# ------------------------------------------------------------------------------------------- the child protocol
+
+
+class _FakeChildBackend:
+    """What the worker drives: begin_load, the load state, status, generate and its cancel event."""
+
+    def __init__(self):
+        self._loading = None
+        self._state = None
+        self._active_generate_cancel = None
+        self.loaded_with = None
+
+    def begin_load(self, **kw):
+        self.loaded_with = kw
+        self._state = object()
+
+    def status(self):
+        return {"repo_id": self.loaded_with["repo_id"], "family": "flux.3-klein"}
+
+    def generate(self, **kw):
+        cancel = threading.Event()
+        self._active_generate_cancel = cancel
+        try:
+            if kw.get("prompt") == "slow":
+                if not cancel.wait(5):
+                    raise AssertionError("never cancelled")
+                from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+                raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+            if kw.get("prompt") == "oom":
+                raise RuntimeError("CUDA out of memory")
+            if kw.get("prompt") == "bad":
+                raise ValueError("width must be a multiple of 16")
+            return {
+                "images": [f"img:{kw['prompt']}:{kw.get('seed')}"],
+                "live_preview": kw.get("live_preview"),
+            }
+        finally:
+            self._active_generate_cancel = None
+
+
+def test_replica_process_protocol_end_to_end(monkeypatch):
+    """The real worker loop and ReplicaProcess over a real authenticated local connection; only the process
+    boundary (a thread here) and the image backend are fakes."""
+    cr = _cr()
+    from core.inference import diffusion as d
+    from core.inference import diffusion_replica_worker as worker
+
+    child = _FakeChildBackend()
+    monkeypatch.setattr(d, "get_diffusion_backend", lambda: child)
+    seen_env: dict = {}
+
+    class FakePopen:
+        pid = None
+        returncode = None
+
+        def __init__(
+            self,
+            args,
+            env = None,
+            **kw,
+        ):
+            seen_env.update(env or {})
+            for k in (cr.WORKER_ADDRESS_ENV, cr.WORKER_KEY_ENV):
+                monkeypatch.setenv(k, env[k])
+            self.thread = threading.Thread(target = self._run, daemon = True)
+            self.thread.start()
+
+        def _run(self):
+            self.returncode = worker.main()
+
+        def poll(self):
+            return None if self.thread.is_alive() else (self.returncode or 0)
+
+        def wait(self, timeout = None):
+            self.thread.join(timeout)
+            return self.returncode
+
+        def terminate(self):
+            pass
+
+        kill = terminate
+
+    monkeypatch.setattr(cr.subprocess, "Popen", FakePopen)
+    server = cr.ReplicaProcess(1)
+    info = server.start(cr.child_load_kwargs({**KLEIN, "gpu_ordinal": 0}), lambda: False)
+    assert info["repo_id"] == KLEIN["repo_id"] and child.loaded_with["local_files_only"] is True
+    assert (
+        seen_env["CUDA_VISIBLE_DEVICES"] == "1"
+        and seen_env["UNSLOTH_STUDIO_IMAGE_REPLICAS"] == "off"
+    )
+    lane = cr.ReplicaLaneBackend(server, lambda: False)
+    out = lane._generate_impl(prompt = "a", seed = 5, live_preview = True)
+    assert (
+        out["images"] == ["img:a:5"]
+        and out["image_card"] == "cuda:1"
+        and out["live_preview"] is False
+    )
+    with pytest.raises(ValueError, match = "multiple of 16"):
+        lane._generate_impl(prompt = "bad")
+    with pytest.raises(cr.ReplicaFailure, match = "out of memory"):
+        lane._generate_impl(prompt = "oom")
+    # a cancel reaches the child's render
+    from core.inference.generation_ticket import GenerationTicket, generation_ticket
+
+    ticket = GenerationTicket()
+    errors: list = []
+
+    def slow():
+        with generation_ticket(ticket):
+            try:
+                lane._generate_impl(prompt = "slow")
+            except RuntimeError as exc:
+                errors.append(exc)
+
+    t = threading.Thread(target = slow, daemon = True)
+    t.start()
+    assert _until(lambda: child._active_generate_cancel is not None)
+    ticket.stop()
+    t.join(5)
+    from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+
+    assert (
+        errors
+        and DIFFUSION_CANCELLED_MSG in str(errors[0])
+        and not isinstance(errors[0], cr.ReplicaFailure)
+    )
+    assert lane._generate_impl(prompt = "after", seed = 2)["images"] == ["img:after:2"]
+    server.stop()
+    assert not server.is_alive()
