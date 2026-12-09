@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The FLA autotuner fast path latches its config once; another thread can read it mid latch.
-
-CPU only: a stand-in `fla.ops.utils.cache` module carries a minimal CachedAutotuner, since the
-patch only replaces `CachedAutotuner.run`. The interleaving is forced deterministically: when the
-config attribute is stored, a second launch runs before the latching call continues, which is
-what a thread switch at that point does.
-"""
+"""CPU only: a launch on another thread between the fast path's two latch stores, forced on a stand-in fla module."""
 
 import sys
 import types
@@ -41,7 +35,7 @@ def fake_fla(monkeypatch):
             self.cache = {}
             self.fn = _Fn()
 
-        def run(self, *args, **kwargs):  # the original path; not reached with one config
+        def run(self, *args, **kwargs):
             raise AssertionError("single-config launches must take the fast path")
 
     mod = types.ModuleType("fla.ops.utils.cache")
@@ -65,7 +59,7 @@ def test_launch_racing_the_latch_sees_a_complete_config(fake_fla):
             if name == "_unsloth_fixed_config" and not getattr(self, "_raced", False):
                 object.__setattr__(self, "_raced", True)
                 try:
-                    self.run("x", 8)  # the other thread's launch, between the two stores
+                    self.run("x", 8)
                 except Exception as exc:
                     racing_errors.append(exc)
 

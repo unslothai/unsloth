@@ -6775,8 +6775,7 @@ def patch_fla_autotuner_fast_path():
                 return original_run(self, *args, **kwargs)
             if cfg.pre_hook is not None:
                 return original_run(self, *args, **kwargs)
-            # kwargs first: another thread that sees the config set must also see its kwargs.
-            # Cold lookups go through original_run, which unsloth_zoo serializes across threads.
+            # kwargs first: a thread that sees the config set must also see its kwargs.
             self._unsloth_fixed_kwargs = cfg.all_kwargs()
             self._unsloth_fixed_config = cfg
         self.best_config = cfg
