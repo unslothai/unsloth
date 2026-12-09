@@ -13927,8 +13927,8 @@ def raise_if_expert_lora_shortfall(model, error):
         return
     # Same exception type, so callers that catch out-of-memory errors still do.
     raise torch.OutOfMemoryError(
-        "Unsloth: get_peft_model ran out of memory on the GPU creating the adapters. offload_layers = 'auto' already "
-        f"planned this load for adapters on the attention / dense linears only: {note} Pass target_modules = "
+        "Unsloth: get_peft_model ran out of memory on the GPU creating the adapters. offload_layers = 'auto' "
+        f"warned at load: {note} Pass target_modules = "
         '["q_proj", "k_proj", "v_proj", "o_proj"] (or other non-expert linears), lower the rank, or use a GPU with '
         "more memory."
     ) from error
