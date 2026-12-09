@@ -44,8 +44,11 @@ export function ConfigActions() {
   const applyYamlConfig = (content: string, filename: string) => {
     try {
       const config = parseYamlConfig(content);
-      const { trainingObjective, ...rl } = parseYamlRlSettings(content);
       const store = useTrainingConfigStore.getState();
+      const { trainingObjective, ...rl } = parseYamlRlSettings(
+        content,
+        store.contextLength,
+      );
       // MLX has no RL trainer: an RL file loads its other settings for SFT.
       const isMac = usePlatformStore.getState().deviceType === "mac";
       // Objective first: it swaps in the RL learning rate, which the file's own value then overrides.
