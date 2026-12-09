@@ -137,20 +137,6 @@ def test_newest_first_re_sorts_a_last_modified_window_by_creation(hub, monkeypat
         ],
         3: [
             {
-                "id": "unsloth/A-GGUF",
-                "created_at": "2024-03-01T00:00:00Z",
-                "last_modified": "2026-12-05T00:00:00Z",
-            }
-        ],
-        4: [
-            {
-                "id": "unsloth/B-GGUF",
-                "created_at": "2024-02-01T00:00:00Z",
-                "last_modified": "2026-12-04T00:00:00Z",
-            }
-        ],
-        6: [
-            {
                 "id": "unsloth/Tail-GGUF",
                 "created_at": "2024-01-01T00:00:00Z",
                 "last_modified": "2024-01-01T00:00:00Z",
@@ -160,8 +146,8 @@ def test_newest_first_re_sorts_a_last_modified_window_by_creation(hub, monkeypat
     calls = []
 
     async def search(kind, query, author, sort, page):
-        calls.append((sort, page))
-        return pages.get(page, []), 50 * 6
+        calls.append((query, sort, page))
+        return pages.get(page, []), 50 * 3
 
     monkeypatch.setattr(upstream, "search", search)
     response = hub.get("/api/models", params = {"author": "unsloth", "sort": "createdAt"})
@@ -169,16 +155,19 @@ def test_newest_first_re_sorts_a_last_modified_window_by_creation(hub, monkeypat
         "unsloth/New-GGUF",
         "unsloth/Mid-GGUF",
         "unsloth/Old-GGUF",
-        "unsloth/A-GGUF",
-        "unsloth/B-GGUF",
     ]
-    assert calls == [("last_modified", page) for page in (1, 2, 3, 4)]
-    assert "p=5" in response.headers["link"]
+    assert sorted(calls) == [("", "last_modified", 1), ("", "last_modified", 2)]
+    assert "p=3" in response.headers["link"]
     calls.clear()
     assert [
-        e["id"] for e in hub.get("/api/models", params = {"sort": "createdAt", "p": "6"}).json()
+        e["id"] for e in hub.get("/api/models", params = {"sort": "createdAt", "p": "3"}).json()
     ] == ["unsloth/Tail-GGUF"]
-    assert calls == [("last_modified", 6)]
+    assert calls == [("", "last_modified", 3)]
+    # A typed search is one last_modified page, in ModelScope's order.
+    calls.clear()
+    typed = hub.get("/api/models", params = {"search": "gguf", "sort": "createdAt"}).json()
+    assert [e["id"] for e in typed] == ["unsloth/Old-GGUF", "unsloth/Mid-GGUF"]
+    assert calls == [("gguf", "last_modified", 1)]
 
 
 def test_info_names_the_commit_and_files(hub):
