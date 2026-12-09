@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""ROCm gfx12: LoRA weight-gradient GEMMs contract over tokens with a K-aligned main GEMM plus a zero-padded
-64-deep tail (#22051), so no GEMM there has a token count that is not a multiple of 64 as its inner dimension.
-
-Runs on CPU with the padding forced (UNSLOTH_ROCM_GEMM_KTAIL_PAD=1 semantics via the module flags): the
-padded gradients match the unpadded ones and an fp64 autograd oracle in fp32, and no GEMM in the LoRA_W,
-LoRA_QKV, LoRA_MLP or shared backward keeps the raw token count as K. The gfx12 gate reads gcnArchName."""
+"""ROCm gfx12 K-tail padding (#22051): checks run on CPU with the padding forced on."""
 
 import types
 
@@ -18,7 +13,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from unsloth.kernels import fast_lora
 from unsloth.kernels.fast_lora import LoRA_MLP, LoRA_QKV, LoRA_W
 
-# Not a multiple of 64, so the unpadded backward contracts over exactly this many rows.
+# Not a multiple of 64, so the unpadded backward contracts over the raw token count.
 BSZ, SEQ = 2, 77
 TOKENS = BSZ * SEQ
 D, H, R = 48, 80, 8
@@ -47,7 +42,6 @@ class _InnerDims(TorchDispatchMode):
 @pytest.fixture
 def ktail(monkeypatch):
     def set_mode(force):
-        # raising = False: on a tree without the padding the tests fail on behaviour, not on a missing flag.
         monkeypatch.setattr(fast_lora, "_KTAIL_FORCE", force, raising = False)
         monkeypatch.setattr(fast_lora, "_KTAIL_OFF", not force, raising = False)
 
@@ -93,7 +87,6 @@ def _run(
     dropout_p = None,
     record = False,
 ):
-    """(gradients of X and every A, B; GEMM inner dims seen in backward) for one fused LoRA call."""
     shapes = {
         "w": [(H, D)],
         "qkv": [(D, D), (D // 2, D), (D // 2, D)],
@@ -104,7 +97,7 @@ def _run(
     As = [m[1].clone().requires_grad_(True) for m in mats]
     Bs = [m[2].clone().requires_grad_(True) for m in mats]
     scales = [0.5, 0.25, 0.75][: len(mats)]
-    torch.manual_seed(3)  # same dropout mask in every run
+    torch.manual_seed(3)
     if kind == "w":
         args = (X, mats[0][0], None, As[0], Bs[0], scales[0]) + ((dropout_p,) if dropout_p else ())
         outs = (LoRA_W.apply(*args),)
@@ -133,7 +126,6 @@ def _run(
 
 
 def _oracle(kind):
-    """fp64 autograd of the plain (unfused) LoRA math on the same inputs."""
     shapes = {
         "w": [(H, D)],
         "qkv": [(D, D), (D // 2, D), (D // 2, D)],
@@ -169,7 +161,7 @@ def test_tokens_addmm_matches_addmm(ktail, K, dtype):
     g = torch.Generator().manual_seed(K)
     a = torch.randn(K, 24, generator = g).to(dtype).t()  # transposed view, as X.t() in the backward
     b = torch.randn(K, 8, generator = g).to(dtype)
-    out = torch.full((24, 8), float("nan"), dtype = dtype)  # old contents must be ignored (beta = 0)
+    out = torch.full((24, 8), float("nan"), dtype = dtype)
     fast_lora._tokens_addmm_(out, a, b, 0.75)
     want = 0.75 * (a.double() @ b.double())
     tol = 1e-12 if dtype == torch.float64 else 1e-5
@@ -181,7 +173,6 @@ def test_tokens_addmm_matches_addmm(ktail, K, dtype):
 def test_no_token_count_gemm_when_padded(ktail, kind, dropout_p):
     ktail(False)
     _, plain = _run(kind, torch.float32, dropout_p, record = True)
-    # Non-vacuous: unpadded, the weight gradients contract over the raw token count.
     assert TOKENS in plain, plain
     ktail(True)
     _, padded = _run(kind, torch.float32, dropout_p, record = True)
@@ -269,7 +260,6 @@ def test_gate_off_on_cuda_and_cpu(monkeypatch):
 
 
 def test_gate_resolved_at_import():
-    # A backward traced inside the LoRA autograd Functions only reads it: no lazy fill, no graph break.
     assert isinstance(fast_lora._KTAIL_DEVICES, frozenset)
 
 

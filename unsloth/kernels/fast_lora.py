@@ -422,11 +422,7 @@ def _t(x):
     return None if x is None else x.t()
 
 
-# ROCm gfx12 (RDNA4: R9700, RX 9070 / 9060): a bf16 GEMM whose inner dimension is not a multiple of the GEMM
-# library's 64-deep K tile can read past its operands at the K tail. The LoRA weight gradients contract over
-# tokens (any count) with a rank-r operand, the shape that hits it: garbage or inf LoRA gradients, then a GPU
-# page fault a few steps later (#22051). There those GEMMs run as a zero-padded 64-deep tail plus a 64-aligned
-# main GEMM, which never takes the tail path. UNSLOTH_ROCM_GEMM_KTAIL_PAD=0 turns it off, =1 forces it anywhere.
+# gfx12 bf16 GEMMs can read past operands when the inner dim is not a multiple of 64 (#22051); see _tokens_addmm_.
 _KTAIL = 64
 _KTAIL_MODE = os.environ.get("UNSLOTH_ROCM_GEMM_KTAIL_PAD", "auto").strip().lower()
 _KTAIL_FORCE = _KTAIL_MODE in ("1", "true", "yes", "on")
@@ -434,8 +430,7 @@ _KTAIL_OFF = _KTAIL_MODE in ("0", "false", "no", "off")
 
 
 def _ktail_device_indices():
-    """Visible ROCm gfx12 device indices. Read once at import: the backward runs inside traced autograd
-    Functions, where filling a module global lazily is a graph break on every LoRA block."""
+    """Visible ROCm gfx12 device indices, read once at import: a lazy fill in the traced backward is a graph break."""
     if _KTAIL_OFF or torch.version.hip is None:
         return frozenset()
     try:
@@ -443,7 +438,6 @@ def _ktail_device_indices():
     except Exception:
         return frozenset()
     indices = set()
-    # Per device: one unreadable card must not drop the gfx12 card beside it.
     for index in range(count):
         try:
             arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", ""))
@@ -466,8 +460,7 @@ def _ktail_pad(x):
 
 
 def _tokens_addmm_(out, a, b, alpha):
-    """out = alpha * a @ b for a [m, K], b [K, n] contracting over K = tokens (out's old contents ignored)."""
-    # Device first: elsewhere a traced backward must not guard on the token count.
+    # Device first: off-ROCm, a traced backward must not guard on the token count.
     if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
         return out.addmm_(a, b, alpha = alpha, beta = 0)
     K = a.shape[1]
@@ -476,7 +469,7 @@ def _tokens_addmm_(out, a, b, alpha):
     tail_a[:, : K - K0] = a[:, K0:]
     tail_b = b.new_zeros((_KTAIL, b.shape[1]))
     tail_b[: K - K0] = b[K0:]
-    # Tail first: the main GEMM accumulates onto the small tail partial, so the result is rounded about once.
+    # Tail first: beta = 0 initializes out, which the main GEMM (if any) accumulates onto.
     out.addmm_(tail_a, tail_b, alpha = alpha, beta = 0)
     if K0:
         out.addmm_(a[:, :K0], b[:K0], alpha = alpha, beta = 1)
