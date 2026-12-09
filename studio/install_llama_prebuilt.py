@@ -3058,19 +3058,35 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
         # WSL2 ROCDXG: rocminfo needs HSA_ENABLE_DXG_DETECTION=1 and may live only in /opt/rocm/bin.
         _dxg_probe_env = {**os.environ}
         _dxg_probe_env.setdefault("HSA_ENABLE_DXG_DETECTION", "1")
+
+        def _resolve_rocm_exe(name: str) -> str | None:
+            """PATH, then HIP_PATH / ROCM_PATH / /opt/rocm bin (user-local ROCm is off PATH)."""
+            _found = shutil.which(name)
+            if _found:
+                return _found
+            for _root in (os.environ.get("HIP_PATH"), os.environ.get("ROCM_PATH"), "/opt/rocm"):
+                _cand = os.path.join(_root, "bin", name) if _root else None
+                if _cand and os.access(_cand, os.X_OK):
+                    return _cand
+            return None
+
+        _rocm_seen = False
         for _cmd, _check in (
             # gfx000 is the CPU agent; generic ISA lines like "gfx11-generic" are not real GPUs.
             (
                 ["rocminfo"],
                 lambda out: bool(re.search(r"gfx[1-9][0-9a-z]{2,3}", out.lower())),
             ),
+            # `amd-smi list` names no arch; `static --asic` has TARGET_GRAPHICS_VERSION.
             (["amd-smi", "list"], _amd_smi_has_gpu),
+            (
+                ["amd-smi", "static", "--asic"],
+                lambda out: bool(
+                    re.search(r"(?im)^\s*TARGET_GRAPHICS_VERSION:\s*gfx[1-9][0-9a-z]{2,3}", out)
+                ),
+            ),
         ):
-            _exe = shutil.which(_cmd[0])
-            if not _exe and _cmd[0] == "rocminfo":
-                _opt_rocminfo = "/opt/rocm/bin/rocminfo"
-                if os.access(_opt_rocminfo, os.X_OK):
-                    _exe = _opt_rocminfo
+            _exe = _resolve_rocm_exe(_cmd[0])
             if not _exe:
                 continue
             try:
@@ -3081,14 +3097,48 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
                 )
             except Exception:
                 continue
-            if _result.returncode == 0 and _result.stdout.strip():
-                if _check(_result.stdout):
-                    has_rocm = True
-                    rocm_gfx_targets = _list_rocm_gfx_targets(_result.stdout)
-                    rocm_gfx_target = _pick_rocm_gfx_target(
-                        _result.stdout, rocr_filtered = _cmd[0] == "rocminfo"
+            if _result.returncode != 0 or not _result.stdout.strip():
+                continue
+            if not _check(_result.stdout):
+                continue
+            _rocm_seen = True
+            _targets = _list_rocm_gfx_targets(_result.stdout)
+            if not _targets:
+                continue
+            _target = _pick_rocm_gfx_target(_result.stdout, rocr_filtered = _cmd[0] == "rocminfo")
+            # amd-smi ignores ROCr/HIP masks and has its own order: keep its arch only when the
+            # pick cannot depend on that order and no mask hides every GPU. HIP reads
+            # CUDA_VISIBLE_DEVICES only when HIP_VISIBLE_DEVICES is unset. It also reports the
+            # physical arch, not the ISA an HSA_OVERRIDE_GFX_VERSION[_N] makes the runtime use.
+            if _cmd[0] == "amd-smi":
+                _hip_var = (
+                    "HIP_VISIBLE_DEVICES"
+                    if "HIP_VISIBLE_DEVICES" in os.environ
+                    else "CUDA_VISIBLE_DEVICES"
+                )
+                _masks = [
+                    os.environ[_v].strip()
+                    for _v in ("ROCR_VISIBLE_DEVICES", _hip_var)
+                    if _v in os.environ
+                ]
+                _discrete = {_t for _t in _targets if _t not in SHADOWING_INTEGRATED_GFX}
+                _order_free = len(set(_targets)) == 1 or (
+                    not _masks and len(_discrete) == 1 and _discrete != {"gfx906"}
+                )
+                if (
+                    not _order_free
+                    or any(_m in ("", "-1") for _m in _masks)
+                    or any(
+                        _k.startswith("HSA_OVERRIDE_GFX_VERSION") and _v.strip()
+                        for _k, _v in os.environ.items()
                     )
-                    break
+                ):
+                    _target = None
+            rocm_gfx_targets = _targets
+            rocm_gfx_target = _target
+            break
+        # Present without an arch stays ROCm (source build), as before.
+        has_rocm = _rocm_seen
     elif is_windows and (probe_rocm_with_nvidia or not has_usable_nvidia):
         # The HIP SDK sets HIP_PATH / ROCM_PATH but may not add its bin dir to PATH.
         def _resolve_exe(name: str) -> str | None:

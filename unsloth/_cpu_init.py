@@ -8,6 +8,7 @@
 import contextlib
 import functools
 import os
+import sys
 import threading
 import types
 import torch
@@ -180,7 +181,7 @@ def _gguf_packed_module():
     return _import_without_triton("models.gguf_packed")
 
 
-def _cpu_gguf_packed_load(kwargs):
+def _cpu_gguf_packed_load(kwargs, model_name = None):
     if not kwargs.get("gguf_packed"):
         kwargs.pop("gguf_packed", None)
         return None
@@ -191,6 +192,8 @@ def _cpu_gguf_packed_load(kwargs):
         load_in_fp8 = kwargs.get("load_in_fp8", False),
         qat_scheme = kwargs.get("qat_scheme"),
         token = kwargs.get("token"),
+        model_name = model_name,
+        revision = kwargs.get("revision"),
     )
     kwargs.pop("gguf_packed", None)
     # The GGUF's own blocks are the quantization: bitsandbytes 4-bit has nothing to add.
@@ -254,6 +257,12 @@ def _attach_cpu_lora_gguf(model):
     return model
 
 
+def _raise_if_transformers_too_old(error, handling = None):
+    # As the GPU loaders: name the transformers release a model type needs.
+    minimum = _load_by_file("_cpu_transformers_minimum", "models", "_transformers_minimum.py")
+    minimum.raise_if_transformers_too_old_in_chain(error, handling)
+
+
 class FastLanguageModel(FastCPUModel):
     @staticmethod
     def from_pretrained(
@@ -261,28 +270,12 @@ class FastLanguageModel(FastCPUModel):
         unsloth_tiled_mlp = False,
         **kwargs,
     ):
-        if not kwargs.get("gguf_file"):
-            try:
-                return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
-            except Exception:
-                from ._gguf_load import recorded_gguf_retry_kwargs
-                recorded = recorded_gguf_retry_kwargs(
-                    kwargs.get("model_name", args[0] if args else None), kwargs
-                )
-                if recorded is None:
-                    raise
-            return FastLanguageModel.from_pretrained(
-                *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **recorded
-            )
-        if kwargs.get("gguf_packed"):
-            return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+        handling = sys.exc_info()[1]  # a caller's in-flight error is not this load's
         try:
-            return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+            return _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         except Exception as error:
-            packed = _gguf_packed_module().gguf_packed_retry_kwargs(error, kwargs)
-            if packed is None:
-                raise
-        return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **packed)
+            _raise_if_transformers_too_old(error, handling)
+            raise
 
     @staticmethod
     @functools.wraps(FastCPUModel.get_peft_model)
@@ -293,6 +286,41 @@ class FastLanguageModel(FastCPUModel):
         if fast["pissa"]:
             lora_init.record_fast_pissa(model)
         return _attach_cpu_lora_gguf(model)
+
+
+def _cpu_load(
+    *args,
+    unsloth_tiled_mlp = False,
+    **kwargs,
+):
+    handling = sys.exc_info()[1]
+    if not kwargs.get("gguf_file"):
+        try:
+            return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+        except Exception as error:
+            _raise_if_transformers_too_old(error, handling)  # the recorded GGUF retry could hide it
+            from ._gguf_load import recorded_gguf_retry_kwargs
+
+            recorded = recorded_gguf_retry_kwargs(
+                kwargs.get("model_name", args[0] if args else None), kwargs
+            )
+            if recorded is None:
+                raise
+        return FastLanguageModel.from_pretrained(
+            *args, unsloth_tiled_mlp = unsloth_tiled_mlp, **recorded
+        )
+    if kwargs.get("gguf_packed"):
+        return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+    try:
+        return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
+    except Exception as error:
+        _raise_if_transformers_too_old(
+            error, handling
+        )  # before the packed retry: it cannot help either
+        packed = _gguf_packed_module().gguf_packed_retry_kwargs(error, kwargs, handling)
+        if packed is None:
+            raise
+    return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **packed)
 
 
 def _cpu_from_pretrained(
@@ -306,7 +334,7 @@ def _cpu_from_pretrained(
     from ._gguf_load import require_gguf_package
 
     require_gguf_package(kwargs.get("gguf_file"))
-    packed_load = _cpu_gguf_packed_load(kwargs)
+    packed_load = _cpu_gguf_packed_load(kwargs, kwargs.get("model_name", args[0] if args else None))
     where = {
         k: kwargs.get(k)
         for k in ("revision", "token", "cache_dir", "local_files_only", "subfolder")

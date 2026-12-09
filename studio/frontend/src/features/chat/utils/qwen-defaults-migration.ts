@@ -7,6 +7,7 @@ import { isExternalModelId } from "../external-providers";
 import { normalizeModelIdentity } from "../../hub/lib/model-identity";
 import {
   isOllamaManifestRef,
+  isPresenceBumpQwen,
   resolveQwenThinkingParams,
 } from "./qwen-sampling-table";
 
@@ -35,15 +36,13 @@ const LEGACY_OPTIONAL_GLOBAL_QWEN_DEFAULTS = {
   repetitionPenalty: 1.0,
 } as const;
 
-/** Reads the shared resolver table; null when it gives no presencePenalty. */
 function currentQwenDefaults(
   modelId: string,
   thinkingOn: boolean,
 ): PersistedInferenceParams | null {
+  if (!isPresenceBumpQwen(modelId)) return null;
   const resolved = resolveQwenThinkingParams(modelId, thinkingOn);
-  if (resolved === null || resolved.presencePenalty === undefined) {
-    return null;
-  }
+  if (!resolved || resolved.presencePenalty === undefined) return null;
   return {
     temperature: resolved.temperature,
     topP: resolved.topP,
@@ -53,11 +52,7 @@ function currentQwenDefaults(
   };
 }
 
-export function isPresenceBumpQwen(modelId: string): boolean {
-  return (
-    resolveQwenThinkingParams(modelId, true)?.presencePenalty !== undefined
-  );
-}
+export { isPresenceBumpQwen };
 
 function isLegacyQwenDefaultSnapshot(
   params: PersistedInferenceParams,
@@ -167,7 +162,6 @@ function migrateStoredModelDefaults(
   return { migratedModelIds, migratedByModel, patchByModel };
 }
 
-/** Upgrade the old generic-Qwen snapshot only on an exact match of every sampling field. */
 export function migrateLegacyQwenDefaults(
   settings: PersistedChatSettings,
   activeCheckpoint: string,

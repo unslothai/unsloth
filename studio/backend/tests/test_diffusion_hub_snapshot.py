@@ -72,12 +72,15 @@ def test_no_record_no_shortcut_then_a_validated_load_enables_it(env):
     assert api.calls == 2
 
 
-def test_a_moved_ref_offline_or_unreachable_revalidates(env, monkeypatch):
+def test_a_moved_ref_or_offline_revalidates_and_an_unreachable_hub_reads_the_cache(
+    env, monkeypatch
+):
     hs.note_validated(REPO, COMP, cache_dir = env.cache, api = _Api(C1))
     assert hs.current_snapshot(REPO, COMP, cache_dir = env.cache, api = _Api(C2)) is None
+    # No answer (no connection, 429, timeout): the validated, fully cached commit is the answer.
     assert (
         hs.current_snapshot(REPO, COMP, cache_dir = env.cache, api = _Api(ConnectionError("down")))
-        is None
+        == C1
     )
     from core.inference import hub_reachability as reach
 

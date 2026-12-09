@@ -19,7 +19,7 @@ const NON_MODAL = [
   ["components/app-sidebar.tsx", 't("shell.accountMenu"'],
   ["features/chat/chat-page.tsx", 'aria-label="Project options"'],
   ["features/chat/chat-page.tsx", 'aria-label="Chat options"'],
-  ["features/chat/shared-composer.tsx", "thinkEffortAriaLabel({"],
+  ["features/chat/compare-pane-thinking.tsx", "aria-label={`Thinking: ${label}`}"],
 ] as const;
 
 const MENU_ROOTS = new Set(["NonModalDropdownMenu", "DropdownMenu"]);
