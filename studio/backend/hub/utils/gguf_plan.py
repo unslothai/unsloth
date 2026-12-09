@@ -287,7 +287,8 @@ def preferred_dflash_sibling(
     model_names: Sequence[Optional[str]] = (),
 ) -> Optional[object]:
     """The DFlash sidecar to fetch alongside ``weight_name``. Root, or MTP/ for a Qwen4 target (``weight_name`` / ``model_names``), like detect_dflash_file: a nested ``quants/dflash-*.gguf`` is an ordinary weight, and a listing cannot read a header, so matching the basename would plan a whole weight nothing could reject in time. Root first, then dflash_repo_preference_key, as the download, snapshot reuse and offline cache are, so the manifest promises the file the loader launches."""
-    from utils.gguf_names import is_dflash_sidecar_path, is_qwen4_dflash_target
+    from utils.gguf_names import is_dflash_sidecar_path
+    from utils.models.drafters.common import is_qwen4_dflash_target
 
     qwen4 = is_qwen4_dflash_target(*model_names, weight_name)
     candidates = [
@@ -331,7 +332,8 @@ def dflash_plan_files(
     model_names: Sequence[Optional[str]] = (),
 ) -> tuple[ExpectedFile, ...]:
     """Whole DFlash shard family; bounded by max_bytes, and an unknown size stays out. MTP/ copies only for a Qwen4 target."""
-    from utils.gguf_names import is_dflash_sidecar_path, is_qwen4_dflash_target
+    from utils.gguf_names import is_dflash_sidecar_path
+    from utils.models.drafters.common import is_qwen4_dflash_target
     from utils.models.drafters import split_listing_is_complete
 
     qwen4 = is_qwen4_dflash_target(*model_names, weight_name)

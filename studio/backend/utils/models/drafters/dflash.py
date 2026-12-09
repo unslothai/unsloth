@@ -8,9 +8,10 @@ import os
 from pathlib import Path
 from typing import Callable, Optional
 
-from utils.gguf_names import DFLASH_SIDECAR_DIR, is_qwen4_dflash_target
+from utils.gguf_names import DFLASH_SIDECAR_DIR
 from utils.models.gguf_metadata import read_gguf_architecture
 from utils.models.drafters.common import (
+    is_qwen4_dflash_target,
     _drafter_launch_path,
     _drafter_matches_weight,
     _drafter_names_other_weight,

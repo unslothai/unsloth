@@ -76,15 +76,6 @@ def drafter_path_kind(path: str) -> Optional[str]:
 DFLASH_SIDECAR_DIR = "mtp"
 
 
-def is_qwen4_dflash_target(*names: Optional[str]) -> bool:
-    """Whether the MTP/ DFlash lookup applies: the target's repo id / file name is Qwen4 by _is_qwen4_family (Flash-Next shares qwen4exp, so never by architecture). Off on any doubt."""
-    try:
-        from core.inference.llama_cpp import _is_qwen4_family
-    except Exception:
-        return False
-    return _is_qwen4_family(names)
-
-
 def dflash_sidecar_depth(path: str, *, qwen4: bool = False) -> Optional[int]:
     """0 for a root dflash- GGUF, 1 for one directly under MTP/ when the target is Qwen4, None otherwise: a dflash- file in any other folder (or under MTP/ of another model) is a weight."""
     parts = [segment for segment in path.replace("\\", "/").split("/") if segment]
