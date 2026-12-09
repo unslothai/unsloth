@@ -98,11 +98,11 @@ function pickerLoad(model: string): void {
   store.setCheckpoint(model, "Q4_K_M");
 }
 
-function compareLoad(model: string, gguf = true): void {
+function compareLoad(model: string, gguf = true, variant = "Q4_K_M", loaded: object = response(model, gguf)): void {
   commitPaneLoad(
     useChatRuntimeStore,
-    response(model, gguf),
-    { id: model, ggufVariant: gguf ? "Q4_K_M" : null },
+    loaded,
+    { id: model, ggufVariant: gguf ? variant : null },
     gguf,
     gguf ? 0 : REQUESTED_CONTEXT,
     loadedContextFields,
@@ -154,6 +154,7 @@ test("a compare pane model runs with its own recommended sampling", async () => 
 
   compareLoad(GEMMA);
   assert.deepEqual(sampling(), { temperature: 1, topP: 0.95, topK: 64 });
+  assert.equal(useChatRuntimeStore.getState().activeGgufVariant, "Q4_K_M");
 
   compareLoad(QWEN);
   assert.deepEqual(sampling(), { temperature: 0.6, topP: 0.95, topK: 20 });
@@ -231,6 +232,19 @@ test("a compare pane Qwen model gets the sampling for the active thinking mode",
   useCompareReasoningStore.setState({ byPane: {} });
 });
 
+test("a compare pane keeps the requested quant and samples for the loaded Qwen4 quant", () => {
+  const model = "unsloth/Qwen4-35B-A3B-GGUF";
+  useChatRuntimeStore.setState({ reasoningEnabled: true });
+  for (const [requested, loaded] of [["UD-Q4_K_XL", "UD-IQ1_S"], ["UD-IQ1_S", undefined]] as const) {
+    compareLoad(model, true, requested, {
+      ...response(model), supports_reasoning: true, gguf_variant: loaded,
+      inference: { temperature: 1, min_p: 0.01, presence_penalty: 1.5 },
+    });
+    const { activeGgufVariant, params } = useChatRuntimeStore.getState();
+    assert.deepEqual([activeGgufVariant, params.minP, params.presencePenalty], [requested, 0.01, 1.5]);
+  }
+});
+
 test("an NPU load keeps its sized window when Lemonade reports no model limit", () => {
   const fields = loadedContextFields({
     is_npu: true,
@@ -276,6 +290,8 @@ test("a compare pane's request runs Qwen's sampling for its own thinking mode", 
     }),
     { temperature: 0.7, topP: 0.8, topK: 20 },
   );
+  const q4 = (on: boolean) => withComparePaneQwenSampling({ ...base, params: { checkpoint: "unsloth/Qwen4-35B-A3B-GGUF" }, activeGgufVariant: "UD-IQ1_S", reasoningEnabled: on } as typeof base, "model1").params;
+  for (const on of [true, false]) assert.deepEqual([q4(on).minP, q4(on).presencePenalty], [0.01, 1.5]);
 });
 
 test("a pane set to Off loads Qwen with non-thinking sampling after an always-thinking model", () => {
