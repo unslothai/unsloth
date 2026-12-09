@@ -162,6 +162,10 @@ def _tag_router_logits(inner, module, args, output):
         return None  # a Python row count read in the trace would specialize on every split
     rows = getattr(_PACKED_ROWS, "value", None)
     logits = getattr(output, "router_logits", None)
+    if logits is None and isinstance(output, tuple) and output and isinstance(output[-1], tuple):
+        logits = output[
+            -1
+        ]  # return_dict=False decoders (GraniteMoeHybrid on 4.x): router logits come last
     # Only the model that recorded the row: a reference model run inside its forward keeps its own tokens.
     if (
         rows is None
@@ -220,6 +224,19 @@ def _record_packed_rows(inner, module, args, kwargs):
     return None
 
 
+def packed_real_prefix(gate_logits):
+    """Router logits cut to the real-token prefix when they come from the decoder that ran on a packed row
+    with a tail, else unchanged. Another model's logits (a reference model in the same step) carry no tag."""
+    if not isinstance(gate_logits, (tuple, list)) or not gate_logits:
+        return gate_logits
+    rows = getattr(gate_logits[0], _TAG, None)
+    if rows is None or not all(
+        torch.is_tensor(g) and g.dim() == 2 and g.shape[0] == rows[1] for g in gate_logits
+    ):
+        return gate_logits
+    return tuple(g[: rows[0]] for g in gate_logits)
+
+
 def _packed_mask_load_balancing_loss(original):
     @functools.wraps(original)
     def load_balancing_loss_func(
@@ -228,22 +245,10 @@ def _packed_mask_load_balancing_loss(original):
         top_k = 2,
         attention_mask = None,
     ):
-        # Bound to the router logits of the decoder that ran on the packed row: another model's logits
-        # reaching this shared function (a reference model in the same step) carry no tag.
-        first = gate_logits[0] if isinstance(gate_logits, tuple) and gate_logits else None
-        rows = getattr(first, _TAG, None)
-        if (
-            attention_mask is None
-            and rows is not None
-            and isinstance(gate_logits, tuple)
-            and gate_logits
-            and all(
-                torch.is_tensor(g) and g.dim() == 2 and g.shape[0] == rows[1] for g in gate_logits
-            )
-        ):
-            # The real-token prefix, as an unpacked batch counts it; slicing (not a mask) keeps transformers
-            # < 5.16's unmasked float32 reduction (its masked one divides by a float16-overflowing count).
-            gate_logits = tuple(g[: rows[0]] for g in gate_logits)
+        if attention_mask is None:
+            # Slicing (not a mask) keeps transformers < 5.16's unmasked float32 reduction (its masked one
+            # divides by a float16-overflowing count).
+            gate_logits = packed_real_prefix(gate_logits)
         return original(gate_logits, num_experts, top_k, attention_mask)
 
     load_balancing_loss_func._unsloth_packed_mask_original = original

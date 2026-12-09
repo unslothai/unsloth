@@ -741,3 +741,36 @@ def test_compiled_model_does_not_specialize_on_real_token_count(restore_globals)
             torch._dynamo.config.error_on_recompile = i >= 1
     finally:
         torch._dynamo.config.error_on_recompile = False
+
+
+def test_moe_load_logger_counts_what_the_loss_counted(restore_globals):
+    from unsloth.utils.moe_load import MoERoutingLoad
+
+    model = _model().train()
+    assert _install(model)
+    counter = MoERoutingLoad(model)
+    assert counter.attach()
+    counter.start()
+    out = model(**_packed(_TAIL), output_router_logits = True)
+    counter.stop()
+    counter.detach()
+    assert counter.tokens.tolist() == [sum(_LENS)] * len(counter)
+    base = _forward_globals(model)["load_balancing_loss_func"]._unsloth_packed_mask_original
+    rows = tuple(r[: sum(_LENS)] for r in out.router_logits)
+    assert counter.stats()["moe_aux_loss"] == pytest.approx(
+        float(base(rows, _E, _K, None)), rel = 1e-5
+    )
+
+
+def test_tuple_return_decoder_logits_are_tagged(restore_globals):
+    """return_dict=False decoders (GraniteMoeHybrid on transformers 4.x) return the router logits last."""
+    inner = object()
+    logits = tuple(torch.zeros(32, _E) for _ in range(2))
+    moe_router_aux._PACKED_ROWS.value = (21, 32)
+    moe_router_aux._PACKED_ROWS.owner = inner
+    try:
+        moe_router_aux._tag_router_logits(inner, None, (), (torch.zeros(1, 32, 4), logits))
+    finally:
+        moe_router_aux._PACKED_ROWS.value = None
+        moe_router_aux._PACKED_ROWS.owner = None
+    assert [g.shape[0] for g in moe_router_aux.packed_real_prefix(logits)] == [21, 21]
