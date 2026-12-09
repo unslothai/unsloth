@@ -247,6 +247,34 @@ def test_local_dataset_scores_multiline_answers(tmp_path, answer, generation, sc
     assert _score_generation(tmp_path, rows, generation) == score
 
 
+@pytest.mark.parametrize(
+    "answer, response, expected_stop",
+    [
+        ("red\r\nblue", "red\nblue", "\n\n"),
+        ("red\nblue", "red\r\nblue", "\n\n"),
+        ("def f():\r\n\r\n    return 1", "def f():\n\n    return 1", "\n\n\n"),
+    ],
+)
+def test_local_dataset_matches_windows_and_unix_line_endings(
+    tmp_path, answer, response, expected_stop
+):
+    import runpy
+
+    data = tmp_path / "qa.jsonl"
+    row = {"question": "Write the answer", "answer": answer}
+    data.write_text(json.dumps(row) + "\n", encoding = "utf-8")
+    out = tmp_path / "tasks"
+    evalmod.make_dataset_task(data, "question", "answer", out, "qa")
+
+    spec = _read_dataset_task(out / "qa.yaml")
+    (stop,) = spec["generation_kwargs"]["until"]
+    scorer = runpy.run_path(str(next(out.glob("_target_*.py"))))
+    assert stop == expected_stop
+    generated = (response + stop + "extra text").split(stop, 1)[0]
+    assert scorer["process_results"](row, [generated])["exact_match"] == 1.0
+    assert scorer["doc_to_target"](row) == answer
+
+
 @pytest.mark.parametrize("other", ["4", "red\n\nblue"])
 @pytest.mark.parametrize("generation, score", [("2\nBecause 1+1 is 2.", 1.0), ("\n2", 0.0)])
 def test_single_line_answer_still_ends_at_the_first_newline(tmp_path, other, generation, score):
