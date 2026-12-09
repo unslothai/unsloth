@@ -139,10 +139,8 @@ def test_training_step_and_plain_peft_round_trip(tmp_path):
     with torch.no_grad():
         expected = model(input_ids = ids).logits
     torch.manual_seed(0)
-    # torch_device: under the CPU suites' CUDA spoof PEFT would otherwise pick "cuda" for the adapter.
-    reloaded = PeftModel.from_pretrained(
-        _tiny_moe(), tmp_path, torch_device = "cpu"
-    )  # plain PEFT, no Unsloth
+    # CPU suites spoof CUDA; PEFT would otherwise put the adapter on "cuda".
+    reloaded = PeftModel.from_pretrained(_tiny_moe(), tmp_path, torch_device = "cpu")
     reloaded.eval()
     with torch.no_grad():
         torch.testing.assert_close(reloaded(input_ids = ids).logits, expected)
