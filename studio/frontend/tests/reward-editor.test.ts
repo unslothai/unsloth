@@ -165,7 +165,9 @@ test("the compare_to field keeps what is typed, and with no row every column sho
     new URL("../src/features/studio/sections/rl/rewards-section.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(section, /column === "answer" \|\| referenceEdit !== null \|\| !previewRow/);
+  assert.match(section, /if \(referenceEdit !== null \|\| !previewRow\) return reference;/);
+  // With a row, each reward shows its own column; "answer" is the mapped answer role's cell.
+  assert.match(section, /const source = column === "answer" \? answerColumn : column;/);
 });
 
 test("a dirty draft hides the editor's corner close button, like the Escape and outside-click guards", () => {

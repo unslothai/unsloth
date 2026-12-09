@@ -370,11 +370,12 @@ export function RewardsSection(): ReactElement {
     setRewards(rewards.map((r) => (r.name === name ? { ...r, weight } : r)));
 
   // Each reward compares against its own compare_to column, as in training; an edit replaces them all.
-  const referenceFor = (column: string) =>
-    // With no row the reference stands in for every column, as the backend scores it.
-    column === "answer" || referenceEdit !== null || !previewRow
-      ? reference
-      : previewCell(previewRow?.[column]);
+  const referenceFor = (column: string) => {
+    // With no row, or an edit, that reference stands in for every column, as the backend scores it.
+    if (referenceEdit !== null || !previewRow) return reference;
+    const source = column === "answer" ? answerColumn : column;
+    return source ? previewCell(previewRow[source]) : "";
+  };
   // The raw row and the run's role mapping: the backend builds each reward's inputs with
   // training's own row conversion. An edited reference replaces the answer cell and every
   // compare_to column the selected rewards read; with no row it stands in for all of them.
