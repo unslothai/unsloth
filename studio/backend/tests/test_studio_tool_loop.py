@@ -9,9 +9,13 @@ import asyncio
 import json
 import threading
 
+import httpx
 import pytest
 
+from core.inference import external_provider as ep_mod
 from core.inference import passthrough_healing
+from core.inference.external_provider import ExternalProviderClient
+from core.inference.external_tool_transport import OAICompatTransport
 from core.inference import studio_tool_loop as loop_mod
 from core.inference.studio_tool_loop import (
     ToolLoopPolicy,
@@ -1406,6 +1410,145 @@ def test_a_repeated_identical_call_does_not_re_execute(executed):
     _run(transport)
 
     assert [c["name"] for c in executed] == ["web_search"]
+
+
+def _self_hosted_transport(
+    monkeypatch,
+    message_fitter = None,
+    *,
+    replies = None,
+    **kwargs,
+):
+    def turn(call_id):
+        call = {
+            "index": 0,
+            "id": call_id,
+            "type": "function",
+            "function": {"name": "web_search", "arguments": '{"query":"x"}'},
+        }
+        return [{"delta": {"tool_calls": [call]}}, {"delta": {}, "finish_reason": "tool_calls"}]
+
+    if replies is None:
+        replies = [
+            turn("c1"),
+            turn("c2"),
+            [{"delta": {"content": "answer"}, "finish_reason": "stop"}],
+        ]
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content.decode("utf-8")))
+        chunks = replies.pop(0) if replies else [{"delta": {}, "finish_reason": "stop"}]
+        sse = "".join(f"data: {json.dumps({'choices': [{'index': 0, **c}]})}\n\n" for c in chunks)
+        return httpx.Response(
+            200,
+            content = (sse + "data: [DONE]\n\n").encode(),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    monkeypatch.setattr(
+        ep_mod, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(handler))
+    )
+    client = ExternalProviderClient(
+        provider_type = "llama_cpp", base_url = "http://self-hosted.example/v1", api_key = ""
+    )
+    transport = OAICompatTransport(
+        client, model = "local-model", max_tokens = 64, message_fitter = message_fitter, **kwargs
+    )
+    return transport, bodies
+
+
+@pytest.mark.parametrize("reasoning_field", [None, "reasoning_content", "reasoning"])
+def test_resumed_answer_heals_calls_and_the_followup_still_skips_thoughts(
+    executed, monkeypatch, reasoning_field
+):
+    execute = loop_mod.execute_tool
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda *a, **kw: "<think> " + execute(*a, **kw))
+    probed = []
+
+    def call(query):
+        body = {"name": "web_search", "arguments": {"query": query}}
+        return f"<tool_call>\n{json.dumps(body)}\n</tool_call>"
+
+    def thought_closers_for(body):
+        messages = body["messages"]
+        probed.append(messages)
+        return ("</think>",) if messages[-1]["role"] == "tool" else ()
+
+    if reasoning_field is None:
+        second = [
+            {
+                "delta": {"content": call("draft") + "</think>" + call("second")},
+                "finish_reason": "stop",
+            }
+        ]
+    else:
+        second = [
+            {"delta": {reasoning_field: ""}},
+            {"delta": {"content": call("second")}, "finish_reason": "stop"},
+        ]
+    replies = [
+        [{"delta": {"content": call("first")}, "finish_reason": "stop"}],
+        second,
+        [{"delta": {"content": "</think>Done."}, "finish_reason": "stop"}],
+    ]
+    transport, bodies = _self_hosted_transport(
+        monkeypatch,
+        replies = replies,
+        continue_final_message = True,
+        thought_closers_for = thought_closers_for,
+    )
+    _run(
+        transport,
+        messages = [
+            {"role": "user", "content": "Find both."},
+            {"role": "assistant", "content": "I will search."},
+        ],
+        continue_final_message = True,
+    )
+
+    assert bodies[0]["continue_final_message"] is True
+    assert bodies[0]["add_generation_prompt"] is False
+    assert [c["arguments"]["query"] for c in executed] == ["first", "second"]
+    assert len(bodies) == 3 and all("add_generation_prompt" not in body for body in bodies[1:])
+    assert probed == [body["messages"] for body in bodies[1:]]
+    assert all("< think>" in messages[-1]["content"] for messages in probed)
+
+
+def _duplicate_note(body) -> str:
+    return "\n".join(
+        str(m["content"]) for m in body["messages"] if "was not executed" in str(m["content"])
+    )
+
+
+def test_a_duplicate_note_does_not_point_above_once_the_fit_drops_that_result(
+    executed, monkeypatch
+):
+    async def fitter(messages, tools = None):
+        if not any("was not executed" in str(m.get("content")) for m in messages):
+            return messages, 64, None
+        first = next(i for i, m in enumerate(messages) if m.get("tool_calls"))
+        return messages[:first] + messages[first + 2 :], 64, None
+
+    transport, bodies = _self_hosted_transport(monkeypatch, fitter)
+    _run(transport)
+
+    assert [c["arguments"]["query"] for c in executed] == ["x"]
+    note = _duplicate_note(bodies[-1])
+    assert "already completed successfully" in note
+    assert "result above" not in note
+    assert "dropped to save space" in note
+
+
+def test_a_duplicate_note_is_unchanged_while_its_result_is_still_sent(executed, monkeypatch):
+    transport, bodies = _self_hosted_transport(monkeypatch)
+    _run(transport)
+
+    assert [c["arguments"]["query"] for c in executed] == ["x"]
+    assert any(
+        m["role"] == "tool" and m["content"] == "RESULT<web_search>" for m in bodies[-1]["messages"]
+    )
+    assert "so its result above still holds. Do not repeat" in _duplicate_note(bodies[-1])
 
 
 def test_a_stalled_model_is_nudged_to_act(executed):

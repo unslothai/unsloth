@@ -59,6 +59,7 @@ const { createReasoningOnlyLengthCheck, GenerationLengthError, offersKvCacheHint
   "./generation-length.ts": generationLength,
   "./gguf-variants-request": {},
   "./padded-response": {},
+  "../utils/chat-edited-sampling-keys": { copyChatEditedSamplingKeys: () => {} },
   "@/features/hf-auth": {},
   "@/features/igpu-carveout": {},
   "@/features/hub/lib/abort-signals": {},

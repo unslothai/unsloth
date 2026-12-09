@@ -117,7 +117,9 @@ export function apiStart(
         hf_token: hfToken,
         use_xet: useXet,
         transport_mode,
-        download_dir: downloadDirForRequest(req.downloadDir),
+        ...(req.updateCachePath
+          ? { update_cache_path: req.updateCachePath }
+          : { download_dir: downloadDirForRequest(req.downloadDir) }),
       });
 }
 
@@ -158,7 +160,13 @@ function apiTransportStatus(
   const token = getHfToken() || null;
   return req.kind === DOWNLOAD_KIND.DATASET
     ? getDatasetTransportStatus(req.repoId, signal)
-    : getModelTransportStatus(req.repoId, req.variant, token, signal);
+    : getModelTransportStatus(
+        req.repoId,
+        req.variant,
+        token,
+        signal,
+        req.updateCachePath,
+      );
 }
 
 function wait(ms: number): Promise<void> {

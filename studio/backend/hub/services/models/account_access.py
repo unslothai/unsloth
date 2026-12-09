@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from contextlib import closing, contextmanager
 from functools import wraps
 from pathlib import Path
+from typing import Optional
 
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse
@@ -199,11 +200,23 @@ def foreign_media_generations(account_id: str) -> int:
             total += sum(1 for holder in holders if holder != account_id)
     # sys.modules, not an import: no job is in flight before (or while) its module loads.
     video = sys.modules.get("core.inference.video")
-    in_flight = getattr(video, "generation_account_in_flight", None) if video is not None else None
-    reserved = in_flight() if callable(in_flight) else None
-    if reserved is not None and reserved != account_id:
-        total += 1
+    total += sum(1 for holder in _video_holders(video) if holder != account_id)
     return total
+
+
+def _video_holders(video: object) -> set:
+    """Accounts with a clip in the running video job: its own, and those riding its shared denoise."""
+    holders: set = set()
+    if video is None:
+        return holders
+    single = getattr(video, "generation_account_in_flight", None)
+    reserved = single() if callable(single) else None
+    if reserved is not None:
+        holders.add(reserved)
+    several = getattr(video, "generation_accounts_in_flight", None)
+    if callable(several):
+        holders.update(holder for holder in several() if holder is not None)
+    return holders
 
 
 # A failed load leaves the previous model resident, still owned by its account.
@@ -675,6 +688,10 @@ def _hub_probe_targets(references, repo_type: str, grants: set[str]) -> set[str]
         repo_id = "/".join(parts[:2])
         if _grant_key(repo_id, repo_type) not in grants:
             candidates.setdefault(repo_id, reference)
+            # _model_visible falls back to the mirror of a refused upstream.
+            mirror = _served_mirror(repo_id) if repo_type == "model" else None
+            if mirror and _grant_key(mirror, repo_type) not in grants:
+                candidates.setdefault(mirror, mirror)
     if not candidates:
         return set()
     now = time.monotonic()
@@ -848,6 +865,9 @@ def shared_connection_view(row: dict) -> dict | None:
     view["available_models"] = [
         model for model in row.get("available_models") or [] if model in view["models"]
     ]
+    view["manual_models"] = [
+        model for model in row.get("manual_models") or [] if model in view["models"]
+    ]
     return view if view["models"] else None
 
 
@@ -1001,7 +1021,19 @@ def _model_visible(reference: str, grants, repo_type: str, offline: bool) -> boo
     if not all(parts[:2]):
         return False
     repo_id = "/".join(parts[:2])
-    return repo_visible(repo_id, repo_type, grants = grants, **access_options)
+    if repo_visible(repo_id, repo_type, grants = grants, **access_options):
+        return True
+    # A mirrored upstream loads from its byte-identical public mirror, so it is as visible as that mirror.
+    mirror = _served_mirror(repo_id) if repo_type == "model" else None
+    return bool(mirror) and repo_visible(mirror, repo_type, grants = grants, **access_options)
+
+
+def _served_mirror(repo_id: str) -> Optional[str]:
+    try:
+        from core.inference.diffusion_families import mirror_repo
+    except Exception:  # noqa: BLE001 - no diffusion stack, no mirrors
+        return None
+    return mirror_repo(repo_id)
 
 
 def listed_adapters(identifier) -> list[str]:

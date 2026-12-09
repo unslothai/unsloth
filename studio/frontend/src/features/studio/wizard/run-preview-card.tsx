@@ -358,6 +358,7 @@ export function RunPreviewCard({
     learningRate,
     contextLength,
     isDecision,
+    trainingGguf,
   } = useTrainingConfigStore(
     useShallow((s) => ({
       selectedModel: s.selectedModel,
@@ -377,10 +378,11 @@ export function RunPreviewCard({
       learningRate: s.learningRate,
       contextLength: s.contextLength,
       isDecision: s.modelType === "decision",
+      trainingGguf: s.trainingGguf,
     })),
   );
 
-  const gpu = useGpuInfo();
+  const hostGpuInfo = useGpuInfo();
   // Only where the GPUs section shows, so a single-GPU preview is unchanged.
   const hostGpuCount = useTrainingParallelStore(
     (s) => s.capabilities?.gpus.length ?? 1,
@@ -390,6 +392,21 @@ export function RunPreviewCard({
       ? s.plan
       : null,
   );
+  const hostGpus = useTrainingParallelStore((s) => s.capabilities?.gpus);
+  // Only the plan's GPUs, so unticked cards do not count.
+  const runGpus =
+    parallelPlan && hostGpus
+      ? hostGpus.filter((g) => parallelPlan.gpuIds.includes(g.index))
+      : [];
+  const gpu =
+    runGpus.length > 0
+      ? {
+          ...hostGpuInfo,
+          name: runGpus[0].name,
+          deviceCount: runGpus.length,
+          memoryTotalGb: runGpus.reduce((sum, g) => sum + (g.totalGb ?? 0), 0),
+        }
+      : hostGpuInfo;
   const hfToken = useHfTokenStore((s) => s.token);
   const hasToken = hfApiToken(hfToken) !== undefined;
   const { isReady, hasModel, hasDataset } = useTrainingReadiness();
@@ -492,6 +509,24 @@ export function RunPreviewCard({
             </>
           }
         />
+        {modelFormat === "gguf" &&
+          trainingGguf &&
+          trainingGguf.model === selectedModel && (
+            <MetaRow
+              label={t("studio.preview.ggufQuant")}
+              title={trainingGguf.file}
+              value={
+                <>
+                  {trainingGguf.quant ?? trainingGguf.file}
+                  {trainingGguf.quant && (
+                    <span className="ml-1.5 text-muted-foreground/70">
+                      · {trainingGguf.file.split("/").pop()}
+                    </span>
+                  )}
+                </>
+              }
+            />
+          )}
         <MetaRow label={t("studio.preview.length")} value={lengthLabel} />
         <MetaRow
           label={t("studio.preview.batch")}
@@ -573,10 +608,16 @@ export function RunPreviewCard({
         {parallelPlan && (
           <MetaRow
             label={t("studio.preview.gpus")}
-            value={t("studio.gpus.runChip", {
-              mode: t(PARALLEL_MODE_LABEL_KEYS[parallelPlan.mode]),
-              count: numberFormatter.format(runGpuCount(parallelPlan, hostGpuCount)),
-            })}
+            value={
+              runGpuCount(parallelPlan, hostGpuCount) === 1
+                ? t(PARALLEL_MODE_LABEL_KEYS[parallelPlan.mode])
+                : t("studio.gpus.runChip", {
+                    mode: t(PARALLEL_MODE_LABEL_KEYS[parallelPlan.mode]),
+                    count: numberFormatter.format(
+                      runGpuCount(parallelPlan, hostGpuCount),
+                    ),
+                  })
+            }
           />
         )}
       </section>

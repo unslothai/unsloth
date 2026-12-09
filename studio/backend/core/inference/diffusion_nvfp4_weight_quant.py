@@ -9,12 +9,15 @@ from __future__ import annotations
 import os
 import threading
 from typing import Any, NamedTuple, Optional
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 WEIGHT_QUANT_ENV = "UNSLOTH_NVFP4_WEIGHT_QUANT"
 METHOD_MAX6 = "max6"
 METHOD_4OVER6 = "4over6"
 METHODS = (METHOD_MAX6, METHOD_4OVER6)
 DEFAULT_METHOD = METHOD_4OVER6
+# Bump whenever either method writes different bytes for the same weight: the local prequant cache keys on it.
+QUANTIZER_VERSION = 1
 _ALIASES = {
     "max6": METHOD_MAX6,
     "max/6": METHOD_MAX6,
@@ -315,7 +318,7 @@ def make_weight_to_nvfp4(inner: Any) -> Any:
         act_quant_kwargs = None,
     ):
         import torch
-        if act_quant_kwargs is not None and not torch.compiler.is_compiling():
+        if act_quant_kwargs is not None and not _thread_compiling():
             method = resolve_method()
             why = "" if method != METHOD_MAX6 else "max6"
             if not why:

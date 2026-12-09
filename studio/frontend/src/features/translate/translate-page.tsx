@@ -69,7 +69,7 @@ import {
   isExternalModelId,
   parseExternalModelId,
 } from "@/features/chat/external-providers";
-import { useDeviceInventorySources } from "@/features/hub";
+import { useDeviceInventorySources, useInventoryVersion } from "@/features/hub";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
 import type {
   LoraModelOption,
@@ -97,6 +97,7 @@ import { SwapArrowsIcon } from "@/lib/swap-arrows-icon";
 import { MicIcon } from "@/lib/mic-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
+import { useGpuInfo } from "@/hooks/use-gpu-info";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { cn } from "@/lib/utils";
 import {
@@ -144,6 +145,7 @@ import {
   translateLanguageLabel,
   translateLanguagesFor,
   translateSpeechTag,
+  translateTranscriptionTag,
   translatesLanguage,
 } from "./languages";
 import {
@@ -151,6 +153,7 @@ import {
   CUSTOM_TRANSLATE_MODEL,
   type CustomTranslateModel,
   DEDICATED_TRANSLATE_MODELS,
+  type DedicatedTranslateModel,
   type DownloadedTranslateModel,
   downloadedQuant,
   downloadedTranslateModels,
@@ -159,6 +162,8 @@ import {
   dedicatedTranslateModel,
   formatModelBytes,
   isTranslateModelId,
+  offeredTranslateModelId,
+  offeredTranslateModels,
   translateInstruction,
   translateModelKey,
   translatePromptKind,
@@ -166,6 +171,7 @@ import {
 } from "./models";
 import {
   type TranslatePhase,
+  sharedCachedModelsListing,
   translateModelDownloaded,
 } from "./translate-runner";
 import {
@@ -349,8 +355,12 @@ const MODEL_NOTE: Record<
   (typeof DEDICATED_TRANSLATE_MODELS)[number]["id"],
   TranslationKey
 > = {
-  "hy-mt2-1.8b": "translate.model.fast",
-  "hy-mt2-7b": "translate.model.quality",
+  "hy-mt3-1.8b": "translate.model.fast",
+  "hy-mt3-7b": "translate.model.balanced",
+  "hy-mt3-30b-a3b": "translate.model.quality",
+  "hy-mt3-1.8b-fp8": "translate.model.fast",
+  "hy-mt3-7b-fp8": "translate.model.balanced",
+  "hy-mt3-30b-a3b-fp8": "translate.model.quality",
 };
 
 function LanguagePicker({
@@ -751,6 +761,7 @@ function OtherModelPicker({
         updatedAt: lora.updatedAt,
         source: lora.source,
         exportType: lora.exportType,
+        ggufBase: lora.ggufBase,
       })),
       ...chatLocalModelOptions(localRows),
     ],
@@ -827,12 +838,14 @@ const ModelMenu = memo(function ModelMenu({
   onChange,
   onPickCustom,
   downloaded,
+  offered,
 }: {
   value: TranslateModelId;
   custom: CustomTranslateModel | null;
   onChange: (id: TranslateModelId) => void;
   onPickCustom: (model: CustomTranslateModel) => void;
   downloaded: Downloaded;
+  offered: readonly DedicatedTranslateModel[];
 }) {
   const t = useT();
   const busy = useTranslateStore((state) => state.phase !== null);
@@ -945,8 +958,8 @@ const ModelMenu = memo(function ModelMenu({
     const builtIn = DEDICATED_TRANSLATE_MODELS.find(
       (model) =>
         model.repo.toLowerCase() === id.toLowerCase() &&
-        (variant ?? model.variant).toLowerCase() ===
-          model.variant.toLowerCase(),
+        (variant ?? model.variant ?? "").toLowerCase() ===
+          (model.variant ?? "").toLowerCase(),
     );
     if (builtIn) {
       onChange(builtIn.id);
@@ -1037,7 +1050,7 @@ const ModelMenu = memo(function ModelMenu({
             <DropdownMenuLabel>
               {t("translate.model.recommended")}
             </DropdownMenuLabel>
-            {DEDICATED_TRANSLATE_MODELS.map((model) => (
+            {offered.map((model) => (
               <DropdownMenuRadioItem
                 key={model.id}
                 value={model.id}
@@ -1180,13 +1193,15 @@ function OptionRow({
 
 function OptionsPopover() {
   const t = useT();
-  const { autoTranslate, saveHistory, showPrompt } = useTranslateStore(
-    useShallow((state) => ({
-      autoTranslate: state.prefs.autoTranslate,
-      saveHistory: state.prefs.saveHistory,
-      showPrompt: state.prefs.showPrompt,
-    })),
-  );
+  const { autoTranslate, saveHistory, showPrompt, keepNames } =
+    useTranslateStore(
+      useShallow((state) => ({
+        autoTranslate: state.prefs.autoTranslate,
+        saveHistory: state.prefs.saveHistory,
+        showPrompt: state.prefs.showPrompt,
+        keepNames: state.prefs.keepNames,
+      })),
+    );
   const setPrefs = useTranslateStore((state) => state.setPrefs);
   return (
     <Popover>
@@ -1241,6 +1256,18 @@ function OptionsPopover() {
             />
           )}
         </OptionRow>
+        <OptionRow
+          label={t("translate.options.keepNames")}
+          description={t("translate.options.keepNamesDescription")}
+        >
+          {(id) => (
+            <Switch
+              id={id}
+              checked={keepNames}
+              onCheckedChange={(checked) => setPrefs({ keepNames: checked })}
+            />
+          )}
+        </OptionRow>
       </PopoverContent>
     </Popover>
   );
@@ -1278,6 +1305,7 @@ export function TranslatePage() {
       })),
     );
   const attempt = useTranslateStore((state) => state.attempt);
+  const historyUnsaved = useTranslateStore((state) => state.historyUnsaved);
   const {
     setSource,
     setPrefs,
@@ -1302,6 +1330,35 @@ export function TranslatePage() {
     })),
   );
   const navigate = useNavigate();
+  useEffect(() => {
+    const sync = () => {
+      if (document.visibilityState !== "visible") return;
+      const store = useTranslateStore.getState();
+      void store.syncModel();
+      void store.syncHistory();
+    };
+    sync();
+    window.addEventListener("focus", sync);
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      window.removeEventListener("focus", sync);
+      document.removeEventListener("visibilitychange", sync);
+    };
+  }, []);
+  const gpu = useGpuInfo();
+  const offeredModels = useMemo(
+    () => offeredTranslateModels(gpu.checkpointQuantFormats),
+    [gpu.checkpointQuantFormats],
+  );
+  // Only once system info has arrived: until then no device reports FP8.
+  useEffect(() => {
+    if (!gpu.backend) return;
+    const offered = offeredTranslateModelId(
+      prefs.modelId,
+      gpu.checkpointQuantFormats,
+    );
+    if (offered !== prefs.modelId) setPrefs({ modelId: offered });
+  }, [gpu.backend, gpu.checkpointQuantFormats, prefs.modelId, setPrefs]);
   const pickTranslateModel = useCallback(
     (modelId: TranslateModelId) => setPrefs({ modelId }),
     [setPrefs],
@@ -1382,20 +1439,25 @@ export function TranslatePage() {
   useEffect(() => {
     downloadedRef.current = downloaded;
   }, [downloaded]);
+  // A download finished or a model deleted elsewhere (Hub page, another tab) changes the disk.
+  const inventoryVersion = useInventoryVersion();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `inventoryVersion` is the trigger, not an input.
   useEffect(() => {
     if (busy) return;
     const abort = new AbortController();
-    for (const model of DEDICATED_TRANSLATE_MODELS) {
+    const cachedModels = sharedCachedModelsListing(abort.signal);
+    for (const model of offeredModels) {
       // After every run: the disk shows a finished download, so the Hub is asked only before it is known missing.
       void translateModelDownloaded(model, abort.signal, {
         remote: downloadedRef.current[model.id] !== false,
+        cachedModels,
       }).then((onDisk) => {
         if (onDisk === null || abort.signal.aborted) return;
         setDownloaded((prev) => ({ ...prev, [model.id]: onDisk }));
       });
     }
     return () => abort.abort();
-  }, [busy]);
+  }, [busy, offeredModels, inventoryVersion]);
 
   useEffect(() => {
     if (!prefs.autoTranslate || busy || !canTranslate) return;
@@ -1408,6 +1470,7 @@ export function TranslatePage() {
       attempt.target === prefs.target &&
       attempt.mode === prefs.mode &&
       attempt.tone === prefs.tone &&
+      attempt.keepNames === prefs.keepNames &&
       attempt.custom === customPromptOf(prefs) &&
       attempt.modelKey === modelKey
     ) {
@@ -1464,11 +1527,15 @@ export function TranslatePage() {
     const controller = new AbortController();
     audioAbort.current = controller;
     setReadingFile(file.name);
-    const before = useTranslateStore.getState().source;
+    const { source: before, prefs: importPrefs } = useTranslateStore.getState();
     // A video's transcript becomes subtitles when the model times its segments.
     const video = !isAudioAttachmentFile(file);
     try {
-      const text = await transcribeAudioFile(file, controller.signal, t, video);
+      const language =
+        importPrefs.from === AUTO_SOURCE
+          ? ""
+          : translateTranscriptionTag(importPrefs.from);
+      const text = await transcribeAudioFile(file, controller.signal, t, language, video);
       if (text && useTranslateStore.getState().source === before) {
         loadText(text, video ? file.name : null);
       }
@@ -1691,6 +1758,7 @@ export function TranslatePage() {
             onChange={pickTranslateModel}
             onPickCustom={pickCustomTranslateModel}
             downloaded={downloaded}
+            offered={offeredModels}
           />
           <OptionsPopover />
         </div>
@@ -2045,6 +2113,11 @@ export function TranslatePage() {
             ) : output !== "" && stale ? (
               <p className="text-muted-foreground">{t("translate.stale")}</p>
             ) : null}
+            <p role="status" className="text-muted-foreground">
+              {result !== null && output !== "" && historyUnsaved
+                ? t("translate.history.notSaved")
+                : null}
+            </p>
           </div>
         </div>
       </div>

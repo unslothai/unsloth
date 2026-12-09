@@ -21,6 +21,7 @@ FRONTEND = REPO / "studio/frontend/src"
 NATIVE_FILES = FRONTEND / "lib/native-files.ts"
 CHAT_EXPORT = FRONTEND / "features/chat/utils/export-chat-history.ts"
 DATA_TAB = FRONTEND / "features/settings/tabs/data-tab.tsx"
+IMPORT_EXPORT_TAB = FRONTEND / "features/settings/tabs/import-export-tab.tsx"
 PROMPT_STORAGE = FRONTEND / "features/chat/prompt-storage/prompt-storage-dialog.tsx"
 
 APP_SIDEBAR = FRONTEND / "components/app-sidebar.tsx"
@@ -210,7 +211,8 @@ def test_desktop_update_check_failures_are_retryable():
 def test_file_actions_route_through_native_commands_only_in_tauri():
     helper = _ui_source(NATIVE_FILES)
     history = _ui_source(CHAT_EXPORT)
-    data_tab = _ui_source(DATA_TAB)
+    # Chat import moved from the Data page to Import & export (#21956), as a file or folder batch.
+    import_tab = _ui_source(IMPORT_EXPORT_TAB)
     prompt_storage = _ui_source(PROMPT_STORAGE)
 
     projects = _ui_source(FRONTEND / "features/chat/projects-page.tsx")
@@ -231,25 +233,24 @@ def test_file_actions_route_through_native_commands_only_in_tauri():
     assert "downloadFile(" in history or "downloadBlobStreaming(" in history
     assert 'invoke<string | null>("begin_native_file_save"' in helper
     assert "downloadFile(" in prompt_storage
-    assert "pickNativeChatImport" in data_tab
-    assert "if (!isTauri)" in data_tab
+    assert "pickNativeChatImportBatch(" in import_tab
+    assert 'invoke<NativeChatImportBatch | null>("pick_native_chat_import_batch"' in helper
+    assert "if (!isTauri)" in import_tab
 
     assert "pickNativeChatImport" in projects
     assert "if (!isTauri)" in projects
-    assert 'type="file"' in data_tab
-    assert "accept={CHAT_IMPORT_ACCEPT}" in data_tab
+    assert 'type="file"' in import_tab
+    assert "accept={CHAT_IMPORT_ACCEPT}" in import_tab
     assert "accept={CHAT_IMPORT_ACCEPT}" in projects
     import_chats = _ui_source(FRONTEND / "features/chat/utils/import-chats.ts")
-    assert (
-        'export const CHAT_IMPORT_ACCEPT = ".json,.jsonl,.ndjson,.csv,.md,.markdown";'
-        in import_chats
-    )
-
+    web = re.search(r'export const CHAT_IMPORT_ACCEPT = "([^"]+)";', import_chats)
     native_dialogs = _ui_source(NATIVE_DIALOGS)
-    assert (
-        'CHAT_IMPORT_EXTENSIONS: &[&str] = &["json", "jsonl", "ndjson", "csv", "md", "markdown"]'
-        in native_dialogs
-    )
+    native = re.search(r"CHAT_IMPORT_EXTENSIONS: &\[&str\] =\s*&\[([^\]]+)\]", native_dialogs)
+    assert web and native
+    web_exts = {ext.lstrip(".") for ext in web.group(1).split(",")}
+    # The browser picker and the native dialog accept the same files; #21957 added .zip to both.
+    assert web_exts == set(re.findall(r'"([a-z0-9]+)"', native.group(1)))
+    assert {"json", "jsonl", "ndjson", "csv", "md", "markdown"} <= web_exts
     assert "InvokeBody::Raw" in native_dialogs
 
     assert ".tempfile_in(parent)" in native_dialogs

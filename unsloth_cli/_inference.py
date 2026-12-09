@@ -36,31 +36,67 @@ _MPI_ENV_PAIRS = (
 _openers: dict = {}
 
 
+def _build_opener(follow_redirects: bool, loopback: bool, *handlers):
+    import urllib.error
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            raise urllib.error.HTTPError(
+                req.full_url, code, f"refusing redirect to {newurl}", headers, fp
+            )
+
+    handlers = list(handlers)
+    # urllib proxies 127.0.0.1 unless no_proxy lists it, leaking the bearer key to http_proxy.
+    if loopback:
+        handlers.append(urllib.request.ProxyHandler({}))
+    if not follow_redirects:
+        handlers.append(_NoRedirect)
+    return urllib.request.build_opener(*handlers)
+
+
 def _opener(follow_redirects: bool, loopback: bool):
     key = (follow_redirects, loopback)
     if key not in _openers:
-        import urllib.error
-        import urllib.request
-
-        class _NoRedirect(urllib.request.HTTPRedirectHandler):
-            def redirect_request(self, req, fp, code, msg, headers, newurl):
-                raise urllib.error.HTTPError(
-                    req.full_url, code, f"refusing redirect to {newurl}", headers, fp
-                )
-
-        # urllib proxies 127.0.0.1 unless no_proxy lists it, leaking the bearer key to http_proxy.
-        handlers = [urllib.request.ProxyHandler({})] if loopback else []
-        if not follow_redirects:
-            handlers.append(_NoRedirect)
-        _openers[key] = urllib.request.build_opener(*handlers)
+        _openers[key] = _build_opener(follow_redirects, loopback)
     return _openers[key]
 
 
-def urlopen_no_redirect(request, timeout):
-    """urlopen that errors on any redirect: following a 3xx would send a bearer
-    token (or accept an identity proof) to a base we never vetted, letting a port
-    squatter relay a real Unsloth's response."""
-    return _opener(False, is_loopback_url(request.full_url)).open(request, timeout = timeout)
+def urlopen_no_redirect(
+    request,
+    timeout,
+    *,
+    on_connect = None,
+):
+    """urlopen errors on redirects: following one would send a bearer token to an unvetted base (or
+    accept its identity proof), letting a port squatter relay a real Unsloth's response."""
+    loopback = is_loopback_url(request.full_url)
+    if on_connect is None:
+        return _opener(False, loopback).open(request, timeout = timeout)
+
+    import http.client
+    import urllib.request
+
+    def track_socket(connection_class):
+        class Connection(connection_class):
+            def connect(self):
+                super().connect()
+                on_connect(self.sock)
+
+        return Connection
+
+    class HTTPHandler(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(track_socket(http.client.HTTPConnection), req)
+
+    class HTTPSHandler(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(
+                track_socket(http.client.HTTPSConnection), req, context = self._context
+            )
+
+    opener = _build_opener(False, loopback, HTTPHandler(), HTTPSHandler())
+    return opener.open(request, timeout = timeout)
 
 
 def urlopen_local(request, timeout):
@@ -144,9 +180,8 @@ _cache_env_seeded = False
 
 
 def _seed_cache_env() -> None:
-    """Pin cache locations as the backend does: unsloth_zoo's relative UNSLOTH_COMPILE_LOCATION
-    would resolve against the cwd, leaving unsloth_compiled_cache that cache_cleanup misses
-    (issue 8865)."""
+    """Pin cache paths as the backend does: unsloth_zoo's relative UNSLOTH_COMPILE_LOCATION resolves
+    against cwd, leaving unsloth_compiled_cache that cache_cleanup misses (issue 8865)."""
     global _cache_env_seeded
     if _cache_env_seeded:
         return
@@ -325,6 +360,31 @@ def quiet_if_nonzero_mlx_rank():
             os.close(saved_stderr_fd)
 
 
+class _Reply(str):
+    # Carries the answer apart from reasoning, so literal tags in it are not taken for reasoning.
+    def __new__(
+        cls,
+        text: str,
+        answer: Optional[str] = None,
+    ):
+        reply = super().__new__(cls, text)
+        reply.answer = text if answer is None else answer
+        return reply
+
+
+def _answer_outside_thoughts(text: str, provenance: dict) -> str:
+    spans = [{"at": 0, **wrap} for wrap in provenance.get("wraps", ())]
+    spans += provenance.get("later", ())
+    answer, pos = "", 0
+    for span in spans:
+        answer += text[pos : span["at"]]
+        end = span["at"] + len(_THINK_OPEN) + span["len"]
+        if not text.startswith("</think>", end):
+            return answer
+        pos = end + len("</think>")
+    return answer + text[pos:]
+
+
 def visible_text(
     text: str,
     show_thinking: bool,
@@ -332,6 +392,8 @@ def visible_text(
 ) -> str:
     if show_thinking:
         return text
+    if isinstance(text, _Reply):
+        return _Reply(text.answer)
     text = _THINK_BLOCK.sub("", text)
     # Hold back an unclosed trailing <think> so reasoning never leaks mid-stream.
     open_idx = text.find(_THINK_OPEN)
@@ -377,14 +439,37 @@ class _LatestMarkdown:
         self._built = None
 
     def __rich_console__(self, console, options):
-        from rich.markdown import Markdown
         from rich.text import Text
 
         state = self.state
         if self._built is None or self._built[0] is not state:
             text = visible_text(state[0], self._show_thinking, final = state[1])
-            self._built = (state, Markdown(text) if text.strip() else Text(""))
+            self._built = (state, _literal_html_markdown(text) if text.strip() else Text(""))
         yield self._built[1]
+
+
+def _literal_html_markdown(text):
+    from rich.markdown import Markdown
+
+    markdown = Markdown("")
+    # Rich < 13.2 uses CommonMark, which produces a tree instead of tokens.
+    if not isinstance(markdown.parsed, list):
+        return Markdown(text)
+
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt().enable("strikethrough").disable("html_block")
+    # Rich added Markdown tables in 13.4.
+    if "table_open" in markdown.elements:
+        parser.enable("table")
+    tokens = parser.parse(text)
+    for token in tokens:
+        for child in token.children or ():
+            if child.type == "html_inline":
+                child.type = "text"
+    markdown.markup = text
+    markdown.parsed = tokens
+    return markdown
 
 
 def stream_markdown(stream, show_thinking: bool, *, console) -> str:
@@ -433,17 +518,17 @@ def render_columns(
     from rich import box
     from rich.console import Console
     from rich.table import Table
+    from rich.text import Text
 
     table = Table(box = box.MINIMAL, expand = True, padding = (0, 1), pad_edge = False)
     table.add_column(left_label, header_style = "bold yellow", ratio = 1, overflow = "fold")
     table.add_column(right_label, header_style = "bold magenta", ratio = 1, overflow = "fold")
-    table.add_row(left_text or "", right_text or "")
+    table.add_row(Text(left_text or ""), Text(right_text or ""))
     (console or Console()).print(table)
 
 
 def stats_hit_token_limit(stats) -> bool:
-    """Whether end-of-generation stats show the reply ran out of budget: safetensors sets truncated;
-    MLX and llama-server set finish_reason to length."""
+    """Token limit hit: safetensors sets truncated; MLX/llama-server set finish_reason=length."""
     if not isinstance(stats, dict):
         return False
     return bool(stats.get("truncated")) or stats.get("finish_reason") == "length"
@@ -503,8 +588,7 @@ def _image_payload(part) -> Optional[str]:
 
 
 def _local_image_request(messages: list, several: bool):
-    """Studio's local route shape: an image marker where each image stood plus payloads in order; a
-    model that reads one image per conversation gets only the newest turn's image, like the app."""
+    """Image markers and payloads in order; one-image models see only the newest turn's image."""
     owners = []  # (message index, user ordinal, payloads)
     ordinal = 0
     for index, message in enumerate(messages):
@@ -630,13 +714,21 @@ class ChatBackend:
             msgs = list(messages)
             if system_prompt:
                 msgs = [{"role": "system", "content": system_prompt}, *msgs]
+            provenance: dict = {}
+            # A template override hides the reasoning flags, not the model's inline <think>.
+            parse_inline = bool(thinking) or (
+                thinking is None and getattr(self._backend, "supports_reasoning", False)
+            )
             return self._watch_metadata(
                 self._backend.generate_chat_completion(
                     messages = msgs,
                     max_tokens = max_new_tokens,
                     enable_thinking = enable_thinking,
+                    reasoning_provenance = provenance,
                     **sampling,
-                )
+                ),
+                provenance,
+                parse_inline = parse_inline,
             )
         holder: dict = {}
         several = bool(
@@ -661,11 +753,14 @@ class ChatBackend:
             stream = self._backend.generate_chat_response(**gen_kwargs)
         return self._watch_stats(stream, holder)
 
-    def _watch_metadata(self, stream):
+    def _watch_metadata(self, stream, provenance: dict, parse_inline: bool):
         """llama-server closes a turn with a metadata event carrying the finish reason."""
         for chunk in stream:
             if isinstance(chunk, dict) and chunk.get("type") == "metadata":
                 self.reply_hit_token_limit = chunk.get("finish_reason") == "length"
+            # A thinking turn the server split nothing out of may still carry inline <think> reasoning.
+            if isinstance(chunk, str) and (provenance or not parse_inline):
+                chunk = _Reply(chunk, _answer_outside_thoughts(chunk, provenance))
             yield chunk
 
     def _watch_stats(self, stream, holder: dict):
@@ -1133,6 +1228,7 @@ class HttpChatBackend:
     """
 
     def __init__(self, base_url: str, token: str) -> None:
+        self.image_generator: Optional[str] = None
         self._base = base_url
         self._token = token
         self.reply_hit_token_limit = False
@@ -1162,8 +1258,50 @@ class HttpChatBackend:
             },
             method = method,
         )
+        if self.image_generator and path == "/v1/chat/completions":
+            request.add_header("X-Unsloth-Events", "1")
         # No redirects: this carries a bearer token (see urlopen_no_redirect).
         return urlopen_no_redirect(request, timeout = timeout)
+
+    def _signed_gallery_url(self, image_id: str) -> Optional[str]:
+        from urllib.parse import quote
+
+        gallery_path = f"/api/inference/images/gallery/{quote(image_id, safe = '')}"
+        try:
+            with self._request("GET", f"{gallery_path}/signed-url", timeout = 10) as response:
+                payload = json.load(response)
+        except (OSError, ValueError):
+            return None
+        path = payload.get("url") if isinstance(payload, dict) else None
+        if isinstance(path, str) and path.startswith(f"{gallery_path}/file-signed?token="):
+            return self._base + path
+        return None
+
+    def _require_image_swap_support(self) -> None:
+        from urllib.error import HTTPError
+
+        try:
+            with self._request("GET", "/api/settings/chat-image-swap", timeout = 10) as response:
+                settings = json.load(response)
+        except HTTPError as exc:
+            if exc.code != 404:
+                raise typer.BadParameter(
+                    f"Studio could not verify image swapping support (HTTP {exc.code}).",
+                    param_hint = "--image-generator",
+                ) from None
+            settings = None
+        except (OSError, ValueError):
+            settings = None
+        if not isinstance(settings, dict) or not isinstance(settings.get("enabled"), bool):
+            raise typer.BadParameter(
+                "This Studio server did not report chat image swapping support. Update Studio and try again.",
+                param_hint = "--image-generator",
+            )
+        if settings.get("managed_by_env") is True and not settings["enabled"]:
+            raise typer.BadParameter(
+                "This Studio server has chat image swapping disabled by UNSLOTH_CHAT_IMAGE_SWAP.",
+                param_hint = "--image-generator",
+            )
 
     def ensure_loaded(
         self,
@@ -1221,6 +1359,17 @@ class HttpChatBackend:
             typer.echo(f"Model load failed: {reason}", err = True)
             raise typer.Exit(code = 1)
         loaded = loaded if isinstance(loaded, dict) else {}
+        if self.image_generator and (
+            loaded.get("is_mlx")
+            or loaded.get("is_npu")
+            or loaded.get("is_audio")
+            or loaded.get("is_diffusion")
+            or loaded.get("engine", "auto") != "auto"
+        ):
+            raise typer.BadParameter(
+                "Image swapping requires a GGUF or Transformers chat model.",
+                param_hint = "--image-generator",
+            )
         self.supports_images = bool(loaded.get("is_vision"))
         self._model_id = self._pinned_model_id(loaded.get("model") or model, loaded, payload)
         if _is_local(self._model_id):
@@ -1279,7 +1428,9 @@ class HttpChatBackend:
             same = True
         elif os.path.exists(model):
             # Mirrors the server's _same_loaded_identifier.
-            same = os.path.normcase(model) == os.path.normcase(loaded)
+            same = os.path.normcase(model) == os.path.normcase(loaded) or _ollama_link_names(
+                model, status.get("model_identifier")
+            )
         else:
             # The server loads an ownerless id as unsloth/<id> (ModelConfig.from_identifier).
             requested = model if "/" in model else f"unsloth/{model}"
@@ -1320,6 +1471,15 @@ class HttpChatBackend:
             "stream": True,
             "enable_thinking": enable_thinking,
         }
+        if self.image_generator:
+            body.update(
+                enable_tools = True,
+                enabled_tools = ["generate_image"],
+                image_generator = self.image_generator,
+                max_tool_calls_per_message = 1,
+                parallel_tool_calls = False,
+                permission_mode = "off",
+            )
         sampling = dict(
             temperature = temperature,
             top_p = top_p,
@@ -1338,9 +1498,16 @@ class HttpChatBackend:
 
         self.reply_hit_token_limit = False
 
+        def whole(text):
+            # An emoji can arrive as lone surrogate halves across deltas.
+            if text and "\ud800" <= text[-1] <= "\udbff":
+                text = text[:-1]
+            return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
         def cumulative():
             # Accumulate SSE deltas into the full-text-so-far form; re-wrap delta.reasoning_content in think tags for visible_text.
             text = ""
+            answer = ""
             thinking = False
             saw_finish = False
             with resp:
@@ -1355,6 +1522,27 @@ class HttpChatBackend:
                         parsed = json.loads(data)
                     except ValueError:
                         continue
+                    if (
+                        self.image_generator
+                        and parsed.get("type") == "tool_end"
+                        and parsed.get("tool_name") == "generate_image"
+                    ):
+                        result = str(parsed.get("result", ""))
+                        if result.startswith("Error:"):
+                            typer.echo(result, err = True)
+                        for line in result.splitlines():
+                            if line.startswith("__FILES__:"):
+                                for file in json.loads(line.removeprefix("__FILES__:")):
+                                    image_id = file.get("gallery_image_id")
+                                    if isinstance(image_id, str) and image_id:
+                                        url = self._signed_gallery_url(image_id)
+                                        receipt = f"Saved gallery image {image_id}"
+                                        typer.echo(
+                                            f"{receipt} at {url}"
+                                            if url
+                                            else f"{receipt}. Open the Studio Images gallery.",
+                                            err = True,
+                                        )
                     if "error" in parsed:
                         raise RuntimeError(
                             f"Server error: {parsed['error'].get('message', 'Unknown server error')}"
@@ -1383,11 +1571,8 @@ class HttpChatBackend:
                     if not (reasoning or delta):
                         continue
                     text += delta or ""
-                    # An emoji can arrive as lone surrogate halves across deltas.
-                    visible = text
-                    if "\ud800" <= visible[-1] <= "\udbff":
-                        visible = visible[:-1]
-                    yield visible.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+                    answer += delta or ""
+                    yield _Reply(whole(text), whole(answer))
             if not saw_finish:
                 raise RuntimeError("Stream ended before the reply completed.")
 
@@ -1398,14 +1583,23 @@ class HttpChatBackend:
 
 
 def server_load_opts(ctx, load_opts: dict) -> dict:
-    """Drop untyped load options so the server keeps a resident model's settings or applies
-    the model's saved ones."""
+    """Drop untyped load options: a resident model keeps its settings, else saved ones apply."""
     opts = dict(load_opts)
     for name in ("load_in_4bit", "max_seq_length", "tensor_parallel"):
         source = ctx.get_parameter_source(name)
         if source is None or source.name != "COMMANDLINE":
             opts[name] = None
     return opts
+
+
+def _ollama_link_names(path: str, identifier) -> bool:
+    if not str(identifier or "").startswith("ollama-manifest:"):
+        return False
+    try:
+        from hub.services.models.ollama import ollama_manifest_ref_for_path
+        return ollama_manifest_ref_for_path(path) == identifier
+    except (ImportError, OSError, ValueError):
+        return False
 
 
 def connect_studio_server(
@@ -1419,6 +1613,7 @@ def connect_studio_server(
     spec_draft_n_max: Optional[int] = None,
     llama_extra_args: Optional[List[str]] = None,
     trust_remote_code: bool = False,
+    image_generator: Optional[str] = None,
 ):
     """Backend on a running Unsloth server, or None (caller loads locally)."""
     base_url = find_studio_server()
@@ -1454,6 +1649,9 @@ def connect_studio_server(
     if not token:
         return _refuse("couldn't self-issue an Unsloth token (is Unsloth set up here?).")
     backend = HttpChatBackend(base_url, token)
+    if image_generator:
+        backend._require_image_swap_support()
+        backend.image_generator = image_generator
     from unsloth_cli._npu import npu_model_path, prepare_npu_model
 
     npu_path = npu_model_path(model)

@@ -1,0 +1,678 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+import ast
+import json
+import os
+import pathlib
+import re
+from collections import defaultdict
+
+import pytest
+
+torch = pytest.importorskip("torch")
+peft = pytest.importorskip("peft")
+pytest.importorskip("safetensors")
+from peft import LoraConfig, get_peft_model
+from safetensors.torch import load_file, save_file
+
+_SAVE = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "save.py"
+_NAMES = {
+    "_lora_gguf_per_expert_adapter",
+    "_GGUF_LORA_PER_EXPERT_LEAVES",
+    "_GGUF_LORA_STACKED_EXPERT_NAMES",
+    "_GGUF_LORA_FUSED_EXPERT_STACKS",
+    "_LORA_FACTOR_KEY",
+}
+H, I, E, R, LAYERS, ALPHA = 64, 48, 4, 4, 2, 8
+_LAYOUT = {
+    "qwen3_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
+    "qwen3_5_moe": ("mlp", ("gate_proj", "up_proj", "down_proj")),
+    "lfm2_moe": ("feed_forward", ("w1", "w3", "w2")),
+    "glm5_next_text": ("mlp", ("gate_proj", "up_proj", "down_proj")),
+    "qwen4_exp_text": ("mlp", ("gate_proj", "up_proj", "down_proj")),
+}
+
+
+def _helper():
+    tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
+    nodes = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in _NAMES:
+            node.decorator_list = []
+            nodes.append(node)
+        elif isinstance(node, ast.Assign) and any(
+            getattr(t, "id", None) in _NAMES for t in node.targets
+        ):
+            nodes.append(node)
+    namespace = {"os": os, "re": re, "torch": torch}
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    return namespace["_lora_gguf_per_expert_adapter"]
+
+
+def _model(arch):
+    if arch == "qwen3_moe":
+        from transformers import Qwen3MoeConfig, Qwen3MoeForCausalLM
+        config = Qwen3MoeConfig(
+            vocab_size = 128,
+            hidden_size = H,
+            intermediate_size = 96,
+            moe_intermediate_size = I,
+            num_hidden_layers = LAYERS,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            head_dim = 32,
+            num_experts = E,
+            num_experts_per_tok = 2,
+        )
+        return Qwen3MoeForCausalLM(config)
+    if arch == "lfm2_moe":
+        pytest.importorskip("transformers.models.lfm2_moe")
+        from transformers import Lfm2MoeConfig, Lfm2MoeForCausalLM
+
+        config = Lfm2MoeConfig(
+            vocab_size = 128,
+            hidden_size = H,
+            intermediate_size = 96,
+            moe_intermediate_size = I,
+            num_hidden_layers = LAYERS,
+            layer_types = ["conv", "full_attention"],
+            num_dense_layers = 0,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            num_experts = E,
+            num_experts_per_tok = 2,
+        )
+        return Lfm2MoeForCausalLM(config)
+    if arch == "glm5_next_text":
+        return _glm5_next_model()
+    if arch == "qwen4_exp_text":
+        return _qwen4_exp_model()
+    pytest.importorskip("transformers.models.qwen3_5_moe")
+    from transformers import Qwen3_5MoeForCausalLM
+    from transformers.models.qwen3_5_moe.configuration_qwen3_5_moe import Qwen3_5MoeTextConfig
+
+    config = Qwen3_5MoeTextConfig(
+        vocab_size = 128,
+        hidden_size = H,
+        num_hidden_layers = LAYERS,
+        layer_types = ["linear_attention", "full_attention"],
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        linear_num_key_heads = 1,
+        linear_num_value_heads = 2,
+        linear_key_head_dim = 16,
+        linear_value_head_dim = 16,
+        num_experts = E,
+        num_experts_per_tok = 2,
+        moe_intermediate_size = I,
+        shared_expert_intermediate_size = 32,
+    )
+    return Qwen3_5MoeForCausalLM(config)
+
+
+def _qwen4_exp_model():
+    pytest.importorskip("transformers.models.qwen4_exp")
+    from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
+    from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
+
+    config = Qwen4ExpTextConfig(
+        vocab_size = 128,
+        hidden_size = H,
+        num_hidden_layers = LAYERS,
+        layer_types = ["linear_attention", "full_attention"],
+        full_attention_interval = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        linear_num_key_heads = 1,
+        linear_num_value_heads = 2,
+        linear_key_head_dim = 16,
+        linear_value_head_dim = 16,
+        num_experts = E,
+        num_experts_per_tok = 2,
+        moe_intermediate_size = I,
+        shared_expert_intermediate_size = 32,
+        ple_layer_ids = [],
+        hc_count = 2,
+        hc_lowrank = 8,
+        indexer_n_heads = 1,
+        indexer_kv_heads = 1,
+        indexer_head_dim = 32,
+        indexer_budget = 8,
+        indexer_compress_ratio = 4,
+        ngram_vocab_size_base = 97,
+        ple_embed_dim = H,
+        rope_parameters = {
+            "rope_type": "default",
+            "rope_theta": 10000.0,
+            "mrope_section": [3, 3, 2],
+            "mrope_interleaved": True,
+            "partial_rotary_factor": 0.25,
+        },
+    )
+    return Qwen4ExpForCausalLM(config)
+
+
+def _glm5_next_model():
+    # Keep the `model.` prefix: it matches the GGUF loader's names for GLM-5.3-Flash.
+    pytest.importorskip("transformers.models.glm5_next")
+    from transformers.models.glm5_next import modeling_glm5_next as glm
+    from transformers.models.glm5_next.configuration_glm5_next import Glm5NextTextConfig
+
+    class Glm5NextText(glm.Glm5NextPreTrainedModel):
+        config_class = Glm5NextTextConfig
+
+        def __init__(self, config):
+            super().__init__(config)
+            self.model = glm.Glm5NextTextModel(config)
+            self.post_init()
+
+    config = Glm5NextTextConfig(
+        vocab_size = 128,
+        hidden_size = H,
+        intermediate_size = 96,
+        moe_intermediate_size = I,
+        num_hidden_layers = LAYERS,
+        layer_types = ["linear_attention", "indexed_attention"],
+        mlp_layer_types = ["sparse"] * LAYERS,
+        indexer_types = ["full"] * LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        n_routed_experts = E,
+        num_experts_per_tok = 2,
+        n_shared_experts = 1,
+        kv_lora_rank = 32,
+        q_lora_rank = 32,
+        qk_rope_head_dim = 0,
+        qk_nope_head_dim = 16,
+        v_head_dim = 16,
+        linear_num_heads = 2,
+        linear_head_dim = 16,
+        linear_conv_kernel_dim = 4,
+        index_n_heads = 2,
+        index_head_dim = 16,
+        index_topk = 8,
+        index_kpool = 4,
+        hc_mult = 2,
+        max_position_embeddings = 128,
+        bos_token_id = 0,
+        eos_token_id = 1,
+        pad_token_id = 2,
+    )
+    return Glm5NextText(config)
+
+
+def _peft_model(
+    arch,
+    tmp_path,
+    stacks = ("gate_up_proj", "down_proj"),
+):
+    torch.manual_seed(0)
+    block = _LAYOUT[arch][0]
+    base = _model(arch)
+    if not any(n.endswith(f"{block}.experts.gate_up_proj") for n, _ in base.named_parameters()):
+        pytest.skip(f"{arch} experts are per-expert Linears here (transformers < 5)")
+    model = get_peft_model(
+        base,
+        LoraConfig(
+            r = R,
+            lora_alpha = ALPHA,
+            target_modules = ["q_proj"],
+            target_parameters = [f"{block}.experts.{stack}" for stack in stacks],
+        ),
+    )
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.normal_(0, 0.5)
+    adapter = tmp_path / "adapter"
+    model.save_pretrained(adapter)
+    return model, adapter
+
+
+def _peft_deltas(model):
+    from peft.tuners.lora.layer import ParamWrapper
+
+    deltas = {}
+    for name, module in model.named_modules():
+        if isinstance(module, ParamWrapper):
+            owner = name
+            while owner.endswith(".base_layer"):
+                owner = owner[: -len(".base_layer")]
+            layer = int(re.search(r"\.layers\.(\d+)\.", owner).group(1))
+            deltas[(layer, module.parameter_name)] = (
+                module.get_delta_weight("default").detach().double()
+            )
+    return deltas
+
+
+def _converted(tensors):
+    experts = defaultdict(dict)
+    rest = {}
+    for key, value in tensors.items():
+        m = re.match(
+            r"^base_model\.model\.model\.layers\.(\d+)\.(?:mlp|feed_forward)\.experts\.(\d+)\.(\w+)\.(lora_A|lora_B)\.weight$",
+            key,
+        )
+        if m is None:
+            rest[key] = value
+            continue
+        layer, expert, leaf, kind = int(m.group(1)), int(m.group(2)), m.group(3), m.group(4)
+        experts[(layer, leaf)][(expert, kind)] = value
+    stacked = {}
+    for (layer, leaf), parts in experts.items():
+        assert sorted(parts) == sorted((e, k) for e in range(E) for k in ("lora_A", "lora_B")), (
+            layer,
+            leaf,
+        )
+        a = torch.stack([parts[(e, "lora_A")] for e in range(E)])
+        b = torch.stack([parts[(e, "lora_B")] for e in range(E)])
+        stacked[(layer, leaf)] = (a.double(), b.double())
+    return stacked, rest
+
+
+def _llama_cpp_delta(a, b, alpha):
+    return (b @ a) * (alpha / b.shape[-1])
+
+
+def _rewrite(model, adapter, tmp_path):
+    out = _helper()(model, str(adapter), str(tmp_path / "experts"))
+    assert out == str(tmp_path / "experts")
+    with open(os.path.join(out, "adapter_config.json"), encoding = "utf-8") as f:
+        config = json.load(f)
+    return load_file(os.path.join(out, "adapter_model.safetensors")), config
+
+
+@pytest.mark.parametrize(
+    "arch", ["qwen3_moe", "qwen3_5_moe", "lfm2_moe", "glm5_next_text", "qwen4_exp_text"]
+)
+def test_llama_cpp_applies_exactly_the_peft_expert_delta(arch, tmp_path):
+    model, adapter = _peft_model(arch, tmp_path)
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    stacked, rest = _converted(tensors)
+    role = dict(zip(_LAYOUT[arch][1], ("gate_proj", "up_proj", "down_proj")))
+    stacked = {(layer, role[leaf]): value for (layer, leaf), value in stacked.items()}
+    alpha = float(config["lora_alpha"])
+    assert sorted(stacked) == [
+        (l, leaf) for l in range(LAYERS) for leaf in ("down_proj", "gate_proj", "up_proj")
+    ]
+    for (layer, leaf), (a, b) in stacked.items():
+        out_features, in_features = {"gate_proj": (I, H), "up_proj": (I, H), "down_proj": (H, I)}[
+            leaf
+        ]
+        assert tuple(a.shape) == (E, R, in_features) and tuple(b.shape) == (E, out_features, R), (
+            layer,
+            leaf,
+        )
+    deltas = _peft_deltas(model)
+    assert len(deltas) == 2 * LAYERS
+    for (layer, parameter), want in deltas.items():
+        if parameter == "gate_up_proj":
+            got = torch.cat(
+                [
+                    _llama_cpp_delta(*stacked[(layer, leaf)], alpha)
+                    for leaf in ("gate_proj", "up_proj")
+                ],
+                dim = 1,
+            )
+        else:
+            got = _llama_cpp_delta(*stacked[(layer, "down_proj")], alpha)
+        assert want.abs().max() > 1e-2
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6, msg = f"{layer} {parameter}")
+    saved = load_file(os.path.join(adapter, "adapter_model.safetensors"))
+    kept = {k: v for k, v in saved.items() if ".experts." not in k}
+    assert rest.keys() == kept.keys()
+    assert all(torch.equal(rest[k], kept[k]) for k in kept)
+    assert any(".q_proj." in k for k in rest)
+
+
+@pytest.mark.parametrize("adapted", ["gate_up_proj", "down_proj"])
+def test_one_adapted_stack_gets_zero_factors_for_the_other(tmp_path, adapted):
+    model, adapter = _peft_model("qwen3_moe", tmp_path, stacks = [adapted])
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    stacked, _ = _converted(tensors)
+    alpha = float(config["lora_alpha"])
+    zero = ("down_proj",) if adapted == "gate_up_proj" else ("gate_proj", "up_proj")
+    for layer in range(LAYERS):
+        assert sorted(leaf for l, leaf in stacked if l == layer) == [
+            "down_proj",
+            "gate_proj",
+            "up_proj",
+        ]
+        for leaf in zero:
+            a, b = stacked[(layer, leaf)]
+            in_features, out_features = (I, H) if leaf == "down_proj" else (H, I)
+            assert tuple(a.shape) == (E, 1, in_features) and tuple(b.shape) == (E, out_features, 1)
+            assert not a.any() and not b.any()
+        want = _peft_deltas(model)[(layer, adapted)]
+        if adapted == "gate_up_proj":
+            got = torch.cat(
+                [
+                    _llama_cpp_delta(*stacked[(layer, leaf)], alpha)
+                    for leaf in ("gate_proj", "up_proj")
+                ],
+                dim = 1,
+            )
+        else:
+            got = _llama_cpp_delta(*stacked[(layer, "down_proj")], alpha)
+        assert want.abs().max() > 1e-2
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6)
+
+
+def test_transposed_pair_and_grouped_lora_b_give_the_same_gguf(tmp_path):
+    model, adapter = _peft_model("qwen3_moe", tmp_path)
+    reference, _ = _rewrite(model, adapter, tmp_path)
+    saved = load_file(os.path.join(adapter, "adapter_model.safetensors"))
+    variant, record = {}, {}
+    for key, value in saved.items():
+        if ".experts." not in key or not key.endswith("lora_A.weight"):
+            if ".experts." not in key:
+                variant[key] = value
+            continue
+        prefix = key[: -len(".lora_A.weight")]
+        a = value.reshape(E, R, -1)
+        b = saved[prefix + ".lora_B.weight"]
+        b = b.reshape(b.shape[0], R, E).permute(2, 0, 1)
+        variant[prefix + ".lora_A.weight"] = b.transpose(1, 2).reshape(E * R, -1).contiguous()
+        variant[prefix + ".lora_B.weight"] = (
+            a.permute(2, 0, 1).reshape(a.shape[-1], E * R).contiguous()
+        )
+    record = {"lora_A_layout": "grouped_by_expert", "lora_B_layout": "grouped_by_expert"}
+    folder = tmp_path / "variant"
+    folder.mkdir()
+    save_file(variant, str(folder / "adapter_model.safetensors"))
+    config = json.loads((adapter / "adapter_config.json").read_text())
+    config["unsloth_fused_expert_lora"] = record
+    (folder / "adapter_config.json").write_text(json.dumps(config))
+    out = _helper()(model, str(folder), str(tmp_path / "variant_out"))
+    got = load_file(os.path.join(out, "adapter_model.safetensors"))
+    assert got.keys() == reference.keys()
+    for key in reference:
+        torch.testing.assert_close(got[key], reference[key], rtol = 0, atol = 0, msg = key)
+
+
+def test_other_architectures_are_left_to_the_converter(tmp_path):
+    model, adapter = _peft_model("qwen3_moe", tmp_path)
+    model.config.model_type = "some_other_moe"
+    assert _helper()(model, str(adapter), str(tmp_path / "experts")) is None
+    assert not (tmp_path / "experts").exists()
+
+
+def _gpt_oss_peft(
+    tmp_path,
+    ffn,
+    stacks,
+    is_transposed = True,
+):
+    from transformers import GptOssConfig, GptOssForCausalLM
+
+    torch.manual_seed(0)
+    config = GptOssConfig(
+        vocab_size = 128,
+        hidden_size = H,
+        intermediate_size = ffn,
+        num_hidden_layers = LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        num_local_experts = E,
+        num_experts_per_tok = 2,
+        layer_types = ["sliding_attention", "full_attention"],
+    )
+    base = GptOssForCausalLM(config)
+    flagged = [module for module in base.modules() if hasattr(module, "is_transposed")]
+    if is_transposed and not flagged:
+        pytest.skip(
+            reason = "transformers < 5 has no is_transposed flag: the peft_swapped case covers it"
+        )
+    # Without transformers 5's is_transposed flag, PEFT >= 0.19 swaps in / out features on gpt-oss too.
+    for module in flagged:
+        module.is_transposed = is_transposed
+    model = get_peft_model(
+        base,
+        LoraConfig(
+            r = R,
+            lora_alpha = ALPHA,
+            target_modules = ["q_proj"],
+            target_parameters = [f"mlp.experts.{stack}" for stack in stacks],
+        ),
+    )
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.normal_(0, 0.5)
+    adapter = tmp_path / "adapter"
+    model.save_pretrained(adapter)
+    return model, adapter
+
+
+def _wrappers(model):
+    from peft.tuners.lora.layer import ParamWrapper
+    return [(n, m) for n, m in model.named_modules() if isinstance(m, ParamWrapper)]
+
+
+_GPT_OSS_KEY = re.compile(
+    r"^base_model\.model\.model\.layers\.(\d+)\.block_sparse_moe\.experts\.(w[123])\.(lora_A|lora_B)\.weight$"
+)
+
+
+# The released gpt-oss has hidden_size == intermediate_size (2880), so down_proj is square: its orientation cannot
+# come from the shapes. H != I covers the non-square case.
+@pytest.mark.parametrize("ffn", [H, I], ids = ["square", "non_square"])
+@pytest.mark.parametrize(
+    "stacks",
+    [("gate_up_proj", "down_proj"), ("gate_up_proj",), ("down_proj",)],
+    ids = ["both", "gate_up", "down"],
+)
+@pytest.mark.parametrize("is_transposed", [True, False], ids = ["tf5", "peft_swapped"])
+def test_gpt_oss_expert_lora_is_written_as_stacked_ggml_pairs(tmp_path, ffn, stacks, is_transposed):
+    model, adapter = _gpt_oss_peft(tmp_path, ffn, stacks, is_transposed)
+    wrappers = [module for _, module in _wrappers(model)]
+    # PEFT < 0.19 never swaps, which lays B @ A out like the is_transposed case.
+    peft_swaps = hasattr(wrappers[0], "_did_swap_in_out_features")
+    swapped = {bool(getattr(module, "_did_swap_in_out_features", False)) for module in wrappers}
+    assert swapped == {peft_swaps and not is_transposed}
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    alpha = float(config["lora_alpha"])
+    pairs, rest = defaultdict(dict), {}
+    for key, value in tensors.items():
+        m = _GPT_OSS_KEY.match(key)
+        if m is None:
+            rest[key] = value
+            continue
+        pairs[(int(m.group(1)), m.group(2))][m.group(3)] = value.double()
+    leaves = {"gate_up_proj": ("w1", "w3"), "down_proj": ("w2",)}
+    # Only the adapted stacks: the gpt-oss converter stacks nothing per expert, so no zero pairs are needed.
+    assert sorted(pairs) == sorted(
+        (layer, leaf) for layer in range(LAYERS) for stack in stacks for leaf in leaves[stack]
+    )
+    shape = {"w1": (ffn, H), "w3": (ffn, H), "w2": (H, ffn)}
+    for (layer, leaf), pair in pairs.items():
+        out_features, in_features = shape[leaf]
+        assert tuple(pair["lora_A"].shape) == (E, R, in_features), (layer, leaf)
+        assert tuple(pair["lora_B"].shape) == (E, out_features, R), (layer, leaf)
+    deltas = _peft_deltas(model)
+    assert len(deltas) == LAYERS * len(stacks)
+    for (layer, parameter), want in deltas.items():
+        # PEFT's delta is laid out like the parameter, (E, in, out); llama.cpp's b @ a is (E, out, in).
+        def ggml(leaf):
+            pair = pairs[(layer, leaf)]
+            return _llama_cpp_delta(pair["lora_A"], pair["lora_B"], alpha).transpose(1, 2)
+
+        if parameter == "gate_up_proj":
+            got = torch.empty_like(want)
+            got[..., 0::2], got[..., 1::2] = ggml("w1"), ggml("w3")
+        else:
+            got = ggml("w2")
+        assert want.abs().max() > 1e-2
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6, msg = f"{layer} {parameter}")
+    saved = load_file(os.path.join(adapter, "adapter_model.safetensors"))
+    kept = {k: v for k, v in saved.items() if ".experts." not in k}
+    assert rest.keys() == kept.keys()
+    assert all(torch.equal(rest[k], kept[k]) for k in kept)
+
+
+def test_gpt_oss_expert_names_map_to_the_expert_tensors():
+    gguf = pytest.importorskip("gguf")
+    if not hasattr(gguf.MODEL_ARCH, "GPT_OSS"):
+        pytest.skip(reason = "installed gguf predates MODEL_ARCH.GPT_OSS")
+    tensor_map = gguf.TensorNameMap(gguf.MODEL_ARCH.GPT_OSS, LAYERS)
+    namespace = {"os": os, "re": re, "torch": torch}
+    tree = ast.parse(_SAVE.read_text(encoding = "utf-8"))
+    nodes = [
+        n
+        for n in tree.body
+        if isinstance(n, ast.Assign)
+        and any(getattr(t, "id", None) == "_GGUF_LORA_STACKED_EXPERT_NAMES" for t in n.targets)
+    ]
+    exec(compile(ast.Module(nodes, []), str(_SAVE), "exec"), namespace)
+    gate, up, down = namespace["_GGUF_LORA_STACKED_EXPERT_NAMES"]["gpt_oss"]
+    for leaf, want in ((gate, "ffn_gate_exps"), (up, "ffn_up_exps"), (down, "ffn_down_exps")):
+        # GptOssModel.modify_tensors rewrites (and transposes) any name holding these, which a LoRA pair cannot take.
+        assert "gate_up_proj" not in leaf and "down_proj" not in leaf
+        got = tensor_map.get_name(f"model.layers.1.{leaf}.weight", try_suffixes = (".weight",))
+        assert got == f"blk.1.{want}.weight", (leaf, got)
+
+
+def _gemma4_peft(tmp_path, stacks):
+    pytest.importorskip("transformers.models.gemma4")
+    from transformers import Gemma4ForCausalLM
+    from transformers.models.gemma4.configuration_gemma4 import Gemma4TextConfig
+
+    torch.manual_seed(0)
+    config = Gemma4TextConfig(
+        vocab_size = 128,
+        hidden_size = H,
+        intermediate_size = 96,
+        num_hidden_layers = LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        global_head_dim = 64,
+        num_global_key_value_heads = 1,
+        attention_k_eq_v = True,
+        layer_types = ["sliding_attention", "full_attention"],
+        sliding_window = 64,
+        enable_moe_block = True,
+        num_experts = E,
+        top_k_experts = 2,
+        moe_intermediate_size = I,
+        hidden_size_per_layer_input = 0,
+        num_kv_shared_layers = 0,
+    )
+    base = Gemma4ForCausalLM(config)
+    with torch.no_grad():
+        for name, p in base.named_parameters():
+            if name.endswith("router.per_expert_scale"):
+                p.uniform_(0.5, 2.0)
+    model = get_peft_model(
+        base,
+        LoraConfig(
+            r = R,
+            lora_alpha = ALPHA,
+            target_modules = ["q_proj", "down_proj"],
+            target_parameters = [f"experts.{stack}" for stack in stacks],
+        ),
+    )
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if "lora_" in name:
+                p.normal_(0, 0.5)
+    adapter = tmp_path / "adapter"
+    model.save_pretrained(adapter)
+    return model, adapter
+
+
+_GEMMA4_KEY = re.compile(
+    r"^base_model\.model\.model\.layers\.(\d+)\.experts\.(gate_up_proj|down_proj)\.(lora_A|lora_B)\.weight$"
+)
+
+
+@pytest.mark.parametrize(
+    "stacks",
+    [("gate_up_proj", "down_proj"), ("gate_up_proj",), ("down_proj",)],
+    ids = ["both", "gate_up", "down"],
+)
+def test_gemma4_expert_lora_is_written_as_fused_ggml_stacks(tmp_path, stacks):
+    model, adapter = _gemma4_peft(tmp_path, stacks)
+    tensors, config = _rewrite(model, adapter, tmp_path)
+    alpha = float(config["lora_alpha"])
+    pairs, rest = defaultdict(dict), {}
+    for key, value in tensors.items():
+        m = _GEMMA4_KEY.match(key)
+        if m is None:
+            rest[key] = value
+            continue
+        pairs[(int(m.group(1)), m.group(2))][m.group(3)] = value.double()
+    assert sorted(pairs) == sorted((layer, stack) for layer in range(LAYERS) for stack in stacks)
+    assert not any("base_layer" in key or ".experts." in key for key in rest)
+    shape = {"gate_up_proj": (2 * I, H), "down_proj": (H, I)}
+    for (layer, stack), pair in pairs.items():
+        out_features, in_features = shape[stack]
+        assert tuple(pair["lora_A"].shape) == (E, R, in_features), (layer, stack)
+        assert tuple(pair["lora_B"].shape) == (E, out_features, R), (layer, stack)
+    deltas = _peft_deltas(model)
+    assert len(deltas) == LAYERS * len(stacks)
+    for (layer, parameter), want in deltas.items():
+        got = _llama_cpp_delta(
+            pairs[(layer, parameter)]["lora_A"], pairs[(layer, parameter)]["lora_B"], alpha
+        )
+        if parameter == "down_proj":
+            scale = model.get_parameter(
+                f"base_model.model.model.layers.{layer}.router.per_expert_scale"
+            )
+            want = want * scale.detach().double().reshape(-1, 1, 1)
+            assert (scale - 1).abs().max() > 0.1
+        assert want.abs().max() > 1e-2
+        torch.testing.assert_close(got, want, rtol = 1e-5, atol = 1e-6, msg = f"{layer} {parameter}")
+    saved = load_file(os.path.join(adapter, "adapter_model.safetensors"))
+    kept = {k: v for k, v in saved.items() if ".experts." not in k}
+    assert rest.keys() == kept.keys()
+    assert all(torch.equal(rest[k], kept[k]) for k in kept)
+    assert any(".mlp.down_proj." in k for k in rest)
+
+
+def test_gemma4_expert_names_map_to_the_fused_expert_tensors():
+    gguf = pytest.importorskip("gguf")
+    if not hasattr(gguf.MODEL_ARCH, "GEMMA4"):
+        pytest.skip(reason = "installed gguf predates MODEL_ARCH.GEMMA4")
+    tensor_map = gguf.TensorNameMap(gguf.MODEL_ARCH.GEMMA4, LAYERS)
+    for stack, want in (("gate_up_proj", "ffn_gate_up_exps"), ("down_proj", "ffn_down_exps")):
+        got = tensor_map.get_name(
+            f"model.layers.1.experts.{stack}.weight", try_suffixes = (".weight",)
+        )
+        if got is None and stack == "gate_up_proj":
+            pytest.skip(reason = "installed gguf predates the fused gemma4 ffn_gate_up_exps tensor")
+        assert got == f"blk.1.{want}.weight", (stack, got)
+
+
+def test_dense_gemma4_is_left_to_the_converter(tmp_path):
+    pytest.importorskip("transformers.models.gemma4")
+    from transformers import Gemma4ForCausalLM
+    from transformers.models.gemma4.configuration_gemma4 import Gemma4TextConfig
+
+    config = Gemma4TextConfig(
+        vocab_size = 128,
+        hidden_size = H,
+        intermediate_size = 96,
+        num_hidden_layers = LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        global_head_dim = 64,
+        num_global_key_value_heads = 1,
+        layer_types = ["sliding_attention", "full_attention"],
+        sliding_window = 64,
+        hidden_size_per_layer_input = 0,
+        num_kv_shared_layers = 0,
+    )
+    assert config.moe_intermediate_size is None
+    model = get_peft_model(
+        Gemma4ForCausalLM(config),
+        LoraConfig(r = R, target_modules = ["q_proj"], target_parameters = ["mlp.down_proj.weight"]),
+    )
+    adapter = tmp_path / "adapter"
+    model.save_pretrained(adapter)
+    assert _helper()(model, str(adapter), str(tmp_path / "experts")) is None

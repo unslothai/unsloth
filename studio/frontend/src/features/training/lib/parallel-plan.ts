@@ -108,6 +108,9 @@ export function normalizeParallelPlan(raw: unknown): ParallelPlan | null {
     warnings: Array.isArray(raw.warnings)
       ? raw.warnings.filter((w): w is string => str(w) !== null)
       : [],
+    notes: Array.isArray(raw.notes)
+      ? raw.notes.filter((n): n is string => str(n) !== null)
+      : [],
     modes: availabilityList(raw.modes),
     error: planError(raw.error),
   };
@@ -212,7 +215,12 @@ export function overrideIssue(
   if (!override.enabled) return null;
   const count = (override.gpuIds ?? allGpuIds).length;
   if (count === 0) return "studio.gpus.error.noGpu";
-  if (override.mode === "single" && count > 1) {
+  // With every GPU ticked the backend trains on the freest one; only an explicit set of several is refused.
+  if (
+    override.mode === "single" &&
+    override.gpuIds !== null &&
+    override.gpuIds.length > 1
+  ) {
     return "studio.gpus.error.singleNeedsOne";
   }
   if (override.mode !== "auto" && override.mode !== "single" && count < 2) {
@@ -222,6 +230,11 @@ export function overrideIssue(
     return "studio.gpus.error.customSpec";
   }
   return null;
+}
+
+/** Mirrors parallel_plan._spec_example. */
+export function layoutExample(gpuCount: number): string {
+  return `dp=${Math.max(gpuCount, 1)}`;
 }
 
 /** null when the selection becomes every GPU again, so "all" survives a card being added later. */
@@ -254,4 +267,40 @@ export function parallelRequestFields(
     fields.gpu_ids = override.gpuIds.filter((id) => known.has(id));
   }
   return fields;
+}
+
+const NO_OFFLOAD_MODES: readonly string[] = ["fsdp2", "tp", "pp", "cp", "ep"];
+
+// Core's spec aliases (parallel_env._ALIASES) for the keys that decide block swap.
+const SPEC_ALIASES: Readonly<Record<string, string>> = {
+  fsdp2: "fsdp",
+  tp_size: "tp",
+  pp_size: "pp",
+  cp_size: "cp",
+  ep_size: "ep",
+  fsdp_size: "dp_shard",
+};
+const FSDP_OFF = ["0", "false", "no", "off"];
+
+/** Block swap runs in one process or with DDP (parallel_plan._offload_refusal). A custom layout
+ * refuses it when it turns fsdp on, shards over more than one rank, or names an axis above 1. */
+export function layoutAllowsOffload(fields: ParallelRequestFields): boolean {
+  if (fields.parallel_mode === "custom") {
+    return !(fields.parallel_spec ?? "").split(/[,;]/).some((part) => {
+      const [rawKey, value = ""] = part.split("=").map((x) => x.trim().toLowerCase());
+      const key = SPEC_ALIASES[rawKey] ?? rawKey;
+      if (key === "fsdp") return !FSDP_OFF.includes(value);
+      return ["tp", "pp", "cp", "ep", "dp_shard"].includes(key) && Number(value) > 1;
+    });
+  }
+  return !NO_OFFLOAD_MODES.includes(fields.parallel_mode ?? "");
+}
+
+/** The Auto default must not refuse a layout it cannot run beside: Auto becomes Off there. A layer
+ * count the user typed is left for the backend to refuse. */
+export function offloadForLayout<T extends number | "auto">(
+  offloadLayers: T,
+  fields: ParallelRequestFields,
+): T | 0 {
+  return offloadLayers === "auto" && !layoutAllowsOffload(fields) ? 0 : offloadLayers;
 }

@@ -680,6 +680,25 @@ def test_the_default_run_lists_skipped_kernels_and_keeps_its_exit_code(monkeypat
     assert "not installed on this machine: mamba_ssm" in capsys.readouterr().out
 
 
+def test_an_unknown_kernel_name_is_still_refused(monkeypatch, capsys):
+    monkeypatch.setattr(kernel_install, "install_kernel", lambda *a, **k: pytest.fail("installed"))
+    with pytest.raises(SystemExit) as exc:
+        kernel_install.main(["causal_conv1d", "bogus"])
+    assert exc.value.code == 2
+    assert "invalid choice: 'bogus'" in capsys.readouterr().err
+
+
+def test_no_kernel_names_parses_on_every_python(monkeypatch):
+    # Python < 3.12 argparse rejected the empty default of a nargs="*" argument with choices=.
+    seen = []
+    monkeypatch.setattr(kernel_install, "probe_torch_wheel_env", lambda **kwargs: _COLAB)
+    monkeypatch.setattr(
+        kernel_install, "install_kernel", lambda name, env, **k: seen.append(name) or 0
+    )
+    assert kernel_install.main([]) == 0
+    assert seen == list(kernel_install.KERNELS)
+
+
 def test_flash_attn_without_a_wheel_never_probes_the_gpu():
     run = _Runner([])
     assert kernel_install.install_kernel("flash_attn", None, run = run, exists = lambda url: True) == 0

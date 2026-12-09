@@ -3,7 +3,7 @@
 
 import { authFetch } from "@/features/auth";
 import { apiUrl } from "@/lib/api-base";
-import { formatFastApiDetail } from "@/lib/format-fastapi-error";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
 import { readSseJsonEvents } from "@/lib/sse-json-events";
 import type {
@@ -24,18 +24,9 @@ import { noteRagAvailability, noteRagResponse } from "./rag-availability";
 
 const RAG_BASE = "/api/rag";
 
-function parseErrorText(status: number, body: unknown): string {
-  if (body && typeof body === "object") {
-    const { detail, message } = body as { detail?: unknown; message?: unknown };
-    const formatted = formatFastApiDetail(detail);
-    if (formatted) return formatted;
-    if (typeof message === "string" && message) return message;
-  }
-  return `Request failed (${status})`;
-}
-
 export function ragError(status: number, body: unknown): Error & { status: number } {
-  return Object.assign(new Error(parseErrorText(status, body)), { status });
+  const message = formatApiErrorBody(body) ?? `Request failed (${status})`;
+  return Object.assign(new Error(message), { status });
 }
 
 /** True for a definitive server answer, so retrying cannot help. */
@@ -192,6 +183,28 @@ export async function listKnowledgeBaseDocuments(
     `/knowledge-bases/${encodeURIComponent(kbId)}/documents`,
   );
   return data.documents ?? [];
+}
+
+const knowledgeBaseUploadsInFlight = new Map<string, number>();
+
+export const KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT =
+  "unsloth-knowledge-base-uploads-changed";
+
+export function noteKnowledgeBaseUpload(kbId: string, delta: number): void {
+  const next = (knowledgeBaseUploadsInFlight.get(kbId) ?? 0) + delta;
+  if (next > 0) {
+    knowledgeBaseUploadsInFlight.set(kbId, next);
+  } else {
+    knowledgeBaseUploadsInFlight.delete(kbId);
+  }
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent(KNOWLEDGE_BASE_UPLOADS_CHANGED_EVENT, { detail: { kbId } }),
+  );
+}
+
+export function knowledgeBaseUploadCount(kbId: string): number {
+  return knowledgeBaseUploadsInFlight.get(kbId) ?? 0;
 }
 
 export function uploadKnowledgeBaseDocument(
@@ -635,6 +648,26 @@ export async function listLinkedFolders(
 interface LinkedFolderMutationResult {
   linkedFolder: LinkedFolder;
   job: FolderSyncJob;
+}
+
+export interface ServerSourceFolder {
+  id: string;
+  displayName: string;
+}
+
+export function listServerSourceFolders(): Promise<{ folders: ServerSourceFolder[] }> {
+  return ragRequest("/server-source-folders");
+}
+
+export function createServerLinkedFolder(
+  scope: LinkedFolderScope,
+  serverFolderId: string,
+): Promise<LinkedFolderMutationResult> {
+  const parent = scope.type === "knowledge_base" ? "knowledge-bases" : "projects";
+  return ragRequest(`/${parent}/${encodeURIComponent(scope.id)}/server-linked-folders`, {
+    method: "POST",
+    body: { serverFolderId },
+  });
 }
 
 export function createLinkedFolder(

@@ -30,6 +30,7 @@ from __future__ import annotations
 import ast
 import functools
 import importlib
+import inspect
 import os
 import sys
 import types
@@ -44,7 +45,12 @@ peft = pytest.importorskip("peft")
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 RL_SOURCE_PATH = os.path.join(REPO_ROOT, "unsloth", "models", "rl.py")
-NAMES = ("_tree_gdn_callers", "_patch_tree_recurrent_namespace", "_unsloth_patch_tree_recurrent")
+NAMES = (
+    "_tree_gdn_callers",
+    "_tree_gdn_plan",
+    "_patch_tree_recurrent_namespace",
+    "_unsloth_patch_tree_recurrent",
+)
 TREE_CPU = "unsloth_test_tree_recurrent_cpu"
 TREE_KEYS = ("tree_segment_parents", "tree_cu_seqlens_q")
 
@@ -245,6 +251,20 @@ def _sdpa_or_tree(module, query, key, value, attention_mask, **kwargs):
     return sdpa_attention_forward(module, query, key, value, attention_mask, **kwargs)
 
 
+@pytest.fixture(autouse = True)
+def _cpu_answer_for_cuda(monkeypatch):
+    # Collecting a module that applies tests/_zoo_aggressive_cuda_spoof.py at import makes torch.cuda.is_available()
+    # say True on a CPU box for the whole session. TRL >= 1.19's tree kernels then query the Triton driver at import,
+    # and the hybrid layers take CUDA-only paths. These are CPU reference tests, so give them the real answer.
+    if getattr(torch.cuda, "_unsloth_consolidated_spoof", False):
+        count = getattr(torch._C, "_cuda_getDeviceCount", None)
+        try:
+            real = bool(count is not None and count() > 0)
+        except Exception:
+            real = False
+        monkeypatch.setattr(torch.cuda, "is_available", lambda: real)
+
+
 @pytest.fixture(scope = "module")
 def tree_cpu():
     from transformers import AttentionInterface
@@ -378,14 +398,29 @@ def _family_modeling(spec):
 def _compiled_copy(modeling, spec):
     # An Unsloth compiled modeling file: its own module-level `<Mixer>_forward`, wrapped by a decorator, in a separate
     # namespace that imported transformers' functions and __name__; the class forward only calls it by name.
-    inner = getattr(modeling, spec["mixer"]).forward
-    while not any(n in inner.__code__.co_names for n in spec["names"]):
-        inner = inner.__wrapped__
+    def plain(fn):
+        if isinstance(fn, torch.nn.Module):
+            fn = next(
+                (
+                    c.cell_contents
+                    for c in type(fn).forward.__closure__ or ()
+                    if callable(c.cell_contents)
+                ),
+                None,
+            )
+        return inspect.unwrap(fn) if isinstance(fn, types.FunctionType) else None
+
+    def rebind(fn):
+        copy = types.FunctionType(fn.__code__, space, fn.__name__, fn.__defaults__, fn.__closure__)
+        copy.__kwdefaults__ = fn.__kwdefaults__
+        return copy
+
     space = dict(vars(modeling))
-    copy = types.FunctionType(
-        inner.__code__, space, inner.__name__, inner.__defaults__, inner.__closure__
-    )
-    copy.__kwdefaults__ = inner.__kwdefaults__
+    for name in ("causal_conv1d_forward", "mamba2_scan_forward"):
+        helper = plain(space.get(name))
+        if helper is not None and any(n in helper.__code__.co_names for n in spec["names"]):
+            space[name] = rebind(helper)
+    copy = rebind(inspect.unwrap(getattr(modeling, spec["mixer"]).forward))
 
     def decorator(fn):
         @functools.wraps(fn)
@@ -509,7 +544,8 @@ def _samples(perturb = None):
 def _pack(async_module, samples):
     row = async_module.TreeRow()
     for sample in samples:
-        row.add(sample)
+        # RolloutSample holds numpy arrays; TRL 1.19's TreeRow walks them with numpy ops.
+        row.add({k: v.numpy() if isinstance(v, torch.Tensor) else v for k, v in sample.items()})
     packed = row.pack()
     assert int((packed["tree_segment_parents"] >= 0).sum()) > 0, "nothing shared"
     assert packed["input_ids"].numel() < sum(len(s["input_ids"]) for s in samples)

@@ -65,10 +65,13 @@ const GO_ROWS: &[Row] = &[
 #[cfg(target_os = "macos")]
 const SETTINGS_ROWS: &[Row] = &[
     Row::Action("settings-general", "General", ""),
-    Row::Action("settings-profile", "Profile", ""),
+    Row::Action("settings-profile", "Account", ""),
     Row::Action("settings-appearance", "Appearance", ""),
     Row::Action("settings-resources", "System", ""),
     Row::Action("settings-chat", "Chat", ""),
+    Row::Action("settings-personalization", "Personalization", ""),
+    Row::Action("settings-import-export", "Import & export", ""),
+    Row::Action("settings-data", "Data & Archive", ""),
     Row::Action("settings-sandbox", "Sandbox", ""),
     Row::Action("settings-api-keys", "API", ""),
     Row::Action("settings-remote-lan", "Remote & LAN", ""),
@@ -79,7 +82,6 @@ const SETTINGS_ROWS: &[Row] = &[
     Row::Action("settings-browser", "Browser", ""),
     Row::Action("settings-computer-use", "Computer use", ""),
     Row::Action("settings-keyboard-shortcuts", "Shortcuts", ""),
-    Row::Action("settings-data", "Data", ""),
     Row::Action("settings-library", "Library", ""),
     Row::Action("settings-knowledge", "Knowledge", ""),
     Row::Action("settings-debugging", "Logs", ""),
@@ -105,6 +107,11 @@ const HELP_ROWS: &[Row] = &[
 #[cfg(target_os = "macos")]
 const ID_PREFIX: &str = "app-menu:";
 
+/// Not an action row: main.rs reloads the window itself, so it works when the renderer is gone.
+/// No accelerator: a key equivalent would also fire from a focused browser panel page.
+#[cfg(target_os = "macos")]
+pub const RELOAD_WINDOW_MENU_ID: &str = "reload-window";
+
 #[cfg(target_os = "macos")]
 struct ActionItem {
     action: &'static str,
@@ -123,7 +130,7 @@ pub fn setup_app_menus(
     app: &tauri::App,
     menu: &tauri::menu::Menu<tauri::Wry>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use tauri::menu::{PredefinedMenuItem, SubmenuBuilder};
+    use tauri::menu::{MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder};
 
     let find = |title: &str| -> tauri::Result<Option<(usize, tauri::menu::Submenu<tauri::Wry>)>> {
         Ok(menu
@@ -154,6 +161,12 @@ pub fn setup_app_menus(
             submenu.remove(item)?;
         }
         append_rows(app, &submenu, rows, &mut actions)?;
+        if title == "View" {
+            let reload =
+                MenuItemBuilder::with_id(RELOAD_WINDOW_MENU_ID, "Reload Window").build(app)?;
+            submenu.append(&reload)?;
+            submenu.append(&PredefinedMenuItem::separator(app)?)?;
+        }
         if title == "File" {
             // The native close, so Cmd+W still goes through the window's close handling.
             submenu.append(&PredefinedMenuItem::close_window(app, Some("Close"))?)?;

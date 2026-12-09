@@ -8,11 +8,13 @@ import torch
 
 from unsloth.kernels import cross_entropy_loss as ce_mod
 from unsloth.kernels.utils import MAX_FUSED_SIZE
+from torch_version_tag import drop_rocm_tag
 
 
 def _route(capability, vocab, monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: capability)
     monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     ce_mod._chunked_forward_config_at.cache_clear()
     try:
         return ce_mod._chunked_forward_config_at("cuda", 0, vocab)

@@ -13,6 +13,7 @@ __all__ = [
 
 import os
 import re
+import sys
 import time
 
 from collections.abc import Mapping
@@ -242,6 +243,25 @@ def _text_config(config):
     return config
 
 
+def _per_layer_attention_flops(config, layer_types, gradient_checkpointing):
+    from .per_layer_config import per_layer_values
+
+    heads = per_layer_values(config, "num_attention_heads")
+    dims = per_layer_values(config, "head_dim")
+    forward = 0
+    for index, (n_heads, head_dim) in enumerate(zip(heads, dims)):
+        layer_type = layer_types[index] if layer_types is not None else "attention"
+        if not (
+            isinstance(layer_type, str) and "attention" in layer_type and "linear" not in layer_type
+        ):
+            continue
+        if not n_heads:
+            continue
+        head_dim = head_dim or config.hidden_size // n_heads
+        forward += 2 * n_heads * (head_dim + head_dim)
+    return forward * (4 if gradient_checkpointing else 3)
+
+
 def count_attention_flops_per_pair(config, gradient_checkpointing = False):
     config = _text_config(config)
     layers = getattr(config, "num_hidden_layers", None)
@@ -249,12 +269,18 @@ def count_attention_flops_per_pair(config, gradient_checkpointing = False):
     if not layers or not heads:
         return 0
     layer_types = getattr(config, "layer_types", None)
-    if isinstance(layer_types, (list, tuple)) and len(layer_types) == layers:
+    typed = isinstance(layer_types, (list, tuple)) and len(layer_types) == layers
+    if typed:
         # Hybrids (Qwen3-Next, LFM2, ...) run linear attention, convolutions or recurrences elsewhere.
         layers = sum(
             1 for t in layer_types if isinstance(t, str) and "attention" in t and "linear" not in t
         )
-    head_dim = getattr(config, "head_dim", None) or (config.hidden_size // heads)
+    try:
+        head_dim = getattr(config, "head_dim", None) or (config.hidden_size // heads)
+    except Exception:
+        return _per_layer_attention_flops(
+            config, layer_types if typed else None, gradient_checkpointing
+        )
     # MLA (DeepSeek V2 / V3) scores with nope + rope dims and mixes values with v_head_dim.
     qk_dim, v_dim = head_dim, head_dim
     nope, rope = (
@@ -300,7 +326,13 @@ def get_peak_tflops(device = None, dtype = torch.float16):
 def _runs_unsloth_head_window(model):
     get_base_model = getattr(model, "get_base_model", None)
     base = get_base_model() if callable(get_base_model) else model
-    forward = getattr(type(base), "forward", None)
+    # pre_patch's gate keeps the fast forward's __module__ but runs it only on marked modules.
+    llama = sys.modules.get("unsloth.models.llama")
+    running_forward = getattr(llama, "running_forward", None)
+    if running_forward is not None:
+        forward = running_forward(base)
+    else:
+        forward = getattr(type(base), "forward", None)
     return getattr(forward, "__module__", "").startswith("unsloth.")
 
 

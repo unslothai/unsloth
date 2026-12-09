@@ -22,6 +22,7 @@ export interface GpuRenderingStatus {
   cpuPainting?: boolean;
   /** WebKitGTK before 2.54, which composites with TextureMapper (Linux). Missing from older shells. */
   legacyCompositor?: boolean;
+  compositingOff?: boolean;
 }
 
 export async function loadGpuRendering(): Promise<GpuRenderingStatus> {
@@ -48,10 +49,7 @@ function nextFrame(): Promise<void> {
   });
 }
 
-/**
- * Tells the desktop shell the window has painted, which ends the GPU startup
- * watch. Waits two frames so the first frame after show() has been drawn.
- */
+/** Tells the shell the window painted (ends GPU startup watch); waits two frames after show(). */
 export async function notifyRendererReady(): Promise<void> {
   if (!isTauri) return;
   try {

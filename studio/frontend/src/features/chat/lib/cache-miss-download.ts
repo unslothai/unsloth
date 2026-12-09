@@ -51,3 +51,12 @@ export function watchCacheMissDownload(
   }
   return { started: false, watch: { bytes }, percent: null };
 }
+
+/** Read by variant when the size is known or an Engram table is fetched: the repo-wide reading never sees engram/. */
+export function loadProgressReadsVariant(load: {
+  ggufVariant?: string | null;
+  expectedBytes?: number | null;
+  engramPrecision?: string | null;
+}): boolean {
+  return Boolean(load.ggufVariant && ((load.expectedBytes ?? 0) > 0 || load.engramPrecision));
+}

@@ -45,12 +45,14 @@ const RECOVERY_POLL_INTERVAL_MS = 1500;
 const RECOVERY_GRACE_MS = 15000; // wait this long for the op to appear on status
 const RECOVERY_MAX_MS = 2 * 60 * 60 * 1000;
 const RECOVERY_MAX_STATUS_FAILS = 5;
+// Prefix of the backend's CHECKPOINT_CHANGED refusal (core/export/orchestrator.py).
+const CHECKPOINT_CHANGED = "The loaded checkpoint changed";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Settle a phase whose POST hit a tunnel timeout by polling status. A record is ours once
- *  the op is inactive and we saw it active or its seq passed `baseline`. */
+/** Settle a phase whose POST hit a tunnel timeout by polling for its operation id. */
 async function recoverViaStatus(
+  opId: string,
   baseline: number | null,
   isCurrent: () => boolean,
 ): Promise<{ outputPath: string | null }> {
@@ -82,8 +84,11 @@ async function recoverViaStatus(
       continue;
     }
 
-    const seq = st.last_op_seq ?? 0;
-    const isOurs = sawActive || (baseline !== null && seq > baseline);
+    // Older backends omit the field. Null on a current backend is an untagged op.
+    const isOurs =
+      st.last_op_id !== undefined
+        ? st.last_op_id === opId
+        : sawActive || (baseline !== null && (st.last_op_seq ?? 0) > baseline);
     if (isOurs) {
       if (st.last_op_status === "success") {
         return { outputPath: st.last_op_output_path ?? null };
@@ -92,11 +97,8 @@ async function recoverViaStatus(
       throw new Error(st.last_op_error || "Export failed");
     }
 
-    // Our op was never observed: the POST likely died first. Fail after a grace window.
     if (Date.now() - start > RECOVERY_GRACE_MS) {
-      throw new Error(
-        "The export request failed before the server started the operation.",
-      );
+      throw new Error("Could not confirm the export operation on the server.");
     }
   }
   throw new Error("Timed out waiting for the export to finish.");
@@ -449,23 +451,25 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         if (!isRecoverableTransportError(err)) throw err;
         set({ reconnecting: true });
         try {
-          return await recoverViaStatus(baseline, isCurrent);
+          return await recoverViaStatus(opId, baseline, isCurrent);
         } finally {
           if (isCurrent()) set({ reconnecting: false });
         }
       }
     };
 
+    const loadedPath =
+      params.sourceMode === "checkpoint" ? params.checkpointPath : params.source;
+    let checkpointReplaced = false;
     try {
       if (params.sourceMode === "checkpoint") {
-        if (!params.checkpointPath) {
+        if (!loadedPath) {
           throw new Error("No checkpoint selected");
         }
-        const checkpointPath = params.checkpointPath;
         await runRecoverableOp((op_id) =>
           loadCheckpoint({
             op_id,
-            checkpoint_path: checkpointPath,
+            checkpoint_path: loadedPath,
             trust_remote_code: params.trustRemoteCode,
             approved_remote_code_fingerprint:
               params.approvedRemoteCodeFingerprint ?? null,
@@ -506,6 +510,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
           const { outputPath, details: mergedDetails } = await runRecoverableOp((op_id) =>
             exportMerged({
               op_id,
+              expected_checkpoint: loadedPath,
               save_directory: params.saveDirectory,
               format_type: sel.formatType,
               compressed_method: sel.compressedMethod,
@@ -530,6 +535,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         const { outputPath, details } = await runRecoverableOp((op_id) =>
           exportGGUF({
             op_id,
+            expected_checkpoint: loadedPath,
             save_directory: params.saveDirectory,
             quantization_method: params.quantLevels,
             push_to_hub: pushToHub,
@@ -566,6 +572,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         const { outputPath, details: loraDetails } = await runRecoverableOp((op_id) =>
           exportLoRA({
             op_id,
+            expected_checkpoint: loadedPath,
             save_directory: params.saveDirectory,
             push_to_hub: pushToHub,
             repo_id: params.repoId,
@@ -599,6 +606,8 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         },
       });
     } catch (err) {
+      checkpointReplaced =
+        err instanceof Error && err.message.startsWith(CHECKPOINT_CHANGED);
       if (!isCurrent()) return;
       if (get().cancelRequested || err instanceof ExportCanceledError) {
         set({
@@ -618,10 +627,13 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
     } finally {
       // Only the run that still owns the store releases ownership and frees the worker.
       if (isCurrent()) {
-        try {
-          await cleanupExport();
-        } catch {
-          // ignore
+        // A refusal means another window's load replaced ours; that worker is its to free.
+        if (!checkpointReplaced) {
+          try {
+            await cleanupExport();
+          } catch {
+            // ignore
+          }
         }
         if (isCurrent()) {
           set({ ownsRun: false });

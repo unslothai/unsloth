@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Reversible, failure-safe, compile-safe accuracy-neutral patches of shared diffusers classes;
-uninstall on off-tier loads and on unload; the chat/diffusion arbiter ensures one active pipe, so
-class-level state is safe"""
+"""Reversible, failure-safe, compile-safe, accuracy-neutral patches of shared diffusers classes;
+uninstalled on off-tier loads and unload; one active pipe makes class-level state safe."""
 
 from __future__ import annotations
 
@@ -15,6 +14,7 @@ import torch
 import torch.nn.functional as F
 
 from .diffusion_patch_backend import apply_patch, revert_patch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 logger = logging.getLogger(__name__)
 
@@ -43,8 +43,7 @@ except Exception:  # noqa: BLE001
     _NPU = False
 
 
-# Patched forwards, each mirroring diffusers semantics with the fused fast path (``addcmul(input, t1, t2) == input + t1
-# * t2``).
+# Patched forwards use fused addcmul(input, t1, t2): input plus t1 times t2, as in diffusers.
 def _adaln_continuous_forward(self, x, conditioning_embedding):
     emb = self.linear(self.silu(conditioning_embedding).to(x.dtype))
     scale, shift = torch.chunk(emb, 2, dim = 1)
@@ -157,8 +156,7 @@ def uninstall_patches() -> None:
     _orig_rmsnorm_forward = None
 
 
-# fp16 ``off`` tier: fused RMSNorm alone (Colab T4 Z-Image: 4.4 s of a 29.9 s denoise in decomposed RMSNorm).
-# F.rms_norm rounds once (diffusers twice): nearer fp64, not bit-identical.
+# RMSNorm only for fp16 off tier; F.rms_norm rounds once (diffusers twice), not bit-identical.
 FP16_RMSNORM_ENV = "UNSLOTH_DIFFUSION_FP16_RMSNORM"
 FP16_RMSNORM_CLASSES = ("ZImageTransformer2DModel",)
 _fp16_rmsnorm_only: list[type] = []
@@ -210,10 +208,102 @@ def uninstall_fp16_rmsnorm() -> None:
     _fp16_rmsnorm_only.clear()
 
 
+# Per-instance forwards, not the class patch above: that one is process-wide and would reach a co-loaded video DiT.
+# LTX-2.x weightless norms take F.rms_norm on a speed tier (diffusers#15458); the rest stay on diffusers' forward.
+VIDEO_RMSNORM_ENV = "UNSLOTH_DIFFUSION_VIDEO_RMSNORM"
+VIDEO_RMSNORM_CLASSES = ("LTX2VideoTransformer3DModel",)
+_VIDEO_FLAG = "_unsloth_video_rmsnorm"
+# Captured at import, before install_compile_safe_patches replaces RMSNorm.forward.
+_STOCK_RMSNORM_FORWARD: Optional[Callable] = _RMSNorm.forward if _RMSNorm is not None else None
+_video_pinned: list = []
+
+
+def _video_rmsnorm_fast(self, hidden_states):
+    # Under torch.compile keep diffusers' ops (Inductor fuses them anyway).
+    if _thread_compiling():
+        return _STOCK_RMSNORM_FORWARD(self, hidden_states)  # type: ignore[misc]
+    return F.rms_norm(hidden_states, self.dim, None, self.eps)
+
+
+def _video_rmsnorm_stock(self, hidden_states):
+    return _STOCK_RMSNORM_FORWARD(self, hidden_states)  # type: ignore[misc]
+
+
+_video_rmsnorm_fast.__dict__[_VIDEO_FLAG] = True
+_video_rmsnorm_stock.__dict__[_VIDEO_FLAG] = True
+
+
+def video_rmsnorm_fast_enabled() -> bool:
+    return (os.environ.get(VIDEO_RMSNORM_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def install_video_rmsnorm(
+    denoisers,
+    speed_mode: Optional[str] = None,
+    logger_: object = None,
+) -> int:
+    import types
+    import weakref
+
+    if _RMSNorm is None or _STOCK_RMSNORM_FORWARD is None:
+        return 0
+    fast_ok = (
+        video_rmsnorm_fast_enabled()
+        and str(speed_mode or "").strip().lower() != "off"
+        and hasattr(F, "rms_norm")
+        and hasattr(torch, "compiler")
+        and hasattr(torch.compiler, "is_compiling")
+        and not _NPU
+    )
+    fast = pinned = 0
+    for dit in denoisers:
+        if dit is None or not hasattr(dit, "modules"):
+            continue
+        ltx = type(dit).__name__ in VIDEO_RMSNORM_CLASSES
+        for module in dit.modules():
+            if type(module) is not _RMSNorm:
+                continue
+            current = module.__dict__.get("forward")
+            if current is not None and not getattr(
+                getattr(current, "__func__", None), _VIDEO_FLAG, False
+            ):
+                continue  # an offload / cast hook already owns this forward
+            use_fast = (
+                fast_ok
+                and ltx
+                and module.weight is None
+                and module.bias is None
+                and len(tuple(module.dim)) == 1
+            )
+            fn = _video_rmsnorm_fast if use_fast else _video_rmsnorm_stock
+            module.forward = types.MethodType(fn, module)
+            _video_pinned.append(weakref.ref(module))
+            fast += int(use_fast)
+            pinned += 1
+    if pinned and logger_ is not None:
+        logger_.info("video.rmsnorm: %d of %d RMSNorm modules on F.rms_norm", fast, pinned)
+    return fast
+
+
+def uninstall_video_rmsnorm() -> None:
+    for ref in _video_pinned:
+        module = ref()
+        if module is None:
+            continue
+        current = module.__dict__.get("forward")
+        if current is not None and getattr(getattr(current, "__func__", None), _VIDEO_FLAG, False):
+            del module.__dict__["forward"]
+    _video_pinned.clear()
+
+
 def fp16_rmsnorm_installed() -> bool:
     return bool(_fp16_rmsnorm_only)
 
 
 def is_installed() -> bool:
-    """True if any compile-safe patch is currently installed."""
     return bool(_patched)
