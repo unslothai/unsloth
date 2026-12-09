@@ -714,4 +714,6 @@ def test_gemma4_expert_lora_reads_the_scale_of_an_offloaded_layer(tmp_path, monk
     A, B = tensors[key + "A.weight"].double(), tensors[key + "B.weight"].double()
     scale.data = real
     want = _peft_deltas(model)[(LAYERS - 1, "down_proj")] * real.double().reshape(-1, 1, 1)
-    torch.testing.assert_close(_llama_cpp_delta(A, B, float(config["lora_alpha"])), want, rtol = 1e-5, atol = 1e-6)
+    torch.testing.assert_close(
+        _llama_cpp_delta(A, B, float(config["lora_alpha"])), want, rtol = 1e-5, atol = 1e-6
+    )

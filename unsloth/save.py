@@ -7077,7 +7077,10 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                         # placeholder on the module; read the scale with the layer fetched back.
                         resident = contextlib.nullcontext()
                         try:
-                            from unsloth_zoo.block_swap import offload_active, swapped_weights_resident
+                            from unsloth_zoo.block_swap import (
+                                offload_active,
+                                swapped_weights_resident,
+                            )
                             if offload_active():
                                 resident = swapped_weights_resident(holder_module)
                         except Exception:
@@ -7085,7 +7088,9 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                         with resident:
                             scale = getattr(holder_module, attribute, None)
                             if isinstance(scale, torch.Tensor):
-                                scale = scale.detach().to(device = "cpu", dtype = torch.float32, copy = True)
+                                scale = scale.detach().to(
+                                    device = "cpu", dtype = torch.float32, copy = True
+                                )
                     if not isinstance(scale, torch.Tensor) or scale.numel() != A.shape[0]:
                         raise NotImplementedError(
                             f"Unsloth: LoRA GGUF export: no {A.shape[0]}-expert {scale_name} for the expert LoRA "
