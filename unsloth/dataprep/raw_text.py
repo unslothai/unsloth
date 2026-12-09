@@ -43,6 +43,7 @@ class RawTextDataLoader:
         chunk_size = 2048,
         stride = 512,
         return_tokenized = True,
+        join_records = False,
     ):
         if chunk_size <= 0:
             raise ValueError(f"chunk_size must be positive, got {chunk_size}")
@@ -54,6 +55,9 @@ class RawTextDataLoader:
         self.chunk_size = chunk_size
         self.stride = stride
         self.return_tokenized = return_tokenized
+        # JSON/JSONL/CSV records are separate documents: each one gets its own chunks and EOS.
+        # join_records=True restores the old behavior of chunking all records as one "\n\n"-joined text.
+        self.join_records = join_records
 
     def detect_format(self, file_path):
         """Auto-detect file format and parse accordingly"""
@@ -72,11 +76,9 @@ class RawTextDataLoader:
         """Load raw text and convert to dataset"""
         if return_tokenized is None:
             return_tokenized = self.return_tokenized
-        file_format = self.detect_format(file_path)
-        text_content = self._read_file_by_format(file_path, file_format)
-        if not text_content or not text_content.strip():
+        chunks = self._chunk_documents(self._read_documents(file_path), return_tokenized)
+        if not chunks:
             raise ValueError(f"File '{file_path}' is empty or contains only whitespace")
-        chunks = self.smart_chunk_text(text_content, self.chunk_size, self.stride, return_tokenized)
         return self.create_causal_dataset(chunks)
 
     def load_from_files(
@@ -89,16 +91,29 @@ class RawTextDataLoader:
             return_tokenized = self.return_tokenized
         all_chunks = []
         for file_path in file_paths:
-            file_format = self.detect_format(file_path)
-            text_content = self._read_file_by_format(file_path, file_format)
-            chunks = self.smart_chunk_text(
-                text_content, self.chunk_size, self.stride, return_tokenized
+            all_chunks.extend(
+                self._chunk_documents(self._read_documents(file_path), return_tokenized)
             )
-            all_chunks.extend(chunks)
         if not all_chunks:
             # Raise like load_from_file instead of returning a 0-row dataset.
             raise ValueError("All files are empty or contain only whitespace")
         return self.create_causal_dataset(all_chunks)
+
+    def _read_documents(self, file_path):
+        """The file's documents: one per JSON/JSONL/CSV record (unless join_records), else the whole file."""
+        file_format = self.detect_format(file_path)
+        if self.join_records or file_format in ("plain_text", "markdown"):
+            return [self._read_file_by_format(file_path, file_format)]
+        return self._read_records(file_path, file_format)
+
+    def _chunk_documents(self, documents, return_tokenized):
+        """Chunk each document on its own, so no window spans two documents and each one ends at EOS."""
+        chunks = []
+        for document in documents:
+            chunks.extend(
+                self.smart_chunk_text(document, self.chunk_size, self.stride, return_tokenized)
+            )
+        return chunks
 
     def chunk_text(
         self,
@@ -247,12 +262,17 @@ class RawTextDataLoader:
         return chunks
 
     def _read_file_by_format(self, file_path, file_format):
-        """Read file content based on detected format."""
-        # utf-8-sig strips the BOM Windows tools prepend; otherwise identical to utf-8.
-        with open(file_path, "r", encoding = "utf-8-sig") as f:
-            if file_format == "plain_text" or file_format == "markdown":
+        """Read file content based on detected format; records are joined with a blank line."""
+        if file_format == "plain_text" or file_format == "markdown":
+            # utf-8-sig strips the BOM Windows tools prepend; otherwise identical to utf-8.
+            with open(file_path, "r", encoding = "utf-8-sig") as f:
                 return f.read()
-            elif file_format == "json_lines":
+        return "\n\n".join(self._read_records(file_path, file_format))
+
+    def _read_records(self, file_path, file_format):
+        """The text of each JSON/JSONL/CSV record that has one, in file order."""
+        with open(file_path, "r", encoding = "utf-8-sig") as f:
+            if file_format == "json_lines":
                 if Path(file_path).suffix.lower() == ".json":
                     # A .json file is one JSON document, not JSON lines, so per-line parsing would drop the whole file.
                     try:
@@ -270,7 +290,7 @@ class RawTextDataLoader:
                     text = self._extract_text_from_json(data)
                     if text:
                         lines.append(text)
-                return "\n\n".join(lines)
+                return lines
             elif file_format == "csv_text_column":
                 # Default 128 KB cell limit rejects whole documents; sys.maxsize overflows a C long on Windows.
                 with _CSV_FIELD_LIMIT_LOCK:
@@ -284,8 +304,8 @@ class RawTextDataLoader:
                                 texts.append(text)
                     finally:
                         csv.field_size_limit(previous_limit)
-                return "\n\n".join(texts)
-        return ""
+                return texts
+        return []
 
     _TEXT_FIELDS = ("text", "content", "message", "body", "description", "prompt")
     _TEXT_COLUMNS = _TEXT_FIELDS
