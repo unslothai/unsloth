@@ -40,6 +40,7 @@ import {
   clockFace,
   formatRunDay,
   intervalUnitName,
+  nextMonthDateKey,
   relativeTimeParts,
   sameSchedule,
   scheduleExtras,
@@ -265,6 +266,9 @@ test("a new task runs every day at 09:00, and a one-time one starts tomorrow", (
   assert.equal(defaultScheduleForm(evening, "Asia/Tokyo").date, "2026-10-15");
   const pacific = defaultScheduleForm(evening, "America/Los_Angeles");
   assert.equal(pacific.date, "2026-10-14");
+  assert.equal(nextMonthDateKey(new Date("2026-02-09T12:00:00Z"), "America/Los_Angeles"), "2026-03-09");
+  assert.equal(nextMonthDateKey(new Date("2026-01-31T09:30:00Z"), "Etc/GMT+12"), "2026-02-28");
+  assert.equal(nextMonthDateKey(new Date("2026-01-31T09:30:00Z"), "Pacific/Kiritimati"), "2026-02-28");
   assert.deepEqual([pacific.days, pacific.dayOfMonth], [[2], 13]);
   assert.deepEqual(rezoneForm(pacific, evening, "America/Los_Angeles", "Asia/Tokyo"), {
     ...pacific,

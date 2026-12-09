@@ -64,6 +64,7 @@ import {
   formFromSchedule,
   intervalUnitName,
   localDateKey,
+  nextMonthDateKey,
   rezoneForm,
   zoneDateKey,
   sameSchedule,
@@ -219,12 +220,6 @@ function ClockPicker({
 function keyDay(key: string): Date {
   const [year, month, day] = key.split("-").map(Number);
   return new Date(year, month - 1, day);
-}
-
-/** The same day next month, or its last day when it is shorter. */
-function sameDayNextMonth(now: Date): Date {
-  const lastDay = new Date(now.getFullYear(), now.getMonth() + 2, 0).getDate();
-  return new Date(now.getFullYear(), now.getMonth() + 1, Math.min(now.getDate(), lastDay));
 }
 
 function DateField({
@@ -920,7 +915,7 @@ export function TaskDialog({
                     )}
                     <Select
                       value={form.until === "" ? "never" : "on"}
-                      onValueChange={(value) => patchForm({ until: value === "never" ? "" : zoneDateKey(sameDayNextMonth(now), timezone) })}
+                      onValueChange={(value) => patchForm({ until: value === "never" ? "" : nextMonthDateKey(now, timezone) })}
                       disabled={busy}
                     >
                       <SelectTrigger id={`${ids}-ends`} className={BARE_SELECT}>

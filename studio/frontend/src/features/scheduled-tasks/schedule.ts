@@ -101,6 +101,13 @@ export function zoneDateKey(now: Date, timeZone?: string, days = 0): string {
   return new Date(start + days * 86_400_000).toISOString().slice(0, 10);
 }
 
+/** The same task-zone day next month, or that month's last day when it is shorter. */
+export function nextMonthDateKey(now: Date, timeZone?: string): string {
+  const [year, month, day] = zoneDateKey(now, timeZone).split("-").map(Number);
+  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(year, month, Math.min(day, lastDay))).toISOString().slice(0, 10);
+}
+
 /** For a new task only: moves the date defaults the user has not touched onto the new zone's calendar. */
 export function rezoneForm(form: ScheduleForm, now: Date, from: string, to: string): ScheduleForm {
   const before = defaultScheduleForm(now, from);
