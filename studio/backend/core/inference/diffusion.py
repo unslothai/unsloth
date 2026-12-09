@@ -19612,7 +19612,11 @@ class DiffusionBackend:
                                 # (re-seeded like a split half, so the pixels match); a second OOM fails as before.
                                 solo_oom_retried = True
                                 retry_eager = True
-                                exc.__traceback__ = None
+                                from .image_request_batching import _drop_tracebacks
+
+                                _drop_tracebacks(
+                                    exc
+                                )  # a compiler-wrapped OOM pins the forward in its cause too
                                 empty_cache = getattr(
                                     getattr(torch, "cuda", None), "empty_cache", None
                                 )
@@ -19653,6 +19657,12 @@ class DiffusionBackend:
                             continue
                         finally:
                             _release_whole_denoiser()
+                            if bypass_graphs and state.cuda_graphs:
+                                # the eager retry is over: later calls (a background compile, the next render) see
+                                # the graphs as this load configures them
+                                cuda_graph.set_bypass(
+                                    state.cuda_graphs, cache_breaks_graph(state.transformer_cache)
+                                )
                             while decode_restores:
                                 try:
                                     decode_restores.pop()()

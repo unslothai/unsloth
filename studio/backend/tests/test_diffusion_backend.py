@@ -8101,7 +8101,7 @@ def test_generate_single_image_oom_with_graphs_retries_once_eager(fake_runtime, 
 
     out = backend.generate(prompt = "p", seed = 1)
     assert len(pipe.batch_attempts) == 2 and len(out["images"]) == 1
-    assert handle.bypass == [False, True]
+    assert handle.bypass == [False, True, False], "bypassed for the retry only"
     backend.generate(prompt = "p", seed = 2)
     assert handle.bypass[-1] is False
 
