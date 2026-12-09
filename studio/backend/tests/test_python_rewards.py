@@ -1462,7 +1462,9 @@ def test_a_reward_stuck_mid_score_goes_when_its_host_does(tmp_path):
 
     source = Path(worker_main.__file__).read_text(encoding = "utf-8")
     (tmp_path / "worker.py").write_text(
-        source.replace("ALIVE_TIMEOUT_SECONDS = 60.0", "ALIVE_TIMEOUT_SECONDS = 2.0")
+        source.replace("ALIVE_TIMEOUT_SECONDS = 60.0", "ALIVE_TIMEOUT_SECONDS = 2.0").replace(
+            "WATCHDOG_GRACE_SECONDS = 5.0", "WATCHDOG_GRACE_SECONDS = 1.0"
+        )
     )
     hang = "import time\ndef reward(completions, **kw):\n    time.sleep(600)\n"
     (tmp_path / "alive").write_text("{}")
