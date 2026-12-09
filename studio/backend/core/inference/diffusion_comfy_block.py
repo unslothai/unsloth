@@ -334,6 +334,8 @@ def nvfp4_dynamic_linear_class():
 
 _PROBE_LOCK = threading.Lock()
 _MX_PROBE: dict = {}
+# torch._scaled_mm takes e8m0 block scales on these ROCm targets only (hipBLASLt MX); the sm gate below still applies.
+ROCM_MX_GEMM_ARCHS = frozenset({"gfx950", "gfx1250"})
 
 
 def _device_of(target: Any) -> Any:
@@ -360,6 +362,17 @@ def mxfp8_runtime_reason(target: Any) -> Optional[str]:
     if not hasattr(torch, "float8_e8m0fnu"):
         return f"torch {torch.__version__} has no float8_e8m0fnu"
     index = device.index if device.index is not None else torch.cuda.current_device()
+    from .rocm_bf16 import _device_gfx_arch, is_rocm_torch
+
+    # ROCm reports gfx versions as capabilities (gfx1151 -> 11.5, gfx1201 -> 12.0), which pass the sm_100 gate below and
+    # ran the probe on every load (a failure is not cached). Not torch.version.hip: unset on AMD SDK wheels.
+    if is_rocm_torch(torch):
+        arch = _device_gfx_arch(torch, index)
+        if arch not in ROCM_MX_GEMM_ARCHS:
+            return "%s has no MXFP8 GEMM in torch's ROCm build (%s only)" % (
+                arch or "this ROCm GPU",
+                ", ".join(sorted(ROCM_MX_GEMM_ARCHS)),
+            )
     capability = tuple(torch.cuda.get_device_capability(index))
     if capability < (10, 0):
         return "sm_%d%d has no MXFP8 tensor cores (Blackwell sm_100+ needed)" % capability

@@ -520,6 +520,19 @@ def _resolve_backend(device: Any = None) -> tuple[str, str]:
     requested = nvfp4_backend_env()
     if requested == BACKEND_TORCHAO:
         return BACKEND_TORCHAO, f"{NVFP4_BACKEND_ENV}=torchao"
+    from .rocm_bf16 import is_rocm_torch
+
+    try:
+        import torch
+        rocm = is_rocm_torch(torch)
+    except Exception:  # noqa: BLE001 - no torch: the capability check below answers
+        rocm = False
+    # ROCm gfx caps can equal an NVFP4 sm (R9700 gfx1201 reads 12.0); not torch.version.hip (unset on AMD SDK wheels).
+    if rocm:
+        return (
+            BACKEND_TORCHAO,
+            "flashinfer NVFP4 kernels are CUDA only (this torch is a ROCm build)",
+        )
 
     available, detail = _flashinfer_available()
     if not available:
