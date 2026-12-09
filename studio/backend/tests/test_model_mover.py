@@ -7,6 +7,7 @@ import asyncio
 import errno
 import os
 from pathlib import Path
+import threading
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -346,3 +347,166 @@ def test_move_requires_owner_and_redacts_api_key_host_paths(move_env, monkeypatc
     assert payload["source_path"] == ""
     assert payload["destination_path"] == ""
     assert (folder_b / "demo.gguf").is_file()
+
+
+def test_move_file_collision_is_atomic_same_device_and_cross_device(move_env, monkeypatch):
+    folder_a = move_env["folder_a"]
+    folder_b = move_env["folder_b"]
+
+    # Same-device race: destination file appears after planning right before commit.
+    same_src = folder_a / "collide-same.gguf"
+    same_src.write_bytes(b"source-same")
+    move_env["rows"].append(_row(same_src, "custom"))
+
+    real_check = model_mover._check_load_guards
+    checks = 0
+
+    def create_on_recheck(spellings):
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            (folder_b / "collide-same.gguf").write_bytes(b"existing-same")
+        return real_check(spellings)
+
+    monkeypatch.setattr(model_mover, "_check_load_guards", create_on_recheck)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(same_src), str(folder_b)))
+    assert exc.value.status_code == 409
+    assert (folder_b / "collide-same.gguf").read_bytes() == b"existing-same"
+    assert same_src.read_bytes() == b"source-same"
+
+    # Cross-device race: EXDEV falls back to staging, destination appears before publish.
+    xdev_src = folder_a / "collide-xdev.gguf"
+    xdev_src.write_bytes(b"source-xdev")
+    move_env["rows"].append(_row(xdev_src, "custom"))
+    monkeypatch.setattr(model_mover, "_check_load_guards", real_check)
+
+    def force_exdev(_pairs):
+        raise OSError(errno.EXDEV, "cross-device link")
+
+    monkeypatch.setattr(model_mover, "_move_same_device_files_no_replace", force_exdev)
+    real_stage_files = model_mover._stage_files_blocking
+
+    def stage_then_collide(pairs, dst_parent):
+        staged = real_stage_files(pairs, dst_parent)
+        (folder_b / "collide-xdev.gguf").write_bytes(b"existing-xdev")
+        return staged
+
+    monkeypatch.setattr(model_mover, "_stage_files_blocking", stage_then_collide)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(xdev_src), str(folder_b)))
+    assert exc.value.status_code == 409
+    assert (folder_b / "collide-xdev.gguf").read_bytes() == b"existing-xdev"
+    assert xdev_src.read_bytes() == b"source-xdev"
+    leftover_staging = [p for p in folder_b.iterdir() if p.name.startswith(".unsloth-move-")]
+    assert not leftover_staging
+
+
+def test_concurrent_moves_into_same_destination_return_409_without_overwriting(move_env, monkeypatch):
+    folder_a = move_env["folder_a"]
+    folder_b = move_env["folder_b"]
+    folder_c = move_env["tmp_path"] / "custom_c"
+    folder_c.mkdir()
+    move_env["folders"].append({"id": 3, "path": str(folder_c), "recursive": False})
+
+    src_1 = folder_a / "shared.gguf"
+    src_2 = folder_c / "shared.gguf"
+    src_1.write_bytes(b"first")
+    src_2.write_bytes(b"second")
+    move_env["rows"].extend([_row(src_1, "custom"), _row(src_2, "custom")])
+
+    entered = threading.Event()
+    release = threading.Event()
+    real_commit = model_mover._commit_same_device_files_blocking
+
+    def blocked_first_commit(pairs, protected, leave_symlink):
+        if pairs[0][0] == src_1:
+            entered.set()
+            assert release.wait(5)
+        return real_commit(pairs, protected, leave_symlink)
+
+    monkeypatch.setattr(model_mover, "_commit_same_device_files_blocking", blocked_first_commit)
+
+    outcome: list[object] = []
+
+    def run_first():
+        try:
+            outcome.append(
+                asyncio.run(model_mover.move_local_model_response(str(src_1), str(folder_b)))
+            )
+        except BaseException as err:  # pragma: no cover -- surfaced by assertions below
+            outcome.append(err)
+
+    worker = threading.Thread(target = run_first)
+    worker.start()
+    try:
+        assert entered.wait(5)
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(model_mover.move_local_model_response(str(src_2), str(folder_b)))
+        assert exc.value.status_code == 409
+    finally:
+        release.set()
+        worker.join(timeout = 5)
+
+    assert not worker.is_alive()
+    assert len(outcome) == 1
+    assert isinstance(outcome[0], model_mover.MoveLocalModelResponse)
+    assert outcome[0].status == "moved"
+    assert (folder_b / "shared.gguf").read_bytes() == b"first"
+    assert src_2.read_bytes() == b"second"
+
+
+def test_move_holds_load_gates_across_final_check_and_commit(move_env, monkeypatch):
+    from core.inference import llama_keepwarm, stt_registry
+
+    folder_a = move_env["folder_a"]
+    folder_b = move_env["folder_b"]
+    dir_model = folder_a / "gated-model"
+    dir_model.mkdir()
+    (dir_model / "config.json").write_text("{}")
+    move_env["rows"].append(_row(dir_model, "custom"))
+
+    observed_locks: list[tuple[bool, bool, bool]] = []
+    real_publish_dir = model_mover._publish_dir_no_replace
+
+    def spy_publish_dir(src_dir, dst_dir):
+        observed_locks.append(
+            (
+                llama_keepwarm._load_lock.locked(),
+                account_access.media_load_lock.locked(),
+                stt_registry._load_lock.locked(),
+            )
+        )
+        return real_publish_dir(src_dir, dst_dir)
+
+    monkeypatch.setattr(model_mover, "_publish_dir_no_replace", spy_publish_dir)
+    res = asyncio.run(model_mover.move_local_model_response(str(dir_model), str(folder_b)))
+    assert res.status == "moved"
+    assert observed_locks == [(True, True, True)]
+    assert not llama_keepwarm._load_lock.locked()
+    assert not account_access.media_load_lock.locked()
+    assert not stt_registry._load_lock.locked()
+
+    # If a load becomes active during HF staging, Phase 2 re-check under the gates aborts cleanly.
+    monkeypatch.setattr(model_mover, "_publish_dir_no_replace", real_publish_dir)
+    hf_repo, _ = _write_hf_repo(move_env["hf_cache"], "models--org--race")
+    move_env["rows"].append(_row(hf_repo, "hf_cache", model_id = "org/race", load_id = str(hf_repo)))
+
+    real_stage_hf = model_mover._stage_hf_repo_blocking
+
+    def stage_then_activate_load(src_repo, dst_parent):
+        staged = real_stage_hf(src_repo, dst_parent)
+        monkeypatch.setattr(
+            local_model_actions,
+            "_load_state_blocks_delete",
+            lambda _paths: "Unload the model before deleting",
+        )
+        return staged
+
+    monkeypatch.setattr(model_mover, "_stage_hf_repo_blocking", stage_then_activate_load)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(model_mover.move_local_model_response(str(hf_repo), str(folder_b)))
+    assert exc.value.status_code == 409
+    assert hf_repo.is_dir()
+    assert not (folder_b / "models--org--race").exists()
+    assert not any(p.name.startswith(".unsloth-move-") for p in folder_b.iterdir())
