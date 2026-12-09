@@ -248,6 +248,9 @@ REWARD_FSIZE_BYTES = 100 * 1024 * 1024
 REWARD_WORKDIR_BYTES = 1024 * 1024 * 1024
 REWARD_WORKDIR_ENTRIES = 100_000
 _QUOTA_CHECK_SECONDS = 1.0
+# CPU the worker tree may use per heartbeat with no batch running: a reward's leftover thread or
+# child would otherwise spin for the rest of the run.
+IDLE_CPU_SECONDS = HEARTBEAT_SECONDS / 2
 REWARD_NOFILE = 4096
 REWARD_NPROC = 10000
 # Resolved before the fork: the settings store cannot be read in the child.
@@ -290,6 +293,21 @@ def _tree_rss(pid: int) -> int:
     for p in _worker_pids(pid):
         try:
             total += psutil.Process(p).memory_info().rss
+        except Exception:  # noqa: BLE001 - a process that just exited
+            continue
+    return total
+
+
+def _tree_cpu(pid: int) -> float:
+    try:
+        import psutil
+    except ImportError:
+        return 0.0
+    total = 0.0
+    for p in _worker_pids(pid):
+        try:
+            t = psutil.Process(p).cpu_times()
+            total += t.user + t.system
         except Exception:  # noqa: BLE001 - a process that just exited
             continue
     return total
@@ -424,12 +442,18 @@ class RewardWorker:
         self._workdir: Optional[str] = None
         self._closed = threading.Event()
         self._over_quota = False
+        self._ready = False
+        self._batches = 0
 
     def _heartbeat(self) -> None:
         # Without this a crashed trainer would leave the worker polling forever.
+        last = None
         while not self._closed.wait(HEARTBEAT_SECONDS):
             # A reward's background thread or child can keep writing between batches.
             if self._check_quota():
+                return
+            last = self._check_idle_cpu(last)
+            if self._over_quota:
                 return
             try:
                 # Rewritten, not touched: touch() would follow a link the reward put there.
@@ -505,6 +529,7 @@ class RewardWorker:
             raise PythonRewardError(
                 "; ".join(f"{name}: {message}" for name, message in sorted(errors.items()))
             )
+        self._ready = True
         atexit.register(self.close)
         logger.info("Python reward worker started (%s)", self.isolation)
         return self
@@ -530,7 +555,28 @@ class RewardWorker:
                 _kill_group(proc, job)
         return bool(self._over_quota)
 
+    def _check_idle_cpu(self, last):
+        """Stops the worker when it burned CPU over a heartbeat with no batch in it; returns the
+        reading for the next call."""
+        proc = self._proc
+        if not self._ready or proc is None or self._lock.locked():
+            return None
+        now = (self._batches, _tree_cpu(proc.pid))
+        if last is not None and last[0] == now[0] and now[1] - last[1] > IDLE_CPU_SECONDS:
+            self._over_quota = "cpu"
+            logger.warning("Python rewards: the reward worker kept using CPU between batches.")
+            job, self._job = self._job, None
+            _kill_tree(proc)
+            _kill_group(proc, job)
+            return None
+        return now
+
     def _quota_error(self) -> PythonRewardError:
+        if self._over_quota == "cpu":
+            return PythonRewardError(
+                "A Python reward kept using CPU after it returned its scores (a thread or process "
+                "it started), so the reward worker was stopped."
+            )
         if self._over_quota == "memory":
             return PythonRewardError(
                 f"The Python rewards used more than {(_reward_as_bytes or 0) // (1024 * 1024)} MB "
@@ -598,6 +644,7 @@ class RewardWorker:
             if self._proc is None or self._proc.poll() is not None:
                 raise PythonRewardError("The reward worker is not running.")
             seq = self._seq
+            self._batches += 1
             self._seq += 1
             path = os.path.join(self._workdir, f"req-{seq}.json")
             _worker_io.put(path, request)
