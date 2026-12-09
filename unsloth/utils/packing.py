@@ -1402,9 +1402,11 @@ _MASK_POSITION_IDS = threading.local()
 
 
 def _mask_position_stack() -> list:
-    stack = getattr(_MASK_POSITION_IDS, "stack", None)
+    # Via sys.modules: a builder wrapped by a re-executed copy of this file must still see the live hooks.
+    local = getattr(sys.modules.get(__name__), "_MASK_POSITION_IDS", _MASK_POSITION_IDS)
+    stack = getattr(local, "stack", None)
     if stack is None:
-        stack = _MASK_POSITION_IDS.stack = []
+        stack = local.stack = []
     return stack
 
 
