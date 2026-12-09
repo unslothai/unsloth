@@ -5970,8 +5970,8 @@ def _cmd_waits_for_a_key(
             continue
         program, _, glued = operands[0].strip('"').partition("/")
         name, extension = ntpath.splitext(ntpath.basename(program))
-        if extension.lower() in (".bat", ".cmd"):
-            # A .bat or .cmd is a script, not the pager.
+        # A .bat or .cmd is a script, not the pager; cmd still reads `type.bat` as the builtin type.
+        if extension.lower() in (".bat", ".cmd") and name.lower() not in ("type", "copy", "set"):
             continue
         name = name.lower()
         args = ([f"/{glued}"] if glued else []) + operands[1:]
@@ -6011,8 +6011,8 @@ def _cmd_waits_for_a_key(
             files = [a for a in args if not a.startswith(("/", "+"))]
         if name in ("find", "findstr") and not any(f.startswith(("/c:", "/g:")) for f in flags):
             files = files[1:]
-        # Windows sort and find read the console only inside MXC; on the host they get end of input.
-        readers = _CMD_STDIN_READERS if isolated else _CMD_STDIN_READERS - {"sort", "find"}
+        # Windows find reads the console only inside MXC; on the host it gets end of input.
+        readers = _CMD_STDIN_READERS if isolated else _CMD_STDIN_READERS - {"find"}
         if stdin_console and ((name in readers and not files) or (name == "set" and "/p" in flags)):
             return True
         if name == "copy":
@@ -6025,7 +6025,7 @@ def _cmd_waits_for_a_key(
                 return True
         elif name == "type" and any(_is_cmd_console(f) for f in files):
             return True
-        elif name == "sort" and isolated and len(files) == 1 and _is_cmd_console(files[0]):
+        elif name == "sort" and len(files) == 1 and _is_cmd_console(files[0]):
             return True
         elif name == "more":
             plain = [a.strip('"') for a in args]
