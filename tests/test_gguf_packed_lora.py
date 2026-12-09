@@ -1445,6 +1445,22 @@ def test_packed_gate_keeps_the_generic_minimum(monkeypatch, tmp_path, arch, arra
         gp.check_gguf_packed_request({"gguf_packed": True, "gguf_file": "m.gguf"})
 
 
+def test_header_probe_stays_local_when_asked(monkeypatch):
+    import huggingface_hub
+
+    monkeypatch.setattr(gp, "gguf_packed_supported", lambda: "too old")
+
+    calls = []
+    monkeypatch.setattr(huggingface_hub, "HfFileSystem", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(huggingface_hub, "try_to_load_from_cache", lambda *a, **k: None)
+    with pytest.raises(RuntimeError, match = "needs transformers >= "):
+        gp.check_gguf_packed_request(
+            {"gguf_packed": True, "gguf_file": "m.gguf", "local_files_only": True},
+            model_name = "org/not-cached",
+        )
+    assert calls == []
+
+
 def test_header_reader_matches_the_gguf_writer(tmp_path):
     gguf = pytest.importorskip("gguf")
     path = tmp_path / "w.gguf"

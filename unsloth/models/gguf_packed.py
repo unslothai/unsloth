@@ -2171,7 +2171,12 @@ def check_gguf_packed_request(
     reason = gguf_packed_supported()
     if reason is not None:
         arch = _gguf_header_arch(
-            model_name, kwargs["gguf_file"], token, revision, kwargs.get("cache_dir")
+            model_name,
+            kwargs["gguf_file"],
+            token,
+            revision,
+            kwargs.get("cache_dir"),
+            bool(kwargs.get("local_files_only")),
         )
         if arch in ("inkling2", "inkling2_loop"):  # 5.18 cannot load it either, dense or packed
             from ._transformers_minimum import transformers_minimum_error
@@ -2211,6 +2216,7 @@ def _gguf_header_arch(
     token = None,
     revision = None,
     cache_dir = None,
+    local_files_only = False,
 ):
     """The GGUF's general.architecture, or None when it cannot be read cheaply (fails open)."""
     if not isinstance(model_name, (str, os.PathLike)) or not isinstance(gguf_file, str):
@@ -2224,7 +2230,9 @@ def _gguf_header_arch(
         if isinstance(path, str) and os.path.isfile(path):
             with open(path, "rb") as file:
                 return _read_gguf_arch(file)
-        if os.path.isdir(name):
+        from huggingface_hub import constants
+
+        if local_files_only or constants.HF_HUB_OFFLINE or os.path.isdir(name):
             return None
         from huggingface_hub import HfFileSystem
 
