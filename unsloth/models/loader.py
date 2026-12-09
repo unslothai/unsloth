@@ -1289,7 +1289,7 @@ _OFFLINE_KERNEL_MISS = re.compile(
 # True inside a from_pretrained whose caller left use_kernels (None = default), kernel_config and kernels_mode unset;
 # the model inside its own train() / eval() when its kernels came from such a load.
 _DEFAULT_HUB_KERNELS = contextvars.ContextVar("unsloth_default_hub_kernels", default = False)
-# Model -> the forward functions its default kernelize bound. Kept off the model so torch.save never pickles them.
+# Model -> what its default kernelize bound. Kept off the model so torch.save never pickles kernel functions.
 _HUB_KERNEL_FORWARDS = weakref.WeakKeyDictionary()
 
 
@@ -1331,31 +1331,47 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
             # The caller's own kernelize: no longer the default load's.
             _HUB_KERNEL_FORWARDS.pop(model, None)
         return original(model, *args, **kwargs)
+    # Each layer the default kernelize bound -> its repo, and the kernel forward functions it bound.
+    layers, hub_forwards = _HUB_KERNEL_FORWARDS.get(model, ((), ()))
+
+    def is_hub(m, forward):
+        return (
+            getattr(forward, "__self__", None) is m
+            and m in layers
+            and getattr(forward, "__func__", None) in hub_forwards
+        )
+
+    if default is model and any(
+        "_kernel_repo" in m.__dict__ and layers.get(m) is not m.__dict__["_kernel_repo"]
+        for m in model.modules()
+    ):
+        # Another kernelize (kernels.kernelize, an explicitly kernelized child) bound Hub layers since the load.
+        _HUB_KERNEL_FORWARDS.pop(model, None)
+        return original(model, *args, **kwargs)
     handling = sys.exc_info()[1]
     # kernelize, and the reset after a failed one, drop instance-level forwards (and the one behind an accelerate
-    # hook); a load without kernels keeps them. The forwards an earlier kernelize bound are the old mode's kernels.
-    hub_forwards = _HUB_KERNEL_FORWARDS.get(model, ())
+    # hook); a load without kernels keeps them. The ones the default kernelize bound are the old mode's kernels.
     forwards = [
         (m, name, m.__dict__[name])
         for m in model.modules()
         for name in ("forward", "_old_forward")
-        if name in m.__dict__
-        and not (
-            getattr(m.__dict__[name], "__self__", None) is m
-            and getattr(m.__dict__[name], "__func__", None) in hub_forwards
-        )
+        if name in m.__dict__ and not is_hub(m, m.__dict__[name])
     ]
     # kernelize caches the device from device_map before resolving; a load without kernels never sets it.
     kernels_device = model.__dict__.get("_kernels_device", forwards)
     try:
         output = original(model, *args, **kwargs)
-        _HUB_KERNEL_FORWARDS[model] = {
-            forward.__func__
+        bound = [
+            (m, forward)
             for m in model.modules()
             if "_kernel_repo" in m.__dict__
             for forward in (m.__dict__.get("forward"), m.__dict__.get("_old_forward"))
             if getattr(forward, "__self__", None) is m
-        }
+        ]
+        _HUB_KERNEL_FORWARDS[model] = (
+            weakref.WeakKeyDictionary({m: m.__dict__["_kernel_repo"] for m, _ in bound}),
+            {forward.__func__ for _, forward in bound},
+        )
         return output
     except Exception as error:
         miss = _offline_kernel_miss(error, stop = handling)
@@ -1373,10 +1389,7 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     for m in model.modules():
         for name in ("forward", "_old_forward") if "_kernel_repo" in m.__dict__ else ():
             forward = m.__dict__.get(name)
-            if (
-                getattr(forward, "__self__", None) is m
-                and getattr(forward, "__func__", None) in hub_forwards
-            ):
+            if is_hub(m, forward):
                 if name == "forward":
                     del m.__dict__["forward"]
                 else:

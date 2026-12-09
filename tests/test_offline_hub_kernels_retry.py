@@ -55,7 +55,12 @@ def _raised_in_kernels_package(error):
         return raised
 
 
-class _Norm(types.SimpleNamespace):
+class _Norm:
+    """A layer with a class forward; hashable by identity like nn.Module."""
+
+    def __init__(self, **attrs):
+        vars(self).update(attrs)
+
     def forward(self):
         return "torch"
 
@@ -436,3 +441,26 @@ def test_mode_switch_fallback_unbinds_a_kernel_the_reset_skipped(patched):
     model.reset_kernels = reset_skipping_norm
     model.train(True)
     assert model.norm._old_forward() == "torch" and "_kernel_repo" not in vars(model.norm)
+
+
+def test_mode_switch_after_another_kernelize_propagates(patched):
+    # kernels.kernelize with another mapping after the load rebinds the layer: its errors are the caller's.
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    model.norm._old_forward = types.MethodType(lambda norm: "other kernel", model.norm)
+    model.norm._kernel_repo = "someone/other-rmsnorm"
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        model.train(False)
+
+
+def test_parent_mode_switch_with_a_kernelized_child_propagates(patched):
+    # A child kernelized on its own keeps its kernel: the parent's failed lookup raises instead of resetting both.
+    cls = patched(None)
+    parent = cls.from_pretrained("repo")
+    parent.child = cls.from_pretrained("repo", use_kernels = True)
+    parent.modules = lambda: [parent, parent.norm, parent.child, parent.child.norm]
+    parent.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        parent.train(False)
+    assert parent.child._use_kernels and "_kernel_repo" in vars(parent.child.norm)
