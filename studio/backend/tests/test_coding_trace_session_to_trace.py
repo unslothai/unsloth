@@ -492,6 +492,8 @@ _NUMBERS = [1700000000000000001, -(2**53 + 1), 10**21, 10**400, True, False]
         ("lookup", {"text": "bare", "images": [_PNG]}, {}, "bare"),
         ("Read", {"text": "file", "images": [_PNG], "n": 1}, {}, None),
         ("mcp__s__shot", {"text": "shot", "images": [_PNG], "n": 1}, {}, "shot"),
+        ("mcp__s__list", [1, 2.5], {}, "[1,2.5]"),
+        ("mcp__s__flag", True, {}, "true"),
     ],
 )
 def test_tool_results_match_the_ui_serializer(name, result, extra, sent):

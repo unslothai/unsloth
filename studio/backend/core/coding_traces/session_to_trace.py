@@ -340,7 +340,7 @@ def _tool_text(result: object, name: str) -> str:
     mcp = name.startswith("mcp__")
     image_tool = mcp or name in ("view_image", "computer", "browser_screenshot")
     image = _mcp_image_result(result) and "ui" not in result
-    ui = mcp and isinstance(result.get("text"), str)
+    ui = mcp and isinstance(result, dict) and isinstance(result.get("text"), str)
     ui = ui and isinstance(_as_dict(result.get("ui")).get("resourceUri"), str)
     # SANDBOX_FILE_TOOLS also holds MEDIA_CHAT_TOOLS, which the archive's name set lacks.
     sandbox = _sandbox_wrapper(result, "python" if name in MEDIA_CHAT_TOOLS else name)
