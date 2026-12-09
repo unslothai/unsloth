@@ -192,13 +192,13 @@ _CURL_USER = re.compile(
 _SUBSCRIPT_LABEL = re.compile(
     r"""\[\s*\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*\]\s*(?::|=(?!=))"""
     # ... and so does a header setter call: headers.set("X-API-Key", "...").
-    r"""|\.(?i:set|append|add|put|header|set_?request_?header|set_?header|add_?header|put_?header)\(\s*"""
+    r"""|\.(?i:set|append|add|put|header|set_?request_?header|set_?header|add_?header|put_?header)\s*\(\s*"""
     r"""\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*,"""
 )
 # A credential passed as its own CLI argument ("--api-key VALUE"), checked for a key shape.
 _CLI_SECRET_OPTION = re.compile(
     r"(?i)(?:^|\s)--?(?:api[-_]?key|token|password|passwd|secret|client[-_]?secret"
-    r"|(?:access|auth|hf|bearer|refresh)[-_]?token)\s+['\"]?([^\s'\"$%-][^\s'\"]*)"
+    r"|(?:access|auth|hf|bearer|refresh)[-_]?token)(?:\s+|=)(\"[^\"\n]+\"|'[^'\n]+'|[^\s'\"$%-][^\s'\"]*)"
 )
 # HTTP(S)_PROXY=user:password@host needs no scheme.
 _PROXY_ENV_USERINFO = re.compile(r"(?i)\b\w*_proxy\s*=\s*['\"]?(?:\w+://)?[^\s:@/'\"]*:[^\s@'\"]+@")
@@ -531,7 +531,11 @@ def _chat_query_holds_credential(query: str) -> bool:
     if (
         _CURL_USER.search(query)
         or _PROXY_ENV_USERINFO.search(query)
-        or any(_CREDENTIAL_SHAPE.match(value) for value in _CLI_SECRET_OPTION.findall(query))
+        or any(
+            _CREDENTIAL_SHAPE.match(value.strip("\"'"))
+            for value in _CLI_SECRET_OPTION.findall(query)
+            if not value.strip("\"'").startswith(("$", "%"))
+        )
         or any(
             # Authorization values are judged by the header pass, which keeps a bare scheme.
             (_credential_label(name) or name.lower().endswith("secret"))

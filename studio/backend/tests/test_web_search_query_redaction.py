@@ -198,6 +198,8 @@ def test_query_of_only_credentials_is_not_sent(engines):
         'client.DefaultRequestHeaders.Add("X-API-Key", "Hunter2b")',
         'urllib req.add_header("X-API-Key", "Hunter2b")',
         "llama-server --api-key Hunter2bHunter2b 401",
+        'wget --password "Hunter2b river copper lantern" https://example.com/',
+        'req.add_header ("X-API-Key", "Hunter2b")',
         "HTTPS_PROXY=u:Hunter2b@proxy:8080 curl https://example.com 407",
         "APP_AUTHORIZATION=Hunter2b",
         "APP_AUTHORIZATION=Basic Hunter2bHunter2bHunter2b",
