@@ -30,3 +30,28 @@ def test_cli_media_check_finds_image_and_audio_cells():
         }
     )
     assert _media_columns_hold_media(dataset, detect_multimodal_dataset(dataset)) == (True, True)
+
+
+@pytest.mark.parametrize(
+    "column, value",
+    [
+        ("video", "clips/a.mp4"),
+        (
+            "messages",
+            [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "video", "video": "clips/a.mp4"},
+                        {"type": "text", "text": "hi"},
+                    ],
+                }
+            ],
+        ),
+    ],
+)
+def test_cli_media_check_takes_video_datasets_down_the_vision_path(column, value):
+    dataset = Dataset.from_list([{column: value, "text": "hi"}])
+    assert _media_columns_hold_media(dataset, detect_multimodal_dataset(dataset)) == (True, False)
+    text = Dataset.from_list([{"text": "a video of a cat"}])
+    assert _media_columns_hold_media(text, detect_multimodal_dataset(text)) == (False, False)
