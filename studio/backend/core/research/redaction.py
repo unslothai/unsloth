@@ -190,7 +190,7 @@ _CURL_USER = re.compile(
 _SUBSCRIPT_LABEL = re.compile(
     r"""\[\s*\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*\]\s*(?::|=(?!=))"""
     # ... and so does a header setter call: headers.set("X-API-Key", "...").
-    r"""|\.(?i:set|append|add|put|header|setRequestHeader|setHeader|addHeader)\(\s*"""
+    r"""|\.(?i:set|append|add|put|header|set_?request_?header|set_?header|add_?header|put_?header)\(\s*"""
     r"""\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*,"""
 )
 # Any HAR object naming Authorization, whatever members sit between its name and value.

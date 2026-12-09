@@ -196,6 +196,7 @@ def test_query_of_only_credentials_is_not_sent(engines):
         "gemini 400 models?key=AIza" + "Hunter2b" * 4 + "Hun",
         "gemini 400 models?key=AIza" + "Hunter2b" * 4 + "Hu- 400",
         'client.DefaultRequestHeaders.Add("X-API-Key", "Hunter2b")',
+        'urllib req.add_header("X-API-Key", "Hunter2b")',
         "APP_AUTHORIZATION=Hunter2b",
         "APP_AUTHORIZATION=Basic Hunter2bHunter2bHunter2b",
         "curl --cert client.p12:Hunter2b --cert-type P12 https://api.example.com",
