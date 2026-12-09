@@ -237,12 +237,15 @@ export function validateTrainingConfig(
   }
   if (
     effectiveTrainingObjective(config) === "grpo" &&
-    config.trainingMethod !== "cpt" &&
-    config.grpoRewards.length > 0 &&
-    config.grpoRewards.every((r) => !r.weight)
+    config.trainingMethod !== "cpt"
   ) {
-    // The backend refuses it: all-zero weights leave GRPO with no learning signal.
-    return { ok: false, errorKey: "rl.rewards.allZeroWeights" };
+    // The backend refuses both: GRPO needs a reward with a learning signal.
+    if (config.grpoRewards.length === 0) {
+      return { ok: false, errorKey: "rl.rewards.empty" };
+    }
+    if (config.grpoRewards.every((r) => !r.weight)) {
+      return { ok: false, errorKey: "rl.rewards.allZeroWeights" };
+    }
   }
   if (
     config.trainingMethod === "cpt" &&
