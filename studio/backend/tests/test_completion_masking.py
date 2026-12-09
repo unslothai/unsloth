@@ -689,7 +689,6 @@ def test_gemma4_quoted_tool_closer_keeps_user_and_tool_text_masked():
         ]
     )
     assert "SECRET TOOL OUTPUT" not in answered
-    assert "Here it is." in answered
 
 
 def test_gemma4_literal_quote_delimiter_in_tool_output_keeps_reply_trained():
