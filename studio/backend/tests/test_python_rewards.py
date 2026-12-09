@@ -1443,3 +1443,50 @@ def test_a_dataset_column_named_like_studio_metadata_is_not_passed_to_python_rew
     out, _ = rl.format_rl_dataset(rows, "grpo", keep_columns = ("*",))
     assert "level" in out.column_names
     assert PREFILL_COLUMN not in out.column_names
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "process groups")
+def test_a_reward_stuck_mid_score_goes_when_its_host_does(tmp_path):
+    import subprocess
+
+    from core.training import reward_worker_main as worker_main
+
+    source = Path(worker_main.__file__).read_text(encoding = "utf-8")
+    (tmp_path / "worker.py").write_text(
+        source.replace("ALIVE_TIMEOUT_SECONDS = 60.0", "ALIVE_TIMEOUT_SECONDS = 2.0")
+    )
+    hang = "import time\ndef reward(completions, **kw):\n    time.sleep(600)\n"
+    (tmp_path / "alive").write_text("{}")
+    (tmp_path / "rewards.json").write_text(
+        json.dumps({"specs": [{"name": "hang", "code": hang, "entry": "reward"}]})
+    )
+    (tmp_path / "req-0.json").write_text(json.dumps({"rewards": ["hang"], "completions": ["x"]}))
+    proc = subprocess.Popen(
+        [sys.executable, "worker.py"], cwd = tmp_path, start_new_session = True
+    )
+    try:
+        assert proc.wait(timeout = 30) == 0
+    finally:
+        proc.kill()
+    assert not tmp_path.exists()
+
+
+def test_try_it_scores_a_reply_turn_with_the_prefill_training_scores():
+    from core.training.rewards import PREFILL_COLUMN
+
+    _, completions, _ = python_rewards.reward_call_inputs(
+        [[{"role": "user", "content": "q"}]],
+        [[{"role": "assistant", "content": "42</answer>"}]],
+        {PREFILL_COLUMN: ["<answer>"]},
+    )
+    assert completions[0][0]["content"] == "<answer>42</answer>"
+
+
+def test_a_reward_cannot_name_a_studio_column_to_keep():
+    from datasets import Dataset
+
+    from core.training.rewards import PROMPT_TURNS_COLUMN
+
+    rows = Dataset.from_list([{"question": "q", "answer": "a", PROMPT_TURNS_COLUMN: "[]"}])
+    out, _ = rl.format_rl_dataset(rows, "grpo", keep_columns = ("*",))
+    assert PROMPT_TURNS_COLUMN not in out.column_names
