@@ -590,8 +590,10 @@ def _installed_llama_is_ahead(manifest: dict[str, Any], host: HostInfo) -> bool:
         if required_tag == installed_tag:
             return False
         required_at = _published_llama_generated_at(required_tag)
+        if required_at is None:
+            return False
         installed_at = _published_llama_generated_at(installed_tag)
-        return required_at is not None and installed_at is not None and required_at < installed_at
+        return installed_at is not None and required_at < installed_at
 
     return all(_older(tag) for tag in required)
 
