@@ -270,19 +270,17 @@ function parseRlSection(rl: unknown): YamlRlSettings {
     out.grpoSystemPrompt = "";
   }
   if (Array.isArray(r.rewards)) {
+    // The backend takes each reward once, so a repeated name keeps its first entry.
+    const seen = new Set<string>();
     out.grpoRewards = r.rewards.flatMap((item) => {
       const x = item as Record<string, unknown> | null;
-      return x && typeof x.name === "string" && x.name
-        ? [
-            {
-              name: x.name,
-              weight:
-                isNum(x.weight) && x.weight >= -10 && x.weight <= 10
-                  ? x.weight
-                  : 1,
-            },
-          ]
-        : [];
+      if (!x || typeof x.name !== "string" || !x.name || seen.has(x.name)) {
+        return [];
+      }
+      seen.add(x.name);
+      const weight =
+        isNum(x.weight) && x.weight >= -10 && x.weight <= 10 ? x.weight : 1;
+      return [{ name: x.name, weight }];
     });
   }
   return out;

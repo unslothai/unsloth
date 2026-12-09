@@ -150,6 +150,7 @@ def rl_unscored_step(logs: dict) -> bool:
 
 
 _TRL_ROW_COLUMNS = ("tools", "chat_template_kwargs")
+_STUDIO_COLUMN_PREFIX = "_studio_"
 _RL_OUTPUT_COLUMNS = {
     "grpo": frozenset({"prompt", "answer"}),
     "dpo": frozenset({"prompt", "chosen", "rejected"}),
@@ -322,6 +323,10 @@ def grpo_reward_inputs(
     return [out.pop("prompt")], {k: [v] for k, v in out.items()}
 
 
+class _EmptyPreference(ValueError):
+    """A preference row whose chosen or rejected reply has nothing in it."""
+
+
 def format_rl_dataset(
     dataset,
     objective: str,
@@ -329,8 +334,11 @@ def format_rl_dataset(
     keep_columns: tuple[str, ...] = (),
     num_proc: Optional[int] = None,
     system_prompt: Optional[str] = None,
+    on_warning: Optional[Callable[[str], None]] = None,
 ):
-    """Shape a raw dataset into TRL conversational rows; ``system_prompt`` fills rows lacking one."""
+    """Shape a raw dataset into TRL conversational rows; ``system_prompt`` fills rows lacking one.
+    Preference rows with an empty chosen or rejected reply are skipped (and counted in a warning);
+    only a dataset with no usable row is refused."""
     columns = list(getattr(dataset, "column_names", None) or [])
     if not columns:
         raise ValueError(f"{objective.upper()} training needs a dataset with known columns.")
@@ -340,15 +348,25 @@ def format_rl_dataset(
     # arguments by name, so a column called one of them would collide.
     # TRL reads these as dataset schema keys and refuses them beside a prompt, and an image-named
     # column as images.
+    # Columns named like Unsloth Studio's own (_studio_prefill, ...) are never passed through:
+    # reward_call_inputs would read a dataset's copy as what Unsloth Studio generated.
     wanted = (
-        [c for c in columns if c not in _RL_ROW_KEYS + _TRL_SCHEMA_KEYS + _TRL_IMAGE_KEYS]
+        [
+            c
+            for c in columns
+            if c not in _RL_ROW_KEYS + _TRL_SCHEMA_KEYS + _TRL_IMAGE_KEYS
+            and not c.startswith(_STUDIO_COLUMN_PREFIX)
+        ]
         if "*" in keep_columns
         else keep_columns
     )
     extra = [
         c
         for c in wanted
-        if c in columns and c not in _RL_OUTPUT_COLUMNS[objective] and c not in _REWARD_CALL_KEYS
+        if c in columns
+        and c not in _RL_OUTPUT_COLUMNS[objective]
+        and c not in _REWARD_CALL_KEYS
+        and not c.startswith(_STUDIO_COLUMN_PREFIX)
     ]
     used = set(roles.values())
     extra += [c for c in _TRL_ROW_COLUMNS if c in columns and c not in used and c not in extra]
@@ -395,10 +413,7 @@ def format_rl_dataset(
             ):
                 if not _has_reply(branch) or cell is None:
                     # An empty cell (null, blank, [], replies with no text) has nothing to prefer.
-                    raise ValueError(
-                        f"{objective.upper()} needs a chosen and a rejected reply in every row; "
-                        f"a row has an empty {name} cell."
-                    )
+                    raise _EmptyPreference(name)
             from utils.datasets.chat_templates import _drop_none_values
 
             shared = 0
@@ -434,7 +449,20 @@ def format_rl_dataset(
             else:
                 out["chosen"] = _split_conversation(row[roles["chosen"]])[1]
                 out["rejected"] = _split_conversation(row[roles["rejected"]])[1]
-        if not any(m["role"] != "system" for m in out["prompt"]):
+            # The reply trained on is the last one; an empty earlier assistant turn stays in the
+            # prompt as it is (dropping it would put two user turns together).
+            for name in ("chosen", "rejected"):
+                if not _has_reply(out[name]):
+                    raise _EmptyPreference(name)
+        if not any(
+            m["role"] != "system" and (m.get("tool_calls") or str(m.get("content") or "").strip())
+            for m in out["prompt"]
+        ):
+            if "prompt" in roles:
+                raise ValueError(
+                    f"{objective.upper()} needs a prompt in every row; a row has an empty "
+                    f"'{roles['prompt']}' cell."
+                )
             raise ValueError(
                 f"{objective.upper()} needs a prompt: map a prompt column under Column roles, or use "
                 "chosen and rejected conversations that share their opening turns."
@@ -445,11 +473,36 @@ def format_rl_dataset(
             out["chat_template_kwargs"] = {}
         return out
 
+    parallel = {"num_proc": num_proc} if num_proc and num_proc > 1 else {}
+    if objective != "grpo":
+
+        def usable(row: dict) -> bool:
+            try:
+                convert(row)
+            except _EmptyPreference:
+                return False
+            return True
+
+        source, total = dataset, len(dataset)
+        dataset = dataset.filter(usable, **parallel)
+        skipped = total - len(dataset)
+        if skipped and not len(dataset):
+            try:
+                convert(source[0])
+                empty = "chosen or rejected"
+            except _EmptyPreference as exc:
+                empty = str(exc)
+            raise ValueError(
+                f"{objective.upper()} needs a chosen and a rejected reply; every row has an empty "
+                f"one (the first has an empty {empty} reply)."
+            )
+        if skipped and on_warning is not None:
+            on_warning(
+                f"Skipped {skipped:,} of {total:,} rows with an empty chosen or rejected reply."
+            )
+
     drop = [c for c in columns if c not in extra]
-    kwargs = {"remove_columns": drop}
-    if num_proc and num_proc > 1:
-        kwargs["num_proc"] = num_proc
-    return dataset.map(convert, **kwargs), roles
+    return dataset.map(convert, remove_columns = drop, **parallel), roles
 
 
 def _has_tool_ended_prompts(dataset) -> bool:
@@ -888,15 +941,38 @@ def _build_config(config_cls, **kwargs):
     return build_training_args(config_cls, **kwargs)
 
 
-def rl_lengths(objective: str, max_seq_length: int, settings: dict) -> tuple[int, int]:
-    """(max_prompt_length, max_completion_length) within max_seq_length."""
+def rl_lengths(
+    objective: str,
+    max_seq_length: int,
+    settings: dict,
+    warn: Optional[Callable[[str], None]] = None,
+) -> tuple[int, int]:
+    """(max_prompt_length, max_completion_length) within max_seq_length. A set completion
+    length with no set prompt length keeps its value and the prompt gets the rest."""
     max_seq_length = max(int(max_seq_length or 2048), 64)
-    default_prompt = max_seq_length // (4 if objective == "grpo" else 2)
-    prompt = int(settings.get("max_prompt_length") or default_prompt)
-    prompt = min(max(prompt, 16), max_seq_length - 16)
-    completion = settings.get("max_completion_length")
-    completion = int(completion) if completion else max_seq_length - prompt
-    return prompt, max(16, min(completion, max_seq_length - prompt))
+    asked_prompt = settings.get("max_prompt_length")
+    asked_completion = settings.get("max_completion_length")
+    asked_prompt = int(asked_prompt) if asked_prompt else None
+    asked_completion = int(asked_completion) if asked_completion else None
+    if asked_completion is not None and asked_prompt is None:
+        completion = min(max(asked_completion, 16), max_seq_length - 16)
+        prompt = max_seq_length - completion
+    else:
+        default_prompt = max_seq_length // (4 if objective == "grpo" else 2)
+        prompt = min(max(asked_prompt or default_prompt, 16), max_seq_length - 16)
+        completion = asked_completion or max_seq_length - prompt
+        completion = max(16, min(completion, max_seq_length - prompt))
+    if warn is not None:
+        for name, asked, used in (
+            ("max prompt length", asked_prompt, prompt),
+            ("max completion length", asked_completion, completion),
+        ):
+            if asked is not None and asked != used:
+                warn(
+                    f"The {name} {asked} doesn't fit a max sequence length of "
+                    f"{max_seq_length} (prompt + completion); training uses {used}."
+                )
+    return prompt, completion
 
 
 def _reward_funcs(
@@ -958,7 +1034,9 @@ def build_rl_trainer(
     import trl
 
     max_seq_length = int(config_args.get("max_seq_length") or 2048)
-    max_prompt_length, max_completion_length = rl_lengths(objective, max_seq_length, settings)
+    max_prompt_length, max_completion_length = rl_lengths(
+        objective, max_seq_length, settings, on_warning
+    )
     beta = settings.get("beta")
     beta = DEFAULT_BETA[objective] if beta is None else float(beta)
     reward_isolation: dict = {}

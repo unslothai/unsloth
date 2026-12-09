@@ -535,6 +535,18 @@ def _zip_markdowns(data: bytes) -> list[str]:
     entries, directory_size = struct.unpack_from("<HI", data, end + 10)
     if entries > _MAX_ZIP_ENTRIES or directory_size > _MAX_ZIP_ENTRIES * 512:
         raise RewardError(f"The ZIP holds more than {_MAX_ZIP_ENTRIES} files.")
+    # The end record's count can lie: walk the records ZipFile will read, as it finds them.
+    at, records = end - directory_size, 0
+    if at < 0:
+        raise RewardError("The file is not a valid ZIP archive.")
+    while at < end:
+        if records == _MAX_ZIP_ENTRIES:
+            raise RewardError(f"The ZIP holds more than {_MAX_ZIP_ENTRIES} files.")
+        if data[at : at + 4] != b"PK\x01\x02" or at + 46 > end:
+            raise RewardError("The file is not a valid ZIP archive.")
+        name, extra, comment = struct.unpack_from("<HHH", data, at + 28)
+        at += 46 + name + extra + comment
+        records += 1
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         entries = archive.infolist()
@@ -807,8 +819,12 @@ def score_rule(
         return done(rule["missing"], "missing_response" if part is None else "missing_reference")
     reference = str(reference)
     if rule.get("reference_extract"):
+        had_reason = explanation is not None and "reason" in explanation
         extracted = _extract(reference, rule["reference_extract"], explanation)
         _explain(explanation, reference_fallback = extracted is None)
+        if extracted is None and not had_reason and explanation is not None:
+            # The whole reference is used instead, so a timeout here doesn't decide the score.
+            explanation.pop("reason", None)
         reference = reference if extracted is None else extracted
     _explain(explanation, reference = reference)
     if kind == "exact_match":
@@ -875,7 +891,7 @@ def make_reward_func(spec: dict) -> Callable[..., list[float]]:
 
 
 # Try it's sample when there is no dataset row yet.
-_SAMPLE_ROW = {"prompt": "", "answer": "72"}
+_SAMPLE_ROW = {"prompt": "What is 48 + 24?", "answer": "72"}
 
 
 def preview_scores(

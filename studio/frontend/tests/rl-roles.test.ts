@@ -12,6 +12,9 @@ const {
   effectiveTrainingObjective,
   missingRlRoles,
   resolveRlMapping,
+  rowWithReference,
+  tryItReferenceColumn,
+  withAddedRewards,
   syncRlMapping,
 } = await import("../src/features/training/lib/rl-roles.ts");
 
@@ -185,4 +188,34 @@ test("auto-mapping prefers the higher-priority alias over column order", () => {
   );
   assert.equal(mapping.instruction, "prompt");
   assert.equal(mapping.input, undefined);
+});
+
+test("Try it's edited reference replaces each raw compare_to cell", () => {
+  const row = { question: "q", solution: "42", gold: "7" };
+  assert.equal(rowWithReference(row, null, ["gold"]), row);
+  assert.deepEqual(rowWithReference(row, "9", ["gold", "answer", "missing", undefined]), {
+    question: "q",
+    solution: "42",
+    gold: "9",
+  });
+});
+
+test("adding rewards stops at the limit and never drops what is already selected", () => {
+  const sel = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `r${i}`, weight: 2 }));
+  assert.deepEqual(withAddedRewards(sel(1), ["a", "r0", "a"], 16), [
+    ...sel(1),
+    { name: "a", weight: 1 },
+  ]);
+  assert.deepEqual(withAddedRewards(sel(15), ["a", "b"], 16), [...sel(15), { name: "a", weight: 1 }]);
+  // Over the limit from a YAML: nothing is added and all 18 stay.
+  assert.deepEqual(withAddedRewards(sel(18), ["a"], 16), sel(18));
+});
+
+test("Try it shows the column the first selected reward compares against", () => {
+  const row = { question: "q", solution: "42", gold: "7" };
+  assert.equal(tryItReferenceColumn(["gold", "answer"], "solution", row), "gold");
+  assert.equal(tryItReferenceColumn(["answer", "gold"], "solution", row), "solution");
+  assert.equal(tryItReferenceColumn([undefined], "solution", row), "solution");
+  assert.equal(tryItReferenceColumn(["gold"], undefined, null), undefined);
+  assert.equal(tryItReferenceColumn(["missing"], "solution", row), "solution");
 });

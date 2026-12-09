@@ -280,6 +280,21 @@ def _disk_bytes(st: os.stat_result) -> int:
     return max(st.st_size, getattr(st, "st_blocks", 0) * 512)
 
 
+def _tree_rss(pid: int) -> int:
+    # RLIMIT_AS is per process: a reward's children each get the whole cap, so the host sums them.
+    total = 0
+    try:
+        import psutil
+    except ImportError:
+        return 0
+    for p in _worker_pids(pid):
+        try:
+            total += psutil.Process(p).memory_info().rss
+        except Exception:  # noqa: BLE001 - a process that just exited
+            continue
+    return total
+
+
 def _worker_pids(pid: int) -> list[int]:
     pids = [pid]
     try:
@@ -357,6 +372,33 @@ def _workdir_over_quota(root: str, pid: Optional[int] = None) -> bool:
     return False
 
 
+WORKDIR_PREFIX = "unsloth-rewards-"
+
+
+def _sweep_orphan_workdirs() -> None:
+    # A host killed hard (OOM, SIGTERM) never runs close(), and a sandbox may not let its worker
+    # remove the folder itself. A live host rewrites "alive" every few seconds.
+    stale = time.time() - 2 * _worker_io.ALIVE_TIMEOUT_SECONDS
+    try:
+        entries = list(os.scandir(tempfile.gettempdir()))
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.name.startswith(WORKDIR_PREFIX):
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks = False):
+                continue
+            try:
+                seen = os.lstat(os.path.join(entry.path, "alive")).st_mtime
+            except FileNotFoundError:
+                seen = entry.stat(follow_symlinks = False).st_mtime
+            if seen < stale:
+                shutil.rmtree(entry.path, ignore_errors = True)
+        except OSError:
+            continue
+
+
 class RewardWorker:
     """One sandboxed process holding every Python reward of a run."""
 
@@ -400,7 +442,8 @@ class RewardWorker:
 
         if self._workdir is not None:
             raise PythonRewardError("This reward worker was already started.")
-        self._workdir = tempfile.mkdtemp(prefix = "unsloth-rewards-")
+        _sweep_orphan_workdirs()
+        self._workdir = tempfile.mkdtemp(prefix = WORKDIR_PREFIX)
         Path(self._workdir, "alive").touch()
         shutil.copyfile(_WORKER_SOURCE, os.path.join(self._workdir, "worker.py"))
         global _reward_as_bytes
@@ -436,6 +479,8 @@ class RewardWorker:
                     popen_kwargs["pass_fds"] = tuple(self._prepared.pass_fds)
             self._proc = os_sandbox.spawn_prepared_launch(self._prepared, **popen_kwargs)
             self._job = _windows_job(self._proc)
+            # From spawn, not ready: loading can outlast the worker's host watchdog.
+            threading.Thread(target = self._heartbeat, daemon = True).start()
             # Only now: the worker waits for this before it runs any reward code.
             _worker_io.put(
                 os.path.join(self._workdir, "rewards.json"),
@@ -460,28 +505,37 @@ class RewardWorker:
             raise PythonRewardError(
                 "; ".join(f"{name}: {message}" for name, message in sorted(errors.items()))
             )
-        threading.Thread(target = self._heartbeat, daemon = True).start()
         atexit.register(self.close)
         logger.info("Python reward worker started (%s)", self.isolation)
         return self
 
     def _check_quota(self) -> bool:
-        """Stops the worker once its folder is over the quota; True if it is."""
+        """Stops the worker once its folder, or its process tree's memory, is over the quota;
+        True if it is."""
         workdir, proc = self._workdir, self._proc
-        if (
-            not self._over_quota
-            and workdir
-            and _workdir_over_quota(workdir, proc.pid if proc is not None else None)
-        ):
-            self._over_quota = True
-            logger.warning("Python rewards: the reward worker went over its disk quota.")
+        if self._over_quota or not workdir:
+            return self._over_quota
+        pid = proc.pid if proc is not None else None
+        if _workdir_over_quota(workdir, pid):
+            self._over_quota = "disk"
+        elif pid is not None and _reward_as_bytes and _tree_rss(pid) > _reward_as_bytes:
+            self._over_quota = "memory"
+        if self._over_quota:
+            logger.warning(
+                "Python rewards: the reward worker went over its %s quota.", self._over_quota
+            )
             if proc is not None:
                 job, self._job = self._job, None
                 _kill_tree(proc)
                 _kill_group(proc, job)
-        return self._over_quota
+        return bool(self._over_quota)
 
     def _quota_error(self) -> PythonRewardError:
+        if self._over_quota == "memory":
+            return PythonRewardError(
+                f"The Python rewards used more than {(_reward_as_bytes or 0) // (1024 * 1024)} MB "
+                "of memory across their processes, so the reward worker was stopped."
+            )
         return PythonRewardError(
             f"The Python rewards wrote more than {REWARD_WORKDIR_BYTES // (1024 * 1024)} MB "
             f"(or {REWARD_WORKDIR_ENTRIES} files) to disk, so the reward worker was stopped."
@@ -620,11 +674,27 @@ def reward_call_inputs(prompts: Any, completions: Any, kwargs: dict[str, Any]) -
     if isinstance(prompts, list):
         prompts = [_without_padding(p) for p in prompts]
     if isinstance(prefills, list) and isinstance(completions, list):
-        completions = [
-            p + c if isinstance(c, str) and isinstance(p, str) else c
-            for p, c in zip(prefills, completions)
-        ] + completions[len(prefills) :]
+        completions = [_with_prefill(p, c) for p, c in zip(prefills, completions)] + completions[
+            len(prefills) :
+        ]
     return _as_turns(prompts, "user"), _as_turns(completions, "assistant"), kwargs
+
+
+def _with_prefill(prefill, completion):
+    # Training renders the prompt to text, so its completion is a string; Try it sends the
+    # same reply as one assistant turn. Either way the reward sees prefill + generated text.
+    if not isinstance(prefill, str) or not prefill:
+        return completion
+    if isinstance(completion, str):
+        return prefill + completion
+    if (
+        isinstance(completion, list)
+        and len(completion) == 1
+        and isinstance(completion[0], dict)
+        and isinstance(completion[0].get("content"), str)
+    ):
+        return [{**completion[0], "content": prefill + completion[0]["content"]}]
+    return completion
 
 
 def make_python_reward_funcs(

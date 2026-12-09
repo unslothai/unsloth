@@ -12,15 +12,22 @@ import inspect
 import json
 import math
 import os
+import shutil
+import signal
 import stat
 import sys
+import threading
 import time
 import traceback
 
 POLL_SECONDS = 0.002
+# Between batches (minutes of generation) the worker polls slower.
+IDLE_POLL_SECONDS = 0.05
+IDLE_AFTER_SECONDS = 1.0
 # The host touches "alive" every few seconds; a host that died without saying stop goes quiet.
 ALIVE_TIMEOUT_SECONDS = 60.0
 SETUP_TIMEOUT_SECONDS = 60.0
+WATCHDOG_GRACE_SECONDS = 5.0
 # rewards.MAX_SCORE: this file runs on its own in the worker, so it keeps a copy.
 MAX_SCORE = 1_000_000.0
 
@@ -180,12 +187,13 @@ class _BoundedLog:
 
 
 _JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x100
+_JOB_OBJECT_LIMIT_JOB_MEMORY = 0x200
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 
 
 def _limit_job_memory(kernel32, handle, limit_bytes):
-    """RLIMIT_AS for the Windows reward job: a per-process commit cap on every process in it.
-    Windows has nothing like RLIMIT_FSIZE, so there is no file-size cap there."""
+    """RLIMIT_AS for the Windows reward job: a commit cap on every process in it and on the job
+    as a whole, so children can't add up past it. Windows has nothing like RLIMIT_FSIZE."""
     if not limit_bytes or not handle:
         return False
     import ctypes
@@ -228,8 +236,11 @@ def _limit_job_memory(kernel32, handle, limit_bytes):
         ]
 
     info = _Extended()
-    info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_PROCESS_MEMORY
+    info.BasicLimitInformation.LimitFlags = (
+        _JOB_OBJECT_LIMIT_PROCESS_MEMORY | _JOB_OBJECT_LIMIT_JOB_MEMORY
+    )
     info.ProcessMemoryLimit = int(limit_bytes)
+    info.JobMemoryLimit = int(limit_bytes)
     return bool(
         kernel32.SetInformationJobObject(
             handle,
@@ -272,11 +283,53 @@ def _cap_own_memory(limit_bytes, kernel32 = None):
     return bool(kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()))
 
 
-def main():
+def _orphaned(workdir, log):
+    # Same cleanup as the idle loop's, from a thread, for a reward stuck mid-score when the
+    # host died: the process exits with whatever the reward started in its group.
+    try:
+        log.close()
+    except Exception:  # noqa: BLE001
+        pass
+    shutil.rmtree(workdir, ignore_errors = True)
+    if os.name != "nt" and os.getpgrp() == os.getpid():
+        try:
+            os.killpg(os.getpgrp(), signal.SIGKILL)
+        except OSError:
+            pass
+    os._exit(0)
+
+
+def _host_quiet(alive_path):
+    # lstat and a regular file only: a link the reward put there could point at a file it keeps
+    # fresh itself.
+    try:
+        st = os.lstat(alive_path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return time.time() - st.st_mtime
+
+
+def _watch_host(workdir, log):
+    # Later than the idle loop's own check, so this only fires while a reward holds the main
+    # thread; an idle worker exits cleanly there first.
+    alive_path = os.path.join(workdir, "alive")
+    while True:
+        time.sleep(1.0)
+        quiet = _host_quiet(alive_path)
+        if quiet is None or quiet > ALIVE_TIMEOUT_SECONDS + WATCHDOG_GRACE_SECONDS:
+            _orphaned(workdir, log)
+
+
+def main(watch_host = False):
     workdir = os.getcwd()
     # Notebook rewards print a lot; a pipe nobody drains would block them.
     log = _BoundedLog(os.path.join(workdir, "worker.log"), LOG_LIMIT_CHARS)
     sys.stdout = sys.stderr = log
+    if watch_host:
+        # Before any reward code runs: a reward stuck at import would never reach the idle loop.
+        threading.Thread(target = _watch_host, args = (workdir, log), daemon = True).start()
     setup_path = os.path.join(workdir, "rewards.json")
     # Written once the host has this worker in its Windows job, so no reward starts a child
     # outside it.
@@ -310,6 +363,7 @@ def main():
     seq = 0
     alive_path = os.path.join(workdir, "alive")
     next_check = 0.0
+    last_request = time.monotonic()
     while True:
         req_path = os.path.join(workdir, "req-%d.json" % seq)
         if not os.path.exists(req_path):
@@ -318,14 +372,16 @@ def main():
             now = time.monotonic()
             if now >= next_check:
                 next_check = now + 1.0
-                try:
-                    quiet = time.time() - os.path.getmtime(alive_path)
-                except OSError:
+                quiet = _host_quiet(alive_path)
+                if quiet is None or quiet > ALIVE_TIMEOUT_SECONDS:
+                    # The host died without cleaning up (OOM kill, SIGTERM): nobody else will.
+                    log.close()
+                    shutil.rmtree(workdir, ignore_errors = True)
                     return 0
-                if quiet > ALIVE_TIMEOUT_SECONDS:
-                    return 0
-            time.sleep(POLL_SECONDS)
+            idle = now - last_request > IDLE_AFTER_SECONDS
+            time.sleep(IDLE_POLL_SECONDS if idle else POLL_SECONDS)
             continue
+        last_request = time.monotonic()
         request = take(req_path)
         result = {"scores": {}, "errors": {}}
         for name in request.get("rewards") or []:
@@ -344,4 +400,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(watch_host = True))

@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  MAX_GRPO_REWARDS,
   type RewardPreviewScore,
   type RewardRecord,
   type RuleType,
@@ -42,6 +43,9 @@ import {
   parseRewardWeight,
   previewCell,
   readRewardHead,
+  rowWithReference,
+  tryItReferenceColumn,
+  withAddedRewards,
   summarizeRule,
   useRewardPreview,
   useRlWorkspaceStore,
@@ -431,36 +435,53 @@ export function RewardsSection(): ReactElement {
     refreshLibrary();
   }, [refreshLibrary]);
 
+  const active = library.filter((r) => !r.shadowed);
+  const byName = new Map(active.map((r) => [r.name, r]));
+
   const answerColumn = Object.entries(mapping).find(
     ([, role]) => role === "answer",
   )?.[0];
-  // Shown only: the backend scores the raw row, as training reads it.
-  const rowReference = answerColumn
-    ? previewCell(previewRow?.[answerColumn])
+  // The column the first selected reward compares against, as the backend scores the raw row.
+  const referenceColumn = tryItReferenceColumn(
+    rewards.map((r) => byName.get(r.name)?.rule?.compare_to),
+    answerColumn,
+    previewRow,
+  );
+  const rowReference = referenceColumn
+    ? previewCell(previewRow?.[referenceColumn])
     : "";
   const reference =
-    referenceEdit ?? (answerColumn && previewRow ? rowReference : "72");
-
-  const active = library.filter((r) => !r.shadowed);
-  const byName = new Map(active.map((r) => [r.name, r]));
+    referenceEdit ?? (referenceColumn && previewRow ? rowReference : "72");
   const selectedNames = new Set(rewards.map((r) => r.name));
   const addable = active.filter((r) => r.valid && !selectedNames.has(r.name));
 
+  const atLimit = rewards.length >= MAX_GRPO_REWARDS;
   const setWeight = (name: string, weight: number) =>
     setRewards(rewards.map((r) => (r.name === name ? { ...r, weight } : r)));
 
-  // Each reward compares against its own compare_to column, as in training.
-  const referenceFor = (column: string) =>
-    column === "answer" ? reference : previewCell(previewRow?.[column]);
+  // Each reward compares against its own compare_to column, as in training; an edit replaces them all.
+  const referenceFor = (column: string) => {
+    // With no row, or an edit, that reference stands in for every column, as the backend scores it.
+    if (referenceEdit !== null || !previewRow) return reference;
+    const source = column === "answer" ? answerColumn : column;
+    return source ? previewCell(previewRow[source]) : "";
+  };
   // The raw row, the run's role mapping and system prompt: the backend builds each reward's
-  // inputs with training's own row conversion. An edited answer replaces the row's answer
-  // cell; with no row, the reference shown is what every reward compares against.
-  // An edit or overwrite keeps the selection but changes the rule or code, so the scores rerun.
+  // inputs with training's own row conversion. An edited reference replaces the answer cell
+  // and every compare_to column the selected rewards read; with no row it stands in for all
+  // of them. An edit or overwrite keeps the selection but changes the rule or code, so the
+  // scores rerun.
   const preview = useRewardPreview(
     {
       rewards,
       reference: previewRow ? referenceEdit : reference || null,
-      row: previewRow,
+      row:
+        previewRow &&
+        rowWithReference(
+          previewRow,
+          referenceEdit,
+          rewards.map((r) => byName.get(r.name)?.rule?.compare_to),
+        ),
       mapping,
       systemPrompt: grpoSystemPrompt,
       pythonRewardIsolation: isolationMode,
@@ -482,10 +503,7 @@ export function RewardsSection(): ReactElement {
   const addToRun = (names: string[]) => {
     // Read now, not when the request started: edits made meanwhile must survive.
     const current = useTrainingConfigStore.getState().grpoRewards;
-    const added = names
-      .filter((name) => !current.some((r) => r.name === name))
-      .map((name) => ({ name, weight: 1 }));
-    setRewards([...current, ...added].slice(0, 16));
+    setRewards(withAddedRewards(current, names, MAX_GRPO_REWARDS));
   };
 
   const exportSelected = async () => {
@@ -709,9 +727,9 @@ export function RewardsSection(): ReactElement {
         <Select
           value=""
           onValueChange={(name) =>
-            setRewards([...rewards, { name, weight: 1 }].slice(0, 16))
+            setRewards(withAddedRewards(rewards, [name], MAX_GRPO_REWARDS))
           }
-          disabled={addable.length === 0}
+          disabled={addable.length === 0 || atLimit}
         >
           <SelectTrigger
             size="sm"
@@ -760,6 +778,11 @@ export function RewardsSection(): ReactElement {
           <HugeiconsIcon icon={Download01Icon} className="size-3.5" />
           {t("rl.rewards.exportSelected")}
         </Button>
+        {atLimit && (
+          <span className="text-ui-11p5 text-muted-foreground/85">
+            {t("rl.rewards.atLimit", { max: MAX_GRPO_REWARDS })}
+          </span>
+        )}
       </div>
 
       {usesPython && (
@@ -834,8 +857,10 @@ export function RewardsSection(): ReactElement {
           />
           <div className="flex flex-col gap-1.5">
             <Label className="text-xs font-medium text-muted-foreground">
-              {answerColumn && referenceEdit === null && rowReference
-                ? t("rl.rewards.tryReferenceFromRow", { column: answerColumn })
+              {referenceColumn && referenceEdit === null && rowReference
+                ? t("rl.rewards.tryReferenceFromRow", {
+                    column: referenceColumn,
+                  })
                 : t("rl.rewards.tryReference")}
             </Label>
             <Textarea
@@ -923,6 +948,8 @@ export function RewardsSection(): ReactElement {
             library={library}
             completion={completion}
             referenceFor={referenceFor}
+            row={previewRow}
+            mapping={mapping}
             onClose={() => setEditor(null)}
             onSaved={(record) => {
               refreshLibrary();

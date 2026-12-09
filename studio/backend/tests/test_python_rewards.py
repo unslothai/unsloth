@@ -1166,7 +1166,13 @@ class _RecordingKernel:
     def SetInformationJobObject(self, handle, info_class, info_ref, size):
         info = info_ref._obj
         self.calls.append(
-            (handle, info_class, info.BasicLimitInformation.LimitFlags, info.ProcessMemoryLimit)
+            (
+                handle,
+                info_class,
+                info.BasicLimitInformation.LimitFlags,
+                info.ProcessMemoryLimit,
+                info.JobMemoryLimit,
+            )
         )
         return 1
 
@@ -1183,7 +1189,9 @@ def test_the_windows_reward_job_carries_the_memory_limit(monkeypatch):
     monkeypatch.setattr(tools, "_windows_job_capture", lambda proc: job)
     monkeypatch.setattr(python_rewards, "_reward_as_bytes", 8 * 1024**3)
     assert python_rewards._windows_job(object()) is job
-    assert kernel32.calls == [(77, 9, python_rewards._JOB_OBJECT_LIMIT_PROCESS_MEMORY, 8 * 1024**3)]
+    # Per process and for the job as a whole, so a reward's children can't add up past it.
+    flags = python_rewards._JOB_OBJECT_LIMIT_PROCESS_MEMORY | 0x200
+    assert kernel32.calls == [(77, 9, flags, 8 * 1024**3, 8 * 1024**3)]
 
 
 def test_no_memory_limit_set_means_no_windows_job_limit():
@@ -1214,7 +1222,8 @@ def test_the_reward_worker_puts_itself_in_a_capped_job():
 
     kernel32 = _SelfJobKernel()
     assert worker_main._cap_own_memory(8 * 1024**3, kernel32 = kernel32) is True
-    assert kernel32.calls == [(55, 9, worker_main._JOB_OBJECT_LIMIT_PROCESS_MEMORY, 8 * 1024**3)]
+    flags = worker_main._JOB_OBJECT_LIMIT_PROCESS_MEMORY | worker_main._JOB_OBJECT_LIMIT_JOB_MEMORY
+    assert kernel32.calls == [(55, 9, flags, 8 * 1024**3, 8 * 1024**3)]
     assert kernel32.assigned == (55, -1)
     assert worker_main._cap_own_memory(None, kernel32 = _SelfJobKernel()) is False
 
@@ -1398,3 +1407,162 @@ def test_the_disk_quota_counts_allocated_blocks_not_only_the_length():
     assert python_rewards._disk_bytes(Stat()) == 8192 * 512
     Stat.st_size, Stat.st_blocks = 10, 0
     assert python_rewards._disk_bytes(Stat()) == 10
+
+
+def test_a_worker_whose_host_went_quiet_removes_its_folder(tmp_path, monkeypatch):
+    from core.training import reward_worker_main as worker_main
+
+    (tmp_path / "rewards.json").write_text(json.dumps({"specs": []}))
+    (tmp_path / "alive").write_text("{}")
+    old = time.time() - worker_main.ALIVE_TIMEOUT_SECONDS - 5
+    os.utime(tmp_path / "alive", (old, old))
+    monkeypatch.chdir(tmp_path)
+    out, err = sys.stdout, sys.stderr
+    try:
+        assert worker_main.main() == 0
+    finally:
+        sys.stdout, sys.stderr = out, err
+    assert not tmp_path.exists()
+
+
+def test_start_sweeps_folders_left_by_a_host_that_died(tmp_path, monkeypatch):
+    monkeypatch.setattr(python_rewards.tempfile, "gettempdir", lambda: str(tmp_path))
+    dead = tmp_path / "unsloth-rewards-dead"
+    live = tmp_path / "unsloth-rewards-live"
+    other = tmp_path / "something-else"
+    for d in (dead, live, other):
+        d.mkdir()
+        (d / "alive").write_text("{}")
+    old = time.time() - 10 * 60
+    os.utime(dead / "alive", (old, old))
+    os.utime(other / "alive", (old, old))
+    python_rewards._sweep_orphan_workdirs()
+    assert not dead.exists()
+    assert live.exists() and other.exists()
+
+
+def test_a_dataset_column_named_like_studio_metadata_is_not_passed_to_python_rewards():
+    from datasets import Dataset
+
+    from core.training.rewards import PREFILL_COLUMN
+
+    rows = Dataset.from_list(
+        [{"question": "2+2?", "answer": "4", "level": 1, PREFILL_COLUMN: "injected "}]
+    )
+    out, _ = rl.format_rl_dataset(rows, "grpo", keep_columns = ("*",))
+    assert "level" in out.column_names
+    assert PREFILL_COLUMN not in out.column_names
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "process groups")
+def test_a_reward_stuck_mid_score_goes_when_its_host_does(tmp_path):
+    import subprocess
+
+    from core.training import reward_worker_main as worker_main
+
+    source = Path(worker_main.__file__).read_text(encoding = "utf-8")
+    (tmp_path / "worker.py").write_text(
+        source.replace("ALIVE_TIMEOUT_SECONDS = 60.0", "ALIVE_TIMEOUT_SECONDS = 2.0").replace(
+            "WATCHDOG_GRACE_SECONDS = 5.0", "WATCHDOG_GRACE_SECONDS = 1.0"
+        )
+    )
+    hang = "import time\ndef reward(completions, **kw):\n    time.sleep(600)\n"
+    (tmp_path / "alive").write_text("{}")
+    (tmp_path / "rewards.json").write_text(
+        json.dumps({"specs": [{"name": "hang", "code": hang, "entry": "reward"}]})
+    )
+    (tmp_path / "req-0.json").write_text(json.dumps({"rewards": ["hang"], "completions": ["x"]}))
+    proc = subprocess.Popen([sys.executable, "worker.py"], cwd = tmp_path, start_new_session = True)
+    try:
+        assert proc.wait(timeout = 30) == 0
+    finally:
+        proc.kill()
+    assert not tmp_path.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "process groups")
+def test_a_reward_stuck_at_import_goes_when_its_host_does(tmp_path):
+    import subprocess
+
+    from core.training import reward_worker_main as worker_main
+
+    source = Path(worker_main.__file__).read_text(encoding = "utf-8")
+    (tmp_path / "worker.py").write_text(
+        source.replace("ALIVE_TIMEOUT_SECONDS = 60.0", "ALIVE_TIMEOUT_SECONDS = 2.0").replace(
+            "WATCHDOG_GRACE_SECONDS = 5.0", "WATCHDOG_GRACE_SECONDS = 1.0"
+        )
+    )
+    hang = "import time\ntime.sleep(600)\ndef reward(completions, **kw):\n    return [0.0]\n"
+    (tmp_path / "alive").write_text("{}")
+    (tmp_path / "rewards.json").write_text(
+        json.dumps({"specs": [{"name": "hang", "code": hang, "entry": "reward"}]})
+    )
+    proc = subprocess.Popen([sys.executable, "worker.py"], cwd = tmp_path, start_new_session = True)
+    try:
+        assert proc.wait(timeout = 30) == 0
+    finally:
+        proc.kill()
+    assert not tmp_path.exists()
+
+
+def test_a_heartbeat_the_reward_swapped_for_a_link_counts_as_a_dead_host(tmp_path):
+    from core.training import reward_worker_main as worker_main
+
+    fresh = tmp_path / "kept-fresh"
+    fresh.write_text("{}")
+    (tmp_path / "alive").symlink_to(fresh)
+    assert worker_main._host_quiet(str(tmp_path / "alive")) is None
+    (tmp_path / "alive").unlink()
+    (tmp_path / "alive").write_text("{}")
+    assert worker_main._host_quiet(str(tmp_path / "alive")) < 5
+
+
+def test_try_it_scores_a_reply_turn_with_the_prefill_training_scores():
+    from core.training.rewards import PREFILL_COLUMN
+    _, completions, _ = python_rewards.reward_call_inputs(
+        [[{"role": "user", "content": "q"}]],
+        [[{"role": "assistant", "content": "42</answer>"}]],
+        {PREFILL_COLUMN: ["<answer>"]},
+    )
+    assert completions[0][0]["content"] == "<answer>42</answer>"
+
+
+def test_a_reward_cannot_name_a_studio_column_to_keep():
+    from datasets import Dataset
+
+    from core.training.rewards import PROMPT_TURNS_COLUMN
+
+    rows = Dataset.from_list([{"question": "q", "answer": "a", PROMPT_TURNS_COLUMN: "[]"}])
+    out, _ = rl.format_rl_dataset(rows, "grpo", keep_columns = ("*",))
+    assert PROMPT_TURNS_COLUMN not in out.column_names
+
+
+def test_a_reward_whose_processes_add_up_past_the_memory_cap_stops_the_worker(
+    worker_factory, monkeypatch
+):
+    # RLIMIT_AS is per process, so the host also caps the worker tree's memory as a whole.
+    monkeypatch.setattr(python_rewards, "_QUOTA_CHECK_SECONDS", 0.05)
+    code = (
+        "import time\n"
+        "def reward(completions, **kw):\n"
+        "    time.sleep(30)\n"
+        "    return [1.0] * len(completions)\n"
+    )
+    worker = worker_factory([_spec("hog", code)], batch_timeout = 20)
+    monkeypatch.setattr(python_rewards, "_reward_as_bytes", 64 * 1024 * 1024)
+    monkeypatch.setattr(python_rewards, "_tree_rss", lambda pid: 65 * 1024 * 1024)
+    started = time.monotonic()
+    with pytest.raises(python_rewards.PythonRewardError, match = "memory across their processes"):
+        worker.score(["hog"], ["p"], ["c"], {})
+    assert time.monotonic() - started < 15
+
+
+def test_tree_rss_counts_the_worker_and_its_children():
+    import subprocess
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        psutil = pytest.importorskip("psutil")
+        own = psutil.Process(os.getpid()).memory_info().rss
+        assert python_rewards._tree_rss(os.getpid()) > own
+    finally:
+        child.kill()
