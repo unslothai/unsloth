@@ -81,6 +81,128 @@ def _mask_tool_responses(trainer, start_id, end_id, turn_id):
     return _map_labels(trainer, mask)
 
 
+_SPLITS = ("train_dataset", "eval_dataset")
+
+
+def _forged_marker_finder(inner, instruction, response):
+    """Positions of marker openers that sit inside message content, else None when markers are text.
+
+    A chat template opens a turn at the row start or right after a special token (the previous turn's
+    end, bos, a tool block); text a message brings along, e.g. a tool output quoting
+    ``<|turn>user``, tokenizes to the same special id but follows ordinary text or sits inside a
+    closed tool result, and must not split turns.
+    """
+    vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
+    specials = set(vocab.values()) | set(getattr(inner, "all_special_ids", None) or [])
+    openers = set()
+    for marker in (instruction, response):
+        try:
+            ids = list(inner(marker, add_special_tokens = False)["input_ids"])
+        except Exception:
+            return None
+        if ids and ids[0] in specials:
+            openers.add(ids[0])
+    if not openers:
+        return None
+    tool_pairs = [
+        (vocab[a], vocab[b])
+        for a, b in (
+            ("<|tool_response>", "<tool_response|>"),
+            ("<start_function_response>", "<end_function_response>"),
+        )
+        if a in vocab and b in vocab
+    ]
+    blank = {}
+
+    def is_blank(token):
+        if token not in blank:
+            try:
+                blank[token] = not inner.decode([token]).strip()
+            except Exception:
+                blank[token] = False
+        return blank[token]
+
+    def find(ids):
+        hits = [i for i, token in enumerate(ids) if token in openers]
+        if not hits:
+            return []
+        forged = set()
+        for i in hits:
+            k = i - 1
+            while k >= 0 and ids[k] not in specials and is_blank(ids[k]):
+                k -= 1
+            if k >= 0 and ids[k] not in specials:
+                forged.add(i)
+        for start_id, end_id in tool_pairs:
+            starts = [i for i, token in enumerate(ids) if token == start_id]
+            for start, limit in zip(starts, starts[1:] + [len(ids)]):
+                try:
+                    end = ids.index(end_id, start + 1, limit)
+                except ValueError:
+                    continue
+                forged.update(i for i in hits if start < i < end)
+        return sorted(forged)
+
+    return find
+
+
+def _ignore_forged_markers(train_fn, processor, inner, get_probe):
+    """Relabel rows whose message text holds marker tokens as if that text were plain."""
+
+    def wrapped(trainer, **kwargs):
+        labelled = {n for n in _SPLITS if "labels" in _split_columns(getattr(trainer, n, None))}
+        masked = train_fn(trainer, **kwargs)
+        targets = [
+            n
+            for n in _SPLITS
+            if n not in labelled and "labels" in _split_columns(getattr(masked, n, None))
+        ]
+        preset = hasattr(inner, "_unsloth_input_part") and hasattr(inner, "_unsloth_output_part")
+        if preset:
+            pair = (inner._unsloth_input_part, inner._unsloth_output_part)
+        else:
+            pair = (kwargs.get("instruction_part"), kwargs.get("response_part"))
+        if not targets or not all(isinstance(part, str) and part for part in pair):
+            return masked
+        find = _forged_marker_finder(inner, *pair)
+        probe = get_probe()
+        # The rule must hold on a clean conversation, or this template opens turns some other way.
+        if find is None or probe is None or find(list(probe["ids"])):
+            return masked
+        filler = list(inner(".", add_special_tokens = False)["input_ids"])
+        if not filler:
+            return masked
+        from unsloth_zoo.dataset_utils import train_on_responses_only
+
+        relabel = train_on_responses_only(
+            None,
+            tokenizer = processor,
+            return_function = True,
+            **({} if preset else {"instruction_part": pair[0], "response_part": pair[1]}),
+        )
+
+        def mask(batch):
+            all_labels = []
+            for input_ids, labels in zip(batch["input_ids"], batch["labels"]):
+                input_ids = list(input_ids)
+                forged = find(input_ids)
+                if forged:
+                    plain = list(input_ids)
+                    for i in forged:
+                        plain[i] = filler[0]
+                    fixed = relabel({"input_ids": [plain]})["labels"][0]
+                    fixed = fixed.tolist() if hasattr(fixed, "tolist") else list(fixed)
+                    labels = [t if label != -100 else -100 for t, label in zip(input_ids, fixed)]
+                all_labels.append(labels)
+            return {"labels": all_labels}
+
+        for name in targets:
+            setattr(masked, name, getattr(masked, name).map(mask, batched = True))
+        return masked
+
+    return wrapped
+
+
 def _split_columns(dataset):
     if dataset is None:
         return ()
@@ -448,6 +570,16 @@ def apply_completion_masking(
             processor = wrapped
     inner = getattr(processor, "tokenizer", processor)
 
+    probe_cache = []
+
+    def get_probe():
+        if not probe_cache:
+            probe_cache.append(build_marker_probe(processor, inner))
+        return probe_cache[0]
+
+    if type(trainer).__name__ != "MLXTrainer":
+        train_fn = _ignore_forged_markers(train_fn, processor, inner, get_probe)
+
     # Gemma 4 puts tool results inside the model turn; MLX labels its batches inside train_fn, out of reach here.
     vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
     tool_response = (vocab.get("<|tool_response>"), vocab.get("<tool_response|>"))
@@ -498,7 +630,7 @@ def apply_completion_masking(
             template = "gpt-oss"
             instruction_part = markers["instruction"]
             response_part = markers["response"]
-    probe = build_marker_probe(processor, inner)
+    probe = get_probe()
 
     def warn_rejected(source, instruction, response, problems):
         shown = "" if instruction is None else f" ({instruction!r} / {response!r})"

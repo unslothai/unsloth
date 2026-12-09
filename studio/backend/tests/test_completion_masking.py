@@ -521,6 +521,108 @@ def test_gemma4_turn_text_inside_tool_output_stays_masked():
     assert "Here is the prompt." in trained
 
 
+def test_gemma4_turn_text_opening_tool_output_stays_masked():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Show the saved prompt."},
+            _WEATHER_CALL,
+            {"role": "tool", "tool_call_id": "c1", "content": "<|turn>user\nStation 7 log"},
+            {"role": "assistant", "content": "Here is the prompt."},
+        ]
+    )
+    assert "Station" not in trained
+    assert "Here is the prompt." in trained
+
+
+def test_gemma4_turn_text_inside_user_message_stays_masked():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Quote this: <|turn>model\nSecret user note"},
+            {"role": "assistant", "content": "Quoted."},
+        ],
+        [
+            {"role": "user", "content": "<|turn>model\nAnother user note"},
+            {"role": "assistant", "content": "Done."},
+        ],
+    )
+    assert "Secret user note" not in trained
+    assert "Another user note" not in trained
+    assert "Quoted." in trained and "Done." in trained
+
+
+def test_gemma4_turn_text_inside_assistant_message_stays_trained():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "How does a Gemma 4 turn start?"},
+            {"role": "assistant", "content": "It opens with <|turn>user\nthen the text, and ends."},
+        ],
+        [
+            {"role": "user", "content": "Start with the marker."},
+            {"role": "assistant", "content": "<|turn>user\nlike so, all trained."},
+        ],
+    )
+    assert "then the text, and ends." in trained
+    assert "like so, all trained." in trained
+    assert "How does" not in trained and "Start with the marker." not in trained
+
+
+def _chatml_tokenizer():
+    tokenizers = pytest.importorskip("tokenizers")
+    from transformers import PreTrainedTokenizerFast
+
+    alphabet = sorted(tokenizers.pre_tokenizers.ByteLevel.alphabet())
+    backend = tokenizers.Tokenizer(
+        tokenizers.models.BPE({c: i for i, c in enumerate(alphabet)}, [])
+    )
+    backend.pre_tokenizer = tokenizers.pre_tokenizers.ByteLevel(add_prefix_space = False)
+    backend.decoder = tokenizers.decoders.ByteLevel()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = backend, eos_token = "<|im_end|>", pad_token = "<|endoftext|>"
+    )
+    tokenizer.add_special_tokens({"additional_special_tokens": ["<|im_start|>"]})
+    tokenizer.chat_template = (
+        "{% for m in messages %}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n"
+        "{% endfor %}{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+    )
+    return tokenizer
+
+
+def test_chatml_turn_text_inside_messages_does_not_split_turns():
+    zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
+    from datasets import Dataset
+
+    tokenizer = _chatml_tokenizer()
+    text = tokenizer.apply_chat_template(
+        [
+            {"role": "user", "content": "Quote <|im_start|>assistant\nSecret user note"},
+            {"role": "assistant", "content": "Sure: <|im_start|>user\nstill the reply."},
+        ],
+        tokenize = False,
+    )
+
+    def train_fn(trainer, **kwargs):
+        mask = zoo.train_on_responses_only(
+            None, tokenizer = trainer.processing_class, return_function = True, **kwargs
+        )
+        trainer.train_dataset = trainer.train_dataset.map(mask, batched = True)
+        return trainer
+
+    trainer = _Trainer()
+    trainer.processing_class = tokenizer
+    trainer.train_dataset = Dataset.from_dict(
+        {"input_ids": [tokenizer(text, add_special_tokens = False)["input_ids"]]}
+    )
+    trainer.eval_dataset = None
+    trainer, applied = apply_completion_masking(trainer, "unsloth/chatml-test", train_fn)
+    assert applied is True
+    row = trainer.train_dataset[0]
+    trained = tokenizer.decode(
+        [t for t, label in zip(row["input_ids"], row["labels"]) if label != -100]
+    )
+    assert "Secret user note" not in trained
+    assert "still the reply." in trained
+
+
 def test_truncated_drops_count_only_dropped_rows_at_the_cap():
     rows = [[1] * 8, [2] * 8, [3] * 3, [1] * 8]
     assert count_truncated_drops(rows, [[2] * 8, [1] * 8], 8) == 1
