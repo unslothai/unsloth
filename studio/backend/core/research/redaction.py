@@ -163,8 +163,10 @@ _QUERY_URL_PASSWORD = re.compile(
 _USERINFO_CHAR = r"""(?:(?!%2[Ff])[^/?#@"'”’])"""
 _USERINFO_WORD = r"""(?:(?!%2[Ff])[^\s/?#@"'”’])"""
 _USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’]|['’](?=\w))"""
-# curl -u / --user / --proxy-user / -U take "user:password".
-_CURL_USER = re.compile(r"(?:^|\s)(?:-u|-U|--user|--proxy-user)(?:\s+|=)?['\"]?[^\s:'\"]*:\S")
+# curl -u / --user / --proxy-user / -U take "user:password" (docker -u uid:gid does not).
+_CURL_USER = re.compile(
+    r"(?i:\bcurl\b)[^\n]*?\s(?:-[A-Za-z]*[uU]|--user|--proxy-user)(?:\s+|=)?['\"]?[^\s:'\"]*:\S"
+)
 # A HAR header entry names its credential in "name" ({"name":"X-Api-Key","value":...}).
 _HAR_HEADER_NAME = re.compile(r'(?i)\\?"name\\?"\s*:\s*\\?"([^"\\]{1,100})\\?"')
 _JSON_ESCAPE = re.compile(r"\\+u([0-9A-Fa-f]{4})")
@@ -363,9 +365,12 @@ def _scheme_only(label: str, value: str) -> bool:
 def _has_credential_label(text: str) -> bool:
     for match in _QUERY_LABEL.finditer(text):
         label = match[1].lower()
-        if label.endswith("authorization"):
+        # Same header names as _QUERY_AUTHORIZATION; "pre-authorization" is prose.
+        if re.fullmatch(r"(?:proxy-|x-|http_|x_)?authorization", label):
             if not _SCHEME_ONLY_VALUE.match(text, match.end()):
                 return True
+        elif label.endswith("authorization"):
+            continue
         elif _credential_label(label) or label.endswith("secret"):
             return True
     return bool(_QUERY_SPACED_LABEL.search(text))
