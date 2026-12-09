@@ -5241,6 +5241,11 @@ def _full(
         full = codes.full_tensor().view(tensor.dtype)
     else:
         full = tensor.full_tensor()
+    return _full_layout(full, tensor, param, layout)
+
+
+def _full_layout(full, tensor, param, layout):
+    """A gathered tensor's fused / packed parts back in their original order."""
     if layout is None and param is not None:
         layout = getattr(param, "_unsloth_tp_parts", None)
         layout = None if layout is None else (*layout[:2], tensor.device_mesh.size(), *layout[2:])
@@ -5250,6 +5255,75 @@ def _full(
         if len(layout) > 3:  # sharded experts: (groups, experts, padded experts, rows per expert)
             full = _trim_expert_pad(full, dim, *layout[3])
     return full
+
+
+def _local_free_bytes(device):
+    if device.type == "cuda":
+        return torch.cuda.mem_get_info(device)[0]
+    try:
+        import psutil
+        free = psutil.virtual_memory().available
+        vms = psutil.Process().memory_info().vms
+    except Exception:
+        return 1 << 62
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_AS)[0]
+        if soft != resource.RLIM_INFINITY:
+            free = min(free, soft - vms)
+    except Exception:
+        pass
+    return free
+
+
+def _coalesce_agreed(sharded):
+    """Every rank of the gather coalesces or none does: one MIN all_reduce over the kill switch, the bucket
+    cap (+/-, so unequal caps disagree) and room for a bucket's buffers (+ 512 MiB), as rank-local env or
+    memory would otherwise give ranks different collective sequences."""
+    import torch.distributed as dist
+
+    from .coalesced_gather import _bucket_bytes, _enabled
+
+    if not sharded:
+        return False
+    limit = _bucket_bytes()
+    need = min(2 * sum(t.numel() * t.element_size() for t in sharded), limit) + (512 << 20)
+    device = sharded[0]._local_tensor.device
+    ok = _enabled() and _local_free_bytes(device) >= need
+    if not (dist.is_available() and dist.is_initialized()):
+        return ok
+    # MIN along every axis of every mesh = MIN over exactly the ranks that gather together, never the world.
+    meshes = {id(t.device_mesh): t.device_mesh for t in sharded}
+    groups = [m.get_group(d) for m in meshes.values() for d in range(m.ndim)]
+    groups = [g for g in groups if dist.get_rank(g) >= 0]
+    vote = [float(ok), float(limit), -float(limit)]
+    for group in groups:
+        backend = str(dist.get_backend(group))
+        comm = (
+            device if any(b in backend for b in ("nccl", "xccl", "hccl")) else torch.device("cpu")
+        )
+        t = torch.tensor(vote, dtype = torch.float64, device = comm)
+        dist.all_reduce(t, op = dist.ReduceOp.MIN, group = group)
+        vote = t.tolist()
+    return vote[0] == 1 and vote[1] == -vote[2]
+
+
+def _full_many(entries):
+    """[_full(tensor, param, layout) for ...] with the gathers coalesced: one all_gather per (process group,
+    device) bucket instead of one per tensor, bitwise the same (bytes move, float8 included).
+    UNSLOTH_COALESCED_GATHER=0 (on any rank) or a rank short of memory gathers per tensor everywhere."""
+    from .coalesced_gather import coalesced_full_tensors
+
+    entries = list(entries)
+    if _coalesce_agreed([t for t, _, _ in entries if _is_dtensor(t)]):
+        gathered = coalesced_full_tensors((t for t, _, _ in entries), fallback = _full)
+    else:
+        gathered = [_full(t) for t, _, _ in entries]
+    # In place, so each raw gathered tensor is freed as soon as its reordered copy exists.
+    for i, (t, p, l) in enumerate(entries):
+        if _is_dtensor(t):
+            gathered[i] = _full_layout(gathered[i], t, p, l)
+    return gathered
 
 
 def tp_full_state_dict(model, adapters_only = False):
@@ -5262,27 +5336,27 @@ def tp_full_state_dict(model, adapters_only = False):
         weight = getattr(module, "weight", None)
         if weight is not None:
             embeddings.add(id(weight))
-    out = {}
     layouts = _param_layouts(model)
     # By name too: a state_dict hook can return a new tensor (compressed-tensors scale reshape); id lookup misses it.
     params = dict(model.named_parameters(remove_duplicate = False))
+    entries = {}
+    for key, value in state.items():
+        if (
+            adapters_only
+            and "lora_" not in key
+            and not getattr(value, "requires_grad", False)
+            and id(value) not in embeddings
+        ):
+            continue
+        param = params.get(key)
+        if (
+            param is None or param.numel() != value.numel()
+        ):  # a collapsed per-tensor scale has no parts
+            param = value
+        entries[key] = (value, param, layouts.get(id(value), layouts.get(id(param))))
     with torch.no_grad():
-        for key, value in state.items():
-            if (
-                adapters_only
-                and "lora_" not in key
-                and not getattr(value, "requires_grad", False)
-                and id(value) not in embeddings
-            ):
-                continue
-            param = params.get(key)
-            if (
-                param is None or param.numel() != value.numel()
-            ):  # a collapsed per-tensor scale has no parts
-                param = value
-            layout = layouts.get(id(value), layouts.get(id(param)))
-            out[key] = _full(value, param, layout).detach()
-    return out
+        fulls = _full_many(entries.values())
+    return {key: full.detach() for key, full in zip(entries, fulls)}
 
 
 def _peft_state_dict(model, **kwargs):
@@ -5314,16 +5388,11 @@ def _peft_state_dict(model, **kwargs):
             "Unsloth: PEFT selected tensor parallel tensors that are not in the model state dict; "
             "save_tp_adapter cannot gather them."
         )
-    state = {}
     layouts = _param_layouts(model)
+    keys = [key for key, value in raw.items() if not _is_dtensor(value) or key in wanted]
     with torch.no_grad():
-        for key, value in raw.items():
-            if _is_dtensor(value):
-                if key in wanted:
-                    state[key] = _full(value, value, layouts.get(id(value))).detach()
-            else:
-                state[key] = value.detach()
-    return state
+        fulls = _full_many((raw[key], raw[key], layouts.get(id(raw[key]))) for key in keys)
+    return {key: full.detach() for key, full in zip(keys, fulls)}
 
 
 def save_tp_adapter(model, save_directory, **kwargs):
