@@ -339,8 +339,9 @@ from utils.cpu_threads import _linux_physical_cores  # noqa: E402  (tests patch 
 
 # 0 keeps one sd.cpp thread per physical core on an SMT host (the default runs one per logical CPU there).
 SD_CPP_CPU_SMT_ENV = "UNSLOTH_DIFFUSION_CPU_SMT"
-# Many-core servers keep one thread per core: ggml's per-op barrier across many threads outweighs SMT gains.
-SD_CPP_CPU_SMT_MAX_CORES = 16
+# SMT siblings measured faster only up to 4 physical cores (2 and 4 core VMs: 1.06x to 1.26x). A 16 core / 32 thread
+# Zen 5 renders about 8% slower with 32 threads than with 16, so larger hosts keep one thread per core, as sd.cpp does.
+SD_CPP_CPU_SMT_MAX_CORES = 4
 
 
 def _linux_hybrid_cpu(sysfs: str = "/sys/devices") -> bool:
@@ -414,9 +415,10 @@ def _smt_threads(physical: int, allowed: Optional[int], hybrid: bool, smt: bool)
 
 
 def _default_threads(smt: bool = True) -> int:
-    """``UNSLOTH_CPU_THREADS``, else macOS P-cores, else logical CPUs on a small non-hybrid SMT host, else physical
-    cores, else ``os.cpu_count() // 2``; capped by the cgroup quota. SMT measured 1.06-1.26x faster, pixel-identical,
-    on 2-4 core VMs; hybrid hosts keep the core count (ggml's even split would wait on E cores)."""
+    """``UNSLOTH_CPU_THREADS``, else macOS P-cores, else logical CPUs on a non-hybrid SMT host with at most
+    ``SD_CPP_CPU_SMT_MAX_CORES`` cores, else physical cores, else ``os.cpu_count() // 2``; capped by the cgroup quota.
+    SMT measured 1.06-1.26x faster, pixel-identical, on 2-4 core VMs and slower on 16 cores; hybrid hosts keep the
+    core count (ggml's even split would wait on E cores)."""
     try:
         configured = int(os.environ.get("UNSLOTH_CPU_THREADS") or 0)
     except ValueError:
