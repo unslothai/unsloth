@@ -920,7 +920,7 @@ def _full_map_run(
     try:
         # The mid block attends over every latent: where no fused SDPA takes head dim 512 (ROCm, MPS), Studio's
         # chunked mode bounds the score matrix, else the math path holds all of it (65,536 tokens at 2048 px: 8 GiB per bf16 copy).
-        with torch.no_grad(), _attention_bound(z.device):
+        with torch.no_grad(), _attention_bound():
             out = None
             for i in range(z.shape[0]):
                 one = _decode_one(decoder, z[i : i + 1])
@@ -967,7 +967,7 @@ def full_map_decode(vae: Any, z: Any) -> Any:
     return out
 
 
-def _attention_bound(device: Any = None) -> Any:
+def _attention_bound() -> Any:
     """Studio's chunked VAE attention mode (exact; engages only on SDPA calls no fused kernel takes)."""
     import contextlib
 
@@ -977,16 +977,12 @@ def _attention_bound(device: Any = None) -> Any:
         return contextlib.nullcontext()
     if chunked.chunking_disabled():
         return contextlib.nullcontext()
-    return chunked.chunked_attention_mode(chunked.score_budget_bytes(_score_budget_mb(device)))
+    return chunked.chunked_attention_mode(chunked.score_budget_bytes(_score_budget_mb()))
 
 
-def _score_budget_mb(device: Any = None) -> int:
-    """The score budget the attention patch uses on this device (MPS: MPS_SCORE_BUDGET_MB), so the whole-map
-    decode prices and chunks its mid-block attention the way the attention modules do."""
+def _score_budget_mb() -> int:
     try:
         from . import diffusion_vae_attn_chunked as chunked
-        if getattr(device, "type", None) == "mps":
-            return chunked.MPS_SCORE_BUDGET_MB
         return chunked.DEFAULT_SCORE_BUDGET_MB
     except Exception:  # noqa: BLE001
         return 1024
@@ -999,7 +995,7 @@ def full_map_decode_mib(vae: Any, z: Any) -> float:
     strip = (strip_elems(z.device) if z.is_cuda else (STRIP_ELEMS or 1 << 24)) * 4
     try:
         from . import diffusion_vae_attn_chunked as chunked
-        scores = chunked.score_budget_bytes(_score_budget_mb(z.device)) / 2**20
+        scores = chunked.score_budget_bytes(_score_budget_mb()) / 2**20
     except Exception:  # noqa: BLE001
         scores = 1024.0
     # the slope was measured on FLUX.2's decoder; another decoder scales with its largest feature map per latent
