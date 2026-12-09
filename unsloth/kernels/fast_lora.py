@@ -793,8 +793,19 @@ def _dora_norm(
     if weight is None:
         if _is_compiling():
             return None
-        from peft.tuners.lora import dora as peft_dora
-        weight = peft_dora.dequantize_module_weight(base_layer)
+        w_raw = getattr(base_layer, "weight", None)
+        w_quant = _base_quant_state(base_layer)
+        if w_raw is not None and w_raw.is_cuda and w_quant is not None and _dq._is_bnb_nf4(w_quant):
+            weight = _dq.dequantize(
+                w_raw,
+                w_quant,
+                use_global_buffer = False,
+                dtype = dtype if dtype in _dora._HALF else None,
+                rows = X.numel() // max(X.shape[-1], 1),
+            )
+        else:
+            from peft.tuners.lora import dora as peft_dora
+            weight = peft_dora.dequantize_module_weight(base_layer)
     if (
         not _dora._plain_2d(weight)
         or weight.dtype not in _dora._HALF
