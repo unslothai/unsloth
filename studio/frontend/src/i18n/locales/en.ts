@@ -1089,10 +1089,10 @@ export const en = {
       translate: "Translate",
       // Hover text while the row spins, before this machine's capability is measured.
       // Hover text on the expanded sidebar and in More: what each page is for.
-      imagesDescription: "Generate and edit images",
-      videoDescription: "Generate videos from text or images",
-      audioDescription: "Generate speech and music, clone voices, and edit or transcribe audio",
-      exportDescription: "Export your models to GGUF and other formats",
+      imagesDescription: "Generate images",
+      videoDescription: "Generate videos",
+      audioDescription: "Generate audio",
+      exportDescription: "Export models",
       trainChecking: "Checking this machine for training support...",
       videoChecking: "Checking this machine for video support...",
       more: "More",
