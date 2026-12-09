@@ -477,7 +477,6 @@ def test_cmd_runs_commands_that_never_wait_for_a_key(windows, monkeypatch, tmp_p
     assert plan.argv == (tools._windows_system_cmd(), "/c", command)
 
 
-# Each needs a look at the files to tell it never waits; the check never looks, in any mode.
 _NEEDS_A_LOOK = [
     "more *.one",
     "more *.none",

@@ -5842,16 +5842,13 @@ def _cmd_reading(command: str) -> str:
     return _CMD_CONTROL_RE.sub(" & ", text)
 
 
-# A quoted operand ("a b.txt") is one word, so the IF prefix never splits a quote. Each part starts
-# on a distinct character, so matching stays linear; an open quote runs to the end.
+# Each alternative starts on a distinct character, so matching stays linear; an open quote runs to the end.
 _CMD_OPERAND = r'(?=\S)(?:"[^"]*"|[^\s"])*(?:"[^"]*)?'
 _CMD_CONDITION = (
     rf"(?:/i\s+)?(?:not\s+)?(?:(?:exist|defined|errorlevel|cmdextversion)\s+{_CMD_OPERAND}"
     rf'|(?=[^\s=])(?:"[^"]*"|[^\s"=])*\s*==\s*{_CMD_OPERAND}'
     rf"|{_CMD_OPERAND}\s+(?:equ|neq|lss|leq|gtr|geq)\s+{_CMD_OPERAND})"
 )
-# What cmd strips before running the rest of a command: echo-off @, IF's condition, CALL, ELSE and a
-# FOR head up to DO. Matched only where a command starts, so `echo call x` and `type @con` are text.
 _CMD_PREFIX_RE = re.compile(
     rf"(?i)(?:\s*@+|\s*(?:if\s+{_CMD_CONDITION}|call|else|for\s[^&|()]*\([^()]*\)\s*do)(?=\s))+"
 )
@@ -5859,18 +5856,16 @@ _CMD_PREFIX_RE = re.compile(
 
 # Arguments split on space and tab only, as Windows splits them (a no-break space is part of a name).
 _CMD_WORD_RE = re.compile(r'\d?[<>]+|(?:"[^"]*"?|[^ \t"<>])+')
-# Escaped metacharacters (and ^") stay one word; a nested `cmd /c` gets them back live.
+# Escaped metacharacters stay one word; an escaped quote becomes a placeholder, not a quote.
 _CMD_ESCAPES = {"&": "", "|": "", "(": "", ")": "", "<": "", ">": "", '"': "\ue006"}
 _CMD_UNESCAPES = {v: k for k, v in _CMD_ESCAPES.items()}
-# Outside quotes ^ takes the next character literally (^^ is a caret); inside quotes it is text.
 _CMD_ESCAPE_RE = re.compile(r'"[^"]*"?|\^(.?)')
 _CMD_CONSOLE_NAMES = frozenset({"con", "con:", "conin$"})
 _CMD_DEVICE_NAMES = frozenset({"con", "conin$", "nul", "aux", "prn"})
 _CMD_STDIN_READERS = frozenset({"more", "sort", "find", "findstr"})
 _CMD_SORT_VALUE_FLAGS = frozenset({"/o", "/t", "/l", "/m", "/rec", "/+"})
-# Nested cmd /c or start levels read before the check refuses instead.
 _CMD_MAX_NESTING = 16
-# cmd.exe refuses a longer line ("The command line is too long"), so it cannot wait on one.
+# cmd.exe refuses a longer line, so it cannot wait on one.
 _CMD_MAX_LINE = 8191
 _CMD_COPY_LIST_RE = re.compile(r'(?:"[^"]*"?|[^,;"])+')
 _CMD_COPY_JOIN_RE = re.compile(r'(?:"[^"]*"?|[^+"])+')
@@ -5888,8 +5883,7 @@ def _cmd_unescape(match: "re.Match[str]") -> str:
 
 
 def _cmd_segments(text: str) -> "list[tuple[str, bool]]":
-    """(command, piped in) for each simple command, its prefixes stripped; ( and ) group only where
-    cmd groups, so the parentheses in `echo (type con)` stay text."""
+    """(command, piped_in) per simple command, prefixes stripped; ( ) group only at a command start."""
     segments, current, piped, blank, depth, quoted = [], [], False, True, 0, False
     i = 0
     while i < len(text):
@@ -5925,8 +5919,7 @@ def _cmd_segments(text: str) -> "list[tuple[str, bool]]":
 
 
 def _more_pauses(names: "list[str]") -> bool:
-    """more.com pauses after a file that printed text when another file follows, and a device ends
-    it. Files are never looked at, so any file or wildcard counts as one that prints text."""
+    """True when more pauses between files; files are never read, so each one counts as text."""
     for index, name in enumerate(names):
         if name.lower().rstrip(":") in _CMD_DEVICE_NAMES:
             return False
@@ -5936,7 +5929,6 @@ def _more_pauses(names: "list[str]") -> bool:
 
 
 def _cmd_start_target(args: "list[str]") -> "list[str]":
-    """The command line `start` launches, past its title and switches."""
     rest = list(args)
     if rest and rest[0].startswith('"'):
         rest.pop(0)
@@ -5953,13 +5945,11 @@ def _cmd_waits_for_a_key(
     console_stdin: bool = False,
     depth: int = 0,
 ) -> bool:
-    """True when cmd would block on the keyboard: `more` pausing between files, or reading the console.
-    Decided from the text alone: it runs before any sandbox grant, so it never touches a file."""
+    """True when cmd would block on a key press. Reads only the text, before any sandbox grant."""
     if len(command) > _CMD_MAX_LINE:
         return False
     if depth > _CMD_MAX_NESTING:
         return True
-    # An apostrophe stays part of its word (O'Brien.txt is one file).
     text = _CMD_ESCAPE_RE.sub(_cmd_unescape, command)
     for segment, piped_in in _cmd_segments(text):
         words = _CMD_WORD_RE.findall(segment)
@@ -5981,7 +5971,7 @@ def _cmd_waits_for_a_key(
         program, _, glued = operands[0].strip('"').partition("/")
         name, extension = ntpath.splitext(ntpath.basename(program))
         if extension.lower() in (".bat", ".cmd"):
-            # A script named more.cmd is the project's own command, not the pager.
+            # A .bat or .cmd is a script, not the pager.
             continue
         name = name.lower()
         args = ([f"/{glued}"] if glued else []) + operands[1:]
@@ -5989,11 +5979,10 @@ def _cmd_waits_for_a_key(
         if name == "cmd" and any(f in ("/c", "/k") for f in flags):
             rest = args[next(i for i, a in enumerate(args) if a.lower() in ("/c", "/k")) + 1 :]
             nested = " ".join(rest)
-            # cmd /c drops the first and the last quote of a quoted command line.
+            # cmd /c drops one outer quote pair; escapes inside it are left for the inner cmd to consume.
             quoted = len(nested) > 1 and nested[0] == nested[-1] == '"'
             if quoted:
                 nested = nested[1:-1]
-            # The outer cmd consumes an escape only outside quotes.
             for placeholder, char in _CMD_UNESCAPES.items():
                 nested = nested.replace(placeholder, f"^{char}" if quoted else char)
             if _cmd_waits_for_a_key(nested, isolated, stdin_console, depth + 1):
@@ -6027,7 +6016,6 @@ def _cmd_waits_for_a_key(
         if stdin_console and ((name in readers and not files) or (name == "set" and "/p" in flags)):
             return True
         if name == "copy":
-            # Split sources at , ; and + outside quotes only: "a+con+b.txt" is one file.
             parts = [p for f in files for p in _CMD_COPY_LIST_RE.findall(f)]
             if (
                 parts
@@ -6040,7 +6028,6 @@ def _cmd_waits_for_a_key(
         elif name == "sort" and isolated and len(files) == 1 and _is_cmd_console(files[0]):
             return True
         elif name == "more":
-            # A quoted switch ("/E", "+5") is still a switch once the quotes go.
             plain = [a.strip('"') for a in args]
             if _more_pauses([a for a in plain if not a.startswith(("/", "+"))]):
                 return True
