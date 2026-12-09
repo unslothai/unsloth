@@ -1471,7 +1471,6 @@ def _save_mtp_head_beside_adapter(model, save_directory):
 
 
 def _save_mtp_head_beside_saved_adapters(model, save_directory, started):
-    """PEFT writes a named adapter under `<dir>/<name>/`; the head goes beside the active one."""
     from .models.speculative import _save_head_beside_fresh_adapters
     if _save_head_beside_fresh_adapters(model, save_directory, started) is None:
         _save_mtp_head_beside_adapter(model, save_directory)

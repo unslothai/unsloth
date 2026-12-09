@@ -667,7 +667,6 @@ def test_named_peft_adapter_save_keeps_the_head(save_module, tmp_path, adapter_n
 def test_lora_save_method_keeps_the_head_beside_a_named_adapter(
     save_module, tmp_path, adapter_name
 ):
-    """`save_method = "lora"` places the head like a plain save: beside `<out>/<adapter_name>/`."""
     import torch
     from peft import LoraConfig, get_peft_model
 
