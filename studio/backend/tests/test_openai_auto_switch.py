@@ -13572,8 +13572,6 @@ class _ServerEngine:
 
 
 class _StrataOrchestrator:
-    """A resident GGUF served by a server engine: the orchestrator holds it, llama.cpp is empty."""
-
     _loaded_by_user_action = True
 
     def __init__(
@@ -13610,12 +13608,10 @@ def test_a_gguf_a_server_engine_serves_is_not_reloaded_per_request(monkeypatch, 
 
 
 def test_a_server_engine_gguf_loaded_by_path_answers_its_repo_and_quant(monkeypatch):
-    # An earlier switch loads by snapshot path; the next request names the repo and quant.
     orchestrator = _StrataOrchestrator(active = _STRATA_SNAPSHOT)
     rec = _wire_strata(monkeypatch, orchestrator)
     _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
     assert rec.calls == []
-    # The alias is recorded where the model lives, so a bare id is then answered at once.
     assert orchestrator._openai_advertised_id == _STRATA_REPO
     assert inference_route._loaded_identity_satisfies(_STRATA_REPO)
     assert inference_route._loaded_identity_satisfies(_STRATA_REPO + ":UD-Q4_K_XL")
@@ -13654,7 +13650,6 @@ def test_a_switch_a_server_engine_served_records_the_alias_on_the_orchestrator(m
     assert orchestrator._openai_advertised_id == _STRATA_REPO
     assert orchestrator._loaded_by_user_action is False
     assert rec.backend._openai_advertised_id is None
-    # The next call is answered by the resident engine.
     _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
     assert len(rec.calls) == 1
 

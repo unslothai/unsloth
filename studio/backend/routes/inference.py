@@ -13085,7 +13085,6 @@ async def _maybe_auto_switch_model(
         )
 
         def _managed_engine_serves_target() -> bool:
-            # A server engine (Strata) serving this GGUF build: llama.cpp holds nothing, so look there.
             if ollama_target or _alias_reload_due(fastapi_request):
                 return False
             orchestrator = _peek_inference_backend()
@@ -13106,7 +13105,6 @@ async def _maybe_auto_switch_model(
             return (entry.get("gguf_variant") or "").lower() == variant.lower()
 
         def _serving_backend():
-            # Where the resident GGUF lives: llama.cpp, or the orchestrator when a server engine serves it.
             if target_is_gguf and not getattr(target_backend, "is_loaded", False):
                 orchestrator = _peek_inference_backend()
                 if _managed_engine_gguf_entry(orchestrator) is not None:
@@ -42438,7 +42436,6 @@ def _active_mlx_backend():
 
 
 def _managed_engine_gguf_entry(backend) -> Optional[dict]:
-    """The resident model entry when a live server engine (Strata, ...) serves a GGUF, else None."""
     name = getattr(backend, "active_model_name", None)
     models = getattr(backend, "models", None)
     engine = getattr(backend, "_managed_engine", None)

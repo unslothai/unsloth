@@ -1296,7 +1296,6 @@ def test_managed_load_launches_the_validated_local_path(monkeypatch):
 
 
 def test_a_server_engine_gguf_load_records_the_build_it_serves(monkeypatch):
-    # #22186: the auto-switch matches a ":QUANT" request against the build a server engine serves.
     import threading as _threading
     from types import SimpleNamespace
     from core.inference import managed_engine, worker
