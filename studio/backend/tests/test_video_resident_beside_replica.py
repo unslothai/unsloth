@@ -181,7 +181,7 @@ def test_the_call_site_passes_whether_the_request_uses_the_replica():
     import ast
     from pathlib import Path
 
-    src = (Path(vr.__file__).with_name("video.py")).read_text()
+    src = (Path(vr.__file__).with_name("video.py")).read_text(encoding = "utf-8")
     calls = [
         n
         for n in ast.walk(ast.parse(src))
