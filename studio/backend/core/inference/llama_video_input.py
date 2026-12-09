@@ -32,7 +32,6 @@ MAX_FRAME_RATE = 4
 MIN_SAMPLED_SECONDS = 1.0
 _PROBE_TIMEOUT_S = 30
 _SHRINK_TIMEOUT_S = 300
-# One entry: a text follow-up replays the same clip, and llama-server keys its KV cache on the bytes.
 _SHRUNK_CACHE: dict = {}
 _SHRUNK_CACHE_LOCK = threading.Lock()
 _SHRUNK_CACHE_MAX_CHARS = 32 * 1024 * 1024
@@ -303,7 +302,7 @@ def _shrink_uncached(
                     *filters,
                     "-c:v",
                     "mpeg4",
-                    # Random muxer UIDs would give every replay a new llama-server media hash, missing its KV cache.
+                    # Random muxer UIDs change llama-server's media hash on every replay, losing its KV cache.
                     "-fflags",
                     "+bitexact",
                     "-flags:v",
