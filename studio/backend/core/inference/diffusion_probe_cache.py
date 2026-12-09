@@ -27,6 +27,11 @@ _ENV_PREFIXES = (
     "UNSLOTH_NATIVE_INT8",
     "TORCHAO",
     "TORCHINDUCTOR_",
+    # ROCm switches that change which kernels a probe sees: the gfx target torch reports, AOTriton's experimental
+    # SDPA kernels and Studio's fused-SDPA opt-in.
+    "HSA_OVERRIDE_GFX_VERSION",
+    "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL",
+    "UNSLOTH_ALLOW_ROCM_",
 )
 _ENV_IGNORED = frozenset(
     {
@@ -187,6 +192,17 @@ def _rocm_driver() -> Optional[str]:
     return None if not found or found.endswith(":?") else found
 
 
+def _is_rocm(torch: Any, hip: Any) -> bool:
+    """ROCm build, AMD SDK / Radeon wheels included: they leave ``torch.version.hip`` unset."""
+    if hip:
+        return True
+    try:
+        from .rocm_bf16 import is_rocm_torch
+        return bool(is_rocm_torch(torch))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _driver_identity(hip: bool) -> Optional[str]:
     """The GPU driver this process runs on, read once per process; None when it cannot be read, so a verdict that a
     driver update could change is never adopted on an unknown driver."""
@@ -338,7 +354,7 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
         if not uuid:
             return None
         hip = getattr(torch.version, "hip", None)
-        driver = _driver_identity(bool(hip))
+        driver = _driver_identity(_is_rocm(torch, hip))
         if driver is None:  # a driver change could not be seen: never persisted
             return None
         env = _env_switches()
