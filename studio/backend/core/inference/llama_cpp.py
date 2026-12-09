@@ -112,6 +112,7 @@ from core.inference.engram_tables import (
     cached_table_path,
     engram_table_precision,
     engram_tables,
+    external_table_precision,
     find_engram_table,
 )
 from core.inference.model_ids import hf_cache_repo_id
@@ -29752,6 +29753,11 @@ class LlamaCppBackend:
         engram_swap: Optional[EngramSwap] = None
         # A cached Hub quant loaded by its path (the /v1 auto-switch) keeps its repo's tables.
         engram_repo = hf_repo or hf_cache_repo_id(intent.gguf_path)
+        if not engram_precision and hf_repo:
+            # A quant published with no table shard loads its own table with --ple.
+            engram_precision = external_table_precision(hf_repo, hf_variant)
+            if engram_precision:
+                intent = replace(intent, engram_precision = engram_precision)
         if engram_precision:
             if not engram_repo:
                 raise ValueError(
@@ -43510,7 +43516,10 @@ class LlamaCppBackend:
         ):
             return False
         # Engram table is weight data; load_model already maps the quant's own table to none.
-        if (intent.engram_precision or "").upper() != (
+        wanted_engram = intent.engram_precision or (
+            external_table_precision(intent.hf_repo, intent.hf_variant) if intent.hf_repo else None
+        )
+        if (wanted_engram or "").upper() != (
             getattr(self, "_engram_precision", None) or ""
         ).upper():
             return False
