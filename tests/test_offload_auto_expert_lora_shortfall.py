@@ -91,7 +91,7 @@ def test_get_peft_model_oom_names_the_plan_and_the_way_out():
     setattr(hf, utils_mod.EXPERT_LORA_NOTE_ATTR, _NOTE)
     error = torch.OutOfMemoryError("CUDA out of memory")
     for model in (hf, _Wrapped(hf)):
-        with pytest.raises(RuntimeError, match = "attention / dense linears only") as info:
+        with pytest.raises(torch.OutOfMemoryError, match = "attention / dense linears only") as info:
             utils_mod.raise_if_expert_lora_shortfall(model, error)
         assert "target_modules" in str(info.value) and _NOTE in str(info.value)
         assert info.value.__cause__ is error
