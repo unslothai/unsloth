@@ -101,6 +101,7 @@ export {
   rlObjectiveSupported,
   rlStartMissing,
   rowWithReference,
+  tryItReferenceColumn,
   withAddedRewards,
   streamingBlockersClearChoice,
   resolveRlMapping,
