@@ -14388,8 +14388,8 @@ def _remote_gguf_companion_bytes(
     try:
         from core.inference.llama_cpp import (
             _gguf_extra_shards,
+            _is_dflash_sidecar_path,
             _is_dspark_drafter_path,
-            _is_root_dflash_drafter_path,
         )
         from huggingface_hub import model_info
         from utils.models.drafters import dflash_budget_bytes, split_listing_is_complete
@@ -14418,8 +14418,8 @@ def _remote_gguf_companion_bytes(
                 listed_mmproj_bytes += size
             if include_dspark and _is_dspark_drafter_path(name):
                 dspark_candidates.append((name, size))
-            # Root level only, matching _download_dflash's picker.
-            if include_dflash and _is_root_dflash_drafter_path(name):
+            # Root or MTP/, matching _download_dflash's picker.
+            if include_dflash and _is_dflash_sidecar_path(name):
                 dflash_sizes[name] = size
         # Price whole shard sets (llama-server maps every shard); drop incomplete sets.
         _dspark_sizes = dict(dspark_candidates)

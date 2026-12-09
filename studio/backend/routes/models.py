@@ -3751,13 +3751,13 @@ async def get_kv_cache_estimate(
                     # Import here: these names are local to _resolve_mtp_drafter.
                     from core.inference.llama_cpp import (
                         _companion_snapshot_sibling,
-                        _is_dflash_drafter_path,
+                        _is_dflash_sidecar_path,
                         _pick_dspark,
                         _snapshot_dir_of,
                     )
 
                     def _pick_dflash(candidates: list[str]) -> Optional[str]:
-                        hits = sorted(f for f in candidates if _is_dflash_drafter_path(f))
+                        hits = sorted(f for f in candidates if _is_dflash_sidecar_path(f))
                         return hits[0] if hits else None
 
                     _caps = be.probe_server_capabilities() or {}

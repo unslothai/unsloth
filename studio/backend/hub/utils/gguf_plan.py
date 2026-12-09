@@ -285,21 +285,33 @@ def preferred_dflash_sibling(
     weight_name: Optional[str] = None,
     other_weight_names: Sequence[str] = (),
 ) -> Optional[object]:
-    """The DFlash sidecar to fetch alongside ``weight_name``. Root level only, like preferred_mtp_sibling: detect_dflash_file never offers a nested ``quants/dflash-*.gguf``, and a listing cannot read a header, so matching the basename would plan a whole ordinary weight nothing could reject in time. Ordered by dflash_repo_preference_key, as the download, snapshot reuse and offline cache are, so the manifest promises the file the loader launches."""
-    from utils.models.drafters import dflash_repo_preference_key
+    """The DFlash sidecar to fetch alongside ``weight_name``. Root or MTP/ only, like detect_dflash_file: a nested ``quants/dflash-*.gguf`` is an ordinary weight, and a listing cannot read a header, so matching the basename would plan a whole weight nothing could reject in time. Root first, then dflash_repo_preference_key, as the download, snapshot reuse and offline cache are, so the manifest promises the file the loader launches."""
+    from utils.gguf_names import is_dflash_sidecar_path
 
     candidates = [
-        s
-        for s in siblings
-        if (name := _gguf_rfilename(s)) and "/" not in name and name.lower().startswith("dflash-")
+        s for s in siblings if (name := _gguf_rfilename(s)) and is_dflash_sidecar_path(name)
     ]
     if not candidates:
         return None
     return min(
         candidates,
-        key = lambda s: dflash_repo_preference_key(
+        key = lambda s: _dflash_sidecar_rank(
             getattr(s, "rfilename"), weight_name, other_weight_names
         ),
+    )
+
+
+def _dflash_sidecar_rank(
+    name: str, weight_name: Optional[str], other_weight_names: Sequence[str]
+) -> tuple:
+    """Root before MTP/, then the shared basename ranking."""
+    from utils.gguf_names import dflash_sidecar_depth
+    from utils.models.drafters import dflash_repo_preference_key
+
+    depth = dflash_sidecar_depth(name)
+    return (
+        2 if depth is None else depth,
+        *dflash_repo_preference_key(name.rsplit("/", 1)[-1], weight_name, other_weight_names),
     )
 
 
@@ -311,12 +323,13 @@ def dflash_plan_files(
     max_bytes: int = 0,
 ) -> tuple[ExpectedFile, ...]:
     """Whole DFlash shard family; bounded by max_bytes, and an unknown size stays out."""
-    from utils.models.drafters import dflash_repo_preference_key, split_listing_is_complete
+    from utils.gguf_names import is_dflash_sidecar_path
+    from utils.models.drafters import split_listing_is_complete
 
     families: dict[str, list[ExpectedFile]] = {}
     for sibling in siblings:
         name = _gguf_rfilename(sibling)
-        if not name or "/" in name or not name.lower().startswith("dflash-"):
+        if not name or not is_dflash_sidecar_path(name):
             continue
         file = expected_file_from_sibling(sibling)
         if file is not None:
@@ -335,7 +348,7 @@ def dflash_plan_files(
         return ()
     best = min(
         eligible,
-        key = lambda family: dflash_repo_preference_key(
+        key = lambda family: _dflash_sidecar_rank(
             eligible[family][0].path, weight_name, other_weight_names
         ),
     )

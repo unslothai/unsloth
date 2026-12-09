@@ -72,6 +72,26 @@ def drafter_path_kind(path: str) -> Optional[str]:
     return None
 
 
+# Folder a DFlash sidecar may ship in beside the MTP drafters (MTP/dflash-<model>-Q8_0.gguf).
+DFLASH_SIDECAR_DIR = "mtp"
+
+
+def dflash_sidecar_depth(path: str) -> Optional[int]:
+    """0 for a root dflash- GGUF, 1 for one directly under MTP/, None otherwise: a dflash- file in any other folder is a weight."""
+    parts = [segment for segment in path.replace("\\", "/").split("/") if segment]
+    if not parts or drafter_path_kind(parts[-1]) != "dflash":
+        return None
+    if len(parts) == 1:
+        return 0
+    if len(parts) == 2 and parts[0].lower() == DFLASH_SIDECAR_DIR:
+        return 1
+    return None
+
+
+def is_dflash_sidecar_path(path: str) -> bool:
+    return dflash_sidecar_depth(path) is not None
+
+
 def is_mtp_drafter_path(path: str) -> bool:
     if drafter_path_kind(path) is not None:
         return True

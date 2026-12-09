@@ -3780,6 +3780,25 @@ def _is_root_dflash_drafter_path(path: str) -> bool:
     return "/" not in normalized and _is_dflash_drafter_path(normalized)
 
 
+def _is_dflash_sidecar_path(path: str) -> bool:
+    """Root dflash- GGUF, or one directly under MTP/ (Qwen4 ships it beside mtp-*); any other nested dflash- file is a weight."""
+    return _gguf_names.is_dflash_sidecar_path(path)
+
+
+def _dflash_rejection_key(path: str) -> str:
+    """Repo-relative name of a candidate or a resolved snapshot path, so a rejected root file does not shadow its MTP/ namesake."""
+    parts = path.replace("\\", "/").rsplit("/", 2)
+    if len(parts) >= 2 and parts[-2].lower() == _gguf_names.DFLASH_SIDECAR_DIR:
+        return f"{parts[-2].lower()}/{parts[-1]}"
+    return parts[-1]
+
+
+def _dflash_sidecar_depth(path: str) -> int:
+    """Sort key putting a root sidecar ahead of an MTP/ copy."""
+    depth = _gguf_names.dflash_sidecar_depth(path)
+    return 2 if depth is None else depth
+
+
 _BIG_ENDIAN_GGUF_FILENAME_RE = re.compile(r"(^|[-_])be(?:[._-]|$)", re.IGNORECASE)
 _GGUF_KNOWN_QUANT_RE = _gguf_names.GGUF_QUANT_RE
 _DSPARK_BEFORE_QUANT_RE = _gguf_names.DSPARK_BEFORE_QUANT_RE
@@ -26230,17 +26249,22 @@ class LlamaCppBackend:
                 else _iter_hf_cache_snapshots(hf_repo, cache_dir)
             )
             weight_name = Path(near_path).name if near_path else None
-            ranked: list[tuple[tuple[int, int, int, str], Path]] = []
+            ranked: list[tuple[tuple, Path]] = []
             for snap in snapshots:
                 names = _gguf_snapshot_files(snap)
-                # Every non-sidecar GGUF here, nested dflash-*.gguf included, is a weight a sidecar could name.
-                others = [
-                    Path(name).name for name in names if not _is_root_dflash_drafter_path(name)
-                ]
+                # Every non-sidecar GGUF here, nested dflash-*.gguf outside MTP/ included, is a weight a sidecar could name.
+                others = [Path(name).name for name in names if not _is_dflash_sidecar_path(name)]
+                # Root before MTP/, then the usual ranking.
                 ranked.extend(
-                    (dflash_repo_preference_key(name, weight_name, others), snap / name)
+                    (
+                        (
+                            _dflash_sidecar_depth(name),
+                            *dflash_repo_preference_key(Path(name).name, weight_name, others),
+                        ),
+                        snap / name,
+                    )
                     for name in names
-                    if _is_root_dflash_drafter_path(name)
+                    if _is_dflash_sidecar_path(name)
                 )
             for _, candidate in sorted(ranked, key = lambda entry: entry[0]):
                 if not candidate.is_file():
@@ -26285,7 +26309,7 @@ class LlamaCppBackend:
         def _mark_retry_needed() -> None:
             self._dflash_retry_needed = True
 
-        # Header-rejected basenames, so the search moves past an impostor to the real sidecar.
+        # Header-rejected names (MTP/ kept), so the search moves past an impostor to the real sidecar.
         rejected: set[str] = set()
         # Once per call; an empty answer (also a failed model_info) is asked again, as before.
         remote_sizes: dict[str, int] = {}
@@ -26303,7 +26327,7 @@ class LlamaCppBackend:
             if snap is None:
                 return sizes
             for name in candidates:
-                if "/" in name:
+                if "/" in name.replace("\\", "/") and not _is_dflash_sidecar_path(name):
                     continue
                 try:
                     sizes[name] = (snap / name).stat().st_size
@@ -26318,17 +26342,17 @@ class LlamaCppBackend:
                 split_listing_is_complete,
             )
 
-            # Root level only, as the local scan: a nested dflash-*.gguf is an ordinary weight, and offering it spends a whole download before the header check.
+            # Root or MTP/ only, as the local scan: any other nested dflash-*.gguf is an ordinary weight, and offering it spends a whole download before the header check.
             others = [
                 Path(name).name
                 for name in candidates
-                if name.lower().endswith(".gguf") and not _is_root_dflash_drafter_path(name)
+                if name.lower().endswith(".gguf") and not _is_dflash_sidecar_path(name)
             ]
             eligible = [
                 name
                 for name in candidates
-                if _is_root_dflash_drafter_path(name)
-                and Path(name).name not in rejected
+                if _is_dflash_sidecar_path(name)
+                and _dflash_rejection_key(name) not in rejected
                 # Before ranking, as dflash_plan_files: the fetch refuses a half-listed set, and returning one would end the loop.
                 and split_listing_is_complete(candidates, name)
             ]
@@ -26345,17 +26369,20 @@ class LlamaCppBackend:
                     name
                     for name in eligible
                     # Whole set, not the picked shard: each half of a split weight can sit under the target while the set does not.
-                    if not (
-                        target_bytes and _drafter_set_bytes(sizes, Path(name).name) >= target_bytes
-                    )
+                    if not (target_bytes and _drafter_set_bytes(sizes, name) >= target_bytes)
                 ]
 
             # On-disk sizes settle it only when they keep every candidate, as an unanswered model_info does; else ask the Hub.
             kept = _under_bound(_local_sizes(candidates)) if local else None
             if kept is None or len(kept) != len(eligible):
                 kept = _under_bound(_remote_sizes())
+            # Root wins over an MTP/ copy.
             files = sorted(
-                kept, key = lambda name: dflash_repo_preference_key(name, weight_name, others)
+                kept,
+                key = lambda name: (
+                    _dflash_sidecar_depth(name),
+                    *dflash_repo_preference_key(Path(name).name, weight_name, others),
+                ),
             )
             return files[0] if files else None
 
@@ -26367,7 +26394,7 @@ class LlamaCppBackend:
                 return None
             if is_dflash_architecture(path):
                 return path
-            rejected.add(Path(path).name)
+            rejected.add(_dflash_rejection_key(path))
             logger.warning("Ignoring DFlash candidate %s: general.architecture is not dflash", path)
             return None
 
@@ -26434,14 +26461,15 @@ class LlamaCppBackend:
 
     @staticmethod
     def _remote_root_gguf_sizes(hf_repo: str, hf_token: Optional[str] = None) -> dict[str, int]:
-        """Sizes come from model_info (list_repo_files has names only); empty means no size bound."""
+        """Sizes come from model_info (list_repo_files has names only); empty means no size bound. Root files plus MTP/ DFlash sidecars."""
         try:
             from huggingface_hub import model_info
             info = call_hub_with_anonymous_retry(model_info, hf_token, hf_repo, files_metadata = True)
             return {
                 name: int(getattr(sibling, "size", 0) or 0)
                 for sibling in (getattr(info, "siblings", None) or [])
-                if isinstance(name := getattr(sibling, "rfilename", None), str) and "/" not in name
+                if isinstance(name := getattr(sibling, "rfilename", None), str)
+                and ("/" not in name or _is_dflash_sidecar_path(name))
             }
         except Exception as exc:
             logger.debug("Could not size the DFlash candidates for %s: %s", hf_repo, exc)
