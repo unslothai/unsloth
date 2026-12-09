@@ -1706,6 +1706,23 @@ class TestProseCloseTagAfterClosedFunctionCall:
             )
             assert [json.loads(c["function"]["arguments"]) for c in strict] == [later]
 
+    def test_streamed_example_call_is_never_promoted_truncated(self):
+        from core.inference.passthrough_healing import StreamToolCallHealer
+
+        text = (
+            "<tool_call>\n<function=write_file>\n<parameter=path>p.html</parameter>\n"
+            "<parameter=content><tool_call><function=foo><parameter=x>1</parameter>"
+            "</function></tool_call>\nmore</parameter>\n</function>\n</tool_call>"
+        )
+        healer = StreamToolCallHealer({"write_file"})
+        events = []
+        for ch in text:
+            events += healer.feed(ch)
+        events += healer.finalize()
+        for kind, payload in events:
+            if kind == "tool_call":
+                assert json.loads(payload["function"]["arguments"])["content"].endswith("more")
+
     def test_truncated_function_closed_only_by_tool_call_wrapper(self):
         from core import tool_healing
         text = "<tool_call><function=python><parameter=code>print(1)</tool_call>"

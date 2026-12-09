@@ -1223,6 +1223,7 @@ def parse_tool_calls_from_text(
         return cm.group() != _FUNC_CLOSE_TAG and not _value_closes_later(cm.start())
 
     func_starts = []
+    unclosed_quotes: list = []
     # Scan position in the last accepted call while it is still open; None once a real closer ends it.
     open_scan = None
     for fm in _TC_FUNC_START_RE.finditer(content):
@@ -1232,9 +1233,10 @@ def parse_tool_calls_from_text(
                     open_scan = None
                 else:
                     open_scan = fm.start()
-                    if (not example_ends or fm.start() >= example_ends[-1]) and _value_closes_later(
-                        fm.start()
-                    ):
+                    if not _value_closes_later(fm.start()):
+                        # Its value has not closed yet (mid-stream), so the call cannot be complete.
+                        unclosed_quotes.append(fm.start())
+                    elif not example_ends or fm.start() >= example_ends[-1]:
                         _add_example(fm.start())
             continue
         if (
@@ -1273,6 +1275,10 @@ def parse_tool_calls_from_text(
         if close_idx >= 0:
             span_end = body_start + close_idx + len(_FUNC_CLOSE_TAG)
             body = body[:close_idx]
+            if not allow_incomplete and unclosed_quotes:
+                i = bisect.bisect_left(unclosed_quotes, body_start)
+                if i < len(unclosed_quotes) and unclosed_quotes[i] < span_end:
+                    continue
         elif not allow_incomplete:
             continue
         else:
