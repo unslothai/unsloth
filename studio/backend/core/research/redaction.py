@@ -170,14 +170,15 @@ _QUERY_URL_SPACED_USERNAME = re.compile(
     re.I,
 )
 _QUERY_URL_SPACED_USERINFO = re.compile(
-    rf"""(?::|%3A)(?:/|\\/|%2F){{2}}(?:(?!%2[Ff])[^\s/?#:\[])*:(?!\d*["'”’]?\s)"""
+    rf"""(?::|%3A)(?:/|\\/|%2F){{2}}(?:(?!%2[Ff])[^\s/?#:\[])*:(?!\d*(?:,[\w.-]+:\d+)*["'”’]?\s)"""
     rf"(?:{_USERINFO_WORD}|@)*\s{_USERINFO_CHAR}*@",
     re.I,
 )
 # Any whitespace in userinfo (username or a port-like first password word); refused next to quotes
 # or other ambiguous syntax.
 _QUERY_URL_SPACED_ANY = re.compile(
-    rf"(?::|%3A)(?:/|\\/|%2F){{2}}(?!\[)(?={_USERINFO_CHAR}*:){_USERINFO_WORD}*\s{_USERINFO_CHAR}*@",
+    rf"(?::|%3A)(?:/|\\/|%2F){{2}}(?!\[)(?![\w.-]+:\d+(?:,[\w.-]+:\d+)+\s)"
+    rf"(?={_USERINFO_CHAR}*:){_USERINFO_WORD}*\s{_USERINFO_CHAR}*@",
     re.I,
 )
 _QUERY_LABEL = re.compile(r"""(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_-]{0,100})\\*["'”’]?\s*[:=]""")

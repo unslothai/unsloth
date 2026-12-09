@@ -252,6 +252,7 @@ def test_ordinary_queries_reach_the_engines_unchanged(engines):
         "mongodb://h1,h2/db timeout",
         "mongodb://localhost:27017 refused contact admin@example.com",
         "mongodb://host1:27017,host2:27017/db connection refused contact admin@example.com",
+        "mongodb://host1:27017,host2:27017 connection refused contact admin@example.com",
         "O'Brien family history //cdn.example.com/x.js",
         'debug {"url":"https://example.com","email":"support@example.com"} 500',
         "http://[::1]:3000 refused contact admin@example.com",
