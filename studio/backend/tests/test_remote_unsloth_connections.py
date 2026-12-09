@@ -453,7 +453,9 @@ def test_a_chat_folder_with_user_files_counts_as_local(tmp_path, monkeypatch):
 
 def test_search_images_from_a_relayed_search_are_fetched_from_this_accounts_peers():
     with _Server(handler = _remote_handler(HANDSHAKE)) as server:
-        remote_unsloth.remember_peer("owner", server.base_url, {"Authorization": "Bearer k"})
+        remote_unsloth.remember_session(
+            "s-img", "owner", server.base_url, {"Authorization": "Bearer k"}
+        )
         got = {}
 
         async def go() -> None:

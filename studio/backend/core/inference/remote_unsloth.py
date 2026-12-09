@@ -44,8 +44,6 @@ _LOCAL_ONLY_FIELDS = frozenset(
     }
 )
 
-_LOCAL_UI_TOOL_NAMES = frozenset({"computer"})
-
 
 def handshake_url(base_url: str) -> str:
     return _native_server_path(base_url, CAPABILITIES_PATH)
@@ -64,15 +62,11 @@ def build_handshake(*, studio_version: str, tools: bool) -> dict[str, Any]:
     }
 
 
-def handshake_is_peer(body: Any) -> bool:
+def handshake_runs_tools(body: Any) -> bool:
     if not isinstance(body, dict) or body.get("object") != HANDSHAKE_OBJECT:
         return False
     version = body.get("protocol_version")
-    return not isinstance(version, bool) and isinstance(version, int) and version >= 1
-
-
-def handshake_runs_tools(body: Any) -> bool:
-    if not handshake_is_peer(body):
+    if isinstance(version, bool) or not isinstance(version, int) or version < 1:
         return False
     capabilities = body.get("capabilities")
     return isinstance(capabilities, dict) and capabilities.get("tools") is True
@@ -96,11 +90,6 @@ async def remote_runs_tools(http: httpx.AsyncClient, base_url: str, headers: dic
     return runs
 
 
-def _local_ui_tool_names() -> frozenset:
-    from core.inference.browser_agent import BROWSER_TOOL_NAMES
-    return _LOCAL_UI_TOOL_NAMES | BROWSER_TOOL_NAMES
-
-
 def relay_body(payload: Any, model: str) -> dict[str, Any]:
     # exclude_unset: a schema default sent as explicit would override the peer's model recommendations.
     body = payload.model_dump(mode = "json", exclude_none = True, exclude_unset = True)
@@ -111,8 +100,11 @@ def relay_body(payload: Any, model: str) -> dict[str, Any]:
         body.pop("confirm_tool_calls", None)
     enabled = body.get("enabled_tools")
     if isinstance(enabled, list):
-        local_ui = _local_ui_tool_names()
-        body["enabled_tools"] = [name for name in enabled if name not in local_ui]
+        # Browser and computer use drive this machine's screen.
+        from core.inference.browser_agent import BROWSER_TOOL_NAMES
+        body["enabled_tools"] = [
+            name for name in enabled if name != "computer" and name not in BROWSER_TOOL_NAMES
+        ]
     return body
 
 
@@ -363,23 +355,15 @@ async def fetch_remote_sandbox_file(
     return None
 
 
-_PEERS_PER_ACCOUNT = 4
-_remote_peers: dict[str, dict[str, dict]] = {}
-
-
-def remember_peer(account_id: str, base_url: str, headers: dict) -> None:
-    peers = _remote_peers.setdefault(account_id, {})
-    peers.pop(base_url, None)
-    peers[base_url] = dict(headers)
-    while len(peers) > _PEERS_PER_ACCOUNT:
-        peers.pop(next(iter(peers)))
-
-
 async def fetch_remote_search_image(
     http: httpx.AsyncClient, image_id: str, account_id: str
 ) -> Optional[bytes]:
     """Callers validate ``image_id`` first; only this account's own peers are asked."""
-    for base_url, headers in reversed(list(_remote_peers.get(account_id, {}).items())):
+    peers: dict[str, dict] = {}
+    for session_peers in reversed(list(_remote_sessions.get(account_id, {}).values())):
+        for base_url, headers in reversed(list(session_peers.items())):
+            peers.setdefault(base_url, headers)
+    for base_url, headers in list(peers.items())[:_PEERS_PER_SESSION]:
         try:
             async with _peer_stream(
                 http,

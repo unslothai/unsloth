@@ -33360,8 +33360,7 @@ async def _proxy_to_external_provider(
         and not payload.bypass_permissions
         and payload.permission_mode != "full"
         and payload.sandbox_level != "low"
-        and not await asyncio.to_thread(_sandbox_has_user_files, payload.session_id)
-        and not await asyncio.to_thread(_thread_has_saved_compaction, payload.thread_id)
+        and not await asyncio.to_thread(_chat_keeps_local_state, payload)
     ):
         relay_client = await asyncio.to_thread(
             ExternalProviderClient,
@@ -34403,7 +34402,6 @@ def _relay_to_remote_unsloth(
     account_id = current_account_id()
     approvals: list[str] = []
 
-    remote_unsloth.remember_peer(account_id, base_url, headers)
     if payload.session_id:
         remote_unsloth.remember_session(payload.session_id, account_id, base_url, headers)
 
@@ -40944,6 +40942,13 @@ _SANDBOX_MEDIA_TYPES = {
     ".avif": "image/avif",
     # `.svg` stays OUT: a model-chosen inline SVG would be same-origin script execution.
 }
+
+
+def _chat_keeps_local_state(payload) -> bool:
+    """Files or compaction state that only this machine holds keep the chat on its tool loop."""
+    return _sandbox_has_user_files(payload.session_id) or _thread_has_saved_compaction(
+        payload.thread_id
+    )
 
 
 def _thread_has_saved_compaction(thread_id: Optional[str]) -> bool:

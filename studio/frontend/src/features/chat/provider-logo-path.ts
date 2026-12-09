@@ -31,7 +31,7 @@ const CONNECTION_LOGO_PATHS = new Map([
   ["sglang", "/provider-logos/sglang.png"],
   ["ollama", "/provider-logos/ollama.svg"],
   ["llama_cpp", "/provider-logos/llama_cpp.svg"],
-  [REMOTE_UNSLOTH_PROVIDER_TYPE, "/unsloth-gem.png"],
+  [REMOTE_UNSLOTH_PROVIDER_TYPE, "/rounded-512.png"],
   ["liquid", "/provider-logos/liquid.svg"],
   ["typesafe", "/provider-logos/typesafe.svg"],
   ["opencode", "/provider-logos/opencode.svg"],

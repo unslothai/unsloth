@@ -586,8 +586,10 @@ export function ChatProvidersSettings({
   // also travel back to the provider as the next turn's input.
   const runsStudioToolsLocally =
     !decisionsOnly &&
-    providerModelSupportsStudioTools(toExternalBackendProviderType(providerType), null) ===
-    true;
+    providerModelSupportsStudioTools(
+      toExternalBackendProviderType(providerType),
+      null,
+    ) === true;
 
   const chooseProviderType = (value: string) => {
     if (editingProviderId) return;
