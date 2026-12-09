@@ -281,7 +281,7 @@ def test_a_cached_repo_previews_the_snapshot_start_trains(tmp_path, captured, mo
     _tiny_gguf(repo / "snapshots" / ("b" * 40), name = "m-Q4_K_M.gguf")
     (repo / "refs").mkdir()
     (repo / "refs" / "main").write_text("b" * 40)
-    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *args: [cache])
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *args, **kwargs: [cache])
     _call_route(
         TokenPreviewRequest(
             model_name = "org/m-GGUF", model_format = "gguf", model_local_path = str(repo), text = "hi"
@@ -313,3 +313,29 @@ def test_the_worker_reads_the_gguf_tokenizer_in_the_packed_scope(monkeypatch, tm
     monkeypatch.setattr(_gguf_load, "load_gguf_tokenizer_if_missing", load)
     token_preview_worker._load_gguf_tokenizer(str(tmp_path / "m.gguf"))
     assert state["seen"] is True
+
+
+def test_a_saved_adapter_with_an_exported_gguf_stays_an_adapter(tmp_path, captured):
+    _tiny_gguf(tmp_path / "adapter", name = "adapter-lora-F16.gguf")
+    (tmp_path / "adapter" / "adapter_config.json").write_text("{}")
+    _call_route(TokenPreviewRequest(model_name = str(tmp_path / "adapter"), text = "hi"))
+    assert captured[-1][1].get("gguf_file") is None
+
+
+def test_a_known_cached_repo_previews_the_snapshot_start_trains(tmp_path, captured, monkeypatch):
+    from hub.utils import hf_cache_state
+
+    cache = tmp_path / "hub"
+    repo = cache / "models--org--k-GGUF"
+    older, _ = _tiny_gguf(repo / "snapshots" / ("a" * 40), name = "k-Q8_0.gguf")
+    (older.parent / "config.json").write_text("{}")
+    _tiny_gguf(repo / "snapshots" / ("b" * 40), name = "k-Q4_K_M.gguf")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("b" * 40)
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *args, **kwargs: [cache])
+    _call_route(
+        TokenPreviewRequest(
+            model_name = "org/k-GGUF", model_format = "gguf", model_known_cached = True, text = "hi"
+        )
+    )
+    assert captured[-1][1]["gguf_file"] == str(older)

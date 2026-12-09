@@ -992,6 +992,7 @@ class TokenPreviewRequest(BaseModel):
     # A GGUF selection previews with the GGUF's own tokenizer, the file /start would train.
     model_format: Optional[ModelFormat] = None
     model_local_path: Optional[str] = None
+    model_known_cached: bool = False
     gguf_variant: Optional[str] = Field(None, max_length = 512)
     load_in_4bit: bool = True
     dataset_name: Optional[str] = None

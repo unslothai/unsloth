@@ -76,6 +76,7 @@ export async function fetchTokenPreview({
       model_type: config.modelType,
       model_format: start.model_format,
       model_local_path: start.model_local_path,
+      model_known_cached: start.model_known_cached,
       load_in_4bit: start.load_in_4bit,
       dataset_name: datasetName || null,
       subset: start.subset,

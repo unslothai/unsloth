@@ -1936,6 +1936,8 @@ def _gguf_only_local_folder(name: str) -> bool:
         return (
             path.is_dir()
             and not _has_trainable_local_weights(path, name)
+            # A saved adapter (an exported LoRA GGUF beside it included) stays an adapter, as on /start.
+            and not _has_adapter_metadata(path)
             and _detect_local_gguf(path) is not None
         )
     except Exception:  # noqa: BLE001 -- unreadable folders keep the non-GGUF path
@@ -1947,14 +1949,14 @@ def _cached_gguf_search_path(name: str, values: dict) -> Optional[str]:
     client's path only as a snapshot of this repo's cache."""
     hint = values.get("model_local_path")
     model_local_path = normalize_path(hint) if hint else None
-    if model_local_path or hf_env_offline():
+    if model_local_path or values.get("model_known_cached") or hf_env_offline():
         from core.training.training import _resolve_model_snapshot
         snapshot = _resolve_model_snapshot(name, model_local_path)
         if snapshot:
             if not values.get("gguf_variant") and detect_gguf_model(snapshot) is None:
                 return _detect_local_gguf(Path(snapshot)) or snapshot
             return snapshot
-    return _repo_cache_path(name, hint)
+    return _repo_cache_path(name, model_local_path)
 
 
 def _plan_gguf_file(values: dict) -> Optional[str]:
@@ -2075,6 +2077,7 @@ def _token_preview_gguf(request: TokenPreviewRequest, model_name: str, hf_token)
             "model_name": model_name,
             "model_format": request.model_format,
             "model_local_path": request.model_local_path,
+            "model_known_cached": request.model_known_cached,
             "gguf_variant": request.gguf_variant,
         }
     )
