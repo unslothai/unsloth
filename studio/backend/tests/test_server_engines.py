@@ -1147,6 +1147,22 @@ def test_strata_cancel_verification_leaves_no_catalog_file(tmp_path):
     assert source.read_bytes() == b"part1"
 
 
+def test_strata_skips_hashing_where_hard_links_fail(tmp_path, monkeypatch):
+    from core.inference import engine_strata
+
+    source = tmp_path / "model.gguf"
+    dest = tmp_path / "catalog" / source.name
+    source.write_bytes(b"part1")
+
+    def cross_device(*args):
+        raise OSError(18, "Invalid cross-device link")
+
+    monkeypatch.setattr(engine_strata.os, "link", cross_device)
+    monkeypatch.setattr(engine_strata.hashlib, "sha256", lambda: pytest.fail("hashed"))
+    engine_strata._link_catalog_file(source, dest, 5, "unused", None)
+    assert not dest.exists() and not list(dest.parent.iterdir())
+
+
 def test_strata_chat_only_explains_the_upgrade_before_resolving_gpu_ids(monkeypatch):
     from types import SimpleNamespace
     from core.inference import managed_engine

@@ -85,8 +85,7 @@ def qwen4_catalog_build(model, gguf_file):
 def _legacy_data_dir(launch: Launch, windows: bool) -> Path:
     if windows:
         return launch.env_path / "models"
-    # The previous Linux launcher omitted --data-dir. Respect Strata's saved
-    # location, falling back to STRATA_DATA_DIR as its terminal does.
+    # Older Linux launches passed no --data-dir: Strata's saved setting, else its default.
     settings = launch.env_path / "config" / "strata" / "settings.json"
     try:
         saved = json.loads(settings.read_text(encoding = "utf-8")).get("data_dir")
@@ -105,8 +104,7 @@ def _has_legacy_model(data: Path, build: str | None, env_path: Path) -> bool:
             folder = models / _FAMILY
             if any((folder / (name + suffix)).is_file() for suffix in ("", ".part")):
                 return True
-            # A prepared install can still serve its native model after the
-            # original download was removed. Keep its recorded data location.
+            # A prepared profile can outlive its download.
             profile = env_path / "share/strata/install" / f"strata-{_FAMILY}-{build.lower()}.json"
             args = json.loads(profile.read_text(encoding = "utf-8")).get("args")
             if isinstance(args, list) and "--native" in args:
@@ -119,14 +117,18 @@ def _has_legacy_model(data: Path, build: str | None, env_path: Path) -> bool:
 
 
 def _link_catalog_file(source: Path, dest: Path, size: int, digest: str, cancelled) -> None:
-    # Do not replace existing weights or interfere with a resumable download.
-    # Strata remains responsible for verifying its own catalog before inference.
     try:
         if dest.exists() or dest.with_name(dest.name + ".part").exists():
             return
         if not source.is_file() or source.stat().st_size != size:
             return
-        source = source.resolve(strict = True)  # HF snapshots can link to blobs.
+        source = source.resolve(strict = True)
+        # Fail before hashing tens of GB where hard links cannot work (exFAT, across drives).
+        probe = dest.with_name(dest.name + ".unsloth-link")
+        dest.parent.mkdir(parents = True, exist_ok = True)
+        probe.unlink(missing_ok = True)
+        os.link(source, probe)
+        probe.unlink()
         with source.open("rb") as f:
             sha = hashlib.sha256()
             for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
@@ -134,12 +136,10 @@ def _link_catalog_file(source: Path, dest: Path, size: int, digest: str, cancell
                     raise RuntimeError("Model load cancelled")
                 sha.update(chunk)
         if sha.hexdigest() == digest:
-            dest.parent.mkdir(parents = True, exist_ok = True)
-            os.link(source, dest)  # atomic, never overwrites, never copies bytes
+            os.link(source, dest)  # never overwrites
     except FileExistsError:
-        pass  # Another setup published its file first.
+        pass
     except OSError as exc:
-        # The original catalog download/resume path remains available.
         logging.getLogger(__name__).warning(
             "Unable to reuse cached Strata file %s (%s). Catalog setup may download it.",
             dest.name,
@@ -262,8 +262,7 @@ class Strata(ServerEngine):
         if build and not launch.model_path:
             model_args = ["--family", _FAMILY, "--model", build]
             if launch.hub_cache is not None:
-                # A relocated runtime and the default HF cache can also be on
-                # different drives. Put new catalog links on the cache's volume.
+                # Links must live on the cache's volume.
                 target = legacy if keep_legacy else launch.hub_cache / ".unsloth-strata"
                 if _reuse_catalog_files(launch, gguf_file, build, target):
                     data = target

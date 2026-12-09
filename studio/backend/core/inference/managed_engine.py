@@ -1193,12 +1193,10 @@ class ManagedEngine:
             paths = get_hf_cache_paths()
             hub_cache = Path(env.get("HF_HUB_CACHE") or paths.hub_cache)
             if paths.source != "default" or hub_cache != paths.hub_cache:
-                # Keep the runtime in its install. Only weights and prepared files
-                # follow the selected Models location, including a scoped download root.
+                # Only weights and prepared files follow the selected Models location.
                 model_data_dir = hub_cache / ".unsloth-strata"
             gguf_file = (options or {}).get("gguf_file")
             build = qwen4_catalog_build(model, gguf_file)
-            # Strata resolves its signed catalog build itself, including local shards.
             if not local and not build:
                 local = self._local_snapshot(model, env, options)
         elif not local:
