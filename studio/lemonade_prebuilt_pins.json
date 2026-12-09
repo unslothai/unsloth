@@ -1,32 +1,32 @@
 {
   "schema_version": 1,
   "lemonade": {
-    "version": "2026.44.1",
+    "version": "2026.50.10",
     "repo": "lemonade-sdk/lemonade",
     "assets": {
       "linux-x64": {
-        "name": "lemonade-embeddable-2026.44.1-ubuntu-x64.tar.gz",
-        "sha256": "16f156a7f44a32b20936e76019b24dbccc7b82e60a3acea12e8614da8bca8e90",
-        "size": 7395871
+        "name": "lemonade-embeddable-2026.50.10-ubuntu-x64.tar.gz",
+        "sha256": "56deab304c058da23d435bb090baa3ea5af731d76d72b9e68b3798479e357909",
+        "size": 10375802
       },
       "windows-x64": {
-        "name": "lemonade-embeddable-2026.44.1-windows-x64.zip",
-        "sha256": "7ff6c5d6ab612c33690411a7e53d6d0dd62eb515a073375c35015b0778a5a344",
-        "size": 5487764
+        "name": "lemonade-embeddable-2026.50.10-windows-x64.zip",
+        "sha256": "873fe1fe9cb31bb5c8420223c265a64b77ca805441aa9fb451f93b1295682ba2",
+        "size": 7017005
       }
     }
   },
   "fastflowlm": {
-    "version": "v1.0.13",
+    "version": "v1.0.15",
     "repo": "ROCm/FastFlowLM",
     "assets": {
       "linux-x64": {
-        "name": "fastflowlm_1.0.13_linux.tar.gz",
-        "sha256": "7c2ee388f23503f323d6c21beca8401e7ef675ce700a92f2c786ca6581322a72"
+        "name": "fastflowlm_1.0.15_linux.tar.gz",
+        "sha256": "681d44c17b9f82ce086e5c85fab00bb6f0c8bc6bcd0dec29e8b040db92bcf6bb"
       },
       "windows-x64": {
-        "name": "fastflowlm_1.0.13_windows_amd64.zip",
-        "sha256": "c174605585334103b912f703eb753fda37fb9257d1e7bfe40c62bcd6286517ba"
+        "name": "fastflowlm_1.0.15_windows_amd64.zip",
+        "sha256": "1fc900702332c9570e3f7aa443d4397a850474f3c70ae963e532a68b2fc42760"
       }
     }
   }
