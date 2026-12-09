@@ -1597,6 +1597,17 @@ class TestProseCloseTagAfterClosedFunctionCall:
                 },
                 id = "example_tool_call_inside_open_parameter_stays_data",
             ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=terminal>\n"
+                '<parameter=command>echo "<parameter=x>"</parameter>'
+                "<parameter=workdir>/tmp</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "terminal",
+                {"command": 'echo "<parameter=x>"', "workdir": "/tmp"},
+                id = "lone_literal_parameter_opener_keeps_peer_parameter",
+            ),
         ],
     )
     def test_literal_wrapper_close_and_param_tag_inside_open_parameter(
@@ -1662,6 +1673,27 @@ class TestProseCloseTagAfterClosedFunctionCall:
         assert (
             ph.heal_openai_message(msg, allowed_tools = {"python"}, allow_incomplete = False) is False
         )
+
+    def test_dropped_close_call_keeps_its_boundary_before_a_literal_close_in_a_later_call(self):
+        from core import tool_healing
+
+        text = (
+            "<tool_call>\n<function=terminal>\n<parameter=command>ls\n"
+            "<parameter=workdir>/tmp</parameter>\n</function>\n</tool_call>\n"
+            '<tool_call>\n<function=python>\n<parameter=code>print("</parameter>")</parameter>\n'
+            "</function>\n</tool_call>"
+        )
+        later = {"code": 'print("</parameter>")'}
+        for parser_fn in (tool_healing.parse_tool_calls_from_text, parse_tool_calls_from_text):
+            healed = parser_fn(text, enabled_tool_names = {"terminal", "python"})
+            assert [json.loads(c["function"]["arguments"]) for c in healed] == [
+                {"command": "ls", "workdir": "/tmp"},
+                later,
+            ]
+            strict = parser_fn(
+                text, allow_incomplete = False, enabled_tool_names = {"terminal", "python"}
+            )
+            assert [json.loads(c["function"]["arguments"]) for c in strict] == [later]
 
     def test_truncated_function_closed_only_by_tool_call_wrapper(self):
         from core import tool_healing

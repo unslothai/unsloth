@@ -2380,7 +2380,10 @@
     "compiled": {
       "_BRACE_SKIP_GEMMA_RE": "'[^\"{}<]*(?:<(?!\\\\|\"\\\\|>)[^\"{}<]*)*' flags=32",
       "_BRACE_SKIP_RE": "'[^\"{}]*' flags=32",
+      "_CALL_CLOSE_RE": "'</function>|</tool_call>|<\\\\|end_message\\\\|>' flags=32",
       "_CODE_SPAN_RE": "'^[ \\\\t]*(?:>[ \\\\t]*)*(?:(?P<bt>```+)[^`\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=bt)`*[ \\\\t\\\\r]*$|\\\\Z)|(?P<tl>~~~+)[^\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=tl)~*[ \\\\t\\\\r]*$|\\\\Z))|``(?:[^`]|`(?!`))*?``|`[^`\\\\n]*`' flags=56",
+      "_EXAMPLE_CLOSE_RE": "'\\\\s*(?:</tool_call>|<\\\\|end_message\\\\|>)' flags=32",
+      "_EXAMPLE_TAG_RE": "'(<parameter=[\\\\w-]+>)|(</parameter>)|(</function>)' flags=32",
       "_GEMMA_NEXT_KEY_RE": "'\\\\s*[A-Za-z_][\\\\w.\\\\-]*\\\\s*:' flags=32",
       "_JSON_STRING_BODY_RE": "'[^\"\\\\\\\\]*(?:\\\\\\\\.[^\"\\\\\\\\]*)*' flags=48",
       "_MISTRAL_ARRAY_RE": "'\\\\[TOOL_CALLS\\\\]\\\\s*(?=\\\\[)' flags=32",
@@ -2432,12 +2435,14 @@
       "_WRAP_OPEN_RE": "'<tool_call>\\\\s*$' flags=32"
     },
     "regexes": {
+      "re.compile('(<parameter=[\\\\w-]+>)|(</parameter>)|(</function>)')": 1,
       "re.compile('(?:<tool_call>|<\\\\|content_invoke_tool_json\\\\|>)\\\\s*\\\\{')": 1,
       "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*' + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL)": 1,
       "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*(?:\\\\{.*)?$', re.DOTALL)": 1,
       "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*(?=\\\\{)')": 1,
       "re.compile('(?<!`)(``?)[ \\\\t]*(<(?!/?think(?:ing)?>)[^<>`\\\\n]+>[\\\\w.\\\\-]*|\\\\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\\\\][\\\\w.\\\\-]*)[ \\\\t]*\\\\1')": 1,
       "re.compile('</?(?:tool|function|param|arg_|minimax:)|<[|｜]|\\\\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\\\\]')": 1,
+      "re.compile('</function>|</tool_call>|<\\\\|end_message\\\\|>')": 1,
       "re.compile('</think>|\\\\[/THINK\\\\]')": 1,
       "re.compile('</tool_call>|<\\\\|end_message\\\\|>')": 1,
       "re.compile('<\\\\|tool_call>.*$', re.DOTALL)": 1,
@@ -2461,6 +2466,7 @@
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*(?=\\\\[)')": 1,
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*([\\\\w-]+)(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*(?=\\\\{)')": 1,
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*[\\\\w-]+(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*' + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL)": 1,
+      "re.compile('\\\\s*(?:</tool_call>|<\\\\|end_message\\\\|>)')": 1,
       "re.compile('\\\\s*</function>\\\\s*$')": 1,
       "re.compile('\\\\s*</parameter>\\\\s*$')": 1,
       "re.compile('\\\\s*</tool_call>')": 1,
@@ -2481,7 +2487,16 @@
       "_BRACKETED_JSON_ONE_LEVEL": {
         "kind": "assign"
       },
+      "_CALL_CLOSE_RE": {
+        "kind": "assign"
+      },
       "_CODE_SPAN_RE": {
+        "kind": "assign"
+      },
+      "_EXAMPLE_CLOSE_RE": {
+        "kind": "assign"
+      },
+      "_EXAMPLE_TAG_RE": {
         "kind": "assign"
       },
       "_FUNC_CLOSE_TAG": {
