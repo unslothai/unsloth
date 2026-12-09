@@ -21,6 +21,7 @@ import ctypes
 import errno
 import functools
 import hashlib
+import inspect
 import io
 import itertools
 import json
@@ -793,6 +794,22 @@ def _is_gpu_device_lost(exc: BaseException) -> bool:
     """True when llama-server reported a lost GPU device (500 body or SSE error, #11453)."""
     text = str(exc)
     return any(marker in text for marker in _GPU_DEVICE_LOST_MARKERS)
+
+
+class _SinceEpochCancelEvent:
+    """Request cancel, or an unload since ``epoch``; a past unload stays set until load_model clears it."""
+
+    __slots__ = ("_backend", "_epoch", "_request")
+
+    def __init__(self, backend, epoch: int, request: Optional[threading.Event]):
+        self._backend = backend
+        self._epoch = epoch
+        self._request = request
+
+    def is_set(self) -> bool:
+        if self._request is not None and self._request.is_set():
+            return True
+        return self._backend._unload_epoch != self._epoch and self._backend._cancel_event.is_set()
 
 
 class _CombinedCancelEvent:
@@ -3458,29 +3475,45 @@ def _extract_model_size_b(model_id: str):
 # Ordered weakest -> strongest. Must stay in sync with REASONING_EFFORT_SCALE in
 # studio/frontend/src/features/chat/provider-capabilities.ts.
 _REASONING_EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_TEMPLATE_OFF_EFFORT_ALIASES = ("off", "no_think")
 
 # Anchored so Qwen40, Qwen3.80 and Qwen4.1 don't inherit the preserve_thinking default.
 _QWEN38_MODEL_RE = re.compile(r"(?:^|[^a-z0-9])qwen(?:3\.8|4)(?:$|[-_/\\])", re.IGNORECASE)
 
 
-def _extract_reasoning_effort_levels(chat_template: str) -> list:
+def _extract_reasoning_effort_levels(chat_template: str, levels = _REASONING_EFFORT_SCALE) -> list:
     """Reports only the levels the template quotes, in canonical order, not the whole scale."""
     return [
-        level
-        for level in _REASONING_EFFORT_SCALE
-        if f"'{level}'" in chat_template or f'"{level}"' in chat_template
+        level for level in levels if f"'{level}'" in chat_template or f'"{level}"' in chat_template
     ]
 
 
 # Only a validation guard: a plain membership branch can group levels or reject the ones it names.
 _REASONING_EFFORT_ALLOWLIST_RE = re.compile(
-    r"\{%-?\s*if\s+reasoning_effort\s+not\s+in\s+\[([^\]]*)\]\s*-?%\}\s*\{\{-?\s*raise_exception\("
+    r"\{%-?\s*(?:if|elif)\s+(?:reasoning_effort\s+is\s+not\s+none\s+and\s+)?"
+    r"reasoning_effort\s+not\s+in\s+(?:\[([^\]]*)\]|\(([^)]*)\))\s*-?%\}\s*"
+    r"(?:\{%-?\s*if\s+reasoning_effort\s+is\s+none\s*-?%\}\s*)?"
+    r"\{\{-?\s*raise_exception\("
 )
 
 
 def _reasoning_effort_allowlist(chat_template: str) -> list:
     match = _REASONING_EFFORT_ALLOWLIST_RE.search(chat_template)
-    return _extract_reasoning_effort_levels(match.group(1)) if match else []
+    levels = (match.group(1) or match.group(2) or "") if match else ""
+    scale = _REASONING_EFFORT_SCALE + _TEMPLATE_OFF_EFFORT_ALIASES
+    return _extract_reasoning_effort_levels(levels, scale)
+
+
+def _template_off_alias(chat_template: Optional[str]) -> Optional[str]:
+    allowed = _reasoning_effort_allowlist(chat_template or "")
+    if "none" in allowed:
+        return None
+    return next((level for level in _TEMPLATE_OFF_EFFORT_ALIASES if level in allowed), None)
+
+
+def reasoning_effort_is_off(effort) -> bool:
+    effort = effort.strip().lower() if isinstance(effort, str) else effort
+    return not isinstance(effort, bool) and effort in ("none", 0, *_TEMPLATE_OFF_EFFORT_ALIASES)
 
 
 # Log each substitution once per (levels, requested) pair.
@@ -3510,11 +3543,14 @@ def _fit_reasoning_effort_to_template(
 ):
     """A level the template's raising allowlist rejects becomes one it accepts, so the render cannot fail."""
     allowed = _reasoning_effort_allowlist(chat_template or "")
+    effort_off = reasoning_effort_is_off(effort)
+    if thinking_off or (effort_off and effort not in allowed):
+        for level in (*_TEMPLATE_OFF_EFFORT_ALIASES, "none"):
+            if level in allowed:
+                return level
     if not allowed or effort in allowed:
         return effort
-    if thinking_off and "none" in allowed:
-        return "none"
-    return _clamp_reasoning_effort_to_levels(effort, allowed) or effort
+    return _clamp_reasoning_effort_to_levels("none" if effort_off else effort, allowed) or effort
 
 
 def _thinking_off_effort(chat_template: Optional[str]) -> str:
@@ -3624,6 +3660,7 @@ def detect_reasoning_flags(
         flags["reasoning_style"] = "reasoning_effort"
         scanned = _extract_reasoning_effort_levels(tpl)
         allowed = _reasoning_effort_allowlist(tpl)
+        allowed = [level for level in allowed if level not in _TEMPLATE_OFF_EFFORT_ALIASES]
         if any(level != "none" for level in allowed):
             flags["reasoning_effort_levels"] = allowed
         elif "low" in scanned and "high" in scanned:
@@ -9000,6 +9037,12 @@ _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
 _MOE_SPILL_UBATCH_ENV = "UNSLOTH_MOE_SPILL_UBATCH"
+# Default serving slots for a MoE whose weights do not fit the discrete GPUs (experts spill to host RAM).
+# At 2 slots one chat decodes and prefills as fast as at 4 (Qwen4-35B-A3B with MTP, DFlash2 or no
+# drafter, gemma-4-26B-A4B with MTP; RTX 5060 Ti 16 GB and RTX 4090 24 GB) and Qwen4 gets 12-19% more
+# context; 1 slot lost 4-32% on two concurrent chats. "off" keeps the requested count; a number sets it.
+_MOE_SPILL_SLOTS_ENV = "UNSLOTH_MOE_SPILL_SLOTS"
+_MOE_SPILL_DEFAULT_SLOTS = 2
 _MOE_SWITCH_ON = frozenset({"1", "on", "true", "yes", "force"})
 _MOE_SWITCH_OFF = frozenset({"0", "off", "false", "no", "never"})
 
@@ -9138,6 +9181,11 @@ _SPILLED_MOE_MTP_DRAFT_N_MAX = 1
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
 # Below this resident expert share, a spilled head's drafts cost more expert reads than they save.
 _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE = 0.3
+# Fewer decode threads than this and a spilled head's verify rows cost more host expert work than the drafts save.
+# MTP n1 vs no drafting, Qwen4-35B-A3B UD-Q4_K_XL, Studio's 16 GB plan with the expert cache: Kaggle T4 (2 threads)
+# -7% d0 / -12% 16K; RTX 5060 Ti on an EPYC host +8% / -2% at 23 threads, -3% / -11% held to 2. DFlash2 n3 did not
+# move with the thread count there (+26% / +8% at both), so only embedded MTP stands down.
+_SPILLED_MOE_MTP_MIN_DECODE_THREADS = 3
 
 
 def _moe_cache_share_admits(
@@ -9176,6 +9224,39 @@ def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = Fa
     else:
         floor = _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE
     return resident_share is not None and resident_share < floor
+
+
+def _spill_mtp_host_too_weak(
+    resident_share: Optional[float], decode_threads: Optional[int]
+) -> bool:
+    """Whether the host has too few decode threads for a spilled MoE head to draft; unpriceable = no."""
+    return (
+        resident_share is not None
+        and resident_share < 1.0
+        and decode_threads is not None
+        and decode_threads < _SPILLED_MOE_MTP_MIN_DECODE_THREADS
+    )
+
+
+def _moe_spill_default_slots(
+    n_parallel: int,
+    resident_share: Optional[float],
+    *,
+    slots_from_default: bool,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[int]:
+    """The slot count for a default-slot MoE load whose routed experts spill (``resident_share``, the
+    share of the weights the GPUs hold, below 1), or None to keep ``n_parallel``. An unpriceable share
+    keeps it unless the switch is "on"."""
+    raw = str((os.environ if env is None else env).get(_MOE_SPILL_SLOTS_ENV) or "").strip().lower()
+    if raw in _MOE_SWITCH_OFF:
+        return None
+    target = int(raw) if raw.isdigit() and int(raw) >= 1 else _MOE_SPILL_DEFAULT_SLOTS
+    if not slots_from_default or n_parallel <= target:
+        return None
+    if resident_share is None:
+        return target if raw in _MOE_SWITCH_ON and not raw.isdigit() else None
+    return target if resident_share < 1.0 else None
 
 
 def _moe_spill_raise_keeps_experts(
@@ -11898,7 +11979,7 @@ class LlamaCppBackend:
         if self._supports_reasoning and not self._reasoning_always_on:
             if self._reasoning_style == "enable_thinking_effort":
                 # GLM-5.2 style: effort only matters while thinking is on; never coerce off into 'low'.
-                thinking_off = enable_thinking is False or reasoning_effort == "none"
+                thinking_off = enable_thinking is False or reasoning_effort_is_off(reasoning_effort)
                 # Clamp unsupported levels to avoid template defaults or errors.
                 effort = (
                     None
@@ -11916,17 +11997,18 @@ class LlamaCppBackend:
                             f"template {list(self._reasoning_effort_levels)}; using '{effort}'"
                         )
                 # A named effort implies thinking on, else the template defaults it off.
-                if enable_thinking is not None or reasoning_effort == "none" or effort is not None:
+                if enable_thinking is not None or thinking_off or effort is not None:
                     kwargs["enable_thinking"] = not thinking_off
+                if thinking_off and (off := _template_off_alias(_rendered_chat_template(self))):
+                    effort = off
                 if effort is not None:
                     kwargs["reasoning_effort"] = effort
             elif self._reasoning_style == "reasoning_effort":
                 _levels = getattr(self, "_reasoning_effort_levels", None) or ()
                 _template = _rendered_chat_template(self)
                 reasoning_effort = _fit_reasoning_effort_to_template(_template, reasoning_effort)
-                if reasoning_effort in ("none", "low", "medium", "high") or (
-                    reasoning_effort in _levels
-                ):
+                basic = ("none", "low", "medium", "high")
+                if reasoning_effort in (*basic, *_levels, *_TEMPLATE_OFF_EFFORT_ALIASES):
                     kwargs["reasoning_effort"] = reasoning_effort
                 elif reasoning_effort == "minimal":
                     kwargs["reasoning_effort"] = "low"
@@ -29238,6 +29320,7 @@ class LlamaCppBackend:
                 load_cancel_event is not None and load_cancel_event.is_set()
             )
 
+        _load_entry_epoch = self._unload_epoch
         download_cancel_event = (
             _CombinedCancelEvent(self._cancel_event, load_cancel_event)
             if load_cancel_event is not None
@@ -29270,7 +29353,8 @@ class LlamaCppBackend:
                     engram_precision,
                     # Only a load with no repo opens gguf_path itself.
                     load_path = None if hf_repo else gguf_path,
-                    cancel_event = download_cancel_event,
+                    # Not download_cancel_event: the clear below has not consumed a prior unload yet.
+                    cancel_event = _SinceEpochCancelEvent(self, _load_entry_epoch, load_cancel_event),
                 )
             if engram_swap is None:
                 # The quant's own table: the same load as naming none, so it dedupes like one.
@@ -32577,6 +32661,74 @@ class LlamaCppBackend:
                         + _soft_overhead
                         + _shared_pool_mmproj
                     )
+                    # A MoE whose weights cannot all sit on the discrete GPUs spills its experts to
+                    # host RAM: a default count serves _MOE_SPILL_DEFAULT_SLOTS, cut before the context
+                    # walk so the plan is the one Studio makes for that count; a chosen count stays.
+                    _spill_slots = None
+                    _spill_budget_mib = sum(
+                        max(0.0, _gpu_usable(g, _pin_fraction))
+                        for g in gpus
+                        if total_by_idx.get(g[0], 0) > 0
+                    )
+                    if (
+                        self.n_moe_layers > 0
+                        and n_parallel > 1
+                        and gpus
+                        and gpu_memory_mode != "manual"
+                        and not intent.cpu_fallback
+                        and not tensor_parallel
+                        and not _device_selection_is_cpu(extra_args, os.environ)
+                        and not _extra_args_set_any_flag(extra_args, _MOE_CACHE_USER_OWNED_FLAGS)
+                        and intent.n_parallel_from_default
+                        and _extra_args_n_parallel(extra_args, env = {}) is None
+                        and _spill_budget_mib > 0
+                        and self._discrete_gpu_for_expert_spill(
+                            gpu_indices, _detected_gpus, _shared_gpu_ids
+                        )
+                    ):
+                        _spill_slots = _moe_spill_default_slots(
+                            n_parallel,
+                            min(1.0, _spill_budget_mib * 1024 * 1024 / max(1, model_size_fit)),
+                            slots_from_default = True,
+                        )
+                    if _spill_slots is not None:
+                        logger.info(
+                            "Auto: serving slots reduced %d -> %d; the MoE experts spill to host "
+                            "RAM, where more slots only take VRAM from the expert cache and "
+                            "context. Set Parallel Slots to keep %d (%s=off).",
+                            n_parallel,
+                            _spill_slots,
+                            n_parallel,
+                            _MOE_SPILL_SLOTS_ENV,
+                        )
+                        if _host_ram_slots_asked is None:
+                            _host_ram_slots_asked = n_parallel
+                        n_parallel = _spill_slots  # allow-slot-clamp: MoE experts spill to host RAM
+                        _effective_ubatch = _ubatch_for_slots(n_parallel)
+                        _compute_buffer_pipeline = _layer_compute_buffer(n_parallel)
+                        _compute_buffer_tensor = self._estimate_compute_buffer_bytes(
+                            n_ubatch = _effective_ubatch,
+                            n_parallel = n_parallel,
+                            per_device_tensor = True,
+                        ) or (self._TENSOR_PARALLEL_BUFFER_RESERVE_MIB * 1024 * 1024)
+                        planned_kv_unified = _kv_unified_from_args(
+                            extra_args,
+                            default = n_parallel > 1
+                            and server_caps.get("supports_kv_unified", False),
+                        )
+                        if mtp_overhead_fn is not None:
+                            # Its defaults were bound at the requested count.
+                            _spill_mtp_kw = {"_np": n_parallel, "_n_ubatch": _effective_ubatch}
+                            if "_kv_unified" in inspect.signature(mtp_overhead_fn).parameters:
+                                _spill_mtp_kw["_kv_unified"] = planned_kv_unified
+                            mtp_overhead_fn = functools.partial(mtp_overhead_fn, **_spill_mtp_kw)
+                        model_size_fit = (
+                            model_size
+                            - _host_input_embd
+                            + _compute_buffer_pipeline
+                            + _soft_overhead
+                            + _shared_pool_mmproj
+                        )
 
                     def _subset_model_size(n_gpus: int) -> int:
                         return model_size_fit + max(0, n_gpus - 1) * _pipeline_overhead_bytes
@@ -37323,12 +37475,17 @@ class LlamaCppBackend:
                     _spec_canon == "auto"
                     and spec_draft_n_max is None
                     and _extra_args_spec_draft_n_max(extra_args) is None
-                    and _spill_mtp_below_floor(
-                        _spill_mtp_share,
-                        # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
-                        cached = bool(
-                            _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
-                        ),
+                    and (
+                        _spill_mtp_below_floor(
+                            _spill_mtp_share,
+                            # Launch cache gate minus the pinned check: an mmap load dropped _moe_cache_ram_ok.
+                            cached = bool(
+                                _moe_cache_candidate and _moe_cache_ram_ok and _placed_by_fitter
+                            ),
+                        )
+                        or _spill_mtp_host_too_weak(
+                            _spill_mtp_share, _spilled_decode_threads(n_threads, extra_args)
+                        )
                     )
                 )
                 if _placed_by_fitter and self._architecture in _INKLING2_ARCHS:
@@ -37868,9 +38025,9 @@ class LlamaCppBackend:
                     reasoning_kw = self._reasoning_kwargs(
                         thinking_default, _reasoning_effort_from_env(env)
                     )
-                    # An effort ladder thinks at every level but "none" (Inkling: 0), low included.
                     self._reasoning_default = reasoning_kw.get(
-                        "enable_thinking", reasoning_kw.get("reasoning_effort") not in ("none", 0)
+                        "enable_thinking",
+                        not reasoning_effort_is_off(reasoning_kw.get("reasoning_effort")),
                     )
                     # preserve_thinking is independent of the thinking gate.
                     # Qwen3.8 defaults it on; Qwen3.6, Gemma 4, and every other

@@ -147,6 +147,7 @@ const PREFS_KEYS: string[] = [
   LIBRARY_CHATS_PREFS_STORAGE_KEY,
   SIDEBAR_ORGANIZATION_STORAGE_KEY,
   SIDEBAR_SYNC_BASELINE_KEY,
+  "unsloth_sidebar_collapse",
   "unsloth_settings_active_tab",
   SETTINGS_PANEL_PREFS_STORAGE_KEY,
   // Rebound chords, so a bad binding has an escape hatch.
@@ -579,6 +580,7 @@ export function GeneralTab() {
             <div className="relative w-[calc(260px*var(--ui-space-scale,1))] min-w-0">
               <Input
                 type={showToken ? "text" : "password"}
+                data-own-reveal
                 name="hf-token"
                 autoComplete="new-password"
                 spellCheck={false}

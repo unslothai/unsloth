@@ -28,7 +28,7 @@ print("Downloaded the Strata installer")
 
 
 def _homes(env_path: Path) -> dict:
-    return {
+    homes = {
         "STRATA_DATA_DIR": str(env_path / "share" / "strata"),
         "STRATA_BIN_DIR": str(env_path / "bin"),
         "XDG_DATA_HOME": str(env_path / "share"),
@@ -36,6 +36,10 @@ def _homes(env_path: Path) -> dict:
         "XDG_STATE_HOME": str(env_path / "state"),
         "XDG_CACHE_HOME": str(env_path / "cache"),
     }
+    if platform.system() == "Windows":
+        # Windows Strata keeps settings.json and profiles under %APPDATA%, shared with a standalone Strata.
+        homes["APPDATA"] = homes["XDG_CONFIG_HOME"]
+    return homes
 
 
 def qwen4_catalog_build(model, gguf_file):
