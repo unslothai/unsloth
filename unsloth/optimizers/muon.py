@@ -501,6 +501,15 @@ def _agree_half_gram(
 
 def _use_half_gram(Y, dtype):
     """Untraceable checks come after _compiling(): no graph break."""
+    return _half_gram_gate(Y, dtype)
+
+
+def _half_gram_gate(
+    Y,
+    dtype,
+    rows_ok = None,
+):
+    """_use_half_gram's checks; rows_ok(Y) replaces its row gate."""
     if dtype != torch.bfloat16 or _compiling():
         return False
     mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
@@ -522,9 +531,13 @@ def _use_half_gram(Y, dtype):
     if _replica_ranks():
         return bool(_agreed_half_gram(Y))
     if mode != "force":
-        rows = _half_gram_rows(Y.device)
-        if rows is None or Y.size(-2) < rows:
-            return False
+        if rows_ok is not None:
+            if not rows_ok(Y):
+                return False
+        else:
+            rows = _half_gram_rows(Y.device)
+            if rows is None or Y.size(-2) < rows:
+                return False
     if _HALF_GRAM_OOM_SHAPES and _half_gram_shape(Y) in _HALF_GRAM_OOM_SHAPES:
         return False
     return _half_gram_kernel() is not None
@@ -592,6 +605,61 @@ def _gram_gpu_enabled():
     return os.environ.get(_GRAM_GPU_ENV, "0").strip().lower() in ("1", "true", "yes", "on")
 
 
+# Gated on stack work (count * m * m * n), not rows: a stack of MoE experts (512 / 768 x 2048) fills the card, a lone
+# small matrix loses to the ~18 launches. Smallest work measured faster per card (all words of the name must match);
+# unlisted cards keep the row gate.
+_GRAM_GPU_MIN_WORK = (
+    (("A100",), 16 << 30),
+    (("L4",), 6 << 30),
+    (("RTX", "PRO", "6000", "Blackwell"), 6 << 30),
+)
+_GRAM_GPU_MIN_SIDE = 256  # shorter sides leave the 64 to 128-row tiles mostly empty
+# Stack cap for Gram-space shapes: their m x m tiles need many experts per launch (_SMALL_GPU_STACK_BYTES is 8 MB).
+_GRAM_GPU_STACK_BYTES = 64 << 20
+_GRAM_GPU_WORK_BY_DEVICE = {}
+
+
+def _gram_gpu_min_work(device):
+    """Smallest count * m * m * n that takes the Gram-space path on this card, or None (not measured: never)."""
+    index = device.index if device.index is not None else torch.cuda.current_device()
+    if index not in _GRAM_GPU_WORK_BY_DEVICE:
+        words = set(torch.cuda.get_device_name(index).replace("-", " ").split())
+        _GRAM_GPU_WORK_BY_DEVICE[index] = next(
+            (w for names, w in _GRAM_GPU_MIN_WORK if words.issuperset(names)), None
+        )
+    return _GRAM_GPU_WORK_BY_DEVICE[index]
+
+
+def _gram_gpu_rows_ok(Y):
+    """The Gram-space path's gate in place of the half-Gram row gate: enough work in the stack on a listed card."""
+    work = _gram_gpu_min_work(Y.device)
+    m, n = Y.shape[-2:]
+    count = Y.size(0) if Y.dim() == 3 else 1
+    return work is not None and m >= _GRAM_GPU_MIN_SIDE and count * m * m * n >= work
+
+
+def _gram_stack_bytes(device, m, n, dtype):
+    """Stack cap for (m, n) matrices the Gram-space path may take on this device, else 0 (the usual cap)."""
+    if dtype != torch.bfloat16 or device.type != "cuda" or torch.version.hip is not None:
+        return 0
+    lo, hi = min(m, n), max(m, n)
+    if lo < _GRAM_GPU_MIN_SIDE or lo * _GRAM_GPU_MIN_ASPECT > hi or not _gram_gpu_enabled():
+        return 0
+    if os.environ.get(_HALF_GRAM_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
+        return 0
+    if getattr(torch.backends.cuda.matmul, "allow_fp16_accumulation", False):
+        return 0
+    try:
+        listed = _gram_gpu_min_work(device) is not None
+        rows = _half_gram_rows(device)
+        if listed and _half_gram_kernel() is None:
+            return 0
+    except Exception:
+        return 0
+    # Shapes already past the row gate keep their cap: bigger stacks of them measured slower (L4 2048 x 6144 +3%).
+    return _GRAM_GPU_STACK_BYTES if listed and (rows is None or lo < rows) else 0
+
+
 def _gram_gpu_blocks(ns_steps):
     full, rest = divmod(ns_steps, _GRAM_GPU_BLOCK)
     return (_GRAM_GPU_BLOCK,) * full + ((rest,) if rest else ())
@@ -631,7 +699,7 @@ def _use_gram_gpu(
     m, n = Y.shape[-2:]
     if m * _GRAM_GPU_MIN_ASPECT > n or _replica_ranks():
         return False
-    return _use_half_gram(Y, dtype)
+    return _use_half_gram(Y, dtype) or _half_gram_gate(Y, dtype, rows_ok = _gram_gpu_rows_ok)
 
 
 def _gram_gpu_planned_rows(device):
@@ -646,7 +714,11 @@ def _gram_gpu_planned_rows(device):
     if mode == "force":
         return 0
     try:
-        return _half_gram_rows(device)
+        rows = _half_gram_rows(device)
+        if _gram_gpu_min_work(device) is not None:
+            # The work gate can take stacks down to _GRAM_GPU_MIN_SIDE rows.
+            rows = _GRAM_GPU_MIN_SIDE if rows is None else min(rows, _GRAM_GPU_MIN_SIDE)
+        return rows
     except Exception:
         return None
 
@@ -858,7 +930,30 @@ def _stack_bytes(device):
     return min(_STACK_BYTES[key], _MAX_STACK_BYTES)
 
 
-def _chunk_layout(grads, ns_dtype):
+def _per_stack(
+    device,
+    m,
+    n,
+    dtype,
+    stack_dtype,
+    gram = True,
+):
+    itemsize = torch.empty((), dtype = stack_dtype).element_size()
+    cap = _stack_bytes(device)
+    if gram:
+        cap = max(cap, min(_gram_stack_bytes(device, m, n, dtype), _MAX_STACK_BYTES))
+    per_stack = max(1, cap // max(1, m * n * itemsize))
+    if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
+        per_stack = 1
+    return per_stack
+
+
+def _chunk_layout(
+    grads,
+    ns_dtype,
+    gram = True,
+):
+    """gram False: the usual stack cap only (CUDA graph plans, where the Gram-space path never runs)."""
     out, buckets = [], {}
     for i, g in enumerate(grads):
         # Not dict.setdefault: torch 2.4 Dynamo graph-breaks on it.
@@ -869,10 +964,7 @@ def _chunk_layout(grads, ns_dtype):
     for (device, (m, n)), members in buckets.items():
         dtype = _ns_dtype(device, ns_dtype)
         stack_dtype = torch.float32 if dtype == torch.float16 else dtype
-        itemsize = torch.empty((), dtype = stack_dtype).element_size()
-        per_stack = max(1, _stack_bytes(device) // max(1, m * n * itemsize))
-        if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(device):
-            per_stack = 1
+        per_stack = _per_stack(device, m, n, dtype, stack_dtype, gram)
         pieces = []
         for i in members:
             g = grads[i]
@@ -900,6 +992,8 @@ def _stacking(device, ns_dtype):
         device.type,
         _stack_bytes(device),
         _per_matrix_device(device),
+        _gram_gpu_enabled()
+        and os.environ.get(_HALF_GRAM_ENV, "1").strip().lower() not in ("0", "false", "no", "off"),
         str(_ns_dtype(device, ns_dtype)),
     )
 
@@ -1643,7 +1737,11 @@ class UnslothMuon(torch.optim.Optimizer):
             torch._foreach_lerp_(bufs, grads, 1 - momentum)
 
         chunks = []
-        for layout, count, m, n, device, dtype, stack_dtype in _chunk_layout(grads, self.ns_dtype):
+        # DDP replicas never take the Gram-space path (_use_gram_gpu), so they keep the usual cap.
+        layout_gram = not _replica_ranks()
+        for layout, count, m, n, device, dtype, stack_dtype in _chunk_layout(
+            grads, self.ns_dtype, gram = layout_gram
+        ):
             alpha = -_adjust_lr(lr, adjust_lr_fn, (m, n))
             chunk = []
             for i, e, k in layout:
@@ -1764,9 +1862,7 @@ class UnslothMuon(torch.optim.Optimizer):
             dtype = _ns_dtype(lp.device, self.ns_dtype)
             # Bounded Newton-Schulz workspace, as _chunk_layout splits stacks.
             stack_dtype = torch.float32 if dtype == torch.float16 else dtype
-            per = max(1, _stack_bytes(lp.device) // max(1, m * n * stack_dtype.itemsize))
-            if m * n >= _BIG_MATRIX_NUMEL and _per_matrix_device(lp.device):
-                per = 1
+            per = _per_stack(lp.device, m, n, dtype, stack_dtype, gram = not replicated)
             for e in range(0, lp.size(0), per):
                 b = lb[e : e + per]
                 update = lg[e : e + per].lerp(b, momentum) if nesterov else b
@@ -1926,7 +2022,7 @@ class UnslothMuon(torch.optim.Optimizer):
             if mine:
                 placeholders = [_Matrix(shapes[i], device) for i in mine]
                 layout = (
-                    _chunk_layout(placeholders, self.ns_dtype)
+                    _chunk_layout(placeholders, self.ns_dtype, gram = not replicated)
                     if self.batched
                     else [
                         ([(j, None, 1)], 1, *shapes[i], device, dtype, stack_dtype)
@@ -2428,7 +2524,7 @@ def _bump_versions(params):
 
 
 def _graph_sizes(grads, ns_dtype):
-    layout = _chunk_layout(grads, ns_dtype)
+    layout = _chunk_layout(grads, ns_dtype, gram = False)
     if len({str(c[6]) for c in layout}) != 1:
         return None
     stack_dtype, device = layout[0][6], layout[0][4]
