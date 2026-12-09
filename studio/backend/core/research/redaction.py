@@ -511,7 +511,8 @@ def _chat_query_holds_credential(query: str) -> bool:
         _CURL_USER.search(query)
         or any(
             # Authorization values are judged by the header pass, which keeps a bare scheme.
-            _credential_label(name) and not name.lower().endswith("authorization")
+            (_credential_label(name) or name.lower().endswith("secret"))
+            and not name.lower().endswith("authorization")
             for name in _HAR_HEADER_NAME.findall(query)
         )
         or any(

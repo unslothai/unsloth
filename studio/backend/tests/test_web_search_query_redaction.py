@@ -197,7 +197,7 @@ def test_query_of_only_credentials_is_not_sent(engines):
         "curl --cert client.p12:Hunter2b --cert-type P12 https://api.example.com",
         "curl -Eclient.p12:Hunter2b https://api.example.com",
         "curl --cert C:\\certs\\client.p12:Hunter2b https://api.example.com",
-        'debug {"name":"X-Client-Secret","value":"Hunter2b"} 401',
+        'debug {"name":"X-Webhook-Secret","value":"Hunter2b"} 401',
         "curl -u :Hunter2b https://dev.azure.com/org/_apis/projects",
         "curl --cert client.pem --key client.key --pass Hunter2b https://example.com",
         "curl -x admin:Hunter2b@proxy.example.com:8080 https://example.com 407",
