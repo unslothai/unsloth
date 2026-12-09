@@ -309,6 +309,9 @@ function ImportRewardDialog({
   );
 }
 
+// The backend accepts at most this many rewards per run.
+const MAX_REWARDS = 16;
+
 export function RewardsSection(): ReactElement {
   const t = useT();
   const { rewards, setRewards, mapping } = useTrainingConfigStore(
@@ -357,6 +360,7 @@ export function RewardsSection(): ReactElement {
     (r) => r.valid && r.kind === "rule" && !selectedNames.has(r.name),
   );
 
+  const atLimit = rewards.length >= MAX_REWARDS;
   const setWeight = (name: string, weight: number) =>
     setRewards(rewards.map((r) => (r.name === name ? { ...r, weight } : r)));
 
@@ -396,7 +400,7 @@ export function RewardsSection(): ReactElement {
     const added = names
       .filter((name) => !current.some((r) => r.name === name))
       .map((name) => ({ name, weight: 1 }));
-    setRewards([...current, ...added].slice(0, 16));
+    setRewards([...current, ...added].slice(0, MAX_REWARDS));
   };
 
   const exportSelected = async () => {
@@ -586,9 +590,9 @@ export function RewardsSection(): ReactElement {
         <Select
           value=""
           onValueChange={(name) =>
-            setRewards([...rewards, { name, weight: 1 }].slice(0, 16))
+            setRewards([...rewards, { name, weight: 1 }].slice(0, MAX_REWARDS))
           }
-          disabled={addable.length === 0}
+          disabled={addable.length === 0 || atLimit}
         >
           <SelectTrigger
             size="sm"
@@ -638,7 +642,9 @@ export function RewardsSection(): ReactElement {
           {t("rl.rewards.exportSelected")}
         </Button>
         <span className="text-ui-11p5 text-muted-foreground/85">
-          {t("rl.rewards.pythonLocked")}
+          {atLimit
+            ? t("rl.rewards.atLimit", { max: MAX_REWARDS })
+            : t("rl.rewards.pythonLocked")}
         </span>
       </div>
 

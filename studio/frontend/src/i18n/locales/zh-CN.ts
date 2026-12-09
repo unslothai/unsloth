@@ -5864,6 +5864,7 @@ export const zhCN = {
       description: "每个生成回答的评分方式",
       empty: "未选择奖励。GRPO 至少需要一个。",
       allZeroWeights: "所有奖励权重都是 0。请至少为一个奖励设置非 0 的权重。",
+      atLimit: "一次运行最多使用 {max} 个奖励。请先移除一个再添加。",
       unavailable: "以下奖励缺失或无效：{names}。请将它们从本次运行中移除。",
       add: "添加奖励",
       import: "导入",

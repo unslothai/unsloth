@@ -6364,6 +6364,7 @@ export const tr = {
       description: "Üretilen her yanıtın nasıl puanlandığı",
       empty: "Seçili ödül yok. GRPO en az bir ödül gerektirir.",
       allZeroWeights: "Tüm ödül ağırlıkları 0. En az bir ödüle 0 dışında bir ağırlık verin.",
+      atLimit: "Bir çalıştırma en fazla {max} ödül alır. Başka bir ödül eklemek için birini kaldırın.",
       unavailable: "Bu ödüller eksik veya geçersiz: {names}. Bunları bu çalıştırmadan kaldırın.",
       add: "Ödül ekle",
       import: "İçe aktar",
