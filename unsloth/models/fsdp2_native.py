@@ -1860,6 +1860,9 @@ def _post_shard(
                 # One root unit = the outermost module the loop calls: its pre-forward gathers every
                 # adapter before any block runs and keeps them gathered through backward.
                 from .llama import _fused_lora_modules
+                from .gguf_packed import drop_gguf_int8_outside_fused
+
+                drop_gguf_int8_outside_fused(model)
                 model._unsloth_fsdp2_fused_lora = len(_fused_lora_modules(model))
             else:
                 _acc._gate_fused_lora(shim, model, parents, FSDPModule, units)
