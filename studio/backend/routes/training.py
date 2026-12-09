@@ -1954,7 +1954,11 @@ def _cached_gguf_search_path(name: str, values: dict) -> Optional[str]:
         snapshot = _resolve_model_snapshot(name, model_local_path)
         if snapshot:
             if not values.get("gguf_variant") and detect_gguf_model(snapshot) is None:
-                return _detect_local_gguf(Path(snapshot)) or snapshot
+                found = _detect_local_gguf(Path(snapshot))
+                if found is None:
+                    # /start refuses this revision for its missing weights; never another revision's GGUF.
+                    raise LookupError(f"no GGUF in {snapshot}")
+                return found
             return snapshot
     return _repo_cache_path(name, model_local_path)
 
@@ -2072,6 +2076,10 @@ def _token_preview_rows(request: TokenPreviewRequest, hf_token) -> list[dict]:
 
 def _token_preview_gguf(request: TokenPreviewRequest, model_name: str, hf_token) -> Optional[str]:
     """The GGUF /start would train for this selection, refused as /start refuses it; None for other formats."""
+    from core.training.account_jobs import visible_cached_path
+
+    # Before any filesystem read of the client's path, as /start's validate_job_paths.
+    visible_cached_path(request.model_local_path, "model")
     gguf_file = _plan_gguf_file(
         {
             "model_name": model_name,
@@ -2110,6 +2118,17 @@ def _token_preview_gguf(request: TokenPreviewRequest, model_name: str, hf_token)
     return gguf_file
 
 
+def _file_identity(path: Optional[str]):
+    """The file, and what changes when it is replaced in place, so a warm worker never serves a stale tokenizer."""
+    if path is None:
+        return None
+    try:
+        stat = os.stat(path)
+    except OSError:
+        return (path,)
+    return (path, stat.st_size, stat.st_mtime_ns, stat.st_ino)
+
+
 def _ensure_token_preview_gguf_sidecar(gguf_file: str) -> None:
     """Installs the GGUF training transformers here, not in the preview worker /start may terminate mid-install."""
     from core.training.token_preview import TokenPreviewError
@@ -2139,7 +2158,6 @@ async def token_preview(
 ):
     """Tokens and completion mask for a few rows of the selected dataset, or for ``text``, as
     training would produce them. Loads the tokenizer only, in a GPU-free subprocess."""
-    from core.training.account_jobs import visible_cached_path
     from core.training.token_preview import (
         TokenPreviewError,
         run_token_preview,
@@ -2164,8 +2182,6 @@ async def token_preview(
     # path would skip the account checks above.
     # Same repo the trainer reads: MLX loads the picked name as given (see _metadata_lookup_name).
     source = model_name
-    # Before any filesystem read of the client's path, as /start's validate_job_paths.
-    visible_cached_path(request.model_local_path, "model")
     # A GGUF repo or folder has no tokenizer files: read the tokenizer from the GGUF training loads.
     gguf_file = await asyncio.to_thread(_token_preview_gguf, request, model_name, hf_token)
     if gguf_file is None and not should_use_mlx_training_backend():
@@ -2197,7 +2213,7 @@ async def token_preview(
             "num_samples": request.num_samples,
             "seed": request.seed,
         }
-        key = (current_account_id(), model_name, source, gguf_file, hf_token)
+        key = (current_account_id(), model_name, source, _file_identity(gguf_file), hf_token)
         # The tokenizer is loaded only when a worker starts, and which files that load resolves is not
         # known up front, so every load is recorded; a warm worker fetches nothing.
         return run_token_preview(

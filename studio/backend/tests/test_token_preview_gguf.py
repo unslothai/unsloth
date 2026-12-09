@@ -95,7 +95,7 @@ def test_a_gguf_folder_previews_the_gguf_it_would_train(tmp_path, captured):
     # The sidecar is installed by the server before the worker starts, not inside the worker.
     assert captured[0] == ("sidecar", str(path), None)
     assert config["gguf_file"] == str(path)
-    assert str(path) in key
+    assert key[3][0] == str(path)
     # A file on this device: nothing is fetched from the Hub.
     assert record_load is None
 
@@ -339,3 +339,67 @@ def test_a_known_cached_repo_previews_the_snapshot_start_trains(tmp_path, captur
         )
     )
     assert captured[-1][1]["gguf_file"] == str(older)
+
+
+def test_a_selected_revision_without_a_gguf_is_refused(tmp_path, captured, monkeypatch):
+    from hub.utils import hf_cache_state
+
+    cache = tmp_path / "hub"
+    repo = cache / "models--org--s-GGUF"
+    picked = repo / "snapshots" / ("a" * 40)
+    picked.mkdir(parents = True)
+    (picked / "config.json").write_text("{}")
+    _tiny_gguf(repo / "snapshots" / ("b" * 40), name = "s-Q4_K_M.gguf")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("b" * 40)
+    from utils.models import model_config
+
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *args, **kwargs: [cache])
+    # The Hub-cache fallback that would otherwise find the other revision's GGUF.
+    other = repo / "snapshots" / ("b" * 40)
+    monkeypatch.setattr(
+        model_config, "_iter_hf_cache_snapshots", lambda *args, **kwargs: iter([other])
+    )
+    monkeypatch.setattr(model_config, "_detect_gguf_from_hf_cache", lambda repo_id: "s-Q4_K_M.gguf")
+    with pytest.raises(HTTPException) as excinfo:
+        _call_route(
+            TokenPreviewRequest(
+                model_name = "org/s-GGUF",
+                model_format = "gguf",
+                model_local_path = str(picked),
+                text = "hi",
+            )
+        )
+    assert excinfo.value.status_code == 422
+    assert captured == []
+
+
+def test_a_replaced_gguf_gets_a_fresh_worker(tmp_path, captured):
+    path, _ = _tiny_gguf(tmp_path / "model")
+    request = TokenPreviewRequest(
+        model_name = str(tmp_path / "model"), model_format = "gguf", text = "hi"
+    )
+    _call_route(request)
+    first = captured[-1][0]
+    path.unlink()
+    _tiny_gguf(tmp_path / "model", name = path.name)
+    _call_route(request)
+    assert captured[-1][0] != first
+
+
+def test_the_cache_hint_is_checked_off_the_event_loop(tmp_path, captured, monkeypatch):
+    import threading
+
+    from core.training import account_jobs
+
+    threads = []
+    monkeypatch.setattr(
+        account_jobs,
+        "visible_cached_path",
+        lambda value, repo_type = "model": threads.append(threading.current_thread()) or value,
+    )
+    _tiny_gguf(tmp_path / "model")
+    _call_route(
+        TokenPreviewRequest(model_name = str(tmp_path / "model"), model_format = "gguf", text = "hi")
+    )
+    assert threads and threading.main_thread() not in threads
