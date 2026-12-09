@@ -16,7 +16,8 @@ from .engine_specs import Command, Launch, ServerEngine, register
 
 _LISTENER_FILE = "listener.json"
 # `strata launch --no-tui` prints its own downloads as "Downloading the model files: 12.3 of 66.4 GB".
-_DOWNLOADED_GB = re.compile(r"\b(\d+(?:\.\d+)?) of (\d+(?:\.\d+)?) GB\b")
+# Its SHA-256 checks print the same figures after "Checking ...": those are not downloads.
+_DOWNLOADED_GB = re.compile(r"^\s*Downloading\b.*?\b(\d+(?:\.\d+)?) of (\d+(?:\.\d+)?) GB\b")
 
 _RELEASES = "https://github.com/Niko1221/Strata/releases/download"
 # Release assets are mutable: pin the installers of `Strata.version`; each checks the rest itself.

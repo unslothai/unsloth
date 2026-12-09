@@ -542,6 +542,13 @@ def test_strata_reads_its_own_download_figures():
     )
     assert strata.progress("    Loading the model… 15 s") == "loading_weights"
     assert strata.download("model size = 20.10 GiB of 24.0 GiB") is None
+    # The SHA-256 check of files already on disk prints figures too, and downloads nothing.
+    checking = (
+        "    Checking that the model files are complete (a few minutes for a big model; "
+        "nothing is downloaded): 3.1 of 29.6 GB"
+    )
+    assert strata.download(checking) is None
+    assert strata.progress(checking) is None
 
 
 def test_a_managed_engine_reports_the_download_the_engine_runs_itself():
