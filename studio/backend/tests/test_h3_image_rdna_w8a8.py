@@ -982,3 +982,16 @@ def test_an_auto_fallback_whose_fit_pick_is_int8(monkeypatch, release, tmp_path,
         assert torchao_loads == []
         assert report["transformer_quant"] == "bf16"
         assert report["transformer_quant_reason"] == "torchao unavailable: bf16"
+
+
+@pytest.mark.parametrize("stubbed", [False, True], ids = ["linux", "windows_stub"])
+@pytest.mark.parametrize("budget", [24.0, 32.0])
+def test_a_small_budget_plans_no_hosted_int8_under_the_stub(monkeypatch, stubbed, budget):
+    """Under the stub a streamed int8 DiT falls back to the bf16 shards, so the plan must not fetch the hosted file;
+    with torchao the fit pick reads that file anyway."""
+    _fake_rocm(monkeypatch)
+    _stub_torchao(monkeypatch, stubbed)
+    monkeypatch.setattr(h3i, "_planning_budgets", lambda dev, reclaimable = 0.0: (budget, budget))
+    assert h3i.planned_dit_scheme(None, "cuda") == (None if stubbed else "int8")
+    monkeypatch.setattr(h3i, "_planning_budgets", lambda dev, reclaimable = 0.0: (120.0, 120.0))
+    assert h3i.planned_dit_scheme(None, "cuda") == "int8"

@@ -4359,10 +4359,13 @@ def resolve_dit_scheme(
         # an RDNA card reads the hosted INT8-ConvRot DiT without torchao (diffusion_minimax_h3_image_rdna)
         if req == "int8" and _rdna_reason(dev, probe = False) is not None:
             return "int8", "int8 requested"
+        # resident only: a streamed int8 DiT drops the route and the load falls back to bf16 shards
         if req not in QUANT_SCHEMES and hosted_int8:
             from .diffusion_minimax_h3_image_rdna import rdna_h3_image_auto_reason
             rdna_auto = rdna_h3_image_auto_reason(dev, probe = rdna_probe)
-            if rdna_auto is not None:
+            if rdna_auto is not None and _int8_dit_stays_resident(
+                vram_gb, width, height, host_gb, te_gb, inflight
+            ):
                 return "int8", rdna_auto
         return None, "torchao unavailable: bf16"
     if req == "fp8":
@@ -4404,6 +4407,32 @@ def resolve_dit_scheme(
         return None, f"auto: no int8 or fp8 rung on compute capability {cap[0]}.{cap[1]}, bf16"
     label = "int8 ConvRot" if order[0] == "int8" else order[0]
     return order[0], f"auto: {label} (auto order int8, fp8, bf16)"
+
+
+def _int8_dit_stays_resident(
+    vram_gb: Optional[float],
+    width: int,
+    height: int,
+    host_gb: Optional[float],
+    te_gb: Optional[float],
+    inflight: int,
+) -> bool:
+    """Whether the int8 DiT gets a resident placement; an unknown budget or encoder size reads as yes."""
+    if vram_gb is None or te_gb is None:
+        return True
+    try:
+        placement = plan_placement(
+            vram_gb = vram_gb,
+            host_gb = host_gb,
+            dit_gb = dit_gb_for("int8", adaln_table_enabled()),
+            te_gb = te_gb,
+            width = width,
+            height = height,
+            inflight = inflight,
+        ).placement
+    except RuntimeError:
+        return False
+    return placement in (PLACE_RESIDENT, PLACE_DIT_RESIDENT)
 
 
 def _rdna_auto_reason_text() -> str:
