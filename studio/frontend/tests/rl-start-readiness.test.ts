@@ -84,8 +84,10 @@ test("the GRPO preflight stops when the reward library can't be read", () => {
   const src = readSrc("features/training/lib/start-fresh-training-run.ts");
   assert.doesNotMatch(src, /listRewards\(\)\.catch\(/);
   assert.match(src, /attempt\.cancel\(translate\("rl\.rewards\.loadError"/);
-  // A selected reward that is gone, shadowed, invalid or Python also stops it.
-  assert.match(src, /!r\.shadowed && r\.valid && r\.kind === "rule"/);
+  // A selected reward that is gone, shadowed or invalid also stops it.
+  // A valid Python reward is usable too; only the compare_to check is rules-only.
+  assert.match(src, /selected\.has\(r\.name\) && !r\.shadowed && r\.valid,\n/);
+  assert.match(src, /\.filter\(\(r\) => r\.kind === "rule"\)\s*\.map\(\(r\) => r\.rule\?\.compare_to\)/);
   assert.match(src, /translate\("rl\.rewards\.unavailable"/);
 });
 
