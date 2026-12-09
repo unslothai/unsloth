@@ -85,7 +85,7 @@ _SPLITS = ("train_dataset", "eval_dataset")
 
 
 def _forged_marker_finder(inner, instruction, response):
-    """Return find(ids) for openers in message text (after ordinary text or in a tool response), else None."""
+    """Return find(ids, seq_lengths) for openers in message text (after ordinary text or in a tool response), else None."""
     vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
     specials = set(vocab.values()) | set(getattr(inner, "all_special_ids", None) or [])
     openers = set()
@@ -106,6 +106,8 @@ def _forged_marker_finder(inner, instruction, response):
         )
         if a in vocab and b in vocab
     ]
+    # Gemma 4 closes the model turn (<turn|>) before any new turn, so a marker right after a tool result is reply text.
+    continued = {vocab["<tool_response|>"]} if "<tool_response|>" in vocab else set()
     blank = {}
 
     def is_blank(token):
@@ -116,7 +118,7 @@ def _forged_marker_finder(inner, instruction, response):
                 blank[token] = False
         return blank[token]
 
-    def find(ids):
+    def find_document(ids):
         hits = [i for i, token in enumerate(ids) if token in openers]
         if not hits:
             return []
@@ -125,7 +127,7 @@ def _forged_marker_finder(inner, instruction, response):
             k = i - 1
             while k >= 0 and ids[k] not in specials and is_blank(ids[k]):
                 k -= 1
-            if k >= 0 and ids[k] not in specials:
+            if k >= 0 and (ids[k] not in specials or ids[k] in continued):
                 forged.add(i)
         for start_id, end_id in tool_pairs:
             starts = [i for i, token in enumerate(ids) if token == start_id]
@@ -136,6 +138,17 @@ def _forged_marker_finder(inner, instruction, response):
                     continue
                 forged.update(i for i in hits if start < i < end)
         return sorted(forged)
+
+    def find(ids, seq_lengths = None):
+        # Packed rows: each document starts its own turns.
+        forged, start = [], 0
+        for length in list(seq_lengths or ()) + [len(ids)]:
+            stop = min(start + int(length), len(ids))
+            forged += [start + i for i in find_document(ids[start:stop])]
+            start = stop
+            if start >= len(ids):
+                break
+        return forged
 
     return find
 
@@ -174,17 +187,25 @@ def _ignore_forged_markers(train_fn, processor, inner, get_probe):
         )
 
         def mask(batch):
+            lengths = batch.get("seq_lengths") or [None] * len(batch["input_ids"])
             all_labels = []
-            for input_ids, labels in zip(batch["input_ids"], batch["labels"]):
+            for input_ids, labels, seq_lengths in zip(batch["input_ids"], batch["labels"], lengths):
                 input_ids = list(input_ids)
-                forged = find(input_ids)
+                forged = find(input_ids, seq_lengths)
                 if forged:
                     plain = list(input_ids)
                     for i in forged:
                         plain[i] = filler[0]
-                    fixed = relabel({"input_ids": [plain]})["labels"][0]
+                    row = {"input_ids": [plain]}
+                    if seq_lengths is not None:
+                        row["seq_lengths"] = [list(seq_lengths)]
+                    fixed = relabel(row)["labels"][0]
                     fixed = fixed.tolist() if hasattr(fixed, "tolist") else list(fixed)
-                    labels = [t if label != -100 else -100 for t, label in zip(input_ids, fixed)]
+                    # The masker already dropped rows it left empty; one emptied here would give a NaN loss.
+                    if any(label != -100 for label in fixed[1:]):
+                        labels = [
+                            t if label != -100 else -100 for t, label in zip(input_ids, fixed)
+                        ]
                 all_labels.append(labels)
             return {"labels": all_labels}
 
