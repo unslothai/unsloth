@@ -1,27 +1,6 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
-# Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published
-# by the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-#
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
-
-"""GRPO / RLOO generation buffer position on resume from a checkpoint.
-
-TRL 1.19's _prepare_inputs restarts self._step at 0 after a resume while the Trainer skips the
-batches already trained on, so with num_iterations > 1 (or steps_per_generation not dividing
-gradient_accumulation_steps) generation blocks fall out of step with their batches. The replacer
-restarts self._step where the uninterrupted run would be. CPU only: the buffer logic runs from
-TRL source text against a simulated Trainer loop.
-"""
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+"""GRPO / RLOO generation buffer position on resume: TRL 1.19's _prepare_inputs against a simulated Trainer loop (CPU)."""
 
 import ast
 import inspect
@@ -104,12 +83,7 @@ def _simulate(
     resume_at = None,
     ignore_data_skip = False,
 ):
-    """(generation block, buffer slot) each micro step trains on, global step order.
-
-    The dataloader mirrors TRL's RepeatSampler: one generation batch repeated spg * ni times.
-    On resume a fresh trainer starts with self._step = 0 and no buffer, and the Trainer skips
-    resume_at * ga micro batches unless ignore_data_skip.
-    """
+    """(global step, block, slot) per micro step; batches repeat spg * ni times like RepeatSampler."""
     gens = []
 
     def make_trainer():
@@ -184,7 +158,6 @@ def test_replacer_inserts_reset_once():
     patched = REPLACER("_prepare_inputs", TRL_119_PREPARE_INPUTS)
     assert patched.count(TRL_FIXED_MARKER) == 1
     assert "if self._buffered_inputs is None and not self.args.ignore_data_skip:" in patched
-    # Before the generate test, so the regenerated block is indexed at the restored step.
     assert patched.index(TRL_FIXED_MARKER) < patched.index("if self._step % generate_every == 0")
     ast.parse(textwrap.dedent(patched))
 

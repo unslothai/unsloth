@@ -3224,10 +3224,7 @@ _RESUME_GENERATION_STEP_ANCHOR = re.compile(
 
 
 def grpo_trainer__prepare_inputs_resume_step(function_name, function):
-    """On resume the generation buffer is empty and self._step restarts at 0, while the Trainer skips
-    the batches already trained on. With num_iterations > 1, or steps_per_generation not dividing
-    gradient_accumulation_steps, generation blocks then fall out of step with their batches. Restart
-    self._step where the uninterrupted run would be. No-op on a TRL that already does this."""
+    """Resume restarts self._step at 0 while the Trainer skips trained batches: realign it (newer TRL does this)."""
     if function_name != "_prepare_inputs":
         return function
     if "self._buffered_inputs is None" not in function:
