@@ -14565,7 +14565,12 @@ def _promote_disk_layers_for_trainer(trainer):
     ):
         return 0
     _, rows, seq_len, optim = _trainer_batch(trainer)
-    reserve, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
+    # Never less than get_peft_model's batch-2 / max_seq_length pricing: a shorter trainer length must not
+    # hand the card more than that plan allowed.
+    reserve = max(
+        _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)[0],
+        _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0],
+    )
     free = {
         device: usable_cuda_bytes(device) for device in _layer_devices(find_decoder_layers(model))
     }

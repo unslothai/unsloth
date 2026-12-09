@@ -335,6 +335,11 @@ def test_spare_vram_follows_the_trainer_batch(monkeypatch):
     # 1 GiB per row: three rows leave 1 GiB less than the batch-2 plan priced.
     assert _reserve(ns, model, 3) == _reserve(ns, model, 2) + GiB
     assert state.promoted == [{"cuda:0": 10 * GiB - _reserve(ns, model, 3) - 2 * GiB}]
+    # One row never gets more than the batch-2 pricing.
+    ns2, state2, model2 = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    ns2["estimate_training_reserve_bytes"] = ns["estimate_training_reserve_bytes"]
+    ns2["_promote_disk_layers_for_trainer"](_trainer(model2, batch_size = 1))
+    assert state2.promoted == [{"cuda:0": 10 * GiB - _reserve(ns2, model2, 2) - 2 * GiB}]
 
 
 def test_spare_vram_kill_switch_no_room_and_generating_trainers(monkeypatch):
