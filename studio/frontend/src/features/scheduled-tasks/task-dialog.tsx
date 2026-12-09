@@ -62,6 +62,7 @@ import {
   defaultScheduleForm,
   formatDay,
   formFromSchedule,
+  formUsesStart,
   formUsesZone,
   intervalUnitName,
   localDateKey,
@@ -801,7 +802,7 @@ export function TaskDialog({
               <WeekdayToggles selected={form.days} onToggle={(day) => toggleDay("days", day)} disabled={busy} />
             </Row>
           )}
-          {form.repeat === "custom" && (
+          {formUsesStart(form) && (
             <Row id={`${ids}-start`} label={t("scheduledTasks.form.starts")} hint={t("scheduledTasks.form.startsHint")}>
               <DateField
                 id={`${ids}-start`}

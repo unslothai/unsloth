@@ -101,6 +101,11 @@ export function zoneDateKey(now: Date, timeZone?: string, days = 0): string {
   return new Date(start + days * 86_400_000).toISOString().slice(0, 10);
 }
 
+/** A start day only applies to a custom repeat of every 2 or more. */
+export function formUsesStart(form: ScheduleForm): boolean {
+  return form.repeat === "custom" && form.every > 1;
+}
+
 /** Elapsed hourly runs ignore the zone, except to check an end date against it. */
 export function formUsesZone(form: ScheduleForm): boolean {
   return form.repeat !== "hourly" || form.windowed || form.until !== "";
@@ -223,7 +228,7 @@ function scheduleBody(form: ScheduleForm): TaskSchedule {
     case "monthly":
       return { kind: "monthly", time: form.time, day: form.dayOfMonth };
     case "custom": {
-      const interval = form.every === 1 ? {} : { every: form.every, start: form.start };
+      const interval = formUsesStart(form) ? { every: form.every, start: form.start } : {};
       return { ...scheduleBody({ ...form, repeat: UNIT_REPEAT[form.unit] }), ...interval };
     }
   }
@@ -232,7 +237,7 @@ function scheduleBody(form: ScheduleForm): TaskSchedule {
 export function scheduleFormComplete(form: ScheduleForm): boolean {
   if (form.repeat !== "once" && form.until !== "") {
     if (!isLocalDay(form.until)) return false;
-    if (form.repeat === "custom" && form.every > 1 && form.until < form.start) return false;
+    if (formUsesStart(form) && form.until < form.start) return false;
   }
   if (form.repeat === "hourly") {
     return (
