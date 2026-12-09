@@ -137,7 +137,7 @@ function loadInt(key: string): number | undefined {
   return raw?.trim() ? Number(raw) : undefined;
 }
 
-function sanitizeInferenceParams(
+export function sanitizeInferenceParams(
   value: unknown,
 ): PersistedInferenceParams | undefined {
   if (!isRecord(value)) return undefined;
@@ -188,7 +188,7 @@ function sanitizeInferenceParamsByModel(
   return hasKeys(byModel) ? byModel : undefined;
 }
 
-function toFullPreset(preset: PersistedChatPreset): Preset {
+export function toFullPreset(preset: PersistedChatPreset): Preset {
   const loadConfig = normalizePresetLoadConfig(preset.loadConfig);
   return {
     name: preset.name,
