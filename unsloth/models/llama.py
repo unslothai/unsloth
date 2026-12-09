@@ -4006,7 +4006,8 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
     # FSDP shards the packed GGUF bases, which their full int8 codes (fused kernels or forward) would outlive: free
     # them, also on models with no fused layer (FastModel under UNSLOTH_GGUF_LORA_INT8=1). A no-op when unprepared.
     try:
-        from .gguf_packed import drop_gguf_int8_codes
+        from .gguf_packed import drop_gguf_int8_codes, mark_gguf_int8_fsdp
+        mark_gguf_int8_fsdp(model)
         drop_gguf_int8_codes(model)
     except torch.cuda.OutOfMemoryError:
         raise

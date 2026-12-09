@@ -1535,7 +1535,8 @@ def prepare_gguf_int8(model):
     bases = []
     returned = []
     marked = False
-    fused = _gguf_int8_fused_bases(model) if auto else None
+    fsdp = any(root.__dict__.get(_GGUF_INT8_FSDP) for root in _gguf_int8_roots(model))
+    fused = _gguf_int8_fused_bases(model) if auto or fsdp else None
     unforced = []
     for module in model.modules():
         base = module._modules.get("base_layer")
@@ -1564,7 +1565,8 @@ def prepare_gguf_int8(model):
         # Block-swapped weights leave the GPU between uses; the codes would stay.
         ok = id(base) not in swapped and _gguf_int8_refusal(base) is None
         if ok and fused is not None and id(base) not in fused:
-            # Auto: only under the fused LoRA kernels; UNSLOTH_GGUF_LORA_INT8=1 runs the others through forward.
+            # Auto (or FSDP): only under the fused LoRA kernels; UNSLOTH_GGUF_LORA_INT8=1 runs the others through
+            # forward.
             ok = False
             base.__dict__["_unsloth_gguf_int8_auto_refused"] = True
         base.__dict__["_unsloth_gguf_int8_ok"] = ok
@@ -1665,9 +1667,19 @@ def prepare_gguf_int8(model):
     return len(bases)
 
 
+# Set on a model FSDP wraps: from then on only bases under the fused LoRA kernels run int8, also under =1.
+_GGUF_INT8_FSDP = "_unsloth_gguf_int8_fsdp"
+
+
+def mark_gguf_int8_fsdp(model):
+    for root in _gguf_int8_roots(model):
+        root.__dict__[_GGUF_INT8_FSDP] = True
+
+
 def drop_gguf_int8_outside_fused(model):
     """FSDP shards the packed bases; only the fused LoRA kernels gather them before use, so other bases (int8
-    through forward) would keep full codes on every rank: free those."""
+    through forward) would keep full codes on every rank: free those, now and in later prepares."""
+    mark_gguf_int8_fsdp(model)
     fused = _gguf_int8_fused_bases(model)
     if not fused:
         drop_gguf_int8_codes(model)
@@ -1712,7 +1724,7 @@ class _GGUFInt8LinearFunction(torch.autograd.Function):
         i8 = _int8_kernels()
         if not _compiling() and (_int8_kernels_utils()._shim_rows_declined(dy) or _no_storage(dy)):
             # A batched grad (is_grads_batched: functorch hides its level here) has no storage for raw pointers.
-            return dy @ i8.dequantize_weight(wq, ws, dy.dtype), None, None
+            return dy @ i8.dequantize_weight(wq, ws, dy.dtype, torch_only = True), None, None
         return i8.int8_lora_dgrad(dy, wq, ws, None, None), None, None
 
 

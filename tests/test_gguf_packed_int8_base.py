@@ -61,8 +61,14 @@ class _Fake:
         y = dy @ wq
         return y if delta is None else y + delta
 
-    def dequantize_weight(self, wq, ws, dtype):
-        self.calls.append("dequantize")
+    def dequantize_weight(
+        self,
+        wq,
+        ws,
+        dtype,
+        torch_only = False,
+    ):
+        self.calls.append("dequantize_torch" if torch_only else "dequantize")
         return wq.to(dtype)
 
 
@@ -570,6 +576,24 @@ def test_switch_to_auto_after_a_restore_oom_can_be_forced_again(monkeypatch, fak
     assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is True
 
 
+@pytest.mark.parametrize("path", ["fsdp1", "fsdp2"])
+def test_fsdp_stays_off_for_bases_outside_the_fused_kernels(monkeypatch, fake, path):
+    # The next for_training (after a rollout too) must not rebuild full codes on every rank.
+    from unsloth.models import llama
+
+    bases = [_packed_linear(prepared = False)]
+    model = nn.ModuleList([_Lora(b) for b in bases])
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (1 << 40, 1 << 40))
+    assert gp.prepare_gguf_int8(model) == 1
+    monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: set())
+    if path == "fsdp1":
+        llama._decline_fused_lora_for_fsdp(model, reason = "test")
+    else:
+        gp.drop_gguf_int8_outside_fused(model)
+    assert gp.prepare_gguf_int8(model) == 0
+    assert "_unsloth_gguf_int8_codes" not in bases[0].__dict__
+
+
 def test_fsdp_keeps_codes_only_under_the_fused_kernels(monkeypatch, fake):
     bases = [_packed_linear(), _packed_linear()]
     for b in bases:
@@ -590,7 +614,7 @@ def test_batched_input_gradients_skip_the_raw_pointer_kernels(fake):
     G = torch.randn(3, 8, 256)
     (dX,) = torch.autograd.grad(y, X, G, is_grads_batched = True)
     torch.testing.assert_close(dX, G @ w)
-    assert "dgrad" not in fake.calls
+    assert "dgrad" not in fake.calls and "dequantize_torch" in fake.calls
 
 
 def test_forward_runs_int8_with_an_int8_input_gradient(fake):

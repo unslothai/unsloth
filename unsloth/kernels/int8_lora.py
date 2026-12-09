@@ -1017,10 +1017,21 @@ def quantize_weight(weight: torch.Tensor, rows_per_chunk: int = 4096):
     return q, s
 
 
-def dequantize_weight(wq: torch.Tensor, ws: torch.Tensor, dtype):
-    """The weight the int8 GEMMs use: (wq * ws) @ H.T, in `dtype`."""
+def dequantize_weight(
+    wq: torch.Tensor,
+    ws: torch.Tensor,
+    dtype,
+    torch_only: bool = False,
+):
+    """The weight the int8 GEMMs use: (wq * ws) @ H.T, in `dtype`. torch_only: no raw launch (fake / traced
+    callers)."""
     N, K = wq.shape
-    if dtype in (torch.float16, torch.bfloat16) and triton is not None and _arch(wq.device).cublas:
+    if (
+        not torch_only
+        and dtype in (torch.float16, torch.bfloat16)
+        and triton is not None
+        and _arch(wq.device).cublas
+    ):
         wr = torch.empty((N, K), device = wq.device, dtype = dtype)
         block = 2048
         with _device_ctx(wq):
