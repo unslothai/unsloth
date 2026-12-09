@@ -347,6 +347,9 @@ jobs:
         # masking, marker checks, token preview, training pricing) skipped there. The step above installed it.
         if: matrix.scope == 'full' && matrix.shard == 'a-f'
         working-directory: studio/backend
+        env:
+          # unsloth is not installed; the drafter capability probe imports it in a child process.
+          PYTHONPATH: ${{ github.workspace }}
         run: |
           python -m pytest -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
             tests/test_completion_masking.py \
