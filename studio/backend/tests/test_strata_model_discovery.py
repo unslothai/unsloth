@@ -711,3 +711,22 @@ def test_mixed_repo_preserves_strata_plan_when_gguf_shares_selector(monkeypatch)
     assert sorted(plans.keys()) == ["model-q4_k_m.strata", "q4_k_m"]
     assert plans["model-q4_k_m.strata"].main_filenames == frozenset({"Model-Q4_K_M.strata"})
     assert plans["q4_k_m"].main_filenames == frozenset({"Model-Q4_K_M.gguf"})
+
+
+def test_lmstudio_and_omlx_scan_discovers_loose_and_publisher_strata_packs(tmp_path):
+    # Top-level loose .strata pack + PLE companion
+    loose = tmp_path / "Qwen4-35B-A3B-Compact.strata"
+    loose.write_bytes(b"STRATA" * 16)
+    (tmp_path / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"GGUF" * 8)
+
+    # Publisher-level loose .strata pack + MTP sidecar (no config.json)
+    pub = tmp_path / "strata-engine"
+    pub.mkdir()
+    pub_pack = pub / "Qwen4-35B-A3B-Balanced.strata"
+    pub_pack.write_bytes(b"STRATA" * 16)
+    (pub / "Qwen4-35B-A3B-MTP.strata").write_bytes(b"MTP" * 8)
+    (pub / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"GGUF" * 8)
+
+    rows = local_inventory._scan_lmstudio_dir(tmp_path)
+    discovered = {Path(r.path) for r in rows}
+    assert discovered == {loose, pub_pack}

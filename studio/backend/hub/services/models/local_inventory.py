@@ -944,7 +944,7 @@ def _scan_lmstudio_dir(
         try:
             if not child.is_dir():
                 if (
-                    _is_main_gguf_filename(child.name)
+                    (_is_main_gguf_filename(child.name) or _is_main_strata_filename(child.name))
                     and child.is_file()
                     and not is_appledouble_metadata(child)
                     and not _is_image_lora_file(child)
@@ -999,7 +999,10 @@ def _scan_lmstudio_dir(
                         )
                         found.extend(_apply_payload_partial(model_dir, rows))
                     elif (
-                        _is_main_gguf_filename(model_dir.name)
+                        (
+                            _is_main_gguf_filename(model_dir.name)
+                            or _is_main_strata_filename(model_dir.name)
+                        )
                         and model_dir.is_file()
                         and not is_appledouble_metadata(model_dir)
                         and not _is_image_lora_file(model_dir)
