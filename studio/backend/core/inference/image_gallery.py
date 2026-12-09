@@ -226,12 +226,15 @@ def save_many(items: Iterable[tuple[Any, dict[str, Any]]]) -> Iterator[dict[str,
             pending[id(image)] = (image, recipe, pool.submit(_png_bytes, image, recipe, threads))
         futures = [entry[2] for entry in pending.values()]
         _ahead.pending = pending
+        # The gallery sorts by mtime and back-to-back writes can tie (Windows ~15.6 ms tick): keep each strictly newer.
+        _ahead.floor_ns = None
         try:
             for image, meta in items:
                 yield save(image, meta)
         finally:
             if getattr(_ahead, "pending", None) is pending:
                 _ahead.pending = None
+                _ahead.floor_ns = None
             for future in futures:
                 future.cancel()
 
@@ -250,7 +253,8 @@ def _publish(image_id: str, meta: dict[str, Any], data: bytes) -> dict[str, Any]
         except OSError:
             pass
         raise
-    gallery_flags.stamp_newest(final_path)
+    if getattr(_ahead, "pending", None) is not None:
+        _keep_after_previous(final_path)
     written = getattr(_written, "bytes", None)
     if written is not None:
         written[image_id] = data
@@ -298,6 +302,20 @@ def encode_lossy(image: Any, output_format: str, quality: int) -> bytes:
     extra = {"method": 0} if pil_format == "WEBP" else {}
     image.save(buf, format = pil_format, quality = int(quality), **extra)
     return buf.getvalue()
+
+
+def _keep_after_previous(path: Path) -> None:
+    """In a ``save_many`` batch, move ``path``'s mtime 1 us past the previous image's when it is not already later."""
+    try:
+        stat = path.stat()
+        mtime_ns = stat.st_mtime_ns
+        floor = getattr(_ahead, "floor_ns", None)
+        if floor is not None and mtime_ns <= floor:
+            mtime_ns = floor + 1000
+            os.utime(path, ns = (stat.st_atime_ns, mtime_ns))
+        _ahead.floor_ns = mtime_ns
+    except OSError:
+        pass
 
 
 def _record(
