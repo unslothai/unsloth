@@ -16,6 +16,8 @@ import pytest
 import torch
 from torch.utils.checkpoint import checkpoint
 
+from real_accelerator import has_real_cuda
+
 pytest.importorskip("torchao")
 try:
     from torchao.prototype.mx_formats import NVFP4DynamicActivationNVFP4WeightConfig
@@ -239,7 +241,7 @@ class _swap_future:
         torch.__future__.set_swap_module_params_on_conversion(self.old)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA graph capture needs a GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA graph capture needs a GPU")
 @torch.no_grad()
 def test_not_cached_during_cuda_graph_capture():
     p = torch.nn.Parameter(torch.randn(E, 16, 32, device = "cuda"))
@@ -363,7 +365,7 @@ def test_not_cached_after_a_nested_step_returns():
     assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA graph replay needs a GPU")
+@pytest.mark.skipif(not has_real_cuda(), reason = "CUDA graph replay needs a GPU")
 @pytest.mark.skipif(
     not hasattr(torch.cuda.graphs, "register_graph_replay_start_hook"),
     reason = "torch without CUDA graph replay hooks",
