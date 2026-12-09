@@ -69,7 +69,8 @@ import {
   defaultScheduleForm,
   formFromSchedule,
   intervalUnitName,
-  localDateKey,
+  rezoneForm,
+  zoneDateKey,
   sameSchedule,
   scheduleFormComplete,
   scheduleFromForm,
@@ -714,7 +715,7 @@ export function TaskDialog({
               <DateField
                 id={`${ids}-date`}
                 value={form.date}
-                min={localDateKey(now)}
+                min={zoneDateKey(now, timezone)}
                 onChange={(event) => patchForm({ date: event.target.value })}
                 disabled={busy}
               />
@@ -878,7 +879,13 @@ export function TaskDialog({
               )}
               {(form.repeat !== "hourly" || hourWindow) && (
                 <Row label={t("scheduledTasks.form.timeZone")}>
-                  <ZonePicker value={timezone} onChange={setTimezone} disabled={busy} now={now.getTime()} className={BARE_SELECT} />
+                  <ZonePicker
+                    value={timezone}
+                    onChange={(zone) => {
+                      setForm((current) => rezoneForm(current, now, timezone, zone));
+                      setTimezone(zone);
+                    }}
+                    disabled={busy} now={now.getTime()} className={BARE_SELECT} />
                 </Row>
               )}
               {form.repeat !== "once" && (
@@ -888,7 +895,7 @@ export function TaskDialog({
                       <DateField
                         aria-label={t("scheduledTasks.form.endsOn")}
                         value={form.until}
-                        min={localDateKey(now)}
+                        min={zoneDateKey(now, timezone)}
                         onChange={(event) => patchForm({ until: event.target.value })}
                         disabled={busy}
                         className="mr-0"
@@ -896,7 +903,7 @@ export function TaskDialog({
                     )}
                     <Select
                       value={form.until === "" ? "never" : "on"}
-                      onValueChange={(value) => patchForm({ until: value === "never" ? "" : localDateKey(inAMonth) })}
+                      onValueChange={(value) => patchForm({ until: value === "never" ? "" : zoneDateKey(inAMonth, timezone) })}
                       disabled={busy}
                     >
                       <SelectTrigger id={`${ids}-ends`} className={BARE_SELECT}>

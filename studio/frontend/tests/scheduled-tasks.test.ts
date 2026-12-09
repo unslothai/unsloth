@@ -35,6 +35,7 @@ import {
   type TaskSchedule,
   ISO_WEEKDAYS,
   defaultScheduleForm,
+  rezoneForm,
   formFromSchedule,
   clockFace,
   formatRunDay,
@@ -260,6 +261,13 @@ test("a new task runs every day at 09:00, and a one-time one starts tomorrow", (
   const instant = new Date(Date.UTC(2026, 9, 14, 23, 30));
   assert.equal(defaultScheduleForm(instant, "Asia/Tokyo").start, "2026-10-15");
   assert.equal(defaultScheduleForm(instant, "Not/AZone").start, defaultScheduleForm(instant).start);
+  const evening = new Date("2026-10-14T05:30:00Z");
+  assert.equal(defaultScheduleForm(evening, "Asia/Tokyo").date, "2026-10-15");
+  const pacific = defaultScheduleForm(evening, "America/Los_Angeles");
+  assert.equal(pacific.date, "2026-10-14");
+  assert.deepEqual(rezoneForm(pacific, evening, "America/Los_Angeles", "Asia/Tokyo"), { ...pacific, date: "2026-10-15", start: "2026-10-14" });
+  const picked = { ...pacific, date: "2026-10-20" };
+  assert.equal(rezoneForm(picked, evening, "America/Los_Angeles", "Asia/Tokyo").date, "2026-10-20");
 });
 
 test("the form round-trips every kind of schedule", () => {
