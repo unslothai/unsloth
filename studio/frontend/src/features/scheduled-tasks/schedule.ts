@@ -79,10 +79,6 @@ export function localDateKey(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-function isoWeekday(date: Date): number {
-  return ((date.getDay() + 6) % 7) + 1;
-}
-
 function isWorkdays(days: readonly number[]): boolean {
   return days.length === WORKDAYS.length && WORKDAYS.every((day) => days.includes(day));
 }
@@ -102,20 +98,26 @@ export function zoneDateKey(now: Date, timeZone?: string, days = 0): string {
 
 /** Moves the date defaults the user has not touched onto the new zone's calendar. */
 export function rezoneForm(form: ScheduleForm, now: Date, from: string, to: string): ScheduleForm {
-  const date = form.date === zoneDateKey(now, from, 1) ? zoneDateKey(now, to, 1) : form.date;
-  const start = form.start === zoneDateKey(now, from) ? zoneDateKey(now, to) : form.start;
-  return date === form.date && start === form.start ? form : { ...form, date, start };
+  const before = defaultScheduleForm(now, from);
+  const after = defaultScheduleForm(now, to);
+  const moved = { ...form };
+  if (form.date === before.date) moved.date = after.date;
+  if (form.start === before.start) moved.start = after.start;
+  if (form.dayOfMonth === before.dayOfMonth) moved.dayOfMonth = after.dayOfMonth;
+  if (form.days.join() === before.days.join()) moved.days = after.days;
+  return moved;
 }
 
 /** A new task: daily 09:00, other kinds pre-filled from today; a one-time task starts tomorrow. */
 export function defaultScheduleForm(now: Date, timeZone?: string): ScheduleForm {
+  const today = new Date(`${zoneDateKey(now, timeZone)}T00:00:00Z`);
   return {
     repeat: "daily",
     hours: 1,
     time: "09:00",
     date: zoneDateKey(now, timeZone, 1),
-    days: [isoWeekday(now)],
-    dayOfMonth: now.getDate(),
+    days: [today.getUTCDay() || 7],
+    dayOfMonth: today.getUTCDate(),
     every: 2,
     unit: "weeks",
     start: zoneDateKey(now, timeZone),

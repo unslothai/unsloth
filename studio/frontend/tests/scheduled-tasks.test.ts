@@ -265,9 +265,17 @@ test("a new task runs every day at 09:00, and a one-time one starts tomorrow", (
   assert.equal(defaultScheduleForm(evening, "Asia/Tokyo").date, "2026-10-15");
   const pacific = defaultScheduleForm(evening, "America/Los_Angeles");
   assert.equal(pacific.date, "2026-10-14");
-  assert.deepEqual(rezoneForm(pacific, evening, "America/Los_Angeles", "Asia/Tokyo"), { ...pacific, date: "2026-10-15", start: "2026-10-14" });
-  const picked = { ...pacific, date: "2026-10-20" };
-  assert.equal(rezoneForm(picked, evening, "America/Los_Angeles", "Asia/Tokyo").date, "2026-10-20");
+  assert.deepEqual([pacific.days, pacific.dayOfMonth], [[2], 13]);
+  assert.deepEqual(rezoneForm(pacific, evening, "America/Los_Angeles", "Asia/Tokyo"), {
+    ...pacific,
+    date: "2026-10-15",
+    start: "2026-10-14",
+    days: [3],
+    dayOfMonth: 14,
+  });
+  const picked = { ...pacific, date: "2026-10-20", days: [5] };
+  const moved = rezoneForm(picked, evening, "America/Los_Angeles", "Asia/Tokyo");
+  assert.deepEqual([moved.date, moved.days], ["2026-10-20", [5]]);
 });
 
 test("the form round-trips every kind of schedule", () => {
