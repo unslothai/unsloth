@@ -14,7 +14,6 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import {
   disposableTimeoutSignal,
   pollSignal,
-  withAbort,
 } from "@/features/hub/lib/abort-signals";
 import { modelIdsMatch } from "@/features/hub/lib/model-identity";
 import {
@@ -100,17 +99,11 @@ async function settled<T>(
   }
 }
 
-/** A null result means the account-scoped STT residency could not be read. */
+/** Null when the account-scoped STT residency could not be read. */
 export function readSttResidency(
   signal?: AbortSignal,
 ): Promise<SttStatusResponse | null> {
-  return settled(
-    (readSignal) =>
-      readSignal.aborted
-        ? Promise.resolve(null)
-        : withAbort(readSttStatus(readSignal), readSignal),
-    signal,
-  );
+  return settled(readSttStatus, signal);
 }
 
 /**
