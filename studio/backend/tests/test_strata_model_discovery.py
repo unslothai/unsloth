@@ -274,7 +274,7 @@ def test_remote_strata_variant_resolution_preserves_identity_and_skips_llama_pre
         "_hub_model_info_slow_link",
         lambda repo_id, hf_token, files_metadata = True: fake_info,
     )
-    monkeypatch.setattr(model_config, "_cached_strata_for_load", lambda repo_id, variant: None)
+    monkeypatch.setattr(model_config, "_cached_strata_for_load", lambda *args, **kwargs: None)
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
 
     def _boom_no_llama():
@@ -349,3 +349,150 @@ def test_offline_hf_cache_detection_finds_cached_strata_pack(monkeypatch, tmp_pa
     assert cfg.is_strata is True
     assert cfg.gguf_file == str(balanced)
     assert cfg.gguf_variant == "Balanced"
+
+
+def test_strata_companion_files_scoped_to_model_family():
+    siblings = [
+        SimpleNamespace(
+            rfilename = "Qwen4-35B-A3B-Balanced.strata", size = 20_000, lfs = {"sha256": "a1"}
+        ),
+        SimpleNamespace(
+            rfilename = "Qwen4-35B-A3B-PLE-Q4.gguf", size = 10_000, lfs = {"sha256": "a2"}
+        ),
+        SimpleNamespace(
+            rfilename = "Qwen4-35B-A3B-MTP.strata", size = 500, lfs = {"sha256": "a3"}
+        ),
+        SimpleNamespace(
+            rfilename = "Hy4-Flash-SQ-64.strata", size = 15_000, lfs = {"sha256": "b1"}
+        ),
+        SimpleNamespace(
+            rfilename = "Hy4-Flash-Engram-Q8.strata", size = 4_000, lfs = {"sha256": "b2"}
+        ),
+        SimpleNamespace(
+            rfilename = "Hy4-Flash-Vision.strata", size = 800, lfs = {"sha256": "b3"}
+        ),
+    ]
+    plans = build_gguf_variant_plans(siblings)
+    assert set(plans["balanced"].target_filenames) == {
+        "Qwen4-35B-A3B-Balanced.strata",
+        "Qwen4-35B-A3B-PLE-Q4.gguf",
+        "Qwen4-35B-A3B-MTP.strata",
+    }
+    assert set(plans["sq-64"].target_filenames) == {
+        "Hy4-Flash-SQ-64.strata",
+        "Hy4-Flash-Engram-Q8.strata",
+        "Hy4-Flash-Vision.strata",
+    }
+
+
+def test_managed_engine_stages_complete_strata_plan(monkeypatch, tmp_path):
+    siblings = _qwen4_strata_siblings()
+    fake_info = SimpleNamespace(siblings = siblings)
+    monkeypatch.setattr(hub_gguf, "_hub_model_info", lambda repo_id, hf_token: fake_info)
+    monkeypatch.setattr(
+        model_config,
+        "_hub_model_info_slow_link",
+        lambda repo_id, hf_token, files_metadata = True: fake_info,
+    )
+
+    strata = engine_specs.SERVER_ENGINES["strata"]
+    cfg = SimpleNamespace(
+        identifier = "strata-engine/Qwen4-35B-A3B-Strata",
+        path = "strata-engine/Qwen4-35B-A3B-Strata",
+        is_local = False,
+        is_gguf = True,
+        is_strata = True,
+        is_vision = True,
+        gguf_file = None,
+        gguf_hf_repo = "strata-engine/Qwen4-35B-A3B-Strata",
+        gguf_variant = "Balanced",
+    )
+    opts = managed_engine._validate_server_model(strata, cfg, hf_token = None)
+    assert opts["model_format"] == "strata"
+    assert opts["gguf_file"] == "Qwen4-35B-A3B-Balanced.strata"
+    assert "Qwen4-35B-A3B-PLE-Q4.gguf" in opts["strata_plan_files"]
+    assert "Qwen4-35B-A3B-MTP.strata" in opts["strata_plan_files"]
+    assert "tokenizer/tokenizer.json" in opts["strata_plan_files"]
+
+    import huggingface_hub
+
+    snapshot_calls = []
+
+    def _fake_snapshot(repo_id, *, allow_patterns = None, token = None, cache_dir = None):
+        snapshot_calls.append((repo_id, allow_patterns))
+        return str(tmp_path)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", _fake_snapshot)
+    monkeypatch.setattr(
+        huggingface_hub,
+        "hf_hub_download",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("should use snapshot_download")),
+    )
+
+    eng = managed_engine.ManagedEngine("strata")
+    staged = eng._local_snapshot("strata-engine/Qwen4-35B-A3B-Strata", {}, opts)
+    assert staged == str(tmp_path / "Qwen4-35B-A3B-Balanced.strata")
+    assert len(snapshot_calls) == 1
+    assert set(snapshot_calls[0][1]) == set(opts["strata_plan_files"])
+
+
+def test_cached_strata_rejects_incomplete_split_shards_and_truncated_files(monkeypatch, tmp_path):
+    snap = tmp_path / "models--strata-engine--Ling-3.2-Air-Strata" / "snapshots" / "rev1"
+    snap.mkdir(parents = True)
+    part_a = snap / "Ling-3.2-Air-SQ-96.strata.part-aa"
+    part_a.write_bytes(b"A" * 100)
+
+    monkeypatch.setattr(model_config, "_iter_hf_cache_snapshots", lambda repo_id: [snap])
+    monkeypatch.setattr(model_config, "hf_env_offline", lambda: True)
+
+    # Lone split shard without .part-ab must not be accepted as a cache hit
+    assert model_config._cached_strata_for_load("strata-engine/Ling-3.2-Air-Strata", "SQ-96") is None
+    assert model_config._detect_gguf_from_hf_cache("strata-engine/Ling-3.2-Air-Strata") is None
+
+    # Adding .part-ab makes the offline contiguous split set complete
+    part_b = snap / "Ling-3.2-Air-SQ-96.strata.part-ab"
+    part_b.write_bytes(b"B" * 80)
+    assert (
+        model_config._cached_strata_for_load("strata-engine/Ling-3.2-Air-Strata", "SQ-96")
+        == str(part_a)
+    )
+
+    # Online verify_sizes rejects if remote plan expects a larger shard size or missing companion
+    monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
+    remote_siblings = [
+        SimpleNamespace(rfilename = "Ling-3.2-Air-SQ-96.strata.part-aa", size = 100, lfs = {"sha256": "1"}),
+        SimpleNamespace(rfilename = "Ling-3.2-Air-SQ-96.strata.part-ab", size = 200, lfs = {"sha256": "2"}),
+    ]
+    monkeypatch.setattr(
+        hub_gguf, "_hub_model_info", lambda repo_id, hf_token: SimpleNamespace(siblings = remote_siblings)
+    )
+    assert (
+        model_config._cached_strata_for_load(
+            "strata-engine/Ling-3.2-Air-Strata", "SQ-96", verify_sizes = True
+        )
+        is None
+    )
+
+
+def test_local_strata_config_propagates_vision_from_sibling_sidecar(tmp_path):
+    model_dir = tmp_path / "Qwen4-35B-A3B-Strata"
+    model_dir.mkdir()
+    balanced = model_dir / "Qwen4-35B-A3B-Balanced.strata"
+    balanced.write_bytes(b"STRATA" * 16)
+    (model_dir / "Qwen4-35B-A3B-Vision.strata").write_bytes(b"VISION" * 8)
+
+    cfg = model_config.ModelConfig.from_identifier(str(balanced))
+    assert cfg is not None
+    assert cfg.is_strata is True
+    assert cfg.is_vision is True
+
+    # Unrelated family vision sidecar must not flag vision on another pack
+    other_dir = tmp_path / "other"
+    other_dir.mkdir()
+    other_pack = other_dir / "Qwen4-35B-A3B-Compact.strata"
+    other_pack.write_bytes(b"STRATA" * 16)
+    (other_dir / "Hy4-Flash-Vision.strata").write_bytes(b"VISION" * 8)
+    other_cfg = model_config.ModelConfig.from_identifier(str(other_pack))
+    assert other_cfg is not None
+    assert other_cfg.is_strata is True
+    assert other_cfg.is_vision is False

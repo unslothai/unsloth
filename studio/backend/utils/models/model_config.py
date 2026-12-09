@@ -3660,18 +3660,113 @@ def _strata_files_for_variant(files: Iterable[str], variant: str) -> list[str]:
     return sorted(matched)
 
 
-def _cached_strata_for_load(repo_id: str, variant: Optional[str]) -> Optional[str]:
-    """Return a cached main .strata file for *repo_id* matching *variant*, if present in HF cache."""
+def _strata_split_parts_complete(path: Path) -> bool:
+    """When no manifest or remote plan is available, verify colocated .strata.part-* shards form a non-empty contiguous multi-part set."""
+    if _gguf_names.STRATA_SPLIT_RE.search(path.name) is None:
+        try:
+            return path.is_file() and path.stat().st_size > 0
+        except OSError:
+            return False
+    base = _gguf_names.strata_base_filename(path.name).lower()
+    suffixes: list[str] = []
+    try:
+        for sibling in path.parent.iterdir():
+            if not sibling.is_file():
+                continue
+            m = _gguf_names.STRATA_SPLIT_RE.search(sibling.name)
+            if m is None:
+                continue
+            if _gguf_names.strata_base_filename(sibling.name).lower() != base:
+                continue
+            if sibling.stat().st_size <= 0:
+                return False
+            suffixes.append(sibling.name.rsplit(".part-", 1)[-1].lower())
+    except OSError:
+        return False
+    if len(suffixes) < 2:
+        return False
+    suffixes.sort()
+    # Accept contiguous alphabetic (aa, ab, ...) or numeric (00, 01, ... / 001, 002, ...) sequences.
+    if all(s.isalpha() and len(s) == len(suffixes[0]) for s in suffixes):
+        if suffixes[0] != "a" * len(suffixes[0]):
+            return False
+        def _alpha_val(s: str) -> int:
+            v = 0
+            for ch in s:
+                v = v * 26 + (ord(ch) - ord("a"))
+            return v
+        vals = [_alpha_val(s) for s in suffixes]
+        return vals == list(range(len(vals)))
+    if all(s.isdigit() for s in suffixes):
+        vals = [int(s) for s in suffixes]
+        return vals[0] in (0, 1) and vals == list(range(vals[0], vals[0] + len(vals)))
+    return False
+
+
+def _strata_snapshot_expected_files_ready(snap: Path, expected_files) -> bool:
+    for ef in expected_files:
+        target = snap / ef.path
+        try:
+            if not target.is_file():
+                return False
+            size = target.stat().st_size
+            if size <= 0:
+                return False
+            if getattr(ef, "size", None) and int(ef.size) > 0 and size != int(ef.size):
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def _cached_strata_for_load(
+    repo_id: str,
+    variant: Optional[str],
+    *,
+    verify_sizes: bool = False,
+    hf_token: Optional[str] = None,
+) -> Optional[str]:
+    """Return a cached main .strata file for *repo_id* matching *variant* only when all shards/companions are complete."""
     if not variant:
         return None
+    remote_plan = None
+    if verify_sizes and not hf_env_offline():
+        try:
+            from hub.utils.gguf import list_gguf_variants as _hub_list_variants
+            from hub.utils.gguf_plan import resolve_variant_plan
+
+            _, _, siblings = _hub_list_variants(repo_id, hf_token = hf_token)
+            if siblings:
+                remote_plan = resolve_variant_plan(siblings, variant)
+        except Exception:
+            remote_plan = None
+
+    manifest_expected = None
+    try:
+        from hub.utils.download_manifest import read_manifest
+
+        manifest = read_manifest("model", repo_id, variant)
+        if manifest is not None and manifest.expected_files:
+            manifest_expected = manifest.expected_files
+    except Exception:
+        manifest_expected = None
+
     for snap in _iter_hf_cache_snapshots(repo_id):
         found = _find_local_gguf_by_variant(str(snap), variant)
-        if found and _is_main_strata_filename(found):
-            try:
-                if Path(found).is_file() and Path(found).stat().st_size > 0:
-                    return found
-            except OSError:
+        if not found or not _is_main_strata_filename(found):
+            continue
+        found_path = Path(found)
+        if remote_plan is not None and remote_plan.expected_files:
+            if not _strata_snapshot_expected_files_ready(snap, remote_plan.expected_files):
                 continue
+            return found
+        if manifest_expected is not None:
+            if not _strata_snapshot_expected_files_ready(snap, manifest_expected):
+                continue
+            return found
+        if not _strata_split_parts_complete(found_path):
+            continue
+        return found
     return None
 
 
@@ -3680,6 +3775,8 @@ def _main_strata_rel_files(folder: Path) -> list[str]:
     for f in _iter_strata_files(folder, recursive = True):
         rel = f.relative_to(folder).as_posix()
         if not _is_main_strata_filename(rel):
+            continue
+        if not _strata_split_parts_complete(f):
             continue
         rel_files.append(rel)
     return rel_files
@@ -4971,25 +5068,49 @@ class ModelConfig:
                         candidate, gguf_file, kind, companion_root
                     )
 
-                mmproj_file = next(
-                    (
-                        found
-                        for root in (gguf_companion_roots or (companion_root,))
-                        if (
-                            found := detect_mmproj_file(
-                                gguf_file,
-                                search_root = root,
-                                allow_disjoint_search_root = gguf_companion_roots is not None,
-                                accept = (
-                                    (lambda candidate: mmproj_accept(candidate, gguf_file))
-                                    if mmproj_accept is not None
-                                    else None
-                                ),
+                if _is_strata_filename(gguf_file):
+                    from hub.utils.gguf_plan import _strata_companion_prefix, _strata_main_prefix
+
+                    target_prefix = _strata_main_prefix(gguf_file)
+                    for vroot in (gguf_companion_roots or (str(gguf_dir),)):
+                        vdir = Path(vroot)
+                        if not vdir.is_dir():
+                            continue
+                        for cand in _iter_strata_files(vdir, recursive = False):
+                            if not _is_strata_vision_filename(cand.name):
+                                continue
+                            cand_prefix = _strata_companion_prefix(cand.name)
+                            if target_prefix and cand_prefix not in (target_prefix, ""):
+                                continue
+                            try:
+                                if cand.stat().st_size > 0:
+                                    gguf_is_vision = True
+                                    break
+                            except OSError:
+                                continue
+                        if gguf_is_vision:
+                            break
+                    mmproj_file = None
+                else:
+                    mmproj_file = next(
+                        (
+                            found
+                            for root in (gguf_companion_roots or (companion_root,))
+                            if (
+                                found := detect_mmproj_file(
+                                    gguf_file,
+                                    search_root = root,
+                                    allow_disjoint_search_root = gguf_companion_roots is not None,
+                                    accept = (
+                                        (lambda candidate: mmproj_accept(candidate, gguf_file))
+                                        if mmproj_accept is not None
+                                        else None
+                                    ),
+                                )
                             )
-                        )
-                    ),
-                    None,
-                )
+                        ),
+                        None,
+                    )
                 # Not for a native grant: listing the parent opens files before its gate runs.
                 if mmproj_file is None and gguf_companion_roots is None and mmproj_accept is None:
                     mmproj_file = _detect_split_quant_root_mmproj(gguf_file)
@@ -5123,7 +5244,7 @@ class ModelConfig:
 
                     # A verified cached file also proves that the requested variant exists.
                     verified_file = (
-                        _cached_strata_for_load(identifier, variant)
+                        _cached_strata_for_load(identifier, variant, verify_sizes = True, hf_token = hf_token)
                         if is_strata_remote
                         else cached_gguf_for_load(
                             identifier, variant, verify_sizes = True, hf_token = hf_token
@@ -5155,7 +5276,7 @@ class ModelConfig:
                     if is_strata_remote:
                         best = _pick_best_strata([v.filename for v in variants]) or gguf_filename
                         variant = _gguf_variant_key(best)
-                        verified_file = _cached_strata_for_load(identifier, variant)
+                        verified_file = _cached_strata_for_load(identifier, variant, verify_sizes = True, hf_token = hf_token)
                     else:
                         # _pick_best_gguf is order-sensitive: use the scope every resolver uses.
                         from hub.utils.gguf import default_gguf_scope

@@ -181,13 +181,86 @@ def _is_strata_tokenizer_path(path: str) -> bool:
     return "/" not in normalized and name in _STRATA_TOKENIZER_FILENAMES
 
 
-def _strata_companion_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
-    """Companions a .strata pack needs or benefits from: PLE lookup table, Engram/MTP/Vision sidecars, and tokenizer files."""
+_STRATA_SIDE_PREFIX_RE = re.compile(
+    r"^(?P<prefix>.+?)[-_](?:ple[-_]|mtp(?:[-_.]|$)|vision(?:[-_.]|$)|engram(?:[-_.]|$))",
+    re.IGNORECASE,
+)
+
+
+def _strata_dir(path: str) -> str:
+    normalized = path.replace("\\", "/")
+    return normalized.rpartition("/")[0].lower() if "/" in normalized else ""
+
+
+def _strata_main_prefix(path: str) -> str:
+    from utils.gguf_names import extract_strata_variant_label, strata_base_filename
+
+    name = strata_base_filename(path.replace("\\", "/")).rsplit("/", 1)[-1]
+    stem = name[: -len(".strata")] if name.lower().endswith(".strata") else name
+    label = extract_strata_variant_label(path)
+    if label and stem.lower().endswith(label.lower()) and len(stem) > len(label):
+        head = stem[: -len(label)].rstrip("-_")
+        if head:
+            return head.lower()
+    return stem.lower()
+
+
+def _strata_companion_prefix(path: str) -> str:
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    match = _STRATA_SIDE_PREFIX_RE.match(name)
+    return match.group("prefix").rstrip("-_").lower() if match else ""
+
+
+def _scope_strata_candidates(
+    candidates: list,
+    target_dir: str,
+    target_prefix: str,
+) -> list:
+    if not candidates:
+        return []
+    # Prefer companions in the pack's own directory; fall back to repo root if none in subdir.
+    in_dir = [s for s in candidates if _strata_dir(getattr(s, "rfilename", "")) == target_dir]
+    if in_dir:
+        scoped = in_dir
+    elif target_dir:
+        scoped = [s for s in candidates if _strata_dir(getattr(s, "rfilename", "")) == ""]
+    else:
+        scoped = candidates
+    if not scoped or not target_prefix:
+        return scoped
+    # Match the pack's model family prefix (or unprefixed generic sidecars like PLE-Q4.gguf).
+    exact = [
+        s
+        for s in scoped
+        if _strata_companion_prefix(getattr(s, "rfilename", "")) in (target_prefix, "")
+    ]
+    return exact
+
+
+def _is_strata_tokenizer_for_dir(path: str, target_dir: str) -> bool:
+    normalized = path.replace("\\", "/")
+    lower = normalized.lower()
+    if target_dir:
+        prefix = f"{target_dir}/"
+        if lower.startswith(prefix):
+            return _is_strata_tokenizer_path(normalized[len(prefix) :])
+    return _is_strata_tokenizer_path(normalized)
+
+
+def _strata_companion_files(
+    siblings: Sequence,
+    target_main_path: Optional[str] = None,
+) -> tuple[ExpectedFile, ...]:
+    """Companions a .strata pack needs or benefits from, scoped to its directory and model family."""
+    target_dir = _strata_dir(target_main_path) if target_main_path else ""
+    target_prefix = _strata_main_prefix(target_main_path) if target_main_path else ""
+
     ple_candidates = []
     mtp_candidates = []
     vision_candidates = []
-    engram_files: list[ExpectedFile] = []
-    tokenizer_files: list[ExpectedFile] = []
+    engram_candidates = []
+    dir_tokenizer_files: list[ExpectedFile] = []
+    root_tokenizer_files: list[ExpectedFile] = []
     for sibling in siblings:
         name = getattr(sibling, "rfilename", None)
         if not isinstance(name, str):
@@ -195,17 +268,24 @@ def _strata_companion_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
         if is_ple_table_filename(name):
             ple_candidates.append(sibling)
         elif is_strata_engram_filename(name):
-            ef = expected_file_from_sibling(sibling)
-            if ef is not None:
-                engram_files.append(ef)
+            engram_candidates.append(sibling)
         elif is_strata_mtp_filename(name):
             mtp_candidates.append(sibling)
         elif is_strata_vision_filename(name):
             vision_candidates.append(sibling)
+        elif target_dir and name.replace("\\", "/").lower().startswith(f"{target_dir}/") and _is_strata_tokenizer_for_dir(name, target_dir):
+            ef = expected_file_from_sibling(sibling)
+            if ef is not None:
+                dir_tokenizer_files.append(ef)
         elif _is_strata_tokenizer_path(name):
             ef = expected_file_from_sibling(sibling)
             if ef is not None:
-                tokenizer_files.append(ef)
+                root_tokenizer_files.append(ef)
+
+    ple_candidates = _scope_strata_candidates(ple_candidates, target_dir, target_prefix)
+    engram_candidates = _scope_strata_candidates(engram_candidates, target_dir, target_prefix)
+    mtp_candidates = _scope_strata_candidates(mtp_candidates, target_dir, target_prefix)
+    vision_candidates = _scope_strata_candidates(vision_candidates, target_dir, target_prefix)
 
     companions: list[ExpectedFile] = []
     if ple_candidates:
@@ -221,7 +301,10 @@ def _strata_companion_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
         ef = expected_file_from_sibling(chosen_ple)
         if ef is not None:
             companions.append(ef)
-    companions.extend(sorted(engram_files, key = lambda f: f.path))
+    for engram in sorted(engram_candidates, key = lambda s: getattr(s, "rfilename", "")):
+        ef = expected_file_from_sibling(engram)
+        if ef is not None:
+            companions.append(ef)
     if mtp_candidates:
         # Prefer the canonical *-MTP.strata over hashed/experimental *-MTP-ptq-*.strata.
         chosen_mtp = min(
@@ -248,6 +331,7 @@ def _strata_companion_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
         ef = expected_file_from_sibling(chosen_vision)
         if ef is not None:
             companions.append(ef)
+    tokenizer_files = dir_tokenizer_files or root_tokenizer_files
     companions.extend(sorted(tokenizer_files, key = lambda f: f.path))
     return tuple(companions)
 
@@ -654,7 +738,6 @@ def build_gguf_variant_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:
         strata_main.setdefault(key, []).append(sibling)
 
     if strata_main:
-        strata_companions = _strata_companion_files(siblings)
         for key, target_siblings in strata_main.items():
             if key in plans:
                 continue
@@ -665,6 +748,8 @@ def build_gguf_variant_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:
             )
             if not main_expected:
                 continue
+            target_main_path = min(file.path for file in main_expected)
+            strata_companions = _strata_companion_files(siblings, target_main_path)
             plans[key] = plan_from_expected_files(
                 key,
                 (*main_expected, *strata_companions),

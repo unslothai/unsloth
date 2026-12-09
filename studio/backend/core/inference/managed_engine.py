@@ -297,10 +297,25 @@ def _validate_server_model(server, config, hf_token) -> dict:
         )
     )
     gguf_file = None
+    strata_plan_files = None
     if getattr(config, "is_gguf", False) and not gguf_file_attr:
         gguf_file = _hub_gguf_filename(config, hf_token)
         if is_strata_filename(gguf_file):
             found = "strata"
+    if found == "strata" and local is None and gguf_file:
+        try:
+            from hub.utils.gguf import list_gguf_variants as _hub_list_variants
+            from hub.utils.gguf_plan import resolve_variant_plan
+
+            repo = getattr(config, "gguf_hf_repo", None) or config.identifier
+            wanted = getattr(config, "gguf_variant", None) or gguf_file
+            _, _, siblings = _hub_list_variants(repo, hf_token = hf_token)
+            if siblings:
+                plan = resolve_variant_plan(siblings, wanted)
+                if plan is not None and plan.target_filenames:
+                    strata_plan_files = list(plan.target_filenames)
+        except Exception:
+            strata_plan_files = None
     metadata = {}
     if found not in ("gguf", "strata"):
         try:
@@ -345,6 +360,8 @@ def _validate_server_model(server, config, hf_token) -> dict:
     }
     if gguf_file:
         options["gguf_file"] = gguf_file
+    if strata_plan_files:
+        options["strata_plan_files"] = strata_plan_files
     if template and any(tag in template for tag, _ in INLINE_THOUGHT_PAIRS):
         options["thought_template"] = template
     if template is None or "<think>" in template or "enable_thinking" in template:
@@ -1253,7 +1270,40 @@ class ManagedEngine:
         token = env.get("HF_TOKEN") or (False if implicit_off else None)
         cache = env.get("HF_HUB_CACHE") or None
         gguf_file = (options or {}).get("gguf_file")
+        strata_plan_files = (options or {}).get("strata_plan_files")
         if gguf_file:
+            from utils.gguf_names import is_strata_filename, strata_base_filename
+
+            if strata_plan_files:
+                root = snapshot_download(
+                    model,
+                    allow_patterns = list(strata_plan_files),
+                    token = token,
+                    cache_dir = cache,
+                )
+                return str(Path(root) / gguf_file)
+            if is_strata_filename(gguf_file):
+                allow_patterns = None
+                try:
+                    from hub.utils.gguf import gguf_variant_key, list_gguf_variants as _hub_list_variants
+                    from hub.utils.gguf_plan import resolve_variant_plan
+
+                    _, _, siblings = _hub_list_variants(model, hf_token = token or None)
+                    if siblings:
+                        plan = resolve_variant_plan(siblings, gguf_variant_key(gguf_file))
+                        if plan is not None and plan.target_filenames:
+                            allow_patterns = list(plan.target_filenames)
+                except Exception:
+                    allow_patterns = None
+                if not allow_patterns:
+                    allow_patterns = [f"{glob.escape(strata_base_filename(gguf_file))}*"]
+                root = snapshot_download(
+                    model,
+                    allow_patterns = allow_patterns,
+                    token = token,
+                    cache_dir = cache,
+                )
+                return str(Path(root) / gguf_file)
             split = re.match(r"^(.*)-\d{5}-of-(\d{5})\.gguf$", gguf_file, re.IGNORECASE)
             if split:
                 pattern = f"{glob.escape(split.group(1))}-?????-of-{split.group(2)}.gguf"
