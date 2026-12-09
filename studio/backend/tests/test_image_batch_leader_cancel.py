@@ -205,3 +205,39 @@ def test_a_shared_leader_error_still_reaches_its_own_account_followers():
     for other in (x, y):
         assert not isinstance(other, BaseException)
     assert all("lead" not in call and "mine" not in call for call in calls)
+
+
+def test_a_blank_follower_does_not_lead_the_rejoin_after_the_leader_leaves():
+    rendering = {"on": True}
+    calls: list = []
+    run_batch = _recorder(calls)
+
+    async def run():
+        def start(prompt, owner):
+            return asyncio.ensure_future(
+                batching.generate(
+                    "k",
+                    prompt,
+                    1,
+                    None,
+                    busy = lambda: rendering["on"],
+                    run_batch = run_batch,
+                    owner = owner,
+                )
+            )
+
+        leader = start("lead", "alice")
+        await _settle()
+        followers = [start(p, o) for p, o in (("   ", "bob"), ("a", "carol"), ("b", "dave"))]
+        await _settle()
+        leader.cancel()
+        await _settle()
+        rendering["on"] = False
+        with pytest.raises(asyncio.CancelledError):
+            await leader
+        return await asyncio.gather(*followers)
+
+    blank, a, b = asyncio.run(run())
+    assert blank is None
+    assert calls == [["a", "b"]]
+    assert a["images"] == ["a"] and b["images"] == ["b"]

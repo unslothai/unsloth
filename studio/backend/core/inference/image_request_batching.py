@@ -367,7 +367,7 @@ async def _generate_once(
             if isinstance(exc, Exception) and shared_outcome(exc):
                 _share(exc, batch.members[1:], owner)
             # Nothing ran: the rest coalesce again behind the slot, not each alone.
-            left_out = {id(member) for member in batch.members[1:]}
+            left_out = {id(member) for member in batch.members[1:] if member.prompt.strip()}
             raise
         _close(batch)
         batch.fired = True
@@ -386,6 +386,7 @@ async def _generate_once(
         members = [
             member for member in batch.members if member.prompt.strip() and not member.future.done()
         ]
+        eligible = len(members)
         if fits is not None or seeded_fits is not None:
             members = _fitting_prefix(members, fits, seeded_fits)
         taken = {id(member) for member in members} if len(members) > 1 else set()
@@ -399,7 +400,7 @@ async def _generate_once(
             if id(member) in left_out and not member.future.done():
                 member.future.set_exception(_RunAlone(_LEFT_OUT_MSG))
         if len(members) <= 1:
-            trace.fallback("no admitted batch size" if len(batch.members) > 1 else "nobody joined")
+            trace.fallback("no admitted batch size" if eligible > 1 else "nobody joined")
             return None
         logger.info(
             "images.batch: %d requests from %d accounts render as one call of %d images",
