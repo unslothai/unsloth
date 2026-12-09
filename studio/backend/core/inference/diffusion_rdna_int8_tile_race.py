@@ -35,11 +35,8 @@ RACE_TILES = (
     (128, 128, 128, 4, 4, 2),
 )
 _SOURCES = ("diffusion_rdna_int8_tile_race.py", "diffusion_native_w8a8_rdna.py")
-# Pre-raced verdicts (card arch -> store keys whose race keeps today's tile), so a first session pays no race at
-# these shapes. gfx1151 FLUX.3 Klein / Klein edit (1024^2, one 1024^2 reference: row buckets 4096 / 8192), from 175
-# logged races on AMD CI (Dec 8-9, Linux, Triton 3.6): today's tile kept in 128 of them; the few picks beat it by
-# under 4% at 3072x3072 and 3072x9216 only. Today's tile is the default build, so these keys stay bit-identical by
-# construction. ``UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=1`` races them again.
+# arch -> store keys whose race keeps today's tile (gfx1151 FLUX.3 Klein, rows 4096 / 8192): no first-session
+# race. Today's tile is the default build, so output is unchanged; UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=1 races them.
 PRERACED_TODAY: dict = {
     "gfx1151": frozenset(
         {

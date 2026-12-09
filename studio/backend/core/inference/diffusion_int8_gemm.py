@@ -5028,10 +5028,8 @@ def _rdna_parity_run(index: int) -> None:
 
 
 def _start_rdna_parity_prewarm(index: int) -> bool:
-    """ROCm RDNA: the W8A8 kernels' parity probe (``diffusion_native_w8a8_rdna.prepare``: its Triton compiles take
-    ~7 s on a cold gfx1151 cache) in a thread beside the encoder and denoiser reads, instead of inside the first
-    native Linear's build. The same probe, the same verdict (``prepare`` holds its lock; the load's own call waits
-    for it). Registered like the CUDA warm-up, so unload and the pre-timing joins wait for it. Never raises."""
+    """ROCm RDNA: ``diffusion_native_w8a8_rdna.prepare`` (cold Triton compiles) beside the load's reads; its lock
+    makes the load's own call wait for it. Never raises."""
     try:
         from .diffusion_native_w8a8_rdna import rdna_triton_disabled
 
