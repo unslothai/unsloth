@@ -4002,12 +4002,89 @@ def _dequantized_tensor_names(header, config):
     return out
 
 
+def _gguf_param_names(header, config):
+    """{GGUF tensor name: model parameter name} per the architecture's conversion mapping."""
+    if config is None:
+        return {}
+    import copy
+
+    import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
+    from transformers.core_model_loading import WeightConverter, WeightRenaming, rename_source_key
+
+    from .gguf_packed_archs import EXTRA_GGUF_ARCHS
+
+    builder = mapping_module.GGUF_ARCHS.get(header.architecture) or EXTRA_GGUF_ARCHS.get(
+        header.architecture
+    )
+    if builder is None:
+        return {}
+    mapping = copy.deepcopy(builder(config))
+    renamings = [entry for entry in mapping if isinstance(entry, WeightRenaming)]
+    converters = [entry for entry in mapping if isinstance(entry, WeightConverter)]
+    return {
+        info.name: rename_source_key(info.name, renamings, converters)[0] for info in header.tensors
+    }
+
+
+def _load_holds(model, dtype):
+    """(param name, ggml type, shape) -> "packed" | "float32" | "dtype": how the packed load holds a tensor of the
+    meta `model`, or None when the parameter is not found. Mirrors `_replace_with_packed_modules_factory` (exact
+    nn.Linear / nn.Embedding and 3-D expert stacks stay packed) and `_keep_float32_casts`."""
+    import re
+
+    modules = dict(model.named_modules())
+    by_layer_path = {}
+    for name in modules:
+        match = re.search(r"\blayers\.\d+\..*", name)
+        if match is not None:
+            by_layer_path.setdefault(match.group(0), []).append(name)
+    patterns = set()
+    if dtype in (torch.float16, torch.bfloat16):
+        patterns |= set(getattr(model, "_keep_in_fp32_modules_strict", None) or ())
+    if dtype == torch.float16:
+        patterns |= set(getattr(model, "_keep_in_fp32_modules", None) or ())
+    keep = (
+        re.compile("|".join(f"(?:{p.replace('*', '.*')})" for p in sorted(patterns)))
+        if patterns
+        else None
+    )
+    kernel = _UnslothGgufKernel()
+    expert_suffixes = (".experts.gate_up_proj", ".experts.down_proj", ".experts.up_proj")
+
+    def holds(param, ggml_type, shape):
+        module_name, _, leaf = param.rpartition(".")
+        if module_name not in modules:
+            match = re.search(r"\blayers\.\d+\..*", module_name)
+            candidates = by_layer_path.get(match.group(0), []) if match is not None else []
+            if len(candidates) != 1:
+                return None
+            module_name = candidates[0]
+        module = modules[module_name]
+        full = f"{module_name}.{leaf}"
+        if int(ggml_type) in _UNPACKED_TYPES:
+            return "float32" if keep is not None and keep.search(full) else "dtype"
+        eligible = (
+            full.endswith(expert_suffixes) and len(shape) == 3
+            if module_name.endswith(".experts")
+            else leaf == "weight" and type(module) in (nn.Linear, nn.Embedding)
+        )
+        try:
+            supported = kernel.supports(ggml_type)
+        except Exception:
+            supported = True
+        return "packed" if eligible and supported else "dtype"
+
+    return holds
+
+
 def gguf_layer_bytes(
     path,
     config = None,
     dtype = torch.bfloat16,
+    model = None,
 ):
-    """{layer index: bytes of its `blk.<i>.` tensors as the packed load holds them}."""
+    """{layer index: bytes of its `blk.<i>.` tensors as the packed load holds them}. With the meta `model`, each
+    tensor is sized by the module that receives it (a subclassed Linear is decoded, a non-kept F32 tensor is cast)."""
     import math
     import re
 
@@ -4020,13 +4097,24 @@ def gguf_layer_bytes(
         name for name in _weight_scale_tensors(header) if len(shapes[name]) == 2
     }
     dtype_size = torch.empty((), dtype = dtype).element_size()
+    params = _gguf_param_names(header, config) if model is not None else {}
+    holds = _load_holds(model, dtype) if params else None
     out = {}
     for info in header.tensors:
         match = re.match(r"blk\.(\d+)\.", info.name)
         if match is not None:
             index = int(match.group(1))
-            if info.name in dense:
+            held = (
+                None
+                if holds is None or info.name not in params
+                else holds(params[info.name], info.ggml_type, info.shape)
+            )
+            if info.name in dense or held == "dtype":
                 size = math.prod(info.shape) * dtype_size
+            elif held == "float32":
+                size = math.prod(info.shape) * 4
+            elif held == "packed":
+                size = int(info.nbytes)
             elif int(info.ggml_type) in _UNPACKED_TYPES:
                 # Cast to the load dtype, except float32-kept modules: the larger of the two.
                 size = max(int(info.nbytes), math.prod(info.shape) * dtype_size)
@@ -4057,20 +4145,22 @@ def gguf_packed_head_bytes(path, config):
 
 
 def gguf_packed_embedding_bytes(path):
-    """{numel: packed bytes} of quantized non-layer 2-D tensors other than the head: the input embeddings, whose
-    packed source stays on the card while its dense table is decoded."""
-    import math
-
+    """Packed bytes of quantized non-layer 2-D tensors, keyed by numel (input embeddings) and "output.weight" (the
+    head): the packed source stays on the card while the load decodes its dense table."""
     with _gguf_reader_types():
         header, _ = _merged_header(path)
-    return {
-        math.prod(info.shape): int(info.nbytes)
-        for info in header.tensors
-        if len(info.shape) == 2
-        and not info.name.startswith("blk.")
-        and info.name != "output.weight"
-        and int(info.ggml_type) not in _UNPACKED_TYPES
-    }
+    out = {}
+    for info in header.tensors:
+        if (
+            len(info.shape) != 2
+            or info.name.startswith("blk.")
+            or int(info.ggml_type) in _UNPACKED_TYPES
+        ):
+            continue
+        out["output.weight" if info.name == "output.weight" else math.prod(info.shape)] = int(
+            info.nbytes
+        )
+    return out
 
 
 class GgufPackedPlannerSizes:
@@ -4107,12 +4197,21 @@ class GgufPackedPlannerSizes:
                 continue
             self.per_element[name] = layer_bytes[index] / numel
             self.sized_layers += 1
-        head = getattr(model, "get_output_embeddings", lambda: None)() if head_bytes else None
+        head = getattr(model, "get_output_embeddings", lambda: None)()
         weight = getattr(head, "weight", None)
-        name = _name_of_module(model, head) if weight is not None else None
-        if name is not None and weight.numel() and getattr(head, "bias", None) is None:
+        name = _name_of_module(model, head) if weight is not None and weight.numel() else None
+        input_weight = getattr(
+            getattr(model, "get_input_embeddings", lambda: None)(), "weight", None
+        )
+        head_source = (embedding_bytes or {}).get("output.weight")
+        if name is not None and head_bytes and getattr(head, "bias", None) is None:
             self.head_weight, self.head_per_element = f"{name}.weight", head_bytes / weight.numel()
-        # Dense table plus the packed source it is decoded from: both live on the card during the load.
+        elif name is not None and head_source and weight is not input_weight:
+            # A decoded head: its dense table plus the packed source, both on the card during the load.
+            self.embedding_per_element[f"{name}.weight"] = (
+                self._dtype_size + head_source / weight.numel()
+            )
+        # Likewise each quantized input embedding.
         for name, module in model.named_modules():
             weight = getattr(module, "weight", None)
             if not isinstance(module, torch.nn.Embedding) or weight is None:
@@ -4158,16 +4257,13 @@ def gguf_packed_planner_inputs(
     config,
     dtype,
     hub_kwargs = None,
-    reserve_embedding_source = True,
+    for_device_map = True,
 ):
     """(meta model, sizes, dropped module paths) for the planner: decoder layers cost their GGUF bytes, since a model
     rebuilt from the config sizes them dense (an IQ1_S file several times over)."""
     from unsloth_zoo.device_map_planner import build_meta_model, drop_no_placement_modules
 
     paths = _gguf_local_paths(model_name, gguf_file, dict(hub_kwargs or {}))
-    layer_bytes = gguf_layer_bytes(paths[0], config, dtype or torch.bfloat16)
-    if not layer_bytes:
-        raise ValueError(f"{gguf_file} has no blk.<i> tensors")
     previous = torch.get_default_dtype()
     try:
         # Meta model in the load dtype, so non-layer tensors (norms, embeddings) size as loaded.
@@ -4176,13 +4272,18 @@ def gguf_packed_planner_inputs(
         model, _, _ = build_meta_model(model_name, config = config)
     finally:
         torch.set_default_dtype(previous)
+    layer_bytes = gguf_layer_bytes(
+        paths[0], config, dtype or torch.bfloat16, model if for_device_map else None
+    )
+    if not layer_bytes:
+        raise ValueError(f"{gguf_file} has no blk.<i> tensors")
     dropped = drop_no_placement_modules(model)
     sizes = GgufPackedPlannerSizes(
         model,
         layer_bytes,
         dtype or torch.bfloat16,
         gguf_packed_head_bytes(paths[0], config),
-        gguf_packed_embedding_bytes(paths[0]) if reserve_embedding_source else None,
+        gguf_packed_embedding_bytes(paths[0]) if for_device_map else None,
     )
     if sizes.sized_layers == 0:
         raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")
@@ -4197,7 +4298,7 @@ def gguf_packed_block_swap_plan_kwargs(
     hub_kwargs = None,
 ):
     model, sizes, _ = gguf_packed_planner_inputs(
-        model_name, gguf_file, config, dtype, hub_kwargs, reserve_embedding_source = False
+        model_name, gguf_file, config, dtype, hub_kwargs, for_device_map = False
     )
     out = {"model": model, "hf_quantizer": sizes}
     # No disk tier for packed loads (gguf_packed_no_disk_spill): size the count against host RAM at plan time,

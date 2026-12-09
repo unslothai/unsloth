@@ -184,3 +184,53 @@ def test_quantized_input_embedding_reserves_its_packed_source(tmp_path):
     assert sizes.param_element_size(
         model, "model.embed_tokens.weight", weight
     ) * weight.numel() == (pytest.approx(_VOCAB * _HIDDEN * 2 + packed))
+
+
+def _meta_llama(folder, config):
+    from unsloth_zoo.device_map_planner import build_meta_model
+
+    previous = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        return build_meta_model(folder, config = config)[0]
+    finally:
+        torch.set_default_dtype(previous)
+
+
+def test_layer_bytes_follow_the_module_that_receives_each_tensor(tmp_path):
+    """Packed only where the load keeps blocks: a Linear subclass is decoded, a non-kept F32 tensor is cast."""
+    _needs_packed_loading()
+    from tests.test_gguf_packed_offload_auto import _SHAPES, _TYPES, ref
+
+    folder, config = _gguf_folder(tmp_path)
+    path = str(tmp_path / "tiny.gguf")
+    model = _meta_llama(folder, config)
+    by_header = gp.gguf_layer_bytes(path, config, torch.bfloat16)
+    by_module = gp.gguf_layer_bytes(path, config, torch.bfloat16, model)
+    # The F32 norms load as bf16.
+    assert by_header[0] - by_module[0] == 2 * _HIDDEN * 2
+
+    class GroupedLinear(torch.nn.Linear):
+        pass
+
+    o_proj = model.model.layers[0].self_attn.o_proj
+    o_proj.__class__ = GroupedLinear
+    rows, cols = _SHAPES["attn_output"]
+    packed = ref.row_bytes(ref.GGML_TYPE_IDS[_TYPES["attn_output"]], cols) * rows
+    decoded = gp.gguf_layer_bytes(path, config, torch.bfloat16, model)
+    assert decoded[0] - by_module[0] == rows * cols * 2 - packed
+    assert decoded[1] == by_module[1]
+
+
+def test_decoded_head_reserves_its_packed_source(tmp_path, monkeypatch):
+    _needs_packed_loading()
+    from tests.test_gguf_packed_offload_auto import ref
+
+    folder, config = _gguf_folder(tmp_path)
+    packed = ref.row_bytes(ref.GGML_TYPE_IDS["Q8_0"], _HIDDEN) * _VOCAB
+    monkeypatch.setattr(gp._gguf_packed_head(), "packed_output_head_enabled", lambda: False)
+    model, sizes, _ = gp.gguf_packed_planner_inputs(folder, "tiny.gguf", config, torch.bfloat16)
+    weight = model.get_output_embeddings().weight
+    assert sizes.param_element_size(model, "lm_head.weight", weight) * weight.numel() == (
+        pytest.approx(_VOCAB * _HIDDEN * 2 + packed)
+    )
