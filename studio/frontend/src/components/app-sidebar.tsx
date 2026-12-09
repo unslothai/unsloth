@@ -190,6 +190,7 @@ import {
 import { ChatSearchDialog } from "@/features/chat/components/chat-search-dialog";
 import {
   canForkChatRow,
+  chatHasSandboxFiles,
   forkChatRow,
   getSidebarItemThreadIds,
   regenerateChatTitleWithToast,
@@ -4143,6 +4144,9 @@ export function AppSidebar() {
   const [confirmingDelete, setConfirmingDelete] =
     useState<DeleteTarget | null>(null);
   const [deleteFilesOnDelete, setDeleteFilesOnDelete] = useState(false);
+  // Null until probed: the switch shows meanwhile, and hides only for a chat known to hold no files.
+  const [deleteHasFiles, setDeleteHasFiles] = useState<boolean | null>(null);
+  const deleteProbeRef = useRef(0);
   const [clearingAll, setClearingAll] = useState(false);
 
   /** Always through here: a stale switch would delete an unrelated sandbox. */
@@ -4154,12 +4158,33 @@ export function AppSidebar() {
       target.kind === "clearAll";
     setDeleteFilesOnDelete(chats && alwaysDeleteChatFiles);
     setConfirmingDelete(target);
+    const probe = ++deleteProbeRef.current;
+    setDeleteHasFiles(null);
+    if (target.kind !== "chat" && target.kind !== "chats") return;
+    let ids: string[];
+    if (target.kind === "chat") {
+      const threadIds = getSidebarItemThreadIds(target.item);
+      ids = threadIds.length > 0 ? threadIds : [target.item.id];
+    } else {
+      ids = target.items.flatMap((item) => getSidebarItemThreadIds(item));
+    }
+    void chatHasSandboxFiles(ids)
+      .then((hasFiles) => {
+        if (deleteProbeRef.current === probe) setDeleteHasFiles(hasFiles);
+      })
+      .catch(() => {
+        if (deleteProbeRef.current === probe) setDeleteHasFiles(true);
+      });
   }
 
   /** A chat in a project still has its own sandbox; deletion never touches the project workspace. */
   function deleteTargetHasFiles(target: DeleteTarget | null): boolean {
     if (!target) return false;
-    return target.kind !== "run";
+    if (target.kind === "run") return false;
+    if (target.kind === "chat" || target.kind === "chats") {
+      return deleteHasFiles !== false;
+    }
+    return true;
   }
 
   async function commitDelete() {
@@ -4172,7 +4197,8 @@ export function AppSidebar() {
       (target.kind === "chat" ||
         target.kind === "chats" ||
         target.kind === "clearAll") &&
-      deleteFilesOnDelete;
+      deleteFilesOnDelete &&
+      deleteTargetHasFiles(target);
     if (target.kind === "clearAll") {
       // Stay modal until done: the backend clear is unfiltered, so a chat sent meanwhile would go too.
       setClearingAll(true);

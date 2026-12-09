@@ -93,6 +93,10 @@ import { modelIdsMatch, withoutNamedQuant } from "@/features/hub/lib/model-ident
 import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { EditorPreviewPanel } from "./editor-preview/editor-preview-panel";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
+import {
+  chatHasSandboxFiles,
+  getSidebarItemThreadIds,
+} from "./components/chat-row-menu";
 import { chatLocalModelOptions } from "./local-model-options";
 import {
   type NativeIntent,
@@ -2328,6 +2332,9 @@ function ProjectLanding({
     null,
   );
   const [deleteFilesOnDelete, setDeleteFilesOnDelete] = useState(false);
+  // Null until probed: the switch shows meanwhile, and hides only for a chat known to hold no files.
+  const [deleteHasFiles, setDeleteHasFiles] = useState<boolean | null>(null);
+  const deleteProbeRef = useRef(0);
 
   const noopView = useCallback(() => {}, []);
 
@@ -2364,6 +2371,18 @@ function ProjectLanding({
       if (confirmDeleteChats) {
         setDeleteFilesOnDelete(alwaysDeleteChatFiles);
         setConfirmingDelete(item);
+        const probe = ++deleteProbeRef.current;
+        setDeleteHasFiles(null);
+        const threadIds = getSidebarItemThreadIds(item);
+        void chatHasSandboxFiles(
+          threadIds.length > 0 ? threadIds : [item.id],
+        )
+          .then((hasFiles) => {
+            if (deleteProbeRef.current === probe) setDeleteHasFiles(hasFiles);
+          })
+          .catch(() => {
+            if (deleteProbeRef.current === probe) setDeleteHasFiles(true);
+          });
         return;
       }
       void runDelete(item, alwaysDeleteChatFiles);
@@ -2893,18 +2912,21 @@ function ProjectLanding({
               be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <DeleteChatFilesSwitch
-            id="chat-landing-delete-files"
-            checked={deleteFilesOnDelete}
-            onCheckedChange={setDeleteFilesOnDelete}
-          />
+          {deleteHasFiles !== false ? (
+            <DeleteChatFilesSwitch
+              id="chat-landing-delete-files"
+              checked={deleteFilesOnDelete}
+              onCheckedChange={setDeleteFilesOnDelete}
+            />
+          ) : null}
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               variant="destructive"
               onClick={() => {
                 const target = confirmingDelete;
-                const deleteFiles = deleteFilesOnDelete;
+                const deleteFiles =
+                  deleteHasFiles !== false && deleteFilesOnDelete;
                 setConfirmingDelete(null);
                 if (target) void runDelete(target, deleteFiles);
               }}
