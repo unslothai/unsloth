@@ -2284,6 +2284,33 @@ def test_resume_resource_provenance_restores_model_structure():
 
 
 @pytest.mark.parametrize(
+    "stored, client, expected",
+    [
+        ({"lora_base_precision": "nvfp4", "load_in_4bit": False}, {}, ("nvfp4", None)),
+        ({"qat_scheme": "int4", "load_in_4bit": False}, {}, ("default", "int4")),
+        ({}, {"lora_base_precision": "fp8_lora"}, ("default", None)),
+        ({}, {"qat_scheme": "int8"}, ("default", None)),
+    ],
+)
+def test_resume_restores_low_precision_from_the_source_run(stored, client, expected):
+    route = _load_route_module("training_route_resume_low_precision")
+    request = _request(**client)
+    resume_run = {
+        "model_name": "unsloth/test",
+        "config_json": {
+            "model_name": "unsloth/test",
+            "training_type": "LoRA/QLoRA",
+            "hf_dataset": "org/dataset",
+            **stored,
+        },
+    }
+
+    route._prepare_resume_resource_provenance(request, resume_run)
+
+    assert (request.lora_base_precision, request.qat_scheme) == expected
+
+
+@pytest.mark.parametrize(
     "invalid_structure",
     [
         {"lora_r": 0},

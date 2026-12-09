@@ -24,6 +24,9 @@ class Launch:
     gpu_ids: list
     workdir: Path
     options: dict = field(default_factory = dict)
+    hub_cache: Optional[Path] = None
+    model_data_dir: Optional[Path] = None
+    cancelled: Optional[Callable[[], bool]] = None
 
 
 @dataclass
@@ -64,6 +67,9 @@ class ServerEngine:
             return f"{self.name} requires a supported {vendor} GPU."
         return None
 
+    def install_reason(self) -> Optional[str]:
+        return None
+
     def install(
         self, env_path: Path, run: Callable[..., str], progress: Callable[..., None]
     ) -> None:
@@ -77,6 +83,10 @@ class ServerEngine:
 
     def ready(self, health: Any, get: Callable[[str], Any]) -> bool:
         return True
+
+    def owns_listener(self, workdir: Path, port: int) -> bool:
+        """True when this load's launcher recorded the process listening on port (it outlived the launcher)."""
+        return False
 
     def count_tokens(self, post: Callable[[str, dict], Any], model: str, body: dict) -> int:
         raise RuntimeError("Exact prompt token counting is unavailable for this engine.")

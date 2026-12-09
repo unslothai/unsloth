@@ -33,6 +33,7 @@ import {
   updateComponentsLabel,
   updateToastTag,
 } from "@/lib/llama-job-lifecycle";
+import { trackEngineUpdate } from "@/lib/desktop-update-activity";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -41,6 +42,7 @@ import {
   type ReactElement,
   useCallback,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -209,6 +211,12 @@ export function LlamaUpdateBanner({
       enabled,
       onReloadRequired: resyncInferenceStatusAfterServerModelChange,
     });
+  // The desktop update screen names the engine when it starts while this install runs.
+  const trackerId = useId();
+  useEffect(() => {
+    trackEngineUpdate(trackerId, applying);
+    return () => trackEngineUpdate(trackerId, false);
+  }, [trackerId, applying]);
   // whisper.cpp rides along with llama.cpp and audio.cpp; it opens the card only to retry its own failed phase.
   const whisperRetry =
     status?.job.state === "error" && status.job.whisperFailed;

@@ -894,9 +894,18 @@ async def update_api_key(
     current_subject: str = Depends(get_current_subject),
     _own_credential: None = Depends(_require_a_credential_of_its_own("Managing API keys")),
 ) -> ApiKeyResponse:
-    """Change a key's access (full or inference only); takes effect on its next request."""
-    row = storage.set_api_key_access(
-        current_subject, key_id, payload.access, account_id = _key_account_scope()
+    """Change a key's name or access without changing its credential."""
+    if payload.name == storage.UNSLOTH_START_API_KEY_NAME:
+        raise HTTPException(
+            status_code = status.HTTP_403_FORBIDDEN,
+            detail = "This key name is reserved for `unsloth start`.",
+        )
+    row = storage.update_api_key(
+        current_subject,
+        key_id,
+        access = payload.access,
+        name = payload.name,
+        account_id = _key_account_scope(),
     )
     if row is None:
         raise HTTPException(status_code = status.HTTP_404_NOT_FOUND, detail = "API key not found")

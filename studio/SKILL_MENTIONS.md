@@ -29,6 +29,16 @@ without its own `>` is a reply, not quoted text. A backslash-escaped quote mark 
 not end a quotation span, and an apostrophe inside a word is not a quote mark. This
 is deliberately not a Markdown plugin/runtime.
 
+A skill whose winning `SKILL.md` sets `user-invocable: false` is agent-only: it stays
+in the model's catalog and `read_skill` can load it, but the @ menu leaves it out and a
+typed `@name` for it is plain text, like an unknown name.
+
+A skill that sets `disable-model-invocation: true` is the reverse: it is left out of the
+model's catalog, but `@name` and `read_skill` by exact name still load it, which suits
+helper skills that another skill calls. When the catalog's byte budget runs out, skills
+without room for their description are still listed by name; only names that don't fit
+either are reduced to a count.
+
 ## Context and evidence
 
 The secure resource reader provides one full manifest snapshot (no paginated

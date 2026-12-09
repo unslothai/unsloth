@@ -23,6 +23,7 @@ from transformers.models.llama.modeling_llama import logger
 from peft import PeftModelForCausalLM
 import torch
 import collections
+import contextlib
 import numpy as np
 import gc
 import subprocess
@@ -199,6 +200,9 @@ def zero_pad_embedding_rows(model, tokenizer):
     heads.append(getattr(getattr(model, "language_model", None), "lm_head", None))
     tied_ptrs = set()
     for head in heads:
+        # A packed head is untied by construction, and reading its `weight` decodes the whole matrix on the GPU.
+        if head is None or getattr(head, "_unsloth_packed_lm_head", False):
+            continue
         for weight in (
             getattr(head, "weight", None),
             getattr(getattr(head, "original_module", None), "weight", None),
@@ -1124,6 +1128,7 @@ def _load_correct_tokenizer(
     fix_tokenizer = True,
     revision = None,
     config = None,
+    local_files_only = False,
 ):
     if IS_COLAB_ENVIRONMENT:
         cache_dir = cache_dir
@@ -1141,12 +1146,13 @@ def _load_correct_tokenizer(
         padding_side = padding_side,
         token = token,
         trust_remote_code = trust_remote_code,
+        local_files_only = local_files_only,
     )
     from .models.loader_utils import _resolved_revision
 
     # Only the AutoTokenizer loads take it; the repairs and _mark_loaded_revision keep the plain ref.
     revision_for_transformers = _resolved_revision(
-        tokenizer_name, revision, token, cache_dir = cache_dir
+        tokenizer_name, revision, token, local_files_only = local_files_only, cache_dir = cache_dir
     )
     _name_lower = tokenizer_name.lower()
     # These return the fast tokenizer unread by the slow one, so skip the slow load; the post-load fixes repair the fast backend.
@@ -1277,30 +1283,34 @@ def load_correct_tokenizer(
 ):
     # A GGUF repo with no tokenizer files: the tokenizer lives in the GGUF's metadata.
     from ._gguf_load import load_gguf_tokenizer_if_missing
+    from .models.loader_utils import _force_hf_offline
 
-    tokenizer = load_gguf_tokenizer_if_missing(
-        tokenizer_name,
-        gguf_file,
-        revision = revision,
-        token = token,
-        cache_dir = None if cache_dir == "huggingface_tokenizers_cache" else cache_dir,
-        local_files_only = local_files_only,
-        model_max_length = model_max_length,
-        padding_side = padding_side,
-        trust_remote_code = trust_remote_code,
-    )
-    if tokenizer is None:
-        tokenizer = _load_correct_tokenizer(
-            tokenizer_name = tokenizer_name,
+    # transformers < 5 still calls model_info() under local_files_only, so force offline too.
+    with _force_hf_offline() if local_files_only else contextlib.nullcontext():
+        tokenizer = load_gguf_tokenizer_if_missing(
+            tokenizer_name,
+            gguf_file,
+            revision = revision,
+            token = token,
+            cache_dir = None if cache_dir == "huggingface_tokenizers_cache" else cache_dir,
+            local_files_only = local_files_only,
             model_max_length = model_max_length,
             padding_side = padding_side,
-            token = token,
             trust_remote_code = trust_remote_code,
-            cache_dir = cache_dir,
-            fix_tokenizer = fix_tokenizer,
-            revision = revision,
-            config = config,
         )
+        if tokenizer is None:
+            tokenizer = _load_correct_tokenizer(
+                tokenizer_name = tokenizer_name,
+                model_max_length = model_max_length,
+                padding_side = padding_side,
+                token = token,
+                trust_remote_code = trust_remote_code,
+                cache_dir = cache_dir,
+                fix_tokenizer = fix_tokenizer,
+                revision = revision,
+                config = config,
+                local_files_only = local_files_only,
+            )
 
     if fix_tokenizer:
         _fix_pad_token(tokenizer)

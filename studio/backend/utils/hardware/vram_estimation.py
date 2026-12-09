@@ -52,10 +52,16 @@ OPTIMIZER_BYTES_PER_PARAM: Dict[str, float] = {
     "adamw_torch_8bit": 4,
     # 1.0625 B of 4-bit codes + scales per element, at adamw_8bit's 4 / 2.03 calibration.
     "adamw_4bit_unsloth": 2.1,
-    "lion_8bit": 4,
-    "paged_lion_8bit": 4,
-    "ademamix_8bit": 5,
-    "paged_ademamix_8bit": 5,
+    "adamw_torch_4bit": 2.1,
+    # Per state: 2 bytes at 8-bit, 4 at 32-bit (adamw_8bit's 4 and paged_adamw_32bit's 8, over two states).
+    "lion_8bit": 2,
+    "paged_lion_8bit": 2,
+    "lion_32bit": 4,
+    "paged_lion_32bit": 4,
+    "ademamix_8bit": 6,
+    "paged_ademamix_8bit": 6,
+    "ademamix": 12,
+    "paged_ademamix_32bit": 12,
     "sgd": 4,
     "muon": 4,
     # Priced like muon: the flat rate also covers embeddings / lm_head, which still take AdamW's two moments.
@@ -121,6 +127,8 @@ class TrainingVramConfig:
     optimizer: str = "adamw_8bit"
     load_in_4bit: bool = True
     attention_implementation: str = "flash_attention_2"
+    # GPU bytes of weights kept as stored (fp8 / packed NVFP4); replaces the computed 16-bit or NF4 size.
+    model_weights_override: Optional[int] = None
 
 
 @dataclass
@@ -1254,6 +1262,8 @@ def estimate_training_vram(arch: ModelArchConfig, config: TrainingVramConfig) ->
     load_in_4bit = config.load_in_4bit or method == "qlora"
 
     model_weights = compute_model_weights_bytes(arch, method, load_in_4bit)
+    if config.model_weights_override is not None:
+        model_weights = config.model_weights_override
 
     lora_params = 0
     lora_adapter_bytes = 0

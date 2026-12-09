@@ -2011,31 +2011,41 @@ def revoke_api_key(
         conn.close()
 
 
-def set_api_key_access(
+def update_api_key(
     username: str,
     key_id: int,
-    access: str,
+    *,
+    access: Optional[str] = None,
+    name: Optional[str] = None,
     account_id: Optional[str] = None,
 ) -> Optional[dict]:
-    """Change a user key's access; the updated row, or None when no active user key matched."""
-    if access not in (API_KEY_ACCESS_FULL, API_KEY_ACCESS_INFERENCE):
-        raise ValueError(f"unknown API key access {access!r}")
-    stored = None if access == API_KEY_ACCESS_FULL else access
+    """Update an active user key and its account copy without rotating its credential."""
+    updates = {}
+    if access is not None:
+        if access not in (API_KEY_ACCESS_FULL, API_KEY_ACCESS_INFERENCE):
+            raise ValueError(f"unknown API key access {access!r}")
+        updates["access"] = None if access == API_KEY_ACCESS_FULL else access
+    if name is not None:
+        updates["name"] = name
+    if not updates:
+        raise ValueError("No API key update provided")
+    assignments = ", ".join(f"{column} = ?" for column in updates)
+    values = tuple(updates.values())
     conn = get_connection()
     try:
         scope, params = _key_scope(username, account_id)
-        # Internal keys are never widened or narrowed from outside their workflow.
+        # Internal keys' names and access belong to their workflow.
         cursor = conn.execute(
-            f"UPDATE api_keys SET access = ? WHERE id = ? AND is_active = 1 AND is_internal = 0 AND {scope}",
-            (stored, key_id, *params),
+            f"UPDATE api_keys SET {assignments} WHERE id = ? AND is_active = 1 AND is_internal = 0 AND {scope}",
+            (*values, key_id, *params),
         )
         if not cursor.rowcount:
             conn.rollback()
             return None
         conn.execute(
-            "UPDATE account_api_keys SET access = ? "
+            f"UPDATE account_api_keys SET {assignments} "
             "WHERE key_hash = (SELECT key_hash FROM api_keys WHERE id = ?)",
-            (stored, key_id),
+            (*values, key_id),
         )
         conn.commit()
         row = conn.execute("SELECT * FROM api_keys WHERE id = ?", (key_id,)).fetchone()

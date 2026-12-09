@@ -266,6 +266,9 @@ def _strided_processor_for(base: Any) -> Any:
         _unsloth_native_kernel = False
         # no kernel picked (an fp16 card's auto): the strided layout still runs, native SDPA called unwrapped
         _unsloth_native_default = False
+        # a backend with no SDPA kernel to pin (ROCm flash_attn, native): attention runs the stock processor's own
+        # dispatch, so the shared Q / K / V quant is the only change (ROCm RDNA W8A8 Q / K / V)
+        _unsloth_stock_dispatch = False
         # set from UNSLOTH_H3_STRIDED_SAGE at install: a sage backend runs here, not in the stock processor
         _unsloth_sage = False
         # set by install_int8_attention: unmasked calls of at least this many tokens run the INT8 kernel
@@ -290,7 +293,10 @@ def _strided_processor_for(base: Any) -> Any:
             name = _backend_value(self._attention_backend)
             kernel = kernels.get(name)
             dispatch = None
-            if kernel is None and self._unsloth_sage and name in STRIDED_SAGE_BACKENDS:
+            if kernel is None and (
+                (self._unsloth_sage and name in STRIDED_SAGE_BACKENDS)
+                or self._unsloth_stock_dispatch
+            ):
                 dispatch = getattr(base_module, "dispatch_attention_fn", None)
             sage = dispatch is not None
             if (
@@ -383,7 +389,8 @@ def _strided_processor_for(base: Any) -> Any:
                     )
                 hidden_states = hidden_states.flatten(2, 3).type_as(query)
             elif sage:
-                # NHD in and out via guarded dispatch; calls Sage cannot take still run native.
+                # NHD in and out via guarded dispatch; calls Sage cannot take still run native. The stock dispatch
+                # (``_unsloth_stock_dispatch``) is this same call with the processor's own backend.
                 hidden_states = dispatch(
                     query,
                     key,
@@ -472,11 +479,13 @@ def install_strided_attention(
     qk_rope_rounding: str = "eager",
     shared_qkv: Optional[bool] = None,
     native_default: bool = False,
+    stock_dispatch: bool = False,
 ) -> int:
     """Swap every H3 attention processor for the strided one, keeping its backend. Returns the count.
     ``qk_rope=False`` keeps the stock q/k norm + rope; ``None`` follows UNSLOTH_H3_QK_ROPE.
     ``shared_qkv=False`` keeps each projection's own forward (``None`` follows UNSLOTH_H3_SHARED_QKV_QUANT).
     ``native_default``: no kernel is picked; the strided layout calls native SDPA unwrapped instead of the stock path.
+    ``stock_dispatch``: a backend with no SDPA kernel to pin runs the stock processor's own attention dispatch.
     ``qk_rope_rounding="once"``: the fused q/k norm + rope rounds the rotation once, as the reference kernel."""
     if not _enabled(STRIDED_ATTN_ENV):
         return 0
@@ -511,6 +520,7 @@ def install_strided_attention(
         new._unsloth_qk_rope_once = qk_rope_on and qk_rope_rounding == "once"
         new._unsloth_shared_qkv = _enabled(SHARED_QKV_ENV) and shared_qkv is not False
         new._unsloth_native_default = bool(native_default)
+        new._unsloth_stock_dispatch = bool(stock_dispatch)
         new._unsloth_native_kernel = native_kernel
         new._unsloth_sage = _enabled(STRIDED_SAGE_ENV)
         new._attention_backend = getattr(old, "_attention_backend", None)
@@ -804,7 +814,7 @@ def strided_sage_count(transformer: Any) -> int:
 
 def shared_qkv_count(transformer: Any) -> int:
     """Engagement census: unfused attention modules whose Q / K / V take the shared rotation + act quant."""
-    from .diffusion_int8_gemm import _swapped_rec
+    from .diffusion_int8_gemm import _swapped_rec, rdna_native_rotated
 
     count = 0
     for m in _h3_attention_modules(transformer):
@@ -813,6 +823,10 @@ def shared_qkv_count(transformer: Any) -> int:
         if not getattr(getattr(m, "processor", None), "_unsloth_shared_qkv", False):
             continue
         parts = [getattr(m, n, None) for n in ("to_q", "to_k", "to_v")]
+        if all(rdna_native_rotated(p) for p in parts):
+            # ROCm RDNA W8A8 (``_rdna_shared``): one rotation + act quant on the native Linears' own kernels
+            count += 1
+            continue
         recs = [None if p is None else _swapped_rec(p) for p in parts]
         if all(r is not None and r[2] for r in recs) and len({(r[0], r[1]) for r in recs}) == 1:
             count += 1

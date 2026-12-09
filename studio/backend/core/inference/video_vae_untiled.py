@@ -5,7 +5,10 @@
 
 from __future__ import annotations
 
+import json
 import os
+import tempfile
+from pathlib import Path
 from typing import Any, Optional
 
 from .family_profile import profile_table as _profile_table
@@ -216,6 +219,26 @@ def wide_tile_plan(
     return tile_h * ratio, stride_h * ratio, tile_w * ratio, stride_w * ratio
 
 
+def wide_tile_bytes(
+    family: str,
+    latent_shape: tuple,
+    ratio: int,
+    plan: tuple,
+    itemsize: int = 2,
+) -> Optional[int]:
+    """``wide_tile_plan``'s estimate (no margin) of the decode peak at ``plan`` (min_h, stride_h, min_w, stride_w px)."""
+    coef = _BYTES_PER_LATENT_PIXEL.get(family)
+    if coef is None or len(latent_shape) != 5 or ratio <= 0 or len(plan) != 4:
+        return None
+    batch, _, latent_frames, height, width = (int(x) for x in latent_shape)
+    spatial, temporal = _OUTPUT_SCALE[family]
+    frames = (max(1, latent_frames) - 1) * temporal + 1
+    itemsize = max(2, itemsize)
+    out_bytes = 2 * max(1, batch) * 3 * frames * height * spatial * width * spatial * itemsize
+    tile_h, tile_w = min(height, plan[0] // ratio), min(width, plan[2] // ratio)
+    return int(coef * itemsize / 2 * max(1, batch) * tile_h * tile_w + out_bytes)
+
+
 # A decoder whose weights are stored narrower than they run (layerwise-cast hooks: LTX-2.5 low-RAM stores bf16 and
 # runs float32) is priced at the compute dtype. "0": the stored weight size, as before.
 COMPUTE_ITEMSIZE_ENV = "UNSLOTH_VIDEO_VAE_COMPUTE_ITEMSIZE"
@@ -359,6 +382,141 @@ def _decode_device(vae: Any, z: Any) -> Any:
     return device
 
 
+# A decode plan (untiled, two latent frames per call, wide tiles, stock tiles) changes the pixels, and the free memory
+# it is picked from depends on what earlier renders left resident (measured peaks, CUDA graph pools). A latent shape
+# keeps the largest plan it decoded with on this card, here and (stored) in later processes, so a seeded render
+# repeats; more free memory can still upgrade it, an out-of-memory fallback replaces it, and it is skipped when even
+# its estimate without the safety margin no longer fits. "0": pick from free memory on every decode, as before.
+STICKY_PLAN_ENV = "UNSLOTH_VIDEO_VAE_STICKY_PLAN"
+# "0": keep plans in this process only; a path: store them in that file instead of the Studio cache root.
+PLAN_STORE_ENV = "UNSLOTH_VIDEO_VAE_PLAN_STORE"
+_PLAN_FILE = "video_vae_decode_plans.json"
+_PLAN_VERSION = 1
+_PLAN_MAX = 256
+_OFF_VALUES = ("0", "false", "no", "off")
+
+
+def _sticky_enabled() -> bool:
+    return os.environ.get(STICKY_PLAN_ENV, "").strip().lower() not in _OFF_VALUES
+
+
+def _plan_store_path() -> Optional[Path]:
+    raw = os.environ.get(PLAN_STORE_ENV, "").strip()
+    if raw.lower() in _OFF_VALUES:
+        return None
+    if raw:
+        return Path(raw)
+    try:
+        from utils.paths.storage_roots import cache_root  # noqa: PLC0415
+        return Path(cache_root()) / _PLAN_FILE
+    except Exception:  # noqa: BLE001 - no resolvable root: this process only
+        return None
+
+
+def _plan_key(family: str, shape: tuple, itemsize: int, device: Any) -> Optional[str]:
+    """Card model and size, family, latent shape and decoder element size; None when the card is unreadable."""
+    if len(shape) != 5:
+        return None
+    card = "cpu"
+    if getattr(device, "type", device) == "cuda":
+        try:
+            import torch
+            props = torch.cuda.get_device_properties(device)
+            card = f"{props.name}:{int(props.total_memory) >> 20}"
+        except Exception:  # noqa: BLE001
+            return None
+    return (
+        f"v{_PLAN_VERSION}|{card}|{family}|{'x'.join(str(int(x)) for x in shape)}|{int(itemsize)}"
+    )
+
+
+def _read_plans(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding = "utf-8"))
+    except Exception:  # noqa: BLE001 - missing or corrupt: no stored plans
+        return {}
+    plans = data.get("plans") if isinstance(data, dict) else None
+    return plans if isinstance(plans, dict) else {}
+
+
+def _stored_plan(key: str) -> Optional[tuple]:
+    path = _plan_store_path()
+    if path is None:
+        return None
+    plan = _read_plans(path).get(key)
+    if isinstance(plan, list) and plan and plan[0] in ("untiled", "pair", "stock"):
+        return (plan[0],)
+    if isinstance(plan, list) and len(plan) == 5 and plan[0] == "wide":
+        try:
+            return ("wide", *(int(v) for v in plan[1:]))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _store_plan(key: str, plan: tuple) -> None:
+    path = _plan_store_path()
+    if path is None:
+        return
+    try:
+        plans = _read_plans(path)
+        plans.pop(key, None)
+        plans[key] = list(plan)
+        while len(plans) > _PLAN_MAX:
+            plans.pop(next(iter(plans)))
+        path.parent.mkdir(parents = True, exist_ok = True)
+        fd, tmp = tempfile.mkstemp(prefix = ".vae_plans.", dir = str(path.parent))
+        with os.fdopen(fd, "w", encoding = "utf-8") as handle:
+            json.dump({"version": _PLAN_VERSION, "plans": plans}, handle, indent = 1)
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001 - an unwritable store only loses the next process's reuse
+        pass
+
+
+def _plan_rank(plan: tuple) -> tuple:
+    """Two frames per call > untiled > wide tiles (larger first) > stock tiles: the order of their memory and speed."""
+    order = {"pair": 3, "untiled": 2, "wide": 1}
+    return (order.get(plan[0], 0), plan[1] * plan[3] if plan[0] == "wide" and len(plan) == 5 else 0)
+
+
+def _plan_usable(
+    plan: tuple,
+    need: Optional[int],
+    extra: Optional[int],
+    oom_need: list,
+    oom_pair: list,
+    oom_wide: list,
+    vae: Any,
+    free: Optional[int] = None,
+    wide_need: Optional[int] = None,
+) -> bool:
+    """A kept plan this process can still run: its route is on, it has not run out of memory at this size, and its
+    estimate without the safety margin (it already decoded once) fits the free memory."""
+    raw = {
+        "pair": None if need is None or extra is None else need + extra,
+        "untiled": need,
+        "wide": wide_need,
+    }
+    if free is not None and raw.get(plan[0]) is not None and raw[plan[0]] > free:
+        return False
+    if plan[0] == "pair":
+        return (
+            need is not None
+            and extra is not None
+            and not (oom_pair and need >= oom_pair[0])
+            and not (oom_need and need >= oom_need[0])
+        )
+    if plan[0] == "untiled":
+        return need is not None and not (oom_need and need >= oom_need[0])
+    if plan[0] == "wide":
+        return (
+            _wide_tiles_enabled()
+            and hasattr(vae, "tile_sample_min_height")
+            and not (oom_wide and need is not None and need >= oom_wide[0])
+        )
+    return plan[0] == "stock"
+
+
 def install_untiled_decode(
     pipe: Any,
     family: str,
@@ -381,63 +539,112 @@ def install_untiled_decode(
     oom_need: list = []
     oom_wide: list = []
     oom_pair: list = []
+    plans: dict = {}  # plan per _plan_key, this VAE in this process
     pair_ready = _install_pair_layer(vae)
 
     def gated(z: Any, *args: Any, **kwargs: Any) -> Any:
         if not getattr(vae, "use_tiling", False):
             return decode(z, *args, **kwargs)
-        need = untiled_decode_bytes(
-            family, tuple(getattr(z, "shape", ())), itemsize = _decoder_itemsize(vae)
-        )
-        free = _free_bytes(_decode_device(vae, z))
+        shape = tuple(getattr(z, "shape", ()))
+        itemsize = _decoder_itemsize(vae)
+        device = _decode_device(vae, z)
+        need = untiled_decode_bytes(family, shape, itemsize = itemsize)
+        free = _free_bytes(device)
         fits = (
             need is not None
             and free is not None
             and need * _MARGIN + _MARGIN_BYTES <= free
             and not (oom_need and need >= oom_need[0])
         )
-        shape = tuple(getattr(z, "shape", ()))
+        pairable = pair_ready and len(shape) == 5 and shape[2] >= 3 and _pair_frames_enabled(device)
         extra = (
-            pair_frames_extra_bytes(family, shape, itemsize = _decoder_itemsize(vae))
-            if fits
-            and pair_ready
-            and len(shape) == 5
-            and shape[2] >= 3
-            and _pair_frames_enabled(_decode_device(vae, z))
+            pair_frames_extra_bytes(family, shape, itemsize = itemsize)
+            if pairable and (fits or need is not None)
             else None
         )
         pair = (
-            extra is not None
+            fits
+            and extra is not None
             and (need + extra) * _MARGIN + _MARGIN_BYTES <= free
             and not (oom_pair and need >= oom_pair[0])
         )
+        if pair:
+            natural: tuple = ("pair",)
+        elif fits:
+            natural = ("untiled",)
+        else:
+            natural = ("stock",)
+            if (
+                _wide_tiles_enabled()
+                and free is not None
+                and hasattr(vae, "tile_sample_min_height")
+                and not (oom_wide and need is not None and need >= oom_wide[0])
+            ):
+                ratio = int(getattr(vae, "spatial_compression_ratio", 0) or 0)
+                wide = wide_tile_plan(family, shape, ratio, free, itemsize = itemsize)
+                if wide is not None:
+                    natural = ("wide", *wide)
+        key = _plan_key(family, shape, itemsize, device) if _sticky_enabled() else None
+        known = None
+        if key is not None:
+            known = plans.get(key) or _stored_plan(key)
+        # free memory only ever upgrades a kept plan; a dip below it (more of the denoiser resident) keeps it
+        kept = (
+            known
+            if known is not None
+            and _plan_rank(known) > _plan_rank(natural)
+            and _plan_usable(
+                known,
+                need,
+                extra,
+                oom_need,
+                oom_pair,
+                oom_wide,
+                vae,
+                free,
+                wide_tile_bytes(
+                    family,
+                    shape,
+                    int(getattr(vae, "spatial_compression_ratio", 0) or 0),
+                    tuple(known[1:]),
+                    itemsize,
+                )
+                if known[0] == "wide"
+                else None,
+            )
+            else None
+        )
+        plan = kept or natural
+        pair, fits = plan[0] == "pair", plan[0] in ("pair", "untiled")
         if logger is not None:
             logger.info(
-                "video.vae_untiled: decode %s (untiled needs ~%s MiB with margin, %s MiB free)",
+                "video.vae_untiled: decode %s (untiled needs ~%s MiB with margin, %s MiB free)%s",
                 ("untiled, 2 latent frames per call" if pair else "untiled") if fits else "tiled",
                 "?"
                 if need is None
                 else int(((need + (extra if pair else 0)) * _MARGIN + _MARGIN_BYTES) / 2**20),
                 "?" if free is None else int(free / 2**20),
+                ", the plan this shape decoded with before" if kept is not None else "",
             )
-        if not fits:
+        used: list = []
+        try:
+            return _run(z, args, kwargs, plan, need, used)
+        finally:
+            if key is not None and used:
+                plans[key] = used[-1]
+                if used[-1] != known:
+                    _store_plan(key, used[-1])
+
+    def _run(
+        z: Any, args: tuple, kwargs: dict, plan: tuple, need: Optional[int], used: list
+    ) -> Any:
+        if plan[0] in ("wide", "stock"):
             stats["tiled"] += 1
-            wide = None
-            ratio = int(getattr(vae, "spatial_compression_ratio", 0) or 0)
-            if (
-                _wide_tiles_enabled()
-                and free is not None
-                and hasattr(vae, "tile_sample_min_height")
-            ):
-                wide = wide_tile_plan(
-                    family,
-                    tuple(getattr(z, "shape", ())),
-                    ratio,
-                    free,
-                    itemsize = _decoder_itemsize(vae),
-                )
-            if wide is None or (oom_wide and need is not None and need >= oom_wide[0]):
-                return decode(z, *args, **kwargs)
+            if plan[0] == "stock":
+                out = decode(z, *args, **kwargs)
+                used.append(("stock",))
+                return out
+            wide = tuple(plan[1:])
             stock = (
                 vae.tile_sample_min_height,
                 vae.tile_sample_stride_height,
@@ -465,6 +672,7 @@ def install_untiled_decode(
             try:
                 out = decode(z, *args, **kwargs)
                 stats["wide"] += 1
+                used.append(("wide", *wide))
                 return out
             except Exception as exc:  # noqa: BLE001
                 if not _is_oom(exc):
@@ -486,12 +694,15 @@ def install_untiled_decode(
                 logger.warning(
                     "video.vae_untiled: wide tiles ran out of memory; decoding at the stock tile size"
                 )
-            return decode(z, *args, **kwargs)
+            out = decode(z, *args, **kwargs)
+            used.append(("stock",))
+            return out
         import torch
 
-        if pair:
+        if plan[0] == "pair":
             out = _paired(z, args, kwargs)
             if out is not _OOM:
+                used.append(("pair",))
                 return out
             # pair OOM: never again at this size; retry one frame per call
             oom_pair[:] = [min([need, *oom_pair])]
@@ -507,6 +718,7 @@ def install_untiled_decode(
         try:
             out = decode(z, *args, **kwargs)
             stats["untiled"] += 1
+            used.append(("untiled",))
             return out
         except Exception as exc:  # noqa: BLE001
             if not _is_oom(exc):
@@ -524,7 +736,9 @@ def install_untiled_decode(
         torch.cuda.empty_cache()
         if logger is not None:
             logger.warning("video.vae_untiled: untiled decode ran out of memory; decoding tiled")
-        return decode(z, *args, **kwargs)
+        out = decode(z, *args, **kwargs)
+        used.append(("stock",))
+        return out
 
     def _paired(z: Any, args: tuple, kwargs: dict) -> Any:
         vae.use_tiling = False

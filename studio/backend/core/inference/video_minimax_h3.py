@@ -72,12 +72,14 @@ def h3_diffusers_vram_base_gb(
     text_encoder_gb: Optional[float] = None,
     transformer_gb: Optional[float] = None,
     transformer_pinned: bool = False,
+    vae_gb: Optional[float] = None,
 ) -> float:
-    """H3 Diffusers resident-weights VRAM floor; transformer_pinned is the engaged pin, not the request."""
+    """H3 Diffusers resident-weights VRAM floor; transformer_pinned is the engaged pin; vae_gb caps the pinned VAE term."""
     text_encoder = H3_TEXT_ENCODER_BF16_GB if text_encoder_gb is None else float(text_encoder_gb)
     transformer = H3_TRANSFORMER_BF16_GB if transformer_gb is None else float(transformer_gb)
     if transformer_pinned:
-        offloaded = max(text_encoder, H3_VAE_RESIDENT_GB)
+        vae = H3_VAE_RESIDENT_GB if vae_gb is None else min(H3_VAE_RESIDENT_GB, float(vae_gb))
+        offloaded = max(text_encoder, vae)
         return transformer + offloaded + H3_DIFFUSERS_VRAM_PINNED_OVERHEAD_GB
     return max(text_encoder, transformer) + H3_DIFFUSERS_VRAM_OVERHEAD_GB
 
@@ -93,6 +95,7 @@ def estimate_h3_diffusers_vram_gb(
     transformer_streamed: bool = False,
     text_encoder_streamed: bool = False,
     activation_gb_per_mpixel_frame: Optional[float] = None,
+    vae_gb: Optional[float] = None,
 ) -> float:
     """Measured VRAM floor for H3 Diffusers; unset sizes keep released bf16 floor; streamed transformer means no two large components are ever resident together."""
     volume_mpixel_frames = width * height * num_frames / 1_000_000
@@ -128,6 +131,7 @@ def estimate_h3_diffusers_vram_gb(
         text_encoder_gb = text_encoder_gb,
         transformer_gb = transformer_gb,
         transformer_pinned = transformer_pinned,
+        vae_gb = vae_gb,
     )
     from .video_minimax_h3_sol_vae import sol_decode_need_gb
 
@@ -1158,11 +1162,13 @@ def _decode_audio_stream(
     timeline_start_seconds: Optional[float] = None,
     untrimmed_duration_seconds: Optional[float] = None,
 ) -> tuple[Optional[Any], Optional[int]]:
-    """Decode first audio stream as float32 samples at native rate, incrementally to enforce H3's 15-second limit; untrimmed video caps audio at timeline."""
+    """Decode the default audio stream as float32 samples at native rate, incrementally to enforce H3's 15-second limit; untrimmed video caps audio at timeline."""
     import av
 
+    from core.inference.audio_inputs import default_audio_stream
+
     trim = validate_h3_reference_trim(trim_start_seconds, trim_end_seconds)
-    stream = container.streams.audio[0]
+    stream = default_audio_stream(container)
     sample_rate = int(stream.codec_context.sample_rate or 48_000)
     if trim is not None:
         try:
@@ -1221,7 +1227,7 @@ def _decode_audio_stream(
         return end_sample is not None and block_end >= end_sample
 
     stopped = False
-    for frame in container.decode(audio = 0):
+    for frame in container.decode(stream):
         for resampled in resampler.resample(frame):
             if _take(resampled):
                 stopped = True
@@ -1291,7 +1297,7 @@ def _decode_audio_trim_by_timestamp(
             copied_any = True
         return next_sample >= target_count
 
-    for frame in container.decode(audio = 0):
+    for frame in container.decode(stream):
         for resampled in resampler.resample(frame):
             if _take(resampled):
                 stopped = True

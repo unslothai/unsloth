@@ -371,6 +371,208 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
     ), "a prompt was priced with the pending call's own arguments rendered away"
 
 
+def _thread_with_completed_calls(count: int, body_chars: int = 12000) -> list[dict]:
+    thread: list[dict] = [{"role": "user", "content": "Build the site"}]
+    for index in range(count):
+        thread.append(
+            {
+                "role": "assistant",
+                "content": f"Writing page {index}.",
+                "tool_calls": [
+                    {
+                        "id": f"c{index}",
+                        "type": "function",
+                        "function": {
+                            "name": "edit_file",
+                            "arguments": json.dumps(
+                                {
+                                    "path": f"page-{index}.html",
+                                    "edits": [{"old_string": "", "new_string": "y" * body_chars}],
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+        )
+        thread.append(
+            {
+                "role": "tool",
+                "tool_call_id": f"c{index}",
+                "name": "edit_file",
+                "content": f"Wrote {body_chars} chars to page-{index}.html",
+            }
+        )
+    thread.append({"role": "user", "content": "Now look it up"})
+    return thread
+
+
+def _starved_run(
+    monkeypatch,
+    thread,
+    result,
+    limit = None,
+    fail_result_count = False,
+):
+    """Returns the starved call's budget and, per completed call, whether its arguments were resent unchanged.
+    No `limit` puts the line 40 tokens over the first prompt; `fail_result_count` fails the first result count."""
+    failed = [False]
+
+    def fake_count(messages, *_args, **_kwargs):
+        if fail_result_count and not failed[0] and messages[-1].get("content") == result:
+            failed[0] = True
+            raise RuntimeError("tokenizer unavailable")
+        return len(json.dumps(messages)) // 4
+
+    line = [limit]
+
+    def fake_budget(_context_length, _max_tokens, prompt_tokens, **_kwargs):
+        if line[0] is None:
+            line[0] = int(prompt_tokens) + 40
+        return max(0, line[0] - int(prompt_tokens or 0))
+
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [[_call("read it"), _done()], [_sse({"content": "Here it is."}), _done()]],
+        payloads,
+    )
+    backend._effective_context_length = 65536
+    monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
+    monkeypatch.setattr(_lc, "tool_result_budget", fake_budget)
+    received: list[object] = []
+
+    def _record(*_args, **kwargs):
+        received.append(kwargs.get("result_budget_tokens"))
+        return result
+
+    monkeypatch.setattr("core.inference.tools.execute_tool", _record)
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = thread,
+            tools = [_WEB_SEARCH_TOOL],
+            max_tool_iterations = 4,
+            context_overflow = "truncate_oldest",
+        )
+    )
+    sent = {
+        call["id"]: call["function"]["arguments"]
+        for message in payloads[-1]["messages"]
+        for call in message.get("tool_calls") or []
+    }
+    originals = [call for message in thread for call in message.get("tool_calls") or []]
+    return received, [sent[call["id"]] == call["function"]["arguments"] for call in originals]
+
+
+def test_a_rescued_result_gets_the_room_compaction_frees_but_only_the_newest_call_is_compacted(
+    monkeypatch,
+):
+    thread = _thread_with_completed_calls(4)
+    received, kept = _starved_run(monkeypatch, thread, "the page", limit = 12_000)
+
+    assert len(json.dumps(thread)) // 4 > 12_000, "the fixture no longer starves the result"
+    # Priced as if all four were compacted, as before #21527, not the 64-token floor it later used.
+    assert received and received[0] > 10_000, received
+    assert kept == [True, True, True, False]
+
+
+def test_a_large_rescued_result_compacts_as_many_newest_calls_as_it_needs(monkeypatch):
+    received, kept = _starved_run(
+        monkeypatch, _thread_with_completed_calls(4), "z" * 30_000, limit = 12_000
+    )
+
+    assert received and received[0] > 10_000, received
+    assert kept == [True, False, False, False]
+
+
+def test_a_rescued_result_that_fits_compacts_nothing(monkeypatch):
+    """Starved on the empty stand-in, yet the real two-character result fits: the cache is kept whole."""
+    received, kept = _starved_run(monkeypatch, _thread_with_completed_calls(4), "ok")
+
+    assert received and received[0] > _lc._MIN_USEFUL_RESULT_TOKENS, received
+    assert kept == [True, True, True, True]
+
+
+def test_a_result_that_cannot_be_counted_gets_the_compaction_it_was_priced_against(monkeypatch):
+    """Skipping it would leave the prompt over the line, and the next fit would drop history instead."""
+    received, kept = _starved_run(
+        monkeypatch,
+        _thread_with_completed_calls(4),
+        "the page",
+        limit = 12_000,
+        fail_result_count = True,
+    )
+
+    assert received and received[0] > 10_000, received
+    assert kept == [False, False, False, False]
+
+
+def test_compacting_for_a_result_keeps_the_rest_of_its_batch(monkeypatch):
+    """Compaction rebuilds the batch's message; later calls must join the live one, or their results are sent without them."""
+
+    def fake_count(messages, *_args, **_kwargs):
+        return len(json.dumps(messages)) // 4
+
+    def fake_budget(_context_length, _max_tokens, prompt_tokens, **_kwargs):
+        return max(0, 3_000 - int(prompt_tokens or 0))
+
+    batch = _sse(
+        {
+            "tool_calls": [
+                {
+                    "index": index,
+                    "id": f"call_{index}",
+                    "function": {"name": "web_search", "arguments": json.dumps({"query": query})},
+                }
+                for index, query in enumerate(["q" * 6_000, "second", "third"])
+            ]
+        }
+    )
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [[batch, _done()], [_sse({"content": "Done."}), _done()]],
+        payloads,
+    )
+    backend._effective_context_length = 65536
+    monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
+    monkeypatch.setattr(_lc, "tool_result_budget", fake_budget)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "r" * 5_600)
+
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = [{"role": "user", "content": "Search three things"}],
+            tools = [_WEB_SEARCH_TOOL],
+            max_tool_iterations = 4,
+            context_overflow = "truncate_oldest",
+        )
+    )
+
+    final = payloads[-1]["messages"]
+    calls = [call for message in final for call in message.get("tool_calls") or []]
+    answered = [message["tool_call_id"] for message in final if message.get("role") == "tool"]
+    assert [call["id"] for call in calls] == ["call_0", "call_1", "call_2"], calls
+    assert answered == ["call_0", "call_1", "call_2"]
+    assert (
+        json.loads(calls[0]["function"]["arguments"])["query"] != "q" * 6_000
+    ), "the first call was never compacted, so this asserts nothing"
+
+
+def test_the_compaction_log_names_where_the_prompt_first_changes():
+    before = _thread_with_completed_calls(2)
+    after = [*before[:3], dict(before[3]), *before[4:]]
+    note = _lc._compaction_change_note(before, after, lambda prefix: 100 * len(prefix))
+    assert note == "; the prompt now changes from message 3 of 6, about token 300"
+    assert _lc._compaction_change_note(before, list(before), lambda _p: 1) == ""
+
+    def broken(_prefix):
+        raise RuntimeError("no tokenizer")
+
+    assert _lc._compaction_change_note(before, after, broken) == (
+        "; the prompt now changes from message 3 of 6"
+    )
+
+
 def test_the_zero_room_stub_counts_as_a_window_notice(monkeypatch):
     """A zero-budget stub must count as a window notice, or the nudge is skipped silently."""
     from core.inference.tools import _zero_room_stub
@@ -468,3 +670,50 @@ def test_a_resumed_turn_sizes_its_recall_by_what_is_left(monkeypatch):
     )
 
     assert 1000 not in caps, f"a resumed turn sized its recall against the whole cap: {caps}"
+
+
+def test_the_pre_execution_fit_keeps_the_rest_of_its_batch(monkeypatch):
+    """The pre-execution fit rebuilds the batch's message; the next call must join the live one."""
+
+    def fake_count(messages, *_args, **_kwargs):
+        return len(json.dumps(messages)) // 4
+
+    batch = _sse(
+        {
+            "tool_calls": [
+                {
+                    "index": index,
+                    "id": f"call_{index}",
+                    "function": {"name": "web_search", "arguments": json.dumps({"query": query})},
+                }
+                for index, query in enumerate(["q" * 12_000, "second", "third"])
+            ]
+        }
+    )
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [[batch, _done()], [_sse({"content": "Done."}), _done()]],
+        payloads,
+    )
+    monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
+    # Room for every result, so only the pre-execution fit compacts.
+    monkeypatch.setattr(_lc, "tool_result_budget", lambda *_a, **_k: 10_000)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "r" * 3_000)
+
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = [{"role": "user", "content": "Search three things"}],
+            tools = [_WEB_SEARCH_TOOL],
+            max_tool_iterations = 4,
+        )
+    )
+
+    final = payloads[-1]["messages"]
+    calls = [call for message in final for call in message.get("tool_calls") or []]
+    answered = [message["tool_call_id"] for message in final if message.get("role") == "tool"]
+    assert [call["id"] for call in calls] == ["call_0", "call_1", "call_2"], calls
+    assert answered == ["call_0", "call_1", "call_2"]
+    assert (
+        json.loads(calls[0]["function"]["arguments"])["query"] != "q" * 12_000
+    ), "the pre-execution fit never compacted the first call, so this asserts nothing"

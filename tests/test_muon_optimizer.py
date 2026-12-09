@@ -164,7 +164,8 @@ def test_expert_stack_split_across_stacks(monkeypatch):
     )
 
 
-def test_cpu_defaults_to_float32_newton_schulz():
+def test_cpu_defaults_to_float32_newton_schulz(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_CPU_MUON_BF16_NS", raising = False)
     params = _params(torch.float32, [(32, 16)] * 3)
     opt = M.UnslothMuon([{"params": params, "use_muon": True}], lr = 0.02)
     _set_grads(params, 0)
@@ -712,3 +713,17 @@ def test_stack_cap_is_small_on_gpus_with_few_sms(monkeypatch):
     assert M._stack_bytes(torch.device("cpu")) == M._MAX_STACK_BYTES
     monkeypatch.setattr(M, "_MAX_STACK_BYTES", 1 << 20)
     assert M._stack_bytes(torch.device("cpu")) == 1 << 20
+
+
+def test_match_rms_adamw_unit_is_five_times_match_rms_adamw():
+    for shape in ((16, 2048), (2048, 16), (1024, 1024), (4, 64, 128)):
+        unit = M._adjust_lr(1e-4, "match_rms_adamw_unit", shape)
+        assert unit == pytest.approx(5 * M._adjust_lr(1e-4, "match_rms_adamw", shape))
+    args = _args(optim_args = "adjust_lr_fn=match_rms_adamw_unit")
+    args.optim_args = f"{M._MUON_MARKER}=1,{args.optim_args}"
+    _, kwargs = M.get_muon_cls_and_kwargs(args, _Tiny())
+    assert kwargs["adjust_lr_fn"] == "match_rms_adamw_unit"
+    assert (
+        "adjust_lr_fn"
+        not in M.get_muon_cls_and_kwargs(_args(optim_args = f"{M._MUON_MARKER}=1"), _Tiny())[1]
+    )

@@ -530,6 +530,52 @@ def test_xlsx_reads_shared_inline_dates_and_gaps(tmp_path):
     )
 
 
+def _xlsx_sheet(
+    path,
+    row_xml,
+    styles_xml = None,
+):
+    members = {
+        "xl/workbook.xml": f'<workbook {S}><sheets><sheet name="Cells" sheetId="1" r:id="rId1"/></sheets></workbook>',
+        "xl/_rels/workbook.xml.rels": f'<Relationships {REL}><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>',
+        "xl/worksheets/sheet1.xml": f'<worksheet {S}><sheetData><row r="1">{row_xml}</row></sheetData></worksheet>',
+    }
+    if styles_xml is not None:
+        members["xl/styles.xml"] = styles_xml
+    return _zip(path, members)
+
+
+def test_xlsx_places_out_of_order_cells_by_column_reference(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "unordered.xlsx",
+        '<c r="B1" t="inlineStr"><is><t>second</t></is></c>'
+        '<c r="A1" t="inlineStr"><is><t>first</t></is></c>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\nfirst | second", None)]
+
+
+def test_xlsx_reads_strict_boolean_values(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "bools.xlsx",
+        '<c r="A1" t="b"><v>1</v></c>'
+        '<c r="B1" t="b"><v>true</v></c>'
+        '<c r="C1" t="b"><v>0</v></c>'
+        '<c r="D1" t="b"><v>false</v></c>'
+        '<c r="E1" t="b"/>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\nTRUE | TRUE | FALSE | FALSE", None)]
+
+
+def test_xlsx_invalid_style_indexes_do_not_select_the_last_format(tmp_path):
+    path = _xlsx_sheet(
+        tmp_path / "styles.xlsx",
+        '<c r="A1" s="-1"><v>42</v></c><c r="B1" s="bad"><v>42</v></c>',
+        f'<styleSheet {S}><numFmts><numFmt numFmtId="164" formatCode="0.00"/></numFmts>'
+        '<cellXfs><xf numFmtId="164"/></cellXfs></styleSheet>',
+    )
+    assert office_formats.xlsx(str(path)) == [("Sheet: Cells\n42 | 42", None)]
+
+
 def _xlsx_strings(path, runs, cached):
     return _zip(
         path,
@@ -679,6 +725,7 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         (3, '"day" 0', "day 3"),
         (0.25, "0%", "25%"),
         (0.125, "0.0%", "12.5%"),
+        (0.285, "0%", "29%"),
         (123, "000000", "000123"),
         (12345678, "000-00-0000", "012-34-5678"),
         (21341234, "00000-0000", "02134-1234"),
@@ -709,6 +756,7 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         (0, "0\\;;-0;;@", ""),
         (12345.678, "0.00E+00", "1.23E+04"),
         (12345.678, "##0.0E+0", "12.3E+3"),
+        (0.000285, "0.0E+0", "2.9E-4"),
         (1234.5, '"$"#,##0', "$1,235"),
         (1234.5, "[$\u20ac-407]#,##0.00", "\u20ac1,234.50"),
         (0.5, "#.##", ".5"),

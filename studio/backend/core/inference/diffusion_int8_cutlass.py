@@ -584,6 +584,10 @@ def _store_tiles(index: int, fam: int, ok: tuple) -> None:
         pass
 
 
+# card -> ({tile: probe passed}, OOMs before its first tile, _PROBE_OOMS then) of a probe a quick unit stopped part way
+_PROBE_PARTIAL: dict = {}
+
+
 def probed_tiles(index: int) -> tuple:
     if index in _PROBED:
         return _PROBED[index]
@@ -597,9 +601,18 @@ def probed_tiles(index: int) -> tuple:
                 ok = stored
             else:
                 pairs = _scale_dtypes(fam)
-                ooms = _alloc_failures(index)
-                probe_ooms = _PROBE_OOMS[0]
-                ok = tuple(t for t in range(len(tiles(fam))) if _probe_tile(index, fam, t, pairs))
+                # a quick unit gives way to a render between tiles and keeps the tiles it probed (``quick_on``),
+                # and the OOM counts from before its first tile, so an OOM before a give-way still voids the verdict
+                if index not in _PROBE_PARTIAL:
+                    _PROBE_PARTIAL[index] = ({}, _alloc_failures(index), _PROBE_OOMS[0])
+                part, ooms, probe_ooms = _PROBE_PARTIAL[index]
+                for t in range(len(tiles(fam))):
+                    if t not in part:
+                        if quick_on():
+                            _race_check()
+                        part[t] = _probe_tile(index, fam, t, pairs)
+                _PROBE_PARTIAL.pop(index, None)
+                ok = tuple(t for t in range(len(tiles(fam))) if part.get(t))
                 failed = [t for t in range(len(tiles(fam))) if t not in ok]
                 # Drop a tile for good only if its failure repeats and nothing else failed.
                 repeated = not any(_probe_tile(index, fam, t, pairs) for t in failed)
@@ -610,6 +623,8 @@ def probed_tiles(index: int) -> tuple:
                     return ok  # out of memory: not kept in this process either, the next call probes again
                 if repeated and ooms is not None and after == ooms:
                     _store_tiles(index, fam, ok)
+    except RaceYield:
+        raise
     except Exception:  # noqa: BLE001
         ok = ()
     _PROBED[index] = ok
@@ -644,6 +659,31 @@ class race_stop:
 def _race_check() -> None:
     stop = getattr(_RACE_STOP, "fn", None)
     if stop is not None and stop():
+        raise RaceYield()
+
+
+# A deferred unit's price check (``defer.unit_stop``): fn(seconds, short_win) -> False = do not start that much
+# sustained timing now; the race gives way as a render would make it (``RaceYield``) and keeps the points it finished.
+_RACE_PRICE = threading.local()
+
+
+class race_price:
+    def __init__(self, fn: Optional[Callable[[float, float], bool]]) -> None:
+        self.fn = fn
+        self.prev: Optional[Callable[[float, float], bool]] = None
+
+    def __enter__(self) -> "race_price":
+        self.prev = getattr(_RACE_PRICE, "fn", None)
+        _RACE_PRICE.fn = self.fn
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        _RACE_PRICE.fn = self.prev
+
+
+def _price_check(seconds: float, win: float) -> None:
+    fn = getattr(_RACE_PRICE, "fn", None)
+    if fn is not None and not fn(seconds, win):
         raise RaceYield()
 
 
@@ -727,6 +767,55 @@ def _clock_note(index: Any, m: int, nk: int, drift: Optional[float]) -> None:
         g8._cut_cache_write(table)
     except Exception:  # noqa: BLE001 - the verdict still holds for this process
         pass
+
+
+QUICK_RACE_ENV = "UNSLOTH_DIFFUSION_INT8_CUTLASS_QUICK_RACE"
+# A deferred image race at 1024 to 8191 rows takes a short-timing winner this far ahead of today's path without the
+# sustained timings (2 s a race point, 80% of a unit). L4, FLUX.3 klein at 4096 / 4224 rows: short wins of 9-21% were
+# 4-12% wins sustained with operands out of L2, and the whole step ran 8.3-8.7% faster than Triton on the short picks
+# vs 8.7% on the sustained best. The idle whole-step check (``time_round_us``) still vetoes a step that runs slower.
+_QUICK_WIN = 0.08
+_QUICK = threading.local()
+
+
+def quick_race_enabled() -> bool:
+    """``QUICK_RACE_ENV`` on and the idle race not switched off (``defer.RACE_IDLE_ENV=0`` restores the old race)."""
+    off = ("0", "off", "false", "no")
+    raw = (os.environ.get(QUICK_RACE_ENV) or "").strip().lower()
+    idle = (os.environ.get("UNSLOTH_DIFFUSION_INT8_CUTLASS_RACE_IDLE") or "").strip().lower()
+    return raw not in off and idle not in off
+
+
+def quick_on() -> bool:
+    """Inside a ``quick_scope`` (a deferred image race unit) with ``QUICK_RACE_ENV`` on."""
+    return bool(getattr(_QUICK, "on", False))
+
+
+class quick_scope:
+    def __enter__(self) -> "quick_scope":
+        self.prev = getattr(_QUICK, "on", False)
+        _QUICK.on = quick_race_enabled()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        _QUICK.on = self.prev
+
+
+def quick_decides(
+    m: int,
+    short: dict,
+    top: Any,
+    base_name: str,
+    index: Any = None,
+) -> bool:
+    """Short timings decide an ``m``-row race (no sustained timings): ``quick_on``, 1024 to 8191 rows, not a paired
+    family, and the fastest of ``top`` beats today's path by ``_QUICK_WIN``. A thinner win is timed sustained."""
+    if not quick_on() or not (_LARGE_M <= int(m) < _HUGE_M) or paired_for(m, index):
+        return False
+    base = short.get(base_name)
+    if not base or not top:
+        return False
+    return min(short[t] for t in top) <= base * (1.0 - _QUICK_WIN)
 
 
 def sustained_decides(m: int, short: dict, sustained: dict, base_name: str) -> tuple:
@@ -1010,8 +1099,8 @@ def race(
     out_dtype = out_dtype_for(fam)
     dev = w.device
     k = w.shape[1]
-    if m >= _HUGE_M:
-        # hundreds of MB: draw on the card (a CPU draw takes seconds at load)
+    if m >= _HUGE_M or quick_on():
+        # hundreds of MB: draw on the card (a CPU draw takes seconds at load; a deferred unit's render waits on it)
         g = torch.Generator(device = dev).manual_seed(7)
         a = torch.randint(-127, 128, (m, k), generator = g, dtype = torch.int8, device = dev)
         xs = (torch.rand(m, generator = g, device = dev) * 0.02 + 1e-4).to(xs_dtype)
@@ -1047,7 +1136,16 @@ def race(
         info: dict = {}
         if sustained_for(m) and m < _HUGE_M and clock_stable(index):
             info = {"sustained": False, "clock": "stable"}
+        elif sustained_for(m) and quick_decides(m, timing, top, base_name, index):
+            info = {"sustained": False, "quick": True}
         elif sustained_for(m):
+            if quick_on() and m < _HUGE_M:
+                # ~2 s of back-to-back timing for a win under ``_QUICK_WIN`` (twice that with the paired pass): a
+                # deferred unit prices it first
+                base_us = timing.get(base_name) or 0.0
+                win = 1.0 - min(timing[t] for t in top) / base_us if base_us > 0 else 0.0
+                passes = 2 if paired_for(m, index) else 1
+                _price_check(2.0 * _SUSTAIN_S * len(fns) * passes, win)
             sustained = time_sustained_us(fns)
             decides, drift = sustained_decides(m, timing, sustained, base_name)
             info = {

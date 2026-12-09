@@ -18,8 +18,10 @@ NAMES = (
     "_skip_aware_flag",
     "skip_checkpointing",
     "_gc_keep_layers_env",
+    "_gc_keep_max_bytes",
     "_AutoCheckpointSkip",
     "usable_cuda_bytes",
+    "_memory_fraction",
     "_size_auto_checkpoint_skip_for_trainer",
     "_local_numel",
     "_foreign_cuda_bytes",
@@ -1436,4 +1438,137 @@ def test_auto_fits_to_a_peak_inside_the_margin_of_the_fraction_cap(monkeypatch):
     _backward(model)
     model(torch.zeros(1, 16, 4))
     assert planner.planned < planned, (planner.planned, planned)
+    monkeypatch.undo()
+
+
+def _planned(
+    monkeypatch,
+    ns,
+    usable,
+    costs,
+    rows = 16,
+    target_batch = None,
+):
+    memory = _fake_cuda(monkeypatch, ns, usable = usable)
+    model = _FakeModel(costs, memory, trainable = True)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    if target_batch is not None:
+        planner.target_batch = target_batch
+    _fake_step(model, rows = rows)
+    model(torch.zeros(1, rows, 4))
+    return model, planner
+
+
+@pytest.mark.parametrize(
+    "cap, kept_long, kept_short",
+    [(None, 2, 8), ("0.25", 1, 4), ("0.0625", 0, 1), ("0", 0, 0), ("100", 2, 8)],
+)
+def test_keep_max_gb_caps_the_auto_budget(monkeypatch, cap, kept_long, kept_short):
+    ns, found = _load()
+    gib = 1 << 30
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_MAX_GB", raising = False)
+    if cap is not None:
+        monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", cap)
+    model, planner = _planned(monkeypatch, ns, 4 * gib + (1 << 20), [gib // 16] * 8, target_batch = 4)
+    assert len(planner.kept) == kept_long, planner.kept
+    assert planner.sizing is not None and planner.count_for(1, 16) == kept_short
+    _backward(model)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == kept_short, planner.kept
+    monkeypatch.undo()
+
+
+def test_keep_max_gb_percent_is_a_share_of_the_card(monkeypatch):
+    ns, found = _load()
+    gib = 1 << 30
+    props = type("Props", (), {"total_memory": 16 * gib})()
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", "1.5625%")  # 0.25 GiB of 16 GiB
+    model, planner = _planned(monkeypatch, ns, 10 * gib, [gib // 16] * 8)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device = None: props)
+    assert ns["_gc_keep_max_bytes"]() == gib // 4
+    planner.remove()
+    planner.unmark()
+    model, planner = _planned(monkeypatch, ns, 10 * gib, [gib // 16] * 8)
+    assert len(planner.kept) == 4, planner.kept
+    monkeypatch.undo()
+
+
+def test_keep_max_gb_invalid_value_is_ignored(monkeypatch, caplog):
+    ns, found = _load()
+    gib = 1 << 30
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", "lots")
+    with caplog.at_level(logging.WARNING):
+        model, planner = _planned(monkeypatch, ns, 10 * gib, [gib // 16] * 8)
+    assert len(planner.kept) == 8
+    assert "UNSLOTH_GC_KEEP_MAX_GB" in caplog.text
+    monkeypatch.undo()
+
+
+def test_keep_max_gb_leaves_explicit_counts_alone(monkeypatch):
+    ns, found = _load()
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", "0")
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_LAYERS", "3")
+    model = _model(layers = 6)
+    assert len(ns["skip_checkpointing"](model, 0)) == 3
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("cap", [None, "0.25"])
+def test_default_plan_prints_its_decision_once(monkeypatch, capsys, cap):
+    ns, found = _load()
+    gib = 1 << 30
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_LAYERS", raising = False)
+    monkeypatch.delenv("UNSLOTH_GC_KEEP_MAX_GB", raising = False)
+    if cap is not None:
+        monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", cap)
+    ns["_default_checkpoint_skip_allowed"] = lambda **kwargs: True
+    memory = _fake_cuda(monkeypatch, ns, usable = 10 * gib)
+    model = _FakeModel([gib // 16] * 8, memory)
+    ns["skip_checkpointing"](model, 0)
+    planner = model._unsloth_auto_skip
+    assert planner.quiet
+    for _ in range(3):
+        _fake_step(model, rows = 16)
+        model(torch.zeros(1, 16, 4))
+    lines = [l for l in capsys.readouterr().out.splitlines() if "decoder layers" in l]
+    assert len(lines) == 1, lines
+    line = lines[0]
+    kept = 8 if cap is None else 4
+    assert f"keeps {kept} of 8" in line and "GB budget" in line, line
+    assert "UNSLOTH_GC_KEEP_MAX_GB" in line and "UNSLOTH_GC_KEEP_LAYERS = 0" in line, line
+    assert ("capped by UNSLOTH_GC_KEEP_MAX_GB" in line) == (cap is not None), line
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize("other_gib", [0, 3, 6])
+def test_auto_plan_leaves_room_for_other_processes_on_a_shared_card(monkeypatch, other_gib):
+    ns, found = _load()
+    gib = 1 << 30
+    total = 12 * gib
+    memory = _fake_cuda(monkeypatch, ns, usable = 0)
+    del ns["usable_cuda_bytes"]
+    exec(
+        "def usable_cuda_bytes(device):\n"
+        "    free, total = torch.cuda.mem_get_info(device)\n"
+        "    return max(0, int(free + torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)))\n",
+        ns,
+    )
+    real_usable = ns["usable_cuda_bytes"]
+    _fake_card(monkeypatch, total, [0], other = other_gib * gib)
+    monkeypatch.setattr(
+        torch.cuda,
+        "mem_get_info",
+        lambda device = None: (total - other_gib * gib - memory["allocated"], total),
+    )
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda device = None: memory["allocated"])
+    model = _FakeModel([gib // 4] * 16, memory)
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    _fake_step(model, rows = 16)
+    model(torch.zeros(1, 16, 4))
+    step = 16 * (gib // 4)
+    kept_bytes = len(planner.kept) * (gib // 4)
+    margin = planner.sizing["margin"] if planner.sizing else gib
+    assert step + kept_bytes + margin <= total - other_gib * gib, (len(planner.kept), other_gib)
     monkeypatch.undo()
