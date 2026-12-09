@@ -771,6 +771,13 @@ def _packs(model) -> bool:
             return False
         mark_allow_overlength(model)
         _enable_hf_packed_attention()
+        try:
+            # Probe the mask packed rows train with: OPT / XGLM / BioGPT build theirs without position_ids.
+            from unsloth.utils.packing import _install_packed_mask_position_ids
+        except ImportError:
+            pass
+        else:
+            _install_packed_mask_position_ids(model)
         if not _packed_forward_isolated(model):
             # Members share a row, so a leak here would mix jobs, not just one job's documents.
             logger.warning(
