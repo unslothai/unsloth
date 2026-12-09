@@ -3458,7 +3458,7 @@ function GgufVariantExpander({
 
 
 function hasGgufSuffix(id: string): boolean {
-  return /-(?:GGUF|Strata)(?:$|-)/i.test(id) || /\.strata(?:\.part-[a-z0-9]+)?$/i.test(id);
+  return /-(?:GGUF|Strata)(?:$|-)/i.test(id) || /\.strata$/i.test(id);
 }
 
 function isGgufRepo(id: string, hintedIsGguf?: boolean): boolean {

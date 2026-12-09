@@ -3271,7 +3271,8 @@ def _engine_checkpoint_formats() -> list[str]:
                 for name, engine in managed_server_engines().items()
                 if support_reason(name, wait = False) is None
                 for model_format in engine.formats
-                if model_format not in ("gguf", "safetensors")
+                # Strata packs are GGUF-repo variants; listing "strata" would widen the Recommended query.
+                if model_format not in ("gguf", "safetensors", "strata")
             }
         )
     except Exception:  # noqa: BLE001

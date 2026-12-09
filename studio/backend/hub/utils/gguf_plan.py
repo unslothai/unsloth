@@ -27,7 +27,6 @@ from hub.utils.gguf import (
     is_strata_filename,
     is_strata_mtp_filename,
     is_strata_vision_filename,
-    strata_base_filename,
     strata_variant_keys,
 )
 
@@ -195,9 +194,9 @@ def _strata_dir(path: str) -> str:
 
 
 def _strata_main_prefix(path: str) -> str:
-    from utils.gguf_names import extract_strata_variant_label, strata_base_filename
+    from utils.gguf_names import extract_strata_variant_label
 
-    name = strata_base_filename(path.replace("\\", "/")).rsplit("/", 1)[-1]
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
     stem = name[: -len(".strata")] if name.lower().endswith(".strata") else name
     label = extract_strata_variant_label(path)
     if label and stem.lower().endswith(label.lower()) and len(stem) > len(label):
@@ -213,6 +212,19 @@ def _strata_companion_prefix(path: str) -> str:
     return match.group("prefix").rstrip("-_").lower() if match else ""
 
 
+def strata_family_match(target_prefix: str, companion_prefix: str) -> int:
+    """How specifically a sidecar's family prefix names the pack's (-1: another family). Derived packs keep the
+    base sidecar names (nokeepai/Qwen4-35B-A3B-Unbound-Strata ships Qwen4-35B-A3B-PLE-Q4.gguf), so a prefix of the
+    pack's own prefix matches too; the longest wins."""
+    if not companion_prefix or not target_prefix:
+        return 0
+    if target_prefix == companion_prefix or target_prefix.startswith(
+        (f"{companion_prefix}-", f"{companion_prefix}_")
+    ):
+        return len(companion_prefix)
+    return -1
+
+
 def _scope_strata_candidates(candidates: list, target_dir: str, target_prefix: str) -> list:
     if not candidates:
         return []
@@ -226,13 +238,17 @@ def _scope_strata_candidates(candidates: list, target_dir: str, target_prefix: s
         scoped = candidates
     if not scoped or not target_prefix:
         return scoped
-    # Match the pack's model family prefix (or unprefixed generic sidecars like PLE-Q4.gguf).
-    exact = [
-        s
+    ranked = [
+        (
+            strata_family_match(
+                target_prefix, _strata_companion_prefix(getattr(s, "rfilename", ""))
+            ),
+            s,
+        )
         for s in scoped
-        if _strata_companion_prefix(getattr(s, "rfilename", "")) in (target_prefix, "")
     ]
-    return exact
+    best = max((rank for rank, _s in ranked), default = -1)
+    return [s for rank, s in ranked if rank >= 0 and rank == best]
 
 
 def _is_strata_tokenizer_for_dir(path: str, target_dir: str) -> bool:
@@ -353,7 +369,7 @@ def is_main_gguf_variant_path(path: str, variant: str) -> bool:
         return (
             gguf_variant_key(path).lower() == wanted
             or gguf_variant_family(path).lower() == wanted
-            or strata_base_filename(path).lower() == wanted
+            or path.lower() == wanted
         )
     return (
         is_gguf_filename(path)

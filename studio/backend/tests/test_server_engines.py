@@ -880,7 +880,7 @@ def test_the_hub_lists_exl3_models_only_where_an_engine_can_load_them(monkeypatc
     monkeypatch.setattr(
         engine_install, "support_reason", lambda name = "vllm", gpu_id = None, *, wait = True: None
     )
-    assert main._engine_checkpoint_formats() == ["exl3", "strata"]
+    assert main._engine_checkpoint_formats() == ["exl3"]
 
     monkeypatch.setattr(
         engine_install, "support_reason", lambda name = "vllm", gpu_id = None, *, wait = True: "no GPU"

@@ -2883,7 +2883,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             is_dir = False  # stat() unavailable in the lock window
         if not is_dir:
             return str(_local_gguf_load_path(p))
-    # Direct .strata file (including split .strata.part-aa)
+    # Direct .strata file
     if _is_strata_filename(p.name):
         if not _is_main_strata_filename(p.name) or is_appledouble_metadata(p):
             return None
@@ -3058,12 +3058,7 @@ def _gguf_variant_family(filename: str) -> str:
 # MIRROR of ``hub.utils.gguf.gguf_shard_set``.
 def _gguf_shard_set(filename: str) -> tuple[str, int]:
     if _is_strata_filename(filename):
-        normalized = _gguf_names.strata_base_filename(filename.replace("\\", "/"))
-        parents, _, name = normalized.rpartition("/")
-        stem = name[: -len(".strata")] if name.lower().endswith(".strata") else name
-        fam = f"{parents}/{stem}" if parents and stem else stem or "strata"
-        is_part = _gguf_names.STRATA_SPLIT_RE.search(filename.rsplit("/", 1)[-1]) is not None
-        return fam, 1 if is_part else 0
+        return filename.replace("\\", "/")[: -len(".strata")], 0
     split = _GGUF_SPLIT_SUFFIX_RE.search(filename.rsplit("/", 1)[-1])
     return _gguf_variant_family(filename), int(split.group(1)) if split else 0
 
@@ -3099,10 +3094,7 @@ def _gguf_variant_key(filename: str) -> str:
     if _is_strata_filename(path):
         for segment in path.rpartition("/")[0].split("/"):
             if segment and _select_known_quant_match(segment) is None:
-                normalized = _gguf_names.strata_base_filename(path)
-                parents, _, name = normalized.rpartition("/")
-                stem = name[: -len(".strata")] if name.lower().endswith(".strata") else name
-                return f"{parents}/{stem}" if parents and stem else stem or "strata"
+                return path[: -len(".strata")]
         return _extract_strata_variant_label(path)
     # The bpw modifier stays on, so two builds of one base quant keep two identities.
     quant = _quant_token_with_bpw(path)
@@ -3520,7 +3512,7 @@ def _direct_gguf_for_variant(
         if not _is_main_strata_filename(f.name) or not _strata_local_pack_ready(f):
             return None
         label = _extract_strata_variant_label(f.name)
-        stem = _gguf_names.strata_base_filename(f.name).rsplit(".", 1)[0]
+        stem = f.name[: -len(".strata")]
         if not _variant_matches(variant, f.name, label, stem, _gguf_variant_key(f.name)):
             return None
         return detect_gguf_model(str(f), model_root)
@@ -3606,10 +3598,8 @@ def _find_local_gguf_by_variant(
         if not _is_main_strata_filename(rel) or not _strata_local_pack_ready(f, search_root = p):
             continue
         label = _extract_strata_variant_label(rel)
-        base_rel = _gguf_names.strata_base_filename(rel)
-        fallback_variant = base_rel.rsplit(".", 1)[0]
         vkey = _gguf_variant_key(rel)
-        labels = (rel, base_rel, f.name, label, fallback_variant, vkey)
+        labels = (rel, f.name, label, rel[: -len(".strata")], vkey)
         if not any(_variant_matches(selector, *labels) for selector in selectors):
             continue
         matches.append(f)
@@ -3670,59 +3660,20 @@ def _strata_files_for_variant(files: Iterable[str], variant: str) -> list[str]:
         return sorted(main_files)
     matched = []
     for rel in main_files:
-        base_rel = _gguf_names.strata_base_filename(rel)
         name = rel.rsplit("/", 1)[-1]
         label = _extract_strata_variant_label(rel)
-        stem = base_rel.rsplit(".", 1)[0]
+        stem = rel[: -len(".strata")]
         vkey = _gguf_variant_key(rel)
-        if _variant_matches(wanted, rel, base_rel, name, label, stem, vkey):
+        if _variant_matches(wanted, rel, name, label, stem, vkey):
             matched.append(rel)
     return sorted(matched)
 
 
-def _strata_split_parts_complete(path: Path) -> bool:
-    """When no manifest or remote plan is available, verify colocated .strata.part-* shards form a non-empty contiguous multi-part set."""
-    if _gguf_names.STRATA_SPLIT_RE.search(path.name) is None:
-        try:
-            return path.is_file() and path.stat().st_size > 0
-        except OSError:
-            return False
-    base = _gguf_names.strata_base_filename(path.name).lower()
-    suffixes: list[str] = []
+def _is_nonempty_file(path: Path) -> bool:
     try:
-        for sibling in path.parent.iterdir():
-            if not sibling.is_file():
-                continue
-            m = _gguf_names.STRATA_SPLIT_RE.search(sibling.name)
-            if m is None:
-                continue
-            if _gguf_names.strata_base_filename(sibling.name).lower() != base:
-                continue
-            if sibling.stat().st_size <= 0:
-                return False
-            suffixes.append(sibling.name.rsplit(".part-", 1)[-1].lower())
+        return path.is_file() and path.stat().st_size > 0
     except OSError:
         return False
-    if len(suffixes) < 2:
-        return False
-    suffixes.sort()
-    # Accept contiguous alphabetic (aa, ab, ...) or numeric (00, 01, ... / 001, 002, ...) sequences.
-    if all(s.isalpha() and len(s) == len(suffixes[0]) for s in suffixes):
-        if suffixes[0] != "a" * len(suffixes[0]):
-            return False
-
-        def _alpha_val(s: str) -> int:
-            v = 0
-            for ch in s:
-                v = v * 26 + (ord(ch) - ord("a"))
-            return v
-
-        vals = [_alpha_val(s) for s in suffixes]
-        return vals == list(range(len(vals)))
-    if all(s.isdigit() for s in suffixes):
-        vals = [int(s) for s in suffixes]
-        return vals[0] in (0, 1) and vals == list(range(vals[0], vals[0] + len(vals)))
-    return False
 
 
 def _strata_requires_ple_table(path: Path) -> bool:
@@ -3734,7 +3685,11 @@ def _strata_local_companions_complete(
     found_path: Path, *, search_root: Optional[Path] = None
 ) -> bool:
     """Offline/local companion check when neither remote plan nor download manifest is available."""
-    from hub.utils.gguf_plan import _strata_companion_prefix, _strata_main_prefix
+    from hub.utils.gguf_plan import (
+        _strata_companion_prefix,
+        _strata_main_prefix,
+        strata_family_match,
+    )
 
     target_prefix = _strata_main_prefix(found_path.name)
     dirs_to_check: list[Path] = [found_path.parent]
@@ -3759,8 +3714,7 @@ def _strata_local_companions_complete(
             is_side = _is_strata_companion_filename(entry.name)
             if not (is_ple or is_side):
                 continue
-            cand_prefix = _strata_companion_prefix(entry.name)
-            if target_prefix and cand_prefix not in (target_prefix, ""):
+            if strata_family_match(target_prefix, _strata_companion_prefix(entry.name)) < 0:
                 continue
             try:
                 if entry.stat().st_size <= 0:
@@ -3776,7 +3730,7 @@ def _strata_local_companions_complete(
 
 def _strata_local_pack_ready(path: Path, *, search_root: Optional[Path] = None) -> bool:
     """Verify a local .strata pack has all split shards and required companion files (e.g. Qwen4 PLE table)."""
-    return _strata_split_parts_complete(path) and _strata_local_companions_complete(
+    return _is_nonempty_file(path) and _strata_local_companions_complete(
         path, search_root = search_root
     )
 
@@ -3854,7 +3808,7 @@ def _cached_strata_for_load(
             if not _strata_snapshot_expected_files_ready(snap, manifest_expected):
                 continue
             return found
-        if not _strata_split_parts_complete(found_path):
+        if not _is_nonempty_file(found_path):
             continue
         if not _strata_local_companions_complete(found_path, search_root = snap):
             continue
@@ -3868,7 +3822,7 @@ def _main_strata_rel_files(folder: Path) -> list[str]:
         rel = f.relative_to(folder).as_posix()
         if not _is_main_strata_filename(rel):
             continue
-        if not _strata_split_parts_complete(f):
+        if not _is_nonempty_file(f):
             continue
         rel_files.append(rel)
     return rel_files
@@ -5187,7 +5141,11 @@ class ModelConfig:
                     )
 
                 if _is_strata_filename(gguf_file):
-                    from hub.utils.gguf_plan import _strata_companion_prefix, _strata_main_prefix
+                    from hub.utils.gguf_plan import (
+                        _strata_companion_prefix,
+                        _strata_main_prefix,
+                        strata_family_match,
+                    )
 
                     target_prefix = _strata_main_prefix(gguf_file)
                     for vroot in gguf_companion_roots or (str(gguf_dir),):
@@ -5198,7 +5156,7 @@ class ModelConfig:
                             if not _is_strata_vision_filename(cand.name):
                                 continue
                             cand_prefix = _strata_companion_prefix(cand.name)
-                            if target_prefix and cand_prefix not in (target_prefix, ""):
+                            if strata_family_match(target_prefix, cand_prefix) < 0:
                                 continue
                             try:
                                 if cand.stat().st_size > 0:
@@ -5339,6 +5297,13 @@ class ModelConfig:
                 if hf_env_offline():
                     raise GgufRepoUnreadableError(_gguf_repo_unreadable_message(identifier, None))
             if gguf_filename:
+                # A GGUF only audio.cpp reads never reaches llama-server; its header reveals this before download.
+                if not _is_strata_filename(gguf_filename):
+                    audio_cpp_config = cls._from_audio_cpp_identifier(
+                        identifier, gguf_variant, hf_token, gguf_hint = gguf_filename
+                    )
+                    if audio_cpp_config is not None:
+                        return audio_cpp_config
                 # list_gguf_variants() detects vision & resolves the variant (including mixed GGUF + Strata repos)
                 variants, has_vision = list_gguf_variants(identifier, hf_token = hf_token)
                 variant = gguf_variant
@@ -5360,13 +5325,6 @@ class ModelConfig:
                             variant,
                         ):
                             is_strata_remote = True
-                # A GGUF only audio.cpp reads never reaches llama-server; its header reveals this before download.
-                if not is_strata_remote:
-                    audio_cpp_config = cls._from_audio_cpp_identifier(
-                        identifier, gguf_variant, hf_token, gguf_hint = gguf_filename
-                    )
-                    if audio_cpp_config is not None:
-                        return audio_cpp_config
                 if require_llama_server and not is_strata_remote:
                     _require_llama_server_for_remote_gguf()
                 verified_file: Optional[str] = None

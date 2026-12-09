@@ -138,10 +138,6 @@ def extract_strata_variant_label(path: str) -> str:
     return _gguf_names.extract_strata_variant_label(path)
 
 
-def strata_base_filename(path: str) -> str:
-    return _gguf_names.strata_base_filename(path)
-
-
 def is_reclaimable_drafter_path(path: str) -> bool:
     """Drafters a repo's last-variant delete may reclaim: MTP, fetched with every variant, and DSpark, fetched on opt-in. Both are useless once no main GGUF is left, and companion filtering hides them from the variant menu, so leaving one behind is an invisible allocation (DSpark is ~11 GB). DFlash is excluded even though Auto now launches it: the name doubles as a family a user picks for real weights, whole repos publish nothing but root-level ``dflash-*.gguf`` (Lucebox/Qwen3.6-27B-DFlash-GGUF), and the two outcomes are not symmetric, since reclaiming wrongly destroys weights a user chose while not reclaiming leaves ~1.5 GiB, an order of magnitude under the DSpark case this rule was written for. Locked by test_deleting_the_last_variant_keeps_a_dflash_weight."""
     p = path.replace("\\", "/").lower()
@@ -533,17 +529,13 @@ def _unknown_gguf_variant_key(filename: str) -> str:
 def gguf_variant_family(filename: str) -> str:
     """The shard family *filename* belongs to: its directory plus its shard-stripped name. The unit a row and a download plan describe. Every shard of one split GGUF shares a family, which is why summing sizes within a family is right; two files that do NOT share one are two different checkpoints, so summing across them is not."""
     if is_strata_filename(filename):
-        normalized = strata_base_filename(filename.replace("\\", "/"))
-        parents, _, name = normalized.rpartition("/")
-        stem = name[: -len(".strata")] if name.lower().endswith(".strata") else name
-        return f"{parents}/{stem}" if parents and stem else stem or "strata"
+        return filename.replace("\\", "/")[: -len(".strata")]
     return _unknown_gguf_variant_key(filename)
 
 
 def gguf_shard_set(filename: str) -> tuple[str, int]:
     if is_strata_filename(filename):
-        is_part = _gguf_names.STRATA_SPLIT_RE.search(filename.rsplit("/", 1)[-1]) is not None
-        return gguf_variant_family(filename), 1 if is_part else 0
+        return gguf_variant_family(filename), 0
     # A quant shipped both whole and split is two copies of one checkpoint, not one set of shards.
     split = _GGUF_SPLIT_SUFFIX_RE.search(filename.rsplit("/", 1)[-1])
     return gguf_variant_family(filename), int(split.group(1)) if split else 0
@@ -1126,10 +1118,10 @@ def strata_variant_keys(
         base_cf = base_keys[path].casefold()
         if base_cf in reserved:
             # Disambiguate against a GGUF sharing the same selector (e.g. Model-Q4_K_M.gguf + Model-Q4_K_M.strata).
-            result[path] = strata_base_filename(path)
+            result[path] = path
         elif len(by_key[base_cf]) > 1:
             fam = gguf_variant_family(path)
-            result[path] = strata_base_filename(path) if fam.casefold() in reserved else fam
+            result[path] = path if fam.casefold() in reserved else fam
         else:
             result[path] = base_keys[path]
     return result

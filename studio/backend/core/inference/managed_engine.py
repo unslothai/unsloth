@@ -1284,7 +1284,7 @@ class ManagedEngine:
         gguf_file = (options or {}).get("gguf_file")
         strata_plan_files = (options or {}).get("strata_plan_files")
         if gguf_file:
-            from utils.gguf_names import is_strata_filename, strata_base_filename
+            from utils.gguf_names import is_strata_filename
 
             if strata_plan_files:
                 root = snapshot_download(
@@ -1311,7 +1311,7 @@ class ManagedEngine:
                 except Exception:
                     allow_patterns = None
                 if not allow_patterns:
-                    allow_patterns = [f"{glob.escape(strata_base_filename(gguf_file))}*"]
+                    allow_patterns = [gguf_file]
                 root = snapshot_download(
                     model,
                     allow_patterns = allow_patterns,

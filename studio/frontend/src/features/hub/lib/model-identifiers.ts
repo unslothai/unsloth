@@ -3,7 +3,7 @@
 
 const GGUF_REPO_SUFFIX_PATTERN = /-GGUF$/i;
 const STRATA_REPO_SUFFIX_PATTERN = /-Strata$/i;
-const STRATA_FILENAME_PATTERN = /\.strata(?:\.part-[a-z0-9]+)?$/i;
+const STRATA_FILENAME_PATTERN = /\.strata$/i;
 
 function normalizedLeaf(value: string): string {
   const normalized = value.trim().replace(/[\\/]+$/, "");

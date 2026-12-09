@@ -88,9 +88,11 @@ def test_strata_and_ple_filename_classification():
     assert gguf_names.is_ple_table_filename("Qwen4-35B-A3B-PLE-Q8_0.gguf")
     assert not gguf_names.is_ple_table_filename("Qwen4-35B-A3B-UD-Q4_K_XL.gguf")
     assert not gguf_names.is_ple_table_filename("Simple-Model-Q4_K_M.gguf")
+    # A real non-Strata GGUF whose name carries "-PLE-" (DarkKitsune/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-PLE-50pct).
+    assert not gguf_names.is_ple_table_filename("Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-PLE-50pct.gguf")
 
     assert gguf_names.is_main_strata_filename("Qwen4-35B-A3B-Balanced.strata")
-    assert gguf_names.is_main_strata_filename("Ling-3.2-Air-SQ-96.strata.part-aa")
+    assert not gguf_names.is_strata_filename("Ling-3.2-Air-SQ-96.strata.part-aa")
     assert not gguf_names.is_main_strata_filename("Qwen4-35B-A3B-MTP.strata")
     assert not gguf_names.is_main_strata_filename("Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata")
     assert not gguf_names.is_main_strata_filename("Qwen4-35B-A3B-Vision.strata")
@@ -103,7 +105,6 @@ def test_strata_and_ple_filename_classification():
     assert gguf_names.extract_strata_variant_label("Qwen4-35B-A3B-Ultra.strata") == "Ultra"
     assert gguf_names.extract_strata_variant_label("Hy4-Flash-SQ-64.strata") == "SQ-64"
     assert gguf_names.extract_strata_variant_label("Inkling-2-Mini-SQv2-20.strata") == "SQv2-20"
-    assert gguf_names.extract_strata_variant_label("Ling-3.2-Air-SQ-96.strata.part-ab") == "SQ-96"
 
 
 def test_hub_listing_and_plans_show_strata_packs_and_hide_ple_tables(monkeypatch):
@@ -142,7 +143,8 @@ def test_hub_listing_and_plans_show_strata_packs_and_hide_ple_tables(monkeypatch
     assert "tokenizer/SHA256SUMS.txt" not in balanced.target_filenames
 
 
-def test_split_strata_shards_group_into_single_variant():
+def test_split_strata_parts_are_not_listed_or_planned(monkeypatch):
+    # Strata's --model-path rejects .strata.part-* (plan_import), so a split pack is not a loadable variant.
     siblings = [
         SimpleNamespace(
             rfilename = "Ling-3.2-Air-SQ-96.strata.part-aa", size = 10_000, lfs = {"sha256": "111"}
@@ -152,13 +154,76 @@ def test_split_strata_shards_group_into_single_variant():
         ),
         SimpleNamespace(rfilename = "Ling-3.2-Air-MTP.strata", size = 500, lfs = {"sha256": "333"}),
     ]
-    plans = build_gguf_variant_plans(siblings)
-    assert list(plans.keys()) == ["sq-96"]
-    assert plans["sq-96"].main_filenames == frozenset(
-        {"Ling-3.2-Air-SQ-96.strata.part-aa", "Ling-3.2-Air-SQ-96.strata.part-ab"}
+    monkeypatch.setattr(
+        hub_gguf, "_hub_model_info", lambda repo_id, hf_token: SimpleNamespace(siblings = siblings)
     )
-    assert plans["sq-96"].main_size_bytes == 18_000
-    assert "Ling-3.2-Air-MTP.strata" in plans["sq-96"].target_filenames
+    assert build_gguf_variant_plans(siblings) == {}
+    assert hub_gguf.list_gguf_variants("strata-engine/Ling-3.2-Air-Strata")[0] == []
+
+
+def _third_party_siblings(names):
+    return [
+        SimpleNamespace(rfilename = name, size = 1_000 + i, lfs = {"sha256": f"{i:03d}"})
+        for i, name in enumerate(names)
+    ]
+
+
+@pytest.mark.parametrize(
+    "names, pack, mtp",
+    [
+        (
+            [
+                "Qwen4-35B-A3B-PLE-Q4.gguf",
+                "Qwen4-35B-A3B-PLE-Q8_0.gguf",
+                "Qwen4-35B-A3B-Unbound-Balanced.strata",
+                "Qwen4-35B-A3B-Unbound-Compact.strata",
+                "Qwen4-35B-A3B-Unbound-MTP.strata",
+                "Qwen4-35B-A3B-Vision.strata",
+            ],
+            "Qwen4-35B-A3B-Unbound-Compact.strata",
+            "Qwen4-35B-A3B-Unbound-MTP.strata",
+        ),
+        (
+            [
+                "Qwen4-35B-A3B-Compact-abliterated.strata",
+                "Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata",
+                "Qwen4-35B-A3B-MTP.strata",
+                "Qwen4-35B-A3B-PLE-Q4.gguf",
+                "Qwen4-35B-A3B-PLE-Q8_0.gguf",
+                "Qwen4-35B-A3B-Vision.strata",
+            ],
+            "Qwen4-35B-A3B-Compact-abliterated.strata",
+            "Qwen4-35B-A3B-MTP.strata",
+        ),
+    ],
+)
+def test_derived_strata_packs_keep_the_base_sidecars(tmp_path, names, pack, mtp):
+    # nokeepai/Qwen4-35B-A3B-Unbound-Strata and SC117/Qwen4-35B-A3B-abliterated-Strata ship the base model's
+    # PLE table and Vision under the base family name; Strata needs the PLE table beside the pack.
+    plans = build_gguf_variant_plans(_third_party_siblings(names))
+    plan = next(p for p in plans.values() if p.main_filenames == frozenset({pack}))
+    assert set(plan.target_filenames) == (
+        {pack, "Qwen4-35B-A3B-PLE-Q4.gguf", mtp, "Qwen4-35B-A3B-Vision.strata"}
+    )
+
+    for name in names:
+        (tmp_path / name).write_bytes(b"x" * 8)
+    assert model_config.detect_gguf_model(str(tmp_path / pack)) == str(tmp_path / pack)
+    cfg = model_config.ModelConfig.from_identifier(str(tmp_path / pack))
+    assert cfg is not None and cfg.is_strata and cfg.is_vision
+
+
+def test_non_strata_gguf_named_ple_stays_listed(monkeypatch):
+    name = "Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-PLE-50pct.gguf"
+    info = SimpleNamespace(
+        siblings = [SimpleNamespace(rfilename = name, size = 61_439_908_246, lfs = {"sha256": "1"})]
+    )
+    monkeypatch.setattr(hub_gguf, "_hub_model_info", lambda repo_id, hf_token: info)
+    variants = hub_gguf.list_gguf_variants(
+        "DarkKitsune/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-PLE-50pct"
+    )[0]
+    assert [v.filename for v in variants] == [name]
+    assert list(build_gguf_variant_plans(info.siblings)) == ["iq3_xxs"]
 
 
 def test_local_and_custom_folder_discovery_for_strata_files(tmp_path):
@@ -432,46 +497,30 @@ def test_managed_engine_stages_complete_strata_plan(monkeypatch, tmp_path):
     assert set(snapshot_calls[0][1]) == set(opts["strata_plan_files"])
 
 
-def test_cached_strata_rejects_incomplete_split_shards_and_truncated_files(monkeypatch, tmp_path):
-    snap = tmp_path / "models--strata-engine--Ling-3.2-Air-Strata" / "snapshots" / "rev1"
+def test_cached_strata_rejects_truncated_packs(monkeypatch, tmp_path):
+    snap = tmp_path / "models--strata-engine--Hy4-Flash-Strata" / "snapshots" / "rev1"
     snap.mkdir(parents = True)
-    part_a = snap / "Ling-3.2-Air-SQ-96.strata.part-aa"
-    part_a.write_bytes(b"A" * 100)
+    pack = snap / "Hy4-Flash-SQ-64.strata"
+    pack.write_bytes(b"")
 
     monkeypatch.setattr(model_config, "_iter_hf_cache_snapshots", lambda repo_id: [snap])
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: True)
+    assert model_config._cached_strata_for_load("strata-engine/Hy4-Flash-Strata", "SQ-64") is None
 
-    # Lone split shard without .part-ab must not be accepted as a cache hit
-    assert (
-        model_config._cached_strata_for_load("strata-engine/Ling-3.2-Air-Strata", "SQ-96") is None
+    pack.write_bytes(b"A" * 100)
+    assert model_config._cached_strata_for_load("strata-engine/Hy4-Flash-Strata", "SQ-64") == str(
+        pack
     )
-    assert model_config._detect_gguf_from_hf_cache("strata-engine/Ling-3.2-Air-Strata") is None
 
-    # Adding .part-ab makes the offline contiguous split set complete
-    part_b = snap / "Ling-3.2-Air-SQ-96.strata.part-ab"
-    part_b.write_bytes(b"B" * 80)
-    assert model_config._cached_strata_for_load(
-        "strata-engine/Ling-3.2-Air-Strata", "SQ-96"
-    ) == str(part_a)
-
-    # Online verify_sizes rejects if remote plan expects a larger shard size or missing companion
+    # Online verify_sizes rejects a pack smaller than the remote plan says.
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
-    remote_siblings = [
-        SimpleNamespace(
-            rfilename = "Ling-3.2-Air-SQ-96.strata.part-aa", size = 100, lfs = {"sha256": "1"}
-        ),
-        SimpleNamespace(
-            rfilename = "Ling-3.2-Air-SQ-96.strata.part-ab", size = 200, lfs = {"sha256": "2"}
-        ),
-    ]
+    remote = [SimpleNamespace(rfilename = "Hy4-Flash-SQ-64.strata", size = 200, lfs = {"sha256": "1"})]
     monkeypatch.setattr(
-        hub_gguf,
-        "_hub_model_info",
-        lambda repo_id, hf_token: SimpleNamespace(siblings = remote_siblings),
+        hub_gguf, "_hub_model_info", lambda repo_id, hf_token: SimpleNamespace(siblings = remote)
     )
     assert (
         model_config._cached_strata_for_load(
-            "strata-engine/Ling-3.2-Air-Strata", "SQ-96", verify_sizes = True
+            "strata-engine/Hy4-Flash-Strata", "SQ-64", verify_sizes = True
         )
         is None
     )
@@ -629,23 +678,16 @@ def test_same_label_strata_families_preserve_distinct_keys_and_scoped_vision(mon
     assert cfg_b is not None and cfg_b.is_strata is True and cfg_b.is_vision is False
 
 
-def test_local_custom_folder_rejects_incomplete_strata_split_shards(tmp_path):
+def test_local_split_strata_parts_are_not_loadable(tmp_path):
     model_dir = tmp_path / "Ling-3.2-Air-Strata"
     model_dir.mkdir()
     part_a = model_dir / "Ling-3.2-Air-SQ-96.strata.part-aa"
     part_a.write_bytes(b"A" * 64)
+    (model_dir / "Ling-3.2-Air-SQ-96.strata.part-ab").write_bytes(b"B" * 64)
 
-    # Lone split shard in a Custom Folder must be rejected by all local detectors
     assert model_config.detect_gguf_model(str(part_a)) is None
     assert model_config.detect_gguf_model(str(model_dir)) is None
     assert model_config._find_local_gguf_by_variant(str(model_dir), "SQ-96") is None
-    assert model_config._direct_gguf_for_variant(str(part_a), "SQ-96") is None
-
-    # Adding the remaining contiguous shard makes it loadable
-    (model_dir / "Ling-3.2-Air-SQ-96.strata.part-ab").write_bytes(b"B" * 64)
-    assert model_config.detect_gguf_model(str(part_a)) == str(part_a)
-    assert model_config.detect_gguf_model(str(model_dir)) == str(part_a)
-    assert model_config._find_local_gguf_by_variant(str(model_dir), "SQ-96") == str(part_a)
 
 
 def test_local_qwen4_strata_pack_requires_ple_table(tmp_path):

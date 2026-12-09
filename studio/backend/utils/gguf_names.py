@@ -99,17 +99,16 @@ def is_mtp_drafter_path(path: str) -> bool:
     return p.endswith(".gguf") and DSPARK_BEFORE_QUANT_RE.search(p.rsplit("/", 1)[-1]) is not None
 
 
-# Standalone per-layer embeddings (PLE) lookup tables (e.g. Qwen4-35B-A3B-PLE-Q4.gguf)
-# are Strata sidecars, not launchable GGUF models.
-PLE_TABLE_GGUF_RE = re.compile(r"(?:^|[-_/])ple[-_][a-z0-9_]+\.gguf$", re.IGNORECASE)
+# Qwen4-35B-A3B per-layer embeddings (PLE) lookup tables are Strata sidecars, not models. Strata's own
+# name pattern (strata_control/models.py PLE_TABLE): a looser "-PLE-" match hides real GGUFs such as
+# DarkKitsune/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-PLE-50pct.gguf.
+PLE_TABLE_GGUF_RE = re.compile(r"qwen4-35b-a3b-ple-[a-z0-9_.-]*\.gguf", re.IGNORECASE)
 
 
 def is_ple_table_filename(path: str) -> bool:
-    p = path.replace("\\", "/")
-    return p.lower().endswith(".gguf") and PLE_TABLE_GGUF_RE.search(p) is not None
+    return PLE_TABLE_GGUF_RE.fullmatch(path.replace("\\", "/").rsplit("/", 1)[-1]) is not None
 
 
-STRATA_SPLIT_RE = re.compile(r"\.strata\.part-[a-z0-9]+$", re.IGNORECASE)
 _STRATA_COMPANION_TOKEN_RE = re.compile(r"(?:^|[-_])(mtp|vision|engram)(?:[-_]|$)", re.IGNORECASE)
 _STRATA_LOOP_RE = re.compile(r"(?:^|[-_])loop\.safetensors$", re.IGNORECASE)
 _STRATA_SQ_RE = re.compile(r"(?:^|[-_])(SQ(?:v[0-9]+)?-[0-9]+(?:[A-Za-z0-9._-]*)?)$", re.IGNORECASE)
@@ -119,18 +118,14 @@ _STRATA_PACK_RE = re.compile(
 )
 
 
+# Split ``.strata.part-*`` files are not packs: Strata's --model-path (plan_import) rejects them and only
+# joins parts inside its own catalog download.
 def is_strata_filename(path: str) -> bool:
-    p = path.replace("\\", "/").lower()
-    return p.endswith(".strata") or STRATA_SPLIT_RE.search(p) is not None
-
-
-def strata_base_filename(path: str) -> str:
-    """Collapse split ``.strata.part-aa`` names to their shared ``.strata`` base path."""
-    return STRATA_SPLIT_RE.sub(".strata", path)
+    return path.lower().endswith(".strata")
 
 
 def _strata_stem(path: str) -> str:
-    name = strata_base_filename(path.replace("\\", "/")).rsplit("/", 1)[-1]
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
     if name.lower().endswith(".strata"):
         return name[: -len(".strata")]
     return name
