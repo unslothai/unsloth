@@ -91,12 +91,13 @@ def test_decoded_tokens_reads_slots_shapes():
     assert gic.decoded_tokens(None) is None
     assert gic.decoded_tokens([{"is_processing": False, "next_token": [{"n_decoded": 9}]}]) is None
     assert gic.decoded_tokens([{"is_processing": True, "next_token": [{"n_decoded": 0}]}]) is None
-    assert gic.decoded_tokens([{"is_processing": True, "next_token": [{"n_decoded": 7}]}]) == 7
-    assert gic.decoded_tokens([{"is_processing": True, "next_token": {"n_decoded": 3}}]) == 3
+    busy = {"id": 0, "id_task": 4, "is_processing": True, "next_token": [{"n_decoded": 7}]}
+    assert gic.decoded_tokens([busy]) == {(0, 4): 7}
+    assert gic.decoded_tokens([{**busy, "next_token": {"n_decoded": 3}}]) == {(0, 4): 3}
 
 
-def _slots(n):
-    return [{"id": 0, "is_processing": True, "next_token": [{"n_decoded": n}]}]
+def _slots(n, task = 1):
+    return [{"id": 0, "id_task": task, "is_processing": True, "next_token": [{"n_decoded": n}]}]
 
 
 def _monitor(slot_reads, rows, warnings):
@@ -129,6 +130,8 @@ def test_idle_server_between_requests_never_warns():
     assert _monitor([idle], rows, warnings).step() is None
     assert _monitor([_slots(10), _slots(10)], rows, warnings).step() is None
     assert _monitor([_slots(10), idle], rows, warnings).step() is None
+    # Task 1 ended and task 2 started during the query: the GPUs may have idled in between.
+    assert _monitor([_slots(10, task = 1), _slots(20, task = 2)], rows, warnings).step() is None
     assert warnings == []
 
 

@@ -217,10 +217,11 @@ def query_clock_rows(gpu_ids: Sequence[int]) -> Optional[list[ClockRow]]:
     return None
 
 
-def decoded_tokens(slots: Any) -> Optional[int]:
+def decoded_tokens(slots: Any) -> Optional[dict[tuple[Any, Any], int]]:
+    """Tokens decoded per busy ``(slot id, task id)`` in GET /slots; None when nothing is decoding."""
     if not isinstance(slots, list):
         return None
-    total, busy = 0, False
+    decoded = {}
     for slot in slots:
         if not isinstance(slot, Mapping) or not slot.get("is_processing"):
             continue
@@ -229,11 +230,13 @@ def decoded_tokens(slots: Any) -> Optional[int]:
         for entry in entries:
             if isinstance(entry, Mapping):
                 try:
-                    total += int(entry.get("n_decoded") or 0)
-                    busy = True
+                    n = int(entry.get("n_decoded") or 0)
                 except (TypeError, ValueError):
                     continue
-    return total if busy and total > 0 else None
+                if n > 0:
+                    key = (slot.get("id"), slot.get("id_task"))
+                    decoded[key] = decoded.get(key, 0) + n
+    return decoded or None
 
 
 class IdleClockMonitor:
@@ -284,7 +287,8 @@ class IdleClockMonitor:
         if rows is None:
             raise RuntimeError("nvidia-smi did not answer")
         after = decoded_tokens(self._read_slots_or_none())
-        if after is None or after <= before:
+        # Same task on both sides: a request ending and another starting mid-query is no decode.
+        if after is None or not any(after.get(key, 0) > n for key, n in before.items()):
             return None
         stuck = idle_clocked_gpus(rows, self.gpu_ids)
         if not stuck:
