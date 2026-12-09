@@ -1307,7 +1307,8 @@ def test_a_race_landing_between_renders_binds_from_the_next_load(monkeypatch, wi
     monkeypatch.setattr(wino, "warm", lambda d, t: wino._WARM.add((0, "bfloat16")))
     wino.run_idle_job(wino._JOB[0])
     assert all(getattr(c, wino._ATTR)[2] is not None for c, _ in convs)  # bound, and persisted
-    assert len(store.puts) == len(plan)
+    # a GPU host may also record the warm key (real Triton files on disk)
+    assert sorted(k for k in store.puts if not k.startswith("warm|")) == sorted(plan)
     assert _decode(wino, convs) == [None, None]  # same load: the routing its first decode saw
     wino.bind_at_load(vae, start = False)  # the next load reads the stored verdicts
     assert _decode(wino, convs) == ["wino-out", "wino-out"]
