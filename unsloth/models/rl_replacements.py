@@ -2468,6 +2468,13 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
     except Exception:
         return
     if blocker is None:
+        if packing_on:
+            # Probe the mask packed forwards will use: the position_ids hook lets OPT / AFMoE / XGLM / BioGPT isolate.
+            try:
+                from unsloth.utils.packing import _install_packed_mask_position_ids
+                _install_packed_mask_position_ids(unwrapped)
+            except Exception:
+                pass
         leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
         if (not mixers and leaks is not True) or (
             leaks is False and all(_hybrid_varlen_dispatched(m) for m, _ in mixers)
