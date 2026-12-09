@@ -2704,6 +2704,8 @@ export const th = {
           "แนะนำให้ซ่อมแซม: การติดตั้งนี้มี PyTorch {torch} ซึ่งเก่ากว่า {managedTorch} ที่จัดการไว้ซึ่งรองรับ GPU ซีรีส์ RTX 50",
         recommendedDriver:
           "PyTorch {torch} เก่ากว่า {managedTorch} ที่จัดการไว้ซึ่งรองรับ GPU ซีรีส์ RTX 50 แต่ไดรเวอร์ GPU นี้ไม่รองรับ CUDA 13 โปรดอัปเดตไดรเวอร์ GPU ก่อน แล้วจึงซ่อมแซมการติดตั้ง",
+        recommendedMpsTorch:
+          "แนะนำให้ซ่อมแซม: Mac เครื่องนี้ใช้ PyTorch {torch} ซึ่งไม่มีเคอร์เนล attention แบบรวมสำหรับ GPU ของ Apple การซ่อมแซมจะอัปเกรดเป็น {managedTorch} ซึ่งทำให้ attention ของภาพและวิดีโอเร็วขึ้นมาก",
       },
       resetPreferences: {
         sectionTitle: "โซนอันตราย",

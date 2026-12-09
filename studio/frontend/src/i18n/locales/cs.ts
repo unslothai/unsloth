@@ -2830,6 +2830,8 @@ export const cs = {
           "Doporučena oprava: tato instalace má PyTorch {torch}, starší než spravovaný {managedTorch}, na kterém jsou podporovány GPU řady RTX 50.",
         recommendedDriver:
           "PyTorch {torch} je starší než spravovaný {managedTorch}, na kterém jsou podporovány GPU řady RTX 50, ale tento ovladač GPU nepodporuje CUDA 13. Nejprve aktualizujte ovladač GPU a pak instalaci opravte.",
+        recommendedMpsTorch:
+          "Doporučujeme opravu: tento Mac má PyTorch {torch}, který nemá sloučené jádro pozornosti pro GPU Apple. Oprava jej aktualizuje na {managedTorch}, čímž se pozornost u obrázků a videa výrazně zrychlí.",
       },
       resetPreferences: {
         sectionTitle: "Nebezpečná zóna",

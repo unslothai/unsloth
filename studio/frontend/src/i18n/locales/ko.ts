@@ -2584,6 +2584,8 @@ export const ko = {
           "복구 권장: 이 설치의 PyTorch {torch}는 RTX 50 시리즈 GPU가 지원되는 관리형 {managedTorch}보다 오래되었습니다.",
         recommendedDriver:
           "PyTorch {torch}는 RTX 50 시리즈 GPU가 지원되는 관리형 {managedTorch}보다 오래되었지만, 이 GPU 드라이버는 CUDA 13을 지원하지 않습니다. 먼저 GPU 드라이버를 업데이트한 다음 설치를 복구하세요.",
+        recommendedMpsTorch:
+          "복구 권장: 이 Mac의 PyTorch {torch}에는 Apple GPU용 융합 어텐션 커널이 없습니다. 복구하면 {managedTorch}(으)로 업그레이드되어 이미지와 동영상 어텐션이 훨씬 빨라집니다.",
       },
       resetPreferences: {
         sectionTitle: "위험 구역",

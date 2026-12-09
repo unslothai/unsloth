@@ -2800,6 +2800,8 @@ export const fa = {
           "تعمیر توصیه می‌شود: این نصب PyTorch {torch} دارد که قدیمی‌تر از نسخه مدیریت‌شده {managedTorch} است که GPUهای سری RTX 50 روی آن پشتیبانی می‌شوند.",
         recommendedDriver:
           "PyTorch {torch} قدیمی‌تر از نسخه مدیریت‌شده {managedTorch} است که GPUهای سری RTX 50 روی آن پشتیبانی می‌شوند، اما درایور این GPU از CUDA 13 پشتیبانی نمی‌کند. ابتدا درایور GPU را به‌روزرسانی کنید، سپس نصب را تعمیر کنید.",
+        recommendedMpsTorch:
+          "تعمیر توصیه می‌شود: این Mac دارای PyTorch {torch} است که هسته توجه ادغام‌شده برای GPU اپل ندارد. تعمیر آن را به {managedTorch} ارتقا می‌دهد و توجه در تصویر و ویدیو را بسیار سریع‌تر می‌کند.",
       },
       resetPreferences: {
         sectionTitle: "منطقهٔ خطر",

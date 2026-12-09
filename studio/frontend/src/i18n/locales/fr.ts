@@ -2637,6 +2637,8 @@ export const fr = {
           "Réparation recommandée : cette installation a PyTorch {torch}, plus ancien que la version gérée {managedTorch} sur laquelle les GPU RTX série 50 sont pris en charge.",
         recommendedDriver:
           "PyTorch {torch} est plus ancien que la version gérée {managedTorch} sur laquelle les GPU RTX série 50 sont pris en charge, mais ce pilote GPU ne prend pas en charge CUDA 13. Mettez d'abord à jour le pilote GPU, puis réparez l'installation.",
+        recommendedMpsTorch:
+          "Réparation recommandée : ce Mac utilise PyTorch {torch}, qui n'a pas de noyau d'attention fusionné pour le GPU Apple. La réparation le met à niveau vers {managedTorch}, ce qui rend l'attention des images et des vidéos bien plus rapide.",
       },
       resetPreferences: {
         sectionTitle: "Zone de danger",

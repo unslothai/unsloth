@@ -2631,6 +2631,8 @@ export const es = {
           "Se recomienda reparar: esta instalación tiene PyTorch {torch}, anterior al {managedTorch} gestionado con el que se admiten las GPU de la serie RTX 50.",
         recommendedDriver:
           "PyTorch {torch} es anterior al {managedTorch} gestionado con el que se admiten las GPU de la serie RTX 50, pero este controlador de GPU no admite CUDA 13. Actualiza primero el controlador de GPU y después repara la instalación.",
+        recommendedMpsTorch:
+          "Se recomienda reparar: este Mac tiene PyTorch {torch}, que no tiene un kernel de atención fusionado para la GPU de Apple. La reparación lo actualiza a {managedTorch}, lo que hace mucho más rápida la atención en imágenes y vídeos.",
       },
       resetPreferences: {
         sectionTitle: "Zona de peligro",

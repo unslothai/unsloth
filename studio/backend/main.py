@@ -3288,11 +3288,18 @@ def _checkpoint_quant_dequant_only(formats: list[str]) -> list[str]:
 
 
 def _repair_recommendation() -> Optional[dict]:
-    """Torch-free; None off Windows, off CUDA, or when the install already has the managed torch."""
+    """Torch-free; None unless Windows CUDA or Apple Silicon MPS runs a torch older than the managed one."""
     try:
         from utils.hardware.windows_repair import windows_repair_recommendation
-        return windows_repair_recommendation()
+        recommendation = windows_repair_recommendation()
     except Exception:  # noqa: BLE001 -- a capability read must never fail a status request
+        recommendation = None
+    if recommendation is not None:
+        return recommendation
+    try:
+        from utils.hardware.mac_repair import mac_repair_recommendation
+        return mac_repair_recommendation()
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -3469,7 +3476,6 @@ def get_system_info(
         # Full Finetuning may offer the int8 precision (NVIDIA 8.0+ with a Core that has it). Additive key.
         "int8_full_finetuning": _int8_full_finetuning(),
         "lora_precision_support": _lora_precision_support(),
-        # Windows: an existing home older than the managed torch. Additive key, null otherwise.
         "repair_recommendation": _repair_recommendation(),
     }
 
