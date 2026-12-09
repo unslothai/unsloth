@@ -2220,8 +2220,12 @@ def test_unsloth_optimizers_reach_an_rl_config(optim):
     pytest.importorskip("trl")
     try:
         import unsloth.optimizers.muon  # noqa: F401
-    except Exception as exc:  # unsloth refuses to import with no accelerator (NotImplementedError)
-        pytest.skip(f"unsloth.optimizers is not importable here: {exc}")
+    except NotImplementedError as exc:  # unsloth refuses to import with no accelerator
+        pytest.skip(str(exc))
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("unsloth", "unsloth_zoo"):
+            raise
+        pytest.skip(str(exc))
     from trl.trainer.dpo_config import DPOConfig
 
     from core.training.rl import _build_config
