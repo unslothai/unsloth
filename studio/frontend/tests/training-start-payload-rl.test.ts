@@ -192,7 +192,7 @@ test("a text-diffusion model trains SFT even with GRPO selected", () => {
   );
 });
 
-test("Start is blocked while every GRPO reward weight is 0", async () => {
+test("Start is blocked with no GRPO reward or every weight at 0", async () => {
   const { validateTrainingConfig } = await import(
     "../src/features/training/lib/validation.ts"
   );
@@ -210,4 +210,8 @@ test("Start is blocked while every GRPO reward weight is 0", async () => {
   });
   const oneOn = { ...grpo, grpoRewards: [{ name: "exact-answer", weight: 1 }, grpo.grpoRewards[1]] };
   assert.equal(validateTrainingConfig(oneOn, "cuda").ok, true);
+  assert.deepEqual(validateTrainingConfig({ ...grpo, grpoRewards: [] }, "cuda"), {
+    ok: false,
+    errorKey: "rl.rewards.empty",
+  });
 });
