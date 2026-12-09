@@ -200,7 +200,7 @@ _SUBSCRIPT_LABEL = re.compile(
 # A credential passed as its own CLI argument ("--api-key VALUE"), checked for a key shape.
 _CLI_SECRET_OPTION = re.compile(
     r"(?i)(?:^|\s)--?(?:api[-_]?key|token|(?:[a-z]+[-_])?(?:password|passwd)|secret|client[-_]?secret"
-    r"|(?:access|auth|hf|bearer|refresh)[-_]?token)(?:\s+|=)(\"[^\"\n]+\"|'[^'\n]+'|[^\s'\"$%-][^\s'\"]*)"
+    r"|(?:access|auth|hf|bearer|refresh)[-_]?token)(?:\s+|=)(\"[^\"\n]+\"|'[^'\n]+'|[^\s'\"-][^\s'\"]*)"
 )
 # HTTP(S)_PROXY=user:password@host needs no scheme.
 _PROXY_ENV_USERINFO = re.compile(r"(?i)\b\w*_proxy\s*=\s*['\"]?(?:\w+://)?[^\s:@/'\"]*:[^\s@'\"]+@")
