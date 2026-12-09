@@ -13,8 +13,8 @@ import json
 import math
 import os
 import shutil
-import stat
 import signal
+import stat
 import sys
 import threading
 import time
@@ -299,17 +299,26 @@ def _orphaned(workdir, log):
     os._exit(0)
 
 
+def _host_quiet(alive_path):
+    # lstat and a regular file only: a link the reward put there could point at a file it keeps
+    # fresh itself.
+    try:
+        st = os.lstat(alive_path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    return time.time() - st.st_mtime
+
+
 def _watch_host(workdir, log):
     # Later than the idle loop's own check, so this only fires while a reward holds the main
     # thread; an idle worker exits cleanly there first.
     alive_path = os.path.join(workdir, "alive")
     while True:
         time.sleep(1.0)
-        try:
-            quiet = time.time() - os.path.getmtime(alive_path)
-        except OSError:
-            quiet = ALIVE_TIMEOUT_SECONDS + WATCHDOG_GRACE_SECONDS + 1
-        if quiet > ALIVE_TIMEOUT_SECONDS + WATCHDOG_GRACE_SECONDS:
+        quiet = _host_quiet(alive_path)
+        if quiet is None or quiet > ALIVE_TIMEOUT_SECONDS + WATCHDOG_GRACE_SECONDS:
             _orphaned(workdir, log)
 
 
@@ -318,6 +327,9 @@ def main(watch_host = False):
     # Notebook rewards print a lot; a pipe nobody drains would block them.
     log = _BoundedLog(os.path.join(workdir, "worker.log"), LOG_LIMIT_CHARS)
     sys.stdout = sys.stderr = log
+    if watch_host:
+        # Before any reward code runs: a reward stuck at import would never reach the idle loop.
+        threading.Thread(target = _watch_host, args = (workdir, log), daemon = True).start()
     setup_path = os.path.join(workdir, "rewards.json")
     # Written once the host has this worker in its Windows job, so no reward starts a child
     # outside it.
@@ -348,8 +360,6 @@ def main(watch_host = False):
     funcs, errors = _load(specs)
     errors.update(refused)
     put(os.path.join(workdir, "ready.json"), {"loaded": sorted(funcs), "errors": errors})
-    if watch_host:
-        threading.Thread(target = _watch_host, args = (workdir, log), daemon = True).start()
     seq = 0
     alive_path = os.path.join(workdir, "alive")
     next_check = 0.0
@@ -362,11 +372,8 @@ def main(watch_host = False):
             now = time.monotonic()
             if now >= next_check:
                 next_check = now + 1.0
-                try:
-                    quiet = time.time() - os.path.getmtime(alive_path)
-                except OSError:
-                    return 0
-                if quiet > ALIVE_TIMEOUT_SECONDS:
+                quiet = _host_quiet(alive_path)
+                if quiet is None or quiet > ALIVE_TIMEOUT_SECONDS:
                     # The host died without cleaning up (OOM kill, SIGTERM): nobody else will.
                     log.close()
                     shutil.rmtree(workdir, ignore_errors = True)
