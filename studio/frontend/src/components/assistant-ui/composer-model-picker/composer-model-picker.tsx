@@ -5558,7 +5558,11 @@ export function ComposerModelPicker({
               offer.hasVision ?? row.gguf?.has_vision,
               reserveMenu,
             ),
-            onUpdate: offer.mlx ? undefined : pressUpdateFor(row, variant),
+            // The tag's confirm reads the store, so a Discover row without an answer keeps the menu only.
+            onUpdate:
+              offer.mlx || (row.kind === "hub" && !offerAnswer)
+                ? undefined
+                : pressUpdateFor(row, variant),
           }),
         )}
       </div>
