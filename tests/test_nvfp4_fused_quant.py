@@ -196,7 +196,9 @@ def test_fake_quant_contiguous_strided_and_roundtrip_parity():
             xc = x.contiguous()
             pts_list = [None]
             if x.dim() == 3:
-                pts_list.append(torch.full((x.shape[0], 1, 1), 0.25, device = "cuda", dtype = torch.float32))
+                pts_list.append(
+                    torch.full((x.shape[0], 1, 1), 0.25, device = "cuda", dtype = torch.float32)
+                )
             else:
                 pts_list.append(torch.tensor(0.25, device = "cuda", dtype = torch.float32))
             for pts in pts_list:
