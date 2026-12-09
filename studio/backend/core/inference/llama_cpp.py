@@ -38802,7 +38802,12 @@ class LlamaCppBackend:
                             _moe_host_expert_bytes / (1024**3),
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
-                    _cpu_share = _moe_cache_cpu_share_tokens(cmd, server_caps)
+                    # Measured on discrete NVIDIA CUDA only; ROCm, Vulkan, Metal and integrated GPUs keep uploading every miss.
+                    _cpu_share = (
+                        _moe_cache_cpu_share_tokens(cmd, server_caps)
+                        if self._mtp_draft_gpu_backend(binary) == "cuda"
+                        else []
+                    )
                     self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
