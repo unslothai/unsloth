@@ -56,6 +56,7 @@ import {
   findNames,
   nameSpelling,
   namesAreCapitalised,
+  stripTags,
 } from "./translate-names";
 import {
   parseSubtitles,
@@ -469,7 +470,7 @@ async function prepareTranslation(options: TranslateSetup): Promise<{
       const choice = event.choices?.[0];
       // A later usage chunk has no finish reason; it must not erase this one.
       finishReason = choice?.finish_reason ?? finishReason;
-      const delta = deltaText(choice?.delta?.content);
+      const delta = deltaText(choice?.delta?.content || choice?.delta?.refusal);
       if (!delta) continue;
       raw += delta;
       onText?.(stripLeadingReasoning(raw).trimStart());
@@ -516,23 +517,50 @@ export async function runTranslation(
   const { text, signal, onPhase, onOutput } = options;
   const { complete, model } = await prepareTranslation(options);
   const subtitles = parseSubtitles(text);
+  const keepNames =
+    options.prompt.keepNames === true &&
+    namesAreCapitalised(
+      options.prompt.sourceCode ??
+        detectTranslateLanguage(
+          subtitles
+            ? subtitles.cues.map((cue) => stripTags(cue.text)).join("\n")
+            : text,
+        ),
+    );
+  const spellings = new Map<string, string | null>();
+  const annotated = new Set<string>();
   let output = "";
   if (subtitles) {
-    output = await translateSubtitles(subtitles, complete, {
-      signal,
-      onPhase,
-      onOutput,
-    });
+    output = await translateSubtitles(
+      subtitles,
+      async (source) =>
+        complete(
+          source,
+          undefined,
+          keepNames
+            ? await spellNames(source, complete, spellings, signal)
+            : [],
+        ),
+      {
+        signal,
+        onPhase,
+        onOutput,
+        annotate: keepNames
+          ? (cue, source) =>
+              annotateNames(
+                cue,
+                findNames(source).flatMap((name) => {
+                  const target = spellings.get(name);
+                  return target ? [{ source: name, target }] : [];
+                }),
+                annotated,
+              )
+          : undefined,
+      },
+    );
   } else {
     const chunks = splitForTranslation(text);
     const parts = chunks.filter((chunk) => chunk.text).length;
-    const keepNames =
-      options.prompt.keepNames === true &&
-      namesAreCapitalised(
-        options.prompt.sourceCode ?? detectTranslateLanguage(text),
-      );
-    const spellings = new Map<string, string | null>();
-    const annotated = new Set<string>();
     let part = 0;
     let previous: TranslateChunk | undefined;
     for (const chunk of chunks) {

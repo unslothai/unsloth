@@ -120,6 +120,55 @@ def _forward_with_prefix_cache(model, model_kwargs, text_config, prefix_indices)
             handle.remove()
 
 
+def _encoder_has_dropout(encoder):
+    # Only a deterministic encoder gives the conditioning pass the same prefix the gradient pass sees.
+    for module in encoder.modules():
+        if not module.training:
+            continue
+        if isinstance(module, torch.nn.modules.dropout._DropoutNd) and module.p > 0:
+            return True
+        p = getattr(module, "attention_dropout", 0.0)
+        if isinstance(p, (int, float)) and p > 0:
+            return True
+    return False
+
+
+def _forward_self_conditioned(model, base, model_kwargs, text_config, prefix_indices, sc_mask):
+    decoder = base.model.decoder
+    busy, conditioned = [], []
+
+    def condition(module, args, kwargs):
+        if busy:
+            return None
+        if args:
+            raise RuntimeError(
+                "Unsloth: DiffusionGemma's decoder must be called with keyword arguments."
+            )
+        busy.append(True)
+        try:
+            # Decoder-only call (no input_ids) through the full head: logits exactly as a separate pass gives.
+            inner = {k: v for k, v in kwargs.items() if k != "self_conditioning_mask"}
+            with torch.no_grad():
+                logits = base(**inner).logits
+        finally:
+            busy.clear()
+        conditioned.append(True)
+        kwargs["self_conditioning_logits"] = logits
+        kwargs["self_conditioning_mask"] = sc_mask
+        return args, kwargs
+
+    handle = decoder.register_forward_pre_hook(condition, with_kwargs = True)
+    try:
+        outputs = _forward_with_prefix_cache(model, model_kwargs, text_config, prefix_indices)
+    finally:
+        handle.remove()
+    if not conditioned:
+        raise RuntimeError(
+            "Unsloth: DiffusionGemma's decoder never ran, so self-conditioning was not applied."
+        )
+    return outputs
+
+
 class DiffusionGemmaProfile(DiffusionProfile):
     def prepare_model(self, model, tokenizer):
         tok = getattr(tokenizer, "tokenizer", tokenizer)
@@ -205,14 +254,29 @@ class DiffusionGemmaProfile(DiffusionProfile):
             "decoder_attention_mask": torch.cat([cache_mask, canvas_mask], dim = 1),
             "decoder_position_ids": encoder_len[:, None] + offsets,
         }
-        # Two-pass self-conditioning: a no-grad first pass supplies the logits, kept per example with prob p.
-        if sc_p > 0:
-            with torch.no_grad():
-                model_kwargs["self_conditioning_logits"] = _forward_with_prefix_cache(
-                    model, model_kwargs, text_config, prefix_indices
-                ).logits
-            model_kwargs["self_conditioning_mask"] = torch.rand(batch_size, device = device) < sc_p
-        outputs = _forward_with_prefix_cache(model, model_kwargs, text_config, prefix_indices)
+        encoder = getattr(getattr(base, "model", None), "encoder", None)
+        decoder = getattr(getattr(base, "model", None), "decoder", None)
+        if (
+            sc_p > 0
+            and isinstance(encoder, torch.nn.Module)
+            and isinstance(decoder, torch.nn.Module)
+            and not isinstance(model, torch.nn.DataParallel)
+            and not _encoder_has_dropout(encoder)
+        ):
+            sc_mask = torch.rand(batch_size, device = device) < sc_p
+            outputs = _forward_self_conditioned(
+                model, base, model_kwargs, text_config, prefix_indices, sc_mask
+            )
+        else:
+            if sc_p > 0:
+                with torch.no_grad():
+                    model_kwargs["self_conditioning_logits"] = _forward_with_prefix_cache(
+                        model, model_kwargs, text_config, prefix_indices
+                    ).logits
+                model_kwargs["self_conditioning_mask"] = (
+                    torch.rand(batch_size, device = device) < sc_p
+                )
+            outputs = _forward_with_prefix_cache(model, model_kwargs, text_config, prefix_indices)
 
         # Flat CE over the whole canvas, corrupted and clean alike: the uniform kernel's ELBO has no 1/t weight.
         diffusion_target = canvas_target.masked_fill(truncated[:, None] & ~in_response, -100)

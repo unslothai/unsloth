@@ -6,7 +6,10 @@ Triton launch). Same algorithm and state layout as the Triton kernels in
 unsloth/kernels/adam8bit_blockwise.py, with IEEE float32 ops instead of bitsandbytes' fast-math
 ones, so a value can differ from bitsandbytes in the last bit (and a code sitting on a midpoint
 by one step). `compute_dtype=torch.float64` evaluates the same update in float64 (the oracle the
-tests compare both against)."""
+tests compare both against). Decoupled weight decay applies before the step unless
+UNSLOTH_BNB_DECAY_AFTER_STEP=1 (bitsandbytes <= 0.50's order), as in the Triton kernels."""
+
+import os
 
 import torch
 
@@ -54,9 +57,17 @@ def quantize_2d_torch(code, x, signed):
     )
 
 
+def decay_first():
+    return os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP", "0").strip() != "1"
+
+
 def _step_p(p, s1, s2, correction2, step_size, decay, eps, has_decay, dtype):
-    stepped = (p.to(s1.dtype) + step_size * (s1 / (torch.sqrt(s2) + correction2 * eps))).to(dtype)
-    if has_decay:
+    first = has_decay and decay_first()
+    base = p.to(s1.dtype)
+    if first:
+        base = (base * decay).to(dtype).to(s1.dtype)
+    stepped = (base + step_size * (s1 / (torch.sqrt(s2) + correction2 * eps))).to(dtype)
+    if has_decay and not first:
         stepped = (stepped.to(s1.dtype) * decay).to(dtype)
     return stepped
 
@@ -79,8 +90,10 @@ def adam_8bit_blockwise_torch(
     weight_decay,
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
+    v_floor = False,
 ):
-    """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place."""
+    """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. v_floor: a positive second
+    moment keeps a nonzero code, as the Triton kernels' V_FLOOR (8-bit embedding state)."""
     n = p.numel()
     if n == 0:
         return
@@ -133,8 +146,12 @@ def adam_8bit_blockwise_torch(
         q1 = quantize_2d_torch(code1, s1 / new1[:, None], True)
         # Keep the first moment's sign: one code step towards it.
         flip = torch.signbit(code1[q1]) != torch.signbit(s1)
+        if v_floor:
+            flip = flip & (s1 != 0)
         q1 = torch.where(flip, torch.where(s1 > 0, q1 + 1, q1 - 1), q1) & 255
         q2 = quantize_2d_torch(code2, s2 / new2[:, None], False)
+        if v_floor:
+            q2 = torch.where((s2 > 0) & (q2 == 0), 1, q2)
         flat_1[lo:hi] = q1.reshape(-1)[:valid].to(torch.uint8)
         flat_2[lo:hi] = q2.reshape(-1)[:valid].to(torch.uint8)
 

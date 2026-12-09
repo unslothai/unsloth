@@ -47,9 +47,12 @@ def test_offloaded_embedding_is_decoded_on_the_host(tmp_path, monkeypatch):
     model, calls = _load(tmp_path, monkeypatch, on_host = True)
 
     embed = [c for c in calls if c["rows"] == _VOCAB]
-    assert len(embed) == 2, calls
+    from unsloth.models.gguf_packed_head import packed_output_head_enabled
+
+    assert len(embed) == (1 if packed_output_head_enabled() else 2), calls
     assert embed[0]["device"] == "cpu" and embed[0]["out"] == "cpu", embed
-    assert embed[1]["device"] is None, "lm_head is decoded where its blocks are"
+    if len(embed) == 2:
+        assert embed[1]["device"] is None, "lm_head is decoded where its blocks are"
     table = model.get_input_embeddings()
     assert getattr(table, "_unsloth_gguf_embedding_home", None) == torch.device("cpu")
     assert getattr(model, "_unsloth_gguf_embedding_home", None) == torch.device("cpu")

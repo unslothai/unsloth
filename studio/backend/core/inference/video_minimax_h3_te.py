@@ -17,6 +17,7 @@ from .diffusion_convrot import (  # noqa: F401  (re-export: callers and tests na
     build_convrot_hadamard,
     rotate_convrot_activation,
 )
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 # Not H3_COMPONENT_REPO: the VAEs moved to the GGUF mirror, the conditioner did not.
 H3_TE_QUANT_REPO = "unsloth/MiniMax-H3-FP8"
@@ -1939,8 +1940,7 @@ def h3_te_read_capture_enabled() -> bool:
 
 def _is_compiling() -> bool:
     try:
-        import torch
-        return bool(torch.compiler.is_compiling())
+        return _thread_compiling()
     except Exception:  # noqa: BLE001
         return False
 

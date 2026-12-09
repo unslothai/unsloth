@@ -395,21 +395,44 @@ def _rotate_up_to(trainer, deferral):
             del trainer._sorted_checkpoints
 
 
+def _quarantine(output_dir):
+    """get_last_checkpoint would resume from a folder without trainer_state.json; the new name
+    also keeps it out of checkpoint-* globs (save_total_limit rotation, Studio's checkpoint list)."""
+    directory = os.path.normpath(os.fspath(output_dir))
+    if not os.path.isdir(directory):
+        return
+    parent, name = os.path.split(directory)
+    target = os.path.join(parent, f"unsloth-incomplete-{name}")
+    suffix = 1
+    while os.path.exists(target):
+        target = os.path.join(parent, f"unsloth-incomplete-{name}-{suffix}")
+        suffix += 1
+    try:
+        os.replace(directory, target)
+    except OSError:
+        pass  # the write error is the one to report
+
+
 def _writer(trainer, deferral):
     # Keeps its own reference: wait_for_async_checkpoint pops _PENDING before join().
     pending = [None, None]
 
     def run():
         start = time.time()
+        complete = False
         try:
             for job in deferral.jobs:
                 job()
             if deferral.state_json is not None:
                 os.replace(*deferral.state_json)
+                complete = True
             if deferral.rotate is not None:
                 _rotate_up_to(trainer, deferral)
         except BaseException as exc:
             pending[1] = exc
+            # Only the rank that owns trainer_state.json renames; a failed rotation leaves a complete folder.
+            if deferral.state_json is not None and not complete:
+                _quarantine(deferral.output_dir)
         finally:
             ASYNC_CHECKPOINT_STATS["write_s"] += time.time() - start
             ASYNC_CHECKPOINT_STATS["last_write_s"] = time.time() - start

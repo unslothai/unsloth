@@ -398,7 +398,7 @@ def _reference(config, state):
 def _loaded_weights(model):
     got = {}
     for name, module in model.named_modules():
-        if type(module).__name__ == "UnslothGGUFLinear":
+        if getattr(type(module), "_unsloth_gguf_packed_linear", False):
             got[name + ".weight"] = module.dequantize_weight(torch.float32)
     for name, value in model.state_dict().items():
         if name not in got:
@@ -496,6 +496,22 @@ def test_config_from_the_gguf_metadata(fixture):
         ), key
 
 
+def test_planner_charges_the_joined_kv_b_at_the_load_dtype(fixture):
+    """kv_b_proj is joined from two Q8_0 tensors by an op that cannot run on packed bytes, so it loads dense."""
+    tmp, config, state, f32_path, quant_state, paths = fixture
+    from transformers import AutoConfig
+
+    with gp._extra_gguf_config_archs():
+        got = AutoConfig.from_pretrained(
+            os.path.dirname(paths[0]), gguf_file = os.path.basename(paths[0])
+        )
+    with gp._gguf_reader_types():
+        header, _ = gp._merged_header(paths[0])
+    names = gp._dequantized_tensor_names(gp._split_fused_gguf_tensors(header), got)
+    assert {"blk.2.attn_k_b.weight", "blk.2.attn_v_b.weight"} <= names
+    assert "blk.2.attn_q_a.weight" not in names and "blk.0.ffn_down.weight" not in names
+
+
 def test_absent_or_zero_swiglu_clamp_means_no_clamp():
     _skip_unless_supported()
     from unsloth.models.gguf_packed_archs import _glm5_next_config
@@ -508,6 +524,23 @@ def test_absent_or_zero_swiglu_clamp_means_no_clamp():
     )
     assert _glm5_next_config(zero, [])["swiglu_limit"] == float("inf")
     assert _glm5_next_config(metadata, [])["swiglu_limit"] == pytest.approx(_config().swiglu_limit)
+
+
+def test_router_norm_and_scale_default_like_llama_cpp():
+    """llama.cpp reads both keys as optional: absent norm is off, and a scale of 0 (also its default) is no scaling."""
+    _skip_unless_supported()
+    from unsloth.models.gguf_packed_archs import _glm5_next_config
+
+    metadata = {key: value for key, (_, value) in _metadata(_config()).items()}
+    absent = {k: v for k, v in metadata.items() if "expert_weights_" not in k}
+    got = _glm5_next_config(absent, [])
+    assert got["norm_topk_prob"] is False
+    assert got["routed_scaling_factor"] == 1.0
+    zero = dict(metadata, **{f"{_A}.expert_weights_scale": 0.0})
+    assert _glm5_next_config(zero, [])["routed_scaling_factor"] == 1.0
+    got = _glm5_next_config(metadata, [])
+    assert got["norm_topk_prob"] is True
+    assert got["routed_scaling_factor"] == pytest.approx(_config().routed_scaling_factor)
 
 
 def test_f32_gguf_matches_the_dense_reference_exactly(fixture, f32_model):
@@ -635,7 +668,9 @@ def test_lora_trains_and_adapter_reloads(fixture, f32_model):
     losses.append(float(out.loss))
     assert losses[-1] < losses[0], losses
     model.save_pretrained(tmp / "adapter")
-    reloaded = peft.PeftModel.from_pretrained(model.unload(), tmp / "adapter").eval()
+    reloaded = peft.PeftModel.from_pretrained(
+        model.unload(), tmp / "adapter", torch_device = "cpu"
+    ).eval()
     with torch.no_grad():
         torch.testing.assert_close(reloaded(input_ids = ids).logits, want, rtol = 0, atol = 0)
 

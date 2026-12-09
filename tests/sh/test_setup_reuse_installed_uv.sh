@@ -19,6 +19,7 @@ HELPER=$(awk '
     /^_setup_probe_restore_trap\(\) \{/ { grab = 1 }
     /^_setup_probe_on_signal\(\) \{/ { grab = 1 }
     /^_setup_probe_version\(\) \{/ { grab = 1 }
+    /^_setup_uv_is_astral\(\) \{/ { grab = 1 }
     /^_setup_uv_version_at_least\(\) \{/ { grab = 1 }
     /^_setup_find_installed_uv\(\) \{/ { grab = 1 }
     grab { print }
@@ -28,7 +29,7 @@ HELPER=$(awk '
 HELPER="$(grep '^_SETUP_UV_MIN_VERSION=' "$SETUP_SH")
 $HELPER"
 for _fn in _setup_probe_signal_target _setup_probe_terminate _setup_probe_restore_trap _setup_probe_on_signal _setup_probe_version \
-           _setup_uv_version_at_least _setup_find_installed_uv; do
+           _setup_uv_is_astral _setup_uv_version_at_least _setup_find_installed_uv; do
     printf '%s\n' "$HELPER" | grep -q "^$_fn() {" || {
         echo "FATAL: could not extract $_fn from setup.sh" >&2; exit 1; }
 done
@@ -59,9 +60,9 @@ printf '%s\n' "$PS_FINDER" | grep -q '^function Find-InstalledUv {' || {
     echo "FATAL: could not extract Find-InstalledUv from setup.ps1" >&2; exit 1; }
 
 fake_uv() {  # fake_uv <dir> [exit code] [version]
-    # It prints a version because the finder reads one; a silent stand-in would be refused.
+    # Prints a version (a silent stand-in is refused) and lists venv under --help as astral's does (#21474).
     mkdir -p "$1"
-    printf '#!/bin/sh\necho "uv %s (0123456 2026-01-01)"\nexit %s\n' "${3:-0.13.5}" "${2:-0}" > "$1/uv"
+    printf '#!/bin/sh\nif [ "$1" = --help ]; then echo "  venv  Create a virtual environment"; exit 0; fi\necho "uv %s (0123456 2026-01-01)"\nexit %s\n' "${3:-0.13.5}" "${2:-0}" > "$1/uv"
     chmod +x "$1/uv"
 }
 
@@ -128,6 +129,12 @@ for shell in sh bash; do
     chmod +x "$NOTUV/uv"
     assert_eq "$shell: a binary that runs but does not answer as uv is not reused" \
         "none" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$NOTUV" "$shell" "$PROBE")"
+    OTHERUV="$CASE/other uv"
+    mkdir -p "$OTHERUV"
+    printf '#!/bin/sh\ncase "$1" in --help) echo "Usage: uv [OPTIONS] [NEW_VERSION]" ;; *) echo "uv 1.4.2" ;; esac\nexit 0\n' > "$OTHERUV/uv"
+    chmod +x "$OTHERUV/uv"
+    assert_eq "$shell: a different program named uv that answers --version like uv is not reused" \
+        "none" "$(env -i PATH="$BARE_PATH" HOME="$HOME_DIR" UV_INSTALL_DIR="$OTHERUV" "$shell" "$PROBE")"
 
     DUP="$CASE/one dir"
     fake_uv "$DUP"

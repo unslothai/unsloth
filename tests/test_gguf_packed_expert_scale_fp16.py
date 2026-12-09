@@ -112,3 +112,33 @@ def test_unscaled_stack_passes_x_through(monkeypatch):
     x = torch.randn(3, 128, dtype = torch.float16)
     _param(None).packed_grouped_mm(x, torch.tensor([1, 2]), True)
     assert seen[0] is x
+
+
+def test_lift_bounds_decode_the_stack_once_for_both_directions(monkeypatch):
+    _patch(monkeypatch)
+    ops = gp.gguf_ops()
+    decoded = []
+
+    def dequantize(*args, **kwargs):
+        decoded.append(1)
+        return ops.dequantize(*args, **kwargs)
+
+    patched = type(ops)(**{**vars(ops), "dequantize": dequantize})
+    monkeypatch.setattr(gp, "gguf_ops", lambda: patched)
+    param = _param(torch.tensor([0.25, 0.5]))
+    x = torch.full((3, 128), 2.0**-20, dtype = torch.float16)
+    for _ in range(3):
+        param.packed_grouped_mm(x, torch.tensor([1, 2]), True)
+        param.packed_grouped_mm(x[:, :32], torch.tensor([1, 2]), False)
+    assert len(decoded) == 2
+    assert torch.equal(param._lift_bounds(True), torch.full((2,), 128.0))
+    assert torch.equal(param._lift_bounds(False), torch.full((2,), 32.0))
+
+
+def test_copying_new_blocks_into_a_stack_drops_its_lift_bounds(monkeypatch):
+    _patch(monkeypatch)
+    param = _param(torch.tensor([0.25, 0.5]))
+    stale = param._lift_bounds(True)
+    param.copy_(_param(torch.tensor([1.0, 1.0])))
+    assert "_unsloth_lift_bounds" not in param.__dict__
+    assert param._lift_bounds(True) is not stale

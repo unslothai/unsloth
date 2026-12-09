@@ -172,6 +172,7 @@ def _teardown() -> None:
 
     diffusion_gguf_compile.uninstall_all()
     diffusion_eager_patches.uninstall_patches()
+    diffusion_eager_patches.uninstall_video_rmsnorm()
     diffusion_arch_patches.uninstall_arch_patches()
     for mod_name in (
         "diffusion_flux2_rope",
@@ -260,6 +261,11 @@ def legacy_entry(
         from core.inference.diffusion_mps_glue import install_for_pipe as mps_glue
 
         patches["mps_glue"] = _engaged(mps_glue(pipe, target.device, speed, None))
+        if type(getattr(pipe, "transformer", None)).__name__ == "Flux3Transformer2DModel":
+            from core.inference.diffusion_flux_convrot_fused import install_eager_rdna
+            patches["flux_convrot_fused_load"] = (
+                False if speed == "off" else _engaged(install_eager_rdna(pipe.transformer))
+            )
         applied = ds.apply_speed_optims(
             pipe,
             target,
@@ -284,6 +290,10 @@ def legacy_entry(
         )
     else:
         video_wan_fused.uninstall()
+    from core.inference.diffusion_autoopt.targets import denoiser_dits
+    from core.inference.diffusion_eager_patches import install_video_rmsnorm
+
+    patches["video_rmsnorm"] = _engaged(install_video_rmsnorm(denoiser_dits(pipe), speed))
     for view in _views_for(pipe, fam):
         if fam.name in LTX_FAMILIES:
             dit = getattr(view, fam.denoiser_attr, None)

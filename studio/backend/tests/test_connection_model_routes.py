@@ -637,6 +637,39 @@ def test_chat_completions_without_stream_returns_one_completion_object(v1):
     assert FakeExternalClient.calls[-1]["stream"]["stream"] is True
 
 
+def test_chat_completions_without_stream_rejects_empty_provider_error(v1, monkeypatch):
+    async def failed_stream(self, **kwargs):
+        yield 'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}'
+        yield 'data: {"error":{}}'
+
+    monkeypatch.setattr(FakeExternalClient, "stream_chat_completion", failed_stream)
+    resp = v1.post(
+        "/v1/chat/completions",
+        json = {"model": CONNECTION_MODEL, "messages": [{"role": "user", "content": "hi"}]},
+    )
+
+    assert resp.status_code == 502, resp.text
+    assert resp.json()["error"]["message"] == "The connection failed."
+
+
+def test_messages_without_stream_rejects_empty_provider_error(v1, monkeypatch):
+    async def failed_stream(self, **kwargs):
+        yield 'data: {"choices":[{"index":0,"delta":{"content":"partial"}}]}'
+        yield 'data: {"error":{}}'
+
+    monkeypatch.setattr(FakeExternalClient, "stream_chat_completion", failed_stream)
+    resp = v1.post(
+        "/v1/messages",
+        json = {
+            "model": CONNECTION_MODEL,
+            "max_tokens": 50,
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+
+    assert resp.status_code >= 400, resp.text
+
+
 def test_messages_forwards_an_output_format_to_the_connection(v1):
     schema = {"type": "object", "properties": {"a": {"type": "string"}}}
     resp = v1.post(
@@ -1125,6 +1158,30 @@ def test_responses_fail_on_a_provider_error_beside_choices(v1, monkeypatch, stre
     else:
         assert resp.status_code == 429
         assert "Rate limited." in resp.text
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_responses_fail_on_an_empty_provider_error_beside_choices(v1, monkeypatch, stream):
+    import routes.inference as inf
+
+    class MidStreamError(FakeExternalClient):
+        def stream_chat_completion(self, **kwargs):
+            async def gen():
+                yield 'data: {"choices": [{"index": 0, "delta": {"content": "par"}}]}'
+                yield 'data: {"error": {}, "choices": [{"index": 0, "delta": {"content": "tial"}}]}'
+                yield "data: [DONE]"
+
+            return gen()
+
+    monkeypatch.setattr(inf, "ExternalProviderClient", MidStreamError)
+    resp = v1.post(
+        "/v1/responses", json = {"model": CONNECTION_MODEL, "input": "hi", "stream": stream}
+    )
+
+    if stream:
+        assert _sse(resp.text)[-1]["type"] == "response.failed"
+    else:
+        assert resp.status_code >= 400, resp.text
 
 
 def test_responses_keep_a_literal_think_tag_inside_the_answer(v1, monkeypatch):

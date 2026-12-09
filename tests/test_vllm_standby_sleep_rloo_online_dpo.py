@@ -103,6 +103,60 @@ def test_engine_without_sleep_mode_is_left_awake(tmp_path, monkeypatch, trainer_
     assert engine.calls == []
 
 
+_VLLM_GENERATION_INIT_SOURCE = """
+class {name}:
+    def __init__(self, model, args):
+        self.args = args
+        self.use_vllm = args.use_vllm
+        self.vllm_mode = args.vllm_mode
+        if self.use_vllm:
+            self.vllm_generation = VLLMGeneration(
+                model=model,
+                mode=args.vllm_mode,
+                enable_sleep_mode=args.vllm_enable_sleep_mode,
+            )
+"""
+
+_VLLM_GENERATION_TRAINERS = [
+    ("distillation_trainer", "DistillationTrainer"),
+    ("sdft_trainer", "SDFTTrainer"),
+    ("gold_trainer", "GOLDTrainer"),
+]
+
+
+def _patched_vllm_generation_class(tmp_path, trainer_file, name):
+    from unsloth.models.rl import patch_functions
+
+    path = tmp_path / f"{trainer_file}_vllm_generation_source.py"
+    path.write_text(textwrap.dedent(_VLLM_GENERATION_INIT_SOURCE.format(name = name)))
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[path.stem] = module
+    spec.loader.exec_module(module)
+    source = patch_functions(getattr(module, name), trainer_file, name, [], [])
+    namespace = {"os": os, "VLLMGeneration": lambda **kwargs: kwargs}
+    exec(source, namespace)
+    return namespace[f"_Unsloth{name}"]
+
+
+@pytest.mark.parametrize(
+    "trainer_file, name", _VLLM_GENERATION_TRAINERS, ids = ["distillation", "sdft", "gold"]
+)
+@pytest.mark.parametrize("sleep_mode", [True, False], ids = ["standby", "no_sleep_mode"])
+def test_vllm_generation_trainers_follow_engine_sleep_mode(
+    tmp_path, monkeypatch, trainer_file, name, sleep_mode
+):
+    monkeypatch.setenv("UNSLOTH_VLLM_STANDBY", "1")
+    engine = _Engine(sleep_mode = sleep_mode)
+    model = types.SimpleNamespace(name_or_path = "tiny", vllm_engine = engine)
+    args = _args()
+    args.use_vllm = False
+    trainer = _patched_vllm_generation_class(tmp_path, trainer_file, name)(model, args)
+    assert args.use_vllm is True
+    assert args.vllm_enable_sleep_mode is sleep_mode
+    assert trainer.vllm_generation["enable_sleep_mode"] is sleep_mode
+
+
 # trl 0.24 online_dpo_trainer.OnlineDPOTrainer._generate_vllm_colocate: no sleep / wake of its own.
 _LEGACY_COLOCATE = textwrap.dedent(
     """

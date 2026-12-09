@@ -277,7 +277,13 @@ def test_fast_linear_forward_hook_is_rocm_gated():
     )
     body = ast.unparse(fn)
     hook = body.index("_rocm_skinny_decode_linear(X, W, A, B, lora_S, out)")
-    assert body.index("if q_len != 1:") < hook < body.index("out = torch_matmul(X, W.t(), out=out)")
+    # The prefill early return may carry more conditions (#21601 added forward AD), so find it by its q_len test.
+    prefill = [
+        n for n in ast.walk(fn) if isinstance(n, ast.If) and "q_len != 1" in ast.unparse(n.test)
+    ]
+    assert prefill, "fast_linear_forward lost its q_len != 1 prefill return"
+    early = body.index(f"if {ast.unparse(prefill[0].test)}:")
+    assert early < hook < body.index("out = torch_matmul(X, W.t(), out=out)")
     assert (
         "if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and (not _is_compiling()):"
         in body
@@ -935,6 +941,40 @@ def test_sum_only_reduce_gets_fixed_lora_arguments(hip):
         assert a[1] is a[0], "B is not the partials buffer"
         keys.add((a[5], a[6], a[7], a[10], k["BLOCK_R"]))
     assert keys == {(0, 0, 0, 0.0, 16)}, keys
+
+
+@pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
+@pytest.mark.parametrize("hip", ["7.0", None])
+def test_split_k_lora_after_reduce_by_rank(hip):
+    mod = _load(hip = hip)
+    calls = []
+
+    class Rec:
+        def __init__(self, name):
+            self.name = name
+
+        def __getitem__(self, grid):
+            return lambda *a, **k: calls.append((self.name, k))
+
+    mod._skinny_linear_kernel = Rec("main")
+    mod._splitk_reduce_kernel = Rec("reduce")
+    X, W = torch.randn(4, 512).half(), torch.randn(64, 512).half()
+    got = {}
+    for R in (16, 32, 48, 64, 128):
+        calls.clear()
+        mod._launch(
+            X,
+            W,
+            torch.randn(R, 512).half(),
+            torch.randn(64, R).half(),
+            2.0,
+            None,
+            (64, 64, 2, 2, 2),
+        )
+        ((_, k),) = [c for c in calls if c[0] == "reduce"]
+        got[R] = k["LORA_IN_REDUCE"]
+    want = {R: (hip is None or R > 32) for R in got}
+    assert got == want, got
 
 
 def test_launch_oom_and_device_errors_raise_and_do_not_latch(monkeypatch):

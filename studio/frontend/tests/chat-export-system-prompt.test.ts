@@ -40,6 +40,7 @@ import {
   composeChatInstructions,
 } from "../src/features/chat/utils/agents-md.ts";
 import { formatApiErrorBody } from "../src/lib/format-fastapi-error.ts";
+import { systemPromptClock } from "../src/features/chat/utils/system-prompt-clock.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 type Exporters = {
@@ -182,6 +183,7 @@ function loadExporters(
       });
     },
     composeChatInstructions,
+    systemPromptClock,
     agentsMdEditCount: () => 0,
     getChatAgentsMd: async () => EMPTY_AGENTS_MD,
     EMPTY_AGENTS_MD,

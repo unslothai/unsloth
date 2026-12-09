@@ -104,7 +104,11 @@ def test_the_batch_race_is_never_reached_from_a_render():
                     )
                     if hit:
                         callers.append((path.relative_to(BACKEND).as_posix(), node.name))
-    assert set(callers) <= {("routes/inference.py", "images_batching_race")}, callers
+    # The idle race (diffusion_batch_idle_race) calls it from its own worker thread, never from a render.
+    assert set(callers) <= {
+        ("routes/inference.py", "images_batching_race"),
+        ("core/inference/diffusion.py", "idle_batch_race"),
+    }, callers
 
 
 def test_the_race_refuses_while_a_request_waits():

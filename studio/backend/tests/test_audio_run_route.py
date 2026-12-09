@@ -2267,7 +2267,7 @@ def test_take_or_group_rejected_outside_single_variation_music(stub, body):
     assert response.status_code == 422, response.text
 
 
-def _connection(monkeypatch, handler):
+def _connection(monkeypatch, handler, **config):
     import httpx
 
     import core.inference.external_provider as external_provider
@@ -2286,6 +2286,7 @@ def _connection(monkeypatch, handler):
                 "display_name": "Kokoro Box",
                 "base_url": "http://127.0.0.1:8880/v1",
                 "is_enabled": True,
+                **config,
             }
             if pid == "conn-1"
             else None
@@ -2346,6 +2347,62 @@ def test_speak_through_a_connection_lands_in_history(stub, monkeypatch):
     sidecar = run_as(OWNER, audio_gallery.gallery_dir) / f"{clip['id']}.json"
     meta = json.loads(sidecar.read_text(encoding = "utf-8"))
     assert meta["settings"] == {"voice": "af_heart", "instructions": "Warmly.", "speed": 1.25}
+
+
+def test_speak_through_openai_realtime_lands_in_history(stub, monkeypatch):
+    import core.inference.external_provider as external_provider
+
+    sent = []
+
+    async def synthesize(text, voice, speed, instructions, headers, timeout):
+        sent.append((text, voice, speed, instructions, headers["Authorization"]))
+        return _wav(rate = 24000), "audio/wav"
+
+    model = "gpt-realtime-2.1-mini"
+    allowed_models = ["tts-1"]
+    _connection(
+        monkeypatch,
+        lambda _: pytest.fail("Realtime speech must use the WebSocket endpoint"),
+        provider_type = "openai",
+        base_url = None,
+        shared_by_owner = True,
+        models = allowed_models,
+    )
+    monkeypatch.setattr(external_provider, "create_openai_realtime_speech", synthesize)
+    with _client(OWNER) as client:
+        forbidden = _speak_on_connection(client, model = model, voice = "alloy")
+        allowed_models.append(model)
+        too_fast = _speak_on_connection(client, model = model, voice = "alloy", speed = 1.55)
+        response = _speak_on_connection(
+            client, model = model, voice = "coral", instructions = "Warmly.", speed = 1.5
+        )
+        assert forbidden.status_code == 403
+        assert too_fast.status_code == 400 and "1.5" in too_fast.text
+        assert response.status_code == 200, response.text
+        (clip,) = response.json()["clips"]
+        assert client.get(clip["url"]).content.startswith(b"RIFF")
+        assert clip["sample_rate"] == 24000
+        gallery = client.get("/api/inference/audio/gallery").json()["audio"]
+        assert [item["model"] for item in gallery] == [model]
+
+    assert sent == [("Hello there.", "coral", 1.5, "Warmly.", "Bearer sk-test")]
+    assert stub["backend"].calls == []
+
+
+def test_legacy_openai_speech_still_uses_the_speech_endpoint(stub, monkeypatch):
+    import httpx
+
+    sent = []
+
+    def speech(request):
+        sent.append((str(request.url), json.loads(request.content)["model"]))
+        return httpx.Response(200, content = _wav(), headers = {"content-type": "audio/wav"})
+
+    _connection(monkeypatch, speech, provider_type = "openai", base_url = None)
+    with _client(OWNER) as client:
+        response = _speak_on_connection(client, model = "tts-1", voice = "alloy", speed = 4)
+    assert response.status_code == 200, response.text
+    assert sent == [("https://api.openai.com/v1/audio/speech", "tts-1")]
 
 
 @pytest.mark.parametrize(

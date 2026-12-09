@@ -13,6 +13,7 @@ import threading
 import types
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 Q21_CONVROT_FUSED_ENV = "UNSLOTH_DIFFUSION_Q21_CONVROT_FUSED"
 _PREPARE = "_qwenimage21_prepare_qkv"
@@ -123,7 +124,7 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
     def _qwenimage21_prepare_qkv(
         attn, hidden_states, rotary_emb, layer_cache, kv_cache_mode, cache_write_slice
     ):
-        fused = _qkv_intact(attn) if torch.compiler.is_compiling() else None
+        fused = _qkv_intact(attn) if _thread_compiling() else None
         if fused is not None and "_unsloth_q21_part_codes" in fused.__dict__:
             query, key, value = fused(hidden_states).chunk(3, dim = -1)
         elif fused is not None:
@@ -187,9 +188,8 @@ def _make_prepare(stock: Any, mod: Any) -> Any:
 
 def _out_forward(self: Any, x: Any) -> Any:
     """``to_out[0]`` under compile: own rotation + the probed act quant kernel."""
-    import torch
 
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         return type(self).forward(self, x)
     from .diffusion_int8_fused import int8_linear_core
 
@@ -203,7 +203,14 @@ def _patch_prepare(logger: Any = None, owner: str = "fused") -> bool:
         return False
     with _LOCK:
         current = getattr(mod, _PREPARE, None)
-        if getattr(current, "__unsloth_q21_fused__", False):
+        installed = _STATE.get("installed")
+        chain, hops = current, 0
+        while installed is not None and chain is not None and chain is not installed and hops < 16:
+            chain, hops = getattr(chain, "__wrapped__", None), hops + 1
+        # ours on top, or under another wrapper (Q2.1 eager step): never wrap twice nor drop the other owners
+        if getattr(current, "__unsloth_q21_fused__", False) or (
+            installed is not None and chain is installed
+        ):
             _STATE.setdefault("owners", set()).add(owner)
             return True
         from .diffusion_qwenimage21_rope import _FINGERPRINTS, _digest

@@ -440,6 +440,11 @@ def _mask_interface(*args, **kwargs):
     return _block_or_eager_mask(*args, **kwargs)
 
 
+# Read by unsloth_zoo's compiled mask builders: this interface builds its mask eagerly, so they call transformers'
+# uncompiled builder for it instead of graph-breaking around _block_or_eager_mask.
+_mask_interface._unsloth_eager_mask_builder = True
+
+
 # BlockMask built inside the compiled trace breaks on the padding check, so it runs eagerly.
 @torch.compiler.disable
 def _block_or_eager_mask(

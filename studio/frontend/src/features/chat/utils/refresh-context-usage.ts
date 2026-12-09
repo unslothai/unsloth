@@ -6,8 +6,8 @@ import {
   buildLocalTokenCountExtras,
   buildLocalTokenCountHistory,
   buildLocalTokenCountReasoning,
-  findLatestUserVideoBase64,
   hasUncountableChatAudio,
+  hasUncountableChatVideo,
   messagesContainImage,
 } from "../api/chat-adapter";
 import { countChatInputTokens } from "../api/chat-api";
@@ -154,6 +154,10 @@ let readActiveBranch: ActiveBranchReader | null = null;
 
 export function setActiveBranchReader(reader: ActiveBranchReader | null): void {
   readActiveBranch = reader;
+}
+
+export function readActiveBranchNow(): readonly ThreadMessage[] | null {
+  return readActiveBranch?.() ?? null;
 }
 
 export function currentContextUsageReasoningKey(
@@ -314,7 +318,7 @@ export async function refreshContextUsage(
     if (hasUncountableChatAudio(runMessages)) return;
 
     // video counting misses server-side frames; declining also avoids hashing up to 85 MB.
-    if (findLatestUserVideoBase64(runMessages)) return;
+    if (hasUncountableChatVideo(runMessages)) return;
 
     if (
       !store.loadedIsGguf &&

@@ -581,7 +581,7 @@ export function AudioPage({
     if (busy === "generating") setAnnouncement("");
   }, [busy]);
 
-  const speakConnection = useSpeakConnection();
+  const speakConnection = useSpeakConnection(active && mode === "speak" && ttsWorkflow === "speak");
   const connection =
     mode === "speak" && ttsWorkflow === "speak"
       ? speakConnection.connection
@@ -2010,8 +2010,8 @@ export function AudioPage({
             )}
             <LibraryPageLink
               tab="audio"
-              labelClassName="hidden @[50rem]:inline [[data-media-header-tight]_&]:hidden"
-              arrowClassName="hidden @[50rem]:block [[data-media-header-tight]_&]:hidden"
+              labelClassName="hidden @[50rem]:inline [[data-media-header-icons]_&]:hidden"
+              arrowClassName="hidden @[50rem]:block [[data-media-header-icons]_&]:hidden"
             />
           </MediaHeaderActions>
         </div>
