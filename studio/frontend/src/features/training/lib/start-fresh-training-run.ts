@@ -442,8 +442,7 @@ async function prepareSelectedDataset(
       let records: Awaited<ReturnType<typeof listRewards>>;
       try {
         records = (await listRewards()).filter(
-          (r) =>
-            selected.has(r.name) && !r.shadowed && r.valid && r.kind === "rule",
+          (r) => selected.has(r.name) && !r.shadowed && r.valid,
         );
       } catch (err) {
         // Without the rules the compare_to check can't run, so don't start.
@@ -458,7 +457,9 @@ async function prepareSelectedDataset(
           translate("rl.rewards.unavailable", { names: unavailable.join(", ") }),
         );
       }
+      // Only rule rewards name a compare_to column; Python rewards read what they ask for.
       compareTo = records
+        .filter((r) => r.kind === "rule")
         .map((r) => r.rule?.compare_to)
         .filter((c): c is string => typeof c === "string");
     }

@@ -1430,3 +1430,16 @@ def test_start_sweeps_folders_left_by_a_host_that_died(tmp_path, monkeypatch):
     python_rewards._sweep_orphan_workdirs()
     assert not dead.exists()
     assert live.exists() and other.exists()
+
+
+def test_a_dataset_column_named_like_studio_metadata_is_not_passed_to_python_rewards():
+    from datasets import Dataset
+
+    from core.training.rewards import PREFILL_COLUMN
+
+    rows = Dataset.from_list(
+        [{"question": "2+2?", "answer": "4", "level": 1, PREFILL_COLUMN: "injected "}]
+    )
+    out, _ = rl.format_rl_dataset(rows, "grpo", keep_columns = ("*",))
+    assert "level" in out.column_names
+    assert PREFILL_COLUMN not in out.column_names
