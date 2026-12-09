@@ -8334,7 +8334,9 @@ def _gguf_with_architecture(path: Path, architecture: str) -> None:
 
 @pytest.mark.parametrize("architecture, is_table", [("strata-ple", True), ("qwen3", False)])
 @pytest.mark.parametrize("filename", ["Qwen4-35B-A3B-PLE-Q4.gguf", "Qwen4-35B-A3B-PLE-Q8_0.gguf"])
-def test_strata_table_name_requires_matching_gguf_header(tmp_path, filename, architecture, is_table):
+def test_strata_table_name_requires_matching_gguf_header(
+    tmp_path, filename, architecture, is_table
+):
     from hub.services.models.common import _classify_local_path
 
     path = tmp_path / filename
@@ -8343,7 +8345,9 @@ def test_strata_table_name_requires_matching_gguf_header(tmp_path, filename, arc
     answer = asyncio.run(
         gguf_variants.get_gguf_variants_answer(str(tmp_path), prefer_local_cache = True, offline = True)
     )
-    assert [(v.filename, v.is_strata_ple) for v in answer.response.variants] == [(filename, is_table)]
+    assert [(v.filename, v.is_strata_ple) for v in answer.response.variants] == [
+        (filename, is_table)
+    ]
 
 
 def test_cached_strata_table_uses_the_selected_snapshot_header(tmp_path):

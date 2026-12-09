@@ -895,10 +895,8 @@ _STRATA_PLE_FILENAMES = {"qwen4-35b-a3b-ple-q4.gguf", "qwen4-35b-a3b-ple-q8_0.gg
 def _has_strata_ple_header(path: Path) -> bool:
     from utils.models.gguf_metadata import read_gguf_architecture
     from utils.paths.path_utils import file_contents_available_locally
-
     return (
-        file_contents_available_locally(path)
-        and read_gguf_architecture(str(path)) == "strata-ple"
+        file_contents_available_locally(path) and read_gguf_architecture(str(path)) == "strata-ple"
     )
 
 
