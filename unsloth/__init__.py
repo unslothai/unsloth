@@ -2294,7 +2294,8 @@ if _IS_MLX:
                 "optimizers",
                 "peft_config",
             ),
-            ("reward_funcs", "reward_processing_classes"),
+            # teacher_model: on-policy distillation's teacher (unsloth_distillation_coef), as on CUDA Unsloth.
+            ("reward_funcs", "reward_processing_classes", "teacher_model"),
             True,
         ),
         (
