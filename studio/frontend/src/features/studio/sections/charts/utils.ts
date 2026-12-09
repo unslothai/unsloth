@@ -249,3 +249,14 @@ export function ema(
     return { ...point, smoothed: last / debias };
   });
 }
+
+/** A tooltip row for a chart series: the rounded value and the series label from the chart config. */
+export function seriesTooltipRow(
+  value: unknown,
+  name: unknown,
+  config: Record<string, { label?: unknown }>,
+): [string, string] {
+  const key = String(name);
+  const label = config[key]?.label;
+  return [formatMetric(Number(value)), typeof label === "string" ? label : key];
+}

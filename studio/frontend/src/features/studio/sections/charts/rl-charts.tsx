@@ -28,6 +28,7 @@ import {
   formatMetric,
   formatStepTick,
   rewardLogLabel,
+  seriesTooltipRow,
   smoothSeries,
 } from "./utils";
 
@@ -250,6 +251,9 @@ function RlChartCard({
                     t("studio.charts.step", {
                       step: payload?.[0]?.payload?.step ?? "",
                     })
+                  }
+                  formatter={(value, name) =>
+                    seriesTooltipRow(value, name, config)
                   }
                 />
               }
