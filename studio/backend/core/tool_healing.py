@@ -1164,14 +1164,13 @@ def parse_tool_calls_from_text(
         level = param_balance[i - 1] if i else 0
         return i < len(param_events) and param_suffix_max[i] > level
 
-    # A call quoted in an open value (e.g. a doc example) is data up to its </function>, and so is
-    # the value after it until the next parameter tag.
+    # A complete call quoted in an open value is data, as is that value up to its next parameter tag.
     example_starts: list = []
     example_ends: list = []
     param_tags: list = []
     last_param_close = content.rfind(_PARAM_CLOSE_TAG)
 
-    # Only a complete quoted call counts; a scan that fails stops later openers rescanning its stretch.
+    # A failed scan is not repeated by later openers, keeping this linear.
     scanned_to = [0]
 
     def _add_example(start: int) -> None:
@@ -1224,7 +1223,6 @@ def parse_tool_calls_from_text(
 
     func_starts = []
     unclosed_quotes: list = []
-    # Scan position in the last accepted call while it is still open; None once a real closer ends it.
     open_scan = None
     for fm in _TC_FUNC_START_RE.finditer(content):
         if inside(fm.start()) or _in_example(fm.start()):
