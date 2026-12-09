@@ -1074,7 +1074,8 @@ def _gguf_int8_mode(value):
 _GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO = _gguf_int8_mode(os.environ.get("UNSLOTH_GGUF_LORA_INT8"))
 # Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86).
 # sm_75: T4 1.21x and RTX 2080 Ti 1.28x on Qwen3-4B Q4_K_M (2048-row steps), last-10 loss within 0.2%.
-_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False, (7, 5): True}
+# sm_120: RTX 5090 1.59x on Qwen3-8B Q4_K_M (2 x 2048), loss within 0.3%; +3.2 GB peak, so the margin rule matters.
+_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False, (7, 5): True, (12, 0): True}
 
 
 def _gguf_int8_auto_class_ok(device):

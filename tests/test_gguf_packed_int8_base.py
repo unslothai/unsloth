@@ -402,6 +402,17 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
     assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(forced)])) == 1
 
 
+@pytest.mark.parametrize("free_gib, prepared", [(16, 1), (7, 0)])
+def test_auto_on_sm120_keeps_the_memory_margin(monkeypatch, fake, free_gib, prepared):
+    # A 32 GB RTX 5090: int8 when a quarter of the card stays free beyond the codes, packed on a near-full card.
+    _auto(monkeypatch, (12, 0), free_gib << 30, total = 32 << 30)
+    base = _packed_linear(prepared = False)
+    assert gp.prepare_gguf_int8(nn.ModuleList([_Lora(base)])) == prepared
+    assert type(base.mxfp4_quant_state()) is (
+        gp.GgufInt8PackedState if prepared else gp.GgufPackedState
+    )
+
+
 @pytest.mark.parametrize(
     "capability, geforce, ok",
     [
@@ -410,7 +421,9 @@ def test_auto_keeps_a_quarter_of_the_card_to_train(monkeypatch, fake, capsys):
         ((8, 6), True, True),
         ((8, 6), False, False),
         ((8, 0), True, False),
-        ((12, 0), True, False),
+        ((12, 0), True, True),
+        ((12, 0), False, True),
+        ((12, 1), True, False),
         ((7, 5), True, True),
         ((7, 5), False, True),
     ],
