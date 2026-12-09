@@ -422,6 +422,65 @@ def _t(x):
     return None if x is None else x.t()
 
 
+# ROCm gfx12 (RDNA4: R9700, RX 9070 / 9060): a bf16 GEMM whose inner dimension is not a multiple of the GEMM
+# library's 64-deep K tile can read past its operands at the K tail. The LoRA weight gradients contract over
+# tokens (any count) with a rank-r operand, the shape that hits it: garbage or inf LoRA gradients, then a GPU
+# page fault a few steps later (#22051). There those GEMMs run as a zero-padded 64-deep tail plus a 64-aligned
+# main GEMM, which never takes the tail path. UNSLOTH_ROCM_GEMM_KTAIL_PAD=0 turns it off, =1 forces it anywhere.
+_KTAIL = 64
+_KTAIL_MODE = os.environ.get("UNSLOTH_ROCM_GEMM_KTAIL_PAD", "auto").strip().lower()
+_KTAIL_FORCE = _KTAIL_MODE in ("1", "true", "yes", "on")
+_KTAIL_OFF = _KTAIL_MODE in ("0", "false", "no", "off")
+_KTAIL_DEVICES = None
+
+
+def _ktail_devices():
+    """Visible ROCm gfx12 device indices, read once (eagerly, before any traced backward needs it)."""
+    global _KTAIL_DEVICES
+    if _KTAIL_DEVICES is None:
+        found = set()
+        if not _KTAIL_OFF and torch.version.hip is not None:
+            try:
+                for index in range(torch.cuda.device_count()):
+                    arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", ""))
+                    if arch.startswith("gfx12"):
+                        found.add(index)
+            except Exception:
+                pass
+        _KTAIL_DEVICES = frozenset(found)
+    return _KTAIL_DEVICES
+
+
+if torch.version.hip is not None:
+    _ktail_devices()
+
+
+def _ktail_pad(x):
+    if _KTAIL_OFF:
+        return False
+    if _KTAIL_FORCE:
+        return True
+    return x.is_cuda and x.device.index in _ktail_devices()
+
+
+def _tokens_addmm_(out, a, b, alpha):
+    """out = alpha * a @ b for a [m, K], b [K, n] contracting over K = tokens (out's old contents ignored)."""
+    # Device first: elsewhere a traced backward must not guard on the token count.
+    if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
+        return out.addmm_(a, b, alpha = alpha, beta = 0)
+    K = a.shape[1]
+    K0 = K - K % _KTAIL
+    tail_a = a.new_zeros((a.shape[0], _KTAIL))
+    tail_a[:, : K - K0] = a[:, K0:]
+    tail_b = b.new_zeros((_KTAIL, b.shape[1]))
+    tail_b[: K - K0] = b[K0:]
+    # Tail first: the main GEMM accumulates onto the small tail partial, so the result is rounded about once.
+    out.addmm_(tail_a, tail_b, alpha = alpha, beta = 0)
+    if K0:
+        out.addmm_(a[:, :K0], b[:K0], alpha = alpha, beta = 1)
+    return out
+
+
 def _lora_AB_grads(X, mask, p, y_dB, A, B, dY, S, need_A, need_B):
     # A, B transposed; Xd = X through the LoRA dropout mask. None for a frozen factor.
     if not (need_A or need_B):
@@ -430,10 +489,10 @@ def _lora_AB_grads(X, mask, p, y_dB, A, B, dY, S, need_A, need_B):
     Xd = X if mask is None else _dropout_replay(X, mask, p)
     if need_A:
         d_A = torch.empty_like(A)
-        d_A.addmm_(Xd.t(), y_dB, alpha = S, beta = 0)
+        _tokens_addmm_(d_A, Xd.t(), y_dB, S)
     if need_B:
         d_B = torch.empty_like(B)
-        d_B.addmm_(A.t() @ Xd.t(), dY, alpha = S, beta = 0)
+        _tokens_addmm_(d_B, A.t() @ Xd.t(), dY, S)
     return d_A, d_B
 
 
@@ -464,7 +523,7 @@ def _shared_lora_backward(
     if any(need_B):
         for i, (AX_, dY, B) in enumerate(zip((A_rows @ X.t()).split_with_sizes(rs, 0), dYs, Bs)):
             if need_B[i]:
-                d_Bs[i] = torch.empty_like(B).addmm_(AX_, dY, alpha = S, beta = 0)
+                d_Bs[i] = _tokens_addmm_(torch.empty_like(B), AX_, dY, S)
         # The last view keeps the whole A @ X.t() buffer alive otherwise.
         del AX_
     if _is_compiling() or torch.is_grad_enabled():
@@ -477,7 +536,7 @@ def _shared_lora_backward(
     d_As = [None] * len(As)
     if any(need_A):
         dA = dB.new_empty((A_rows.shape[0], X.shape[1]))
-        dA.addmm_(dB.t(), X, alpha = S, beta = 0)
+        _tokens_addmm_(dA, dB.t(), X, S)
         d_As = [dA_.t() if need else None for dA_, need in zip(dA.split_with_sizes(rs, 0), need_A)]
         del dA
     if dX_out is None and _is_compiling():
@@ -1229,10 +1288,10 @@ class LoRA_MLP(torch.autograd.Function):
         d_downA = d_downB = None
         if need_downA:
             d_downA = torch.empty_like(downA)
-            d_downA.addmm_(h.t(), dY @ downB.t(), alpha = downS, beta = 0)
+            _tokens_addmm_(d_downA, h.t(), dY @ downB.t(), downS)
         if need_downB:
             d_downB = torch.empty_like(downB)
-            d_downB.addmm_(downA.t() @ h.t(), dY, alpha = downS, beta = 0)
+            _tokens_addmm_(d_downB, downA.t() @ h.t(), dY, downS)
 
         if fused and gateS == upS and df.dtype == de.dtype == dY.dtype:
             (d_gateA, d_upA), (d_gateB, d_upB), dX = _shared_lora_backward(
