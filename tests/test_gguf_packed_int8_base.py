@@ -523,11 +523,29 @@ def test_switch_to_auto_after_a_restore_oom_can_be_forced_again(monkeypatch, fak
     def oom(base):
         raise torch.cuda.OutOfMemoryError("restore")
 
+    # Blocks in host RAM are refused, as a CPU weight is.
+    monkeypatch.setattr(
+        gp,
+        "_gguf_int8_refusal",
+        lambda m: "weight not on a CUDA device"
+        if "_unsloth_gguf_packed_home" in m.__dict__
+        else None,
+    )
+    for b in bases:
+        b.__dict__["_unsloth_gguf_packed_home"] = b.weight_packed.device
     with monkeypatch.context() as mp:
         mp.setattr(gp, "_restore_gguf_packed", oom)
         with pytest.raises(torch.cuda.OutOfMemoryError):
             gp.prepare_gguf_int8(model)
     assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is False
+    # Memory back: the next prepare (Auto or =1) restores the blocks first.
+    gp.prepare_gguf_int8(model)
+    assert "_unsloth_gguf_packed_home" not in bases[1].__dict__
+    bases[1].__dict__["_unsloth_gguf_packed_home"] = bases[1].weight_packed.device
+    with monkeypatch.context() as mp:
+        mp.setattr(gp, "_restore_gguf_packed", oom)
+        with pytest.raises(torch.cuda.OutOfMemoryError):
+            gp.prepare_gguf_int8(model)
     monkeypatch.setattr(gp, "_GGUF_LORA_INT8_AUTO", False)
     gp.prepare_gguf_int8(model)
     assert bases[1].__dict__["_unsloth_gguf_int8_ok"] is True
@@ -585,6 +603,17 @@ def test_forward_output_takes_an_in_place_update(fake):
     y.backward(torch.ones_like(y))
     torch.testing.assert_close(X.grad, torch.ones(2, 4, 256) @ w)
     assert fake.calls == ["quantize", "fwd", "dgrad"]
+
+
+def test_eager_eval_with_resident_blocks_stays_packed(fake):
+    # A rollout keeps the codes but restores the blocks: eval reads them, as compiled code does.
+    m = _packed_linear()
+    w = m.dequantize_weight(torch.float32)
+    m.mxfp4_quant_state()._codes()
+    m.eval()
+    X = torch.randn(8, 256)
+    torch.testing.assert_close(m(X), X @ w.t())
+    assert "fwd" not in fake.calls
 
 
 def test_traced_forward_runs_int8_only_in_training(monkeypatch, fake):
