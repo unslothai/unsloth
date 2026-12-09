@@ -2711,6 +2711,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     platform_map = {"darwin": "mac", "win32": "windows", "linux": "linux"}
     device_type = platform_map.get(sys.platform, sys.platform)
     # Separate from device_type: Intel Macs spill to system RAM; Apple Silicon has one pool.
+    from state.tool_policy import tool_calls_paused
     from utils.hardware import is_apple_silicon
     from utils.paths.file_manager import file_manager_kind
 
@@ -2722,6 +2723,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "cloudflare_url": getattr(request.app.state, "cloudflare_url", None),
         "server_url": getattr(request.app.state, "server_url", None),
         "secure": bool(getattr(request.app.state, "secure", False)),
+        "tool_calls_paused": tool_calls_paused(),
     }
     if snapshot is not None:
         # Why chat_only is set; fingerprints the host, so keep it authed. One snapshot for all three.

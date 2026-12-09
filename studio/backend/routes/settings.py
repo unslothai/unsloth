@@ -4568,6 +4568,7 @@ class RemoteAccessResponse(BaseModel):
     # Tool calls and local-command MCP servers run on a public URL only when the owner allows them.
     allow_tools: bool = False
     allow_mcp: bool = False
+    tool_calls_paused: bool = False
     available: bool
     managed_by: Optional[Literal["launch", "settings", "colab"]] = None
     can_start: bool

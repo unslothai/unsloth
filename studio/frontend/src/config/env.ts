@@ -52,6 +52,7 @@ interface PlatformState {
   cloudflareUrl: string | null;
   serverUrl: string | null;
   secure: boolean;
+  toolCallsPaused: boolean;
   lanUrls: string[];
   fetched: boolean;
   verdictStale: boolean;
@@ -91,6 +92,7 @@ export const usePlatformStore = create<PlatformState>()((_, get) => ({
   cloudflareUrl: null,
   serverUrl: null,
   secure: false,
+  toolCallsPaused: false,
   lanUrls: [],
   fetched: false,
   verdictStale: false,
@@ -278,6 +280,7 @@ async function readHealth(
         cloudflare_url?: string | null;
         server_url?: string | null;
         secure?: boolean;
+        tool_calls_paused?: boolean;
         hf_endpoint?: string;
         hf_datasets_server?: string;
         hub_source?: string;
@@ -370,6 +373,7 @@ async function readHealth(
         cloudflareUrl: data.cloudflare_url ?? null,
         serverUrl: data.server_url ?? null,
         secure: data.secure ?? false,
+        toolCallsPaused: data.tool_calls_paused === true,
         // A deferred reply names the platform but stays unfetched, so later reads can settle the verdict.
         fetched: (data.device_type !== undefined && !isDetectionDeferred(data)) || keepPlatform,
         verdictStale: previous.verdictStale && isProvisionalVerdict(data) && !isDetectionDeferred(data),
