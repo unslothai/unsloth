@@ -19,6 +19,8 @@ import {
   useTheme,
 } from "@/features/settings/stores/theme-store";
 import {
+  type Personalization,
+  type PersonalizationUpdate,
   loadPersonalization,
   savePersonalization,
 } from "@/features/settings/api/personalization";
@@ -82,9 +84,12 @@ function isDefaultCustomGreeting(profile: GreetingSettings): boolean {
   return CUSTOM_GREETING_KEYS.every((key) => s[key] === DEFAULT_GREETING[key]);
 }
 
-type PersonalizationWrite = Parameters<typeof savePersonalization>[0];
+type PersonalizationWrite = Pick<
+  Personalization,
+  "version" | "profile" | "appearance"
+>;
 type QueuedSave = {
-  data: PersonalizationWrite;
+  data: PersonalizationUpdate;
   generation: number;
   serialized: string;
 };
@@ -182,6 +187,44 @@ function payload(
 
 function serialized(data: PersonalizationWrite): string {
   return JSON.stringify(data);
+}
+
+function changedFields(current: unknown, saved: unknown): unknown {
+  if (
+    current &&
+    saved &&
+    typeof current === "object" &&
+    typeof saved === "object" &&
+    !Array.isArray(current) &&
+    !Array.isArray(saved)
+  ) {
+    const changed: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(current)) {
+      const diff = changedFields(
+        value,
+        (saved as Record<string, unknown>)[key],
+      );
+      if (diff !== undefined) changed[key] = diff;
+    }
+    return Object.keys(changed).length > 0 ? changed : undefined;
+  }
+  return JSON.stringify(current) === JSON.stringify(saved)
+    ? undefined
+    : current;
+}
+
+// Send only what changed since the last sync, so the server keeps newer values from other devices.
+function changedPayload(
+  data: PersonalizationWrite,
+  lastSaved: string,
+): PersonalizationUpdate {
+  if (!lastSaved) return data;
+  const saved = JSON.parse(lastSaved) as PersonalizationWrite;
+  if (saved.version !== data.version) return data;
+  return {
+    ...(changedFields(data, saved) as Omit<PersonalizationUpdate, "version">),
+    version: data.version,
+  };
 }
 
 // v1 wrote language on every save, so a legacy "en" maps to auto; v2 payloads are trusted verbatim.
@@ -487,7 +530,7 @@ export function usePersonalizationSync(enabled: boolean): void {
     if (currentSerialized === lastSavedRef.current) return;
     const id = window.setTimeout(() => {
       queuedSaveRef.current = {
-        data: current,
+        data: changedPayload(current, lastSavedRef.current),
         generation: authGenerationRef.current,
         serialized: currentSerialized,
       };

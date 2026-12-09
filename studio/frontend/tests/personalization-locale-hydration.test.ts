@@ -598,3 +598,29 @@ test("a saved server greeting wins over the local one", async () => {
   assert.equal(app.saves.length, 0);
   app.host.unmount();
 });
+
+test("an appearance edit uploads only that change, keeping newer values from other devices", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: {
+      ...remote,
+      version: 6,
+      profile: { ...remote.profile, displayName: "Ada", nickname: "Ada" },
+    },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.edit({ uiFont: "Arial" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.deepEqual(app.saves[0], {
+    version: 6,
+    appearance: { customization: { uiFont: "Arial" } },
+  });
+  app.host.unmount();
+});
