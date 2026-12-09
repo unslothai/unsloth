@@ -5405,6 +5405,10 @@ export const en = {
       nextRun: "Next run",
     },
     monthlyDay: "Monthly, day {day}",
+    // {interval} is a count with its unit, always 2 or more, e.g. "2 weeks".
+    everyDays: "Every {interval}",
+    everyWeeks: "Every {interval}",
+    everyMonths: "Every {interval}",
     // The list's status filter: a menu of Active, Paused and Completed.
     filterBy: "Filter by",
     filter: "Filter tasks",
@@ -5446,6 +5450,9 @@ export const en = {
       // {days} is a list of short weekday names, e.g. "Mon, Wed, and Fri".
       weekly: "Every {days} at {time}",
       monthly: "Every month on day {day} at {time}",
+      everyDays: "Every {interval} at {time}",
+      everyWeeks: "Every {interval} on {days} at {time}",
+      everyMonths: "Every {interval} on day {day} at {time}",
     },
     form: {
       hourly: "Hourly",
@@ -5466,11 +5473,15 @@ export const en = {
       weekdays: "Weekdays",
       weekly: "Weekly",
       monthly: "Monthly",
+      custom: "Custom",
       date: "Date",
       time: "Time",
       days: "Days",
       dayOfMonth: "Day of the month",
       lastDayNote: "Months without this day run on their last day.",
+      every: "Every",
+      starts: "Starts",
+      startsHint: "The first run is on or after this day.",
       advanced: "Advanced",
       notifications: "Notifications",
       // Which of a task's finished runs get a toast and a system notification.

@@ -123,6 +123,7 @@ function repeatsText(
   if (summary.key === "everyHours") {
     return t("scheduledTasks.schedule.everyHours", { hours: summary.hours });
   }
+  if ("interval" in summary) return t(`scheduledTasks.${summary.key}`, { interval: summary.interval });
   if (summary.key === "weekly") return summary.days;
   if (summary.key === "monthly") return t("scheduledTasks.monthlyDay", { day: summary.day });
   return t(`scheduledTasks.form.${summary.key}`);

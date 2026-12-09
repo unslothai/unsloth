@@ -11,9 +11,20 @@ from datetime import date, datetime, time as wall_time, timedelta, timezone
 from typing import Annotated, Any, Literal, Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    TypeAdapter,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 
 _CLOCK = re.compile(r"^([01][0-9]|2[0-3]):([0-5][0-9])$")
+_LOCAL_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _LOCAL_MINUTE_FORMAT = "%Y-%m-%dT%H:%M"
 _MAX_TIMEZONE_LENGTH = 64
 
@@ -36,8 +47,18 @@ def _check_local_minute(value: str) -> str:
     return value
 
 
+def _check_local_day(value: str) -> str:
+    try:
+        if _LOCAL_DAY.fullmatch(value) and 1970 <= date.fromisoformat(value).year <= 2999:
+            return value
+    except ValueError:
+        pass
+    raise ValueError("start must be a YYYY-MM-DD date from 1970 to 2999")
+
+
 Clock = Annotated[str, AfterValidator(_check_clock)]
 LocalMinute = Annotated[str, AfterValidator(_check_local_minute)]
+LocalDay = Annotated[str, AfterValidator(_check_local_day)]
 
 
 class OnceSchedule(BaseModel):
@@ -54,18 +75,38 @@ class HourlySchedule(BaseModel):
     hours: int = Field(strict = True, ge = 1, le = 24)
 
 
-class DailySchedule(BaseModel):
+class _Repeating(BaseModel):
+    """Daily, weekly or monthly, optionally every `every` days, weeks or months from `start`."""
+
     model_config = ConfigDict(extra = "forbid")
 
+    time: Clock
+    every: int = Field(1, strict = True, ge = 1, le = 99)
+    # First local day in the task's zone; present exactly when every is above 1.
+    start: Optional[LocalDay] = None
+
+    @model_validator(mode = "after")
+    def _start_goes_with_an_interval(self):
+        if (self.every > 1) != (self.start is not None):
+            raise ValueError("start goes with every above 1, and only then")
+        return self
+
+    @model_serializer(mode = "wrap")
+    def _omit_the_defaults(self, handler: SerializerFunctionWrapHandler):
+        data = handler(self)
+        if data.get("every") == 1:
+            del data["every"]
+        if data.get("start") is None:
+            data.pop("start", None)
+        return {"kind": data.pop("kind"), **data}
+
+
+class DailySchedule(_Repeating):
     kind: Literal["daily"]
-    time: Clock
 
 
-class WeeklySchedule(BaseModel):
-    model_config = ConfigDict(extra = "forbid")
-
+class WeeklySchedule(_Repeating):
     kind: Literal["weekly"]
-    time: Clock
     # ISO weekdays: 1 is Monday, 7 is Sunday.
     days: list[int] = Field(min_length = 1, max_length = 7)
 
@@ -77,11 +118,8 @@ class WeeklySchedule(BaseModel):
         return sorted(set(value))
 
 
-class MonthlySchedule(BaseModel):
-    model_config = ConfigDict(extra = "forbid")
-
+class MonthlySchedule(_Repeating):
     kind: Literal["monthly"]
-    time: Clock
     # A month without this day runs on its last day.
     day: int = Field(ge = 1, le = 31)
 
@@ -112,6 +150,35 @@ def _utc(day: date, clock: wall_time, zone: ZoneInfo) -> datetime:
     return datetime.combine(day, clock, tzinfo = zone).astimezone(timezone.utc)
 
 
+def _next_every(
+    schedule: Union[DailySchedule, WeeklySchedule, MonthlySchedule],
+    clock: wall_time,
+    zone: ZoneInfo,
+    after: datetime,
+) -> Optional[datetime]:
+    """The first run on or after start, then every N days, weeks (Monday-based) or months."""
+    if isinstance(schedule, MonthlySchedule):
+        matches = lambda d: d.day == min(schedule.day, calendar.monthrange(d.year, d.month)[1])
+        unit = lambda d: d.year * 12 + d.month - 1
+    elif isinstance(schedule, WeeklySchedule):
+        matches = lambda d: d.isoweekday() in schedule.days
+        unit = lambda d: (d.toordinal() - d.isoweekday()) // 7
+    else:
+        matches = lambda d: True
+        unit = lambda d: d.toordinal()
+    start = date.fromisoformat(schedule.start)
+    first = next(d for d in (start + timedelta(days = n) for n in range(32)) if matches(d))
+    anchor = unit(first)
+    today = max(after.astimezone(zone).date(), first)
+    for offset in range(31 * (schedule.every + 1)):
+        day = today + timedelta(days = offset)
+        if matches(day) and (unit(day) - anchor) % schedule.every == 0:
+            candidate = _utc(day, clock, zone)
+            if candidate > after:
+                return candidate
+    return None
+
+
 def _next_after(schedule: Schedule, zone: ZoneInfo, after: datetime) -> Optional[datetime]:
     if isinstance(schedule, OnceSchedule):
         moment = datetime.strptime(schedule.at, _LOCAL_MINUTE_FORMAT)
@@ -119,6 +186,8 @@ def _next_after(schedule: Schedule, zone: ZoneInfo, after: datetime) -> Optional
         return candidate if candidate > after else None
     hour, minute = (int(part) for part in schedule.time.split(":"))
     clock = wall_time(hour, minute)
+    if schedule.every > 1:
+        return _next_every(schedule, clock, zone, after)
     today = after.astimezone(zone).date()
     if isinstance(schedule, MonthlySchedule):
         year, month = today.year, today.month

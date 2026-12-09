@@ -7,11 +7,11 @@ import { withTimeFormat } from "../../lib/time-format.ts";
 export type TaskSchedule =
   | { kind: "once"; at: string }
   | { kind: "hourly"; hours: number }
-  | { kind: "daily"; time: string }
-  | { kind: "weekly"; time: string; days: number[] }
-  | { kind: "monthly"; time: string; day: number };
+  | { kind: "daily"; time: string; every?: number; start?: string }
+  | { kind: "weekly"; time: string; days: number[]; every?: number; start?: string }
+  | { kind: "monthly"; time: string; day: number; every?: number; start?: string };
 
-export type RepeatKind = "once" | "hourly" | "daily" | "weekdays" | "weekly" | "monthly";
+export type RepeatKind = "once" | "hourly" | "daily" | "weekdays" | "weekly" | "monthly" | "custom";
 
 export const REPEAT_KINDS: readonly RepeatKind[] = [
   "once",
@@ -20,7 +20,25 @@ export const REPEAT_KINDS: readonly RepeatKind[] = [
   "weekdays",
   "weekly",
   "monthly",
+  "custom",
 ];
+
+export type IntervalUnit = "days" | "weeks" | "months";
+export const INTERVAL_UNITS: readonly IntervalUnit[] = ["days", "weeks", "months"];
+export const MAX_EVERY = 99;
+
+const KIND_UNIT = { daily: "days", weekly: "weeks", monthly: "months" } as const;
+const UNIT_NAME = { days: "day", weeks: "week", months: "month" } as const;
+const EVERY_KEY = { daily: "everyDays", weekly: "everyWeeks", monthly: "everyMonths" } as const;
+
+type Calendar = Extract<TaskSchedule, { kind: "daily" | "weekly" | "monthly" }>;
+
+function isInterval(schedule: TaskSchedule): schedule is Calendar & { every: number } {
+  return (
+    (schedule.kind === "daily" || schedule.kind === "weekly" || schedule.kind === "monthly") &&
+    (schedule.every ?? 1) > 1
+  );
+}
 
 export const ISO_WEEKDAYS = [1, 2, 3, 4, 5, 6, 7] as const;
 const WORKDAYS = [1, 2, 3, 4, 5];
@@ -32,10 +50,20 @@ export interface ScheduleForm {
   date: string;
   days: number[];
   dayOfMonth: number;
+  every: number;
+  unit: IntervalUnit;
+  start: string;
 }
 
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** Mirrors the server: a real calendar day from 1970 to 2999. */
+const START_DAY = /^(19[7-9]\d|2\d{3})-\d{2}-\d{2}$/;
+
+function isStartDay(value: string): boolean {
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return START_DAY.test(value) && Number.isFinite(time) && new Date(time).toISOString().startsWith(value);
+}
 
 function pad(value: number): string {
   return String(value).padStart(2, "0");
@@ -53,8 +81,17 @@ function isWorkdays(days: readonly number[]): boolean {
   return days.length === WORKDAYS.length && WORKDAYS.every((day) => days.includes(day));
 }
 
+/** Today in `timeZone` as YYYY-MM-DD, else in this browser's zone. */
+function zoneDateKey(now: Date, timeZone?: string): string {
+  try {
+    return dateFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  } catch {
+    return localDateKey(now);
+  }
+}
+
 /** A new task: daily 09:00, other kinds pre-filled from today; a one-time task starts tomorrow. */
-export function defaultScheduleForm(now: Date): ScheduleForm {
+export function defaultScheduleForm(now: Date, timeZone?: string): ScheduleForm {
   const tomorrow = new Date(now);
   tomorrow.setDate(now.getDate() + 1);
   return {
@@ -64,11 +101,28 @@ export function defaultScheduleForm(now: Date): ScheduleForm {
     date: localDateKey(tomorrow),
     days: [isoWeekday(now)],
     dayOfMonth: now.getDate(),
+    every: 2,
+    unit: "weeks",
+    start: zoneDateKey(now, timeZone),
   };
 }
 
-export function formFromSchedule(schedule: TaskSchedule, now: Date): ScheduleForm {
-  const form = defaultScheduleForm(now);
+const sortedDays = (days: readonly number[]) => [...new Set(days)].sort((a, b) => a - b);
+
+export function formFromSchedule(schedule: TaskSchedule, now: Date, timeZone?: string): ScheduleForm {
+  const form = defaultScheduleForm(now, timeZone);
+  if (isInterval(schedule)) {
+    return {
+      ...form,
+      repeat: "custom",
+      unit: KIND_UNIT[schedule.kind],
+      every: schedule.every,
+      start: schedule.start ?? form.start,
+      time: schedule.time,
+      days: schedule.kind === "weekly" ? [...schedule.days] : form.days,
+      dayOfMonth: schedule.kind === "monthly" ? schedule.day : form.dayOfMonth,
+    };
+  }
   switch (schedule.kind) {
     case "once": {
       const [date, time] = schedule.at.split("T");
@@ -98,13 +152,20 @@ export function scheduleFromForm(form: ScheduleForm): TaskSchedule {
     case "weekdays":
       return { kind: "weekly", time: form.time, days: [...WORKDAYS] };
     case "weekly":
-      return {
-        kind: "weekly",
-        time: form.time,
-        days: [...new Set(form.days)].sort((a, b) => a - b),
-      };
+      return { kind: "weekly", time: form.time, days: sortedDays(form.days) };
     case "monthly":
       return { kind: "monthly", time: form.time, day: form.dayOfMonth };
+    case "custom": {
+      const interval = form.every === 1 ? {} : { every: form.every, start: form.start };
+      switch (form.unit) {
+        case "days":
+          return { kind: "daily", time: form.time, ...interval };
+        case "weeks":
+          return { kind: "weekly", time: form.time, days: sortedDays(form.days), ...interval };
+        case "months":
+          return { kind: "monthly", time: form.time, day: form.dayOfMonth, ...interval };
+      }
+    }
   }
 }
 
@@ -120,12 +181,25 @@ export function scheduleFormComplete(form: ScheduleForm): boolean {
       return form.days.length > 0;
     case "monthly":
       return Number.isInteger(form.dayOfMonth) && form.dayOfMonth >= 1 && form.dayOfMonth <= 31;
+    case "custom":
+      return (
+        Number.isInteger(form.every) &&
+        form.every >= 1 &&
+        form.every <= MAX_EVERY &&
+        (form.every === 1 || isStartDay(form.start)) &&
+        (form.unit !== "weeks" || form.days.length > 0) &&
+        (form.unit !== "months" ||
+          (Number.isInteger(form.dayOfMonth) && form.dayOfMonth >= 1 && form.dayOfMonth <= 31))
+      );
     default:
       return true;
   }
 }
 
-const formatters = new Map<string, Intl.DateTimeFormat | Intl.ListFormat | Intl.RelativeTimeFormat>();
+const formatters = new Map<
+  string,
+  Intl.DateTimeFormat | Intl.ListFormat | Intl.RelativeTimeFormat | Intl.NumberFormat
+>();
 
 function dateFormat(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
   const key = `date|${locale}|${JSON.stringify(options)}`;
@@ -157,19 +231,36 @@ function relativeFormat(locale: string): Intl.RelativeTimeFormat {
   return format;
 }
 
+function unitFormat(locale: string, unit: IntervalUnit): Intl.NumberFormat {
+  const key = `unit|${locale}|${unit}`;
+  let format = formatters.get(key) as Intl.NumberFormat | undefined;
+  if (!format) {
+    format = new Intl.NumberFormat(locale, { style: "unit", unit: UNIT_NAME[unit], unitDisplay: "long" });
+    formatters.set(key, format);
+  }
+  return format;
+}
+
+export function formatInterval(every: number, unit: IntervalUnit, locale: string): string {
+  return unitFormat(locale, unit).format(every);
+}
+
+/** The unit's name for a count ("weeks"), without the number; a dual that drops the number reads as 10. */
+export function intervalUnitName(unit: IntervalUnit, every: number, locale: string): string {
+  const format = unitFormat(locale, unit);
+  const count = Number.isInteger(every) && every > 0 ? every : 2;
+  let parts = format.formatToParts(count);
+  if (count !== 1 && !parts.some((part) => part.type === "integer")) parts = format.formatToParts(10);
+  return parts
+    .filter((part) => part.type === "unit")
+    .map((part) => part.value)
+    .join("");
+}
+
 export function formatClock(time: string, locale: string): string {
   const [hour, minute] = time.split(":").map(Number);
   const options = withTimeFormat({ hour: "numeric", minute: "2-digit", timeZone: "UTC" }, locale);
   return dateFormat(locale, options).format(Date.UTC(2000, 0, 1, hour, minute));
-}
-
-/** Quarter-hour times plus `current` when it falls between them. */
-export function timeChoices(current: string): string[] {
-  const times = Array.from(
-    { length: 96 },
-    (_, index) => `${pad(Math.floor(index / 4))}:${pad((index % 4) * 15)}`,
-  );
-  return !CLOCK.test(current) || times.includes(current) ? times : [...times, current].sort();
 }
 
 /** A time zone as briefly as the locale names it ("PT", "MEZ"), else its offset at `at` ("GMT+3"). */
@@ -206,24 +297,27 @@ export function formatWeekdays(days: readonly number[], locale: string): string 
   );
 }
 
-export function sameSchedule(a: TaskSchedule, b: TaskSchedule): boolean {
-  switch (a.kind) {
+/** One string per meaning: days sorted, an absent interval and a plain one alike. */
+function canonical(schedule: TaskSchedule): string {
+  switch (schedule.kind) {
     case "once":
-      return b.kind === "once" && a.at === b.at;
+      return JSON.stringify({ kind: schedule.kind, at: schedule.at });
     case "hourly":
-      return b.kind === "hourly" && a.hours === b.hours;
-    case "daily":
-      return b.kind === "daily" && a.time === b.time;
-    case "weekly":
-      return (
-        b.kind === "weekly" &&
-        a.time === b.time &&
-        a.days.length === b.days.length &&
-        a.days.every((day) => b.days.includes(day))
-      );
-    case "monthly":
-      return b.kind === "monthly" && a.time === b.time && a.day === b.day;
+      return JSON.stringify({ kind: schedule.kind, hours: schedule.hours });
+    default:
+      return JSON.stringify({
+        kind: schedule.kind,
+        time: schedule.time,
+        days: schedule.kind === "weekly" ? sortedDays(schedule.days) : undefined,
+        day: schedule.kind === "monthly" ? schedule.day : undefined,
+        every: (schedule.every ?? 1) === 1 ? undefined : schedule.every,
+        start: schedule.start,
+      });
   }
+}
+
+export function sameSchedule(a: TaskSchedule, b: TaskSchedule): boolean {
+  return canonical(a) === canonical(b);
 }
 
 export type ScheduleSummary =
@@ -232,7 +326,10 @@ export type ScheduleSummary =
   | { key: "once"; values: { date: string; time: string } }
   | { key: "daily" | "weekdays"; values: { time: string } }
   | { key: "weekly"; values: { days: string; time: string } }
-  | { key: "monthly"; values: { day: number; time: string } };
+  | { key: "monthly"; values: { day: number; time: string } }
+  | { key: "everyDays"; values: { interval: string; time: string } }
+  | { key: "everyWeeks"; values: { interval: string; days: string; time: string } }
+  | { key: "everyMonths"; values: { interval: string; day: number; time: string } };
 
 export function summarizeSchedule(schedule: TaskSchedule, locale: string): ScheduleSummary {
   if (schedule.kind === "hourly") {
@@ -242,6 +339,14 @@ export function summarizeSchedule(schedule: TaskSchedule, locale: string): Sched
   }
   const clock = schedule.kind === "once" ? schedule.at.split("T")[1] : schedule.time;
   const time = formatClock(clock, locale);
+  if (isInterval(schedule)) {
+    const interval = formatInterval(schedule.every, KIND_UNIT[schedule.kind], locale);
+    if (schedule.kind === "weekly") {
+      return { key: "everyWeeks", values: { interval, days: formatWeekdays(schedule.days, locale), time } };
+    }
+    if (schedule.kind === "monthly") return { key: "everyMonths", values: { interval, day: schedule.day, time } };
+    return { key: "everyDays", values: { interval, time } };
+  }
   switch (schedule.kind) {
     case "once": {
       const [year, month, day] = schedule.at.split("T")[0].split("-").map(Number);
@@ -266,9 +371,16 @@ export type RepeatsSummary =
   | { key: "once" | "hourly" | "daily" | "weekdays" }
   | { key: "everyHours"; hours: number }
   | { key: "weekly"; days: string }
-  | { key: "monthly"; day: number };
+  | { key: "monthly"; day: number }
+  | { key: "everyDays" | "everyWeeks" | "everyMonths"; interval: string };
 
 export function summarizeRepeats(schedule: TaskSchedule, locale: string): RepeatsSummary {
+  if (isInterval(schedule)) {
+    return {
+      key: EVERY_KEY[schedule.kind],
+      interval: formatInterval(schedule.every, KIND_UNIT[schedule.kind], locale),
+    };
+  }
   switch (schedule.kind) {
     case "hourly":
       return schedule.hours === 1

@@ -37,13 +37,13 @@ import {
   defaultScheduleForm,
   formFromSchedule,
   formatRunDay,
+  intervalUnitName,
   relativeTimeParts,
   sameSchedule,
   scheduleFormComplete,
   scheduleFromForm,
   summarizeRepeats,
   summarizeSchedule,
-  timeChoices,
   titleFromPrompt,
   zoneLabel,
 } from "../src/features/scheduled-tasks/schedule.ts";
@@ -245,8 +245,14 @@ test("a new task runs every day at 09:00, and a one-time one starts tomorrow", (
     date: "2026-10-15",
     days: [3],
     dayOfMonth: 14,
+    every: 2,
+    unit: "weeks",
+    start: "2026-10-14",
   });
   assert.equal(defaultScheduleForm(new Date(2026, 11, 31, 12)).date, "2027-01-01");
+  const instant = new Date(Date.UTC(2026, 9, 14, 23, 30));
+  assert.equal(defaultScheduleForm(instant, "Asia/Tokyo").start, "2026-10-15");
+  assert.equal(defaultScheduleForm(instant, "Not/AZone").start, defaultScheduleForm(instant).start);
 });
 
 test("the form round-trips every kind of schedule", () => {
@@ -261,10 +267,22 @@ test("the form round-trips every kind of schedule", () => {
     { kind: "weekly", time: "18:00", days: [1, 2, 3, 4, 5] },
     { kind: "weekly", time: "18:00", days: [2, 6] },
     { kind: "monthly", time: "08:15", day: 31 },
+    { kind: "daily", time: "07:00", every: 3, start: "2026-10-14" },
+    { kind: "weekly", time: "18:00", days: [1, 4], every: 2, start: "2026-10-14" },
+    { kind: "monthly", time: "08:15", day: 31, every: 3, start: "2026-10-14" },
   ];
   for (const schedule of schedules) {
-    assert.deepEqual(scheduleFromForm(formFromSchedule(schedule, now)), schedule);
+    const form = formFromSchedule(schedule, now);
+    assert.deepEqual(scheduleFromForm(form), schedule);
+    assert.equal(form.repeat === "custom", "every" in schedule);
   }
+});
+
+test("a custom repeat of 1 saves as the plain preset", () => {
+  const form = { ...defaultScheduleForm(new Date(2026, 9, 14)), repeat: "custom" as const, every: 1, days: [4, 1] };
+  assert.deepEqual(scheduleFromForm({ ...form, unit: "weeks" }), { kind: "weekly", time: "09:00", days: [1, 4] });
+  assert.deepEqual(scheduleFromForm({ ...form, unit: "days" }), { kind: "daily", time: "09:00" });
+  assert.deepEqual(scheduleFromForm({ ...form, unit: "months" }), { kind: "monthly", time: "09:00", day: 14 });
 });
 
 test("Monday to Friday reads back as Weekdays, anything else as Weekly", () => {
@@ -289,6 +307,18 @@ test("an incomplete form cannot be saved", () => {
   assert.equal(scheduleFormComplete({ ...form, repeat: "weekly", days: [] }), false);
   assert.equal(scheduleFormComplete({ ...form, repeat: "monthly", dayOfMonth: 32 }), false);
   assert.equal(scheduleFormComplete({ ...form, days: [], date: "" }), true);
+  const custom = { ...form, repeat: "custom" as const };
+  assert.equal(scheduleFormComplete(custom), true);
+  for (const every of [0, 100, 1.5, Number.NaN]) {
+    assert.equal(scheduleFormComplete({ ...custom, every }), false);
+  }
+  for (const start of ["", "2026-02-30", "2026-13-01", "1969-12-31", "3000-01-01"]) {
+    assert.equal(scheduleFormComplete({ ...custom, start }), false);
+  }
+  assert.equal(scheduleFormComplete({ ...custom, every: 1, start: "" }), true);
+  assert.equal(scheduleFormComplete({ ...custom, days: [] }), false);
+  assert.equal(scheduleFormComplete({ ...custom, unit: "days", days: [] }), true);
+  assert.equal(scheduleFormComplete({ ...custom, unit: "months", dayOfMonth: 32 }), false);
 });
 
 test("hourly intervals accept whole hours from 1 to 24 independently of calendar fields", () => {
@@ -347,6 +377,13 @@ test("schedules compare by what they mean", () => {
       { kind: "monthly", time: "09:00", day: 2 },
     ),
   );
+  const daily = { kind: "daily", time: "09:00" } as const;
+  assert.ok(sameSchedule(daily, { ...daily, every: 1 }));
+  const every2 = { ...daily, every: 2, start: "2026-10-14" };
+  assert.ok(sameSchedule(every2, { ...every2 }));
+  assert.ok(!sameSchedule(every2, daily));
+  assert.ok(!sameSchedule(every2, { ...every2, every: 3 }));
+  assert.ok(!sameSchedule(every2, { ...every2, start: "2026-10-15" }));
 });
 
 test("schedules are described in the user's locale", () => {
@@ -378,6 +415,19 @@ test("schedules are described in the user's locale", () => {
     key: "monthly",
     values: { day: 31, time: "9:00 AM" },
   });
+});
+
+test("every N weeks reads with its interval", () => {
+  const weekly: TaskSchedule = { kind: "weekly", time: "09:00", days: [1, 3], every: 2, start: "2026-10-14" };
+  assert.deepEqual(plain(summarizeSchedule(weekly, "en-US")), {
+    key: "everyWeeks",
+    values: { interval: "2 weeks", days: "Mon and Wed", time: "9:00 AM" },
+  });
+  assert.deepEqual(summarizeRepeats(weekly, "en-US"), { key: "everyWeeks", interval: "2 weeks" });
+  assert.equal(intervalUnitName("weeks", 2, "en-US"), "weeks");
+  assert.equal(intervalUnitName("days", Number.NaN, "en-US"), "days");
+  assert.equal(intervalUnitName("weeks", 2, "ar"), intervalUnitName("weeks", 10, "ar"));
+  assert.equal(intervalUnitName("weeks", 1, "ar"), "أسبوع");
 });
 
 test("the Repeats column names the cadence without its time", () => {
@@ -913,17 +963,6 @@ test("a refused request carries the server's reason", async () => {
   await assert.rejects(c.api.updateScheduledTask("t1", { enabled: true }), {
     message: "Pick a time in the future.",
   });
-});
-
-test("times are offered every quarter hour, keeping a saved one that falls between", () => {
-  const choices = timeChoices("09:00");
-  assert.equal(choices.length, 96);
-  assert.deepEqual(choices.slice(0, 3), ["00:00", "00:15", "00:30"]);
-  assert.equal(choices.at(-1), "23:45");
-  const kept = timeChoices("09:07");
-  const nine = kept.indexOf("09:00");
-  assert.deepEqual(kept.slice(nine, nine + 3), ["09:00", "09:07", "09:15"]);
-  assert.equal(timeChoices("9am").length, 96);
 });
 
 test("a time's zone is named as briefly as the locale allows", () => {
