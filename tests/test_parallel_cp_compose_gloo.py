@@ -54,6 +54,14 @@ SEQ = 16
 N_LAYERS = 4
 
 
+def _shared_card_backend(device):
+    """Process-group backend when every rank shares one card: gloo takes CUDA tensors but not XPU ones."""
+    import torch.distributed as dist
+
+    default = "gloo" if device == "cuda" else dist.get_default_backend_for_device(device)
+    return os.environ.get("UNSLOTH_TEST_SHARED_GPU_BACKEND", default)
+
+
 _LINEAR_HYBRID = dict(
     layer_types = ["linear_attention", "full_attention"],
     linear_num_key_heads = 2,
@@ -243,7 +251,10 @@ def _padded_rows(batch, kind, rows):
 def _packed_oracle(model, batch):
     """The one-process reference itself keeps documents apart: each document's logits in the packed row equal
     the same document alone (eager, so no compiled graph is added to the reference's counters)."""
-    ids, lengths = batch["input_ids"], batch["packed_seq_lengths"].tolist()
+    lengths = batch["packed_seq_lengths"].tolist()
+    # Where the Trainer puts its batches: the model's device (the collator builds them on the CPU).
+    batch = {k: v.to(next(model.parameters()).device) for k, v in batch.items()}
+    ids = batch["input_ids"]
     was = model.training
     model.eval()
     with torch.no_grad(), torch.compiler.set_stance("force_eager"):
@@ -519,15 +530,15 @@ def _case_train(
     cpm.patch_sft_trainer()
     if device == "cpu":
         cpm.DEVICE_TYPE_TORCH = "cpu"
-    else:  # NCCL ranks under torchrun (scripts/local_correctness.py): one GPU each
-        if torch.cuda.device_count() < world:
+    else:  # NCCL / XCCL ranks under torchrun (scripts/local_correctness.py): one GPU each
+        if torch.get_device_module(device).device_count() < world:
             # Correctness only: every rank shares the one card (a one-GPU cloud VM). NCCL >= 2.32 takes that with
-            # NCCL_MULTI_RANK_GPU_ENABLE=1 (the driver probes it), else gloo on CUDA tensors.
+            # NCCL_MULTI_RANK_GPU_ENABLE=1 (the driver probes it), else gloo on CUDA tensors; XCCL on XPU.
             os.environ["LOCAL_RANK"], os.environ["LOCAL_WORLD_SIZE"] = "0", "1"
             import torch.distributed as dist
             if world > 1 and not dist.is_initialized():
-                dist.init_process_group(os.environ.get("UNSLOTH_TEST_SHARED_GPU_BACKEND", "gloo"))
-        torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
+                dist.init_process_group(_shared_card_backend(device))
+        torch.get_device_module(device).set_device(int(os.environ.get("LOCAL_RANK", "0")))
         # fp32 like the CPU reference: no TF32 matmuls / convolutions (Unsloth may have allowed them).
         torch.backends.cuda.matmul.allow_tf32 = False
         torch.backends.cudnn.allow_tf32 = False
@@ -570,7 +581,7 @@ def _case_train(
                     bnb_4bit_quant_type = "nf4",
                     bnb_4bit_compute_dtype = torch.float32,
                 ),
-                device_map = {"": torch.cuda.current_device()},
+                device_map = {"": torch.get_device_module(device).current_device()},
             )
         return AutoModelForCausalLM.from_pretrained(
             model_name, torch_dtype = getattr(torch, dtype), attn_implementation = attn, **extra
@@ -729,8 +740,8 @@ def _case_train(
         # What the registry reads for a packed run (query_from): SFTConfig.padding_free; the rows come from the
         # collator above, so TRL's own padding-free collator is not involved.
         args.padding_free = True
-    if device != "cpu" and torch.cuda.device_count() < world:
-        args.ddp_backend = os.environ.get("UNSLOTH_TEST_SHARED_GPU_BACKEND", "gloo")
+    if device != "cpu" and torch.get_device_module(device).device_count() < world:
+        args.ddp_backend = _shared_card_backend(device)
     if hasattr(args, "router_aux_loss_coef"):
         # TRL turns the MoE load balancing loss on from the architecture's coefficient unless this is 0.0
         # (it then sets output_router_logits on the config itself): aux off unless the case asks for it.
@@ -837,7 +848,7 @@ def _case_train(
     autocast_seen = (
         set()
     )  # autocast state inside every training forward (pure fp32 cells: {False} only)
-    autocast_device = "cpu" if device == "cpu" else "cuda"
+    autocast_device = device
     embed.register_forward_pre_hook(
         lambda m, a: autocast_seen.add(bool(torch.is_autocast_enabled(autocast_device)))
     )
@@ -885,7 +896,7 @@ def _case_train(
         from torch.profiler import ProfilerActivity, profile
         with profile(activities = [ProfilerActivity.CPU]) as prof:
             trainer.train()
-        exchanges = sum(1 for e in prof.events() if e.name == "gloo:all_to_all")
+        exchanges = sum(1 for e in prof.events() if e.name.endswith(":all_to_all"))  # gloo / nccl / xccl
     else:
         trainer.train()
     compile_used = compile_counters.since(before)
@@ -961,7 +972,7 @@ def _case_train(
         "compile": compile_used,
         "moe_calls": None if moe_calls is None else dict(moe_calls),
         "moe_backend": _selected_moe_backend(),
-        "device_name": torch.cuda.get_device_name() if device != "cpu" else "cpu",
+        "device_name": torch.get_device_module(device).get_device_name() if device != "cpu" else "cpu",
         "dist_backend": dist.get_backend() if dist.is_initialized() else None,
         "gc": dict(gc_stats),
         "memory": __import__("unsloth.parallel_capabilities", fromlist = ["x"])._memory(
@@ -1068,6 +1079,8 @@ def _spawn(
     env = None,
     **kwargs,
 ):
+    if os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") == "1":
+        kwargs.setdefault("device", getattr(torch.accelerator.current_accelerator(), "type", "cpu"))
     ctx = multiprocessing.get_context("spawn")
     port = _free_port()
     with tempfile.TemporaryDirectory() as tmp:
