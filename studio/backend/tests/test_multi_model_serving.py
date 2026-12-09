@@ -209,11 +209,25 @@ def test_a_voice_load_keeps_its_slot_with_multi_model_off(backends, monkeypatch)
     model_slots.slots.remove(extra)
     voice = _selected(LoadRequest(model_path = "audio-cpp/Kokoro-82M-GGUF", voice = True))
     assert voice is not None and voice.voice
+    model_slots.mark_used(voice)
     model_slots.slots.append(voice)
     assert _selected(LoadRequest(model_path = "org/D-GGUF")) is None
     assert model_slots.slots == [voice]
     inf._llama_cpp_backend.unload_model()
     assert _selected(LoadRequest(model_path = "audio-cpp/Kokoro-82M-GGUF", voice = True)) is None
+
+
+def test_unload_idle_keeps_a_voice_in_use_and_drops_a_forgotten_one(backends, monkeypatch):
+    _, extra = backends
+    model_slots.slots.remove(extra)
+    now = 10_000.0
+    monkeypatch.setattr(model_slots.time, "monotonic", lambda: now)
+    fresh = _slot("audio-cpp/Kokoro-82M-GGUF", last_used = now - 60)
+    forgotten = _slot("audio-cpp/parakeet-GGUF", last_used = now - model_slots.VOICE_IDLE_SECONDS - 1)
+    fresh.voice = forgotten.voice = True
+    model_slots.slots.extend([fresh, forgotten])
+    assert model_slots.unload_idle() == 1
+    assert model_slots.slots == [fresh] and not forgotten.llama.is_active
 
 
 def test_a_voice_beside_an_npu_chat_takes_a_slot_of_its_own(backends, monkeypatch):
@@ -624,10 +638,9 @@ def test_a_voice_never_unloads_a_kept_chat_to_make_room(backends, monkeypatch):
     )
     _gated_load_fakes(monkeypatch, short_fits = [1, 1])
     request = LoadRequest(model_path = "audio-cpp/Kokoro-82M-GGUF", voice = True)
-    try:
+    with pytest.raises(HTTPException) as excinfo:
         asyncio.run(inf.load_model_gated(request, None, "s"))
-    except HTTPException as exc:
-        assert exc.status_code == 409
+    assert excinfo.value.status_code == 409
     assert older in model_slots.slots and older.llama.is_active
     assert extra in model_slots.slots
     assert model_slots.eviction_victims(None, 5000, voices_only = True) == []

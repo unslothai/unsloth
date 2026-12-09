@@ -3,6 +3,7 @@
 
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { voiceOutputLevel } from "@/features/chat/hooks/use-tts-player";
+import type { VoiceOrbState } from "@/features/chat";
 import { cn } from "@/lib/utils";
 import {
   AudioLinesIcon,
@@ -74,13 +75,9 @@ export const orbConfig = {
   },
 } as const;
 
-type OrbStateName = keyof typeof orbConfig;
+export const ORB_IDLE_GRADIENT = orbConfig.waiting.gradient;
 
-export const ORB_IDLE_GRADIENT =
-  "radial-gradient(circle at 40% 35%, var(--voice-orb-idle-from), var(--voice-orb-idle-to))";
-export const ORB_IDLE_SHADOW = "0 0 26px 6px var(--voice-orb-idle-glow)";
-
-const orbMeta: Record<OrbStateName, { label: string; icon: IconKind }> = {
+const orbMeta: Record<VoiceOrbState, { label: string; icon: IconKind }> = {
   waiting: { label: "Select a model", icon: "mic-off" },
   listening: { label: "Listening", icon: "mic" },
   hearing: { label: "Hearing you", icon: "wave" },
@@ -230,81 +227,64 @@ export const VoiceOrb: FC = () => {
   }, [showOverlay, setVoiceOrbCollapsed]);
 
   return (
-    <>
-      <style>{`
-        @keyframes voice-orb-breathe {
-          0%, 100% { transform: scale(1);    }
-          50%       { transform: scale(1.05); }
-        }
-        @keyframes voice-orb-pulse {
-          0%, 100% { transform: scale(1);    }
-          50%       { transform: scale(1.06); }
-        }
-        @keyframes voice-orb-speak {
-          0%, 100% { transform: scale(1);    }
-          50%       { transform: scale(1.1);  }
-        }
-      `}</style>
-
+    <div
+      ref={rootRef}
+      className={cn(
+        "absolute inset-0 z-30 flex flex-col items-center justify-center gap-8 bg-background",
+        "transition-opacity duration-200 ease-out will-change-[opacity]",
+        showOverlay
+          ? "pointer-events-auto opacity-100"
+          : "pointer-events-none opacity-0",
+      )}
+    >
       <div
-        ref={rootRef}
-        className={cn(
-          "absolute inset-0 z-30 flex flex-col items-center justify-center gap-8 bg-background",
-          "transition-opacity duration-200 ease-out will-change-[opacity]",
-          showOverlay
-            ? "pointer-events-auto opacity-100"
-            : "pointer-events-none opacity-0",
-        )}
+        // Not `all`: transitioning transform fights the breathe keyframe.
+        className="grid place-items-center transition-[background,box-shadow] duration-300"
+        aria-hidden
+        style={{
+          width: 140,
+          height: 140,
+          borderRadius: "50%",
+          background: cfg?.gradient ?? ORB_IDLE_GRADIENT,
+          boxShadow: cfg?.shadow ?? "none",
+          // Only while on screen: a minimized orb kept repainting and made the swap back to chat stutter.
+          animation:
+            cfg && showOverlay
+              ? `${cfg.animation} ${cfg.duration} ease-in-out infinite`
+              : undefined,
+        }}
       >
-        <div
-          // Not `all`: transitioning transform fights the breathe keyframe.
-          className="grid place-items-center transition-[background,box-shadow] duration-300"
-          aria-hidden
-          style={{
-            width: 140,
-            height: 140,
-            borderRadius: "50%",
-            background: cfg?.gradient ?? ORB_IDLE_GRADIENT,
-            boxShadow: cfg?.shadow ?? "none",
-            // Only while on screen: a minimized orb kept repainting and made the swap back to chat stutter.
-            animation:
-              cfg && showOverlay
-                ? `${cfg.animation} ${cfg.duration} ease-in-out infinite`
-                : undefined,
-          }}
-        >
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={showOverlay ? (meta?.icon ?? "none") : "hidden"}
-              initial={{ opacity: 0, scale: 0.85 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.85 }}
-              transition={{ duration: 0.18 }}
-              style={{ display: "grid", placeItems: "center" }}
-            >
-              {meta && <OrbIcon icon={meta.icon} />}
-            </motion.div>
-          </AnimatePresence>
-        </div>
-
-        <div className="h-5">
-          <AnimatePresence mode="wait">
-            {meta && (
-              <motion.span
-                key={meta.label}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.22 }}
-                className="text-ui-13 font-medium uppercase tracking-[0.28em] text-foreground/55"
-                style={{ fontFamily: "var(--font-heading)" }}
-              >
-                {meta.label}
-              </motion.span>
-            )}
-          </AnimatePresence>
-        </div>
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={showOverlay ? (meta?.icon ?? "none") : "hidden"}
+            initial={{ opacity: 0, scale: 0.85 }}
+            animate={{ opacity: 1, scale: 1 }}
+            exit={{ opacity: 0, scale: 0.85 }}
+            transition={{ duration: 0.18 }}
+            style={{ display: "grid", placeItems: "center" }}
+          >
+            {meta && <OrbIcon icon={meta.icon} />}
+          </motion.div>
+        </AnimatePresence>
       </div>
-    </>
+
+      <div className="h-5">
+        <AnimatePresence mode="wait">
+          {meta && (
+            <motion.span
+              key={meta.label}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={{ duration: 0.22 }}
+              className="text-ui-13 font-medium uppercase tracking-[0.28em] text-foreground/55"
+              style={{ fontFamily: "var(--font-heading)" }}
+            >
+              {meta.label}
+            </motion.span>
+          )}
+        </AnimatePresence>
+      </div>
+    </div>
   );
 };

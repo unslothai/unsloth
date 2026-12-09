@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// Joiners and combining marks outside the class: inside it they read as joined to their neighbours.
 const SPEECH_STRIP_RE =
-  /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}\u{20E3}\u{FE00}-\u{FE0F}\u{200D}]/gu;
+  /[\p{Extended_Pictographic}\u{1F1E6}-\u{1F1FF}]|[\u{FE00}-\u{FE0F}]|\u{20E3}|\u{200D}/gu;
 
 export function stripForSpeech(text: string): string {
   return text
     .replace(SPEECH_STRIP_RE, "")
-    .replace(/−(?=\d)/g, "-") //                                 a numeric minus is not a dash
+    // A numeric minus is not a dash.
+    .replace(/−(?=\d)/g, "-")
     .replace(/[^\S\n]*[—–―‒−][^\S\n]*/g, " ")
     .replace(/[^\S\n]*…[^\S\n]*/g, " ")
     .replace(/\.{2,}/g, " ")

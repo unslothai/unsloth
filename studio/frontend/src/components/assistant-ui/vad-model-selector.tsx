@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Spinner } from "@/components/ui/spinner";
 import { isAudioCppFolderId } from "@/features/audio/audio-cpp-catalog";
 import { audioModelsForTask } from "@/features/audio/catalog";
 import { audioRowMatchesWorkflow } from "@/features/audio/picker-filter";
@@ -15,7 +14,6 @@ interface VadModelSelectorProps {
   value: string;
   onValueChange: (id: string) => void;
   disabled?: boolean;
-  loading?: boolean;
   loaded?: boolean;
   className?: string;
 }
@@ -27,7 +25,6 @@ export const VadModelSelector: FC<VadModelSelectorProps> = ({
   value,
   onValueChange,
   disabled = false,
-  loading = false,
   loaded = false,
   className,
 }) => {
@@ -43,7 +40,6 @@ export const VadModelSelector: FC<VadModelSelectorProps> = ({
       aria-disabled={disabled || undefined}
       title={disabled ? "Select a chat model first" : undefined}
     >
-      {loading && <Spinner className="size-3.5 shrink-0 text-amber-500" />}
       <ModelSelector
         models={models}
         rowFilter={detectRow}

@@ -216,8 +216,8 @@ import {
   loadVoiceMode,
   noteTypedSend,
   requestVoiceToggle,
-  useVoiceAvailable,
   useVoiceRequested,
+  voiceLoopSupported,
 } from "@/features/chat/voice/voice-loop-bridge";
 import {
   PromptStorageDialog,
@@ -7215,7 +7215,7 @@ const ComposerToolsMenu: FC<{
   const t = useT();
   const navigate = useNavigate();
   const voiceMode = useChatRuntimeStore((s) => s.voiceMode);
-  const voiceAvailable = useVoiceAvailable();
+  const voiceAvailable = voiceLoopSupported();
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
   const codeToolsEnabled = useChatRuntimeStore(codeToolsOn);

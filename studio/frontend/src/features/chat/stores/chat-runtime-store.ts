@@ -17,6 +17,7 @@ import {
   type ChatFullAccessGrants,
 } from "../utils/chat-full-access.ts";
 import type { VoiceOrbState } from "@/features/chat/voice/orb-state";
+import type { VoiceMode } from "../voice/voice-loop-bridge";
 import {
   VOICE_DEFAULT_STT_MODEL,
   migrateVoiceTtsModel,
@@ -3242,12 +3243,13 @@ type ChatRuntimeStore = {
   activeNativePathToken: string | null;
   // The desktop host prunes file leases on a TTL, so an expired token forces re-selection.
   activeNativePathExpiresAtMs: number | null;
-  voiceMode: "off" | "configuring" | "active";
+  voiceMode: VoiceMode;
   selectedVoiceModelId: string;
   selectedVoiceId: string;
   selectedSttModelId: string;
   selectedVadModelId: string;
   vadSlotLoaded: boolean;
+  sttSlotLoaded: boolean;
   voiceSlotLoading: boolean;
   voiceSlotLoaded: boolean;
   voiceTranscribing: boolean;
@@ -3261,12 +3263,13 @@ type ChatRuntimeStore = {
   endModelLoading: (lease: ModelLifecycleLease) => void;
   setLoadingModelPick: (pick: LoadingModelPick | null) => void;
   clearLoadingModelPick: (expected: LoadingModelPick) => void;
-  setVoiceMode: (mode: "off" | "configuring" | "active") => void;
+  setVoiceMode: (mode: VoiceMode) => void;
   setSelectedVoiceModelId: (id: string) => void;
   setSelectedVoiceId: (id: string) => void;
   setSelectedSttModelId: (id: string) => void;
   setSelectedVadModelId: (id: string) => void;
   setVadSlotLoaded: (loaded: boolean) => void;
+  setSttSlotLoaded: (loaded: boolean) => void;
   setVoiceSlotLoading: (loading: boolean) => void;
   setVoiceSlotLoaded: (loaded: boolean) => void;
   setVoiceTranscribing: (transcribing: boolean) => void;
@@ -5259,6 +5262,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   selectedSttModelId: loadString(CHAT_STT_MODEL_ID_KEY, "") || VOICE_DEFAULT_STT_MODEL,
   selectedVadModelId: loadString(CHAT_VAD_MODEL_ID_KEY, "") || VOICE_DEFAULT_VAD_MODEL,
   vadSlotLoaded: false,
+  sttSlotLoaded: false,
   voiceSlotLoading: false,
   voiceSlotLoaded: false,
   voiceTranscribing: false,
@@ -5481,7 +5485,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setSelectedSttModelId: (selectedSttModelId) =>
     set(() => {
       saveString(CHAT_STT_MODEL_ID_KEY, selectedSttModelId);
-      return { selectedSttModelId };
+      return { selectedSttModelId, sttSlotLoaded: false };
     }),
   setSelectedVadModelId: (selectedVadModelId) =>
     set(() => {
@@ -5489,6 +5493,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
       return { selectedVadModelId, vadSlotLoaded: false };
     }),
   setVadSlotLoaded: (vadSlotLoaded) => set({ vadSlotLoaded }),
+  setSttSlotLoaded: (sttSlotLoaded) => set({ sttSlotLoaded }),
   setVoiceSlotLoading: (voiceSlotLoading) => set({ voiceSlotLoading }),
   setVoiceSlotLoaded: (voiceSlotLoaded) => set({ voiceSlotLoaded }),
   setVoiceTranscribing: (voiceTranscribing) => set({ voiceTranscribing }),

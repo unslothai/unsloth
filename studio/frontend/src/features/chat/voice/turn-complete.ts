@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 const DANGLING = new Set([
   "um", "uh", "uhm", "erm", "hmm", "like", "just", "so", "and", "but", "or", "nor",
   "because", "cause", "cuz", "then", "than", "that", "which", "who", "whom", "whose",
@@ -14,6 +13,13 @@ const DANGLING = new Set([
   "will", "shall", "may", "might", "must", "not", "also", "maybe", "especially",
 ]);
 
+// A spoken question often ends on its verb ("what does that mean"), so these close one.
+const QUESTION_START = /^(what|how|why|who|where|when|which|do|does|did|can|could|would|will|is|are|was|were|have|has|should)\b/;
+const QUESTION_END = new Set([
+  "mean", "know", "is", "are", "was", "were", "be", "been", "do", "does", "did", "have",
+  "has", "had", "can", "could", "would", "should", "will", "shall", "may", "might", "must",
+]);
+
 export function looksUnfinished(text: string): boolean {
   const t = text.trim();
   if (!t) return false;
@@ -21,6 +27,7 @@ export function looksUnfinished(text: string): boolean {
   if (/[.!?]["')\]]?$/.test(t)) return false;
   const words = t.toLowerCase().replace(/[^\p{L}\p{N}'\s]/gu, " ").split(/\s+/).filter(Boolean);
   const last = words[words.length - 1] ?? "";
+  if (words.length >= 3 && QUESTION_START.test(words[0]) && QUESTION_END.has(last)) return false;
   if (DANGLING.has(last)) return true;
   const tail = words.slice(-2).join(" ");
   return tail === "you know" || tail === "i mean" || tail === "kind of" || tail === "sort of";

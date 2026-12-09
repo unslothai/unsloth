@@ -38,8 +38,6 @@ const QUOTA_TRIM_KEEP = 200;
 const MAX_RECENT_DICTATION_LENGTH = 2000;
 const MAX_DICTIONARY_ENTRIES = 100;
 const MAX_DICTIONARY_ENTRY_LENGTH = 120;
-// Legacy key the removed chat-header mic picker wrote; adopted once by merge().
-const LEGACY_LOOP_MIC_KEY = "unsloth_chat_mic_device_id";
 
 const HF_REPO_ID =
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}\/[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/;
@@ -404,17 +402,9 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
         )
           ? savedSttModel
           : DEFAULT_STT_MODEL;
-        let micDeviceId = asString(saved?.micDeviceId, "default");
-        // Only settings saved before the mic moved here: a "default" picked since is the user's choice.
-        if (typeof saved?.micDeviceId !== "string") {
-          try {
-            micDeviceId = localStorage.getItem(LEGACY_LOOP_MIC_KEY) || "default";
-          } catch {
-          }
-        }
         return {
           ...current,
-          micDeviceId,
+          micDeviceId: asString(saved?.micDeviceId, "default"),
           dictationEngine,
           micTarget: saved?.micTarget === "model" ? "model" : "asr",
           sttModel,

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { resetPromptQueuesForThread } from "@/components/assistant-ui/thread";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import {
@@ -32,14 +31,15 @@ import {
   registerVoiceThreadReset,
   registerVoiceToggle,
   registerVoiceTypedSend,
-  setVoiceMode as setLoopVoiceMode,
+  setLoopMode,
 } from "@/features/chat/voice/voice-loop-bridge";
 import { cn } from "@/lib/utils";
 import { useAui } from "@assistant-ui/react";
 import { MessageSquareIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FC } from "react";
 
-let _prevRunning = false;
+// Module scope: the first send remounts this component mid-run, and the run's end must still be seen.
+let prevRunningAcrossMounts = false;
 
 const PLAYBACK_TAIL_MS = 500;
 const VOICE_APPEND_WAIT_MAX_MS = 120_000;
@@ -82,6 +82,7 @@ export const VoiceEngine: FC = () => {
     if (useChatRuntimeStore.getState().voiceSlotLoading) return;
     const MAX_ATTEMPTS = 5;
     const RETRY_MS = 50;
+    const MAX_RUN_WAITS = 64;
 
     const clickDictate = () => {
       const fresh = auiRef.current.composer();
@@ -95,12 +96,15 @@ export const VoiceEngine: FC = () => {
 
     const seq = ++rearmSeqRef.current;
 
-    const attempt = (n: number) => {
+    const attempt = (n: number, waits = 0) => {
       if (voiceModeRef.current !== "active") return;
       if (!hasChatModelRef.current) return;
       if (rearmSeqRef.current !== seq) return;
       if (auiRef.current.thread().getState().isRunning && !isSpeakingRef.current) {
-        setTimeout(() => attempt(n), RETRY_MS);
+        // The run's end re-arms on its own: back off to 1 s and give up after about a minute.
+        if (waits < MAX_RUN_WAITS) {
+          setTimeout(() => attempt(n, waits + 1), Math.min(1000, RETRY_MS << Math.min(waits, 5)));
+        }
         return;
       }
       const hasDictation = Boolean(
@@ -355,7 +359,7 @@ export const VoiceEngine: FC = () => {
   }, []);
 
   const activateLoop = useCallback(() => {
-    setLoopVoiceMode("active");
+    setLoopMode("active");
     voiceModeRef.current = "active";
     setVoiceModeState("active");
     // A read-aloud already playing would talk over the mic, and barge-in cannot see it.
@@ -411,7 +415,7 @@ export const VoiceEngine: FC = () => {
 
   useEffect(() => {
     if (isThreadRunning) {
-      _prevRunning = true;
+      prevRunningAcrossMounts = true;
       if (voiceModeRef.current === "active") {
         const composer = auiRef.current.composer();
         if (composer.getState().dictation) composer.stopDictation();
@@ -427,8 +431,8 @@ export const VoiceEngine: FC = () => {
       }
       return;
     }
-    if (!_prevRunning) return;
-    _prevRunning = false;
+    if (!prevRunningAcrossMounts) return;
+    prevRunningAcrossMounts = false;
     setIsReasoning(false);
     const streamBegun = streamBegunRef.current;
     streamBegunRef.current = false;
@@ -472,12 +476,10 @@ export const VoiceEngine: FC = () => {
     };
   }, [isSpeaking, streamSeq]);
 
-  // No session-end watcher: the adapter raises requestVoiceSubmit itself.
-
   const toggle = useCallback(() => {
     const next: "off" | "configuring" =
       voiceModeRef.current === "off" ? "configuring" : "off";
-    setLoopVoiceMode(next);
+    setLoopMode(next);
     voiceModeRef.current = next;
     setVoiceModeState(next);
     useChatRuntimeStore.getState().setVoiceMode(next);
@@ -601,7 +603,6 @@ export const VoiceEngine: FC = () => {
       registerVoiceSubmit(null);
     };
   }, [submitTranscript]);
-
 
   return null;
 };

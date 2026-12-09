@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -33,6 +32,15 @@ test("a complete thought sends, short ones included", () => {
     "Could you tell me just like the three main things about it",
   ]) {
     assert.equal(looksUnfinished(t), false, t);
+  }
+});
+
+test("a spoken question that ends on its verb sends", () => {
+  for (const t of ["what does that mean", "what can it do", "do you know", "Where is it"]) {
+    assert.equal(looksUnfinished(t), false, t);
+  }
+  for (const t of ["What is", "Where is the", "Could you tell me just like", "What do you think about, um"]) {
+    assert.equal(looksUnfinished(t), true, t);
   }
 });
 

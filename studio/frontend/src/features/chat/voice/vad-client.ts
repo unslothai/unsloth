@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { AUDIO_CPP_REPO } from "@/features/audio/audio-cpp-catalog";
 import { authFetch } from "@/features/auth";
 
@@ -21,6 +20,17 @@ export interface SpeechDetection {
 }
 
 export class VadUnavailableError extends Error {}
+
+// Off for the model and voice session that answered 501/422: a new pick or session tries again.
+let unavailable: { model: string; session: number } | null = null;
+
+export function markVadUnavailable(model: string, session: number): void {
+  unavailable = { model, session };
+}
+
+export function vadUnavailable(model: string, session: number): boolean {
+  return unavailable?.model === model && unavailable.session === session;
+}
 
 async function detail(response: Response): Promise<string> {
   try {
@@ -43,10 +53,10 @@ function track<T>(run: Promise<T>): Promise<T> {
 }
 
 export function loadVadModel(model: string, signal?: AbortSignal): Promise<string> {
-  return track(startVadModel(model, signal));
+  return track(postVadLoad(model, signal));
 }
 
-async function startVadModel(model: string, signal?: AbortSignal): Promise<string> {
+async function postVadLoad(model: string, signal?: AbortSignal): Promise<string> {
   const response = await authFetch("/api/inference/audio/vad/load", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Spinner } from "@/components/ui/spinner";
 import { isAudioCppFolderId } from "@/features/audio/audio-cpp-catalog";
 import { audioModelsForTask } from "@/features/audio/catalog";
 import { audioRowMatchesWorkflow } from "@/features/audio/picker-filter";
@@ -25,7 +24,6 @@ interface SttModelSelectorProps {
   onValueChange: (id: string) => void;
   disabled?: boolean;
   ready?: boolean;
-  loading?: boolean;
   className?: string;
 }
 
@@ -46,7 +44,6 @@ export const SttModelSelector: FC<SttModelSelectorProps> = ({
   onValueChange,
   disabled = false,
   ready = false,
-  loading = false,
   className,
 }) => {
   const [open, setOpen] = useState(false);
@@ -62,7 +59,6 @@ export const SttModelSelector: FC<SttModelSelectorProps> = ({
       aria-disabled={disabled || undefined}
       title={disabled ? "Select a chat model first" : undefined}
     >
-      {loading && <Spinner className="size-3.5 shrink-0 text-amber-500" />}
       <ModelSelector
         models={models}
         rowFilter={transcribeRow}

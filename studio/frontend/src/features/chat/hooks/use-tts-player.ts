@@ -15,8 +15,6 @@ export const voiceOutputLevel = { current: 0 };
 const MAX_QUEUED_CLIPS = 2;
 const ENVELOPE_BUCKET_S = 1 / 60;
 
-const getPlayCtx = getVoicePlayContext;
-
 function wavBytesFromDataUrl(url: string): ArrayBuffer {
   const binary = atob(url.slice(url.indexOf(",") + 1));
   const bytes = new Uint8Array(binary.length);
@@ -79,11 +77,11 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   onEndRef.current = onPlaybackEnd;
 
   const primeAudio = useCallback(() => {
-    void getPlayCtx()?.resume().catch(() => {});
+    void getVoicePlayContext()?.resume().catch(() => {});
   }, []);
 
   const meter = useCallback(() => {
-    const ctx = getPlayCtx();
+    const ctx = getVoicePlayContext();
     rafRef.current = null;
     if (!ctx || clipsRef.current.size === 0) {
       voiceOutputLevel.current = 0;
@@ -102,7 +100,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     reqRef.current += 1;
     if (pausedRef.current) {
       pausedRef.current = false;
-      void getPlayCtx()?.resume().catch(() => {});
+      void getVoicePlayContext()?.resume().catch(() => {});
     }
     abortRef.current?.abort();
     abortRef.current = null;
@@ -125,7 +123,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
 
   const synthesize = useCallback(
     async (sentence: string, reqId: number): Promise<AudioBuffer | null> => {
-      const ctx = getPlayCtx();
+      const ctx = getVoicePlayContext();
       if (!ctx) return null;
       const request = () => {
         const { selectedVoiceModelId, selectedVoiceId } = useChatRuntimeStore.getState();
@@ -134,24 +132,17 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
           voiceId: voiceTtsCanClone(selectedVoiceModelId) ? selectedVoiceId : "",
         });
       };
-      // A named generation lets "switch model by request" swap the chat model out for the voice: own the slot first.
-      // A pick changed while it loaded resolves the old load: ask again until the slot holds the current pick.
-      // Per sentence even when the flag says loaded: a voice ejected from Loaded models keeps the flag set.
-      const check = useChatRuntimeStore.getState().ensureVoiceSlotLoaded;
-      if (check && (slotFailedReqRef.current === reqId || !(await check()))) {
-        slotFailedReqRef.current = reqId;
-        return null;
-      }
-      if (reqRef.current !== reqId) return null;
-      for (let tries = 0; !useChatRuntimeStore.getState().voiceSlotLoaded; tries++) {
+      // Owned per sentence so "switch model by request" can't swap the chat for it; retried while a new pick loads.
+      for (let tries = 0; ; tries++) {
         const ensure = useChatRuntimeStore.getState().ensureVoiceSlotLoaded;
         if (!ensure) break;
         if (slotFailedReqRef.current === reqId) return null;
-        if (tries >= 3 || !(await ensure())) {
+        if (tries >= 4 || !(await ensure())) {
           slotFailedReqRef.current = reqId;
           return null;
         }
         if (reqRef.current !== reqId) return null;
+        if (useChatRuntimeStore.getState().voiceSlotLoaded) break;
       }
       let url: string;
       try {
@@ -177,7 +168,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
 
   const schedule = useCallback(
     (buffer: AudioBuffer) => {
-      const ctx = getPlayCtx();
+      const ctx = getVoicePlayContext();
       if (!ctx) return;
       // WebKit parks the context when another surface takes audio; start() on a parked context is silent.
       // A barge-in pause stays: resumePlayback() lifts it.
@@ -234,7 +225,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
           await sleep(40);
         }
       }
-      const ctx = getPlayCtx();
+      const ctx = getVoicePlayContext();
       while (live() && clipsRef.current.size > 0) {
         if (ctx && ctx.currentTime > playHeadRef.current + 0.5) break;
         await sleep(50);
@@ -288,19 +279,19 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     // Latched even before the first clip: one synthesized during the barge-in must not play over it.
     if (pausedRef.current) return;
     pausedRef.current = true;
-    void getPlayCtx()?.suspend().catch(() => {});
+    void getVoicePlayContext()?.suspend().catch(() => {});
   }, []);
 
   const resumePlayback = useCallback(() => {
     if (!pausedRef.current) return;
     pausedRef.current = false;
-    void getPlayCtx()?.resume().catch(() => {});
+    void getVoicePlayContext()?.resume().catch(() => {});
   }, []);
 
   useEffect(() => stop, [stop]);
 
   useEffect(() => {
-    const ctx = getPlayCtx();
+    const ctx = getVoicePlayContext();
     if (!ctx) return;
     const wake = () => {
       if (pausedRef.current) return;

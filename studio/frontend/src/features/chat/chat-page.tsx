@@ -39,7 +39,6 @@ import {
   loadVoiceMode,
   requestVoiceThreadReset,
 } from "@/features/chat/voice/voice-loop-bridge";
-import { isAudioCppFolderId } from "@/features/audio/audio-cpp-catalog";
 import {
   type ComposerModelPickerSource,
   ComposerModelPickerContext,
@@ -3033,12 +3032,12 @@ const ContextPanel = lazy(() =>
   })),
 );
 
-// `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 function releaseVoiceDetector(): void {
   void unloadVadModel();
   useChatRuntimeStore.getState().setVadSlotLoaded(false);
 }
 
+// `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 export function ChatPage({
   search,
   active,
@@ -3350,6 +3349,7 @@ export function ChatPage({
   const selectedVadModelId = useChatRuntimeStore((s) => s.selectedVadModelId);
   const setSelectedVadModelId = useChatRuntimeStore((s) => s.setSelectedVadModelId);
   const vadSlotLoaded = useChatRuntimeStore((s) => s.vadSlotLoaded);
+  const sttSlotLoaded = useChatRuntimeStore((s) => s.sttSlotLoaded);
   const setSelectedSttModelId = useChatRuntimeStore(
     (s) => s.setSelectedSttModelId,
   );
@@ -5439,7 +5439,7 @@ export function ChatPage({
                   value={selectedSttModelId}
                   onValueChange={setSelectedSttModelId}
                   disabled={!hasActiveModel}
-                  ready={true}
+                  ready={sttSlotLoaded}
                 />
               )}
               {view.mode !== "compare" && voiceMode !== "off" && (
