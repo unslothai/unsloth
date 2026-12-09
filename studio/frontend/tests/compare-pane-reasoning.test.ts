@@ -60,7 +60,7 @@ test("compare's composer has no Thinking pill; each pane sets and sends its own"
   assert.match(composer, /withComparePaneReasoning\(paneState, pane\)\.reasoningEnabled/);
   assert.match(
     readSrc("features/chat/api/chat-adapter.ts"),
-    /runtime = withComparePaneQwenSampling\(\s*withComparePaneReasoning\(runtime, options\.modelType\),\s*options\.modelType,\s*\);/,
+    /const comparePane = options\.pairId \? options\.modelType : undefined;\s*runtime = withComparePaneQwenSampling\(\s*withComparePaneReasoning\(runtime, comparePane\),\s*comparePane,\s*\);/,
   );
   const hook = readSrc("components/assistant-ui/composer-model-picker/use-composer-reasoning.ts");
   assert.match(hook, /if \(pane\) \{\s*setPaneChoice\(pane\.key, \{\s*enabled: true,/);
@@ -94,4 +94,15 @@ test("Kimi's Search and a pane's Thinking exclude each other, as the backend req
     composer,
     /kimiSearchExcludesThinking\(provider\?\.providerType, ext\.modelId\)\) \{\s*useCompareReasoningStore\.getState\(\)\.setChoice\(pane, \{ enabled: !searchOn \}\);/,
   );
+});
+
+test("single chat, which also runs as base, never takes a LoRA compare pane's choice", () => {
+  const page = readSrc("features/chat/chat-page.tsx");
+  const single = page.slice(page.lastIndexOf("<ChatRuntimeProvider"));
+  assert.match(single, /^<ChatRuntimeProvider\s+modelType="base"/);
+  assert.doesNotMatch(single.slice(0, single.indexOf(">")), /pairId/);
+  useCompareReasoningStore.setState({ byPane: {} });
+  useCompareReasoningStore.getState().setChoice("base", { enabled: false });
+  assert.equal(withComparePaneReasoning(runtime, undefined), runtime);
+  useCompareReasoningStore.setState({ byPane: {} });
 });

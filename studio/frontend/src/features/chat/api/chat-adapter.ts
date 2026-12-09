@@ -5420,9 +5420,11 @@ export function createOpenAIStreamAdapter(
                 liveRuntime,
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
+      // Single chat also runs as "base", so only a compare pair takes pane choices.
+      const comparePane = options.pairId ? options.modelType : undefined;
       runtime = withComparePaneQwenSampling(
-        withComparePaneReasoning(runtime, options.modelType),
-        options.modelType,
+        withComparePaneReasoning(runtime, comparePane),
+        comparePane,
       );
       const { params } = runtime;
       if (
