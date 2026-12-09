@@ -21,7 +21,11 @@ from typing import Callable, Generator, Optional
 
 from loggers import get_logger
 
-from core.inference.llama_cpp import _FINAL_ANSWER_TOOL_LIMIT_MESSAGE, _has_answer_artifact
+from core.inference.llama_cpp import (
+    _FINAL_ANSWER_TOOL_LIMIT_MESSAGE,
+    _has_answer_artifact,
+    client_tool_calls_in,
+)
 from core.inference.tool_call_parser import (
     _GEMMA_BARE_TC_PREFIX_RE,
     _balanced_brace_end,
@@ -624,12 +628,24 @@ def run_safetensors_tool_loop(
     tool_choice = None,
     disable_parallel_tool_use: bool = False,
     mcp_match_exchange: Optional[dict] = None,
+    client_tool_names: frozenset = frozenset(),
 ) -> Generator[dict, None, None]:
-    """Yields status, content, tool_start and tool_end event dicts; content is cumulative text per turn."""
+    """Yields status, content, tool_start and tool_end event dicts; content is cumulative text per turn.
+    A turn calling one of ``client_tool_names`` ends the loop with a ``client_tool_calls`` event."""
+    # The caller runs its own tools, so they open none of Unsloth's paths here.
+    studio_tools = tools
+    if client_tool_names:
+        studio_tools = [
+            tool
+            for tool in tools or []
+            if (tool.get("function") or {}).get("name") not in client_tool_names
+        ]
     if mcp_image is not None:
         from core.inference.mcp_image import note_attached_image
         from core.inference.tools import mcp_image_targets
-        messages = note_attached_image(messages, mcp_image_targets(_active_tool_names(tools)))
+        messages = note_attached_image(
+            messages, mcp_image_targets(_active_tool_names(studio_tools))
+        )
     conversation = restore_replayed_tool_results(messages)
     # The caller attachment is never dropped, but replayed pictures are not exempt from the cap; the
     # route trims replay to limit - 1 before interleaving the attachment.
@@ -679,7 +695,7 @@ def run_safetensors_tool_loop(
 
     yield from load_mentioned_skills(
         conversation,
-        tools if max_tool_iterations > 0 else [],
+        studio_tools if max_tool_iterations > 0 else [],
         permission_mode = permission_mode,
         bypass_permissions = bypass_permissions,
         confirm_tool_calls = confirm_tool_calls,
@@ -743,6 +759,7 @@ def run_safetensors_tool_loop(
         deduplicate_tool_calls = deduplicate_tool_calls,
         session_id = session_id,
         thread_id = thread_id,
+        client_tool_names = client_tool_names,
     )
     # RAG: cap knowledge-base searches per assistant turn (controller-agnostic).
     kb_search_count = 0
@@ -750,7 +767,7 @@ def run_safetensors_tool_loop(
     next_call_id = 0
     reprompt_count = 0
     # Multistep browser tasks nudge once per tool turn; other requests never nudge after tools.
-    browser_turns = any(name in STEPWISE for name in _active_tool_names(tools or []))
+    browser_turns = any(name in STEPWISE for name in _active_tool_names(studio_tools))
     post_tool_reprompts = 0
     # Text that triggered the last nudge; if the retry restates it, stop (GGUF parity).
     last_reprompt_text = ""
@@ -1460,6 +1477,35 @@ def run_safetensors_tool_loop(
             if disable_parallel_tool_use and len(tool_calls) > 1:
                 tool_calls, over_cap = tool_calls[:1], []
 
+        # After dedupe and the parallel cut, offered names only; batched Unsloth calls do not run.
+        _offered = set(_active_tool_names(active_tools))
+        _client_calls = client_tool_calls_in(
+            tool_calls,
+            frozenset(client_tool_names) & _offered,
+            tool_controller.resolved_tool_name,
+        )
+        if _client_calls:
+            if provisional_render_html_started and not provisional_resolved:
+                yield {
+                    "type": "tool_end",
+                    "tool_name": "render_html",
+                    "tool_call_id": provisional_render_html_id,
+                    "result": "",
+                    "provenance": _tool_event_provenance(provisional = True),
+                }
+            logger.info(
+                "Returning %d client tool call(s) to the caller: %s",
+                len(_client_calls),
+                ", ".join(call["function"]["name"] for call in _client_calls),
+            )
+            # No blank status first: the calls end this turn, so it opens no new pass.
+            yield {
+                "type": "client_tool_calls",
+                "tool_calls": _client_calls,
+                "content": content_text or "",
+            }
+            return
+
         assistant_msg = _assistant_turn_msg(
             content_text if replay_text is None else replay_text, split = split_reasoning_content
         )
@@ -1531,6 +1577,9 @@ def run_safetensors_tool_loop(
                 _keys.add(_spec.key)
                 _next += 1
 
+        # A forced turn offers one tool, so no other name runs; a dropped forced tool forces nothing.
+        _forced = forced_tool_name(tool_choice) if client_tool_names and _forced_turn else None
+        _turn_allowed = {_forced} & _offered or None
         tool_controller.begin_batch()
         for _call_index, tc in enumerate(tool_calls or []):
             func = tc.get("function", {}) or {}
@@ -1540,7 +1589,9 @@ def run_safetensors_tool_loop(
                 and tool_name == "render_html"
                 and tc.get("id", "") == provisional_render_html_id
             )
-            decision = tool_controller.prepare_call(tc, provisional = provisional_match)
+            decision = tool_controller.prepare_call(
+                tc, provisional = provisional_match, allowed_tool_names = _turn_allowed
+            )
             # Frontend groups a batch's tool cards by round_id; without it replay splits the batch.
             decision.provenance["round_id"] = iteration
             image_share = None
@@ -1549,7 +1600,7 @@ def run_safetensors_tool_loop(
                 image_share = mcp_image_share(decision.tool_name, decision.arguments, mcp_image)
                 if image_share is not None:
                     decision = tool_controller.reprepare_call(
-                        decision, provisional = provisional_match
+                        decision, provisional = provisional_match, allowed_tool_names = _turn_allowed
                     )
 
             if not decision.should_execute:

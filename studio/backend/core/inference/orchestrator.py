@@ -3831,6 +3831,7 @@ class InferenceOrchestrator:
         disable_parallel_tool_use: bool = False,
         mcp_match_exchange: Optional[dict] = None,
         perf_callback: Optional[Callable[[dict], None]] = None,
+        client_tool_names: frozenset = frozenset(),
         **_unused,
     ):
         """Runs the safetensors tool loop in the parent, calling the worker per turn; events match
@@ -4035,6 +4036,7 @@ class InferenceOrchestrator:
             tool_choice = tool_choice,
             disable_parallel_tool_use = disable_parallel_tool_use,
             mcp_match_exchange = mcp_match_exchange,
+            client_tool_names = client_tool_names,
         )
 
     def generate_with_adapter_control(

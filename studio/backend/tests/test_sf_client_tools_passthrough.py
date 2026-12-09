@@ -2645,3 +2645,56 @@ def test_python_renderer_forces_a_call_best_effort(monkeypatch, tool_choice, off
     assert [t["function"]["name"] for t in backend.calls[0]["tools"]] == offered
     assert backend.calls[0]["messages"][-1]["role"] == "user"
     assert choice["message"]["tool_calls"][0]["function"]["name"] == "search"
+
+
+class _LoopBackend(_ScriptedBackend):
+    from core.inference.orchestrator import InferenceOrchestrator as _Orchestrator
+    generate_chat_completion_with_tools = _Orchestrator.generate_chat_completion_with_tools
+    compact_chat_context = _Orchestrator.compact_chat_context
+
+
+# With no Unsloth tool left, the client's own catalog still reaches the model (the passthrough).
+@pytest.mark.parametrize(
+    "studio, offered",
+    [([SEARCH_TOOL], ["search", "lookup"]), ([], ["lookup"])],
+    ids = ["beside", "alone"],
+)
+@pytest.mark.parametrize("stream", [False, True])
+def test_enable_tools_offers_client_tools_and_hands_their_calls_back(
+    monkeypatch, stream, studio, offered
+):
+    import routes.inference as inf
+
+    batched = _SEARCH_XML.replace("dogs", "cats") if studio else ""
+    turns = iter(
+        [[_SEARCH_XML]] * bool(studio) + [["<think>need it</think>" + batched + _CALL_XML]]
+    )
+    backend = _LoopBackend(lambda messages, tools: next(turns))
+    monkeypatch.setattr(inf, "_effective_enable_tools", lambda payload: True)
+
+    async def studio_tools(*_a, **_k):
+        return list(studio)
+
+    monkeypatch.setattr(inf, "_select_request_tools", studio_tools)
+    ran = []
+    monkeypatch.setattr(
+        "core.inference.tools.execute_tool", lambda name, *a, **k: ran.append(name) or "dogs found"
+    )
+    payload = _request(
+        enable_tools = True, tools = [LOOKUP_TOOL], stream = stream, permission_mode = "full"
+    )
+    response = _call(payload, monkeypatch, backend, supports_reasoning = True)
+
+    if stream:
+        chunks = _sse_objects(_collect_sse(response))
+        deltas = [c["choices"][0] for c in chunks if c.get("choices")]
+        (call,) = [d["delta"]["tool_calls"][0] for d in deltas if d["delta"].get("tool_calls")]
+        assert deltas[-1]["finish_reason"] == "tool_calls"
+    else:
+        choice = _json_body(response)["choices"][0]
+        (call,) = choice["message"]["tool_calls"]
+        assert choice["finish_reason"] == "tool_calls" and choice["message"]["content"] is None
+        assert choice["message"]["reasoning_content"] == "need it"
+    assert call["function"] == {"name": "lookup", "arguments": '{"q": "cats"}'}
+    assert [t["function"]["name"] for t in backend.calls[0]["tools"]] == offered
+    assert ran == ["search"] * bool(studio)

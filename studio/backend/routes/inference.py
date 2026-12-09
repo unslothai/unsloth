@@ -5213,7 +5213,7 @@ def _passthrough_client_tools(payload):
 
 
 def _client_tools_beside_studio_tools(payload, studio_tools) -> list[dict]:
-    """The request's function tools for the GGUF tool loop; Unsloth's win shared names (#19593)."""
+    """The request's function tools for the tool loop; Unsloth's win shared names (#19593)."""
     if getattr(payload, "tool_choice", None) == "none":
         return []
     taken = {
@@ -39538,6 +39538,7 @@ async def produce_openai_chat_completions(
         and _sf_tool_budget > 0
     )
 
+    _sf_none_survived = False
     if _sf_use_tools:
         from core.inference.tools import set_mcp_listing_context_tokens
 
@@ -39560,10 +39561,13 @@ async def produce_openai_chat_completions(
                 _loaded_model_type, backend.active_model_name, _sf_model_info
             ),
         )
-        _reject_missing_forced_tool(payload.tool_choice, _sf_tools_to_use)
-        # Refuse the loop when nothing survived so built-in calls can't use the empty allow-list.
+        _sf_client_beside = _client_tools_beside_studio_tools(payload, _sf_tools_to_use)
+        _reject_missing_forced_tool(payload.tool_choice, _sf_tools_to_use + _sf_client_beside)
+        # Refuse the loop when nothing survived so built-in calls can't use the empty allow-list;
+        # client tools alone take the passthrough below.
         if not _sf_tools_to_use:
             _sf_use_tools = False
+            _sf_none_survived = True
 
     if _sf_use_tools and _wants_multiple_choices(payload):
         _raise_unsupported_n("non-GGUF tool chat completions", monitor_id)
@@ -39636,8 +39640,10 @@ async def produce_openai_chat_completions(
         _sf_auto_heal_tool_calls = (
             payload.auto_heal_tool_calls if payload.auto_heal_tool_calls is not None else True
         )
+        _sf_loop_tools = _sf_tools_to_use + _sf_client_beside
+        _sf_client_tool_names = frozenset(tool["function"]["name"] for tool in _sf_client_beside)
         # Active tool names gating the bare-rehearsal strip, matching the loop gate.
-        _sf_display_tool_names = _display_tool_name_gate(_sf_tools_to_use)
+        _sf_display_tool_names = _display_tool_name_gate(_sf_loop_tools)
 
         # Strip stale tool-call XML from prior assistant turns. The continuation target
         # keeps its exact whitespace (see the GGUF path).
@@ -39719,7 +39725,7 @@ async def produce_openai_chat_completions(
         def sf_generate_with_tools():
             return backend.generate_chat_completion_with_tools(
                 messages = _sf_chat_messages,
-                tools = _sf_tools_to_use,
+                tools = _sf_loop_tools,
                 mcp_match_exchange = _sf_mcp_exchange,
                 system_prompt = _sf_system_prompt or "",
                 images = _sf_loop_images or None,
@@ -39768,6 +39774,7 @@ async def produce_openai_chat_completions(
                 compact_context = getattr(payload, "compact_context", None) is True,
                 **_sf_website_policy_kwargs,
                 **_sf_tool_progress_kwargs,
+                **({"client_tool_names": _sf_client_tool_names} if _sf_client_tool_names else {}),
             )
 
         _sf_tool_sentinel = object()
@@ -39796,6 +39803,7 @@ async def produce_openai_chat_completions(
                 reasoning_extractor = _new_sf_reasoning_extractor()
                 approval_flush_pending = False
                 _sf_turn_raw = ""
+                _sf_client_calls = None
 
                 def _sf_release_held_mention():
                     nonlocal prev_text, _sf_turn_raw
@@ -39949,6 +39957,18 @@ async def produce_openai_chat_completions(
                         )
                         continue
 
+                    if event["type"] == "client_tool_calls":
+                        for _c in _sf_release_held_mention() + _sf_flush_reasoning():
+                            yield _c
+                        api_monitor.mark_first_token(monitor_id)
+                        _sf_client_calls = [
+                            {"index": i, **c} for i, c in enumerate(event["tool_calls"])
+                        ]
+                        yield _chat_tool_calls_chunk(
+                            completion_id, created, model_name, _sf_client_calls
+                        )
+                        continue
+
                     # Diff cumulative cleaned text against last snapshot.
                     raw_cumulative = event.get("text", "")
                     _sf_turn_raw = raw_cumulative
@@ -39978,6 +39998,8 @@ async def produce_openai_chat_completions(
                 _stats = _sf_stats_holder.get("stats")
                 # The last turn's budget decides: an earlier capped turn does not truncate this answer.
                 _sf_finish = "stop" if cancel_event.is_set() else _stats_finish_reason(_stats)
+                if _sf_client_calls and not cancel_event.is_set():
+                    _sf_finish = "tool_calls"
                 yield _chat_final_chunk(completion_id, created, model_name, _sf_finish)
                 # Outside the stats block: a run with unknown token count reports no stats.
                 api_monitor.set_perf(monitor_id, stop_reason = _sf_finish)
@@ -40052,6 +40074,7 @@ async def produce_openai_chat_completions(
         # Non-streaming JSON: drain the loop, build one ChatCompletion.
         try:
             _sf_context_truncation = None
+            client_calls: list = []
 
             def _drain_to_text():
                 nonlocal _sf_context_truncation
@@ -40087,13 +40110,21 @@ async def produce_openai_chat_completions(
                             f"Invalid safetensors tool event: {type(event).__name__}"
                         )
                     _event_type = event.get("type")
-                    if _event_type == "content":
+                    if _event_type == "client_tool_calls":
+                        # The calling turn's own text; reasoning included, call markup stripped.
+                        client_calls[:] = event["tool_calls"]
+                        raw_text = event.get("content") or ""
+                        prefilled = _sf_resumes_thought if continued else _sf_reasoning_prefilled
+                        pending = (raw_text, prefilled)
+                    elif _event_type == "content":
                         raw_text = event.get("text", "")
                         prefilled = _sf_resumes_thought if continued else _sf_reasoning_prefilled
                         pending = (raw_text, prefilled)
-                    elif _event_type == "tool_start" or (
-                        _event_type == "status" and not event.get("text")
-                    ):
+                    # A provisional card opens mid-turn, so it ends no pass.
+                    elif (
+                        _event_type == "tool_start"
+                        and not (event.get("provenance") or {}).get("provisional")
+                    ) or (_event_type == "status" and not event.get("text")):
                         continued = False
                         _tally_pass()
                         pending = None
@@ -40121,6 +40152,8 @@ async def produce_openai_chat_completions(
             _stats = _sf_stats_holder.get("stats")
             # Outside the stats block: a run with unknown token count reports no stats.
             _sf_json_finish = "stop" if cancel_event.is_set() else _stats_finish_reason(_stats)
+            if client_calls and not cancel_event.is_set():
+                _sf_json_finish = "tool_calls"
             api_monitor.set_perf(monitor_id, stop_reason = _sf_json_finish)
             if _stats:
                 _monitor_usage(
@@ -40133,6 +40166,9 @@ async def produce_openai_chat_completions(
                 mark_current_response_failed()
             api_monitor.finish(monitor_id, "cancelled" if cancel_event.is_set() else "completed")
             _sf_msg_kwargs = {"content": _visible_text}
+            if client_calls and not cancel_event.is_set():
+                # A pure tool-call turn carries content=null, as OpenAI sends it.
+                _sf_msg_kwargs = {"content": _visible_text or None, "tool_calls": client_calls}
             if _reasoning_text:
                 _sf_msg_kwargs["reasoning_content"] = _reasoning_text
             _sf_usage = _with_reasoning_estimate((_stats or {}).get("usage") or {}, *_sf_text_tally)
@@ -40253,7 +40289,11 @@ async def produce_openai_chat_completions(
     # Gate on _sf_use_tools, not mcp_enabled: an empty MCP registry must not drop client tools.
     _sf_client_tools = (
         # Read the resolved value: recomputing would undo the launcher-default withdrawal above.
-        (not _sf_tools_on or ((_sf_has_any_image or bool(_video_clips)) and not _sf_use_tools))
+        (
+            not _sf_tools_on
+            or _sf_none_survived
+            or ((_sf_has_any_image or bool(_video_clips)) and not _sf_use_tools)
+        )
         and not _sf_use_tools
         and not _sf_is_gptoss
         and _sf_supports_tools
@@ -48183,6 +48223,7 @@ async def _mlx_count_chat_tokens(
     # A budget of zero never enters the loop, so the relay is what renders.
     _budget = getattr(payload, "max_tool_calls_per_message", None)
     _tools_to_use = None
+    _none_survived = False
     inventory = {} if payload.breakdown else None
     skill_sections = []
     if _takes_tools and (_tools_on or _mcp_on) and (_budget is None or _budget > 0):
@@ -48227,15 +48268,22 @@ async def _mlx_count_chat_tokens(
                 encoder = functools.partial(_loaded_model_type, active, entry),
             )
         ) + _mcp_tools
+        _count_studio_tools = _tools_to_use
+        # The loop renders the request's own tools after Unsloth's; the nudge names Unsloth's only.
+        if _tools_to_use:
+            _tools_to_use = _tools_to_use + _client_tools_beside_studio_tools(
+                payload, _tools_to_use
+            )
         # With no tools left the completion skips the loop, so use the plain render, not an empty catalog.
         if not _tools_to_use:
             _tools_to_use = None
+            _none_survived = True
 
     _nudge = ""
     if (
         not _tools_to_use
         and _takes_tools
-        and not _tools_on
+        and (not _tools_on or _none_survived)
         and (payload.tools or _has_openai_tool_history(payload.messages))
     ):
         # The relay renders from a rebuilt message list keeping structured tool_calls and the caller's
@@ -48305,19 +48353,19 @@ async def _mlx_count_chat_tokens(
         # Tools also add a nudge and strip stale call markup from replayed turns; price both.
         _nudge = await _apply_rag_nudge(
             _build_tool_action_nudge(
-                tools = _tools_to_use,
+                tools = _count_studio_tools,
                 skill_sections = skill_sections,
                 model_name = public_model_id(active) or payload.model,
                 full_access = bool(payload.bypass_permissions),
-                user_folder = await _tools_run_in_user_folder(payload, _tools_to_use),
+                user_folder = await _tools_run_in_user_folder(payload, _count_studio_tools),
             ),
-            _tools_to_use,
+            _count_studio_tools,
             rag_scope = payload.rag_scope,
         )
         # Match the MLX completion's preflight policy and rendered nudge.
         _nudge = _apply_compaction_nudge(
             _nudge,
-            _tools_to_use,
+            _count_studio_tools,
             checkpoint_fitted = _rolling_context_policy(payload) is not None,
             payload = payload,
         )

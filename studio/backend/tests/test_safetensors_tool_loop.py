@@ -5945,3 +5945,37 @@ def test_repeat_whose_result_the_fit_dropped_runs_again_once():
     assert exec_fn.calls == [("web_search", {"query": "cats"})] * 2
     notes = [str(m.get("content")) for m in sent[-1] if "was not executed" in str(m.get("content"))]
     assert notes and all("dropped to save space" in n for n in notes)
+
+
+@pytest.mark.parametrize("called", ["web_search", "mcp__srv__look"])
+def test_a_caller_tool_neither_runs_in_a_forced_turn_nor_loads_skills(monkeypatch, called):
+    import core.inference.skill_mentions as skills
+    import core.inference.tools as tools_mod
+    from core.inference.safetensors_agentic import _active_tool_names
+
+    offered = []
+    monkeypatch.setattr(
+        skills,
+        "load_mentioned_skills",
+        lambda _c, tools, **_k: offered.append(_active_tool_names(tools)) or iter(()),
+    )
+    monkeypatch.setattr(
+        tools_mod, "_cached_mcp_catalog", lambda: [{"function": {"name": "mcp__srv__look"}}]
+    )
+    turns = iter([['<tool_call>{"name": "%s", "arguments": {}}</tool_call>' % called], ["Done."]])
+    exec_fn = FakeExecuteTool(["RESULT"])
+    events = _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **_k: iter(next(turns, [])),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [
+                {"type": "function", "function": {"name": n}}
+                for n in ("python", "mcp_tool_search", "web_search", "read_skill", "mcp__srv__look")
+            ],
+            execute_tool = exec_fn,
+            client_tool_names = frozenset({"web_search", "read_skill", "mcp__srv__look"}),
+            tool_choice = {"type": "function", "function": {"name": "python"}},
+        )
+    )
+    assert exec_fn.calls == [] and offered == [["python", "mcp_tool_search"]]
+    assert not [e for e in events if e["type"] == "client_tool_calls"]
