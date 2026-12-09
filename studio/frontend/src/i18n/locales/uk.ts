@@ -4571,6 +4571,11 @@ export const uk = {
         repoCheckoutFallback:
           "Якщо у вас досі є checkout репозиторію, запустіть із нього локальний інсталятор:",
         restartAfterUpdate: "Після оновлення перезапустіть Unsloth.",
+        dockerInstallDetected: "Виявлено встановлення в Docker. Виконуйте ці команди на хості, а не всередині контейнера.",
+        dockerUpdateInPlace: "Оновлення на місці, де <container> замінюється назвою або ID контейнера. Unsloth перезапуститься сам, а оновлення збережеться до видалення контейнера:",
+        dockerUpdateCommand: "Команда оновлення в Docker",
+        dockerPullThenRecreate: "Щоб перейти на найновіший образ, завантажте його, потім видаліть контейнер і запустіть його знову тією самою командою docker run з тими самими томами. Томи зберігають дані Unsloth:",
+        dockerPullCommand: "Команда docker pull",
         desktopReady: "Оновлення застосунку для комп’ютера",
         desktopReadyDescription:
           "Перевірте, чи доступна новіша версія застосунку для комп’ютера.",

@@ -4331,6 +4331,11 @@ export const zhTW = {
         repoCheckoutFallback:
           "如果您仍保有存放庫的 checkout，請從中執行本機安裝程式：",
         restartAfterUpdate: "更新後請重新啟動 Unsloth。",
+        dockerInstallDetected: "偵測到 Docker 安裝。請在主機上執行這些指令，而不是在容器內。",
+        dockerUpdateInPlace: "就地更新，將 <container> 換成容器的名稱或 ID。Unsloth 會自動重新啟動，更新會保留到容器被刪除為止：",
+        dockerUpdateCommand: "Docker 更新指令",
+        dockerPullThenRecreate: "若要換到最新映像檔，請先拉取，再刪除容器，並以相同的 docker run 指令和相同的磁碟區重新啟動。磁碟區會保留 Unsloth 的資料：",
+        dockerPullCommand: "docker pull 指令",
         desktopReady: "桌面應用程式更新",
         desktopReadyDescription: "檢查是否有較新的桌面應用程式版本。",
         desktopChecking: "正在檢查更新",

@@ -4320,6 +4320,11 @@ export const he = {
         repoCheckoutFallback:
           "אם עותק המאגר עדיין ברשותך, הרץ מתוכו את תוכנית ההתקנה המקומית:",
         restartAfterUpdate: "הפעל מחדש את Unsloth לאחר העדכון.",
+        dockerInstallDetected: "זוהתה התקנת Docker. הריצו את הפקודות האלה במארח, לא בתוך הקונטיינר.",
+        dockerUpdateInPlace: "עדכון במקום, כאשר <container> מוחלף בשם או במזהה של הקונטיינר. Unsloth מופעל מחדש מעצמו, והעדכון נשמר עד שהקונטיינר נמחק:",
+        dockerUpdateCommand: "פקודת עדכון Docker",
+        dockerPullThenRecreate: "כדי לעבור לאימג' החדש ביותר, משכו אותו, ואז מחקו את הקונטיינר והפעילו אותו שוב עם אותה פקודת docker run ואותם volumes. ה-volumes שומרים את הנתונים של Unsloth:",
+        dockerPullCommand: "פקודת docker pull",
         desktopReady: "עדכוני אפליקציית שולחן עבודה",
         desktopReadyDescription:
           "בדוק האם קיימת גרסה חדשה יותר של אפליקציית שולחן העבודה.",

@@ -4243,6 +4243,11 @@ export const ar = {
         repoCheckoutFallback:
           "إذا كانت لا تزال لديك نسخة المستودع، شغّل المثبّت المحلي منها:",
         restartAfterUpdate: "أعد تشغيل Unsloth بعد التحديث.",
+        dockerInstallDetected: "تم اكتشاف تثبيت Docker. شغّل هذه الأوامر على المضيف، لا داخل الحاوية.",
+        dockerUpdateInPlace: "حدّث في مكانه، مع استبدال <container> باسم الحاوية أو معرّفها. يُعاد تشغيل Unsloth تلقائيًا، ويبقى التحديث حتى تُحذف الحاوية:",
+        dockerUpdateCommand: "أمر تحديث Docker",
+        dockerPullThenRecreate: "للانتقال إلى أحدث صورة، اسحبها، ثم احذف الحاوية وشغّلها مجددًا بأمر docker run نفسه والمجلدات (volumes) نفسها. تحتفظ المجلدات ببيانات Unsloth:",
+        dockerPullCommand: "أمر docker pull",
         desktopReady: "تحديثات تطبيق سطح المكتب",
         desktopReadyDescription:
           "تحقق مما إذا كان يتوفر إصدار أحدث من تطبيق سطح المكتب.",

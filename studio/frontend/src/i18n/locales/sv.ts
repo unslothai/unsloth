@@ -4431,6 +4431,11 @@ export const sv = {
         repoCheckoutFallback:
           "Om du fortfarande har arkivets checkout kör du det lokala installationsprogrammet därifrån:",
         restartAfterUpdate: "Starta om Unsloth efter uppdateringen.",
+        dockerInstallDetected: "Docker-installation upptäckt. Kör de här kommandona på värden, inte i containern.",
+        dockerUpdateInPlace: "Uppdatera på plats, med <container> ersatt av containerns namn eller ID. Unsloth startar om av sig själv, och uppdateringen finns kvar tills containern tas bort:",
+        dockerUpdateCommand: "Docker-uppdateringskommando",
+        dockerPullThenRecreate: "För att byta till den senaste imagen, hämta den, ta sedan bort containern och starta den igen med samma docker run-kommando och samma volymer. Volymerna behåller Unsloths data:",
+        dockerPullCommand: "docker pull-kommando",
         desktopReady: "Uppdateringar för skrivbordsappen",
         desktopReadyDescription:
           "Kontrollera om en nyare version av skrivbordsappen är tillgänglig.",

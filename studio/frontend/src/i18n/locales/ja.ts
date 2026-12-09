@@ -4196,6 +4196,11 @@ export const ja = {
           "ソースまたは VCS パッケージからのインストールが検出されました。元のローカルパスまたは Git URL から再インストールしてください。",
         repoCheckoutFallback: "リポジトリが手元に残っている場合は、そこからローカルインストーラーを実行してください:",
         restartAfterUpdate: "アップデート後に Unsloth を再起動してください。",
+        dockerInstallDetected: "Docker でのインストールが検出されました。これらのコマンドはコンテナ内ではなくホストで実行してください。",
+        dockerUpdateInPlace: "その場でアップデートします。<container> はコンテナの名前または ID に置き換えてください。Unsloth は自動で再起動し、アップデートはコンテナを削除するまで保持されます:",
+        dockerUpdateCommand: "Docker アップデートコマンド",
+        dockerPullThenRecreate: "最新のイメージに移行するには、イメージを pull してからコンテナを削除し、同じ docker run コマンドと同じボリュームで起動し直してください。Unsloth のデータはボリュームに残ります:",
+        dockerPullCommand: "docker pull コマンド",
         desktopReady: "デスクトップアプリのアップデート",
         desktopReadyDescription:
           "新しいバージョンのデスクトップアプリが利用可能か確認します。",

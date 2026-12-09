@@ -4539,6 +4539,11 @@ export const id = {
         repoCheckoutFallback:
           "Jika Anda masih memiliki checkout repo, jalankan penginstal lokal dari sana:",
         restartAfterUpdate: "Mulai ulang Unsloth setelah memperbarui.",
+        dockerInstallDetected: "Instalasi Docker terdeteksi. Jalankan perintah ini di host, bukan di dalam container.",
+        dockerUpdateInPlace: "Perbarui di tempat, dengan <container> diganti nama atau ID container. Unsloth memulai ulang sendiri, dan pembaruan bertahan sampai container dihapus:",
+        dockerUpdateCommand: "Perintah pembaruan Docker",
+        dockerPullThenRecreate: "Untuk pindah ke image terbaru, tarik image tersebut, lalu hapus container dan jalankan lagi dengan perintah docker run dan volume yang sama. Volume menyimpan data Unsloth:",
+        dockerPullCommand: "Perintah docker pull",
         desktopReady: "Pembaruan aplikasi desktop",
         desktopReadyDescription:
           "Periksa apakah versi aplikasi desktop yang lebih baru tersedia.",

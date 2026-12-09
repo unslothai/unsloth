@@ -4538,6 +4538,11 @@ export const tr = {
         repoCheckoutFallback:
           "Depo checkout'u hâlâ duruyorsa yerel yükleyiciyi oradan çalıştırın:",
         restartAfterUpdate: "Güncellemeden sonra Unsloth'u yeniden başlatın.",
+        dockerInstallDetected: "Docker kurulumu algılandı. Bu komutları kapsayıcının içinde değil, ana makinede çalıştırın.",
+        dockerUpdateInPlace: "Yerinde güncelleyin; <container> yerine kapsayıcının adını veya kimliğini yazın. Unsloth kendiliğinden yeniden başlar ve güncelleme kapsayıcı silinene kadar kalır:",
+        dockerUpdateCommand: "Docker güncelleme komutu",
+        dockerPullThenRecreate: "En yeni imaja geçmek için onu çekin, ardından kapsayıcıyı silin ve aynı docker run komutu ve aynı birimlerle yeniden başlatın. Birimler Unsloth'un verilerini korur:",
+        dockerPullCommand: "docker pull komutu",
         desktopReady: "Masaüstü uygulaması güncellemeleri",
         desktopReadyDescription:
           "Daha yeni bir masaüstü uygulaması sürümü olup olmadığını denetleyin.",

@@ -4367,6 +4367,11 @@ export const th = {
         repoCheckoutFallback:
           "หากคุณยังมีโฟลเดอร์ checkout ของ repo อยู่ ให้เรียกใช้ตัวติดตั้งภายในเครื่องจากโฟลเดอร์นั้น:",
         restartAfterUpdate: "รีสตาร์ท Unsloth หลังอัปเดต",
+        dockerInstallDetected: "ตรวจพบการติดตั้งด้วย Docker ให้รันคำสั่งเหล่านี้บนโฮสต์ ไม่ใช่ภายในคอนเทนเนอร์",
+        dockerUpdateInPlace: "อัปเดตในที่เดิม โดยแทน <container> ด้วยชื่อหรือ ID ของคอนเทนเนอร์ Unsloth จะรีสตาร์ตเอง และการอัปเดตจะอยู่จนกว่าจะลบคอนเทนเนอร์:",
+        dockerUpdateCommand: "คำสั่งอัปเดต Docker",
+        dockerPullThenRecreate: "หากต้องการเปลี่ยนไปใช้อิมเมจล่าสุด ให้ pull อิมเมจ จากนั้นลบคอนเทนเนอร์แล้วเริ่มใหม่ด้วยคำสั่ง docker run และ volume เดิม volume จะเก็บข้อมูลของ Unsloth ไว้:",
+        dockerPullCommand: "คำสั่ง docker pull",
         desktopReady: "การอัปเดตแอปเดสก์ท็อป",
         desktopReadyDescription: "ตรวจสอบว่ามีแอปเดสก์ท็อปเวอร์ชันใหม่กว่าหรือไม่",
         desktopChecking: "กำลังตรวจหาการอัปเดต",

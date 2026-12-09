@@ -266,6 +266,8 @@ RUN chmod +x /usr/local/bin/unsloth-studio-home \
              /usr/local/bin/unsloth-studio-update \
              /usr/local/bin/unsloth-llama-update \
              /usr/local/bin/unsloth-jupyter-tunnel
+# Studio reads this to show Docker update steps in Settings.
+RUN echo "unsloth/unsloth" > /etc/unsloth-studio-image
 
 # Studio, JupyterLab, sshd. All bind 0.0.0.0 in the container; publish with -p.
 EXPOSE 8000 8888 22

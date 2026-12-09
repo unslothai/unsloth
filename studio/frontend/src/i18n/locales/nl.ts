@@ -4586,6 +4586,11 @@ export const nl = {
         repoCheckoutFallback:
           "Als je de repository-checkout nog hebt, voer je daaruit het lokale installatieprogramma uit:",
         restartAfterUpdate: "Start Unsloth opnieuw na het bijwerken.",
+        dockerInstallDetected: "Docker-installatie gedetecteerd. Voer deze opdrachten uit op de host, niet in de container.",
+        dockerUpdateInPlace: "Ter plekke bijwerken, met <container> vervangen door de naam of ID van de container. Unsloth start vanzelf opnieuw, en de update blijft tot de container wordt verwijderd:",
+        dockerUpdateCommand: "Docker-updateopdracht",
+        dockerPullThenRecreate: "Om naar de nieuwste image te gaan: haal hem op, verwijder dan de container en start hem opnieuw met dezelfde docker run-opdracht en dezelfde volumes. De volumes bewaren de gegevens van Unsloth:",
+        dockerPullCommand: "docker pull-opdracht",
         desktopReady: "Updates van de desktop-app",
         desktopReadyDescription:
           "Controleren of er een nieuwere versie van de desktop-app beschikbaar is.",

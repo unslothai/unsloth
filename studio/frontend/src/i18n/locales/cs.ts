@@ -4557,6 +4557,11 @@ export const cs = {
         repoCheckoutFallback:
           "Pokud stále máte klon repozitáře, spusťte z něj místní instalátor:",
         restartAfterUpdate: "Po aktualizaci Unsloth restartujte.",
+        dockerInstallDetected: "Zjištěna instalace v Dockeru. Spusťte tyto příkazy na hostiteli, ne uvnitř kontejneru.",
+        dockerUpdateInPlace: "Aktualizace na místě, s <container> nahrazeným názvem nebo ID kontejneru. Unsloth se sám restartuje a aktualizace vydrží, dokud kontejner neodstraníte:",
+        dockerUpdateCommand: "Příkaz pro aktualizaci v Dockeru",
+        dockerPullThenRecreate: "Chcete-li přejít na nejnovější image, stáhněte ji, pak kontejner odstraňte a spusťte znovu stejným příkazem docker run se stejnými svazky. Svazky uchovají data Unsloth:",
+        dockerPullCommand: "Příkaz docker pull",
         desktopReady: "Aktualizace desktopové aplikace",
         desktopReadyDescription:
           "Zkontrolujte, zda je k dispozici novější verze desktopové aplikace.",

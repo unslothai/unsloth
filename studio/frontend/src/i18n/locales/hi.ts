@@ -4251,6 +4251,11 @@ export const hi = {
         repoCheckoutFallback:
           "यदि आपके पास अभी भी रेपो checkout है, तो उससे स्थानीय इंस्टॉलर चलाएं:",
         restartAfterUpdate: "अपडेट करने के बाद Unsloth को पुनः आरंभ करें।",
+        dockerInstallDetected: "Docker इंस्टॉल मिला। ये कमांड होस्ट पर चलाएँ, कंटेनर के अंदर नहीं।",
+        dockerUpdateInPlace: "वहीं अपडेट करें, <container> की जगह कंटेनर का नाम या ID लिखकर। Unsloth अपने आप फिर से शुरू होता है, और अपडेट तब तक रहता है जब तक कंटेनर हटाया नहीं जाता:",
+        dockerUpdateCommand: "Docker अपडेट कमांड",
+        dockerPullThenRecreate: "सबसे नई इमेज पर जाने के लिए उसे pull करें, फिर कंटेनर हटाएँ और उसी docker run कमांड और उन्हीं volumes के साथ फिर से शुरू करें। volumes Unsloth का डेटा रखते हैं:",
+        dockerPullCommand: "docker pull कमांड",
         desktopReady: "डेस्कटॉप ऐप अपडेट",
         desktopReadyDescription:
           "जाँचें कि डेस्कटॉप ऐप का कोई नया संस्करण उपलब्ध है या नहीं।",

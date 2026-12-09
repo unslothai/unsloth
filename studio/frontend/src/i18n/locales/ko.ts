@@ -4216,6 +4216,11 @@ export const ko = {
         repoCheckoutFallback:
           "저장소 체크아웃이 아직 있다면 거기에서 로컬 설치 프로그램을 실행하세요:",
         restartAfterUpdate: "업데이트 후 Unsloth를 다시 시작하세요.",
+        dockerInstallDetected: "Docker 설치가 감지되었습니다. 이 명령은 컨테이너 안이 아니라 호스트에서 실행하세요.",
+        dockerUpdateInPlace: "제자리에서 업데이트합니다. <container>는 컨테이너 이름이나 ID로 바꾸세요. Unsloth는 스스로 다시 시작되며, 업데이트는 컨테이너를 삭제할 때까지 유지됩니다:",
+        dockerUpdateCommand: "Docker 업데이트 명령",
+        dockerPullThenRecreate: "최신 이미지로 옮기려면 이미지를 pull한 다음 컨테이너를 삭제하고 같은 docker run 명령과 같은 볼륨으로 다시 시작하세요. 볼륨에 Unsloth 데이터가 남아 있습니다:",
+        dockerPullCommand: "docker pull 명령",
         desktopReady: "데스크톱 앱 업데이트",
         desktopReadyDescription:
           "새로운 데스크톱 앱 버전이 있는지 확인합니다.",

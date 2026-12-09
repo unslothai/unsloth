@@ -4264,6 +4264,14 @@ export const en = {
         repoCheckoutFallback:
           "If you still have the repo checkout, run the local installer from it:",
         restartAfterUpdate: "Restart Unsloth after updating.",
+        dockerInstallDetected:
+          "Docker install detected. Run these commands on the host, not inside the container.",
+        dockerUpdateInPlace:
+          "Update in place, with <container> replaced by the container's name or ID. Unsloth restarts by itself, and the update lasts until the container is removed:",
+        dockerUpdateCommand: "Docker update command",
+        dockerPullThenRecreate:
+          "To move to the newest image, pull it, then remove the container and start it again with the same docker run command and volumes. The volumes keep Unsloth's data:",
+        dockerPullCommand: "docker pull command",
         desktopReady: "Desktop app updates",
         desktopReadyDescription:
           "Check whether a newer desktop app version is available.",
