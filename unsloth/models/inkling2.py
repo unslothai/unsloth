@@ -1259,6 +1259,8 @@ def _weak_or_dead(obj):
 
 # Keys whose residual forward runs eager_attention_forward (inkling2_flex.ATTN_KEY sends non-language callers there).
 _MESSAGE_EAGER_ATTENTION = ("eager", "unsloth_inkling2_flex")
+# Under flex the recompute costs ~0.2% step time (A100), so it engages only from this many tokens (~7 GB saved on Mini).
+_FLEX_MESSAGE_CHECKPOINT_MIN_TOKENS = 8192
 
 
 class _CheckpointedMessageInput:
@@ -1273,7 +1275,8 @@ class _CheckpointedMessageInput:
     run-to-run different first-step gradients on a model split over two GPUs, where the engine runs each device's
     backward on its own thread. The checkpoint is reentrant or not as the model's layers are (``autograd.grad`` needs
     non-reentrant), and a module whose weights accelerate offloads keeps its hooked forward (the hook loads them).
-    UNSLOTH_INKLING2_MESSAGE_CHECKPOINT=0 keeps the stock residual.
+    UNSLOTH_INKLING2_MESSAGE_CHECKPOINT=0 keeps the stock residual; under flex it engages from
+    UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS (batch x sequence, default 8192) tokens.
 
     Installed as the residual's instance ``forward``. ``copy.deepcopy`` of the residual (or the model) binds the copy to
     the copied residual and owner, and the residual pickles: the residual and owner are weak references at run time,
@@ -1347,6 +1350,15 @@ class _CheckpointedMessageInput:
         ):
             return self._call_original(mi, *args, **kwargs)
         block_states, partial_block_states, loop_layer_idx = args
+        min_tokens = int(
+            os.environ.get(
+                "UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS",
+                _FLEX_MESSAGE_CHECKPOINT_MIN_TOKENS,
+            )
+        )
+        flex = getattr(mi.config, "_attn_implementation", "eager") != "eager"
+        if flex and block_states.shape[:-2].numel() < min_tokens:
+            return self._call_original(mi, *args, **kwargs)
         device = mi.query.device
         # Where accelerate's hook would put the inputs (a split model); autograd follows the moves.
         block_states = block_states.to(device)

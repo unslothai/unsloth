@@ -515,6 +515,10 @@ def test_loop_message_input_is_checkpointed_under_flex(fx, monkeypatch):
     calls = []
     math = m._message_input_math
     monkeypatch.setattr(m, "_message_input_math", lambda *a: calls.append(1) or math(*a))
+    # Short rows keep the stock residual under flex (the recompute only pays off on long rows).
+    run()
+    assert calls == []
+    monkeypatch.setenv("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT_MIN_TOKENS", "60")
     fx.reset_stats()
     logits, grads, saved = run()
     # 6 message calls, each forward + recompute.
