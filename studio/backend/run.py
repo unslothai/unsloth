@@ -1903,28 +1903,77 @@ class _AsyncLogFile:
         return True
 
 
-# The session log's writer, set by _setup_server_disk_logging; drained on every shutdown path.
+class _AsyncConsole:
+    """A console stream whose writes go through an _AsyncLogFile; everything else is the stream's own."""
+
+    def __init__(self, stream, writer):
+        self._stream = stream
+        self._writer = writer
+
+    def write(self, data):
+        self._writer.write(data)
+        return len(data)
+
+    def flush(self):
+        self._writer.flush()
+
+    def close(self):
+        self._writer.drain()
+        self._stream.close()
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+# The session log's writer, set by _setup_server_disk_logging; every writer here is drained on each shutdown path.
 _session_log_writer = None
+_async_log_writers = []
 
 
 def _drain_session_log(timeout = 10.0) -> None:
-    writer = _session_log_writer
-    if writer is None:
-        return
-    try:
-        writer.drain(timeout)
-    except Exception:
-        pass
+    for writer in tuple(_async_log_writers):
+        try:
+            writer.drain(timeout)
+        except Exception:
+            pass
 
 
 def _close_session_log(timeout = 10.0) -> None:
-    writer = _session_log_writer
-    if writer is None:
-        return
+    for writer in tuple(_async_log_writers):
+        try:
+            writer.close(timeout)
+        except Exception:
+            pass
+
+
+def _regular_file_identity(stream):
+    """(st_dev, st_ino) when the stream is a regular file on disk (`> studio.log`, nohup), else None."""
+    import stat as stat_mod
+
     try:
-        writer.close(timeout)
+        st = os.fstat(stream.fileno())
     except Exception:
-        pass
+        return None
+    return (st.st_dev, st.st_ino) if stat_mod.S_ISREG(st.st_mode) else None
+
+
+def _async_console_streams(stdout, stderr):
+    """A console redirected to a file sits on the same disk as the session log; a terminal or a pipe
+    (the desktop shell, Colab's kernel) stays synchronous. stdout and stderr on one file (2>&1) share a
+    writer, so their lines keep their order."""
+    out_id = _regular_file_identity(stdout)
+    err_id = _regular_file_identity(stderr)
+    out_writer = _AsyncLogFile(stdout) if out_id is not None else None
+    if err_id is not None and err_id == out_id:
+        err_writer = out_writer
+    else:
+        err_writer = _AsyncLogFile(stderr) if err_id is not None else None
+    writers = [w for w in {id(w): w for w in (out_writer, err_writer) if w is not None}.values()]
+    return (
+        _AsyncConsole(stdout, out_writer) if out_writer is not None else stdout,
+        _AsyncConsole(stderr, err_writer) if err_writer is not None else stderr,
+        writers,
+    )
 
 
 class _TeeStream:
@@ -2112,22 +2161,25 @@ def _setup_server_disk_logging():
     except Exception:
         return None
 
-    global _session_log_writer
+    global _session_log_writer, _async_log_writers
     tee_target = log_fh
-    if os.environ.get("UNSLOTH_STUDIO_SYNC_FILE_LOG") != "1":
+    async_writes = os.environ.get("UNSLOTH_STUDIO_SYNC_FILE_LOG") != "1"
+    if async_writes:
         try:
             # A slow disk must not stall the caller, and the caller is often the event loop.
             tee_target = _AsyncLogFile(log_fh)
-            previous = _session_log_writer
+            previous = _async_log_writers
             _session_log_writer = tee_target
-            if previous is not None:
-                previous.close(timeout = 2.0)
+            _async_log_writers = [tee_target]
+            for writer in previous:
+                writer.close(timeout = 2.0)
             import atexit
 
             # Registered early, so (atexit being LIFO) it runs after the shutdown handlers that log.
             atexit.register(_close_session_log)
         except Exception:
             tee_target = log_fh
+            async_writes = False
 
     import faulthandler
 
@@ -2143,8 +2195,17 @@ def _setup_server_disk_logging():
     _harden_console_close(sys.stderr)
 
     # Streams are never None (normalized at import); the tee's None guards are defence-in-depth.
-    sys.stdout = _TeeStream(sys.stdout, tee_target)
-    sys.stderr = _TeeStream(sys.stderr, tee_target)
+    console_out, console_err = sys.stdout, sys.stderr
+    if async_writes:
+        try:
+            console_out, console_err, console_writers = _async_console_streams(
+                console_out, console_err
+            )
+            _async_log_writers.extend(console_writers)
+        except Exception:
+            console_out, console_err = sys.stdout, sys.stderr
+    sys.stdout = _TeeStream(console_out, tee_target)
+    sys.stderr = _TeeStream(console_err, tee_target)
 
     # Keep the newest 20; `protect` because same-second starts may not sort newest.
     try:

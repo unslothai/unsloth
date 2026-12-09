@@ -134,6 +134,9 @@ def test_health_answers_while_a_log_write_blocks_on_the_disk(session_log):
         elapsed = asyncio.run(probe())
     finally:
         access.removeHandler(handler)
+    deadline = time.monotonic() + 10
+    while not slow_file.writer_threads and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert slow_file.writer_threads, "the access line never reached the session log"
     assert max(elapsed) < 0.1, f"/api/health waited on the log file: {elapsed}"
 
@@ -200,19 +203,50 @@ def test_normal_exit_lands_the_tail_through_a_slow_disk(tmp_path):
     env = dict(os.environ, UNSLOTH_STUDIO_HOME = str(tmp_path), CUDA_VISIBLE_DEVICES = "")
     env.pop("UNSLOTH_STUDIO_NO_FILE_LOG", None)
     env.pop("UNSLOTH_STUDIO_SYNC_FILE_LOG", None)
-    proc = subprocess.run(
-        [sys.executable, "-c", script],
-        env = env,
-        capture_output = True,
-        text = True,
-        timeout = 120,
-        cwd = _BACKEND_DIR,
-    )
-    assert proc.returncode == 0, proc.stderr[-2000:]
-    log_line = next(line for line in proc.stdout.splitlines() if line.startswith("LOG "))
+    console_path = tmp_path / "console.log"
+    # The console is a regular file too (`> studio.log 2>&1`), so it also goes through a writer thread.
+    with open(console_path, "w") as console:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            env = env,
+            stdout = console,
+            stderr = subprocess.STDOUT,
+            timeout = 120,
+            cwd = _BACKEND_DIR,
+        )
+    console_text = console_path.read_text(encoding = "utf-8")
+    assert proc.returncode == 0, console_text[-2000:]
+    log_line = next(line for line in console_text.splitlines() if line.startswith("LOG "))
     text = Path(log_line.split(" ", 1)[1]).read_text(encoding = "utf-8")
-    got = [line for line in text.splitlines() if line.startswith("line ")]
-    assert got == [f"line {i:04d}" for i in range(300)]
+    expected = [f"line {i:04d}" for i in range(300)]
+    assert [line for line in text.splitlines() if line.startswith("line ")] == expected
+    assert [line for line in console_text.splitlines() if line.startswith("line ")] == expected
+
+
+def test_console_on_a_regular_file_is_written_off_thread_in_order(tmp_path):
+    path = tmp_path / "console.log"
+    with open(path, "w", encoding = "utf-8") as out:
+        err = open(os.dup(out.fileno()), "w", encoding = "utf-8")
+        try:
+            console_out, console_err, writers = run_mod._async_console_streams(out, err)
+            assert len(writers) == 1, "stdout and stderr on one file must share one writer"
+            assert isinstance(console_out, run_mod._AsyncConsole)
+            for i in range(200):
+                (console_out if i % 2 else console_err).write(f"c {i:03d}\n")
+            for writer in writers:
+                assert writer.close(timeout = 10)
+        finally:
+            err.close()
+    got = path.read_text(encoding = "utf-8").splitlines()
+    assert got == [f"c {i:03d}" for i in range(200)]
+
+
+def test_console_on_a_pipe_stays_synchronous():
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb") as _reader, os.fdopen(write_fd, "w") as pipe_out:
+        console_out, console_err, writers = run_mod._async_console_streams(pipe_out, pipe_out)
+        assert writers == []
+        assert console_out is pipe_out and console_err is pipe_out
 
 
 def test_full_queue_drops_with_a_counter_instead_of_blocking():
@@ -275,6 +309,7 @@ def test_kill_switch_keeps_the_synchronous_file(monkeypatch, tmp_path):
     try:
         log_path = run_mod._setup_server_disk_logging()
         assert run_mod._session_log_writer is None
+        assert not isinstance(sys.stdout._stream, run_mod._AsyncConsole)
         print("sync-marker")
         assert "sync-marker" in Path(log_path).read_text(encoding = "utf-8")
     finally:
