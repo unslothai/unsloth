@@ -42,7 +42,9 @@ def test_training_failures_reach_live_settings_log(tmp_path, monkeypatch):
             assert client.post("/api/train/start?steps=private-input").status_code == 422
             assert client.post("/api/train/start?steps=1").status_code == 409
             svc = DiffusionTrainingService()
-            svc._apply_event({"type": "warning", "message": "Sample images disabled after an error"})
+            svc._apply_event(
+                {"type": "warning", "message": "Sample images disabled after an error"}
+            )
             svc._apply_event({"type": "checkpoint_failed", "message": "checkpoint disk full"})
             svc._apply_event({"type": "checkpoint_saved", "step": 4})
             assert svc.status()["resume_blocked_reason"] is None
@@ -79,7 +81,8 @@ def test_dataset_caption_rejection_logs_reason_without_caption(monkeypatch, tmp_
     install_api_error_handlers(app)
     app.dependency_overrides[get_current_subject] = lambda: "test-user"
     response = TestClient(app).put(
-        "/api/train/diffusion/dataset/example/caption/absent.png", json = {"caption": "private caption"}
+        "/api/train/diffusion/dataset/example/caption/absent.png",
+        json = {"caption": "private caption"},
     )
     assert response.status_code == 404
     assert failures == [("diffusion caption update", "Image not found.")]
@@ -188,12 +191,17 @@ def test_training_route_classification(monkeypatch):
         response = client.post(root + "/api/train/start", params = {"steps": 1})
         assert (response.status_code, response.json()) == (409, {"detail": "busy"})
         assert client.put(root + "/api/train/diffusion/dataset/a/caption/b").status_code == 404
-        assert client.post(root + "/api/train/start", params = {"steps": "private-content"}).status_code == 422
+        assert (
+            client.post(root + "/api/train/start", params = {"steps": "private-content"}).status_code
+            == 422
+        )
         for prefix in ("/api/train/other", "/other", "/api/training"):
             assert client.post(root + prefix + "/start", params = {"steps": 1}).status_code == 409
         assert client.get(root + "/api/train/start").status_code == 405
         assert [fields[0] for fields in failures] == [
-            "training start", "diffusion caption update", "training start",
+            "training start",
+            "diffusion caption update",
+            "training start",
         ]
         assert failures[:2] == [("training start", "busy"), ("diffusion caption update", "missing")]
         assert "Request validation failed" in failures[2][1]
@@ -237,6 +245,7 @@ def test_closed_console_cannot_change_http_response_or_interrupt_diffusion(monke
 
     svc = DiffusionTrainingService()
     from unittest.mock import Mock
+
     proc = svc._proc = Mock()
     proc.is_alive.return_value = False
     svc._state.update(active = True, status = "running")
@@ -263,6 +272,8 @@ def test_closed_console_cannot_change_http_response_or_interrupt_diffusion(monke
                 structlog.reset_defaults()
     assert svc.status()["status"] == "completed" and events.empty()
     assert (response.status_code, response.json(), response.headers["retry-after"]) == (
-        409, {"detail": "busy"}, "3",
+        409,
+        {"detail": "busy"},
+        "3",
     )
     assert "sample failed" in sink.getvalue() and "disk full" in sink.getvalue()

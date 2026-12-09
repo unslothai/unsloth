@@ -988,7 +988,11 @@ class DiffusionTrainingService:
                                 message = self._unexpected_exit_message(proc),
                                 updated_at = time.time(),
                             )
-                            log_job_error("diffusion training", self._state["message"], self._state.get("job_id"))
+                            log_job_error(
+                                "diffusion training",
+                                self._state["message"],
+                                self._state.get("job_id"),
+                            )
                         discarding = self._discard_requested
                         training_downloads.settle(
                             self._download_key,
@@ -1385,7 +1389,9 @@ class DiffusionTrainingService:
                     download_progress = None,
                     message = str(ev.get("message", "error")),
                 )
-                log_job_error("diffusion training", s["message"], s.get("job_id"), stack = ev.get("stack"))
+                log_job_error(
+                    "diffusion training", s["message"], s.get("job_id"), stack = ev.get("stack")
+                )
             if etype == "model_load_started":
                 try:
                     self._download_key = training_downloads.claim(

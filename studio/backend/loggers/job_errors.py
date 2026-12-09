@@ -18,7 +18,11 @@ def _field(value: str) -> str:
 
 
 def log_job_error(
-    operation: str, message: str, job_id: Optional[str] = None, *, stack: Optional[str] = None
+    operation: str,
+    message: str,
+    job_id: Optional[str] = None,
+    *,
+    stack: Optional[str] = None,
 ) -> None:
     # Reporting must never interrupt a terminal event or replace the original HTTP response.
     # Include formatting and redaction in the guard; do not retry a failed write with raw data.
@@ -33,7 +37,11 @@ def log_job_error(
         )
 
 
-def log_job_warning(operation: str, message: str, job_id: Optional[str] = None) -> None:
+def log_job_warning(
+    operation: str,
+    message: str,
+    job_id: Optional[str] = None,
+) -> None:
     with suppress(Exception):
         logger.warning(
             "job_warning",

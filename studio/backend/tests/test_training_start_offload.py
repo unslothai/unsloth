@@ -162,9 +162,13 @@ def test_diffusion_admission_rejection_is_logged_once_even_after_disconnect(monk
         monkeypatch.setattr(tr, "get_training_backend", lambda: backend)
         monkeypatch.setattr(tr, "_diffusion_training_active", lambda: False)
         monkeypatch.setattr(tr, "_prepare_training_request", AsyncMock())
-        monkeypatch.setattr(tr, "_admit_training_request", AsyncMock(
-            return_value = SimpleNamespace(training_kwargs = {}, hf_token = None, resume_run = None)
-        ))
+        monkeypatch.setattr(
+            tr,
+            "_admit_training_request",
+            AsyncMock(
+                return_value = SimpleNamespace(training_kwargs = {}, hf_token = None, resume_run = None)
+            ),
+        )
         entering = asyncio.Event()
         rejected = asyncio.Event()
         unblock = threading.Event()
@@ -204,7 +208,9 @@ def test_diffusion_admission_rejection_is_logged_once_even_after_disconnect(monk
         if not detach:
             response = await task
             assert (response.status, response.message, response.error) == (
-                "error", reason, "Diffusion training already active",
+                "error",
+                reason,
+                "Diffusion training already active",
             )
         await asyncio.wait_for(rejected.wait(), 5)
         replay = await start()

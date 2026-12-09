@@ -35,7 +35,7 @@ def _training_action(request):
     path = scope["path"]
     root = scope.get("root_path", "").rstrip("/")
     if root and path.startswith(root + "/"):
-        path = path[len(root):]
+        path = path[len(root) :]
 
     prefix = "/api/train"
     route = scope.get("route")
@@ -45,10 +45,9 @@ def _training_action(request):
     # Verify the whole matched path so a nested /api/train/other/start is not a training start.
     template = route.path
     prefixed = template.startswith(prefix + "/")
-    if not route.path_regex.fullmatch(path if prefixed else path[len(prefix):]):
+    if not route.path_regex.fullmatch(path if prefixed else path[len(prefix) :]):
         return None
     return _TRAINING_ACTIONS.get((request.method, template.removeprefix(prefix)))
-
 
 
 OPENAI_TYPE_BY_STATUS = {
@@ -322,7 +321,9 @@ def install_api_error_handlers(app) -> None:
             and (operation := _training_action(request))
         ):
             detail = exc.detail.get("message") if isinstance(exc.detail, dict) else exc.detail
-            log_job_error(operation, detail if isinstance(detail, str) else f"HTTP {exc.status_code}")
+            log_job_error(
+                operation, detail if isinstance(detail, str) else f"HTTP {exc.status_code}"
+            )
         headers = getattr(exc, "headers", None)
         # Statuses like 204/304/1xx must not carry a body, mirroring FastAPI's default http_exception_handler, which returns a bodiless Response.
         if not is_body_allowed_for_status_code(exc.status_code):
