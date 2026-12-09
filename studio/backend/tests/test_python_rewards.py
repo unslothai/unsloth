@@ -1166,7 +1166,13 @@ class _RecordingKernel:
     def SetInformationJobObject(self, handle, info_class, info_ref, size):
         info = info_ref._obj
         self.calls.append(
-            (handle, info_class, info.BasicLimitInformation.LimitFlags, info.ProcessMemoryLimit)
+            (
+                handle,
+                info_class,
+                info.BasicLimitInformation.LimitFlags,
+                info.ProcessMemoryLimit,
+                info.JobMemoryLimit,
+            )
         )
         return 1
 
@@ -1183,7 +1189,9 @@ def test_the_windows_reward_job_carries_the_memory_limit(monkeypatch):
     monkeypatch.setattr(tools, "_windows_job_capture", lambda proc: job)
     monkeypatch.setattr(python_rewards, "_reward_as_bytes", 8 * 1024**3)
     assert python_rewards._windows_job(object()) is job
-    assert kernel32.calls == [(77, 9, python_rewards._JOB_OBJECT_LIMIT_PROCESS_MEMORY, 8 * 1024**3)]
+    # Per process and for the job as a whole, so a reward's children can't add up past it.
+    flags = python_rewards._JOB_OBJECT_LIMIT_PROCESS_MEMORY | 0x200
+    assert kernel32.calls == [(77, 9, flags, 8 * 1024**3, 8 * 1024**3)]
 
 
 def test_no_memory_limit_set_means_no_windows_job_limit():
@@ -1214,7 +1222,8 @@ def test_the_reward_worker_puts_itself_in_a_capped_job():
 
     kernel32 = _SelfJobKernel()
     assert worker_main._cap_own_memory(8 * 1024**3, kernel32 = kernel32) is True
-    assert kernel32.calls == [(55, 9, worker_main._JOB_OBJECT_LIMIT_PROCESS_MEMORY, 8 * 1024**3)]
+    flags = worker_main._JOB_OBJECT_LIMIT_PROCESS_MEMORY | worker_main._JOB_OBJECT_LIMIT_JOB_MEMORY
+    assert kernel32.calls == [(55, 9, flags, 8 * 1024**3, 8 * 1024**3)]
     assert kernel32.assigned == (55, -1)
     assert worker_main._cap_own_memory(None, kernel32 = _SelfJobKernel()) is False
 
@@ -1487,3 +1496,35 @@ def test_a_reward_cannot_name_a_studio_column_to_keep():
     rows = Dataset.from_list([{"question": "q", "answer": "a", PROMPT_TURNS_COLUMN: "[]"}])
     out, _ = rl.format_rl_dataset(rows, "grpo", keep_columns = ("*",))
     assert PROMPT_TURNS_COLUMN not in out.column_names
+
+
+def test_a_reward_whose_processes_add_up_past_the_memory_cap_stops_the_worker(
+    worker_factory, monkeypatch
+):
+    # RLIMIT_AS is per process, so the host also caps the worker tree's memory as a whole.
+    monkeypatch.setattr(python_rewards, "_QUOTA_CHECK_SECONDS", 0.05)
+    code = (
+        "import time\n"
+        "def reward(completions, **kw):\n"
+        "    time.sleep(30)\n"
+        "    return [1.0] * len(completions)\n"
+    )
+    worker = worker_factory([_spec("hog", code)], batch_timeout = 20)
+    monkeypatch.setattr(python_rewards, "_reward_as_bytes", 64 * 1024 * 1024)
+    monkeypatch.setattr(python_rewards, "_tree_rss", lambda pid: 65 * 1024 * 1024)
+    started = time.monotonic()
+    with pytest.raises(python_rewards.PythonRewardError, match = "memory across their processes"):
+        worker.score(["hog"], ["p"], ["c"], {})
+    assert time.monotonic() - started < 15
+
+
+def test_tree_rss_counts_the_worker_and_its_children():
+    import subprocess
+
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        psutil = pytest.importorskip("psutil")
+        own = psutil.Process(os.getpid()).memory_info().rss
+        assert python_rewards._tree_rss(os.getpid()) > own
+    finally:
+        child.kill()

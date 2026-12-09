@@ -280,6 +280,21 @@ def _disk_bytes(st: os.stat_result) -> int:
     return max(st.st_size, getattr(st, "st_blocks", 0) * 512)
 
 
+def _tree_rss(pid: int) -> int:
+    # RLIMIT_AS is per process: a reward's children each get the whole cap, so the host sums them.
+    total = 0
+    try:
+        import psutil
+    except ImportError:
+        return 0
+    for p in _worker_pids(pid):
+        try:
+            total += psutil.Process(p).memory_info().rss
+        except Exception:  # noqa: BLE001 - a process that just exited
+            continue
+    return total
+
+
 def _worker_pids(pid: int) -> list[int]:
     pids = [pid]
     try:
@@ -494,22 +509,30 @@ class RewardWorker:
         return self
 
     def _check_quota(self) -> bool:
-        """Stops the worker once its folder is over the quota; True if it is."""
+        """Stops the worker once its folder, or its process tree's memory, is over the quota;
+        True if it is."""
         workdir, proc = self._workdir, self._proc
-        if (
-            not self._over_quota
-            and workdir
-            and _workdir_over_quota(workdir, proc.pid if proc is not None else None)
-        ):
-            self._over_quota = True
-            logger.warning("Python rewards: the reward worker went over its disk quota.")
+        if self._over_quota or not workdir:
+            return self._over_quota
+        pid = proc.pid if proc is not None else None
+        if _workdir_over_quota(workdir, pid):
+            self._over_quota = "disk"
+        elif pid is not None and _reward_as_bytes and _tree_rss(pid) > _reward_as_bytes:
+            self._over_quota = "memory"
+        if self._over_quota:
+            logger.warning("Python rewards: the reward worker went over its %s quota.", self._over_quota)
             if proc is not None:
                 job, self._job = self._job, None
                 _kill_tree(proc)
                 _kill_group(proc, job)
-        return self._over_quota
+        return bool(self._over_quota)
 
     def _quota_error(self) -> PythonRewardError:
+        if self._over_quota == "memory":
+            return PythonRewardError(
+                f"The Python rewards used more than {(_reward_as_bytes or 0) // (1024 * 1024)} MB "
+                "of memory across their processes, so the reward worker was stopped."
+            )
         return PythonRewardError(
             f"The Python rewards wrote more than {REWARD_WORKDIR_BYTES // (1024 * 1024)} MB "
             f"(or {REWARD_WORKDIR_ENTRIES} files) to disk, so the reward worker was stopped."
