@@ -1066,7 +1066,7 @@ def test_cached_gguf_skips_mmproj_and_honours_the_variant(monkeypatch, tmp_path)
 
 
 def test_float16_unsafe_models_pick_bf16_unless_the_variant_is_pinned(monkeypatch, tmp_path):
-    """EmbeddingGemma overflows float16 to NaN: its F16 GGUF must not win the shorter-name tiebreak."""
+    """Without the BF16 rule, the F16 GGUF would win the shorter-name tiebreak."""
     monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
     monkeypatch.setattr(config, "EMBED_GGUF_VARIANT", "F16")
     repo = "unsloth/embeddinggemma-2-GGUF"
@@ -1083,7 +1083,6 @@ def test_float16_unsafe_models_pick_bf16_unless_the_variant_is_pinned(monkeypatc
     assert LlamaServerBackend._pick_gguf(
         ["bge-F16.gguf", "bge-BF16.gguf"], repo_id = "o/bge-GGUF"
     ) == ("bge-F16.gguf")
-    # A cached F16 alone is not the BF16 the loader wants.
     _seed_cache(tmp_path / "hub", repo, ["embeddinggemma-2-F16.gguf"])
     _use_cache_root(monkeypatch, tmp_path / "hub")
     assert LlamaServerBackend._resolve_cached_gguf(repo) is None
