@@ -150,6 +150,7 @@ def rl_unscored_step(logs: dict) -> bool:
 
 
 _TRL_ROW_COLUMNS = ("tools", "chat_template_kwargs")
+_STUDIO_COLUMN_PREFIX = "_studio_"
 _RL_OUTPUT_COLUMNS = {
     "grpo": frozenset({"prompt", "answer"}),
     "dpo": frozenset({"prompt", "chosen", "rejected"}),
@@ -340,8 +341,15 @@ def format_rl_dataset(
     # arguments by name, so a column called one of them would collide.
     # TRL reads these as dataset schema keys and refuses them beside a prompt, and an image-named
     # column as images.
+    # Columns named like Unsloth Studio's own (_studio_prefill, ...) are never passed through:
+    # reward_call_inputs would read a dataset's copy as what Unsloth Studio generated.
     wanted = (
-        [c for c in columns if c not in _RL_ROW_KEYS + _TRL_SCHEMA_KEYS + _TRL_IMAGE_KEYS]
+        [
+            c
+            for c in columns
+            if c not in _RL_ROW_KEYS + _TRL_SCHEMA_KEYS + _TRL_IMAGE_KEYS
+            and not c.startswith(_STUDIO_COLUMN_PREFIX)
+        ]
         if "*" in keep_columns
         else keep_columns
     )
@@ -590,7 +598,8 @@ def reasoning_format_refusal(dataset) -> Optional[str]:
         has_tools = True
     else:
         has_tools = any(
-            isinstance(m, dict) and (m.get("role") == "tool" or m.get("tool_calls"))
+            isinstance(m, dict)
+            and (m.get("role") in ("tool", "function") or m.get("tool_calls") or m.get("function_call"))
             for p in (dataset["prompt"] if "prompt" in columns else [])
             if isinstance(p, list)
             for m in p

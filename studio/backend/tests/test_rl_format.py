@@ -207,6 +207,11 @@ def test_the_reasoning_format_refuses_rows_with_tools():
     )
     turns = [user, {"role": "tool", "content": "4"}]
     assert "tool" in reasoning_format_refusal(Dataset.from_list([{"prompt": turns}]))
+    legacy = [
+        user,
+        {"role": "assistant", "content": "", "function_call": {"name": "add", "arguments": "{}"}},
+    ]
+    assert "tool" in reasoning_format_refusal(Dataset.from_list([{"prompt": legacy}]))
 
 
 def test_resume_payload_keeps_the_reasoning_format_and_warmup():
@@ -343,6 +348,9 @@ def test_the_python_reward_worker_starts_before_the_warmup_and_is_handed_on():
     build = src.index("self.trainer = build_rl_trainer(")
     assert start < run < build
     assert "reward_worker = reward_worker," in src[build:]
+    # A failed warm-up or trainer build closes the worker; only a built trainer owns it.
+    failed = src.index("except BaseException:", build)
+    assert "reward_worker.close()" in src[failed : failed + 300]
 
 
 def test_start_reward_worker_skips_rule_only_runs_and_uses_the_one_handed_in():
