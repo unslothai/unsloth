@@ -3835,6 +3835,15 @@ def _cached_strata_for_load(
     for snap in _iter_hf_cache_snapshots(repo_id):
         found = _find_local_gguf_by_variant(str(snap), variant)
         if not found or not _is_main_strata_filename(found):
+            # In a mixed snapshot with a colliding GGUF, match directly against .strata files.
+            strata_rels = [
+                f.relative_to(snap).as_posix()
+                for f in _iter_strata_files(snap, recursive = True)
+                if _is_main_strata_filename(f.name)
+            ]
+            matched_rels = _strata_files_for_variant(strata_rels, variant)
+            found = str(snap / matched_rels[0]) if matched_rels else None
+        if not found or not _is_main_strata_filename(found):
             continue
         found_path = Path(found)
         if remote_plan is not None and remote_plan.expected_files:
@@ -4045,7 +4054,8 @@ def _refused_repo_cached_gguf(
             return strata_file, gguf_variant
         return None
     # Auto: preferred variant first, falling through incomplete ones, across every snapshot.
-    remaining = sorted(_hf_cache_main_gguf_files(repo_id, every_snapshot = True))
+    cached_gguf_rel_files = sorted(_hf_cache_main_gguf_files(repo_id, every_snapshot = True))
+    remaining = list(cached_gguf_rel_files)
     while remaining:
         from hub.utils.gguf import default_gguf_scope
 
@@ -4072,7 +4082,12 @@ def _refused_repo_cached_gguf(
     remaining_strata = sorted(_hf_cache_main_strata_files(repo_id))
     from hub.utils.gguf import strata_variant_keys
 
-    strata_key_map = strata_variant_keys(remaining_strata)
+    cached_gguf_keys = {
+        _qualified_variant_name(f, _extract_quant_label(f))
+        for f in cached_gguf_rel_files
+        if _extract_quant_label(f)
+    }
+    strata_key_map = strata_variant_keys(remaining_strata, existing_keys = cached_gguf_keys)
     while remaining_strata:
         best_strata = _pick_best_strata(remaining_strata)
         if not best_strata:

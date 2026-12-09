@@ -261,7 +261,7 @@ def _repo_gguf_size_bytes(repo_info) -> int:
         for f in cached_repo_files(revision):
             # Snapshot-relative: only the directory marks an MTP/ drafter as a companion.
             name = _cached_repo_file_name(f)
-            if _is_main_gguf_filename(name):
+            if _is_main_gguf_filename(name) or _is_main_strata_filename(name):
                 unique_blobs[_blob_key(f, f"{rev_id}:{name}")] = f.size_on_disk or 0
     return sum(unique_blobs.values())
 

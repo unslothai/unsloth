@@ -816,3 +816,60 @@ def test_nested_local_qwen4_strata_pack_finds_repo_root_ple(tmp_path):
     assert model_config._find_local_gguf_by_variant(
         str(tmp_path), "Balanced/Qwen4-35B-A3B-Balanced"
     ) == str(pack)
+
+
+def test_cache_inventory_admits_strata_only_hf_snapshot(tmp_path):
+    from hub.services.models import cache_inventory
+
+    snap = tmp_path / "models--strata-engine--Qwen4-35B-A3B-Strata" / "snapshots" / "rev1"
+    snap.mkdir(parents = True)
+    balanced = snap / "Qwen4-35B-A3B-Balanced.strata"
+    balanced.write_bytes(b"STRATA" * 16)
+    ple = snap / "Qwen4-35B-A3B-PLE-Q4.gguf"
+    ple.write_bytes(b"GGUF" * 8)
+
+    fake_files = [
+        SimpleNamespace(
+            file_name = "Qwen4-35B-A3B-Balanced.strata",
+            file_path = balanced,
+            blob_path = balanced,
+            size_on_disk = balanced.stat().st_size,
+        ),
+        SimpleNamespace(
+            file_name = "Qwen4-35B-A3B-PLE-Q4.gguf",
+            file_path = ple,
+            blob_path = ple,
+            size_on_disk = ple.stat().st_size,
+        ),
+    ]
+    fake_rev = SimpleNamespace(commit_hash = "rev1", snapshot_path = snap, files = fake_files)
+    fake_repo = SimpleNamespace(
+        repo_id = "strata-engine/Qwen4-35B-A3B-Strata",
+        repo_path = snap.parents[1],
+        revisions = [fake_rev],
+    )
+    assert cache_inventory._repo_gguf_size_bytes(fake_repo) == balanced.stat().st_size
+    assert cache_inventory._repo_has_gguf_files(fake_repo) is True
+
+
+def test_refused_mixed_repo_reserves_gguf_selector_and_reuses_complete_strata_pack(monkeypatch, tmp_path):
+    snap = tmp_path / "models--org--Mixed-SameQuant" / "snapshots" / "rev1"
+    snap.mkdir(parents = True)
+    gguf_file = snap / "Model-Q4_K_M.gguf"
+    gguf_file.write_bytes(b"G" * 16)
+    strata_file = snap / "Model-Q4_K_M.strata"
+    strata_file.write_bytes(b"S" * 32)
+
+    from core.inference import llama_cpp
+
+    monkeypatch.setattr(model_config, "cache_reads_authorized", lambda *a, **k: True)
+    monkeypatch.setattr(model_config, "_iter_hf_cache_snapshots", lambda repo_id: [snap])
+    monkeypatch.setattr(model_config, "hf_env_offline", lambda: True)
+    monkeypatch.setattr(model_config, "_hf_cache_main_gguf_files", lambda *a, **k: ["Model-Q4_K_M.gguf"])
+    # Simulate incomplete/unusable GGUF so auto-selection falls through to Strata
+    monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda *a, **k: None)
+
+    res = model_config._refused_repo_cached_gguf(
+        "org/Mixed-SameQuant", None, None, owner_session = True
+    )
+    assert res == (str(strata_file), "Model-Q4_K_M.strata")
