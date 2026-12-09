@@ -6934,9 +6934,7 @@ _GGUF_LORA_STACKED_EXPERT_NAMES = {
         "block_sparse_moe.experts.w2",
     ),
 }
-# Gemma 4 keeps its experts fused as (E, 2 * ffn, hidden) / (E, hidden, ffn) stacks, which its converter maps straight to
-# ffn_gate_up_exps / ffn_down_exps, so their (E, r, in) / (E, out, r) pairs keep the parameter's own name. llama.cpp
-# applies ffn_down_exps.scale (router.per_expert_scale) to the base experts only, so the down pair absorbs it.
+# llama.cpp applies ffn_down_exps.scale (router.per_expert_scale) to the base experts only, so the down pair absorbs it.
 _GGUF_LORA_FUSED_EXPERT_STACKS = {
     "gemma4": "router.per_expert_scale",
     "gemma4_text": "router.per_expert_scale",

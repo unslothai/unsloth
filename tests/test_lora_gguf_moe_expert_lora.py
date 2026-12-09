@@ -566,7 +566,6 @@ def _gemma4_peft(tmp_path, stacks):
     with torch.no_grad():
         for name, p in base.named_parameters():
             if name.endswith("router.per_expert_scale"):
-                # Released checkpoints are far from 1, and llama.cpp scales only the base experts by it.
                 p.uniform_(0.5, 2.0)
     model = get_peft_model(
         base,
@@ -597,7 +596,6 @@ _GEMMA4_KEY = re.compile(
     ids = ["both", "gate_up", "down"],
 )
 def test_gemma4_expert_lora_is_written_as_fused_ggml_stacks(tmp_path, stacks):
-    # gemma-4-26B-A4B: the converter used to stop at `Can not map tensor 'model.layers.0.experts.base_layer.weight'`.
     model, adapter = _gemma4_peft(tmp_path, stacks)
     tensors, config = _rewrite(model, adapter, tmp_path)
     alpha = float(config["lora_alpha"])
@@ -622,7 +620,6 @@ def test_gemma4_expert_lora_is_written_as_fused_ggml_stacks(tmp_path, stacks):
             pairs[(layer, parameter)]["lora_A"], pairs[(layer, parameter)]["lora_B"], alpha
         )
         if parameter == "down_proj":
-            # HF scales a whole expert's output by per_expert_scale; llama.cpp's ffn_down_exps.scale reaches only W.
             scale = model.get_parameter(
                 f"base_model.model.model.layers.{layer}.router.per_expert_scale"
             )
