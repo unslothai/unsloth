@@ -1,27 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Discrete ROCm (RDNA) cards: measured activations and AUTO int8 when the bf16 denoiser would stream.
+"""Discrete ROCm (RDNA) cards: measured activation tables, AUTO int8 and the native int8 seed, per measured family.
 
-On a discrete ROCm card the planner priced activations with the flat 8 GiB estimate (the measured tables were NVIDIA
-only) and AUTO always kept the bf16 denoiser (the torchao ladder is NVIDIA only). On a 16 GB card that streamed the
-FLUX.3 Klein DiT (11.1 GB bf16) through group offload: an RX 9060 XT (gfx1200) on a 15 GB host ran 365 s/step, the
-unpinned bf16 blocks re-read from disk every step, while the card held 4.3 GB. NVIDIA 16 GB cards take int8 there and
-keep the DiT resident. The fix mirrors that for the families measured on an RDNA card:
-
-* ``rocm_calibrated_activation_ok``: the family's measured activation table also prices a discrete ROCm card when a
-  sub-quadratic SDPA kernel was seen to run (the caller still checks that), as on NVIDIA.
-* ``rocm_discrete_auto_int8_reason``: AUTO takes the native int8 build (``native_quant_scheme``, the same build an
-  explicit int8 request makes on ROCm) only when the bf16 plan streams the denoiser and the int8 plan keeps it resident.
-  A plan that already holds the bf16 denoiser, an APU (unified memory), an explicit offload mode and every other family
-  are unchanged.
-
-* ``rocm_native_int8_seed_mib``: a native int8 denoiser (int8 weights, no torchao) has no static activation seed, so
-  a first load with no learned peak streamed the encoders on every request: Qwen-Image-2.1-Turbo on a 32 GB R9700
-  (gfx1201) streamed its 9 GB int8 encoder per request (about 100 s per image) until a render recorded a peak, then
-  ran 5.3 s per image. The peak that render recorded seeds the first load on a discrete ROCm card.
-
-Kill switch ``UNSLOTH_ROCM_DISCRETE_AUTO_INT8=0`` turns all three off. Torch-free at import."""
+Torch-free at import; ``UNSLOTH_ROCM_DISCRETE_AUTO_INT8=0`` turns all of it off."""
 
 from __future__ import annotations
 
@@ -30,13 +12,9 @@ from typing import Any, Optional
 
 ROCM_DISCRETE_AUTO_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_AUTO_INT8"
 
-# Families measured on a discrete RDNA card (RX 9060 XT, gfx1200, 16 GB): int8 resident against bf16 streamed, with
-# the measured activation table holding there. Widen per measurement.
+# Measured on a discrete RDNA card (RX 9060 XT); widen only per measurement.
 ROCM_DISCRETE_MEASURED_FAMILIES = frozenset({"flux.3-klein", "flux.3-klein-base"})
-# Families whose measured activation table prices a discrete RDNA card: the Klein pair above, and Qwen-Image-2.1, whose
-# learned 1024^2 whole-render peak on an R9700 (gfx1201), 8136 MiB, sits inside the table's untiled-decode column with
-# its margin (9177 MiB). On a 16 GB RX 9060 XT the flat estimate kept even the int8 W8A8 DiT streamed, so the resident-only
-# RDNA AUTO int8 fell back to streaming the 13.7 GB bf16 DiT.
+# The measured pair, plus qwen-image-2.1: its 1024^2 peak (8136 MiB, R9700) fits the table's untiled-decode column.
 ROCM_CALIBRATED_FAMILIES = ROCM_DISCRETE_MEASURED_FAMILIES | frozenset({"qwen-image-2.1"})
 
 
@@ -58,7 +36,7 @@ def _rocm_target(target: Any) -> bool:
 
 
 def _card_discrete(target: Any) -> bool:
-    """True only for a card positively classified discrete (not an APU); unreadable is False. Never raises."""
+    """True only for a card positively classified discrete (not an APU); unreadable is False."""
     try:
         from .diffusion_layer_split_plan import _rocm_card_unified
 
@@ -72,7 +50,7 @@ def _card_discrete(target: Any) -> bool:
 
 
 def rocm_calibrated_activation_ok(family: Any, target: Any) -> bool:
-    """Whether ``family``'s measured activation table may price this discrete ROCm card (SDPA still to be checked)."""
+    """Whether the measured activation table may price this discrete ROCm card (the caller checks SDPA)."""
     if not rocm_discrete_enabled() or not _rocm_target(target):
         return False
     if _family_name(family) not in ROCM_CALIBRATED_FAMILIES:
@@ -92,8 +70,6 @@ def _plan_discrete(plan: Any) -> bool:
 def rocm_discrete_auto_int8_reason(
     target: Any, family: Any, *, bf16_plan: Any, int8_plan: Any
 ) -> Optional[str]:
-    """Why AUTO builds the native int8 denoiser on this discrete ROCm card, else None (bf16 as before): the family is
-    measured, the bf16 plan streams the denoiser and the int8 plan keeps it resident. Never raises."""
     try:
         if not rocm_discrete_enabled() or not _rocm_target(target):
             return None
@@ -121,15 +97,12 @@ def rocm_discrete_auto_int8_reason(
         return None
 
 
-# Whole-render peak (MiB above the resident weights, before the measured-peak margin) a native int8 W8A8 denoiser
-# recorded on a discrete RDNA card, one 1024x1024 image at the default speed tier: Qwen-Image-2.1-Turbo, R9700
-# (gfx1201, ROCm 7.13), int8 text encoder, sliced VAE, 8136 MiB (the learned peak process 2 placed from).
+# Raw whole-render peak (MiB above resident weights, margin not yet applied): Qwen-Image-2.1-Turbo, 1024^2, R9700.
 _ROCM_NATIVE_INT8_PEAK_MIB: dict[str, int] = {"qwen-image-2.1": 8136}
 _ROCM_NATIVE_INT8_SPEED_MODES = frozenset({"default"})
 
 
 def rocm_native_int8_seed_ok(family: Any, target: Any) -> bool:
-    """Whether a load of ``family`` on ``target`` may seed its native int8 placement (``rocm_native_int8_seed_mib``)."""
     if not rocm_discrete_enabled() or not _rocm_target(target):
         return False
     if _family_name(family) not in _ROCM_NATIVE_INT8_PEAK_MIB:
@@ -138,7 +111,6 @@ def rocm_native_int8_seed_ok(family: Any, target: Any) -> bool:
 
 
 def rocm_native_int8_seed_mib(family: Any, speed_mode: Optional[str]) -> Optional[int]:
-    """The measured whole-render seed for a native int8 denoiser at ``speed_mode``, or None (unmeasured)."""
     if not rocm_discrete_enabled():
         return None
     if str(speed_mode or "").strip().lower() not in _ROCM_NATIVE_INT8_SPEED_MODES:

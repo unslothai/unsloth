@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""FLUX.3 Klein on a 16 GB discrete RDNA card (RX 9060 XT, gfx1200): the bf16 DiT streamed at 365 s/step while the
-card held 4.3 GB. The planner inputs below are the ones that load logged."""
+"""FLUX.3 Klein on a 16 GB discrete RDNA card (RX 9060 XT, gfx1200), with the planner inputs that load logged."""
 
 from __future__ import annotations
 
@@ -23,7 +22,6 @@ from core.inference.diffusion_memory import (
     plan_keeps_transformer_resident,
 )
 
-# diffusion.loaded estimates of the 9060 XT load (bf16 DiT, int8 text encoder priced dense, 1024^2 flat headroom).
 COMPANIONS = 8_678
 TEXT_ENCODER = 8_487
 BF16_MODEL = 19_264
@@ -105,7 +103,6 @@ def test_the_measured_table_alone_still_streams_bf16_but_keeps_int8_resident(roc
     assert not plan_keeps_transformer_resident(_plan(BF16_MODEL, act))
     int8 = _plan(_int8_model(), act)
     assert plan_keeps_transformer_resident(int8)
-    # the flat 8 GiB estimate streams even the int8 DiT
     assert not plan_keeps_transformer_resident(_plan(_int8_model()))
 
 
@@ -121,9 +118,9 @@ def test_an_apu_unreadable_card_other_families_and_the_kill_switch_keep_the_flat
     monkeypatch.setenv(KILL_SWITCH, "0")
     assert d._calibrated_activation(klein, _rocm_target()) is None
     monkeypatch.delenv(KILL_SWITCH)
-    # NVIDIA stays as it was; an unconfirmed SDPA kernel still keeps the flat estimate on ROCm
     nvidia = types.SimpleNamespace(backend = "cuda", vendor = "nvidia")
     assert d._calibrated_activation(klein, nvidia) is not None
+    # An unconfirmed SDPA kernel keeps the flat estimate on ROCm.
     monkeypatch.setattr(d, "sdpa_subquadratic_confirmed", lambda target, *a, **k: False)
     assert d._calibrated_activation(klein, _rocm_target()) is None
 
@@ -194,7 +191,6 @@ def test_auto_takes_int8_when_it_turns_the_streamed_bf16_dit_resident(rocm, monk
 def test_auto_keeps_bf16_everywhere_else(rocm, monkeypatch):
     backend, seen = _backend(monkeypatch)
     streamed = _plan(BF16_MODEL)
-    # a plan already holding the bf16 DiT (a 32 GB card)
     big = plan_diffusion_memory(
         target = _rocm_target(),
         device_memory = _card(free = 32_000, total = 32_624),
@@ -205,23 +201,19 @@ def test_auto_keeps_bf16_everywhere_else(rocm, monkeypatch):
     )
     assert plan_keeps_transformer_resident(big)
     assert _ask(backend, big) is None
-    # GGUF picks, unmeasured families, NVIDIA targets
     assert _ask(backend, streamed, kind = "gguf") is None
     assert _ask(backend, streamed, family = "qwen-image-2.1") is None
     nvidia = types.SimpleNamespace(
         **{**vars(_rocm_target()), "backend": "cuda", "vendor": "nvidia"}
     )
     assert _ask(backend, streamed, target = nvidia) is None
-    assert not seen  # none of those paid for a re-plan
-    # an APU
+    assert not seen
     monkeypatch.setattr(lsp, "_rocm_card_unified", lambda ordinal: True)
     assert _ask(backend, streamed) is None
     monkeypatch.setattr(lsp, "_rocm_card_unified", lambda ordinal: False)
-    # the kill switch
     monkeypatch.setenv(KILL_SWITCH, "0")
     assert _ask(backend, streamed) is None
     monkeypatch.delenv(KILL_SWITCH)
-    # a card too small for even the int8 DiT keeps bf16
     tiny = DeviceMemory("rocm", "cuda", "discrete_vram", 8_000, 8_176)
     monkeypatch.setattr(
         backend,
@@ -247,9 +239,7 @@ def test_the_native_int8_gate_still_applies(rocm, monkeypatch):
     assert _ask(backend, _plan(BF16_MODEL)) is None
 
 
-# Qwen-Image-2.1-Turbo on the same 16 GB card: AUTO picks int8 W8A8 on RDNA resident-only, and the int8 replan priced with
-# the flat estimate still streamed, so the load fell back to streaming the 13.7 GB bf16 DiT. Sizes from the R9700 load
-# (int8 W8A8 DiT 7448 MiB steady, companions 10680 MiB, encoder 9345 MiB, flat 1024^2 headroom 6963 MiB).
+# Sizes from the R9700 Qwen-Image-2.1-Turbo load; the flat estimate still streamed this int8 DiT on 16 GB.
 QWEN_INT8 = dict(
     model_dense_mib = 7_448 + 10_680, companion_dense_mib = 10_680, text_encoder_dense_mib = 9_345
 )
@@ -282,7 +272,7 @@ def test_qwen_int8_on_16gb_rdna_stays_resident_with_the_measured_table(rocm):
     plan = _qwen_plan(act)
     assert plan_keeps_transformer_resident(plan)
     assert plan.stream_text_encoders and plan.vae_tiling
-    # the max tier's 2048^2 denoise does not fit beside the int8 DiT on 16 GB: it keeps streaming, as before
+    # The max tier's 2048^2 denoise does not fit beside the int8 DiT on 16 GB, so it still streams.
     assert not plan_keeps_transformer_resident(
         _qwen_plan(dm.calibrated_image_activation("qwen-image-2.1", max_speed = True))
     )

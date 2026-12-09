@@ -2795,8 +2795,7 @@ def _pipe_denoisers_hold_packed(pipe: Any) -> bool:
 
 
 def _pipe_denoisers_hold_native_int8(pipe: Any) -> bool:
-    """Whether a denoiser holds Studio's torchao-free native int8 Linears (int8 ``weight_q`` buffers, not parameters,
-    so ``_pipe_denoisers_hold_packed`` does not see them). Never raises."""
+    """Whether a denoiser holds native int8 ``weight_q`` buffers (not parameters, so the packed check misses them)."""
     try:
         import torch
         for name in ("transformer", "transformer_2", "unconditional_transformer"):
@@ -4164,7 +4163,6 @@ def measured_image_runtime_mib(
             family, speed_mode, int(dense_transformer_mib), max(2, int(compute_bytes or 2))
         )
     elif rocm_native_int8 and dense_transformer_mib is not None and phase is None:
-        # whole render only, on the discrete ROCm card it was measured on (diffusion_rocm_discrete)
         from .diffusion_rocm_discrete import rocm_native_int8_seed_mib
         seed = rocm_native_int8_seed_mib(family, speed_mode)
     elif static_seed and str(speed_mode or "") in _MEASURED_PEAK_SPEED_MODES:
@@ -5649,7 +5647,6 @@ def _refine_plan_from_loaded_weights(
         )
         if small_host_dense:
             static_seed = False
-        # a native int8 denoiser on a discrete ROCm card: the whole-render peak measured there seeds the first load
         rocm_native_int8 = bool(
             dense_mib is not None
             and not fp8_stored
@@ -7520,7 +7517,6 @@ EDIT_LOAD_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_EDIT_LOAD_PLACEMENT"
 MEASURED_RESERVE_REFERENCE_INDEX = 14
 # Whether the small-host dense seed (``_MEASURED_SMALL_HOST_DENSE_PEAK_MIB``) sized the load.
 MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX = 15
-# Whether the discrete ROCm native int8 seed (``diffusion_rocm_discrete.rocm_native_int8_seed_mib``) sized the load.
 MEASURED_RESERVE_ROCM_NATIVE_INT8_INDEX = 16
 
 

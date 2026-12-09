@@ -3832,7 +3832,6 @@ def _calibrated_activation(
     ``unpriced_references_ok``: skip the reference rule; the caller sizes references via measured_request_extra_mib.
     ``fp32_scaled``: a float32 ``fp32_calibrated`` load reads the table scaled 2x; False keeps it unmeasured (post-load seeds)."""
     if getattr(target, "backend", None) != "cuda" or getattr(target, "vendor", None) != "nvidia":
-        # A discrete ROCm card takes the table only for families measured there (diffusion_rocm_discrete).
         from .diffusion_rocm_discrete import rocm_calibrated_activation_ok
         if not rocm_calibrated_activation_ok(fam, target):
             return None
@@ -11371,8 +11370,6 @@ class DiffusionBackend:
                         turing_auto_int8,
                     )
                     transformer_quant = transformer_quant_pinned = TQ_INT8
-                # Discrete ROCm AUTO int8: the same build as an int8 request, only when it turns a streamed bf16
-                # denoiser into a resident one (diffusion_rocm_discrete).
                 rocm_discrete_auto_int8 = (
                     self._rocm_discrete_auto_int8(
                         plan,
@@ -14291,7 +14288,6 @@ class DiffusionBackend:
                         )
                         # the dense default / max tier seeds hold on the measured target only
                         pipe._unsloth_dense_tier_seeds = _measured_target(target)
-                        # a native int8 denoiser on a discrete ROCm card seeds its placement where measured there
                         from .diffusion_rocm_discrete import rocm_native_int8_seed_ok
 
                         pipe._unsloth_rocm_native_int8_seed = rocm_native_int8_seed_ok(fam, target)
@@ -16035,8 +16031,7 @@ class DiffusionBackend:
         base_local_dir: Optional[str] = None,
         text_encoder_quant: Optional[str] = None,
     ) -> Optional[str]:
-        """``rocm_discrete_auto_int8_reason`` for this load: the int8 plan is priced as the int8 request's replan
-        prices it (steady int8 transformer, the companions the load opens). None off ROCm before any re-plan."""
+        """Reason AUTO picks native int8 for this load (int8 plan priced as an int8 request's replan), else None."""
         try:
             from .diffusion_rocm_discrete import (
                 ROCM_DISCRETE_MEASURED_FAMILIES,
