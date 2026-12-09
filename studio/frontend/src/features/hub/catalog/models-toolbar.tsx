@@ -286,7 +286,7 @@ export const ModelsToolbar = memo(function ModelsToolbar({
   const sortOptions = useMemo<HubOption<HfSortKey>[]>(
     () =>
       SORT_OPTIONS.filter(
-        // Latest ranks models; datasets have no such ranking.
+        // Datasets have no Latest ranking.
         (option) => !(option.value === "fresh" && isDataset),
       ).map((option) => ({
         value: option.value,

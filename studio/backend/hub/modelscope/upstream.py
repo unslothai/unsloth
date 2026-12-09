@@ -714,8 +714,7 @@ def branch_url(kind: str, repo: str, revision: str, path: str) -> str:
     return file_url(kind, repo, ref, path)
 
 
-# No creation or trending sort upstream: createdAt re-sorts a last_modified window (router.search),
-# and trending takes ModelScope's own default ranking.
+# createdAt: router.search re-sorts a last_modified window.
 SORTS = {
     "downloads": "downloads",
     "likes": "likes",

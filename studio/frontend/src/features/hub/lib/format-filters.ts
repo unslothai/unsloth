@@ -228,8 +228,7 @@ export function matchesRecommendedDiffusion(
 // Unsloth's own non-GGUF uploads only; other publishers' are already ranked by trending.
 export const MIN_UNSLOTH_CHECKPOINT_LIKES = 10;
 
-// The same repo has 14-93x fewer likes on ModelScope (Qwen3.8-27B-GGUF 447 vs 6190, Ornith-1.5 6 vs 120),
-// so Recommended's like thresholds weigh them up to admit what they admit on Hugging Face.
+// The same repo has 14-93x fewer likes on ModelScope than on Hugging Face.
 const MODELSCOPE_LIKES_WEIGHT = 8;
 
 export function recommendedLikes(likes: number | undefined): number {

@@ -105,9 +105,8 @@ def build_router(*, browser: bool) -> APIRouter:
         except ValueError:
             page = 1
         text, author = query.get("search") or "", query.get("author") or ""
-        # ModelScope cannot sort by creation, but a repo created after the window's oldest edit is
-        # inside the window, so a browse's first page re-sorted by created_at is the newest-first
-        # head. A typed search keeps last_modified: one upstream call per keystroke pause.
+        # No creation sort upstream: re-sorting the newest edits is exact (a newer repo was
+        # edited inside the window). Searches keep last_modified: one call per keystroke pause.
         newest = query.get("sort") == "createdAt" and page == 1 and not text
 
         def keep(items: list) -> list:

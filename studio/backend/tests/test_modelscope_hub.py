@@ -114,7 +114,6 @@ def test_search_answers_in_hub_shape_with_absolute_paging(hub):
 
 
 def test_newest_first_re_sorts_a_last_modified_window_by_creation(hub, monkeypatch):
-    # A re-upload of an old repo leads last_modified; created_at puts the new repo first.
     pages = {
         1: [
             {
@@ -163,7 +162,6 @@ def test_newest_first_re_sorts_a_last_modified_window_by_creation(hub, monkeypat
         e["id"] for e in hub.get("/api/models", params = {"sort": "createdAt", "p": "3"}).json()
     ] == ["unsloth/Tail-GGUF"]
     assert calls == [("", "last_modified", 3)]
-    # A typed search is one last_modified page, in ModelScope's order.
     calls.clear()
     typed = hub.get("/api/models", params = {"search": "gguf", "sort": "createdAt"}).json()
     assert [e["id"] for e in typed] == ["unsloth/Old-GGUF", "unsloth/Mid-GGUF"]
