@@ -422,6 +422,60 @@ def _t(x):
     return None if x is None else x.t()
 
 
+# gfx12 bf16 GEMMs can read past operands when the inner dim is not a multiple of 64 (#22051); see _tokens_addmm_.
+_KTAIL = 64
+_KTAIL_MODE = os.environ.get("UNSLOTH_ROCM_GEMM_KTAIL_PAD", "auto").strip().lower()
+_KTAIL_FORCE = _KTAIL_MODE in ("1", "true", "yes", "on")
+_KTAIL_OFF = _KTAIL_MODE in ("0", "false", "no", "off")
+
+
+def _ktail_device_indices():
+    """Visible ROCm gfx12 device indices, read once at import: a lazy fill in the traced backward is a graph break."""
+    if _KTAIL_OFF or torch.version.hip is None:
+        return frozenset()
+    try:
+        count = torch.cuda.device_count()
+    except Exception:
+        return frozenset()
+    indices = set()
+    for index in range(count):
+        try:
+            arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", ""))
+        except Exception:
+            continue
+        if arch.startswith("gfx12"):
+            indices.add(index)
+    return frozenset(indices)
+
+
+_KTAIL_DEVICES = _ktail_device_indices()
+
+
+def _ktail_pad(x):
+    if _KTAIL_OFF:
+        return False
+    if _KTAIL_FORCE:
+        return True
+    return bool(_KTAIL_DEVICES) and x.is_cuda and x.device.index in _KTAIL_DEVICES
+
+
+def _tokens_addmm_(out, a, b, alpha):
+    # Device first: off-ROCm, a traced backward must not guard on the token count.
+    if not _ktail_pad(a) or a.shape[1] % _KTAIL == 0:
+        return out.addmm_(a, b, alpha = alpha, beta = 0)
+    K = a.shape[1]
+    K0 = K - K % _KTAIL
+    tail_a = a.new_zeros((a.shape[0], _KTAIL))
+    tail_a[:, : K - K0] = a[:, K0:]
+    tail_b = b.new_zeros((_KTAIL, b.shape[1]))
+    tail_b[: K - K0] = b[K0:]
+    # Tail first: beta = 0 initializes out, which the main GEMM (if any) accumulates onto.
+    out.addmm_(tail_a, tail_b, alpha = alpha, beta = 0)
+    if K0:
+        out.addmm_(a[:, :K0], b[:K0], alpha = alpha, beta = 1)
+    return out
+
+
 def _lora_AB_grads(X, mask, p, y_dB, A, B, dY, S, need_A, need_B):
     # A, B transposed; Xd = X through the LoRA dropout mask. None for a frozen factor.
     if not (need_A or need_B):
@@ -430,10 +484,10 @@ def _lora_AB_grads(X, mask, p, y_dB, A, B, dY, S, need_A, need_B):
     Xd = X if mask is None else _dropout_replay(X, mask, p)
     if need_A:
         d_A = torch.empty_like(A)
-        d_A.addmm_(Xd.t(), y_dB, alpha = S, beta = 0)
+        _tokens_addmm_(d_A, Xd.t(), y_dB, S)
     if need_B:
         d_B = torch.empty_like(B)
-        d_B.addmm_(A.t() @ Xd.t(), dY, alpha = S, beta = 0)
+        _tokens_addmm_(d_B, A.t() @ Xd.t(), dY, S)
     return d_A, d_B
 
 
@@ -464,7 +518,7 @@ def _shared_lora_backward(
     if any(need_B):
         for i, (AX_, dY, B) in enumerate(zip((A_rows @ X.t()).split_with_sizes(rs, 0), dYs, Bs)):
             if need_B[i]:
-                d_Bs[i] = torch.empty_like(B).addmm_(AX_, dY, alpha = S, beta = 0)
+                d_Bs[i] = _tokens_addmm_(torch.empty_like(B), AX_, dY, S)
         # The last view keeps the whole A @ X.t() buffer alive otherwise.
         del AX_
     if _is_compiling() or torch.is_grad_enabled():
@@ -477,7 +531,7 @@ def _shared_lora_backward(
     d_As = [None] * len(As)
     if any(need_A):
         dA = dB.new_empty((A_rows.shape[0], X.shape[1]))
-        dA.addmm_(dB.t(), X, alpha = S, beta = 0)
+        _tokens_addmm_(dA, dB.t(), X, S)
         d_As = [dA_.t() if need else None for dA_, need in zip(dA.split_with_sizes(rs, 0), need_A)]
         del dA
     if dX_out is None and _is_compiling():
@@ -1229,10 +1283,10 @@ class LoRA_MLP(torch.autograd.Function):
         d_downA = d_downB = None
         if need_downA:
             d_downA = torch.empty_like(downA)
-            d_downA.addmm_(h.t(), dY @ downB.t(), alpha = downS, beta = 0)
+            _tokens_addmm_(d_downA, h.t(), dY @ downB.t(), downS)
         if need_downB:
             d_downB = torch.empty_like(downB)
-            d_downB.addmm_(downA.t() @ h.t(), dY, alpha = downS, beta = 0)
+            _tokens_addmm_(d_downB, downA.t() @ h.t(), dY, downS)
 
         if fused and gateS == upS and df.dtype == de.dtype == dY.dtype:
             (d_gateA, d_upA), (d_gateB, d_upB), dX = _shared_lora_backward(

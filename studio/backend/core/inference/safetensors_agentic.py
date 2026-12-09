@@ -1208,6 +1208,11 @@ def run_safetensors_tool_loop(
                     content_accum,
                     reasoning_prefilled = reasoning_prefilled,
                 )
+                visible_intent_text = _reprompt_intent_text(
+                    content_accum,
+                    reasoning_prefilled = reasoning_prefilled,
+                    visible_only = True,
+                )
                 already_acted = any(record.executed for record in tool_controller.history)
                 if (
                     auto_heal_tool_calls
@@ -1225,15 +1230,11 @@ def run_safetensors_tool_loop(
                     and not tool_controller.awaiting_user
                     and (browser_turns or not already_acted)
                     and not is_reprompt_repeat(intent_text, last_reprompt_text)
-                    and is_short_intent_without_action(intent_text)
+                    and is_short_intent_without_action(intent_text, shown = bool(visible_intent_text))
                     # Markup stripped first: a call fenced inside <tool_call> is not an answer.
                     and not _has_answer_artifact(
                         strip_tool_markup(
-                            _reprompt_intent_text(
-                                content_accum,
-                                reasoning_prefilled = reasoning_prefilled,
-                                visible_only = True,
-                            ),
+                            visible_intent_text,
                             final = True,
                             enabled_tool_names = _enabled_tool_names,
                         )

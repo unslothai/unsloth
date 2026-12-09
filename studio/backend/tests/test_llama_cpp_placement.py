@@ -654,6 +654,9 @@ def test_auto_classifies_placement_on_the_device_flags_the_child_gets(tmp_path):
     assert backend.spec_fallback_reason == "mtp_partial_offload"
 
 
+_DFLASH_CUDA_DEPTH = llama_cpp_module._DFLASH_DRAFT_N_MAX_RESIDENT["cuda"]
+
+
 def _hybrid_reserve_backend(tmp_path: Path, *, caps = None):
     """Hybrid Mamba on a 24 GB card, with only target rollback state affecting MTP cost."""
     gb = 1024**3
@@ -744,6 +747,9 @@ def _recorded_mtp_reserve_and_callbacks(backend, gguf, **load_kwargs):
 def test_a_cpu_pinned_drafter_still_pays_the_hybrid_target_rollback(tmp_path):
     # -ngld 0 offloads only the drafter; rollback snapshots and verify rows stay on the GPU.
     backend, gguf, sidecar = _hybrid_reserve_backend(tmp_path)
+    # DFlash prices its own default depth on discrete CUDA (test_dflash_draft_n_max.py).
+    backend._mtp_draft_gpu_backend = lambda binary = None: "cuda"
+    depth = _DFLASH_CUDA_DEPTH
 
     charged = _recorded_mtp_reserve_std(
         backend,
@@ -753,14 +759,16 @@ def test_a_cpu_pinned_drafter_still_pays_the_hybrid_target_rollback(tmp_path):
         extra_args = ["--spec-draft-ngl", "0"],
     )
 
-    rollback = backend._mamba_recurrent_state_bytes(n_parallel = 4) * 2
+    rollback = backend._mamba_recurrent_state_bytes(n_parallel = 4) * depth
     assert rollback > 0
-    assert set(charged) == {rollback + backend._spec_verify_rows_bytes(4, 2)}
+    assert set(charged) == {rollback + backend._spec_verify_rows_bytes(4, depth)}
 
 
 def test_the_cpu_drafter_reserve_still_reprices_per_slot_candidate(tmp_path):
     # A callback without _np / _n_ubatch raises TypeError, silently swallowed into --fit on.
     backend, gguf, sidecar = _hybrid_reserve_backend(tmp_path)
+    backend._mtp_draft_gpu_backend = lambda binary = None: "cuda"
+    depth = _DFLASH_CUDA_DEPTH
 
     _charged, callbacks = _recorded_mtp_reserve_and_callbacks(
         backend,
@@ -776,8 +784,8 @@ def test_the_cpu_drafter_reserve_still_reprices_per_slot_candidate(tmp_path):
     assert fn is not None
     for slots in (1, 2, 4):
         assert fn(8192, _np = slots, _n_ubatch = 512) == (
-            backend._mamba_recurrent_state_bytes(n_parallel = slots) * 2
-            + backend._spec_verify_rows_bytes(slots, 2)
+            backend._mamba_recurrent_state_bytes(n_parallel = slots) * depth
+            + backend._spec_verify_rows_bytes(slots, depth)
         )
     assert fn(2048, _np = 4, _n_ubatch = 512) == fn(131072, _np = 4, _n_ubatch = 512)
 
@@ -8201,6 +8209,90 @@ def test_the_text_only_notice_keeps_who_chose_the_unmapped_mode(note, expected):
     assert backend._last_load_warning == expected
 
 
+# Issue 21809: six 16 GB cards and a 30 GiB load.
+_SIX_V100 = [(i, 15_900, 16_384) for i in range(6)]
+
+
+def test_select_gpus_takes_the_fewest_cards_unless_every_card_is_asked_for():
+    gpus = [(i, free) for i, free, _t in _SIX_V100]
+    kw = {
+        "total_by_idx": {i: t for i, _f, t in _SIX_V100},
+        "per_device_overhead_bytes": LlamaCppBackend._PIPELINE_PER_DEVICE_OVERHEAD_MIB * 1024**2,
+    }
+    assert LlamaCppBackend._select_gpus(30 * 1024**3, gpus, **kw) == ([0, 1, 2], False)
+    assert LlamaCppBackend._select_gpus(30 * 1024**3, gpus, min_gpus = 6, **kw) == (
+        [0, 1, 2, 3, 4, 5],
+        False,
+    )
+
+
+def _six_card_launch(
+    tmp_path,
+    monkeypatch,
+    *,
+    use_all,
+    auto_ctx = False,
+    **kw,
+):
+    if use_all is None:
+        monkeypatch.delenv("UNSLOTH_GGUF_USE_ALL_GPUS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_GGUF_USE_ALL_GPUS", use_all)
+    backend, gguf = _backend(tmp_path, vulkan = False, memory = _SIX_V100)
+    backend._get_gguf_size_bytes = lambda _path: 30 * 1024**3
+    if auto_ctx:
+        backend._can_estimate_kv = lambda: True
+        backend._estimate_kv_cache_bytes = lambda ctx, *a, **k: int(ctx) * 256 * 1024
+        backend._compute_buffer_ctx_bytes = lambda *a, **k: 0
+        backend._estimate_compute_buffer_bytes = lambda **k: 1
+
+        def read_metadata(_path):
+            backend._context_length = 262_144
+
+        backend._read_gguf_metadata = read_metadata
+    import core.inference.llama_cpp as llama_cpp
+
+    lines = []
+    real_info = llama_cpp.logger.info
+
+    def info(msg, *a, **k):
+        lines.append(msg % a if a and isinstance(msg, str) else str(msg))
+        return real_info(msg, *a, **k)
+
+    monkeypatch.setattr(llama_cpp.logger, "info", info)
+    result = _launch(backend, gguf, n_ctx = 0 if auto_ctx else 8192, **kw)
+    return backend, result, lines
+
+
+@pytest.mark.parametrize("auto_ctx", [False, True], ids = ["filesize", "auto_ctx"])
+def test_auto_keeps_the_fewest_cards_by_default_and_says_so(tmp_path, monkeypatch, auto_ctx):
+    _b, result, lines = _six_card_launch(tmp_path, monkeypatch, use_all = None, auto_ctx = auto_ctx)
+    pin = result["env"]["CUDA_VISIBLE_DEVICES"].split(",")
+    assert pin == ["0", "1", "2"] if not auto_ctx else 1 < len(pin) < 6
+    notes = [line for line in lines if "Auto placement chose" in line]
+    assert notes == [
+        f"Auto placement chose {len(pin)} of 6 GPU(s) (the fewest that hold the model and "
+        "context); set UNSLOTH_GGUF_USE_ALL_GPUS=1 or GPU Memory = Manual to use all."
+    ], lines
+
+
+@pytest.mark.parametrize("auto_ctx", [False, True], ids = ["filesize", "auto_ctx"])
+def test_use_all_gpus_env_spreads_auto_over_every_card(tmp_path, monkeypatch, auto_ctx):
+    _b0, base, _l = _six_card_launch(tmp_path, monkeypatch, use_all = "0", auto_ctx = auto_ctx)
+    backend, result, lines = _six_card_launch(tmp_path, monkeypatch, use_all = "1", auto_ctx = auto_ctx)
+    assert result["env"]["CUDA_VISIBLE_DEVICES"] == "0,1,2,3,4,5"
+    assert any("UNSLOTH_GGUF_USE_ALL_GPUS=1: Auto placement uses all 6" in l for l in lines)
+    assert not [line for line in lines if "Auto placement chose" in line]
+    assert backend.layer_preserves_tensor_intent is False
+    if auto_ctx:
+        assert _launched_ctx(result) > _launched_ctx(base)
+
+
+def test_use_all_gpus_env_stays_inside_the_picker_selection(tmp_path, monkeypatch):
+    _b, result, _l = _six_card_launch(tmp_path, monkeypatch, use_all = "1", gpu_ids = [1, 3, 4, 5])
+    assert sorted(result["env"]["CUDA_VISIBLE_DEVICES"].split(",")) == ["1", "3", "4", "5"]
+
+
 @pytest.mark.parametrize("cache_type_kv,keeps", [(None, True), ("f16", False)])
 def test_the_spill_share_is_priced_at_the_auto_kv_step_type(
     tmp_path, monkeypatch, cache_type_kv, keeps
@@ -8219,3 +8311,84 @@ def test_the_spill_share_is_priced_at_the_auto_kv_step_type(
 
     assert (cmd[cmd.index("--spec-type") + 1] == "draft-dspark") is keeps
     assert backend.spec_fallback_reason == (None if keeps else "drafter_moe_spill")
+
+
+def _flashnext_spill(tmp_path, card_mib):
+    backend, gguf, drafter = _spilled_moe_backend(
+        tmp_path, card_mib = card_mib, architecture = "qwen4exp", loop_count = None
+    )
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "supports_mtp": True,
+        "mtp_token": "draft-mtp",
+    }
+    return backend, gguf, drafter
+
+
+def _launch_flashnext(backend, gguf, drafter, **kwargs):
+    kwargs.setdefault("model_identifier", "unsloth/Qwen3.8-Flash-Next-GGUF")
+    return _launch_auto_8k(backend, gguf, mtp_draft_path = str(drafter), **kwargs)
+
+
+def test_auto_drops_the_mtp_drafter_of_a_deeply_spilled_flash_next(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--fit") + 1] == "on"
+    assert "--model-draft" not in cmd
+    assert "draft-mtp" not in cmd
+    assert backend.spec_fallback_reason == "drafter_moe_spill"
+
+
+def test_a_resident_share_over_the_floor_keeps_the_drafter(tmp_path, monkeypatch):
+    monkeypatch.setattr(llama_cpp_module, "_FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE", 0.05)
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_chosen_mtp_on_a_spilled_flash_next_is_kept(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 10 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter, speculative_type = "mtp")["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+def test_a_flash_next_that_fits_keeps_its_drafter(tmp_path):
+    backend, gguf, drafter = _flashnext_spill(tmp_path, 24 * 1024)
+
+    cmd = _launch_flashnext(backend, gguf, drafter)["cmd"]
+
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert backend.spec_fallback_reason is None
+
+
+@pytest.mark.parametrize(
+    "architecture, model_identifier",
+    [
+        ("qwen4exp", "unsloth/Qwen4-35B-A3B-GGUF"),
+        ("deepseek4", "unsloth/Qwen3.8-Flash-Next-GGUF"),
+    ],
+)
+def test_the_drop_is_limited_to_flash_next(tmp_path, architecture, model_identifier):
+    backend, gguf, drafter = _spilled_moe_backend(
+        tmp_path, card_mib = 10 * 1024, architecture = architecture, loop_count = None
+    )
+    caps = backend.probe_server_capabilities()
+    backend.probe_server_capabilities = lambda _binary = None: {
+        **caps,
+        "supports_mtp": True,
+        "mtp_token": "draft-mtp",
+    }
+
+    cmd = _launch_flashnext(backend, gguf, drafter, model_identifier = model_identifier)["cmd"]
+
+    assert backend.spec_fallback_reason != "drafter_moe_spill"
+    assert "--model-draft" in cmd

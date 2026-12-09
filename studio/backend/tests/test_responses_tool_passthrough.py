@@ -4265,3 +4265,41 @@ class TestResponsesInProcessStream:
         with pytest.raises(HTTPException) as err:
             self._run(monkeypatch, self._CHUNKS, entry = entry)
         assert err.value.status_code == 400
+
+
+def test_parallel_function_call_outputs_reach_the_model_in_call_order():
+    def request(*output_ids):
+        outputs = {"call_paris": "12 C and rainy", "call_london": "1 C and snowy"}
+        return ResponsesRequest(
+            input = [
+                {"role": "user", "content": "Weather in Paris and London?"},
+                {
+                    "type": "function_call",
+                    "call_id": "call_paris",
+                    "name": "get_weather",
+                    "arguments": '{"city": "Paris"}',
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_london",
+                    "name": "get_weather",
+                    "arguments": '{"city": "London"}',
+                },
+                *[
+                    {"type": "function_call_output", "call_id": call_id, "output": outputs[call_id]}
+                    for call_id in output_ids
+                ],
+            ],
+            tools = [{"type": "function", "name": "get_weather", "parameters": {"type": "object"}}],
+        )
+
+    for arrival in (("call_paris", "call_london"), ("call_london", "call_paris")):
+        payload = request(*arrival)
+        chat_req = _build_chat_request(payload, _normalise_responses_input(payload), stream = False)
+        body = _build_openai_passthrough_body(chat_req, backend_ctx = 4096)
+
+        assert [
+            (message["tool_call_id"], message["content"])
+            for message in body["messages"]
+            if message["role"] == "tool"
+        ] == [("call_paris", "12 C and rainy"), ("call_london", "1 C and snowy")]

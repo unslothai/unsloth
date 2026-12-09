@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+export type { RenderContextUsage } from "./components/context-usage-bar";
 export { validateChatSearch, type ChatSearch } from "./chat-search";
 export { listMcpServers, type McpServerConfig } from "./api/mcp-servers-api";
 export {
@@ -191,6 +192,7 @@ export {
   useCompactRequestStore,
 } from "./stores/compact-request-store";
 export { countContext } from "./api/context-breakdown";
+export { studioAnswerTokens } from "./api/generation-length";
 export {
   contextReportBranch,
   shownContextReport,
@@ -553,6 +555,7 @@ export {
   resolveOpen,
 } from "./utils/display-visibility";
 export { ArtifactCard } from "./artifacts/artifact-card";
+export { SandboxHtmlPreviews } from "./artifacts/sandbox-html-card";
 export { ReactPreview } from "./artifacts/react-preview/react-preview";
 export { ArtifactHtmlFrame } from "./artifacts/html-frame";
 export { ResearchMessage } from "./components/research-message";

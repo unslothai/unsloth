@@ -951,6 +951,20 @@ def arm_graphs_after_placement(
                     "block's upload instead)"
                 )
             return applied
+        from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
+
+        if planned_graphs_off(pipe):
+            # placed from the graph-free peak: graph pools would sit above the reserve the placement kept
+            cuda_graph.uninstall_all(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+            pipe._unsloth_cuda_graphs = ()
+            pipe._unsloth_cuda_graph_after_placement = False
+            pipe._unsloth_cuda_graph_reason = "placed from the graph-free peak"
+            applied["cuda_graph"] = False
+            if logger is not None:
+                logger.info(
+                    "diffusion.cuda_graph: off for this load (placed from the graph-free peak)"
+                )
+            return applied
         handles, reason = cuda_graph.arm_after_placement(pipe, logger = logger)
         pipe._unsloth_cuda_graph_after_placement = False
         pipe._unsloth_cuda_graph_reason = reason
@@ -1424,8 +1438,11 @@ def _compile_repeated_blocks(
     # A block whose attention runs inside sdpa_kernel would otherwise bypass AOTAutogradCache on every start.
     try:
         from . import diffusion_aot_cache
+
         diffusion_aot_cache.install(logger)
         diffusion_aot_cache.pin_autotune_key(logger)
+        # Local FX graph cache hits restore the same pickled paths, with or without a compile-cache bundle.
+        diffusion_aot_cache.relocate_pickled_autotune_paths(logger)
     except Exception as exc:  # noqa: BLE001 - optimisation only
         _warn(logger, "sdpa aot cache", exc)
     if unet is not None:
@@ -1524,6 +1541,10 @@ def _compile_repeated_blocks(
         )
         try:
             transformer.compile_repeated_blocks(**dit_kwargs)
+            from .diffusion_tp2 import stages_uncompiled
+
+            if stages_uncompiled(transformer):
+                continue
             engaged = True
             # Kept so a caller compiling below an offload hook (MiniMax-H3) uses these exact compile settings.
             try:

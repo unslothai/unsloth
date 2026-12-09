@@ -11,6 +11,7 @@ import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
 import { filesOpenInBrowser, openFileInBrowser, openHtmlInBrowser } from "@/features/browser";
+import { SandboxHtmlPreviews } from "@/features/chat";
 import { formatBytes } from "@/features/hub";
 import { isTauri } from "@/lib/api-base";
 import { isDownloadCancelled } from "@/lib/native-files";
@@ -18,7 +19,7 @@ import { cn } from "@/lib/utils";
 
 import { FileContextMenu, loadSandboxFile } from "./link-context-menu";
 import { saveSandboxFile } from "./sandbox-download";
-import type { SandboxFile } from "./sandbox-files";
+import { type SandboxFile, sandboxFilePath } from "./sandbox-files";
 import { revealSandbox } from "./sandbox-reveal";
 
 function SandboxFileRow({
@@ -80,7 +81,10 @@ function SandboxFileRow({
         sandbox: { sessionId, file: file.name },
       }}
     >
-      <span className="btn-fill flex items-center rounded-full text-xs text-foreground">
+      <span
+        data-chat-sandbox-path={sandboxFilePath(sessionId, file.name)}
+        className="btn-fill flex items-center rounded-full text-xs text-foreground"
+      >
         <button
           type="button"
           onClick={() => void open()}
@@ -167,6 +171,7 @@ export function SandboxFiles({
           <SandboxFileRow key={file.name} sessionId={sessionId} file={file} />
         ))}
       </div>
+      <SandboxHtmlPreviews sessionId={sessionId} files={files} />
     </div>
   );
 }

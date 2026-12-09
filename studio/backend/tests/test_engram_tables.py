@@ -1473,3 +1473,96 @@ class TestSwapMetadataIsBounded:
         out = self._resolve_in_thread(REPO, "UD-IQ1_S", None, "Q5_1", cancel_event = cancel)
         assert isinstance(out.get("error"), lc.GgufDownloadCancelled), out
         assert seen == []
+
+
+class _ReachedHub(BaseException):
+    """Reached the Hub listing; BaseException, so the resolver's ``except Exception`` misses it."""
+
+
+class TestUnloadLeavesNoCancelForTheNextLoad:
+    """#22178: a finished unload must not cancel the next Engram swap (409 until restart)."""
+
+    @staticmethod
+    def _backend(*, unloaded: bool):
+        import threading
+
+        backend = object.__new__(LlamaCppBackend)
+        backend._cancel_event = threading.Event()
+        backend._unload_epoch = 0
+        if unloaded:
+            backend._cancel_event.set()
+            backend._unload_epoch += 1
+        return backend
+
+    @staticmethod
+    def _intent():
+        return SimpleNamespace(
+            gguf_path = None,
+            mmproj_path = None,
+            mtp_draft_path = None,
+            dspark_draft_path = None,
+            dflash_draft_path = None,
+            hf_repo = REPO,
+            hf_variant = "UD-Q4_K_XL",
+            hf_token = None,
+            engram_precision = "Q8_0",
+        )
+
+    @staticmethod
+    def _load(backend, intent, load_cancel_event):
+        import inspect
+        return inspect.unwrap(LlamaCppBackend.load_model)(
+            backend, intent, load_cancel_event = load_cancel_event
+        )
+
+    @pytest.fixture
+    def hub(self, monkeypatch):
+        import contextlib
+
+        monkeypatch.setattr(lc, "_hf_offline_if_unreachable", contextlib.nullcontext)
+
+        def reached(*_a, **_k):
+            raise _ReachedHub()
+
+        monkeypatch.setattr(lc, "call_with_anonymous_retry", reached)
+
+    @pytest.mark.parametrize("with_request_event", [True, False])
+    def test_a_finished_unload_does_not_cancel_the_next_engram_load(self, hub, with_request_event):
+        import threading
+        backend = self._backend(unloaded = True)
+        with pytest.raises(_ReachedHub):
+            self._load(backend, self._intent(), threading.Event() if with_request_event else None)
+
+    def test_the_request_cancel_still_stops_the_swap(self, hub):
+        import threading
+
+        cancel = threading.Event()
+        cancel.set()
+        with pytest.raises(lc.GgufDownloadCancelled):
+            self._load(self._backend(unloaded = False), self._intent(), cancel)
+
+    def test_an_unload_during_the_swap_still_cancels_it(self, monkeypatch):
+        import contextlib
+        import threading
+
+        monkeypatch.setattr(lc, "_hf_offline_if_unreachable", contextlib.nullcontext)
+        backend = self._backend(unloaded = True)
+        seen = {}
+
+        def resolve(
+            *_a,
+            cancel_event = None,
+            **_k,
+        ):
+            backend._cancel_event.set()
+            backend._unload_epoch += 1
+            seen["cancelled"] = cancel_event.is_set()
+            raise _ReachedHub()
+
+        monkeypatch.setattr(lc, "_resolve_engram_swap", resolve)
+        with pytest.raises(_ReachedHub):
+            self._load(backend, self._intent(), threading.Event())
+        assert seen["cancelled"] is True
+
+    def test_load_cancelled_still_reports_the_unload_until_load_model_clears_it(self):
+        assert self._backend(unloaded = True).load_cancelled() is True

@@ -7,12 +7,11 @@ import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import remend from "remend";
-import { mathSafeRemendOptions } from "../../lib/math-safe-remend.ts";
 import type { Definition, RootContent } from "mdast";
 import { markdownBlockFallback } from "./markdown-block-fallback.ts";
 import { ownString } from "./own-string.ts";
 import { ReasoningCodeIndex } from "./reasoning-code-index.ts";
-import { hasPrefix } from "./streaming-render-schedule.ts";
+import { hasPrefix, SETTLED_FRAGMENT_REMEND } from "./streaming-render-schedule.ts";
 
 export const REASONING_TRANSCRIPT_THRESHOLD = 16_384;
 export const REASONING_FRAGMENT_CHARACTERS = 8_192;
@@ -205,7 +204,7 @@ function continuationPrefix(
       return { prefix: `${opener}\n`, listDepth: 0 };
   }
   const trimmed = text.slice(0, cut).trimEnd();
-  const repaired = remend(trimmed, mathSafeRemendOptions());
+  const repaired = remend(trimmed, SETTLED_FRAGMENT_REMEND);
   const suffix = repaired.startsWith(trimmed)
     ? repaired.slice(trimmed.length)
     : "";

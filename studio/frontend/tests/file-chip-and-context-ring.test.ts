@@ -30,19 +30,40 @@ test("the header ring shows the /context split while it still matches the ring's
   assert.match(page, /contextBreakdown\.window ===/);
 });
 
-test("clicking the header ring pins its details open until an outside click", () => {
-  const page = readSrc("features/chat/chat-page.tsx");
-  assert.match(page, /<LiveContextUsageBar[\s\S]*?\n\s*pinOnClick\n/);
+test("hovering the header ring opens the same panel a click pins", () => {
+  const bar = readSrc("features/chat/components/context-usage-bar.tsx");
+  assert.match(bar, /<TooltipTrigger asChild disableClickToggle=\{!!renderPanel\}>[\s\S]*?<PopoverTrigger asChild>/);
+  assert.match(bar, /\{!renderPanel && \(\s*<TooltipContent/);
+  assert.match(bar, /onPointerEnter: \(event: PointerEvent<HTMLButtonElement>\) =>/);
+  assert.match(bar, /setPanelPinned\(true\)/);
+});
+
+test("hover-only dismissal keeps composer focus while a pinned panel restores trigger focus", () => {
+  const bar = readSrc("features/chat/components/context-usage-bar.tsx");
+  assert.match(bar, /restoreTriggerFocus\.current = true;\s*setPanelPinned\(true\)/);
+  assert.match(bar, /onCloseAutoFocus=\{\(event\) => \{\s*if \(!restoreTriggerFocus\.current\) event\.preventDefault\(\);\s*restoreTriggerFocus\.current = false/);
+});
+
+test("the panel keeps full usage until a breakdown supplies its own totals", () => {
+  const card = readSrc("components/assistant-ui/context-report.tsx");
+  assert.match(card, /<ContextSummary>\s*\{renderUsage\(\)\}/);
+  assert.match(card, /!view && renderUsage\?\.\(\)/);
+  assert.match(card, /technicalDetails=\{view \? renderUsage\?\.\(false\)/);
+  const bar = readSrc("features/chat/components/context-usage-bar.tsx");
+  assert.match(bar, /percent !== null && includeTotals/);
+  assert.match(bar, /promptTokens !== undefined && \(/);
+  assert.match(bar, /completionTokens !== undefined && \(/);
 });
 
 test("opening the ring counts the split on demand, so /context need not be typed", () => {
   const page = readSrc("features/chat/chat-page.tsx");
-  assert.match(page, /onOpen=\{\(\) => void refreshContextBreakdown\(\)\}/);
+  assert.match(page, /onOpen=\{refreshContextBreakdown\}/);
+  assert.match(page, /onClose=\{cancelContextBreakdownRefresh\}/);
   const api = readSrc("features/chat/api/context-breakdown-refresh.ts");
   assert.match(api, /export function refreshContextBreakdown/);
   assert.match(api, /setBreakdown\(view, key\)/);
   const bar = readSrc("features/chat/components/context-usage-bar.tsx");
-  assert.match(bar, /if \(open\) onOpen\?\.\(\)/);
+  assert.match(bar, /if \(open && !renderPanel\) onOpen\?\.\(\)/);
 });
 
 test("the memory estimate for the loaded model prices its real context and slots, not the native window", () => {
