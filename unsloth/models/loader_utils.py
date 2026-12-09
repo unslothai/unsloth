@@ -982,6 +982,8 @@ def _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs):
     if plan is not None and dropped:
         from unsloth_zoo.device_map_planner import unmap_dropped_modules
         plan.device_map = unmap_dropped_modules(plan.device_map, model, dropped)
+    if plan is not None:
+        plan.device_map = _colocate_per_layer_inputs(plan.device_map)
     return plan
 
 
@@ -1133,7 +1135,7 @@ def resolve_unsloth_device_map(
         return {"": single_device}
     # A plan that does not fit raised DeviceMapInfeasible above with its whole arithmetic.
     print(_placement_report(plan))
-    return _colocate_per_layer_inputs(plan.device_map)
+    return plan.device_map
 
 
 def _sharded_data_parallel_launch():
