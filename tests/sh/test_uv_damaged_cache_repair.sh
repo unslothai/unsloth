@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 # run_install_cmd_retry clears wheels uv calls invalid from its cache (#17375),
-# and cached archive entries uv cannot open or read (#22078).
+# and cached archive entries uv cannot open or read (#22078). Copy-to failures
+# with a healthy cache (destination unwritable) do not trigger a clean (#22458).
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_SH="$SCRIPT_DIR/../../install.sh"
@@ -52,6 +53,9 @@ error: Failed to install: torch-2.10.0-cp313-cp313-win_amd64.whl (torch==2.10.0)
   cause: failed to hardlink file: Access is denied. (os error 5)
 error: Failed to install: gamma-1.0-py3-none-any.whl (gamma==1.0)
   cause: failed to open file `.unsloth\studio\unsloth_studio\Lib\site-packages\gamma\__init__.py`: Access is denied. (os error 5)
+error: Failed to install: beta_pkg-1.0-py3-none-any.whl (beta-pkg==1.0)
+  cause: Failed to copy to `/tmp/v2/site-packages/beta_pkg-1.0.dist-info/RECORD`
+  cause: failed to copy file from /tmp/cache/archive-v0/def456/beta_pkg-1.0.dist-info/RECORD to /tmp/v2/site-packages/beta_pkg-1.0.dist-info/RECORD: Permission denied (os error 13)
 error: Request failed after 3 retries: error sending request for url (https://pypi.org/simple/tqdm/)
 The wheel is invalid: Missing .dist-info directory
 EOF
@@ -61,12 +65,9 @@ cat > "$WORK/unreadable.log" <<'EOF'
 error: Failed to install: alpha_pkg-1.0-py3-none-any.whl (alpha-pkg==1.0)
   cause: Failed to read directory `/tmp/cache/archive-v0/abc123`
   cause: IO error for operation on /tmp/cache/archive-v0/abc123/alpha_pkg: Permission denied (os error 13)
-error: Failed to install: beta_pkg-1.0-py3-none-any.whl (beta-pkg==1.0)
-  cause: Failed to copy to `/tmp/v2/site-packages/beta_pkg-1.0.dist-info/RECORD`
-  cause: failed to copy file from /tmp/cache/archive-v0/def456/beta_pkg-1.0.dist-info/RECORD to /tmp/v2/site-packages/beta_pkg-1.0.dist-info/RECORD: Permission denied (os error 13)
 EOF
-[ "$(_uv_damaged_wheels "$WORK/unreadable.log" | tr '\n' ' ')" = "alpha-pkg beta-pkg " ]
-check "names packages whose cached archive cannot be read or copied" $?
+[ "$(_uv_damaged_wheels "$WORK/unreadable.log" | tr '\n' ' ')" = "alpha-pkg " ]
+check "names packages whose cached archive cannot be read" $?
 
 echo "=== retry loop with a stub uv ==="
 mkdir -p "$WORK/stub"

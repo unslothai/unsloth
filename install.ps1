@@ -4769,11 +4769,12 @@ function Install-UnslothStudio {
     # An unreadable cached archive entry fails the same way (#22078): uv cannot
     # open the .dist-info/WHEEL it extracted into archive-v0, so the package joins
     # the invalid-wheel cause. The cache clean then forces a fresh download.
+    # Only source-side failures (open/read archive-v0) trigger cleanup; destination
+    # copy failures (Permission denied writing to site-packages) do not (#22458).
     function Repair-UvDamagedWheels {
         param([string]$Output, [hashtable]$Cleaned)
         $patterns = @(
-            '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): (?:The wheel is invalid|[Ff]ailed to (?:open file|read directory)[^\r\n]*archive-v0)',
-            '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): Failed to copy to [^\r\n]*\r?\n\s*(?:cause|Caused by): failed to copy file from [^\r\n]*archive-v0'
+            '(?m)Failed to install: \S+ \(([A-Za-z0-9][A-Za-z0-9._-]*)(?:==| @ )[^\r\n]*\r?\n\s*(?:cause|Caused by): (?:The wheel is invalid|[Ff]ailed to (?:open file|read directory)[^\r\n]*archive-v0)'
         )
         $names = @(foreach ($pattern in $patterns) {
             foreach ($m in [regex]::Matches("$Output", $pattern)) {

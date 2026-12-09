@@ -349,11 +349,13 @@ _run_install_cmd_once() {
 # An unreadable cached archive entry fails the same way (#22078): uv cannot
 # open the .dist-info/WHEEL it extracted into archive-v0, so the package joins
 # the invalid-wheel cause. The cache clean then forces a fresh download.
+# Only source-side failures (open/read archive-v0) trigger cleanup; destination
+# copy failures (Permission denied writing to site-packages) do not (#22458).
 _uv_damaged_wheels() {
     [ -f "$1" ] || return 0
     awk '
         p != "" && /^[ \t]*(cause|Caused by): The wheel is invalid/ { print tolower(p); p = "" }
-        p != "" && /^[ \t]*(cause|Caused by): [Ff]ailed to (open file.*archive-v0|read directory.*archive-v0|copy file from .*archive-v0)/ { print tolower(p); p = "" }
+        p != "" && /^[ \t]*(cause|Caused by): [Ff]ailed to (open file.*archive-v0|read directory.*archive-v0)/ { print tolower(p); p = "" }
         /^[ \t]*(cause|Caused by):/ { next }
         { p = "" }
         /Failed to install: [^ ]+ \(/ {

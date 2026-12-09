@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 # Invoke-InstallCommandRetry clears wheels uv calls invalid from its cache (#17375),
-# and cached archive entries uv cannot open or read (#22078).
+# and cached archive entries uv cannot open or read (#22078). Copy failures with a
+# healthy cache (destination unwritable) do not trigger a clean (#22458).
 
 $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
@@ -59,17 +60,22 @@ $venvOpen = (@(
         '  cause: failed to open file `.unsloth\studio\unsloth_studio\Lib\site-packages\gamma\__init__.py`: Access is denied. (os error 5)'
     ) -join "`r`n")
 Check "a venv file uv cannot open is not a damaged cache entry" (-not (Repair-UvDamagedWheels -Output $venvOpen -Cleaned @{}))
-$unreadable = (@(
-        'error: Failed to install: alpha_pkg-1.0-py3-none-any.whl (alpha-pkg==1.0)',
-        '  cause: Failed to read directory `/tmp/cache/archive-v0/abc123`',
-        '  cause: IO error for operation on /tmp/cache/archive-v0/abc123/alpha_pkg: Permission denied (os error 13)',
+# A copy-to failure whose cache is healthy (destination unwritable) is not a
+# damaged cache entry either: `uv cache clean` cannot fix site-packages (#22458).
+$copyFail = (@(
         'error: Failed to install: beta_pkg-1.0-py3-none-any.whl (beta-pkg==1.0)',
         '  cause: Failed to copy to `/tmp/v2/site-packages/beta_pkg-1.0.dist-info/RECORD`',
         '  cause: failed to copy file from /tmp/cache/archive-v0/def456/beta_pkg-1.0.dist-info/RECORD to /tmp/v2/site-packages/beta_pkg-1.0.dist-info/RECORD: Permission denied (os error 13)'
     ) -join "`r`n")
+Check "a destination copy failure is not a damaged cache entry" (-not (Repair-UvDamagedWheels -Output $copyFail -Cleaned @{}))
+$unreadable = (@(
+        'error: Failed to install: alpha_pkg-1.0-py3-none-any.whl (alpha-pkg==1.0)',
+        '  cause: Failed to read directory `/tmp/cache/archive-v0/abc123`',
+        '  cause: IO error for operation on /tmp/cache/archive-v0/abc123/alpha_pkg: Permission denied (os error 13)'
+    ) -join "`r`n")
 $script:Cleans.Clear()
-Check "repairs cached archives uv cannot read or copy" (Repair-UvDamagedWheels -Output $unreadable -Cleaned @{})
-Check "cleans exactly alpha-pkg and beta-pkg" ($script:Cleans.Count -eq 1 -and $script:Cleans[0] -match 'alpha-pkg' -and $script:Cleans[0] -match 'beta-pkg')
+Check "repairs cached archives uv cannot read" (Repair-UvDamagedWheels -Output $unreadable -Cleaned @{})
+Check "cleans exactly alpha-pkg" ($script:Cleans.Count -eq 1 -and $script:Cleans[0] -eq 'cache clean alpha-pkg')
 
 Write-Host "=== real uv, damaged cache archive ==="
 $script:UvExe = 'uv'
