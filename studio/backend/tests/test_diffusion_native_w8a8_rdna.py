@@ -126,6 +126,7 @@ def test_failed_launch_falls_back_to_stock_maths(monkeypatch):
     monkeypatch.setattr(
         rdna, "_STATE", {"devices": {}, "on": {}, "broken": None, "rotq": None, "mm": None}
     )
+    monkeypatch.setattr(rdna, "_ROTQ_FAST_OFF", {})
     monkeypatch.setattr(rdna, "_kernels", lambda: types.SimpleNamespace(triton = None))
 
     def boom(*a, **k):
