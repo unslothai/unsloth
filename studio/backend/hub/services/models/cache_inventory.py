@@ -41,8 +41,11 @@ from hub.services.models.common import (
     _is_training_artefact_name,
     _is_gguf_filename,
     _is_main_gguf_filename,
+    _is_main_strata_filename,
     _is_mmproj_filename,
     _is_mtp_drafter_path,
+    _is_strata_filename,
+    _is_strata_loop_filename,
     _is_transformers_safetensors_weight_name,
     _local_inventory_id,
     _local_path_can_chat,
@@ -285,9 +288,13 @@ def _repo_gguf_last_modified(repo_info) -> float:
     for revision in repo_info.revisions:
         for f in cached_repo_files(revision):
             name = _cached_repo_file_name(f)
-            if _is_main_gguf_filename(name) or (
-                _is_gguf_filename(name)
-                and (_is_mmproj_filename(name) or _is_mtp_drafter_path(name))
+            if (
+                _is_main_gguf_filename(name)
+                or _is_strata_filename(name)
+                or (
+                    _is_gguf_filename(name)
+                    and (_is_mmproj_filename(name) or _is_mtp_drafter_path(name))
+                )
             ):
                 latest = max(latest, _blob_mtime(f))
     return latest
@@ -362,9 +369,9 @@ def _repo_gguf_blob_map(
         for f in cached_repo_files(revision):
             name = _cached_repo_file_name(f)
             if include_companions:
-                if not _is_gguf_filename(name):
+                if not (_is_gguf_filename(name) or _is_strata_filename(name)):
                     continue
-            elif not _is_main_gguf_filename(name):
+            elif not (_is_main_gguf_filename(name) or _is_main_strata_filename(name)):
                 continue
             blob_path = getattr(f, "blob_path", None)
             if not blob_path:
@@ -1010,7 +1017,7 @@ def _repo_non_gguf_model_payload(repo_info) -> _CachedNonGgufPayload:
             file_name = str(f.file_name)
             lower = file_name.lower()
             name = lower.replace("\\", "/").rsplit("/", 1)[-1]
-            if _is_gguf_filename(lower):
+            if _is_gguf_filename(lower) or _is_strata_filename(lower):
                 continue
             if name in ("config.json", "adapter_config.json"):
                 continue
@@ -1020,6 +1027,7 @@ def _repo_non_gguf_model_payload(repo_info) -> _CachedNonGgufPayload:
                 and not is_adapter
                 # Trainer state is not the model, so it cannot classify a revision as one.
                 and not _is_training_artefact_name(name)
+                and not _is_strata_loop_filename(name)
             )
             is_checkpoint = _is_checkpoint_weight_name(name) and not _is_training_artefact_name(
                 name

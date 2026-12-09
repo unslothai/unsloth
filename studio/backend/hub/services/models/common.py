@@ -23,8 +23,12 @@ from hub.utils.gguf import (
     gguf_variant_key,
     is_gguf_filename as _is_gguf_filename,
     is_imatrix_filename as _is_imatrix_filename,
+    is_main_strata_filename as _is_main_strata_filename,
     is_mmproj_filename as _is_mmproj_filename,
     is_mtp_drafter_path as _is_mtp_drafter_path,
+    is_ple_table_filename as _is_ple_table_filename,
+    is_strata_filename as _is_strata_filename,
+    is_strata_loop_filename as _is_strata_loop_filename,
 )
 from hub.utils.paths import is_valid_repo_id as _is_valid_repo_id
 from utils.audio_tokens import detect_local_tts_audio_type
@@ -78,12 +82,15 @@ def _is_model_directory(d: Path) -> bool:
             return False
         suffix = f.suffix.lower()
         if suffix == ".safetensors":
-            return True
+            return not _is_strata_loop_filename(f.name)
+        if _is_strata_filename(f.name):
+            return _is_main_strata_filename(f.name)
         if suffix == ".gguf":
             return (
                 "mmproj" not in f.name.lower()
                 and not _is_mtp_drafter_path(f.name)
                 and not _is_imatrix_filename(f.name)
+                and not _is_ple_table_filename(f.name)
             )
         if suffix == ".bin":
             name = f.name.lower()
@@ -485,6 +492,8 @@ def _nested_training_gguf(folder: Path) -> Optional[str]:
 
 
 def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
+    if _is_strata_filename(str(gguf_path)):
+        return "Strata (.strata) model packs are inference-only and cannot be fine-tuned." 
     from utils.models.gguf_training import gguf_training_block_reason
     from utils.models.model_config import detect_gguf_model
     from utils.paths.path_utils import file_contents_available_locally
@@ -720,6 +729,7 @@ def _is_main_gguf_filename(name: str) -> bool:
         and not _is_mmproj_filename(name)
         and not _is_mtp_drafter_path(name)
         and not _is_imatrix_filename(name)
+        and not _is_ple_table_filename(name)
     )
 
 
@@ -739,7 +749,9 @@ def _iter_gguf_paths(root: Path, deadline: Optional[float] = None):
             try:
                 if path.is_dir() and not path.is_symlink():
                     stack.append(path)
-                elif path.is_file() and _is_gguf_filename(path.name):
+                elif path.is_file() and (
+                    _is_gguf_filename(path.name) or _is_strata_filename(path.name)
+                ):
                     if is_appledouble_metadata(path):
                         continue
                     yield path
@@ -768,6 +780,7 @@ def _iter_hf_cache_model_files(path: Path) -> list[Path]:
         return files
     if any(
         _is_main_gguf_filename(entry.name)
+        or _is_main_strata_filename(entry.name)
         or _is_transformers_safetensors_weight_file(entry)
         or _is_checkpoint_weight_file(entry)
         for entry in drop_appledouble_metadata(files)
@@ -803,7 +816,10 @@ def _main_gguf_files(path: Path, *, include_symlinks: bool = False) -> list[Path
     return [
         entry
         for entry in _iter_immediate_files(path, include_symlinks = include_symlinks)
-        if _is_main_gguf_filename(entry.name)
+        if (
+            _is_main_gguf_filename(entry.name)
+            or _is_main_strata_filename(entry.name)
+        )
         and not is_appledouble_metadata(entry)
         and not is_image_lora_file(entry)
     ]
@@ -968,10 +984,10 @@ def _classify_local_path(
     active_cache: Optional[bool] = None,
 ) -> list[LocalModelInfo]:
     # A loose mmproj, MTP drafter or imatrix pairs with weights; it is not a model of its own.
-    if (
-        _is_gguf_filename(scan_path.name)
-        and not _is_main_gguf_filename(scan_path.name)
-        and scan_path.is_file()
+    if scan_path.is_file() and (
+        (_is_gguf_filename(scan_path.name) and not _is_main_gguf_filename(scan_path.name))
+        or (_is_strata_filename(scan_path.name) and not _is_main_strata_filename(scan_path.name))
+        or _is_strata_loop_filename(scan_path.name)
     ):
         return []
 
@@ -1034,7 +1050,10 @@ def _classify_local_path(
     training_method = _clean_optional_string(adapter_config.get("unsloth_training_method"))
     has_adapter_weights = any(_is_adapter_weight_file(f) for f in files)
     has_safetensors = any(
-        f.suffix.lower() == ".safetensors" and not _is_adapter_weight_file(f) for f in files
+        f.suffix.lower() == ".safetensors"
+        and not _is_adapter_weight_file(f)
+        and not _is_strata_loop_filename(f.name)
+        for f in files
     )
     has_transformers_safetensors = any(
         _is_transformers_safetensors_weight_file(f) and not _is_adapter_weight_file(f)

@@ -96,12 +96,34 @@ class ServerEngine:
 
 
 def model_format(model_dir: Optional[Path], model_path: str = "") -> Optional[str]:
+    from utils.gguf_names import (
+        is_main_strata_filename,
+        is_ple_table_filename,
+        is_strata_filename,
+        is_strata_loop_filename,
+    )
+
+    if is_strata_filename(model_path):
+        return "strata"
     if model_path.lower().endswith(".gguf"):
         return "gguf"
     if model_dir is None:
         return None
     if model_dir.is_file():
+        if is_strata_filename(model_dir.name):
+            return "strata"
         return "gguf" if model_dir.suffix.lower() == ".gguf" else None
+    try:
+        entries = [entry for entry in model_dir.iterdir() if entry.is_file()]
+    except OSError:
+        entries = []
+    has_strata = any(is_main_strata_filename(entry.name) for entry in entries)
+    has_safetensors = any(
+        entry.suffix.lower() == ".safetensors" and not is_strata_loop_filename(entry.name)
+        for entry in entries
+    )
+    if has_strata and not has_safetensors:
+        return "strata"
     try:
         config = json.loads((model_dir / "config.json").read_text(encoding = "utf-8"))
     except (OSError, ValueError):
@@ -111,7 +133,10 @@ def model_format(model_dir: Optional[Path], model_path: str = "") -> Optional[st
         if isinstance(quant, dict) and quant.get("quant_method") == "exl3":
             return "exl3"
         return "safetensors"
-    if any(model_dir.glob("*.gguf")):
+    if any(
+        entry.suffix.lower() == ".gguf" and not is_ple_table_filename(entry.name)
+        for entry in entries
+    ):
         return "gguf"
     return None
 

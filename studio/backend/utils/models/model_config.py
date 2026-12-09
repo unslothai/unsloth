@@ -2073,6 +2073,30 @@ def _is_mtp_drafter(path: str) -> bool:
     return _gguf_names.is_mtp_drafter_path(path)
 
 
+def _is_ple_table_filename(path: str) -> bool:
+    return _gguf_names.is_ple_table_filename(path)
+
+
+def _is_strata_filename(path: str) -> bool:
+    return _gguf_names.is_strata_filename(path)
+
+
+def _is_strata_companion_filename(path: str) -> bool:
+    return _gguf_names.is_strata_companion_filename(path)
+
+
+def _is_strata_vision_filename(path: str) -> bool:
+    return _gguf_names.is_strata_vision_filename(path)
+
+
+def _is_main_strata_filename(path: str) -> bool:
+    return _gguf_names.is_main_strata_filename(path)
+
+
+def _extract_strata_variant_label(path: str) -> str:
+    return _gguf_names.extract_strata_variant_label(path)
+
+
 # Family tokens for #5347's filename fallback. Lowercase; order irrelevant.
 _MODEL_FAMILY_TOKENS: tuple[str, ...] = (
     "qwen",
@@ -2234,6 +2258,16 @@ def _iter_gguf_files(directory: Path, recursive: bool = False):
     iterator = directory.rglob("*") if recursive else directory.iterdir()
     for f in iterator:
         if f.is_file() and _is_gguf_filename(f.name) and not is_appledouble_metadata(f):
+            yield f
+
+
+def _iter_strata_files(directory: Path, recursive: bool = False):
+    if not directory.is_dir():
+        return
+
+    iterator = directory.rglob("*") if recursive else directory.iterdir()
+    for f in iterator:
+        if f.is_file() and _is_strata_filename(f.name) and not is_appledouble_metadata(f):
             yield f
 
 
@@ -2836,6 +2870,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             _is_mmproj(p.name)
             or _is_local_mtp_drafter(p, root, rel)
             or _is_imatrix_path(p.name)
+            or _is_ple_table_filename(p.name)
             or _is_big_endian_gguf_path(rel, quant)
             # Identified positively so an unreadable file still reaches the lock window below.
             or is_appledouble_metadata(p)
@@ -2848,6 +2883,17 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             is_dir = False  # stat() unavailable in the lock window
         if not is_dir:
             return str(_local_gguf_load_path(p))
+    # Direct .strata file (including split .strata.part-aa)
+    if _is_strata_filename(p.name):
+        if not _is_main_strata_filename(p.name) or is_appledouble_metadata(p):
+            return None
+        try:
+            is_dir = p.is_dir()
+        except OSError:
+            is_dir = False
+        if not is_dir:
+            return str(p)
+
     # A dir named *.gguf falls through to the dir scan, which skips mmproj and MTP drafter .gguf files.
     if p.is_dir():
         gguf_files = []
@@ -2858,6 +2904,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
                 _is_mmproj(f.name)
                 or _is_local_mtp_drafter(f, root, context_rel)
                 or _is_imatrix_path(f.name)
+                or _is_ple_table_filename(f.name)
                 or _is_big_endian_gguf_path(context_rel, quant)
             ):
                 continue
@@ -2887,6 +2934,12 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             gguf_files = whole
         if gguf_files:
             return str(_local_gguf_load_path(gguf_files[0]))
+        strata_files = [
+            f for f in _iter_strata_files(p) if _is_main_strata_filename(f.name)
+        ]
+        if strata_files:
+            strata_files.sort(key = lambda f: f.stat().st_size, reverse = True)
+            return str(strata_files[0])
 
     return None
 
@@ -3002,6 +3055,13 @@ def _gguf_variant_family(filename: str) -> str:
 
 # MIRROR of ``hub.utils.gguf.gguf_shard_set``.
 def _gguf_shard_set(filename: str) -> tuple[str, int]:
+    if _is_strata_filename(filename):
+        normalized = _gguf_names.strata_base_filename(filename.replace("\\", "/"))
+        parents, _, name = normalized.rpartition("/")
+        stem = name[: -len(".strata")] if name.lower().endswith(".strata") else name
+        fam = f"{parents}/{stem}" if parents and stem else stem or "strata"
+        is_part = _gguf_names.STRATA_SPLIT_RE.search(filename.rsplit("/", 1)[-1]) is not None
+        return fam, 1 if is_part else 0
     split = _GGUF_SPLIT_SUFFIX_RE.search(filename.rsplit("/", 1)[-1])
     return _gguf_variant_family(filename), int(split.group(1)) if split else 0
 
@@ -3034,6 +3094,14 @@ def _quant_token_with_bpw(filename: str) -> Optional[str]:
 def _gguf_variant_key(filename: str) -> str:
     """Mirrors hub.utils.gguf.gguf_variant_key; must agree with it, as test_gguf_variant_rows.py checks."""
     path = filename.replace("\\", "/")
+    if _is_strata_filename(path):
+        for segment in path.rpartition("/")[0].split("/"):
+            if segment and _select_known_quant_match(segment) is None:
+                normalized = _gguf_names.strata_base_filename(path)
+                parents, _, name = normalized.rpartition("/")
+                stem = name[: -len(".strata")] if name.lower().endswith(".strata") else name
+                return f"{parents}/{stem}" if parents and stem else stem or "strata"
+        return _extract_strata_variant_label(path)
     # The bpw modifier stays on, so two builds of one base quant keep two identities.
     quant = _quant_token_with_bpw(path)
     if quant is None:
@@ -3283,9 +3351,17 @@ def list_gguf_variants(
     # Sidecars in the listing would otherwise be advertised as the variant, at their own size.
     for sibling in drop_shadowed_appledouble_siblings(list(info.siblings)):
         fname = sibling.rfilename
+        size = sibling.size or 0
+        if _is_strata_filename(fname):
+            if _is_strata_vision_filename(fname):
+                has_vision = True
+                continue
+            if _is_strata_companion_filename(fname):
+                continue
+            main_files.append((fname, _gguf_variant_key(fname), size))
+            continue
         if not fname.lower().endswith(".gguf"):
             continue
-        size = sibling.size or 0
 
         # mmproj files are vision projections, not main model files
         if "mmproj" in fname.lower():
@@ -3294,8 +3370,8 @@ def list_gguf_variants(
         # MTP drafters are speculative-decoding companions, not quants.
         if _is_mtp_drafter(fname):
             continue
-        # An imatrix is calibration data, not a quant.
-        if _is_imatrix_path(fname):
+        # An imatrix or PLE lookup table is a companion, not a standalone quant.
+        if _is_imatrix_path(fname) or _is_ple_table_filename(fname):
             continue
 
         label = _extract_quant_label(fname)
@@ -3337,7 +3413,7 @@ def _resolve_gguf_dir(p: Path) -> Optional[Path]:
     """resolve a GGUF directory; reject loose files without metadata to avoid mixing models."""
     if p.is_dir():
         return p
-    if p.is_file() and p.suffix.lower() == ".gguf":
+    if p.is_file() and (p.suffix.lower() == ".gguf" or _is_strata_filename(p.name)):
         parent = p.parent
         if (
             (parent / "config.json").exists()
@@ -3366,7 +3442,7 @@ def list_local_gguf_variants(
 
     # Keep the relative subpath so _find_local_gguf_by_variant can locate the file again.
     for f in sorted(_iter_gguf_files(p, recursive = True)):
-        if _is_imatrix_path(f.name):
+        if _is_imatrix_path(f.name) or _is_ple_table_filename(f.name):
             continue
         if _is_mmproj(f.name):
             has_vision = True
@@ -3383,6 +3459,19 @@ def list_local_gguf_variants(
         if _is_big_endian_gguf_path(rel, label):
             continue
         main_files.append((rel, _qualified_variant_name(rel, label), size))
+
+    for f in sorted(_iter_strata_files(p, recursive = True)):
+        if _is_strata_vision_filename(f.name):
+            has_vision = True
+            continue
+        if _is_strata_companion_filename(f.name):
+            continue
+        try:
+            size = f.stat().st_size
+        except OSError:
+            size = 0
+        rel = f.relative_to(p).as_posix()
+        main_files.append((rel, _gguf_variant_key(rel), size))
 
     variants = [
         GgufVariantInfo(
@@ -3409,6 +3498,14 @@ def _direct_gguf_for_variant(
 ) -> Optional[str]:
     """resolve a ``.gguf`` by case-insensitive filename or quant labels to match load gating."""
     f = Path(path).expanduser()
+    if _is_strata_filename(f.name) and f.is_file():
+        if not _is_main_strata_filename(f.name):
+            return None
+        label = _extract_strata_variant_label(f.name)
+        stem = _gguf_names.strata_base_filename(f.name).rsplit(".", 1)[0]
+        if not _variant_matches(variant, f.name, label, stem, _gguf_variant_key(f.name)):
+            return None
+        return detect_gguf_model(str(f), model_root)
     if f.suffix.lower() != ".gguf" or not f.is_file():
         return None
     context = f"{f.parent.name}/{f.name}"
@@ -3456,7 +3553,12 @@ def _find_local_gguf_by_variant(
     owned = []
     for f in _iter_gguf_files(p, recursive = True):
         rel = f.relative_to(p).as_posix()
-        if _is_mmproj(f.name) or _is_local_mtp_drafter(f, root, rel) or _is_imatrix_path(f.name):
+        if (
+            _is_mmproj(f.name)
+            or _is_local_mtp_drafter(f, root, rel)
+            or _is_imatrix_path(f.name)
+            or _is_ple_table_filename(f.name)
+        ):
             continue
         quant = _extract_quant_label(rel)
         fallback_variant = re.sub(r"-\d{3,}-of-\d{3,}$", "", rel.rsplit(".", 1)[0])
@@ -3480,6 +3582,26 @@ def _find_local_gguf_by_variant(
         elif path_selector == rel:
             path_exact.append(f)
         elif _variant_matches(path_selector, rel, _gguf_variant_key(rel)):
+            owned.append(f)
+    for f in _iter_strata_files(p, recursive = True):
+        rel = f.relative_to(p).as_posix()
+        if not _is_main_strata_filename(rel):
+            continue
+        label = _extract_strata_variant_label(rel)
+        base_rel = _gguf_names.strata_base_filename(rel)
+        fallback_variant = base_rel.rsplit(".", 1)[0]
+        vkey = _gguf_variant_key(rel)
+        labels = (rel, base_rel, f.name, label, fallback_variant, vkey)
+        if not any(_variant_matches(selector, *labels) for selector in selectors):
+            continue
+        matches.append(f)
+        if literal_selector == rel:
+            literal_exact.append(f)
+        elif _variant_matches(literal_selector, rel):
+            literal_casefold.append(f)
+        elif path_selector == rel:
+            path_exact.append(f)
+        elif _variant_matches(path_selector, rel, vkey):
             owned.append(f)
     matches.sort()
     literal_exact.sort()
@@ -3701,8 +3823,12 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
         try:
             info = _hub_model_info(repo_id, hf_token, timeout = timeout)
             repo_files = []
+            strata_files = []
             for sibling in info.siblings:
                 fname = sibling.rfilename
+                if _is_main_strata_filename(fname):
+                    strata_files.append(fname)
+                    continue
                 if not fname.lower().endswith(".gguf"):
                     continue
                 quant = _extract_quant_label(fname)
@@ -3710,11 +3836,26 @@ def detect_gguf_model_remote(repo_id: str, hf_token: Optional[str] = None) -> Op
                     _is_mmproj(fname)
                     or _is_mtp_drafter(fname)
                     or _is_imatrix_path(fname)
+                    or _is_ple_table_filename(fname)
                     or _is_big_endian_gguf_path(fname, quant)
                 ):
                     continue
                 repo_files.append(fname)
-            return _pick_best_gguf(repo_files)
+            if repo_files:
+                return _pick_best_gguf(repo_files)
+            if strata_files:
+                # Prefer Balanced -> Compact -> Ultra -> lexicographical first
+                strata_files.sort(
+                    key = lambda name: (
+                        0 if "balanced" in name.lower()
+                        else 1 if "compact" in name.lower()
+                        else 2 if "ultra" in name.lower()
+                        else 3,
+                        name,
+                    )
+                )
+                return strata_files[0]
+            return None
         except Exception as e:
             last_err = e
             # 404 / RepoNotFound is permanent -- don't retry

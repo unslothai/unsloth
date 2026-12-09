@@ -170,10 +170,17 @@ def validate_load(engine: str, request) -> list[int]:
         raise ValueError(
             f"Update {ENGINE_NAMES[engine]} in Settings > System > Inference engines first."
         )
+    from utils.gguf_names import is_strata_filename
+
     server = SERVER_ENGINES.get(engine)
+    is_strata = is_strata_filename(request.model_path)
     is_gguf = bool(request.gguf_variant or request.model_path.lower().endswith(".gguf"))
+    if is_strata and (server is None or "strata" not in server.formats):
+        raise ValueError(
+            "Strata (.strata) model packs require the Strata engine. Choose Strata for this model."
+        )
     if getattr(request, "is_lora", False) or (
-        is_gguf and (server is None or "gguf" not in server.formats)
+        is_gguf and not is_strata and (server is None or "gguf" not in server.formats)
     ):
         raise ValueError(
             "Optional engines require a full model checkpoint. GGUF files and LoRA adapters use Default."
@@ -273,10 +280,20 @@ def _hub_gguf_filename(config, hf_token) -> str:
 
 
 def _validate_server_model(server, config, hf_token) -> dict:
+    from utils.gguf_names import is_strata_filename
+
     local = Path(config.path) if getattr(config, "is_local", False) else None
-    found = model_format(local, str(getattr(config, "path", None) or config.identifier))
+    gguf_file_attr = getattr(config, "gguf_file", None)
+    found = model_format(
+        local, str(gguf_file_attr or getattr(config, "path", None) or config.identifier)
+    )
+    gguf_file = None
+    if getattr(config, "is_gguf", False) and not gguf_file_attr:
+        gguf_file = _hub_gguf_filename(config, hf_token)
+        if is_strata_filename(gguf_file):
+            found = "strata"
     metadata = {}
-    if found != "gguf":
+    if found not in ("gguf", "strata"):
         try:
             if local is not None:
                 source = local / "config.json"
@@ -293,7 +310,7 @@ def _validate_server_model(server, config, hf_token) -> dict:
             )
             method = quant.get("quant_method") if isinstance(quant, dict) else None
             found = method if method in ("exl3", "gptq", "awq") else "safetensors"
-    if getattr(config, "is_gguf", False):
+    if getattr(config, "is_gguf", False) and found != "strata":
         found = "gguf"
     if found not in server.formats:
         wanted = " or ".join(
@@ -305,11 +322,8 @@ def _validate_server_model(server, config, hf_token) -> dict:
             "Choose a compatible engine for this model."
         )
     server.check_model(local, config)
-    gguf_file = None
-    if getattr(config, "is_gguf", False) and not getattr(config, "gguf_file", None):
-        gguf_file = _hub_gguf_filename(config, hf_token)
     try:
-        template = None if found == "gguf" else _model_chat_template(config, hf_token)
+        template = None if found in ("gguf", "strata") else _model_chat_template(config, hf_token)
     except Exception:
         template = None
     options = {

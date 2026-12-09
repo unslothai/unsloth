@@ -100,6 +100,9 @@ _capabilities_for_format = model_common._capabilities_for_format
 _apply_format_aware_partial = model_common._apply_format_aware_partial
 _classify_local_path = model_common._classify_local_path
 _is_main_gguf_filename = model_common._is_main_gguf_filename
+_is_main_strata_filename = model_common._is_main_strata_filename
+_is_strata_filename = model_common._is_strata_filename
+_is_strata_loop_filename = model_common._is_strata_loop_filename
 _is_transformers_bin_weight_file = model_common._is_transformers_bin_weight_file
 _prefer_complete_larger = model_common._prefer_complete_larger
 _gguf_variant_state_summary = model_common._gguf_variant_state_summary
@@ -129,7 +132,9 @@ def _is_immediate_model_weight_file(path: Path) -> bool:
     if suffix in (".safetensors", ".gguf") and _is_image_lora_file(path):
         return False
     if suffix == ".safetensors":
-        return True
+        return not _is_strata_loop_filename(path.name)
+    if _is_strata_filename(path.name):
+        return _is_main_strata_filename(path.name)
     if suffix == ".gguf":
         return _is_main_gguf_filename(path.name)
     if suffix == ".bin":
@@ -445,7 +450,7 @@ def _scan_models_dir(
             # A loose mmproj, MTP drafter or imatrix is a companion, not a model of its own.
             is_gguf_file = (
                 not is_dir
-                and _is_main_gguf_filename(child.name)
+                and (_is_main_gguf_filename(child.name) or _is_main_strata_filename(child.name))
                 and child.is_file()
                 and not is_appledouble_metadata(child)
                 and not _is_image_lora_file(child)

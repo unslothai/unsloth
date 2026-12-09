@@ -570,7 +570,7 @@ def test_each_engine_is_recognised_from_its_own_health_reply(health, expected):
 def test_every_registered_engine_meets_the_contract():
     for name, engine in engine_specs.SERVER_ENGINES.items():
         assert engine.id == name and engine.name and engine.version
-        assert set(engine.formats) <= {"gguf", "exl3", "safetensors"} and engine.formats
+        assert set(engine.formats) <= {"gguf", "strata", "exl3", "safetensors"} and engine.formats
         assert engine.digest() == type(engine)().digest()
         assert name in engine_install.ENGINE_NAMES
         status = engine_install.status(name)
@@ -878,7 +878,7 @@ def test_the_hub_lists_exl3_models_only_where_an_engine_can_load_them(monkeypatc
     monkeypatch.setattr(
         engine_install, "support_reason", lambda name = "vllm", gpu_id = None, *, wait = True: None
     )
-    assert main._engine_checkpoint_formats() == ["exl3"]
+    assert main._engine_checkpoint_formats() == ["exl3", "strata"]
 
     monkeypatch.setattr(
         engine_install, "support_reason", lambda name = "vllm", gpu_id = None, *, wait = True: "no GPU"

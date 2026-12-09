@@ -63,7 +63,7 @@ class Strata(ServerEngine):
     name = "Strata"
     version = "0.2.28"
     systems = ("Linux", "Windows")
-    formats = ("gguf",)
+    formats = ("gguf", "strata")
     gpu_platforms = ("cuda", "rocm")
     exact_token_count = True
     stop_timeout = 60.0

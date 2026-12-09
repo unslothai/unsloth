@@ -30,6 +30,7 @@ const QUANTIZATION_NAMES: Record<string, string> = {
   "auto-round": "AutoRound",
   fbgemm_fp8: "FBGEMM FP8",
   exl3: "EXL3",
+  strata: "Strata",
 };
 
 /** Root-mounted: a Default-engine load only vLLM / SGLang can run waits here for an engine. */
