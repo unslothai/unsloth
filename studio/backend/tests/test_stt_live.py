@@ -99,7 +99,7 @@ def test_the_runtime_s_own_spec_says_which_models_transcribe_live(monkeypatch):
 
 @pytest.mark.parametrize(
     ("raised", "status"),
-    [("unsupported", 409), ("not_downloaded", 503)],
+    [("unsupported", 409), ("not_downloaded", 503), ("busy", 503)],
 )
 def test_opening_live_refuses_for_good_only_a_model_that_cannot_stream(monkeypatch, raised, status):
     """The page stops asking a model that answers 409: one still downloading must not answer it."""
@@ -109,12 +109,13 @@ def test_opening_live_refuses_for_good_only_a_model_that_cannot_stream(monkeypat
     from fastapi import HTTPException
 
     from core.inference.stt_audiocpp_sidecar import SttLiveUnsupportedError
-    from core.inference.stt_sidecar import SttModelNotDownloadedError
+    from core.inference.stt_sidecar import SttModelBusyError, SttModelNotDownloadedError
     from routes import inference
 
     errors = {
         "unsupported": SttLiveUnsupportedError("does not transcribe live"),
         "not_downloaded": SttModelNotDownloadedError("not downloaded yet"),
+        "busy": SttModelBusyError("another live session holds the model"),
     }
 
     def open_live(*_args):

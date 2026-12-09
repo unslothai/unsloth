@@ -29714,6 +29714,7 @@ async def stt_live_open(
     from core.inference.stt_audiocpp_sidecar import SttLiveUnsupportedError
     from core.inference.stt_live import LiveTranscriptError
     from core.inference.stt_sidecar import (
+        SttModelBusyError,
         SttModelIdError,
         SttModelNotDownloadedError,
         SttUnavailableError,
@@ -29727,8 +29728,8 @@ async def stt_live_open(
         session = await asyncio.to_thread(sidecar.open_live, model, sample_rate, language)
     except SttLiveUnsupportedError as e:
         raise HTTPException(status_code = 409, detail = str(e))
-    except SttModelNotDownloadedError as e:
-        # Not 409: the page stops asking a model that answers it, and this one is on its way.
+    except (SttModelNotDownloadedError, SttModelBusyError) as e:
+        # Not 409: the page stops asking a model that answers it, and this one is on its way or busy.
         raise HTTPException(status_code = 503, detail = str(e))
     except SttUnavailableError as e:
         from core.inference.audio_cpp_server import UPDATE_IN_PROGRESS
