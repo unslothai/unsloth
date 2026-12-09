@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
 """fp16 GEMMs with an fp32 output under allow_fp16_accumulation (CPU: cuBLAS's refusal is emulated)."""
 
 import types
