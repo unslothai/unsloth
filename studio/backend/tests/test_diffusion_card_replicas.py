@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One image pipeline per card (diffusers engine), CPU only with fake two-card hosts and fake replica processes:
-the measured verdict, the load plan (one-card primary only with an eligible verdict), the FIFO line (an idle primary
-takes a request at once, a waiting request starts a replica, conditioned requests keep the primary), a replica
-failure retried on the primary, the kill switch, and status.multi_gpu."""
+"""Image card replicas (diffusers engine) on fake two-card hosts, with fake replica processes."""
 
 from __future__ import annotations
 
@@ -17,7 +14,6 @@ import pytest
 
 
 def _cr():
-    # Imported per test so each one fails on its own on a tree without the module.
     return importlib.import_module("core.inference.diffusion_card_replicas")
 
 
@@ -42,11 +38,8 @@ SIG = lambda ordinals: [["NVIDIA GeForce RTX 4060 Ti", 16380] for _ in ordinals]
 KLEIN = {"repo_id": "black-forest-labs/flux-3-image-klein", "transformer_quant": "int8"}
 
 
-# ----------------------------------------------------------------------------------------------------- the verdict
-
-
 def test_companion_split_whose_parts_fit_one_card_is_eligible():
-    # FLUX.3 klein INT8 on 2x RTX 4060 Ti 16 GB (Dec 9): denoiser card ~7.6 GB, encoder card ~4.9 GB reserved.
+    # Measured: FLUX.3 klein INT8 on 2x RTX 4060 Ti 16 GB (Dec 9).
     v = _cr().price_one_card(
         "companion_split", {0: 7600, 1: 4900}, {0: 16380, 1: 16380}, lambda t: 1536
     )
@@ -58,7 +51,6 @@ def test_companion_split_whose_parts_fit_one_card_is_eligible():
 
 
 def test_split_that_needs_both_cards_is_not_eligible():
-    # Qwen-Image-2.1 INT8: 11.2 + 9.3 GB across the two cards does not fit one 16 GB card.
     v = _cr().price_one_card(
         "companion_split", {0: 10800, 1: 8900}, {0: 16380, 1: 16380}, lambda t: 1536
     )
@@ -96,9 +88,6 @@ def test_measure_verdict_reads_each_used_card(monkeypatch):
     decision = types.SimpleNamespace(chosen = "companion_split", primary = 0)
     v = cr.measure_verdict(object(), lambda p: decision, lambda p: {"secondary": "cuda:1"})
     assert v.eligible and v.need_mib == 7600 + 4900 + cr.PROCESS_CONTEXT_MIB
-
-
-# -------------------------------------------------------------------------------------------------------- the plan
 
 
 def _plan(
@@ -188,9 +177,6 @@ def test_only_plain_text_to_image_goes_to_a_replica(kwargs, ok):
     assert _cr().replica_serves(kwargs) is ok
 
 
-# -------------------------------------------------------------------------------------------------------- the line
-
-
 class _Rig:
     """A primary and fake replica processes whose renders block until the test releases them."""
 
@@ -201,7 +187,7 @@ class _Rig:
         fail_replica = None,
     ):
         self.cr = cr
-        self.entered: list = []  # (where, prompt) in the order renders began
+        self.entered: list = []
         self.gates = {"primary": threading.Semaphore(0), "replica": threading.Semaphore(0)}
         self.started = 0
         self.fail_replica = fail_replica
@@ -318,7 +304,7 @@ def test_fifo_a_conditioned_head_keeps_its_place_and_waits_for_the_primary(monke
     out: list = []
     a = _submit(pool, out, prompt = "a")
     assert _until(lambda: ("primary", "a") in rig.entered)
-    warm = _submit(pool, out, prompt = "warm")  # starts the replica and occupies it
+    warm = _submit(pool, out, prompt = "warm")
     assert _until(lambda: ("replica", "warm") in rig.entered)
     rig.gates["replica"].release()
     warm.join(5)
@@ -380,9 +366,6 @@ def test_a_request_error_on_a_healthy_replica_is_not_retried(monkeypatch):
     rig.gates["primary"].release()
     a.join(5)
     assert len(errors) == 1 and pool.describe()["failovers"] == 0
-
-
-# ------------------------------------------------------------------------------------------------- the backend
 
 
 def _backend_stub(
@@ -505,7 +488,6 @@ def test_an_engaged_plan_keeps_automatic_placement_at_load(monkeypatch):
     assert ordinals == mg.AUTOMATIC_ORDINALS and record.plan is None and record.measure_key
     cr.write_verdict(record.measure_key, cr.Verdict(True, "fits", "companion_split", 13000, 14844))
     record, ordinals = b._plan_card_replicas(dict(KLEIN), 0, mg.AUTOMATIC_ORDINALS)
-    # an engaged plan leaves the load's placement to Automatic, exactly as base
     assert ordinals == mg.AUTOMATIC_ORDINALS and record.plan.cards == (1,)
     monkeypatch.setenv("UNSLOTH_STUDIO_IMAGE_REPLICAS", "off")
     assert b._plan_card_replicas(dict(KLEIN), 0, mg.AUTOMATIC_ORDINALS) == (
@@ -514,12 +496,7 @@ def test_an_engaged_plan_keeps_automatic_placement_at_load(monkeypatch):
     )
 
 
-# ------------------------------------------------------------------------------------------- the child protocol
-
-
 class _FakeChildBackend:
-    """What the worker drives: begin_load, the load state, status, generate and its cancel event."""
-
     def __init__(self):
         self._loading = None
         self._state = None
@@ -559,8 +536,7 @@ class _FakeChildBackend:
 
 
 def test_replica_process_protocol_end_to_end(monkeypatch):
-    """The real worker loop and ReplicaProcess over a real authenticated local connection; only the process
-    boundary (a thread here) and the image backend are fakes."""
+    """The real worker loop and ReplicaProcess over a real local connection; the process boundary and backend are fakes."""
     cr = _cr()
     from core.inference import diffusion as d
     from core.inference import diffusion_replica_worker as worker
@@ -619,7 +595,6 @@ def test_replica_process_protocol_end_to_end(monkeypatch):
         lane._generate_impl(prompt = "bad")
     with pytest.raises(cr.ReplicaFailure, match = "out of memory"):
         lane._generate_impl(prompt = "oom")
-    # a cancel reaches the child's render
     from core.inference.generation_ticket import GenerationTicket, generation_ticket
 
     ticket = GenerationTicket()
@@ -645,7 +620,6 @@ def test_replica_process_protocol_end_to_end(monkeypatch):
         and not isinstance(errors[0], cr.ReplicaFailure)
     )
     assert lane._generate_impl(prompt = "after", seed = 2)["images"] == ["img:after:2"]
-    # the child renders as the requesting account, not its default owner
     from utils.account_context import AccountContext, run_as
 
     run_as(AccountContext("acct-7", "alice"), lambda: lane._generate_impl(prompt = "mine", seed = 3))
@@ -655,8 +629,7 @@ def test_replica_process_protocol_end_to_end(monkeypatch):
 
 
 def test_the_replica_process_is_forked_from_the_process_lifetime_thread(monkeypatch):
-    """PR_SET_PDEATHSIG fires when the forking thread exits; the pool starts a replica on a short-lived thread, so a
-    replica forked there died right after its load (seen on 2x RTX 4060 Ti, Dec 9)."""
+    """Regression: a replica forked on a short-lived thread died with PDEATHSIG, so it must use the lifetime spawner."""
     cr = _cr()
     import utils.process_lifetime as pl
 
@@ -689,12 +662,10 @@ def test_the_card_is_freed_between_two_primary_renders_before_the_replica_starts
     assert _until(lambda: ("primary", "a") in rig.entered)
     b = _submit(pool, out, prompt = "b")
     time.sleep(0.3)
-    # the primary still renders "a": nothing moves under it, and "b" keeps waiting in the line
     assert ("free_card", 1) not in rig.entered and len(rig.entered) == 1
     rig.gates["primary"].release()
     a.join(5)
     assert _until(lambda: ("free_card", 1) in rig.entered)
-    # "b" renders after the move, on whichever card is free first; then a third request finds the replica
     assert _until(lambda: any(e[1] == "b" for e in rig.entered))
     assert rig.entered.index(("free_card", 1)) < [e[1] for e in rig.entered].index("b")
     rig.gates["primary"].release()
@@ -709,7 +680,6 @@ def test_collapse_is_a_no_op_when_nothing_is_on_that_card():
 
 
 def test_a_measured_render_starts_its_peaks_fresh(monkeypatch):
-    # An earlier model's peak in this process must not decline the verdict for good.
     from core.inference import diffusion as d
 
     cr = _cr()

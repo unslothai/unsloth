@@ -1,16 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One whole image pipeline per card on a multi-card host (diffusers engine): a one-card copy of the loaded model in
-a child process on another card serves the next queued request while the primary renders.
-
-It engages only when Automatic placement left the denoiser on one card (one card, or a companion split that moves
-only the encoders / VAE) and a measured footprint of the whole model fits every card with the reserve. That measure is
-taken on a normal Automatic load (the first render's peak on every card it used) and stored per model, quant and card
-pair. The next load of that model keeps Automatic placement unchanged until a request waits on a busy primary; only
-then, between two renders, the primary takes back what Automatic placed on the other card (a companion split's
-encoders / VAE) and a replica starts there. One request at a time never changes the placement. Off:
-``UNSLOTH_STUDIO_IMAGE_REPLICAS=off``; ``on`` skips the measured verdict (testing)."""
+"""One image pipeline per card: a one-card copy of a model measured to fit serves requests that wait on a busy primary.
+A replica's card is freed only between two primary renders; one request at a time never changes placement.
+Off: ``UNSLOTH_STUDIO_IMAGE_REPLICAS=off``."""
 
 from __future__ import annotations
 
@@ -43,18 +36,14 @@ MODE_ON = "on"
 _OFF = ("0", "off", "false", "no", "disable", "disabled", "none")
 _ON = ("1", "on", "true", "yes", "force")
 
-# A second process' CUDA context, cuBLAS workspace and allocator slack above the torch reserved peaks it is priced from.
+# CUDA context, cuBLAS workspace and allocator slack of a second process, above the torch peaks.
 PROCESS_CONTEXT_MIB = 768
-# Host RAM a replica's load stages through (safetensors reads, pinned upload buffers) beside the primary.
 REPLICA_HOST_MIB = 6144
-# A replica load reads weights the primary already fetched; this bounds a first compile on a slow host.
 LOAD_TIMEOUT_S = 1800.0
 CONNECT_TIMEOUT_S = 300.0
-# Placements that leave the whole denoiser on the primary card: a copy per card loses no per-request split.
 ONE_CARD_DENOISER = ("one_card", "companion_split")
 _VERDICT_VERSION = 1
-# Request arguments a replica serves: plain text-to-image. Conditioned, adapter, upscale and hires requests keep their
-# place in the line but render on the primary, where their resources resolve.
+# Requests with these arguments render on the primary, but keep their place in the line.
 _PRIMARY_ONLY_ARGS = (
     "init_image",
     "mask_image",
@@ -65,7 +54,6 @@ _PRIMARY_ONLY_ARGS = (
     "hires",
     "_hires_pass",
 )
-# Load arguments that change the build, and so the verdict.
 _KEY_ARGS = (
     "repo_id",
     "gguf_filename",
@@ -88,8 +76,6 @@ _KEY_ARGS = (
     "int8_attention",
     "lora_fuse",
 )
-# begin_load arguments a replica load does not take: the card is the child's only device, the token and callback are
-# the parent's, and the child resolves its own NVFP4 route from the same request.
 _CHILD_DROPPED_ARGS = ("gpu_ids", "gpu_ordinal", "_load_token", "on_load_ready", "nvfp4_route")
 
 
@@ -102,9 +88,6 @@ def replica_mode() -> str:
     if raw not in ("", MODE_AUTO):
         logger.warning("%s=%r is not auto, on or off; using auto", REPLICAS_ENV, raw)
     return MODE_AUTO
-
-
-# ---------------------------------------------------------------------------------------------------------- verdict
 
 
 @dataclasses.dataclass(frozen = True)
@@ -120,9 +103,7 @@ class Verdict:
 
 
 def card_reserve_mib(total_mib: int) -> int:
-    """The reserve a card keeps below its total: the one the sd.cpp replicas and splits use, or the VRAM Budget's."""
     from .sd_cpp_multigpu import CARD_RESERVE_MIB
-
     try:
         from .diffusion_memory import _user_budget_reserve_mib
         budget = int(_user_budget_reserve_mib(int(total_mib)) or 0)
@@ -137,9 +118,7 @@ def price_one_card(
     totals_mib: Mapping[int, int],
     reserve_of: Callable[[int], int] = card_reserve_mib,
 ) -> Verdict:
-    """Pure: whether a one-card copy of a load fits every card. ``chosen`` is Automatic placement's decision for the
-    measured load, ``peaks_mib`` the torch reserved peak of each card it used (their sum bounds one card holding it
-    all, as the phases do not peak together), ``totals_mib`` the total of every card that would hold a copy."""
+    """Whether the summed peaks of the used cards (phases do not peak together) fit the smallest card after its reserve."""
     if chosen not in ONE_CARD_DENOISER:
         why = (
             "Automatic placement splits the denoiser across cards per request"
@@ -239,9 +218,6 @@ def write_verdict(key: str, verdict: Verdict) -> None:
         logger.debug("%s: verdict not stored (%s)", LOG_NAME, exc)
 
 
-# ------------------------------------------------------------------------------------------------------------- plan
-
-
 @dataclasses.dataclass(frozen = True)
 class ReplicaLoadPlan:
     primary: int
@@ -255,8 +231,6 @@ class ReplicaLoadPlan:
 
 @dataclasses.dataclass
 class LoadReplicas:
-    """What begin_load decided for one load: a plan (the load runs on one card) or a pending measurement."""
-
     token: int
     child_kwargs: dict[str, Any]
     plan: Optional[ReplicaLoadPlan] = None
@@ -274,8 +248,6 @@ def plan_for_load(
     signature: Callable[[Sequence[int]], Sequence[Sequence[Any]]] = _card_signature,
     verdict_of: Callable[[str], Optional[Verdict]] = read_verdict,
 ) -> tuple[Optional[ReplicaLoadPlan], Optional[str], Optional[str]]:
-    """(plan, key to measure under, note). A plan only for an Automatic multi-card selection whose other cards are the
-    primary's card model, with no models kept loaded beside it; ``auto`` also needs a stored eligible verdict."""
     mode = replica_mode()
     if mode == MODE_OFF or selection is None or not getattr(selection, "secondaries", ()):
         return None, None, None
@@ -326,7 +298,6 @@ def child_load_kwargs(begin_kwargs: Mapping[str, Any]) -> dict[str, Any]:
 def measure_verdict(
     pipe: Any, chosen_of: Callable[[Any], Any], placed_of: Callable[[Any], Any]
 ) -> Optional[Verdict]:
-    """The verdict of a measured Automatic load, after a render: placement decision plus each used card's peak."""
     import torch
 
     decision = chosen_of(pipe)
@@ -348,14 +319,13 @@ def measure_verdict(
 
 
 def reset_card_peaks() -> None:
-    """Peaks are per process; without this a verdict would carry an earlier model's peak and decline for good."""
+    """Peaks are per process: without this, an earlier model's peak would decline this verdict for good."""
     import torch
     for o in range(int(torch.cuda.device_count())):
         torch.cuda.reset_peak_memory_stats(o)
 
 
 def replica_serves(kwargs: Mapping[str, Any]) -> bool:
-    """A plain text-to-image request: no source image, adapter, ControlNet, upscale or hires pass."""
     for name in _PRIMARY_ONLY_ARGS:
         if kwargs.get(name):
             return False
@@ -381,9 +351,6 @@ def replica_serves(kwargs: Mapping[str, Any]) -> bool:
 
 
 def collapse_split_onto_primary(pipe: Any, ordinal: int) -> list[str]:
-    """Move whatever Automatic placement put on ``cuda:<ordinal>`` (a companion split's encoders / VAE) back to the
-    primary and drop the split's boundaries, so the card is free for a replica. Returns the moved component names
-    (empty when nothing of ``pipe`` is on that card). Raises on a failed move."""
     import torch
 
     from . import diffusion_multigpu as mg
@@ -415,9 +382,6 @@ def collapse_split_onto_primary(pipe: Any, ordinal: int) -> list[str]:
     return moved
 
 
-# ---------------------------------------------------------------------------------------------------- child process
-
-
 def backend_dir() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
@@ -427,9 +391,6 @@ class ReplicaFailure(RuntimeError):
 
 
 class ReplicaProcess:
-    """One child process (core.inference.diffusion_replica_worker) masked to one card, over an authenticated local
-    connection. ``is_alive`` / ``stop`` are what the pool reads; ``call`` runs one request at a time."""
-
     def __init__(self, ordinal: int) -> None:
         self.ordinal = int(ordinal)
         self.process: Optional[subprocess.Popen] = None
@@ -479,8 +440,7 @@ class ReplicaProcess:
                     **popen_kwargs,
                 )
 
-            # PDEATHSIG fires when the forking thread exits, and the pool starts a replica on a short-lived thread:
-            # fork from the process-lifetime spawner, or the replica dies as soon as it is ready.
+            # PDEATHSIG fires when the forking thread exits: fork from the lifetime spawner, not the pool's thread.
             self.process = (
                 spawn_on_lifetime_thread(_spawn) if spawn_on_lifetime_thread else _spawn()
             )
@@ -560,7 +520,6 @@ class ReplicaProcess:
     ) -> Any:
         from utils.account_context import current_account
 
-        # The child renders as the requesting account (embeddings, LoRA visibility), not its default owner.
         account = dataclasses.asdict(current_account())
         with self._io_lock:
             self.conn.send(("generate", dict(kwargs), account))
@@ -605,8 +564,6 @@ class ReplicaProcess:
 
 
 class ReplicaLaneBackend:
-    """The pool's view of one replica: ``_generate_impl`` sends the request to the child and waits for its images."""
-
     def __init__(self, server: ReplicaProcess, closed: Callable[[], bool]) -> None:
         self.server = server
         self._closed = closed
@@ -621,7 +578,6 @@ class ReplicaLaneBackend:
             bind_generation_cancel(cancel)
             self._active_generate_cancel = cancel
             try:
-                # Previews stream from the primary's process only.
                 call = {**kwargs, "live_preview": False}
                 result = self.server.call(call, cancel, self._closed)
                 self.renders += 1
@@ -633,8 +589,6 @@ class ReplicaLaneBackend:
 
 
 class _PrimaryOwner:
-    """The ReplicaPool owner protocol over a diffusers backend: the primary renders in this process."""
-
     def __init__(
         self,
         primary: Callable[..., Any],
@@ -656,7 +610,6 @@ class _PrimaryOwner:
         if not pool.publish_server(lane, server):
             raise RuntimeError("the load was unloaded before the replica started")
         if self._free_card is not None:
-            # Between two primary renders: the line is held while Automatic's parts leave this card.
             with pool.hold_primary():
                 moved = self._free_card(lane.ordinal)
             if moved:
@@ -702,9 +655,6 @@ class _PrimaryOwner:
 
 
 class ImageReplicaPool(ReplicaPool):
-    """The sd.cpp FIFO line in front of every card (an idle primary takes a request at once, a waiting request starts
-    the replicas, the head of the line takes the first free card) over one-card diffusers processes."""
-
     LOG_NAME = LOG_NAME
 
     def __init__(
@@ -725,8 +675,7 @@ class ImageReplicaPool(ReplicaPool):
             self.collapsed[int(ordinal)] = list(names)
 
     def hold_primary(self) -> Any:
-        """Context: wait for the running primary render to end and keep the primary from the line meanwhile (a
-        ticket at the head of the line, so waiting requests stay behind it in order)."""
+        """Wait for the running primary render to end; the ticket at the head keeps waiting requests behind it."""
         import contextlib
 
         @contextlib.contextmanager
@@ -800,7 +749,6 @@ class ImageReplicaPool(ReplicaPool):
 
 
 def stop_pool(pool: Optional[ImageReplicaPool]) -> None:
-    """Close ``pool`` and stop its processes (they free their cards before this returns)."""
     if pool is None:
         return
     servers = pool.close()

@@ -58869,7 +58869,6 @@ async def _coalesced_image_generate(
         return None
     serving = getattr(backend, "card_replicas_serving", None)
     if callable(serving) and serving():
-        # One-card copies on the other cards take waiting requests one each (diffusion_card_replicas).
         batch_trace.fallback("card replicas serve waiting requests")
         return None
     batch_trace.count("admitted")

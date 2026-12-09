@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Child process of diffusion_card_replicas: one one-card image backend (the card is its only visible device) that
-loads the parent's model and renders the requests the parent sends, one at a time. Started by the parent only."""
+"""Child process of diffusion_card_replicas: a one-card image backend rendering the parent's requests, one at a time."""
 
 from __future__ import annotations
 

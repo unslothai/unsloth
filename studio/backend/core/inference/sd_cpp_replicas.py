@@ -508,9 +508,7 @@ class ReplicaPool:
             self._owner._stop_server(lane.server)
 
     def _price_lane(self, lane: _Lane, host_room: Optional[int]) -> ReplicaPrice:
-        """Whether ``lane``'s card and the host (``host_room`` MiB, pending spawns already taken off) hold a replica."""
         from .sd_cpp_multigpu import card_limit_mib
-
         diffusion, encoders, vae = model_sizes(self.state.files)
         return price_replica(
             ordinal = lane.ordinal,

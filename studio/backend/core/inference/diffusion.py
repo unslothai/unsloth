@@ -2325,9 +2325,7 @@ _REPLICA_PRIMARY = threading.local()
 
 
 def _card_replica_dispatch(method):
-    """A load with card replicas (diffusion_card_replicas) sends each request through the FIFO line in front of
-    every card: an idle primary takes it at once, else the first free card. Without one, today's render, then the
-    once-per-load measurement of an Automatic load."""
+    """Through the card-replica line when this load has one; else a plain render, measured once on an Automatic load."""
 
     @functools.wraps(method)
     def wrapped(self, *args, **kwargs):
@@ -5820,7 +5818,6 @@ class DiffusionBackend:
         self._unload_waiters = 0
         # _generate_lock serialises generations and is the ONLY lock the denoise holds.
         self._generate_lock = threading.Lock()
-        # One-card copies on the other cards (diffusion_card_replicas): this load's decision and its live pool.
         self._card_replicas_lock = threading.Lock()
         self._card_replicas_next: Any = None
         self._card_replica_pool: Any = None
@@ -7430,7 +7427,6 @@ class DiffusionBackend:
         ``int8_attention``: ``auto`` / ``on`` / ``off`` for Studio's INT8 attention kernel on this load (None: auto),
         resolved once here into the load's ``Int8Policy``.
         ``lora_fuse``: ``auto`` / ``on`` / ``off`` LoRA fold on this load (None / auto: the env switch, else off)."""
-        # The request as given: a card replica loads the same one (diffusion_card_replicas).
         replica_args = {k: v for k, v in locals().items() if k != "self"}
         from .diffusion_int8_attention import normalize_int8_attention, resolve_policy
         from .diffusion_lora_fuse import normalize_lora_fuse
@@ -7605,8 +7601,6 @@ class DiffusionBackend:
     def _plan_card_replicas(
         self, begin_args: dict[str, Any], primary: Optional[int], ordinals: Any
     ) -> tuple[Any, Any]:
-        """(this load's diffusion_card_replicas.LoadReplicas or None, the ``_gpu_ordinals`` to load with, always the
-        ones given: a plan never changes the load's placement)."""
         try:
             from . import diffusion_card_replicas as card_replicas
             from .diffusion_multigpu import (
@@ -7646,7 +7640,6 @@ class DiffusionBackend:
         return record, ordinals
 
     def _live_card_replica_pool(self, primary: Callable[..., Any]) -> Any:
-        """This load's replica pool (made on its first request once the load finished), else None."""
         stale = None
         with self._card_replicas_lock:
             pool = self._card_replica_pool
@@ -7683,8 +7676,7 @@ class DiffusionBackend:
         ordinal: int,
         state: Any = None,
     ) -> list[str]:
-        """Called with the primary held by the replica line: no render runs. Takes back what this load placed on
-        ``cuda:<ordinal>``; ``state`` is the pool's load, never a later one's."""
+        """Runs with the primary held by the replica line (no render); raises if ``state`` is no longer the current load."""
         from .diffusion_card_replicas import collapse_split_onto_primary
         with self._generate_lock, self._lock:
             current = self._state
@@ -7695,7 +7687,6 @@ class DiffusionBackend:
             return collapse_split_onto_primary(current.pipe, ordinal)
 
     def _open_card_replica_measure(self) -> None:
-        """Before the render a measured load is judged on: the peaks start here, not at an earlier model's."""
         with self._card_replicas_lock:
             record = self._card_replicas_next
             if (
@@ -7712,7 +7703,6 @@ class DiffusionBackend:
             logger.debug("diffusion.replicas: peak reset skipped (%s)", exc)
 
     def _note_card_replica_measure(self) -> None:
-        """After a render of a measured Automatic load: store whether one card holds this model."""
         with self._card_replicas_lock:
             record = self._card_replicas_next
             state = self._state
@@ -7724,7 +7714,7 @@ class DiffusionBackend:
                 or state is None
             ):
                 return
-            # once per load, measured or not
+            # Once per load, even if the measure fails.
             record.measured = False
         try:
             from . import diffusion_card_replicas as card_replicas
