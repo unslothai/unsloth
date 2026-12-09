@@ -6511,7 +6511,7 @@ class FastBaseModel:
             and not is_distributed()
             and getattr(model, "_unsloth_block_swap", None) is None
         ):
-            # "auto" planned no layer at load: the trainer still re-plans for its real batch (none when it fits).
+            # "auto" planned no layer; the trainer still re-plans for its real batch.
             model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
 
         # Run last: patch_model_and_tokenizer drops embedding _hf_hook; split models hit cross-device lookups
