@@ -152,6 +152,7 @@ def _exit_packed_scope(*_args, **_kwargs):
         _PACKED_ROWS.value = None
         _PACKED_ROWS.owner = None  # a strong reference would keep a deleted model's weights alive
         _PACKED_ROWS.decided = False
+        _PACKED_ROWS.claimed = []
 
 
 _TAG = "_unsloth_packed_rows"
@@ -159,19 +160,14 @@ _TAG = "_unsloth_packed_rows"
 
 def _tag_router_logits(inner, module, args, output):
     if torch.compiler.is_compiling():
-        return None  # a Python row count read in the trace would specialize on every split
-    rows = getattr(_PACKED_ROWS, "value", None)
+        return None  # nothing claimed while tracing: a Python row count would specialize on every split
+    claimed = getattr(_PACKED_ROWS, "claimed", None)
+    rows = claimed.pop() if claimed else None
     logits = getattr(output, "router_logits", None)
     if logits is None and isinstance(output, tuple) and output and isinstance(output[-1], tuple):
-        logits = output[
-            -1
-        ]  # return_dict=False decoders (GraniteMoeHybrid on 4.x): router logits come last
-    # Only the model that recorded the row: a reference model run inside its forward keeps its own tokens.
-    if (
-        rows is None
-        or getattr(_PACKED_ROWS, "owner", None) is not inner
-        or not isinstance(logits, tuple)
-    ):
+        # return_dict=False decoders (GraniteMoeHybrid on 4.x): router logits come last.
+        logits = output[-1]
+    if rows is None or not isinstance(logits, tuple):
         return None
     for g in logits:
         if torch.is_tensor(g):
@@ -179,9 +175,20 @@ def _tag_router_logits(inner, module, args, output):
     return None
 
 
-def _record_packed_rows_in_scope(inner, module, args, kwargs):
+def _claim_packed_rows(inner, module, args, kwargs):
+    # The first decoder call of the model that recorded the row takes it; any later or nested call in the
+    # same forward (a reference pass, adapters disabled) and other models' decoders get none.
+    if torch.compiler.is_compiling():
+        return None
+    rows = None
     if getattr(_PACKED_ROWS, "depth", 0) > 0:
-        return _record_packed_rows(inner, module, args, kwargs)
+        _record_packed_rows(inner, module, args, kwargs)
+        if getattr(_PACKED_ROWS, "owner", None) is inner:
+            rows = getattr(_PACKED_ROWS, "value", None)
+        _PACKED_ROWS.value = None
+    if not isinstance(getattr(_PACKED_ROWS, "claimed", None), list):
+        _PACKED_ROWS.claimed = []
+    _PACKED_ROWS.claimed.append(rows)
     return None
 
 
@@ -336,7 +343,7 @@ def install_packed_router_aux_mask(model) -> bool:
                 module.__dict__["_unsloth_packed_rows_hook"] = True
         if not decoder.__dict__.get("_unsloth_packed_rows_hook", False):
             decoder.register_forward_pre_hook(
-                functools.partial(_record_packed_rows_in_scope, inner), with_kwargs = True
+                functools.partial(_claim_packed_rows, inner), with_kwargs = True
             )
             decoder.register_forward_hook(functools.partial(_tag_router_logits, inner))
             decoder.__dict__["_unsloth_packed_rows_hook"] = True

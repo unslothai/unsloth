@@ -766,11 +766,32 @@ def test_tuple_return_decoder_logits_are_tagged(restore_globals):
     """return_dict=False decoders (GraniteMoeHybrid on transformers 4.x) return the router logits last."""
     inner = object()
     logits = tuple(torch.zeros(32, _E) for _ in range(2))
-    moe_router_aux._PACKED_ROWS.value = (21, 32)
-    moe_router_aux._PACKED_ROWS.owner = inner
-    try:
-        moe_router_aux._tag_router_logits(inner, None, (), (torch.zeros(1, 32, 4), logits))
-    finally:
-        moe_router_aux._PACKED_ROWS.value = None
-        moe_router_aux._PACKED_ROWS.owner = None
+    moe_router_aux._PACKED_ROWS.claimed = [(21, 32)]
+    moe_router_aux._tag_router_logits(inner, None, (), (torch.zeros(1, 32, 4), logits))
     assert [g.shape[0] for g in moe_router_aux.packed_real_prefix(logits)] == [21, 21]
+
+
+def test_second_call_of_the_same_model_in_one_forward_keeps_its_rows(restore_globals):
+    """A reference pass of the same model inside the packed forward (adapters disabled) is not cut."""
+    model = _model()
+    assert _install(model)
+    batch = _packed(_TAIL)
+    total = batch["input_ids"].shape[1]
+    ref_ids = torch.randint(1, 97, (1, total), generator = torch.Generator().manual_seed(9))
+    seen = {}
+
+    def run_again(module, args, output):
+        if "ref" not in seen:
+            seen["ref"] = None
+            seen["ref"] = model(input_ids = ref_ids, output_router_logits = True)
+
+    handle = model.model.register_forward_hook(run_again)
+    try:
+        out = model(**batch, output_router_logits = True)
+    finally:
+        handle.remove()
+    base = _forward_globals(model)["load_balancing_loss_func"]._unsloth_packed_mask_original
+    ref = seen["ref"]
+    torch.testing.assert_close(ref.aux_loss, base(ref.router_logits, _E, _K, None))
+    rows = tuple(r[: sum(_LENS)] for r in out.router_logits)
+    torch.testing.assert_close(out.aux_loss, base(rows, _E, _K, None))
