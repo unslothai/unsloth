@@ -58,6 +58,9 @@ __all__ = [
     "check_gguf_packed_request",
     "gguf_packed_load",
     "gguf_packed_no_disk_spill",
+    "gguf_packed_offload_disk",
+    "gguf_packed_disk_reason",
+    "gguf_offload_placement_message",
     "gguf_dense_load_goes_packed",
     "gguf_packed_offload_default",
     "gguf_input_embedding_on_host",
@@ -4173,6 +4176,124 @@ def gguf_packed_no_disk_spill(active = True):
             os.environ[key] = saved
 
 
+# Kill switch: UNSLOTH_GGUF_OFFLOAD_DISK=0 keeps packed loads off the disk tier (offloaded layers must fit host RAM).
+_GGUF_DISK_ENV = "UNSLOTH_GGUF_OFFLOAD_DISK"
+# Set while a packed load may put offloaded layers on the disk tier: the .gguf files they are read from in place.
+_GGUF_DISK_LOAD = contextvars.ContextVar("_unsloth_gguf_disk_load", default = None)
+
+
+def _scaled_dense_weights(header, scales = None):
+    """Names of 2-D blk weights whose GGUF scale the load folds in by making them dense after the load."""
+    if scales is None:
+        try:
+            scales = _weight_scale_tensors(header)
+        except NotImplementedError:
+            return []
+    shapes = {info.name: info.shape for info in header.tensors}
+    return [n for n in scales if n.startswith("blk.") and len(shapes.get(n, ())) != 3]
+
+
+def gguf_packed_disk_reason(paths = None):
+    """Why offloaded layers of a packed GGUF load that do not fit host RAM cannot be served from disk, or None. Their
+    packed blocks are read in place from the .gguf files (no copy), except weights the load rebuilt (a spill)."""
+    value = os.environ.get(_GGUF_DISK_ENV, "1").strip().lower()
+    if value in ("0", "false", "no", "off", "never"):
+        return f"{_GGUF_DISK_ENV}=0"
+    try:
+        from unsloth_zoo import block_swap_disk as disk
+    except ImportError:
+        return "this unsloth_zoo has no disk tier"
+    if not hasattr(disk, "checkpoint_index") or not hasattr(disk, "disk_tier_reason"):
+        return "this unsloth_zoo cannot read checkpoint files in place"
+    reason = disk.disk_tier_reason()
+    if reason is not None:
+        return reason
+    if paths:
+        try:
+            with _gguf_reader_types():
+                header, _ = _merged_header(paths[0])
+        except Exception as error:
+            return f"the GGUF header could not be read ({type(error).__name__})"
+        scaled = _scaled_dense_weights(header)
+        if scaled:
+            return f"{scaled[0]} has a GGUF weight scale the load folds in after loading"
+    return None
+
+
+@contextlib.contextmanager
+def gguf_packed_offload_disk(active = True):
+    """Around a packed GGUF load with offload_layers: layers that fit neither the GPU nor host RAM go to the disk tier,
+    their packed blocks read in place from the .gguf files (they need no conversion). Without a disk tier (or with
+    UNSLOTH_GGUF_OFFLOAD_DISK=0) this is gguf_packed_no_disk_spill, the offloaded layers must fit host RAM."""
+    if not active:
+        yield
+        return
+    if gguf_packed_disk_reason() is not None:
+        with gguf_packed_no_disk_spill():
+            yield
+        return
+    key = "UNSLOTH_OFFLOAD_DISK"
+    saved = os.environ.get(key)
+    token = _GGUF_DISK_LOAD.set({})
+    try:
+        yield
+    finally:
+        _GGUF_DISK_LOAD.reset(token)
+        # read_header turns the tier off for a file it cannot serve; the caller's setting comes back.
+        if saved is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = saved
+
+
+def _gguf_disk_load_header(header, scales):
+    """At read_header: a file whose layers the disk tier cannot serve keeps the whole load off it."""
+    state = _GGUF_DISK_LOAD.get()
+    if state is None:
+        return
+    scaled = _scaled_dense_weights(header, scales)
+    if scaled:
+        state["refused"] = f"{scaled[0]} has a GGUF weight scale the load folds in after loading"
+        os.environ["UNSLOTH_OFFLOAD_DISK"] = "0"
+
+
+def _gguf_disk_load_files(quantizer, model, checkpoint_file):
+    """Before the weights load: name the .gguf files on the model, so a layer the disk tier takes is read from them."""
+    state = _GGUF_DISK_LOAD.get()
+    if (
+        state is None
+        or state.get("refused")
+        or getattr(model, "_unsloth_gguf_load_args", None) is not None
+    ):
+        return
+    path = getattr(getattr(quantizer, "header", None), "path", None) or checkpoint_file
+    try:
+        path = os.path.abspath(os.fspath(path))
+    except TypeError:
+        return
+    if os.path.isfile(path):
+        model._unsloth_gguf_load_args = {"gguf_file": path, "gguf_packed": True}
+        state["path"] = path
+
+
+def gguf_offload_placement_message(state):
+    """Where offload_layers put the layers of a load whose host RAM fell short (some on disk), else None."""
+    disk = sorted(getattr(state, "disk", ()) or ())
+    layers = getattr(state, "layers", None)
+    if not disk or layers is None:
+        return None
+    swapped = list(getattr(state, "indices", ()) or ())
+    ram = [i for i in swapped if i not in set(disk)]
+    ram_bytes = sum(getattr(state, "done_bytes", ()) or ())
+    disk_bytes = sum(getattr(state, "disk_sizes", ()) or ())
+    return (
+        f"Unsloth: offload_layers keeps {len(layers) - len(swapped)} of {len(layers)} decoder layers on the GPU, "
+        f"{len(ram)} in host RAM ({ram_bytes / 2**30:.2f} GiB) and {len(disk)} on disk ({disk_bytes / 2**30:.2f} GiB, "
+        "read in place from the GGUF), since host RAM could not hold them all. Each training step reads the disk "
+        "layers from the drive, so a fast local SSD matters."
+    )
+
+
 _INPUT_EMBEDDING_ON_HOST = contextvars.ContextVar(
     "_unsloth_gguf_input_embedding_on_host", default = False
 )
@@ -4397,8 +4518,11 @@ def gguf_packed_block_swap_plan_kwargs(
     if sizes.sized_layers == 0:
         raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")
     out = {"model": model, "hf_quantizer": sizes}
-    # No disk tier for packed loads (gguf_packed_no_disk_spill): size the count against host RAM at plan time,
-    # not halfway through the load.
+    if gguf_packed_disk_reason(paths) is None:
+        # Layers host RAM cannot hold go to the disk tier at load, read in place from the GGUF: no host RAM cap here.
+        return out
+    # No disk tier for this load (gguf_packed_no_disk_spill): size the count against host RAM at plan time, not
+    # halfway through the load.
     try:
         from unsloth_zoo.block_swap import host_offload_budget_bytes
     except ImportError:
@@ -4740,6 +4864,7 @@ def _gguf_packed_patches():
                             fused_rows.setdefault(source, []).append(int(info.shape[0]))
                 self._unsloth_fused_rows = fused_rows
                 scales = _weight_scale_tensors(header)
+                _gguf_disk_load_header(header, scales)
                 if scales:
                     drop = {info.name for info in scales.values()}
                     header = header._replace(
@@ -4765,6 +4890,7 @@ def _gguf_packed_patches():
             return result
 
         def get_state_dict(self, checkpoint_file, model):
+            _gguf_disk_load_files(self, model, checkpoint_file)
             _finish_arch_tables(self, model, checkpoint_file)
             _ignore_folded_keys(self, model)
             owners = getattr(self, "_unsloth_tensor_owner", None)
@@ -4917,6 +5043,36 @@ def _packed_linear_of(weight, ggml_type, in_features, out_features, **kwargs):
     return module
 
 
+def _disk_backed(param):
+    return param is not None and getattr(param, "_unsloth_disk", None) is not None
+
+
+def _refuse_disk_backed(param, name):
+    """A weight the conversion must read cannot be on the disk tier (its data is a placeholder there)."""
+    if _disk_backed(param):
+        raise RuntimeError(
+            f"Unsloth: {name} was put on disk by offload_layers while loading, but the packed GGUF load must convert "
+            "it. Set UNSLOTH_GGUF_OFFLOAD_DISK=0 (the offloaded layers must then fit host RAM)."
+        )
+
+
+def _carry_disk_ref(old, new):
+    """A weight offload_layers left on disk while loading keeps its DiskRef in its new parameter, which holds the same
+    placeholder: the swap still reads it from disk."""
+    if _disk_backed(old) and new is not None:
+        if (
+            new.data.data_ptr() != old.data.data_ptr()
+            or new.shape != old.shape
+            or new.dtype != old.dtype
+        ):
+            raise RuntimeError(
+                "Unsloth: a GGUF weight offload_layers put on disk while loading was changed by the packed "
+                "conversion. Set UNSLOTH_GGUF_OFFLOAD_DISK=0 (the offloaded layers must then fit host RAM)."
+            )
+        new._unsloth_disk = old._unsloth_disk
+    return new
+
+
 def convert_gguf_packed_model(model, dtype = None):
     """Swap transformers' GGUF modules for Unsloth's trainable ones, dequantize embeddings and lm_head, wrap expert
     stacks, and drop the (not trainable) quantizer. Returns a census dict."""
@@ -4933,6 +5089,7 @@ def convert_gguf_packed_model(model, dtype = None):
     for name, module in list(model.named_modules()):
         if isinstance(module, GgufEmbedding):
             key = module.weight
+            _refuse_disk_backed(key, name)
             weight_scale = module.__dict__.pop("_unsloth_gguf_weight_scale_pending", None)
             on_host = module is host_embedding
             if key not in dense_of:
@@ -4978,6 +5135,7 @@ def convert_gguf_packed_model(model, dtype = None):
                 )
                 continue
             if module is output_embeddings or name.endswith("lm_head") or weight_scale is not None:
+                _refuse_disk_backed(module.weight, name)
                 # lm_head stays 16-bit, as with NF4.
                 # A 2-D weight with a GGUF weight scale: dense too, the scale folded in float32.
                 key = module.weight
@@ -5011,7 +5169,11 @@ def convert_gguf_packed_model(model, dtype = None):
                 continue
             bias = module.bias
             if bias is not None:
-                bias = nn.Parameter(bias.detach().to(dtype), requires_grad = False)
+                if _disk_backed(bias) and bias.dtype != dtype:
+                    _refuse_disk_backed(bias, f"{name}.bias")
+                bias = _carry_disk_ref(
+                    module.bias, nn.Parameter(bias.detach().to(dtype), requires_grad = False)
+                )
             new = _packed_linear_of(
                 module.weight,
                 module.ggml_type,
@@ -5021,6 +5183,7 @@ def convert_gguf_packed_model(model, dtype = None):
                 input_permutation = module.input_permutation,
                 compute_dtype = dtype,
             )
+            _carry_disk_ref(module.weight, new.weight_packed)
             model.set_submodule(name, new)
             census["packed_linear"] += 1
             census["types"][new.ggml_type_name] = census["types"].get(new.ggml_type_name, 0) + 1
@@ -5071,7 +5234,7 @@ def convert_gguf_packed_model(model, dtype = None):
                     setattr(new, tpn._EXPERT_PRELOAD, mark)
                     kept = new.numel() * new.element_size()
                     tpn.ep_packed_load_count(kept * E // (hi - lo), kept)
-                module._parameters[param_name] = new
+                module._parameters[param_name] = _carry_disk_ref(param, new)
                 if scale is not None:
                     census["scaled_experts"] = census.get("scaled_experts", 0) + 1
                 census["packed_experts"] += 1

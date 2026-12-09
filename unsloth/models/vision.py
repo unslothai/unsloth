@@ -309,7 +309,8 @@ from .gguf_packed import (
     _remember_gguf_load,
     gguf_input_embedding_on_host,
     gguf_packed_auto_offload_plan,
-    gguf_packed_no_disk_spill,
+    gguf_packed_offload_disk,
+    gguf_offload_placement_message,
 )
 from ._utils import EXPERT_LORA_NOTE_ATTR, raise_if_expert_lora_shortfall
 from .loader_utils import (
@@ -5687,7 +5688,7 @@ class FastBaseModel:
                 ):
                     try:
                         with (
-                            gguf_packed_no_disk_spill(_gguf_packed_offload),
+                            gguf_packed_offload_disk(_gguf_packed_offload),
                             gguf_input_embedding_on_host(
                                 bool(_offload_embedding_mode) and not is_distributed()
                             ),
@@ -6494,6 +6495,9 @@ class FastBaseModel:
         if _gguf_packed_offload:
             # The swap's disk tier reads packed blocks in place from the GGUF this record names.
             _remember_gguf_load(model, kwargs.get("gguf_file"), kwargs.get("subfolder"))
+            _placement = gguf_offload_placement_message(_block_swap_state)
+            if _placement is not None:
+                print(_placement)
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
             model,
