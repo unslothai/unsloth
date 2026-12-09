@@ -207,6 +207,7 @@ def test_sanitize_query_keeps_public_token_labels():
     for nested in (
         "url=https://example.com/?SPLUNK_TOKEN=Hunter2b",
         "see https://example.com/?a=1&keypad_token=Hunter2b",
+        "url=https://example.com/?redesign_token=Hunter2b",
     ):
         assert "Hunter2b" not in _sanitize_public_query(nested)
     cleaned = _sanitize_public_query("pad_token=x api_token=Hunter2b")

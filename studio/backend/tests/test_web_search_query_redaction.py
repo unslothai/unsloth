@@ -72,6 +72,8 @@ def _outgoing(sent) -> str:
         (f"curl 401 bearer {TOKEN} github", "curl 401 github"),
         ("debug bearer kzvqmtprxwjyhfn 401", "debug 401"),
         ("splunk SPLUNK_TOKEN=01234567-89ab-cdef-0123-456789abcdef hec", "splunk SPLUNK_ hec"),
+        ("debug Authorization: SplunkToken kzvqmtprxwjyhfn 401", "debug 401"),
+        ("salesforce bearer 00Dxx0000001gPFEAY!AQ0ARzXsABCxyz1234567890 docs", "salesforce docs"),
     ],
 )
 def test_web_search_never_sends_credentials_to_search_engines(engines, query, kept):
@@ -161,8 +163,23 @@ def test_image_queries_never_send_credentials(engines):
 def test_query_of_only_credentials_is_not_sent(engines):
     result = tools.execute_tool("web_search", {"query": f"Authorization: Bearer {TOKEN}"})
     assert result == tools.PRIVATE_SEARCH_QUERY
-    spaced = "postgresql://admin:Hunter2 b@db.example.com/prod"
-    assert tools.execute_tool("web_search", {"query": spaced}) == tools.PRIVATE_SEARCH_QUERY
+    for spaced in (
+        "postgresql://admin:Hunter2 b@db.example.com/prod",
+        'DATABASE_URL="postgresql://admin:1234 Hunter2b@db.example.com/prod"',
+        "postgresql://u:Hunter2a@Hunter2b Hunter2c@db.example.com/prod",
+        'DATABASE_URL="postgresql://service account:Hunter2b@db.example.com/prod"',
+        'DATABASE_URL="postgresql://admin:Hunter2a%2FHorse;Hunter2b@db.example.com/prod"',
+        "config password: >-\n  Hunter2a\n  Hunter2b\nend",
+        "postgresql://u:Hunter2a@proxy/prod?upstream=postgresql://u@x.com:Hunter2b@db/prod",
+        "PASSWORD=Hunter2a\u00a0Hunter2b curl 401",
+        'DATABASE_URL="postgresql://admin:Hunter2a%2FHorse Hunter2b@db/prod"',
+        "postgresql://admin:Hunter2a%2FHorse Hunter2b@db/prod",
+        "yaml password: Hunter2a Hunter2b",
+        "ini client_secret = Hunter2a Hunter2b",
+        "postgresql://service account:Hunter2b@db.example.com/prod",
+        "postgresql%3A%2F%2Fadmin%3AHunter2b%40db.example.com%2Fprod",
+    ):
+        assert tools.execute_tool("web_search", {"query": spaced}) == tools.PRIVATE_SEARCH_QUERY
     assert _outgoing(engines) == ""
 
 
@@ -170,6 +187,8 @@ def test_spaced_userinfo_check_is_linear():
     started = time.monotonic()
     for host in ("mongodb://host:27017 ", "mongodb://host:pw "):
         tools._sanitize_public_query(host + "word " * 16000, credentials_only = True)
+    for repeated in ("http%3A%2F%2Fhost:pw ", "http%3A%2F%2Fhost:pw", "%3A%2F%2F"):
+        tools._sanitize_public_query(repeated * 8000, credentials_only = True)
     assert time.monotonic() - started < 2
 
 
@@ -196,6 +215,7 @@ def test_ordinary_queries_reach_the_engines_unchanged(engines):
         "what's new in python 3.14",
         "mongodb://h1,h2/db timeout",
         "mongodb://localhost:27017 refused contact admin@example.com",
+        "why is http://localhost:3000/users/alice@example.com returning 404",
     ]
     for query in queries:
         tools.execute_tool("web_search", {"query": query})

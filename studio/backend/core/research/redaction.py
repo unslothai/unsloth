@@ -113,7 +113,8 @@ _QUERY_CREDENTIAL = re.compile(
     r"""(?ix)(?<![A-Za-z0-9])(?P<label>api[\s_-]?key|access[\s_-]?(?:key|token)
     |auth[\s_-]?token|bearer[\s_-]?token|client[\s_-]?secret|private[\s_-]?key
     |refresh[\s_-]?token|session[\s_-]?token|authorization|password|secret
-    |(?<!design[\s_-])(?<!cancellation[\s_-])(?<!(?<![A-Za-z0-9])(?:pad|eos|bos|unk|sep|cls)[\s_-])(?<!(?<![A-Za-z0-9])mask[\s_-])token)\s*[:=]\s*
+    |(?<!(?<![A-Za-z0-9])design[\s_-])(?<!(?<![A-Za-z0-9])cancellation[\s_-])
+    (?<!(?<![A-Za-z0-9])(?:pad|eos|bos|unk|sep|cls)[\s_-])(?<!(?<![A-Za-z0-9])mask[\s_-])token)\s*[:=]\s*
     (?P<value>"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|[^\s,;]+)"""
 )
 _QUERY_NAMED_ASSIGNMENT = re.compile(
@@ -148,31 +149,50 @@ _QUERY_PUBLIC_ASSIGNMENT_SUFFIXES = (
     "masktoken",
 )
 # Bearer tokens carry no key=value label; short words and prose ("bearer authentication") are kept.
-_QUERY_BEARER = re.compile(r"(?i)\bbearer\s+((?:[A-Za-z0-9._~+/=-]|\\/){8,})")
+_QUERY_BEARER = re.compile(r"(?i)\bbearer\s+((?:[A-Za-z0-9._~+/=-]|\\/){8,}\S*)")
 _BEARER_PROSE_WORD = (
     r"(?:auth(?:entication|enticated?|ori[sz]ation|ori[sz]ed)|credentials?|securit(?:y|ies)"
     r"|instruments?|certificates?|documents?|middleware|mechanisms?|strateg(?:y|ies))"
 )
-_BEARER_PROSE = re.compile(rf"(?i){_BEARER_PROSE_WORD}(?:\\?/{_BEARER_PROSE_WORD})*\.*")
+_BEARER_PROSE = re.compile(rf"(?i){_BEARER_PROSE_WORD}(?:\\?/{_BEARER_PROSE_WORD})*[.,;:!?)]*")
 # Chat search rewrites only plain "scheme://user:password@host" userinfo; any other userinfo shape,
 # and any credential near quotes, escapes or brackets, makes the whole query too risky to send.
 _QUERY_URL_PASSWORD = re.compile(
     r"(?<=://)([\w.~%!$*+-]*):[\w.~%!$*+=:-]*@(?=[^\s/?#@]*(?:[\s/?#]|$))"
 )
-_QUERY_URL_USERINFO = re.compile(r"(?::|%3A)(?:/|\\/|%2F){2}[^\s/?#:]*:[^\s/?#]*@", re.IGNORECASE)
+# Userinfo scans stop at "/" or "%2F" so repeated URL candidates stay linear.
+_USERINFO_CHAR = r"(?:(?!%2[Ff])[^/?#@])"
+_USERINFO_WORD = r"(?:(?!%2[Ff])[^\s/?#@])"
+# "scheme://service account:password@host": whitespace inside a username.
+_QUERY_URL_SPACED_USERNAME = re.compile(
+    rf"(?::|%3A)(?:/|\\/|%2F){{2}}{_USERINFO_WORD}+[ \t]{_USERINFO_WORD}+:(?:(?!%2[Ff])[^\s/?#])*@",
+    re.I,
+)
 _QUERY_URL_SPACED_USERINFO = re.compile(
-    r"(?::|%3A)(?:/|\\/|%2F){2}[^\s/?#:]*:(?!\d*\s)[^\s/?#@]*\s[^/?#@]*@", re.I
+    rf"(?::|%3A)(?:/|\\/|%2F){{2}}(?:(?!%2[Ff])[^\s/?#:])*:(?!\d*\s)(?:{_USERINFO_WORD}|@)*\s{_USERINFO_CHAR}*@",
+    re.I,
+)
+# Any whitespace in userinfo (username or a port-like first password word); refused next to quotes
+# or other ambiguous syntax.
+_QUERY_URL_SPACED_ANY = re.compile(
+    rf"(?::|%3A)(?:/|\\/|%2F){{2}}(?={_USERINFO_CHAR}*:){_USERINFO_WORD}*\s{_USERINFO_CHAR}*@", re.I
 )
 _QUERY_LABEL = re.compile(r"""(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_-]{0,100})\\?["'”’]?\s*[:=]""")
 _QUERY_SPACED_LABEL = re.compile(
     r"""(?i)(?<![a-z0-9])(?:api|access|private|client|secret|refresh|session|auth|bearer)\s+"""
     r"""(?:key|token|secret)\\?["'”’]?\s*[:=]"""
 )
+# YAML ("key: two words") and INI ("key = two words") values may hold spaces; shell "KEY=value" cannot.
+_QUERY_LOOSE_ASSIGNMENT = re.compile(
+    r"""(?i)(?<![a-z0-9])((?:(?:api|access|private|client|secret|refresh|session|auth|bearer)\s+)?"""
+    r"""[a-z][a-z0-9_-]{0,100})(?:\s*:\s*|\s+=\s*|=\s+)[^\s,;]+[ \t]+\S"""
+)
 _SCHEME_ONLY_VALUE = re.compile(
     rf"""(?i)\s*(?:\\?["'“‘])?(?:{_SCHEME_ALTERNATION})"""
     r"""(?:\\?["'”’](?![^\s,;}\])])|(?=\s*(?:$|[,;}\])])))"""
 )
-_QUERY_AMBIGUOUS = re.compile(r"""["'`“”‘’\\{}\[\]()|]|[,;&](?=\S)""")
+# Anything beyond plain ASCII query text (quotes, escapes, brackets, line breaks, odd whitespace).
+_QUERY_AMBIGUOUS = re.compile(r"[^A-Za-z0-9 \t.:/@=+_!$*~%?&#,-]|[,&](?=\S)")
 _QUERY_EMAIL = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 _QUERY_PRIVATE_ID = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _QUERY_OPAQUE_TOKEN = re.compile(
@@ -293,15 +313,9 @@ def _authorization_values(match: re.Match) -> list[str]:
     scheme = re.sub(r"[^a-z0-9]", "", match["scheme"].lower())
     if (
         scheme in _REGISTERED_SCHEME_NAMES
-        or (
-            scheme.endswith(_AUTH_SECRET_PARAM_SUFFIXES)
-            and not scheme.endswith(_QUERY_PUBLIC_ASSIGNMENT_SUFFIXES)
-        )
+        or (scheme.endswith(_AUTH_SECRET_PARAM_SUFFIXES) and not _public_label(match["scheme"]))
     ) or any(
-        (
-            name.endswith(_AUTH_SECRET_PARAM_SUFFIXES)
-            and not re.sub(r"[^a-z0-9]", "", name).endswith(_QUERY_PUBLIC_ASSIGNMENT_SUFFIXES)
-        )
+        (name.endswith(_AUTH_SECRET_PARAM_SUFFIXES) and not _public_label(name))
         or _CREDENTIAL_SHAPE.match(value)
         for name, value in pairs
     ):
@@ -322,14 +336,17 @@ def _array_values(match: re.Match) -> list[str]:
     return values
 
 
-def _credential_label(label: str) -> bool:
+def _public_label(label: str) -> bool:
     # Public labels must be whole components: pad_token is tokenizer config, SPLUNK_TOKEN is not.
-    lowered = label.lower()
-    public = any(
-        re.search(rf"(?:^|[^a-z0-9]){suffix[:-5]}[\s_-]?token$", lowered)
+    return any(
+        re.search(rf"(?:^|[^a-z0-9]){suffix[:-5]}[\s_-]?token$", label.lower())
         for suffix in _QUERY_PUBLIC_ASSIGNMENT_SUFFIXES
     )
-    return re.sub(r"[^a-z0-9]", "", lowered).endswith(_QUERY_CREDENTIAL_SUFFIXES) and not public
+
+
+def _credential_label(label: str) -> bool:
+    normalized = re.sub(r"[^a-z0-9]", "", label.lower())
+    return normalized.endswith(_QUERY_CREDENTIAL_SUFFIXES) and not _public_label(label)
 
 
 def _scheme_only(label: str, value: str) -> bool:
@@ -351,15 +368,49 @@ def _has_credential_label(text: str) -> bool:
     return bool(_QUERY_SPACED_LABEL.search(text))
 
 
+def _authorities(token: str) -> list[str]:
+    # The authority after each "scheme://" in a token, with encoded and escaped separators decoded.
+    token = token.lower().replace("%3a%2f%2f", "://").replace(":\\/\\/", "://")
+    token = token.replace("%3a", ":").replace("%40", "@")
+    return [re.split(r"[/?#\\]", part, maxsplit = 1)[0] for part in token.split("://")[1:]]
+
+
+def _has_userinfo(token: str) -> bool:
+    return any(":" in part and "@" in part[part.index(":") :] for part in _authorities(token))
+
+
+def _has_split_userinfo(query: str) -> bool:
+    # "scheme://user:pass word@host": the userinfo runs past a space into a later "@".
+    tokens = query.split()
+    at = [index for index, token in enumerate(tokens) if "@" in token.lower().replace("%40", "@")]
+    for index, token in enumerate(tokens[: max(at, default = 0)]):
+        for part in _authorities(token):
+            if ":" in part and "@" not in part and not part.split(":", 1)[1].isdigit():
+                return True
+    return False
+
+
 def _risky_chat_query(query: str, redacted: str) -> bool:
     # Rewriting is trusted only for plain text: a credential near quotes, escapes or brackets, a
     # userinfo shape the URL rule does not cover, or a label that survived redaction all refuse.
-    if len(_QUERY_URL_USERINFO.findall(query)) > len(_QUERY_URL_PASSWORD.findall(query)):
+    if any(_has_userinfo(_QUERY_URL_PASSWORD.sub(r"\1@", token)) for token in query.split()):
         return True
     # A spaced password is never rewritten, so it refuses with or without quotes; a port is not one.
     if _has_credential_label(redacted) or _QUERY_URL_SPACED_USERINFO.search(query):
         return True
-    found = redacted.split() != query.split() or _has_credential_label(query)
+    if _has_split_userinfo(query) or _QUERY_URL_SPACED_USERNAME.search(query):
+        return True
+    if any(
+        (_credential_label(match[1]) or match[1].lower().endswith("secret"))
+        and not match[1].lower().endswith("authorization")
+        for match in _QUERY_LOOSE_ASSIGNMENT.finditer(query)
+    ):
+        return True
+    found = (
+        redacted.split() != query.split()
+        or _has_credential_label(query)
+        or bool(_QUERY_URL_SPACED_ANY.search(query))
+    )
     return found and bool(_QUERY_AMBIGUOUS.search(query))
 
 
