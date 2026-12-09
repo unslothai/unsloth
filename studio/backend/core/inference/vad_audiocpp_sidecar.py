@@ -140,23 +140,33 @@ class AudioCppVadSidecar:
         server = self._server
         return server is not None and server.process.poll() is None
 
-    def _release_locked(self) -> None:
-        if self._server is not None:
+    def _release_locked(self) -> bool:
+        """Returns whether the server process outlived its stop."""
+        server = self._server
+        if server is not None:
             try:
-                self._server.stop()
+                server.stop()
             except Exception:  # noqa: BLE001 - a dying child is already gone
                 pass
         self._server = None
         self._model = None
+        return server is not None and server.process.poll() is None
 
-    def unload(self, keep: Optional[Callable[[Optional[str]], bool]] = None) -> bool:
+    def unload(
+        self,
+        keep: Optional[Callable[[Optional[str]], bool]] = None,
+        strict: bool = False,
+    ) -> bool:
         with self._lock:
             # keep() judges the resident under the lock a load takes, so a detector swapped in meanwhile is never stopped.
             if keep is not None and keep(self.loaded_model):
                 return False
             had = self._server is not None
-            self._release_locked()
-            return had
+            survived = self._release_locked()
+        # strict: an audio.cpp update must not replace the tree under a live server.
+        if strict and survived:
+            raise RuntimeError("the voice speech detector did not stop")
+        return had
 
     def load(self, model: Optional[str]) -> str:
         entry = resolve_vad_model(model, network = False)
