@@ -369,6 +369,29 @@ def test_remote_estimator_counts_the_mtp_folder_sidecar(monkeypatch):
     assert inference_routes._remote_gguf_companion_bytes(REPO, include_dflash = False, **kw) == 0
 
 
+def test_remote_estimator_counts_mtp_sidecar_for_a_qwen4_weight_in_a_neutral_repo(monkeypatch):
+    import huggingface_hub
+    import routes.inference as inference_routes
+
+    siblings = [
+        SimpleNamespace(rfilename = WEIGHT, size = 20_000),
+        SimpleNamespace(rfilename = MTP_Q8, size = 900),
+    ]
+    monkeypatch.setattr(
+        huggingface_hub, "model_info", lambda *a, **k: SimpleNamespace(siblings = siblings)
+    )
+    kw = dict(hf_token = None, include_mmproj = False, include_mtp = False, weight_bytes = 20_000)
+    repo = "org/custom-GGUF"
+    # Same family decision as _download_dflash: the weight name makes it Qwen4.
+    assert (
+        inference_routes._remote_gguf_companion_bytes(
+            repo, include_dflash = True, weight_name = WEIGHT, **kw
+        )
+        == 900
+    )
+    assert inference_routes._remote_gguf_companion_bytes(repo, include_dflash = True, **kw) == 0
+
+
 def test_local_estimate_detects_the_mtp_folder_sidecar(tmp_path):
     import routes.inference as inference_routes
 
