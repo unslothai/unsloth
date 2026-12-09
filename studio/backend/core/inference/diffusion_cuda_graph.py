@@ -4334,6 +4334,17 @@ def arm_block_graphs(
     handles = tuple(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
     whole = [h for h in handles if isinstance(h, GraphedForward)]
     prior = str(getattr(pipe, "_unsloth_cuda_graph_reason", None) or "")
+    from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
+
+    if planned_graphs_off(pipe):
+        # placed from the graph-free peak: no graph pool fits the reserve the placement kept
+        if handles:
+            uninstall_all(handles, logger = logger)
+        pipe._unsloth_cuda_graphs = ()
+        pipe._unsloth_cuda_graph_mode = None
+        applied["cuda_graph"] = False
+        _set_reason(pipe, "placed from the graph-free peak" if handles or not prior else prior)
+        return ()
     step = [h for h in whole if h.placement is not None or h.plan is not None]
     split = _layer_split_pipe(pipe)
     if split:

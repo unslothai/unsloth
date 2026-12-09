@@ -4913,7 +4913,157 @@ def refine_plan_from_loaded_weights(
     **labels: Optional[str],
 ) -> MemoryPlan:
     """Re-place a streamed auto load from loaded weights, denoiser first; flat plan keeps encoders
-    resident once their floor fits; streamed encoders only if more denoiser stays resident."""
+    resident once their floor fits; streamed encoders only if more denoiser stays resident.
+
+    ``graphs="on"`` reads the envelope of both graph modes' learned peaks. A placement that leaves the denoiser
+    streamed never arms graphs where the guidance branches pair per streamed block (arm_graphs_after_placement), so
+    it is sized from the graph-free peak instead when that placement is still streamed (graphs then stay off) and
+    keeps more of the denoiser resident (or the graph-free peak needs more room); one the graph-free peak would make
+    fully resident keeps the graph envelope, since graphs would arm there."""
+    try:
+        pipe.__dict__.pop(PLANNED_GRAPHS_OFF_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
+    if (
+        labels.get("graphs") == "on"
+        and not _env_off(GRAPHS_OFF_PLACEMENT_ENV)
+        and not _may_split_across_cards(plan)
+    ):
+        try:
+            on = _refine_chain(pipe, plan, family, speed_mode, None, labels)
+            if _denoiser_partly_streamed(on) and graphs_off_when_streamed(pipe):
+                off_labels = {**labels, "graphs": "off"}
+                off = _refine_chain(pipe, plan, family, speed_mode, None, off_labels)
+                # Where it keeps more of the denoiser resident, or where the graph-free whole-render (or, against a
+                # learned graph peak split into phases, denoise-phase) peak needs more room than the envelope read:
+                # never reserve below it. Else (no graph peak recorded, so the envelope read is the static seed) the
+                # seed placement stands. A graph-free plan that read no reserve (no room for a resident group, or a
+                # small-host plan keeping its flat figure) never wins; one read from an unguided-only record never
+                # wins on residency over a guided envelope (guided renders would size from the flat estimate).
+                if (
+                    _headroom_mib(off) > 0
+                    and _denoiser_partly_streamed(off)
+                    and (
+                        (
+                            _resident_dit_mib(off) > _resident_dit_mib(on)
+                            and not (_cfg_off_only(off) and not _cfg_off_only(on))
+                        )
+                        # an unrefined graph envelope read no reserve (0 is not a 0 MiB reserve): residency decides
+                        or (_headroom_mib(on) > 0 and _headroom_mib(off) > _headroom_mib(on))
+                        or (
+                            _learned_peak(on)
+                            and _denoise_headroom_mib(off) > _denoise_headroom_mib(on)
+                        )
+                    )
+                ):
+                    # marked first: a pipe refusing the mark keeps the graph envelope (outer except)
+                    setattr(pipe, PLANNED_GRAPHS_OFF_ATTR, True)
+                    labels = off_labels
+                    if logger is not None:
+                        logger.info(
+                            "diffusion.memory: placed from the graph-free peak (the denoiser stays "
+                            "streamed, so CUDA graphs stay off for this load)"
+                        )
+        except Exception as exc:  # noqa: BLE001 - keep the graph envelope
+            if logger is not None:
+                logger.debug("diffusion.memory: graph-free placement skipped (%s)", exc)
+    chosen = _refine_chain(pipe, plan, family, speed_mode, logger, labels)
+    return chosen
+
+
+# Set on a pipe placed from the graph-free learned peak: arm_graphs_after_placement then keeps graphs off.
+PLANNED_GRAPHS_OFF_ATTR = "_unsloth_planned_graphs_off"
+# 0 = always size a graphs-on load from the envelope of both graph modes (the pre-fix behaviour).
+GRAPHS_OFF_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_GRAPHS_OFF_PLACEMENT"
+
+
+def planned_graphs_off(pipe: Any) -> bool:
+    return bool(getattr(pipe, PLANNED_GRAPHS_OFF_ATTR, False))
+
+
+def _resident_dit_mib(plan: Any) -> int:
+    return int(getattr(plan, "resident_transformer_mib", None) or 0)
+
+
+def _headroom_mib(plan: Any) -> int:
+    """The whole-render reserve the placement was sized from (a streamed placement reads its streamed peak)."""
+    est = getattr(plan, "estimates", None) or {}
+    return int(
+        est.get("measured_streamed_headroom_mib") or est.get("measured_runtime_headroom_mib") or 0
+    )
+
+
+def _denoise_headroom_mib(plan: Any) -> int:
+    """The reserve the resident denoiser groups were sized from: the denoise phase when split, else the whole render."""
+    est = getattr(plan, "estimates", None) or {}
+    return int(est.get("measured_denoise_phase_headroom_mib") or _headroom_mib(plan))
+
+
+def _learned_peak(plan: Any) -> bool:
+    return bool((getattr(plan, "estimates", None) or {}).get("measured_learned_peak_mib"))
+
+
+def _cfg_off_only(plan: Any) -> bool:
+    return bool((getattr(plan, "estimates", None) or {}).get("measured_learned_cfg_off"))
+
+
+def _denoiser_partly_streamed(plan: Any) -> bool:
+    """The plan streams part of a loaded denoiser (some block groups stay off the card); an unrefined streamed plan
+    (no room for a resident group) streams all of it."""
+    if not bool(getattr(plan, "stream_transformer", True)):
+        return False
+    if getattr(plan, "offload_policy", None) not in (OFFLOAD_GROUP, OFFLOAD_STREAMING):
+        return False
+    resident = int(getattr(plan, "resident_transformer_mib", None) or 0)
+    estimates = getattr(plan, "estimates", None) or {}
+    dit = estimates.get("loaded_transformer_mib") or estimates.get(
+        "small_host_loaded_transformer_mib"
+    )
+    if not dit:
+        return resident == 0
+    return resident < int(dit)
+
+
+def _may_split_across_cards(plan: Any) -> bool:
+    """A second card could take part of this load (refine_plan_for_multigpu sizes it from the same estimates, and a
+    resident split arms graphs): keep the graph envelope there."""
+    try:
+        from .diffusion_multigpu import current_selection  # noqa: PLC0415 - import cycle
+        selection = current_selection()
+        return selection is not None and bool(selection.secondaries)
+    except Exception:  # noqa: BLE001 - unknown: keep the graph envelope
+        return True
+
+
+def graphs_off_when_streamed(pipe: Any) -> bool:
+    """True when a streamed placement of this pipe turns CUDA graphs off (arm_graphs_after_placement): offload graphs
+    disabled, or the guidance branches would pair per streamed block. Asked before placement, so only the checks
+    the offload hooks do not decide; a placement that still declines the pairing keeps graphs off
+    (``PLANNED_GRAPHS_OFF_ATTR``) rather than replay graphs above the reserve."""
+    try:
+        from . import diffusion_cuda_graph as cuda_graph  # noqa: PLC0415 - import cycle
+        from .diffusion_block_graph import block_graphs_requested  # noqa: PLC0415
+
+        if block_graphs_requested():
+            # opted-in per-block graphs arm on a streamed denoiser too, offload graphs off or not
+            return False
+        if not cuda_graph.offload_graphs_enabled():
+            return True
+        from .diffusion_cfg_batch import cfg_pair_decline_before_placement  # noqa: PLC0415
+
+        return cfg_pair_decline_before_placement(pipe) is None
+    except Exception:  # noqa: BLE001 - unknown: keep the graph envelope
+        return False
+
+
+def _refine_chain(
+    pipe: Any,
+    plan: MemoryPlan,
+    family: Optional[str],
+    speed_mode: Optional[str],
+    logger: Any,
+    labels: dict,
+) -> MemoryPlan:
     refined = _refine_plan_from_loaded_weights(
         pipe, plan, family = family, speed_mode = speed_mode, logger = logger, **labels
     )
@@ -5215,6 +5365,19 @@ def prefer_whole_module_offload(
         if calibrated:
             # the generate guard prices it as main's flat whole-module plan
             kept.pop("calibrated_headroom_mib", None)
+        try:
+            # whole-module offload replaces any graph-free group placement: graphs may arm on it, so the learned-peak
+            # key goes back to graphs:on (resolved to the engaged mode after placement)
+            if pipe.__dict__.pop(PLANNED_GRAPHS_OFF_ATTR, None):
+                identity = getattr(pipe, "_unsloth_peak_identity", None)
+                if identity and len(identity) >= 3:
+                    pipe._unsloth_peak_identity = (
+                        identity[0],
+                        with_label_part(str(identity[1]), "graphs", "on"),
+                        *identity[2:],
+                    )
+        except Exception:  # noqa: BLE001
+            pass
         return replace(
             refined,
             offload_policy = OFFLOAD_MODEL,
