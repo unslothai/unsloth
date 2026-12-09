@@ -595,6 +595,9 @@ def test_auth_lookups_reuse_a_connection_and_see_every_write(auth_db, monkeypatc
         storage.close_auth_readers()
 
 
+@pytest.mark.skipif(
+    os.name == "nt", reason = "Windows cannot delete a SQLite file a pooled reader holds open"
+)
 def test_auth_reader_follows_a_replaced_database(auth_db):
     storage, _statements = auth_db
     _create_owner(storage)
