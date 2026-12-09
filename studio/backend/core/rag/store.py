@@ -14,6 +14,7 @@ import sqlite3
 import struct
 import sys
 import threading
+import unicodedata
 import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
@@ -68,7 +69,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-_TOKEN = re.compile(r"\w+", re.UNICODE)
+# Combining marks stay inside the word; FTS5 reads the quoted word as its fragments in order. Unspaced Thai,
+# Lao, Myanmar and Khmer stay split: their index tokens run across word boundaries, so a whole word never lines up.
+_UNSPACED_OR_SELECTOR = re.compile(
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\ua9e0-\ua9ff\uaa60-\uaa7f\ufe00-\ufe0f]"
+)
+_MARKS = "".join(
+    c
+    for c in map(chr, range(0x20000))
+    if unicodedata.category(c) in ("Mn", "Mc") and not _UNSPACED_OR_SELECTOR.match(c)
+)
+_TOKEN = re.compile(f"\\w[\\w{_MARKS}]*", re.UNICODE)
 _CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
 # Quotes mark a word being named rather than used; non-greedy and single-line so an unclosed quote spans nothing.
 _QUOTED = re.compile(r"\"([^\"\n]+)\"|\u201c([^\u201d\n]+)\u201d|'([^'\n]+)'|`([^`\n]+)`")

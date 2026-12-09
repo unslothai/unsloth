@@ -6,6 +6,7 @@
 import math
 import re
 import sqlite3
+import unicodedata
 
 import pytest
 
@@ -78,6 +79,48 @@ def test_lexical_finds_words_in_unspaced_cjk_text(rag_conn):
     assert hits("환불은 어떻게 되나요") == ["ko:0"]
     assert hits("refund policy") == ["en:0"]
     assert hits("退") == ["zh:0"]
+
+
+@pytest.mark.parametrize(
+    "target, other, word",
+    [
+        ("अगले महीने मैं दिल्ली जा रहा हूँ।", "आज दाल और लाल चावल बनाए।", "दिल्ली"),
+        ("আমরা দিল্লি যাব।", "দই আর লাল শাক খেলাম।", "দিল্লি"),
+        ("நாங்கள் தில்லி செல்கிறோம்.", "தாலாட்டு பாடல் கேட்டேன்.", "தில்லி"),
+        ("سَافَرْنَا إِلَى القَاهِرَة فِي الصَّيْف.", "قَرَأْتُ رِوَايَةً جَمِيلَةً.", "القَاهِرَة"),
+        ("גַּרְנוּ בָּעִיר יְרוּשָׁלַיִם בַּקַּיִץ.", "הָיִינוּ בַּיָּם עִם הַיְּלָדִים.", "יְרוּשָׁלַיִם"),
+        (
+            unicodedata.normalize("NFD", "Chúng tôi sẽ đi Hà Nội vào tháng sau."),
+            "I said no to plan i.",
+            unicodedata.normalize("NFD", "Nội"),
+        ),
+        ("ꦲꦏ꧀ꦱꦫ ꦗꦮ", "ꦲꦏ꧀ꦏꦸ ꦩꦁꦤ꧀", "ꦲꦏ꧀ꦱꦫ"),
+    ],
+    ids = ["hindi", "bengali", "tamil", "arabic-harakat", "hebrew-niqqud", "nfd-latin", "javanese"],
+)
+def test_a_word_with_combining_marks_matches_whole_not_its_letters(rag_conn, target, other, word):
+    _add_doc(rag_conn, "kb_a", "target", "t.txt", "h1", [target])
+    _add_doc(rag_conn, "kb_a", "other", "o.txt", "h2", [other])
+
+    assert [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", word, 10)] == ["target:0"]
+    (expression,) = store.conversation_match_queries(word)
+    assert store.lexical_matching_ids(rag_conn, ["target:0", "other:0"], expression) == {"target:0"}
+
+
+def test_latin_cjk_and_unspaced_scripts_search_as_before(rag_conn):
+    _add_doc(rag_conn, "kb_a", "en", "en.txt", "h1", ["Our refund policy covers e-mail orders."])
+    _add_doc(rag_conn, "kb_a", "zh", "zh.txt", "h2", ["我们的退款政策：购买后30天内可以退款。"])
+    _add_doc(rag_conn, "kb_a", "th", "th.txt", "h3", ["เราจะไปเชียงใหม่เดือนหน้า"])
+
+    def hits(query):
+        return [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", query, 10)]
+
+    assert store._match_query("refund e-mail don't") == '"refund" OR "e" OR "mail" OR "don" OR "t"'
+    assert store._match_query("退款政策") == '"退 款" OR "款 政" OR "政 策"'
+    assert store.conversation_match_queries("เชียงใหม่") == ['"เช" OR "ยงใหม"']
+    assert hits("refund policy") == ["en:0"]
+    assert hits("退款") == ["zh:0"]
+    assert hits("เชียงใหม่") == ["th:0"]
 
 
 def test_focused_query_keeps_a_cjk_identifier_whole(rag_conn):
