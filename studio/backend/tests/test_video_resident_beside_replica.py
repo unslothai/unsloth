@@ -147,3 +147,25 @@ def test_the_kill_switch_keeps_groups_resident_beside_a_live_replica(monkeypatch
     card = _Card(monkeypatch, router = _live())
     assert card.fit() == 10656
     assert card.calls == [("keep", 10656)]
+
+
+def _lend(monkeypatch, lend_mib):
+    monkeypatch.setattr(vr, "decode_lend_enabled", lambda: True)
+    monkeypatch.setattr(vr, "pre_decode_extra_mib", lambda module, work: 3200)
+    monkeypatch.setattr(vr, "lend_room_mib", lambda **kw: lend_mib)
+
+
+def test_no_decode_lend_beside_a_live_replica(monkeypatch):
+    _lend(monkeypatch, 20000)
+    card = _Card(monkeypatch, router = _live())
+    assert card.fit() == 0
+    assert card.module._unsloth_video_lend is None
+    assert card.module._unsloth_video_decode_room is None
+
+
+def test_the_decode_lend_still_applies_without_a_replica(monkeypatch):
+    _lend(monkeypatch, 20000)
+    card = _Card(monkeypatch)
+    assert card.fit() == 10656
+    assert card.module._unsloth_video_lend == (20000, 3200)
+    assert card.module._unsloth_video_decode_room == 10656

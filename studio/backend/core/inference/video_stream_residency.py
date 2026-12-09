@@ -839,7 +839,11 @@ def fit_for_request(
         over = resident_bytes(module) - (room << 20)
         if over > 0:
             restore = release_resident_groups(
-                pipe, -(-over // (1 << 20)), logger, denoisers_only = True, reason = "a larger request"
+                pipe,
+                -(-over // (1 << 20)),
+                logger,
+                denoisers_only = True,
+                reason = "a live CFG-parallel replica" if beside_replica else "a larger request",
             )
             if restore is not None:
                 released = max(0, current - resident_mib(module))
