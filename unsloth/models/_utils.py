@@ -13969,6 +13969,34 @@ def raise_if_expert_lora_shortfall(model, error):
     ) from error
 
 
+def _promote_disk_layers_to_spare_vram(
+    swapper,
+    reserve,
+    free,
+    margin = 2 * 1024**3,
+):
+    """Disk-tier layers into the card memory a step of the attached adapters leaves unused (the reserve plus a
+    margin stays free). UNSLOTH_OFFLOAD_DISK_TO_VRAM=0 keeps them on disk. Returns the layers moved."""
+    promote = getattr(swapper, "promote_disk_to_vram", None)
+    if promote is None or os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return 0
+    keep = reserve + max(margin, reserve // 4)
+    budgets = {device: f - keep for device, f in free.items() if f > keep}
+    if not budgets:
+        return 0
+    try:
+        moved, _ = promote(budgets)
+    except Exception as e:
+        print(f"Unsloth: offload_layers kept its disk layers on disk ({e}).")
+        return 0
+    return moved
+
+
 def _replan_load_auto_offload_for_adapters(model, swapper):
     """from_pretrained(offload_layers = "auto") plans before any adapter exists, so it reserves room for LoRA on
     every linear and expert stack. Once get_peft_model attached the real adapters (often attention / dense linears
@@ -14005,6 +14033,9 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     restore = _offload_restore_bytes(swapper)
     free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
     if not free or any(need > free.get(device, 0) for device, need in restore.items()):
+        # A model larger than the card keeps the load-time layer plan, but the room priced for adapters the
+        # caller did not attach serves disk-tier layers instead of the drive.
+        _promote_disk_layers_to_spare_vram(swapper, reserve, free)
         return swapper
     # Swapped layers are 0-element placeholders on the card: estimate the count from their host copies first.
     per_layer = max(1, swapper.host_bytes() // len(old))

@@ -31,6 +31,7 @@ NAMES = (
     "finish_block_swap_load",
     "_wrapper_chain",
     "_replan_load_auto_offload_for_adapters",
+    "_promote_disk_layers_to_spare_vram",
 )
 N_LAYERS = 8
 LOAD_SWAPPED = 6
@@ -94,7 +95,7 @@ def _harness(layer_bytes, free_after_load):
     }
     # Helpers this checkout lacks stay out, so a checkout without the re-plan fails on behaviour, not on a name.
     ns_names = [name for name in NAMES if name in nodes]
-    state = types.SimpleNamespace(free = free_after_load, swaps = [], removed = [])
+    state = types.SimpleNamespace(free = free_after_load, swaps = [], removed = [], promoted = [])
 
     def estimate(
         config,
@@ -137,6 +138,10 @@ def _harness(layer_bytes, free_after_load):
         def host_bytes(self):
             return len(self.indices) * layer_bytes
 
+        def promote_disk_to_vram(self, budgets):
+            state.promoted.append(dict(budgets))
+            return 0, 0
+
         def remove(self):
             state.removed.append(self)
             state.free -= self.host_bytes()
@@ -169,6 +174,7 @@ def _harness(layer_bytes, free_after_load):
         "_block_swap_swappable": None,
         "disk_tier_reason": None,
         "inspect": __import__("inspect"),
+        "os": os,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
         "torch": types.SimpleNamespace(
             cuda = types.SimpleNamespace(is_available = lambda: True, current_device = lambda: 0),
@@ -260,3 +266,44 @@ def test_only_auto_loads_are_marked():
         state = types.SimpleNamespace(layers = _layers(model), indices = [0, 1])
         ns["finish_block_swap_load"](model, state, 2, auto = auto)
         assert (model.__dict__.get("_unsloth_offload_layers_load_auto") == 2) is auto
+
+
+GiB = 1024**3
+
+
+def _too_big_for_the_card(monkeypatch, free):
+    """A model larger than the card: the swapped layers (4 GiB each) cannot all come back to re-plan."""
+    monkeypatch.delenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM", raising = False)
+    ns, state = _harness(4 * GiB, 0)
+    model = _tiny_moe(targets_experts = False)
+    loaded = _load_time_plan(ns, model)
+    state.free = free
+    reserve, _ = ns["_training_reserve_bytes"](model, batch_size = 2)
+    return ns, state, model, loaded, reserve
+
+
+def test_too_big_to_replan_gives_spare_vram_to_disk_layers(monkeypatch):
+    # 10 GiB free after the load, far less than the 24 GiB the 6 swapped layers need to come back.
+    ns, state, model, loaded, reserve = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    assert ns["install_block_swap"](model, None) is loaded and not state.removed
+    # The layer plan stays; the room beyond the attached adapters' reserve and a 2 GiB margin serves disk layers.
+    assert state.promoted == [{"cuda:0": 10 * GiB - reserve - 2 * GiB}]
+
+
+def test_spare_vram_kill_switch_and_no_room(monkeypatch):
+    ns, state, model, loaded, reserve = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "0")
+    assert ns["install_block_swap"](model, None) is loaded and state.promoted == []
+    # Less free than the reserve plus its margin: nothing to give.
+    ns, state, model, loaded, reserve = _too_big_for_the_card(monkeypatch, 2 * GiB)
+    assert ns["install_block_swap"](model, None) is loaded and state.promoted == []
+
+
+def test_replanned_load_does_not_promote():
+    # The restore fits: the re-plan brings layers back to the card instead.
+    layer_bytes, free_before_swap, _ = _sizes()
+    ns, state = _harness(layer_bytes, free_before_swap)
+    model = _tiny_moe(targets_experts = False)
+    _load_time_plan(ns, model)
+    ns["install_block_swap"](model, 0)
+    assert state.promoted == []
