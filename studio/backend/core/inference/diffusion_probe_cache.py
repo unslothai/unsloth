@@ -29,11 +29,16 @@ _ENV_PREFIXES = (
     "TORCHINDUCTOR_",
 )
 # ROCm switches that change which kernels a probe sees: the gfx target torch reports, AOTriton's experimental SDPA
-# kernels and Studio's fused-SDPA opt-in. ROCm fingerprints only: Studio sets the AOTriton one on every platform.
+# kernels and Studio's fused-SDPA opt-in; Windows PAL copy switches (a user override returns stale D2H bytes, so a
+# verdict taken under it must not outlive it); interpreted Triton (a CPU-interpreted pass proves nothing on the GPU).
+# ROCm fingerprints only: Studio sets the AOTriton one on every platform.
 _ROCM_ENV_PREFIXES = (
     "HSA_OVERRIDE_GFX_VERSION",
     "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL",
     "UNSLOTH_ALLOW_ROCM_",
+    "PAL_DISABLE_SDMA",
+    "AMD_SERIALIZE_COPY",
+    "TRITON_INTERPRET",
 )
 _ENV_IGNORED = frozenset(
     {

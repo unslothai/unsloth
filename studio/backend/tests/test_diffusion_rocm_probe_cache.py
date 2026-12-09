@@ -363,3 +363,13 @@ def test_rocm_distributions_skip_a_broken_dist(monkeypatch):
     monkeypatch.setattr(md, "distributions", lambda: iter(fakes))
     monkeypatch.setattr(pc, "_ROCM_DISTS", [])
     assert pc._rocm_distributions() == ["amd-torch-device-gfx1151==7.2", "rocm-sdk-core==7.2"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["PAL_DISABLE_SDMA", "AMD_SERIALIZE_COPY", "TRITON_INTERPRET", "HSA_OVERRIDE_GFX_VERSION"],
+)
+def test_rocm_runtime_switches_key_rocm_fingerprints_only(monkeypatch, name):
+    monkeypatch.setenv(name, "0")
+    assert name in pc._env_switches(rocm = True)
+    assert name not in pc._env_switches()
