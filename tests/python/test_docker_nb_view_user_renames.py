@@ -9,6 +9,9 @@ from pathlib import Path
 
 import pytest
 
+# The view is built inside the Linux image from symlinks and POSIX permission bits.
+pytestmark = pytest.mark.skipif(os.name != "posix", reason = "needs POSIX filesystem semantics")
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VIEW_PATH = REPO_ROOT / "docker" / "unsloth_nb_view.py"
 
@@ -114,7 +117,7 @@ def test_a_view_from_an_older_image_is_rebuilt_from_scratch(view_mod, tree):
 
 
 @pytest.mark.skipif(
-    hasattr(os, "geteuid") and os.geteuid() == 0, reason = "root ignores the read-only mode"
+    os.name != "posix" or os.geteuid() == 0, reason = "root ignores the read-only mode"
 )
 def test_a_manifest_left_by_root_still_follows_category_changes(view_mod, tree):
     dest, view = tree
