@@ -2623,6 +2623,15 @@ def test_audio_beside_a_clip_is_refused_before_any_dispatch(monkeypatch):
     assert exc.value.status_code == 400
     assert exc.value.detail == inf._AUDIO_VIDEO_INPUT_DETAIL
     assert backend.calls == []
+    backend.models["sf-model"].update(is_mlx = True, chat_audio = True, has_audio_input = True)
+    monkeypatch.setattr(inf, "_audio_decoder_is_available", lambda: True)
+    monkeypatch.setattr(inf, "_decode_audio_clips", lambda clips: [[0.0]] * len(clips))
+    schema = {"type": "json_schema", "json_schema": {"name": "a", "schema": {"type": "object"}}}
+    lone = payload.model_copy(update = {"response_format": schema, "messages": []})
+    _call(lone, monkeypatch, backend)
+    call = backend.calls[0]
+    assert call["videos"] and call["audios"] == [[0.0]] and call["response_format"]
+    assert call["messages"][-1]["content"] == [{"type": "audio"}]  # the lone clip is the user turn
 
 
 def test_inkling_nudge_retry_keeps_literal_think_tags(monkeypatch):

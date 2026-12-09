@@ -548,6 +548,7 @@ def test_the_text_only_checkpoint_refusal_precedes_the_branch_that_consumes_audi
 
     assert branch < consume
     assert "cannot read audio input" in source[branch:consume]
+    assert "and not _mlx_chat_hears_audio" in source[consume : consume + 300]
 
 
 def _wav_b64(seconds: float, rate: int = 16000) -> str:
@@ -1297,10 +1298,18 @@ def test_a_replayed_recording_is_marked_after_the_text_of_its_own_turn():
         heard,
         heard,
     ]
+    asked = {"role": "user", "content": "what was said?"}
+    fresh = _request(*greeting, asked, audio_base64 = AUDIO_B64, extra_audio_base64 = [AUDIO_B64])
+    newest = inference_route._mark_chat_audio(fresh, [*chat[:2], asked])[-1]["content"]
+    assert newest == [{"type": "text", "text": "what was said?"}, heard, heard]
+    greeted = inference_route._mark_chat_audio(
+        _request(audio_base64 = AUDIO_B64), [{"role": "assistant"}]
+    )
+    assert greeted == [{"role": "user", "content": [heard]}]
 
 
 @pytest.mark.parametrize("mlx_chat", [True, False])
-def test_an_mlx_replay_is_not_held_to_the_audio_input_paths_limits(monkeypatch, mlx_chat):
+def test_an_mlx_replay_is_not_held_to_the_audio_input_paths_limits(monkeypatch, mlx_chat, tmp_path):
     import numpy as np
     from core.inference import local_model_resolver
 
@@ -1322,3 +1331,13 @@ def test_an_mlx_replay_is_not_held_to_the_audio_input_paths_limits(monkeypatch, 
         with pytest.raises(HTTPException) as refused:
             asyncio.run(run)
         assert refused.value.detail == inference_route._AUDIO_VIDEO_INPUT_DETAIL
+    import utils.models.model_config as model_config
+
+    monkeypatch.setattr(model_config, "detect_audio_type", lambda *_a, **_kw: "audio_vlm")
+    assert not inference_route._target_hears_audio_in_chat(str(tmp_path))  # MiniCPM-o names none
+    (tmp_path / "config.json").write_text('{"audio_token_index": 5}')
+    assert inference_route._target_hears_audio_in_chat(str(tmp_path))
+    hears, omni = inference_route._mlx_omni_chat_hears_audio, {"is_mlx": True, "chat_audio": True}
+    asked = {"role": "user", "content": "where?"}
+    assert hears(omni, _request(asked)) and not hears(omni, _request(asked, modalities = ["audio"]))
+    assert not any(hears({**omni, key: False}, _request(asked)) for key in ("is_mlx", "chat_audio"))

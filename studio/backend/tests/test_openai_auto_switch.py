@@ -13286,15 +13286,19 @@ def test_a_prior_turn_image_does_not_block_a_non_gguf_audio_switch(monkeypatch):
     monkeypatch.setattr(inference_route, "_audio_decoder_is_available", lambda: True)
     monkeypatch.setattr(inference_route, "_decode_audio_base64", lambda _b64: "pcm")
 
-    # On MLX a replay rides the chat, which reads every turn's picture: it is checked before the load.
+    # On MLX an omni target checks a picture before its load, a Whisper target its one clip.
     monkeypatch.setattr(resolver, "_host_serves_mlx", lambda: True)
-    kw = {"audio_preflight": {"clips": ["ok"], "mlx_chat": True}, "require_audio_input": True}
-    bad = {"b64": "bm90IGFuIGltYWdl", "multiple": False}
-    switch = inference_route._maybe_auto_switch_model(
-        "org/Whisper", object(), "t", image_preflight = bad, **kw
-    )
-    with pytest.raises(HTTPException):
-        asyncio.run(switch)
+    for omni, image, n in (
+        (True, {"b64": "bm90IGFuIGltYWdl", "multiple": False}, 1),
+        (False, None, 2),
+        (False, None, 1),
+    ):
+        monkeypatch.setattr(inference_route, "_target_hears_audio_in_chat", lambda _p: omni)
+        audio = {"clips": ["ok"] * n, "has_image": False, "mlx_chat": True, "replay": n == 1}
+        kw = {"require_audio_input": True, "audio_preflight": audio, "image_preflight": image}
+        switch = inference_route._maybe_auto_switch_model("org/Whisper", object(), "tester", **kw)
+        with pytest.raises(HTTPException):
+            asyncio.run(switch)
     assert calls == []
     asyncio.run(
         inference_route._maybe_auto_switch_model(

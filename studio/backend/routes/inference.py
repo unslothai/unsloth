@@ -10853,6 +10853,50 @@ def _target_accepts_audio_input(load_path: str) -> bool:
         return True
 
 
+def _target_hears_audio_in_chat(load_path: str) -> bool:
+    """An MLX omni target hears clips in its chat; Whisper-style targets take the audio-input path."""
+    from utils.models.model_config import detect_audio_type
+
+    # An MLX tag's lease builds its checkpoint, so the probe reads what a load would.
+    lease = None
+    if _names_ollama_tag(load_path):
+        try:
+            lease = _acquire_ollama_lease(load_path, None)
+        except (OSError, ValueError) as exc:
+            logger.warning("inference.ollama_mlx_materialize_failed: %s", exc)
+    try:
+        audio_type = detect_audio_type(
+            load_path, hf_token = account_access.ambient_hf_token(), local_files_only = True
+        )
+        return audio_type == "audio_vlm" and _declares_audio_placeholder(load_path)
+    except Exception as exc:
+        logger.debug("auto-switch: audio probe failed for %s: %s", load_path, exc)
+        return False
+    finally:
+        if lease is not None:
+            lease.release()
+
+
+def _declares_audio_placeholder(load_path: str) -> bool:
+    # The chat marks a clip with this placeholder; MiniCPM-o names none and keeps the audio-input path.
+    from huggingface_hub import try_to_load_from_cache
+    for name, keys in (
+        ("tokenizer_config.json", ("audio_token",)),
+        ("processor_config.json", ("audio_token",)),
+        ("config.json", ("audio_token_id", "audio_token_index")),
+    ):
+        local = os.path.join(load_path, name)
+        path = local if os.path.isdir(load_path) else try_to_load_from_cache(load_path, name)
+        try:
+            with open(path, encoding = "utf-8") as handle:
+                declared = json.load(handle)
+            if any(declared.get(key) is not None for key in keys):
+                return True
+        except (OSError, TypeError, ValueError, AttributeError):
+            continue
+    return False
+
+
 def _names_video_token(config) -> bool:
     if not isinstance(config, dict):
         return False
@@ -11221,7 +11265,7 @@ async def _preflight_audio_for_switch(audio_preflight: dict, target_is_gguf: boo
         return
     from core.inference.local_model_resolver import _host_serves_mlx
 
-    audio_path = not (audio_preflight.get("mlx_chat") and _host_serves_mlx())
+    audio_path = not _mlx_chat_audio(audio_preflight)
     if audio_path and audio_preflight.get("has_video"):
         raise HTTPException(status_code = 400, detail = _AUDIO_VIDEO_INPUT_DETAIL)
     if audio_path and audio_preflight.get("continue_final"):
@@ -14024,6 +14068,20 @@ async def _maybe_auto_switch_model(
         # the filesystem, so run it off the loop like the resolver above.
         target_requires_image = require_image
         if require_audio_input and not target_is_gguf and audio_preflight is not None:
+            if _mlx_chat_audio(audio_preflight) and resolved is not None:
+                audio_preflight["mlx_chat"] = await asyncio.get_running_loop().run_in_executor(
+                    _OLLAMA_LEASE_EXECUTOR if _names_ollama_tag(target_id) else None,
+                    run_as,
+                    current_account(),
+                    _target_hears_audio_in_chat,
+                    target_id,
+                )
+            if (
+                audio_preflight.get("replay")
+                and resolved is not None
+                and not _mlx_chat_audio(audio_preflight)
+            ):
+                _refuse_non_gguf_endpoint()  # only a chat that hears clips replays them
             # The audio-input path reads only the newest turn's picture; MLX chat reads them all.
             if not _mlx_chat_audio(audio_preflight):
                 target_requires_image = bool(audio_preflight.get("has_image"))
@@ -32165,8 +32223,17 @@ def _studio_audio_replay_parts(payload) -> list[InputAudioContentPart]:
     ]
 
 
+def _mlx_omni_chat_hears_audio(model_info: dict, payload) -> bool:
+    return (
+        bool(model_info.get("is_mlx"))
+        and bool(model_info.get("chat_audio"))
+        and "audio" not in (payload.modalities or ())
+    )
+
+
 def _mark_chat_audio(payload, chat_messages: list) -> list:
-    """One ``{"type": "audio"}`` part per replayed recording, after the text of its own user turn."""
+    """One ``{"type": "audio"}`` part per clip after the text of its user turn: each replayed
+    recording on its own turn, ``audio_base64`` and its extras on the newest."""
     clips = [
         sum(isinstance(part, InputAudioContentPart) and part.studio_replay for part in msg.content)
         if isinstance(msg.content, list)
@@ -32174,6 +32241,12 @@ def _mark_chat_audio(payload, chat_messages: list) -> list:
         for msg in payload.messages
         if msg.role == "user"
     ]
+    fresh = 1 + len(payload.extra_audio_base64 or ()) if payload.audio_base64 else 0
+    if fresh and not clips:
+        # As the audio-input path: a transcript with no user turn is the recording alone.
+        return [{"role": "user", "content": [{"type": "audio"}] * fresh}]
+    if fresh:
+        clips[-1] += fresh
     marked, users = [], 0
     for message in chat_messages:
         if message.get("role") == "user":
@@ -38185,8 +38258,9 @@ async def produce_openai_chat_completions(
             "has_image": _images_in_last_user_message(payload.messages)
             or _legacy_image_is_distinct(payload),
             "has_video": _needs_video,
-            # An MLX target hears a replay in its chat, where video, images and several clips apply.
-            "mlx_chat": not payload.audio_base64,
+            # An MLX omni target hears it in chat, where video, images and several clips apply.
+            "mlx_chat": "audio" not in (payload.modalities or ()),
+            "replay": _replayed_audio,
         }
         if _needs_audio_input
         else None
@@ -38363,12 +38437,13 @@ async def produce_openai_chat_completions(
         # Public id so the response never echoes a local path.
         model_name = _orchestrator_public_model_id(backend) or payload.model
         model_info = backend.models.get(backend.active_model_name, {})
+        _mlx_chat_hears_audio = _mlx_omni_chat_hears_audio(model_info, payload)
         # Before the speech and audio-input dispatches, which return before the clip is attached.
         _video_clips: list[str] = []
         if _request_has_video(payload):
             _video_clips = _local_video_clips(payload, model_info)
             # Settled here: a model without audio input never enters the audio-input path.
-            if payload.audio_base64:
+            if payload.audio_base64 and not _mlx_chat_hears_audio:
                 raise HTTPException(status_code = 400, detail = _AUDIO_VIDEO_INPUT_DETAIL)
         # One SSE stream carries a single choice; the pre-switch check may not have run.
         if payload.stream and _wants_multiple_choices(payload):
@@ -38388,7 +38463,11 @@ async def produce_openai_chat_completions(
         if _guided:
             _audio_reply = model_info.get("is_audio") and model_info.get("audio_type") != "whisper"
             _transcribes = model_info.get("audio_type") == "whisper"
-            _listens = payload.audio_base64 and model_info.get("has_audio_input")
+            _listens = (
+                payload.audio_base64
+                and model_info.get("has_audio_input")
+                and not _mlx_chat_hears_audio
+            )
             if _audio_reply or _transcribes or _listens:
                 _raise_unsupported_openai_parameter(
                     _guided_param,
@@ -38453,7 +38532,7 @@ async def produce_openai_chat_completions(
             return await _monitored_generate_audio(model_name)
 
         # ── Whisper without audio: return clear error ──
-        if payload.audio_base64 and _wants_multiple_choices(payload):
+        if payload.audio_base64 and not _mlx_chat_hears_audio and _wants_multiple_choices(payload):
             _raise_unsupported_n("non-GGUF audio-input chat completions")
         if model_info.get("audio_type") == "whisper" and not payload.audio_base64:
             raise HTTPException(
@@ -38484,7 +38563,7 @@ async def produce_openai_chat_completions(
         if _audio_rejection is not None:
             api_monitor.fail(monitor_id, _audio_rejection[1])
             raise HTTPException(status_code = _audio_rejection[0], detail = _audio_rejection[1])
-        if payload.extra_audio_base64 and model_info.get("is_mlx"):
+        if payload.extra_audio_base64 and model_info.get("is_mlx") and not _mlx_chat_hears_audio:
             api_monitor.fail(monitor_id, _MLX_MULTI_AUDIO_DETAIL)
             raise HTTPException(status_code = 400, detail = _MLX_MULTI_AUDIO_DETAIL)
 
@@ -38509,7 +38588,7 @@ async def produce_openai_chat_completions(
             raise HTTPException(status_code = 400, detail = _speak_detail)
 
         # ── Audio INPUT path: decode WAV and route to audio input generation ──
-        if payload.audio_base64 and model_info.get("has_audio_input"):
+        if payload.audio_base64 and model_info.get("has_audio_input") and not _mlx_chat_hears_audio:
             _refuse_unused_mcp_image(_mcp_image)
             # Client tools as the text path takes them: none under tool_choice none, the forced one alone.
             _audio_tools = None
@@ -39263,7 +39342,8 @@ async def produce_openai_chat_completions(
         system_prompt, request, image = _renders_media, controls = _date_controls
     )
 
-    if not chat_messages:
+    # A lone recording becomes the user turn when MLX chat hears it, as the audio-input path did.
+    if not chat_messages and (using_gguf or not (payload.audio_base64 and _mlx_chat_hears_audio)):
         raise _reject(400, "At least one non-system message is required.")
 
     # ── GGUF path: proxy to llama-server /v1/chat/completions ──
@@ -41460,11 +41540,13 @@ async def produce_openai_chat_completions(
         )
         if response is not None:
             return response
-    # A replayed recording rides this chat on MLX: marked on its own turn before promotion adds turns.
+    # Clips ride this chat on MLX, each marked on its turn before promotion adds turns.
     _sf_audios: list = []
-    if _replayed_audio:
+    if _replayed_audio or payload.audio_base64:
         chat_messages = _mark_chat_audio(payload, chat_messages)
         _sf_clips = [part.input_audio.data for part in _studio_audio_replay_parts(payload)]
+        if payload.audio_base64:
+            _sf_clips += [payload.audio_base64, *(payload.extra_audio_base64 or ())]
         if _predecoded_audio is not None and len(_predecoded_audio) == len(_sf_clips):
             _sf_audios = list(_predecoded_audio)
         elif not _audio_decoder_is_available():
