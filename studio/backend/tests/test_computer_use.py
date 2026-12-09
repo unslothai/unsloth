@@ -723,6 +723,29 @@ def test_the_dock_and_menu_bar_ask_first_while_unsloth_is_in_front_on_macos(desk
     assert inside.startswith("Error:") and "own window" in inside
 
 
+def test_the_dock_over_unsloths_window_asks_first_on_macos(desktop):
+    from core.inference.computer_use.backends.macos import MacBackend
+
+    mac = object.__new__(MacBackend)
+    dock = FrontWindow(app = "Dock", pid = 2, bounds = (0, 0, 1280, 800))
+    unsloth = FrontWindow(app = "Unsloth", title = "Unsloth", pid = 7, bounds = (100, 25, 900, 775))
+    mac._windows = lambda: [(20, 1, dock), (0, 3, unsloth)]
+    mac._front_app = lambda: ("Unsloth", "ai.unsloth.studio", 7)
+    mac._pid_at = lambda x, y: 2 if y >= 740 else 7
+    desktop.window_at = mac.window_at
+    desktop.front = FrontWindow(
+        app = "Unsloth", app_id = "ai.unsloth.studio", title = "Unsloth", pid = 7,
+        bounds = unsloth.bounds,
+    )
+    look()
+    dock_icon = {"action": "click", **at(400, 770)}
+    assert policy.needs_confirmation(dock_icon, SESSION)
+    assert policy.UNIDENTIFIED in policy.call_asks(dock_icon, SESSION)["risks"]
+    assert run(dock_icon, approved = True).startswith("Done:")
+    inside = run({"action": "click", **at(500, 400)}, approved = True)
+    assert inside.startswith("Error:") and "own window" in inside
+
+
 def _stack_frame(windows):
     from PIL import Image
     display = Display(1, 0, 0, 1000, 1000, True)
