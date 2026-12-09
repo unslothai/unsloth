@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import inspect
 import types
 
 import pytest
@@ -11,6 +12,18 @@ from unsloth.models import float8_training as f8t
 
 GIB = 1 << 30
 _REAL_SINGLE_CUDA_DEVICE = f8t._single_cuda_device
+
+
+def _gpu_class_stub(gpu):
+    # Takes exactly the arguments the real current_gpu_class takes, so a changed call fails with a clear bind error.
+    sig = inspect.signature(P.current_gpu_class)
+
+    def stub(*args, **kwargs):
+        sig.bind(*args, **kwargs)
+        return gpu
+
+    stub.__signature__ = sig
+    return stub
 
 
 def _model(
@@ -376,7 +389,7 @@ def test_datacenter_explicit_request_still_runs_on_moe(geforce, monkeypatch, cap
     # UNSLOTH_LORA_BASE_INT8=1 is an explicit request: the automatic cutoffs do not apply.
     geforce.update(name = "NVIDIA A100-SXM4-80GB", cap = (8, 0))
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
-    monkeypatch.setattr(f8t._precision, "current_gpu_class", lambda: "sm80")
+    monkeypatch.setattr(f8t._precision, "current_gpu_class", _gpu_class_stub("sm80"))
     assert f8t.int8_lora_from_env(_moe_model()) == "int8_lora_rotated"
 
 
