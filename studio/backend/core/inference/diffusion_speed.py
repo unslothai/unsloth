@@ -92,11 +92,18 @@ def fp16_accumulation_scope(value: bool) -> Iterator[None]:
 
 def fp32_out_gemm_scope(dtype: Any) -> Any:
     """Scope for an fp16-input GEMM with an fp32 output (``out_dtype = torch.float32``): cuBLAS refuses that
-    pair while ``allow_fp16_accumulation`` is on, so hold the flag off for the body; any other case is a no-op."""
+    pair while ``allow_fp16_accumulation`` is on, so hold the flag off for the body; any other dtype is a no-op.
+    Entered whatever the flag reads now (another thread's scope may be the one holding it off), and never while
+    dynamo traces: reading the flag there is untraceable and would graph-break the caller."""
     try:
         import torch
-        matmul = torch.backends.cuda.matmul
-        if dtype != torch.float16 or not getattr(matmul, "allow_fp16_accumulation", False):
+
+        if dtype != torch.float16 or not hasattr(
+            torch.backends.cuda.matmul, "allow_fp16_accumulation"
+        ):
+            return nullcontext()
+        compiler = getattr(torch, "compiler", None)
+        if compiler is not None and hasattr(compiler, "is_compiling") and compiler.is_compiling():
             return nullcontext()
     except Exception:  # noqa: BLE001 - no torch / no flag: nothing to hold
         return nullcontext()

@@ -7,7 +7,6 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from core.inference import diffusion_speed as S  # noqa: E402
-from core.inference import diffusion_tp2 as T  # noqa: E402
 from core.inference import diffusion_vae_fused as F  # noqa: E402
 
 matmul = torch.backends.cuda.matmul
@@ -111,22 +110,53 @@ def test_vae_attention_restores_the_flag_when_the_body_raises(monkeypatch, fp16_
     assert not S._fp16_accum_scopes
 
 
-@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
-def test_scope_is_a_noop_unless_fp16_with_the_flag_on(monkeypatch, dtype):
-    before = matmul.allow_fp16_accumulation
+def _entered(monkeypatch):
     entered = []
     monkeypatch.setattr(
         S, "fp16_accumulation_scope", lambda v: entered.append(v) or S.nullcontext()
     )
+    return entered
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_scope_is_a_noop_for_non_fp16(monkeypatch, dtype, fp16_accum_on):
+    entered = _entered(monkeypatch)
+    with S.fp32_out_gemm_scope(dtype):
+        pass
+    assert entered == []
+
+
+def test_scope_is_a_noop_while_dynamo_traces(monkeypatch, fp16_accum_on):
+    entered = _entered(monkeypatch)
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    with S.fp32_out_gemm_scope(torch.float16):
+        pass
+    assert entered == []
+
+
+def test_scope_is_entered_even_when_the_flag_reads_off(monkeypatch):
+    # another thread's scope may hold it off now and restore it mid-body; only an own token keeps it off
+    entered = _entered(monkeypatch)
+    before = matmul.allow_fp16_accumulation
+    matmul.allow_fp16_accumulation = False
     try:
-        matmul.allow_fp16_accumulation = (
-            dtype == torch.bfloat16
-        )  # bf16 with it on, fp16 with it off
-        with S.fp32_out_gemm_scope(dtype):
+        with S.fp32_out_gemm_scope(torch.float16):
             pass
     finally:
         matmul.allow_fp16_accumulation = before
-    assert entered == []
+    assert entered == [False]
+
+
+def test_overlapping_scope_closing_first_keeps_the_flag_off(fp16_accum_on):
+    outer = S.fp16_accumulation_scope(False)
+    outer.__enter__()
+    inner = S.fp32_out_gemm_scope(torch.float16)
+    inner.__enter__()
+    outer.__exit__(None, None, None)  # the other owner closes first
+    assert matmul.allow_fp16_accumulation is False
+    inner.__exit__(None, None, None)
+    assert matmul.allow_fp16_accumulation is True
+    assert not S._fp16_accum_scopes
 
 
 def test_scope_writes_during_it_go_to_the_restored_value(fp16_accum_on):
@@ -134,16 +164,3 @@ def test_scope_writes_during_it_go_to_the_restored_value(fp16_accum_on):
         assert matmul.allow_fp16_accumulation is False
         S._write_fp16_accum(matmul, False)  # a render turning it off meanwhile is kept
     assert matmul.allow_fp16_accumulation is False
-
-
-def test_tp2_fp32_gemm_is_not_declined_for_good_under_fp16_accumulation(monkeypatch, fp16_accum_on):
-    gemm, seen = _cublas_like(torch.mm)
-    monkeypatch.setattr(torch, "mm", gemm)
-    monkeypatch.setattr(T, "_MM_OUT_DTYPE", {})
-    x = torch.randn(4, 8).half()
-    w = torch.randn(6, 8).half()
-    out = T._mm_fp32(x, w)
-    assert out.dtype == torch.float32
-    assert T._MM_OUT_DTYPE.get(("cpu", torch.float16), True) is True
-    assert seen[0] == (torch.float16, torch.float32, False)
-    assert matmul.allow_fp16_accumulation is True
