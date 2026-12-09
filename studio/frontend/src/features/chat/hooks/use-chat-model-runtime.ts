@@ -2957,7 +2957,7 @@ export function useChatModelRuntime() {
             syncModelCapabilities(modelId, loadResponse);
             const store = useChatRuntimeStore.getState();
             const p = recommendedValuesForPick(
-              resolveQwenThinkingParams(modelId, nextReasoningEnabled, store.activeGgufVariant),
+              resolveQwenThinkingParams(modelId, nextReasoningEnabled, loadResponse.gguf_variant ?? ggufVariant),
               store.activePresetSource,
               store.presetEditedKeys,
             );

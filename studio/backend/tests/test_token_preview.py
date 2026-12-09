@@ -669,35 +669,27 @@ def test_alpaca_preview_uses_the_training_marker(typed, dataset_template, monkey
 
 
 @pytest.mark.parametrize(
-    ("available", "attempts"),
-    [
-        ({"LLM", "tokenizer-compat"}, [None, "LLM"]),
-        ({"tokenizer-compat"}, [None, "LLM", "tokenizer-compat"]),
-    ],
+    "folders, succeeds",
+    [([None, "LLM"], True), ([None, "LLM", "tokenizer-compat"], True), ([None, "LLM"], False)],
 )
-def test_preview_loads_compatible_tokenizer_from_the_authorized_repo(
-    monkeypatch, available, attempts
-):
+def test_preview_uses_only_authorized_tokenizer_fallbacks(monkeypatch, folders, succeeds):
+    from unittest.mock import Mock, call
+
     from transformers import AutoTokenizer
 
-    calls = []
     tokenizer = object()
-
-    def from_pretrained(
-        source,
-        *,
-        token,
-        trust_remote_code,
-        subfolder = None,
-    ):
-        calls.append((source, token, trust_remote_code, subfolder))
-        if subfolder not in available:
-            raise ValueError("unrecognized tokenizer")
-        return tokenizer
-
-    monkeypatch.setattr(AutoTokenizer, "from_pretrained", from_pretrained)
-    assert (
-        token_preview_worker._load_tokenizer({"model_name": "org/qwen4", "hf_token": "test-token"})
-        is tokenizer
-    )
-    assert calls == [("org/qwen4", "test-token", False, subfolder) for subfolder in attempts]
+    root_error = ValueError("`trust_remote_code=True`" if succeeds else "bad tokenizer JSON")
+    llm = tokenizer if succeeds and len(folders) == 2 else OSError("missing LLM tokenizer")
+    load = Mock(side_effect = [root_error, llm, tokenizer])
+    monkeypatch.setattr(AutoTokenizer, "from_pretrained", load)
+    config = {"model_name": "org/qwen4", "hf_token": "test-token"}
+    if succeeds:
+        assert token_preview_worker._load_tokenizer(config) is tokenizer
+    else:
+        with pytest.raises(ValueError) as exc:
+            token_preview_worker._load_tokenizer(config)
+        assert exc.value is root_error
+    kwargs = {"token": "test-token", "trust_remote_code": False}
+    expected = [call("org/qwen4", **kwargs)]
+    expected += [call("org/qwen4", subfolder = folder, **kwargs) for folder in folders[1:]]
+    assert load.call_args_list == expected

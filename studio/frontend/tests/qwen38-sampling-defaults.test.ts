@@ -69,6 +69,15 @@ test("every status merge is wired to the active Qwen thinking table", () => {
   );
 });
 
+test("picker samples for the loaded quant and auto-load keeps the requested checkpoint", () => {
+  assert.match(readSrc("features/chat/hooks/use-chat-model-runtime.ts"),
+    /resolveQwenThinkingParams\(\s*modelId,\s*nextReasoningEnabled,\s*loadResponse\.gguf_variant \?\? ggufVariant\s*\)/,
+  );
+  const adapter = readSrc("features/chat/api/chat-adapter.ts");
+  assert.match(adapter, /\.setCheckpoint\(loadedModelId, candidate\.ggufVariant \?\? undefined,/);
+  assert.match(adapter, /\.setCheckpoint\(DEFAULT_CHAT_MODEL_REPO, DEFAULT_CHAT_MODEL_VARIANT,/);
+});
+
 test("Qwen3.8 does not change the generic Qwen3 presence penalty", () => {
   assert.equal(
     resolveQwenThinkingParams("unsloth/Qwen3-8B-GGUF", true)?.presencePenalty,
@@ -78,9 +87,8 @@ test("Qwen3.8 does not change the generic Qwen3 presence penalty", () => {
 
 test("Qwen4 toggles live sampling and retains small-quant overrides", () => {
   for (const variant of ["UD-Q4_K_XL", "UD-IQ1_S"]) {
-    const store = useChatRuntimeStore.getState();
     useChatRuntimeStore.setState({
-      params: { ...store.params, checkpoint: "unsloth/Qwen4-35B-A3B-GGUF" },
+      params: { ...useChatRuntimeStore.getState().params, checkpoint: "unsloth/Qwen4-35B-A3B-GGUF" },
       activeGgufVariant: variant,
       activePresetSource: "builtin-default",
       presetEditedKeys: [],
@@ -89,10 +97,8 @@ test("Qwen4 toggles live sampling and retains small-quant overrides", () => {
       applyQwenThinkingParams(thinking);
       const { temperature, topP, minP, presencePenalty } = useChatRuntimeStore.getState().params;
       assert.deepEqual([temperature, topP, minP, presencePenalty], [
-        thinking ? 1 : 0.7,
-        thinking ? 0.95 : 0.8,
-        variant === "UD-IQ1_S" ? 0.01 : 0,
-        thinking && variant === "UD-Q4_K_XL" ? 0 : 1.5,
+        thinking ? 1 : 0.7, thinking ? 0.95 : 0.8,
+        variant === "UD-IQ1_S" ? 0.01 : 0, thinking && variant === "UD-Q4_K_XL" ? 0 : 1.5,
       ]);
     }
   }

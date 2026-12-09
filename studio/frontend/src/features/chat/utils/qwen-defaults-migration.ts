@@ -36,15 +36,13 @@ const LEGACY_OPTIONAL_GLOBAL_QWEN_DEFAULTS = {
   repetitionPenalty: 1.0,
 } as const;
 
-/** Reads the shared resolver table; null when it gives no presencePenalty. */
 function currentQwenDefaults(
   modelId: string,
   thinkingOn: boolean,
 ): PersistedInferenceParams | null {
+  if (!isPresenceBumpQwen(modelId)) return null;
   const resolved = resolveQwenThinkingParams(modelId, thinkingOn);
-  if (!isPresenceBumpQwen(modelId) || resolved === null || resolved.presencePenalty === undefined) {
-    return null;
-  }
+  if (!resolved || resolved.presencePenalty === undefined) return null;
   return {
     temperature: resolved.temperature,
     topP: resolved.topP,
@@ -164,7 +162,6 @@ function migrateStoredModelDefaults(
   return { migratedModelIds, migratedByModel, patchByModel };
 }
 
-/** Upgrade the old generic-Qwen snapshot only on an exact match of every sampling field. */
 export function migrateLegacyQwenDefaults(
   settings: PersistedChatSettings,
   activeCheckpoint: string,

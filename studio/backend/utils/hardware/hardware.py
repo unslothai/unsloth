@@ -7838,7 +7838,6 @@ def get_mixed_vulkan_inference_gpu_info(
 
 
 def _installed_llama_backend() -> Optional[str]:
-    """Read the installed backend, or check a custom CUDA binary on a CPU-only Studio install."""
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.llama_cpp_freshness import read_install_marker
     from utils.prebuilt.llama_backend import marker_backend
@@ -7847,9 +7846,7 @@ def _installed_llama_backend() -> Optional[str]:
     backend = marker_backend(read_install_marker(binary))
     if backend or not binary or get_device() != DeviceType.CPU:
         return backend
-    # Custom builds have no installer marker.
-    devices = LlamaCppBackend._enumerated_gpu_devices(binary) or []
-    return "cuda" if any(LlamaCppBackend._device_backend(d) == "cuda" for d in devices) else None
+    return "cuda" if "cuda" in LlamaCppBackend._installed_ggml_backends(binary) else None
 
 
 # Readings the utilization probes already return, passed through for the Live monitor's detailed view.

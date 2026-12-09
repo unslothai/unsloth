@@ -3048,7 +3048,7 @@ function withLoadRecommendedSampling(
     }),
     ...(loadResp.supports_reasoning
       ? recommendedValuesForPick(
-          resolveQwenThinkingParams(modelId, true, activeGgufVariant),
+          resolveQwenThinkingParams(modelId, true, loadResp.gguf_variant ?? activeGgufVariant),
           activePresetSource,
           presetEditedKeys,
         )

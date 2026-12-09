@@ -3280,29 +3280,45 @@ def _extract_model_size_b(model_id: str):
 # Ordered weakest -> strongest. Must stay in sync with REASONING_EFFORT_SCALE in
 # studio/frontend/src/features/chat/provider-capabilities.ts.
 _REASONING_EFFORT_SCALE = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_TEMPLATE_OFF_EFFORT_ALIASES = ("off", "no_think")
 
 # Anchored so Qwen40, Qwen3.80 and Qwen4.1 don't inherit the preserve_thinking default.
 _QWEN38_MODEL_RE = re.compile(r"(?:^|[^a-z0-9])qwen(?:3\.8|4)(?:$|[-_/\\])", re.IGNORECASE)
 
 
-def _extract_reasoning_effort_levels(chat_template: str) -> list:
+def _extract_reasoning_effort_levels(chat_template: str, levels = _REASONING_EFFORT_SCALE) -> list:
     """Reports only the levels the template quotes, in canonical order, not the whole scale."""
     return [
-        level
-        for level in _REASONING_EFFORT_SCALE
-        if f"'{level}'" in chat_template or f'"{level}"' in chat_template
+        level for level in levels if f"'{level}'" in chat_template or f'"{level}"' in chat_template
     ]
 
 
 # Only a validation guard: a plain membership branch can group levels or reject the ones it names.
 _REASONING_EFFORT_ALLOWLIST_RE = re.compile(
-    r"\{%-?\s*if\s+reasoning_effort\s+not\s+in\s+\[([^\]]*)\]\s*-?%\}\s*\{\{-?\s*raise_exception\("
+    r"\{%-?\s*(?:if|elif)\s+(?:reasoning_effort\s+is\s+not\s+none\s+and\s+)?"
+    r"reasoning_effort\s+not\s+in\s+(?:\[([^\]]*)\]|\(([^)]*)\))\s*-?%\}\s*"
+    r"(?:\{%-?\s*if\s+reasoning_effort\s+is\s+none\s*-?%\}\s*)?"
+    r"\{\{-?\s*raise_exception\("
 )
 
 
 def _reasoning_effort_allowlist(chat_template: str) -> list:
     match = _REASONING_EFFORT_ALLOWLIST_RE.search(chat_template)
-    return _extract_reasoning_effort_levels(match.group(1)) if match else []
+    levels = (match.group(1) or match.group(2) or "") if match else ""
+    scale = _REASONING_EFFORT_SCALE + _TEMPLATE_OFF_EFFORT_ALIASES
+    return _extract_reasoning_effort_levels(levels, scale)
+
+
+def _template_off_alias(chat_template: Optional[str]) -> Optional[str]:
+    allowed = _reasoning_effort_allowlist(chat_template or "")
+    if "none" in allowed:
+        return None
+    return next((level for level in _TEMPLATE_OFF_EFFORT_ALIASES if level in allowed), None)
+
+
+def reasoning_effort_is_off(effort) -> bool:
+    effort = effort.strip().lower() if isinstance(effort, str) else effort
+    return not isinstance(effort, bool) and effort in ("none", 0, *_TEMPLATE_OFF_EFFORT_ALIASES)
 
 
 # Log each substitution once per (levels, requested) pair.
@@ -3332,11 +3348,14 @@ def _fit_reasoning_effort_to_template(
 ):
     """A level the template's raising allowlist rejects becomes one it accepts, so the render cannot fail."""
     allowed = _reasoning_effort_allowlist(chat_template or "")
+    effort_off = reasoning_effort_is_off(effort)
+    if thinking_off or (effort_off and effort not in allowed):
+        for level in (*_TEMPLATE_OFF_EFFORT_ALIASES, "none"):
+            if level in allowed:
+                return level
     if not allowed or effort in allowed:
         return effort
-    if thinking_off and "none" in allowed:
-        return "none"
-    return _clamp_reasoning_effort_to_levels(effort, allowed) or effort
+    return _clamp_reasoning_effort_to_levels("none" if effort_off else effort, allowed) or effort
 
 
 def _thinking_off_effort(chat_template: Optional[str]) -> str:
@@ -3446,6 +3465,7 @@ def detect_reasoning_flags(
         flags["reasoning_style"] = "reasoning_effort"
         scanned = _extract_reasoning_effort_levels(tpl)
         allowed = _reasoning_effort_allowlist(tpl)
+        allowed = [level for level in allowed if level not in _TEMPLATE_OFF_EFFORT_ALIASES]
         if any(level != "none" for level in allowed):
             flags["reasoning_effort_levels"] = allowed
         elif "low" in scanned and "high" in scanned:
@@ -11478,7 +11498,7 @@ class LlamaCppBackend:
         if self._supports_reasoning and not self._reasoning_always_on:
             if self._reasoning_style == "enable_thinking_effort":
                 # GLM-5.2 style: effort only matters while thinking is on; never coerce off into 'low'.
-                thinking_off = enable_thinking is False or reasoning_effort == "none"
+                thinking_off = enable_thinking is False or reasoning_effort_is_off(reasoning_effort)
                 # Clamp unsupported levels to avoid template defaults or errors.
                 effort = (
                     None
@@ -11496,17 +11516,18 @@ class LlamaCppBackend:
                             f"template {list(self._reasoning_effort_levels)}; using '{effort}'"
                         )
                 # A named effort implies thinking on, else the template defaults it off.
-                if enable_thinking is not None or reasoning_effort == "none" or effort is not None:
+                if enable_thinking is not None or thinking_off or effort is not None:
                     kwargs["enable_thinking"] = not thinking_off
+                if thinking_off and (off := _template_off_alias(_rendered_chat_template(self))):
+                    effort = off
                 if effort is not None:
                     kwargs["reasoning_effort"] = effort
             elif self._reasoning_style == "reasoning_effort":
                 _levels = getattr(self, "_reasoning_effort_levels", None) or ()
                 _template = _rendered_chat_template(self)
                 reasoning_effort = _fit_reasoning_effort_to_template(_template, reasoning_effort)
-                if reasoning_effort in ("none", "low", "medium", "high") or (
-                    reasoning_effort in _levels
-                ):
+                basic = ("none", "low", "medium", "high")
+                if reasoning_effort in (*basic, *_levels, *_TEMPLATE_OFF_EFFORT_ALIASES):
                     kwargs["reasoning_effort"] = reasoning_effort
                 elif reasoning_effort == "minimal":
                     kwargs["reasoning_effort"] = "low"
@@ -37041,9 +37062,9 @@ class LlamaCppBackend:
                     reasoning_kw = self._reasoning_kwargs(
                         thinking_default, _reasoning_effort_from_env(env)
                     )
-                    # An effort ladder thinks at every level but "none" (Inkling: 0), low included.
                     self._reasoning_default = reasoning_kw.get(
-                        "enable_thinking", reasoning_kw.get("reasoning_effort") not in ("none", 0)
+                        "enable_thinking",
+                        not reasoning_effort_is_off(reasoning_kw.get("reasoning_effort")),
                     )
                     # preserve_thinking is independent of the thinking gate.
                     # Qwen3.8 defaults it on; Qwen3.6, Gemma 4, and every other

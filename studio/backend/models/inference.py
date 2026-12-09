@@ -1201,7 +1201,12 @@ class EstimateMemoryRequest(BaseModel):
     gguf_variant: Optional[str] = Field(
         None, description = "GGUF quantization to price (e.g. Q4_K_M); the picked variant."
     )
-    engram_precision: Optional[str] = Field(None, max_length = 32, pattern = r"^[A-Za-z0-9_]*$")
+    engram_precision: Optional[str] = Field(
+        None,
+        max_length = 32,
+        pattern = r"^[A-Za-z0-9_]*$",
+        description = "Standalone Engram table precision to price, if selected.",
+    )
     hf_token: Optional[str] = Field(None, description = "Token for gated repositories")
     native_path_lease: Optional[str] = Field(
         None,
@@ -2488,6 +2493,7 @@ class LoadResponse(_InferenceRuntimeFields):
     display_name: str = Field(..., description = "Display name of the model")
     is_lora: bool = Field(False, description = "Whether model is a LoRA adapter")
     is_gguf: bool = Field(False, description = "Whether model is a GGUF model (llama.cpp)")
+    gguf_variant: Optional[str] = Field(None, description = "Loaded GGUF quantization")
     is_local_model: bool = Field(
         False, description = "Whether the loaded model came from a local filesystem path"
     )

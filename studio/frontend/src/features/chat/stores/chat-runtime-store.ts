@@ -1204,10 +1204,14 @@ function pinOwnsLiveReasoningEffort(state: ChatRuntimeStore): boolean {
 let globalReasoningEffortSaved = false;
 
 export function reasoningEffortSaved(): boolean {
-  return globalReasoningEffortSaved || reasoningEffortOnRecord() !== undefined;
+  return (
+    globalReasoningEffortSaved ||
+    activeThreadScopedSettings?.reasoningEffort !== undefined ||
+    isHeldThreadScopedField("reasoningEffort")
+  );
 }
 
-export function reasoningEffortOnRecord(): ReasoningEffort | undefined {
+function reasoningEffortOnRecord(): ReasoningEffort | undefined {
   return (
     activeThreadScopedSettings?.reasoningEffort ??
     globalThreadScopedDefaults?.reasoningEffort ??
@@ -4334,6 +4338,7 @@ function getHydratedSettingsState(
         value !== undefined &&
         scalarSettingMutationVersions[key] === versions.scalarSettings[key]
       ) {
+        if (key === "reasoningEffort") globalReasoningEffortSaved = true;
         hydratedDefaultsByHeldField.set(key, value);
       }
       continue;

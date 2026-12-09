@@ -2113,7 +2113,7 @@ export function SharedComposer({
               resolveQwenThinkingParams(
                 resp.model,
                 (resp.reasoning_always_on ?? false) || paneState.reasoningEnabled,
-                sel.ggufVariant,
+                resp.gguf_variant ?? sel.ggufVariant,
               ),
               paneState.activePresetSource,
               paneState.presetEditedKeys,

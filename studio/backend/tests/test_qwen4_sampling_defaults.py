@@ -221,15 +221,11 @@ def test_request_sampling_uses_the_low_bit_recommendation():
     assert got["min_p"] == 0.01 and got["presence_penalty"] == 1.5
     base = ic.resolve_effective_sampling("unsloth/Qwen4-35B-A3B-GGUF", {}, variant = "UD-Q4_K_XL")
     assert base["min_p"] == 0.0 and base["presence_penalty"] == 0.0
-    off = ic.resolve_effective_sampling(
-        "unsloth/Qwen4-35B-A3B-GGUF", {}, thinking = False, variant = "UD-IQ1_S"
-    )
-    assert (off["temperature"], off["top_p"], off["min_p"], off["presence_penalty"]) == (
-        0.7,
-        0.8,
-        0.01,
-        1.5,
-    )
+    model = "unsloth/Qwen4-35B-A3B-GGUF"
+    for variant, min_p in [("UD-IQ1_S", 0.01), ("UD-Q4_K_XL", 0.0)]:
+        off = ic.resolve_effective_sampling(model, {}, thinking = False, variant = variant)
+        assert (off["temperature"], off["top_p"]) == (0.7, 0.8)
+        assert (off["min_p"], off["presence_penalty"]) == (min_p, 1.5)
     # A client's explicit value still wins.
     explicit = ic.resolve_effective_sampling(
         "unsloth/Qwen4-35B-A3B-GGUF", {"presence_penalty": 0.0}, variant = "UD-IQ1_S"
@@ -262,30 +258,19 @@ def test_loaded_variant_kwargs_ignores_non_string_variants():
     assert _loaded_variant_kwargs(SimpleNamespace(hf_variant = object())) == {}
 
 
-@pytest.mark.parametrize(
-    "controls",
-    [{"chat_template_kwargs": {"reasoning_effort": "off"}}, {"reasoning_effort": "none"}],
-)
-def test_chat_template_off_and_top_level_none_disable_thinking(controls):
+def test_nested_template_aliases_do_not_change_request_reasoning():
+    from pydantic import ValidationError
+
     from models.inference import ChatCompletionRequest
     from routes.inference import _normalize_chat_reasoning_controls
 
-    request = ChatCompletionRequest(
-        model = "org/qwen4", messages = [{"role": "user", "content": "hello"}], **controls
-    )
+    body = {"model": "org/qwen4", "messages": [{"role": "user", "content": "hello"}]}
+    for effort in ("off", "no_think"):
+        request = ChatCompletionRequest(**body, chat_template_kwargs = {"reasoning_effort": effort})
+        _normalize_chat_reasoning_controls(request)
+        assert (request.enable_thinking, request.reasoning_effort) == (None, None)
+    request = ChatCompletionRequest(**body, reasoning_effort = "none")
     _normalize_chat_reasoning_controls(request)
-    assert request.enable_thinking is False
-    assert request.reasoning_effort == "none"
-
-
-def test_top_level_reasoning_effort_rejects_the_template_spelling():
-    from pydantic import ValidationError
-    from models.inference import ChatCompletionRequest
-
-    with pytest.raises(ValidationError) as exc:
-        ChatCompletionRequest(
-            model = "org/qwen4",
-            messages = [{"role": "user", "content": "hello"}],
-            reasoning_effort = "off",
-        )
-    assert exc.value.errors()[0]["loc"] == ("reasoning_effort",)
+    assert (request.enable_thinking, request.reasoning_effort) == (False, "none")
+    with pytest.raises(ValidationError, match = "reasoning_effort"):
+        ChatCompletionRequest(**body, reasoning_effort = "off")

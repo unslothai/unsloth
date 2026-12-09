@@ -37,14 +37,20 @@ def _load_tokenizer(config: dict):
     try:
         return AutoTokenizer.from_pretrained(source, token = token, trust_remote_code = False)
     except Exception as root_error:
-        # Spark-TTS (LLM/) and Qwen (tokenizer-compat/) subfolders of the authorized source only.
-        for subfolder in ("LLM", "tokenizer-compat"):
+        # Spark-TTS keeps its tokenizer under LLM/. Skip the adapter base because the route never authorized it.
+        try:
+            return AutoTokenizer.from_pretrained(
+                source, token = token, trust_remote_code = False, subfolder = "LLM"
+            )
+        except Exception:
+            pass
+        if isinstance(root_error, ValueError) and "`trust_remote_code=True`" in str(root_error):
             try:
                 return AutoTokenizer.from_pretrained(
-                    source, token = token, trust_remote_code = False, subfolder = subfolder
+                    source, token = token, trust_remote_code = False, subfolder = "tokenizer-compat"
                 )
             except Exception:
-                continue
+                pass
         raise root_error from None
 
 

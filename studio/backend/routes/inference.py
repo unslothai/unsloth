@@ -199,6 +199,7 @@ from core.inference.llama_cpp import (
     _local_ssl_context,
     _report_stopping_word,
     register_serving_backend,
+    reasoning_effort_is_off,
     requested_video_fps,
 )
 from core.inference.model_slots import ExtraSlot as _ExtraSlot
@@ -5464,16 +5465,11 @@ def _anthropic_preserve_thinking(llama_backend, payload) -> bool:
 
 
 def _resolved_kwargs_think(llama_backend, resolved) -> bool:
-    """Every reasoning_effort level but none thinks; with no kwargs the launch default applies."""
+    """Efforts besides none and template Off aliases think. With no kwargs, use the launch default."""
     if "enable_thinking" in resolved:
         return bool(resolved["enable_thinking"])
     if "reasoning_effort" in resolved:
-        effort = resolved["reasoning_effort"]
-        if isinstance(effort, str):
-            return effort.strip().lower() != "none"
-        if isinstance(effort, (int, float)) and not isinstance(effort, bool):
-            return float(effort) != 0.0
-        return True
+        return not reasoning_effort_is_off(resolved["reasoning_effort"])
     return bool(getattr(llama_backend, "reasoning_default", True))
 
 
@@ -9591,6 +9587,7 @@ def _gguf_load_response(
         display_name = display_name or display_model_name(model) or model,
         is_lora = False,
         is_gguf = True,
+        gguf_variant = getattr(llama_backend, "hf_variant", None),
         is_local_model = is_local_model,
         inference = _gguf_inference_config(
             llama_backend, inference_identifier or llama_backend.model_identifier or model
@@ -16642,6 +16639,7 @@ def _gguf_memory_breakdown(
         _override_places_tensor_on_device,
         _without_torch_gpu_probe,
     )
+    from core.inference.lookup_tables import PLE_TABLE_TENSOR, lazy_read_bytes
     from hub.utils.gguf_lookup_tables import local_lookup_info
 
     _lt_backend = get_llama_cpp_backend()
@@ -16651,9 +16649,10 @@ def _gguf_memory_breakdown(
         )
     except Exception:  # noqa: BLE001 -- unknown build: the default spelling
         _lt_flag = "--lazy-mode"
+    _lt_mode = _effective_lazy_mode(extras, os.environ, flag = _lt_flag)
+    # A swap replaces the on-disk tensor even if Auto would keep it resident.
     _lt_arch, _lt_bytes = local_lookup_info(
-        gguf_path,
-        "on" if _effective_lazy_mode(extras, os.environ, flag = _lt_flag) == "on" else "auto",
+        gguf_path, "on" if engram_table_bytes is not None or _lt_mode == "on" else "auto"
     )
     lookup_table_bytes = min(main_bytes, _lt_bytes)
     lookup_table_on_disk = False
@@ -16664,14 +16663,24 @@ def _gguf_memory_breakdown(
     if gpu_memory_mode == "manual":
         LlamaCppBackend._clear_manual_placement_env(_lt_env)
     LlamaCppBackend._reconcile_split_mode_env(_lt_env, tensor_parallel = bool(tensor_parallel))
-    if lookup_table_bytes or engram_table_bytes:
+    lazy_table_bytes = lookup_table_bytes
+    if engram_table_bytes is not None:
+        delta = engram_table_bytes - lookup_table_bytes
+        weights_bytes += delta
+        main_bytes += delta
+        lookup_table_bytes = engram_table_bytes
+        _lt_arch = _lt_arch or getattr(probe, "_architecture", None)
+        lazy_table_bytes = lazy_read_bytes(
+            _lt_arch, {PLE_TABLE_TENSOR: engram_table_bytes}, _lt_mode
+        )
+    if lazy_table_bytes:
         lookup_table_on_disk = _lt_backend.lookup_tables_stream_by_default(
             _lt_extras,
             _lt_env,
             gpu_ids = selected_gpu_ids,
             tensor_parallel = tensor_parallel,
         )
-    if not lookup_table_on_disk:
+    if not lookup_table_on_disk and engram_table_bytes is None:
         try:
             _lt_scan = _lt_backend._gguf_tensor_scan(gguf_path)
         except Exception:  # noqa: BLE001 -- unread header: keep the lazy answer
@@ -16681,26 +16690,7 @@ def _gguf_memory_breakdown(
             _resident = sum(
                 int(v) for k, v in (_lt_scan[1] or {}).items() if _is_per_layer_embedding(k)
             )
-            if engram_table_bytes is not None and _lt_backend._ple_path_for(gguf_path):
-                # File sizes hold the bundled table, not the loaded one.
-                from core.inference.offload_layout import split_shard_paths
-                try:
-                    _resident = sum(
-                        int(v)
-                        for p in split_shard_paths(gguf_path) or [gguf_path]
-                        for k, v in LlamaCppBackend._gguf_scan_tensor_bytes(p)[1].items()
-                        if _is_per_layer_embedding(k)
-                    )
-                except Exception:  # noqa: BLE001 -- unread header: the lazy answer
-                    _resident = 0
             lookup_table_bytes = min(main_bytes, max(lookup_table_bytes, _resident))
-
-    if engram_table_bytes is not None:
-        # The alternate table replaces the bundled tensor in the same placement.
-        delta = engram_table_bytes - lookup_table_bytes
-        weights_bytes += delta
-        main_bytes += delta
-        lookup_table_bytes = engram_table_bytes
 
     def _lt_override_moves_table() -> bool:
         if _lt_arch in _lt_backend._host_forced_table_archs():
@@ -16917,9 +16907,7 @@ def _gguf_memory_breakdown(
         except Exception:  # noqa: BLE001 -- unread header: the layer share below
             _pl_table = None
         if _pl_table and engram_table_bytes is not None:
-            table_names = [name for name in _pl_table if _is_per_layer_embedding(name)]
-            if len(table_names) == 1:
-                _pl_table = {**_pl_table, table_names[0]: engram_table_bytes}
+            _pl_table = {**_pl_table, PLE_TABLE_TENSOR: engram_table_bytes}
         if _pl_table and nextn_unloaded:
             from core.inference.offload_layout import _BLOCK_RE
 
@@ -34842,9 +34830,7 @@ def _chat_template_reasoning_kwargs(payload) -> dict:
     enable_thinking = template_kwargs.get("enable_thinking")
     if isinstance(enable_thinking, bool):
         controls["enable_thinking"] = enable_thinking
-    # Qwen4 spells the disabled effort "off" in its chat template.
-    template_effort = template_kwargs.get("reasoning_effort")
-    effort = "none" if template_effort == "off" else _valid_reasoning_effort(template_effort)
+    effort = _valid_reasoning_effort(template_kwargs.get("reasoning_effort"))
     if effort is not None:
         controls["reasoning_effort"] = effort
     preserve = template_kwargs.get("preserve_thinking")

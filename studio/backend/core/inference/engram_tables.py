@@ -325,8 +325,9 @@ def find_engram_table(
 
 def estimate_table_bytes(repo_id: str, precision: str) -> Optional[int]:
     listing = remembered_listing(repo_id)
-    tables = listing[0] if listing else engram_tables(cached_sizes(repo_id, []).items())
-    table = find_engram_table(tables, precision)
+    table = find_engram_table(listing[0], precision) if listing else None
+    if table is None:
+        table = find_engram_table(engram_tables(cached_sizes(repo_id, []).items()), precision)
     return table.size_bytes if table else None
 
 
