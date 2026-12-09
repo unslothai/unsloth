@@ -40,7 +40,7 @@ export function SleepUntilDialog({
         showCloseButton={false}
         // The title says it all; there is no description to point at.
         aria-describedby={undefined}
-        className="sm:max-w-[26rem]"
+        className="sm:max-w-[calc(26rem*var(--ui-space-scale,1))]"
       >
         {/* Mounted per opening, so each starts from its own defaults. */}
         <SleepUntilForm onOpenChange={onOpenChange} onConfirm={onConfirm} />
