@@ -101,3 +101,10 @@ test("on a Mac a stored RL objective keeps Start off until it is SFT", () => {
   const src = readSrc("features/studio/sections/rl/objective-select.tsx");
   assert.match(src, /if \(isMac && stored !== "sft"\) setObjective\("sft"\)/);
 });
+
+test("the reward picker is off at the backend's 16-reward limit and says why", () => {
+  const src = readSrc("features/studio/sections/rl/rewards-section.tsx");
+  assert.match(src, /disabled=\{addable\.length === 0 \|\| atLimit\}/);
+  assert.match(src, /t\("rl\.rewards\.atLimit", \{ max: MAX_GRPO_REWARDS \}\)/);
+  assert.doesNotMatch(src, /slice\(0, 16\)/);
+});

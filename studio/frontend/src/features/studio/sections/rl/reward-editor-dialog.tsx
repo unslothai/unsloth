@@ -301,7 +301,7 @@ export function RewardEditorDialog({
     }
   };
 
-  // A dirty draft only closes through Cancel, not a stray click or Escape.
+  // A dirty draft only closes through Cancel, not the corner ×, a stray click or Escape.
   const guard = (event: Event) => {
     if (dirty) {
       event.preventDefault();
@@ -312,6 +312,7 @@ export function RewardEditorDialog({
     <Dialog open={true} onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         className="flex max-h-[calc(100dvh-2rem)] flex-col gap-4 sm:max-w-2xl"
+        showCloseButton={!dirty}
         onInteractOutside={guard}
         onEscapeKeyDown={guard}
       >
