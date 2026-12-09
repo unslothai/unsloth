@@ -268,8 +268,8 @@ import {
   answeringCheckpoint,
   buildTitleRequest,
   fallbackTitleFromUserText,
+  requestTitle,
   titleCheckpoint,
-  titleFromStream,
 } from "./utils/chat-title";
 import { syncExportedRepositoryToBackend } from "./utils/delete-thread-message";
 import { getImageInputUnavailableReason } from "./utils/image-input-support";
@@ -1385,8 +1385,8 @@ async function generateTitleWithModel(payload: {
       parts.join("\n"),
     );
     if (!request) return null;
-    return await titleFromStream(
-      streamChatCompletions(request, new AbortController().signal),
+    return await requestTitle(request, (attempt) =>
+      streamChatCompletions(attempt, new AbortController().signal),
     );
   } catch {
     return null;

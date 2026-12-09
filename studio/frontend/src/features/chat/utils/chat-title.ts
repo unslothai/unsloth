@@ -327,6 +327,20 @@ export function titleCheckpoint(
     : "";
 }
 
+/** The newest stamped answer on the branch, else the chat's model, else the selection; a locally
+ *  answered chat still never goes to a selected external provider. */
+export function refreshTitleCheckpoint(
+  branch: readonly MessageRecord[],
+  chatModel: string | null | undefined,
+  activeCheckpoint: string,
+): string {
+  let answeredWith = "";
+  for (let i = branch.length - 1; i >= 0 && !answeredWith; i--) {
+    if (branch[i].role === "assistant") answeredWith = answeringCheckpoint(branch[i].metadata);
+  }
+  return titleCheckpoint(answeredWith || chatModel || activeCheckpoint, activeCheckpoint);
+}
+
 const VERBATIM_EFFORT_PROVIDER_TYPES = new Set(["openai", "openai_codex"]);
 
 type TitleReasoningFields = Pick<
@@ -544,22 +558,48 @@ export async function buildTitleRequest(
   };
 }
 
+async function readTitle(
+  chunks: AsyncIterable<OpenAIChatChunk>,
+): Promise<{ title: string | null; thinkingCut: boolean }> {
+  let content = "";
+  let finishReason: string | null = null;
+  try {
+    for await (const chunk of chunks) {
+      const choice = chunk.choices?.[0];
+      content += extractDeltaText(choice?.delta?.content).text;
+      // A later usage chunk has no finish reason; it must not erase this one.
+      finishReason = choice?.finish_reason ?? finishReason;
+    }
+  } catch (error) {
+    // A reasoning-only length stop throws after its last chunk.
+    if (finishReason !== "length") throw error;
+  }
+
+  if (finishReason === "length") {
+    const thinkingCut = !content.replace(/<think>[\s\S]*?(<\/think>|$)/gi, "").trim();
+    return { title: null, thinkingCut };
+  }
+  const visible = content.replace(/<think>[\s\S]*?<\/think>/gi, "");
+  if (!visible || /<\/?think>/i.test(visible)) return { title: null, thinkingCut: false };
+  return { title: normalizeTitle(visible), thinkingCut: false };
+}
+
 export async function titleFromStream(
   chunks: AsyncIterable<OpenAIChatChunk>,
 ): Promise<string | null> {
-  let content = "";
-  let finishReason: string | null = null;
-  for await (const chunk of chunks) {
-    const choice = chunk.choices?.[0];
-    content += extractDeltaText(choice?.delta?.content).text;
-    // A later usage chunk has no finish reason; it must not erase this one.
-    finishReason = choice?.finish_reason ?? finishReason;
-  }
+  return (await readTitle(chunks)).title;
+}
 
-  if (finishReason === "length") return null;
-  const visible = content.replace(/<think>[\s\S]*?<\/think>/gi, "");
-  if (!visible || /<\/?think>/i.test(visible)) return null;
-  return normalizeTitle(visible);
+const TITLE_RETRY_MAX_TOKENS = 4096;
+
+/** A thinking model that spent the whole budget reasoning gets one retry with more room. */
+export async function requestTitle(
+  request: OpenAIChatCompletionsRequest,
+  send: (request: OpenAIChatCompletionsRequest) => AsyncIterable<OpenAIChatChunk>,
+): Promise<string | null> {
+  const first = await readTitle(send(request));
+  if (!first.thinkingCut || (request.max_tokens ?? 0) >= TITLE_RETRY_MAX_TOKENS) return first.title;
+  return titleFromStream(send({ ...request, max_tokens: TITLE_RETRY_MAX_TOKENS }));
 }
 
 export function normalizeTitle(raw: string): string | null {

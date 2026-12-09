@@ -40,11 +40,10 @@ import {
 import { savedBranchHead } from "../utils/branch-head";
 import { orderByParentChain } from "../utils/message-order";
 import {
-  answeringCheckpoint,
   buildTitleRefreshRequest,
   heuristicChatTitle,
-  titleCheckpoint,
-  titleFromStream,
+  refreshTitleCheckpoint,
+  requestTitle,
   titleRefreshExcerpt,
 } from "../utils/chat-title";
 
@@ -150,7 +149,7 @@ export type RegenerateTitleOutcome =
   | "failed";
 
 const regeneratingTitles = new Set<string>();
-const TITLE_MODEL_WAIT_MS = 15_000;
+const TITLE_MODEL_WAIT_MS = 25_000;
 const TITLE_STATUS_WAIT_MS = 5_000;
 const TITLE_REGENERATE_DEADLINE_MS = 30_000;
 
@@ -165,7 +164,10 @@ async function titleFromModel(checkpoint: string, excerpt: string): Promise<stri
   try {
     const request = await Promise.race([buildTitleRefreshRequest(checkpoint, excerpt), timedOut]);
     if (!request) return null;
-    return await Promise.race([titleFromStream(streamChatCompletions(request, controller.signal)), timedOut]);
+    return await Promise.race([
+      requestTitle(request, (attempt) => streamChatCompletions(attempt, controller.signal)),
+      timedOut,
+    ]);
   } catch {
     return null;
   } finally {
@@ -250,8 +252,8 @@ async function regenerateChatTitleNow(
     const { params, modelLoading } = useChatRuntimeStore.getState();
     const selected = !modelLoading ? params.checkpoint : "";
     // Panes can differ (a restored backup keeps each title), so each is guarded with its own.
-    const [startTitle, raw, panes] = await Promise.all([
-      getStoredChatThread(threadId).then((thread) => thread?.title),
+    const [thread, raw, panes] = await Promise.all([
+      getStoredChatThread(threadId),
       listStoredChatMessages(threadId),
       item.type === "single"
         ? Promise.resolve(null)
@@ -267,16 +269,12 @@ async function regenerateChatTitleNow(
       : raw;
     const excerpt = titleRefreshExcerpt(branch);
     if (!excerpt) return "empty";
-    // Only a stamped final answer names a recipient: never fall back to an older answer's provider,
-    // which never saw the later turns.
-    const lastMessage = branch.at(-1);
-    const answeredWith =
-      lastMessage?.role === "assistant" ? answeringCheckpoint(lastMessage.metadata?.custom) : "";
-    const checkpoint = titleCheckpoint(answeredWith, selected);
+    const startTitle = thread?.title;
+    const checkpoint = refreshTitleCheckpoint(branch, thread?.modelId, selected);
     const serving = checkpoint ? await titleModelServing(checkpoint) : false;
-    const title =
-      (serving ? await titleFromModel(checkpoint, excerpt) : null) ?? heuristicChatTitle(branch);
-    if (!title) return "empty";
+    // A model that was asked and gave no title keeps the old one instead of a phrase from the chat.
+    const title = serving ? await titleFromModel(checkpoint, excerpt) : heuristicChatTitle(branch);
+    if (!title) return serving ? "failed" : "empty";
     if (panes ? panes.every((pane) => pane.title === title) : title === startTitle) return "unchanged";
     if (run.expired) return "failed";
     const targets = panes
