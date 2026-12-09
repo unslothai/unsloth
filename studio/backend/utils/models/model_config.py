@@ -2891,7 +2891,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
             is_dir = p.is_dir()
         except OSError:
             is_dir = False
-        if not is_dir and _strata_split_parts_complete(p):
+        if not is_dir and _strata_local_pack_ready(p):
             return str(p)
 
     # A dir named *.gguf falls through to the dir scan, which skips mmproj and MTP drafter .gguf files.
@@ -2937,7 +2937,7 @@ def detect_gguf_model(path: str, model_root: Optional[str] = None) -> Optional[s
         strata_files = [
             f
             for f in _iter_strata_files(p)
-            if _is_main_strata_filename(f.name) and _strata_split_parts_complete(f)
+            if _is_main_strata_filename(f.name) and _strata_local_pack_ready(f)
         ]
         if strata_files:
             strata_files.sort(key = lambda f: (-f.stat().st_size, f.name))
@@ -3383,7 +3383,10 @@ def list_gguf_variants(
 
     from hub.utils.gguf import strata_variant_keys
 
-    strata_keys = strata_variant_keys(name for name, _q, _s in main_files)
+    gguf_keys = {q for name, q, _s in main_files if not _is_strata_filename(name)}
+    strata_keys = strata_variant_keys(
+        (name for name, _q, _s in main_files), existing_keys = gguf_keys
+    )
     if strata_keys:
         main_files = [
             (name, strata_keys.get(name, q), size) for name, q, size in main_files
@@ -3484,7 +3487,10 @@ def list_local_gguf_variants(
 
     from hub.utils.gguf import strata_variant_keys
 
-    strata_keys = strata_variant_keys(name for name, _q, _s in main_files)
+    gguf_keys = {q for name, q, _s in main_files if not _is_strata_filename(name)}
+    strata_keys = strata_variant_keys(
+        (name for name, _q, _s in main_files), existing_keys = gguf_keys
+    )
     if strata_keys:
         main_files = [
             (name, strata_keys.get(name, q), size) for name, q, size in main_files
@@ -3515,7 +3521,7 @@ def _direct_gguf_for_variant(
     """resolve a ``.gguf`` by case-insensitive filename or quant labels to match load gating."""
     f = Path(path).expanduser()
     if _is_strata_filename(f.name) and f.is_file():
-        if not _is_main_strata_filename(f.name) or not _strata_split_parts_complete(f):
+        if not _is_main_strata_filename(f.name) or not _strata_local_pack_ready(f):
             return None
         label = _extract_strata_variant_label(f.name)
         stem = _gguf_names.strata_base_filename(f.name).rsplit(".", 1)[0]
@@ -3601,7 +3607,7 @@ def _find_local_gguf_by_variant(
             owned.append(f)
     for f in _iter_strata_files(p, recursive = True):
         rel = f.relative_to(p).as_posix()
-        if not _is_main_strata_filename(rel) or not _strata_split_parts_complete(f):
+        if not _is_main_strata_filename(rel) or not _strata_local_pack_ready(f):
             continue
         label = _extract_strata_variant_label(rel)
         base_rel = _gguf_names.strata_base_filename(rel)
@@ -3758,6 +3764,11 @@ def _strata_local_companions_complete(found_path: Path) -> bool:
     if _strata_requires_ple_table(found_path) and not has_ple:
         return False
     return True
+
+
+def _strata_local_pack_ready(path: Path) -> bool:
+    """Verify a local .strata pack has all split shards and required companion files (e.g. Qwen4 PLE table)."""
+    return _strata_split_parts_complete(path) and _strata_local_companions_complete(path)
 
 
 def _strata_snapshot_expected_files_ready(snap: Path, expected_files) -> bool:
@@ -4019,6 +4030,9 @@ def _refused_repo_cached_gguf(
         local_file = cached_gguf_for_load(repo_id, gguf_variant, strict = True)
         if local_file and _remembered_companions_present(repo_id, gguf_variant, local_file):
             return local_file, gguf_variant
+        strata_file = _cached_strata_for_load(repo_id, gguf_variant)
+        if strata_file:
+            return strata_file, gguf_variant
         return None
     # Auto: preferred variant first, falling through incomplete ones, across every snapshot.
     remaining = sorted(_hf_cache_main_gguf_files(repo_id, every_snapshot = True))
@@ -4044,6 +4058,18 @@ def _refused_repo_cached_gguf(
             for f in remaining
             if f != best
             and not (label and _qualified_variant_name(f, _extract_quant_label(f)) == variant)
+        ]
+    remaining_strata = sorted(_hf_cache_main_strata_files(repo_id))
+    while remaining_strata:
+        best_strata = _pick_best_strata(remaining_strata)
+        if not best_strata:
+            break
+        variant = _gguf_variant_key(best_strata)
+        strata_file = _cached_strata_for_load(repo_id, variant)
+        if strata_file:
+            return strata_file, variant
+        remaining_strata = [
+            f for f in remaining_strata if f != best_strata and _gguf_variant_key(f) != variant
         ]
     return None
 

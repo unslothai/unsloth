@@ -27,6 +27,7 @@ from hub.utils.gguf import (
     is_strata_filename,
     is_strata_mtp_filename,
     is_strata_vision_filename,
+    strata_base_filename,
     strata_variant_keys,
 )
 
@@ -352,6 +353,7 @@ def is_main_gguf_variant_path(path: str, variant: str) -> bool:
         return (
             gguf_variant_key(path).lower() == wanted
             or gguf_variant_family(path).lower() == wanted
+            or strata_base_filename(path).lower() == wanted
         )
     return (
         is_gguf_filename(path)
@@ -739,7 +741,10 @@ def build_gguf_variant_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:
         if isinstance(getattr(sibling, "rfilename", None), str)
         and is_main_strata_filename(getattr(sibling, "rfilename"))
     ]
-    strata_key_map = strata_variant_keys(getattr(s, "rfilename") for s in strata_siblings)
+    strata_key_map = strata_variant_keys(
+        (getattr(s, "rfilename") for s in strata_siblings),
+        existing_keys = plans.keys(),
+    )
     strata_main: dict[str, list] = {}
     for sibling in strata_siblings:
         name = getattr(sibling, "rfilename")

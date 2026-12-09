@@ -482,6 +482,7 @@ def test_local_strata_config_propagates_vision_from_sibling_sidecar(tmp_path):
     model_dir.mkdir()
     balanced = model_dir / "Qwen4-35B-A3B-Balanced.strata"
     balanced.write_bytes(b"STRATA" * 16)
+    (model_dir / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"GGUF" * 8)
     (model_dir / "Qwen4-35B-A3B-Vision.strata").write_bytes(b"VISION" * 8)
 
     cfg = model_config.ModelConfig.from_identifier(str(balanced))
@@ -494,6 +495,7 @@ def test_local_strata_config_propagates_vision_from_sibling_sidecar(tmp_path):
     other_dir.mkdir()
     other_pack = other_dir / "Qwen4-35B-A3B-Compact.strata"
     other_pack.write_bytes(b"STRATA" * 16)
+    (other_dir / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"GGUF" * 8)
     (other_dir / "Hy4-Flash-Vision.strata").write_bytes(b"VISION" * 8)
     other_cfg = model_config.ModelConfig.from_identifier(str(other_pack))
     assert other_cfg is not None
@@ -648,3 +650,68 @@ def test_local_custom_folder_rejects_incomplete_strata_split_shards(tmp_path):
     assert model_config.detect_gguf_model(str(part_a)) == str(part_a)
     assert model_config.detect_gguf_model(str(model_dir)) == str(part_a)
     assert model_config._find_local_gguf_by_variant(str(model_dir), "SQ-96") == str(part_a)
+
+
+def test_local_qwen4_strata_pack_requires_ple_table(tmp_path):
+    model_dir = tmp_path / "Qwen4-No-PLE"
+    model_dir.mkdir()
+    balanced = model_dir / "Qwen4-35B-A3B-Balanced.strata"
+    balanced.write_bytes(b"STRATA" * 16)
+
+    assert model_config.detect_gguf_model(str(balanced)) is None
+    assert model_config.detect_gguf_model(str(model_dir)) is None
+    assert model_config._find_local_gguf_by_variant(str(model_dir), "Balanced") is None
+
+    (model_dir / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"GGUF" * 8)
+    assert model_config.detect_gguf_model(str(balanced)) == str(balanced)
+    assert model_config.detect_gguf_model(str(model_dir)) == str(balanced)
+
+
+def test_refused_repo_reuses_cached_strata_pack(monkeypatch, tmp_path):
+    snap = tmp_path / "models--strata-engine--Qwen4-35B-A3B-Strata" / "snapshots" / "rev1"
+    snap.mkdir(parents = True)
+    balanced = snap / "Qwen4-35B-A3B-Balanced.strata"
+    balanced.write_bytes(b"STRATA" * 16)
+    (snap / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"GGUF" * 8)
+
+    monkeypatch.setattr(model_config, "cache_reads_authorized", lambda *a, **k: True)
+    monkeypatch.setattr(model_config, "_iter_hf_cache_snapshots", lambda repo_id: [snap])
+    monkeypatch.setattr(model_config, "hf_env_offline", lambda: True)
+    monkeypatch.setattr(model_config, "_hf_cache_main_gguf_files", lambda *a, **k: [])
+
+    # Explicit variant
+    res = model_config._refused_repo_cached_gguf(
+        "strata-engine/Qwen4-35B-A3B-Strata", "Balanced", None, owner_session = True
+    )
+    assert res == (str(balanced), "Balanced")
+
+    # Auto variant selection
+    res_auto = model_config._refused_repo_cached_gguf(
+        "strata-engine/Qwen4-35B-A3B-Strata", None, None, owner_session = True
+    )
+    assert res_auto == (str(balanced), "Balanced")
+
+
+def test_mixed_repo_preserves_strata_plan_when_gguf_shares_selector(monkeypatch):
+    siblings = [
+        SimpleNamespace(rfilename = "Model-Q4_K_M.gguf", size = 10_000, lfs = {"sha256": "g1"}),
+        SimpleNamespace(rfilename = "Model-Q4_K_M.strata", size = 12_000, lfs = {"sha256": "s1"}),
+    ]
+    fake_info = SimpleNamespace(siblings = siblings)
+    monkeypatch.setattr(hub_gguf, "_hub_model_info", lambda repo_id, hf_token: fake_info)
+    monkeypatch.setattr(
+        model_config,
+        "_hub_model_info_slow_link",
+        lambda repo_id, hf_token, files_metadata = True: fake_info,
+    )
+
+    variants, _, _ = hub_gguf.list_gguf_variants("org/SameQuant-Mixed")
+    assert sorted(v.quant for v in variants) == ["Model-Q4_K_M.strata", "Q4_K_M"]
+
+    mc_variants, _ = model_config.list_gguf_variants("org/SameQuant-Mixed")
+    assert sorted(v.quant for v in mc_variants) == ["Model-Q4_K_M.strata", "Q4_K_M"]
+
+    plans = build_gguf_variant_plans(siblings)
+    assert sorted(plans.keys()) == ["model-q4_k_m.strata", "q4_k_m"]
+    assert plans["model-q4_k_m.strata"].main_filenames == frozenset({"Model-Q4_K_M.strata"})
+    assert plans["q4_k_m"].main_filenames == frozenset({"Model-Q4_K_M.gguf"})

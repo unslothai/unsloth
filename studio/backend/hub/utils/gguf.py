@@ -1107,25 +1107,34 @@ def _apply_gguf_display_labels(
             variant.display_label = f"{variant.quant} · {root_label}"
 
 
-def strata_variant_keys(filenames: Iterable[str]) -> dict[str, str]:
-    """Return path -> variant key for main .strata files, qualifying keys with family when labels collide."""
+def strata_variant_keys(
+    filenames: Iterable[str],
+    *,
+    existing_keys: Optional[Iterable[str]] = None,
+) -> dict[str, str]:
+    """Return path -> variant key for main .strata files, qualifying keys when labels collide with another Strata family or a GGUF variant."""
     paths = [path for path in filenames if is_main_strata_filename(path)]
     if not paths:
         return {}
+    reserved = {str(k).casefold() for k in (existing_keys or ()) if k}
     by_key: dict[str, set[str]] = {}
     base_keys: dict[str, str] = {}
     for path in paths:
         key = gguf_variant_key(path)
         base_keys[path] = key
         by_key.setdefault(key.casefold(), set()).add(gguf_variant_family(path).casefold())
-    return {
-        path: (
-            gguf_variant_family(path)
-            if len(by_key[base_keys[path].casefold()]) > 1
-            else base_keys[path]
-        )
-        for path in paths
-    }
+    result: dict[str, str] = {}
+    for path in paths:
+        base_cf = base_keys[path].casefold()
+        if base_cf in reserved:
+            # Disambiguate against a GGUF sharing the same selector (e.g. Model-Q4_K_M.gguf + Model-Q4_K_M.strata).
+            result[path] = strata_base_filename(path)
+        elif len(by_key[base_cf]) > 1:
+            fam = gguf_variant_family(path)
+            result[path] = strata_base_filename(path) if fam.casefold() in reserved else fam
+        else:
+            result[path] = base_keys[path]
+    return result
 
 
 def group_gguf_variant_files(
@@ -1629,7 +1638,14 @@ def list_gguf_variants(
             continue
         main_files.append((filename, int(getattr(sibling, "size", 0) or 0)))
 
-    strata_keys = strata_variant_keys(path for path, _size in main_files)
+    gguf_keys = {
+        gguf_variant_key(path)
+        for path, _size in main_files
+        if not is_strata_filename(path)
+    }
+    strata_keys = strata_variant_keys(
+        (path for path, _size in main_files), existing_keys = gguf_keys
+    )
     variants = [
         GgufVariantInfo(filename = filename, quant = quant, size_bytes = size)
         for quant, (filename, size) in group_gguf_variant_files(main_files, strata_keys or None).items()
@@ -1756,7 +1772,14 @@ def list_local_gguf_variants(
         )
         else gguf_variant_keys_by_checkpoint(rel for rel, _size in main_files)
     )
-    strata_keys = strata_variant_keys(rel for rel, _size in main_files)
+    gguf_keys = {
+        (keys or {}).get(rel) or gguf_variant_key(rel)
+        for rel, _size in main_files
+        if not is_strata_filename(rel)
+    }
+    strata_keys = strata_variant_keys(
+        (rel for rel, _size in main_files), existing_keys = gguf_keys
+    )
     if strata_keys:
         keys = {**(keys or {}), **strata_keys}
     variants = [
