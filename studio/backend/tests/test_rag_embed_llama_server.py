@@ -1065,6 +1065,35 @@ def test_cached_gguf_skips_mmproj_and_honours_the_variant(monkeypatch, tmp_path)
     assert LlamaServerBackend._resolve_cached_gguf(repo).endswith("bge-small-en-v1.5-F16.gguf")
 
 
+def test_float16_unsafe_models_pick_bf16_unless_the_variant_is_pinned(monkeypatch, tmp_path):
+    """EmbeddingGemma overflows float16 to NaN: its F16 GGUF must not win the shorter-name tiebreak."""
+    monkeypatch.delenv("RAG_EMBED_GGUF_VARIANT", raising = False)
+    monkeypatch.setattr(config, "EMBED_GGUF_VARIANT", "F16")
+    repo = "unsloth/embeddinggemma-2-GGUF"
+    names = [
+        "embeddinggemma-2-F16.gguf",
+        "embeddinggemma-2-BF16.gguf",
+        "embeddinggemma-2-Q8_0.gguf",
+        "mmproj-BF16.gguf",
+    ]
+    assert LlamaServerBackend._pick_complete_gguf(names, repo_id = repo) == (
+        "embeddinggemma-2-BF16.gguf",
+        ["embeddinggemma-2-BF16.gguf"],
+    )
+    assert LlamaServerBackend._pick_gguf(
+        ["bge-F16.gguf", "bge-BF16.gguf"], repo_id = "o/bge-GGUF"
+    ) == ("bge-F16.gguf")
+    # A cached F16 alone is not the BF16 the loader wants.
+    _seed_cache(tmp_path / "hub", repo, ["embeddinggemma-2-F16.gguf"])
+    _use_cache_root(monkeypatch, tmp_path / "hub")
+    assert LlamaServerBackend._resolve_cached_gguf(repo) is None
+    assert LlamaServerBackend._resolve_cached_gguf(repo, require_variant = False).endswith(
+        "embeddinggemma-2-F16.gguf"
+    )
+    monkeypatch.setenv("RAG_EMBED_GGUF_VARIANT", "F16")
+    assert LlamaServerBackend._pick_gguf(names, repo_id = repo) == "embeddinggemma-2-F16.gguf"
+
+
 def test_the_pick_is_stable_whatever_order_the_names_arrive_in(monkeypatch):
     """Directory scans are unordered, and among equal-length shards only the first has the metadata."""
     monkeypatch.setattr(config, "EMBED_GGUF_VARIANT", "F16")

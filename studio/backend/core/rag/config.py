@@ -281,6 +281,21 @@ def effective_gguf_repo_for_embedding_model(model: str) -> str:
 # F16 over Q8_0: faster (no per-block dequant at this size) and exact, for ~30MB more on disk.
 EMBED_GGUF_REPO = os.environ.get("RAG_EMBED_GGUF_REPO", "unsloth/bge-small-en-v1.5-GGUF")
 EMBED_GGUF_VARIANT = os.environ.get("RAG_EMBED_GGUF_VARIANT", "F16")
+# Lowercased substring match; EmbeddingGemma overflows float16 to NaN; use float32 or bfloat16.
+FLOAT16_UNSAFE_MODELS = ("embeddinggemma",)
+
+
+def embed_gguf_variant(repo: str | None = None) -> str:
+    """GGUF quant to pick for ``repo``: RAG_EMBED_GGUF_VARIANT, else BF16 for float16-unsafe models."""
+    if (
+        "RAG_EMBED_GGUF_VARIANT" not in os.environ
+        and repo
+        and any(m in repo.lower() for m in FLOAT16_UNSAFE_MODELS)
+    ):
+        return "BF16"
+    return EMBED_GGUF_VARIANT
+
+
 # "auto": llama-server offloads in its subprocess; sentence-transformers stays on CPU (CUDA ctx cost).
 EMBED_DEVICE = os.environ.get("RAG_EMBED_DEVICE", "auto")
 

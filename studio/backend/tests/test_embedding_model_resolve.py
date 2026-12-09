@@ -335,12 +335,10 @@ def test_the_search_requires_an_exact_conversion_name(monkeypatch):
         ("unsloth/embeddinggemma-2-GGUF", None, "BF16"),
         ("Unsloth/EmbeddingGemma-2-GGUF", None, "BF16"),
         ("unsloth/embeddinggemma-2-GGUF", "F16", "F16"),
-        ("other/embeddinggemma-2-GGUF", None, "F16"),
+        ("other/embeddinggemma-2-finetune-GGUF", None, "BF16"),
     ],
 )
-def test_remote_plan_prefers_bf16_for_official_embeddinggemma_2(
-    monkeypatch, repo, override, expected
-):
+def test_remote_plan_prefers_bf16_for_embeddinggemma(monkeypatch, repo, override, expected):
     from core.rag import config as rag_config
 
     if override is None:
