@@ -256,6 +256,28 @@ def test_tokenizer_from_tokenizer_compat(tmp_path):
     assert getattr(U._load_tokenizer, "_unsloth_qwen4_compat", False)
 
 
+def test_tokenizer_compat_when_root_tokenizer_needs_remote_code(tmp_path):
+    # Re-quants keep the base repo's remote-code root tokenizer (tiktoken, xgrammar) next to its
+    # tokenizer.json; the official MLX repo instead ships a plain root tokenizer_config.json.
+    (tmp_path / "tokenizer-compat").mkdir()
+    (tmp_path / "tokenizer-compat" / "tokenizer.json").write_text(json.dumps({}))
+    (tmp_path / "tokenizer.json").write_text(json.dumps({}))
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps(
+            {
+                "tokenizer_class": "Qwen4Tokenizer",
+                "auto_map": {"AutoTokenizer": ["tokenization_qwen4.Qwen4Tokenizer", None]},
+            }
+        )
+    )
+    assert Q._compat_tokenizer_path(tmp_path) == tmp_path / "tokenizer-compat"
+    assert Q._compat_tokenizer_path(str(tmp_path)) == str(tmp_path / "tokenizer-compat")
+    (tmp_path / "tokenizer_config.json").write_text(
+        json.dumps({"tokenizer_class": "TokenizersBackend"})
+    )
+    assert Q._compat_tokenizer_path(tmp_path) == tmp_path
+
+
 @needs_vlm
 def test_mlx_vlm_builds_the_vision_tower():
     import mlx_vlm.utils as V
@@ -364,6 +386,17 @@ def _tiny_tokenizer_json(path: Path):
 
 @needs_vlm
 def test_mlx_vlm_processor_from_tokenizer_compat_without_remote_code(tmp_path):
+    _check_processor_from_tokenizer_compat(tmp_path)
+
+
+@needs_vlm
+def test_mlx_vlm_processor_skips_a_remote_code_root_tokenizer_json(tmp_path):
+    # A root tokenizer.json must not route the load to the remote-code root tokenizer: that load
+    # fails, mlx-vlm's patch swallows it and the stock fallback returns the bare video processor.
+    _check_processor_from_tokenizer_compat(tmp_path, root_tokenizer_json = True)
+
+
+def _check_processor_from_tokenizer_compat(tmp_path, root_tokenizer_json = False):
     from transformers import AutoProcessor
 
     Q.patch_qwen4_moe()
@@ -393,6 +426,8 @@ def test_mlx_vlm_processor_from_tokenizer_compat_without_remote_code(tmp_path):
             }
         )
     )
+    if root_tokenizer_json:
+        _tiny_tokenizer_json(tmp_path / "tokenizer.json")
     compat = tmp_path / "tokenizer-compat"
     compat.mkdir()
     _tiny_tokenizer_json(compat / "tokenizer.json")
