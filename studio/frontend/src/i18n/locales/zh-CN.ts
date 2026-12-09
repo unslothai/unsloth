@@ -4174,7 +4174,7 @@ export const zhCN = {
         desktopAvailable: "桌面应用 {version} 已可用",
         desktopAvailableDescription: "立即更新，完成后桌面应用将自动重启。",
         desktopExternalServer:
-          "已连接到端口 {port} 上并非由此应用启动的 Unsloth 服务器，例如在终端中运行的 `unsloth studio`。请在启动它的地方停止它，然后退出并重新打开应用以进行更新。",
+          "已连接到端口 {port} 上并非由此应用启动的 Unsloth 服务器，例如在终端中运行的 `unsloth studio`。更新会先停止该服务器。",
         desktopManualInstall: "打开发布页面，安装最新的 Linux 软件包。",
         desktopCheckFailed: "无法检查更新",
         desktopCheckFailedDescription: "请检查网络连接后重试。",
@@ -4185,6 +4185,7 @@ export const zhCN = {
         retryCheck: "重试",
         checking: "正在检查...",
         updateNow: "立即更新",
+        stopServerAndUpdate: "停止服务器并更新",
         openReleasePage: "打开发布页面",
         unknownInstall:
           "Unsloth 无法检测安装方式。如果你使用一键安装器或 PyPI 安装，请使用上面的命令。",

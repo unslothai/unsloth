@@ -4548,7 +4548,7 @@ export const vi = {
         desktopAvailableDescription:
           "Cập nhật ngay, ứng dụng máy tính sẽ khởi động lại khi hoàn tất.",
         desktopExternalServer:
-          "Đang kết nối với một máy chủ Unsloth trên cổng {port} mà ứng dụng này không khởi động, ví dụ `unsloth studio` trong terminal. Hãy dừng máy chủ tại nơi đã khởi động nó, rồi thoát và mở lại ứng dụng để cập nhật.",
+          "Đang kết nối với một máy chủ Unsloth trên cổng {port} mà ứng dụng này không khởi động, ví dụ `unsloth studio` trong terminal. Việc cập nhật sẽ dừng máy chủ đó trước.",
         desktopManualInstall:
           "Mở trang phát hành để cài đặt gói Linux mới nhất.",
         desktopCheckFailed: "Không thể kiểm tra bản cập nhật",
@@ -4560,6 +4560,7 @@ export const vi = {
         retryCheck: "Thử lại",
         checking: "Đang kiểm tra...",
         updateNow: "Cập nhật ngay",
+        stopServerAndUpdate: "Dừng máy chủ và cập nhật",
         openReleasePage: "Mở trang phát hành",
         unknownInstall:
           "Không thể xác định cách Unsloth được cài đặt. Với bản cài đặt bằng trình cài đặt hoặc PyPI, hãy dùng các lệnh ở trên.",

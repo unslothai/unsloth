@@ -4546,7 +4546,7 @@ export const id = {
         desktopAvailableDescription:
           "Perbarui sekarang dan aplikasi desktop akan dimulai ulang setelah selesai.",
         desktopExternalServer:
-          "Terhubung ke server Unsloth di port {port} yang tidak dijalankan oleh aplikasi ini, seperti `unsloth studio` di terminal. Hentikan server itu di tempat ia dijalankan, lalu tutup dan buka kembali aplikasi untuk memperbarui.",
+          "Terhubung ke server Unsloth di port {port} yang tidak dijalankan oleh aplikasi ini, seperti `unsloth studio` di terminal. Pembaruan akan menghentikan server itu terlebih dahulu.",
         desktopManualInstall:
           "Buka halaman rilis untuk menginstal paket Linux terbaru.",
         desktopCheckFailed: "Tidak dapat memeriksa pembaruan",
@@ -4559,6 +4559,7 @@ export const id = {
         retryCheck: "Coba lagi",
         checking: "Memeriksa...",
         updateNow: "Perbarui sekarang",
+        stopServerAndUpdate: "Hentikan server dan perbarui",
         openReleasePage: "Buka halaman rilis",
         unknownInstall:
           "Tidak dapat mendeteksi cara Unsloth diinstal. Untuk instalasi melalui penginstal atau PyPI, gunakan perintah di atas.",
