@@ -82,7 +82,6 @@ export function useTranscriptionModels() {
     };
     window.addEventListener("focus", onWake);
     document.addEventListener("visibilitychange", onWake);
-    // Visibility only skips the read. The next interval remains scheduled.
     const timer = window.setInterval(() => void poll(), POLL_INTERVAL_MS);
     void poll();
     return () => {

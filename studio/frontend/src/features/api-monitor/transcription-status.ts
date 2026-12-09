@@ -4,13 +4,10 @@
 export type TranscriptionRowStatus = "ready" | "loading" | "checking";
 
 export type TranscriptionResidency = {
-  /** The latest status read failed. */
   checking: boolean;
-  /** A load finished after the cached rows were read. */
   confirmingLoad: boolean;
 };
 
-/** Cached rows stay visible but unconfirmed after a failed read or a finished load. */
 export function transcriptionRowStatus(
   row: { loading?: boolean },
   residency: TranscriptionResidency,
@@ -19,7 +16,6 @@ export function transcriptionRowStatus(
   return row.loading ? "loading" : "ready";
 }
 
-/** Badge while chat is idle: Ready needs a served model or a confirmed STT row. */
 export function idleMonitorStatus(
   servedCount: number,
   rows: readonly TranscriptionRowStatus[],

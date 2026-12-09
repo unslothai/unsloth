@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-// The page .tsx cannot be imported here, so its speech-to-text status is tested via its plain module.
 import {
   type TranscriptionResidency,
   idleMonitorStatus,
@@ -32,7 +31,6 @@ const CONFIRMING: TranscriptionResidency = {
   confirmingLoad: true,
 };
 
-/** The rows `useTranscriptionModels` hands the page: the last readable snapshot plus any pending load. */
 function rows(resident: string | null, pending?: string): LoadedModelEntry[] {
   const polled = describeSttStatus({
     transformers: { loaded_model: resident },
@@ -77,7 +75,6 @@ test("an unreadable poll keeps cached rows without confirming them", () => {
 });
 
 test("a finished load of a model the cached snapshot already lists is checked, not ready", () => {
-  // The cached row wins over the pending one, so nothing on it says a load just ran.
   const entries = rows(QWEN, QWEN);
   assert.equal(entries.length, 1);
   assert.notEqual(entries[0].loading, true);
@@ -88,7 +85,6 @@ test("a finished load of a model the cached snapshot already lists is checked, n
 });
 
 test("a finished load does not leave rows read before it ready", () => {
-  // The new load may have evicted the older model, so the badge must not read Ready from it.
   const entries = rows(QWEN, WHISPER);
   assert.deepEqual(
     entries.map((entry) => entry.loading === true),
