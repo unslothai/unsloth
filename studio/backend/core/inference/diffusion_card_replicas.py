@@ -347,6 +347,13 @@ def measure_verdict(
     return price_one_card(chosen, peaks, totals)
 
 
+def reset_card_peaks() -> None:
+    """Peaks are per process; without this a verdict would carry an earlier model's peak and decline for good."""
+    import torch
+    for o in range(int(torch.cuda.device_count())):
+        torch.cuda.reset_peak_memory_stats(o)
+
+
 def replica_serves(kwargs: Mapping[str, Any]) -> bool:
     """A plain text-to-image request: no source image, adapter, ControlNet, upscale or hires pass."""
     for name in _PRIMARY_ONLY_ARGS:
@@ -802,6 +809,7 @@ __all__ = [
     "read_verdict",
     "replica_mode",
     "replica_serves",
+    "reset_card_peaks",
     "stop_pool",
     "write_verdict",
 ]

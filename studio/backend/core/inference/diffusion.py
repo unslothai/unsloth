@@ -2347,6 +2347,7 @@ def _card_replica_dispatch(method):
 
         pool = self._live_card_replica_pool(primary)
         if pool is None:
+            self._open_card_replica_measure()
             result = method(self, **kwargs)
             self._note_card_replica_measure()
             return result
@@ -7669,7 +7670,7 @@ class DiffusionBackend:
                     record.plan,
                     record.child_kwargs,
                     record.token,
-                    free_card = self._free_card_for_replica,
+                    free_card = functools.partial(self._free_card_for_replica, state = state),
                 )
                 self._card_replica_pool = pool
         if stale is not None:
@@ -7677,15 +7678,38 @@ class DiffusionBackend:
             stop_pool(stale)
         return pool
 
-    def _free_card_for_replica(self, ordinal: int) -> list[str]:
+    def _free_card_for_replica(
+        self,
+        ordinal: int,
+        state: Any = None,
+    ) -> list[str]:
         """Called with the primary held by the replica line: no render runs. Takes back what this load placed on
-        ``cuda:<ordinal>``."""
+        ``cuda:<ordinal>``; ``state`` is the pool's load, never a later one's."""
         from .diffusion_card_replicas import collapse_split_onto_primary
         with self._generate_lock, self._lock:
-            state = self._state
-            if state is None:
+            current = self._state
+            if current is None:
                 raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
-            return collapse_split_onto_primary(state.pipe, ordinal)
+            if state is not None and current is not state:
+                raise RuntimeError("the load changed before the replica started")
+            return collapse_split_onto_primary(current.pipe, ordinal)
+
+    def _open_card_replica_measure(self) -> None:
+        """Before the render a measured load is judged on: the peaks start here, not at an earlier model's."""
+        with self._card_replicas_lock:
+            record = self._card_replicas_next
+            if (
+                record is None
+                or record.measure_key is None
+                or record.measured is not None
+                or record.token != self._load_token
+            ):
+                return
+        try:
+            from .diffusion_card_replicas import reset_card_peaks
+            reset_card_peaks()
+        except Exception as exc:  # noqa: BLE001 -- measurement only
+            logger.debug("diffusion.replicas: peak reset skipped (%s)", exc)
 
     def _note_card_replica_measure(self) -> None:
         """After a render of a measured Automatic load: store whether one card holds this model."""

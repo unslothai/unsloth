@@ -414,6 +414,7 @@ def _backend_stub(
         "_multi_gpu_status",
         "_plan_card_replicas",
         "_free_card_for_replica",
+        "_open_card_replica_measure",
     ):
         setattr(b, name, types.MethodType(getattr(DiffusionBackend, name), b))
     return b
@@ -696,3 +697,35 @@ def test_the_card_is_freed_between_two_primary_renders_before_the_replica_starts
 
 def test_collapse_is_a_no_op_when_nothing_is_on_that_card():
     assert _cr().collapse_split_onto_primary(object(), 1) == []
+
+
+def test_a_measured_render_starts_its_peaks_fresh(monkeypatch):
+    # An earlier model's peak in this process must not decline the verdict for good.
+    from core.inference import diffusion as d
+
+    cr = _cr()
+    resets: list = []
+    monkeypatch.setattr(cr, "reset_card_peaks", lambda: resets.append(1))
+    monkeypatch.setattr(
+        cr, "measure_verdict", lambda *a: cr.Verdict(True, "fits", "one_card", 9000, 14844)
+    )
+    wrapped = d._card_replica_dispatch(lambda self, **kw: {"images": []})
+    b = _backend_stub(measure_key = "k-fresh")
+    b._live_card_replica_pool = lambda primary: None
+    wrapped(b, prompt = "a")
+    wrapped(b, prompt = "b")
+    assert resets == [1]
+    wrapped(_backend_stub(), prompt = "c")
+    assert resets == [1]
+
+
+def test_a_stale_pool_never_moves_a_later_loads_parts():
+    import pytest
+
+    b = _backend_stub()
+    b._generate_lock, b._lock = threading.Lock(), threading.Lock()
+    old = b._state
+    b._state = types.SimpleNamespace(pipe = object())
+    with pytest.raises(RuntimeError, match = "load changed"):
+        b._free_card_for_replica(1, state = old)
+    assert b._free_card_for_replica(1, state = b._state) == []
