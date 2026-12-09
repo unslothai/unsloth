@@ -94,6 +94,37 @@ function collectAdvancedOpenByNode(
 }
 
 // biome-ignore lint/complexity/noExcessiveCognitiveComplexity: payload build
+// Studio's /v1/images/generations bounds; a remote image provider keeps its own.
+function validateLocalImageOptions(
+  name: string,
+  built: Record<string, unknown>,
+  errors: string[],
+): void {
+  const params = built.inference_parameters as
+    { extra_body?: Record<string, unknown> } | undefined;
+  const { size, steps, guidance } = params?.extra_body ?? {};
+  if (typeof size === "string" && /^\d+x\d+$/.test(size)) {
+    const sides = size.split("x").map(Number);
+    if (sides.some((side) => side < 256 || side > 2048 || side % 16 !== 0)) {
+      errors.push(
+        `Model ${name}: image size must be 256 to 2048 on each side, in steps of 16.`,
+      );
+    }
+  }
+  if (
+    steps !== undefined &&
+    !(typeof steps === "number" && steps >= 1 && steps <= 100)
+  ) {
+    errors.push(`Model ${name}: image steps must be 1 to 100.`);
+  }
+  if (
+    guidance !== undefined &&
+    !(typeof guidance === "number" && guidance >= 0 && guidance <= 20)
+  ) {
+    errors.push(`Model ${name}: image guidance must be 0 to 20.`);
+  }
+}
+
 export function buildRecipePayload(
   configs: Record<string, NodeConfig>,
   nodes: RecipeNode[],
@@ -259,6 +290,21 @@ export function buildRecipePayload(
     errors,
   );
   validateUsedProviders(modelProviderConfigs, modelConfigConfigs, errors);
+  // A local image preset runs the loaded image model, so a chat model kept from Text mode doesn't go out.
+  modelConfigConfigs.forEach((config, index) => {
+    if (
+      config.generation === "image" &&
+      localProviderNames.has(config.provider)
+    ) {
+      validateLocalImageOptions(config.name, modelConfigs[index], errors);
+      modelConfigs[index] = {
+        ...modelConfigs[index],
+        model: "local",
+        // biome-ignore lint/style/useNamingConvention: api schema
+        gguf_variant: undefined,
+      };
+    }
+  });
   for (const toolAlias of llmToolAliasesUsed) {
     if (!toolConfigJsonByAlias.has(toolAlias)) {
       errors.push(`Tool alias ${toolAlias}: missing tool config.`);

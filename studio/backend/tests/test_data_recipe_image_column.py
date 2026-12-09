@@ -336,13 +336,26 @@ def test_an_image_only_local_recipe_gets_a_key_and_the_loaded_image_model(inject
     assert painter["skip_health_check"] is True
     assert painter["inference_parameters"] == {
         "generation_type": "image",
-        "timeout": 600,
+        "timeout": 2400,
         "extra_body": {"steps": 1, "response_format": "b64_json"},
     }
     writer = recipe["model_configs"][1]
     assert writer["inference_parameters"]["extra_body"] == {
         "chat_template_kwargs": {"enable_thinking": False}
     }
+
+
+def test_the_image_timeout_covers_the_requests_queued_ahead(inject):
+    # Requests queue on the loaded model, so the last of N parallel ones waits for N images.
+    recipe = _local_recipe()
+    recipe["model_configs"][0]["inference_parameters"]["max_parallel_requests"] = 2
+    inject(recipe, chat_loaded = False)
+    assert recipe["model_configs"][0]["inference_parameters"]["timeout"] == 1200
+
+    recipe = _local_recipe()
+    recipe["model_configs"][0]["inference_parameters"]["timeout"] = 30
+    inject(recipe, chat_loaded = False)
+    assert recipe["model_configs"][0]["inference_parameters"]["timeout"] == 30
 
 
 def test_a_local_image_column_with_no_image_model_loaded_is_refused(inject):

@@ -202,3 +202,53 @@ test("a cell holding several generated images previews the first with its count"
     false,
   );
 });
+
+test("a local preset switched from Text to Image sends no leftover chat model", () => {
+  const recipe = JSON.parse(PRODUCT_PHOTOS);
+  Object.assign(recipe.recipe.model_configs[0], {
+    model: "unsloth/Qwen3-4B-GGUF",
+    gguf_variant: "Q4_K_M",
+  });
+
+  const { built } = rebuild(JSON.stringify(recipe));
+  const preset = JSON.parse(JSON.stringify(built.payload.recipe))
+    .model_configs[0];
+  assert.equal(preset.model, "local");
+  assert.equal("gguf_variant" in preset, false);
+});
+
+test("connecting one Image block to another adds no prompt reference", () => {
+  const first = { ...makeImageConfig("a", []), name: "photo" };
+  const second = { ...makeImageConfig("b", [first]), name: "photo2" };
+
+  const result = applyRecipeConnection(
+    {
+      source: "a",
+      target: "b",
+      sourceHandle: HANDLE_IDS.dataOut,
+      targetHandle: HANDLE_IDS.dataIn,
+    },
+    { a: first, b: second },
+    [],
+  );
+  assert.equal(result.configs?.b, undefined);
+});
+
+test("a local image preset outside the image endpoint's bounds is reported before the run", () => {
+  const recipe = JSON.parse(PRODUCT_PHOTOS);
+  recipe.recipe.model_configs[0].inference_parameters.extra_body = {
+    size: "128x128",
+    steps: 150,
+    guidance: 25,
+  };
+
+  const { built } = rebuild(JSON.stringify(recipe));
+  assert.deepEqual(
+    built.errors.filter((error: string) => error.includes("image")),
+    [
+      "Model image_model: image size must be 256 to 2048 on each side, in steps of 16.",
+      "Model image_model: image steps must be 1 to 100.",
+      "Model image_model: image guidance must be 0 to 20.",
+    ],
+  );
+});

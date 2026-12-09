@@ -86,7 +86,10 @@ function isConfigToLlmEdge(
 ): boolean {
   const source = configs[edge.source];
   const target = configs[edge.target];
-  return source?.kind === "model_config" && target?.kind === "llm";
+  return (
+    source?.kind === "model_config" &&
+    (target?.kind === "llm" || target?.kind === "image")
+  );
 }
 
 function isToolConfigToLlmEdge(
