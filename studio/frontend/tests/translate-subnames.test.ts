@@ -55,13 +55,13 @@ test("no correspondence derives nothing rather than a wrong part", () => {
   assert.equal(spellingInsideName("डेविन", "डेविन", 1), null);
 });
 
-test("a spelling sits within a longer one as a word, a hyphenated piece or an unspaced run", () => {
+test("a spelling sits within another when equal or as a word, a hyphenated piece or an unspaced run", () => {
   assert.equal(spellingWithin("Йорк", "Нью-Йорк"), true);
   assert.equal(spellingWithin("वे", "डेविन वे"), true);
   assert.equal(spellingWithin("约克", "纽约约克郡"), true);
   assert.equal(spellingWithin("ヨーク", "ニューヨーク"), true);
   assert.equal(spellingWithin("Ан", "Анна Каренина"), false);
   assert.equal(spellingWithin("रास्ता", "डेविन वे"), false);
-  assert.equal(spellingWithin("Нью-Йорк", "Нью-Йорк"), false);
+  assert.equal(spellingWithin("Эверест", "Эверест"), true);
   assert.equal(spellingWithin("", "Нью-Йорк"), false);
 });

@@ -105,11 +105,15 @@ const UNSPACED =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 const WORD_CHAR = /[\p{L}\p{M}\p{N}]/u;
 
-/** True when `part` is written inside `whole` as its own word or hyphenated piece (any run in unspaced scripts). */
+/**
+ * True when `part` is `whole`, or is written inside it as its own word or
+ * hyphenated piece (any run in unspaced scripts). Equal counts: Everest and
+ * Mount Everest are both Эверест in Russian.
+ */
 export function spellingWithin(part: string, whole: string): boolean {
   const needle = part.trim();
   const haystack = whole.trim();
-  if (!needle || needle === haystack) return false;
+  if (!needle) return false;
   for (
     let at = haystack.indexOf(needle);
     at >= 0;
