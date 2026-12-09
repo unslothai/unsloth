@@ -240,6 +240,18 @@ def test_a_non_repo_directory_is_ignored(tmp_path, monkeypatch):
     assert _scanned_repo_ids(tmp_path, monkeypatch) == ["Org/Model"]
 
 
+def test_an_appledouble_refs_companion_does_not_hide_the_repo(tmp_path, monkeypatch):
+    """On exFAT, Finder writes a binary ``._main`` beside ``refs/main`` and upstream's scan
+    raises UnicodeDecodeError on it, taking every repo in the cache with it."""
+    repo_dir = _build_repo(tmp_path)
+    (repo_dir / "refs" / "._main").write_bytes(b"\x00\x05\x16\x07" + b"\xb0\xff junk")
+
+    repo = _only_repo(tmp_path, monkeypatch)
+
+    assert repo.repo_id == "Org/Model"
+    assert _ref_names(repo_dir) == ["._main", "main"]
+
+
 def test_a_scan_object_without_warnings_still_reaches_the_caller(tmp_path, monkeypatch):
     """The gate must read .warnings defensively: an AttributeError here lands in the per-root
     ``except Exception`` and silently blanks the whole cache."""

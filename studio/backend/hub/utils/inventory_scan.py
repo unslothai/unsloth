@@ -247,7 +247,8 @@ def _read_refs_by_commit(refs_dir: Path) -> Optional[dict[str, set[str]]]:
     if refs_dir.is_file():
         return None
     try:
-        entries = sorted(refs_dir.rglob("*"))
+        # exFAT holds a binary ._main beside refs/main; decoding it as a ref would lose the repo.
+        entries = drop_appledouble_metadata(sorted(refs_dir.rglob("*")))
     except OSError:
         return None
     for ref_path in entries:
