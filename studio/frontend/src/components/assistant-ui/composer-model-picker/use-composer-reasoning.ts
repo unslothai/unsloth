@@ -110,6 +110,7 @@ export function useComposerReasoning(
       reasoningStyle,
       supportsReasoningOff,
       reasoningEffortLevels,
+      reasoningEffortDefault,
     });
   }, [
     paneKey,
@@ -121,6 +122,7 @@ export function useComposerReasoning(
     reasoningStyle,
     supportsReasoningOff,
     reasoningEffortLevels,
+    reasoningEffortDefault,
   ]);
   const paneCaps =
     pane && paneReasoning?.caps?.forId === pane.id ? paneReasoning.caps : null;
@@ -169,7 +171,7 @@ export function useComposerReasoning(
       ? clampReasoningEffortToLevels(
           chosenEffort,
           ladder,
-          caps || localCaps ? null : reasoningEffortDefault,
+          caps ? null : localCaps ? (localCaps.reasoningEffortDefault ?? null) : reasoningEffortDefault,
         )
       : chosenEffort;
   const isEffort =

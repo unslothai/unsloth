@@ -13,6 +13,7 @@ export interface ComparePaneReasoningCaps {
   reasoningStyle: ReasoningStyle;
   supportsReasoningOff: boolean;
   reasoningEffortLevels: readonly ReasoningEffort[];
+  reasoningEffortDefault?: ReasoningEffort | null;
 }
 
 export interface ComparePaneReasoning {
