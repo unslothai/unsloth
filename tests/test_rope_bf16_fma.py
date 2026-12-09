@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""XPU bf16 RoPE must not lower to llvm.fma.bf16 (aborts on Intel LTS drivers, #21244).
-
-Compiled for the CUDA target, which needs no GPU: the fma element type in TTIR / LLIR is what
-the XPU translator consumes. Off XPU the kernel must stay byte for byte what it was.
-"""
+"""XPU bf16 RoPE must not lower to llvm.fma.bf16 (aborts on Intel LTS drivers, #21244)."""
 
 import pytest
 import torch
@@ -81,8 +77,8 @@ def test_xpu_bf16_rotation_is_fp32_fma(backward):
     ttir, llir = _compile("*bf16", "*bf16", xpu = True, backward = backward)
     fmas = _lines(ttir, "math.fma")
     assert len(fmas) == 4 and all("xf32>" in l and "bf16" not in l for l in fmas), fmas
-    assert len(_lines(ttir, "arith.extf")) == 8  # x0, x1, cos, sin per tile
-    assert len(_lines(ttir, "arith.truncf")) == 4  # one rounding per stored half
+    assert len(_lines(ttir, "arith.extf")) == 8
+    assert len(_lines(ttir, "arith.truncf")) == 4
     assert "llvm.fma.bf16" not in llir and "llvm.fma.f32" in llir
 
 
@@ -99,7 +95,6 @@ def test_non_xpu_bf16_rotation_unchanged(backward):
     [("*bf16", "*fp32", True), ("*fp16", "*fp16", False), ("*fp32", "*fp32", False)],
 )
 def test_xpu_flag_only_touches_all_bf16(q_dtype, cos_dtype, cast):
-    # Gemma's fp32 tables (CAST_TO_SIN) and fp16 / fp32 rotations compile identically either way.
     assert (
         _compile(q_dtype, cos_dtype, xpu = True, cast = cast)[0]
         == (_compile(q_dtype, cos_dtype, xpu = False, cast = cast)[0])
