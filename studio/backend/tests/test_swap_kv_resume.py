@@ -978,7 +978,7 @@ def test_an_idle_save_of_another_model_does_not_cost_the_loading_models_slots(
 
 @pytest.mark.parametrize(
     "guard, value",
-    [("_chat_busy", lambda counted = False: True), ("_chat_account", lambda: "someone-else")],
+    [("_switch_busy", lambda counted: True), ("_chat_account", lambda: "someone-else")],
 )
 def test_a_manual_unload_leaves_a_busy_or_foreign_chat_unsaved(env, monkeypatch, guard, value):
     monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
@@ -987,6 +987,44 @@ def test_a_manual_unload_leaves_a_busy_or_foreign_chat_unsaved(env, monkeypatch,
     _unload(monkeypatch, env)
 
     assert env.saves == []
+
+
+@pytest.mark.parametrize(
+    "counted, inflight, pending, unwaited, saved",
+    [
+        (True, 1, 0, 0, 1),  # a /v1 auto-switch or a Studio chat run: the only request is itself
+        (True, 1, 1, 0, 1),  # a request queued behind the switch's lifecycle gate
+        (False, 0, 0, 1, 1),  # a generation the drain does not wait for (external, another slot)
+        (True, 2, 0, 1, 1),  # the other request is a kept slot's generation
+        (True, 2, 0, 0, 0),  # another request still running on the model
+        (False, 1, 0, 0, 0),
+    ],
+)
+def test_a_switch_saves_unless_another_request_still_uses_the_model(
+    env, monkeypatch, counted, inflight, pending, unwaited, saved
+):
+    import core.inference.model_slots as model_slots
+    from state import active_generations
+
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+    monkeypatch.setattr(kw, "_inflight", inflight)
+    monkeypatch.setattr(kw, "_pending", pending)
+    monkeypatch.setattr(active_generations, "count", lambda *a, **k: unwaited)
+    kept = [threading.Event()] if unwaited and inflight > 1 else []
+    monkeypatch.setattr(model_slots, "all_generations", lambda: kept)
+    aborted = []
+    save = env.save_slots_for_resume
+
+    def _save(should_abort):
+        aborted.append(should_abort())
+        return save(should_abort)
+
+    monkeypatch.setattr(env, "save_slots_for_resume", _save)
+
+    asyncio.run(cs.save_chat_kv_before_unload(counted = counted))
+
+    assert len(env.saves) == saved and len(kw._unload_kv) == saved
+    assert aborted == [False] * saved
 
 
 def test_a_manual_unload_saves_nothing_with_keep_context_off(env, monkeypatch):

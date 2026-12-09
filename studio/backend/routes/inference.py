@@ -10959,6 +10959,34 @@ def _switch_waiter_count() -> int:
         return sum(max(0, count) for count in _auto_switch_waiters.values())
 
 
+def _switch_blockers(
+    current_request_counted: bool,
+    cancel_pending: bool = False,
+    account_id = None,
+) -> int:
+    """Requests still running on the primary chat model, beyond queued switches and kept slots."""
+    from core.inference.llama_keepwarm import other_inference_request_count
+
+    queued_switches = _switch_waiter_count()
+    if current_request_counted and queued_switches > 0:
+        queued_switches -= 1
+    active_others = other_inference_request_count(
+        current_request_counted = current_request_counted,
+        include_pending = False,
+    )
+    elsewhere = model_slots.all_generations()
+    active_others -= min(active_others, len(elsewhere))
+    if cancel_pending:
+        cancellable = active_generations.count(account_id, elsewhere, include_external = False)
+        active_others -= min(active_others, cancellable)
+    return active_others - queued_switches
+
+
+def model_switch_busy(current_request_counted: bool) -> bool:
+    """Whether a switch's drain would still wait: the outgoing model's KV is then still in use."""
+    return _switch_blockers(current_request_counted) > 0
+
+
 async def _wait_for_model_switch_idle(
     *,
     current_request_counted: bool,
@@ -10966,7 +10994,6 @@ async def _wait_for_model_switch_idle(
     timeout_s: Optional[float] = None,
 ) -> None:
     """Excludes queued waiters and to-be-cancelled generations; only post-cancel drains set timeout_s (pre-cancel waits stay unbounded)."""
-    from core.inference.llama_keepwarm import other_inference_request_count
     from core.inference.gpu_arbiter import require_no_foreign_generations
 
     # account_scope(), not login mode: deactivation only signals its generation, not the decode.
@@ -10975,26 +11002,15 @@ async def _wait_for_model_switch_idle(
     while True:
         if account_id is not None:
             require_no_foreign_generations(account_id)
-        queued_switches = _switch_waiter_count()
-        if current_request_counted and queued_switches > 0:
-            queued_switches -= 1
-        active_others = other_inference_request_count(
-            current_request_counted = current_request_counted,
-            include_pending = False,
-        )
-        elsewhere = model_slots.all_generations()
-        active_others -= min(active_others, len(elsewhere))
-        if cancel_pending:
-            cancellable = active_generations.count(account_id, elsewhere, include_external = False)
-            active_others -= min(active_others, cancellable)
-        if active_others <= queued_switches:
+        remaining = _switch_blockers(current_request_counted, cancel_pending, account_id)
+        if remaining <= 0:
             return
         if deadline is not None and time.monotonic() >= deadline:
             logger.warning(
                 "model_switch_drain_timed_out",
                 extra = {
                     "event": "inference.switch_drain_timeout",
-                    "remaining": active_others - queued_switches,
+                    "remaining": remaining,
                 },
             )
             return
@@ -23971,7 +23987,7 @@ async def _load_model_impl(
             # Save slot KV before replacing llama-server, as /unload does (#9037).
             if replacing and llama_backend.is_loaded:
                 from core.inference.chat_swap_kv import save_chat_kv_before_unload
-                await save_chat_kv_before_unload()
+                await save_chat_kv_before_unload(counted = current_request_counted)
 
             # Unload any active Unsloth model only after every hub conflict check.
             if unsloth_backend.active_model_name:
@@ -23980,7 +23996,7 @@ async def _load_model_impl(
                 )
                 from core.inference.chat_swap_kv import save_chat_kv_before_unload
 
-                await save_chat_kv_before_unload(mlx = True)
+                await save_chat_kv_before_unload(mlx = True, counted = current_request_counted)
                 try:
                     # Cancelled during the save: the MLX model stays loaded.
                     _raise_if_scoped_load_cancelled()
@@ -24150,7 +24166,7 @@ async def _load_model_impl(
         # Save slot KV before teardown, as /unload does (#9037).
         if replacing and llama_backend.is_loaded:
             from core.inference.chat_swap_kv import save_chat_kv_before_unload
-            await save_chat_kv_before_unload()
+            await save_chat_kv_before_unload(counted = current_request_counted)
         # Off-loop: a 600 GB teardown takes ~160s.
         try:
             await _unload_llama_before_standard_load(llama_backend)
@@ -24195,7 +24211,7 @@ async def _load_model_impl(
         # load_model tears the prior MLX worker down, so its prompt cache is saved first.
         if replacing and backend.active_model_name:
             from core.inference.chat_swap_kv import save_chat_kv_before_unload
-            await save_chat_kv_before_unload(mlx = True)
+            await save_chat_kv_before_unload(mlx = True, counted = current_request_counted)
         try:
             success = await asyncio.to_thread(
                 backend.load_model,

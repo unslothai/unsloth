@@ -9,7 +9,8 @@ import ast
 from pathlib import Path
 
 _ROUTES = Path(__file__).resolve().parents[1] / "routes" / "inference.py"
-_SAVE = "await save_chat_kv_before_unload()"
+_SAVE = "await save_chat_kv_before_unload(counted = current_request_counted)"
+_UNLOAD_SAVE = "await save_chat_kv_before_unload()"
 _GUARD = "if replacing and llama_backend.is_loaded:"
 
 
@@ -40,7 +41,7 @@ def test_both_teardowns_in_the_load_route_save_the_slot_kv_first():
 
 def test_both_load_paths_save_an_outgoing_mlx_model_before_its_teardown():
     body = _load_model_impl_source()
-    mlx_save = "await save_chat_kv_before_unload(mlx = True)"
+    mlx_save = "await save_chat_kv_before_unload(mlx = True, counted = current_request_counted)"
     assert body.count(mlx_save) == 2
     gguf = body.index(mlx_save)
     standard = body.index(mlx_save, gguf + 1)
@@ -55,8 +56,8 @@ def test_the_unload_route_keeps_its_own_save():
     source = _ROUTES.read_text(encoding = "utf-8")
     start = source.index("async def _unload_model_impl(")
     end = source.index("\nasync def ", start + 1)
-    assert source[start:end].count(_SAVE) == 1
-    assert source.count(_SAVE) == 3
+    assert source[start:end].count(_UNLOAD_SAVE) == 1
+    assert source.count(_SAVE) == 2
 
 
 def test_each_save_is_awaited_under_its_guard():
@@ -81,3 +82,22 @@ def test_each_save_is_awaited_under_its_guard():
         ]
         guarded.extend(awaited)
     assert len(guarded) == 2
+
+
+def test_every_load_route_save_says_whether_the_load_request_is_itself_counted():
+    tree = ast.parse(_ROUTES.read_text(encoding = "utf-8"))
+    impl = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "_load_model_impl"
+    )
+    calls = [
+        node
+        for node in ast.walk(impl)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", None) == "save_chat_kv_before_unload"
+    ]
+    assert len(calls) == 4
+    for call in calls:
+        counted = {kw.arg: ast.unparse(kw.value) for kw in call.keywords}.get("counted")
+        assert counted == "current_request_counted"

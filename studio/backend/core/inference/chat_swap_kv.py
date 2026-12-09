@@ -365,8 +365,15 @@ def _save_in_thread(save, should_abort, abort: threading.Event, loop, future) ->
         _delete(manifest)
 
 
-async def save_chat_kv_before_unload(*, mlx: bool = False) -> None:
-    """Save the outgoing chat model's KV: llama-server's, or with ``mlx`` the MLX worker's."""
+def _switch_busy(counted: bool) -> bool:
+    from routes.inference import model_switch_busy
+    return model_switch_busy(counted)
+
+
+async def save_chat_kv_before_unload(*, mlx: bool = False, counted: bool = False) -> None:
+    """Save the outgoing chat model's KV: llama-server's, or with ``mlx`` the MLX worker's.
+
+    ``counted``: the calling request is itself tracked inference (a /v1 auto-switch)."""
     from core.inference.llama_keepwarm import stash_unload_kv
 
     abort = threading.Event()
@@ -377,13 +384,13 @@ async def save_chat_kv_before_unload(*, mlx: bool = False) -> None:
         saver = _mlx_saver() if mlx else _chat_saver()
         if saver is None or (saver[0][-1] == "mlx") != mlx or not _keep_kv():
             return
-        if _unload_account() != _account_id() or _chat_busy():
+        if _unload_account() != _account_id() or _switch_busy(counted):
             return
         threading.Thread(
             target = _save_in_thread,
             args = (
                 saver[1],
-                lambda: abort.is_set() or time.monotonic() >= deadline or _chat_busy(),
+                lambda: abort.is_set() or time.monotonic() >= deadline or _switch_busy(counted),
                 abort,
                 loop,
                 future,
