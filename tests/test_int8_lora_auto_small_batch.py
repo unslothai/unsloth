@@ -17,6 +17,9 @@ class _State:
         self.restored = 0
 
     def restore(self, module):
+        # Like Fp8LoRABaseState.restore: a master already on the device is left alone.
+        if not self.offloaded:
+            return False
         self.restored += 1
         self.offloaded = False
         return True
@@ -209,3 +212,249 @@ def test_keeps_int8_when_the_masters_no_longer_fit(monkeypatch):
     assert f8t._int8_masters_fit_on_device(bases, torch.device("cuda", 0))
     # CPU / unknown device: nothing to check.
     assert f8t._int8_masters_fit_on_device(bases, None)
+
+
+# Follow-ups: the revert is all or nothing and sized against the memory this process may really use.
+
+GIB = 1 << 30
+
+
+class _HostState(_State):
+    """An int8 base whose 16-bit master sits in host RAM: restore moves it to the GPU, offload moves it back."""
+
+    def __init__(
+        self,
+        master = 4 * GIB,
+        codes = 2 * GIB,
+        oom_on = None,
+    ):
+        super().__init__()
+        self.master, self.codes, self.oom_on, self.offloads = master, codes, oom_on, 0
+        self.device = torch.device("cuda", 0)
+
+    def resident_bytes(self, module):
+        host = self.master if self.offloaded else 0
+        return {"fp8": self.codes, "int8": self.codes, "master_device": 0, "master_host": host}
+
+    def restore(self, module):
+        if self.oom_on is not None and self.oom_on == self.restored:
+            raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        return super().restore(module)
+
+    def offload(self, module):
+        self.offloads += 1
+        self.offloaded = True
+        return True
+
+
+def _host_model(hidden = 2048, oom_at = None):
+    model, _ = _auto_model(hidden)
+    states = []
+    for i, lora in enumerate(model):
+        state = _HostState(oom_on = 0 if i == oom_at else None)
+        lora.base_layer.__dict__["_unsloth_fp8_lora"] = state
+        states.append(state)
+    return model, states
+
+
+def _gpu(
+    monkeypatch,
+    free,
+    total = 80 * GIB,
+    fraction = 1.0,
+    reserve = 1 * GIB,
+):
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda *a: (free, total))
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *a: 0)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *a: 0)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda *a: None)
+    monkeypatch.setattr(
+        torch.cuda, "get_per_process_memory_fraction", lambda *a: fraction, raising = False
+    )
+    monkeypatch.setattr(f8t, "_multiprocessor_count", lambda device: 58)
+    monkeypatch.setattr(f8t, "_int8_revert_reserve_bytes", lambda model, inputs: reserve)
+
+
+def test_fit_honours_the_per_process_memory_fraction(monkeypatch):
+    # 40 GiB free on the card, but Studio capped this process at 6 GiB: 8 GiB of masters do not fit.
+    model, states = _host_model()
+    bases = model.__dict__["_unsloth_fp8_lora_bases"]
+    _gpu(monkeypatch, 40 * GIB)
+    assert f8t._int8_masters_fit_on_device(bases, torch.device("cuda", 0), reserve = GIB)
+    _gpu(monkeypatch, 40 * GIB, fraction = 6 / 80)
+    assert not f8t._int8_masters_fit_on_device(bases, torch.device("cuda", 0), reserve = GIB)
+    assert f8t.settle_int8_lora_auto(model, _ids(1, 128)) == "int8"
+    assert all(s.restored == 0 for s in states)
+    assert model._unsloth_int8_lora_auto is True
+
+
+def test_fit_fails_closed_when_memory_cannot_be_probed(monkeypatch):
+    model, states = _host_model()
+    bases = model.__dict__["_unsloth_fp8_lora_bases"]
+    _gpu(monkeypatch, 40 * GIB)
+
+    def _broken(*a):
+        raise RuntimeError("no device")
+
+    monkeypatch.setattr(torch.cuda, "mem_get_info", _broken)
+    assert not f8t._int8_masters_fit_on_device(bases, torch.device("cuda", 0), reserve = GIB)
+    # No reserve estimate: also keep int8.
+    _gpu(monkeypatch, 40 * GIB)
+    assert not f8t._int8_masters_fit_on_device(bases, torch.device("cuda", 0), reserve = None)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", _broken)
+    assert f8t.settle_int8_lora_auto(model, _ids(1, 128)) == "int8"
+    assert all(s.restored == 0 for s in states)
+
+
+def test_fit_counts_the_first_steps_reserve_and_the_restore_peak(monkeypatch):
+    # Two layers: 8 GiB of masters come in before 4 GiB of int8 codes leave.
+    model, _ = _host_model()
+    bases = model.__dict__["_unsloth_fp8_lora_bases"]
+    cuda = torch.device("cuda", 0)
+    _gpu(monkeypatch, 9 * GIB)
+    # Net growth is only 4 GiB, but the masters all land before the codes are freed.
+    assert f8t._int8_masters_fit_on_device(bases, cuda, reserve = 0)
+    _gpu(monkeypatch, 8 * GIB)
+    assert not f8t._int8_masters_fit_on_device(bases, cuda, reserve = 0)
+    # After the swap 4 GiB is left; a 6 GiB first-step reserve does not fit, a 3 GiB one does.
+    _gpu(monkeypatch, 9 * GIB)
+    assert not f8t._int8_masters_fit_on_device(bases, cuda, reserve = 6 * GIB)
+    assert f8t._int8_masters_fit_on_device(bases, cuda, reserve = 3 * GIB)
+
+
+def test_reserve_uses_the_micro_batch_shape(monkeypatch):
+    from unsloth.models import _utils
+
+    seen = []
+
+    def _reserve(
+        model,
+        seq_len = None,
+        trainable = True,
+        batch_size = None,
+        optim = None,
+    ):
+        seen.append((seq_len, trainable, batch_size))
+        return 7, seq_len
+
+    monkeypatch.setattr(_utils, "_training_reserve_bytes", _reserve)
+    monkeypatch.setattr(_utils, "estimate_training_reserve_bytes", object())
+    assert f8t._int8_revert_reserve_bytes(object(), _ids(2, 300)) == 7
+    assert seen == [(300, True, 2)]
+    monkeypatch.setattr(_utils, "estimate_training_reserve_bytes", None)
+    assert f8t._int8_revert_reserve_bytes(object(), _ids(2, 300)) is None
+
+
+def test_oom_mid_restore_rolls_back_to_a_whole_int8_base(monkeypatch, capsys):
+    # The second layer's master does not fit: the first goes back to host RAM, both stay int8.
+    model, states = _host_model(oom_at = 1)
+    _gpu(monkeypatch, 40 * GIB)
+    assert f8t.settle_int8_lora_auto(model, _ids(1, 128)) == "int8"
+    assert "out of memory" in capsys.readouterr().out
+    assert states[0].restored == 1 and states[0].offloads == 1
+    assert all(s.offloaded for s in states)
+    for lora, state in zip(model, states):
+        assert lora.base_layer.__dict__["_unsloth_fp8_lora"] is state
+        assert "forward" in lora.base_layer.__dict__
+    assert len(model.__dict__["_unsloth_fp8_lora_bases"]) == 2
+    assert model._unsloth_int8_lora_auto is True
+    assert "_unsloth_int8_lora_auto_small_batch" not in model.__dict__
+
+
+def test_oom_while_detaching_is_raised_after_the_roll_back(monkeypatch):
+    model, states = _host_model()
+    _gpu(monkeypatch, 40 * GIB)
+
+    def _oom(model):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    monkeypatch.setattr(f8t, "restore_fp8_lora_for_inference", _oom)
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        f8t.settle_int8_lora_auto(model, _ids(1, 128))
+    assert all(s.offloaded and s.offloads == 1 for s in states)
+    assert all("_unsloth_fp8_lora" in lora.base_layer.__dict__ for lora in model)
+
+
+def _patched_trainer(monkeypatch, settle):
+    from unsloth.models import _utils
+
+    monkeypatch.setattr(f8t, "settle_int8_lora_auto", settle)
+
+    class Trainer:
+        def training_step(
+            self,
+            model,
+            inputs,
+            num_items_in_batch = None,
+        ):
+            return "stepped"
+
+        def call_model_init(self, trial = None):
+            return "new model"
+
+    try:
+        _utils.patch_gradient_accumulation_fix(Trainer)
+    except Exception:
+        pass
+    assert getattr(Trainer, "_unsloth_settles_int8_lora_auto", False)
+    return Trainer
+
+
+def test_trainer_does_not_swallow_an_oom_from_the_settle(monkeypatch):
+    def _oom(model, inputs):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    trainer = _patched_trainer(monkeypatch, _oom)()
+    trainer.model = object()
+    with pytest.raises(torch.cuda.OutOfMemoryError):
+        trainer.training_step(trainer.model, _ids(1, 8))
+
+
+def test_model_init_gets_its_own_settle(monkeypatch):
+    calls = []
+    Trainer = _patched_trainer(monkeypatch, lambda model, inputs: calls.append(model))
+    if not getattr(Trainer.call_model_init, "_unsloth_marks_ddp_ignores", False):
+        pytest.skip("call_model_init is not wrapped on this transformers")
+    monkeypatch.setattr(
+        "unsloth.models._utils._tensor_subclass_weights_for_ddp", lambda *a, **k: None
+    )
+    trainer = Trainer()
+    trainer.model = "trial 1"
+    trainer.training_step(trainer.model, _ids(1, 8))
+    trainer.model = trainer.call_model_init()
+    trainer.training_step(trainer.model, _ids(1, 8))
+    assert calls == ["trial 1", "new model"]
+
+
+def test_peft_owner_flag_and_zero_token_batch():
+    model, _ = _auto_model(2048)
+
+    class _Peft(torch.nn.Module):
+        def __init__(self, inner):
+            super().__init__()
+            self.base_model = torch.nn.Module()
+            self.base_model.model = inner
+            self.peft_config = {"default": object()}
+
+        def get_base_model(self):
+            return self.base_model.model
+
+    peft = _Peft(model)
+    # An empty micro-batch still settles; the marker 0 must not let for_training convert it again.
+    assert (
+        f8t.settle_int8_lora_auto(peft, {"input_ids": torch.zeros(1, 0, dtype = torch.long)})
+        == "bf16"
+    )
+    assert peft._unsloth_int8_lora_auto is False
+    assert model._unsloth_int8_lora_auto is False
+    assert f8t.enable_fp8_lora(peft) == []
+    assert f8t.enable_fp8_lora(model) == []
+
+
+def test_fp16_base_reports_float16(capsys):
+    model, _ = _auto_model(2048)
+    for lora in model:
+        lora.base_layer.half()
+    assert f8t.settle_int8_lora_auto(model, _ids(1, 128)) == "fp16"
+    out = capsys.readouterr().out
+    assert "float16" in out and "bfloat16" not in out
