@@ -485,8 +485,7 @@ def test_mask_interface_is_marked_eager_for_compiled_builders(fx):
 
 
 def test_loop_message_input_is_checkpointed_under_flex(fx, monkeypatch):
-    # enable_inkling2_flex switches the text config to ATTN_KEY, whose interface runs the residual on eager attention:
-    # the message checkpoint (inkling2.py) must still engage there, with the stock residual's values and gradients.
+    # Under ATTN_KEY the residual still runs eager attention, so the message checkpoint must engage, exact to stock.
     spec = importlib.util.spec_from_file_location(
         "_unsloth_inkling2", _ROOT / "unsloth" / "models" / "inkling2.py"
     )
@@ -518,7 +517,7 @@ def test_loop_message_input_is_checkpointed_under_flex(fx, monkeypatch):
     monkeypatch.setattr(m, "_message_input_math", lambda *a: calls.append(1) or math(*a))
     fx.reset_stats()
     logits, grads, saved = run()
-    # 2 passes x 6 loop layers -> 6 message calls, each run once forward and once in backward's recompute.
+    # 6 message calls, each forward + recompute.
     assert len(calls) == 12, len(calls)
     assert fx.stats()["flex"] > 0
     assert saved < stock_saved

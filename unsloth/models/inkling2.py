@@ -1257,9 +1257,7 @@ def _weak_or_dead(obj):
     return (lambda: None) if obj is None else weakref.ref(obj)
 
 
-# Attention keys under which the residual's stock forward runs the modeling file's eager_attention_forward, the math
-# _message_input_math recomputes: eager, and inkling2_flex.ATTN_KEY, whose interface sends every caller but the
-# language attention (this residual included) to that eager function.
+# Keys whose residual forward runs eager_attention_forward (inkling2_flex.ATTN_KEY sends non-language callers there).
 _MESSAGE_EAGER_ATTENTION = ("eager", "unsloth_inkling2_flex")
 
 
