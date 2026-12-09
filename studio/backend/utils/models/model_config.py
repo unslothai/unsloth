@@ -3388,9 +3388,7 @@ def list_gguf_variants(
         (name for name, _q, _s in main_files), existing_keys = gguf_keys
     )
     if strata_keys:
-        main_files = [
-            (name, strata_keys.get(name, q), size) for name, q, size in main_files
-        ]
+        main_files = [(name, strata_keys.get(name, q), size) for name, q, size in main_files]
     for quant, (first_file, total_size) in _group_gguf_variant_files(main_files).items():
         variants.append(
             GgufVariantInfo(
@@ -3492,9 +3490,7 @@ def list_local_gguf_variants(
         (name for name, _q, _s in main_files), existing_keys = gguf_keys
     )
     if strata_keys:
-        main_files = [
-            (name, strata_keys.get(name, q), size) for name, q, size in main_files
-        ]
+        main_files = [(name, strata_keys.get(name, q), size) for name, q, size in main_files]
     variants = [
         GgufVariantInfo(
             filename = first_file,
@@ -5418,7 +5414,9 @@ class ModelConfig:
                     selected_strata_path = None
                     if variant:
                         for v in variants:
-                            if v.quant.casefold() == variant.casefold() and _is_strata_filename(v.filename):
+                            if v.quant.casefold() == variant.casefold() and _is_strata_filename(
+                                v.filename
+                            ):
                                 selected_strata_path = v.filename
                                 break
                         if selected_strata_path is None:

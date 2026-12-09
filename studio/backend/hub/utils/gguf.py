@@ -1108,9 +1108,7 @@ def _apply_gguf_display_labels(
 
 
 def strata_variant_keys(
-    filenames: Iterable[str],
-    *,
-    existing_keys: Optional[Iterable[str]] = None,
+    filenames: Iterable[str], *, existing_keys: Optional[Iterable[str]] = None
 ) -> dict[str, str]:
     """Return path -> variant key for main .strata files, qualifying keys when labels collide with another Strata family or a GGUF variant."""
     paths = [path for path in filenames if is_main_strata_filename(path)]
@@ -1639,16 +1637,14 @@ def list_gguf_variants(
         main_files.append((filename, int(getattr(sibling, "size", 0) or 0)))
 
     gguf_keys = {
-        gguf_variant_key(path)
-        for path, _size in main_files
-        if not is_strata_filename(path)
+        gguf_variant_key(path) for path, _size in main_files if not is_strata_filename(path)
     }
-    strata_keys = strata_variant_keys(
-        (path for path, _size in main_files), existing_keys = gguf_keys
-    )
+    strata_keys = strata_variant_keys((path for path, _size in main_files), existing_keys = gguf_keys)
     variants = [
         GgufVariantInfo(filename = filename, quant = quant, size_bytes = size)
-        for quant, (filename, size) in group_gguf_variant_files(main_files, strata_keys or None).items()
+        for quant, (filename, size) in group_gguf_variant_files(
+            main_files, strata_keys or None
+        ).items()
     ]
 
     variants.sort(key = lambda variant: -variant.size_bytes)
@@ -1777,9 +1773,7 @@ def list_local_gguf_variants(
         for rel, _size in main_files
         if not is_strata_filename(rel)
     }
-    strata_keys = strata_variant_keys(
-        (rel for rel, _size in main_files), existing_keys = gguf_keys
-    )
+    strata_keys = strata_variant_keys((rel for rel, _size in main_files), existing_keys = gguf_keys)
     if strata_keys:
         keys = {**(keys or {}), **strata_keys}
     variants = [

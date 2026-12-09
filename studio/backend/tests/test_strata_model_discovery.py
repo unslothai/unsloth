@@ -586,19 +586,15 @@ def test_offline_cached_strata_requires_ple_table_and_online_rejects_unverified_
 
 def test_same_label_strata_families_preserve_distinct_keys_and_scoped_vision(monkeypatch):
     siblings = [
-        SimpleNamespace(
-            rfilename = "FamilyA-Balanced.strata", size = 20_000, lfs = {"sha256": "a1"}
-        ),
-        SimpleNamespace(
-            rfilename = "FamilyA-Vision.strata", size = 800, lfs = {"sha256": "a2"}
-        ),
-        SimpleNamespace(
-            rfilename = "FamilyB-Balanced.strata", size = 18_000, lfs = {"sha256": "b1"}
-        ),
+        SimpleNamespace(rfilename = "FamilyA-Balanced.strata", size = 20_000, lfs = {"sha256": "a1"}),
+        SimpleNamespace(rfilename = "FamilyA-Vision.strata", size = 800, lfs = {"sha256": "a2"}),
+        SimpleNamespace(rfilename = "FamilyB-Balanced.strata", size = 18_000, lfs = {"sha256": "b1"}),
     ]
     fake_info = SimpleNamespace(siblings = siblings)
     monkeypatch.setattr(hub_gguf, "_hub_model_info", lambda repo_id, hf_token: fake_info)
-    monkeypatch.setattr(model_config, "_hub_model_info", lambda repo_id, hf_token, timeout = None: fake_info)
+    monkeypatch.setattr(
+        model_config, "_hub_model_info", lambda repo_id, hf_token, timeout = None: fake_info
+    )
     monkeypatch.setattr(
         model_config,
         "_hub_model_info_slow_link",
