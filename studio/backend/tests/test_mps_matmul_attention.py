@@ -136,6 +136,29 @@ def test_bf16_values_past_the_fp16_range_stay_finite(as_mps):
     assert torch.equal(small.reshape(6, 100, 16), plain)
 
 
+@pytest.mark.parametrize("ac", [torch.bfloat16, torch.float16], ids = str)
+def test_autocast_does_not_change_the_route(as_mps, ac):
+    """Under autocast softmax would come back fp32 and the logits in autocast's dtype; the route turns it off."""
+    q, k, v = _qkv()
+    plain = as_mps(q, k, v)
+    with torch.autocast("cpu", dtype = ac):
+        out = as_mps(q, k, v)
+    assert G.stats["matmul_calls"] == 2
+    assert out.dtype == q.dtype and torch.equal(out, plain)
+
+
+def test_short_queries_and_unknown_kwargs_keep_sdpa(as_mps, monkeypatch):
+    """sq <= 8 is MPS's fused vector kernel; a keyword the route does not know is SDPA's to handle."""
+    q, k, v = _qkv(sq = 8, sk = 4096)
+    assert G.matmul_rows(q, k, v, {}) is None
+    q, k, v = _qkv()
+    assert G.matmul_rows(q, k, v, {"future_flag": True}) is None
+    seen = []
+    monkeypatch.setattr(G, "matmul_attention", lambda *a, **kw: seen.append(1))
+    G.guard_sdpa(lambda *a, **kw: kw)(q, k, v, future_flag = True)
+    assert not seen
+
+
 def test_peaked_attention_stays_near_sdpa(as_mps):
     """q std 8: logits in the tens, the softmax near one-hot. fp16 logits stay within a few times SDPA's error."""
     q, k, v = _qkv(std = 8.0, sq = 128, sk = 128, d = 64)

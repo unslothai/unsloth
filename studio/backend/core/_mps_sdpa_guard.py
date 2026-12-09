@@ -21,6 +21,7 @@ SDPA."""
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import logging
 import math
@@ -125,7 +126,7 @@ def matmul_rows(query: Any, key: Any, value: Any, bound: dict) -> Optional[int]:
     matching K / V batch dims qualify; the caller has already ruled out the prefill kernel."""
     import torch
 
-    if _matmul_disabled() or _compiling():
+    if _matmul_disabled() or _compiling() or not set(bound) <= set(_ARG_NAMES):
         return None
     if (
         query.dtype not in (torch.float16, torch.bfloat16)
@@ -151,7 +152,8 @@ def matmul_rows(query: Any, key: Any, value: Any, bound: dict) -> Optional[int]:
     sq, sk = query.shape[-2], key.shape[-2]
     if query.shape[-1] not in MATMUL_HEAD_DIMS or value.shape[-1] not in MATMUL_HEAD_DIMS:
         return None
-    if query.shape[-1] != key.shape[-1] or value.shape[-2] != sk or sq < 1 or sk < 1:
+    # sq <= 8 is MPS's fused vector kernel (any torch), which never builds the scores.
+    if query.shape[-1] != key.shape[-1] or value.shape[-2] != sk or sq <= 8 or sk < 1:
         return None
     batch = 1
     for n in lead:
@@ -172,14 +174,26 @@ def matmul_attention(
     error of SDPA on peaked attention), fp16 logits stay near it. No host sync: the call stays asynchronous."""
     import torch
 
+    if scale is None:
+        scale = 1.0 / math.sqrt(query.shape[-1])
+    try:
+        no_autocast = torch.autocast(query.device.type, enabled = False)
+    except Exception:  # noqa: BLE001 - a torch without autocast for this device has none to turn off
+        no_autocast = contextlib.nullcontext()
+    with no_autocast:
+        return _matmul_attention(query, key, value, rows, scale)
+
+
+def _matmul_attention(query: Any, key: Any, value: Any, rows: int, scale: float) -> Any:
+    # Autocast is off here: it would run softmax in fp32 and the logits in its own dtype.
+    import torch
+
     dtype = query.dtype
     *lead, sq, d = query.shape
     sk, dv = key.shape[-2], value.shape[-1]
     batch = 1
     for n in lead:
         batch *= n
-    if scale is None:
-        scale = 1.0 / math.sqrt(d)
     compute = torch.float16
     q = query.reshape(batch, sq, d).to(compute) * scale
     kt = key.reshape(batch, sk, d).to(compute).transpose(1, 2)
@@ -195,7 +209,8 @@ def matmul_attention(
     for start in range(0, sq, rows):
         end = min(start + rows, sq)
         probs = torch.bmm(q[:, start:end], kt).softmax(dim = -1)
-        torch.bmm(probs, v, out = out[:, start:end])
+        # Never bmm(out=) into this strided view: MPS on macOS 14 writes a gathered copy and drops it.
+        out[:, start:end] = torch.bmm(probs, v)
         del probs
     out = out.to(dtype)
     if vscale is not None:
