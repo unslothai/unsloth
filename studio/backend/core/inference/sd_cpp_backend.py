@@ -337,7 +337,7 @@ def _apple_performance_cores() -> Optional[int]:
 from utils.cpu_threads import _linux_physical_cores  # noqa: E402  (tests patch it here)
 
 
-# 0 keeps one sd.cpp thread per physical core on an SMT host (the default runs one per logical CPU there).
+# 0 keeps one sd.cpp thread per physical core on a small SMT host (the default runs one per logical CPU there).
 SD_CPP_CPU_SMT_ENV = "UNSLOTH_DIFFUSION_CPU_SMT"
 SD_CPP_CPU_SMT_MAX_CORES = 4
 

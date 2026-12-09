@@ -595,6 +595,7 @@ _TOPOLOGY_CASES = {
     "amd_16c32t_windows": (("win32", 32, 16, False, None, None, None), 16),
     "8c16t_linux": (("linux", 16, 8, False, None, None, None), 8),
     "8c16t_windows": (("win32", 16, 8, False, None, None, None), 8),
+    "5c10t_linux": (("linux", 10, 5, False, None, None, None), 5),
     "4c8t_linux": (("linux", 8, 4, False, None, None, None), 8),
     "4c8t_windows": (("win32", 8, 4, False, None, None, None), 8),
     "2c4t_linux": (("linux", 4, 2, False, None, None, None), 4),
@@ -606,7 +607,7 @@ _TOPOLOGY_CASES = {
     "quota4_of_64": (("linux", 64, 32, False, None, 4, None), 4),
     "taskset_4c8t_of_64": (("linux", 64, 4, False, 8, None, None), 8),
     "taskset_8c16t_of_64": (("linux", 64, 8, False, 16, None, None), 8),
-    "quota30_of_256": (("linux", 256, 128, False, None, 31, None), 31),
+    "quota31_of_256": (("linux", 256, 128, False, None, 31, None), 31),
 }
 
 
