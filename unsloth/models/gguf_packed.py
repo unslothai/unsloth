@@ -4056,6 +4056,23 @@ def gguf_packed_head_bytes(path, config):
     return int(info.nbytes)
 
 
+def gguf_packed_embedding_bytes(path):
+    """{numel: packed bytes} of quantized non-layer 2-D tensors other than the head: the input embeddings, whose
+    packed source stays on the card while its dense table is decoded."""
+    import math
+
+    with _gguf_reader_types():
+        header, _ = _merged_header(path)
+    return {
+        math.prod(info.shape): int(info.nbytes)
+        for info in header.tensors
+        if len(info.shape) == 2
+        and not info.name.startswith("blk.")
+        and info.name != "output.weight"
+        and int(info.ggml_type) not in _UNPACKED_TYPES
+    }
+
+
 class GgufPackedPlannerSizes:
     """Quantizer for `compute_module_sizes` via `param_element_size`: layers cost their GGUF bytes, not dense."""
 
@@ -4068,6 +4085,7 @@ class GgufPackedPlannerSizes:
         layer_bytes,
         dtype,
         head_bytes = None,
+        embedding_bytes = None,
     ):
         import re
 
@@ -4076,6 +4094,7 @@ class GgufPackedPlannerSizes:
         self.per_element = {}
         self.sized_layers = 0
         self.head_weight, self.head_per_element = None, None
+        self.embedding_per_element = {}
         try:
             from unsloth_zoo.block_swap import find_decoder_layers
             from unsloth_zoo.device_map_planner import _name_of_module
@@ -4093,6 +4112,16 @@ class GgufPackedPlannerSizes:
         name = _name_of_module(model, head) if weight is not None else None
         if name is not None and weight.numel() and getattr(head, "bias", None) is None:
             self.head_weight, self.head_per_element = f"{name}.weight", head_bytes / weight.numel()
+        # Dense table plus the packed source it is decoded from: both live on the card during the load.
+        for name, module in model.named_modules():
+            weight = getattr(module, "weight", None)
+            if not isinstance(module, torch.nn.Embedding) or weight is None:
+                continue
+            packed = (embedding_bytes or {}).get(weight.numel())
+            if packed and not self._layer_re.match(name + "."):
+                self.embedding_per_element[f"{name}.weight"] = (
+                    self._dtype_size + packed / weight.numel()
+                )
 
     def param_element_size(self, model, param_name, param):
         match = self._layer_re.match(param_name)
@@ -4100,6 +4129,8 @@ class GgufPackedPlannerSizes:
             return self.per_element[match.group(1)]
         if param_name == self.head_weight:
             return self.head_per_element
+        if param_name in self.embedding_per_element:
+            return self.embedding_per_element[param_name]
         return self._dtype_size if param.is_floating_point() else param.element_size()
 
 
@@ -4127,6 +4158,7 @@ def gguf_packed_planner_inputs(
     config,
     dtype,
     hub_kwargs = None,
+    reserve_embedding_source = True,
 ):
     """(meta model, sizes, dropped module paths) for the planner: decoder layers cost their GGUF bytes, since a model
     rebuilt from the config sizes them dense (an IQ1_S file several times over)."""
@@ -4146,7 +4178,11 @@ def gguf_packed_planner_inputs(
         torch.set_default_dtype(previous)
     dropped = drop_no_placement_modules(model)
     sizes = GgufPackedPlannerSizes(
-        model, layer_bytes, dtype or torch.bfloat16, gguf_packed_head_bytes(paths[0], config)
+        model,
+        layer_bytes,
+        dtype or torch.bfloat16,
+        gguf_packed_head_bytes(paths[0], config),
+        gguf_packed_embedding_bytes(paths[0]) if reserve_embedding_source else None,
     )
     if sizes.sized_layers == 0:
         raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")
@@ -4160,7 +4196,9 @@ def gguf_packed_block_swap_plan_kwargs(
     dtype,
     hub_kwargs = None,
 ):
-    model, sizes, _ = gguf_packed_planner_inputs(model_name, gguf_file, config, dtype, hub_kwargs)
+    model, sizes, _ = gguf_packed_planner_inputs(
+        model_name, gguf_file, config, dtype, hub_kwargs, reserve_embedding_source = False
+    )
     out = {"model": model, "hf_quantizer": sizes}
     # No disk tier for packed loads (gguf_packed_no_disk_spill): size the count against host RAM at plan time,
     # not halfway through the load.

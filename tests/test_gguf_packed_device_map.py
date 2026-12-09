@@ -99,7 +99,7 @@ def test_packed_gguf_plans_at_its_gguf_bytes(tmp_path, two_cards):
     assert (
         packed_layers
         <= plan.total_weight_bytes
-        <= packed_layers + 2 * _VOCAB * _HIDDEN * 2 + 64 * 1024
+        <= packed_layers + 3 * _VOCAB * _HIDDEN * 2 + 64 * 1024
     )
 
 
@@ -170,3 +170,17 @@ def test_loaders_hand_the_planner_the_packed_sizes(module):
         keyword = next((k for k in call.keywords if k.arg == "planner_inputs"), None)
         assert keyword is not None, f"{module}: resolve_unsloth_device_map gets no planner_inputs"
         assert "gguf_packed_planner_inputs" in ast.unparse(keyword.value)
+
+
+def test_quantized_input_embedding_reserves_its_packed_source(tmp_path):
+    """The load decodes the Q8_0 `token_embd` on its card while the packed source is still resident: charge both."""
+    _needs_packed_loading()
+    from tests.test_gguf_packed_offload_auto import ref
+
+    folder, config = _gguf_folder(tmp_path)
+    packed = ref.row_bytes(ref.GGML_TYPE_IDS["Q8_0"], _HIDDEN) * _VOCAB
+    model, sizes, _ = gp.gguf_packed_planner_inputs(folder, "tiny.gguf", config, torch.bfloat16)
+    weight = model.get_input_embeddings().weight
+    assert sizes.param_element_size(
+        model, "model.embed_tokens.weight", weight
+    ) * weight.numel() == (pytest.approx(_VOCAB * _HIDDEN * 2 + packed))
