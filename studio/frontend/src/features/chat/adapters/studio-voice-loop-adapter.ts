@@ -24,6 +24,7 @@ import {
   getVoiceMode,
   voiceOffEpoch,
   isVoicePlaybackActive,
+  onVoiceOff,
   requestVoiceBargeAbort,
   requestVoiceBargeIn,
   requestVoiceResume,
@@ -128,6 +129,113 @@ export function voiceUtterancePending(): boolean {
 
 let openSession: DictationAdapter.Session | null = null;
 registerVoiceSessionEnd(() => openSession?.cancel());
+
+// One mic stream per voice session: reopening it each turn re-ran the device fallback and reloaded VAD and STT.
+let voiceMic: { stream: MediaStream; epoch: number; wanted: string } | null = null;
+let micOpening: {
+  epoch: number;
+  wanted: string;
+  promise: Promise<MediaStream>;
+} | null = null;
+// A saved mic that was missing this session: later opens go straight to the default.
+let missingMic: { id: string; epoch: number } | null = null;
+
+const micLive = (stream: MediaStream) =>
+  stream.getAudioTracks().some((track) => track.readyState === "live");
+
+export function releaseVoiceMic(): void {
+  voiceMic?.stream.getTracks().forEach((t) => t.stop());
+  voiceMic = null;
+  micOpening = null;
+}
+
+async function openVoiceMic(wanted: string, epoch: number): Promise<MediaStream> {
+  const baseAudio: MediaTrackConstraints = {
+    echoCancellation: true,
+    noiseSuppression: true,
+  };
+  const pinned =
+    wanted !== "" &&
+    wanted !== "default" &&
+    !(missingMic?.id === wanted && missingMic.epoch === epoch);
+  if (!pinned) return navigator.mediaDevices.getUserMedia({ audio: baseAudio });
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: { ...baseAudio, deviceId: { exact: wanted } },
+    });
+  } catch (error) {
+    if (!isMissingDeviceError(error)) throw error;
+    missingMic = { id: wanted, epoch };
+    return navigator.mediaDevices.getUserMedia({ audio: baseAudio });
+  }
+}
+
+export function acquireVoiceMic(): Promise<MediaStream> {
+  const epoch = voiceOffEpoch();
+  const wanted = useVoiceSettingsStore.getState().micDeviceId;
+  const stale =
+    voiceMic &&
+    (voiceMic.epoch !== epoch || voiceMic.wanted !== wanted || !micLive(voiceMic.stream));
+  if (stale) releaseVoiceMic();
+  if (voiceMic) return Promise.resolve(voiceMic.stream);
+  if (micOpening?.epoch === epoch && micOpening.wanted === wanted) return micOpening.promise;
+  const opening = {
+    epoch,
+    wanted,
+    promise: openVoiceMic(wanted, epoch).then(
+      (stream) => {
+        if (voiceOffEpoch() !== epoch) {
+          stream.getTracks().forEach((t) => t.stop());
+          throw new DOMException("Voice mode ended", "AbortError");
+        }
+        // Another mic was picked while this one was starting: hand over the newer open.
+        if (micOpening !== opening) {
+          stream.getTracks().forEach((t) => t.stop());
+          return acquireVoiceMic();
+        }
+        micOpening = null;
+        voiceMic = { stream, epoch, wanted };
+        return stream;
+      },
+      (error: unknown) => {
+        if (micOpening === opening) micOpening = null;
+        throw error;
+      },
+    ),
+  };
+  micOpening = opening;
+  return opening.promise;
+}
+
+// Loads already sent this voice session: the backend load is idempotent, the round trip and load notice are not.
+let sessionLoads: { epoch: number; byKey: Map<string, Promise<unknown>> } = {
+  epoch: -1,
+  byKey: new Map(),
+};
+
+function loadOncePerSession<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const epoch = voiceOffEpoch();
+  if (sessionLoads.epoch !== epoch) sessionLoads = { epoch, byKey: new Map() };
+  const byKey = sessionLoads.byKey;
+  const known = byKey.get(key) as Promise<T> | undefined;
+  if (known) return known;
+  const pending: Promise<T> = load().catch((error: unknown) => {
+    if (byKey.get(key) === pending) byKey.delete(key);
+    throw error;
+  });
+  byKey.set(key, pending);
+  return pending;
+}
+
+function forgetSessionLoad(key: string): void {
+  sessionLoads.byKey.delete(key);
+}
+
+onVoiceOff(() => {
+  releaseVoiceMic();
+  missingMic = null;
+  sessionLoads = { epoch: -1, byKey: new Map() };
+});
 
 export function clearHeldTurn(): void {
   heldEpoch += 1;
@@ -235,7 +343,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       }
       source?.disconnect();
       source = null;
-      stream?.getTracks().forEach((t) => t.stop());
+      // The stream is the voice session's, released on voice off.
       stream = null;
       void audioCtx?.close().catch(() => {});
       audioCtx = null;
@@ -348,6 +456,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           ).trim();
           if (ended) return;
         } catch (error) {
+          // The model may have been unloaded elsewhere: the next turn loads it again.
+          forgetSessionLoad(`stt:${modelId ?? useVoiceSettingsStore.getState().sttModel}`);
           if (error instanceof SttModelNotDownloadedError && !switchedOff()) {
             requestSttDownload(
               modelId ?? useVoiceSettingsStore.getState().sttModel,
@@ -437,27 +547,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
 
     void (async () => {
       try {
-        const micDeviceId = useVoiceSettingsStore.getState().micDeviceId;
-        const pinnedMic = micDeviceId && micDeviceId !== "default";
-        const baseAudio: MediaTrackConstraints = {
-          echoCancellation: true,
-          noiseSuppression: true,
-        };
-        try {
-          stream = await navigator.mediaDevices.getUserMedia({
-            audio: pinnedMic
-              ? { ...baseAudio, deviceId: { exact: micDeviceId } }
-              : baseAudio,
-          });
-        } catch (error) {
-          if (pinnedMic && isMissingDeviceError(error)) {
-            stream = await navigator.mediaDevices.getUserMedia({
-              audio: baseAudio,
-            });
-          } else {
-            throw error;
-          }
-        }
+        stream = await acquireVoiceMic();
         if (ended) {
           teardown();
           return;
@@ -479,12 +569,12 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           const store = useChatRuntimeStore.getState();
           if (store.selectedSttModelId === sttModel) store.setSttSlotLoaded(loaded);
         };
-        void loadSttModel(sttModel)
+        void loadOncePerSession(`stt:${sttModel}`, () => loadSttModel(sttModel))
           .then(() => setSttLoaded(true))
           .catch(() => setSttLoaded(false));
         if (!vadDisabled()) {
           const model = vadModel();
-          void loadVadModel(model)
+          void loadOncePerSession(`vad:${model}`, () => loadVadModel(model))
             .then(() => {
               vadReady = true;
               useChatRuntimeStore.getState().setVadSlotLoaded(true);
@@ -612,8 +702,11 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         sink.connect(audioCtx.destination);
       } catch (error) {
         teardown();
-        // Stopped while the mic was starting: the closed context threw, not the mic.
-        if (ended) return;
+        // Stopped or voice off while the mic was starting: the closed context or the abort threw, not the mic.
+        if (ended || switchedOff()) {
+          finish("cancelled");
+          return;
+        }
         console.error("Voice mic error:", error);
         toast.error("Could not access the microphone for dictation.");
         finish("error");

@@ -230,7 +230,7 @@ test("the orb's Escape stays out of other pages while Chat is hidden; speech own
 });
 
 test("voice off during mic startup shows no microphone error", () => {
-  assert.match(loop, /teardown\(\);\s*\/\/[^\n]*\n\s*if \(ended\) return;\s*console\.error\("Voice mic error:"/);
+  assert.match(loop, /teardown\(\);\s*\/\/[^\n]*\n\s*if \(ended \|\| switchedOff\(\)\) \{\s*finish\("cancelled"\);\s*return;\s*\}\s*console\.error\("Voice mic error:"/);
 });
 
 test("the dictation mic stays a direct child of the composer controls", () => {
