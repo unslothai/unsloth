@@ -1162,11 +1162,13 @@ def _decode_audio_stream(
     timeline_start_seconds: Optional[float] = None,
     untrimmed_duration_seconds: Optional[float] = None,
 ) -> tuple[Optional[Any], Optional[int]]:
-    """Decode first audio stream as float32 samples at native rate, incrementally to enforce H3's 15-second limit; untrimmed video caps audio at timeline."""
+    """Decode the default audio stream as float32 samples at native rate, incrementally to enforce H3's 15-second limit; untrimmed video caps audio at timeline."""
     import av
 
+    from core.inference.audio_inputs import default_audio_stream
+
     trim = validate_h3_reference_trim(trim_start_seconds, trim_end_seconds)
-    stream = container.streams.audio[0]
+    stream = default_audio_stream(container)
     sample_rate = int(stream.codec_context.sample_rate or 48_000)
     if trim is not None:
         try:
@@ -1225,7 +1227,7 @@ def _decode_audio_stream(
         return end_sample is not None and block_end >= end_sample
 
     stopped = False
-    for frame in container.decode(audio = 0):
+    for frame in container.decode(stream):
         for resampled in resampler.resample(frame):
             if _take(resampled):
                 stopped = True
@@ -1295,7 +1297,7 @@ def _decode_audio_trim_by_timestamp(
             copied_any = True
         return next_sample >= target_count
 
-    for frame in container.decode(audio = 0):
+    for frame in container.decode(stream):
         for resampled in resampler.resample(frame):
             if _take(resampled):
                 stopped = True
