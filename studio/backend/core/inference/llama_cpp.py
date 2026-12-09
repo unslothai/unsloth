@@ -5317,7 +5317,6 @@ def _kv_step_user_owned(
 
 
 def _requested_kv_type(request_type: Optional[str]) -> Optional[str]:
-    """The KV type a load request named, normalized; None is Auto."""
     return (request_type or "").strip().lower() or None
 
 
@@ -11029,7 +11028,6 @@ class LlamaCppBackend:
         self._cache_type_kv: Optional[str] = None
         self._effective_cache_type_kv: Optional[str] = None
         self._cache_type_kv_auto_stepped: bool = False
-        # The type the active load's request named (None is Auto, which may step), which status reports back.
         self._requested_cache_type_kv: Optional[str] = None
         # Whether --split-mode tensor was applied on the active load.
         self._tensor_parallel: bool = False
@@ -12492,8 +12490,7 @@ class LlamaCppBackend:
             intent.cache_type_kv, _invoked_extras
         ):
             return False
-        # Auto and a pinned f16 plan the same pair, but only Auto may step, and status reports the ask.
-        # Diffusion runners ignore KV types and record no ask.
+        # Auto and a pinned f16 plan the same pair, but only Auto may step; diffusion records no ask.
         if not self._is_diffusion and self._requested_cache_type_kv != _requested_kv_type(
             intent.cache_type_kv
         ):
@@ -38145,8 +38142,7 @@ class LlamaCppBackend:
                         cmd.extend(["--cache-type-k", cache_type_kv])
                     if not _extra_args_set_any_flag(extra_args, _CACHE_TYPE_V_FLAGS):
                         cmd.extend(["--cache-type-v", cache_type_kv])
-                    # Status reports the request: a stepped or extras-supplied type is not the user's pick,
-                    # and a client that saves it back would turn Auto into a pin.
+                    # The ask, not a stepped or extras type: a client saving that back would turn Auto into a pin.
                     self._cache_type_kv = (
                         _requested_kv if _requested_kv in _valid_cache_types else None
                     )

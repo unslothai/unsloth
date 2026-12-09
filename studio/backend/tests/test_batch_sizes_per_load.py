@@ -168,7 +168,6 @@ def test_a_named_cache_type_overrides_inherited_cache_flags(monkeypatch):
     backend._extra_args = list(flags)
     backend._requested_extra_args = list(flags)
     backend._extra_args_source = ("owner/repo", "Q4_K_M")
-    # The resident asked for f16 too, but its own --cache-type flags won and it runs q8_0.
     backend._requested_cache_types = ("q8_0", "q8_0")
     backend._requested_cache_type_kv = "f16"
     monkeypatch.setattr(route, "get_llama_cpp_backend", lambda: backend)
@@ -187,15 +186,12 @@ def test_a_named_cache_type_overrides_inherited_cache_flags(monkeypatch):
     assert pinned.extra_args_inherited is False
     assert pinned.extra_args == ("--top-k", "20")
     assert backend._runtime_matches_intent(pinned, list(pinned.extra_args)) is False
-    # Read as inheriting, the resident's q8_0 flags would plan q8_0 and reuse it for an f16 ask.
     assert backend._runtime_matches_intent(replace(pinned, extra_args_inherited = True), None) is True
 
-    # Without cache_type_kv in the request, a fresh load keeps the inherited flags.
     unnamed = _active_gguf_intent(
         LoadRequest(model_path = "owner/repo", max_seq_length = 8192), backend, **kwargs
     )
     assert unnamed.extra_args_inherited is True
-    # The bare-repo path uses the same check; an explicit null (Auto) is a named type too.
     stripped = route._inherited_cache_flags_stripped
     assert stripped(LoadRequest(model_path = "owner/repo", cache_type_kv = None), flags) is True
     assert stripped(LoadRequest(model_path = "owner/repo"), flags) is False

@@ -357,7 +357,6 @@ test("saved precision is versioned independently of the 4-bit choice", () => {
 });
 
 test("an explicit f16 KV pin stamps a version older builds refuse to rewrite", () => {
-  // Older builds fold "f16" back to Auto, so a save there would erase the pin.
   assert.equal(stampedVersion({ kvCacheDtype: "f16" }), 18);
   assert.equal(
     stampedVersion({ speculativeType: "dspark", specDraftCacheDtype: "f16" }),

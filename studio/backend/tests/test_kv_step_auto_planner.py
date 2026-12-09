@@ -146,7 +146,6 @@ def test_a_user_set_q4_is_kept(tmp_path):
 @pytest.mark.parametrize(
     "asked, extras, status, effective",
     [
-        # Auto with a mixed pair in the flags: status must not offer the heavier axis as a pin.
         (None, ["-ctk", "q8_0", "-ctv", "f16"], None, None),
         (None, ["-ctk", "q8_0", "-ctv", "q8_0"], None, "q8_0"),
         ("f16", [], "f16", "f16"),

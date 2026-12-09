@@ -322,8 +322,7 @@ def test_dedupe_tells_an_auto_load_from_a_pinned_f16(monkeypatch, stepped, env_p
         else:
             monkeypatch.delenv(name, raising = False)
     backend = _loaded_backend()
-    # Auto and a pinned f16 both record the requested (f16, f16) pair, whatever the launch ran:
-    # a step to q8_0, or a flash-attn crash recovery that keeps K at q8_0 and clears the step flag.
+    # Auto and a pinned f16 both record (f16, f16), whatever the launch ran.
     backend._requested_cache_types = ("f16", "f16")
     backend._cache_type_kv_auto_stepped = stepped
     assert backend._runtime_matches_intent(_intent(), None) is True
@@ -333,12 +332,10 @@ def test_dedupe_tells_an_auto_load_from_a_pinned_f16(monkeypatch, stepped, env_p
     backend._requested_cache_type_kv = "f16"
     assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
     assert backend._runtime_matches_intent(_intent(cache_type_kv = " F16 "), None) is True
-    # Auto must replan: a fresh Auto load may step to q8_0 and reach a longer context.
     assert backend._runtime_matches_intent(_intent(), None) is False
 
 
 def test_dedupe_ignores_the_kv_ask_for_diffusion():
-    # Diffusion runners ignore KV types and record no ask, so a pinned type must not force reloads.
     backend = _loaded_backend()
     backend._is_diffusion = True
     backend._diffusion_requested_ngl = None

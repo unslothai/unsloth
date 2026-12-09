@@ -11173,7 +11173,6 @@ def _launched_with(backend, settings: dict[str, Any]) -> bool:
     launched = {
         # The ask, not a crash reload's pinned served context.
         "max_seq_length": getattr(backend, "asked_n_ctx", intent.n_ctx),
-        # The ask: a blank alias field loads Auto, which a pinned resident is not.
         "kv_cache_dtype": (intent.cache_type_kv or "").strip().lower() or None,
         # None when extra arguments own --spec-type, which no alias mode matches.
         "speculative_type": requested_mode and _canonicalize_spec_mode(requested_mode),
@@ -11224,7 +11223,6 @@ def _launched_with(backend, settings: dict[str, Any]) -> bool:
         k_type, v_type = resident_pair
         launched["kv_cache_dtype"] = k_type if resident_pinned and k_type == v_type else None
     else:
-        # A blank field reloads Auto with the saved or inherited flags, which may pin a type the resident lacks.
         reload_extras = extras if load_extras is None else load_extras
         if (
             _kv_step_user_owned(None, reload_extras) != resident_pinned

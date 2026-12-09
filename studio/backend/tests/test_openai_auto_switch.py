@@ -571,7 +571,6 @@ def test_an_f16_alias_reloads_an_auto_load_but_not_a_pinned_f16_one(monkeypatch,
 
 
 def test_a_context_only_alias_reloads_a_model_another_alias_pinned_to_f16(monkeypatch):
-    # A blank KV field loads Auto on a cold load, so a resident pinned to f16 does not serve it.
     rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
     rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
         "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16"
@@ -583,7 +582,6 @@ def test_a_context_only_alias_reloads_a_model_another_alias_pinned_to_f16(monkey
 
 
 def test_a_context_only_alias_is_not_met_by_an_auto_load_the_saved_flags_would_pin(monkeypatch):
-    # A cold load of this alias runs the saved --cache-type flags; the resident Auto load may run q8_0.
     rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
     backend = rec.backend
     backend.last_load_intent = llama_cpp_mod.GgufLoadIntent("unsloth/a-gguf", n_ctx = 4096)
@@ -595,7 +593,6 @@ def test_a_context_only_alias_is_not_met_by_an_auto_load_the_saved_flags_would_p
         settings, "get_model_override", lambda model_id: {"llama_extra_args": saved_flags}
     )
     assert inference_route._launched_with(backend, context_only) is False
-    # Loaded with those flags, the same alias is met.
     backend.requested_extra_args = saved_flags
     assert inference_route._launched_with(backend, context_only) is True
 

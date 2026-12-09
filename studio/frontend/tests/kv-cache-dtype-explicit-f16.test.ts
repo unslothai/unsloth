@@ -76,7 +76,6 @@ test("the resident check tells a pinned f16 load from an Auto load", () => {
   const pinned = { ...blank, kvCacheDtype: "f16" };
   const auto = blank;
   assert.equal(residentRuntimeMatchesConfig({ cache_type_kv: "f16" }, pinned, standing), true);
-  // An Auto load (stepped or not) reports cache_type_kv null; f16 asks for a reload that pins it.
   assert.equal(residentRuntimeMatchesConfig({ cache_type_kv: null }, pinned, standing), false);
   assert.equal(residentRuntimeMatchesConfig({ cache_type_kv: null }, auto, standing), true);
 });

@@ -311,7 +311,6 @@ function autoFieldProps(served: number | null | undefined) {
     : { placeholder: "auto" };
 }
 
-// Auto (stored as null) lets the loader pick q8_0 over f16 to save VRAM; "f16" pins it.
 const KV_CACHE_DTYPE_AUTO = "auto";
 
 function kvCacheAutoLabel(inUse: string | null | undefined): string {
