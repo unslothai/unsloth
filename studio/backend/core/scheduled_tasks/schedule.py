@@ -73,14 +73,9 @@ class _Schedule(BaseModel):
 
     @model_serializer(mode = "wrap")
     def _omit_the_defaults(self, handler: SerializerFunctionWrapHandler):
-        # Tuples dump as lists so a stored schedule compares equal to a resubmitted one.
-        data = {
-            key: list(value) if isinstance(value, tuple) else value
-            for key, value in handler(self).items()
-            if value is not None
-        }
-        if data.get("every") == 1:
-            del data["every"]
+        # So a stored schedule compares equal to a resubmitted one that leaves the defaults out.
+        fields = type(self).model_fields
+        data = {key: value for key, value in handler(self).items() if value != fields[key].default}
         return {"kind": data.pop("kind"), **data}
 
 
@@ -95,7 +90,7 @@ class HourlySchedule(_Schedule):
     kind: Literal["hourly"]
     hours: int = Field(strict = True, ge = 1, le = 24)
     # Local clock times in the task's zone, both inclusive: runs at from, from + hours, ... to.
-    between: Optional[tuple[Clock, Clock]] = None
+    between: Optional[Annotated[list[Clock], Field(min_length = 2, max_length = 2)]] = None
     days: Optional[Weekdays] = None
     # Last local day, in the task's zone, a run may happen.
     until: Optional[LocalDay] = None
@@ -166,13 +161,12 @@ def _utc(day: date, clock: wall_time, zone: ZoneInfo) -> datetime:
     return datetime.combine(day, clock, tzinfo = zone).astimezone(timezone.utc)
 
 
-def _next_every(
+def _next_calendar(
     schedule: Union[DailySchedule, WeeklySchedule, MonthlySchedule],
-    clock: wall_time,
     zone: ZoneInfo,
     after: datetime,
 ) -> Optional[datetime]:
-    """The first run on or after start, then every N days, weeks (Monday-based) or months."""
+    """The first run on or after start (default: today), then every N days, weeks (Monday-based) or months."""
     if isinstance(schedule, MonthlySchedule):
         matches = lambda d: d.day == min(schedule.day, calendar.monthrange(d.year, d.month)[1])
         unit = lambda d: d.year * 12 + d.month - 1
@@ -182,10 +176,12 @@ def _next_every(
     else:
         matches = lambda d: True
         unit = lambda d: d.toordinal()
-    start = date.fromisoformat(schedule.start)
+    clock = wall_time.fromisoformat(schedule.time)
+    today = after.astimezone(zone).date()
+    start = date.fromisoformat(schedule.start) if schedule.start else today
     first = next(d for d in (start + timedelta(days = n) for n in range(32)) if matches(d))
     anchor = unit(first)
-    today = max(after.astimezone(zone).date(), first)
+    today = max(today, first)
     for offset in range(31 * (schedule.every + 1)):
         day = today + timedelta(days = offset)
         if matches(day) and (unit(day) - anchor) % schedule.every == 0:
@@ -223,30 +219,7 @@ def _next_after(schedule: Schedule, zone: ZoneInfo, after: datetime) -> Optional
         return candidate if candidate > after else None
     if isinstance(schedule, HourlySchedule):
         return _next_hourly_window(schedule, zone, after)
-    hour, minute = (int(part) for part in schedule.time.split(":"))
-    clock = wall_time(hour, minute)
-    if schedule.every > 1:
-        return _next_every(schedule, clock, zone, after)
-    today = after.astimezone(zone).date()
-    if isinstance(schedule, MonthlySchedule):
-        year, month = today.year, today.month
-        for _ in range(2):
-            last_day = calendar.monthrange(year, month)[1]
-            candidate = _utc(date(year, month, min(schedule.day, last_day)), clock, zone)
-            if candidate > after:
-                return candidate
-            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
-        return None
-    days = set(schedule.days) if isinstance(schedule, WeeklySchedule) else None
-    # Eight days reach the same weekday a week on, whichever single day is set.
-    for offset in range(8):
-        day = today + timedelta(days = offset)
-        if days is not None and day.isoweekday() not in days:
-            continue
-        candidate = _utc(day, clock, zone)
-        if candidate > after:
-            return candidate
-    return None
+    return _next_calendar(schedule, zone, after)
 
 
 def next_run_after(

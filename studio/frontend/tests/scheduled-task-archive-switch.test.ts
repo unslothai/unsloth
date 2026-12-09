@@ -37,6 +37,9 @@ const { TaskDialog } = loadWithStubs<typeof TaskDialogModule>(
     "@/components/ui/calendar": { Calendar: none },
     "@/components/ui/input": { Input: none },
     "@/components/ui/popover": { Popover: box, PopoverContent: box, PopoverTrigger: box },
+    "@/hooks/use-scroll-fades": {
+      useScrollFades: () => ({ scrolled: false, moreBelow: false, attach: () => {}, onScroll: () => {}, className: "" }),
+    },
     "@/components/ui/select": {
       Select: box,
       SelectContent: box,

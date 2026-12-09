@@ -5,16 +5,7 @@ import { useTimeFormat } from "@/lib/time-format";
 import { Cancel01Icon, InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import {
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -28,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { useScrollFades } from "@/hooks/use-scroll-fades";
 import {
   Select,
   SelectContent,
@@ -229,6 +221,12 @@ function keyDay(key: string): Date {
   return new Date(year, month - 1, day);
 }
 
+/** The same day next month, or its last day when it is shorter. */
+function sameDayNextMonth(now: Date): Date {
+  const lastDay = new Date(now.getFullYear(), now.getMonth() + 2, 0).getDate();
+  return new Date(now.getFullYear(), now.getMonth() + 1, Math.min(now.getDate(), lastDay));
+}
+
 function DateField({
   id,
   label,
@@ -281,6 +279,40 @@ function DateField({
         />
       </PopoverContent>
     </Popover>
+  );
+}
+
+function WeekdayToggles({
+  selected,
+  onToggle,
+  disabled,
+}: { selected: readonly number[]; onToggle: (day: number) => void; disabled: boolean }) {
+  const t = useT();
+  const locale = useLocale();
+  return (
+    <div role="group" aria-label={t("scheduledTasks.form.days")} className="flex flex-wrap justify-end gap-1">
+      {ISO_WEEKDAYS.map((day) => {
+        const on = selected.includes(day);
+        return (
+          <button
+            key={day}
+            type="button"
+            aria-pressed={on}
+            title={weekdayName(day, locale, "long")}
+            disabled={disabled}
+            onClick={() => onToggle(day)}
+            className={cn(
+              "h-8 min-w-11 cursor-pointer rounded-full px-2.5 text-ui-13 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+              on
+                ? "bg-primary text-primary-foreground"
+                : "bg-muted text-muted-foreground hover:text-foreground dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:text-foreground/75",
+            )}
+          >
+            {weekdayName(day, locale, "short")}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -424,24 +456,7 @@ export function TaskDialog({
       : null;
   const efforts = effortChoices(connection, loadedReasoning);
   const effort = chosenEffort !== null && efforts.includes(chosenEffort) ? chosenEffort : null;
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState({ top: true, bottom: true });
-  const measureEdges = useCallback(() => {
-    const body = bodyRef.current;
-    if (!body) return;
-    const top = body.scrollTop <= 1;
-    const bottom = body.scrollTop + body.clientHeight >= body.scrollHeight - 1;
-    setEdges((now) => (now.top === top && now.bottom === bottom ? now : { top, bottom }));
-  }, []);
-  useLayoutEffect(() => {
-    const body = bodyRef.current;
-    if (!body) return;
-    measureEdges();
-    const observer = new ResizeObserver(measureEdges);
-    observer.observe(body);
-    for (const child of Array.from(body.children)) observer.observe(child);
-    return () => observer.disconnect();
-  });
+  const { scrolled, moreBelow, attach: attachBody, onScroll: onBodyScroll } = useScrollFades();
   const [advanced, setAdvanced] = useState(() =>
     task === null
       ? initialProjectId !== null
@@ -451,8 +466,8 @@ export function TaskDialog({
         task.webSearch === true ||
         Boolean(task.mcpServerIds?.length) ||
         task.timezone !== browserTimeZone() ||
-        ("until" in task.schedule && Boolean(task.schedule.until)) ||
-        (task.schedule.kind === "hourly" && Boolean(task.schedule.between ?? task.schedule.days)),
+        form.until !== "" ||
+        form.windowed,
   );
   useEffect(() => {
     if (!advanced) return;
@@ -465,10 +480,6 @@ export function TaskDialog({
   }, [advanced]);
   const [busy, setBusy] = useState(false);
   const [timezone, setTimezone] = useState(() => task?.timezone ?? browserTimeZone());
-  const [inAMonth] = useState(() => {
-    const lastDay = new Date(now.getFullYear(), now.getMonth() + 2, 0).getDate();
-    return new Date(now.getFullYear(), now.getMonth() + 1, Math.min(now.getDate(), lastDay));
-  });
   const valid = prompt.trim() !== "" && scheduleFormComplete(form);
   const named = title.trim() !== "";
   const finalTitle = named ? title.trim() : titleFromPrompt(prompt);
@@ -477,6 +488,8 @@ export function TaskDialog({
   const pickDays = form.repeat === "weekly" || unit === "weeks";
   const pickMonthDay = form.repeat === "monthly" || unit === "months";
   const hourWindow = form.repeat === "hourly" && form.windowed;
+  // Elapsed hourly runs ignore the zone.
+  const zoned = form.repeat !== "hourly" || form.windowed;
   const patchForm = (patch: Partial<ScheduleForm>) => setForm((current) => ({ ...current, ...patch }));
   const toggleDay = (field: "days" | "hourDays", day: number) =>
     setForm((current) => ({
@@ -498,7 +511,7 @@ export function TaskDialog({
         if (finalTitle !== task.title) patch.title = finalTitle;
         if (prompt.trim() !== task.prompt) patch.prompt = prompt.trim();
         if (!sameSchedule(schedule, task.schedule)) patch.schedule = schedule;
-        if (timezone !== task.timezone && (form.repeat !== "hourly" || form.windowed)) patch.timezone = timezone;
+        if (timezone !== task.timezone && zoned) patch.timezone = timezone;
         if (named !== task.named) patch.named = named;
         if (notify !== task.notify) patch.notify = notify;
         if (model !== task.model) patch.model = model;
@@ -564,7 +577,7 @@ export function TaskDialog({
         }}
       >
         <DialogHeader
-          className={cn("border-b px-7 pb-4 transition-colors", edges.top ? "border-transparent" : "border-border")}
+          className={cn("border-b px-7 pb-4 transition-colors", scrolled ? "border-border" : "border-transparent")}
         >
           <DialogTitle className="text-ui-21">
             {task ? t("scheduledTasks.form.editTitle") : t("scheduledTasks.form.createTitle")}
@@ -576,7 +589,9 @@ export function TaskDialog({
             </p>
           ) : null}
         </DialogHeader>
-        <div ref={bodyRef} onScroll={measureEdges} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-7 pt-1 *:shrink-0">
+        <div ref={attachBody} onScroll={onBodyScroll} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-7 pt-1">
+        {/* One child, so the scroll edges see every row that comes and goes. */}
+        <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
           <div className={cn(CARD, "rounded-full")}>
             <Input
@@ -788,29 +803,7 @@ export function TaskDialog({
           )}
           {pickDays && (
             <Row label={t("scheduledTasks.form.days")}>
-              <div role="group" aria-label={t("scheduledTasks.form.days")} className="flex flex-wrap justify-end gap-1">
-                {ISO_WEEKDAYS.map((day) => {
-                  const selected = form.days.includes(day);
-                  return (
-                    <button
-                      key={day}
-                      type="button"
-                      aria-pressed={selected}
-                      title={weekdayName(day, locale, "long")}
-                      disabled={busy}
-                      onClick={() => toggleDay("days", day)}
-                      className={cn(
-                        "h-8 min-w-11 cursor-pointer rounded-full px-2.5 text-ui-13 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
-                        selected
-                          ? "bg-primary text-primary-foreground"
-                          : "bg-muted text-muted-foreground hover:text-foreground dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:text-foreground/75",
-                      )}
-                    >
-                      {weekdayName(day, locale, "short")}
-                    </button>
-                  );
-                })}
-              </div>
+              <WeekdayToggles selected={form.days} onToggle={(day) => toggleDay("days", day)} disabled={busy} />
             </Row>
           )}
           {form.repeat === "custom" && (
@@ -898,32 +891,10 @@ export function TaskDialog({
               )}
               {hourWindow && (
                 <Row label={t("scheduledTasks.form.days")}>
-                  <div role="group" aria-label={t("scheduledTasks.form.days")} className="flex flex-wrap justify-end gap-1">
-                    {ISO_WEEKDAYS.map((day) => {
-                      const selected = form.hourDays.includes(day);
-                      return (
-                        <button
-                          key={day}
-                          type="button"
-                          aria-pressed={selected}
-                          title={weekdayName(day, locale, "long")}
-                          disabled={busy}
-                          onClick={() => toggleDay("hourDays", day)}
-                          className={cn(
-                            "h-8 min-w-11 cursor-pointer rounded-full px-2.5 text-ui-13 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
-                            selected
-                              ? "bg-primary text-primary-foreground"
-                              : "bg-muted text-muted-foreground hover:text-foreground dark:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:text-foreground/75",
-                          )}
-                        >
-                          {weekdayName(day, locale, "short")}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <WeekdayToggles selected={form.hourDays} onToggle={(day) => toggleDay("hourDays", day)} disabled={busy} />
                 </Row>
               )}
-              {(form.repeat !== "hourly" || hourWindow) && (
+              {zoned && (
                 <Row label={t("scheduledTasks.form.timeZone")}>
                   <ZonePicker
                     value={timezone}
@@ -949,7 +920,7 @@ export function TaskDialog({
                     )}
                     <Select
                       value={form.until === "" ? "never" : "on"}
-                      onValueChange={(value) => patchForm({ until: value === "never" ? "" : zoneDateKey(inAMonth, timezone) })}
+                      onValueChange={(value) => patchForm({ until: value === "never" ? "" : zoneDateKey(sameDayNextMonth(now), timezone) })}
                       disabled={busy}
                     >
                       <SelectTrigger id={`${ids}-ends`} className={BARE_SELECT}>
@@ -1064,8 +1035,9 @@ export function TaskDialog({
           )}
         </div>
         </div>
+        </div>
         <DialogFooter
-          className={cn("flex-wrap gap-2 border-t px-7 pt-4 transition-colors sm:justify-between", edges.bottom ? "border-transparent" : "border-border")}
+          className={cn("flex-wrap gap-2 border-t px-7 pt-4 transition-colors sm:justify-between", moreBelow ? "border-border" : "border-transparent")}
         >
           {task && onDelete ? (
             <Button

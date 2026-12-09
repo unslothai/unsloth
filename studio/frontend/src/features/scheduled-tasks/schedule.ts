@@ -28,6 +28,7 @@ export const INTERVAL_UNITS: readonly IntervalUnit[] = ["days", "weeks", "months
 export const MAX_EVERY = 99;
 
 const KIND_UNIT = { daily: "days", weekly: "weeks", monthly: "months" } as const;
+const UNIT_REPEAT = { days: "daily", weeks: "weekly", months: "monthly" } as const;
 const UNIT_NAME = { days: "day", weeks: "week", months: "month" } as const;
 const EVERY_KEY = { daily: "everyDays", weekly: "everyWeeks", monthly: "everyMonths" } as const;
 
@@ -83,17 +84,21 @@ function isWorkdays(days: readonly number[]): boolean {
   return days.length === WORKDAYS.length && WORKDAYS.every((day) => days.includes(day));
 }
 
+/** Midnight UTC on the calendar day `at` falls on in `timeZone`. */
+function zoneDayStart(at: number, timeZone?: string): number {
+  const parts = dateFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(at);
+  const part = (type: string) => Number(parts.find((entry) => entry.type === type)?.value);
+  return Date.UTC(part("year"), part("month") - 1, part("day"));
+}
+
 export function zoneDateKey(now: Date, timeZone?: string, days = 0): string {
-  let key: string;
+  let start: number;
   try {
-    key = dateFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+    start = zoneDayStart(now.getTime(), timeZone);
   } catch {
-    key = localDateKey(now);
+    start = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
   }
-  if (!days) return key;
-  const day = new Date(`${key}T00:00:00Z`);
-  day.setUTCDate(day.getUTCDate() + days);
-  return day.toISOString().slice(0, 10);
+  return new Date(start + days * 86_400_000).toISOString().slice(0, 10);
 }
 
 /** For a new task only: moves the date defaults the user has not touched onto the new zone's calendar. */
@@ -110,7 +115,8 @@ export function rezoneForm(form: ScheduleForm, now: Date, from: string, to: stri
 
 /** A new task: daily 09:00, other kinds pre-filled from today; a one-time task starts tomorrow. */
 export function defaultScheduleForm(now: Date, timeZone?: string): ScheduleForm {
-  const today = new Date(`${zoneDateKey(now, timeZone)}T00:00:00Z`);
+  const todayKey = zoneDateKey(now, timeZone);
+  const today = new Date(`${todayKey}T00:00:00Z`);
   return {
     repeat: "daily",
     hours: 1,
@@ -120,7 +126,7 @@ export function defaultScheduleForm(now: Date, timeZone?: string): ScheduleForm 
     dayOfMonth: today.getUTCDate(),
     every: 2,
     unit: "weeks",
-    start: zoneDateKey(now, timeZone),
+    start: todayKey,
     windowed: false,
     windowFrom: "09:00",
     windowTo: "17:00",
@@ -206,14 +212,7 @@ function scheduleBody(form: ScheduleForm): TaskSchedule {
       return { kind: "monthly", time: form.time, day: form.dayOfMonth };
     case "custom": {
       const interval = form.every === 1 ? {} : { every: form.every, start: form.start };
-      switch (form.unit) {
-        case "days":
-          return { kind: "daily", time: form.time, ...interval };
-        case "weeks":
-          return { kind: "weekly", time: form.time, days: sortedDays(form.days), ...interval };
-        case "months":
-          return { kind: "monthly", time: form.time, day: form.dayOfMonth, ...interval };
-      }
+      return { ...scheduleBody({ ...form, repeat: UNIT_REPEAT[form.unit] }), ...interval };
     }
   }
 }
@@ -249,58 +248,41 @@ export function scheduleFormComplete(form: ScheduleForm): boolean {
         form.every >= 1 &&
         form.every <= MAX_EVERY &&
         (form.every === 1 || isLocalDay(form.start)) &&
-        (form.unit !== "weeks" || form.days.length > 0) &&
-        (form.unit !== "months" ||
-          (Number.isInteger(form.dayOfMonth) && form.dayOfMonth >= 1 && form.dayOfMonth <= 31))
+        scheduleFormComplete({ ...form, repeat: UNIT_REPEAT[form.unit] })
       );
     default:
       return true;
   }
 }
 
-const formatters = new Map<
-  string,
-  Intl.DateTimeFormat | Intl.ListFormat | Intl.RelativeTimeFormat | Intl.NumberFormat
->();
+const formatters = new Map<string, unknown>();
 
-function dateFormat(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  const key = `date|${locale}|${JSON.stringify(options)}`;
-  let format = formatters.get(key) as Intl.DateTimeFormat | undefined;
-  if (!format) {
-    format = new Intl.DateTimeFormat(locale, options);
+function cached<T>(key: string, make: () => T): T {
+  let format = formatters.get(key) as T | undefined;
+  if (format === undefined) {
+    format = make();
     formatters.set(key, format);
   }
   return format;
+}
+
+function dateFormat(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  return cached(`date|${locale}|${JSON.stringify(options)}`, () => new Intl.DateTimeFormat(locale, options));
 }
 
 function listFormat(locale: string, options: Intl.ListFormatOptions): Intl.ListFormat {
-  const key = `list|${locale}|${JSON.stringify(options)}`;
-  let format = formatters.get(key) as Intl.ListFormat | undefined;
-  if (!format) {
-    format = new Intl.ListFormat(locale, options);
-    formatters.set(key, format);
-  }
-  return format;
+  return cached(`list|${locale}|${JSON.stringify(options)}`, () => new Intl.ListFormat(locale, options));
 }
 
 function relativeFormat(locale: string): Intl.RelativeTimeFormat {
-  const key = `relative|${locale}`;
-  let format = formatters.get(key) as Intl.RelativeTimeFormat | undefined;
-  if (!format) {
-    format = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
-    formatters.set(key, format);
-  }
-  return format;
+  return cached(`relative|${locale}`, () => new Intl.RelativeTimeFormat(locale, { numeric: "auto" }));
 }
 
 function unitFormat(locale: string, unit: IntervalUnit): Intl.NumberFormat {
-  const key = `unit|${locale}|${unit}`;
-  let format = formatters.get(key) as Intl.NumberFormat | undefined;
-  if (!format) {
-    format = new Intl.NumberFormat(locale, { style: "unit", unit: UNIT_NAME[unit], unitDisplay: "long" });
-    formatters.set(key, format);
-  }
-  return format;
+  return cached(
+    `unit|${locale}|${unit}`,
+    () => new Intl.NumberFormat(locale, { style: "unit", unit: UNIT_NAME[unit], unitDisplay: "long" }),
+  );
 }
 
 export function formatInterval(every: number, unit: IntervalUnit, locale: string): string {
@@ -326,12 +308,19 @@ export function formatClock(time: string, locale: string): string {
 }
 
 export function clockFace(locale: string): { twelve: boolean; periodFirst: boolean; periods: [string, string] } {
-  const format = dateFormat(locale, withTimeFormat({ hour: "numeric", minute: "2-digit", timeZone: "UTC" }, locale));
-  const parts = (hour: number) => format.formatToParts(Date.UTC(2000, 0, 1, hour));
-  const morning = parts(9);
-  const at = (type: string) => morning.findIndex((part) => part.type === type);
-  const word = (list: Intl.DateTimeFormatPart[]) => list.find((part) => part.type === "dayPeriod")?.value ?? "";
-  return { twelve: at("dayPeriod") >= 0, periodFirst: at("dayPeriod") >= 0 && at("dayPeriod") < at("hour"), periods: [word(parts(11)), word(parts(13))] };
+  const options = withTimeFormat({ hour: "numeric", minute: "2-digit", timeZone: "UTC" }, locale);
+  return cached(`face|${locale}|${JSON.stringify(options)}`, () => {
+    const format = dateFormat(locale, options);
+    const parts = (hour: number) => format.formatToParts(Date.UTC(2000, 0, 1, hour));
+    const morning = parts(9);
+    const at = (type: string) => morning.findIndex((part) => part.type === type);
+    const word = (list: Intl.DateTimeFormatPart[]) => list.find((part) => part.type === "dayPeriod")?.value ?? "";
+    return {
+      twelve: at("dayPeriod") >= 0,
+      periodFirst: at("dayPeriod") >= 0 && at("dayPeriod") < at("hour"),
+      periods: [word(parts(11)), word(parts(13))] as [string, string],
+    };
+  });
 }
 
 export function formatDay(day: string, locale: string): string {
@@ -374,34 +363,9 @@ export function formatWeekdays(days: readonly number[], locale: string): string 
   );
 }
 
-/** One string per meaning: days sorted, an absent interval and a plain one alike. */
+/** Through the form and back: days sorted, a plain interval dropped, one spelling per hourly window. */
 function canonical(schedule: TaskSchedule): string {
-  switch (schedule.kind) {
-    case "once":
-      return JSON.stringify({ kind: schedule.kind, at: schedule.at });
-    case "hourly": {
-      // Days-only is a whole-day window, and all seven days is no restriction.
-      const windowed = Boolean(schedule.between ?? schedule.days);
-      const days = sortedDays(schedule.days ?? ISO_WEEKDAYS);
-      return JSON.stringify({
-        kind: schedule.kind,
-        hours: schedule.hours,
-        between: windowed ? (schedule.between ?? ["00:00", "23:59"]) : undefined,
-        days: windowed && days.length < ISO_WEEKDAYS.length ? days : undefined,
-        until: schedule.until,
-      });
-    }
-    default:
-      return JSON.stringify({
-        kind: schedule.kind,
-        time: schedule.time,
-        days: schedule.kind === "weekly" ? sortedDays(schedule.days) : undefined,
-        day: schedule.kind === "monthly" ? schedule.day : undefined,
-        every: (schedule.every ?? 1) === 1 ? undefined : schedule.every,
-        start: schedule.start,
-        until: schedule.until,
-      });
-  }
+  return JSON.stringify(scheduleFromForm(formFromSchedule(schedule, new Date(0))));
 }
 
 export function sameSchedule(a: TaskSchedule, b: TaskSchedule): boolean {
@@ -512,14 +476,8 @@ export function formatRunDay(
   locale: string,
   timeZone?: string,
 ): string {
-  const dayStart = (at: number) => {
-    const parts = dateFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" })
-      .formatToParts(at);
-    const part = (type: string) => Number(parts.find((entry) => entry.type === type)?.value);
-    return Date.UTC(part("year"), part("month") - 1, part("day"));
-  };
   // Rounded: a DST change makes one day 23 or 25 hours long.
-  const days = Math.round((dayStart(epochMs) - dayStart(now)) / 86_400_000);
+  const days = Math.round((zoneDayStart(epochMs, timeZone) - zoneDayStart(now, timeZone)) / 86_400_000);
   if (days === 0 || days === 1) {
     const word = relativeFormat(locale).format(days, "day");
     return word.charAt(0).toLocaleUpperCase(locale) + word.slice(1);

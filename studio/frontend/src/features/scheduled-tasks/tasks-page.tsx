@@ -57,7 +57,7 @@ import {
   formatRunDay,
   relativeTimeParts,
   scheduleExtras,
-summarizeRepeats,
+  summarizeRepeats,
   summarizeSchedule,
 } from "./schedule";
 import { SCHEDULED_TASKS_WRITTEN_KEY, useScheduledTasksStore } from "./store";
