@@ -5829,7 +5829,6 @@ class FastLlamaModel:
             layers_to_transform = layers_pattern = None
 
         validate_init_target_parameters(init_lora_weights, target_parameters)
-        # PEFT's ParamWrapper (expert target_parameters) refuses lora_dropout != 0.
         from ._moe_lora_dropout import lora_config_dropout
 
         lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
