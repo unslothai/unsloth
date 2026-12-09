@@ -54,6 +54,8 @@ TOOL_EOF
 
 cat > "$_BIN/uv" <<'UV_EOF'
 #!/bin/sh
+# The writable-Python-dir fallback asks this after a failure; no answer means no retry.
+[ "$1 $2" = "python dir" ] && exit 0
 printf '%s\n' "$*" >> "$CASE_DIR/uv.log"
 
 printf 'argc=%s\n' "$#" >> "$CASE_DIR/uv-argv.log"
