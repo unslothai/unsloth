@@ -318,7 +318,6 @@ export async function archiveAllChatItems(
 
 export type ChatSleepTarget = { until: number } | { event: "run" };
 
-/** Hides the chats until the time or event. A run keeps going: sleeping is not stopping. */
 export async function sleepChatItems(
   items: SidebarItem[],
   target: ChatSleepTarget,

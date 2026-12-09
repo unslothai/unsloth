@@ -1840,7 +1840,6 @@ export function AppSidebar() {
             lookupOnly: true,
           }
         : null,
-      // Drawn by its own group, so never part of a list's rows.
       sleeping: sleepSupported
         ? {
             query: sidebarRowQuery({ sleeping: true }),
@@ -3444,7 +3443,6 @@ export function AppSidebar() {
         }
       }
       markThreadsUnread(unread, rows);
-      // a failed wake is tried again
       void wakeChatItems(items, { arrivedAt: Date.now() }).catch(() =>
         setTimeout(() => {
           for (const item of items) held.delete(item.id);
@@ -3921,8 +3919,6 @@ export function AppSidebar() {
     }
   }
 
-  /** Sleep and its moments, for one row or the selection. Named moments, with the time each
-   *  resolves to beside it. */
   function renderSleepSubmenu(P: RowMenuParts, items: SidebarItem[]) {
     if (!sleepSupported || items.length === 0) return null;
     const now = Date.now();
@@ -6868,8 +6864,6 @@ export function AppSidebar() {
           </Collapsible>
         )}
 
-        {/* Sleeping chats stay one click away, under the lists they left. Closed by default:
-            the point of sleeping a chat is not to see it. */}
         {!isStudioRoute && !showTrainingRecents && sleepingRows.length > 0 && (
           <Collapsible open={sleepingOpen} onOpenChange={setSleepingOpen} asChild>
             <SidebarGroup className="group/sb-section group-data-[collapsible=icon]:hidden px-0 py-0">

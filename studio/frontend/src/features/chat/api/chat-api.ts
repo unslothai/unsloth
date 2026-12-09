@@ -929,7 +929,6 @@ export function advertisedThreadPatchGuards(): boolean | null {
   return advertisedPatchGuards;
 }
 
-// Whether this server can put chats to sleep; it says so on each sidebar page.
 let chatSleepSupport = false;
 const chatSleepSupportListeners = new Set<() => void>();
 
@@ -990,7 +989,6 @@ export interface SidebarRowRecord {
   /** Compare rows: each pane's own title, by `threadIds` position. */
   threadTitles?: string[] | null;
   projectId?: string | null;
-  /** A sleeping row has one of these two. */
   sleepUntil?: number | null;
   sleepEvent?: string | null;
   /** An awake row whose sleep ended and no client has cleared yet. */

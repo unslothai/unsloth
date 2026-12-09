@@ -61,7 +61,6 @@ function SleepUntilForm({
   const timeId = useId();
   // "Now" as of opening: the days and times on offer do not shift while the dialog is read.
   const [now] = useState(() => new Date());
-  // Tomorrow morning, the commonest pick.
   const [day, setDay] = useState(
     () => new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1),
   );
@@ -92,7 +91,6 @@ function SleepUntilForm({
   return (
     <form onSubmit={submit} className="grid gap-4">
       <DialogHeader>
-        {/* The title is the answer: the moment the day and time below resolve to. */}
         <DialogTitle aria-live="polite">
           {until === null
             ? t("shell.sleep.dialogTitle")
@@ -116,7 +114,6 @@ function SleepUntilForm({
         startMonth={now}
         disabled={{ before: now }}
         showOutsideDays={false}
-        // Fixed-size day circles spread across the width, rather than circles that grow with it.
         className="w-full bg-transparent p-0 [--cell-size:--spacing(10)] [&_td]:w-(--cell-size) [&_th]:w-(--cell-size) [&_td]:flex-none [&_th]:flex-none [&_tr]:justify-between"
       />
       <div className="flex items-center justify-between gap-3 border-t border-border/70 pt-4">

@@ -77,7 +77,6 @@ function subscribeDayPickerLocales(listener: () => void) {
   };
 }
 
-/** The app locale's DayPicker locale and digits; English until its chunk arrives. */
 function useDayPickerLocale(): { locale?: DayPickerLocale; numerals: Numerals } {
   const locale = useLocale();
   const dayPickerLocale = React.useSyncExternalStore(subscribeDayPickerLocales, () =>

@@ -488,7 +488,6 @@ class ChatSidebarRow(BaseModel):
     isScheduled: Optional[bool] = None
     threadTitles: Optional[list[str]] = None
     projectId: Optional[str] = None
-    # A sleeping row has one of these two.
     sleepUntil: Optional[int] = None
     sleepEvent: Optional[str] = None
     # An awake row whose sleep ended and no client has cleared yet.
