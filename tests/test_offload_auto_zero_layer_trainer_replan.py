@@ -42,9 +42,10 @@ def test_a_zero_layer_auto_load_arms_the_trainer_replan():
         "_embedding_needed is not None",
         "not is_distributed()",
         "not _ddp_auto_swap",
+        "getattr(model, '_unsloth_block_swap', None) is None",
+        "use_gradient_checkpointing",
     ):
         assert part in test, part
-    assert "_unsloth_block_swap" in test
     finish = [
         n.lineno
         for n in ast.walk(fn)

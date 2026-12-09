@@ -6510,6 +6510,7 @@ class FastBaseModel:
             and not _ddp_auto_swap
             and not is_distributed()
             and getattr(model, "_unsloth_block_swap", None) is None
+            and use_gradient_checkpointing
         ):
             # "auto" planned no layer; the trainer still re-plans for its real batch.
             model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
