@@ -248,7 +248,15 @@ def _load_state_dict_pre_hook(
         if isinstance(value, _NF4EmbeddingWeight):
             state_dict[key] = value._materialize()
         # Loaded rows are not the checkpoint's: keep them exact (and shape-checked) as a dense table.
-        _restore_plain(module)
+        value = state_dict[key]
+        if (
+            local_metadata.get("assign_to_params_buffers", False)
+            and isinstance(value, torch.Tensor)
+            and value.shape == module.weight.shape
+        ):
+            _restore_plain(module, value)  # assign replaces it anyway: skip decoding the old table
+        else:
+            _restore_plain(module)
 
 
 def _nf4_deepcopy(self, memo):

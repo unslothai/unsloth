@@ -469,3 +469,19 @@ def test_replacing_the_table_does_not_decode_it(monkeypatch):
         monkeypatch.undo()
         assert not nf4.is_nf4_embedding(emb) and not hasattr(emb, "nf4_packed")
         assert emb.weight.data_ptr() == new.data_ptr()
+
+
+def test_assign_load_does_not_decode_old_table(monkeypatch):
+    model = Toy()
+    _convert(model, monkeypatch)
+    emb = model.per_layer
+    new = torch.randn(4096, 512, dtype = torch.bfloat16)
+    monkeypatch.setattr(type(emb), "dequantize_weight", lambda self, device = None: 1 / 0)
+    emb.load_state_dict({"weight": new}, assign = True)
+    monkeypatch.undo()
+    assert not nf4.is_nf4_embedding(emb) and torch.equal(emb.weight, new)
+    assert not emb.weight.requires_grad
+    with pytest.raises(RuntimeError):
+        model2 = Toy()
+        _convert(model2, monkeypatch)
+        model2.per_layer.load_state_dict({"weight": torch.randn(10, 512)}, assign = True)
