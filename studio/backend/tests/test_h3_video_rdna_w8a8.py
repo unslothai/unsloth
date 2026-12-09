@@ -3,7 +3,8 @@
 
 """MiniMax-H3 (video) int8 on ROCm RDNA (``video_minimax_h3_rdna``): the hosted INT8-ConvRot denoiser read with plain
 safetensors as native W8A8 Linears, the explicit-int8 preflight on a measured RDNA card (was an HTTP 409), the kill
-switches, and NVIDIA / Auto / other families untouched. CPU only: the card, the ROCm build and the RDNA kernel probe are
+switches, Auto's int8 pick on a measured RDNA card (opt-out UNSLOTH_H3_VIDEO_RDNA_AUTO=0), and NVIDIA / other
+families untouched. CPU only: the card, the ROCm build and the RDNA kernel probe are
 faked, the denoiser is the tiny random H3 video one and the hosted file is written here in the hosted layout (curve
 AdaLN, ConvRot codes, bf16 [out, 1] row scales, no zero points, float32 embedders / heads)."""
 
@@ -221,7 +222,7 @@ def test_the_h3_loader_reads_the_hosted_file_natively_only_under_the_reason():
         and any(isinstance(t, ast.Name) and t.id == "rdna_reason" for t in n.targets)
     )
     text = ast.unparse(reason.value)
-    # explicit picks only (Auto unchanged), and the load-time ask runs the kernel probe
+    # an explicit pick, or Auto's RDNA pick (below), and the load-time ask runs the kernel probe
     assert "auto_fallback_scheme is None" in text
     assert "_h3_video_rdna_int8_reason(fam, umem_target, scheme, probe=True)" in text
     branch = next(
@@ -541,3 +542,67 @@ def test_a_real_torchao_plan_is_unchanged(monkeypatch):
     _fake_nvidia(monkeypatch)
     ok, calls = _verified(monkeypatch, restricted = True)
     assert ok is True and calls == [None]
+
+
+# -- Auto (an unset precision) on a measured RDNA card takes the route; everywhere else Auto's rules are unchanged --
+
+
+def _auto(monkeypatch, *, torchao_ok):
+    from core.inference.video_families import detect_video_family
+
+    fam = detect_video_family(BASE)
+    monkeypatch.setattr(prequant, "restricted_prequant_load_supported", lambda *a, **k: torchao_ok)
+    monkeypatch.setattr(prequant, "torchao_group_offload_supported", lambda: torchao_ok)
+    monkeypatch.setattr(V, "video_family_prequant_available", lambda *a, **k: True)
+    return V._h3_auto_denoiser_scheme(
+        fam,
+        target = _target(),
+        dtype = torch.bfloat16,
+        device = "cuda",
+        te_scheme = "int8",
+        task = "fl2va",
+        base_repo = BASE,
+        free_reader = lambda device: 200 * 1024**3,
+    )
+
+
+def test_auto_takes_int8_on_a_measured_rdna_card_without_torchao(monkeypatch):
+    _fake_rocm(monkeypatch, calls = (probes := []))
+    assert _auto(monkeypatch, torchao_ok = False) == "int8"
+    assert probes == []  # planning never runs the allocating probe
+    assert R.rdna_h3_video_auto_reason(H3, _target()) == R.RDNA_H3_VIDEO_AUTO_REASON
+
+
+@pytest.mark.parametrize(
+    "env", [R.H3_VIDEO_RDNA_AUTO_ENV, R.H3_VIDEO_RDNA_ENV, rdna.RDNA_TRITON_ENV]
+)
+def test_the_auto_opt_out_and_kill_switches_keep_autos_old_answer(monkeypatch, env):
+    _fake_rocm(monkeypatch)
+    monkeypatch.setenv(env, "0")
+    # the old rules: no torchao reader, no hosted int8 for Auto
+    assert _auto(monkeypatch, torchao_ok = False) is None
+    assert R.rdna_h3_video_auto_reason(H3, _target()) is None
+
+
+def test_auto_on_an_unmeasured_rocm_card_keeps_the_old_answer(monkeypatch):
+    _fake_rocm(monkeypatch, arch = "gfx1100")
+    assert _auto(monkeypatch, torchao_ok = False) is None
+
+
+def test_auto_on_nvidia_is_unchanged(monkeypatch):
+    _fake_nvidia(monkeypatch)
+    assert _auto(monkeypatch, torchao_ok = True) == "int8"
+    assert _auto(monkeypatch, torchao_ok = False) is None
+    assert R.rdna_h3_video_auto_reason(H3, _target()) is None
+
+
+def test_the_h3_loader_reads_natively_for_autos_rdna_pick():
+    load = _h3_load_tree()
+    reason = next(
+        n
+        for n in ast.walk(load)
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "rdna_reason" for t in n.targets)
+    )
+    text = ast.unparse(reason.value)
+    assert "_h3_video_rdna_auto_reason(fam, umem_target, dtype) is not None" in text

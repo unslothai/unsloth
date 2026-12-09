@@ -1343,6 +1343,22 @@ def _h3_video_rdna_int8_reason(
         return None
 
 
+def _h3_video_rdna_auto_reason(
+    fam: Any,
+    target: Any,
+    dtype: Any = None,
+) -> Optional[str]:
+    """Auto's int8 pick on a ROCm RDNA card the H3 video RDNA route takes (``video_minimax_h3_rdna``), else None.
+    Never runs the kernel probe (the load does). Never raises."""
+    if getattr(fam, "name", None) != "minimax-h3":
+        return None
+    try:
+        from .video_minimax_h3_rdna import rdna_h3_video_auto_reason
+        return rdna_h3_video_auto_reason(fam, target, dtype = dtype)
+    except Exception:  # noqa: BLE001 -- unanswerable keeps Auto's other rules
+        return None
+
+
 def h3_fp16_host_shortfall(
     fam: Any,
     target: Any,
@@ -4452,6 +4468,10 @@ def _h3_auto_denoiser_scheme(
     ):
         # Per (scheme, partition): the other partition's checkpoint would generate the wrong thing.
         return None
+    if _h3_video_rdna_auto_reason(fam, target, dtype) is not None:
+        # ROCm RDNA: the hosted file is read as native W8A8 Linears (no torchao, resident or streamed by Studio's own
+        # placement), so neither torchao rule below applies.
+        return H3_AUTO_FALLBACK_SCHEME
     from .diffusion_prequant import (
         restricted_prequant_load_supported,
         torchao_group_offload_supported,
@@ -15043,10 +15063,15 @@ class VideoBackend:
             from .video_minimax_h3_adaln import h3_prepare_prequant_model
 
             source = resolve_prequant_source(fam, scheme, base_repo = base, task = workflow)
-            # Explicit int8 on a ROCm RDNA card: the hosted file read as native W8A8, never the torchao build.
+            # int8 on a ROCm RDNA card (explicit, or Auto's pick there): the hosted file read as native W8A8, never the
+            # torchao build.
             rdna_reason = (
                 _h3_video_rdna_int8_reason(fam, umem_target, scheme, probe = True)
-                if auto_fallback_scheme is None and source is not None
+                if source is not None
+                and (
+                    auto_fallback_scheme is None
+                    or _h3_video_rdna_auto_reason(fam, umem_target, dtype) is not None
+                )
                 else None
             )
             if source is None:
@@ -15079,7 +15104,13 @@ class VideoBackend:
                     # Seeded before load_components, which skips set attributes (avoids the 66.3 GB fetch).
                     pipe.update_components(**{denoiser_component: transformer})
                     transformer_quant_engaged = scheme
-                    transformer_quant_reason = f"hosted pre-quantized {scheme} denoiser checkpoint ({source.location}); {rdna_reason}"
+                    transformer_quant_reason = (
+                        f"hosted pre-quantized {scheme} denoiser checkpoint ({source.location}); {rdna_reason}"
+                        if auto_fallback_scheme is None
+                        else f"{_h3_video_rdna_auto_reason(fam, umem_target, dtype)}: hosted pre-quantized "
+                        f"{scheme} denoiser checkpoint ({source.location}); transformer_quant='none' keeps the "
+                        "released weights"
+                    )
                     logger.info(
                         "video.transformer_quant: %s denoiser seeded for %s as native W8A8 (RDNA)",
                         scheme,

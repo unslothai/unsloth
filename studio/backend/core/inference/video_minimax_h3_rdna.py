@@ -11,7 +11,8 @@ ConvRot basis, so it is read here with plain ``safetensors``: every quantised Li
 and the context embedder, as the torchao build quantises them) becomes a ``NativeWeightOnlyLinear`` over the stored
 codes, nothing quantised at load; the curve-form AdaLN is installed by ``h3_prepare_prequant_model``.
 
-Explicit ``transformer_quant="int8"`` only (Auto is unchanged), gfx1151 only (``ROCM_IMAGE_HOSTED_INT8_ARCHS``), bf16
+Explicit ``transformer_quant="int8"``, and Auto (an unset precision) on the same cards (``UNSLOTH_H3_VIDEO_RDNA_AUTO=0``
+opts Auto out); gfx1151 only (``ROCM_IMAGE_HOSTED_INT8_ARCHS``), bf16
 only. Kill switches: ``UNSLOTH_H3_VIDEO_RDNA_W8A8=0`` (this route) and the shared ones (``UNSLOTH_NATIVE_INT8_ACT=0``,
 ``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``, ``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``, ``UNSLOTH_DIFFUSION_INT8_CONVROT=0``).
 Torch-free at import."""
@@ -25,11 +26,44 @@ from typing import Any, Optional
 H3_VIDEO_RDNA_ENV = "UNSLOTH_H3_VIDEO_RDNA_W8A8"
 H3_VIDEO_FAMILY = "minimax-h3"
 RDNA_H3_VIDEO_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot denoiser (measured on gfx1151)"
+H3_VIDEO_RDNA_AUTO_ENV = "UNSLOTH_H3_VIDEO_RDNA_AUTO"
+RDNA_H3_VIDEO_AUTO_REASON = (
+    "auto: int8 W8A8 on the RDNA Triton kernels (2.0-2.3x faster than GGUF Q8_0 on gfx1151)"
+)
+# Auto takes the route by default: on gfx1151 at 864x480x124, 20 steps, a clip takes 856 s (Linux) / 884 s (Windows)
+# on this route vs 1961 / 1747 s on GGUF Q8_0. UNSLOTH_H3_VIDEO_RDNA_AUTO=0 opts out.
+RDNA_H3_VIDEO_AUTO_MEASURED = True
 _OFF = ("0", "off", "false", "no")
+_ON = ("1", "on", "true", "yes")
 
 
 def rdna_h3_video_enabled() -> bool:
     return (os.environ.get(H3_VIDEO_RDNA_ENV) or "").strip().lower() not in _OFF
+
+
+def rdna_h3_video_auto_enabled() -> bool:
+    raw = (os.environ.get(H3_VIDEO_RDNA_AUTO_ENV) or "").strip().lower()
+    if raw in _OFF:
+        return False
+    if raw in _ON:
+        return True
+    return RDNA_H3_VIDEO_AUTO_MEASURED
+
+
+def rdna_h3_video_auto_reason(
+    fam: Any,
+    target: Any,
+    *,
+    dtype: Any = None,
+    probe: bool = False,
+) -> Optional[str]:
+    """Auto's int8 pick for an unset MiniMax-H3 denoiser precision on a ROCm RDNA card the route applies to, else None
+    (Auto's other rules stand). ``probe=False``: planning, before eviction (the load probes). Never raises."""
+    if not rdna_h3_video_auto_enabled():
+        return None
+    if rdna_h3_video_w8a8_reason(fam, target, "int8", dtype = dtype, probe = probe) is None:
+        return None
+    return RDNA_H3_VIDEO_AUTO_REASON
 
 
 def _target_device(target: Any) -> Optional[str]:
