@@ -2047,9 +2047,7 @@ def _rocm_flash_probe_bytes(
 
 
 def _rocm_flash_attention_share(geometry: tuple, tokens: int, kv_tokens: int) -> float:
-    """Upper bound on the attention's share of the FLOPs of ``_time_rocm_flash_block``'s block for any call in this
-    (query, key) bucket pair: evaluated at the bucket's upper edge (a bucket holds lengths below twice its size), where
-    the share is largest. Projections, out projection and the 4x FFN at 2 FLOPs per multiply-add, plus QK^T and PV."""
+    """Upper bound on attention's share of the block's FLOPs over a bucket pair, at the top length (2 * tokens - 1)."""
     try:
         hidden, heads, head_dim = (int(v) for v in tuple(geometry)[:3])
         width = int(geometry[3]) if len(geometry) > 3 else hidden
@@ -2108,10 +2106,7 @@ def _rocm_flash_geometry_admitted(
     if share < ROCM_FLASH_MIN_GAIN and _native_sdpa_fused_serves(
         device, dtype, int(geometry[1]), int(geometry[2]), tokens, kv, batch
     ):
-        # Flash can shorten only the attention part of the block. When that part is under the gain flash must
-        # show, the timing can pass it only on noise (FLUX.3 Klein's text blocks on gfx1151: flash and native
-        # SDPA within 1%, and the verdict flipped between fresh processes, moving pixels). Not stored on disk:
-        # an older stored timing for this bucket is ignored, so every process routes it the same way.
+        # Under the gain a timed win is noise (verdicts flipped across processes): route untimed, ignore stored timings.
         rec = {"admitted": False, "untimed": True, "attention_share": share, "tokens": tokens}
         if kv != tokens:
             rec["kv_tokens"] = kv
