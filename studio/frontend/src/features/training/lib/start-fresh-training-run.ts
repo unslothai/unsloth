@@ -437,13 +437,19 @@ async function prepareSelectedDataset(
   if (objective !== "sft" && attempt.config.trainingMethod !== "cpt") {
     // Rewards read their compare_to column; without it every row scores "missing".
     const selected = new Set(attempt.config.grpoRewards.map((r) => r.name));
-    const compareTo =
-      objective === "grpo"
-        ? (await listRewards().catch(() => []))
-            .filter((r) => selected.has(r.name) && !r.shadowed)
-            .map((r) => r.rule?.compare_to)
-            .filter((c): c is string => typeof c === "string")
-        : [];
+    let compareTo: string[] = [];
+    if (objective === "grpo") {
+      try {
+        compareTo = (await listRewards())
+          .filter((r) => selected.has(r.name) && !r.shadowed)
+          .map((r) => r.rule?.compare_to)
+          .filter((c): c is string => typeof c === "string");
+      } catch (err) {
+        // Without the rules the compare_to check can't run, so don't start.
+        const error = err instanceof Error ? err.message : String(err);
+        return attempt.cancel(translate("rl.rewards.loadError", { error }));
+      }
+    }
     const missing = rlStartMissing(
       objective,
       check.columns,

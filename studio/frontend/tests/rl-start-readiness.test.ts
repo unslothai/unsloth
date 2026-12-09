@@ -6,6 +6,7 @@ import test from "node:test";
 
 import {
   installLocalStorageFake,
+  readSrc,
   registerStoreStubResolver,
 } from "./helpers/kit.ts";
 
@@ -61,4 +62,26 @@ test("GRPO without the answer a reward compares to, and DPO without rejected, ke
     deriveTrainingReadiness(readyConfig("sft"), "cuda", true, ["answer"]).isReady,
     true,
   );
+});
+
+test("RL on S3 data keeps Start off, as the backend refuses it", () => {
+  const s3 = {
+    ...readyConfig("grpo"),
+    datasetSource: "s3" as const,
+    s3Config: { bucket: "b", region: "us-east-1", useIamRole: true },
+  };
+  const readiness = deriveTrainingReadiness(s3, "cuda", true, null);
+  assert.equal(readiness.isReady, false);
+  assert.equal(readiness.configValidation.errorKey, "rl.dataset.s3Unsupported");
+  assert.notEqual(
+    deriveTrainingReadiness({ ...s3, trainingObjective: "sft" }, "cuda", true, null)
+      .configValidation.errorKey,
+    "rl.dataset.s3Unsupported",
+  );
+});
+
+test("the GRPO preflight stops when the reward library can't be read", () => {
+  const src = readSrc("features/training/lib/start-fresh-training-run.ts");
+  assert.doesNotMatch(src, /listRewards\(\)\.catch\(/);
+  assert.match(src, /attempt\.cancel\(translate\("rl\.rewards\.loadError"/);
 });
