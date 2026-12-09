@@ -505,9 +505,7 @@ def test_wrapper_delegating_getattr_gets_its_own_hooks(restore_globals):
     torch.testing.assert_close(got.aux_loss, base(rows, _E, _K, None))
 
 
-def test_whole_model_fullgraph_compile_traces(restore_globals):
-    """Without a host lengths copy the record reads a tensor sum: skipped while compiling, no graph break."""
-    batch = _packed(_TAIL)
+def _skip_unless_fullgraph_compiles(batch):
     torch._dynamo.reset()
     try:
         torch.compile(_model(), fullgraph = True, backend = "eager")(**batch, output_router_logits = True)
@@ -515,6 +513,12 @@ def test_whole_model_fullgraph_compile_traces(restore_globals):
         pytest.skip(
             f"fullgraph fails without the install on this transformers: {type(exc).__name__}"
         )
+
+
+def test_whole_model_fullgraph_compile_traces(restore_globals):
+    """Without a host lengths copy the record reads a tensor sum: skipped while compiling, no graph break."""
+    batch = _packed(_TAIL)
+    _skip_unless_fullgraph_compiles(batch)
     model = _model()
     assert _install(model)
     torch._dynamo.reset()
@@ -717,6 +721,7 @@ def test_install_on_compiled_wrapper_then_eager_model(restore_globals):
 
 
 def test_compiled_model_does_not_specialize_on_real_token_count(restore_globals):
+    _skip_unless_fullgraph_compiles(_packed(_TAIL))
     model = _model()
     compiled = torch.compile(model, backend = "eager", fullgraph = True)
     assert _install(compiled)
