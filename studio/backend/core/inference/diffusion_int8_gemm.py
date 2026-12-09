@@ -803,6 +803,10 @@ def _cut_forget_card(index: Any) -> None:
         _CUT_HUGE_SEEN,
         _CUT_HUGE_PACE,
         _CUT_HUGE_VETO,
+        _CUT_PLACE,
+        _CUT_VETOED,
+        _CUT_LOAD_OWNER,
+        _CUT_STEP_SESSION,
     ):
         d.pop(index, None)
 
@@ -1698,6 +1702,8 @@ def _launch_or_ref(index: int, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> A
 
 # index -> shape keys whose CUTLASS race waits for the first image to end (diffusion_int8_cutlass_defer)
 _CUT_DEFER_KEYS: dict = {}
+# index -> the race cache key a shipped pre-raced table was offered to this process (``diffusion_int8_cutlass_preraced``)
+_CUT_PRERACED: dict = {}
 
 
 def _cut_misses(index: int, recs: list) -> tuple:
@@ -1802,12 +1808,14 @@ def _plan_or_defer(
     and ``UNSLOTH_DIFFUSION_INT8_CUTLASS_DEFER=0`` race at load, as before."""
     from . import diffusion_int8_cutlass as cut
     from . import diffusion_int8_cutlass_defer as defer
+    from .diffusion_int8_cutlass_preraced import seed as _preraced_seed
 
     ready: list = []
     missed: list = []
     try:
         import torch
-        if (
+
+        image_load = bool(
             recs
             and triton_gemm
             and not f16_card
@@ -1817,11 +1825,17 @@ def _plan_or_defer(
             and cutlass_wanted(torch.cuda.get_device_capability(index))
             and not _thread_compiling()
             and not torch.cuda.is_current_stream_capturing()
-        ):
+        )
+        if recs:
+            # a fresh card starts from the verdicts shipped for its model and build (none: it races, as before);
+            # only image loads are seeded, any load honours the kill switch
+            _preraced_seed(index, logger, image_load)
+        if image_load:
             ready, missed = _cut_misses(index, recs)
     except Exception:  # noqa: BLE001 - anything unreadable races at load, as before
         missed = []
     if ready or missed:
+        _CUT_STEP_SESSION[index] = True
         _CUT_LIVE_LATER[index] = {
             "want": [],
             "hooked": False,
@@ -1889,6 +1903,22 @@ _CUT_STEP_QUEUED: dict = {}
 _CUT_STEP_HOOK: dict = {}
 # index -> step checks skipped for low driver-free memory this load
 _CUT_STEP_LOWMEM: dict = {}
+# index -> this load's placement (diffusion.py's offload policy, ``note_placement``); None until the load notes it
+_CUT_PLACE: dict = {}
+# "place" -> the placement the current load noted, so a first-forward ``_swap_on`` (deferred install, after the load
+# noted it) keeps it; an unload (``cancel_deferred_race``) clears it
+_NOTED_PLACE: dict = {}
+# "owner" -> the defer owner of the load that noted ``_NOTED_PLACE``: that load's own cancel (a failed or cancelled
+# load, no unload) forgets it too
+_NOTED_OWNER: dict = {}
+# index -> the defer owner (one per armed load / render, ``defer.current_owner``) whose swap last reset the card: a
+# swap under another owner (or none) is a new load's first, so a failed load's leftovers never count as this load's
+_CUT_LOAD_OWNER: dict = {}
+# index -> True once that owner's swap runs an image step session on the card (``_plan_or_defer``)
+_CUT_STEP_SESSION: dict = {}
+# index -> shape keys a step / render veto sent back; the next load plans them from the race cache again, as a new
+# process would, so only its own placement's vetoes apply
+_CUT_VETOED: dict = {}
 _STEP_LOWMEM_TRIES = 3
 _STEP_ROUND_CALLS = 24
 # an edit to the step check re-checks (race verdicts key on ``_RACE_SOURCES`` alone)
@@ -1948,11 +1978,21 @@ def _render_digest() -> str:
     return h.hexdigest()[:12]
 
 
-def _verdict_holds(verdict: dict) -> bool:
+def _verdict_holds(verdict: dict, index: Any = None) -> bool:
+    """A sustained whole-step veto times the GEMMs alone and holds anywhere. A render check's veto times whole
+    renders, so it holds only for loads placed as the one it ran on (``note_placement``): renders of a streamed
+    denoiser (block-streamed CUDA graphs, encoder groups paged in per prompt) are no verdict on a resident one."""
     if "render_s" not in verdict:
         return True
     from . import diffusion_int8_cutlass_defer as defer
-    return defer.render_check_enabled() and verdict.get("rc") == _render_digest()
+
+    place = _CUT_PLACE.get(index)
+    return (
+        place is not None
+        and defer.render_check_enabled()
+        and verdict.get("rc") == _render_digest()
+        and verdict.get("place") == place
+    )
 
 
 def _step_reset(index: int) -> None:
@@ -1965,8 +2005,31 @@ def _step_reset(index: int) -> None:
         _CUT_STEP_LOWMEM,
         _CUT_LIVE_LATER,
         _CUT_INHERITED,
+        _CUT_PLACE,
     ):
         d.pop(index, None)
+
+
+def _swap_reset(index: int) -> None:
+    """The INT8 swap on card ``index``: a new load's step state, keeping the placement this load already noted."""
+    from . import diffusion_int8_cutlass_defer as defer
+
+    owner = defer.current_owner()
+    if owner is None or _CUT_LOAD_OWNER.get(index) != owner:
+        # first swap on the card this load: shapes an earlier load vetoed plan from the race cache again (a second
+        # denoiser on the card keeps this load's vetoes)
+        _CUT_STEP_SESSION.pop(index, None)
+        vetoed = _CUT_VETOED.pop(index, None) or ()
+        plan, done = _CUT_PLAN.get(index), _CUT_DONE.get(index)
+        for key in vetoed:
+            if plan is not None:
+                plan.pop(key, None)
+            if done is not None:
+                done.discard(key)
+    _step_reset(index)
+    _CUT_LOAD_OWNER[index] = owner
+    if "place" in _NOTED_PLACE:
+        _CUT_PLACE[index] = _NOTED_PLACE["place"]
 
 
 def _count_step_call(mix: dict, a: Any, w: Any, xs: Any, ws: Any, bias: Any) -> None:
@@ -2027,11 +2090,25 @@ def _step_table(index: int) -> dict:
     return got if isinstance(got, dict) else {}
 
 
+def _render_sig(sig: str, place: Any) -> str:
+    """Where a render check's verdict is stored: per placement, never over the placement-free sustained verdict."""
+    return f"{sig}|place={place}"
+
+
 def _step_stored(index: int, sig: str) -> Optional[dict]:
     sigs = _step_table(index).get("sigs")
-    hit = sigs.get(sig) if isinstance(sigs, dict) else None
-    ok = isinstance(hit, dict) and isinstance(hit.get("keep"), bool) and _verdict_holds(hit)
-    return hit if ok else None
+    if not isinstance(sigs, dict):
+        return None
+    place = _CUT_PLACE.get(index)
+    for key in ((_render_sig(sig, place),) if place is not None else ()) + (sig,):
+        hit = sigs.get(key)
+        if (
+            isinstance(hit, dict)
+            and isinstance(hit.get("keep"), bool)
+            and _verdict_holds(hit, index)
+        ):
+            return hit
+    return None
 
 
 def _step_store(index: int, mix: list, sig: str, verdict: dict) -> None:
@@ -2057,6 +2134,7 @@ def _step_back(index: int, losers: list) -> None:
     plan = _CUT_PLAN.get(index) or {}
     inherited = _CUT_INHERITED.get(index) or {}
     dropped = [(key, ib) for key, b in losers for ib in inherited.pop((key, int(b)), ())]
+    _CUT_VETOED.setdefault(index, set()).update(key for key, _ in (*losers, *dropped))
     for key, b in losers:
         entry = plan.get(key)
         if entry:
@@ -2133,7 +2211,7 @@ def _step_apply(index: int, logger: Any) -> int:
         if (
             not isinstance(verdict, dict)
             or verdict.get("keep") is not False
-            or not _verdict_holds(verdict)
+            or not _verdict_holds(verdict, index)
         ):
             continue
         shapes, tiles = verdict.get("shapes"), verdict.get("tiles")
@@ -2170,6 +2248,36 @@ def _step_apply(index: int, logger: Any) -> int:
                 cut.STEP_CHECK_ENV,
             )
     return len(losers)
+
+
+def note_placement(
+    placement: Any,
+    logger: Any = None,
+    indices: Any = None,
+) -> int:
+    """The load placed its denoiser (diffusion.py's offload policy: ``none``, ``group``, ``streaming`` ...): render
+    check vetoes measured under the same placement go back to the Triton kernel now, before the first image; those of
+    another placement do not (``_verdict_holds``). Returns the plan entries moved."""
+    moved = 0
+    place = (str(placement).strip() or None) if placement is not None else None
+    from . import diffusion_int8_cutlass_defer as defer
+
+    owner = defer.current_owner()
+    _NOTED_PLACE["place"] = place
+    _NOTED_OWNER["owner"] = owner
+    if indices is None:
+        # cards this load (its defer owner) swapped and runs an image step session on: never one an earlier or a
+        # failed load left
+        indices = [
+            i for i in _CUT_STEP_SESSION if owner is not None and _CUT_LOAD_OWNER.get(i) == owner
+        ]
+    for index in list(indices):
+        _CUT_PLACE[index] = place
+        try:
+            moved += _step_apply(index, logger)
+        except Exception:  # noqa: BLE001 - the race verdicts stand
+            pass
+    return moved
 
 
 def _step_operands(index: int, mix: list) -> Optional[list]:
@@ -2936,7 +3044,9 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
         return
     try:
         mix = _step_mix(index)
-        if mix:
+        place = _CUT_PLACE.get(index)
+        # a load that never noted its placement: the veto holds for this load only
+        if mix and place is not None:
             sig = _step_sig(mix)
             verdict = {
                 "keep": False,
@@ -2946,8 +3056,10 @@ def _render_verdict(index: int, logger: Any, keep: bool, triton_s: float, cutlas
                 "w": [],
                 "render_s": [round(cutlass_s, 4), round(triton_s, 4)],
                 "rc": _render_digest(),
+                # whole renders: the verdict of this placement only (``_verdict_holds``)
+                "place": place,
             }
-            _step_store(index, mix, sig, verdict)
+            _step_store(index, mix, _render_sig(sig, place), verdict)
             _CUT_STEP[index] = dict(verdict, sig = sig, how = "render check")
     except Exception:  # noqa: BLE001 - the plan still goes back below
         pass
@@ -2996,7 +3108,13 @@ def cancel_deferred_race(owner: Any = None) -> None:
         pass
     if owner is None:
         _CUT_DEFER_KEYS.clear()
+        _NOTED_PLACE.clear()
+        _NOTED_OWNER.clear()
         return
+    if _NOTED_OWNER.get("owner", None) == owner:
+        # the load that noted the placement failed or was cancelled: the next load notes its own
+        _NOTED_PLACE.clear()
+        _NOTED_OWNER.clear()
     for index in list(_CUT_DEFER_KEYS):
         _defer_after(index, owner)
 
@@ -4734,7 +4852,9 @@ def _weight_card(module: Any) -> Optional[int]:
 
 
 def _gemm_probe_jobs(index: int) -> list:
-    """``device_config``'s cold-card ``_probe`` calls (preferred, fallback and per-shape tiles) as warm-up jobs."""
+    """``device_config``'s cold-card compiles as warm-up jobs: the arch tile's and the per-shape tiles' ``_probe``, the
+    TMA probe, and on an unlisted arch ``unlisted_config``'s (``_unlisted_probe_jobs``). The fallback tile, probed only
+    when the arch tile fails, compiles then. Only the serial probes decide; a job just fills the kernel cache."""
     from functools import partial
 
     import torch
@@ -4745,17 +4865,59 @@ def _gemm_probe_jobs(index: int) -> list:
         return []
     cap = torch.cuda.get_device_capability(index)
     if unlisted_arch(cap):
-        return []
+        return _unlisted_probe_jobs(index, cap)
     want = arch_config(cap)
     if want is None:
         return []
-    if _stored_cfg(index, cap, want) is not None:
-        return []  # a later process reads the verdict back: nothing to compile ahead of it
-    cfgs: list = []
-    for cfg in (want, _FALLBACK_CONFIG, *(rule[4] for rule in shape_tiles(cap))):
-        if cfg is not None and cfg not in cfgs:
-            cfgs.append(cfg)
-    return [partial(_probe, index, cfg) for cfg in cfgs]
+    jobs: list = []
+    if _stored_cfg(index, cap, want) is None:  # stored: a later process reads the verdict back
+        cfgs: list = []
+        for cfg in (want, *(rule[4] for rule in shape_tiles(cap))):
+            if cfg is not None and cfg not in cfgs:
+                cfgs.append(cfg)
+        jobs = [partial(_probe, index, cfg) for cfg in cfgs]
+    tma = tma_config(cap)
+    if (
+        tma is not None
+        and _tensor_descriptor() is not None
+        and not isinstance(_stored_verdict(index, f"tma|{_cfg_key(tma)}"), bool)
+    ):
+        jobs.append(partial(_probe, index, tma, tma = True))
+    return jobs
+
+
+def _stored_verdict(index: int, slot: str) -> Any:
+    """The persisted verdict in ``slot`` for card ``index``, or None. Never raises."""
+    try:
+        return _cfg_store(index).get(f"cuda:{int(index)}", slot)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _unlisted_probe_jobs(index: int, cap: tuple) -> list:
+    """``unlisted_config``'s cold-card compiles as warm-up jobs: the fallback's probe and each race tile's probe (or the
+    stored winner's). Without these an unlisted card (RTX 3090 / 3060 / A10 ...) compiled each one serially on the load
+    thread. The race and the latency check launch the variant ``_PROBE_SHAPES[0]`` compiles (M is not specialized; N, K
+    on the 16 grid, K a multiple of every BLOCK_K, no bias, bf16 scales), so they need no job of their own."""
+    from functools import partial
+
+    mode = unlisted_mode()
+    if not unlisted_wanted(cap, mode):
+        return []
+    fallback = _stored_verdict(index, f"unlisted|{_cfg_key(_FALLBACK_CONFIG)}")
+    if fallback is False:
+        return []  # a refused fallback ends unlisted_config: no race, no latency check
+    jobs: list = []
+    if not isinstance(fallback, bool):
+        jobs.append(partial(_probe, index, _FALLBACK_CONFIG))
+    if mode == "force" or not race_enabled():
+        return jobs
+    cached = _race_cache_load(_race_key(index))
+    if cached is None:
+        jobs += [partial(_probe, index, t) for t in _UNLISTED_RACE_TILES if t != _FALLBACK_CONFIG]
+    elif cached != _FALLBACK_CONFIG:
+        jobs.append(partial(_probe, index, cached))
+    return jobs
 
 
 # card index -> the early warm-up thread, and once it ran: (rotq, producer, gemm jobs, launches, gelu)
@@ -4823,6 +4985,9 @@ def start_early_probe_prewarm(
             return False
         import torch
 
+        # Imported here, not first on the worker: the load may start early, beside the pipeline's own imports.
+        from . import diffusion_cuda_graph, diffusion_probe_cache  # noqa: F401
+
         if not torch.cuda.is_available() or is_rocm_torch(torch):
             return False
         with _EARLY_LOCK:
@@ -4848,6 +5013,9 @@ def start_early_probe_prewarm(
 
 def join_early_probe_prewarm(index: Optional[int] = None) -> None:
     """Wait for card ``index``'s early warm-up (all when None). No-op under tracing / graph capture. Never raises."""
+    with _EARLY_LOCK:
+        if not _EARLY_PREWARM:
+            return  # nothing started: no torch import, no CUDA query
     try:
         import torch
 
@@ -4992,7 +5160,7 @@ def _swap_on(
     # bf16 cards: the Triton path takes any bias dtype; only the prebuilt kernel needs bf16 bias
     cut_recs = [(m, r) for m, r in recs if f16_card or _card_dtypes_ok(m, r, False)]
     _CUT_TRITON_ON[index] = bool(triton_gemm)
-    _step_reset(index)
+    _swap_reset(index)
     plan = _plan_or_defer(index, cut_recs, triton_gemm, f16_card, logger) if cut_recs else {}
     cut_fused: dict = {}
     if plan:

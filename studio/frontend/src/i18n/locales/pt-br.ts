@@ -930,8 +930,10 @@ export const ptBR = {
     compactUnsupported: "A compactação requer um modelo GGUF ou MLX com suporte a ferramentas",
   },
   chatFiles: {
-    title: "Arquivos nesta conversa",
-    code: "Trechos de código",
+    search: "Pesquisar arquivos ou prompts",
+    otherFiles: "Outros arquivos",
+    preview: "Pré-visualizar {name}",
+    title: "Arquivos da conversa",
     showInChat: "Mostrar na conversa",
     download: "Baixar {name}",
     saveFailed: "Não foi possível salvar {name}.",
@@ -3982,6 +3984,10 @@ export const ptBR = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Informar uso de tokens",
+        description: "Pede ao endpoint a contagem exata de tokens para que a barra de contexto mostre o uso real. Desative se o endpoint rejeitar as solicitações.",
+      },
       title: "API",
       description:
         "Acesse o Unsloth por meio da API compatível com OpenAI.",
@@ -5728,6 +5734,7 @@ export const ptBR = {
       filter: "Filtrar",
       source: "Origem",
       fileType: "Tipo de arquivo",
+      unfiledOnly: "Somente itens sem pasta",
       clearFilters: "Limpar filtros",
       workflow: "Criado com",
       uploaded: "Enviados",
@@ -6050,6 +6057,14 @@ export const ptBR = {
     },
   },
   projectsPage: {
+    newFolder: "Nova pasta",
+    newSubfolder: "Nova subpasta",
+    renameFolder: "Renomear pasta",
+    deleteFolder: "Excluir pasta",
+    folderName: "Nome da pasta",
+    folderOptions: "Opções da pasta",
+    moveToFolder: "Mover para pasta",
+    removeFromFolder: "Remover da pasta",
     title: "Projetos",
     search: "Pesquisar projetos",
     importExport: "Importar / exportar projetos",

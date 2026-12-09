@@ -345,6 +345,25 @@ def cfg_pair_decline(
     return pair_decline(denoiser, denoiser.forward, expert = expert is not None)
 
 
+def cfg_pair_decline_before_placement(pipe: Any) -> Optional[str]:
+    """``cfg_pair_decline(pipe, graphs = False)`` for a streamed placement, asked before the offload hooks exist:
+    only the checks the placement does not decide (None = the branches would pair once a block streams)."""
+    from .diffusion_cfg_pair import pair_decline
+
+    torch = _torch()
+    denoiser = getattr(pipe, "transformer", None)
+    if not isinstance(denoiser, torch.nn.Module):
+        return "no DiT denoiser"
+    if getattr(pipe, "transformer_2", None) is not None:
+        return "two-expert denoiser"
+    if getattr(denoiser, "_compiled_call_impl", None) is not None:
+        return "denoiser is compiled whole"
+    foreign = _foreign_layer(denoiser)
+    if foreign is not None:
+        return foreign
+    return pair_decline(denoiser, denoiser.forward, placed = False)
+
+
 EXPERT_ATTRS = ("transformer", "transformer_2")
 
 

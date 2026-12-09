@@ -420,7 +420,7 @@ def _on_optimizer_step(optimizer, args, kwargs):
     # mem_get_info return ints, a graph break per step); the next eager step sizes the budget.
     if _MODE is None or _DISABLED or not _SEEN or torch.compiler.is_compiling():
         return
-    if (_MODE == "auto" and not _auto_allowed()) or not _ACTIVE:
+    if not _ACTIVE or (_MODE == "auto" and not _auto_allowed()):
         if _CACHE:
             clear_dequant_cache(release = True)
         return

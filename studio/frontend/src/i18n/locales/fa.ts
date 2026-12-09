@@ -1022,8 +1022,10 @@ export const fa = {
       "فشرده‌سازی به یک مدل GGUF یا MLX با پشتیبانی از ابزار نیاز دارد",
   },
   chatFiles: {
+    search: "جستجو در نام فایل‌ها یا پرامپت‌ها",
+    otherFiles: "سایر فایل‌ها",
+    preview: "پیش‌نمایش {name}",
     title: "فایل‌های این گفتگو",
-    code: "قطعه‌کدها",
     showInChat: "نمایش در گفتگو",
     download: "دانلود {name}",
     saveFailed: "ذخیرهٔ {name} ممکن نشد.",
@@ -4143,6 +4145,10 @@ export const fa = {
         "از دستگاه‌های دیگر خود، از طریق شبکهٔ محلی یا یک URL عمومی موقت، به این Unsloth دسترسی داشته باشید.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "گزارش مصرف توکن",
+        description: "تعداد دقیق توکن‌ها را از نقطهٔ پایانی می‌خواهد تا نوار زمینه مصرف واقعی را نشان دهد. اگر نقطهٔ پایانی درخواست‌ها را رد کرد، آن را خاموش کنید.",
+      },
       title: "API",
       description:
         "از طریق API سازگار با OpenAI و Anthropic به Unsloth دسترسی داشته باشید.",
@@ -6046,6 +6052,7 @@ export const fa = {
       filter: "فیلتر",
       source: "منبع",
       fileType: "نوع فایل",
+      unfiledOnly: "فقط موارد خارج از پوشه‌ها",
       clearFilters: "پاک کردن فیلترها",
       workflow: "ساخته‌شده با",
       uploaded: "آپلودشده",
@@ -6386,6 +6393,14 @@ export const fa = {
     },
   },
   projectsPage: {
+    newFolder: "پوشه جدید",
+    newSubfolder: "زیرپوشه جدید",
+    renameFolder: "تغییر نام پوشه",
+    deleteFolder: "حذف پوشه",
+    folderName: "نام پوشه",
+    folderOptions: "گزینه‌های پوشه",
+    moveToFolder: "انتقال به پوشه",
+    removeFromFolder: "حذف از پوشه",
     title: "پروژه‌ها",
     search: "جستجوی پروژه‌ها",
     importExport: "وارد کردن / خروجی گرفتن پروژه‌ها",

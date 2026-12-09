@@ -167,8 +167,8 @@ if triton is not None:
         stride_k,
         pts_stride,  # 1: one per-tensor scale per leading index (per expert), 0: one scale for the whole tensor
         inv_e2m1_max,
-        HAS_PTS: tl.constexpr,
-        BLOCK_G: tl.constexpr,
+        HAS_PTS: tl.constexpr,  # a per-tensor scale is applied on top of the block scales
+        BLOCK_G: tl.constexpr,  # 16-value groups per program
     ):
         # Quantize as _kernel does, then dequantize as _dequant_kernel does, in registers: no packed codes in memory.
         pid = tl.program_id(0)

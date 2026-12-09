@@ -57,6 +57,7 @@ __all__ = [
     "gguf_packed_load",
     "gguf_packed_no_disk_spill",
     "gguf_dense_load_goes_packed",
+    "gguf_packed_offload_default",
     "gguf_input_embedding_on_host",
     "convert_gguf_packed_model",
     "is_gguf_packed_model",
@@ -1041,11 +1042,12 @@ def _gguf_int8_mode(value):
 
 
 _GGUF_LORA_INT8, _GGUF_LORA_INT8_AUTO = _gguf_int8_mode(os.environ.get("UNSLOTH_GGUF_LORA_INT8"))
-# Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86).
-_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False}
+# Classes measured faster with loss parity: True = any card, False = GeForce only (only an RTX 3090 timed on sm_86),
+# "datacenter" = the measured card only (A100 80GB, Qwen3-8B Q4_K_M, bs 4 x 2048: 1.24x packed 16-bit, A/A 0.2%).
+_GGUF_INT8_AUTO_CAPS = {(8, 9): True, (8, 6): False, (8, 0): "datacenter"}
 
 
-def _gguf_int8_auto_class_ok(device):
+def _gguf_int8_auto_class_ok(device, model = None):
     try:
         capability = tuple(torch.cuda.get_device_capability(device))
     except Exception:
@@ -1053,11 +1055,29 @@ def _gguf_int8_auto_class_ok(device):
     any_card = _GGUF_INT8_AUTO_CAPS.get(capability)
     if any_card is None:
         return False
-    if any_card:
+    if any_card is True:
         return True
     try:
-        from .float8_training import _is_geforce
-        return bool(_is_geforce(torch.device(device).index or 0))
+        from .float8_training import _datacenter_entry, _is_geforce
+
+        index = torch.device(device).index or 0
+        if any_card == "datacenter":
+            from .float8_training import int8_lora_auto_datacenter_refusal
+
+            # Wrappers (DDP, PPO value heads) carry no config of their own.
+            config = next(
+                (
+                    r.config
+                    for r in _gguf_int8_roots(model)
+                    if getattr(r, "config", None) is not None
+                ),
+                None,
+            )
+            return (
+                _datacenter_entry(index, capability) is not None
+                and int8_lora_auto_datacenter_refusal(config, index) is None
+            )
+        return bool(_is_geforce(index))
     except Exception:
         return False
 
@@ -1076,9 +1096,9 @@ def _gguf_int8_capped_total(device):
         total = torch.cuda.get_device_properties(device).total_memory
     except Exception:
         return 0
-    get_fraction = getattr(torch.cuda, "get_per_process_memory_fraction", None)
     try:
-        fraction = get_fraction(device) if get_fraction is not None else 1.0
+        from ._utils import _memory_fraction
+        fraction = _memory_fraction(device)
     except Exception:
         fraction = 1.0
     return int(total * min(fraction, 1.0))
@@ -1535,7 +1555,7 @@ def prepare_gguf_int8(model):
     if auto:
         measured = []
         for base in bases:
-            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device):
+            if _gguf_int8_auto_class_ok(base._parameters["weight_packed"].device, model):
                 measured.append(base)
             else:
                 base.__dict__["_unsloth_gguf_int8_ok"] = False
@@ -2261,7 +2281,90 @@ def gguf_dense_load_goes_packed(
     return True
 
 
+_AUTO_OFFLOAD_VRAM_SHARE = 0.6
+
+
+def gguf_packed_offload_default(
+    model_name,
+    kwargs,
+    device_map = None,
+    full_finetuning = False,
+    fast_inference = False,
+    use_gradient_checkpointing = "unsloth",
+    token = None,
+    revision = None,
+):
+    gguf_file = kwargs.get("gguf_file")
+    if not gguf_file or not kwargs.get(GGUF_PACKED_KWARG):
+        return False
+    if kwargs.get("offload_layers") is not None or kwargs.get("block_swap_layers") is not None:
+        return False
+    if os.environ.get("UNSLOTH_GGUF_AUTO_OFFLOAD", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return False
+    if full_finetuning or fast_inference or not use_gradient_checkpointing:
+        return False
+    if isinstance(
+        use_gradient_checkpointing, str
+    ) and use_gradient_checkpointing.strip().lower() in (
+        "false",
+        "0",
+        "no",
+        "none",
+        "off",
+    ):
+        return False
+    try:
+        if int(os.environ.get("WORLD_SIZE", "1")) > 1:
+            return False
+        from ._utils import block_swap_load_device
+        from ._uma_safetensors import is_integrated_unified_memory_gpu
+
+        device = block_swap_load_device(device_map)
+        if device is None or is_integrated_unified_memory_gpu():
+            return False
+        # ROCm keeps the old default until measured on discrete AMD cards.
+        if getattr(torch.version, "hip", None):
+            return False
+        free = int(torch.cuda.mem_get_info(device)[0])
+        hub_kwargs = {"token": token, "revision": revision}
+        hub_kwargs.update(
+            {k: kwargs.get(k) for k in ("cache_dir", "subfolder", "local_files_only")}
+        )
+        paths = _gguf_local_paths(model_name, gguf_file, hub_kwargs)
+        need = sum(os.path.getsize(path) for path in paths)
+    except Exception:
+        return False
+    if free <= 0 or need <= _AUTO_OFFLOAD_VRAM_SHARE * free:
+        return False
+    kwargs["offload_layers"] = "auto"
+    print(
+        f"Unsloth: `{gguf_file}` is {need / 2**30:.1f} GiB packed with {free / 2**30:.1f} GiB free on the GPU, so it "
+        "loads with offload_layers = 'auto' (layers the GPU cannot hold stream from host RAM). Pass "
+        "offload_layers = 0 or set UNSLOTH_GGUF_AUTO_OFFLOAD=0 to turn this off."
+    )
+    return True
+
+
 _GGUF_CONFIG_SOURCE = contextvars.ContextVar("_unsloth_gguf_packed_config_source", default = None)
+# Open model loads in this context (a depth: overlapping loads may end out of order). Only they scan, or fetch,
+# split GGUF shards: a tokenizer read in any thread never does.
+_SCAN_GGUF_SPLITS = contextvars.ContextVar("_unsloth_scan_gguf_splits", default = 0)
+
+
+@contextlib.contextmanager
+def _scanning_gguf_splits():
+    _SCAN_GGUF_SPLITS.set(_SCAN_GGUF_SPLITS.get() + 1)
+    try:
+        yield
+    finally:
+        _SCAN_GGUF_SPLITS.set(max(0, _SCAN_GGUF_SPLITS.get() - 1))
+
+
 _AUTOCONFIG_HOOKED = []
 
 
@@ -2517,6 +2620,8 @@ def gguf_packed_config_scope(fn):
         if base:
             names.add(base)
         token = _GGUF_CONFIG_SOURCE.set((frozenset(names), gguf_file))
+        scan = _scanning_gguf_splits()
+        scan.__enter__()
         try:
             if kwargs.get(GGUF_PACKED_KWARG):
                 with _extra_gguf_config_archs():
@@ -2548,6 +2653,7 @@ def gguf_packed_config_scope(fn):
                     if notes is not None:
                         _GGUF_DENSE_NOTES.reset(notes)
         finally:
+            scan.__exit__(None, None, None)
             _GGUF_CONFIG_SOURCE.reset(token)
         model = loaded[0] if isinstance(loaded, tuple) and loaded else loaded
         restore_gguf_rope_freqs(model, name, gguf_file, **where)
@@ -2888,6 +2994,8 @@ def _split_aware_gguf_metadata():
 
     def read_gguf_metadata(gguf_path, *args, **kwargs):
         metadata, names = saved(gguf_path, *args, **kwargs)
+        if not _SCAN_GGUF_SPLITS.get():
+            return metadata, names
         try:
             paths = gguf_split_paths(gguf_path)
         except Exception:
@@ -4365,7 +4473,7 @@ def gguf_packed_load(gguf_path = None):
             f"Unsloth: `gguf_packed = True` needs transformers >= {GGUF_PACKED_MIN_TRANSFORMERS} ({reason}). "
             "Upgrade transformers, or load without `gguf_packed` to dequantize the GGUF to 16-bit."
         )
-    with _gguf_packed_patches():
+    with _scanning_gguf_splits(), _gguf_packed_patches():
         if gguf_path is not None:
             import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
             _check_architecture(_gguf_architecture(gguf_path), mapping_module.GGUF_ARCHS)

@@ -1032,8 +1032,10 @@ export const uk = {
       "Для стиснення потрібна модель GGUF або MLX з підтримкою інструментів",
   },
   chatFiles: {
+    search: "Пошук за назвами файлів або запитами",
+    otherFiles: "Інші файли",
+    preview: "Попередній перегляд {name}",
     title: "Файли в цьому чаті",
-    code: "Фрагменти коду",
     showInChat: "Показати в чаті",
     download: "Завантажити {name}",
     saveFailed: "Не вдалося зберегти {name}.",
@@ -4188,6 +4190,10 @@ export const uk = {
         "Отримуйте доступ до цього Unsloth з інших своїх пристроїв через локальну мережу або тимчасову загальнодоступну URL-адресу.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Повідомляти про використання токенів",
+        description: "Запитує в ендпоінта точну кількість токенів, щоб панель контексту показувала реальне використання. Вимкніть, якщо ендпоінт відхиляє запити.",
+      },
       title: "API",
       description:
         "Доступ до Unsloth через API, сумісний з OpenAI та Anthropic.",
@@ -6113,6 +6119,7 @@ export const uk = {
       filter: "Фільтр",
       source: "Джерело",
       fileType: "Тип файлу",
+      unfiledOnly: "Лише елементи поза папками",
       clearFilters: "Очистити фільтри",
       workflow: "Створено за допомогою",
       uploaded: "Вивантажені",
@@ -6457,6 +6464,14 @@ export const uk = {
     },
   },
   projectsPage: {
+    newFolder: "Нова папка",
+    newSubfolder: "Нова підпапка",
+    renameFolder: "Перейменувати папку",
+    deleteFolder: "Видалити папку",
+    folderName: "Назва папки",
+    folderOptions: "Параметри папки",
+    moveToFolder: "Перемістити в папку",
+    removeFromFolder: "Прибрати з папки",
     title: "Проєкти",
     search: "Шукати проєкти",
     importExport: "Імпорт / експорт проєктів",

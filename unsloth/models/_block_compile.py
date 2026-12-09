@@ -1161,6 +1161,27 @@ def _graphs_unsafe_moe(layer, note = True):
     return moe
 
 
+def _graphs_unsafe_int8(layer, note = True):
+    """bitsandbytes 8-bit layers run eagerly behind a graph break (unsloth_zoo disables dynamo for
+    them) and reassign weight.data every call, so the next graphed region reads tensors outside the
+    CUDA graph pool and cudagraph trees raise "storage data ptrs are not allocated in pool"."""
+    int8 = layer.__dict__.get("_unsloth_block_graphs_int8")
+    if int8 is None:
+        # _parameters, not .weight: a packed GGUF linear's weight property dequantizes the projection.
+        int8 = any(
+            type(m).__name__ == "Linear8bitLt"
+            or type(m._parameters.get("weight")).__name__ == "Int8Params"
+            for m in layer.modules()
+        )
+        layer.__dict__["_unsloth_block_graphs_int8"] = int8
+    if int8 and note:
+        _rank0_note(
+            "int8",
+            "Unsloth: block CUDA graphs skip 8-bit (bitsandbytes) layers; they run compiled without graphs.",
+        )
+    return int8
+
+
 def _flex_block_mask_call(
     args,
     kwargs,
@@ -1678,6 +1699,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return "non-reentrant checkpointing"
     if _graphs_unsafe_moe(layer, note = False):
         return "MoE layer"
+    if _graphs_unsafe_int8(layer, note = False):
+        return "8-bit layer"
     if _flex_block_mask_call(args, kwargs, note = False):
         return "flex attention"
     return None
@@ -3800,6 +3823,7 @@ def _wrap(
                     or self.__dict__.get("_unsloth_block_graphs_off", False)
                     or _in_nonreentrant_checkpoint()
                     or _graphs_unsafe_moe(self)
+                    or _graphs_unsafe_int8(self)
                     or flex
                     or side
                 ):

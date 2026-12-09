@@ -1034,8 +1034,10 @@ export const pl = {
       "Kompaktowanie wymaga modelu GGUF lub MLX z obsługą narzędzi",
   },
   chatFiles: {
+    search: "Szukaj w nazwach plików lub promptach",
+    otherFiles: "Inne pliki",
+    preview: "Pokaż podgląd {name}",
     title: "Pliki w tym czacie",
-    code: "Fragmenty kodu",
     showInChat: "Pokaż w czacie",
     download: "Pobierz {name}",
     saveFailed: "Nie udało się zapisać {name}.",
@@ -4205,6 +4207,10 @@ export const pl = {
         "Uzyskaj dostęp do tego Unsloth z innych urządzeń przez sieć lokalną lub tymczasowy publiczny adres URL.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Raportuj użycie tokenów",
+        description: "Prosi punkt końcowy o dokładną liczbę tokenów, aby pasek kontekstu pokazywał rzeczywiste użycie. Wyłącz, jeśli punkt końcowy odrzuca żądania.",
+      },
       title: "API",
       description:
         "Uzyskaj dostęp do Unsloth przez API zgodne z OpenAI i Anthropic.",
@@ -6125,6 +6131,7 @@ export const pl = {
       filter: "Filtr",
       source: "Źródło",
       fileType: "Typ pliku",
+      unfiledOnly: "Tylko elementy poza folderami",
       clearFilters: "Wyczyść filtry",
       workflow: "Utworzone za pomocą",
       uploaded: "Przesłane",
@@ -6467,6 +6474,14 @@ export const pl = {
     },
   },
   projectsPage: {
+    newFolder: "Nowy folder",
+    newSubfolder: "Nowy podfolder",
+    renameFolder: "Zmień nazwę folderu",
+    deleteFolder: "Usuń folder",
+    folderName: "Nazwa folderu",
+    folderOptions: "Opcje folderu",
+    moveToFolder: "Przenieś do folderu",
+    removeFromFolder: "Usuń z folderu",
     title: "Projekty",
     search: "Szukaj projektów",
     importExport: "Import / eksport projektów",

@@ -114,7 +114,9 @@ test("the fetch carries the header and gives the object URL back on cleanup", ()
   );
 
   // Single shared hook: duplication is how the markdown path lost it.
-  assert.ok(TOOL_UI.includes("useSandboxImage(pythonToolImagePath(sessionId, filename))"));
+  assert.ok(TOOL_UI.includes("const path = pythonToolImagePath(sessionId, filename)"));
+  assert.ok(TOOL_UI.includes("useSandboxImage(path)"));
+  assert.ok(TOOL_UI.includes("data-chat-sandbox-path={path}"));
   assert.equal(
     TOOL_UI.includes("createObjectURL"),
     false,

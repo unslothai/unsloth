@@ -1033,8 +1033,10 @@ export const es419 = {
       "La compactación requiere un modelo GGUF o MLX compatible con herramientas",
   },
   chatFiles: {
+    search: "Buscar en nombres de archivo o prompts",
+    otherFiles: "Otros archivos",
+    preview: "Vista previa de {name}",
     title: "Archivos en este chat",
-    code: "Fragmentos de código",
     showInChat: "Mostrar en el chat",
     download: "Descargar {name}",
     saveFailed: "No se pudo guardar {name}.",
@@ -4217,6 +4219,10 @@ export const es419 = {
         "Accede a este Unsloth desde tus otros dispositivos, a través de tu red local o de una URL pública temporal.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Informar uso de tokens",
+        description: "Pide al endpoint el número exacto de tokens para que la barra de contexto muestre el uso real. Desactívalo si el endpoint rechaza las solicitudes.",
+      },
       title: "API",
       description:
         "Accede a Unsloth mediante la API compatible con OpenAI y Anthropic.",
@@ -6161,6 +6167,7 @@ export const es419 = {
       filter: "Filtrar",
       source: "Origen",
       fileType: "Tipo de archivo",
+      unfiledOnly: "Solo elementos sin carpeta",
       clearFilters: "Borrar filtros",
       workflow: "Creado con",
       uploaded: "Subidos",
@@ -6508,6 +6515,14 @@ export const es419 = {
     },
   },
   projectsPage: {
+    newFolder: "Nueva carpeta",
+    newSubfolder: "Nueva subcarpeta",
+    renameFolder: "Cambiar nombre de la carpeta",
+    deleteFolder: "Eliminar carpeta",
+    folderName: "Nombre de la carpeta",
+    folderOptions: "Opciones de la carpeta",
+    moveToFolder: "Mover a carpeta",
+    removeFromFolder: "Quitar de la carpeta",
     title: "Proyectos",
     search: "Buscar proyectos",
     importExport: "Importar / exportar proyectos",
