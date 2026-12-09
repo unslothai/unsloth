@@ -111,7 +111,8 @@ _TOKEN_PUNCTUATION = "\"'`,;:()[]{}<>“”‘’"
 _QUERY_CREDENTIAL = re.compile(
     r"""(?ix)(?<![A-Za-z0-9])(?P<label>api[\s_-]?key|access[\s_-]?(?:key|token)
     |auth[\s_-]?token|bearer[\s_-]?token|client[\s_-]?secret|private[\s_-]?key
-    |refresh[\s_-]?token|session[\s_-]?token|authorization|password|secret
+    |refresh[\s_-]?token|session[\s_-]?token|password|secret
+    |(?:(?<=proxy-)|(?<=x-)|(?<=http_)|(?<=x_)|(?<![a-z][-_]))authorization
     |(?<!(?<![A-Za-z0-9])design[\s_-])(?<!(?<![A-Za-z0-9])cancellation[\s_-])
     (?<!(?<![A-Za-z0-9])(?:pad|eos|bos|unk|sep|cls)[\s_-])(?<!(?<![A-Za-z0-9])mask[\s_-])token)\s*[:=]\s*
     (?P<value>"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|[^\s,;]+)"""
@@ -170,8 +171,10 @@ _USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’]|['’](?=\w))"""
 _CURL_USER = re.compile(
     # Only argument-free flags group before u/U ("-sSu"); "-HUser-Agent:x" is a header.
     # -x / --proxy may embed "user:password@" without a scheme.
-    r"(?is)\bcurl\b.*?\s(?:(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU]|--user|--proxy-user)"
-    r"""(?:\s+|=)?(?:"[^"\n]*:|'[^'\n]*:|[^\s:]*:)"""
+    # A long option needs its separator: "option --user: requires parameter" is an error message.
+    r"(?is)\bcurl\b.*?\s(?:(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU](?:\s+|=)?|(?:--user|--proxy-user)(?:\s+|=))"
+    r"""(?:"[^"\n]*:|'[^'\n]*:|[^\s:]+:)"""
+    r"|--(?:proxy-)?pass(?:\s+|=)\S"
     r"|(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*x|--proxy)(?:\s+|=)?['\"]?[^\s@]*:[^\s@]*@"
     r"|--oauth2-bearer(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
 )
@@ -365,6 +368,10 @@ def _public_label(label: str) -> bool:
 
 
 def _credential_label(label: str) -> bool:
+    # "pre-authorization" is prose; only Authorization header names carry credentials.
+    prefix = re.search(r"([a-z0-9]*)[\s_-]authorization$", label.lower())
+    if prefix and prefix[1] not in {"proxy", "x", "http"}:
+        return False
     normalized = re.sub(r"[^a-z0-9]", "", label.lower())
     return normalized.endswith(_QUERY_CREDENTIAL_SUFFIXES) and not _public_label(label)
 
@@ -494,10 +501,17 @@ def _chat_query_holds_credential(query: str) -> bool:
         for value in _HAR_VALUE.findall(entry[0])
     ):
         return True
-    if _CURL_USER.search(query) or any(
-        # Authorization values are judged by the header pass, which keeps a bare scheme.
-        _credential_label(name) and not name.lower().endswith("authorization")
-        for name in [*_HAR_HEADER_NAME.findall(query), *_SUBSCRIPT_LABEL.findall(query)]
+    if (
+        _CURL_USER.search(query)
+        or any(
+            # Authorization values are judged by the header pass, which keeps a bare scheme.
+            _credential_label(name) and not name.lower().endswith("authorization")
+            for name in _HAR_HEADER_NAME.findall(query)
+        )
+        or any(
+            _credential_label(name) or name.lower().endswith("secret")
+            for name in _SUBSCRIPT_LABEL.findall(query)
+        )
     ):
         return True
     # HAR entries are compared in name-first order, so member order alone never refuses.
