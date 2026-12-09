@@ -139,7 +139,7 @@ def test_hook_leaves_unpacked_and_cached_forwards_unchanged():
         after_gen = model.generate(ids, max_new_tokens = 4, do_sample = False)
     assert torch.equal(before_plain, after_plain)
     assert torch.equal(before_gen, after_gen)
-    assert packing_module._MASK_POSITION_IDS == []
+    assert packing_module._mask_position_stack() == []
 
 
 def test_detects_builder_calls_without_position_ids():
@@ -198,3 +198,24 @@ def test_legacy_mask_builders_refuse_padding_free(monkeypatch):
     model.decoder = fast()
     assert packing_module.packing_boundary_blocker(model) is None
     assert packing_module.packing_boundary_blocker(_tiny("llama"), ("llama",)) is None
+
+
+def test_position_ids_stack_is_per_thread():
+    import threading
+
+    seen = {}
+    ready = threading.Barrier(2)
+
+    def run(tag):
+        packing_module._push_mask_position_ids(None, (), {"position_ids": tag})
+        ready.wait()
+        seen[tag] = packing_module._mask_position_stack()[-1][0]
+        packing_module._pop_mask_position_ids(None, (), {}, None)
+
+    threads = [threading.Thread(target = run, args = (tag,)) for tag in ("a", "b")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert seen == {"a": "a", "b": "b"}
+    assert packing_module._mask_position_stack() == []

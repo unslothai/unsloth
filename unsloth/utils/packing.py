@@ -20,6 +20,7 @@ import types
 import logging
 import os
 import sys
+import threading
 from collections import OrderedDict
 from collections.abc import Mapping
 from functools import lru_cache, wraps
@@ -1396,7 +1397,17 @@ _LEGACY_CAUSAL_MASK_BUILDERS = (
     "_prepare_4d_causal_attention_mask(",
     "_prepare_4d_causal_attention_mask_for_sdpa(",
 )
-_MASK_POSITION_IDS: list = []
+# Per thread: nn.DataParallel replicas run their forwards concurrently.
+_MASK_POSITION_IDS = threading.local()
+
+
+def _mask_position_stack() -> list:
+    stack = getattr(_MASK_POSITION_IDS, "stack", None)
+    if stack is None:
+        stack = _MASK_POSITION_IDS.stack = []
+    return stack
+
+
 _BLIND_MASK_CALLS: dict = {}
 _LEGACY_MASK_FORWARDS: dict = {}
 
@@ -1576,12 +1587,13 @@ def _push_mask_position_ids(module, args, kwargs):
     unmasked = kwargs.get("attention_mask") is None and (
         mask_index is None or len(args) <= mask_index
     )
-    _MASK_POSITION_IDS.append((position_ids, unmasked))
+    _mask_position_stack().append((position_ids, unmasked))
 
 
 def _pop_mask_position_ids(module, args, kwargs, output):
-    if _MASK_POSITION_IDS:
-        _MASK_POSITION_IDS.pop()
+    stack = _mask_position_stack()
+    if stack:
+        stack.pop()
 
 
 def _wrap_mask_builder_with_forward_positions(namespace, name) -> None:
@@ -1600,7 +1612,8 @@ def _wrap_mask_builder_with_forward_positions(namespace, name) -> None:
         _fn = fn,
         **kwargs,
     ):
-        position_ids, unmasked = _MASK_POSITION_IDS[-1] if _MASK_POSITION_IDS else (None, False)
+        stack = _mask_position_stack()
+        position_ids, unmasked = stack[-1] if stack else (None, False)
         if (
             position_ids is not None
             and kwargs.get("position_ids") is None
