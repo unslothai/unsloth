@@ -55,7 +55,6 @@ _READ_CHUNK_BYTES = 1 << 16
 # A clean verdict is reused for a while; anything else is recomputed on the next ask.
 _CLEAN_TTL_SECONDS = 6 * 60 * 60
 
-# Every package the latest sidecar recipe may install (utils.transformers_version).
 _EXPECTED_PACKAGES = frozenset(
     {
         "transformers",
@@ -72,6 +71,7 @@ _KNOWN_TRANSFORMERS_DEPS = frozenset(
         "filelock",
         "hf-xet",
         "huggingface-hub",
+        "kernels",
         "numpy",
         "packaging",
         "pyyaml",
@@ -501,6 +501,12 @@ def clear_cache() -> None:
         _clean_cache.clear()
 
 
+def _expected_packages() -> frozenset:
+    # Lazy: transformers_version is heavier than this module and already loaded wherever a plan is scanned.
+    from utils.transformers_version import LATEST_SIDECAR_SHADOW_DEPS
+    return _EXPECTED_PACKAGES | LATEST_SIDECAR_SHADOW_DEPS
+
+
 def scan_pypi_install(packages: Sequence[str], primary: str = "transformers") -> PackageScanResult:
     """Scan install plan packages (name==version or bare names); never raises."""
     key = (tuple(packages), primary)
@@ -525,14 +531,15 @@ def _scan(packages: Sequence[str], primary: str) -> PackageScanResult:
     if not packages:
         return PackageScanResult(REVIEW, "there is nothing to scan")
     pinned: list[tuple[str, str, str]] = []
+    expected = _expected_packages()
     for spec in packages:
         if not isinstance(spec, str) or not re.fullmatch(
             r"[A-Za-z0-9_.-]+(==[A-Za-z0-9_.+!-]+)?", spec
         ):
             return PackageScanResult(FLAGGED, f"unexpected install spec {spec!r}")
         name, version = _split_spec(spec)
-        if name not in _EXPECTED_PACKAGES:
-            typo_of = _near_miss(name, _EXPECTED_PACKAGES, _PLAN_TYPO_DISTANCE)
+        if name not in expected:
+            typo_of = _near_miss(name, expected, _PLAN_TYPO_DISTANCE)
             detail = f", a near miss of {typo_of!r}" if typo_of else ""
             return PackageScanResult(FLAGGED, f"unexpected package {name!r}{detail}")
         if version is not None:

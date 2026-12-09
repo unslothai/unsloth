@@ -8,6 +8,10 @@ quantized. Every weight scheme Unsloth ships quantizes along the reduction dim K
 stack is fake quantized in one call on the (E * N, K) view, bit-identical to quantizing each expert alone. The
 only cross-row statistic, NVFP4's per-tensor scale, is taken per expert (torchao's own 3-D per-expert form)."""
 
+import contextlib
+import functools
+import threading
+
 import torch
 
 __all__ = [
@@ -45,8 +49,18 @@ def nvfp4_nonzero_per_tensor_scale(scale):
     return torch.where(scale == 0, torch.ones_like(scale), scale)
 
 
+@functools.lru_cache(maxsize = 1)
+def _torchao_rejects_3d_scale():
+    try:
+        import torchao
+        from packaging.version import Version
+        return Version(torchao.__version__.split("+")[0]) < Version("0.18.0")
+    except Exception:
+        return False
+
+
 def _qdq_2d_or_3d(w, quantizer):
-    """Fake quantize `w` (2-D (N, K) or 3-D (E, N, K), K last and contiguous) with a torchao quantizer / config."""
+    """Fake quantize `w` (2-D (N, K) or 3-D (E, N, K), K last; contiguous unless NVFP4) with a torchao quantizer."""
     from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
 
     if isinstance(quantizer, FakeQuantizerBase):
@@ -58,16 +72,51 @@ def _qdq_2d_or_3d(w, quantizer):
     if name == "NVFP4FakeQuantizeConfig":
         from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor, per_tensor_amax_to_scale
 
+        try:  # also loads standalone (no package), where the kernels may not import
+            from ..kernels.nvfp4_fused_quant import (
+                nvfp4_expert_amax,
+                nvfp4_fake_quantize_fused,
+                to_nvfp4_fused,
+            )
+        except ImportError:
+            nvfp4_expert_amax = nvfp4_fake_quantize_fused = to_nvfp4_fused = None
         scale = None
         if quantizer.use_per_tensor_scale:
-            dims = tuple(range(1, w.dim())) if w.dim() == 3 else None
-            amax = (
-                torch.amax(torch.abs(w), dim = dims, keepdim = True)
-                if dims
-                else torch.max(torch.abs(w))
-            )
+            if nvfp4_expert_amax is not None:
+                from ..kernels.nvfp4_amax_cache import cached_weight_amax
+
+                # Weights change only at optimizer.step(): micro batches and recomputes reuse the amax.
+                amax = cached_weight_amax(w, nvfp4_expert_amax)
+            elif w.dim() == 3:
+                amax = torch.amax(torch.abs(w), dim = (1, 2), keepdim = True)
+            else:
+                amax = torch.max(torch.abs(w))
             scale = nvfp4_nonzero_per_tensor_scale(per_tensor_amax_to_scale(amax))
-        q = NVFP4Tensor.to_nvfp4(w.contiguous(), per_tensor_scale = scale)
+        if nvfp4_fake_quantize_fused is not None:
+            # One pass, any strides: no packed codes, scales or float32 dequantize temporaries.
+            out = nvfp4_fake_quantize_fused(w, scale)
+            if out is not None:
+                return out
+        w = w.contiguous()
+        q = to_nvfp4_fused(w, scale) if to_nvfp4_fused is not None else None
+        if (
+            q is None
+            and w.dim() == 3
+            and _torchao_rejects_3d_scale()
+            and not torch.compiler.is_compiling()
+        ):
+            # torchao < 0.18 rejects a 3-D stack with an (E, 1, 1) scale: quantize per expert (eager only, the
+            # loop specializes the expert count under export).
+            return torch.stack(
+                [
+                    NVFP4Tensor.to_nvfp4(
+                        w[e], per_tensor_scale = None if scale is None else scale[e].reshape(())
+                    ).dequantize(w.dtype)
+                    for e in range(w.shape[0])
+                ]
+            )
+        if q is None:
+            q = NVFP4Tensor.to_nvfp4(w, per_tensor_scale = scale)
         return q.dequantize(w.dtype)
     if name == "MXFakeQuantizeConfig":
         from torchao.prototype.mx_formats.mx_tensor import MXTensor
@@ -111,7 +160,8 @@ def fake_quantize_expert_stack(
     assert weight.dim() == 3, f"expected a 3-D expert stack, got {tuple(weight.shape)}"
     _check_batchable(quantizer)
     w = _reduction_last(weight, transposed)
-    if not w.is_contiguous():
+    # NVFP4 reads any strides (its fused kernel, else a copy inside _qdq_2d_or_3d).
+    if not w.is_contiguous() and type(quantizer).__name__ != "NVFP4FakeQuantizeConfig":
         w = w.contiguous()
     if type(quantizer).__name__ in ("NVFP4FakeQuantizeConfig", "MXFakeQuantizeConfig"):
         with torch.no_grad():
@@ -153,7 +203,59 @@ def expert_stack_weight_fake_quantizer(base_config):
         return None
     if type(weight_config).__name__ in ("NVFP4FakeQuantizeConfig", "MXFakeQuantizeConfig"):
         return weight_config
-    return FakeQuantizerBase.from_config(weight_config)
+    quantizer = FakeQuantizerBase.from_config(weight_config)
+    _int4_export_value(quantizer)
+    return quantizer
+
+
+def _int4_export_values(w, group_size):
+    # _qat_lora_merged._int4_export_numerics: torchao's integer codes, scale and zero point rounded to w.dtype.
+    grouped = w.to(torch.float32).view(w.shape[0], -1, group_size)
+    max_val = torch.amax(grouped, dim = -1, keepdim = True)
+    min_val = torch.amin(grouped, dim = -1, keepdim = True)
+    scale = torch.clamp(max_val - min_val, min = 1e-6) / 15
+    zero_point = min_val + scale * 8
+    codes = torch.round((grouped - min_val) / scale).clamp(0, 15) - 8
+    out = codes * _round_to(scale, w.dtype) + _round_to(zero_point, w.dtype)
+    return out.view(w.shape).to(w.dtype)
+
+
+def _round_to(x, dtype):
+    """fp32 x rounded to dtype, kept fp32. Inductor drops a .to(bf16).to(fp32) pair unless emulate_precision_casts,
+    so bf16 rounds to nearest even on the bits."""
+    if dtype != torch.bfloat16:
+        return x.to(dtype).to(torch.float32)
+    b = x.view(torch.int32)
+    b = (b + (0x7FFF + ((b >> 16) & 1))) & -65536
+    return b.view(torch.float32)
+
+
+def _int4_export_value(quantizer):
+    """torchao's int4 (bf16 activation) fake quantizer dequantizes with fp32 scales, the export with bf16 ones
+    (about a third of bf16 weights one rounding step apart): forward the export's values, keep torchao's gradient."""
+    import types
+
+    config = getattr(quantizer, "config", None)
+    if not (
+        type(quantizer).__name__ == "Int4WeightFakeQuantizer"
+        and getattr(config, "activation_dtype", None) == torch.bfloat16
+        and isinstance(getattr(config, "group_size", None), int)
+        and hasattr(quantizer, "_bf16_activations_forward")
+    ):
+        return
+
+    def forward(self, w):
+        if not getattr(self, "enabled", True):
+            return w
+        if not (torch.is_grad_enabled() and w.requires_grad):
+            return _int4_export_values(w, self.config.group_size)
+        # Traceable (no autograd.grad in a backward): torchao's graph carries the gradient.
+        ref = self._bf16_activations_forward(w)
+        with torch.no_grad():
+            value = _int4_export_values(w, self.config.group_size)
+        return _STE.apply(ref, value)
+
+    quantizer.forward = types.MethodType(forward, quantizer)
 
 
 class ExpertStackFakeQuantize(torch.nn.Module):
@@ -589,6 +691,35 @@ def raise_if_export_cannot_use_trained_stacks(model):
         )
 
 
+try:
+    from torch.distributed.tensor import DTensor as _DTensor
+except Exception:
+    _DTensor = None
+
+
+class _BakeOutOfPlace(threading.local):
+    """Writer exports (fsdp2_save, tp_replica) bake into copies; per thread so other threads' bakes stay in place."""
+
+    def __init__(self):
+        self.depth = 0
+
+
+_BAKE_OUT_OF_PLACE = _BakeOutOfPlace()
+
+
+@contextlib.contextmanager
+def bake_out_of_place():
+    _BAKE_OUT_OF_PLACE.depth += 1
+    try:
+        yield
+    finally:
+        _BAKE_OUT_OF_PLACE.depth -= 1
+
+
+def _is_dtensor(t):
+    return _DTensor is not None and isinstance(t, _DTensor)
+
+
 def _install_hooks(owner, attr, quantizer, transposed):
     """Per forward: reads of `owner.<attr>` inside the forward return the fake-quantized stack (straight-through
     gradient to the parameter). The parameter itself stays in `_parameters`, so state dicts, optimizers and
@@ -603,7 +734,8 @@ def _install_hooks(owner, attr, quantizer, transposed):
     def pre(module, args):
         for name, (q, t) in module.__dict__[_HOOKS].items():
             p = module._parameters.get(name)
-            if p is not None:
+            # Shadowing a DTensor stack breaks the local matmul; tp_native._expert_locals quantizes its experts.
+            if p is not None and not _is_dtensor(p):
                 module.__dict__[name] = _quantize_stack(p, q, t)
 
     def post(module, args, output):
@@ -801,7 +933,15 @@ def bake_trainable_expert_stacks(model):
             if p is None:
                 continue
             with torch.no_grad():
-                p.data.copy_(_quantize_stack(p.detach(), q, t))
+                baked_value = _quantize_stack(p.detach(), q, t)
+                if _BAKE_OUT_OF_PLACE.depth:
+                    # FSDP2 writer export: the live parameter may be the rank's own replicated or aliased storage;
+                    # put the baked copy in the slot, the caller puts the original back.
+                    owner._parameters[name] = torch.nn.Parameter(
+                        baked_value, requires_grad = p.requires_grad
+                    )
+                else:
+                    p.data.copy_(baked_value)
             baked += 1
         plan.clear()  # the forward hooks read this plan: empty = no-ops
     return baked

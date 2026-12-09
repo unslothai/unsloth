@@ -57,6 +57,7 @@ import math
 import re
 import textwrap
 import types
+import weakref
 from typing import Optional
 
 import torch
@@ -376,10 +377,17 @@ def _weight(module):
     params = getattr(base, "_parameters", {})
     if "weight" in params:
         return params["weight"], base
-    if getattr(type(base), "_unsloth_mxfp4_packed_linear", False) and "weight_packed" in params:
-        # Packed MXFP4 / GGUF blocks: `.weight` decodes the whole matrix on every read, and tensor parallel refuses
-        # these bases (_refuse_base) after reading only their logical shape and dtype, so a meta stand-in.
-        dtype = getattr(base, "compute_dtype", None) or torch.get_default_dtype()
+    if "weight_packed" in params and (
+        getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or _is_nvfp4_linear(base)
+    ):
+        # Packed MXFP4 / NVFP4 / GGUF blocks: `.weight` decodes the whole matrix (or hands out the packed codes
+        # with a whole-matrix quant state). Tensor parallel reads only the logical shape and dtype here, so a meta
+        # stand-in; the packed codes and their scales are sharded by _shard_packed4 (GGUF is refused).
+        dtype = (
+            getattr(base, "compute_dtype", None)
+            or base.__dict__.get("_unsloth_nvfp4_dtype")
+            or torch.get_default_dtype()
+        )
         return torch.empty((base.out_features, base.in_features), dtype = dtype, device = "meta"), base
     return getattr(base, "weight", None), base
 
@@ -1501,12 +1509,19 @@ def _local(t):
 def _tp_lora_parameters(proj, bias = False):
     """get_lora_parameters(_bias) on local shards; row bias is None (the region adds it after the reduce)."""
     weight, base = _weight(proj)
-    W = _local(weight)
-    if (
-        not bias
-    ):  # as kernels/utils.py get_lora_parameters (get_lora_parameters_bias does not fake quantize)
-        W = _fake_quantized(base, W)
-    W_quant = getattr(W, "quant_state", None)
+    if base.__dict__.get("_unsloth_tp_packed4") is not None:
+        W, W_quant = _packed4_local(base)  # QAT on a packed base is refused by _check_packed4
+    else:
+        W = _local(weight)
+        if not bias:  # as kernels/utils.py get_lora_parameters (get_lora_parameters_bias does not fake quantize)
+            W = _fake_quantized(base, W)
+        W_quant = getattr(W, "quant_state", None)
+    fp8_scale = _fp8_local_scale(base)
+    if fp8_scale is not None:  # the local float8 shard's own scales (kernels/fp8.py fp8_linear)
+        W_quant = fp8_scale
+        block = getattr(fp8_scale, "block_size", None)
+        if block is not None and getattr(W, "block_size", None) is None:
+            W.block_size = block
     b = None
     rows = proj.__dict__.get("_unsloth_tp_kv_rows")
     if rows is not None and not _is_params4bit(W):
@@ -1555,6 +1570,377 @@ def _is_params4bit(t):
     return any(cls.__name__ == "Params4bit" for cls in type(t).__mro__)
 
 
+_FP8_DTYPES = {
+    getattr(torch, n)
+    for n in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
+    if hasattr(torch, n)
+}
+_FP8_BYTE_DTYPES = _FP8_DTYPES | (
+    {torch.float8_e8m0fnu} if hasattr(torch, "float8_e8m0fnu") else set()
+)
+_FP8_SCALE_NAMES = ("weight_scale_inv", "weight_scale")
+_FP8_TP_WEIGHT_DTYPES = (torch.float8_e4m3fn,)
+_FP8_TP_SCALE_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
+
+
+def _fp8_block_tag(block):
+    return None if block is None or tuple(block) == (128, 128) else list(block)
+
+
+def _tag_fp8_gathered(module, name, tensor):
+    """Gathered whole float8 tensors keep their module's block size, so dequantize does not assume 128 x 128."""
+    scheme = module.__dict__.get("_unsloth_tp_fp8")
+    if scheme is None or name not in ("weight", scheme[0]):
+        return
+    tag = _fp8_block_tag(scheme[2])
+    if tag is not None:
+        tensor.block_size = tag
+
+
+def _fp8_scheme(path, base, weight):
+    """(scale name, kind, block) of a frozen float8 checkpoint weight: kind "block" (FP8Linear's
+    weight_scale_inv grid of block[0] x block[1] tiles), "row" (one scale per output row, (out, 1)) or
+    "tensor" (one scale). Anything else is refused: its scales could not be cut with the weight."""
+    for name in _FP8_SCALE_NAMES:
+        scale = getattr(base, name, None)
+        if scale is not None:
+            break
+    else:
+        raise ValueError(
+            f"Unsloth: tensor parallelism cannot shard the fp8 weight of '{path}' ({type(base).__name__}): "
+            f"it has no {' / '.join(_FP8_SCALE_NAMES)}."
+        )
+    if weight.dtype not in _FP8_TP_WEIGHT_DTYPES:
+        raise ValueError(
+            f"Unsloth: tensor parallelism shards float8_e4m3fn fp8 weights only; '{path}' is {weight.dtype}, "
+            "which the fused LoRA kernels and the merged export cannot read. Load it in 16-bit or 4-bit."
+        )
+    if not isinstance(scale, torch.Tensor) or scale.dtype not in _FP8_TP_SCALE_DTYPES:
+        raise ValueError(
+            f"Unsloth: tensor parallelism cannot shard '{path}.{name}' ({type(scale).__name__}, "
+            f"{getattr(scale, 'dtype', None)}): fp8 scales must be float32 / bfloat16 / float16 (UE8M0 "
+            "scales are not supported)."
+        )
+    out_features, in_features = _logical_shape(weight, base)
+    if scale.numel() == 1:
+        return name, "tensor", None
+    if name == "weight_scale" and tuple(scale.shape) == (out_features, 1):
+        return name, "row", None
+    if name == "weight_scale_inv":
+        block = tuple(int(b) for b in (getattr(base, "block_size", None) or (128, 128)))
+        grid = (-(-out_features // block[0]), -(-in_features // block[1]))
+        if scale.ndim == 2 and tuple(scale.shape) == grid:
+            return name, "block", block
+    raise ValueError(
+        f"Unsloth: tensor parallelism cannot shard '{path}.{name}' of shape {tuple(scale.shape)} for a "
+        f"{out_features} x {in_features} float8 weight: only per-tensor, per-row (out, 1) and block "
+        "(weight_scale_inv with block_size) scales are supported."
+    )
+
+
+def _check_fp8(path, proj, weight, base, tp):
+    """Block alignment of a float8 projection, run before anything is sharded: every rank's rows (column
+    parallel) or columns (row parallel) must start and end on a scale block, so each rank holds whole blocks
+    and the scales are cut exactly where the weight is."""
+    if weight.dtype not in _FP8_DTYPES:
+        return
+    name, kind, block = _fp8_scheme(path, base, weight)
+    if proj.style == KV_REPLICATED:
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not replicate float8 key / value heads ('{path}', "
+            "num_key_value_heads < tp); use tp <= num_key_value_heads or a 16-bit / 4-bit load."
+        )
+    if base.__dict__.get("_unsloth_tp_grouped"):
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not shard a float8 grouped linear ('{path}')."
+        )
+    if not isinstance(base._parameters.get(name), nn.Parameter):
+        raise ValueError(
+            f"Unsloth: tensor parallelism shards float8 scales held as parameters; '{path}.{name}' is not one."
+        )
+    if _preloaded(weight) is not None:
+        raise ValueError(
+            f"Unsloth: '{path}' is a float8 weight sharded by sharded_loading, whose scales stay whole; load "
+            "the float8 checkpoint in full (UNSLOTH_TP_SHARDED_LOAD=0) before apply_tensor_parallel."
+        )
+    for what, t in (("weight", weight), (name, base._parameters[name])):
+        if t.requires_grad:
+            raise ValueError(
+                f"Unsloth: tensor parallelism cannot train the fp8 base '{path}.{what}' (its kernels return no "
+                "weight gradient); freeze it (LoRA via get_peft_model) before apply_tensor_parallel."
+            )
+    if kind != "block" or tp <= 1:
+        return
+    out_features, in_features = _logical_shape(weight, base)
+    if proj.style == COLWISE:
+        bad = [p for p in proj.parts if p % tp or (p // tp) % block[0]]
+        if bad:
+            raise ValueError(
+                f"Unsloth: float8 '{path}': output rows {list(proj.parts)} / tp = {tp} are not multiples of the "
+                f"scale block {block[0]}; column sharding would split weight_scale_inv blocks."
+            )
+    elif in_features % tp or (in_features // tp) % block[1]:
+        raise ValueError(
+            f"Unsloth: float8 '{path}': in_features / tp = {in_features / tp:g} is not a multiple of the "
+            f"scale block {block[1]}; row sharding would split weight_scale_inv blocks."
+        )
+
+
+def _shard_fp8_scale(base, weight, style, parts, mesh, rank, tp):
+    """Cut a float8 projection's scales with its weight (whole blocks per rank, checked by _check_fp8)."""
+    name, kind, block = _fp8_scheme("", base, weight)
+    scale = base._parameters[name]  # a Parameter (checked by _check_fp8)
+    if kind == "row" and style == COLWISE:
+        _set_dtensor(base, name, scale, mesh, "shard", parts, 0, rank, tp)
+    elif kind == "block" and tp > 1 and style == COLWISE:
+        _set_dtensor(
+            base, name, scale, mesh, "shard", tuple(p // block[0] for p in parts), 0, rank, tp
+        )
+    elif kind == "block" and tp > 1:
+        _set_dtensor(base, name, scale, mesh, "shard", (scale.shape[1],), 1, rank, tp)
+    else:  # per row (row parallel), per tensor, or tp = 1 (tail blocks unchecked): every rank needs all of it
+        _set_dtensor(base, name, scale, mesh, "replicate")
+    base.__dict__["_unsloth_tp_fp8"] = (name, kind, block)
+
+
+def _fp8_local_scale(base):
+    """This rank's scale of a sharded float8 projection (tagged with its block size), else None."""
+    scheme = base.__dict__.get("_unsloth_tp_fp8")
+    if scheme is None:
+        return None
+    name, _, block = scheme
+    scale = _local(getattr(base, name))
+    # Tagged even at 128 x 128: an untagged one-column shard grid can read as per-channel scales.
+    if block is not None and getattr(scale, "block_size", None) is None:
+        scale.block_size = list(block)
+    return scale
+
+
+def _fp8_gemm(x, W, scale):
+    from ..kernels.fp8 import fp8_linear
+    return fp8_linear(x, W, scale)
+
+
+def _fp8_local_linear(base, x, W, bias):
+    """The float8 base GEMM on this rank's shard: the kernel the one-GPU FP8Linear / FbgemmFp8Linear forward
+    calls, on whole scale blocks. The bias is added in the kernel output's dtype, as that forward does."""
+    scale = _fp8_local_scale(base)
+    block = base.__dict__["_unsloth_tp_fp8"][2]
+    if block is not None and getattr(W, "block_size", None) is None:
+        W.block_size = list(block)
+    out = _fp8_gemm(x, W, scale)
+    return out if bias is None else out + bias.to(out.dtype)
+
+
+def _is_nvfp4_linear(base):
+    """Unsloth's packed NVFP4 layer (pre-quantized NVFP4 checkpoints and load_in_4bit = "nvfp4" / "mxfp4"),
+    matched by name: importing loader_utils here would pull in the whole loader."""
+    return any(
+        c.__name__ == "_UnslothNVFP4Linear" and c.__module__.startswith("unsloth.")
+        for c in type(base).__mro__
+    )
+
+
+# Packed 4-bit bases tensor parallel shards: (codes per scale, scale dtypes, whole-tensor companions replicated).
+# Two 4-bit codes per byte in weight_packed [out, in / 2]; one scale per block of a row in weight_scale.
+_PACKED4 = {
+    "mxfp4": (32, (torch.uint8,), ()),  # Mxfp4PackedLinear: e8m0 exponent bytes
+    # _UnslothNVFP4Linear: fp8 group scales over a per-tensor global scale; on-the-fly MXFP4 writes this layout
+    # with power-of-two group scales (bfloat16 when their span exceeds e4m3).
+    "nvfp4": (
+        16,
+        (torch.float8_e4m3fn, torch.bfloat16, torch.float16, torch.float32),
+        ("weight_global_scale", "input_global_scale"),
+    ),
+}
+
+
+def _packed4_kind(base):
+    """ "mxfp4" / "nvfp4" for a packed 4-bit base tensor parallel can shard, else None (GGUF blocks and other
+    packed-MXFP4 classes without a quant state for the fused LoRA kernels are refused by _refuse_base)."""
+    cls = type(base)
+    if getattr(cls, "_unsloth_gguf_packed_linear", False):
+        return None
+    if "weight_packed" not in getattr(base, "_parameters", {}):
+        return None
+    if getattr(cls, "_unsloth_mxfp4_packed_linear", False):
+        return "mxfp4" if getattr(cls, "mxfp4_quant_state", None) is not None else None
+    return "nvfp4" if _is_nvfp4_linear(base) else None
+
+
+def _packed4_scheme(path, base, kind):
+    """(block, replicated companion names) of a packed 4-bit base after checking its codes and scales are the
+    whole-row layout _shard_packed4 cuts: weight_packed [out, in / 2] uint8, weight_scale [out, in / block]."""
+    block, scale_dtypes, companions = _PACKED4[kind]
+    what = "MXFP4" if kind == "mxfp4" else "NVFP4"
+    out_features, in_features = int(base.out_features), int(base.in_features)
+    packed = base._parameters.get("weight_packed")
+    scale = base._parameters.get("weight_scale")
+    for name, t in (("weight_packed", packed), ("weight_scale", scale)):
+        if not isinstance(t, nn.Parameter) or _is_dtensor(t):
+            raise ValueError(
+                f"Unsloth: tensor parallelism shards packed {what} tensors held as plain parameters; "
+                f"'{path}.{name}' is {type(t).__name__}."
+            )
+    if in_features % block:
+        raise ValueError(
+            f"Unsloth: packed {what} '{path}': in_features {in_features} is not a multiple of its "
+            f"{block}-element scale block."
+        )
+    if packed.dtype != torch.uint8 or tuple(packed.shape) != (out_features, in_features // 2):
+        raise ValueError(
+            f"Unsloth: tensor parallelism cannot shard packed {what} '{path}.weight_packed' "
+            f"({packed.dtype}, {tuple(packed.shape)}): expected uint8 ({out_features}, {in_features // 2}), "
+            "two 4-bit codes per byte along the input dim."
+        )
+    if scale.dtype not in scale_dtypes or tuple(scale.shape) != (
+        out_features,
+        in_features // block,
+    ):
+        raise ValueError(
+            f"Unsloth: tensor parallelism cannot shard packed {what} '{path}.weight_scale' "
+            f"({scale.dtype}, {tuple(scale.shape)}): expected one {'/'.join(str(d).split('.')[-1] for d in scale_dtypes)} "
+            f"scale per {block} inputs of a row, ({out_features}, {in_features // block})."
+        )
+    for name in companions:
+        t = base._parameters.get(name)
+        if t is None and name == "weight_global_scale":
+            raise ValueError(f"Unsloth: packed {what} '{path}' has no weight_global_scale.")
+        if t is not None and (not isinstance(t, nn.Parameter) or t.numel() != 1):
+            raise ValueError(
+                f"Unsloth: tensor parallelism replicates one {name} per packed {what} layer; '{path}.{name}' "
+                f"is {type(t).__name__} {tuple(getattr(t, 'shape', ()))}."
+            )
+    extra = sorted(
+        n
+        for n, t in base._parameters.items()
+        if t is not None and n not in ("weight_packed", "weight_scale", "bias", *companions)
+    )
+    if extra:
+        raise ValueError(
+            f"Unsloth: tensor parallelism cannot shard packed {what} '{path}': it also holds {extra} "
+            "(zero points, activation scales or a dense weight) that are not cut with the codes."
+        )
+    return block, companions
+
+
+def _check_packed4(path, proj, base, tp):
+    """Block alignment of a packed MXFP4 / NVFP4 projection, run before anything is sharded. Column parallel
+    cuts whole rows (codes and scales of a row stay together); row parallel cuts the input dim, so every rank's
+    columns must start and end on a scale block (block is even: no byte holding two codes is split)."""
+    kind = _packed4_kind(base)
+    if kind is None:
+        return
+    block, _ = _packed4_scheme(path, base, kind)
+    what = "MXFP4" if kind == "mxfp4" else "NVFP4"
+    if proj.style == KV_REPLICATED:
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not replicate packed {what} key / value heads ('{path}', "
+            "num_key_value_heads < tp); use tp <= num_key_value_heads or a 16-bit / 4-bit load."
+        )
+    if base.__dict__.get("_unsloth_tp_grouped"):
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not shard a packed {what} grouped linear ('{path}')."
+        )
+    if getattr(base, "weight_fake_quantizer", None) is not None:
+        raise ValueError(
+            f"Unsloth: tensor parallelism does not shard a packed {what} base under QAT ('{path}')."
+        )
+    for name, t in base._parameters.items():
+        if t is None or name == "bias":
+            continue
+        if _preloaded(t) is not None:
+            raise ValueError(
+                f"Unsloth: '{path}.{name}' was sliced by sharded_loading; load the packed {what} checkpoint in "
+                "full (UNSLOTH_TP_SHARDED_LOAD=0) before apply_tensor_parallel."
+            )
+        if t.requires_grad:
+            raise ValueError(
+                f"Unsloth: tensor parallelism cannot train the packed {what} base '{path}.{name}'; freeze it "
+                "(LoRA via get_peft_model) before apply_tensor_parallel."
+            )
+    if tp <= 1:
+        return
+    in_features = int(base.in_features)
+    if proj.style == COLWISE:
+        bad = [p for p in proj.parts if p % tp]
+        if bad:
+            raise ValueError(
+                f"Unsloth: packed {what} '{path}': output rows {list(proj.parts)} do not split over tp = {tp}."
+            )
+    elif in_features % tp or (in_features // tp) % block:
+        raise ValueError(
+            f"Unsloth: packed {what} '{path}': in_features / tp = {in_features / tp:g} is not a multiple of "
+            f"the {block}-element scale block; row sharding would split scale blocks (and 2-code bytes)."
+        )
+
+
+def _shard_packed4(base, style, parts, mesh, rank, tp):
+    """Cut a packed MXFP4 / NVFP4 projection's codes and scales together (checked by _check_packed4): rows for
+    column parallel; for row parallel `in / tp / 2` code bytes and `in / tp / block` scales per rank."""
+    kind = _packed4_kind(base)
+    block, companions = _packed4_scheme("", base, kind)
+    for name in ("weight_packed", "weight_scale"):
+        t = base._parameters[name]
+        if style == COLWISE:
+            _set_dtensor(base, name, t, mesh, "shard", parts, 0, rank, tp)
+        else:
+            _set_dtensor(base, name, t, mesh, "shard", (t.shape[1],), 1, rank, tp)
+    for name in companions:
+        if base._parameters.get(name) is not None:
+            _set_dtensor(base, name, base._parameters[name], mesh, "replicate")
+    # Mxfp4PackedLinear caches a quant state holding the whole codes: drop it, or they stay resident.
+    base.__dict__.pop("_unsloth_packed_state", None)
+    base.__dict__["_unsloth_tp_packed4"] = (kind, block)
+
+
+def _frozen_local(t):
+    """The stored local shard of a frozen DTensor: to_local() returns a new view per call, which misses caches
+    keyed on the scale tensor (the sm100 NVFP4 GEMM's swizzled scales)."""
+    return t._local_tensor if _is_dtensor(t) else t
+
+
+def _packed4_local(base):
+    """(codes, quant state) of this rank's packed shard, what kernels.utils hands the fused LoRA kernels on one
+    GPU (Mxfp4PackedState / NVFP4QuantState over the local codes and scales)."""
+    kind, _ = base.__dict__["_unsloth_tp_packed4"]
+    P, S = _frozen_local(base.weight_packed), _frozen_local(base.weight_scale)
+    if kind == "mxfp4":
+        from .mxfp4_compressed_linear import Mxfp4PackedState
+        return P, Mxfp4PackedState(P, S, base.compute_dtype)
+    from ..kernels.nvfp4 import NVFP4QuantState
+
+    state = NVFP4QuantState(
+        S,
+        _frozen_local(base.weight_global_scale),
+        (P.shape[0], P.shape[1] * 2),
+        base.__dict__.get("_unsloth_nvfp4_dtype", torch.bfloat16),
+    )
+    P.quant_state = state  # as the one-GPU `weight` property hands it out
+    return P, state
+
+
+def _packed4_local_linear(base, x, bias):
+    """The packed base GEMM on this rank's shard, the kernel the one-GPU Mxfp4PackedLinear / NVFP4 forward runs."""
+    kind, _ = base.__dict__["_unsloth_tp_packed4"]
+    P, S = _frozen_local(base.weight_packed), _frozen_local(base.weight_scale)
+    if kind == "mxfp4":
+        from .mxfp4_compressed_linear import (
+            _Mxfp4PackedLinearFunction,
+            _compute_dtype,
+            _packed_linear,
+        )
+        if torch.is_grad_enabled() and (
+            x.requires_grad or (bias is not None and bias.requires_grad)
+        ):
+            return _Mxfp4PackedLinearFunction.apply(x, P, S, bias)
+        return _packed_linear(x, P, S, bias, _compute_dtype(x))
+    from ..kernels.nvfp4 import nvfp4_linear
+
+    out = nvfp4_linear(x, P, S, _frozen_local(base.weight_global_scale))
+    return out if bias is None else out + bias.to(out.dtype)
+
+
 def _refuse_base(
     path,
     proj_module,
@@ -1582,15 +1968,22 @@ def _refuse_base(
             f"Unsloth: tensor parallelism v1 does not support bitsandbytes 8-bit weights ({path}); load in "
             "4-bit or 16-bit."
         )
-    fp8 = {
-        getattr(torch, n, None)
-        for n in ("float8_e4m3fn", "float8_e5m2", "float8_e4m3fnuz", "float8_e5m2fnuz")
-    }
-    if weight.dtype in fp8 or getattr(base, "weight_scale", None) is not None:
-        raise ValueError(f"Unsloth: tensor parallelism v1 does not support fp8 weights ({path}).")
-    if getattr(type(base), "_unsloth_mxfp4_packed_linear", False):
+    packed4 = _packed4_kind(base)
+    if packed4 is not None:
+        _packed4_scheme(path, base, packed4)
+    elif getattr(type(base), "_unsloth_mxfp4_packed_linear", False) or (
+        "weight_packed" in getattr(base, "_parameters", {})
+    ):
         raise ValueError(
-            f"Unsloth: tensor parallelism v1 does not support packed MXFP4 weights ({path})."
+            f"Unsloth: tensor parallelism v1 does not support the packed weights of '{path}' ({cls}); "
+            "Mxfp4PackedLinear and Unsloth's NVFP4 layer are sharded."
+        )
+    elif weight.dtype in _FP8_DTYPES:
+        _fp8_scheme(path, base, weight)
+    elif getattr(base, "weight_scale", None) is not None:
+        raise ValueError(
+            f"Unsloth: tensor parallelism v1 does not support '{path}' ({cls}): it carries a weight_scale "
+            f"but its weight is {weight.dtype}, not float8."
         )
     # Every projection runs through the region's own local-shard GEMM, never the module's forward: fp8
     # training layers would silently train in 16 bit, and per-shard scales would differ from one process.
@@ -2362,6 +2755,9 @@ def expert_shard_problem(
         b is not None for b in leaf._buffers.values()
     ):
         return "expert submodules / buffers"
+    # Merged QAT-LoRA masters are full [E, ...] tensors, not sliced by expert: the stacks stay replicated.
+    if leaf.__dict__.get("_unsloth_qat_lora_merged_stacks"):
+        return "merged QAT-LoRA expert masters"
     stacks = expert_stacks(leaf)
     if not stacks:
         return f"no fused expert stack of {E} experts"
@@ -2535,9 +2931,14 @@ class _ExpertShard:
         self.frozen = {}
 
 
+def _qat_quantize_stack():
+    from .qat_expert_stacks import _quantize_stack
+    return _quantize_stack
+
+
 @contextlib.contextmanager
 def _expert_locals(shard):
-    saved = []
+    saved, quantized = [], []
     try:
         for owner, name in shard.swaps:
             current = owner._parameters.get(name)
@@ -2553,8 +2954,16 @@ def _expert_locals(shard):
                 local = cached[1]
             owner._parameters[name] = local
             saved.append((owner, name, current))
+            # Full-finetuning QAT: fake quantize local experts per expert (exact); the pre-hook skips DTensor stacks.
+            hooks = owner.__dict__.get("_unsloth_qat_expert_hooks")
+            if hooks and name in hooks:
+                q, t = hooks[name]
+                owner.__dict__[name] = _qat_quantize_stack()(local, q, t)
+                quantized.append((owner, name))
         yield
     finally:
+        for owner, name in quantized:
+            owner.__dict__.pop(name, None)
         for owner, name, current in reversed(saved):
             owner._parameters[name] = current
 
@@ -3006,6 +3415,10 @@ def _region_finish(module, y):
     return y
 
 
+def _region_views_cleanup_hook(module, args, output):
+    _head_param_views(module, install = False)
+
+
 def _region_post_hook(module, args, output):
     _head_param_views(module, install = False)
     if module.__dict__.get("_unsloth_tp_gathered"):
@@ -3070,7 +3483,9 @@ def _tp_projection_compute(self, x):
     input_dtype = x.dtype
     if base.__dict__.get("_unsloth_tp_grouped"):
         return _tp_grouped_compute(self, base, x, W, bias)
-    if _is_params4bit(W):
+    if base.__dict__.get("_unsloth_tp_packed4") is not None:
+        out = _packed4_local_linear(base, x, bias)
+    elif _is_params4bit(W):
         import bitsandbytes as bnb
 
         compute = getattr(base, "compute_dtype", None) or x.dtype
@@ -3078,6 +3493,8 @@ def _tp_projection_compute(self, x):
         if bias is not None:
             out = out + bias.to(out.dtype)
         out = out.to(input_dtype)
+    elif base.__dict__.get("_unsloth_tp_fp8") is not None:
+        out = _fp8_local_linear(base, x, W, bias)
     elif W.dtype != x.dtype and W.is_floating_point() and not torch.is_autocast_enabled():
         out = _mixed_dtype_linear(x, W, bias)
     else:
@@ -3793,7 +4210,21 @@ _VOCAB_PARALLEL = "_unsloth_vocab_parallel"
 # Bytes of float32 logits per rank per chunk of the vocab-parallel cross entropy.
 _VOCAB_CHUNK_BYTES = 256 * 2**20
 # Engagement counters, read by tests: whole-logit gathers and vocab-parallel cross entropy calls.
-VOCAB_PARALLEL_CALLS = {"gather": 0, "cross_entropy": 0, "rows": 0, "label_checks": 0}
+VOCAB_PARALLEL_CALLS = {
+    "gather": 0,
+    "cross_entropy": 0,
+    "rows": 0,
+    "label_checks": 0,
+    "log_probs": 0,
+    "log_prob_rows": 0,
+    "weight_gather": 0,
+}
+# Live vocab-parallel heads: lets an RL scorer handed only a (cast) weight find its module, and so its LoRA.
+_VOCAB_HEADS = weakref.WeakSet()
+# cast weight -> head, so a scorer's cached fp32 copy is matched once.
+_VOCAB_CASTS = {}
+_VOCAB_ORDER = [0]
+_VOCAB_LOGPROB_ENV = "UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS"
 _VOCAB_CE_COMPACT_ENV = "UNSLOTH_TP_VOCAB_CE_COMPACT"
 _VOCAB_CE_CHECK_LABELS_ENV = "UNSLOTH_TP_VOCAB_CE_CHECK_LABELS"
 
@@ -3856,7 +4287,11 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
         _is_dtensor(weight)
         or _is_params4bit(weight)
         or not weight.is_floating_point()
+        or weight.dtype in _FP8_DTYPES
         or getattr(type(base), "_unsloth_mxfp4_packed_linear", False)
+        # _weight stands a meta tensor in for packed NVFP4 (its uint8 codes live in weight_packed).
+        or _is_nvfp4_linear(base)
+        or weight.is_meta
     ):
         return "a quantized or already distributed lm_head"
     if base.bias is not None:
@@ -3928,6 +4363,10 @@ def _shard_vocab_head(model, tp_mesh, rank, tp, chain):
     head.__dict__["_unsloth_vocab_rows"] = (rank * (vocab // tp), vocab // tp, vocab)
     head.__dict__[_VOCAB_PARALLEL] = True
     head.forward = types.MethodType(_vocab_head_forward, head)
+    _VOCAB_ORDER[0] += 1
+    head.__dict__["_unsloth_vocab_order"] = _VOCAB_ORDER[0]
+    _VOCAB_HEADS.add(head)
+    install_vocab_parallel_rl_scorers()
     return head
 
 
@@ -3939,13 +4378,36 @@ def _check_vocab_rows(local, rows):
         )
 
 
-def _vocab_head_local(head, x):
-    """This rank's logits slice [..., vocab / tp] (LoRA included), in the head's dtype."""
+def _fp32_out_projection(x, W):
+    """Float32 logits of a frozen half shard without a float32 copy of it (the zoo's fp32-out GEMM), else None."""
+    try:
+        from unsloth_zoo.fused_losses.chunked_logprob import fp32_out_linear, fp32_out_linear_ok
+    except Exception:
+        return None
+    if not fp32_out_linear_ok(W):
+        return None
+    return fp32_out_linear(x.reshape(-1, x.shape[-1]), W).reshape(*x.shape[:-1], W.shape[0])
+
+
+def _vocab_head_local(
+    head,
+    x,
+    dtype = None,
+):
+    if dtype is not None and torch.is_autocast_enabled(x.device.type):
+        with torch.autocast(device_type = x.device.type, enabled = False):
+            return _vocab_head_local(head, x, dtype)
     weight, base = _weight(head)
     W = _local(weight)
     rows = head.__dict__.get("_unsloth_vocab_rows")
     _check_vocab_rows(W, rows)
-    y = F.linear(x.to(W.dtype), W)
+    y = None
+    if dtype == torch.float32 and W.dtype in (torch.float16, torch.bfloat16):
+        y = _fp32_out_projection(x, W)
+    if y is None:
+        if dtype is not None and W.dtype != dtype:
+            W = W.to(dtype)
+        y = F.linear(x.to(W.dtype), W)
     if "lora_A" in head._modules and not getattr(head, "disable_adapters", False):
         for adapter in head.active_adapters:
             if adapter not in head.lora_A.keys():
@@ -3953,6 +4415,8 @@ def _vocab_head_local(head, x):
             A = _local(head.lora_A[adapter].weight)
             B = _local(head.lora_B[adapter].weight)
             _check_vocab_rows(B, rows)
+            if dtype is not None:
+                A, B = A.to(dtype), B.to(dtype)
             dropout = head.lora_dropout[adapter]
             z = F.linear(F.linear(dropout(x.to(A.dtype)), A), B)
             y = y + (z * head.scaling[adapter]).to(y.dtype)
@@ -4131,13 +4595,682 @@ def vocab_parallel_cross_entropy(
     return total / n_items
 
 
+def _all_reduce_sum(tensor, group):
+    import torch.distributed._functional_collectives as funcol
+
+    out = funcol.all_reduce(tensor.contiguous(), "sum", group)
+    wait = getattr(out, "wait", None)
+    return wait() if callable(wait) else out
+
+
+_VOCAB_STATS = ("entropy", "mean_logits", "log_sum_sq_probs", "is_top1")
+
+
+class _VocabParallelSoftmaxStats(torch.autograd.Function):
+    """Softmax stats over tp-sharded logits; backward needs no collective (outputs, upstream grads replicated)."""
+
+    @staticmethod
+    def forward(ctx, z, raw_target, owned, group, vocab, want):
+        # raw_target: target id - this rank's first id (may fall outside the slice).
+        local_target = torch.where(owned, raw_target, 0)
+        with torch.no_grad():
+            m = _all_reduce_max(z.amax(-1), group)
+            m = torch.where(torch.isfinite(m), m, torch.zeros_like(m))
+            d = z - m.unsqueeze(-1)
+            e = torch.exp(d)
+            index = local_target.unsqueeze(-1)
+            d_target = torch.where(owned, d.gather(-1, index).squeeze(-1), 0.0)
+            # sum max ties apart (1 each): log1p(n_max - 1 + tail) keeps the tail that 1 + tail rounds away.
+            at_max = d == 0
+            parts = [torch.where(at_max, 0.0, e).sum(-1), at_max.sum(-1).to(z.dtype), d_target]
+            if want["entropy"]:
+                # entropy from shifted logits, log S - sum(e d) / S: no lse - E[z] cancellation.
+                parts.append(torch.where(e > 0, e * d, 0.0).sum(-1))
+            if want["mean_logits"]:
+                parts.append(z.sum(-1))
+            if want["log_sum_sq_probs"]:
+                parts.append((e * e).sum(-1))
+            if want["is_top1"]:
+                top_max, top_target = at_max, d_target == 0
+                if want.get("top1_dtype") is not None:
+                    # argmax on logits rounded to the head's half dtype, as the model's own logits are.
+                    zr = z.to(want["top1_dtype"]).float()
+                    mr = _all_reduce_max(zr.amax(-1), group)
+                    top_max = zr == mr.unsqueeze(-1)
+                    top_target = zr.gather(-1, index).squeeze(-1) == mr
+                parts.append((owned & top_target).to(z.dtype))
+                # argmax takes the lowest id among tied maxima: count maxima before the target.
+                cols = torch.arange(z.shape[-1], device = z.device)
+                parts.append((top_max & (cols < raw_target.unsqueeze(-1))).sum(-1).to(z.dtype))
+            stats = _all_reduce_sum(torch.stack(parts), group)
+            total = stats[0] + stats[1]
+            log_s = torch.log1p(stats[0] + (stats[1] - 1))
+            logp = stats[2] - log_s
+            k = 3
+            zeros = torch.zeros_like(logp)
+            entropy = mean = lssp = zeros
+            top1 = torch.zeros_like(logp, dtype = torch.bool)
+            if want["entropy"]:
+                entropy = log_s - stats[k] / total
+                k += 1
+            if want["mean_logits"]:
+                mean = stats[k] / vocab
+                k += 1
+            if want["log_sum_sq_probs"]:
+                lssp = torch.log(stats[k]) - 2 * log_s
+                k += 1
+            if want["is_top1"]:
+                top1 = (stats[k] > 0) & (stats[k + 1] == 0)
+        ctx.save_for_backward(z, m, log_s, entropy, logp, local_target, owned)
+        ctx.mark_non_differentiable(mean, lssp, top1)
+        ctx.set_materialize_grads(False)
+        return logp, entropy, mean, lssp, top1
+
+    @staticmethod
+    def backward(ctx, grad_logp, grad_entropy, *_):
+        if not ctx.needs_input_grad[0] or (grad_logp is None and grad_entropy is None):
+            return None, None, None, None, None, None
+        z, m, log_s, entropy, logp, local_target, owned = ctx.saved_tensors
+        # (z - m) - log_s: m + log_s would round log_s away on a confident row.
+        log_p = (z - m.unsqueeze(-1)) - log_s.unsqueeze(-1)
+        p = torch.exp(log_p)
+        index = local_target.unsqueeze(-1)
+        grad = torch.zeros_like(z)
+        target_grad = torch.zeros_like(logp)
+        if grad_logp is not None:
+            grad = grad - p * grad_logp.unsqueeze(-1)
+            # 1 - p_t as -expm1(log p_t): 1 - p_t rounds to 0 for a confident target.
+            target_grad = target_grad + grad_logp * -torch.expm1(logp)
+        if grad_entropy is not None:
+            plogp = torch.where(p > 0, p * (log_p + entropy.unsqueeze(-1)), 0.0)
+            grad = grad - plogp * grad_entropy.unsqueeze(-1)
+            p_t = torch.exp(logp)
+            target_grad = target_grad - grad_entropy * torch.where(
+                p_t > 0, p_t * (logp + entropy), 0.0
+            )
+        # write the owned target column whole, not as 1 + (-p_t), which rounds.
+        kept = grad.gather(-1, index).squeeze(-1)
+        grad.scatter_(-1, index, torch.where(owned, target_grad, kept).unsqueeze(-1))
+        return grad, None, None, None, None, None
+
+
+def _vocab_stats_tile(head, x, targets, transforms, dtype, group, lo, width, vocab, want):
+    multiply, divide, softcap, temperature = transforms
+    z = _vocab_head_local(head, x, dtype).float()
+    if multiply:
+        z = z * multiply
+    if divide:
+        z = z / divide
+    if softcap:
+        z = softcap * torch.tanh(z / softcap)
+    if temperature != 1.0:
+        z = z / temperature
+    local = targets - lo
+    owned = (local >= 0) & (local < width)
+    return _VocabParallelSoftmaxStats.apply(z, local, owned, group, vocab, want)
+
+
+def vocab_parallel_log_probs_and_entropy(
+    head,
+    hidden_states,
+    targets,
+    temperature = 1.0,
+    logit_scale_multiply = 0.0,
+    logit_scale_divide = 0.0,
+    logit_softcapping = 0.0,
+    return_entropy = False,
+    entropy_requires_grad = True,
+    tile_rows = None,
+    dtype = None,
+    return_stats = (),
+    top1_dtype = None,
+):
+    """Per-token log p(target) and entropy for a vocab-parallel head, tiled over rows (never whole-vocab logits)."""
+    group = head.__dict__["_unsloth_tp_group"]
+    lo, width, vocab = head.__dict__["_unsloth_vocab_rows"]
+    lead = targets.shape
+    x = hidden_states.reshape(-1, hidden_states.shape[-1])
+    t = targets.reshape(-1).to(device = x.device, dtype = torch.long)
+    want = {name: name in return_stats for name in _VOCAB_STATS}
+    want["entropy"] = bool(return_entropy) or "entropy" in return_stats
+    want["top1_dtype"] = top1_dtype
+    VOCAB_PARALLEL_CALLS["log_probs"] += 1
+    VOCAB_PARALLEL_CALLS["log_prob_rows"] += int(t.numel())
+    transforms = (
+        float(logit_scale_multiply or 0.0),
+        float(logit_scale_divide or 0.0),
+        float(logit_softcapping or 0.0),
+        float(temperature),
+    )
+    grad_on = torch.is_grad_enabled() and (
+        x.requires_grad or any(p.requires_grad for p in head.parameters())
+    )
+    if grad_on:
+        x = copy_to_tp(x, group)
+    if tile_rows is None:
+        tile_rows = max(1, _VOCAB_CHUNK_BYTES // (4 * width))
+    checkpoint = _torch_checkpoint()
+    if x.shape[0] == 0:
+        empty = x.new_zeros(lead, dtype = torch.float32)
+        pieces = [(empty.reshape(-1),) * 4 + (empty.reshape(-1).bool(),)]
+    else:
+        pieces = []
+    for start in range(0, x.shape[0], tile_rows):
+        args = (
+            head,
+            x[start : start + tile_rows],
+            t[start : start + tile_rows],
+            transforms,
+            dtype,
+            group,
+            lo,
+            width,
+            vocab,
+            want,
+        )
+        if grad_on:
+            pieces.append(checkpoint(_vocab_stats_tile, *args, use_reentrant = False))
+        else:
+            pieces.append(_vocab_stats_tile(*args))
+    logp, entropy, mean, lssp, top1 = (
+        torch.cat(column) if len(column) > 1 else column[0] for column in zip(*pieces)
+    )
+    if want["entropy"] and not entropy_requires_grad:
+        entropy = entropy.detach()
+    named = {
+        "logps": logp,
+        "entropy": entropy,
+        "mean_logits": mean,
+        "log_sum_sq_probs": lssp,
+        "is_top1": top1,
+    }
+    if return_stats:
+        names = ("logps",) + tuple(n for n in _VOCAB_STATS if want[n])
+        return {name: named[name].reshape(lead) for name in names}
+    if return_entropy:
+        return logp.reshape(lead), entropy.reshape(lead)
+    return logp.reshape(lead)
+
+
+def _same_values(
+    own,
+    weight,
+    rows = 4096,
+):
+    # a dtype cast of the weight keeps its values; an unrelated same-layout DTensor does not.
+    a, b = _local(own), _local(weight)
+    with torch.no_grad():
+        return all(
+            torch.equal(a[i : i + rows].to(b.dtype), b[i : i + rows])
+            for i in range(0, a.shape[0], rows)
+        )
+
+
+def _head_lora_active(head):
+    if "lora_A" not in head._modules or getattr(head, "disable_adapters", False):
+        return False
+    return any(name in head.lora_A for name in head.active_adapters)
+
+
+def vocab_parallel_head_for(weight):
+    if weight is None or not _is_dtensor(weight):
+        return None
+    heads = sorted(
+        (h for h in list(_VOCAB_HEADS) if vocab_parallel_active(h)),
+        key = lambda h: h.__dict__.get("_unsloth_vocab_order", 0),
+    )
+    for head in heads:
+        if _weight(head)[0] is weight:
+            return head
+    # keyed by id with an `is` check: weakref keys compare tensors by value.
+    cached = _VOCAB_CASTS.get(id(weight))
+    if cached is not None and cached[0]() is weight:
+        cached_head = cached[1]()
+        if cached_head is not None and vocab_parallel_active(cached_head):
+            return cached_head
+    layout = [
+        h
+        for h in heads
+        if tuple(_weight(h)[0].shape) == tuple(weight.shape)
+        and _weight(h)[0].device_mesh == weight.device_mesh
+        and tuple(_weight(h)[0].placements) == tuple(weight.placements)
+    ]
+    if not layout:
+        return None
+    # A cast (fp32 scorer copy) carries its head's values on every rank. No collective here: the live-head
+    # registry is process local (garbage collection can differ per rank). Heads with equal values and no active
+    # LoRA score identically, so the newest is taken; equal values with LoRA cannot be told apart.
+    matches = [h for h in layout if _same_values(_weight(h)[0], weight)]
+    if not matches:
+        return None
+    if len(matches) > 1:
+        # Only the policy head is pre-cast by the zoo (its fp32 copy); a frozen same-checkpoint copy has no adapter.
+        adapted = [h for h in matches if _head_lora_active(h)]
+        if len(adapted) > 1:
+            raise RuntimeError(
+                "Unsloth: a cast lm_head weight matches several vocab-parallel heads with LoRA adapters; pass the "
+                "head's own weight to the scorer."
+            )
+        matches = adapted or matches[-1:]
+    key = id(weight)
+    _VOCAB_CASTS[key] = (
+        weakref.ref(weight, lambda _, key = key: _VOCAB_CASTS.pop(key, None)),
+        weakref.ref(matches[0]),
+    )
+    return matches[0]
+
+
+def vocab_parallel_full_weight(
+    head,
+    dtype = None,
+    weight = None,
+):
+    """Whole effective weight (LoRA merged, all-gathered): the fallback for options the vocab-parallel path lacks.
+    ``weight``: the head's weight as the scorer got it (a cast or detached copy), so gradients reach that tensor."""
+    if weight is None:
+        weight = _weight(head)[0]
+    group = head.__dict__["_unsloth_tp_group"]
+    rank, tp = head.__dict__["_unsloth_tp_coord"]
+    W = _local(weight)
+    if dtype is not None:
+        W = W.to(dtype)
+    if _head_lora_active(head):
+        # merged in float32: a small B @ A rounds away against a half base weight.
+        W = W.float()
+        for adapter in head.active_adapters:
+            if adapter not in head.lora_A.keys():
+                continue
+            A = _local(head.lora_A[adapter].weight).float()
+            B = _local(head.lora_B[adapter].weight).float()
+            W = W + (B @ A) * head.scaling[adapter]
+    VOCAB_PARALLEL_CALLS["weight_gather"] += 1
+    return _GatherVocabFromTP.apply(W.t(), group, rank, tp).t()
+
+
+def _vocab_logprobs_enabled():
+    import os
+    return os.environ.get(_VOCAB_LOGPROB_ENV, "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _vocab_scorer_dtype(
+    head,
+    weight,
+    fp32 = False,
+):
+    if fp32 is True:
+        return torch.float32
+    if _weight(head)[0].dtype == torch.float32:
+        return None
+    if weight.dtype == torch.float32:
+        return torch.float32
+    return None
+
+
+def vocab_parallel_masked_logprobs(
+    hidden,
+    weight,
+    targets,
+    *,
+    bias = None,
+    mask = None,
+    temperature = 1.0,
+    logit_scale_multiply = 0.0,
+    logit_scale_divide = 0.0,
+    logit_softcapping = 0.0,
+    return_entropy = False,
+    return_mean_logits = False,
+    return_log_sum_sq_probs = False,
+    return_is_top1 = False,
+    entropy_requires_grad = True,
+    is_top1_half_logits = False,
+    head = None,
+    **_,
+):
+    head = head if head is not None else vocab_parallel_head_for(weight)
+    head_dtype = _weight(head)[0].dtype
+    top1_dtype = (
+        head_dtype
+        if is_top1_half_logits and head_dtype in (torch.float16, torch.bfloat16)
+        else None
+    )
+    vocab = head.__dict__["_unsloth_vocab_rows"][2]
+    if bias is not None:
+        raise ValueError("Unsloth: a vocab-parallel lm_head has no bias.")
+    targets = targets.to(hidden.device)
+    keep = (targets >= 0) & (targets < vocab)
+    if mask is not None:
+        keep = keep & mask.to(device = hidden.device, dtype = torch.bool)
+    stats = tuple(
+        name
+        for name, on in (
+            ("entropy", return_entropy),
+            ("mean_logits", return_mean_logits),
+            ("log_sum_sq_probs", return_log_sum_sq_probs),
+            ("is_top1", return_is_top1),
+        )
+        if on
+    )
+    out = vocab_parallel_log_probs_and_entropy(
+        head,
+        hidden,
+        torch.where(keep, targets, 0),
+        temperature = temperature,
+        logit_scale_multiply = logit_scale_multiply,
+        logit_scale_divide = logit_scale_divide,
+        logit_softcapping = logit_softcapping,
+        entropy_requires_grad = entropy_requires_grad is not False,
+        dtype = _vocab_scorer_dtype(head, weight),
+        return_stats = stats or ("logps",),
+        top1_dtype = top1_dtype,
+    )
+    result = [torch.where(keep, out["logps"], 0.0)]
+    for name in stats:
+        value = out[name]
+        result.append(torch.where(keep, value, False if value.dtype == torch.bool else 0.0))
+    return result[0] if len(result) == 1 else tuple(result)
+
+
+# kwargs the vocab-parallel path honours: None = any value, "none" = only None, else only the default shown.
+_VOCAB_SCORER_KWARGS = {
+    "chunks": None,
+    "logit_scale_multiply": None,
+    "logit_scale_divide": None,
+    "logit_softcapping": None,
+    "temperature": None,
+    "max_rows_per_chunk": None,
+    "fp32_lm_head": None,
+    "fp32_lm_head_cuda": None,
+    "fused_linear": None,
+    "return_entropy": None,
+    "entropy_requires_grad": None,
+    "lm_head_bias": "none",
+    "support_top_k": 0,
+    "support_top_p": 1.0,
+    "support_min_p": 0.0,
+    "support_triton_sampler": None,
+    "support_excluded_ids": "none",
+}
+_VOCAB_SCORER_POSITIONAL = (
+    "chunks",
+    "logit_scale_multiply",
+    "logit_scale_divide",
+    "logit_softcapping",
+    "temperature",
+    "max_rows_per_chunk",
+)
+
+
+def _vocab_row_cap(head, cap):
+    """Tile rows under the scorer's ``max_rows_per_chunk`` (kwarg, else UNSLOTH_GRPO_MAX_ROWS_PER_CHUNK; 0 = none)."""
+    import os
+
+    if cap is None:
+        try:
+            cap = int(os.environ.get("UNSLOTH_GRPO_MAX_ROWS_PER_CHUNK", "0").strip())
+        except ValueError:
+            cap = 0
+    width = head.__dict__["_unsloth_vocab_rows"][1]
+    rows = max(1, _VOCAB_CHUNK_BYTES // (4 * width))
+    return min(rows, int(cap)) if cap and int(cap) > 0 else rows
+
+
+def _vocab_fp32_head(head, options):
+    """The scorer's fp32 lm_head flag as the zoo resolves it (an explicit kwarg, else its default for this head),
+    so old- and current-policy passes project alike whether or not the caller pre-cast the weight."""
+    fp32 = options.get("fp32_lm_head")
+    if fp32 is not None:
+        return fp32 is True
+    try:
+        from unsloth_zoo.rl_replacements import grpo_fp32_lm_head_default
+    except Exception:
+        return None
+    try:
+        return bool(grpo_fp32_lm_head_default(_local(_weight(head)[0])))
+    except Exception:
+        return None
+
+
+def _vocab_rl_scorer(original):
+    if getattr(original, "_unsloth_vocab_parallel", False):
+        return original
+
+    @functools.wraps(original)
+    def scorer(hidden_states, lm_head, index, *args, **kwargs):
+        head = vocab_parallel_head_for(lm_head) if hidden_states is not None else None
+        if head is None:
+            return original(hidden_states, lm_head, index, *args, **kwargs)
+        options = dict(zip(_VOCAB_SCORER_POSITIONAL, args))
+        options.update(kwargs)
+        native = _vocab_logprobs_enabled() and len(args) <= len(_VOCAB_SCORER_POSITIONAL)
+        for name, value in options.items():
+            allowed = _VOCAB_SCORER_KWARGS.get(name, "missing")
+            if allowed is None:
+                continue
+            if allowed == "missing" or (
+                value is not None if allowed == "none" else value != allowed
+            ):
+                native = False
+        if not native:
+            weight = vocab_parallel_full_weight(head, lm_head.dtype, lm_head)
+            return original(hidden_states, weight, index, *args, **kwargs)
+        return vocab_parallel_log_probs_and_entropy(
+            head,
+            hidden_states,
+            index,
+            temperature = options.get("temperature", 1.0),
+            logit_scale_multiply = options.get("logit_scale_multiply", 0.0),
+            logit_scale_divide = options.get("logit_scale_divide", 0.0),
+            logit_softcapping = options.get("logit_softcapping", 0.0),
+            return_entropy = bool(options.get("return_entropy", False)),
+            entropy_requires_grad = options.get("entropy_requires_grad", True) is not False,
+            dtype = _vocab_scorer_dtype(head, lm_head, _vocab_fp32_head(head, options)),
+            tile_rows = _vocab_row_cap(head, options.get("max_rows_per_chunk")),
+        )
+
+    scorer._unsloth_vocab_parallel = True
+    return scorer
+
+
+def _vocab_rl_weight_fallback(original):
+    if getattr(original, "_unsloth_vocab_parallel", False):
+        return original
+
+    @functools.wraps(original)
+    def scorer(hidden_states, lm_head, *args, **kwargs):
+        head = vocab_parallel_head_for(lm_head)
+        if head is not None:
+            lm_head = vocab_parallel_full_weight(head, lm_head.dtype, lm_head)
+        return original(hidden_states, lm_head, *args, **kwargs)
+
+    scorer._unsloth_vocab_parallel = True
+    return scorer
+
+
+def _vocab_rl_refuse(original):
+    """False for a vocab-parallel head's weight: the fused GRPO loss and logit-keeping scorers need the whole weight."""
+    if getattr(original, "_unsloth_vocab_parallel", False):
+        return original
+
+    @functools.wraps(original)
+    def predicate(*args, **kwargs):
+        if vocab_parallel_head_for(kwargs.get("lm_head")) is not None:
+            return False
+        return original(*args, **kwargs)
+
+    predicate._unsloth_vocab_parallel = True
+    return predicate
+
+
+def _vocab_rl_admit(original):
+    if getattr(original, "_unsloth_vocab_parallel", False):
+        return original
+
+    @functools.wraps(original)
+    def predicate(weight, *args, **kwargs):
+        if vocab_parallel_head_for(weight) is not None:
+            return True
+        return original(weight, *args, **kwargs)
+
+    predicate._unsloth_vocab_parallel = True
+    return predicate
+
+
+def _vocab_kernel_wrapper(original, native):
+    if getattr(original, "_unsloth_vocab_parallel", False):
+        return original
+
+    signature = inspect.signature(original)
+    weight_name = list(signature.parameters)[1]
+
+    # native takes the original's parameter names, so keyword calls bind the same way.
+    @functools.wraps(original)
+    def kernel(*args, **kwargs):
+        bound = signature.bind(*args, **kwargs)
+        weight = bound.arguments[weight_name]
+        head = vocab_parallel_head_for(weight)
+        if head is None:
+            return original(*args, **kwargs)
+        if _vocab_logprobs_enabled():
+            return native(*args, **kwargs)
+        bound.arguments[weight_name] = vocab_parallel_full_weight(head, weight.dtype, weight)
+        return original(*bound.args, **bound.kwargs)
+
+    kernel._unsloth_vocab_parallel = True
+    return kernel
+
+
+def _vocab_fused_linear_logprobs(hidden, weight, targets, **kwargs):
+    if kwargs.get("score_ids") is not None or kwargs.get("return_score_tail"):
+        import unsloth_zoo.fused_losses.fused_linear as module
+
+        original = getattr(
+            module.fused_linear_logprobs, "__wrapped__", module.fused_linear_logprobs
+        )
+        full = vocab_parallel_full_weight(vocab_parallel_head_for(weight), weight.dtype, weight)
+        return original(hidden, full, targets, **kwargs)
+    return vocab_parallel_masked_logprobs(hidden, weight, targets, **kwargs)
+
+
+def _vocab_token_logps(
+    hidden_states,
+    lm_head_weight,
+    lm_head_bias,
+    labels,
+    mask,
+    logit_scale_multiply = 0.0,
+    logit_scale_divide = 0.0,
+    logit_softcapping = 0.0,
+    chunk_size = None,
+    return_mean_logits = False,
+    return_log_sum_sq_probs = False,
+):
+    out = vocab_parallel_masked_logprobs(
+        hidden_states,
+        lm_head_weight,
+        labels,
+        bias = lm_head_bias,
+        mask = mask,
+        logit_scale_multiply = logit_scale_multiply,
+        logit_scale_divide = logit_scale_divide,
+        logit_softcapping = logit_softcapping,
+        return_mean_logits = True,
+        return_log_sum_sq_probs = return_log_sum_sq_probs,
+    )
+    result = {"per_token_logps": out[0]}
+    if return_mean_logits:
+        result["mean_logits"] = out[1].detach()
+    if return_log_sum_sq_probs:
+        result["log_sum_sq_probs"] = out[2].detach()
+    return result
+
+
+def _vocab_mean_logits(
+    hidden_states,
+    lm_head_weight,
+    lm_head_bias = None,
+    logit_scale_multiply = 0.0,
+    logit_scale_divide = 0.0,
+    logit_softcapping = 0.0,
+    chunk_size = None,
+):
+    with torch.no_grad():
+        targets = torch.zeros(
+            hidden_states.shape[:-1], dtype = torch.long, device = hidden_states.device
+        )
+        return vocab_parallel_masked_logprobs(
+            hidden_states,
+            lm_head_weight,
+            targets,
+            bias = lm_head_bias,
+            logit_scale_multiply = logit_scale_multiply,
+            logit_scale_divide = logit_scale_divide,
+            logit_softcapping = logit_softcapping,
+            return_mean_logits = True,
+        )[1]
+
+
+_VOCAB_RL_INSTALLED = []
+
+
+def install_vocab_parallel_rl_scorers():
+    if _VOCAB_RL_INSTALLED:
+        return
+    import importlib
+
+    table = (
+        (
+            "unsloth_zoo.rl_replacements",
+            "chunked_hidden_states_selective_log_softmax",
+            _vocab_rl_scorer,
+        ),
+        (
+            "unsloth_zoo.rl_replacements",
+            "chunked_hidden_states_selective_log_softmax_recompute",
+            _vocab_rl_scorer,
+        ),
+        ("unsloth_zoo.rl_replacements", "grpo_chunked_hidden_states_logprobs", _vocab_rl_scorer),
+        ("unsloth_zoo.rl_replacements", "grpo_fused_route_ok", _vocab_rl_refuse),
+        ("unsloth_zoo.rl_replacements", "grpo_scorer_keeps_logits", _vocab_rl_refuse),
+        ("unsloth_zoo.score_centering", "grpo_topk_head_logprobs", _vocab_rl_weight_fallback),
+        (
+            "unsloth_zoo.fused_losses.fused_linear",
+            "fused_linear_logprobs",
+            lambda f: _vocab_kernel_wrapper(f, _vocab_fused_linear_logprobs),
+        ),
+        (
+            "unsloth_zoo.fused_losses.preference_loss",
+            "fused_linear_token_logps",
+            lambda f: _vocab_kernel_wrapper(f, _vocab_token_logps),
+        ),
+        (
+            "unsloth_zoo.fused_losses.preference_loss",
+            "linear_mean_logits",
+            lambda f: _vocab_kernel_wrapper(f, _vocab_mean_logits),
+        ),
+        ("unsloth_zoo.fused_losses.preference_loss", "_use_fused_linear", _vocab_rl_admit),
+    )
+    for module_name, name, wrap in table:
+        try:
+            module = importlib.import_module(module_name)
+        except Exception:
+            continue
+        original = getattr(module, name, None)
+        if callable(original):
+            setattr(module, name, wrap(original))
+    _VOCAB_RL_INSTALLED.append(True)
+
+
 def apply_tensor_parallel(
     model,
     tp_mesh = None,
     plan = None,
     config: Optional[TPConfig] = None,
 ) -> nn.Module:
-    """Shard every decoder attention / MLP of `model` over `tp_mesh` (None = all ranks), in place."""
     if is_tensor_parallel(model):
         return model
     if any(level.__dict__.get("_unsloth_ep") is not None for level in _tp_chain(model)):
@@ -4167,8 +5300,7 @@ def apply_tensor_parallel(
             "load it without tp_plan before apply_tensor_parallel."
         )
     if any(level.__dict__.get("_unsloth_pp") is not None for level in _tp_chain(model)):
-        # pp x tp (torchtitan order): each pipeline stage is tensor parallel over the tp dimension of the
-        # same mesh. Checked before any change.
+        # pp x tp is checked before anything is sharded.
         _check_pp_tp_composition(model, tp_mesh)
     from .tp_vllm import adopt_vllm_tp_views, prepare_vllm_tp_views
 
@@ -4185,14 +5317,18 @@ def apply_tensor_parallel(
             path = f"{region.path}.{proj.name}"
             weight, base = _weight(proj.module)
             _refuse_base(path, proj.module, weight, base, proj.style, tp)
+            _check_fp8(path, proj, weight, base, tp)
+            _check_packed4(path, proj, base, tp)
             _refuse_adapter(path, proj.module)
             _check_preloaded(path, proj, weight, base, tp_mesh)
-            if id(weight) in covered:
+            # A packed base's weight is a fresh meta stand-in (its id is reused): its codes are the identity.
+            owned = base._parameters["weight_packed"] if _packed4_kind(base) is not None else weight
+            if id(owned) in covered:
                 raise ValueError(
                     f"Unsloth: '{path}' shares its weight with another sharded projection; tensor "
                     "parallelism v1 shards every projection once."
                 )
-            covered.update((id(weight), id(base.bias)))
+            covered.update((id(owned), id(base.bias)))
             if _is_params4bit(weight) and _preloaded(weight) is None:
                 _check_params4bit(path, weight, proj.style, tp)
         for name, norm in region.norms:
@@ -4330,6 +5466,9 @@ def apply_tensor_parallel(
                 module.__dict__["forward"] = _dropout_region_forward(module, module.forward)
         module.register_forward_pre_hook(_region_pre_hook, with_kwargs = True)
         module.register_forward_hook(_region_post_hook)
+        if region.head_params or region.child_params:
+            # Drops the views on a raising forward too (a checkpoint early stop ends the recompute inside it).
+            module.register_forward_hook(_region_views_cleanup_hook, always_call = True)
     if tp > 1 and (dropout_regions or _has_lora_dropout(model)):
         # Dropout masks are drawn from the ranks' own RNG in lockstep: start every tp rank from rank 0's state.
         _sync_rng(group, dist_rank0 = _global_rank0(group))
@@ -4462,6 +5601,8 @@ def _shard_projection(region, proj, mesh, rank, tp):
         _wrap_preloaded(base, "weight", weight, mesh, 0 if col else 1)
     elif _is_params4bit(weight):
         _shard_params4bit(f"{region.path}.{proj.name}", base, weight, proj.style, parts, rank, tp)
+    elif _packed4_kind(base) is not None:
+        _shard_packed4(base, proj.style, parts, mesh, rank, tp)
     else:
         _set_dtensor(
             base,
@@ -4474,6 +5615,8 @@ def _shard_projection(region, proj, mesh, rank, tp):
             rank,
             tp,
         )
+        if weight.dtype in _FP8_DTYPES:
+            _shard_fp8_scale(base, weight, proj.style, parts, mesh, rank, tp)
     if base.bias is not None and proj.style != KV_REPLICATED:
         if col:
             if _preloaded(base.bias) is not None:
@@ -4796,7 +5939,25 @@ def _full(
     """The whole tensor (collective over its mesh), fused / packed parts back in their original order."""
     if not _is_dtensor(tensor):
         return tensor
-    full = tensor.full_tensor()
+    if tensor.dtype in _FP8_BYTE_DTYPES:
+        # Float8 codes travel as bytes: gloo has no float8 collectives.
+        DTensor = _dtensor_api()[0]
+        codes = DTensor.from_local(
+            tensor.to_local().view(torch.uint8),
+            tensor.device_mesh,
+            tensor.placements,
+            run_check = False,
+            shape = tensor.shape,
+            stride = tensor.stride(),
+        )
+        full = codes.full_tensor().view(tensor.dtype)
+    else:
+        full = tensor.full_tensor()
+    return _full_layout(full, tensor, param, layout)
+
+
+def _full_layout(full, tensor, param, layout):
+    """A gathered tensor's fused / packed parts back in their original order."""
     if layout is None and param is not None:
         layout = getattr(param, "_unsloth_tp_parts", None)
         layout = None if layout is None else (*layout[:2], tensor.device_mesh.size(), *layout[2:])
@@ -4806,6 +5967,75 @@ def _full(
         if len(layout) > 3:  # sharded experts: (groups, experts, padded experts, rows per expert)
             full = _trim_expert_pad(full, dim, *layout[3])
     return full
+
+
+def _local_free_bytes(device):
+    if device.type == "cuda":
+        return torch.cuda.mem_get_info(device)[0]
+    try:
+        import psutil
+        free = psutil.virtual_memory().available
+        vms = psutil.Process().memory_info().vms
+    except Exception:
+        return 1 << 62
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_AS)[0]
+        if soft != resource.RLIM_INFINITY:
+            free = min(free, soft - vms)
+    except Exception:
+        pass
+    return free
+
+
+def _coalesce_agreed(sharded):
+    """Every rank of the gather coalesces or none does: one MIN all_reduce over the kill switch, the bucket
+    cap (+/-, so unequal caps disagree) and room for a bucket's buffers (+ 512 MiB), as rank-local env or
+    memory would otherwise give ranks different collective sequences."""
+    import torch.distributed as dist
+
+    from .coalesced_gather import _bucket_bytes, _enabled
+
+    if not sharded:
+        return False
+    limit = _bucket_bytes()
+    need = min(2 * sum(t.numel() * t.element_size() for t in sharded), limit) + (512 << 20)
+    device = sharded[0]._local_tensor.device
+    ok = _enabled() and _local_free_bytes(device) >= need
+    if not (dist.is_available() and dist.is_initialized()):
+        return ok
+    # MIN along every axis of every mesh = MIN over exactly the ranks that gather together, never the world.
+    meshes = {id(t.device_mesh): t.device_mesh for t in sharded}
+    groups = [m.get_group(d) for m in meshes.values() for d in range(m.ndim)]
+    groups = [g for g in groups if dist.get_rank(g) >= 0]
+    vote = [float(ok), float(limit), -float(limit)]
+    for group in groups:
+        backend = str(dist.get_backend(group))
+        comm = (
+            device if any(b in backend for b in ("nccl", "xccl", "hccl")) else torch.device("cpu")
+        )
+        t = torch.tensor(vote, dtype = torch.float64, device = comm)
+        dist.all_reduce(t, op = dist.ReduceOp.MIN, group = group)
+        vote = t.tolist()
+    return vote[0] == 1 and vote[1] == -vote[2]
+
+
+def _full_many(entries):
+    """[_full(tensor, param, layout) for ...] with the gathers coalesced: one all_gather per (process group,
+    device) bucket instead of one per tensor, bitwise the same (bytes move, float8 included).
+    UNSLOTH_COALESCED_GATHER=0 (on any rank) or a rank short of memory gathers per tensor everywhere."""
+    from .coalesced_gather import coalesced_full_tensors
+
+    entries = list(entries)
+    if _coalesce_agreed([t for t, _, _ in entries if _is_dtensor(t)]):
+        gathered = coalesced_full_tensors((t for t, _, _ in entries), fallback = _full)
+    else:
+        gathered = [_full(t) for t, _, _ in entries]
+    # In place, so each raw gathered tensor is freed as soon as its reordered copy exists.
+    for i, (t, p, l) in enumerate(entries):
+        if _is_dtensor(t):
+            gathered[i] = _full_layout(gathered[i], t, p, l)
+    return gathered
 
 
 def tp_full_state_dict(model, adapters_only = False):
@@ -4818,19 +6048,27 @@ def tp_full_state_dict(model, adapters_only = False):
         weight = getattr(module, "weight", None)
         if weight is not None:
             embeddings.add(id(weight))
-    out = {}
     layouts = _param_layouts(model)
+    # By name too: a state_dict hook can return a new tensor (compressed-tensors scale reshape); id lookup misses it.
+    params = dict(model.named_parameters(remove_duplicate = False))
+    entries = {}
+    for key, value in state.items():
+        if (
+            adapters_only
+            and "lora_" not in key
+            and not getattr(value, "requires_grad", False)
+            and id(value) not in embeddings
+        ):
+            continue
+        param = params.get(key)
+        if (
+            param is None or param.numel() != value.numel()
+        ):  # a collapsed per-tensor scale has no parts
+            param = value
+        entries[key] = (value, param, layouts.get(id(value), layouts.get(id(param))))
     with torch.no_grad():
-        for key, value in state.items():
-            if (
-                adapters_only
-                and "lora_" not in key
-                and not getattr(value, "requires_grad", False)
-                and id(value) not in embeddings
-            ):
-                continue
-            out[key] = _full(value, value, layouts.get(id(value))).detach()
-    return out
+        fulls = _full_many(entries.values())
+    return {key: full.detach() for key, full in zip(entries, fulls)}
 
 
 def _peft_state_dict(model, **kwargs):
@@ -4862,16 +6100,11 @@ def _peft_state_dict(model, **kwargs):
             "Unsloth: PEFT selected tensor parallel tensors that are not in the model state dict; "
             "save_tp_adapter cannot gather them."
         )
-    state = {}
     layouts = _param_layouts(model)
+    keys = [key for key, value in raw.items() if not _is_dtensor(value) or key in wanted]
     with torch.no_grad():
-        for key, value in raw.items():
-            if _is_dtensor(value):
-                if key in wanted:
-                    state[key] = _full(value, value, layouts.get(id(value))).detach()
-            else:
-                state[key] = value.detach()
-    return state
+        fulls = _full_many((raw[key], raw[key], layouts.get(id(raw[key]))) for key in keys)
+    return {key: full.detach() for key, full in zip(keys, fulls)}
 
 
 def save_tp_adapter(model, save_directory, **kwargs):
@@ -4940,6 +6173,48 @@ _TP_GGUF_HINT = (
 
 def _is_gguf_packed_load(kwargs):
     return bool(getattr(kwargs.get("quantization_config"), "_unsloth_gguf_packed", False))
+
+
+_GGUF_HUB_KWARGS = ("subfolder", "revision", "cache_dir", "token", "local_files_only")
+
+
+def _gguf_file_bytes(name, kwargs):
+    import os
+
+    from .gguf_packed import _gguf_local_paths
+    try:
+        hub = {k: kwargs.get(k) for k in _GGUF_HUB_KWARGS}
+        return sum(os.path.getsize(p) for p in _gguf_local_paths(name, kwargs["gguf_file"], hub))
+    except Exception:
+        return 0
+
+
+def _gguf_chunked_load(original, cls, name, args, kwargs, state):
+    import os
+
+    load = state.get("gguf_chunks")
+    if load is None or not _is_gguf_packed_load(kwargs):
+        return None
+    forced = os.environ.get("UNSLOTH_FSDP2_GGUF_SHARDED_LOAD", "").strip().lower()
+    if forced in ("0", "false", "no", "off"):
+        return None
+    mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
+    if mesh.ndim != 1 or mesh.size() <= 1:
+        return None
+    if state.get("auto") and forced not in ("1", "true", "yes", "on"):
+        try:
+            from .fsdp2_native import FSDP2Config
+            offload = FSDP2Config.from_env().cpu_offload
+        except Exception:
+            offload = False
+        if offload:
+            return None  # shard_model's CPU offload takes whole parameters, not loaded chunks
+        device = _load_device(kwargs.get("device_map"), mesh)
+        if not _whole_load_exceeds_device(
+            name, kwargs, mesh, device, nbytes = _gguf_file_bytes(name, kwargs)
+        ):
+            return None
+    return load(original, cls, name, args, kwargs, mesh, state)
 
 
 def gguf_sharded_load_message(
@@ -6405,6 +7680,7 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
     from .bnb_sharded_load import (
         bnb4_quantization,
         checkpoint_quantization,
+        meta_load_kwargs,
         meta_state_dict,
         prequantized_skeleton,
     )
@@ -6555,8 +7831,11 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
         # Only a checkpoint too large for a whole load on this GPU loads sharded (the full load stays the
         # default); quantizing on load (other than the bitsandbytes 4-bit case above) keeps the full load.
         if original_kwargs.get("gguf_file"):
-            # A GGUF is read whole by transformers (no slices): always the full load, never the refusal below,
-            # whatever safetensors sit beside it in the repo (same kwargs on every rank: no collective skipped).
+            # A GGUF is read whole (no slices): never the refusal below, whatever safetensors sit beside it.
+            # (Same kwargs on every rank: no collective skipped.)
+            loaded = _gguf_chunked_load(original, cls, name, args, original_kwargs, state)
+            if loaded is not None:
+                return loaded
             return original(cls, name, *args, **original_kwargs)
         mesh = state["mesh"] if state["mesh"] is not None else _world_mesh()
         on_load = other or (
@@ -6576,6 +7855,9 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
             return original(cls, name, *args, **original_kwargs)
     config = kwargs.get("config")
     if kwargs.get("gguf_file"):
+        loaded = _gguf_chunked_load(original, cls, name, args, original_kwargs, state)
+        if loaded is not None:
+            return loaded
         # Before the loop: a gguf_packed load also carries a quantization_config, which must not be what is named.
         raise ValueError(gguf_sharded_load_message(label, kwargs, state.get("gguf_hint")))
     for key in _UNSUPPORTED_LOAD_KWARGS:
@@ -6602,7 +7884,7 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
                 original, cls, name, args, kwargs, kwargs["config"], meta_state_dict(reader)
             )
         else:
-            kwargs = dict(kwargs, device_map = "meta")
+            kwargs = meta_load_kwargs(dict(kwargs, device_map = "meta"))
             with torch.random.fork_rng(devices = []):
                 loaded = original(cls, name, *args, **kwargs)
     finally:
@@ -7039,6 +8321,7 @@ def tp_trainer_setup(
     _tp_scaler(trainer, dp_size)
     if not pipeline:  # pipeline parallel forms the router aux loss itself (pp_env)
         _tp_router_aux(trainer, tp_mesh.size())
+    _tp_first_batch_check(trainer, tp_mesh)
     trainer.__dict__["save_model"] = types.MethodType(_tp_trainer_save_model, trainer)
     for name in ("evaluate", "predict") if cp_data is not None and not pipeline else ():
         trainer.__dict__[name] = _refuse_tp_trainer_call(name)
@@ -7174,6 +8457,26 @@ _CKPT_DIR = "unsloth_tp"
 def _ckpt_path(directory, rank):
     import os
     return os.path.join(directory, _CKPT_DIR, f"rank{rank:05d}.pt")
+
+
+# The rank set a resume needs: a checkpoint missing any listed rank file reads as incomplete (Studio's check).
+RANK_INVENTORY = "ranks.json"
+
+
+def _write_rank_inventory(directory, subdir):
+    import json
+    import os
+
+    import torch.distributed as dist
+
+    if dist.is_initialized() and dist.get_rank() != 0:
+        return
+    world = dist.get_world_size() if dist.is_initialized() else 1
+    path = os.path.join(directory, subdir, RANK_INVENTORY)
+    tmp = f"{path}.tmp{os.getpid()}"
+    with open(tmp, "w", encoding = "utf-8") as f:
+        json.dump({"world": world, "files": [f"rank{r:05d}.pt" for r in range(world)]}, f)
+    os.replace(tmp, path)
 
 
 def _atomic_torch_save(obj, path):
@@ -7440,6 +8743,7 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
         if self.args.should_save and scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
             _atomic_torch_save(scheduler.state_dict(), os.path.join(output_dir, SCHEDULER_NAME))
+        _write_rank_inventory(output_dir, _CKPT_DIR)
 
     _agree_write(write)
 
@@ -7741,6 +9045,42 @@ def _tp_router_aux(trainer, tp):
             return original(*args, **kwargs)
         finally:
             inner.router_aux_loss_coef = coef
+
+    trainer.__dict__["training_step"] = types.MethodType(training_step, trainer)
+
+
+def _check_same_tp_batch(inputs, tp_mesh):
+    """tp peers compute one forward together; differing rows would silently train on mixed shards."""
+    import torch.distributed as dist
+
+    if (
+        tp_mesh is None
+        or tp_mesh.size() <= 1
+        or not (dist.is_available() and dist.is_initialized())
+    ):
+        return
+    from ..batch_digest import batch_digest
+
+    digests = [None] * tp_mesh.size()
+    dist.all_gather_object(digests, batch_digest(inputs), group = tp_mesh.get_group())
+    if len(set(digests)) != 1:
+        raise RuntimeError(
+            "Unsloth: tensor parallel peers received different batches. The dataloader must shard by data "
+            "parallel rank only, and random per-sample transforms in the dataset or collator must draw from "
+            "the same seed on every peer of a tp group." + _env_hint()
+        )
+
+
+def _tp_first_batch_check(trainer, tp_mesh):
+    if tp_mesh is None or tp_mesh.size() <= 1:
+        return
+    original = trainer.training_step
+
+    def training_step(self, model, inputs, *args, **kwargs):
+        if not self.__dict__.get("_unsloth_tp_batch_checked"):
+            _check_same_tp_batch(inputs, tp_mesh)
+            self.__dict__["_unsloth_tp_batch_checked"] = True
+        return original(model, inputs, *args, **kwargs)
 
     trainer.__dict__["training_step"] = types.MethodType(training_step, trainer)
 

@@ -53,6 +53,12 @@ def _run(code: str, **env) -> str:
     return out.stdout
 
 
+@pytest.fixture(autouse = True)
+def _no_stored_verdicts(monkeypatch):
+    # Faked checks must neither read nor store a verdict on a real GPU (test_diffusion_act_quant_persisted covers it).
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
+
+
 @pytest.fixture
 def frq(monkeypatch):
     from core.inference import diffusion_fp8_row_quant as mod
@@ -445,6 +451,25 @@ def test_forward_routes_only_eager_inference_bf16_fp16(frq, monkeypatch):
     monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
     assert lin(x) == "stock"  # traced: Inductor sees torchao's own ops
     assert len(stock) == 3 and len(fake.quant) == 3
+
+
+def test_a_compile_on_another_thread_keeps_this_threads_fast_path(frq, monkeypatch):
+    # torch's compile-session flag is process-wide: a background compile on another thread must not send
+    # this render thread's per-row Linears back to torchao (diffusion_compiling answers per thread).
+    from core.inference import diffusion_compiling
+
+    lin = _installed(frq, monkeypatch)
+    fake = _FakeCuda(monkeypatch, frq)
+    x = torch.randn(4, 64, dtype = torch.bfloat16)
+    monkeypatch.setattr(torch.nn.Linear, "forward", lambda self, x: "stock")
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    monkeypatch.setattr(
+        diffusion_compiling, "_OPEN", [1]
+    )  # a counted session open on another thread
+    assert not diffusion_compiling.thread_compiling()
+    assert lin(x) != "stock" and len(fake.quant) == 1
+    monkeypatch.setattr(diffusion_compiling._TLS, "depth", 1, raising = False)  # this thread compiles
+    assert lin(x) == "stock" and len(fake.quant) == 1
 
 
 def test_forward_keeps_torchao_under_dispatch_modes_and_subclasses(frq, monkeypatch):

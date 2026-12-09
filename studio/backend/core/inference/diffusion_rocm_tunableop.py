@@ -8,6 +8,7 @@ validators match exactly. ``UNSLOTH_DIFFUSION_ROCM_TUNABLEOP=tune`` also tunes o
 from __future__ import annotations
 
 import os
+import platform
 import re
 import threading
 import weakref
@@ -68,11 +69,27 @@ def _validators(text: str) -> dict:
     return out
 
 
-def shipped_tables(arch: str, validators: dict) -> list:
-    """Tables whose validators all match: solution indices are only valid for the exact build that measured them."""
+# torch's validators name no OS: the Windows hip713 build matches the Linux table's validators but lacks its hipBLASLt
+# solution ids, so F.linear raised "Expected iter != ops_.end()" there.
+_TABLE_OS = {
+    "gfx1151_torch2.11.0_hip713_qwenimage21_flux3klein_1024_flux2klein4b_train.csv": "Linux",
+    "gfx1151_torch2.11.0_hip714_qwenimage21_flux3klein_1024.csv": "Windows",
+}
+
+
+def shipped_tables(
+    arch: str,
+    validators: dict,
+    system: Optional[str] = None,
+) -> list:
+    """Tables measured on this OS whose validators all match: solution ids are only valid for that exact build."""
     out = []
     want = {str(k): str(v) for k, v in validators.items()}
+    system = system or platform.system()
     for path in sorted(_TABLE_DIR.glob(f"{arch}_*.csv")):
+        measured_on = _TABLE_OS.get(path.name)
+        if measured_on is not None and measured_on != system:
+            continue
         try:
             have = _validators(path.read_text(encoding = "utf-8"))
         except (OSError, ValueError):

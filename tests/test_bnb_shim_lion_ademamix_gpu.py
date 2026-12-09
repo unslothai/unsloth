@@ -31,11 +31,13 @@ def run(
     body,
     shim = True,
     argv = (),
+    extra_env = None,
 ):
     env = dict(os.environ)
     env["UNSLOTH_BNB_SHIM"] = "1" if shim else "0"
     env["UNSLOTH_BNB_SHIM_QUIET"] = "1"
     env.pop("PYTHONPATH", None)
+    env.update(extra_env or {})
     prelude = ""
     if shim:
         prelude = textwrap.dedent(
@@ -129,6 +131,26 @@ def _bnb_usable():
     return proc.returncode == 0 and "OK" in proc.stdout
 
 
+def _bnb_decays_after_step():
+    """bitsandbytes <= 0.50 decays the weight after the Adam / AdEMAMix step; the stand-in then
+    runs with UNSLOTH_BNB_DECAY_AFTER_STEP=1 so the two compare bit for bit (0.375 after, 0.25 first)."""
+    probe = (
+        "import torch, bitsandbytes.functional as F; d = 'cuda';"
+        "p, g = torch.ones(1, device = d), torch.ones(1, device = d);"
+        "s1, s2 = torch.zeros(1, device = d), torch.zeros(1, device = d);"
+        "F.optimizer_update_32bit('adam', g, p, s1, 0.9, 1e-8, 1, 0.5, state2 = s2, beta2 = 0.999, weight_decay = 0.5);"
+        "print('ORDER', 'after' if p.item() > 0.3125 else 'first')"
+    )
+    env = dict(os.environ, UNSLOTH_BNB_SHIM = "0")
+    proc = subprocess.run([sys.executable, "-c", probe], capture_output = True, text = True, env = env)
+    assert "ORDER" in proc.stdout, proc.stdout + proc.stderr
+    return "ORDER after" in proc.stdout
+
+
+def _order_env():
+    return {"UNSLOTH_BNB_DECAY_AFTER_STEP": "1"} if _bnb_decays_after_step() else {}
+
+
 def _bits(x):
     if x.dtype.is_floating_point:
         return x.view({2: torch.int16, 4: torch.int32}[x.element_size()])
@@ -168,15 +190,20 @@ def test_bit_identical_to_installed_bitsandbytes_and_checkpoints_cross(tmp_path,
     load = lambda p: torch.load(p, weights_only = False)
     real, mine = tmp_path / "real.pt", tmp_path / "shim.pt"
     real_ck, mine_ck = tmp_path / "real_ck.pt", tmp_path / "shim_ck.pt"
+    order = (
+        _order_env()
+    )  # the stand-in's AdEMAMix decays on the installed bitsandbytes' side of the step
     assert not run(TRAIN, shim = False, argv = (cls, kw, str(real), str(real_ck), "-", "100", "50"))[
         "shim"
     ]
-    assert run(TRAIN, argv = (cls, kw, str(mine), str(mine_ck), "-", "100", "50"))["shim"]
+    assert run(TRAIN, argv = (cls, kw, str(mine), str(mine_ck), "-", "100", "50"), extra_env = order)[
+        "shim"
+    ]
     _assert_same(load(real), load(mine), "uninterrupted")
     # a stand-in checkpoint resumed by bitsandbytes, and the other way round, at step 50 of 100
     a, b = tmp_path / "a.pt", tmp_path / "b.pt"
     run(TRAIN, shim = False, argv = (cls, kw, str(a), "-", str(mine_ck), "100", "50"))
-    run(TRAIN, argv = (cls, kw, str(b), "-", str(real_ck), "100", "50"))
+    run(TRAIN, argv = (cls, kw, str(b), "-", str(real_ck), "100", "50"), extra_env = order)
     _assert_same(load(real), load(a), "stand-in checkpoint -> bitsandbytes")
     _assert_same(load(real), load(b), "bitsandbytes checkpoint -> stand-in")
 

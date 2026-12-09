@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
   isVertexBaseUrl,
   normalizeProviderMaxOutputTokens,
   providerModelSupportsStudioTools,
@@ -43,9 +44,27 @@ export type ExternalReasoningCapabilities = {
 
 /** Clamp DOWNWARD to the nearest offered level; only below everything falls up.
  *  "none" is skipped unless asked for (matches llama_cpp.py). Legacy "xhigh" maps to "max". */
+/** A fresh load starts at the model family's own effort default when the model offers it. */
+export function reasoningEffortOnLoad(
+  previous: ExternalReasoningCapabilities["reasoningEffortLevels"][number],
+  effortLevels: ExternalReasoningCapabilities["reasoningEffortLevels"],
+  modelDefault: string | null | undefined,
+  freshLoad: boolean,
+): ExternalReasoningCapabilities["reasoningEffortLevels"][number] {
+  const fallback = modelDefault as
+    | ExternalReasoningCapabilities["reasoningEffortLevels"][number]
+    | null
+    | undefined;
+  if (freshLoad && fallback && effortLevels.includes(fallback)) {
+    return fallback;
+  }
+  return clampReasoningEffortToLevels(previous, effortLevels, fallback);
+}
+
 export function clampReasoningEffortToLevels(
   preferred: ExternalReasoningCapabilities["reasoningEffortLevels"][number],
   effortLevels: ExternalReasoningCapabilities["reasoningEffortLevels"],
+  modelDefault?: ExternalReasoningCapabilities["reasoningEffortLevels"][number] | null,
 ): ExternalReasoningCapabilities["reasoningEffortLevels"][number] {
   let candidate = preferred;
   if (
@@ -57,6 +76,9 @@ export function clampReasoningEffortToLevels(
   }
   if (effortLevels.includes(candidate)) {
     return candidate;
+  }
+  if (modelDefault && effortLevels.includes(modelDefault)) {
+    return modelDefault;
   }
   const rank = REASONING_EFFORT_SCALE.indexOf(
     candidate as (typeof REASONING_EFFORT_SCALE)[number],
@@ -761,6 +783,9 @@ const OPENAI_RESPONSES_FIXED_SAMPLING_MODEL =
 // Mirrors _GEMINI_RESTRICTED_GENERATION in external_provider.py (#18726).
 const GEMINI_RESTRICTED_GENERATION_MODEL =
   /^gemini-(?:3\.[78]-flash|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)/;
+// Mirrors _GEMINI_NO_PRESENCE_PENALTY in external_provider.py.
+const GEMINI_NO_PRESENCE_PENALTY_MODEL =
+  /^gemini-(?:3(?:\.(?:[6-9]|\d{2,}))?-flash|3(?:\.\d+)?-flash-lite|(?:[4-9]|\d{2,})(?:\.\d+)?)(?:-|$)/;
 
 export function getProviderCapabilities(
   providerType: string | null | undefined,
@@ -794,7 +819,7 @@ export function getProviderCapabilities(
   }
   if (
     providerType === "gemini" &&
-    GEMINI_RESTRICTED_GENERATION_MODEL.test(modelId?.trim().toLowerCase() ?? "")
+    GEMINI_NO_PRESENCE_PENALTY_MODEL.test(modelId?.trim().toLowerCase() ?? "")
   ) {
     return { ...PROVIDER_CAPABILITIES.gemini, presencePenalty: false };
   }
@@ -1428,6 +1453,8 @@ export function getExternalReasoningCapabilities(
     case "vllm":
     case "llama_cpp":
       return catalogCapabilities(normalizedProvider, normalizedModel, true) ?? withEnableThinkingStyle();
+    case REMOTE_UNSLOTH_PROVIDER_TYPE:
+      return catalogCapabilities("llama_cpp", normalizedModel, true) ?? withEnableThinkingStyle();
     case "openai":
     case "openai_codex":
     case "anthropic": {
@@ -1492,5 +1519,9 @@ export function providerModelReplaysReasoning(
 export function providerSupportsPreserveThinking(
   providerType: string | null | undefined,
 ): boolean {
-  return providerType === "llama_cpp" || providerType === "vllm";
+  return (
+    providerType === "llama_cpp" ||
+    providerType === "vllm" ||
+    providerType === REMOTE_UNSLOTH_PROVIDER_TYPE
+  );
 }

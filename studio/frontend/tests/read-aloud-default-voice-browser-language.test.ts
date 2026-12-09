@@ -58,6 +58,7 @@ function speakWith(
         "@/lib/format-fastapi-error": {},
         "../search-images/search-images": { stripSearchImageTokens: (text: string) => text },
         "../voice/speech-text": {},
+        "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
         "../voice/tts-chunk-plan": {},
         "../utils/speech-text": { markdownToSpeechText: (text: string) => text },
         "../stores/external-providers-store": { useExternalProvidersStore: { getState: () => ({}) } },

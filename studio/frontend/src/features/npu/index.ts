@@ -3,7 +3,9 @@
 
 export {
   isNpuModelId,
+  isNpuOnnxModel,
   NPU_MODEL_PREFIX,
+  NPU_ONNX_RECIPE,
   type NpuDownloadPhase,
   type NpuLocalModel,
   type NpuModel,
@@ -12,6 +14,7 @@ export {
   npuContextLabel,
   npuDeleteDescription,
   npuDownloadLabel,
+  npuEngineLabel,
   npuReadmeNote,
   npuMemoryTag,
   npuMemoryWarning,

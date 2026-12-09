@@ -113,6 +113,9 @@ cases = {
     "AdamW32bit": (bnb.optim.AdamW32bit, {"lr": 1e-3}),
     "PagedAdamW8bit": (bnb.optim.PagedAdamW8bit, {"lr": 1e-3}),
     "AdamW_bits8": (bnb.optim.AdamW, {"lr": 1e-3, "optim_bits": 8}),
+    # lr * lr * wd = 1e-5 per step: the decay order (before / after the step) shows in every weight
+    "AdamW8bit_wd": (bnb.optim.AdamW8bit, {"lr": 1e-2, "weight_decay": 0.1}),
+    "AdamW32bit_wd": (bnb.optim.AdamW32bit, {"lr": 1e-2, "weight_decay": 0.1}),
 }
 for name, (cls, kwargs) in cases.items():
     for multi in ("1", "0"):
@@ -136,6 +139,8 @@ for own in (True, False):
     ref = run(bnb.optim.AdamW8bit, own, {"lr": 1e-3})
     got = run(bnb.optim.AdamW8bit, own, {"lr": 1e-3}, handover = True)
     out[f"handover_from_own_{own}"] = {"equal": same(ref, got)}
+out["bnb_version"] = bnb.__version__
+out["decay_after_step_env"] = os.environ.get("UNSLOTH_BNB_DECAY_AFTER_STEP")
 print("OUT " + json.dumps(out))
 """
 
@@ -153,6 +158,7 @@ def test_routed_steps_bitwise_equal_to_bitsandbytes():
     out = json.loads([l for l in proc.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
     print(json.dumps(out, indent = 1))
     rows = {k: v for k, v in out.items() if isinstance(v, dict)}
+    assert "AdamW8bit_wd/multi1" in rows and "AdamW32bit_wd/multi0" in rows
     for name, row in rows.items():
         assert row["equal"], (name, row)
     for name, row in rows.items():

@@ -9,6 +9,7 @@ without a tokens x vocab tensor. Anything the kernel cannot reproduce keeps TRL'
 
 import contextlib
 import os
+import sys
 
 import torch
 from transformers import StoppingCriteria, StoppingCriteriaList
@@ -54,9 +55,41 @@ def _unwrap(model):
     return model
 
 
-def fused_head(model):
+def _vocab_parallel_fused_head(model):
+    # A tensor parallel vocab-parallel head: the wrapped fused_linear_logprobs scores its weight per vocab slice.
+    tp = sys.modules.get("unsloth.models.tp_native")
+    get_head = getattr(model, "get_output_embeddings", None)
+    if tp is None or not callable(get_head):
+        return None
+    try:
+        head = get_head()
+    except Exception:
+        return None
+    if not isinstance(head, torch.nn.Module) or not tp.vocab_parallel_active(head):
+        return None
+    if not tp._vocab_logprobs_enabled():
+        return None
+    # FSDP2 reshards the head after the forward; it is scored inside the forward instead.
+    is_fsdp2 = getattr(sys.modules.get("unsloth.models.fsdp2_native"), "is_native_fsdp2", None)
+    if callable(is_fsdp2) and is_fsdp2(model):
+        return None
+    from .dpo import _global_module_hooks
+
+    if (
+        _global_module_hooks()
+        or head._forward_hooks
+        or head._forward_pre_hooks
+        or head._backward_hooks
+        or getattr(head, "_backward_pre_hooks", None)
+    ):
+        return None
+    return head
+
+
+def fused_head(model, vocab_parallel = False):
     """``(head, (multiply, divide, softcap), reason)``; ``head`` is None (with a reason) when the kernel cannot read
-    the output head directly, or the model changes the hidden states before it."""
+    the output head directly, or the model changes the hidden states before it. ``vocab_parallel``: also admit a
+    tensor parallel vocab-parallel head, for callers scoring only through the zoo kernel."""
     from .rl_replacements import (
         _unsloth_get_model_config,
         _unsloth_gkd_dense_head,
@@ -69,6 +102,9 @@ def fused_head(model):
     if _kernel() is None:
         return None, None, "unsloth_zoo has no fused_linear_logprobs"
     model = _unwrap(model)
+    vocab_head = _vocab_parallel_fused_head(model) if vocab_parallel else None
+    if vocab_head is not None:
+        return vocab_head, _unsloth_pref_logit_transforms(model), None
     head = _unsloth_gkd_dense_head(model)
     if head is None:
         return None, None, "output head is not a dense nn.Linear"
@@ -663,7 +699,7 @@ def rloo_fused_logps(
             unwrapped = self.accelerator.unwrap_model(model)
         except Exception:
             unwrapped = _unwrap(model)
-        head_info = fused_head(unwrapped)
+        head_info = fused_head(unwrapped, vocab_parallel = True)
         reason = head_info[2]
     if reason is None and getattr(model, "find_unused_parameters", False):
         head = head_info[0]

@@ -53,6 +53,8 @@ def _load(*names, **env):
         "PeftModel": type("PeftModel", (), {}),
         "_save_bare_params4bit_quant_state": lambda model: contextlib.nullcontext(),
         "_with_bare_params4bit_state_dict": lambda model, original, args, kwargs: (args, kwargs),
+        # FSDP2 adapter saves leave inference mode for DTensor params (#21419); no fixture is sharded.
+        "_dtensor_state_dict_outside_inference_mode": lambda model: contextlib.nullcontext(),
         **env,
     }
     for name in names:

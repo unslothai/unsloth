@@ -304,6 +304,43 @@ test("a Studio backup restores one chat per thread, with titles, branches, archi
   assert.equal(recipe.forkTitleBase, "Recipe");
 });
 
+test("a Studio backup longer than the longest string restores every chat, video, branch and project", async () => {
+  const piece = "A".repeat(1 << 24);
+  const videoChars = 12 * piece.length;
+  const data = backup();
+  Object.assign(data.threads[0], { branchHeadId: "m2" });
+  for (const index of [0, 2, 3]) {
+    data.messages[index].attachments = [
+      { id: `v${index}`, type: "video", name: "clip.mp4", content: [{ type: "file", data: "VIDEO" }] },
+    ] as unknown as MessageRecord["attachments"];
+  }
+  const parts = JSON.stringify(data, null, 2).split('"VIDEO"');
+  assert.ok((parts.length - 1) * videoChars > 2 ** 29);
+  const source: ImportSource = {
+    name: "unsloth-chats-2026-12-07.json",
+    async *chunks() {
+      for (const [index, text] of parts.entries()) {
+        if (index) for (let i = 0; i < 12; i++) yield { text: piece, bytes: piece.length };
+        const quoted = `${index ? '"' : ""}${text}${index < parts.length - 1 ? '"' : ""}`;
+        yield { text: quoted, bytes: quoted.length };
+      }
+    },
+  };
+  const { module, threads, messages, projects, savedHeads } = harness();
+
+  assert.deepEqual(await module.importConversationsFromSource(source), { imported: 2, failed: 0 });
+  const trip = threads.find(({ title }) => title === "Trip plan") as ThreadRecord;
+  assert.equal(trip.projectId, "p1");
+  assert.deepEqual(projects.map(({ id }) => id), ["p1", "p2"]);
+  const tripMessages = messages.get(trip.id) as MessageRecord[];
+  assert.equal(savedHeads.get(trip.id), tripMessages[1].id);
+  const videos = [...messages.values()].flat().flatMap(({ attachments }) => attachments ?? []);
+  assert.deepEqual(
+    videos.map((video) => (video as unknown as { content: { data: string }[] }).content[0].data.length),
+    [videoChars, videoChars, videoChars],
+  );
+});
+
 test("importing the same backup twice reuses the project and never reuses a thread or message id", async () => {
   const { module, threads, messages, projects } = harness();
   await module.importConversationsFromSource(sourceOf("backup.json", backup()));

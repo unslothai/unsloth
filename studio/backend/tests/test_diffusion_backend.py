@@ -3077,9 +3077,21 @@ def test_unload_cancels_pipeline_construction(
         live.add(value)
         return value
 
+    holders = []
+
     def reclaim():
         gc.collect()
         reclaimed.append((len(live), backend._transition_owns_slot, backend._lock.locked()))
+        # Name the loader locals still holding a component, so a leak points at its line, not a count.
+        pinned = {id(value) for value in live}
+        frame = sys._getframe(1)
+        while frame is not None:
+            holders.extend(
+                f"{frame.f_code.co_name}.{name}"
+                for name, value in frame.f_locals.items()
+                if id(value) in pinned
+            )
+            frame = frame.f_back
 
     def park(value):
         entered.set()
@@ -3252,7 +3264,10 @@ def test_unload_cancels_pipeline_construction(
     if phase in ("validation", "preinstall"):
         assert not live and not reclaimed
     else:
-        assert reclaimed and all(item == (0, True, True) for item in reclaimed), reclaimed
+        assert reclaimed and all(item == (0, True, True) for item in reclaimed), (
+            reclaimed,
+            holders,
+        )
     if phase in ("resolution", "memory_plan", "dense_plan"):
         assert not transformer_calls and not pipelines, "cancelled planning constructed weights"
     if phase == "dense_fallback":
@@ -8044,6 +8059,83 @@ def test_generate_single_image_oom_drops_the_graphs_before_raising(fake_runtime,
 
     assert pipe.batch_attempts == [1]
     assert handle.resets == 1, "the graphs stayed pinned across the raise"
+
+
+class _OomOncePipe(_CountingPipe):
+    """The first forward runs out of memory, every later one succeeds."""
+
+    def __call__(
+        self,
+        *,
+        prompt = None,
+        **kwargs,
+    ):
+        if not self.batch_attempts:
+            self.batch_attempts.append(kwargs.get("num_images_per_prompt", 1))
+            raise _FakeOutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        return super().__call__(prompt = prompt, **kwargs)
+
+
+def test_generate_single_image_oom_with_graphs_retries_once_eager(fake_runtime, tmp_path):
+    """Graphs held: the reset gave their pools back, so the one image retries once, with the graphs bypassed (a
+    recapture would take the freed pools back); the next render captures again."""
+    backend = _load_zimage_backend(tmp_path)
+    pipe = _OomOncePipe()
+    object.__setattr__(backend._state, "pipe", pipe)
+
+    class _Handle:
+        def __init__(self):
+            self.cache = {"k": object()}
+            self.bypass = []
+
+        def reset(self):
+            self.cache = {}
+            return self
+
+        def set_bypass(self, on):
+            self.bypass.append(bool(on))
+            return self
+
+    handle = _Handle()
+    object.__setattr__(backend._state, "cuda_graphs", (handle,))
+
+    out = backend.generate(prompt = "p", seed = 1)
+    assert len(pipe.batch_attempts) == 2 and len(out["images"]) == 1
+    assert handle.bypass == [False, True, False], "bypassed for the retry only"
+    backend.generate(prompt = "p", seed = 2)
+    assert handle.bypass[-1] is False
+
+
+def test_generate_cancelled_single_image_oom_is_not_retried(fake_runtime, tmp_path):
+    """Stop was pressed: an OOM on the way out raises, no fresh eager retry from step 0."""
+    backend = _load_zimage_backend(tmp_path)
+
+    class _CancelThenOomPipe(_OomOncePipe):
+        def __call__(
+            self,
+            *,
+            prompt = None,
+            **kwargs,
+        ):
+            backend.cancel_generate()
+            return super().__call__(prompt = prompt, **kwargs)
+
+    pipe = _CancelThenOomPipe()
+    object.__setattr__(backend._state, "pipe", pipe)
+
+    class _Handle:
+        cache = {"k": object()}
+
+        def reset(self):
+            return self
+
+        def set_bypass(self, on):
+            return self
+
+    object.__setattr__(backend._state, "cuda_graphs", (_Handle(),))
+    with pytest.raises(RuntimeError):
+        backend.generate(prompt = "p", seed = 1)
+    assert len(pipe.batch_attempts) == 1
 
 
 def test_generate_non_oom_error_leaves_the_graphs_alone(fake_runtime, tmp_path):

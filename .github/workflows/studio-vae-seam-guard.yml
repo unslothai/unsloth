@@ -18,6 +18,8 @@ on:
       - 'studio/backend/tests/test_diffusion_autoopt_parity.py'
       - 'studio/backend/tests/fixtures/diffusion_autoopt_parity.json'
       - 'studio/backend/tests/test_diffusion_tp2.py'
+      - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
+      - 'studio/backend/tests/test_diffusion_digest_gates.py'
       - '.github/workflows/studio-vae-seam-guard.yml'
   push:
     branches: [main]
@@ -32,6 +34,8 @@ on:
       - 'studio/backend/tests/test_diffusion_autoopt_parity.py'
       - 'studio/backend/tests/fixtures/diffusion_autoopt_parity.json'
       - 'studio/backend/tests/test_diffusion_tp2.py'
+      - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
+      - 'studio/backend/tests/test_diffusion_digest_gates.py'
       - '.github/workflows/studio-vae-seam-guard.yml'
   workflow_dispatch:
 
@@ -78,6 +82,12 @@ jobs:
         working-directory: studio/backend
         run: python -m pytest tests/test_diffusion_vae_tiling_general.py tests/test_diffusion_vae_full_map.py -q -rxXs --tb=short --timeout=600
 
+      - name: Digest-gated fast paths match the pinned diffusers
+        working-directory: studio/backend
+        env:
+          UNSLOTH_DIGEST_GATES_REQUIRE: '1'
+        run: python -m pytest tests/test_diffusion_digest_gates.py -q -rxXs --tb=short --timeout=900
+
       # Backend CI has no diffusers, so the auto-optimizer parity fixture is checked here.
       - name: Diffusion auto-optimizer parity
         working-directory: studio/backend
@@ -90,4 +100,4 @@ jobs:
           UNSLOTH_TP2_REQUIRE_REAL_MODEL: '1'
         run: |
           python -m pip install "$(grep -m1 -E '^peft==' requirements/extras-no-deps.txt)"
-          python -m pytest tests/test_diffusion_tp2.py -q -rxXs --tb=short --timeout=600
+          python -m pytest tests/test_diffusion_tp2.py tests/test_diffusion_tp2_qwen21_auto.py -q -rxXs --tb=short --timeout=600

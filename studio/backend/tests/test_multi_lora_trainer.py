@@ -881,6 +881,30 @@ def test_a_hybrid_packs_only_with_the_varlen_kernels(monkeypatch, varlen):
     assert mlt._packs(_base()) is True
 
 
+def test_a_mask_builder_without_position_ids_packs_with_the_hook():
+    # OPT builds its causal mask without position_ids: unhooked, the probe sees the whole row leak.
+    transformers = pytest.importorskip("transformers")
+    from unsloth.utils import packing
+
+    if not hasattr(packing, "install_packed_mask_position_ids"):
+        pytest.skip("this unsloth has no packed mask position_ids hook")
+    config = transformers.OPTConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        ffn_dim = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        word_embed_proj_dim = 32,
+        max_position_embeddings = 128,
+    )
+    config._attn_implementation = "sdpa"
+    model = transformers.OPTForCausalLM(config)
+    if not packing._blind_mask_builder_calls(type(model.model.decoder)):
+        pytest.skip("this transformers passes position_ids to OPT's mask builder")
+    assert mlt._packs(model) is True
+    assert model.model.decoder._unsloth_mask_position_ids_hooked
+
+
 def test_pack_rows_keeps_each_documents_labels_with_its_tokens():
     rows = [([i] * n, [-100] + [i] * (n - 1)) for i, n in enumerate([5, 9, 3, 7, 4], start = 1)]
     packed, lengths = mlt._pack_rows(rows, 12)
@@ -1160,6 +1184,43 @@ def test_routing_check_runs_on_a_kernel_without_expert_support(monkeypatch):
     monkeypatch.setattr(unsloth.kernels, "multi_lora", old)
     monkeypatch.setitem(sys.modules, "unsloth.kernels.multi_lora", old)
     assert [name for name, _ in multi_lora_trainer._routed_modules(model)] == ["0"]
+
+
+@pytest.mark.parametrize(
+    "optim, cls",
+    [
+        ("adamw_torch_fused", "torch.optim.AdamW"),
+        ("adamw_4bit_unsloth", "unsloth.optimizers.adamw_4bit.AdamW4bit"),
+        ("adamw_bnb_8bit", "bitsandbytes.optim.AdamW8bit"),
+    ],
+)
+def test_a_batchable_optimizer_member_trains_as_it_would_alone(monkeypatch, tmp_path, optim, cls):
+    module, _, name = cls.rpartition(".")
+    klass = getattr(pytest.importorskip(module), name)
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    built = []
+    original = klass.__init__
+
+    def tracked(self, *args, **kwargs):
+        built.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(klass, "__init__", tracked)
+    batched, _, _ = _run(monkeypatch, MEMBERS[:2], optim = optim)
+    # The batched trainer built the requested optimizer with one group per member.
+    assert len(built) == 1 and len(built[0].param_groups) == 2
+    alone, _, _ = _run(monkeypatch, [MEMBERS[1]], optim = optim)
+    out = {}
+    for label, events in (("batched", batched), ("alone", alone)):
+        mine = _member_events(events, "job_b")
+        assert mine[-1]["type"] == "complete"
+        out[label] = (
+            [e["loss"] for e in mine if e["type"] == "progress"],
+            load_file(os.path.join(mine[0]["output_dir"], "adapter_model.safetensors")),
+        )
+    assert out["batched"][0][1:] == pytest.approx(out["alone"][0][1:], rel = 1e-4)
+    for key, value in out["alone"][1].items():
+        torch.testing.assert_close(out["batched"][1][key], value, atol = 1e-5, rtol = 1e-4)
 
 
 @pytest.mark.parametrize("kind", ["dense", "moe"])

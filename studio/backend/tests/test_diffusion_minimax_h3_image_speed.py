@@ -372,6 +372,9 @@ def test_forced_int8_attention_installs_over_a_default_sdpa_pick(monkeypatch, en
         monkeypatch.setenv(I.INT8_ATTENTION_ENV, env)
     monkeypatch.setenv(S.STREAMED_GEMM_ENV, "0")
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    from core.inference import video_minimax_h3_qknorm as Q
+
+    monkeypatch.setattr(Q, "rocm_qk_rope_enabled", lambda: False)
     monkeypatch.setattr(D, "select_attention_backend", lambda *a, **k: None)
     monkeypatch.setattr(D, "apply_attention_backend", lambda *a, **k: None)
     monkeypatch.setattr(A, "h3_attention_backend", lambda backend, **k: backend)

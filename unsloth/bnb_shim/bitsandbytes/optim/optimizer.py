@@ -134,11 +134,22 @@ def _modes_active():
                 return True
         except Exception:
             return True
+    try:
+        # vmap / grad / functionalize: wrapped tensors have no real data_ptr, so no raw-pointer launch
+        level = getattr(getattr(torch._C, "_functorch", None), "maybe_current_level", None)
+        if level is not None and level() is not None:
+            return True
+        if torch.jit.is_tracing():
+            return True
+    except Exception:
+        return True
     length = getattr(torch._C, "_len_torch_function_stack", None)
     at = getattr(torch._C, "_get_function_stack_at", None)
     try:
         n = length() if length is not None else 0
-        if n and at is None:
+        if not n:
+            return False
+        if at is None:
             return True
         from torch.utils._device import DeviceContext
 
@@ -365,6 +376,7 @@ def _multi_tensor_step(
         if len(optimizer.state[p]) == 0:
             optimizer.init_state(group, p, gindex, pindex)
     parts = {}
+    floored = _v_floor_check()
     for gindex, pindex, group, p in active:
         st = optimizer.state[p]
         if torch.is_tensor(st.get("step")) or isinstance(st.get("step"), bool):
@@ -379,7 +391,10 @@ def _multi_tensor_step(
             v = st.get(k)
             if not torch.is_tensor(v) or v.device != device or not v.is_contiguous():
                 return False
-        parts.setdefault((p.dtype, eight), []).append((gindex, p, st))
+        # 8-bit embedding state (own_8bit.embedding_state_8bit) launches apart with a floored second moment,
+        # rounding the weight as the per-tensor V_FLOOR kernel does
+        floor = eight and floored is not None and floored(p)
+        parts.setdefault((p.dtype, eight, floor), []).append((gindex, p, st))
     plans = optimizer.__dict__.setdefault(_PLANS, {})
     if any(
         plan.members_ids != _active_ids(parts.get(key, ())) for key, plan in plans.items()
@@ -392,6 +407,7 @@ def _multi_tensor_step(
     group_scalars = [scalars[g] for g in order]
     slot = {g: i for i, g in enumerate(order)}
     launches = []
+    key_of = {}
     for key, members in parts.items():
         plan = plans.get(key)
         if plan is None or not _plan_matches(plan, members, slot):
@@ -414,6 +430,7 @@ def _multi_tensor_step(
             plan.members_ids = _active_ids(members)
             plans[key] = plan
         launches.append((plan, members))
+        key_of[id(plan)] = key[2]
     seed_for = _stochastic_seeds(optimizer)
     rounded = False
     for plan, members in launches:
@@ -426,7 +443,8 @@ def _multi_tensor_step(
                 seeds = seeds if any(x >= 0 for x in seeds) else None
             plan.set_seeds(seeds)
             rounded = rounded or seeds is not None
-            plan.launch(group_scalars)
+            plan.launch(group_scalars, v_floor = key_of[id(plan)])
+            kernels.bump_versions([p for _, p, _ in members])
         except Exception as error:
             # A failed launch leaves this plan's device step counts unknown: rebuild next time.
             plans.clear()
@@ -443,6 +461,17 @@ def _multi_tensor_step(
 
 
 _SR_STEPS = "_unsloth_sr_multi_tensor_steps"
+
+
+def _v_floor_of(p):
+    floored = _v_floor_check()
+    return floored is not None and floored(p)
+
+
+def _v_floor_check():
+    """own_8bit.v_floor once Unsloth's own 8-bit routing is loaded (it alone marks weights), else None."""
+    import sys
+    return getattr(sys.modules.get("unsloth.optimizers.own_8bit"), "v_floor", None)
 
 
 def _stochastic_seeds(optimizer):
@@ -474,8 +503,10 @@ def _overlapping(params):
 
 
 def _state_ids(st):
+    # address too: Tensor.set_ / `.data =` keep the object but move the memory the plan points at
     return tuple(
-        id(st.get(k)) for k in ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2")
+        (id(t), t.data_ptr() if torch.is_tensor(t) else None)
+        for t in (st.get(k) for k in ("state1", "state2", "absmax1", "absmax2", "qmap1", "qmap2"))
     )
 
 
@@ -699,6 +730,16 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.check_overrides()
             self.to_gpu()
             self.initialized = True
+        if any(
+            _unsupported(c)
+            for d in (self.mng.index2config, self.mng.pid2config)
+            for c in d.values()
+        ):
+            # Refuse before any param steps: a later refusal must not leave earlier weights stepped.
+            for gindex, group in enumerate(self.param_groups):
+                for pindex, p in enumerate(group["params"]):
+                    if p.grad is not None:
+                        _refuse_unsupported(self.get_config(gindex, pindex, group))
         if _multi_tensor_step(self):
             return loss
         for gindex, group in enumerate(self.param_groups):
@@ -731,6 +772,13 @@ class Optimizer8bit(torch.optim.Optimizer):
         p = self.param_groups[gindex]["params"][pindex]
         if id(p) in self.mng.pid2config:
             config.update(self.mng.pid2config[id(p)])
+        if config["optim_bits"] == 32 and self.args.optim_bits == 8:
+            # The Trainer's 32-bit embedding override: 8-bit state where Unsloth's kernel steps it. Only once
+            # Unsloth's GPU init loaded own_8bit: importing the unsloth package here fails on a CPU-only host.
+            import sys
+            own = sys.modules.get("unsloth.optimizers.own_8bit")
+            if own is not None:
+                own.embedding_state_8bit(self, gindex, pindex, config)
         return config
 
     def init_state(self, group, p, gindex, pindex):
@@ -894,6 +942,7 @@ class Optimizer2State(Optimizer8bit):
             if not state[key].is_contiguous():
                 state[key] = _flat_state(state[key], p)
         config = self.get_config(gindex, pindex, group)
+        _refuse_unsupported(config)
         _check_dtypes(self.optimizer_name, p, grad)
         if self.optimizer_name == "ademamix":
             state["step"] += 1
@@ -940,6 +989,7 @@ class Optimizer2State(Optimizer8bit):
                         beta2,
                         eps,
                         weight_decay,
+                        v_floor = _v_floor_of(p),
                     )
                 else:
                     kernels.compiled_safe_32bit_step(
@@ -975,6 +1025,7 @@ class Optimizer2State(Optimizer8bit):
                 beta2,
                 eps,
                 weight_decay,
+                v_floor = _v_floor_of(p),
             )
         else:
             adam_32bit_torch(
@@ -1119,6 +1170,7 @@ class Optimizer1State(Optimizer8bit):
         if not state["state1"].is_contiguous():
             state["state1"] = _flat_state(state["state1"], p)
         config = self.get_config(gindex, pindex, group)
+        _refuse_unsupported(config)
         _check_dtypes(self.optimizer_name, p, grad)
         state["step"] += 1
         step = state["step"]
@@ -1148,6 +1200,18 @@ class Optimizer1State(Optimizer8bit):
             )  # fmt: skip
         else:
             lion_32bit_torch(p, grad, state["state1"], step, lr, beta1, beta2, weight_decay)
+
+
+def _unsupported(config):
+    return config.get("max_unorm", 0.0) > 0.0 or config.get("skip_zeros", False)
+
+
+def _refuse_unsupported(config):
+    if _unsupported(config):
+        raise ValueError(
+            "Unsloth: max_unorm and skip_zeros need the bitsandbytes package; the stand-in "
+            "supports max_unorm=0.0, skip_zeros=False (also as a per-parameter override)."
+        )
 
 
 _NOTICED = set()

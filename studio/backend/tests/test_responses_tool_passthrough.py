@@ -2985,6 +2985,94 @@ class TestResponsesStreamAdapter:
         assert not any(a == "user" and b == "user" for a, b in zip(roles, roles[1:])), roles
         assert "we said 3407" in json.dumps(captured["body"]["messages"])
 
+    def _streamed_messages(
+        self,
+        monkeypatch,
+        request,
+        *,
+        supports_tools = False,
+    ):
+        import routes.inference as inf_mod
+
+        captured = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            captured["body"] = json.loads(request.content.decode())
+            content = 'data: {"choices": [{"delta": {"content": "ok"}}]}\n\ndata: [DONE]\n\n'
+            return httpx.Response(
+                200, content = content.encode(), headers = {"content-type": "text/event-stream"}
+            )
+
+        real_async_client = httpx.AsyncClient
+        monkeypatch.setattr(
+            inf_mod.httpx,
+            "AsyncClient",
+            lambda *a, **kw: real_async_client(transport = httpx.MockTransport(handler)),
+        )
+        monkeypatch.setattr(
+            inf_mod,
+            "get_llama_cpp_backend",
+            lambda: SimpleNamespace(
+                is_loaded = True,
+                is_vision = False,
+                context_length = 4096,
+                base_url = "http://llama.test",
+                supports_tools = supports_tools,
+                supports_tool_passthrough = supports_tools,
+                _request_reasoning_kwargs = (
+                    lambda enable_thinking = None, reasoning_effort = None, preserve_thinking = None: None
+                ),
+            ),
+        )
+        payload = ResponsesRequest.model_validate(
+            {"stream": True, "model": "org/M-GGUF", **request}
+        )
+
+        async def run():
+            response = await _responses_stream(
+                payload, _normalise_responses_input(payload), self._Request()
+            )
+            return await self._collect(response)
+
+        asyncio.run(run())
+        return [m for m in captured["body"]["messages"] if m["role"] != "system"]
+
+    @pytest.mark.parametrize("multipart", [False, True])
+    def test_adjacent_user_inputs_reach_the_template_as_one_turn(self, monkeypatch, multipart):
+        texts = ["The code is CLEMENTINE.", "The room is 42.", "What are the code and room?"]
+        items = [
+            {"role": "user", "content": [{"type": "input_text", "text": t}] if multipart else t}
+            for t in texts
+        ]
+        messages = self._streamed_messages(monkeypatch, {"input": items})
+
+        assert [m["role"] for m in messages] == ["user"]
+        sent = json.dumps(messages[0]["content"])
+        assert sent.index("CLEMENTINE") < sent.index("42") < sent.index("code and room")
+
+    def test_assistant_and_tool_turns_still_separate_user_inputs(self, monkeypatch):
+        items = [
+            {"role": "user", "content": "The code is CLEMENTINE."},
+            {"role": "assistant", "content": "Noted."},
+            {"role": "user", "content": "Look it up."},
+            {"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "CLEMENTINE"},
+            {"role": "user", "content": "What is the code?"},
+        ]
+        tools = [{"type": "function", "name": "lookup", "parameters": {"type": "object"}}]
+        messages = self._streamed_messages(
+            monkeypatch, {"input": items, "tools": tools}, supports_tools = True
+        )
+
+        assert [m["role"] for m in messages] == [
+            "user",
+            "assistant",
+            "user",
+            "assistant",
+            "tool",
+            "user",
+        ]
+
     def test_saved_memory_reaches_the_direct_stream(self, monkeypatch):
         import routes.inference as inf_mod
         from core import chat_memory
@@ -3022,7 +3110,7 @@ class TestResponsesStreamAdapter:
         monkeypatch.setattr(
             chat_memory,
             "context",
-            lambda thread_id, limit: {
+            lambda thread_id, limit, thread = None: {
                 "text": "remembered: tabs" if thread_id else "",
                 "omitted": 0,
             },
@@ -4265,3 +4353,41 @@ class TestResponsesInProcessStream:
         with pytest.raises(HTTPException) as err:
             self._run(monkeypatch, self._CHUNKS, entry = entry)
         assert err.value.status_code == 400
+
+
+def test_parallel_function_call_outputs_reach_the_model_in_call_order():
+    def request(*output_ids):
+        outputs = {"call_paris": "12 C and rainy", "call_london": "1 C and snowy"}
+        return ResponsesRequest(
+            input = [
+                {"role": "user", "content": "Weather in Paris and London?"},
+                {
+                    "type": "function_call",
+                    "call_id": "call_paris",
+                    "name": "get_weather",
+                    "arguments": '{"city": "Paris"}',
+                },
+                {
+                    "type": "function_call",
+                    "call_id": "call_london",
+                    "name": "get_weather",
+                    "arguments": '{"city": "London"}',
+                },
+                *[
+                    {"type": "function_call_output", "call_id": call_id, "output": outputs[call_id]}
+                    for call_id in output_ids
+                ],
+            ],
+            tools = [{"type": "function", "name": "get_weather", "parameters": {"type": "object"}}],
+        )
+
+    for arrival in (("call_paris", "call_london"), ("call_london", "call_paris")):
+        payload = request(*arrival)
+        chat_req = _build_chat_request(payload, _normalise_responses_input(payload), stream = False)
+        body = _build_openai_passthrough_body(chat_req, backend_ctx = 4096)
+
+        assert [
+            (message["tool_call_id"], message["content"])
+            for message in body["messages"]
+            if message["role"] == "tool"
+        ] == [("call_paris", "12 C and rainy"), ("call_london", "1 C and snowy")]
