@@ -758,7 +758,8 @@ def _rocm_contiguous_kv_wanted(key: Any, value: Any) -> bool:
 
 ROCM_HEADS_MAJOR_COPY_ENV = "UNSLOTH_DIFFUSION_ROCM_HEADS_MAJOR_COPY"
 _HM_ROWS = 64
-_HM_FAILED = [False]  # a launch / JIT failure: the stock copy from then on
+_HM_FAILED = [False]  # a launch / JIT failure (not an OOM): the stock copy from then on
+HM_STATS = {"fast": 0}
 
 
 @functools.lru_cache(maxsize = None)
@@ -768,7 +769,8 @@ def _heads_major_kernel() -> Any:
 
     from .triton_closure_globals import publish
 
-    @triton.jit
+    # S / H vary per request and model; specialising them only multiplies JIT variants (D keeps rows aligned)
+    @triton.jit(do_not_specialize = ["S", "H"])
     def _heads_major_copy(src_ptr, dst_ptr, S, H, sb, ss, sh, D: tl.constexpr, ROWS: tl.constexpr):
         # one (batch, head) x ROWS tokens per program; each token row is D contiguous elements on both sides
         bh = tl.program_id(0).to(tl.int64)
@@ -784,43 +786,67 @@ def _heads_major_kernel() -> Any:
     return publish(_heads_major_copy)
 
 
-def _fast_heads_major(t: Any) -> Any:
-    """``t.permute(0, 2, 1, 3).contiguous()`` for a ``[B, S, H, D]`` tensor with dense token rows, as one Triton copy
-    (bytes moved unchanged, so bit-identical); None when the tensor does not qualify. ROCm only (the only caller)."""
-    if _HM_FAILED[0] or os.environ.get(ROCM_HEADS_MAJOR_COPY_ENV, "").strip().lower() in (
+def _hm_enabled() -> bool:
+    return not _HM_FAILED[0] and os.environ.get(
+        ROCM_HEADS_MAJOR_COPY_ENV, ""
+    ).strip().lower() not in (
         "0",
         "false",
         "no",
         "off",
+    )
+
+
+def _fast_heads_major(t: Any) -> Any:
+    """``t.permute(0, 2, 1, 3).contiguous()`` for a ``[B, S, H, D]`` tensor with dense token rows, as one Triton copy
+    (bytes moved unchanged, so bit-identical); None when the tensor does not qualify. ROCm only (the only caller)."""
+    try:
+        compiling = _thread_compiling()
+    except Exception:  # noqa: BLE001
+        compiling = True
+    if compiling or not _hm_enabled():
+        return None
+    import torch
+
+    if (
+        type(t) is not torch.Tensor  # FakeTensor / forward-AD / other subclasses
+        or t.layout != torch.strided
+        or not t.is_cuda
+        or t.requires_grad
+        or t.is_neg()
+        or t.is_conj()
+        or t.dim() != 4
+        or t.dtype not in (torch.bfloat16, torch.float16, torch.float32)
+        or t.stride(3) != 1
+        or t.shape[3] not in (64, 128, 256)
+        or t.shape[1] > 65535 * _HM_ROWS
     ):
         return None
+    B, S, H, D = t.shape
     try:
-        import torch
-
-        B, S, H, D = t.shape
-        if (
-            not t.is_cuda
-            or t.requires_grad
-            or _thread_compiling()
-            or t.dtype not in (torch.bfloat16, torch.float16, torch.float32)
-            or t.stride(3) != 1
-            or D not in (64, 128, 256)
-            or torch.cuda.is_current_stream_capturing()
-        ):
-            return None
         import triton
-
-        if not callable(getattr(triton, "jit", None)):
+    except Exception:  # noqa: BLE001
+        return None
+    if not callable(getattr(triton, "jit", None)):
+        return None
+    with torch.cuda.device(t.device):
+        # the capture query reads the current device: ask on the operand's card
+        if torch.cuda.is_current_stream_capturing():
             return None
-        out = torch.empty((B, H, S, D), dtype = t.dtype, device = t.device)
-        with torch.cuda.device(t.device):
+        out = torch.empty(
+            (B, H, S, D), dtype = t.dtype, device = t.device
+        )  # an OOM propagates as for the stock copy
+        try:
             _heads_major_kernel()[(B * H, triton.cdiv(S, _HM_ROWS))](
                 t, out, S, H, t.stride(0), t.stride(1), t.stride(2), D = D, ROWS = _HM_ROWS, num_warps = 4
             )
-        return out
-    except Exception:  # noqa: BLE001 - any launch / JIT problem keeps the stock copy
-        _HM_FAILED[0] = True
-        return None
+        except torch.OutOfMemoryError:
+            raise
+        except Exception:  # noqa: BLE001 - a launch / JIT problem keeps the stock copy
+            _HM_FAILED[0] = True
+            return None
+    HM_STATS["fast"] += 1
+    return out
 
 
 def _heads_major(t: Any) -> Any:

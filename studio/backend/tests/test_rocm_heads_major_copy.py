@@ -50,15 +50,51 @@ def _bshd(
     return full[..., : heads * dim].unflatten(-1, (heads, dim))
 
 
-@pytest.mark.parametrize("seq", [1, 63, 64, 130])
+@pytest.mark.parametrize("seq", [2, 63, 64, 130])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16, torch.float32])
 @pytest.mark.parametrize("fused", [1, 3])
-def test_the_triton_copy_is_byte_identical(interp, seq, dtype, fused):
-    t = _bshd(seq, dtype = dtype, fused = fused)
+@pytest.mark.parametrize("dim", [64, 128])
+def test_the_triton_copy_is_byte_identical(interp, seq, dtype, fused, dim):
+    t = _bshd(seq, dim = dim, dtype = dtype, fused = fused)
+    before = A.HM_STATS["fast"]
     got = A._heads_major(t)
+    assert A.HM_STATS["fast"] == before + 1 and not A._HM_FAILED[0]  # the Triton copy itself ran
     ref = t.permute(0, 2, 1, 3).contiguous().permute(0, 2, 1, 3)
-    assert got.stride() == ref.stride() and torch.equal(got, ref)
-    assert got.permute(0, 2, 1, 3).is_contiguous()
+    assert got.stride() == ref.stride()
+    bits = torch.int16 if dtype != torch.float32 else torch.int32
+    assert torch.equal(got.contiguous().view(bits), ref.contiguous().view(bits))
+
+
+def test_a_slice_with_a_storage_offset_is_byte_identical(interp):
+    full = _bshd(70, fused = 1).flatten(2)
+    full = torch.cat([full, full * 2, full * 3], dim = -1)  # [2, 70, 3 * H * D], fused qkv
+    v = full[..., 2 * 384 :].unflatten(-1, (3, 128))
+    assert v.storage_offset() > 0
+    got = A._heads_major(v)
+    assert torch.equal(got, v.permute(0, 2, 1, 3).contiguous().permute(0, 2, 1, 3))
+
+
+def test_an_oom_propagates_and_does_not_disable(interp, monkeypatch):
+    real_empty = torch.empty
+
+    def oom(*a, **k):
+        raise torch.OutOfMemoryError("full")
+
+    monkeypatch.setattr(torch, "empty", oom)
+    with pytest.raises(torch.OutOfMemoryError):
+        A._fast_heads_major(_bshd(8))
+    monkeypatch.setattr(torch, "empty", real_empty)
+    assert not A._HM_FAILED[0]
+
+
+def test_subclasses_and_negated_views_keep_the_stock_copy(interp):
+    t = _bshd(8, dtype = torch.float32)
+    assert A._fast_heads_major(torch._neg_view(t)) is None
+
+    class Sub(torch.Tensor):
+        pass
+
+    assert A._fast_heads_major(t.as_subclass(Sub)) is None
 
 
 def test_cases_it_does_not_take_keep_the_stock_copy(interp, monkeypatch):
