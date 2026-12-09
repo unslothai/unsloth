@@ -357,6 +357,33 @@ def _workdir_over_quota(root: str, pid: Optional[int] = None) -> bool:
     return False
 
 
+WORKDIR_PREFIX = "unsloth-rewards-"
+
+
+def _sweep_orphan_workdirs() -> None:
+    # A host killed hard (OOM, SIGTERM) never runs close(), and a sandbox may not let its worker
+    # remove the folder itself. A live host rewrites "alive" every few seconds.
+    stale = time.time() - 2 * _worker_io.ALIVE_TIMEOUT_SECONDS
+    try:
+        entries = list(os.scandir(tempfile.gettempdir()))
+    except OSError:
+        return
+    for entry in entries:
+        if not entry.name.startswith(WORKDIR_PREFIX):
+            continue
+        try:
+            if not entry.is_dir(follow_symlinks = False):
+                continue
+            try:
+                seen = os.lstat(os.path.join(entry.path, "alive")).st_mtime
+            except FileNotFoundError:
+                seen = entry.stat(follow_symlinks = False).st_mtime
+            if seen < stale:
+                shutil.rmtree(entry.path, ignore_errors = True)
+        except OSError:
+            continue
+
+
 class RewardWorker:
     """One sandboxed process holding every Python reward of a run."""
 
@@ -400,7 +427,8 @@ class RewardWorker:
 
         if self._workdir is not None:
             raise PythonRewardError("This reward worker was already started.")
-        self._workdir = tempfile.mkdtemp(prefix = "unsloth-rewards-")
+        _sweep_orphan_workdirs()
+        self._workdir = tempfile.mkdtemp(prefix = WORKDIR_PREFIX)
         Path(self._workdir, "alive").touch()
         shutil.copyfile(_WORKER_SOURCE, os.path.join(self._workdir, "worker.py"))
         global _reward_as_bytes

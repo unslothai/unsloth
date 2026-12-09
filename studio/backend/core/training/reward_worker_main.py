@@ -12,12 +12,16 @@ import inspect
 import json
 import math
 import os
+import shutil
 import stat
 import sys
 import time
 import traceback
 
 POLL_SECONDS = 0.002
+# Between batches (minutes of generation) the worker polls slower.
+IDLE_POLL_SECONDS = 0.05
+IDLE_AFTER_SECONDS = 1.0
 # The host touches "alive" every few seconds; a host that died without saying stop goes quiet.
 ALIVE_TIMEOUT_SECONDS = 60.0
 SETUP_TIMEOUT_SECONDS = 60.0
@@ -310,6 +314,7 @@ def main():
     seq = 0
     alive_path = os.path.join(workdir, "alive")
     next_check = 0.0
+    last_request = time.monotonic()
     while True:
         req_path = os.path.join(workdir, "req-%d.json" % seq)
         if not os.path.exists(req_path):
@@ -323,9 +328,14 @@ def main():
                 except OSError:
                     return 0
                 if quiet > ALIVE_TIMEOUT_SECONDS:
+                    # The host died without cleaning up (OOM kill, SIGTERM): nobody else will.
+                    log.close()
+                    shutil.rmtree(workdir, ignore_errors = True)
                     return 0
-            time.sleep(POLL_SECONDS)
+            idle = now - last_request > IDLE_AFTER_SECONDS
+            time.sleep(IDLE_POLL_SECONDS if idle else POLL_SECONDS)
             continue
+        last_request = time.monotonic()
         request = take(req_path)
         result = {"scores": {}, "errors": {}}
         for name in request.get("rewards") or []:
