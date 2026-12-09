@@ -134,9 +134,7 @@ _HIT_TOKEN_CAP = "max_tokens before EOS"
 def _looped_short_clip(detail: str, options: dict) -> bool:
     cap = options.get("max_tokens")
     return (
-        isinstance(cap, int)
-        and cap < _MOSS_DEFAULT_MAX_TOKENS
-        and _HIT_TOKEN_CAP in (detail or "")
+        isinstance(cap, int) and cap < _MOSS_DEFAULT_MAX_TOKENS and _HIT_TOKEN_CAP in (detail or "")
     )
 
 
