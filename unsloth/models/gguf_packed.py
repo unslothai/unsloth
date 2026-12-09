@@ -4108,9 +4108,8 @@ def gguf_layer_bytes(
     header = _split_fused_gguf_tensors(header)
     shapes = {info.name: info.shape for info in header.tensors}
     # A scaled 2-D weight is made dense with its scale folded in; scaled expert stacks stay packed.
-    dense = _dequantized_tensor_names(header, config) | {
-        name for name in _weight_scale_tensors(header) if len(shapes[name]) == 2
-    }
+    scaled = {name for name in _weight_scale_tensors(header) if len(shapes[name]) == 2}
+    dense = _dequantized_tensor_names(header, config) | scaled
     dtype_size = torch.empty((), dtype = dtype).element_size()
     params = _gguf_param_names(header, config) if model is not None else {}
     holds = _load_holds(model, dtype) if params else None
@@ -4126,6 +4125,9 @@ def gguf_layer_bytes(
             )
             if info.name in dense or held == "dtype":
                 size = math.prod(info.shape) * dtype_size
+                if model is not None and info.name in scaled:
+                    # The load folds the scale in after the load: the packed source is live until then.
+                    size += int(info.nbytes)
             elif held == "float32":
                 size = math.prod(info.shape) * 4
             elif held == "packed":
@@ -4166,11 +4168,10 @@ _DECODE_CHUNK_ELEMS = 1 << 26
 def gguf_packed_embedding_bytes(path, config = None):
     """Packed bytes of quantized non-layer 2-D tensors: "output.weight" (the head) and a list of
     (parameter name or None, numel, bytes) for the input tables. The packed source stays on the card while the load
-    decodes its dense table. A scaled table is decoded to float32 and multiplied (two float32 tables): counted here."""
+    decodes its dense table."""
     with _gguf_reader_types():
         header, _ = _merged_header(path)
     params = _gguf_param_names(header, config)
-    scaled = _weight_scale_tensors(header)
     out = {"inputs": []}
     for info in header.tensors:
         if (
@@ -4180,7 +4181,7 @@ def gguf_packed_embedding_bytes(path, config = None):
         ):
             continue
         numel = math.prod(info.shape)
-        nbytes = int(info.nbytes) + (8 * numel if info.name in scaled else 0)
+        nbytes = int(info.nbytes)
         if info.name == "output.weight":
             out["output.weight"] = nbytes
         else:
@@ -4826,15 +4827,23 @@ def _dequantize_gguf_rows(
     dtype,
     chunk_elems = 1 << 26,
     device = None,
+    scale = None,
 ):
     # Chunks decode where the blocks are and are copied into `device`: only one chunk is on the card at a time.
+    # A GGUF weight scale is folded in float32 per chunk, so no whole float32 table is ever live.
     out = torch.empty((rows, cols), dtype = dtype, device = packed.device if device is None else device)
+    if scale is not None:
+        scale = scale.to(packed.device).reshape(())
     step = max(1, chunk_elems // max(cols, 1))
     for start in range(0, rows, step):
         stop = min(rows, start + step)
-        out[start:stop] = gguf_ops().dequantize(
-            packed[start:stop], ggml_type, (stop - start, cols), dtype
+        chunk = gguf_ops().dequantize(
+            packed[start:stop],
+            ggml_type,
+            (stop - start, cols),
+            dtype if scale is None else torch.float32,
         )
+        out[start:stop] = chunk if scale is None else chunk * scale
     return out
 
 
@@ -4887,11 +4896,10 @@ def convert_gguf_packed_model(model, dtype = None):
                     module.ggml_type,
                     module.num_embeddings,
                     module.embedding_dim,
-                    dtype if weight_scale is None else torch.float32,
+                    dtype,
                     device = "cpu" if on_host else None,
+                    scale = weight_scale,
                 )
-                if weight_scale is not None:
-                    table = table * weight_scale.to(table.device).reshape(())
                 dense_of[key] = _dense_parameter(table, dtype)
             dense = nn.Embedding(
                 module.num_embeddings, module.embedding_dim, device = "meta", dtype = dtype
@@ -4939,12 +4947,11 @@ def convert_gguf_packed_model(model, dtype = None):
                         module.ggml_type,
                         out_features,
                         in_features,
-                        dtype if weight_scale is None else torch.float32,
+                        dtype,
+                        scale = weight_scale,
                     )
                     if module.input_permutation is not None:
                         weight = weight.index_select(1, torch.argsort(module.input_permutation))
-                    if weight_scale is not None:
-                        weight = weight * weight_scale.to(weight.device).reshape(())
                     dense_of[key] = _dense_parameter(weight, dtype)
                 dense = nn.Linear(
                     in_features, out_features, bias = module.bias is not None, device = "meta"

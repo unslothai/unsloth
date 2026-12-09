@@ -252,14 +252,37 @@ def test_same_sized_input_tables_keep_their_own_packed_source():
     assert gp._input_table_source_bytes([(None, 8, 5), (None, 8, 7)], "model.embed", 8) == 7
 
 
-def test_scaled_head_reserves_both_float32_tables(tmp_path, monkeypatch):
-    """A scaled head decodes to float32 and is multiplied by its scale: two float32 tables during the load."""
+def test_scale_folds_per_chunk_bit_identically():
+    """The scale is folded into each float32 decode chunk: same values as the whole float32 table times the scale."""
     _needs_packed_loading()
-    _write_llama_gguf(tmp_path / "tiny.gguf")
+    from tests.test_gguf_packed_offload_auto import _blocks, ref
+
+    rows, cols = 96, 256
+    packed = torch.from_numpy(_blocks("Q8_0", rows, cols, 7).copy())
+    q8 = ref.GGML_TYPE_IDS["Q8_0"]
+    scale = torch.tensor([0.37], dtype = torch.float32)
+    whole = gp._dequantize_gguf_rows(packed, q8, rows, cols, torch.float32)
+    expected = (whole * scale.reshape(())).to(torch.bfloat16)
+    folded = gp._dequantize_gguf_rows(
+        packed, q8, rows, cols, torch.bfloat16, chunk_elems = 5 * cols, scale = scale
+    )
+    assert folded.dtype == torch.bfloat16 and torch.equal(folded, expected)
+
+
+def test_scaled_layer_weight_keeps_its_packed_source_charged(tmp_path, monkeypatch):
+    _needs_packed_loading()
+    from tests.test_gguf_packed_offload_auto import _SHAPES
+
+    folder, config = _gguf_folder(tmp_path)
     path = str(tmp_path / "tiny.gguf")
-    plain = gp.gguf_packed_embedding_bytes(path)["output.weight"]
-    monkeypatch.setattr(gp, "_weight_scale_tensors", lambda header: {"output.weight": None})
-    assert gp.gguf_packed_embedding_bytes(path)["output.weight"] - plain == 8 * _VOCAB * _HIDDEN
+    model = _meta_llama(folder, config)
+    plain = gp.gguf_layer_bytes(path, config, torch.bfloat16, model)
+    monkeypatch.setattr(gp, "_weight_scale_tensors", lambda header: {"blk.0.ffn_down.weight": None})
+    scaled = gp.gguf_layer_bytes(path, config, torch.bfloat16, model)
+    # Dense table on top of the packed source it is folded from.
+    rows, cols = _SHAPES["ffn_down"]
+    assert scaled[0] - plain[0] == rows * cols * 2
+    assert scaled[1] == plain[1]
 
 
 def test_reader_types_restore_after_the_last_overlapping_reader():
@@ -274,3 +297,24 @@ def test_reader_types_restore_after_the_last_overlapping_reader():
     assert set(gp._ref.GGML_BLOCK) - gp._UNPACKED_TYPES <= set(dequant_module.GGML_BLOCK)
     outer.__exit__(None, None, None)
     assert dict(dequant_module.GGML_BLOCK) == before
+
+
+def test_per_layer_projection_norm_follows_its_embedding_table():
+    prefix = "model.language_model."
+    split = {
+        prefix + "embed_tokens_per_layer": 1,
+        prefix + "per_layer_model_projection": 0,
+        prefix + "per_layer_projection_norm": 0,
+        prefix + "layers.0": 0,
+    }
+    out = loader_utils._colocate_per_layer_inputs(dict(split))
+    assert out[prefix + "per_layer_projection_norm"] == 1
+    assert {k: v for k, v in out.items() if "norm" not in k} == {
+        k: v for k, v in split.items() if "norm" not in k
+    }
+    # A model without per-layer inputs, and a string map, pass through.
+    assert loader_utils._colocate_per_layer_inputs({"model.layers.0": 0, "lm_head": 1}) == {
+        "model.layers.0": 0,
+        "lm_head": 1,
+    }
+    assert loader_utils._colocate_per_layer_inputs("sequential") == "sequential"

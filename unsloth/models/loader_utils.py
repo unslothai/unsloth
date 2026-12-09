@@ -941,6 +941,24 @@ def _placement_report(plan):
     return summary()
 
 
+def _colocate_per_layer_inputs(device_map):
+    """Gemma 4 adds `per_layer_projection_norm`'s output to `embed_tokens_per_layer`'s with no device move, and the
+    planner may split the two: put the (tiny) norm on the table's card, where its accelerate hook moves the input."""
+    if not isinstance(device_map, dict):
+        return device_map
+    norm_suffix = "per_layer_projection_norm"
+
+    def owner(path):
+        keys = [k for k in device_map if k == "" or k == path or path.startswith(k + ".")]
+        return max(keys, key = len, default = None)
+
+    for key in [k for k in device_map if k == norm_suffix or k.endswith("." + norm_suffix)]:
+        table = owner(key[: -len(norm_suffix)] + "embed_tokens_per_layer")
+        if table is not None and device_map[table] != device_map[key]:
+            device_map[key] = device_map[table]
+    return device_map
+
+
 def _plan_device_map_from_inputs(planner_inputs, max_memory, planner_kwargs):
     """`plan_device_map` on the caller's meta model and sizes, as `plan_device_map_for_pretrained` runs it."""
     from unsloth_zoo.device_map_planner import plan_device_map
@@ -1115,7 +1133,7 @@ def resolve_unsloth_device_map(
         return {"": single_device}
     # A plan that does not fit raised DeviceMapInfeasible above with its whole arithmetic.
     print(_placement_report(plan))
-    return plan.device_map
+    return _colocate_per_layer_inputs(plan.device_map)
 
 
 def _sharded_data_parallel_launch():
