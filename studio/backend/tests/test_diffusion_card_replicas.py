@@ -842,3 +842,50 @@ def test_stop_beside_another_accounts_render_stops_only_the_callers(monkeypatch)
     calls.clear()
     out = asyncio.run(routes.cancel_diffusion_generation(target = None, current_subject = "u"))
     assert calls == [] and not out["cancelled"]
+
+
+def test_a_failed_collapse_puts_the_parts_back_and_keeps_the_split(monkeypatch):
+    import contextlib
+
+    import pytest
+    import torch
+
+    from core.inference import diffusion_fast_load as fl
+    from core.inference import diffusion_multigpu as mg
+
+    cr = _cr()
+    trail: list = []
+
+    class Part(torch.nn.Module):
+        def __init__(
+            self,
+            name,
+            fail = False,
+        ):
+            super().__init__()
+            self.name, self.fail = name, fail
+
+        def to(self, device):
+            trail.append((self.name, str(device)))
+            if self.fail and str(device) == "cuda:0":
+                raise torch.OutOfMemoryError("CUDA out of memory")
+            return self
+
+    class Pipe:
+        components = {"text_encoder": Part("te"), "vae": Part("vae", fail = True)}
+
+    pipe = Pipe()
+    monkeypatch.setattr(
+        mg,
+        "_PLACEMENTS",
+        {pipe: {"primary": "cuda:0", "secondary": "cuda:1", "moved": ["text_encoder", "vae"]}},
+    )
+    undone: list = []
+    monkeypatch.setattr(mg, "undo_split", lambda p: undone.append(p))
+    monkeypatch.setattr(fl, "fast_upload", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: None)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    with pytest.raises(torch.OutOfMemoryError):
+        cr.collapse_split_onto_primary(pipe, 1)
+    assert undone == []
+    assert trail == [("te", "cuda:0"), ("vae", "cuda:0"), ("te", "cuda:1"), ("vae", "cuda:1")]

@@ -367,15 +367,30 @@ def collapse_split_onto_primary(pipe: Any, ordinal: int) -> list[str]:
     primary = torch.device(str(info.get("primary")))
     moved = [str(n) for n in info.get("moved") or ()]
     components = getattr(pipe, "components", {}) or {}
-    mg.undo_split(pipe)
     from .diffusion_fast_load import fast_upload
 
-    for name in moved:
-        module = components.get(name)
-        if isinstance(module, torch.nn.Module):
-            with fast_upload([module], primary, logger = logger):
-                module.to(primary)
-    torch.cuda.synchronize(primary)
+    # Weights move before the boundaries come off: a failed move puts them back and the split keeps working.
+    touched = []
+    try:
+        for name in moved:
+            module = components.get(name)
+            if isinstance(module, torch.nn.Module):
+                touched.append(module)
+                with fast_upload([module], primary, logger = logger):
+                    module.to(primary)
+        torch.cuda.synchronize(primary)
+    except BaseException:
+        home = torch.device(secondary)
+        for module in touched:
+            try:
+                module.to(home)
+            except Exception as exc:  # noqa: BLE001 -- the original error is the one raised
+                logger.warning(
+                    "%s: %s not moved back to %s: %s", LOG_NAME, type(module).__name__, home, exc
+                )
+        torch.cuda.empty_cache()
+        raise
+    mg.undo_split(pipe)
     with torch.cuda.device(int(ordinal)):
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
