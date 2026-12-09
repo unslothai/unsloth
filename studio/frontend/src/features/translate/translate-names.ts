@@ -154,12 +154,16 @@ export function annotateNames(
   }
   const inserts: Array<[number, string]> = [];
   // Two names spelled alike cannot be told apart in the output, so neither is
-  // annotated. `unused` holds spellings of names kept out of the guide.
+  // annotated. `unused` holds spellings of names kept out of the guide: they
+  // claim their mentions and count here, but are never annotated.
   const shared = (target: string) =>
     names.filter((name) => name.target === target).length +
       unused.filter((spelling) => spelling === target).length >
     1;
-  const byLength = [...names].sort((a, b) => b.target.length - a.target.length);
+  const byLength = [
+    ...names,
+    ...unused.map((target) => ({ source: null, target })),
+  ].sort((a, b) => b.target.length - a.target.length);
   for (const { source, target } of byLength) {
     for (
       let at = text.indexOf(target);
@@ -173,7 +177,7 @@ export function annotateNames(
       if (LETTER.test(text[after] ?? "") || !startsWord(text, at)) continue;
       if (claimed.some(([from, to]) => at < to && end > from)) continue;
       claimed.push([at, end]);
-      if (annotated.has(source) || shared(target)) continue;
+      if (source === null || annotated.has(source) || shared(target)) continue;
       annotated.add(source);
       if (!text.slice(after).trimStart().startsWith(`(${source})`))
         inserts.push([end, ` (${source})`]);

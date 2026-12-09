@@ -46,3 +46,18 @@ test("a spelling left out of the guide still makes a shared one ambiguous", () =
     "Τζον Σμιθ (John Smith), Ιωάννης, Ιωάννης.",
   );
 });
+
+test("a spelling left out of the guide still claims its mentions", () => {
+  // John Smith came back as Ιωάννης Σμιθ and was left out; Ioannis must not
+  // match inside it.
+  const spelled = [
+    { source: "John Smith Junior", target: "Τζον Σμιθ Τζούνιορ" },
+    { source: "Ioannis", target: "Ιωάννης" },
+  ];
+  assert.equal(
+    annotateNames("Ιωάννης Σμιθ, Ιωάννης.", spelled, new Set(), [
+      "Ιωάννης Σμιθ",
+    ]),
+    "Ιωάννης Σμιθ, Ιωάννης (Ioannis).",
+  );
+});
