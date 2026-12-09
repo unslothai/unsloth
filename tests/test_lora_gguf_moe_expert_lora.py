@@ -646,3 +646,33 @@ def test_gemma4_expert_names_map_to_the_fused_expert_tensors():
         if got is None and stack == "gate_up_proj":
             pytest.skip(reason = "installed gguf predates the fused gemma4 ffn_gate_up_exps tensor")
         assert got == f"blk.1.{want}.weight", (stack, got)
+
+
+def test_dense_gemma4_is_left_to_the_converter(tmp_path):
+    pytest.importorskip("transformers.models.gemma4")
+    from transformers import Gemma4ForCausalLM
+    from transformers.models.gemma4.configuration_gemma4 import Gemma4TextConfig
+
+    config = Gemma4TextConfig(
+        vocab_size = 128,
+        hidden_size = H,
+        intermediate_size = 96,
+        num_hidden_layers = LAYERS,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        global_head_dim = 64,
+        num_global_key_value_heads = 1,
+        layer_types = ["sliding_attention", "full_attention"],
+        sliding_window = 64,
+        hidden_size_per_layer_input = 0,
+        num_kv_shared_layers = 0,
+    )
+    assert config.moe_intermediate_size is None
+    model = get_peft_model(
+        Gemma4ForCausalLM(config),
+        LoraConfig(r = R, target_modules = ["q_proj"], target_parameters = ["mlp.down_proj.weight"]),
+    )
+    adapter = tmp_path / "adapter"
+    model.save_pretrained(adapter)
+    assert _helper()(model, str(adapter), str(tmp_path / "experts")) is None
