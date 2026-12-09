@@ -9095,6 +9095,13 @@ _MOE_CACHE_WITH_DRAFTER = True
 _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 # "on" = ungated v0.1.906, "off" = v0.1.905 (no cache / no raise), else auto.
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
+# With --moe-cache-mib auto, decode-sized batches (under CUDA's offload batch of 32) compute the cache misses
+# on the CPU from the host experts instead of uploading them (--moe-cache-cpu-share; prompt ubatches never do).
+# RTX 4060 Ti 16 GB + 6-core i5: Qwen4-35B-A3B MTP decode +8% (8K ctx +18%), gemma-4-26B-A4B MTP +4% (+15%);
+# RTX 5060 Ti 16 GB on PCIe 3: Qwen3.8-Flash-Next 7.6 -> 18.8 tok/s. Prompt speed unchanged.
+# A number in [0, 1] sets the share, "off" / "0" keeps every miss uploaded.
+_MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
+_MOE_CACHE_CPU_SHARE_DEFAULT = "1"
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
@@ -9296,6 +9303,40 @@ def _moe_cache_share_admits(
         resident_share is not None
         and _MOE_CACHE_MIN_RESIDENT_SHARE <= resident_share <= _MOE_CACHE_MAX_RESIDENT_SHARE
     )
+
+
+def _moe_cache_cpu_share_tokens(
+    cmd: Sequence[str],
+    caps: Optional[Mapping[str, Any]],
+    env: Optional[Mapping[str, str]] = None,
+) -> list[str]:
+    """``--moe-cache-cpu-share`` for a launch that gets ``--moe-cache-mib auto``: empty when the build lacks the
+    flag, the argv already names one, or UNSLOTH_MOE_CACHE_CPU_SHARE turns it off."""
+    if not (caps or {}).get("supports_moe_cache_cpu_share"):
+        return []
+    if any(
+        a == "--moe-cache-cpu-share" or str(a).startswith("--moe-cache-cpu-share=") for a in cmd
+    ):
+        return []
+    raw = ((os.environ if env is None else env).get(_MOE_CACHE_CPU_SHARE_ENV) or "").strip().lower()
+    if raw in _MOE_SWITCH_OFF:
+        return []
+    if raw in ("", "auto") or raw in _MOE_SWITCH_ON:
+        raw = _MOE_CACHE_CPU_SHARE_DEFAULT
+    try:
+        share = float(raw)
+    except ValueError:
+        logger.warning(
+            "%s=%r is not a number in [0, 1]; using %s.",
+            _MOE_CACHE_CPU_SHARE_ENV,
+            raw,
+            _MOE_CACHE_CPU_SHARE_DEFAULT,
+        )
+        share = float(_MOE_CACHE_CPU_SHARE_DEFAULT)
+    share = min(max(share, 0.0), 1.0)
+    if share <= 0.0:
+        return []
+    return ["--moe-cache-cpu-share", f"{share:g}"]
 
 
 def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
@@ -13268,6 +13309,7 @@ class LlamaCppBackend:
                 "supports_load_mode_auto": False,
                 "supports_moe_cache": False,
                 "supports_moe_cache_auto": False,
+                "supports_moe_cache_cpu_share": False,
                 "supports_lazy_mode": False,
                 "supports_ple": False,
                 "lazy_mode_flag": None,
@@ -13343,6 +13385,7 @@ class LlamaCppBackend:
         supports_load_mode_auto = False
         supports_moe_cache = False
         supports_moe_cache_auto = False
+        supports_moe_cache_cpu_share = False
         supports_cache_ram_auto = False
         supports_lazy_mode = False
         supports_ple = False
@@ -13588,6 +13631,9 @@ class LlamaCppBackend:
                     (blocks.get("--moe-cache-mib") or "").lower(),
                 )
             )
+            supports_moe_cache_cpu_share = bool(
+                supports_moe_cache and _is_real("--moe-cache-cpu-share")
+            )
             if probe_ok:
                 lazy_mode_flag = next(
                     (f for f in ("--lazy-mode", "--tensor-read-lazy") if _is_real(f)), None
@@ -13699,6 +13745,7 @@ class LlamaCppBackend:
             "supports_load_mode_auto": supports_load_mode_auto,
             "supports_moe_cache": supports_moe_cache,
             "supports_moe_cache_auto": supports_moe_cache_auto,
+            "supports_moe_cache_cpu_share": supports_moe_cache_cpu_share,
             "supports_lazy_mode": supports_lazy_mode,
             "supports_ple": supports_ple,
             "lazy_mode_flag": lazy_mode_flag,
@@ -38755,6 +38802,8 @@ class LlamaCppBackend:
                             _moe_host_expert_bytes / (1024**3),
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
+                    _cpu_share = _moe_cache_cpu_share_tokens(cmd, server_caps)
+                    self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
                         # Priced now, at the final plan, for a retry that drops the cache.

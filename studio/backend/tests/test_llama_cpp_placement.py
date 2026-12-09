@@ -5447,6 +5447,51 @@ def test_a_spilled_moe_on_one_gpu_loading_pinned_gets_the_cache(tmp_path, _moe_c
     assert backend._moe_cache_flags == _MOE_CACHE
 
 
+def _cpu_share(cmd):
+    values = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--moe-cache-cpu-share"]
+    return values
+
+
+@pytest.mark.parametrize(
+    "cell, env, extra, want",
+    [
+        ("default", None, None, ["1"]),
+        ("env_off", "off", None, []),
+        ("env_zero", "0", None, []),
+        ("env_half", "0.5", None, ["0.5"]),
+        ("env_clamped", "3", None, ["1"]),
+        ("user_share_kept", None, ["--moe-cache-cpu-share", "0.25"], ["0.25"]),
+    ],
+)
+def test_the_cache_computes_decode_misses_on_the_cpu(
+    tmp_path, _moe_cache_host, monkeypatch, cell, env, extra, want
+):
+    if env is None:
+        monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", env)
+    kwargs = dict(extra_args = extra) if extra else {}
+    backend, cmd = _cache_launch(
+        tmp_path, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True), **kwargs
+    )
+
+    assert _has_moe_cache(cmd), cmd
+    assert _cpu_share(cmd) == want, cmd
+    # The share rides with the cache: a retry that drops the cache drops it too; a user's own share is not ours.
+    ours = [] if extra or not want else ["--moe-cache-cpu-share", want[0]]
+    assert backend._moe_cache_flags == _MOE_CACHE + ours
+
+
+def test_no_cpu_share_without_the_flag_or_without_the_cache(tmp_path, _moe_cache_host, monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
+    _, cmd = _cache_launch(tmp_path)
+    assert _has_moe_cache(cmd) and _cpu_share(cmd) == [], cmd
+    _, cmd = _cache_launch(
+        tmp_path, gpus = 2, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True)
+    )
+    assert not _has_moe_cache(cmd) and _cpu_share(cmd) == [], cmd
+
+
 @pytest.mark.parametrize(
     "cell, kwargs",
     [
