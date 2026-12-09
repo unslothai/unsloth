@@ -186,6 +186,7 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { classifyVariantFitOnCard } from "@/lib/gguf-fit";
+import { useHubSource } from "@/lib/hf-endpoint";
 import { extractParamLabel } from "@/lib/model-size";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
@@ -1977,9 +1978,11 @@ export function ComposerModelPicker({
     onRecommended ? query.trim() : "",
     300 - SEARCH_DEBOUNCE_MS,
   );
+  const hubSource = useHubSource();
   const hubSearch = useHubModelSearch(hubQuery, {
     ownerScope: hubQuery ? "all" : "unsloth",
-    sortBy: "fresh",
+    // As on the Hub page: ModelScope has no creation-date sort to rank Latest from.
+    sortBy: hubSource === "modelscope" ? "lastModified" : "fresh",
     sortDirection: "desc",
     pinUnslothFirst: true,
     keepUnsupportedTags: true,
