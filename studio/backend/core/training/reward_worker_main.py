@@ -27,6 +27,7 @@ IDLE_AFTER_SECONDS = 1.0
 # The host touches "alive" every few seconds; a host that died without saying stop goes quiet.
 ALIVE_TIMEOUT_SECONDS = 60.0
 SETUP_TIMEOUT_SECONDS = 60.0
+WATCHDOG_GRACE_SECONDS = 5.0
 # rewards.MAX_SCORE: this file runs on its own in the worker, so it keeps a copy.
 MAX_SCORE = 1_000_000.0
 
@@ -299,14 +300,16 @@ def _orphaned(workdir, log):
 
 
 def _watch_host(workdir, log):
+    # Later than the idle loop's own check, so this only fires while a reward holds the main
+    # thread; an idle worker exits cleanly there first.
     alive_path = os.path.join(workdir, "alive")
     while True:
         time.sleep(1.0)
         try:
             quiet = time.time() - os.path.getmtime(alive_path)
         except OSError:
-            quiet = ALIVE_TIMEOUT_SECONDS + 1
-        if quiet > ALIVE_TIMEOUT_SECONDS:
+            quiet = ALIVE_TIMEOUT_SECONDS + WATCHDOG_GRACE_SECONDS + 1
+        if quiet > ALIVE_TIMEOUT_SECONDS + WATCHDOG_GRACE_SECONDS:
             _orphaned(workdir, log)
 
 
