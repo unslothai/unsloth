@@ -33,7 +33,12 @@ from core.inference.engram_tables import (
     remember_listing,
     remembered_listing,
 )
-from hub.schemas.inventory import EngramTableDetail, GgufVariantDetail, GgufVariantsResponse
+from hub.schemas.inventory import (
+    CheckpointUpdateResponse,
+    EngramTableDetail,
+    GgufVariantDetail,
+    GgufVariantsResponse,
+)
 from hub.utils import download_manifest
 from hub.utils import download_registry
 from hub.utils import inventory_scan as hf_cache_scan
@@ -1369,6 +1374,7 @@ async def _mlx_precision_variants_answer(
     offline: bool,
     cache_readable: bool = True,
     info = None,
+    check_updates: bool = False,
 ) -> Optional[VariantsAnswer]:
     """The precision folders of an MLX repo (``4-bit/``, ``6-bit/``, ``8bit/``) as its variants,
     else None. Each folder is a whole checkpoint, so a pick downloads and loads that folder alone.
@@ -1379,6 +1385,7 @@ async def _mlx_precision_variants_answer(
         cached_precision_snapshots,
         is_complete_precision_checkpoint,
         looks_like_mlx_repo,
+        weights_stale,
     )
     from hub.utils.snapshot_filters import (
         precision_variant_subfolders,
@@ -1464,24 +1471,42 @@ async def _mlx_precision_variants_answer(
             if repo_ships_root_safetensors(sizes)
             else None
         )
-        rows = sorted(
-            (
-                GgufVariantDetail(
-                    filename = f"{folder}/",
-                    quant = folder,
-                    size_bytes = sum(sizes[name] for name in names),
-                    download_size_bytes = sum(sizes[name] for name in names),
-                    downloaded = (
-                        cached_folders[folder][2]
-                        if folder in cached_folders
-                        else any(
-                            is_complete_precision_checkpoint(snapshot / folder)
-                            for snapshot in snapshots
-                        )
-                    ),
+
+        def _row(folder: str, names) -> GgufVariantDetail:
+            if folder in cached_folders:
+                complete = cached_folders[folder][0] if cached_folders[folder][2] else None
+            else:
+                complete = next(
+                    (s / folder for s in snapshots if is_complete_precision_checkpoint(s / folder)),
+                    None,
                 )
-                for folder, names in folders.items()
-            ),
+            # Hashes come from this request's Hub read; a cache-only listing claims no update.
+            stale = (
+                check_updates
+                and not offline
+                and not hf_env_offline()
+                and complete is not None
+                and bool(hashes)
+                and weights_stale(
+                    complete,
+                    {
+                        name[len(folder) + 1 :]: (hashes.get(name), sizes[name])
+                        for name in names
+                        if name.lower().endswith(".safetensors")
+                    },
+                )
+            )
+            return GgufVariantDetail(
+                filename = f"{folder}/",
+                quant = folder,
+                size_bytes = sum(sizes[name] for name in names),
+                download_size_bytes = sum(sizes[name] for name in names),
+                downloaded = complete is not None,
+                update_available = stale,
+            )
+
+        rows = sorted(
+            (_row(folder, names) for folder, names in folders.items()),
             key = lambda row: row.size_bytes,
         )
         default = next(
@@ -1507,6 +1532,54 @@ async def _mlx_precision_variants_answer(
     if response is None:
         return None
     return VariantsAnswer(response, None, cache_authorized = False)
+
+
+def _pinned_checkpoint_snapshot(repo_id: str, load_path: Optional[str]) -> Optional[Path]:
+    """The snapshot a row pins as its load id, which a load opens instead of ``refs/main``. Matched
+    against the known caches' own snapshot paths, so the caller's path is never opened."""
+    if not load_path:
+        return None
+    from hub.utils.hf_cache_state import iter_repo_cache_dirs
+    from hub.utils.host_paths import resolve_host_path_reference
+
+    wanted = os.path.normcase(resolve_host_path_reference(load_path) or load_path)
+    for repo_dir in iter_repo_cache_dirs("model", repo_id):
+        try:
+            snapshots = list((repo_dir / "snapshots").iterdir())
+        except OSError:
+            continue
+        for snapshot in snapshots:
+            if wanted in {os.path.normcase(p) for p in (str(snapshot), os.path.realpath(snapshot))}:
+                return snapshot
+    raise HTTPException(status_code = 400, detail = "The load path is not a cached snapshot.")
+
+
+async def checkpoint_update_response(
+    repo_id: str,
+    hf_token: Optional[str],
+    load_path: Optional[str] = None,
+) -> CheckpointUpdateResponse:
+    text = (repo_id or "").strip()
+    # Validated before is_local_path, which probes the filesystem (a UNC path reaches the network).
+    if not _is_valid_repo_id(text) or is_local_path(text):
+        raise HTTPException(status_code = 400, detail = "A Hugging Face repo ID is required.")
+    if hf_env_offline():  # before the access check, which can itself ask the Hub
+        return CheckpointUpdateResponse(repo_id = text)
+    if account_access.managed_account():
+        await listing_thread(False, account_access.require_model_access, text, hf_token = hf_token)
+    hf_token = account_access.account_hf_token(hf_token)
+    from hub.utils.mlx_variants import root_checkpoint_update_available
+
+    # The variants listing's gate: a caller the Hub would refuse learns nothing about the cache.
+    if await listing_thread(
+        False, hub_cached_read_refused, hf_token, repo_id = text, is_cached = lambda: True
+    ):
+        return CheckpointUpdateResponse(repo_id = text)
+    snapshot = await listing_thread(True, _pinned_checkpoint_snapshot, text, load_path)
+    stale = await listing_thread(False, root_checkpoint_update_available, text, hf_token, snapshot)
+    if stale is None:
+        raise HTTPException(status_code = 503, detail = "Hugging Face did not answer; try again later.")
+    return CheckpointUpdateResponse(repo_id = text, update_available = stale)
 
 
 _LOOKUP_REMOTE_ENV = "UNSLOTH_LOOKUP_TABLE_REMOTE"
@@ -3320,6 +3393,7 @@ async def get_gguf_variants_answer(
                 offline,
                 cache_readable = answer.cache_authorized,
                 info = hub_model_info[-1] if hub_model_info and not offline else None,
+                check_updates = not prefer_local_cache,
             )
             if mlx_answer is not None:
                 return mlx_answer

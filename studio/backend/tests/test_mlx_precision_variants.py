@@ -706,3 +706,89 @@ def test_the_resident_folder_survives_the_worker_hop():
     )
     projection = worker[worker.index('"gguf_variant",\n') :][:200]
     assert '"precision_folder",' in projection
+
+
+def _blob_cached(folder: Path, shards: dict[str, str]) -> None:
+    blobs = next(p for p in folder.parents if p.name.startswith("models--")) / "blobs"
+    blobs.mkdir(exist_ok = True)
+    index = {"weight_map": dict(zip(shards, shards))}
+    (folder / "model.safetensors.index.json").write_text(json.dumps(index))
+    (folder / "config.json").write_text("{}")
+    for name, sha in shards.items():
+        (blobs / sha).write_bytes(b"w" * 8)
+        (folder / name).symlink_to(blobs / sha)
+
+
+_A, _B, _C = "a" * 64, "b" * 64, "c" * 64
+_SHARDS = ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors")
+_WEIGHTS, _TOKENS = dict(zip(_SHARDS, (_A, _B))), []
+
+
+def _hub_files(monkeypatch, files):
+    siblings = [SimpleNamespace(rfilename = n, size = 8, lfs = {"sha256": h}) for n, h in files.items()]
+    hub = SimpleNamespace(tags = ["mlx"], library_name = None, pipeline_tag = None, siblings = siblings)
+    info = SimpleNamespace(model_info = lambda *a, **k: hub if files else 1 / 0)
+    monkeypatch.setattr("huggingface_hub.HfApi", lambda token = None: _TOKENS.append(token) or info)
+
+
+def test_a_precision_folder_whose_second_shard_changed_offers_an_update(monkeypatch, tmp_path):
+    folder = _cached_repo(monkeypatch, tmp_path, _REPO, "6-bit")
+    _blob_cached(folder, _WEIGHTS)
+    _no_gguf_rows(monkeypatch)
+
+    def rows(second, **kwargs):
+        files = {"6-bit/config.json": _C, f"6-bit/{_SHARDS[0]}": _A, f"6-bit/{_SHARDS[1]}": second}
+        _hub_files(monkeypatch, {**files, "8-bit/config.json": _C, "8-bit/model.safetensors": _C})
+        answer = asyncio.run(gguf_variants.get_gguf_variants_answer(_REPO, **kwargs))
+        return {v.quant: (v.downloaded, v.update_available) for v in answer.response.variants}
+
+    assert rows(_B) == {"6-bit": (True, False), "8-bit": (False, False)}
+    assert rows(_C) == {"6-bit": (True, True), "8-bit": (False, False)}
+    assert rows(_C, prefer_local_cache = True)["6-bit"] == (True, False)
+    monkeypatch.setattr(gguf_variants, "hf_env_offline", lambda: True)
+    assert rows(_C)["6-bit"] == (True, False)
+
+
+def test_a_root_checkpoint_update_is_judged_by_the_snapshot_a_load_opens(monkeypatch, tmp_path):
+    snapshot = _cached_repo(monkeypatch, tmp_path, _REPO, "")
+    _blob_cached(snapshot, _WEIGHTS)
+    changed, extra = {**_WEIGHTS, _SHARDS[1]: _C}, {**_WEIGHTS, "model-extra.safetensors": _C}
+
+    def stale(files, load_path = None):
+        precision = {"config.json": _C, "model.safetensors.index.json": _C, "4-bit/config.json": _C}
+        precision["4-bit/model.safetensors"] = _C
+        _hub_files(monkeypatch, files and {**precision, **files})
+        answer = gguf_variants.checkpoint_update_response(_REPO, None, load_path)
+        return asyncio.run(answer).update_available
+
+    assert [stale(_WEIGHTS), stale(changed), stale(extra)] == [False, True, True]
+    with pytest.raises(gguf_variants.HTTPException, match = "did not answer") as unanswered:
+        stale({})
+    assert unanswered.value.status_code == 503
+    # Counted: a cached drafter, a new shard beside it. Not: a folder without weights, a skipped duplicate.
+    (snapshot / "dspark").mkdir()
+    (snapshot / "dspark" / "d.safetensors").symlink_to(snapshot.parents[1] / "blobs" / _A)
+    (snapshot / "mtp").mkdir()
+    (snapshot / "mtp" / "config.json").write_text("{}")
+    nested = ("dspark/d", "dspark/e", "mtp/m", "consolidated")
+    verdicts = [stale({**_WEIGHTS, f"{d}.safetensors": _C}) for d in nested]
+    assert verdicts == [True, True, False, False]
+    repo_blob = snapshot.parent.parent / "blobs" / _B
+    repo_blob.rename(shared := repo_blob.with_name("d" * 64))
+    repo_blob.symlink_to(shared)
+    assert stale(_WEIGHTS) is False
+    (snapshot.parent.parent / "refs" / "main").unlink()
+    assert [stale(changed), stale(changed, str(snapshot))] == [False, True]
+    with pytest.raises(gguf_variants.HTTPException):
+        stale(changed, str(tmp_path / "elsewhere"))
+    monkeypatch.setattr(gguf_variants.account_access, "managed_account", lambda: True)
+    checked = []
+    grant = lambda ref, **kw: checked.append((ref, kw))  # noqa: E731
+    monkeypatch.setattr(gguf_variants.account_access, "require_model_access", grant)
+    assert stale(changed, str(snapshot)) is True and _TOKENS[-1] is False
+    assert checked == [(_REPO, {"hf_token": None})]
+    monkeypatch.setattr(gguf_variants, "hub_cached_read_refused", lambda *a, **k: True)
+    assert stale(changed, str(tmp_path / "elsewhere")) is False
+    monkeypatch.setattr(gguf_variants, "hf_env_offline", lambda: True)
+    checked.clear()
+    assert stale(changed, str(snapshot)) is False and checked == []  # offline asks no grant
