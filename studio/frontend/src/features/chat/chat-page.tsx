@@ -4191,7 +4191,7 @@ export function ChatPage({
     async (intent: NativeIntent, loadingDescription: string) => {
       const label =
         intent.path.displayLabel || intent.displayLabel || "Local GGUF model";
-      // A user pick like a picker click, so an older pick still reading its saved settings yields.
+      // A user pick, so an older one still reading its saved settings yields.
       userPickCountRef.current += 1;
       await stageOrLoad({
         id: label,
@@ -4512,8 +4512,7 @@ export function ChatPage({
       if (userPick) localPicksInFlightRef.current += 1;
       const picksAtStart = userPickCountRef.current;
       const intentAtStart = readModelLoadEpochs().intent;
-      // A plain pick would read only this browser's copy, which misses a save made from another
-      // client (Desktop vs a browser). Started now so it overlaps the thread reads below.
+      // Settings saved from another client live only on the server; started now to overlap the thread reads.
       const pickConfig =
         meta?.config || meta?.adoptOnly
           ? null
@@ -4571,7 +4570,7 @@ export function ChatPage({
           adoptOnly: meta?.adoptOnly,
           stillWanted: meta?.stillWanted,
         };
-        // A later pick made while the saved settings were read owns the load, the API page's included.
+        // A later pick, the API page's included, owns the load.
         if (
           userPick &&
           (userPickCountRef.current !== picksAtStart ||

@@ -519,7 +519,7 @@ test("the automatic switch only adopts a slot, it never reaches /load", () => {
   assert.match(page, /if \(!meta\?\.adoptOnly\) userPickCountRef\.current \+= 1;\s*if \(!value\) return;/);
   assert.match(
     page,
-    /adoptOnly: meta\?\.adoptOnly,\s*stillWanted: meta\?\.stillWanted,\s*\};\s*\/\/ A later pick made while the saved settings were read owns the load, the API page's included\.\s*if \(\s*userPick &&\s*\(userPickCountRef\.current !== picksAtStart \|\|\s*readModelLoadEpochs\(\)\.intent !== intentAtStart\)\s*\) \{\s*return;\s*\}\s*await stageOrLoad\(selection\);/,
+    /adoptOnly: meta\?\.adoptOnly,\s*stillWanted: meta\?\.stillWanted,\s*\};\s*(?:\/\/[^\n]*\s*)?if \(\s*userPick &&\s*\(userPickCountRef\.current !== picksAtStart \|\|\s*readModelLoadEpochs\(\)\.intent !== intentAtStart\)\s*\) \{\s*return;\s*\}\s*await stageOrLoad\(selection\);/,
   );
   assert.match(page, /pinned: pinnedEffort,\s*restore: meta\?\.adoptOnly === true,/);
   assert.match(page, /pinned: pinnedEffort,\s*restore: pinnedEffort === null,/);

@@ -285,14 +285,13 @@ export async function fetchLoadExtraArgs(
   return resolvedFrom(resolved ?? {});
 }
 
-// A slow server must not hold a pick for long; past this the pick loads with the local copy.
 export const PICK_OVERRIDE_TIMEOUT_MS = 3_000;
 
 /**
- * The config a plain pick loads with. A server row with load settings is the whole config, as the API
- * auto-switch reads it: a save omits default fields (`toApiOverride`), so filling gaps from the local
- * copy would bring back a field another client cleared. Extra args stay local. No row, an error or a
- * timeout loads the local copy, read once the lookup settles. Nothing is saved.
+ * The config a plain pick loads with. A row with load settings is the whole config, as the API
+ * auto-switch reads it: a save omits defaults, so filling gaps locally would revive a field another
+ * client cleared. Launch flags stay local: sent explicitly, a stored flag would skip the stripping
+ * of flags its own fields shadow. No row, an error or a timeout loads the local copy.
  */
 export async function resolvePickConfig(
   loadId: string,
@@ -318,7 +317,6 @@ export async function resolvePickConfig(
     clearTimeout(timer);
   }
   const local = readLocal();
-  // Extra args stay with the load paths that already read them and sanitize them for this host.
   const tuning = { ...row };
   delete tuning.llama_extra_args;
   if (!presentOverride(tuning)) {
@@ -326,7 +324,7 @@ export async function resolvePickConfig(
   }
   return fromApiOverride(tuning, {
     ...DEFAULT_PER_MODEL_CONFIG,
-    llamaExtraArgs: (local ?? DEFAULT_PER_MODEL_CONFIG).llamaExtraArgs,
+    llamaExtraArgs: local?.llamaExtraArgs,
   });
 }
 

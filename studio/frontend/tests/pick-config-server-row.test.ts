@@ -121,12 +121,22 @@ test("an MLX row keeps its explicit Auto and its drafter", async () => {
   assert.equal(result?.specDraftModel, "mlx-community/Drafter-4bit");
 });
 
-test("extra args stay with the local copy and the load paths that sanitize them", async () => {
+test("launch flags stay local, so the row's are never sent past /load's shadowed-flag stripping", async () => {
   store.clear();
   savePerModelConfig(MODEL, VARIANT, { ...DEFAULT_PER_MODEL_CONFIG, llamaExtraArgs: ["--bar"] });
   const { result } = await withServer({ llama_extra_args: ["--foo"], n_batch: 512 }, pick);
   assert.equal(result?.nBatch, 512);
   assert.deepEqual(result?.llamaExtraArgs, ["--bar"]);
+
+  store.clear();
+  const fresh = await withServer({ llama_extra_args: ["--batch-size", "8"], n_batch: 512 }, pick);
+  assert.equal(fresh.result?.nBatch, 512);
+  assert.equal(fresh.result?.llamaExtraArgs, undefined);
+  assert.equal((await withServer({ llama_extra_args: ["--foo"] }, pick)).result, null);
+
+  savePerModelConfig(MODEL, VARIANT, { ...DEFAULT_PER_MODEL_CONFIG, customContextLength: 4096, llamaExtraArgs: null });
+  const cleared = await withServer({ llama_extra_args: ["--foo"], n_batch: 512 }, pick);
+  assert.equal(cleared.result?.llamaExtraArgs, null);
 });
 
 test("a failed request or a slow server falls back to the local settings", async () => {
@@ -158,7 +168,11 @@ test("a plain chat pick waits for the server settings before the Engram check an
   const start = page.indexOf("const handleCheckpointChange = useCallback(");
   const body = page.slice(start, page.indexOf("const handleModelPickerChange", start));
   // Run settings' own config and adopt-only opens skip the lookup.
-  assert.match(body, /meta\?\.config \|\| meta\?\.adoptOnly\s*\? null\s*: resolvePickConfig\(/);
+  // The load id goes first: the server tries it before the alias, so an older alias row cannot shadow it.
+  assert.match(
+    body,
+    /meta\?\.config \|\| meta\?\.adoptOnly\s*\? null\s*: resolvePickConfig\(\s*meta\?\.loadId \?\? value,\s*value,\s*meta\?\.ggufVariant,/,
+  );
   assert.match(body, /\(\) => rememberedConfigFor\(\{ id: value, ggufVariant: meta\?\.ggufVariant \}\)/);
   assert.match(body, /config: meta\?\.config \?\? \(pickConfig \? await pickConfig : null\) \?\? undefined,/);
   // selectModel from another page bumps only the shared intent epoch, not this page's pick count.
