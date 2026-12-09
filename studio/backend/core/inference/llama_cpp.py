@@ -50321,7 +50321,6 @@ class LlamaCppBackend:
                                                 _over_cap, _MAX_TOOL_CALLS_PER_TURN
                                             )
                                         )
-                                    # A near-zero budget yields only a truncation notice the model reads as a failure and retries; compact first, since compaction reclaims that room.
                                     _pending_args = 0
                                     _pending_exact = True
                                     if _pending_msgs:
@@ -50385,8 +50384,7 @@ class LlamaCppBackend:
                                         _result_max_tokens,
                                         _spent + _pending_args,
                                     ) // (len(_pending) + 1)
-                                    # A near-zero budget yields only a truncation notice. Price the result as if every completed call
-                                    # were compacted; the loop compacts once it returns, newest first, only as far as it needs (#21522).
+                                    # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                     if (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         and self._effective_context_length
@@ -50707,7 +50705,6 @@ class LlamaCppBackend:
                         )
                         _rebuilt_turn = True
                     if _rebuilt_turn:
-                        # A batch adds its next calls to this handle, so point it at the rebuilt message.
                         assistant_msg = _message_with_call(
                             conversation, decision.tool_call_id, assistant_msg
                         )

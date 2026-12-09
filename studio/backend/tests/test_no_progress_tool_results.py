@@ -414,10 +414,8 @@ def _starved_run(
     limit = None,
     fail_result_count = False,
 ):
-    """One call whose result budget starts under _MIN_USEFUL_RESULT_TOKENS; returns the budget the
-    tool got and, per completed call, whether the next request still sent its arguments unchanged.
-    Without `limit` the line sits 40 tokens over the first prompt priced, so the call is starved.
-    `fail_result_count` makes the first count of a prompt ending in the result raise."""
+    """Returns the starved call's budget and, per completed call, whether its arguments were resent unchanged.
+    No `limit` puts the line 40 tokens over the first prompt; `fail_result_count` fails the first result count."""
     failed = [False]
 
     def fake_count(messages, *_args, **_kwargs):
@@ -510,8 +508,7 @@ def test_a_result_that_cannot_be_counted_gets_the_compaction_it_was_priced_again
 
 
 def test_compacting_for_a_result_keeps_the_rest_of_its_batch(monkeypatch):
-    """Compacting an earlier call of the same batch rebuilds the assistant message; the calls after it
-    must still be added to the live one, or the next request sends their results without the calls."""
+    """Compaction rebuilds the batch's message; later calls must join the live one, or their results are sent without them."""
 
     def fake_count(messages, *_args, **_kwargs):
         return len(json.dumps(messages)) // 4
@@ -676,8 +673,7 @@ def test_a_resumed_turn_sizes_its_recall_by_what_is_left(monkeypatch):
 
 
 def test_the_pre_execution_fit_keeps_the_rest_of_its_batch(monkeypatch):
-    """Making a later call of the batch servable compacts an earlier one and rebuilds the message;
-    the call after it must still be added to the live message."""
+    """The pre-execution fit rebuilds the batch's message; the next call must join the live one."""
 
     def fake_count(messages, *_args, **_kwargs):
         return len(json.dumps(messages)) // 4

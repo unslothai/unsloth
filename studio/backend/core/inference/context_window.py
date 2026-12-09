@@ -805,8 +805,7 @@ def compact_newest_tool_arguments(
     verdict = accepted(estimate) if estimate < len(calls) else False
     if verdict:
         return newest(estimate)
-    # The estimate fell short: bisect the counts above it instead of jumping to every call.
-    # `enough` is always a verified count or every call, so a raising recount stops on it.
+    # Bisect above a short estimate; `enough` stays verified or every call, so a raising recount stops there.
     short, enough = estimate, len(calls)
     while verdict is not None and enough - short > 1:
         middle = (short + enough) // 2
