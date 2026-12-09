@@ -595,3 +595,15 @@ def test_a_server_slow_to_exit_after_kill_does_not_fail_the_restart(tmp_path, mo
     server = srv.AudioCppServer(process, 1, KOKORO, "kokoro", "cuda", config_dir)
     server.stop()
     assert process.killed and not config_dir.exists() and forgotten == []
+
+
+@pytest.mark.parametrize(
+    "inherited, expected",
+    [(None, "4"), ("16", "4"), ("2", "2"), ("0", "4"), ("lots", "4")],
+)
+def test_a_capped_sidecar_clamps_an_inherited_openmp_pool(inherited, expected):
+    from core.inference.audio_cpp_server import _cap_omp_threads
+
+    env = {} if inherited is None else {"OMP_NUM_THREADS": inherited}
+    _cap_omp_threads(env, 4)
+    assert env["OMP_NUM_THREADS"] == expected

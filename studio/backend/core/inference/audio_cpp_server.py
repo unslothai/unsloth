@@ -89,6 +89,15 @@ class AudioCppRequestError(RuntimeError):
         self.detail = detail
 
 
+def _cap_omp_threads(env: dict, threads: int) -> None:
+    # --threads does not reach the OpenMP pool, which spins on every core; an inherited larger value would too.
+    try:
+        inherited = int(env.get("OMP_NUM_THREADS", ""))
+    except ValueError:
+        inherited = 0
+    env["OMP_NUM_THREADS"] = str(min(inherited, threads) if inherited > 0 else threads)
+
+
 def managed_audio_cpp_dir() -> Path:
     """``<UNSLOTH_HOME>/audio.cpp``, else ``<STUDIO_HOME>/audio.cpp`` in custom mode, else ``~/.unsloth/audio.cpp``."""
     legacy = Path.home() / ".unsloth" / "audio.cpp"
@@ -594,8 +603,7 @@ class AudioCppServer:
             )
         env = child_env(binary)
         if max_threads:
-            # --threads does not reach the OpenMP pool, which spins on every core.
-            env.setdefault("OMP_NUM_THREADS", str(threads))
+            _cap_omp_threads(env, threads)
         if model.family in _NO_CUDA_GRAPH_FAMILIES:
             env.setdefault("GGML_CUDA_DISABLE_GRAPHS", "1")
         # Released as late as possible: the server binds the port moments after this close.
