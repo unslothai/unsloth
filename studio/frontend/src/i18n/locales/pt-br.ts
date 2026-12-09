@@ -6013,6 +6013,7 @@ export const ptBR = {
       empty: "Nenhuma recompensa selecionada. O GRPO precisa de pelo menos uma.",
       allZeroWeights: "Todos os pesos de recompensa são 0. Dê a pelo menos uma recompensa um peso diferente de 0.",
       atLimit: "Uma execução aceita no máximo {max} recompensas. Remova uma para adicionar outra.",
+      tooMany: "Uma execução aceita no máximo 16 recompensas. Remova algumas para começar.",
       unavailable: "Estas recompensas estão ausentes ou inválidas: {names}. Remova-as desta execução.",
       add: "Adicionar recompensa",
       import: "Importar",

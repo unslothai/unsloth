@@ -6073,6 +6073,7 @@ export const fr = {
       empty: "Aucune récompense sélectionnée. GRPO en a besoin d'au moins une.",
       allZeroWeights: "Tous les poids de récompense valent 0. Donnez à au moins une récompense un poids différent de 0.",
       atLimit: "Une exécution accepte au plus {max} récompenses. Retirez-en une pour en ajouter une autre.",
+      tooMany: "Une exécution accepte au plus 16 récompenses. Retirez-en pour démarrer.",
       unavailable: "Ces récompenses sont manquantes ou invalides : {names}. Retirez-les de cette exécution.",
       add: "Ajouter une récompense",
       import: "Importer",

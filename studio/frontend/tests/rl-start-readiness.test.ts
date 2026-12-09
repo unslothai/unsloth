@@ -102,8 +102,7 @@ test("on a Mac a stored RL objective keeps Start off until it is SFT", () => {
 
 test("the reward picker is off at the backend's 16-reward limit and says why", () => {
   const src = readSrc("features/studio/sections/rl/rewards-section.tsx");
-  assert.match(src, /const MAX_REWARDS = 16;/);
   assert.match(src, /disabled=\{addable\.length === 0 \|\| atLimit\}/);
-  assert.match(src, /t\("rl\.rewards\.atLimit", \{ max: MAX_REWARDS \}\)/);
+  assert.match(src, /t\("rl\.rewards\.atLimit", \{ max: MAX_GRPO_REWARDS \}\)/);
   assert.doesNotMatch(src, /slice\(0, 16\)/);
 });

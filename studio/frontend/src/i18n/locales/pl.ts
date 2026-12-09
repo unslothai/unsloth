@@ -6422,6 +6422,7 @@ export const pl = {
       empty: "Nie wybrano żadnych nagród. GRPO potrzebuje co najmniej jednej.",
       allZeroWeights: "Wszystkie wagi nagród wynoszą 0. Nadaj co najmniej jednej nagrodzie wagę różną od 0.",
       atLimit: "Przebieg przyjmuje najwyżej {max} nagród. Usuń jedną, aby dodać inną.",
+      tooMany: "Przebieg przyjmuje najwyżej 16 nagród. Usuń kilka, aby zacząć.",
       unavailable: "Tych nagród brakuje lub są nieprawidłowe: {names}. Usuń je z tego przebiegu.",
       add: "Dodaj nagrodę",
       import: "Importuj",

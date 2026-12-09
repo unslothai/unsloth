@@ -6366,6 +6366,7 @@ export const vi = {
       empty: "Chưa chọn phần thưởng nào. GRPO cần ít nhất một phần thưởng.",
       allZeroWeights: "Mọi trọng số phần thưởng đều bằng 0. Hãy đặt cho ít nhất một phần thưởng trọng số khác 0.",
       atLimit: "Một lần chạy nhận tối đa {max} phần thưởng. Hãy xóa một phần thưởng để thêm cái khác.",
+      tooMany: "Một lần chạy nhận tối đa 16 phần thưởng. Hãy xóa bớt để bắt đầu.",
       unavailable: "Các phần thưởng này bị thiếu hoặc không hợp lệ: {names}. Hãy xóa chúng khỏi lần chạy này.",
       add: "Thêm phần thưởng",
       import: "Nhập",

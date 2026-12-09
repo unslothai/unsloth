@@ -6029,6 +6029,7 @@ export const en = {
       empty: "No rewards selected. GRPO needs at least one.",
       allZeroWeights: "Every reward weight is 0. Give at least one reward a weight other than 0.",
       atLimit: "A run takes at most {max} rewards. Remove one to add another.",
+      tooMany: "A run takes at most 16 rewards. Remove some to start.",
       unavailable: "These rewards are missing or invalid: {names}. Remove them from this run.",
       add: "Add reward",
       import: "Import",

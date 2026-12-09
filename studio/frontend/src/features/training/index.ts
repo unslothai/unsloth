@@ -140,6 +140,7 @@ export {
 } from "./events";
 // lib/yaml-config is imported directly: re-exporting it here would make js-yaml eager.
 export {
+  MAX_GRPO_REWARDS,
   type StartValidationResult,
   validateTrainingConfig,
 } from "./lib/validation";

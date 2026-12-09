@@ -6367,6 +6367,7 @@ export const id = {
       empty: "Tidak ada reward yang dipilih. GRPO memerlukan setidaknya satu.",
       allZeroWeights: "Semua bobot reward bernilai 0. Beri setidaknya satu reward bobot selain 0.",
       atLimit: "Satu run menerima paling banyak {max} reward. Hapus satu untuk menambah yang lain.",
+      tooMany: "Satu run menerima paling banyak 16 reward. Hapus beberapa untuk memulai.",
       unavailable: "Reward ini hilang atau tidak valid: {names}. Hapus dari run ini.",
       add: "Tambah reward",
       import: "Impor",
