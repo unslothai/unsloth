@@ -412,12 +412,18 @@ def _starved_run(
     thread,
     result,
     limit = None,
+    fail_result_count = False,
 ):
     """One call whose result budget starts under _MIN_USEFUL_RESULT_TOKENS; returns the budget the
     tool got and, per completed call, whether the next request still sent its arguments unchanged.
-    Without `limit` the line sits 40 tokens over the first prompt priced, so the call is starved."""
+    Without `limit` the line sits 40 tokens over the first prompt priced, so the call is starved.
+    `fail_result_count` makes the first count of a prompt ending in the result raise."""
+    failed = [False]
 
     def fake_count(messages, *_args, **_kwargs):
+        if fail_result_count and not failed[0] and messages[-1].get("content") == result:
+            failed[0] = True
+            raise RuntimeError("tokenizer unavailable")
         return len(json.dumps(messages)) // 4
 
     line = [limit]
@@ -487,6 +493,20 @@ def test_a_rescued_result_that_fits_compacts_nothing(monkeypatch):
 
     assert received and received[0] > _lc._MIN_USEFUL_RESULT_TOKENS, received
     assert kept == [True, True, True, True]
+
+
+def test_a_result_that_cannot_be_counted_gets_the_compaction_it_was_priced_against(monkeypatch):
+    """Skipping it would leave the prompt over the line, and the next fit would drop history instead."""
+    received, kept = _starved_run(
+        monkeypatch,
+        _thread_with_completed_calls(4),
+        "the page",
+        limit = 12_000,
+        fail_result_count = True,
+    )
+
+    assert received and received[0] > 10_000, received
+    assert kept == [False, False, False, False]
 
 
 def test_compacting_for_a_result_keeps_the_rest_of_its_batch(monkeypatch):
@@ -653,3 +673,51 @@ def test_a_resumed_turn_sizes_its_recall_by_what_is_left(monkeypatch):
     )
 
     assert 1000 not in caps, f"a resumed turn sized its recall against the whole cap: {caps}"
+
+
+def test_the_pre_execution_fit_keeps_the_rest_of_its_batch(monkeypatch):
+    """Making a later call of the batch servable compacts an earlier one and rebuilds the message;
+    the call after it must still be added to the live message."""
+
+    def fake_count(messages, *_args, **_kwargs):
+        return len(json.dumps(messages)) // 4
+
+    batch = _sse(
+        {
+            "tool_calls": [
+                {
+                    "index": index,
+                    "id": f"call_{index}",
+                    "function": {"name": "web_search", "arguments": json.dumps({"query": query})},
+                }
+                for index, query in enumerate(["q" * 12_000, "second", "third"])
+            ]
+        }
+    )
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [[batch, _done()], [_sse({"content": "Done."}), _done()]],
+        payloads,
+    )
+    monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
+    # Room for every result, so only the pre-execution fit compacts.
+    monkeypatch.setattr(_lc, "tool_result_budget", lambda *_a, **_k: 10_000)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "r" * 3_000)
+
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = [{"role": "user", "content": "Search three things"}],
+            tools = [_WEB_SEARCH_TOOL],
+            max_tool_iterations = 4,
+        )
+    )
+
+    final = payloads[-1]["messages"]
+    calls = [call for message in final for call in message.get("tool_calls") or []]
+    answered = [message["tool_call_id"] for message in final if message.get("role") == "tool"]
+    assert [call["id"] for call in calls] == ["call_0", "call_1", "call_2"], calls
+    assert answered == ["call_0", "call_1", "call_2"]
+    assert (
+        json.loads(calls[0]["function"]["arguments"])["query"] != "q" * 12_000
+    ), "the pre-execution fit never compacted the first call, so this asserts nothing"

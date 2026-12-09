@@ -78,6 +78,7 @@ from core.inference.context_window import (
     compact_executed_call_arguments,
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
+    _last_index_with_call,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
     estimate_messages_tokens_conservative,
@@ -1748,6 +1749,12 @@ def _effective_headroom_ratio(compaction_headroom_ratio: Optional[float] = None)
     """The extra-trim share this request's rolling fit actually used."""
     ratio = clamp_compaction_headroom_ratio(compaction_headroom_ratio)
     return _COMPACTION_HEADROOM_RATIO if ratio is None else ratio
+
+
+def _message_with_call(messages: list[dict], call_id: str, current: dict) -> dict:
+    """The live assistant message carrying `call_id` once a compaction rebuilt it; else `current`."""
+    index = _last_index_with_call(messages, call_id) if call_id else -1
+    return messages[index] if index >= 0 else current
 
 
 def _compaction_change_note(
@@ -50073,6 +50080,10 @@ class LlamaCppBackend:
                                             ),
                                         )
                                         conversation[:] = _compacted
+                                        # A batch adds its next calls to this handle, so point it at the rebuilt message.
+                                        assistant_msg = _message_with_call(
+                                            conversation, decision.tool_call_id, assistant_msg
+                                        )
                                         _compacted_calls = _n
                                         logger.info(
                                             "Compacted arguments of %d completed tool call(s) "
@@ -50637,33 +50648,41 @@ class LlamaCppBackend:
                             _with_result_tokens = _with_result(conversation)
                         except Exception:
                             logger.debug("rescued result: prompt count failed", exc_info = True)
-                            _with_result_tokens = 0
-                        if _with_result_tokens > _result_ceiling:
+                            _with_result_tokens = None
+                        if _with_result_tokens is None:
+                            # Unverified, so apply the compaction the budget assumed rather than overflow the next fit.
+                            _fitted, _n_fitted = compact_completed_tool_arguments(
+                                conversation, protect_last = 1
+                            )
+                            _why = "its prompt could not be counted"
+                        elif _with_result_tokens > _result_ceiling:
                             _fitted, _n_fitted = compact_newest_tool_arguments(
                                 conversation,
                                 protect_last = 1,
                                 tokens_to_free = _with_result_tokens - _result_ceiling,
                                 fits = lambda fitted: _with_result(fitted) <= _result_ceiling,
                             )
-                            if _n_fitted:
-                                _where = _compaction_change_note(
-                                    conversation,
-                                    _fitted,
-                                    lambda prefix: _fit_count_tokens(
-                                        prefix, safe_tools, _reasoning_kw
-                                    ),
-                                )
-                                conversation[:] = _fitted
-                                _rebuilt_turn = True
-                                logger.info(
-                                    "Compacted %d completed tool call(s) for the %s result: "
-                                    "prompt was %d tokens against a %d-token ceiling%s",
-                                    _n_fitted,
-                                    decision.tool_name,
-                                    _with_result_tokens,
-                                    _result_ceiling,
-                                    _where,
-                                )
+                            _why = (
+                                f"prompt was {_with_result_tokens} tokens against a "
+                                f"{_result_ceiling}-token ceiling"
+                            )
+                        else:
+                            _n_fitted = 0
+                        if _n_fitted:
+                            _where = _compaction_change_note(
+                                conversation,
+                                _fitted,
+                                lambda prefix: _fit_count_tokens(prefix, safe_tools, _reasoning_kw),
+                            )
+                            conversation[:] = _fitted
+                            _rebuilt_turn = True
+                            logger.info(
+                                "Compacted %d completed tool call(s) for the %s result: %s%s",
+                                _n_fitted,
+                                decision.tool_name,
+                                _why,
+                                _where,
+                            )
                     conversation.append(_tool_message)
                     if _tool_end.get("tool_call_id"):
                         _tool_card_by_message[id(conversation[-1])] = _tool_end["tool_call_id"]
@@ -50687,18 +50706,11 @@ class LlamaCppBackend:
                             len(json.dumps(conversation, default = str)),
                         )
                         _rebuilt_turn = True
-                    if _rebuilt_turn and decision.tool_call_id:
-                        # Compaction rebuilds the messages, so rebind to the live message carrying this call; scan backwards because ids restart at call_0 every turn.
-                        # The loop also ends on the outer iteration range that no-op and continuation turns consume; missing it causes a retry and a no-tools user turn.
-                        for _msg in reversed(conversation):
-                            if _msg.get("role") != "assistant":
-                                continue
-                            if any(
-                                (_tc or {}).get("id") == decision.tool_call_id
-                                for _tc in (_msg.get("tool_calls") or [])
-                            ):
-                                assistant_msg = _msg
-                                break
+                    if _rebuilt_turn:
+                        # A batch adds its next calls to this handle, so point it at the rebuilt message.
+                        assistant_msg = _message_with_call(
+                            conversation, decision.tool_call_id, assistant_msg
+                        )
 
                     if _forced_tool_call_pending:
                         _forced_tool_call_pending = False

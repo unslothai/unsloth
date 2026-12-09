@@ -1041,3 +1041,22 @@ def test_turn_overflow_tokens_is_the_distance_to_servable(prompt):
     if over:
         assert turn_is_servable(4096, None, prompt - over)
         assert not turn_is_servable(4096, None, prompt - over + 1)
+
+
+def test_a_short_estimate_bisects_up_to_the_fewest_newest_calls_that_fit():
+    """An estimate one call short takes the next newest call, not every call."""
+    messages = _three_completed_calls()
+    tried = []
+
+    def fits(fitted):
+        compacted = sum(
+            "chars of arguments" in call["function"]["arguments"]
+            for message in fitted
+            for call in message.get("tool_calls") or []
+        )
+        tried.append(compacted)
+        return compacted >= 2
+
+    fitted, compacted = compact_newest_tool_arguments(messages, tokens_to_free = 10, fits = fits)
+    assert compacted == 2 and tried == [1, 2]
+    assert first_changed_message(messages, fitted) == 3
