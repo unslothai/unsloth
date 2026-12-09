@@ -97,23 +97,30 @@ def _legacy_data_dir(launch: Launch, windows: bool) -> Path:
     return launch.env_path / "share" / "strata"
 
 
+def _prepared_in(data: Path, env_path: Path, build: str) -> bool:
+    # A prepared profile can outlive its download.
+    profile = env_path / "share/strata/install" / f"strata-{_FAMILY}-{build.lower()}.json"
+    try:
+        args = json.loads(profile.read_text(encoding = "utf-8")).get("args")
+        native = Path(args[args.index("--native") + 1])
+        return native.is_absolute() and native.is_relative_to(data) and native.is_file()
+    except (AttributeError, IndexError, OSError, TypeError, ValueError):
+        return False
+
+
 def _has_legacy_model(data: Path, build: str | None, env_path: Path) -> bool:
     models = data / "models"
     try:
         if build:
-            name = f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+            # Any build's files count: the table and reader are shared across builds.
             folder = models / _FAMILY
-            if any((folder / (name + suffix)).is_file() for suffix in ("", ".part")):
+            names = [f"Qwen4-35B-A3B-{b}-00001-of-00002.gguf" for b in _QWEN4_SHARDS]
+            names += [_TABLE[0], _READER[0]]
+            if any((folder / (n + s)).is_file() for n in names for s in ("", ".part")):
                 return True
-            # A prepared profile can outlive its download.
-            profile = env_path / "share/strata/install" / f"strata-{_FAMILY}-{build.lower()}.json"
-            args = json.loads(profile.read_text(encoding = "utf-8")).get("args")
-            if isinstance(args, list) and "--native" in args:
-                native = Path(args[args.index("--native") + 1])
-                return native.is_absolute() and native.is_relative_to(data) and native.is_file()
-            return False
+            return any(_prepared_in(data, env_path, b) for b in _QWEN4_SHARDS)
         return models.is_dir() and next(models.iterdir(), None) is not None
-    except (AttributeError, IndexError, OSError, TypeError, ValueError):
+    except OSError:
         return False
 
 

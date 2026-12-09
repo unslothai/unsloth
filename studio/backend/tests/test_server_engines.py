@@ -1024,6 +1024,7 @@ def test_strata_runs_only_the_pinned_installer(tmp_path, monkeypatch, system):
         "legacy",
         "legacy-part",
         "legacy-profile",
+        "legacy-other-build",
         "no-hardlinks",
         "file",
         "folder",
@@ -1082,6 +1083,8 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         old = legacy / "models" / "qwen4-35b-a3b"
         old.mkdir(parents = True)
         target = old / (first.name + (".part" if source == "legacy-part" else ""))
+        if source == "legacy-other-build":
+            target = old / engine_strata._TABLE[0]
         if source == "legacy-profile":
             target = old / "prepared" / build / "trunk.gguf"
             target.parent.mkdir(parents = True)
