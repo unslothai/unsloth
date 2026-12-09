@@ -724,18 +724,34 @@ ROCM_CONTIGUOUS_KV_ENV = "UNSLOTH_DIFFUSION_ROCM_CONTIGUOUS_KV"
 ROCM_CONTIGUOUS_KV_ARCHES = ("gfx1151",)
 ROCM_CONTIGUOUS_KV_ATTR = "_unsloth_rocm_contiguous_kv"
 _ROCM_CONTIGUOUS_KV_L2: dict[int, int] = {}  # device index -> L2 bytes, gfx1151 cards only
+# gfx1201 (R9700): strided k/v is slower only at a power-of-two token stride >= 8 KiB (32 / 64 heads of 128 bf16),
+# 1.7x-4x from 144 MiB of k + v, none at 128 MiB; other head counts never gain, so the L2 rule would only cost.
+ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {"gfx1201": (136 * 1024**2, 8 * 1024)}
+_ROCM_CONTIGUOUS_KV_BYTES: dict[
+    int, tuple[int, int]
+] = {}  # device index -> (k + v byte floor, stride floor)
 
 
 def _rocm_contiguous_kv_wanted(key: Any, value: Any) -> bool:
-    """True when one head of the strided ``[B, S, H, D]`` k/v exceeds L2."""
+    """True when one head of the strided ``[B, S, H, D]`` k/v exceeds L2 (gfx1151), or k + v reach the card's byte
+    floor with a qualifying token stride (discrete RDNA)."""
     try:
         if key.dim() != 4 or value.dim() != 4:
             return False
-        l2 = _ROCM_CONTIGUOUS_KV_L2.get(key.device.index)
-        if not l2:
-            return False
+        index = key.device.index
         strided = [t for t in (key, value) if not t.permute(0, 2, 1, 3).is_contiguous()]
-        return sum(t.shape[1] * t.shape[3] for t in strided) * key.element_size() > l2
+        l2 = _ROCM_CONTIGUOUS_KV_L2.get(index)
+        if l2:
+            return sum(t.shape[1] * t.shape[3] for t in strided) * key.element_size() > l2
+        floors = _ROCM_CONTIGUOUS_KV_BYTES.get(index)
+        if not floors or not strided:
+            return False
+        min_bytes, min_stride = floors
+        if min_stride:
+            stride = key.stride(1) * key.element_size()
+            if stride < min_stride or stride & (stride - 1):
+                return False
+        return (key.numel() + value.numel()) * key.element_size() >= min_bytes
     except Exception:  # noqa: BLE001
         return False
 
@@ -755,7 +771,7 @@ def _set_arg(args: list, kwargs: dict, index: int, name: str, value: Any) -> Non
 
 
 def _contiguous_native(native_fn: Any) -> Any:
-    """The native backend with the gfx1151 layout fixes: q/k/v during training (token floor), else k/v over L2."""
+    """The native backend with the ROCm layout fixes: q/k/v during training (token floor), else large k/v."""
 
     def _contiguous_kv(*args: Any, **kwargs: Any) -> Any:
         if kwargs.get("_parallel_config") is None:
@@ -800,10 +816,15 @@ def _install_contiguous_native() -> bool:
 
 
 def install_rocm_contiguous_kv(target: Any) -> bool:
-    """gfx1151 only: k/v over L2 reach SDPA contiguous (q is not copied). False elsewhere: other GPUs untouched."""
+    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1201: large k/v with a power-of-two
+    token stride. False elsewhere: other GPUs untouched."""
     if os.environ.get(ROCM_CONTIGUOUS_KV_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return False
-    if not _is_cuda_rocm(target) or _rocm_gfx_arch(target) not in ROCM_CONTIGUOUS_KV_ARCHES:
+    if not _is_cuda_rocm(target):
+        return False
+    arch = _rocm_gfx_arch(target)
+    floor = ROCM_CONTIGUOUS_KV_MIN_BYTES.get(arch)
+    if arch not in ROCM_CONTIGUOUS_KV_ARCHES and floor is None:
         return False
     try:
         import torch
@@ -821,6 +842,9 @@ def install_rocm_contiguous_kv(target: Any) -> bool:
         l2 = int(getattr(torch.cuda.get_device_properties(index), "L2_cache_size", 0) or 0)
     except Exception:  # noqa: BLE001
         return False
+    if floor is not None:
+        _ROCM_CONTIGUOUS_KV_BYTES[index] = floor
+        return _install_contiguous_native()
     if l2 <= 0:
         return False
     _ROCM_CONTIGUOUS_KV_L2[index] = l2
