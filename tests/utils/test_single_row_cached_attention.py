@@ -16,7 +16,6 @@
 
 import ast
 import builtins
-import importlib.util
 import re
 from math import sqrt
 from pathlib import Path
@@ -26,6 +25,7 @@ from typing import Optional, Tuple
 import pytest
 import torch
 from torch.nn import functional as F
+from decode_graphs_by_path import load_decode_graphs  # tests/_shared, on sys.path via tests/conftest.py
 
 
 def _linear(projection, inputs, out):
@@ -47,11 +47,7 @@ class _IdentityRope:
 def _decode_graphs_module(source):
     """The real decode buffer helpers, by file path: importing unsloth needs an accelerator. Its
     top level is torch and the standard library only. Graph replay is CUDA-only, so it is off."""
-    spec = importlib.util.spec_from_file_location(
-        "_unsloth_decode_graphs_cpu", source.with_name("_decode_graphs.py")
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load_decode_graphs("_unsloth_decode_graphs_cpu")
     module.ENABLED = False
     return module
 

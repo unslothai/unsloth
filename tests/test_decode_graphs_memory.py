@@ -3,13 +3,13 @@
 
 """Graph decode memory planning and OOM fallback; CPU only, CUDA memory queries mocked."""
 
-import importlib.util
 import types
 import warnings
 from pathlib import Path
 
 import pytest
 import torch
+from decode_graphs_by_path import load_decode_graphs  # tests/_shared, on sys.path via tests/conftest.py
 
 ENV = "UNSLOTH_DECODE_CUDA_GRAPHS"
 _SOURCE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_decode_graphs.py"
@@ -19,9 +19,7 @@ GB = 1 << 30
 
 @pytest.fixture
 def G(monkeypatch):
-    spec = importlib.util.spec_from_file_location("_unsloth_decode_graphs_memory", _SOURCE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load_decode_graphs("_unsloth_decode_graphs_memory")
     module.ENABLED = None
     module._DEFAULT_OK = True
     module._STUDIO_DEFAULT_OK = True

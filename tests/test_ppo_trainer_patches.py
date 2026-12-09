@@ -7,7 +7,6 @@ from __future__ import annotations
 import ast
 import copy
 import functools
-import importlib.util
 import inspect
 import sys
 from contextlib import contextmanager
@@ -15,6 +14,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from decode_graphs_by_path import load_decode_graphs  # tests/_shared, on sys.path via tests/conftest.py
 
 torch = pytest.importorskip("torch")
 
@@ -123,11 +123,7 @@ def test_wrapper_found_through_the_trainer_module_and_upstream_toggles_kept():
 def _decode_graphs(calls):
     """rl.py's _decode_graphs with its real rl_generation scope, loaded by file path (importing
     unsloth needs an accelerator); entering the scope and releasing for training are recorded."""
-    spec = importlib.util.spec_from_file_location(
-        "_unsloth_decode_graphs_ppo", RL_PY.with_name("_decode_graphs.py")
-    )
-    real = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(real)
+    real = load_decode_graphs("_unsloth_decode_graphs_ppo")
 
     class rl_generation(real.rl_generation):
         __slots__ = ()

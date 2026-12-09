@@ -4,23 +4,19 @@
 """keep_for_training auto mode: FastModel (generic) decode graphs and their StaticCache are released for the
 training step; UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING=1 still keeps them, FastLanguageModel graphs unchanged."""
 
-import importlib.util
 import types
-from pathlib import Path
 
 import pytest
 import torch
+from decode_graphs_by_path import load_decode_graphs  # tests/_shared, on sys.path via tests/conftest.py
 
-_SOURCE = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "_decode_graphs.py"
 ENV = "UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING"
 GB = 1 << 30
 
 
 @pytest.fixture
 def G(monkeypatch):
-    spec = importlib.util.spec_from_file_location("_unsloth_decode_graphs_release", _SOURCE)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = load_decode_graphs("_unsloth_decode_graphs_release")
     monkeypatch.delenv(ENV, raising = False)
     # Measured step ran without the graphs and plenty is free: auto would keep FastLanguageModel graphs.
     monkeypatch.setattr(module, "_held", lambda model: (GB, torch.device("cuda", 0)))

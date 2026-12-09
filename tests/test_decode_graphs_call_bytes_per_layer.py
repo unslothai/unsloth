@@ -9,45 +9,15 @@ on those reads. _call_bytes catches AttributeError/TypeError/ValueError only, so
 escaped instead of returning (None, None, None) or sizing from the widest layer like the other
 per-layer readers fixed for #22362."""
 
-import ast
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import torch
-
-ROOT = Path(__file__).resolve().parents[1]
-DECODE_GRAPHS = ROOT / "unsloth" / "models" / "_decode_graphs.py"
-PER_LAYER = ROOT / "unsloth" / "utils" / "per_layer_config.py"
-
-
-def _function(path, name):
-    tree = ast.parse(path.read_text(encoding = "utf-8"))
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == name:
-            return node
-    raise AssertionError(f"{name} not found in {path}")
+from decode_graphs_by_path import load_decode_graphs  # tests/_shared, on sys.path via tests/conftest.py
 
 
 def _call_bytes():
-    namespace = {
-        "torch": torch,
-        "BUCKET": 256,
-        "_round_up": _exec(_function(DECODE_GRAPHS, "_round_up")),
-        "kv_heads_and_head_dim": _exec(_function(PER_LAYER, "kv_heads_and_head_dim")),
-        "per_layer_values": _exec(_function(PER_LAYER, "per_layer_values")),
-        "config_value": _exec(_function(PER_LAYER, "config_value")),
-    }
-    # per_layer_values and config_value are looked up by the helper at call time.
-    namespace["kv_heads_and_head_dim"].__globals__.update(namespace)
-    return _exec(_function(DECODE_GRAPHS, "_call_bytes"), namespace)
-
-
-def _exec(node, namespace = None):
-    module = ast.Module(body = [node], type_ignores = [])
-    globs = {} if namespace is None else namespace
-    exec(compile(module, "<extracted>", "exec"), globs)
-    return globs[node.name]
+    return load_decode_graphs("_unsloth_decode_graphs_call_bytes")._call_bytes
 
 
 class AmbiguousGlobalPerLayerAttributeError(RuntimeError):
