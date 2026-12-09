@@ -3169,12 +3169,12 @@ async def start_training(
                         message = "Training job queued and starting in subprocess",
                     )
             else:
-                progress_error = backend.trainer.training_progress.error
-                _reject_start_request(
-                    backend,
-                    reserved_start_request_id,
-                    progress_error or "Failed to start training subprocess",
+                failure_message = (
+                    backend.trainer.training_progress.error or "Failed to start training subprocess"
                 )
+                # Logged here, not after the shielded await, so a disconnected client does not lose it.
+                log_job_error("training start", failure_message, job_id)
+                _reject_start_request(backend, reserved_start_request_id, failure_message)
             return success
 
         def _run_backend_start() -> bool:
@@ -3214,7 +3214,6 @@ async def start_training(
         if not success:
             progress_error = backend.trainer.training_progress.error
             failure_message = progress_error or "Failed to start training subprocess"
-            log_job_error("training start", failure_message, backend.current_job_id)
             return TrainingJobResponse(
                 job_id = backend.current_job_id or "",
                 status = "error",

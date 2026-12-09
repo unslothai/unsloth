@@ -256,3 +256,65 @@ def test_gpu_selection_rejection_is_logged_once_for_direct_callers(monkeypatch):
     assert (caught.value.status_code, caught.value.detail) == (400, reason)
     assert logs == [("training start", reason)]
     assert caught.value._unsloth_error_logged is True
+
+
+def test_failed_start_is_logged_once_with_its_own_job_id_even_after_disconnect(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from core.training.training import TrainingBackend
+
+    async def run(detach):
+        backend = TrainingBackend()
+        backend.current_job_id = "previous-job"
+        monkeypatch.setattr(tr, "get_training_backend", lambda: backend)
+        monkeypatch.setattr(tr, "_diffusion_training_active", lambda: False)
+        monkeypatch.setattr(tr, "_diffusion_gpu_admission", contextlib.nullcontext)
+        monkeypatch.setattr(tr, "_prepare_training_request", AsyncMock())
+        monkeypatch.setattr(
+            tr,
+            "_admit_training_request",
+            AsyncMock(
+                return_value = SimpleNamespace(training_kwargs = {}, hf_token = None, resume_run = None)
+            ),
+        )
+        entering = asyncio.Event()
+        logged = asyncio.Event()
+        unblock = threading.Event()
+        loop = asyncio.get_running_loop()
+        logs = []
+        attempted = []
+        reason = "Checkpoint disappeared during startup"
+
+        def failing_start(job_id, **kwargs):
+            attempted.append(job_id)
+            loop.call_soon_threadsafe(entering.set)
+            assert unblock.wait(5)
+            backend.trainer.training_progress.error = reason
+            return False
+
+        def log(*fields):
+            logs.append(fields)
+            loop.call_soon_threadsafe(logged.set)
+
+        monkeypatch.setattr(backend, "start_training", failing_start)
+        monkeypatch.setattr(tr, "log_job_error", log)
+
+        task = asyncio.create_task(
+            tr.start_training(_request(), current_subject = "test", via_api_key = False)
+        )
+        try:
+            await asyncio.wait_for(entering.wait(), 5)
+            if detach:
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+        finally:
+            unblock.set()
+        if not detach:
+            response = await task
+            assert (response.status, response.message) == ("error", reason)
+        await asyncio.wait_for(logged.wait(), 5)
+        assert logs == [("training start", reason, attempted[0])]
+
+    asyncio.run(run(False))
+    asyncio.run(run(True))
