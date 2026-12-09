@@ -35320,7 +35320,11 @@ def _client_sampling(payload) -> dict:
 def _loaded_llama_extra_args(model_id) -> Optional[list]:
     """Extra Arguments of the routed llama-server, when ``model_id`` is the model it serves."""
     backend = get_llama_cpp_backend()
-    if model_id and getattr(backend, "is_loaded", False) and getattr(backend, "model_identifier", None) == model_id:
+    if (
+        model_id
+        and getattr(backend, "is_loaded", False)
+        and getattr(backend, "model_identifier", None) == model_id
+    ):
         return getattr(backend, "extra_args", None)
     return None
 
