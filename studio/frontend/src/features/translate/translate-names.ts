@@ -56,6 +56,41 @@ export function findNames(source: string): string[] {
   return names;
 }
 
+/** True when `shorter` runs inside `longer` as whole words, never as the whole name. */
+export function nameInsideName(shorter: string, longer: string): boolean {
+  const longWords = longer.split(" ");
+  const shortWords = shorter.split(" ");
+  if (shortWords.length >= longWords.length) return false;
+  return longWords.some(
+    (_, at) => longWords.slice(at, at + shortWords.length).join(" ") === shorter,
+  );
+}
+
+/**
+ * The part of a longer name's spelling that belongs to `name` inside it, word for
+ * word. Asked alone, a surname like Way also reads as a common word; inside
+ * Devin Way its spelling is already settled. Null when the words do not line up.
+ */
+export function spellingInsideName(
+  name: string,
+  known: readonly NameSpelling[],
+): string | null {
+  const nameWords = name.split(" ");
+  for (const { source, target } of known) {
+    const sourceWords = source.split(" ");
+    if (nameWords.length >= sourceWords.length) continue;
+    const at = sourceWords.findIndex(
+      (_, start) =>
+        sourceWords.slice(start, start + nameWords.length).join(" ") === name,
+    );
+    if (at < 0) continue;
+    const targetWords = target.trim().split(/\s+/u);
+    if (targetWords.length !== sourceWords.length) continue;
+    return targetWords.slice(at, at + nameWords.length).join(" ");
+  }
+  return null;
+}
+
 /** The name as the model wrote it on its own; null when it kept the original or wrote more than a name. */
 export function nameSpelling(
   source: string,

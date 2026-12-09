@@ -54,8 +54,10 @@ import {
   type NameSpelling,
   annotateNames,
   findNames,
+  nameInsideName,
   nameSpelling,
   namesAreCapitalised,
+  spellingInsideName,
   stripTags,
 } from "./translate-names";
 import {
@@ -493,8 +495,14 @@ async function spellNames(
   known: Map<string, string | null>,
   signal: AbortSignal,
 ): Promise<NameSpelling[]> {
+  const found = findNames(text);
+  // A surname inside a full name is spelled from it, not asked alone: on its own
+  // "Way" also reads as a common word, and the model translates that instead.
+  const longNames = found.filter(
+    (name) => !found.some((other) => other !== name && nameInsideName(name, other)),
+  );
   const names: NameSpelling[] = [];
-  for (const source of findNames(text)) {
+  const spell = async (source: string): Promise<NameSpelling | null> => {
     if (!known.has(source)) {
       let target: string | null = null;
       try {
@@ -506,7 +514,35 @@ async function spellNames(
       known.set(source, target);
     }
     const target = known.get(source);
-    if (target) names.push({ source, target });
+    return target ? { source, target } : null;
+  };
+  for (const source of longNames) {
+    const spelled = await spell(source);
+    if (spelled) names.push(spelled);
+  }
+  for (const source of found) {
+    if (longNames.includes(source)) continue;
+    const knownSpellings = [
+      ...names,
+      ...[...known.entries()].flatMap(([knownSource, target]) =>
+        target ? [{ source: knownSource, target }] : [],
+      ),
+    ];
+    const spelled = spellingInsideName(source, knownSpellings);
+    if (spelled) {
+      known.set(source, spelled);
+      names.push({ source, target: spelled });
+      continue;
+    }
+    // A longer name was spelled but does not line up word for word: asking alone
+    // invites the common-word reading, so leave this one out. With no longer
+    // spelling to take from, fall back to asking.
+    const longerSpelled = knownSpellings.some(({ source: knownSource }) =>
+      nameInsideName(source, knownSource),
+    );
+    if (longerSpelled) continue;
+    const fallback = await spell(source);
+    if (fallback) names.push(fallback);
   }
   return names;
 }
