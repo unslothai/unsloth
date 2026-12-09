@@ -324,3 +324,21 @@ test("fractional steps in a local image preset's extra_body are reported", () =>
     ),
   );
 });
+
+test("an unused local image preset's settings are not checked", () => {
+  const recipe = JSON.parse(PRODUCT_PHOTOS);
+  recipe.recipe.model_configs.push({
+    ...recipe.recipe.model_configs[0],
+    alias: "spare",
+    inference_parameters: {
+      generation_type: "image",
+      extra_body: { steps: 500 },
+    },
+  });
+
+  const { built } = rebuild(JSON.stringify(recipe));
+  assert.deepEqual(
+    built.errors.filter((error: string) => error.includes("spare")),
+    [],
+  );
+});

@@ -315,9 +315,12 @@ export function buildRecipePayload(
   modelConfigConfigs.forEach((config, index) => {
     if (
       config.generation === "image" &&
-      localProviderNames.has(config.provider)
+      localProviderNames.has(config.provider.trim())
     ) {
-      validateLocalImageOptions(config.name, modelConfigs[index], errors);
+      // An unused preset never reaches the endpoint, so only a used one is checked.
+      if (modelAliases.has(config.name)) {
+        validateLocalImageOptions(config.name, modelConfigs[index], errors);
+      }
       modelConfigs[index] = {
         ...modelConfigs[index],
         model: "local",
