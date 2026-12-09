@@ -945,7 +945,11 @@ def rl_lengths(objective: str, max_seq_length: int, settings: dict) -> tuple[int
     return prompt, max(16, min(completion, max_seq_length - prompt))
 
 
-def start_reward_worker(reward_specs, settings: Optional[dict] = None, worker_cls = None):
+def start_reward_worker(
+    reward_specs,
+    settings: Optional[dict] = None,
+    worker_cls = None,
+):
     """Start the sandboxed worker for the run's Python rewards, or None when it has none.
     Started before the format warm-up, so a reward that can't load costs no SFT steps."""
     from core.inference.os_sandbox import SandboxUnavailableError
