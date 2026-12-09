@@ -238,18 +238,18 @@ jobs:
           # file's test time (379 of 1015 s measured with 2 workers), moved to test_parallel_cp_pipeline_gloo.py
           # and run beside it, also on 2 workers. A test_parallel_c[!p]* or test_parallel_cp_[!cp]* gloo file
           # matches neither shard and is reported dropped.
+          # 2026-12-08: the parts below were down to 2 to 5 minutes of tests each (medians over about 38
+          # runs) while every job pays about 1.3 minutes of checkout and install and holds a runner from
+          # the queue shared with every other PR, where runs waited a median 2.5 hours to start. They are
+          # merged back to parts of about 6 to 9 minutes of tests: gloo-cp 3 to 2, gloo-tp 2 to 1,
+          # gloo-pp 4 to 2, gloo-pp-env 3 to 2.
           - shard: gloo-cp-1
-            split: 1/3
+            split: 1/2
             workers: 2
             selection: >-
               tests/test_parallel_cp_c*gloo*.py
           - shard: gloo-cp-2
-            split: 2/3
-            workers: 2
-            selection: >-
-              tests/test_parallel_cp_c*gloo*.py
-          - shard: gloo-cp-3
-            split: 3/3
+            split: 2/2
             workers: 2
             selection: >-
               tests/test_parallel_cp_c*gloo*.py
@@ -260,12 +260,7 @@ jobs:
           # Pipeline parallel growth (15655, 15656, 16167, 16417) hit the 2100 s cap, so TP and PP
           # split; a gloo file named test_t[!p]* or test_tp[!_]* matches no shard and is reported
           # dropped.
-          - shard: gloo-tp-1
-            split: 1/2
-            selection: >-
-              tests/test_tp_n*gloo*.py
-          - shard: gloo-tp-2
-            split: 2/2
+          - shard: gloo-tp
             selection: >-
               tests/test_tp_n*gloo*.py
           # gloo-pp then ran 1324 to 1764 s of its 2100 s cap on a 4 vCPU runner (2026-11-25) and was
@@ -274,35 +269,21 @@ jobs:
           # shard's test time (1681 of 2640 s measured), so it gets a runner of its own. Any other
           # test_pp_e* or test_pp[!_]* gloo file matches neither shard and is reported dropped.
           - shard: gloo-pp-1
-            split: 1/4
+            split: 1/2
             selection: >-
               tests/test_pp_[!e]*gloo*.py
               tests/test_pp_env_[!g]*gloo*.py
           - shard: gloo-pp-2
-            split: 2/4
-            selection: >-
-              tests/test_pp_[!e]*gloo*.py
-              tests/test_pp_env_[!g]*gloo*.py
-          - shard: gloo-pp-3
-            split: 3/4
-            selection: >-
-              tests/test_pp_[!e]*gloo*.py
-              tests/test_pp_env_[!g]*gloo*.py
-          - shard: gloo-pp-4
-            split: 4/4
+            split: 2/2
             selection: >-
               tests/test_pp_[!e]*gloo*.py
               tests/test_pp_env_[!g]*gloo*.py
           - shard: gloo-pp-env-1
-            split: 1/3
+            split: 1/2
             selection: >-
               tests/test_pp_env_gloo.py
           - shard: gloo-pp-env-2
-            split: 2/3
-            selection: >-
-              tests/test_pp_env_gloo.py
-          - shard: gloo-pp-env-3
-            split: 3/3
+            split: 2/2
             selection: >-
               tests/test_pp_env_gloo.py
     steps:
@@ -316,7 +297,7 @@ jobs:
 
       # No pip cache, node or ruff-unsloth here, unlike Backend CI's repo-cpu-tests: uv installs every
       # package below without reading pip's cache, which then only served `pip install uv` and took 5 to
-      # 16 s to restore, and no multi-rank test runs node or ruff. All 31 jobs paid for each step. The
+      # 16 s to restore, and no multi-rank test runs node or ruff. Every job paid for each step. The
       # install itself stays identical to Backend CI's (tests/test_ci_repo_cpu_shards.py).
       - name: Install uv (the installer of the next step)
         run: pip install uv
@@ -400,7 +381,8 @@ jobs:
       fail-fast: false
       # Two workers (-n 2): four, each spawning 2 to 8 gloo ranks, come close to the runner's 16 GB.
       matrix:
-        part: ['1/5', '2/5', '3/5', '4/5', '5/5']
+        # Five parts ran 3.5 to 4.5 minutes of tests each (2026-12-08); three keep each near 7.
+        part: ['1/3', '2/3', '3/3']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
