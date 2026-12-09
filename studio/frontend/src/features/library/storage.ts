@@ -98,7 +98,7 @@ export function useLibraryStorage(): LibraryStorage {
       if (!onDisk || onDisk.has(diskSource(item.id))) {
         diskBytes += bytes;
       }
-      if (!includedBySettings(item.id, settings)) {
+      if (!includedBySettings(item.id, settings, Boolean(item.threadId || item.projectId))) {
         hiddenBytes += bytes;
         continue;
       }

@@ -249,7 +249,8 @@ table("the folder picker starts in the folder above, drive and share roots inclu
 ]);
 
 const hidden = { ...DEFAULT_LIBRARY_SETTINGS, showChatAttachments: false, showFineTunes: false };
-const included = (id: string, more?: Partial<typeof hidden>) => includedBySettings(id, { ...hidden, ...more });
+const included = (id: string, more?: Partial<typeof hidden>, fromChat?: boolean) =>
+  includedBySettings(id, { ...hidden, ...more }, fromChat);
 
 table("sources hidden in settings drop out, Library uploads always stay", included, [
   [["upload:abc"], true],
@@ -257,6 +258,9 @@ table("sources hidden in settings drop out, Library uploads always stay", includ
   [["model:training:/runs/x"], false],
   [["sandbox:t:out.csv"], true],
   [["image:1", { showGeneratedMedia: false }], false],
+  [["image:1", { showGeneratedMedia: false }, true], true],
+  [["video:1", { showGeneratedMedia: false, showChatToolFiles: false }, true], false],
+  [["attachment:m:a", {}, true], false],
 ]);
 
 const sortable = [

@@ -726,6 +726,181 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     assert forgotten == [video, video]
 
 
+def _chat_dir(thread: str) -> str:
+    from core.inference.tools import resolve_sandbox_workdir
+    from storage import studio_db
+
+    studio_db.upsert_chat_thread(
+        {"id": thread, "title": "T", "modelType": "base", "modelId": "m", "createdAt": 1}
+    )
+    return resolve_sandbox_workdir(thread)
+
+
+def _chat_image(prompt: str, thread: str = "t-lib"):
+    from types import SimpleNamespace
+
+    from core.inference import generate_image_tool
+    from utils.account_context import current_account
+
+    image = _gallery_image(prompt)
+    directory = _chat_dir(thread)
+    copy = generate_image_tool._save_to_workdir(
+        SimpleNamespace(id = image), directory, current_account()
+    )
+    return image, os.path.join(directory, copy["name"])
+
+
+def _chat_video(
+    prompt: str,
+    monkeypatch,
+    thread: str = "t-lib",
+):
+    import time
+    from types import SimpleNamespace
+
+    import routes.video as video_routes
+    from core.inference import generate_video_tool
+    from utils.account_context import current_account
+
+    video = _gallery_video(prompt)
+    done = SimpleNamespace(status = "completed", seconds = 1, size = "4x4")
+    monkeypatch.setattr(video_routes, "_lookup_video", lambda _id: done)
+    directory = _chat_dir(thread)
+    result = generate_video_tool._await_job(
+        current_account(), video, directory, prompt, 1, None, time.monotonic() + 5
+    )
+    name = json.loads(result.split("__FILES__:", 1)[1])[0]["name"]
+    return video, os.path.join(directory, name)
+
+
+def _media_ids(client):
+    return sorted(_items(client)[0])
+
+
+def test_an_image_made_in_a_chat_is_listed_once_with_its_chat(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    assert os.path.isfile(copy)
+    assert _media_ids(client) == [f"image:{image}"]
+    item = _items(client)[0][f"image:{image}"]
+    assert (item["name"], item["threadId"], item["threadTitle"]) == ("A red cat.png", "t-lib", "T")
+    assert item["storageBytes"] == 2 * item["sizeBytes"]
+
+
+def test_a_chat_video_is_listed_once_with_its_chat(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._video_items, library._sandbox_items))
+    video, copy = _chat_video("A calm sea", monkeypatch)
+    assert os.path.isfile(copy)
+    assert _media_ids(client) == [f"video:{video}"]
+    assert _items(client)[0][f"video:{video}"]["threadId"] == "t-lib"
+
+
+def test_a_chat_copy_the_model_changed_is_its_own_file(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    Path(copy).write_bytes(b"edited by the model")
+    library.invalidate_listing()
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    assert _media_ids(client) == sorted([f"image:{image}", sandbox])
+    assert _delete(client, f"image:{image}") == 200
+    assert Path(copy).read_bytes() == b"edited by the model"
+
+
+def test_deleting_a_chat_image_in_the_library_deletes_the_chat_copy(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    assert _delete(client, f"image:{image}") == 200
+    assert not os.path.exists(copy)
+    assert _media_ids(client) == []
+
+
+def test_the_images_page_delete_and_clear_leave_the_chat_copy(client, monkeypatch):
+    from core.inference import image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    other, other_copy = _chat_image("A blue cat")
+    assert image_gallery.delete(image)
+    assert image_gallery.clear() == 1
+    assert os.path.isfile(copy) and os.path.isfile(other_copy)
+    names = sorted(os.path.basename(path) for path in (copy, other_copy))
+    assert _media_ids(client) == sorted(f"sandbox:t-lib:{name}" for name in names)
+
+
+def test_deleting_a_chat_video_in_the_library_deletes_the_chat_copy(client, monkeypatch):
+    import routes.video as video_routes
+    from core.inference import video_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._video_items, library._sandbox_items))
+    monkeypatch.setattr(video_routes, "_forget_terminal_video", lambda _id: None)
+    monkeypatch.setattr(video_routes, "_forget_openai_job", lambda _id: True)
+    video, copy = _chat_video("A calm sea", monkeypatch)
+    assert _delete(client, f"video:{video}") == 200
+    assert not os.path.exists(copy)
+    video, copy = _chat_video("A rough sea", monkeypatch)
+    assert video_gallery.delete(video)
+    assert os.path.isfile(copy)
+    assert _media_ids(client) == [f"sandbox:t-lib:{os.path.basename(copy)}"]
+
+
+def _overlay(item):
+    return item["favorite"], item["folderId"], item["name"]
+
+
+def test_a_chat_copy_keeps_its_favorite_folder_and_name_once_merged(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
+    image, copy = _chat_image("A red cat")
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    folder = _folder(client, "Cats", None)
+    _items(client)
+    _patch(client, id = sandbox, name = "My cat.png", favorite = True, folderId = folder)
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    library.invalidate_listing()
+    assert _overlay(_items(client)[0][f"image:{image}"]) == (True, folder, "My cat.png")
+    assert _post(client, "items/opened", id = f"image:{image}").status_code == 200
+    _patch(client, id = f"image:{image}", favorite = False)
+    assert _overlay(_items(client)[0][f"image:{image}"]) == (False, folder, "My cat.png")
+    assert _delete(client, f"image:{image}") == 200
+    assert library_db.list_entries().get(sandbox) is None
+
+
+def test_what_was_set_on_a_chat_copy_stays_when_the_images_page_deletes_the_original(
+    client, monkeypatch
+):
+    from core.inference import image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
+    image, copy = _chat_image("A red cat")
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    folder = _folder(client, "Cats", None)
+    _items(client)
+    _patch(client, id = sandbox, name = "My cat.png", favorite = True, folderId = folder)
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    library.invalidate_listing()
+    assert _overlay(_items(client)[0][f"image:{image}"]) == (True, folder, "My cat.png")
+    assert image_gallery.delete(image)
+    library.invalidate_listing()
+    assert _overlay(_items(client)[0][sandbox]) == (True, folder, "My cat.png")
+
+
+def test_what_was_set_on_a_merged_item_shows_on_whichever_copy_is_left(client, monkeypatch):
+    from core.inference import image_gallery
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    other, other_copy = _chat_image("A blue cat")
+    folder = _folder(client, "Cats", None)
+    _items(client)
+    for item_id in (f"image:{image}", f"image:{other}"):
+        _patch(client, id = item_id, name = "Mine.png", favorite = True, folderId = folder)
+    assert image_gallery.delete(image)
+    os.remove(other_copy)
+    library.invalidate_listing()
+    items = _items(client)[0]
+    assert _overlay(items[f"sandbox:t-lib:{os.path.basename(copy)}"]) == (True, folder, "Mine.png")
+    assert _overlay(items[f"image:{other}"]) == (True, folder, "Mine.png")
+
+
 def _audio_clip(prompt: str, **extra) -> str:
     from core.inference import audio_gallery
 

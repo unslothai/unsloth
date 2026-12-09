@@ -348,6 +348,22 @@ def reconcile_entries(adopt: list[tuple[str, str]], stale: list[tuple[str, str]]
         conn.close()
 
 
+def copy_entries(copies: list[tuple[str, str]]) -> None:
+    if not copies:
+        return
+    conn = get_connection()
+    try:
+        conn.executemany(
+            "INSERT OR IGNORE INTO library_entries (item_id, name, favorite, folder_id, "
+            "updated_at, opened_at) SELECT ?, name, favorite, folder_id, updated_at, opened_at "
+            "FROM library_entries WHERE item_id = ?",
+            [(new, old) for old, new in copies],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def carry_fingerprint(item_id: str, old: Optional[str], new: str) -> None:
     conn = get_connection()
     try:

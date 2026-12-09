@@ -440,12 +440,13 @@ def _http_error(exc) -> str:
 
 def _save_to_workdir(image, workdir: str, account) -> dict:
     from core.inference import image_gallery
+    from core.library import chat_copy_name
     from utils.account_context import run_as
 
     source = run_as(account, image_gallery.image_path, image.id)
     if source is None:
         raise RuntimeError("the generated image is missing from the gallery.")
-    name = f"generated-image-{image.id[:8]}.png"
+    name = chat_copy_name("image", image.id)
     os.makedirs(workdir, exist_ok = True)
     target = os.path.join(workdir, name)
     shutil.copyfile(source, target)

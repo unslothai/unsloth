@@ -1002,6 +1002,77 @@ def _sandbox_items() -> list[dict]:
     return items
 
 
+_CHAT_COPY_NAMES = {"image": "generated-image-{}.png", "video": "generated-video-{}.mp4"}
+
+
+def chat_copy_name(kind: str, record_id: str) -> str:
+    return _CHAT_COPY_NAMES[kind].format(record_id.removeprefix("video_")[:8])
+
+
+def _merge_chat_copies(items: list[dict]) -> list[dict]:
+    originals = {}
+    for item in items:
+        kind, _, ref = item["id"].partition(":")
+        if kind in _CHAT_COPY_NAMES and item["sizeBytes"] is not None:
+            originals[(chat_copy_name(kind, ref), item["sizeBytes"])] = item
+    if not originals:
+        return items
+    kept = []
+    for item in items:
+        kind, _, ref = item["id"].partition(":")
+        original = kind == "sandbox" and originals.get((ref.partition(":")[2], item["sizeBytes"]))
+        if not original:
+            kept.append(item)
+            continue
+        if original["threadId"] is None and original["projectId"] is None:
+            for key in ("threadId", "threadTitle", "pairId", "projectId"):
+                original[key] = item[key]
+            original["_copy_id"] = item["id"]
+        stored = original.get("storageBytes") or original["sizeBytes"]
+        original["storageBytes"] = stored + item["sizeBytes"]
+    return kept
+
+
+def _gallery_size(kind: str, record_id: str) -> Optional[int]:
+    path = _gallery(kind).resolve(record_id)
+    try:
+        return path.stat().st_size if path is not None else None
+    except OSError:
+        return None
+
+
+def _delete_chat_copy(kind: str, record_id: str, size: int) -> None:
+    from core.inference.tools import resolve_sandbox_workdir
+
+    name = chat_copy_name(kind, record_id)
+    try:
+        sessions = _sandbox_sessions()
+    except Exception:
+        logger.warning("library.chat_copies_unavailable", exc_info = True)
+        return
+    directories: dict[str, list[str]] = {}
+    for session in sessions:
+        try:
+            directory = os.path.realpath(resolve_sandbox_workdir(session.session_id))
+        except Exception:
+            continue
+        directories.setdefault(directory, []).append(session.session_id)
+    for directory, session_ids in directories.items():
+        path = os.path.join(directory, name)
+        try:
+            info = os.lstat(path)
+            if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+                continue
+            os.unlink(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            logger.warning("library.chat_copy_delete_failed: %s", path, exc_info = True)
+            continue
+        for session_id in session_ids:
+            library_db.delete_entry(f"sandbox:{quote(session_id, safe = '')}:{name}")
+
+
 _CONTENT_TYPES = {
     f".{extension}": content_type
     for content_type, extensions in (
@@ -1229,10 +1300,19 @@ def list_items() -> list[dict]:
             _log_unavailable(exc)
         except Exception:
             logger.warning("library.source_failed: %s", source.__name__, exc_info = True)
+    items = _merge_chat_copies(items)
     adopt: list[tuple[str, str]] = []
     stale: list[tuple[str, str]] = []
+    copies: list[tuple[str, str]] = []
+    merged = {}
     for item in items:
+        copy_id = item.pop("_copy_id", None)
         entry = overlay.get(item["id"])
+        if copy_id is not None:
+            merged[item["id"]] = copy_id
+            if entry is None and copy_id in overlay:
+                entry = overlay[copy_id]
+                copies.append((copy_id, item["id"]))
         fingerprint = item.pop("_fingerprint", None)
         if fingerprint is not None:
             # Sent back with a delete, so a stale card never deletes a file made at its path since.
@@ -1255,10 +1335,23 @@ def list_items() -> list[dict]:
                 if _LISTING.generation != generation:
                     stale = []
                 library_db.reconcile_entries(adopt, stale)
+        library_db.copy_entries(copies)
     except Exception:
         logger.warning("library.overlay_reconcile_failed", exc_info = True)
+    with _merged_lock:
+        _MERGED[_account_key()] = merged
     items.sort(key = lambda item: item["updatedAt"], reverse = True)
     return items
+
+
+_MERGED: dict[str, dict[str, str]] = {}
+_merged_lock = threading.Lock()
+
+
+def overlay_ids(item_id: str) -> list[str]:
+    with _merged_lock:
+        copy_id = _MERGED.get(_account_key(), {}).get(item_id)
+    return [item_id] if copy_id is None else [item_id, copy_id]
 
 
 def path_derived(item_id: str) -> bool:
@@ -2226,7 +2319,10 @@ def mark_opened(item_id: str) -> bool:
         found = fingerprint(item_id)
         if found is None and (path_derived(item_id) or not item_exists(item_id)):
             return False
-        library_db.mark_opened(item_id, fingerprint = found)
+        for overlay_id in overlay_ids(item_id):
+            library_db.mark_opened(
+                overlay_id, fingerprint = found if overlay_id == item_id else fingerprint(overlay_id)
+            )
         return True
 
 
@@ -2244,6 +2340,7 @@ def delete_item(item_id: str, fingerprint: Optional[str] = None) -> bool:
 def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
     kind, _, ref = item_id.partition(":")
     deleted = False
+    copy_size = _gallery_size(kind, ref) if kind in _CHAT_COPY_NAMES else None
     if kind == "upload":
         # Under the move lock, or a concurrent move leaves the file moved and its row dropped.
         with _move_lock:
@@ -2275,6 +2372,8 @@ def _delete_item(item_id: str, fingerprint: Optional[str]) -> bool:
         deleted = True
     else:
         raise ValueError("Unknown library item")
+    if deleted and copy_size is not None:
+        _delete_chat_copy(kind, ref, copy_size)
     invalidate_listing()
     if not deleted and kind in _GALLERIES and item_exists(item_id):
         raise DeleteIncomplete("Could not delete the file. Close any app using it and try again.")
