@@ -96,7 +96,7 @@ def _unpack_tile3(
     GROUP: tl.constexpr,  # quant group size along K
     HAS_Z: tl.constexpr,  # zero points present
     HAS_G: tl.constexpr,  # act-order g_idx present
-    IDX64: tl.constexpr,  # an element offset can pass 2**31: address rows in int64
+    IDX64: tl.constexpr,
 ):
     # fp32 decode of W[rn, words rkp] as [BLOCK_N, BLOCK_KP, PF] (column = word * PF + j).
     MASK: tl.constexpr = (1 << BITS) - 1
@@ -165,7 +165,7 @@ def _unpack_tile(
     HAS_G: tl.constexpr,  # act-order g_idx present
     BLOCK_N: tl.constexpr,  # block size along N (out features)
     BLOCK_KP: tl.constexpr,  # packed words per program along K
-    IDX64: tl.constexpr,  # int64 row offsets
+    IDX64: tl.constexpr,
 ):
     w = _unpack_tile3(
         P, S, Z, G, rn, rkp, N, K, KP, stride_pn, stride_sn, stride_zn,
@@ -195,7 +195,7 @@ def _dequant_kernel(
     HAS_G: tl.constexpr,  # act-order g_idx present
     BLOCK_N: tl.constexpr,  # block size along N (out features)
     BLOCK_KP: tl.constexpr,  # packed words per program along K
-    IDX64: tl.constexpr,  # int64 row offsets
+    IDX64: tl.constexpr,
 ):
     pid_n = tl.program_id(0)
     pid_k = tl.program_id(1)
@@ -241,7 +241,7 @@ def _gemv_kernel(
     BLOCK_N: tl.constexpr,  # block size along N (out features)
     BLOCK_KP: tl.constexpr,  # packed words per program along K
     SPLIT_K: tl.constexpr,  # split-K factor
-    IDX64: tl.constexpr,  # int64 row offsets
+    IDX64: tl.constexpr,
 ):
     # Decode: one activation row per program axis 2 (M tiny), CUDA-core reduction.
     pid_n = tl.program_id(0)
@@ -609,7 +609,7 @@ def _dequant_repacked_kernel(
     GROUP: tl.constexpr,  # quant group size along K
     HAS_Z: tl.constexpr,  # zero points present
     RAW: tl.constexpr,  # store raw int codes
-    IDX64: tl.constexpr,  # int64 row offsets
+    IDX64: tl.constexpr,
 ):
     # One program: tile row tn, R tiles along K, written as [TN, R * TK] contiguous rows.
     pid = tl.program_id(0)

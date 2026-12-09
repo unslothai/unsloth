@@ -12,11 +12,9 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 
-"""int4 dequant kernels must address element offsets past 2**31 in int64, and only those."""
-
 import pytest
 import torch
-from real_accelerator import has_real_cuda  # tests/_shared, on sys.path via tests/conftest.py
+from real_accelerator import has_real_cuda
 
 import unsloth  # noqa: F401
 import unsloth.kernels.int4_packed as ip
@@ -26,7 +24,6 @@ needs_gpu = pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA devic
 
 K = 2048
 GROUP = 128
-# Rows so that (N - 1) * K crosses 2**31 (the output element offset of the last row).
 N = (2**31) // K + 64
 
 
@@ -46,13 +43,12 @@ def test_int64_addressing_only_past_int32():
             meta(n, k // GROUP, dtype = torch.bfloat16), None, None, (n, k), 4, GROUP, torch.bfloat16
         )
         assert ip._make_launch_args(meta(n, k // 8), qs, store = False)[3]["IDX64"] is big
-    # A strided destination counts its stride, not its shape.
+    # A strided destination counts its stride, not its element count.
     assert ip._needs_i64(meta(16, 2**28, dtype = torch.bfloat16)[:, :2048])
 
 
 @needs_gpu
 def test_dequant_kernel_large_row_offsets():
-    # out (bf16) = N*K*2 bytes ~ 4 GiB, packed ~ 1 GiB.
     _need_free_gib(8)
     dev = "cuda"
     gen = torch.Generator(device = dev).manual_seed(0)
@@ -64,7 +60,6 @@ def test_dequant_kernel_large_row_offsets():
     out = int4_dequantize(packed, qs, torch.bfloat16)
     torch.cuda.synchronize()
 
-    # Check rows on both sides of the 2**31-element boundary against an exact decode.
     boundary = (2**31) // K
     rows = torch.tensor([0, boundary - 1, boundary, boundary + 1, N - 1], device = dev)
     p = packed[rows]
@@ -77,7 +72,6 @@ def test_dequant_kernel_large_row_offsets():
 
 @needs_gpu
 def test_dequant_repacked_large_row_offsets():
-    # Marlin tile layout, raw int8 codes into a destination whose rows past 32 start beyond element 2**31.
     if torch.cuda.get_device_capability() < (8, 0):
         pytest.skip("repacked layouts need sm80+")
     _need_free_gib(6)
@@ -90,6 +84,7 @@ def test_dequant_repacked_large_row_offsets():
     qs = Int4QuantState(scale, None, None, (n, k), 4, GROUP, torch.bfloat16)
     qs.layout = "marlin"
     ref = ip._dequant_repacked(words, qs, None, raw = True)
+    # Row n // 2 starts at element 2**31, so later rows need int64 offsets.
     stride = 2**31 // (n // 2)
     out = torch.zeros((n - 1) * stride + k, dtype = torch.int8, device = dev).as_strided(
         (n, k), (stride, 1)
