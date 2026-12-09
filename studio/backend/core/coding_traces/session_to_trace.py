@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""One saved Studio thread as the messages the chat UI would replay to a local model."""
+"""A saved Studio thread as the messages the chat UI would replay to a local model."""
 
 from __future__ import annotations
 
@@ -51,8 +51,7 @@ _STOP_LABELS = {
     "quote_cut": "This response may have ended early",
 }
 
-# fromThreadMessageLike in @assistant-ui/core keeps only these assistant images.
-# JS "." stops at line breaks, so a data URL with one is dropped too.
+# Mirrors fromThreadMessageLike; JS "." stops at line breaks, so a data URL with one is dropped.
 _DATA_IMAGE = re.compile(r"data:image/(png|jpeg|jpg|gif|webp);base64,[^\n\r\u2028\u2029]*")
 
 # The characters JS trim() removes; Python's str.strip() also strips \x1c-\x1f and \x85, not \ufeff.
@@ -61,7 +60,6 @@ _JS_SPACE = (
     "\u2028\u2029\u202f\u205f\u3000\ufeff"
 )
 
-# resolveSystemPromptVariables in frontend/src/features/chat/api/chat-adapter.ts; \s is _JS_SPACE.
 _PROMPT_VARIABLE = re.compile(rf"{{{{[{_JS_SPACE}]*([a-zA-Z_$][a-zA-Z0-9_$.-]*)[{_JS_SPACE}]*}}}}")
 
 
@@ -78,8 +76,7 @@ def _sort_key(message: dict) -> tuple:
 
 
 def _resolve_parents(ordered: list[dict]) -> dict[str, Optional[str]]:
-    # Mirrors createParentResolver (and studio_db.fork_chat_thread): rows saved before parent links
-    # chain to the previous row; a null parent after any recorded parent starts a new root.
+    # createParentResolver: parentId-less rows chain back; a null after a recorded parent is a root.
     parents: dict[str, Optional[str]] = {}
     previous_id = None
     saw_recorded_parent = False
@@ -94,8 +91,7 @@ def _resolve_parents(ordered: list[dict]) -> dict[str, Optional[str]]:
 
 
 def _newest_leaf(head_id: str, ordered: list[dict], parents: dict[str, Optional[str]]) -> str:
-    # The UI saves a branch head and then shows its newest leaf (resolveSavedBranchHead); inner
-    # nodes never win, even when an edited timestamp sorts them after the leaf.
+    # Newest leaf wins (resolveSavedBranchHead); inner nodes never win, even with a later edit.
     position = {message["id"]: index for index, message in enumerate(ordered)}
     children: dict[str, list[str]] = {}
     for message_id, parent_id in parents.items():
@@ -118,7 +114,6 @@ def _newest_leaf(head_id: str, ordered: list[dict], parents: dict[str, Optional[
 def _model_parts(message: dict) -> list:
     parts = message.get("content")
     if message.get("role") == "user":
-        # [] takes the live first send (attachments only); non-list content keeps the reload form.
         loaded = parts if isinstance(parts, list) else [{"type": "text", "text": ""}]
         parts = with_attachments({**message, "content": loaded})
     if not isinstance(parts, list):
@@ -164,7 +159,7 @@ def _branch(
 
 
 def _legacy_load(chain: list[dict], messages: list[dict]) -> list[dict]:
-    """No parentId anywhere: the UI uses fromArray, which drops blank or non-data-URL assistant parts."""
+    """No parentId anywhere: the UI loads via fromArray, which drops blank or non-data-URL parts."""
     if any(m.get("parentId") is not None for m in messages):
         return chain
     return [
@@ -212,7 +207,6 @@ def _convert_row(
         if _audio_attached(message):
             note = "Dropped an audio attachment an audio-capable model may be sent"
             warnings.append(TraceWarning("audio_not_replayed", note, message_id))
-    # Tool messages wait for their call group to close (serializeAssistantReplayMessages).
     pending: list[TraceMessage] = []
     pending_round = reasoned = imaged = None
     # toOpenAIMessages (user) and the flush (assistant) join text with "\n" and keep empty parts.
@@ -228,7 +222,6 @@ def _convert_row(
                     split = True
                 continue
             flush_pair, pending_round = _close_call_group(part, kind, pending, pending_round, out)
-            # A native call stays pending in the UI; text, reasoning or a flushed pair ends its group.
             pieces = _open_assistant(
                 message, out, pieces, split and (kind != "tool-call" or flush_pair)
             )
@@ -249,7 +242,7 @@ def _convert_row(
             if flush_pair:
                 _flush(pending, out)
                 pending_round = None
-        elif kind != "source":  # serializeAssistantReplayMessages sends no source part
+        elif kind != "source":
             imaged = imaged or (kind == "image" and part.get("image"))
             warnings.append(
                 TraceWarning("unsupported_part", f"Dropped a {kind!r} part", message_id)
@@ -260,7 +253,6 @@ def _convert_row(
 
 
 def _open_assistant(message: dict, out: list[TraceMessage], pieces: int, split: bool) -> int:
-    # Importers split one reply into a row per block; merge rows until a tool result.
     if out and out[-1].role == "assistant" and not split:
         return pieces
     pieces += 1
@@ -281,7 +273,6 @@ def _close_call_group(
     pending_round: Optional[str],
     out: list[TraceMessage],
 ) -> tuple[bool, Optional[str]]:
-    """Flush pending tool messages this part ends; flush_pair: the call's own result flushes next."""
     round_id = _local_round_id(part) if kind == "tool-call" else None
     flush_pair = kind == "tool-call" and round_id is None and _flushes_local_pair(part)
     if pending and (
@@ -310,11 +301,11 @@ def _unique_call_id(
 
 def _call_arguments(part: dict) -> dict:
     args, raw = part.get("args"), part.get("argsText")
-    try:  # toolCallReplayArguments sends argsText when it is one JSON object; keep its values
+    try:
         exact = json.loads(raw, parse_float = _finite_float, parse_constant = _reject_constant)
     except (TypeError, ValueError, RecursionError):
         exact = None
-    marker = isinstance(raw, str) and raw and args == {"_raw": raw}  # replays as {}
+    marker = isinstance(raw, str) and raw and args == {"_raw": raw}
     args = exact if isinstance(exact, dict) else {} if marker else args
     return args if isinstance(args, dict) else {}
 
@@ -334,7 +325,7 @@ def _tool_message(part: dict, name: str, call_id: str, message: dict) -> TraceMe
 
 
 def _tool_text(result: object, name: str) -> str:
-    """serializeToolResultPart (chat-adapter.ts) minus the image envelope the trace leaves out."""
+    """serializeToolResultPart (chat-adapter.ts) without the image envelope."""
     if isinstance(result, str):
         return result or _EMPTY_TOOL_RESULT
     mcp = name.startswith("mcp__")
@@ -342,7 +333,6 @@ def _tool_text(result: object, name: str) -> str:
     image = _mcp_image_result(result) and "ui" not in result
     ui = mcp and isinstance(result, dict) and isinstance(result.get("text"), str)
     ui = ui and isinstance(_as_dict(result.get("ui")).get("resourceUri"), str)
-    # SANDBOX_FILE_TOOLS also holds MEDIA_CHAT_TOOLS, which the archive's name set lacks.
     sandbox = _sandbox_wrapper(result, "python" if name in MEDIA_CHAT_TOOLS else name)
     searched = _search_images_result(result)
     if (image and (image_tool or set(result) <= {"text", "images"})) or ui or searched or sandbox:
@@ -370,7 +360,7 @@ class _UiGroups:
 
     def __init__(self) -> None:
         self.marks: dict[int, list] = {}
-        self.closed = False  # a native call closed a group before the row had a message
+        self.closed = False
         self.imaged = False
 
     def enter(self, m: TraceMessage) -> TraceMessage:
@@ -379,11 +369,10 @@ class _UiGroups:
         return m
 
     def _mark(self, m: TraceMessage, first: bool, joined: bool) -> None:
-        start = len(m.text) + (bool(m.text) or joined)  # skip the "\n" _append_text joins with
+        start = len(m.text) + (bool(m.text) or joined)
         self.marks[id(m)] = [m, len(m.reasoning), start, len(m.tool_calls), first]
 
     def native(self, m: Optional[TraceMessage], texted: Optional[TraceMessage]) -> None:
-        # A native call ends its group, and the call keeps that group's reasoning.
         if m is not None and id(m) in self.marks:
             self._mark(m, False, m is texted)
         else:
@@ -391,7 +380,6 @@ class _UiGroups:
 
     def stop(self) -> None:
         for m, kept, text_start, call_start, first in self.marks.values():
-            # shouldReplayAssistantReasoning: untrimmed text check; images count for the first group.
             text = _sanitised_assistant_text(m.text[text_start:])
             if text or len(m.tool_calls) > call_start or (first and self.imaged):
                 kept = len(m.reasoning)
@@ -408,12 +396,7 @@ def _replayable(out: list[TraceMessage]) -> list[TraceMessage]:
     for m in out:
         if m.role == "assistant":
             m.text = _sanitised_assistant_text(m.text)
-    return [
-        m
-        for m in out
-        # The UI sends a group whose text is not empty, without trimming it.
-        if m.role != "assistant" or m.text or m.reasoning or m.tool_calls
-    ]
+    return [m for m in out if m.role != "assistant" or m.text or m.reasoning or m.tool_calls]
 
 
 def _skipped_call(part: dict, message_id: str, position: int) -> Optional[TraceWarning]:
@@ -427,13 +410,11 @@ def _skipped_call(part: dict, message_id: str, position: int) -> Optional[TraceW
         )
     builtin, native = _server_builtin(part)
     if builtin:
-        # A native part would be a call with no tool message; the provider ran it either way.
         detail = "; the UI replays its code and output to Gemini" if native else ""
         return TraceWarning(
             "server_tool_skipped", f"Skipped provider-run tool {name!r}{detail}", message_id
         )
     if part.get("result") is None:
-        # serializeToolResultPart (chat-adapter.ts) and conversation_archive._replayable drop it.
         call_id = part.get("toolCallId") or f"{message_id}-{position}"
         note = f"Dropped tool call {call_id!r} ({name!r}); it has no stored result"
         return TraceWarning("unanswered_tool_call_dropped", note, message_id)
@@ -441,7 +422,6 @@ def _skipped_call(part: dict, message_id: str, position: int) -> Optional[TraceW
 
 
 def _replayed(message: dict, reasoning: bool) -> bool:
-    # The UI still sends an image or native call, so the turn counts as replayed.
     return any(
         p.get("image") if p.get("type") == "image" else _server_builtin(p)[1]
         for p in _model_parts(message)
@@ -453,8 +433,7 @@ def _replayed(message: dict, reasoning: bool) -> bool:
 
 
 def _abandoned(message: dict) -> bool:
-    # assistantTurnCarriesPayload reads the raw parts, before the replay sanitiser, and
-    # isAbandonedAssistantTurn keeps any turn with a reasoning part, even an empty one.
+    # assistantTurnCarriesPayload reads raw parts; isAbandonedAssistantTurn keeps any reasoning part.
     payload = any(
         isinstance(p, dict)
         and (
@@ -468,9 +447,7 @@ def _abandoned(message: dict) -> bool:
 
 
 def _prune(chain: list[dict], warnings: list[TraceWarning]) -> list[dict]:
-    """pruneOutboundHistory + fillStoppedAssistantReplay (chat-adapter.ts). Dropped abandoned turns
-    keep their warnings; refused exchanges are dropped silently, as the UI does by design."""
-
+    """pruneOutboundHistory + fillStoppedAssistantReplay (chat-adapter.ts)."""
     meta = [_as_dict(m.get("metadata")) for m in chain]
     assistant = [m.get("role") not in ("user", "system") for m in chain]
     refused = [a and d.get("anthropicRefusal") is True for d, a in zip(meta, assistant)]
@@ -485,17 +462,15 @@ def _prune(chain: list[dict], warnings: list[TraceWarning]) -> list[dict]:
     for index, message in enumerate(chain):
         if dropped[index]:
             if not refused[index]:
-                # An abandoned turn replays nothing, so this adds only the warnings it would get.
                 _convert([message], warnings)
             if (refused[index] or index < last) and kept and kept[-1].get("role") == "user":
                 if not refused[index]:
                     _convert([kept[-1]], warnings)
                 kept.pop()
             continue
-        # The UI never replays the reasoning of a stopped turn with no text and no calls.
         if assistant[index] and stopped[index] and not _replayed(message, reasoning = False):
             label = _STOP_LABELS[reasons[index]]
-            _convert([message], warnings)  # the label replaces parts that would warn if kept
+            _convert([message], warnings)
             message = {**message, "content": [{"type": "text", "text": label}], "attachments": []}
         kept.append(message)
     return kept
@@ -525,7 +500,6 @@ def _js_number(value: float) -> str:
 
 
 def _js_string(text: str) -> str:
-    # JSON.stringify escapes a lone surrogate; json.loads already joins the valid pairs.
     quoted = json.dumps(text, ensure_ascii = False)
     return re.sub(r"[\ud800-\udfff]", lambda c: f"\\u{ord(c.group()):04x}", quoted)
 
@@ -536,14 +510,14 @@ def _array_index(key: str) -> bool:
 
 def _js_json(value: object) -> str:
     if isinstance(value, dict):
-        # Object keys that are array indexes come first, in ascending order.
+        # Array-index keys come first, ascending, as in JS objects.
         indexes = sorted((k for k in value if _array_index(k)), key = int)
         keys = indexes + [k for k in value if not _array_index(k)]
         return "{" + ",".join(f"{_js_string(k)}:{_js_json(value[k])}" for k in keys) + "}"
     if isinstance(value, list):
         return "[" + ",".join(_js_json(v) for v in value) + "]"
     if isinstance(value, int) and not isinstance(value, bool):
-        # The browser parses stored JSON numbers as doubles before serializing the result.
+        # The browser parsed stored numbers as doubles.
         try:
             value = float(value)
         except OverflowError:
@@ -554,7 +528,7 @@ def _js_json(value: object) -> str:
 
 
 def _finite_float(text: str) -> float:
-    # JS parses 1e400 as Infinity, which a dict cannot carry as valid JSON; use args instead.
+    # 1e400 is Infinity in JS, which JSON cannot carry; the caller falls back to args.
     value = float(text)
     if not math.isfinite(value):
         raise ValueError(f"{text} is not a finite number")
@@ -566,10 +540,8 @@ def _reject_constant(text: str) -> None:
 
 
 def _fill_variables(prompt: str, raw: object) -> tuple[str, bool]:
-    """Fill custom systemVariables as resolveSystemPromptVariables does, and say if any placeholder
-    stays as written: unknown, unprintable, or $date, $time or $now (the send-time clock)."""
+    """Fill systemVariables as the UI does; $date, $time, $now and unknown keys stay as written."""
     try:
-        # parseSystemVariablesMap uses JSON.parse, so every number is a double; NaN fills nothing.
         values = (
             json.loads(raw, parse_int = float, parse_constant = _reject_constant)
             if isinstance(raw, str) and raw.strip(_JS_SPACE)
@@ -601,9 +573,9 @@ def _fill_variables(prompt: str, raw: object) -> tuple[str, bool]:
         try:
             return _js_json(current)
         except RecursionError:
-            return keep(match)  # too deep for _js_json; JSON.stringify would print it
+            return keep(match)
 
-    return _PROMPT_VARIABLE.sub(fill, prompt), bool(kept)  # one pass: a value is not filled again
+    return _PROMPT_VARIABLE.sub(fill, prompt), bool(kept)
 
 
 def _system_message(
@@ -612,7 +584,7 @@ def _system_message(
     global_prompt: Optional[dict],
     warnings: list[TraceWarning],
 ) -> Optional[TraceMessage]:
-    """The system turn as composeChatInstructions (agents-md.ts) builds it from stored fields."""
+    """composeChatInstructions (agents-md.ts) from stored fields."""
     settings = _as_dict(thread.get("settings"))
     prompt = settings.get("systemPrompt")
     if not isinstance(prompt, str):
@@ -651,15 +623,13 @@ def session_to_trace(
     head_id: Optional[str] = None,
     global_prompt: Optional[dict] = None,
 ) -> ChatTrace:
-    """One branch of a saved thread as a coding trace. Unlike the UI, an unsaved head_id raises
-    ChatTraceError. Project instructions and global_prompt are current, not as each send used them."""
+    """A saved thread branch as a coding trace; project and global prompts are current, not as sent."""
     if not messages:
         raise ChatTraceError(f"Thread {thread.get('id')!r} has no messages")
     warnings: list[TraceWarning] = []
     chain = _branch(messages, head_id, warnings)
     row_warnings: list[TraceWarning] = []
     trace_messages = _convert(_prune(chain, row_warnings), row_warnings)
-    # _prune warns before _convert runs; a stable sort restores row order.
     order = {m["id"]: i for i, m in enumerate(chain)}
     warnings += sorted(row_warnings, key = lambda w: order[w.message_id])
     if not any(m.role in ("assistant", "tool") or m.text for m in trace_messages):

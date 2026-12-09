@@ -161,7 +161,7 @@ def test_rows_from_a_service_need_no_database():
         _call("k", result = {"text": "ok"}, args = raw, argsText = "{x"),
         _call("k", result = {"text": "again"}, args = raw, argsText = "{y"),
         _call("b", args = {"n": 2**53}, argsText = '{"n":9007199254740993}'),
-        _call("i", args = {"a": 1}, argsText = '{"a":1e400}'),  # Infinity: fall back to args
+        _call("i", args = {"a": 1}, argsText = '{"a":1e400}'),
     ]
     messages = [
         _row("u1", "user", _text("Run it") + [{"type": "image", "image": "x"}], None, 1),
@@ -175,7 +175,6 @@ def test_rows_from_a_service_need_no_database():
     assert [(c.id, c.arguments) for c in assistant.tool_calls[:2]] == [("k", {}), ("k#2", raw)]
     assert assistant.tool_calls[2].arguments == {"n": 2**53 + 1}
     assert assistant.tool_calls[3].arguments == {"a": 1}
-    # Byte-exact JSON.stringify, as the UI replays a non-sandbox tool result.
     assert (tool.tool_call_id, tool.text) == ("k", '{"text":"ok"}')
     assert (trace.messages[-1].role, trace.messages[-1].text) == ("assistant", "stray")
     assert _codes(trace) == ["unsupported_part", "duplicate_tool_call_id"]
@@ -259,7 +258,6 @@ def test_adjacent_rows_alternate_calls_and_results():
         ("tool", "B"),
         ("assistant", "done\nmore"),
     ]
-    # A trailing source part must not open a piece that the next row merges into.
     assert (trace.messages[3].id, trace.messages[-1].reasoning) == ("a2", "r1\n\nr2")
     assert "unsupported_part" not in _codes(trace)
 
@@ -406,8 +404,7 @@ _BOTH = [("a", "r1"), ("a#2", "r2")]
     ],
 )
 def test_stopped_turn_decides_reasoning_per_ui_group(parts, stopped, completed):
-    # A native call ends its UI group and keeps that group's reasoning. A stopped turn drops the
-    # reasoning of a later group with no text or call. A completed turn keeps all reasoning.
+    # Native calls end UI groups; stopped turns drop later reasoning with no text or call.
     replayed = _turn(_STOPPED, parts).messages[1:-2]
     assert [(m.id, m.reasoning) for m in replayed] == stopped
     messages = _turn({}, [p for p in parts if p is not _IMAGE]).messages[1:-2]
@@ -431,7 +428,6 @@ def test_stopped_group_with_only_empty_text_drops_its_reasoning():
 
 @pytest.mark.parametrize("custom", [{}, _STOPPED])
 def test_assistant_text_that_python_strips_is_kept(custom):
-    # The local path sends it. JS trim() keeps "\x1c", so a stopped turn gets no stop label.
     assert _shape(_turn(custom, _text("\x1c"))) == [
         ("user", "go"),
         ("assistant", "\x1c"),
@@ -457,7 +453,6 @@ def test_a_native_gemini_call_ends_its_ui_group(after, shape):
 
 
 def test_untrimmed_text_group_after_a_tool_round_is_sent():
-    # JS trim() empties "\ufeff" but Python's strip() keeps it, so the backend sends it.
     rows = [
         _row("u", "user", _text("hi"), None, 1),
         _row("a", "assistant", [*_text("go"), _call("c1"), *_text("\ufeff")], "u", 2),
@@ -523,8 +518,8 @@ def test_user_turns_with_no_typed_text():
     image = [{"content": [{"type": "image", "image": "x"}]}]
     two = [{"content": _text("a")}, {"content": _text("b")}]
     cases = [
-        (None, code, "\ndef f(): pass"),  # loaded "" joined by a "\n"
-        ("hi", code, "\ndef f(): pass"),  # toThreadMessage drops a string too
+        (None, code, "\ndef f(): pass"),
+        ("hi", code, "\ndef f(): pass"),
         (_text(""), code, "\ndef f(): pass"),
         ([], code, "def f(): pass"),
         ([], two, "a\nb"),
@@ -580,7 +575,6 @@ def test_legacy_threads_drop_blank_assistant_parts(parent):
         _row("a2", "assistant", joined, "u2" if parent else None, 4),
     ]
     trace = session_to_trace({"id": "t"}, rows)
-    # fromArray (no parentId anywhere) drops the blank parts, so a1 is abandoned with u1.
     expected = [("user", "again"), ("assistant", "A\nB")]
     if parent:
         expected = [("user", "hi"), ("assistant", ""), ("user", "again"), ("assistant", "A\n  \nB")]
@@ -629,7 +623,6 @@ _JS_OBJECTS_SENT = '{"1":3,"2":2,"b":1,"01":4,"4294967295":5} {"\\udc00":"\\ud80
             "u x 3 {{ $date }}",
             ["system_prompt_variables"],
         ),
-        # JSON.parse and JSON.stringify print [1.0] as [1]; a NaN map fails JSON.parse.
         ({"systemPrompt": "{{x}}", "systemVariables": '{"x":[1.0]}'}, None, "[1]", []),
         (
             {"systemPrompt": "{{n}}", "systemVariables": '{"n":NaN}'},
@@ -637,7 +630,6 @@ _JS_OBJECTS_SENT = '{"1":3,"2":2,"b":1,"01":4,"4294967295":5} {"\\udc00":"\\ud80
             "{{n}}",
             ["system_prompt_variables"],
         ),
-        # JS \s matches \ufeff and not \x1c, the opposite of Python's; one pass fills nothing twice.
         (
             {"systemPrompt": "{{\ufeffx}} {{\x1cx}}", "systemVariables": '{"x":"{{y}}"}'},
             None,

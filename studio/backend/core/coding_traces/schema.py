@@ -29,7 +29,6 @@ class TraceMessage:
     text: str = ""
     reasoning: str = ""
     tool_calls: list[ToolCall] = field(default_factory = list)
-    # Set only on role="tool": the ToolCall.id this message answers.
     tool_call_id: Optional[str] = None
     # Epoch milliseconds, as Studio stores them.
     created_at: Optional[int] = None
