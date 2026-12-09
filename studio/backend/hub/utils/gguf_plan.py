@@ -99,6 +99,36 @@ def engram_table_files(siblings: Sequence) -> tuple[ExpectedFile, ...]:
     )
 
 
+_SPLIT_INDEX_RE = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+
+
+def _one_shard_unpublished(main: Sequence[ExpectedFile]) -> bool:
+    """Whether ``main`` is a split set the repo publishes with exactly one shard missing."""
+    splits = [_SPLIT_INDEX_RE.search(f.path) for f in main]
+    if not splits or None in splits:
+        return False
+    totals = {int(m.group(2)) for m in splits}
+    indices = {int(m.group(1)) for m in splits}
+    total = totals.pop() if len(totals) == 1 else 0
+    return total >= 2 and 1 in indices and len(indices) == total - 1
+
+
+def _with_own_table(plan: GgufVariantPlan, table: ExpectedFile) -> GgufVariantPlan:
+    """Counts a standalone table among the quant's weights, as its table shard would be."""
+    size = max(0, int(table.size or 0))
+    hashes = frozenset({table.sha256} if table.sha256 else ())
+    return replace(
+        plan,
+        main_filenames = plan.main_filenames | {table.path},
+        target_filenames = (*plan.target_filenames, table.path),
+        main_hashes = plan.main_hashes | hashes,
+        required_hashes = plan.required_hashes | hashes,
+        expected_files = (*plan.expected_files, table),
+        main_size_bytes = plan.main_size_bytes + size,
+        download_size_bytes = plan.download_size_bytes + size,
+    )
+
+
 def _with_engram_tables(plan: GgufVariantPlan, tables: tuple[ExpectedFile, ...]) -> GgufVariantPlan:
     if not tables:
         return plan
@@ -108,11 +138,17 @@ def _with_engram_tables(plan: GgufVariantPlan, tables: tuple[ExpectedFile, ...])
     main = [f for f in plan.expected_files if f.path in plan.main_filenames]
     bundled = bundled_table(((f.path, f.size) for f in main), known)
     shard = next((f for f in main if bundled and f.path == bundled[0]), None)
+    precision = bundled[1].precision if shard is not None else None
+    if shard is None and known and _one_shard_unpublished(main):
+        # The repo leaves out the quant's table shard (ISTA-DASLab's ngram/ layout): the most
+        # precise standalone table stands in for it, read with --ple.
+        shard = next(t for t in tables if t.path == known[0].filename)
+        plan, precision = _with_own_table(plan, shard), known[0].precision
     return replace(
         plan,
         engram_tables = tables,
         engram_shard = shard,
-        engram_precision = bundled[1].precision if shard is not None else None,
+        engram_precision = precision,
     )
 
 
