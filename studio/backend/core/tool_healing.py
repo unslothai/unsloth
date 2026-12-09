@@ -839,7 +839,9 @@ def _trim_param_value(val: str) -> str:
     """Trims only the one wrapping newline; strip() would destroy code and diff indentation."""
     if val.startswith("\n"):
         val = val[1:]
-    if val.endswith("\n"):
+    if val.endswith("\r\n"):
+        val = val[:-2]
+    elif val.endswith("\n"):
         val = val[:-1]
     return val
 

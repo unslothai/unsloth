@@ -58,6 +58,18 @@ def test_healer_matches_strict(allow_incomplete):
     assert _args(text, allow_incomplete, tool_healing.parse_tool_calls_from_text) == params
 
 
+@pytest.mark.parametrize("allow_incomplete", [True, False])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<function=write_file>\r\n<parameter=content>\r\nx\r\n</parameter>\r\n</function>",
+        '<function name="write_file">\r\n<parameter name="content">\r\nx\r\n</parameter>\r\n</function>',
+    ],
+)
+def test_crlf_wrapping_newline_trimmed(text, allow_incomplete):
+    assert _args(text, allow_incomplete) == {"content": "x"}
+
+
 def test_inline_padding_before_close_still_trimmed():
     text = "<function=web_search>\n<parameter=query>mars </parameter>\n</function>"
     assert _args(text, True) == {"query": "mars"}
