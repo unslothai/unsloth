@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { getAuthSessionEpoch } from "@/features/auth";
+import { useBrowserStore } from "@/features/browser";
+import { useEffect, useState } from "react";
+import {
+  SubagentsApiError,
+  getSubagent,
+  listSubagents,
+} from "../api/subagents-api";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { useResearchRunStore } from "../stores/research-run-store";
+import { useSubagentsStore } from "../stores/subagents-store";
+import type { SubagentRecord } from "../types/subagents";
+import {
+  SUBAGENT_DETAIL_POLL_MS,
+  SUBAGENT_LIST_POLL_UNAVAILABLE_MS,
+  anySubagentRunning,
+  shouldAutoOpenSubagentPanel,
+  subagentForDescription,
+  subagentListPollInterval,
+} from "../utils/subagents";
+
+export function useSubagentsPolling(
+  threadId: string | null | undefined,
+  enabled = true,
+): void {
+  const generating = useChatRuntimeStore((state) =>
+    threadId ? Boolean(state.runningByThreadId[threadId]) : false,
+  );
+  const anyRunning = useSubagentsStore((state) =>
+    threadId ? anySubagentRunning(state.byThread[threadId]) : false,
+  );
+  const intervalMs = subagentListPollInterval({
+    anyRunning,
+    threadGenerating: generating,
+  });
+
+  useEffect(() => {
+    if (!threadId || !enabled) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
+
+    const tick = async () => {
+      let delay = intervalMs;
+      try {
+        const epoch = getAuthSessionEpoch();
+        const records = await listSubagents(threadId, controller.signal);
+        if (cancelled || epoch !== getAuthSessionEpoch()) return;
+        const store = useSubagentsStore.getState();
+        const prevCount = store.byThread[threadId]?.length;
+        store.setList(threadId, records);
+        if (
+          shouldAutoOpenSubagentPanel({
+            prevCount,
+            next: records,
+            alreadyAutoOpened: Boolean(store.autoOpenedThreadIds[threadId]),
+          })
+        ) {
+          store.markAutoOpened(threadId);
+          if (
+            !useBrowserStore.getState().open &&
+            !useResearchRunStore.getState().openRunId &&
+            !useChatRuntimeStore.getState().settingsPanelOpen
+          ) {
+            store.openPanel(threadId);
+          }
+        }
+      } catch (error) {
+        if (cancelled) return;
+        if (error instanceof SubagentsApiError && error.status === 404) {
+          delay = SUBAGENT_LIST_POLL_UNAVAILABLE_MS;
+        }
+      }
+      if (!cancelled) timer = setTimeout(() => void tick(), delay);
+    };
+    void tick();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [threadId, enabled, intervalMs]);
+
+  useEffect(() => {
+    const state = useSubagentsStore.getState();
+    if (state.openThreadId !== null && state.openThreadId !== threadId) {
+      state.closePanel();
+    }
+  }, [threadId]);
+}
+
+export function useSubagentDetailPolling(
+  subagentId: string | null,
+  running: boolean,
+): SubagentRecord | undefined {
+  const record = useSubagentsStore((state) =>
+    subagentId ? state.detailById[subagentId] : undefined,
+  );
+
+  useEffect(() => {
+    if (!subagentId) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const controller = new AbortController();
+
+    const tick = async () => {
+      try {
+        const epoch = getAuthSessionEpoch();
+        const next = await getSubagent(subagentId, controller.signal);
+        if (cancelled || epoch !== getAuthSessionEpoch()) return;
+        useSubagentsStore.getState().setDetail(next);
+      } catch {
+        // 404 or a dropped connection: keep what is on screen.
+      }
+      if (!cancelled && running) {
+        timer = setTimeout(() => void tick(), SUBAGENT_DETAIL_POLL_MS);
+      }
+    };
+    void tick();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (timer !== undefined) clearTimeout(timer);
+    };
+  }, [subagentId, running]);
+
+  return record;
+}
+
+export function useSubagentClock(active: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return;
+    const tick = () => setNow(Date.now());
+    const first = setTimeout(tick, 0);
+    const timer = setInterval(tick, 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  }, [active]);
+  return now;
+}
+
+export function openSubagentPanel(
+  threadId: string,
+  subagentId?: string | null,
+): void {
+  useChatRuntimeStore.getState().setSettingsPanelOpen(false);
+  useResearchRunStore.getState().closePanel();
+  useSubagentsStore.getState().openPanel(threadId, subagentId);
+}
+
+export function openSubagentPanelForDescription(
+  threadId: string | null | undefined,
+  description: string,
+): void {
+  const id = threadId ?? useChatRuntimeStore.getState().activeThreadId;
+  if (!id) return;
+  const subagent = subagentForDescription(
+    useSubagentsStore.getState().byThread[id],
+    description,
+  );
+  openSubagentPanel(id, subagent?.id ?? null);
+}

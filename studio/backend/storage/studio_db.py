@@ -2402,6 +2402,19 @@ def _raise_if_chat_thread_deleted(conn: sqlite3.Connection, thread_id: str) -> N
         raise ChatThreadDeletedError(thread_id)
 
 
+def is_chat_thread_deleted(thread_id: str) -> bool:
+    conn = get_connection()
+    try:
+        return (
+            conn.execute(
+                "SELECT 1 FROM chat_thread_tombstones WHERE id = ?", (thread_id,)
+            ).fetchone()
+            is not None
+        )
+    finally:
+        conn.close()
+
+
 def _chat_thread_upsert_values(thread: dict) -> dict:
     """The INSERT values of upsert_chat_thread, keyed by column, in its column order."""
     return {
@@ -3326,6 +3339,24 @@ def _active_chat_generation_run_ids(
     return [row["id"] for row in sorted(rows, key = lambda row: (row["created_at"], row["id"]))]
 
 
+def _delete_subagent_records(conn: sqlite3.Connection, thread_ids: Optional[set[str]]) -> None:
+    """Subagent rows (storage/subagents_db.py) of deleted chats; None clears them all."""
+    if (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subagents'"
+        ).fetchone()
+        is None
+    ):
+        return
+    if thread_ids is None:
+        conn.execute("DELETE FROM subagents")
+        return
+    conn.executemany(
+        "DELETE FROM subagents WHERE parent_thread_id = ? OR child_thread_id = ?",
+        [(id, id) for id in thread_ids],
+    )
+
+
 def delete_chat_threads_in(conn: sqlite3.Connection, ids: list[str]) -> tuple[list[str], list[str]]:
     """Delete chats in the caller's write transaction; returns the still-active research and chat run ids."""
     _ensure_chat_attachment_inventory_current(conn)
@@ -3340,6 +3371,7 @@ def delete_chat_threads_in(conn: sqlite3.Connection, ids: list[str]) -> tuple[li
         [(id,) for id in ids],
     )
     conn.executemany("DELETE FROM chat_threads WHERE id = ?", [(id,) for id in ids])
+    _delete_subagent_records(conn, thread_ids)
     _mark_chat_attachment_inventory_clean(conn)
     return active_research_run_ids, active_chat_run_ids
 
@@ -3499,6 +3531,7 @@ def clear_chat_history_with_replay_status(
         _tombstone_chat_threads(conn, sorted(set(additional_thread_ids) | set(removed)))
         conn.execute("DELETE FROM chat_attachment_tombstones")
         conn.execute("DELETE FROM chat_threads")
+        _delete_subagent_records(conn, None)
         _load_chat_pins_in_conn(conn, repair = True, remember_removed = True)
         _mark_chat_attachment_inventory_clean(conn)
         if operation_id is not None:
@@ -3904,6 +3937,7 @@ def delete_chat_project(id: str, delete_files: bool = False) -> Optional[dict]:
         # Tombstone this membership so a late writer cannot recreate a member.
         _tombstone_chat_threads(conn, thread_ids)
         conn.execute("DELETE FROM chat_threads WHERE project_id = ?", (id,))
+        _delete_subagent_records(conn, set(thread_ids))
         conn.execute("DELETE FROM chat_projects WHERE id = ?", (id,))
         _load_chat_pins_in_conn(conn, repair = True, remember_removed = True)
         _mark_chat_attachment_inventory_clean(conn)
