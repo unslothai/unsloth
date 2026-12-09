@@ -796,7 +796,6 @@ class ManagedEngine:
         self.model = None
         self.context = 0
         self.phase = "starting"
-        # (bytes done, bytes total) of a download the engine runs itself, while phase is "downloading".
         self.download_bytes = None
         self._cancel = threading.Event()
         self._lock = threading.RLock()

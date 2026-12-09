@@ -527,13 +527,11 @@ def test_strata_failed_launch_reaps_the_detached_server(tmp_path):
 
 def test_strata_reads_its_own_download_figures():
     strata = engine_specs.SERVER_ENGINES["strata"]
-    # The lines `strata launch --no-tui` prints for the model, drafter and picture reader downloads.
     line = "    Downloading the model files: 12.3 of 58.5 GB"
     assert strata.download(line) == (12_300_000_000, 58_500_000_000)
     assert strata.progress(line) == "downloading"
     assert strata.download("    Downloading 58.5 of 58.5 GB") == (58_500_000_000, 58_500_000_000)
     assert strata.download("    Downloading the draft layer 0.25 of 4.80 GB")[1] == 4_800_000_000
-    # The engine download has no figures and is not the weights loading.
     assert strata.download("    Downloading the engine… 40%") is None
     assert strata.progress("    Downloading the engine… 40%") is None
     assert (
@@ -542,7 +540,6 @@ def test_strata_reads_its_own_download_figures():
     )
     assert strata.progress("    Loading the model… 15 s") == "loading_weights"
     assert strata.download("model size = 20.10 GiB of 24.0 GiB") is None
-    # The SHA-256 check of files already on disk prints figures too, and downloads nothing.
     checking = (
         "    Checking that the model files are complete (a few minutes for a big model; "
         "nothing is downloaded): 3.1 of 29.6 GB"
@@ -571,7 +568,6 @@ def test_a_managed_engine_reports_the_download_the_engine_runs_itself():
                 "    Checking the files downloaded so far (11.7 of 58.5 GB); the download goes on after it\n",
                 "    Qwen4 35B A3B is ready.\n",
                 "    Loading the model… 15 s\n",
-                # The engine's own log after the load is not a download.
                 "VRAM in use: 20.1 of 24.0 GB\n",
             ]
         ),

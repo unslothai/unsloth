@@ -15,8 +15,7 @@ from pathlib import Path
 from .engine_specs import Command, Launch, ServerEngine, register
 
 _LISTENER_FILE = "listener.json"
-# `strata launch --no-tui` prints its own downloads as "Downloading the model files: 12.3 of 66.4 GB".
-# Its SHA-256 checks print the same figures after "Checking ...": those are not downloads.
+# "Downloading the model files: 12.3 of 66.4 GB"; SHA-256 checks print figures after "Checking".
 _DOWNLOADED_GB = re.compile(r"^\s*Downloading\b.*?\b(\d+(?:\.\d+)?) of (\d+(?:\.\d+)?) GB\b")
 
 _RELEASES = "https://github.com/Niko1221/Strata/releases/download"
