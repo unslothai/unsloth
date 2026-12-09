@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""DFlash sidecar shipped under MTP/ (unsloth/Qwen4-35B-A3B-GGUF: MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf beside MTP/mtp-*.gguf)."""
+"""DFlash sidecar shipped under MTP/ (unsloth/Qwen4-35B-A3B-GGUF: MTP/dflash-Qwen4-35B-A3B-{Q8_0,Q4_K_M}.gguf beside MTP/mtp-*.gguf and MTP/DFLASH_LICENSE, MTP/DFLASH_NOTICE)."""
 
 from __future__ import annotations
 
@@ -32,6 +32,9 @@ LISTING = [
     "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf",
     MTP_Q4,
     MTP_Q8,
+    # Shipped beside the sidecars; not GGUF, never picked.
+    "MTP/DFLASH_LICENSE",
+    "MTP/DFLASH_NOTICE",
 ]
 
 
