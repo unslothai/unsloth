@@ -212,7 +212,7 @@ def test_a_reference_extract_timeout_falls_back_without_a_timeout_reason(monkeyp
         return TimesOut() if pattern == "#### (.*)" else real_compile(pattern, *args, **kwargs)
 
     monkeypatch.setattr(rewards._rx, "compile", compile_)
-    [result] = rewards.preview_scores([reward], "72", reference = "72", explain = True)
+    [result], _ = rewards.preview_scores([reward], "72", reference = "72", explain = True)
     assert result["score"] == 1
     assert result["explanation"]["reason"] == "matched"
     assert result["explanation"]["reference_fallback"] is True
