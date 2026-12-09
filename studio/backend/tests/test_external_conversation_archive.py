@@ -380,6 +380,37 @@ def test_tools_off_offers_nothing_when_tool_calls_are_switched_off(monkeypatch):
     assert names == []
 
 
+@pytest.mark.parametrize("marked", [True, False])
+def test_tools_off_recall_after_earlier_studio_tool_calls(monkeypatch, marked):
+    # A chat that searched the web earlier replays that call; the chat tab marks it as Studio's own.
+    monkeypatch.setattr(ri, "_thread_has_conversation_archive", lambda thread_id: True)
+
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+    call = {"id": "c0", "type": "function"}
+    call["function"] = {"name": "web_search", "arguments": json.dumps({"query": "news"})}
+    _, sent = _proxy(
+        "llama_cpp",
+        [
+            {"role": "user", "content": "Search the news."},
+            {"role": "assistant", "content": "", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "c0", "name": "web_search", "content": "hits"},
+            {"role": "assistant", "content": "Here is the news."},
+            {"role": "user", "content": "What was my first message in this chat?"},
+        ],
+        thread_id = THREAD,
+        enable_tools = False,
+        **({"studio_tool_history": True} if marked else {}),
+    )
+    names = [tool["function"]["name"] for tool in sent.get("tools") or []]
+
+    # Unmarked history is a client's tool contract, so nothing is added to it.
+    assert names == (["search_conversation"] if marked else [])
+    assert "studio_tool_history" not in sent
+
+
 @pytest.mark.parametrize("provider", ["openai", "anthropic"])
 def test_a_hosted_only_search_keeps_the_providers_search_beside_recall(monkeypatch, provider):
     monkeypatch.setattr(ri, "_thread_has_conversation_archive", lambda thread_id: bool(thread_id))
