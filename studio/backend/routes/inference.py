@@ -13096,10 +13096,14 @@ async def _maybe_auto_switch_model(
                 getattr(orchestrator, "_openai_advertised_id", None),
                 entry.get("gguf_hf_repo"),
             ]
-            if not _matches_any(target_id, loaded_keys) and not _matches_any(
-                override_id, loaded_keys
-            ):
-                return False
+            if not _matches_any(target_id, loaded_keys):
+                # A shared alias cannot vouch for a different path.
+                if _looks_like_local_path(target_id) and _looks_like_local_path(
+                    orchestrator.active_model_name
+                ):
+                    return False
+                if not _matches_any(override_id, loaded_keys):
+                    return False
             if bare or not variant:
                 return True
             return (entry.get("gguf_variant") or "").lower() == variant.lower()

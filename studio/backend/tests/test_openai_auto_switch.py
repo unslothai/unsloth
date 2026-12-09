@@ -13654,6 +13654,17 @@ def test_a_switch_a_server_engine_served_records_the_alias_on_the_orchestrator(m
     assert len(rec.calls) == 1
 
 
+def test_a_server_engine_gguf_does_not_answer_for_another_root_sharing_its_alias(monkeypatch):
+    orchestrator = _StrataOrchestrator(active = "/root1/model")
+    orchestrator._openai_advertised_id = "model"
+    backend, rec = _wired(monkeypatch, _FakeBackend(None), ("/root2/model", "UD-Q4_K_XL", "model"))
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: orchestrator)
+    monkeypatch.setattr(inference_route, "_peek_inference_backend", lambda: orchestrator)
+    monkeypatch.setattr(resolver, "local_target_is_gguf", lambda *_a, **_kw: True)
+    _run_hook("/root2/model")
+    assert [c.model_path for c in rec.calls] == ["/root2/model"]
+
+
 def test_the_legacy_bare_delete_clears_a_managed_engine_choice(override_store):
     settings.set_model_override("org/Model", engine = "vllm", engine_precision = "int4")
 
