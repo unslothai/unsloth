@@ -375,7 +375,7 @@ _FLUX3_KLEIN_BASE_RDNA_EXPLICIT_W8A8 = (
 )
 # Krea-2 / Z-Image explicit int8 on gfx1151 (1024^2, 8 steps, compiled, ROCm 7.14, base vs head ABBA on AMD CI): weight-only
 # int8 widened every weight per call and ran slower than bf16; W8A8 ConvRot g256 runs the int8 GEMM. LPIPS vs the same
-# process's bf16 Auto render: Krea-2 0.155-0.175 weight-only, 0.123-0.166 W8A8; Z-Image 0.065-0.124 vs 0.089-0.134.
+# process's bf16 Auto render is no worse than weight-only (figures in the PR that added these rows).
 _KREA2_RDNA_EXPLICIT_W8A8 = (
     "compiled int8 W8A8 measured 52.1 -> 32.9 s/image (Windows) and 51.1 -> 34.9 (Linux) against compiled "
     "weight-only int8 on gfx1151 (1024^2, 8 steps), LPIPS vs bf16 no worse"

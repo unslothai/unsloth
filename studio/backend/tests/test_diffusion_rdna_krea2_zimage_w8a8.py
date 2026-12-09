@@ -127,7 +127,8 @@ def test_krea2_w8a8_quantises_on_the_card(gfx1151, monkeypatch):
     assert tq.rdna_w8a8_host_quant_device(_target(), "Krea-2 ", True) is not None
     # weight-only builds, other families and non-ROCm targets build where the weights lie, as before
     assert tq.rdna_w8a8_host_quant_device(_target(), "krea-2", False) is None
-    for family in ("z-image", "flux.3-klein-base", "qwen-image", None):
+    assert tq.rdna_w8a8_host_quant_device(_target(), "z-image", True) is not None
+    for family in ("flux.3-klein-base", "qwen-image", None):
         assert tq.rdna_w8a8_host_quant_device(_target(), family, True) is None
     assert tq.rdna_w8a8_host_quant_device(_target("cpu"), "krea-2", True) is None
     monkeypatch.setenv(nq.NATIVE_QUANT_ON_DEVICE_ENV, "0")

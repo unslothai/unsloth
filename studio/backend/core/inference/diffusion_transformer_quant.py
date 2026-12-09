@@ -1763,9 +1763,10 @@ _FAMILY_RDNA_EXPLICIT_W8A8: dict[str, str] = _profile_table("rdna_explicit_w8a8"
 RDNA_EXPLICIT_W8A8_ARCHS = frozenset({"gfx1151"})
 # Explicit W8A8 rows measured on the compiled tier only; the eager tier (no compile) keeps them weight-only.
 RDNA_EXPLICIT_W8A8_COMPILED_ONLY = frozenset({"krea-2", "z-image"})
-# W8A8 built from host-resident dense shards (no hosted ConvRot file): the fp32 rotation ran 137 s on the host for
-# Krea-2's 258 Linears (gfx1151 Windows); built on the card one Linear at a time it takes 18-25 s.
-RDNA_W8A8_QUANT_ON_CARD = frozenset({"krea-2"})
+# W8A8 built from host-resident dense shards (Krea-2 always, Z-Image without its hosted ConvRot file): the fp32
+# rotation ran 137 s on the host for Krea-2's 258 Linears (gfx1151 Windows); built on the card one Linear at a time it
+# takes 18-25 s.
+RDNA_W8A8_QUANT_ON_CARD = frozenset({"krea-2", "z-image"})
 
 
 def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: Any) -> Any:
