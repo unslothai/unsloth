@@ -229,22 +229,25 @@ class _HostState(_State):
         oom_on = None,
     ):
         super().__init__()
-        self.master, self.codes, self.oom_on, self.offloads = master, codes, oom_on, 0
+        self.master, self.codes, self.oom_on = master, codes, oom_on
         self.device = torch.device("cuda", 0)
 
     def resident_bytes(self, module):
         host = self.master if self.offloaded else 0
         return {"fp8": self.codes, "int8": self.codes, "master_device": 0, "master_host": host}
 
+    _weight_key = staticmethod(lambda weight: weight.data_ptr())
+
     def restore(self, module):
         if self.oom_on is not None and self.oom_on == self.restored:
             raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+        if self.offloaded:
+            module.weight.data = module.weight.data.clone()  # the copy to the GPU
         return super().restore(module)
 
     def offload(self, module):
-        self.offloads += 1
-        self.offloaded = True
-        return True
+        # Host RAM is exhausted too: the roll back must reattach the original host tensors instead.
+        raise RuntimeError("pinned host allocation failed")
 
 
 def _host_model(hidden = 2048, oom_at = None):
@@ -360,11 +363,14 @@ def test_reserve_uses_the_micro_batch_shape(monkeypatch):
 def test_oom_mid_restore_rolls_back_to_a_whole_int8_base(monkeypatch, capsys):
     # The second layer's master does not fit: the first goes back to host RAM, both stay int8.
     model, states = _host_model(oom_at = 1)
+    hosts = [lora.base_layer.weight.data_ptr() for lora in model]
     _gpu(monkeypatch, 40 * GIB)
     assert f8t.settle_int8_lora_auto(model, _ids(1, 128)) == "int8"
     assert "out of memory" in capsys.readouterr().out
-    assert states[0].restored == 1 and states[0].offloads == 1
+    assert states[0].restored == 1
     assert all(s.offloaded for s in states)
+    assert [lora.base_layer.weight.data_ptr() for lora in model] == hosts
+    assert [s._key for s in states[:1]] == hosts[:1]
     for lora, state in zip(model, states):
         assert lora.base_layer.__dict__["_unsloth_fp8_lora"] is state
         assert "forward" in lora.base_layer.__dict__
@@ -380,10 +386,12 @@ def test_oom_while_detaching_is_raised_after_the_roll_back(monkeypatch):
     def _oom(model):
         raise torch.cuda.OutOfMemoryError("CUDA out of memory")
 
+    hosts = [lora.base_layer.weight.data_ptr() for lora in model]
     monkeypatch.setattr(f8t, "restore_fp8_lora_for_inference", _oom)
     with pytest.raises(torch.cuda.OutOfMemoryError):
         f8t.settle_int8_lora_auto(model, _ids(1, 128))
-    assert all(s.offloaded and s.offloads == 1 for s in states)
+    assert all(s.offloaded and s.restored == 1 for s in states)
+    assert [lora.base_layer.weight.data_ptr() for lora in model] == hosts
     assert all("_unsloth_fp8_lora" in lora.base_layer.__dict__ for lora in model)
 
 

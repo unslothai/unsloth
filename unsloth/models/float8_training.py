@@ -1020,8 +1020,11 @@ def _int8_masters_to_device(bases):
     try:
         for module in bases:
             state = module.__dict__.get("_unsloth_fp8_lora")
-            if state is not None and getattr(state, "offloaded", False) and state.restore(module):
-                moved.append((module, state))
+            if state is None or not getattr(state, "offloaded", False):
+                continue
+            host = module.weight.data
+            if state.restore(module):
+                moved.append((module, state, host))
     except BaseException:
         _int8_masters_back_to_host(moved)
         raise
@@ -1029,8 +1032,12 @@ def _int8_masters_to_device(bases):
 
 
 def _int8_masters_back_to_host(moved):
-    for module, state in reversed(moved):
-        state.offload(module)
+    # Reattaches each master's original host tensor: no allocation, so the roll back itself cannot fail.
+    with torch.no_grad():
+        for module, state, host in reversed(moved):
+            module.weight.data = host
+            state.offloaded = True
+            state._key = state._weight_key(module.weight)
     moved.clear()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
