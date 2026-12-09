@@ -1263,6 +1263,19 @@ def _patch_from_pretrained_rope_fix():
     if getattr(original, "_unsloth_rope_fix", False):
         return
 
+    train = PreTrainedModel.train
+
+    # train() / eval() re-kernelize a default-kernelized model for the new mode, e.g. when a trainer starts.
+    @functools.wraps(train)
+    def train_or_skip(self, *args, **kwargs):
+        if not self.__dict__.get("_unsloth_default_hub_kernels", False):
+            return train(self, *args, **kwargs)
+        token = _DEFAULT_HUB_KERNELS.set(True)
+        try:
+            return train(self, *args, **kwargs)
+        finally:
+            _DEFAULT_HUB_KERNELS.reset(token)
+
     @functools.wraps(original)
     def wrapped(cls, *args, **kwargs):
         output = original(cls, *args, **kwargs)
@@ -1322,28 +1335,34 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     the model to its torch forwards instead of failing the load: the weights are already in, so nothing is reloaded.
     An explicit use_kernels, kernel_config or kernels_mode is the caller's and is never overridden."""
     use_kernels = args[0] if args else kwargs.get("use_kernels")
-    # train() / eval() re-kernelize for the new mode after the load: set_use_kernels(True, mode = ...).
-    mode_switch = (
-        len(args) == 1
-        and set(kwargs) == {"mode"}
-        and getattr(model, "_unsloth_default_hub_kernels", False)
-    )
-    if not (use_kernels and (_DEFAULT_HUB_KERNELS.get() or mode_switch)):
+    if not (use_kernels and _DEFAULT_HUB_KERNELS.get()):
         return original(model, *args, **kwargs)
     handling = sys.exc_info()[1]
     # kernelize, and the reset after a failed one, drop instance-level forwards (and the one behind an accelerate
-    # hook); a load without kernels keeps them. An earlier kernelize's forward is the old mode's kernel: dropped.
+    # hook); a load without kernels keeps them. The forwards an earlier kernelize bound are the old mode's kernels.
+    hub_forwards = model.__dict__.get("_unsloth_hub_kernel_forwards", ())
     forwards = [
         (m, name, m.__dict__[name])
         for m in model.modules()
         for name in ("forward", "_old_forward")
         if name in m.__dict__
-        and not ("_kernel_repo" in m.__dict__ and getattr(m.__dict__[name], "__self__", None) is m)
+        and not (
+            getattr(m.__dict__[name], "__self__", None) is m
+            and getattr(m.__dict__[name], "__func__", None) in hub_forwards
+        )
     ]
     # kernelize caches the device from device_map before resolving; a load without kernels never sets it.
     kernels_device = model.__dict__.get("_kernels_device", forwards)
     try:
-        return original(model, *args, **kwargs)
+        output = original(model, *args, **kwargs)
+        model.__dict__["_unsloth_hub_kernel_forwards"] = {
+            forward.__func__
+            for m in model.modules()
+            if "_kernel_repo" in m.__dict__
+            for forward in (m.__dict__.get("forward"), m.__dict__.get("_old_forward"))
+            if getattr(forward, "__self__", None) is m
+        }
+        return output
     except Exception as error:
         miss = _offline_kernel_miss(error, stop = handling)
         if miss is None:
@@ -1389,6 +1408,19 @@ def _patch_from_pretrained_offline_kernels():
     def set_use_kernels_or_skip(self, *args, **kwargs):
         return _set_use_kernels_or_skip(set_use_kernels, self, args, kwargs)
 
+    train = PreTrainedModel.train
+
+    # train() / eval() re-kernelize a default-kernelized model for the new mode, e.g. when a trainer starts.
+    @functools.wraps(train)
+    def train_or_skip(self, *args, **kwargs):
+        if not self.__dict__.get("_unsloth_default_hub_kernels", False):
+            return train(self, *args, **kwargs)
+        token = _DEFAULT_HUB_KERNELS.set(True)
+        try:
+            return train(self, *args, **kwargs)
+        finally:
+            _DEFAULT_HUB_KERNELS.reset(token)
+
     @functools.wraps(original)
     def wrapped(cls, *args, **kwargs):
         default = all(
@@ -1409,6 +1441,7 @@ def _patch_from_pretrained_offline_kernels():
 
     wrapped._unsloth_offline_kernels = True
     PreTrainedModel.set_use_kernels = set_use_kernels_or_skip
+    PreTrainedModel.train = train_or_skip
     PreTrainedModel.from_pretrained = classmethod(wrapped)
 
 

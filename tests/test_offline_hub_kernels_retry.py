@@ -360,3 +360,23 @@ def test_mode_switch_error_outside_kernels_propagates(patched):
     model.fail = RuntimeError("CUDA error: an illegal memory access was encountered")
     with pytest.raises(RuntimeError, match = "illegal memory access"):
         model.train(False)
+
+
+def test_direct_mode_request_after_a_default_load_propagates(patched):
+    # Only train() / eval() fall back; a caller's own set_use_kernels(True, mode = ...) keeps its error.
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        model.set_use_kernels(True, mode = "training")
+
+
+def test_mode_switch_fallback_keeps_a_forward_bound_after_the_load(patched):
+    # Another library rebinding a kernelized layer's forward after the load keeps it when the lookup fails.
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    patched_forward = types.MethodType(lambda norm: "liger", model.norm)
+    model.norm._old_forward = patched_forward
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    model.train(False)
+    assert model.resets == 1 and model.norm._old_forward is patched_forward
