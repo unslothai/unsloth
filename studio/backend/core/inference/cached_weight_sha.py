@@ -1,10 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Verify a cached ``.pt`` / ``.bin`` is byte-identical to the Hub's copy (LFS sha256) so a load can reuse it.
-
-Digests are memoised per (real path, size, mtime) in memory and on disk. Any unanswerable case (offline, no LFS
-record, error) is "not verified", so the caller keeps safetensors first. Never raises."""
+"""Checks a cached .pt or .bin against the Hub LFS sha256; unanswerable cases (offline, no LFS
+record, error) stay unverified so safetensors load first; never raises."""
 
 from __future__ import annotations
 
@@ -18,6 +16,10 @@ from typing import Iterable, Optional
 
 ENV_DISABLE = "UNSLOTH_REUSE_CACHED_PICKLE_WEIGHTS"
 _CHUNK = 8 * 1024 * 1024
+ENV_READ_AHEAD = "UNSLOTH_WEIGHT_SHA256_READ_AHEAD"
+_READ_AHEAD_CHUNKS = 4
+# Below this the thread's 4 x 8 MiB buffers cost more than the overlap saves (1 MiB: 0.66 vs 9.7 ms)
+_READ_AHEAD_MIN_BYTES = 64 * 1024 * 1024
 # Hub misses retry after _MISS_TTL_S, branch answers after _MUTABLE_TTL_S; commit-id answers never expire.
 _MISS_TTL_S = 60.0
 _MUTABLE_TTL_S = 300.0
@@ -140,6 +142,95 @@ def _save_persisted(data: dict) -> None:
         pass
 
 
+def read_ahead_enabled() -> bool:
+    return (os.environ.get(ENV_READ_AHEAD) or "").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _digest_serial(real: str) -> Optional[str]:
+    digest = hashlib.sha256()
+    try:
+        with open(real, "rb") as handle:
+            for chunk in iter(lambda: handle.read(_CHUNK), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _digest_file(real: str) -> Optional[str]:
+    """sha256 of ``real``; reads overlap hashing on a thread because both release the GIL."""
+    try:
+        small = os.path.getsize(real) < _READ_AHEAD_MIN_BYTES
+    except OSError:
+        return None
+    if small or not read_ahead_enabled():
+        return _digest_serial(real)
+    import queue
+
+    try:
+        handle = open(real, "rb", buffering = 0)
+    except OSError:
+        return None
+    try:
+        if hasattr(os, "posix_fadvise"):
+            try:
+                os.posix_fadvise(handle.fileno(), 0, 0, os.POSIX_FADV_SEQUENTIAL)
+            except OSError:
+                pass
+        free: queue.Queue = queue.Queue()
+        full: queue.Queue = queue.Queue()
+        for _ in range(_READ_AHEAD_CHUNKS):
+            free.put(bytearray(_CHUNK))
+        stop = threading.Event()
+
+        def _reader() -> None:
+            try:
+                while not stop.is_set():
+                    buf = free.get()
+                    if buf is None:
+                        return
+                    view = memoryview(buf)
+                    got = 0
+                    while got < _CHUNK:
+                        n = handle.readinto(view[got:])
+                        if not n:
+                            break
+                        got += n
+                    full.put((buf, got))
+                    if got < _CHUNK:
+                        full.put(None)
+                        return
+            except BaseException as exc:  # noqa: BLE001 - handed to the hashing thread
+                full.put(exc)
+
+        worker = threading.Thread(target = _reader, name = "weight-sha256-read", daemon = True)
+        try:
+            worker.start()
+        except RuntimeError:
+            return _digest_serial(real)
+        digest = hashlib.sha256()
+        try:
+            while True:
+                item = full.get()
+                if item is None:
+                    break
+                if isinstance(item, BaseException):
+                    return None
+                buf, got = item
+                if got:
+                    digest.update(memoryview(buf)[:got])
+                free.put(buf)
+        finally:
+            stop.set()
+            free.put(None)
+            worker.join()
+        return digest.hexdigest()
+    except OSError:
+        return None
+    finally:
+        handle.close()
+
+
 def file_sha256(path: str) -> Optional[str]:
     """The sha256 of ``path``'s bytes (symlinks followed), from the record when the size and mtime still match."""
     try:
@@ -156,14 +247,9 @@ def file_sha256(path: str) -> Optional[str]:
         if rec and int(rec[0]) == key[1] and int(rec[1]) == key[2]:
             _local[key] = str(rec[2])
             return str(rec[2])
-    digest = hashlib.sha256()
-    try:
-        with open(real, "rb") as handle:
-            for chunk in iter(lambda: handle.read(_CHUNK), b""):
-                digest.update(chunk)
-    except OSError:
+    sha = _digest_file(real)
+    if sha is None:
         return None
-    sha = digest.hexdigest()
     with _lock:
         _local[key] = sha
         data = _load_persisted()
@@ -191,8 +277,7 @@ def cached_copy_matches_hub(
         )
         if not sha:
             return False
-        # Always the bytes, never the cache blob's name: newer huggingface_hub caches name blobs by a Xet / etag
-        # hash that is not the file's sha256.
+        # Hash the bytes, not the blob name: Xet/etag blob names are not the file's sha256.
         return file_sha256(path) == sha
     except Exception:  # noqa: BLE001 - unverified
         return False

@@ -1,16 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Raised from the API call itself so every caller is covered. Images/Video pages and the loaded
-// models indicator listen, since they would otherwise miss releases and loads made elsewhere.
+// Raised in the API so every caller notifies; Images, Video and the models indicator listen.
 
 export const MODEL_EJECTED_EVENT = "unsloth:model-ejected";
 export const MODEL_LIFECYCLE_EVENT = "unsloth:model-lifecycle";
 
 export type EjectedModelRuntime = "image" | "video";
 
-/** "tts" shares the chat slot; it is named apart so chat can tell loads it did not start. */
-export type ModelRuntime = "chat" | "image" | "video" | "stt" | "tts";
+/** "tts" and "translate" share the chat slot; they are named apart so chat can tell loads it did not start. */
+export type ModelRuntime = "chat" | "image" | "video" | "stt" | "tts" | "translate";
 
 export type ModelLifecycle = {
   runtime: ModelRuntime;

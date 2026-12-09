@@ -1086,6 +1086,29 @@ def test_inventory_scans_every_dynamic_cache_root(monkeypatch, tmp_path):
     assert [Path(scan.cache_dir) for scan in result] == [first, second]
 
 
+@pytest.mark.parametrize("failure", ["undecodable_ref", "unexpected_error"])
+def test_failed_scan_keeps_healthy_repos_in_the_same_cache(monkeypatch, tmp_path, failure):
+    for name in ("Healthy", "BadRef"):
+        repo = tmp_path / f"models--Org--{name}"
+        snapshot = repo / "snapshots" / "abc123"
+        snapshot.mkdir(parents = True)
+        (snapshot / "model.safetensors").write_bytes(b"weights")
+        (repo / "refs").mkdir()
+        (repo / "refs" / "main").write_bytes(b"abc123" if name == "Healthy" else b"\xff")
+
+    monkeypatch.setattr(inventory_scan, "hf_cache_roots", lambda: [tmp_path])
+
+    # huggingface_hub opens refs in the host locale encoding, so force the UTF-8 failure.
+    def failing_scan(cache_dir):
+        if failure == "unexpected_error":
+            raise RuntimeError("scan aborted")
+        (Path(cache_dir) / "models--Org--BadRef" / "refs" / "main").read_text(encoding = "utf-8")
+
+    monkeypatch.setattr("huggingface_hub.scan_cache_dir", failing_scan)
+    scans = inventory_scan._compute_all_hf_cache_scans()
+    assert [repo.repo_id for scan in scans for repo in scan.repos] == ["Org/Healthy"]
+
+
 def test_inventory_applies_download_state_to_its_owning_cache(monkeypatch, tmp_path):
     state_root = tmp_path / "state"
     cache_a = tmp_path / "cache-a"
@@ -1551,7 +1574,7 @@ def test_local_inventory_scan_stops_retrying_under_constant_invalidation(monkeyp
 
     epoch, scans = [0], []
 
-    async def fake_scan(models_dir, custom_folders, sources):
+    async def fake_scan(models_dir, custom_folders, sources, *_args):
         scans.append(1)
         epoch[0] += 1
         return SimpleNamespace(models = [], model_copy = lambda update = None: SimpleNamespace(models = []))
@@ -1580,7 +1603,7 @@ def test_local_inventory_filters_and_dedupes_off_event_loop(monkeypatch):
     worker_threads = []
     original_dedupe = local_inventory._dedupe_local_models
 
-    async def collect(*_args, **_kwargs):
+    def collect(*_args, **_kwargs):
         return []
 
     def record_dedupe(rows):
@@ -1703,9 +1726,9 @@ def test_local_inventory_indexes_registered_hf_state_once(monkeypatch, tmp_path)
     for name in ("_scan_hf_cache", "_scan_custom_folder"):
         monkeypatch.setattr(local_inventory, name, record_state)
 
-    asyncio.run(
-        local_inventory._collect_models_from_default_sources(
-            tmp_path / "models",
+    local_inventory._collect_models_from_default_sources(
+        tmp_path / "models",
+        local_inventory._LocalInventorySources(
             active,
             tmp_path / "missing-legacy",
             tmp_path / "missing-default",
@@ -1713,8 +1736,8 @@ def test_local_inventory_indexes_registered_hf_state_once(monkeypatch, tmp_path)
             (),
             (),
             (),
-            [{"path": str(custom)}],
-        )
+        ),
+        [{"path": str(custom)}],
     )
     assert builds == [(("model", "Org/Active", active), ("model", "Org/Custom", custom))]
     assert propagated == [indexed, indexed]
@@ -1731,9 +1754,9 @@ def test_local_inventory_lists_a_hermes_dir_registered_as_a_scan_folder_once(mon
     monkeypatch.setattr(local_inventory, "note_scan_folder_scanned", lambda *_a, **_k: None)
     monkeypatch.setattr(local_inventory, "record_scan_failure", lambda *_a, **_k: None)
 
-    rows = asyncio.run(
-        local_inventory._collect_models_from_default_sources(
-            tmp_path / "models",
+    rows = local_inventory._collect_models_from_default_sources(
+        tmp_path / "models",
+        local_inventory._LocalInventorySources(
             tmp_path / "hf",
             tmp_path / "legacy",
             tmp_path / "default",
@@ -1741,8 +1764,8 @@ def test_local_inventory_lists_a_hermes_dir_registered_as_a_scan_folder_once(mon
             (),
             (hermes,),
             (),
-            [{"path": str(hermes)}],
-        )
+        ),
+        [{"path": str(hermes)}],
     )
     rows = local_inventory._filter_and_dedupe_local_models(rows)
 
@@ -1769,9 +1792,9 @@ def test_local_inventory_lists_a_registered_hf_home(monkeypatch, tmp_path, regis
     _hf_home_with_gguf(tmp_path / "hf_home")
     monkeypatch.setattr(local_inventory, "note_scan_folder_scanned", lambda *_a, **_k: None)
 
-    rows = asyncio.run(
-        local_inventory._collect_models_from_default_sources(
-            tmp_path / "models",
+    rows = local_inventory._collect_models_from_default_sources(
+        tmp_path / "models",
+        local_inventory._LocalInventorySources(
             tmp_path / "hf",
             tmp_path / "legacy",
             tmp_path / "default",
@@ -1779,8 +1802,8 @@ def test_local_inventory_lists_a_registered_hf_home(monkeypatch, tmp_path, regis
             (),
             (),
             (),
-            [{"path": str(tmp_path / path)} for path in registered],
-        )
+        ),
+        [{"path": str(tmp_path / path)} for path in registered],
     )
     rows = local_inventory._filter_and_dedupe_local_models(rows)
 
@@ -1803,16 +1826,18 @@ def test_local_inventory_checks_for_hf_home_hub_off_the_event_loop(monkeypatch, 
 
     monkeypatch.setattr(local_inventory.hf_cache_scan, "scan_folder_hf_caches", _spy)
     asyncio.run(
-        local_inventory._collect_models_from_default_sources(
-            tmp_path / "models",
-            tmp_path / "hf",
-            tmp_path / "legacy",
-            tmp_path / "default",
-            (),
-            (),
-            (),
-            (),
+        local_inventory._scan_local_models_response(
+            str(tmp_path / "hf"),
             [{"path": str(tmp_path / "hf_home")}],
+            local_inventory._LocalInventorySources(
+                tmp_path / "hf",
+                tmp_path / "legacy",
+                tmp_path / "default",
+                (),
+                (),
+                (),
+                (),
+            ),
         )
     )
 
@@ -3669,7 +3694,7 @@ def test_gguf_download_progress_fallback_logs_warning(monkeypatch):
         "PermissionError",
     )
     assert token not in args[4]
-    assert "***" in args[4]
+    assert "<redacted>" in args[4]
     assert kwargs == {}
 
 

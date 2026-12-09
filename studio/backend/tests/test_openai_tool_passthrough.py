@@ -168,6 +168,19 @@ class TestFriendlyUpstreamError:
         assert "compile a grammar" in exc.detail
         assert "llama-server error:" in _openai_passthrough_error(500, "disk full").detail
 
+    def test_passthrough_paths_show_the_server_message_not_its_json_body(self):
+        from routes.inference import _anthropic_upstream_error, _openai_passthrough_error
+
+        message = "Failed to initialize samplers: penalty_repeat must be finite and greater than 0"
+        raw = json.dumps(
+            {"error": {"code": 400, "message": message, "type": "invalid_request_error"}}
+        )
+        expected = f"llama-server error: {message}"
+        assert _openai_passthrough_error(400, raw).detail == expected
+        assert _anthropic_upstream_error(raw) == expected
+        long_raw = json.dumps({"error": {"code": 400, "message": "x" * 800}})
+        assert _friendly_upstream_error(long_raw) == "llama-server error: " + "x" * 500
+
     def test_anthropic_upstream_error_rewords_context_overflow(self):
         from routes.inference import _anthropic_upstream_error
 
@@ -4427,7 +4440,7 @@ class TestGgufVisionMessages:
         assert all(self._PNG_B64 not in str(m.get("content")) for m in priced)
 
     def test_a_mixed_catalog_provider_still_forwards_an_attached_image(self):
-        """The MCP gate says no on openrouter and huggingface, so it must not strip an attached image."""
+        """The MCP gate says no for these unlisted models, so it must not strip an attached image."""
         from core.inference.providers import get_provider_info
         from routes.inference import _build_external_messages, _external_takes_mcp_images
 
@@ -4445,7 +4458,7 @@ class TestGgufVisionMessages:
         ]
 
         for provider, model in (
-            ("openrouter", "openai/gpt-4o"),
+            ("openrouter", "some/unlisted-model"),
             ("huggingface", "Qwen/Qwen2.5-VL-7B-Instruct"),
             ("mistral", "pixtral-large-latest"),
             ("qwen", "qwen-vl-max"),
@@ -4483,7 +4496,7 @@ class TestGgufVisionMessages:
             vision,
             provider_type = "openrouter",
             promote_mcp_images = _external_takes_mcp_images(
-                "openrouter", vision, "openai/gpt-4o", info
+                "openrouter", vision, "some/unlisted-model", info
             ),
         )
 
@@ -4610,6 +4623,39 @@ class TestGgufVisionToolRouting:
         else:
             result.body = json.loads(response.body)
         return result
+
+    @pytest.mark.parametrize(
+        "field, value", [("grammar", 'root ::= "a"'), ("json_schema", {"type": "object"})]
+    )
+    def test_diffusion_gguf_refuses_a_raw_grammar(self, monkeypatch, field, value):
+        with pytest.raises(HTTPException) as exc:
+            self._run_gguf_case(
+                monkeypatch,
+                payload_kwargs = {field: value},
+                backend_kwargs = {"is_diffusion": True},
+            )
+        assert exc.value.status_code == 400
+        assert exc.value.detail["error"]["param"] == field
+
+    @pytest.mark.parametrize("field", ["grammar", "json_schema"])
+    @pytest.mark.parametrize("route", ["audio_reply", "tool_loop"])
+    def test_gguf_route_without_grammar_refuses_a_raw_grammar(self, monkeypatch, route, field):
+        def _no_generation(**_kwargs):
+            raise AssertionError("the constraint would be dropped")
+
+        value = 'root ::= "a"' if field == "grammar" else {"type": "object"}
+        if route == "audio_reply":
+            kwargs = {"backend_kwargs": {"_is_audio": True}}
+        else:
+            kwargs = {
+                "tool_generate": _no_generation,
+                "payload_kwargs": {"enable_tools": True, "enabled_tools": ["web_search"]},
+            }
+        kwargs.setdefault("payload_kwargs", {})[field] = value
+        with pytest.raises(HTTPException) as exc:
+            self._run_gguf_case(monkeypatch, generate = _no_generation, **kwargs)
+        assert exc.value.status_code == 400
+        assert exc.value.detail["error"]["param"] == field
 
     def test_image_request_with_enabled_tools_enters_gguf_tool_loop(self, monkeypatch):
         import routes.inference as inf_mod
@@ -10616,6 +10662,32 @@ class TestMergeUserContent:
             {"type": "text", "text": "and this?"},
         ]
 
+    def test_text_parts_meeting_at_the_seam_join_only_when_asked(self):
+        img, receipt = {"type": "image"}, {"type": "text", "text": "receipt."}
+        joined = _merge_user_content([img, receipt], "Total?", join_text_seam = True)
+        assert joined == [img, {"type": "text", "text": "receipt.\n\nTotal?"}]
+        kept = _merge_user_content([img, receipt], "Total?")
+        assert kept == [img, receipt, {"type": "text", "text": "Total?"}]
+
+    @pytest.mark.parametrize(
+        "note",
+        [
+            " ",
+            "Images returned by the tool call above: (1 of 2)",
+            "Images returned by earlier tool calls in this conversation:",
+        ],
+    )
+    def test_an_empty_or_tool_note_part_is_not_joined(self, note):
+        text, img = {"type": "text", "text": note}, {"type": "image"}
+        assert _merge_user_content([img, text], "Total?", join_text_seam = True)[-2:] == [
+            text,
+            {"type": "text", "text": "Total?"},
+        ]
+        assert _merge_user_content("Look.", [text, img], join_text_seam = True)[:2] == [
+            {"type": "text", "text": "Look."},
+            text,
+        ]
+
 
 class TestCoalesceConsecutiveUserTurns:
     def test_merges_two_string_user_turns(self):
@@ -11285,7 +11357,7 @@ class TestCodexVisionCapability:
 
         body = inspect.getsource(inference_route._proxy_to_external_provider)
         assert "_may_receive_image = (" in body
-        assert "if _may_receive_image and model not in capabilities" in body
+        assert "if _may_receive_image and listed_model is None" in body
 
     def test_a_replay_only_turn_also_resolves_the_catalog(self):
         """MCP can be switched off while earlier image turns remain; the capability must still be
@@ -11493,7 +11565,7 @@ class TestMcpReplayDetectorProvenance:
 
 def test_a_text_only_qwen_model_is_never_sent_an_mcp_picture():
     """qwen reports supports_vision for the family and names no model, and every one
-    of its four registry defaults is a text model -- the DashScope vision line is
+    of the four below is a text model -- the DashScope vision line is
     qwen-vl-*. Appending an image there fails the run upstream rather than degrading."""
     from core.inference.providers import get_provider_info
     from routes.inference import _external_takes_mcp_images
@@ -11503,19 +11575,19 @@ def test_a_text_only_qwen_model_is_never_sent_an_mcp_picture():
     assert vision is True, "the premise is that the family flag is permissive"
     assert not (info.get("model_capabilities") or {}), "and that it names no model"
 
-    for model in info.get("default_models") or []:
+    for model in ("qwen-plus", "qwen-turbo", "qwen-max", "qwen2.5-72b-instruct"):
         assert _external_takes_mcp_images("qwen", vision, model, info) is False, model
 
 
 def test_kimi_stays_permissive_because_its_allowlist_already_narrowed_it():
     """Kimi stays permissive: its model_id_allowlist already admits only the documented pair."""
-    from core.inference.providers import get_provider_info
+    from core.inference.providers import get_provider_info, provider_default_models
     from routes.inference import _external_takes_mcp_images
 
     info = get_provider_info("kimi") or {}
     vision = info.get("supports_vision", False)
 
-    for model in info.get("default_models") or []:
+    for model in provider_default_models("kimi"):
         assert _external_takes_mcp_images("kimi", vision, model, info) is True, model
 
 

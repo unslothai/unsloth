@@ -3,6 +3,8 @@
 
 import { getApiMonitor } from "@/features/chat/api/chat-api";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in its React views.
+import { useNpuDisplayNames } from "@/features/npu/use-npu-display-name";
 import type {
   ApiMonitorEntry,
   ApiMonitorResponse,
@@ -298,6 +300,7 @@ function ApiMonitorPanel({
   setAutoOpen: (value: boolean) => void;
 }): ReactElement {
   const navigate = useNavigate();
+  const npuName = useNpuDisplayNames(false);
   const focusRequest = useApiMonitorOverlayStore((s) => s.focusRequest);
   const entries = useMemo(() => data?.entries ?? [], [data]);
   const stats = useMemo(() => computeStats(entries), [entries]);
@@ -404,7 +407,7 @@ function ApiMonitorPanel({
         /* Panel language from the sidebar menu: soft surface, menu corner, heading font. */
         className={cn(
           // transition-none: see floating-monitor.tsx (a drop must not flash at the start spot).
-          "menu-soft-surface pointer-events-auto absolute flex max-h-full transition-none w-[calc(400px*var(--ui-space-scale,1))] max-w-full cursor-default select-none flex-col overflow-hidden rounded-xl border-0 p-2.5 font-heading ring-0",
+          "menu-soft-surface glass-card pointer-events-auto absolute flex max-h-full transition-none w-[calc(400px*var(--ui-space-scale,1))] max-w-full cursor-default select-none flex-col overflow-hidden rounded-xl border-0 p-2.5 font-heading ring-0",
           // The CSS corner until it has been measured, so the first paint
           // is the corner it has always opened in rather than the top left.
           layout ? "top-0 left-0 resize" : "bottom-0 right-0",
@@ -547,7 +550,9 @@ function ApiMonitorPanel({
                             : "text-muted-foreground",
                         )}
                       >
-                        {entry.error ? entry.error : entry.model}
+                        {entry.error
+                          ? entry.error
+                          : (npuName(entry.model) ?? entry.model)}
                       </span>
                       <span
                         className={cn(

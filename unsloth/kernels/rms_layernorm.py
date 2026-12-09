@@ -18,7 +18,9 @@ import torch
 from typing import Tuple
 from .utils import calculate_settings, long_indexing, norm_num_warps, torch_gpu_device
 from . import triton_launch
+from . import utils as _kernel_utils
 from .triton_launch import launch
+from ..rocm_build import is_rocm_torch
 
 
 @triton.jit
@@ -253,20 +255,26 @@ def _gemma_rms_layernorm_forward(
 
 @triton.jit
 def _fold_lanes(
-    x, ROWS: tl.constexpr, WARPS: tl.constexpr, HALF: tl.constexpr
-):  # ROWS rows per program, WARPS num_warps of the launch, HALF half of a lane pair
+    x,
+    ROWS: tl.constexpr,  # rows per program
+    WARPS: tl.constexpr,  # num_warps of the launch
+    HALF: tl.constexpr,  # half of a lane pair
+):
     return tl.sum(tl.reshape(x, (ROWS, WARPS, 2, HALF)), axis = 2)
 
 
 # ROCm: Triton's tl.sum reduces each 16-lane row of a wavefront with DPP row_shr 8, 4, 2, 1,
 # then joins the rows (permlanex16 on RDNA, row_bcast 15 / 31 on CDNA), not CUDA's xor 16 .. 1.
-_HIP_ROW_ORDER = tl.constexpr(bool(torch.version.hip))
+_HIP_ROW_ORDER = tl.constexpr(bool(is_rocm_torch(torch)))
 
 
 @triton.jit
 def _row_dot_in_hip_row_order(
-    a, b, ROWS: tl.constexpr, WARPS: tl.constexpr
-):  # ROWS rows per program, WARPS num_warps of the launch
+    a,
+    b,
+    ROWS: tl.constexpr,  # rows per program
+    WARPS: tl.constexpr,  # num_warps of the launch
+):
     # Bit-exact replay of the one-row kernels' tl.sum on AMD (WARPS = BLOCK_SIZE // wavefront):
     # fma(a_l, b_l, a_(l-8) * b_(l-8)), row_shr 4, 2, 1, 16-lane rows by lane bit 4 then 5, warps.
     LANES: tl.constexpr = a.shape[1] // WARPS
@@ -289,8 +297,11 @@ def _row_dot_in_hip_row_order(
 
 @triton.jit
 def _row_dot_in_cuda_row_order(
-    a, b, ROWS: tl.constexpr, WARPS: tl.constexpr
-):  # ROWS rows per program, WARPS num_warps of the launch
+    a,
+    b,
+    ROWS: tl.constexpr,  # rows per program
+    WARPS: tl.constexpr,  # num_warps of the launch
+):
     # Bit-exact replay of the one-row kernels' tl.sum (4 warps, 64 <= BLOCK_SIZE <= 128):
     # fma(a_l, b_l, a_(l+16) * b_(l+16)), lane xor 8, 4, 2, 1, warp xor 2, 1; explicit steps only.
     a = tl.permute(tl.reshape(a, (ROWS, WARPS, 2, 16)), (0, 1, 3, 2))
@@ -310,8 +321,11 @@ def _row_dot_in_cuda_row_order(
 
 @triton.jit
 def _row_dot_in_row_kernel_order(
-    a, b, ROWS: tl.constexpr, WARPS: tl.constexpr
-):  # ROWS rows per program, WARPS num_warps of the launch
+    a,
+    b,
+    ROWS: tl.constexpr,  # rows per program
+    WARPS: tl.constexpr,  # num_warps of the launch
+):
     if _HIP_ROW_ORDER:
         total = _row_dot_in_hip_row_order(a, b, ROWS, WARPS)
     else:
@@ -499,8 +513,8 @@ def _rms_sum_dw_partials(
     dW,
     n_programs,
     n_cols,
-    BLOCK_ROWS: tl.constexpr,
-    BLOCK_COLS: tl.constexpr,  # BLOCK_ROWS partial rows per step, BLOCK_COLS columns per program
+    BLOCK_ROWS: tl.constexpr,  # partial rows per step
+    BLOCK_COLS: tl.constexpr,  # columns per program
 ):
     # Fixed tile order, so eager and torch.compile give the same bytes.
     cols = tl.program_id(0) * BLOCK_COLS + tl.arange(0, BLOCK_COLS)
@@ -617,7 +631,7 @@ def _multirow_settings(n_cols, device = None):
     BLOCK_SIZE, num_warps = _settings(n_cols)
     if num_warps != 4 or not (64 <= BLOCK_SIZE <= 128):
         return None
-    if torch.version.hip:
+    if is_rocm_torch(torch):
         index = device.index if device is not None and device.index is not None else None
         lanes = _hip_wavefront(torch.cuda.current_device() if index is None else index)
         if lanes is None:
@@ -812,7 +826,7 @@ def _dw_row_config(device, n_cols):
     per_sm, options = _DW_PROGRAMS_PER_SM, {}
     if (
         device.type == "cuda"
-        and not torch.version.hip
+        and not is_rocm_torch(torch)
         and BLOCK_SIZE <= 512 * num_warps
         and _max_sm_threads(device) >= 2048
     ):
@@ -936,12 +950,30 @@ _eager_kernel = lambda kernel: kernel
 _SAVE_OUTPUT = os.environ.get("UNSLOTH_RMSNORM_SAVE_OUTPUT", "0") == "1"
 
 
+_SAVE_OUTPUT_EPOCH = 0
+
+
+def invalidate_save_output_cache():
+    """Recheck cached save-output verdicts. Call after in-place norm-weight writes outside an optimizer step."""
+    global _SAVE_OUTPUT_EPOCH
+    _SAVE_OUTPUT_EPOCH += 1
+
+
+def _invalidate_after_load(module, incompatible_keys):
+    invalidate_save_output_cache()
+
+
+def _watch_loads(layernorm):
+    if "_unsloth_save_output_load_hook" not in layernorm.__dict__:
+        layernorm.register_load_state_dict_post_hook(_invalidate_after_load)
+        layernorm.__dict__["_unsloth_save_output_load_hook"] = True
+
+
 def _save_output_ok(W, gemma, dtype):
-    # Y / W needs |W| (|1 + W| for Gemma) clear of 0 and fp16 Y not subnormal. Cached per weight version.
+    # Y / W needs |W| (|1 + W| for Gemma) clear of 0 and fp16 Y not subnormal.
     if torch.is_inference(W):
-        # Inference tensors have no version counter to key the cache on: save X.
         return False
-    key = (W._version, W.data_ptr(), gemma, dtype)
+    key = (_kernel_utils._OPTIMIZER_STEPS, _SAVE_OUTPUT_EPOCH, gemma, dtype)
     cached = getattr(W, "_unsloth_save_output", None)
     if cached is not None and cached[0] == key:
         return cached[1]
@@ -1034,7 +1066,7 @@ _TRACEABLE = hasattr(torch.library, "triton_op") and hasattr(torch.library, "wra
 def _bf16_traceable():
     # Dynamo cannot trace bf16 Triton without native bf16 (T4); any visible GPU may hold a layer.
     try:
-        if torch.version.hip:
+        if is_rocm_torch(torch):
             return True
         n = torch.cuda.device_count()
         return n > 0 and all(torch.cuda.get_device_capability(i)[0] >= 8 for i in range(n))
@@ -1134,6 +1166,8 @@ def fast_rms_layernorm(
         layernorm.variance_epsilon if hasattr(layernorm, "variance_epsilon") else layernorm.eps
     )
     if not torch.compiler.is_compiling():
+        if save_output and _SAVE_OUTPUT:
+            _watch_loads(layernorm)
         return Fast_RMS_Layernorm.apply(X, W, eps, gemma, save_output, reuse_grad)
     if (
         not _TRACEABLE

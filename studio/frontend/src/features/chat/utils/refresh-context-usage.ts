@@ -6,8 +6,8 @@ import {
   buildLocalTokenCountExtras,
   buildLocalTokenCountHistory,
   buildLocalTokenCountReasoning,
-  findLatestUserAudioBase64,
   findLatestUserVideoBase64,
+  hasUncountableChatAudio,
   messagesContainImage,
 } from "../api/chat-adapter";
 import { countChatInputTokens } from "../api/chat-api";
@@ -58,6 +58,26 @@ function storedMessageToRunMessage(record: MessageRecord): ThreadMessage {
     };
   }
 
+  if (record.role === "system") {
+    const textPart = {
+      type: "text" as const,
+      text: content
+        .filter(
+          (part): part is Extract<typeof part, { type: "text" }> =>
+            part.type === "text",
+        )
+        .map((part) => part.text)
+        .join("\n"),
+    };
+    return {
+      id: record.id,
+      createdAt: new Date(record.createdAt),
+      role: "system",
+      content: [textPart],
+      metadata: { custom: (record.metadata as Record<string, unknown>) ?? {} },
+    };
+  }
+
   const custom = (record.metadata as Record<string, unknown>) ?? {};
   const savedTiming = custom.timing as
     | import("@assistant-ui/react").MessageTiming
@@ -101,7 +121,7 @@ function foldPart(part: unknown, seed: number): number {
 }
 
 /** Hashed, not measured: a run mutates a turn in place. */
-function branchSignature(messages: readonly ThreadMessage[]): string {
+export function branchSignature(messages: readonly ThreadMessage[]): string {
   let hash = 0;
   let parts = 0;
   for (const message of messages) {
@@ -152,10 +172,12 @@ export function currentContextUsageReasoningKey(
 export function currentContextUsageSettingsKey(
   state: ReturnType<typeof useChatRuntimeStore.getState>,
   browserTools: string,
+  globalSystemPromptKey: string,
 ): string {
   return JSON.stringify([
     state.params.systemPrompt,
     state.params.systemVariables,
+    globalSystemPromptKey,
     state.params.maxTokens,
     state.loadedChatTemplateOverride,
     state.autoCompactEnabled,
@@ -289,7 +311,7 @@ export async function refreshContextUsage(
     if (messagesContainImage(runMessages)) return;
 
     // audio is omitted from toOpenAIMessages, so counting would price only its text.
-    if (findLatestUserAudioBase64(runMessages)) return;
+    if (hasUncountableChatAudio(runMessages)) return;
 
     // video counting misses server-side frames; declining also avoids hashing up to 85 MB.
     if (findLatestUserVideoBase64(runMessages)) return;

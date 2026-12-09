@@ -4,7 +4,7 @@
 """offload_layers = "auto" re-planned at Trainer init for the real batch size; helpers extracted
 from _utils.py with ast, so no GPU or model is needed."""
 
-import ast, os, types
+import ast, os, types, weakref
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 UTILS = os.path.join(HERE, "unsloth", "models", "_utils.py")
@@ -35,6 +35,11 @@ def _load(
     mod = ast.parse(SRC)
     nodes = {n.name: n for n in mod.body if isinstance(n, ast.FunctionDef) and n.name in NAMES}
     assert set(nodes) == set(NAMES), f"missing from _utils.py: {set(NAMES) - set(nodes)}"
+    nodes.update(
+        (n.name, n)
+        for n in mod.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_offload_restore_bytes"
+    )
     state = types.SimpleNamespace(
         free = free,
         free_by = {},
@@ -46,6 +51,7 @@ def _load(
         layer_devices = {"cuda:0"},
         resident = False,
         idle_slot_bytes = 0,
+        slabs = [],
     )
 
     def estimate(
@@ -94,7 +100,10 @@ def _load(
         @property
         def free(self):
             buf = types.SimpleNamespace(numel = lambda: state.idle_slot_bytes, element_size = lambda: 1)
-            return {"sig": [({"cuda:0": buf}, None)]} if state.idle_slot_bytes else {}
+            out = {"sig": [({"cuda:0": buf}, None)]} if state.idle_slot_bytes else {}
+            if state.slabs:
+                out[("shared", "key")] = list(state.slabs)
+            return out
 
         def host_bytes(self):
             return len(self.indices) * GIB
@@ -121,8 +130,8 @@ def _load(
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
         "torch": types.SimpleNamespace(cuda = types.SimpleNamespace(is_available = lambda: cuda)),
     }
-    for name in NAMES:
-        exec(ast.get_source_segment(SRC, nodes[name]), ns)
+    for node in nodes.values():
+        exec(ast.get_source_segment(SRC, node), ns)
     ns["_layer_devices"] = lambda layers: set(state.layer_devices)
     exec("_REPLAN_FAILED_PRINTED = False", ns)
     exec('_PAIRED_FORWARD_TRAINERS = ("DPOTrainer", "ORPOTrainer", "CPOTrainer")', ns)
@@ -350,6 +359,52 @@ def test_resident_blocks_and_idle_slots_need_no_restore():
     state.free = GIB // 2
     swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 4))
     assert state.removed == [first] and swapper is not first
+
+
+class _Buffer:
+    def __init__(
+        self,
+        nbytes,
+        element_size = 1,
+    ):
+        self.numel = lambda: nbytes // element_size
+        self.element_size = lambda: element_size
+
+
+def test_shared_slabs_in_the_idle_pool_count_toward_the_restore(capsys, monkeypatch):
+    ns, state = _load(free = 0)
+    model = _Model()
+    first = ns["install_block_swap"](model, "auto")
+    assert len(first.indices) == 2
+    state.idle_slot_bytes = GIB
+    state.slabs = [
+        {"cuda:0": _Buffer(GIB // 2, 2)},
+        {"cuda:0": _Buffer(GIB // 2), "cuda:1": _Buffer(GIB)},
+    ]
+    refs = [weakref.ref(buf) for slab in state.slabs for buf in slab.values()]
+    remove = type(first).remove
+
+    def remove_and_check_buffers(self):
+        state.slabs.clear()
+        assert all(ref() is None for ref in refs)
+        remove(self)
+
+    monkeypatch.setattr(type(first), "remove", remove_and_check_buffers)
+    state.free = GIB // 2
+    swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 4))
+    assert state.removed == [first] and swapper is not first
+    assert "could not re-plan" not in capsys.readouterr().out
+
+
+def test_shared_slabs_alone_are_not_enough_to_restore(capsys):
+    ns, state = _load(free = 0)
+    model = _Model()
+    first = ns["install_block_swap"](model, "auto")
+    state.slabs = [{"cuda:0": _Buffer(GIB // 2)}]
+    state.free = GIB // 2
+    swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 4))
+    assert swapper is first and not state.removed
+    assert "lower per_device_train_batch_size" in capsys.readouterr().out
 
 
 def test_a_rebuild_keeps_the_old_plans_layers_swapped():

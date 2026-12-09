@@ -45,11 +45,17 @@ import urllib.parse
 
 from dataclasses import dataclass, field
 from functools import partial
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Protocol
 
 from core.inference import tools as tools_module
 from core.inference.chat_template_helpers import append_assistant_turn
+from core.inference.context_window import (
+    _reply_floor,
+    estimate_messages_tokens_conservative,
+    messages_without_unpriced_media,
+    tool_result_budget,
+)
 from core.inference.passthrough_healing import StreamToolCallHealer, heal_gate, nudge_enabled
 from core.inference.sse_control_frames import sanitize_provider_sse_line
 from core.inference.tool_call_parser import (
@@ -102,6 +108,7 @@ from core.inference.tool_stream_exec import (
 from core.inference.tools import (
     build_rag_autoinject,
     execute_tool,
+    PythonCallAnalyses,
     is_high_risk_tool_call,
     mcp_image_share,
     mcp_image_targets,
@@ -116,6 +123,7 @@ from state.tool_approvals import (
     decision_reason,
     new_approval_id,
     note_host_access,
+    sandbox_paths_for_card,
     wait_tool_decision,
 )
 
@@ -142,8 +150,7 @@ _TOOL_CHOICE_NONE = (
     '(tool_choice is "none").'
 )
 
-# Card text for a call the controller skipped. The client already painted a card from the provider's own tool_calls
-# delta, so it needs a short result; the long model-facing nudge stays in the conversation.
+# Card text for a skipped call: the client already drew its card; the long nudge stays in chat.
 _TOOL_SKIPPED = {
     "duplicate": "Unsloth did not run this call because an identical one had already completed.",
     "disabled": _TOOL_DISABLED,
@@ -184,10 +191,9 @@ def _truncate_for_model(
     *,
     joiner: str = "\n",
 ) -> str:
-    """Hold a hosted result to the same cap a local result gets. Read off ``tools`` rather than
-    copied, so an install that lowers ``UNSLOTH_TOOL_RESULT_MAX_CHARS`` (or the Settings > Chat
-    limit) gets the lower cap here too. A raised setting is not applied: the provider's window is
-    unknown here."""
+    """Hold a hosted result to the local result cap, read from tools rather than copied, so a
+    lowered UNSLOTH_TOOL_RESULT_MAX_CHARS or Settings > Chat limit applies; a raised one does
+    not, as the provider's window is unknown."""
     if limit is None:
         limit = min(tools_module._tool_result_max_chars(), tools_module._MAX_OUTPUT_CHARS)
     if len(text) <= limit:
@@ -219,13 +225,30 @@ def _carries_image_sentinel(result: str) -> bool:
 
 
 def _hosted_arguments_for_model(arguments: Any) -> dict[str, Any]:
-    """The part of a hosted tool's arguments worth showing the model."""
     if not isinstance(arguments, dict):
         return {}
     return {
         key: value
         for key, value in arguments.items()
         if key not in _HOSTED_ARGUMENT_PLUMBING_KEYS and not key.startswith("openai_")
+    }
+
+
+def _append_hosted_replay(message: dict[str, Any], hosted_text: str) -> None:
+    """Gemini replays native answer parts, not content; hosted text must be in both or be lost."""
+    if not hosted_text:
+        return
+    content = message.get("content")
+    message["content"] = f"{content}\n\n{hosted_text}" if content else hosted_text
+    extra = message.get("extra_content")
+    google = extra.get("google") if isinstance(extra, dict) else None
+    answers = google.get("answer_parts") if isinstance(google, dict) else None
+    if not isinstance(answers, list) or not answers:
+        return
+    lead = "\n\n" if any(isinstance(part, dict) and part.get("text") for part in answers) else ""
+    message["extra_content"] = {
+        **extra,
+        "google": {**google, "answer_parts": [*answers, {"text": f"{lead}{hosted_text}"}]},
     }
 
 
@@ -391,6 +414,8 @@ class ToolLoopRun:
     supports_vision: bool = False
     # Counted toward the loop's image cap so resumed chats cannot exceed it.
     promoted_image_parts: tuple = ()
+    served_window: Callable[[], Awaitable[int | None]] | None = None
+    max_tokens: int | None = None
 
 
 @dataclass(frozen = True)
@@ -416,6 +441,54 @@ class ToolLoopPolicy:
     website_policy: dict[str, Any] | None = None
 
 
+def _result_budget_tokens(
+    window: int,
+    max_tokens: int | None,
+    conversation: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    turn: Any,
+    calls: list[dict[str, Any]],
+    tool_messages: list[dict[str, Any]],
+    call_index: int,
+    sent_tools: list[dict[str, Any]] | None = None,
+) -> int:
+    usage = turn.usage or {}
+    if _usage_int(usage, "prompt_tokens") > 0:
+        # The server counted the prompt and this turn; only what the batch added since is unpriced.
+        held = estimate_messages_tokens_conservative(tool_messages, dense_ascii = True)
+        added = [tool for tool in tools or [] if tool not in (sent_tools or [])]
+        spent = _pass_context_tokens(usage) + estimate_messages_tokens_conservative(added) + held
+    else:
+        thread = messages_without_unpriced_media(conversation)
+        results = [m for m in (*thread, *tool_messages) if m.get("role") == "tool"]
+        rest = [m for m in thread if m.get("role") != "tool"]
+        rest.append(
+            {
+                "role": "assistant",
+                "content": "".join(turn.text),
+                "reasoning_content": "".join(turn.reasoning),
+            }
+        )
+        replayed = [
+            {"name": (call.get("function") or {}).get("name"), "arguments": call.get("arguments")}
+            for call in calls
+        ]
+        batch = [{"role": "assistant", "tool_calls": replayed}]
+        held = estimate_messages_tokens_conservative(results, dense_ascii = True)
+        spent = (
+            estimate_messages_tokens_conservative(rest)
+            + estimate_messages_tokens_conservative(tools or [])
+            + held
+            + estimate_messages_tokens_conservative(batch, dense_ascii = True)
+        )
+    # Uncounted results get two characters a budget token: fit the window even at one token each.
+    room = min(
+        tool_result_budget(window, max_tokens, spent),
+        tool_result_budget(window, _reply_floor(window), spent + held) // 2,
+    )
+    return room // (len(calls) - call_index)
+
+
 def _split_top_level_json_objects(text: str) -> tuple[list[str], str]:
     """Top-level JSON objects plus any unfinished one; non-object text comes back whole. Must agree with splitTopLevelJsonObjects in chat/tool-call-arguments.ts."""
     unsplit: tuple[list[str], str] = ([], text)
@@ -427,7 +500,6 @@ def _split_top_level_json_objects(text: str) -> tuple[list[str], str]:
 
     for i, ch in enumerate(text):
         if in_string:
-            # A backslash escapes one character, so a run of them toggles.
             if escaped:
                 escaped = False
             elif ch == "\\":
@@ -609,8 +681,7 @@ class _Turn:
                     google[plural] = compacted
                 google.pop(singular, None)
             if google.get("thought_parts") or google.get("answer_parts"):
-                # Native ledgers already pin every signature to its original part. Retaining the legacy scalar
-                # would let the translator move an earlier thought signature onto later unsigned text.
+                # Native parts pin signatures; a legacy scalar would move one to unsigned text.
                 google.pop("thought_signature", None)
                 google.pop("thoughtSignature", None)
                 google.pop("thought", None)
@@ -657,8 +728,7 @@ class _Turn:
         }
 
     def note_hosted_tool_event(self, event: Any) -> None:
-        """Keeps provider tool calls for replay: tool_end omits the name, and the code is only in
-        tool_start."""
+        """Keeps provider calls for replay; tool_end has no name or code, only tool_start does."""
         if not isinstance(event, dict):
             return
         kind = event.get("type")
@@ -795,8 +865,7 @@ class _Turn:
                 or id_names_another_call
                 or names_next_call
             ) and not resends_this_call
-            # An announcement has no object to close, so the rule above cannot reach it. A different name bringing an
-            # object is the next call; gluing gave "A_longB", which matches no tool.
+            # Announcements lack an object; another name with one is the next call, not glue.
             announces_over_announcement = (
                 held is not None
                 and (held.get("announced_only") is True or held.get("resend_suspect") is True)
@@ -880,8 +949,7 @@ class _Turn:
                 current["extra_content"] = {**current.get("extra_content", {}), **extra}
             function = raw_call.get("function")
             if isinstance(function, dict):
-                # llama-server resends the whole growing name, OpenAI streams fragments: a fragment starting
-                # with the current name replaces it, anything else appends.
+                # llama-server resends names; OpenAI fragments: prefix replaces, else appends.
                 fragment = function.get("name")
                 name_before = current["function"]["name"]
                 # Never rename a closed object that has a name: one tool's arguments would land under another's name.
@@ -905,8 +973,7 @@ class _Turn:
                         )
 
     def _scan(self, key: Any, text: str) -> tuple[list[str], str]:
-        """Resumes _split_top_level_json_objects(text) for key; same as a full rescan, costing only
-        new bytes."""
+        """Resumes the scan for key: same result as a full rescan, costing only new bytes."""
         scan = self.scan_by_key.get(key)
         if scan is None:
             scan = _BoundaryScan()
@@ -923,7 +990,6 @@ class _Turn:
         extra_before: dict[str, Any] | None,
         incoming_extra: dict[str, Any] | None,
     ) -> None:
-        """Give every call after the first in one slot a call of its own."""
         complete, tail = self._scan(key, current["function"]["arguments"])
         segments = complete + ([tail] if tail else [])
         if len(segments) < 2:
@@ -961,8 +1027,7 @@ class _Turn:
         self.open_key_by_index[index] = open_key
 
     def _call_is_finished(self, key: Any) -> bool:
-        """A stray trailing brace looks complete, so running it is worse than dropping a call never
-        finished."""
+        """A stray trailing brace looks complete; dropping an unfinished call beats running it."""
         if key not in self.open_tail_keys:
             return True
         closed, unfinished = _split_top_level_json_objects(
@@ -1050,7 +1115,6 @@ class _Turn:
 
 
 def _rewrite_content(payload: dict[str, Any], choice: dict[str, Any], text: str) -> str:
-    """Re-emit a chunk with its content replaced by what the healer released."""
     new_delta = {key: value for key, value in choice.get("delta", {}).items() if key != "content"}
     if text:
         new_delta["content"] = text
@@ -1083,8 +1147,7 @@ def _split_turn_end(
 
 
 def _unrun_provenance(tool_name: str, round_id: int) -> dict[str, Any]:
-    """Provenance for a hand-built unrun card; carries the MCP display names so a budget-exhausted
-    or truncated MCP call never shows the internal server id or an alias."""
+    """MCP display names keep unrun calls from showing the internal server id or an alias."""
     provenance: dict[str, Any] = {"source": "local", "round_id": round_id}
     mcp = mcp_display_parts(tool_name)
     if mcp:
@@ -1569,6 +1632,8 @@ async def _stream_with_studio_tools(
         session_id = session_id,
         thread_id = thread_id,
     )
+    if hasattr(transport, "before_send"):
+        transport.before_send = controller.messages_to_send
     tool_hint = ", ".join(sorted(allowed_tool_names))
     reprompts = 0
     max_reprompts = MAX_ACT_REPROMPTS
@@ -1586,13 +1651,16 @@ async def _stream_with_studio_tools(
         if provider_turns >= max_provider_turns:
             # Caps requests for unrunnable tools (disabled or budget gone) so the conversation stays bounded.
             break
+        if run.served_window is not None:
+            # Every turn: a custom server is asked for usage only while its window is cached (60 s).
+            await run.served_window()
         provider_turns += 1
         turn = _Turn(round = provider_turns)
         # Clear stale timings even if this turn sends no usage chunk.
         last_timings = None
         # Per turn: ids restart each turn, so a later call_0 is a new card.
         mcp_stamped_ids: set[str] = set()
-        healer = StreamToolCallHealer(heal_names, tools) if heal_names else None
+        healer = None
         # Hold the turn-ending chunk until finalize() says whether a call was promoted, then arm the headerless stripper; arming at promotion is too late.
         held_final: str | None = None
 
@@ -1651,6 +1719,16 @@ async def _stream_with_studio_tools(
                 if not isinstance(choice, dict):
                     yield line
                     continue
+                if heal_names and healer is None and choices:
+                    healer = StreamToolCallHealer(
+                        heal_names,
+                        tools,
+                        native = getattr(transport, "native_tool_format", None),
+                        skip_leading_think = True,
+                        prefilled_thought_closers = getattr(
+                            transport, "prefilled_thought_closers", ()
+                        ),
+                    )
 
                 delta = choice.get("delta")
                 delta = delta if isinstance(delta, dict) else {}
@@ -1658,6 +1736,8 @@ async def _stream_with_studio_tools(
                 reasoning = delta.get("reasoning_content")
                 if reasoning is None:
                     reasoning = delta.get("reasoning")
+                if healer is not None and isinstance(reasoning, str):
+                    healer.separate_reasoning_seen()
                 if getattr(transport, "preserves_reasoning", False) and isinstance(reasoning, str):
                     turn.reasoning.append(reasoning)
                 content = delta.get("content")
@@ -1744,8 +1824,7 @@ async def _stream_with_studio_tools(
                     elif kind == "tool_call":
                         turn.healed.append(value)
 
-            # Arm even without held_final: a provider closing on [DONE] alone would otherwise end with no
-            # finish_reason, which openai-node rejects. Truncated turns keep their reason.
+            # Arm without held_final: [DONE]-only lacks finish_reason; openai-node rejects it.
             if (
                 turn.healed
                 and turn.finish_reason not in ("length", "content_filter")
@@ -1776,8 +1855,7 @@ async def _stream_with_studio_tools(
             if context > 0:
                 usage_totals["context_tokens"] = context
 
-        # The provider turn is over, whichever way it ended. Said explicitly because a turn closed on [DONE] alone
-        # carries no finish_reason for the stripper to read the boundary off, and the loop consumes that sentinel.
+        # Runs on each turn end: a [DONE]-only turn has no finish_reason to mark its boundary.
         if policy.on_provider_turn_end is not None:
             policy.on_provider_turn_end()
 
@@ -1796,8 +1874,7 @@ async def _stream_with_studio_tools(
             # The partial this run resumed is inside the compaction now, and merging over the item would discard it.
             resumes_partial = False
 
-        # stop is exempt: llama.cpp and vLLM finish valid tool calls with it, so refusing it
-        # disables them.
+        # stop is exempt: llama.cpp, vLLM finish valid calls with it; refusing disables them.
         truncated = turn.finish_reason in ("length", "content_filter")
         if truncated and healer is not None and turn.healed:
             # Truncated calls must not run; give back the exact healed span so the text survives, released at turn end since length is only known then.
@@ -1814,8 +1891,7 @@ async def _stream_with_studio_tools(
         elif tool_choice == "none":
             unrun_reason = _TOOL_CHOICE_NONE
         if unrun_reason is not None:
-            # The relayed delta already drew a card: close it like any unrun call, via `calls` (executes nothing), which
-            # mints the id the client drew for an id-less call.
+            # Close the relayed card via `calls` (runs nothing; mints ids for id-less calls).
             for raw_call in turn.calls(used_call_ids, painted_card_ids):
                 unrun_id = raw_call.get("card_id") or raw_call.get("stream_id") or raw_call["id"]
                 name = raw_call["function"]["name"]
@@ -1835,8 +1911,10 @@ async def _stream_with_studio_tools(
                 yield _status_sse("")
             # A model that only announced a tool gets one nudge, as in the local loops.
             visible_answer = "".join(turn.text)
+            # A turn cut off at the output limit is not nudged: the next round's stop would hide the length stop.
             if (
                 tools_available
+                and not truncated
                 and nudge_enabled(policy.nudge_tool_calls)
                 and not controller.force_final_answer
                 and reprompts < max_reprompts
@@ -1850,20 +1928,16 @@ async def _stream_with_studio_tools(
                     # A hosted tool ran with no local call after it; this path skips the replay the reprompt relies on.
                     stalled_message: dict[str, Any] = {
                         "role": "assistant",
-                        "content": (
-                            f"{visible_answer}\n\n{stalled_hosted}"
-                            if visible_answer
-                            else stalled_hosted
-                        ),
+                        "content": visible_answer,
                     }
                     if turn.reasoning_extra:
                         # Gemini 3 needs the text part's thoughtSignature on replay.
                         stalled_message["extra_content"] = turn.reasoning_extra
+                    _append_hosted_replay(stalled_message, stalled_hosted)
                     append_assistant_turn(
                         conversation,
                         stalled_message,
-                        # A resumed partial is the same turn as what the model just added, so merge rather than
-                        # append: appending puts a turn boundary mid-sentence.
+                        # Merge resumed partials: appending would split the turn mid-sentence.
                         continue_final_message = resumes_partial,
                     )
                 _append_user_turn(conversation, reprompt_to_act_message(tool_hint))
@@ -1879,6 +1953,8 @@ async def _stream_with_studio_tools(
         turn_executed_real_tool = False
 
         started_fetches.clear()
+        # Read per batch: Ollama reports a window only once the first turn has loaded the model.
+        window = await run.served_window() if run.served_window is not None else None
         for call_index, call in enumerate(calls):
             if cancel_event.is_set():
                 break
@@ -1886,7 +1962,6 @@ async def _stream_with_studio_tools(
             decision = controller.prepare_call(call)
             signed_provider_call = _signed_provider_call_for_replay(call)
             if not unlimited and remaining <= 0:
-                # Budget spent.
                 for card_line in _unrun_call_card(
                     tool_name = call["function"]["name"],
                     tool_call_id = call.get("card_id") or call.get("stream_id") or call["id"],
@@ -1895,8 +1970,7 @@ async def _stream_with_studio_tools(
                     provenance = _unrun_provenance(call["function"]["name"], round_id),
                 ):
                     yield card_line
-                # Replay the result with its call; orphan tool messages get rejected by OpenAI,
-                # Anthropic, Gemini.
+                # Each result replays with its call; OpenAI, Anthropic, Gemini reject orphans.
                 exhausted_call = signed_provider_call or decision.as_assistant_tool_call()
                 exhausted_extra = call.get("extra_content")
                 if (
@@ -1967,6 +2041,7 @@ async def _stream_with_studio_tools(
             permission_mode, bypass_permissions = live_permissions.apply(
                 permission_mode, bypass_permissions
             )
+            python_analyses = PythonCallAnalyses() if name == "python" else None
             needs_confirmation = needs_tool_confirmation(
                 confirm_tool_calls = confirm_tool_calls,
                 bypass_permissions = bypass_permissions,
@@ -1977,6 +2052,8 @@ async def _stream_with_studio_tools(
                 never_needs = never_needs_approval,
                 sandbox_level = sandbox_level,
                 session_id = session_id,
+                thread_id = thread_id,
+                python_analyses = python_analyses,
             )
             # Sending the user's image always asks, whatever the permission mode.
             needs_confirmation = needs_confirmation or image_share is not None
@@ -1989,6 +2066,7 @@ async def _stream_with_studio_tools(
                 prompted = needs_confirmation,
                 is_high_risk = is_high_risk_tool_call,
                 sandbox_level = sandbox_level,
+                python_analyses = python_analyses,
             )
             approval_id = new_approval_id() if needs_confirmation else ""
             decision_slot = (
@@ -2003,6 +2081,10 @@ async def _stream_with_studio_tools(
             start_event["awaiting_confirmation"] = needs_confirmation
             if image_share is not None:
                 start_event["image_disclosure"] = image_share["disclosure"]
+            if needs_confirmation:
+                sandbox_paths = sandbox_paths_for_card(name, arguments, session_id, sandbox_level)
+                if sandbox_paths is not None:
+                    start_event["sandbox_paths"] = sandbox_paths
             denied = False
             try:
                 # A gated call has not started, so it must not read as running.
@@ -2088,6 +2170,9 @@ async def _stream_with_studio_tools(
                 approved = host_access_approved,
                 strict = strict_isolation,
                 share = image_share,
+                index = call_index,
+                sent_tools = active_tools,
+                analyses = python_analyses,
             ) -> str:
                 kwargs: dict[str, Any] = {
                     "cancel_event": cancel_event,
@@ -2113,9 +2198,21 @@ async def _stream_with_studio_tools(
                     kwargs["conversation_branch"] = extend_live_branch()
                 if approved and accepts_kwarg(execute_tool, "host_access_approved"):
                     kwargs["host_access_approved"] = True
-                # External window is unknowable: 0 keeps the default page cap; unmeasurable budget means one recall, since 8 chunks is ~4K tokens replayed each later call.
+                # 0, not the served window: tools would count with a local GGUF loaded at that window.
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0
+                if window and accepts_kwarg(execute_tool, "result_budget_tokens"):
+                    kwargs["result_budget_tokens"] = _result_budget_tokens(
+                        window,
+                        run.max_tokens,
+                        getattr(transport, "sent_messages", None) or conversation,
+                        controller.active_tools(include_deferred = True),
+                        turn,
+                        calls,
+                        tool_messages,
+                        index,
+                        sent_tools,
+                    )
                 if accepts_kwarg(execute_tool, "conversation_budget_tokens"):
                     try:
                         from core.rag import config as rag_config
@@ -2129,6 +2226,8 @@ async def _stream_with_studio_tools(
                 kwargs.update(search_images_kwargs(execute_tool, call.tool_name))
                 if share is not None:
                     kwargs["mcp_image"] = share["image"]
+                if analyses is not None and accepts_kwarg(execute_tool, "python_analyses"):
+                    kwargs["python_analyses"] = analyses
                 return execute_tool(call.tool_name, call.arguments, **kwargs)
 
             tool_stream: Any = started_fetches.pop(call_index, None)
@@ -2149,8 +2248,7 @@ async def _stream_with_studio_tools(
                     tool_call_id = card_id,
                     cancel_event = cancel_event,
                 )
-            # Start following URL reads now only if each is exactly the call the loop will run: new host, no
-            # approval, within budget, key not in flight. Results are still emitted in call order.
+            # Prefetch URL reads (new host, no approval, budget left, key free); order kept.
             current_host = _web_fetch_host(name, arguments)
             if current_host is not None and not cancel_event.is_set():
                 in_flight_hosts = {current_host}
@@ -2192,6 +2290,7 @@ async def _stream_with_studio_tools(
                         never_needs = never_needs_approval,
                         sandbox_level = sandbox_level,
                         session_id = session_id,
+                        thread_id = thread_id,
                     ) or requires_os_isolation(
                         confirm_tool_calls = confirm_tool_calls,
                         bypass_permissions = follower_bypass,
@@ -2205,7 +2304,14 @@ async def _stream_with_studio_tools(
                         break
                     started_fetches[next_index] = _StartedToolStream(
                         scoped_tool_stream(
-                            partial(_invoke, call = spec, approved = False, strict = False, share = None),
+                            partial(
+                                _invoke,
+                                call = spec,
+                                approved = False,
+                                strict = False,
+                                share = None,
+                                analyses = None,
+                            ),
                             tool_name = spec.tool_name,
                             tool_call_id = spec.card_id,
                             cancel_event = cancel_event,
@@ -2281,18 +2387,12 @@ async def _stream_with_studio_tools(
                 "".join(turn.text), final = True, enabled_tool_names = allowed_tool_names
             ),
         }
-        hosted_text = turn.hosted_replay_text()
-        if hosted_text:
-            # Replay provider-hosted tool output as text, or the follow-up answers from local results alone; native shapes differ per provider.
-            assistant_message["content"] = (
-                f"{assistant_message['content']}\n\n{hosted_text}"
-                if assistant_message["content"]
-                else hosted_text
-            )
         if turn.reasoning:
             assistant_message["reasoning_content"] = "".join(turn.reasoning)
         if turn.reasoning_extra:
             assistant_message["extra_content"] = turn.reasoning_extra
+        # Replay provider-hosted tool output as text, or the follow-up answers from local results alone; native shapes differ per provider.
+        _append_hosted_replay(assistant_message, turn.hosted_replay_text())
         if assistant_tool_calls:
             assistant_message["tool_calls"] = assistant_tool_calls
         if assistant_message["content"] or assistant_tool_calls:

@@ -21,6 +21,7 @@ import {
   recordChatImportLedger,
   saveChatMessage,
   saveChatProject,
+  type SaveChatProjectOptions,
   saveChatThread,
   syncChatMessages,
   updateChatProject,
@@ -785,9 +786,15 @@ export async function listStoredChatMessages(
   return (await readStoredChatMessages(threadId)).messages;
 }
 
+type StoredChatMessagesRead = {
+  messages: MessageRecord[];
+  fromBackend: boolean;
+  backendMessages?: MessageRecord[];
+};
+
 export async function readStoredChatMessages(
   threadId: string,
-): Promise<{ messages: MessageRecord[]; fromBackend: boolean }> {
+): Promise<StoredChatMessagesRead> {
   if (isThreadIncognito(threadId)) return { messages: [], fromBackend: false };
   if (isChatThreadDeleted(threadId)) return { messages: [], fromBackend: false };
   if (isPendingNewThread(threadId)) return { messages: [], fromBackend: false };
@@ -818,16 +825,20 @@ export async function readStoredChatMessages(
       const messages = await syncChatMessages(threadId, merged.messages, {
         pruneMissing: false,
       }).catch(() => merged.messages);
-      return { messages, fromBackend: true };
+      return { messages, fromBackend: true, backendMessages };
     }
-    return { messages: merged.messages, fromBackend: true };
+    return {
+      messages: merged.messages,
+      fromBackend: true,
+      backendMessages,
+    };
   }
   if (
     backendMessages &&
     isLegacyChatImportDone() &&
     legacyMessages.length === 0
   ) {
-    return { messages: [], fromBackend: true };
+    return { messages: [], fromBackend: true, backendMessages };
   }
   return {
     messages: legacyMessages.filter(
@@ -950,14 +961,16 @@ export async function listStoredChatProjects(
 
 export async function getStoredChatProject(
   projectId: string,
+  args: { requireWorkspace?: boolean } = {},
 ): Promise<ProjectRecord | null> {
-  return getChatProject(projectId);
+  return getChatProject(projectId, args);
 }
 
 export async function createStoredChatProject(
   name: string,
   nativePathLease?: string,
   id: string = crypto.randomUUID(),
+  options: SaveChatProjectOptions = {},
 ): Promise<ProjectRecord> {
   const trimmed = name.trim();
   if (!trimmed) {
@@ -971,7 +984,7 @@ export async function createStoredChatProject(
     archived: false,
     createdAt: now,
     updatedAt: now,
-  }, nativePathLease);
+  }, nativePathLease, options);
 }
 
 export async function updateStoredChatProject(
@@ -1109,7 +1122,11 @@ export async function saveStoredChatMessage(
 export async function syncStoredChatMessages(
   threadId: string,
   messages: MessageRecord[],
-  options: { pruneMissing?: boolean; deletedMessageIds?: string[] } = {},
+  options: {
+    pruneMissing?: boolean;
+    deletedMessageIds?: string[];
+    echo?: boolean;
+  } = {},
 ): Promise<MessageRecord[]> {
   if (isThreadIncognito(threadId)) return messages;
   if (isChatThreadDeleted(threadId)) return [];
@@ -1354,12 +1371,14 @@ async function clearStoredChatsWithAdmissionClosed(
   return result;
 }
 
-export async function buildStoredChatExport(): Promise<ExportedChat> {
+export async function buildStoredChatExport(
+  archived = false,
+): Promise<ExportedChat> {
   await importLegacyChatsIfNeeded().catch(() => undefined);
   const [legacyThreads, legacyMessages] = await readLegacyStore<
     [ThreadRecord[], MessageRecord[]]
   >(() => Promise.all([db.threads.toArray(), db.messages.toArray()]), [[], []]);
-  const backend = await buildBackendChatExport();
+  const backend = await buildBackendChatExport(archived);
   const threadsById = new Map<string, unknown>();
   const backendThreadIds = new Set<string>();
   const messagesById = new Map<string, unknown>();

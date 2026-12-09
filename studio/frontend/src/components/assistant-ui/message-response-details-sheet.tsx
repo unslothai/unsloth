@@ -86,9 +86,18 @@ function formatDate(value: Date | number | string | undefined): string | null {
   if (value == null) return null;
   const date = value instanceof Date ? value : new Date(value);
   if (Number.isNaN(date.getTime())) return null;
+  // dateStyle/timeStyle "medium" spelled out, since neither can be combined with timeZoneName.
   return new Intl.DateTimeFormat(
     undefined,
-    withTimeFormat({ dateStyle: "medium", timeStyle: "medium" }),
+    withTimeFormat({
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+      second: "2-digit",
+      timeZoneName: "short",
+    }),
   ).format(date);
 }
 

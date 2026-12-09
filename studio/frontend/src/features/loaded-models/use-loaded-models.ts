@@ -4,11 +4,13 @@
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { createWakeDedupe } from "@/lib/wake-dedupe";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type ModelRuntime,
   subscribeModelLifecycle,
 } from "@/lib/model-lifecycle-events";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in its React views.
+import { useNpuDisplayNames } from "@/features/npu/use-npu-display-name";
 import { ejectLoadedModel, readLoadedModels } from "./loaded-models-api";
 import {
   type LoadedModelEntry,
@@ -33,7 +35,7 @@ const ALL_SOURCES: LoadedModelSource[] = [
 
 // A TTS load takes the chat slot and the chat unload releases it.
 function sourceForRuntime(runtime: ModelRuntime): LoadedModelSource {
-  return runtime === "tts" ? "chat" : runtime;
+  return runtime === "tts" || runtime === "translate" ? "chat" : runtime;
 }
 
 export type UseLoadedModels = {
@@ -57,14 +59,26 @@ export function useLoadedModels(
   const t = useT();
   const [polled, setEntries] = useState<LoadedModelEntry[]>([]);
   const [heldByOther, setHeldByOther] = useState(false);
-  // Mirrored for the read below, which needs the last rows without taking a
-  // dependency that would rebuild `refresh` on every poll.
+  // Mirrors polled rows for the read below, so refresh does not rebuild on every poll.
   const polledRef = useRef<LoadedModelEntry[]>(NO_ENTRIES);
   // Reported empty rather than cleared, avoiding a setState in an effect.
   const [pending, setPending] = useState<Map<LoadedModelSource, string | null>>(
     () => new Map(),
   );
-  const entries = enabled ? withPendingLoads(polled, pending) : NO_ENTRIES;
+  const npuName = useNpuDisplayNames(false);
+  // Labels only: eject and reload still route on the Lemonade id in `name`.
+  const named = useMemo(() => {
+    let changed = false;
+    const out = polled.map((entry) => {
+      const label =
+        entry.source === "chat" && !entry.label ? npuName(entry.name) : null;
+      if (!label) return entry;
+      changed = true;
+      return { ...entry, label };
+    });
+    return changed ? out : polled;
+  }, [polled, npuName]);
+  const entries = enabled ? withPendingLoads(named, pending) : NO_ENTRIES;
   const [ejecting, setEjecting] = useState<ReadonlySet<string>>(
     () => new Set<string>(),
   );
@@ -206,8 +220,7 @@ export function useLoadedModels(
             t("floatingPanels.loadedModels.toastUnverified", { model: label }),
           );
         } else if (outcome.status === "alreadyFree") {
-          // The row was stale and nothing was unloaded, so say that rather than
-          // report an eject. The row still goes: its memory is free either way.
+          // Nothing unloaded, so no eject toast; the row still goes as its memory is free.
           toast.info(
             t("floatingPanels.loadedModels.toastAlreadyFree", { model: label }),
           );
@@ -226,8 +239,7 @@ export function useLoadedModels(
           toast.success(
             t("floatingPanels.loadedModels.toastEjected", { model: label }),
           );
-          // Drop the row now, rather than offering to eject it again until the next poll. Any read
-          // already in flight predates this and would put the row back, so retire it.
+          // Drop the row now so it is not offered again; an in-flight read would restore it.
           generationRef.current += 1;
           if (mountedRef.current) {
             setEntries((prev) => prev.filter((row) => row.id !== entry.id));
@@ -255,7 +267,7 @@ export function useLoadedModels(
 
   return {
     entries,
-    polledEntries: polled,
+    polledEntries: named,
     ejecting,
     heldByOther: enabled && heldByOther,
     eject,

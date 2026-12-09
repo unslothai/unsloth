@@ -25,15 +25,35 @@ test("memory size is counted the way the backend saves it", () => {
   assert.equal(chatMemoryBytes("é"), 3);
 });
 
-test("the Chat tab shows the memory section and search finds it", () => {
-  assert.match(chatTab, /<ChatMemorySection \/>/);
-  assert.match(chatTab, /lazy\(\(\) =>\s*import\("..\/components\/chat-memory-section"\)/);
+test("Personalization shows the memory section, Chat no longer does, and search finds it there", async () => {
+  const personalization = await readSrcAsync(
+    "features/settings/tabs/personalization-tab.tsx",
+  );
+  assert.match(personalization, /<ChatMemorySection \/>/);
+  assert.doesNotMatch(chatTab, /ChatMemorySection/);
   const index = createSettingsSearchIndex({
     desktop: false,
     closeToTray: false,
     menuBarIcon: false,
   });
-  assert.ok(index.chat.includes("settings.chat.memory.title"));
+  assert.ok(index.personalization.includes("settings.chat.memory.title"));
+  assert.ok(!index.chat.includes("settings.chat.memory.title"));
+});
+
+test("Personalization shows the global system prompt, Chat does not, and search finds it there", async () => {
+  const personalization = await readSrcAsync(
+    "features/settings/tabs/personalization-tab.tsx",
+  );
+  assert.match(personalization, /<GlobalSystemPromptSection \/>/);
+  assert.doesNotMatch(chatTab, /GlobalSystemPrompt/);
+  const index = createSettingsSearchIndex({
+    desktop: false,
+    closeToTray: false,
+    menuBarIcon: false,
+  });
+  const key = "settings.chat.globalSystemPrompt.label";
+  assert.ok(index.personalization.includes(key));
+  assert.ok(!index.chat.includes(key));
 });
 
 test("a saved edit is not hidden by the AGENTS.md read cache", () => {

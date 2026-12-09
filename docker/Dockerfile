@@ -339,6 +339,9 @@ RUN set -eux \
     fi \
  && find ${VENV} -name '*.a' -delete \
  && rm -f "$SP"/nvidia/nvshmem/lib/libnvshmem_device.bc \
+    # Cap workers because Python 3.12 sizes the default pool from host CPUs.
+ && { ${VENV}/bin/python -m compileall -q -j 4 --invalidation-mode checked-hash -x '/tests/' ${VENV} \
+      || echo ">> compileall: bytecode precompilation was incomplete"; } \
  && echo "venv size after prune:" && du -sh ${VENV}
 
 # Build-time verification.

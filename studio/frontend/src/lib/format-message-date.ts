@@ -38,3 +38,30 @@ export function formatMessageDate(
     ),
   );
 }
+
+/**
+ * The full date for tooltips: dateStyle "full" spelled out, plus the zone ("GMT+8", "UTC"), so a
+ * browser that reports UTC is visible. dateStyle/timeStyle cannot be combined with timeZoneName.
+ */
+export function formatFullMessageDate(
+  createdAt: number,
+  locale: Locale,
+  { seconds = false }: { seconds?: boolean } = {},
+): string {
+  return new Date(createdAt).toLocaleString(
+    locale,
+    withTimeFormat(
+      {
+        weekday: "long",
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        ...(seconds && { second: "2-digit" }),
+        timeZoneName: "short",
+      },
+      locale,
+    ),
+  );
+}

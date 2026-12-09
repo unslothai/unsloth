@@ -488,6 +488,7 @@ def _cache_inventory_fields(
         requires_variant = requires_variant,
         # cached encoders classify their config; adapters classify the selected snapshot's exact base.
         can_chat_override = can_chat_override,
+        gguf_path = (gguf_snapshot or classify_snapshot) if model_format == "gguf" else None,
     ).model_dump()
     if model_format == "gguf" and (
         hf_cache_scan.snapshot_has_gguf_projector(gguf_snapshot)
@@ -1196,9 +1197,18 @@ def _fields_dict(fields: tuple) -> dict:
     return {name: list(value) if name == "tags" else value for name, value in fields}
 
 
+# A card's front matter sits at its top; the README itself is the publisher's and can be any size.
+_CARD_READ_MAX_BYTES = 2 * 1024 * 1024
+
+
 def _read_model_card_frontmatter(path: Path) -> dict:
     try:
-        text = path.read_text(encoding = "utf-8")
+        with open(path, "rb") as handle:
+            raw = handle.read(_CARD_READ_MAX_BYTES + 1)
+        if len(raw) > _CARD_READ_MAX_BYTES:
+            # Whole lines only, so a cut multibyte character cannot fail the decode.
+            raw = raw[: raw.rfind(b"\n", 0, _CARD_READ_MAX_BYTES) + 1]
+        text = raw.decode("utf-8")
     except Exception:
         return {}
     lines = text.splitlines()

@@ -40,3 +40,7 @@ from .lora_init import patch_peft_calibration_eager as _patch_peft_calibration_e
 
 _patch_peft_calibration_eager()
 del _patch_peft_calibration_eager
+from ._fast_disable_adapter import patch_peft_disable_adapter as _patch_peft_disable_adapter
+
+_patch_peft_disable_adapter()
+del _patch_peft_disable_adapter

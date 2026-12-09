@@ -3,7 +3,7 @@
 
 """Sequence tiling (tiled MLP): `unsloth.tile_mlp(model)` / `unsloth.untile_mlp(model)`.
 
-Tensor parallel modules stay untiled (a row-parallel all-reduce would run once per tile) unless UNSLOTH_TILED_MLP_TP=1.
+TP: tp_native regions are tiled (UNSLOTH_TILED_MLP_TP=0 opts out); other TP modules stay untiled (per-tile all-reduce) unless UNSLOTH_TILED_MLP_TP=1.
 """
 
 import os

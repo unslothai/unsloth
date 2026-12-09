@@ -3,6 +3,8 @@
 """Update-available cue reads already-fetched sibling metadata, with no second Hub call."""
 
 import asyncio
+import hashlib
+import os
 import sys
 import types
 from types import SimpleNamespace
@@ -717,6 +719,115 @@ def test_reclaim_replaced_gguf_variant_keeps_no_symlink_current_file(monkeypatch
     assert snap.exists() is True
     assert result["removed_snapshots"] == 0
     assert result["deleted_blobs"] == 0
+
+
+def test_reclaim_replaced_gguf_variant_prunes_superseded_no_symlink_file(monkeypatch, tmp_path):
+    repo_id = "org/repo-GGUF"
+    repo_path = tmp_path / "models--org--repo-GGUF"
+    old, same_size, in_flight, new = ("a" * 40, "c" * 40, "d" * 40, "b" * 40)
+    payloads = {
+        (old, "model-Q4_K_M.gguf"): b"old-q4",
+        (old, "model-Q8_0.gguf"): b"q8",
+        (old, "mmproj-F16.gguf"): b"projector",
+        (same_size, "model-Q4_K_M.gguf"): b"other-q4-conte",
+        (in_flight, "model-Q4_K_M.gguf"): b"partial",
+        (new, "model-Q4_K_M.gguf"): b"new-q4-content",
+    }
+    paths = {}
+    for (rev, name), payload in payloads.items():
+        path = repo_path / "snapshots" / rev / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(payload)
+        paths[rev, name] = path
+    paths[new, "mmproj-F16.gguf"] = repo_path / "snapshots" / new / "mmproj-F16.gguf"
+    os.link(paths[old, "mmproj-F16.gguf"], paths[new, "mmproj-F16.gguf"])
+    (repo_path / "blobs").mkdir()
+
+    revisions = {}
+    for (rev, name), path in paths.items():
+        revisions.setdefault(rev, []).append(
+            SimpleNamespace(file_name = name, file_path = str(path), blob_path = str(path))
+        )
+    repo_info = SimpleNamespace(
+        repo_id = repo_id,
+        repo_type = "model",
+        repo_path = repo_path,
+        revisions = [SimpleNamespace(files = files) for files in revisions.values()],
+    )
+    monkeypatch.setattr(CI, "all_hf_cache_scans", lambda: [SimpleNamespace(repos = [repo_info])])
+    monkeypatch.setattr(CI, "invalidate_hf_cache_scans", lambda: None)
+    monkeypatch.setattr("hub.utils.snapshot_reuse._digest_cache_path", lambda: None)
+
+    result = D.reclaim_replaced_gguf_variant(
+        repo_id,
+        "Q4_K_M",
+        frozenset({hashlib.sha256(b"new-q4-content").hexdigest()}),
+        hub_cache = tmp_path,
+        protected_revisions = frozenset({new, in_flight}),
+        published_revision = new,
+    )
+
+    assert result["removed_snapshots"] == 2
+    assert not paths[old, "model-Q4_K_M.gguf"].exists()
+    assert not paths[same_size, "model-Q4_K_M.gguf"].exists()
+    for kept in (
+        (old, "model-Q8_0.gguf"),
+        (old, "mmproj-F16.gguf"),
+        (in_flight, "model-Q4_K_M.gguf"),
+        (new, "model-Q4_K_M.gguf"),
+        (new, "mmproj-F16.gguf"),
+    ):
+        assert paths[kept].read_bytes() == payloads.get(kept, b"projector"), kept
+
+
+@pytest.mark.parametrize(
+    "digest",
+    (
+        hashlib.sha256(b"current").hexdigest(),
+        hashlib.sha1(b"blob 7\0current").hexdigest(),
+    ),
+    ids = ("lfs", "git"),
+)
+def test_reclaim_replaced_gguf_variant_keeps_no_symlink_copy_of_current_build(
+    monkeypatch, tmp_path, digest
+):
+    repo_id = "org/repo-GGUF"
+    repo_path = tmp_path / "models--org--repo-GGUF"
+    old, new = "a" * 40, "b" * 40
+    files = []
+    for rev in (old, new):
+        snap = repo_path / "snapshots" / rev / "model-Q4_K_M.gguf"
+        snap.parent.mkdir(parents = True, exist_ok = True)
+        snap.write_bytes(b"current")
+        files.append(snap)
+    repo_info = SimpleNamespace(
+        repo_id = repo_id,
+        repo_type = "model",
+        repo_path = repo_path,
+        revisions = [
+            SimpleNamespace(
+                files = [
+                    SimpleNamespace(file_name = snap.name, file_path = str(snap), blob_path = str(snap))
+                ]
+            )
+            for snap in files
+        ],
+    )
+    monkeypatch.setattr(CI, "all_hf_cache_scans", lambda: [SimpleNamespace(repos = [repo_info])])
+    monkeypatch.setattr(CI, "invalidate_hf_cache_scans", lambda: None)
+    monkeypatch.setattr("hub.utils.snapshot_reuse._digest_cache_path", lambda: None)
+
+    for published in (None, new):
+        D.reclaim_replaced_gguf_variant(
+            repo_id,
+            "Q4_K_M",
+            frozenset({digest}),
+            hub_cache = tmp_path,
+            protected_revisions = frozenset({new}),
+            published_revision = published,
+        )
+
+    assert all(snap.read_bytes() == b"current" for snap in files)
 
 
 def test_reclaim_replaced_gguf_variant_only_mutates_worker_cache(monkeypatch, tmp_path):

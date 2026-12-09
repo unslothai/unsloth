@@ -5,6 +5,7 @@ import asyncio
 import os
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import chain
 from pathlib import Path
 from typing import List, Optional
 
@@ -26,6 +27,7 @@ class ModelEntry:
     name: str
     detail: str
     model: str
+    file_variant: Optional[str] = None
 
 
 def _run_title(run: dict) -> str:
@@ -127,7 +129,7 @@ def trained_entries() -> List[ModelEntry]:
     return entries
 
 
-def exported_entries() -> List[ModelEntry]:
+def exported_entries(gguf_variant: Optional[str] = None) -> List[ModelEntry]:
     from utils.models import scan_exported_models
 
     entries = []
@@ -137,7 +139,15 @@ def exported_entries() -> List[ModelEntry]:
         if export_type == "gguf" and _gguf_export_task(path, name, base) in NON_CHAT_TASKS:
             continue
         if export_type == "gguf":
-            # Drop only when positively unloadable: a falsy result also means "could not tell".
+            if gguf_variant:
+                # The export scanner represents the whole export by its first GGUF file.
+                folder = Path(path)
+                entry = _gguf_variant_entry(
+                    folder.parent if folder.is_file() else folder, gguf_variant, "Fine-tunes", name
+                )
+                if entry is not None:
+                    entries.append(entry)
+                continue
             load_id = _preferred_complete_gguf(path)
             if not load_id and not _local_dir_holds_a_payload(Path(path)):
                 continue
@@ -151,8 +161,7 @@ def exported_entries() -> List[ModelEntry]:
 
 
 def _pinned_snapshot(repo_path: Path, load_id: Optional[str]) -> Optional[Path]:
-    """Snapshot a pinned row opens when load_id names one in this repo; a pin beats refs/main, which
-    would resolve to a revision this row never loads."""
+    """Pinned snapshot for load_id; a pin beats refs/main, a revision this row never loads."""
     if not load_id:
         return None
     try:
@@ -167,9 +176,8 @@ def _pinned_snapshot(repo_path: Path, load_id: Optional[str]) -> Optional[Path]:
 
 
 def _reachable_snapshots(repo_path: Path, load_id: Optional[str] = None) -> List[Path]:
-    """Snapshots a load through this row can open: the pinned one if pinned, else refs/main alone,
-    since other revisions' quants are unreachable; commit- or tag-pinned rows with no refs/main
-    describe every snapshot."""
+    """Snapshots this row can open: the pin if pinned, else refs/main since other revisions' quants
+    are unreachable; commit- or tag-pinned rows with no refs/main describe every snapshot."""
     snapshots = repo_path / "snapshots"
     try:
         available = sorted(path for path in snapshots.iterdir() if path.is_dir())
@@ -335,9 +343,8 @@ def _is_loose_gguf_companion(path: str) -> bool:
 
 
 def _gguf_file_as_the_loader_opens_it(path: str) -> str:
-    """Shard 1 for a split family as the loader reads it, not restated: the loader's
-    _GGUF_SPLIT_FILE_RE takes exactly five digits, the scan's _GGUF_SPLIT_RE three or more; a
-    local rule would rewrite model-002-of-003.gguf onto a sibling."""
+    """Shard 1 as the loader reads it: _GGUF_SPLIT_FILE_RE takes exactly five digits, _GGUF_SPLIT_RE
+    three or more; a local rule would rewrite model-002-of-003.gguf onto a sibling."""
     try:
         from utils.models.model_config import _local_gguf_load_path
     except ImportError:
@@ -350,9 +357,8 @@ def _gguf_file_as_the_loader_opens_it(path: str) -> str:
 
 
 def _gguf_load_target(target: str) -> str:
-    """A .gguf row loads its own file, not a folder's best quant across unrelated GGUFs (issue
-    10352); shards collapse to the file the loader opens; a folder takes the largest, often an
-    F16 that risks OOM."""
+    """A .gguf row loads its own file, not a folder's best quant (issue 10352); shards collapse to
+    the file the loader opens; a folder takes the largest, often an F16 that risks OOM."""
     if _is_gguf_file(target):
         return _gguf_file_as_the_loader_opens_it(target)
     return _preferred_complete_gguf(target) or target
@@ -379,9 +385,7 @@ def _preferred_complete_gguf(path: str) -> Optional[str]:
 
 
 def _cached_gguf_load_id(row: dict) -> str:
-    """Concrete local GGUF for a cached row, else the identifier it came with; an active-cache bare
-    repo id reaches detect_gguf_model_remote, whose permanent GatedRepoError returns None without
-    the local-cache fallback, so a downloaded gated GGUF reads as non-GGUF."""
+    """Local GGUF if cached, else the id; a bare id's GatedRepoError skips local fallback."""
     load_id = row.get("load_id") or row["repo_id"]
     resolved = _preferred_complete_gguf(load_id)
     if resolved:
@@ -426,7 +430,67 @@ def _cached_catalog_rows() -> tuple[list[dict], list[dict]]:
     return newest_first(gguf_rows), newest_first(model_rows)
 
 
-def cached_entries() -> List[ModelEntry]:
+def _gguf_variant_entry(
+    source: Path,
+    variant: str,
+    group: str,
+    name: str,
+    *,
+    cached_repo: Optional[str] = None,
+) -> Optional[ModelEntry]:
+    from utils.models.model_config import _direct_gguf_for_variant, _find_local_gguf_by_variant
+
+    source = source.absolute()
+    if source.is_dir():
+        target = _find_local_gguf_by_variant(str(source), variant)
+        if target is not None and not Path(target).is_relative_to(source):
+            return None
+    else:
+        target = _direct_gguf_for_variant(str(source), variant)
+    if target is None:
+        return None
+    file = Path(target)
+    if not file.is_file() or not _gguf_file_is_loadable(file):
+        return None
+    if cached_repo:
+        from hub.utils.gguf import gguf_variant_key
+        from hub.utils.gguf_sources import cached_gguf_manifest_complete, cached_gguf_source_partial
+
+        quant = gguf_variant_key(file.relative_to(source).as_posix())
+        if not cached_gguf_manifest_complete(
+            cached_repo, quant, source
+        ) or cached_gguf_source_partial(cached_repo, quant, source):
+            return None
+    file_variant = variant if _direct_gguf_for_variant(target, variant) is not None else file.name
+    return ModelEntry(group, name, variant, target, file_variant)
+
+
+def _cached_variant_entry(row: dict, variant: str) -> Optional[ModelEntry]:
+    from hub.services.models.catalog_classification import _gguf_path_task
+    from hub.utils.gguf_sources import CHAT_GGUF_TASKS, gguf_cache_snapshots
+
+    repo_id = row["repo_id"]
+    load_id = row.get("load_id")
+    repo_dir = Path(row["cache_path"])
+    preferred = _reachable_snapshots(repo_dir, load_id)
+    snapshots = preferred
+    if load_id == repo_id:
+        # A repo ID can resolve in any chat snapshot. Try the inventory's chosen revision first.
+        other_snapshots = (
+            snapshot
+            for snapshot in gguf_cache_snapshots(repo_id)
+            if snapshot not in preferred
+            and _gguf_path_task(snapshot, (repo_id,)) in CHAT_GGUF_TASKS
+        )
+        snapshots = chain(preferred, other_snapshots)
+    for snapshot in snapshots:
+        entry = _gguf_variant_entry(snapshot, variant, "Downloaded", repo_id, cached_repo = repo_id)
+        if entry is not None:
+            return entry
+    return None
+
+
+def cached_entries(gguf_variant: Optional[str] = None) -> List[ModelEntry]:
     gguf_rows, model_rows = _cached_catalog_rows()
     entries = []
     for row in gguf_rows:
@@ -435,6 +499,11 @@ def cached_entries() -> List[ModelEntry]:
             or row.get("task") in NON_CHAT_TASKS
             or row.get("capabilities", {}).get("can_chat") is False
         ):
+            continue
+        if gguf_variant:
+            entry = _cached_variant_entry(row, gguf_variant)
+            if entry is not None:
+                entries.append(entry)
             continue
         entries.append(
             ModelEntry(
@@ -581,7 +650,7 @@ def _registered_custom_hf_cache(model) -> bool:
         return False
 
 
-def local_folder_entries() -> List[ModelEntry]:
+def local_folder_entries(gguf_variant: Optional[str] = None) -> List[ModelEntry]:
     entries = []
     for model in _local_catalog_rows():
         if (
@@ -603,6 +672,13 @@ def local_folder_entries() -> List[ModelEntry]:
             continue
         target = model.load_id or model.id
         if is_gguf:
+            if gguf_variant and (Path(target).is_dir() or _is_gguf_file(target)):
+                entry = _gguf_variant_entry(
+                    Path(target), gguf_variant, "Downloaded", model.display_name
+                )
+                if entry is not None:
+                    entries.append(entry)
+                continue
             target = _gguf_load_target(target)
         entries.append(
             ModelEntry(
@@ -615,7 +691,7 @@ def local_folder_entries() -> List[ModelEntry]:
     return entries
 
 
-def _safe(fn) -> List[ModelEntry]:
+def _safe(fn, **kwargs) -> List[ModelEntry]:
     """Run one source, and never let it take the other three down with it.
 
     Fails open, since a picker missing one group beats a traceback where a model list should
@@ -623,7 +699,7 @@ def _safe(fn) -> List[ModelEntry]:
     the reason turns "my HF cache is unreadable" into an empty list. UNSLOTH_DEBUG re-raises.
     """
     try:
-        return fn()
+        return fn(**kwargs)
     except Exception as error:
         # Same truthy set the rest of the tree uses (utils.utils, utils.transformers_version).
         if os.environ.get("UNSLOTH_DEBUG", "").strip().lower() in ("1", "true", "yes", "on"):
@@ -677,10 +753,14 @@ def _dedup_key(model: str):
         return os.path.normcase(model) if os.path.isabs(model) else model.lower()
 
 
-def list_chat_models() -> List[ModelEntry]:
-    entries = []
-    for fn in (trained_entries, exported_entries, cached_entries, local_folder_entries):
-        entries.extend(_safe(fn))
+def list_chat_models(*, gguf_variant: Optional[str] = None) -> List[ModelEntry]:
+    options = {"gguf_variant": gguf_variant} if gguf_variant else {}
+    entries = [
+        *_safe(trained_entries),
+        *_safe(exported_entries, **options),
+        *_safe(cached_entries, **options),
+        *_safe(local_folder_entries, **options),
+    ]
     seen = set()
     unique = []
     for entry in entries:

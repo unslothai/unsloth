@@ -579,6 +579,56 @@ def test_max_steps_bound_defers_to_an_explicit_slice(monkeypatch):
     assert sliced.shuffle_seeds == []
 
 
+@pytest.mark.parametrize("slice_start, slice_end", [(50, 60), (50, None), (10, None)])
+def test_explicit_slice_start_past_the_last_row_is_refused(monkeypatch, slice_start, slice_end):
+    from hub.utils import dataset_cache
+
+    trainer = _cached_only_loader(monkeypatch, _SizedDataset(10))
+    monkeypatch.setattr(
+        dataset_cache,
+        "load_cached_hf_dataset",
+        lambda *args, **kwargs: _SizedDataset(10),
+    )
+    updates = []
+    trainer._update_progress = lambda **kwargs: updates.append(kwargs)
+
+    result = trainer.load_and_format_dataset(
+        "org/dataset",
+        dataset_local_files_only = True,
+        dataset_local_path = "/cache/snapshot",
+        dataset_slice_start = slice_start,
+        dataset_slice_end = slice_end,
+    )
+
+    assert result is None
+    errors = [u["error"] for u in updates if "error" in u]
+    assert errors == [
+        f"Train Split Start {slice_start} is past the last row of this dataset (10 rows)."
+    ]
+
+
+def test_explicit_slice_end_past_the_last_row_still_clamps(monkeypatch):
+    from hub.utils import dataset_cache
+
+    trainer = _cached_only_loader(monkeypatch, _SizedDataset(10))
+    monkeypatch.setattr(
+        dataset_cache,
+        "load_cached_hf_dataset",
+        lambda *args, **kwargs: _SizedDataset(10),
+    )
+
+    result = trainer.load_and_format_dataset(
+        "org/dataset",
+        dataset_local_files_only = True,
+        dataset_local_path = "/cache/snapshot",
+        dataset_slice_start = 6,
+        dataset_slice_end = 60,
+    )
+
+    assert result is not None
+    assert len(result[0]["dataset"]) == 4
+
+
 def test_max_steps_bound_defers_to_a_split_instruction(monkeypatch):
     train = _SizedDataset(500_000)
     trainer = _cached_only_loader(monkeypatch, train)
@@ -1173,7 +1223,7 @@ def test_both_loaders_size_the_bound_for_the_world():
 
     for loader in ("run_training_process", "_run_mlx_training"):
         assert "_data_parallel_world_size" in calls[loader]
-    assert worker_src.count("world_size = _data_parallel_world_size()") == 2
+    assert worker_src.count("world_size = _data_parallel_world_size(config)") == 2
     # World size belongs to this launch; never read it from a config shipped across a spawn.
     assert 'config.get("world_size")' not in worker_src
 
@@ -1209,6 +1259,8 @@ def test_data_parallel_world_size_counts_ranks_and_devices(monkeypatch):
     # non-distributed multi-GPU runs get DataParallel, scaling the batch by visible devices.
     monkeypatch.setitem(sys.modules, "torch", _torch(4))
     assert training_worker._data_parallel_world_size() == 4
+    # A layer split trains one copy over every visible GPU (Trainer sets n_gpu to 1 for a split model).
+    assert training_worker._data_parallel_world_size({"parallel": {"mode": "layer_split"}}) == 1
 
     # A torchrun rank pins n_gpu to 1: take the larger, never the product.
     monkeypatch.setenv("WORLD_SIZE", "8")

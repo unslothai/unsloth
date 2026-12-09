@@ -27,8 +27,10 @@ const empty = {
   browser: null,
   chat: null,
   plusMenu: null,
+  material: null,
   timeFormat: null,
   spellcheck: null,
+  translate: null,
 };
 let account: Record<string, unknown> = empty;
 const puts: Record<string, unknown>[] = [];
@@ -43,11 +45,15 @@ globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
 const { startClientPreferencesSync } = await import(
   "../src/features/settings/hooks/use-device-settings-sync.ts"
 );
+const { useBrowserPrefsStore } = await import("../src/features/browser/prefs-store.ts");
 const { useChatPreferencesStore } = await import(
   "../src/features/chat/stores/chat-preferences-store.ts"
 );
 const { PLUS_MENU_ORDER, usePlusMenuPrefsStore } = await import(
   "../src/features/chat/stores/plus-menu-prefs-store.ts"
+);
+const { useMaterialStore } = await import(
+  "../src/features/chat-background/material.ts"
 );
 const { getTimeFormat, setTimeFormat, TIME_FORMAT_STORAGE_KEY, watchTimeFormat } =
   await import("../src/lib/time-format.ts");
@@ -63,8 +69,10 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 1600));
 function freshBrowser() {
   store.clear();
   puts.length = 0;
+  useBrowserPrefsStore.setState(useBrowserPrefsStore.getInitialState());
   useChatPreferencesStore.setState(useChatPreferencesStore.getInitialState());
   usePlusMenuPrefsStore.setState(usePlusMenuPrefsStore.getInitialState());
+  useMaterialStore.setState(useMaterialStore.getInitialState());
   setTimeFormat("system");
   store.clear();
 }
@@ -116,6 +124,60 @@ test("an edit sends only its own section, without this browser's local-only fiel
   assert.equal(chat.showReplyTimes, true);
   assert.equal("notifyWhenReplyFinishes" in chat, false);
   assert.equal("filesPanelCollapsed" in chat, false);
+});
+
+test("the browser split stays on this device while other browser preferences sync", async () => {
+  freshBrowser();
+  useBrowserPrefsStore.setState({ chatSide: "right", dockWidth: 42 });
+  account = { ...empty, saved: true, browser: { searchEngine: "brave", chatSide: "left", dockWidth: 60 } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  const { chatSide, dockWidth, searchEngine, setDockWidth, setSearchEngine } = useBrowserPrefsStore.getState();
+  assert.deepEqual({ chatSide, dockWidth, searchEngine }, { chatSide: "right", dockWidth: 42, searchEngine: "brave" });
+  setDockWidth(48);
+  await settle();
+  assert.equal(puts.length, 0);
+  setSearchEngine("bing");
+  await settle();
+  stop();
+  assert.equal(puts.length, 1);
+  const browser = puts[0].browser as Record<string, unknown>;
+  assert.equal(browser.searchEngine, "bing");
+  assert.equal("chatSide" in browser, false);
+  assert.equal("dockWidth" in browser, false);
+});
+
+test("window material follows the account, keeping this window's native and route state", async () => {
+  freshBrowser();
+  useMaterialStore.setState({ nativeFailed: true, here: false });
+  account = {
+    ...empty,
+    saved: true,
+    material: { material: "frosted", style: "frosted", strength: { light: 70, dark: 5 }, lens: "bogus" },
+  };
+  const stop = startClientPreferencesSync();
+  await settle();
+  const applied = useMaterialStore.getState();
+  assert.equal(applied.material, "frosted");
+  assert.deepEqual(applied.strength, { light: 70, dark: 5 });
+  assert.equal(applied.lens, "off");
+  assert.equal(applied.nativeFailed, true);
+  assert.equal(applied.here, false);
+  assert.equal(puts.length, 0);
+  useMaterialStore.setState({ here: true });
+  useMaterialStore.getState().setStrength(30, "dark");
+  await settle();
+  stop();
+  assert.equal(puts.length, 1);
+  assert.deepEqual(Object.keys(puts[0]), ["material"]);
+  assert.deepEqual(puts[0].material, {
+    material: "frosted",
+    style: "frosted",
+    menus: true,
+    strength: { light: 70, dark: 30 },
+    lens: "off",
+    scope: "all",
+  });
 });
 
 test("choices made here before the account had any are uploaded once", async () => {
@@ -223,4 +285,21 @@ test("an edit still queued when this tab switches accounts is not sent as the ne
   await settle();
   stop();
   assert.deepEqual(puts, []);
+});
+
+test("the server accepts every window material, lens and scope this build can save", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { MATERIALS, LENS_MODES, SCOPES } = await import(
+    "../src/features/chat-background/model.ts"
+  );
+  const routes = readFileSync(
+    new URL("../../backend/routes/settings.py", import.meta.url),
+    "utf8",
+  );
+  const literal = (pattern: RegExp) =>
+    [...(pattern.exec(routes)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  const glass = literal(/_GlassMaterial = Literal\[([^\]]+)\]/);
+  assert.deepEqual(["solid", ...glass].sort(), [...MATERIALS].sort());
+  assert.deepEqual(literal(/lens: Optional\[Literal\[([^\]]+)\]\]/).sort(), [...LENS_MODES].sort());
+  assert.deepEqual(literal(/scope: Optional\[Literal\[([^\]]+)\]\]/).sort(), [...SCOPES].sort());
 });

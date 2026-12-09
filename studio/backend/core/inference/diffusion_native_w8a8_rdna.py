@@ -3,7 +3,8 @@
 
 """Triton W8A8 linear for the native int8 layers on ROCm RDNA3 / RDNA4 (gfx11xx / gfx12xx): one kernel rotates
 (ConvRot) and row-quantises the activation, one int8 GEMM applies both row scales and the bias in its epilogue.
-Opaque custom ops, so a compiled model keeps them whole and calls sharing an input (Q / K / V) share one quant.
+Opaque custom ops, so a compiled model keeps them whole; it does not merge calls on one input, so Linears sharing an
+input share one quant only where a fused forward calls ``rotq`` once (``diffusion_int8_gemm.shared_rotq_linears``).
 Each card runs a parity probe first; a failure there keeps the stock path. UNSLOTH_NATIVE_INT8_RDNA_TRITON=0 disables."""
 
 from __future__ import annotations
@@ -14,6 +15,8 @@ import threading
 import types
 from functools import lru_cache
 from typing import Any, Optional
+
+from .triton_closure_globals import publishes_closure_globals
 
 RDNA_TRITON_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TRITON"
 _NS = "unsloth_studio"
@@ -80,6 +83,7 @@ def _triton_version_ok() -> bool:
 
 
 @lru_cache(maxsize = 1)
+@publishes_closure_globals
 def _kernels() -> Optional[types.SimpleNamespace]:
     try:
         import triton
@@ -256,6 +260,7 @@ def _rotq_launch(x2: Any, group: int) -> tuple:
     except torch.cuda.OutOfMemoryError:
         raise
     except Exception as exc:  # noqa: BLE001 - a kernel that cannot build here: stock maths from now on
+        _raise_if_oom(exc)
         _mark_broken("rotate+quant", exc)
         return reference_rotq(x2, group)
     return q, s
@@ -283,6 +288,16 @@ def _launch_rotq(kern, x2, h, q, s, m, ng, g, bm, bk, rows, group, warps, stages
             num_stages = stages,
             enable_fp_fusion = False,
         )
+
+
+def _raise_if_oom(exc: BaseException) -> None:
+    """HIP reports OOM as a plain RuntimeError: re-raise as OutOfMemoryError, not a failed tile."""
+    from . import diffusion_rdna_int8_tile_race as race
+
+    import torch
+
+    if race._is_oom(torch, exc):
+        raise torch.cuda.OutOfMemoryError(str(exc)[:500]) from exc
 
 
 def _mark_broken(what: str, exc: BaseException) -> None:
@@ -316,6 +331,7 @@ def _mm_launch(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype: Any) ->
     except torch.cuda.OutOfMemoryError:
         raise
     except Exception as exc:  # noqa: BLE001
+        _raise_if_oom(exc)
         _mark_broken("int8 GEMM", exc)
         return reference_mm_stock(xq, xs, wq, ws, bias, out_dtype)
     return out
@@ -328,11 +344,37 @@ def _mm_cfg(m: int, k: int) -> tuple:
 
 
 def _launch_mm(xq, xs, wq, ws, bias, out, m, n, k) -> None:
+    from . import diffusion_rdna_int8_tile_race as race
+
+    import torch
+
+    cfg = _mm_cfg(m, k)
+    tile = race.pick(xq.device.index, _launch_tile, cfg, xq, xs, wq, ws, bias, out, m, n, k)
+    if tile is not None:
+        try:
+            _launch_tile(tile, xq, xs, wq, ws, bias, out, m, n, k)
+            race.count(tile)
+            return
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _raise_if_oom(exc)
+            race.reject(xq.device.index, tile, out, m, n, k, bias)
+    _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k)
+    race.count(None)
+
+
+def race_report() -> dict:
+    from . import diffusion_rdna_int8_tile_race as race
+    return race.report()
+
+
+def _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k) -> None:
     import torch
 
     kern = _kernels()
     triton = kern.triton
-    bm, bn, bk, gm, warps, stages = _mm_cfg(m, k)
+    bm, bn, bk, gm, warps, stages = cfg
     with torch.cuda.device(xq.device):
         kern.w8a8_mm[(triton.cdiv(m, bm) * triton.cdiv(n, bn),)](
             xq,
@@ -527,7 +569,9 @@ def prepare(device: Any = None) -> bool:
             why = "no torch.library.custom_op"
         else:
             try:
-                why = _probe(key)
+                from .diffusion_rdna_int8_tile_race import suspended
+                with suspended():
+                    why = _probe(key)
             except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path
                 why = f"{type(exc).__name__}: {exc}"
         devices[key] = why
