@@ -413,6 +413,8 @@ class ReplicaProcess:
         self.conn: Any = None
         self.info: dict[str, Any] = {}
         self._io_lock = threading.Lock()
+        # Spawn and stop take it, so a stop either prevents the spawn or sees the process.
+        self._spawn_lock = threading.Lock()
         self._stopped = threading.Event()
 
     def is_alive(self) -> bool:
@@ -435,6 +437,15 @@ class ReplicaProcess:
         return env
 
     def start(self, load_kwargs: Mapping[str, Any], closed: Callable[[], bool]) -> dict[str, Any]:
+        try:
+            return self._start(load_kwargs, closed)
+        except BaseException:
+            # Cancelled mid-start: the lane is already cleared, so nobody else stops this child.
+            if self._stopped.is_set() or closed():
+                self.stop()
+            raise
+
+    def _start(self, load_kwargs: Mapping[str, Any], closed: Callable[[], bool]) -> dict[str, Any]:
         from multiprocessing.connection import Listener
 
         key = secrets.token_bytes(32)
@@ -457,9 +468,12 @@ class ReplicaProcess:
                 )
 
             # PDEATHSIG fires when the forking thread exits: fork from the lifetime spawner, not the pool's thread.
-            self.process = (
-                spawn_on_lifetime_thread(_spawn) if spawn_on_lifetime_thread else _spawn()
-            )
+            with self._spawn_lock:
+                if self._stopped.is_set():
+                    raise ReplicaFailure("the replica was stopped")
+                self.process = (
+                    spawn_on_lifetime_thread(_spawn) if spawn_on_lifetime_thread else _spawn()
+                )
             try:
                 from utils.process_lifetime import adopt_pid
                 adopt_pid(self.process.pid)
@@ -553,7 +567,8 @@ class ReplicaProcess:
         raise ReplicaFailure(f"{name}: {message}")
 
     def stop(self) -> None:
-        self._stopped.set()
+        with self._spawn_lock:
+            self._stopped.set()
         conn = self.conn
         if conn is not None:
             try:

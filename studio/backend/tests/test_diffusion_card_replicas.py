@@ -647,6 +647,54 @@ def test_the_replica_process_is_forked_from_the_process_lifetime_thread(monkeypa
     assert len(used) == 1
 
 
+class _FakeChild:
+    pid = 2**31 - 7
+
+    def __init__(self):
+        self.returncode, self.waited = None, 0
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout = None):
+        self.waited += 1
+        self.returncode = 0
+        return 0
+
+    def terminate(self):
+        self.returncode = -15
+
+    kill = terminate
+
+
+def _fake_spawner(monkeypatch, children):
+    import utils.process_lifetime as pl
+    monkeypatch.setattr(pl, "adopt_pid", lambda *a, **k: None)
+    monkeypatch.setattr(
+        pl, "spawn_on_lifetime_thread", lambda spawn: children.append(_FakeChild()) or children[-1]
+    )
+
+
+def test_a_replica_stopped_before_it_spawned_never_spawns(monkeypatch):
+    cr = _cr()
+    children: list = []
+    _fake_spawner(monkeypatch, children)
+    server = cr.ReplicaProcess(1)
+    server.stop()
+    with pytest.raises(cr.ReplicaFailure):
+        server.start({}, lambda: bool(children))
+    assert children == []
+
+
+def test_a_replica_cancelled_while_starting_stops_its_child(monkeypatch):
+    cr = _cr()
+    children: list = []
+    _fake_spawner(monkeypatch, children)
+    with pytest.raises(cr.ReplicaFailure):
+        cr.ReplicaProcess(1).start({}, lambda: bool(children))
+    assert len(children) == 1 and children[0].returncode is not None and children[0].waited
+
+
 def test_a_lone_request_never_moves_automatics_placement(monkeypatch):
     rig = _Rig(_cr(), monkeypatch)
     pool = rig.pool(free_card = True)
