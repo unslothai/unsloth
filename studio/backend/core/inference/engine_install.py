@@ -2033,6 +2033,20 @@ def cancel_install(engine: str) -> dict:
     return status(engine)
 
 
+def _remove_strata_cache_data() -> None:
+    """Strata's catalog links and prepared files kept beside the selected HF cache."""
+    from .engine_strata import STRATA_CACHE_DIR
+    from utils.hf_cache_settings import get_hf_cache_paths
+
+    caches = {get_hf_cache_paths().hub_cache}
+    if os.environ.get("HF_HUB_CACHE"):
+        caches.add(Path(os.environ["HF_HUB_CACHE"]))
+    for cache in caches:
+        data = Path(cache) / STRATA_CACHE_DIR
+        if data.is_dir() and not data.is_symlink():
+            shutil.rmtree(data)
+
+
 def remove(engine: str) -> dict:
     with engine_lease(engine, exclusive = True):
         root = engine_root() / engine
@@ -2058,6 +2072,8 @@ def remove(engine: str) -> dict:
                     "WSL is not responding, so the engine cannot be removed. Try again."
                 )
         shutil.rmtree(root, ignore_errors = False) if root.exists() else None
+        if engine == "strata":
+            _remove_strata_cache_data()
         with _lock:
             _jobs.pop(engine, None)
         (engine_root() / f"{engine}.job.json").unlink(missing_ok = True)

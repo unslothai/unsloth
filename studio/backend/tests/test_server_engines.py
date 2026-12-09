@@ -1015,6 +1015,7 @@ def test_strata_runs_only_the_pinned_installer(tmp_path, monkeypatch, system):
     [
         "complete",
         "default-cache",
+        "evicted",
         "truncated",
         "split-revisions",
         "wrong-hash",
@@ -1063,7 +1064,8 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         hf_cache_settings,
         "get_hf_cache_paths",
         lambda: SimpleNamespace(
-            hub_cache = cache, source = "default" if source == "default-cache" else "studio"
+            hub_cache = cache,
+            source = "default" if source in ("default-cache", "evicted") else "studio",
         ),
     )
     install = tmp_path / "portable install" / "engines"
@@ -1095,7 +1097,7 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     monkeypatch.setattr(
         manager, "_local_snapshot", lambda *a: pytest.fail("unexpected HF download")
     )
-    argv, _, _ = manager._server_command(
+    launch_args = (
         {"path": str(install / "strata"), "platform": "cuda"},
         {"HF_HUB_CACHE": str(cache)},
         [0],
@@ -1105,6 +1107,12 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
         8000,
         None,
     )
+    argv, _, _ = manager._server_command(*launch_args)
+    if source == "evicted":
+        shutil.rmtree(snapshots)
+        argv, _, _ = manager._server_command(*launch_args)
+        assert argv[argv.index("--data-dir") + 1] == str(cache / ".unsloth-strata")
+        return
     if source.startswith("legacy"):
         if "--data-dir" in argv:
             assert argv[argv.index("--data-dir") + 1] == str(legacy)
@@ -1145,6 +1153,24 @@ def test_strata_cancel_verification_leaves_no_catalog_file(tmp_path):
         _link_catalog_file(source, dest, 5, hashlib.sha256(b"part1").hexdigest(), lambda: True)
     assert not dest.exists()
     assert source.read_bytes() == b"part1"
+
+
+def test_removing_strata_removes_its_cache_side_data(tmp_path, monkeypatch):
+    from utils import hf_cache_settings
+
+    cache = tmp_path / "hub"
+    linked = cache / ".unsloth-strata" / "models" / "qwen4-35b-a3b"
+    linked.mkdir(parents = True)
+    (linked / "shard.gguf").write_bytes(b"x")
+    (cache / "models--other").mkdir()
+    monkeypatch.delenv("HF_HUB_CACHE", raising = False)
+    monkeypatch.setattr(
+        hf_cache_settings, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = cache)
+    )
+    monkeypatch.setattr(engine_install, "engine_root", lambda: tmp_path / "engines")
+    monkeypatch.setattr(engine_install, "status", lambda engine: {})
+    engine_install.remove("strata")
+    assert not (cache / ".unsloth-strata").exists() and (cache / "models--other").is_dir()
 
 
 def test_strata_skips_hashing_where_hard_links_fail(tmp_path, monkeypatch):

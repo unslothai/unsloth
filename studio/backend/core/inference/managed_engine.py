@@ -1187,14 +1187,14 @@ class ManagedEngine:
         hub_cache = None
         model_data_dir = None
         if self.engine == "strata":
-            from .engine_strata import qwen4_catalog_build
+            from .engine_strata import STRATA_CACHE_DIR, qwen4_catalog_build
             from utils.hf_cache_settings import get_hf_cache_paths
 
             paths = get_hf_cache_paths()
             hub_cache = Path(env.get("HF_HUB_CACHE") or paths.hub_cache)
             if paths.source != "default" or hub_cache != paths.hub_cache:
                 # Only weights and prepared files follow the selected Models location.
-                model_data_dir = hub_cache / ".unsloth-strata"
+                model_data_dir = hub_cache / STRATA_CACHE_DIR
             gguf_file = (options or {}).get("gguf_file")
             build = qwen4_catalog_build(model, gguf_file)
             if not local and not build:

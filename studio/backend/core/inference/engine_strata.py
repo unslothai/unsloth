@@ -70,6 +70,7 @@ _READER = (
     "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
 )
 _FAMILY = "qwen4-35b-a3b"
+STRATA_CACHE_DIR = ".unsloth-strata"
 
 
 def qwen4_catalog_build(model, gguf_file):
@@ -257,15 +258,20 @@ class Strata(ServerEngine):
         gguf_file = launch.options.get("gguf_file")
         build = qwen4_catalog_build(launch.served_name, gguf_file)
         legacy = _legacy_data_dir(launch, windows)
-        keep_legacy = _has_legacy_model(legacy, build, launch.env_path)
-        data = legacy if keep_legacy else launch.model_data_dir or legacy
-        if build and not launch.model_path:
+        catalog = build and not launch.model_path
+        # Links must live on the cache's volume; they outlive the HF snapshot they came from.
+        linked = launch.hub_cache / STRATA_CACHE_DIR if catalog and launch.hub_cache else None
+        keep = next(
+            (d for d in (legacy, linked) if d and _has_legacy_model(d, build, launch.env_path)),
+            None,
+        )
+        data = keep or launch.model_data_dir or legacy
+        if catalog:
             model_args = ["--family", _FAMILY, "--model", build]
-            if launch.hub_cache is not None:
-                # Links must live on the cache's volume.
-                target = legacy if keep_legacy else launch.hub_cache / ".unsloth-strata"
-                if _reuse_catalog_files(launch, gguf_file, build, target):
-                    data = target
+            if linked is not None and _reuse_catalog_files(
+                launch, gguf_file, build, keep or linked
+            ):
+                data = keep or linked
         else:
             model_args = ["--model-path", launch.model_path]
         return Command(
