@@ -175,6 +175,9 @@ def _eligible(x: Any, idx: Any, *tables: Any) -> bool:
         return False
     if rocm_refused(torch) or _rows(x) is None:
         return False
+    # ROCm: bf16 only (what H3 runs there; fp16 was not proven bit-exact on gfx1151)
+    if x.dtype != torch.bfloat16 and is_rocm_torch(torch):
+        return False
     if not (idx.dim() == 1 and idx.device == x.device and idx.dtype in (torch.int32, torch.int64)):
         return False
     if idx.shape[0] != _rows(x)[0]:

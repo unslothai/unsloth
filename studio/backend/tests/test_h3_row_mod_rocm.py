@@ -224,3 +224,10 @@ def test_the_hip_build_has_no_ptx_and_no_contraction(dt, which):
     assert "asm" not in llir.replace("asm.", "")  # no inline assembly reached the HIP build
     assert "llvm.fma" not in llir and "fmuladd" not in llir and not re.search(r"\bcontract\b", llir)
     assert not re.search(r"\bv_(?:dual_)?(?:fma|fmac|mad|mac|pk_fma)_f32", amdgcn)
+
+
+@pytest.mark.parametrize("dtype, ok", [(torch.bfloat16, True), (torch.float16, False)])
+def test_rocm_takes_bf16_only(rocm, monkeypatch, dtype, ok):
+    x, (s0, s1, *_r), idx, _out = R._probe("cpu", dtype, 64, 5, rows = 9)
+    monkeypatch.setattr(x.__class__, "is_cuda", property(lambda self: True))
+    assert R._eligible(x, idx, s1, s0) is ok
