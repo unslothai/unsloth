@@ -839,7 +839,7 @@ def log_and_http_error(
     else:
         emitter.error(f"{event}: {error}", exc_info = error)
     response_error = HTTPException(status_code = status_code, detail = public_message, headers = headers)
-    # The training exception handler records otherwise silent rejections.
+    # Stops the training exception handler logging it again.
     response_error._unsloth_error_logged = True
     return response_error
 

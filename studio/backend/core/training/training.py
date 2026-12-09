@@ -3162,8 +3162,7 @@ class TrainingBackend:
         return get_resume_checkpoint_path(output_dir, expected_step = step) is not None
 
     def _set_terminal_error(self, message: str) -> None:
-        # Both the watchdog and pump can finalize. Only the first new reason needs a log.
-        # Both callers hold _lock. Worker-reported reasons already live in _progress.error.
+        # Callers hold _lock. The watchdog and pump can both finalize: log only a new reason.
         if message != self._progress.error:
             log_job_error("training", message, self.current_job_id)
         self._progress.status_message = self._progress.error = message

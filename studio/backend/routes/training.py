@@ -3183,7 +3183,7 @@ async def start_training(
                 with _diffusion_gpu_admission():
                     return _run_backend_start_without_admission()
             except _DiffusionStartInFlight as exc:
-                # The shielded start can finish after the client disconnects. Record the rejection here.
+                # The shielded start can finish after the client disconnects.
                 log_job_error("training start", str(exc), job_id)
                 _reject_start_request(
                     backend,

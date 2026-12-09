@@ -41,8 +41,7 @@ def _training_action(request):
     route = scope.get("route")
     if route is None or not path.startswith(prefix + "/"):
         return None
-    # An included router's template may be relative (new FastAPI) or prefixed.
-    # Verify the whole matched path so a nested /api/train/other/start is not a training start.
+    # The template may be relative (new FastAPI) or prefixed; a nested /api/train/other/start must not match.
     template = route.path
     prefixed = template.startswith(prefix + "/")
     if not route.path_regex.fullmatch(path if prefixed else path[len(prefix) :]):

@@ -13,7 +13,7 @@ logger = get_logger(__name__)
 
 
 def _field(value: str) -> str:
-    # Mask the whole value before truncation, including credentials spanning the cutoff.
+    # Redact before truncating so a credential spanning the cutoff is masked.
     return redact_log_text(str(value))[:8192]
 
 
@@ -24,8 +24,7 @@ def log_job_error(
     *,
     stack: Optional[str] = None,
 ) -> None:
-    # Reporting must never interrupt a terminal event or replace the original HTTP response.
-    # Include formatting and redaction in the guard; do not retry a failed write with raw data.
+    # Must never raise into a terminal event or HTTP response, nor retry with raw data.
     with suppress(Exception):
         details = {"stack": _field(stack)} if stack else {}
         logger.error(
