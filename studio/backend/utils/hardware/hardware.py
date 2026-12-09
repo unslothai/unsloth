@@ -8123,6 +8123,7 @@ def get_mixed_vulkan_inference_gpu_info(
 
 
 def _installed_llama_backend() -> Optional[str]:
+    """The backend the installed llama.cpp prebuilt records, as Settings shows it."""
     from core.inference.llama_cpp import LlamaCppBackend
     from utils.llama_cpp_freshness import read_install_marker
     from utils.prebuilt.llama_backend import marker_backend
