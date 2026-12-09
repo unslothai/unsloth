@@ -21,6 +21,7 @@ functorch tensors are computed as before. UNSLOTH_NVFP4_AMAX_CACHE=0 turns the c
 import collections
 import functools
 import os
+import sys
 import weakref
 
 import torch
@@ -40,9 +41,8 @@ _CACHE = {}
 _TOKEN_ATTR = "_unsloth_nvfp4_amax_token"
 _STATS = {"hits": 0, "misses": 0, "clears": 0}
 _HOOK = []
-_STEPPING = [
-    0
-]  # inside an optimizer step (its own post-step hooks included): weights may be half updated
+# Optimizer steps in flight (nested wrapper steps each count; post-step hooks included): weights may be half updated.
+_STEPPING = [0]
 
 
 def nvfp4_amax_cache_enabled() -> bool:
@@ -64,17 +64,37 @@ def nvfp4_amax_cache_stats():
     return dict(_STATS, entries = len(_CACHE))
 
 
-# Write-only (no reads of the cache or counters): a compiled optimizer.step() (fullgraph included) traces them
-# without guards that would recompile every step.
+# No cache reads: a compiled optimizer.step() (fullgraph included) traces them, guarding only on a zero count.
 def _on_optimizer_step_pre(optimizer, args, kwargs):
-    _STEPPING[0] = 1
+    _STEPPING[0] += 1
     _CACHE.clear()
 
 
 def _on_optimizer_step(optimizer, args, kwargs):
-    # Reset: a step that raised never ran its post hook and must not keep the cache off.
-    _STEPPING[0] = 0
+    _STEPPING[0] = max(_STEPPING[0] - 1, 0)
     _CACHE.clear()
+
+
+@functools.lru_cache(maxsize = 1)
+def _step_wrapper_code():
+    try:
+        return torch.optim.Optimizer.profile_hook_step(lambda *a, **k: None).__code__
+    except Exception:
+        return None
+
+
+def _inside_optimizer_step():
+    """True while an optimizer step's frame is live; else the count is stale (a step raised before its post hook)."""
+    code = _step_wrapper_code()
+    if code is None:
+        return True
+    frame = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code is code:
+            return True
+        frame = frame.f_back
+    _STEPPING[0] = 0
+    return False
 
 
 def _on_graph_replay(*args, **kwargs):
@@ -214,7 +234,12 @@ def cached_weight_amax(w, amax_fn):
         hash(amax_fn)
     except TypeError:
         root = None
-    if root is None or not _install_hook() or _STEPPING[0] or (w.is_cuda and _on_graph_stream(w)):
+    if (
+        root is None
+        or not _install_hook()
+        or (_STEPPING[0] and _inside_optimizer_step())
+        or (w.is_cuda and _on_graph_stream(w))
+    ):
         return amax_fn(w)
     stream = torch.cuda.current_stream(w.device).cuda_stream if w.is_cuda else 0
     key = (

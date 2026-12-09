@@ -9,6 +9,7 @@ stack is fake quantized in one call on the (E * N, K) view, bit-identical to qua
 only cross-row statistic, NVFP4's per-tensor scale, is taken per expert (torchao's own 3-D per-expert form)."""
 
 import contextlib
+import functools
 import threading
 
 import torch
@@ -46,6 +47,16 @@ class _STE(torch.autograd.Function):
 
 def nvfp4_nonzero_per_tensor_scale(scale):
     return torch.where(scale == 0, torch.ones_like(scale), scale)
+
+
+@functools.lru_cache(maxsize = 1)
+def _torchao_rejects_3d_scale():
+    try:
+        import torchao
+        from packaging.version import Version
+        return Version(torchao.__version__.split("+")[0]) < Version("0.18.0")
+    except Exception:
+        return False
 
 
 def _qdq_2d_or_3d(w, quantizer):
@@ -88,9 +99,14 @@ def _qdq_2d_or_3d(w, quantizer):
                 return out
         w = w.contiguous()
         q = to_nvfp4_fused(w, scale) if to_nvfp4_fused is not None else None
-        if q is None and w.dim() == 3:
-            # Per expert with its scalar scale: torchao < 0.18 cannot take a 3-D stack with an (E, 1, 1) scale,
-            # and on 0.18 this is bitwise equal to the stacked call.
+        if (
+            q is None
+            and w.dim() == 3
+            and _torchao_rejects_3d_scale()
+            and not torch.compiler.is_compiling()
+        ):
+            # torchao < 0.18 rejects a 3-D stack with an (E, 1, 1) scale: quantize per expert (eager only, the
+            # loop specializes the expert count under export).
             return torch.stack(
                 [
                     NVFP4Tensor.to_nvfp4(

@@ -332,6 +332,37 @@ def test_failed_step_does_not_disable_cache():
         assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
 
 
+@torch.no_grad()
+def test_not_cached_after_a_nested_step_returns():
+    amax = fused.nvfp4_expert_amax
+    p = torch.nn.Parameter(torch.randn(E, 16, 32))
+    seen = []
+
+    class Inner(torch.optim.Optimizer):
+        def __init__(self, params):
+            super().__init__(params, {})
+
+        def step(self):
+            pass
+
+    class Wrapper(
+        torch.optim.Optimizer
+    ):  # e.g. a lookahead style wrapper stepping its base optimizer
+        def __init__(self, params):
+            super().__init__(params, {})
+            self.inner = Inner(params)
+
+        def step(self):
+            self.inner.step()
+            cache.cached_weight_amax(p, amax)
+            p.data.mul_(2)  # no version bump on p
+            seen.append(cache.cached_weight_amax(p, amax))
+
+    Wrapper([p]).step()
+    assert torch.equal(seen[0], amax(p))
+    assert cache.cached_weight_amax(p, amax) is cache.cached_weight_amax(p, amax)
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA graph replay needs a GPU")
 @pytest.mark.skipif(
     not hasattr(torch.cuda.graphs, "register_graph_replay_start_hook"),
@@ -445,3 +476,35 @@ def test_fullgraph_compiled_optimizer_step_still_invalidates():
         with torch.no_grad():
             assert not torch.equal(cache.cached_weight_amax(p, amax), before)
     assert dynamo_utils.counters["stats"]["unique_graphs"] - graphs0 == 1
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
+def test_torchao_fallback_stack_matches_base_and_exports(monkeypatch, dtype):
+    from torchao.prototype.qat import NVFP4FakeQuantizeConfig
+
+    monkeypatch.setattr(fused, "nvfp4_fake_quantize_fused", lambda *a, **k: None)
+    monkeypatch.setattr(fused, "to_nvfp4_fused", lambda *a, **k: None)
+    qz = NVFP4FakeQuantizeConfig(use_per_tensor_scale = True)
+    torch.manual_seed(0)
+    w = (torch.randn(E, 64, 32) * torch.tensor([0.01, 1, 10, 100]).view(E, 1, 1)).to(dtype)
+
+    class Qdq(torch.nn.Module):
+        def forward(self, x):
+            return qes._qdq_2d_or_3d(x, qz)
+
+    import torchao
+    from packaging.version import Version
+
+    if Version(torchao.__version__.split("+")[0]) < Version("0.18.0"):
+        stacked = qes._qdq_2d_or_3d(w, qz)  # per expert, eager only
+        assert stacked.shape == w.shape
+        return
+    from torchao.prototype.mx_formats.nvfp4_tensor import NVFP4Tensor, per_tensor_amax_to_scale
+
+    scale = per_tensor_amax_to_scale(w.abs().amax(dim = (1, 2), keepdim = True))
+    want = NVFP4Tensor.to_nvfp4(w, per_tensor_scale = scale).dequantize(dtype)
+    assert torch.equal(qes._qdq_2d_or_3d(w, qz), want)
+    dim = torch.export.Dim("E", min = 2, max = 64)
+    ep = torch.export.export(Qdq(), (w,), dynamic_shapes = {"x": {0: dim}})
+    w2 = torch.cat([w, w.flip(0)])
+    assert torch.equal(ep.module()(w2), qes._qdq_2d_or_3d(w2, qz))
