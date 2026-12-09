@@ -882,7 +882,7 @@ export function TaskDialog({
                   <ZonePicker
                     value={timezone}
                     onChange={(zone) => {
-                      setForm((current) => rezoneForm(current, now, timezone, zone));
+                      if (!task) setForm((current) => rezoneForm(current, now, timezone, zone));
                       setTimezone(zone);
                     }}
                     disabled={busy} now={now.getTime()} className={BARE_SELECT} />

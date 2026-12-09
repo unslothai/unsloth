@@ -96,7 +96,7 @@ export function zoneDateKey(now: Date, timeZone?: string, days = 0): string {
   return day.toISOString().slice(0, 10);
 }
 
-/** Moves the date defaults the user has not touched onto the new zone's calendar. */
+/** For a new task only: moves the date defaults the user has not touched onto the new zone's calendar. */
 export function rezoneForm(form: ScheduleForm, now: Date, from: string, to: string): ScheduleForm {
   const before = defaultScheduleForm(now, from);
   const after = defaultScheduleForm(now, to);
