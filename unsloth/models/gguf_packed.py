@@ -2330,8 +2330,8 @@ def gguf_packed_offload_default(
     kwargs["offload_layers"] = "auto"
     print(
         f"Unsloth: `{gguf_file}` is {need / 2**30:.1f} GiB packed with {free / 2**30:.1f} GiB free on the GPU, so it "
-        "loads with offload_layers = 'auto' (layers the GPU cannot hold stream from host RAM, or from the .gguf on "
-        "disk). Pass offload_layers = 0 or set UNSLOTH_GGUF_AUTO_OFFLOAD=0 to turn this off."
+        "loads with offload_layers = 'auto' (layers the GPU cannot hold stream from host RAM). Pass "
+        "offload_layers = 0 or set UNSLOTH_GGUF_AUTO_OFFLOAD=0 to turn this off."
     )
     return True
 
