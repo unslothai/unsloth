@@ -260,7 +260,10 @@ def test_transparent_native_toggles_are_listed_and_set(form):
     assert run("find", query = "Yearly")["text"].startswith(f'[{refs["Yearly"]}] radio "Yearly"')
     assert run("select", ref = refs["Yearly"], value = "true")["ok"]
     assert run("select", ref = refs["I agree"], value = "true")["ok"]
-    assert page.locator("input[type=radio]").evaluate_all("nodes => nodes.map(n => n.checked)") == [False, True]
+    assert page.locator("input[type=radio]").evaluate_all("nodes => nodes.map(n => n.checked)") == [
+        False,
+        True,
+    ]
     assert page.locator("#agree").is_checked()
 
 
