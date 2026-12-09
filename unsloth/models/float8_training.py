@@ -1004,6 +1004,8 @@ def _int8_masters_fit_on_device(
         usable = _cuda_free_bytes(device)
     except Exception:
         return False
+    if masters == 0:
+        return True  # nothing to allocate: the switch only frees the int8 codes
     need = masters
     if masters > codes:
         if reserve is None:
@@ -1022,9 +1024,9 @@ def _int8_masters_to_device(bases):
             state = module.__dict__.get("_unsloth_fp8_lora")
             if state is None or not getattr(state, "offloaded", False):
                 continue
-            host = module.weight.data
-            if state.restore(module):
-                moved.append((module, state, host))
+            # Registered before the copy: an interrupt inside restore() still rolls this layer back.
+            moved.append((module, state, module.weight.data))
+            state.restore(module)
     except BaseException:
         _int8_masters_back_to_host(moved)
         raise

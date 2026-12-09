@@ -332,7 +332,7 @@ def test_reserve_does_not_block_a_revert_that_frees_memory(monkeypatch):
     for state in states:
         state.offloaded = False
     cuda = torch.device("cuda", 0)
-    _gpu(monkeypatch, 1 * GIB)
+    _gpu(monkeypatch, 0)
     assert f8t._int8_masters_fit_on_device(bases, cuda, reserve = 6 * GIB)
     assert f8t._int8_masters_fit_on_device(bases, cuda, reserve = None)
 
@@ -411,6 +411,24 @@ def test_interrupt_mid_detach_keeps_every_layer_working(monkeypatch):
         f8t.settle_int8_lora_auto(model, _ids(1, 128))
     assert model[0].base_layer.weight.data_ptr() != hosts[0]
     assert model[1].base_layer.weight.data_ptr() == hosts[1] and states[1].offloaded
+
+
+def test_interrupt_inside_a_restore_rolls_that_layer_back(monkeypatch):
+    model, states = _host_model()
+    hosts = [lora.base_layer.weight.data_ptr() for lora in model]
+    _gpu(monkeypatch, 40 * GIB)
+    real = _HostState.restore
+
+    def _copied_then_interrupted(self, module):
+        real(self, module)
+        if self is states[1]:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(_HostState, "restore", _copied_then_interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        f8t.settle_int8_lora_auto(model, _ids(1, 128))
+    assert all(s.offloaded for s in states)
+    assert [lora.base_layer.weight.data_ptr() for lora in model] == hosts
 
 
 def _patched_trainer(monkeypatch, settle):
