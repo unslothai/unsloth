@@ -2169,7 +2169,7 @@ class ExternalProviderClient:
                 # A peer launched with --enable-tools overrides the flag, not an empty allow-list.
                 body["enable_tools"] = False
                 body["enabled_tools"] = []
-            # With a catalog, leave the flag unset: an explicit false lets --enable-tools run the peer's loop.
+            # With a catalog, leave enable_tools unset so the catalog still reaches the peer.
             for field, value in (
                 ("enable_thinking", enable_thinking),
                 ("reasoning_effort", reasoning_effort),

@@ -33355,7 +33355,7 @@ async def _proxy_to_external_provider(
         and not _memory_tool_requested(payload)
         and not set(payload.enabled_tools or ()) & MEDIA_CHAT_TOOLS
         and not payload.compact_context
-        # The peer authenticates as the owner, so a managed account's tools would share its sandbox.
+        # The peer authenticates as the owner: a managed account's tools would share its sandbox.
         and not (saved_provider_snapshot or {}).get("shared_by_owner")
         and not payload.bypass_permissions
         and payload.permission_mode != "full"
@@ -34456,7 +34456,7 @@ def _relay_to_remote_unsloth(
             yield "data: [DONE]\n\n"
         finally:
             if not sent_done:
-                # Detached: this generator is usually being closed, which cancels any await here.
+                # Detached: awaits here would be cancelled while this generator is closing.
                 remote_unsloth.cancel_remote_run_soon(
                     _external_http_client(), base_url, headers, remote_cancel_id
                 )
