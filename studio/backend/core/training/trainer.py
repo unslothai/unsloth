@@ -5762,7 +5762,11 @@ class UnslothTrainer:
                     and getattr(rl_tokenizer, "chat_template", None)
                 ):
                     self.tokenizer.chat_template = rl_tokenizer.chat_template
-                from core.training.rl import reasoning_format_refusal, rl_lengths
+                from core.training.rl import (
+                    reasoning_format_refusal,
+                    rl_lengths,
+                    start_reward_worker,
+                )
                 from core.training.rl_format import (
                     load_warmup_source,
                     run_format_warmup,
@@ -5780,6 +5784,12 @@ class UnslothTrainer:
                 warmup_steps = warmup_steps_to_run(
                     rl_settings, objective, bool(training_args.get("resume_from_checkpoint"))
                 )
+                reward_worker = None
+                if objective == "grpo" and warmup_steps > 0:
+                    # Before the warm-up too: a Python reward that can't load costs no SFT steps.
+                    reward_worker = start_reward_worker(
+                        training_args.get("reward_specs") or [], rl_settings
+                    )
                 warmup_source = None
                 if warmup_steps > 0:
                     try:
@@ -5811,6 +5821,8 @@ class UnslothTrainer:
                         )[1],
                     )
                     if self.should_stop:
+                        if reward_worker is not None:
+                            reward_worker.close()
                         self._update_progress(
                             is_training = False, status_message = "Training cancelled."
                         )
@@ -5827,6 +5839,7 @@ class UnslothTrainer:
                     reward_specs = training_args.get("reward_specs") or [],
                     on_warning = self._record_warning,
                     continues_adapter = getattr(self, "continues_adapter", False),
+                    reward_worker = reward_worker,
                 )
                 if rl_tokenizer is not self.tokenizer:
                     self.trainer.processing_class = self.tokenizer
