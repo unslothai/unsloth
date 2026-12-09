@@ -80,6 +80,16 @@ _ROTQ_WARPS_ARCHS = frozenset({"gfx1151"})
 _ROTQ_WARPS_BY_CARD: dict = {}
 # The per-row reduction tile is [BLOCK_M, ROWS_P2]; AMD WMMA layouts need both dims >= 16.
 _MIN_ROWS_P2 = 16
+# rotq_rows_packed (ConvRot g256 rotate + quant; rotq_rows' codes and scales bit for bit, int32 code stores): lanes
+# per program and warps, picked per K by the live (row, group) lanes they hold. gfx1151 sweep at 4176 rows, every K
+# bit-identical to rotq_rows (Triton 3.6 Linux / 3.8 Windows, ms): K 3072 64 lanes / 4 warps 0.265 / 0.287 vs
+# rotq_rows 0.371 / 0.376; K 9216 (36 groups: 36 of 64 lanes live, 108 of 128) 128 / 8 0.957 / 0.903 vs 1.312 / 1.634.
+# UNSLOTH_NATIVE_INT8_RDNA_ROTQ_FAST=0 runs rotq_rows; so does a UNSLOTH_NATIVE_INT8_RDNA_TILES rotq entry (its knob).
+ROTQ_FAST_ENV = "UNSLOTH_NATIVE_INT8_RDNA_ROTQ_FAST"
+_ROTQ_FAST_TILES = ((64, 4), (128, 8))  # (lanes, warps)
+_ROTQ_FAST_ARCHS = frozenset({"gfx1151"})  # measured; other RDNA cards keep rotq_rows
+# card index -> why rotq_rows_packed is off there (another arch, a failed build, the probe's bit check)
+_ROTQ_FAST_OFF: dict = {}
 
 # "devices": device key -> None (runs) or the reason it does not; "on": card index -> True, read by compiled graphs.
 # Every key exists up front: a compiled graph guards on this dict's keys, so later writes must not add any.
@@ -171,6 +181,68 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         tl.store(s_ptr + srow, s, mask = (j < ROWS) & (srow < M))
 
     @triton.jit(do_not_specialize = ["M"])
+    def rotq_rows_packed(
+        x_ptr,
+        h_ptr,
+        q_ptr,
+        s_ptr,
+        M,
+        stride_xm,
+        NG: tl.constexpr,  # groups per row
+        G: tl.constexpr,
+        BLOCK_M: tl.constexpr,
+        BLOCK_K: tl.constexpr,
+        ROWS: tl.constexpr,
+        ROWS_P2: tl.constexpr,
+    ):
+        # rotq_rows' maths, lane for lane (the same BLOCK_K steps of one fp32 dot per (row, group) lane, the same
+        # rounding), so codes and scales match it bit for bit. Two changes: the group count is a constant, and the
+        # codes leave as int32 words (four per word, little endian) where int8 from the dot layout went out one
+        # byte per store instruction.
+        pid = tl.program_id(0)
+        t = tl.arange(0, BLOCK_M)
+        lr = t // NG
+        gi = t % NG
+        row = pid.to(tl.int64) * ROWS + lr
+        live = (lr < ROWS) & (row < M)
+        row_c = tl.where(live, row, 0)
+        offs_n = tl.arange(0, G)
+        offs_k = tl.arange(0, BLOCK_K)
+        acc = tl.zeros((BLOCK_M, G), dtype = tl.float32)
+        a_ptrs = x_ptr + row_c[:, None] * stride_xm + gi[:, None] * G + offs_k[None, :]
+        h_ptrs = h_ptr + offs_k[:, None] * G + offs_n[None, :]
+        for _k in range(0, G // BLOCK_K):
+            a = tl.load(a_ptrs, mask = live[:, None], other = 0.0)
+            acc = tl.dot(a, tl.load(h_ptrs), acc, out_dtype = tl.float32)
+            a_ptrs += BLOCK_K
+            h_ptrs += BLOCK_K * G
+        z = acc.to(x_ptr.dtype.element_ty).to(tl.float32)
+        j = tl.arange(0, ROWS_P2)
+        sel = lr[:, None] == j[None, :]
+        amax = tl.max(tl.where(sel, tl.max(tl.abs(z), axis = 1)[:, None], 0.0), axis = 0)
+        s = tl.maximum(amax, 1e-12) * 0.007874015748031496
+        inv = (1.0 / s.to(tl.float64)).to(tl.float32)
+        inv_t = tl.max(tl.where(sel, inv[None, :], 0.0), axis = 1)
+        p = (z * inv_t[:, None] + 12582912.0) - 12582912.0
+        p = tl.minimum(tl.maximum(p, -127.0), 127.0)
+        w = tl.sum(
+            tl.reshape(p.to(tl.int32) & 0xFF, (BLOCK_M, G // 4, 4))
+            << (tl.arange(0, 4) * 8)[None, None, :],
+            axis = 2,
+        )
+        offs_w = tl.arange(0, G // 4)
+        tl.store(
+            q_ptr.to(tl.pointer_type(tl.int32))
+            + row_c[:, None] * (NG * G // 4)
+            + gi[:, None] * (G // 4)
+            + offs_w[None, :],
+            w,
+            mask = live[:, None],
+        )
+        srow = pid.to(tl.int64) * ROWS + j
+        tl.store(s_ptr + srow, s, mask = (j < ROWS) & (srow < M))
+
+    @triton.jit(do_not_specialize = ["M"])
     def w8a8_mm(
         a_ptr,
         w_ptr,
@@ -227,7 +299,9 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         mask = (offs_m[:, None] < M) & (offs_n[None, :] < N)
         tl.store(c_ptrs, y.to(c_ptr.dtype.element_ty), mask = mask)
 
-    return types.SimpleNamespace(rotq_rows = rotq_rows, w8a8_mm = w8a8_mm, triton = triton)
+    return types.SimpleNamespace(
+        rotq_rows = rotq_rows, rotq_rows_packed = rotq_rows_packed, w8a8_mm = w8a8_mm, triton = triton
+    )
 
 
 @lru_cache(maxsize = 1)
@@ -290,7 +364,11 @@ def shape_supported(in_features: int, out_features: int, group: int) -> bool:
     )
 
 
-def _rotq_launch(x2: Any, group: int) -> tuple:
+def _rotq_launch(
+    x2: Any,
+    group: int,
+    fast: bool = True,
+) -> tuple:
     import torch
 
     from .diffusion_convrot import build_convrot_hadamard
@@ -307,10 +385,19 @@ def _rotq_launch(x2: Any, group: int) -> tuple:
         return reference_rotq(x2, group)
     g, ng, bm, rows = tile
     _, bk, _, stages = _CFG["rotq"]
-    warps = _rotq_warps_for(x2.device)
     kern = _kernels()
-    triton = kern.triton
     h = build_convrot_hadamard(g, device = x2.device, dtype = x2.dtype) if group else x2
+    packed = _rotq_fast_tile(k, group) if fast and _rotq_fast_on(x2.device) else None
+    if packed is not None:
+        try:
+            _launch_rotq_fast(kern, x2, h, q, s, m, packed)
+            return q, s
+        except torch.cuda.OutOfMemoryError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - rotq_rows below computes the same codes
+            _raise_if_oom(exc)
+            _rotq_fast_off(x2.device, f"{_FAST_BUILD_FAILED}{type(exc).__name__}: {str(exc)[:200]}")
+    warps = _rotq_warps_for(x2.device)
     try:
         _launch_rotq(kern, x2, h, q, s, m, ng, g, bm, bk, rows, group, warps, stages)
     except torch.cuda.OutOfMemoryError:
@@ -320,6 +407,94 @@ def _rotq_launch(x2: Any, group: int) -> tuple:
         _mark_broken("rotate+quant", exc)
         return reference_rotq(x2, group)
     return q, s
+
+
+def _rotq_fast_tile(k: int, group: int) -> Optional[tuple]:
+    """(groups per row, lanes per program, rows per program, warps) for rotq_rows_packed, or None (no rotation, or
+    K off the rotq_rows tiling: rotq_rows / stock keep those). The lane count holding the larger share of live
+    lanes wins; a tie keeps 64 lanes."""
+    if int(group or 0) != _QUANT_CHUNK or k <= 0 or k % _QUANT_CHUNK:
+        return None
+    ng = k // _QUANT_CHUNK
+    if ng > _ROTQ_MAX_GROUPS:
+        return None
+    best = None
+    for lanes, warps in _ROTQ_FAST_TILES:
+        if lanes < ng:
+            continue
+        rows = lanes // ng
+        if best is None or rows * ng * best[1] > best[2] * ng * lanes:
+            best = (ng, lanes, rows, warps)
+    return best
+
+
+_FAST_BUILD_FAILED = (
+    "build failed: "  # the one reason the probe cache must not store (it may not repeat)
+)
+
+
+def _fast_card(device: Any) -> Any:
+    """The card index _ROTQ_FAST_OFF is keyed by: an unindexed cuda device is the current card."""
+    index = getattr(device, "index", None)
+    if index is None and getattr(device, "type", None) == "cuda":
+        try:
+            import torch
+            index = int(torch.cuda.current_device())
+        except Exception:  # noqa: BLE001
+            pass
+    return index
+
+
+def rotq_fast_disabled() -> bool:
+    return os.environ.get(ROTQ_FAST_ENV, "").strip().lower() in ("0", "false", "no", "off")
+
+
+def _rotq_fast_on(device: Any) -> bool:
+    if rotq_fast_disabled() or _ROTQ_OVERRIDDEN:
+        return False
+    index = _fast_card(device)
+    if index not in _ROTQ_FAST_OFF and getattr(device, "type", None) == "cuda":
+        arch = _card_arch(device)  # read once per card
+        if arch not in _ROTQ_FAST_ARCHS:
+            _ROTQ_FAST_OFF[index] = f"not measured on {arch or 'this arch'}"
+    return index not in _ROTQ_FAST_OFF
+
+
+def _rotq_fast_off(device: Any, why: str) -> None:
+    index = _fast_card(device)
+    if index in _ROTQ_FAST_OFF:
+        return
+    _ROTQ_FAST_OFF[index] = why
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "diffusion.native_quant: RDNA packed rotate+quant off on card %s (%s); rotq_rows from now on",
+        index,
+        why,
+    )
+
+
+def _launch_rotq_fast(kern, x2, h, q, s, m, tile) -> None:
+    import torch
+    ng, lanes, rows, warps = tile
+    with torch.cuda.device(x2.device):
+        kern.rotq_rows_packed[(kern.triton.cdiv(m, rows),)](
+            x2,
+            h,
+            q,
+            s,
+            m,
+            x2.stride(0),
+            NG = ng,
+            G = _QUANT_CHUNK,
+            BLOCK_M = lanes,
+            BLOCK_K = 32,  # rotq_rows' K step: the same accumulation steps per lane
+            ROWS = rows,
+            ROWS_P2 = max(kern.triton.next_power_of_2(rows), _MIN_ROWS_P2),
+            num_warps = warps,
+            num_stages = 1,
+            enable_fp_fusion = False,
+        )
 
 
 def _launch_rotq(kern, x2, h, q, s, m, ng, g, bm, bk, rows, group, warps, stages) -> None:
@@ -606,10 +781,12 @@ def _probe(device: Any) -> Optional[str]:
     ops = _ops()
     for dtype in (torch.bfloat16, torch.float16):
         # 1040 rows: the large GEMM tiles (short K and long K) with a partial last block; 96 / 64: the small tile.
-        # K covers several whole-row tilings (3 / 12 / 48 groups of 256) and the unrotated quant.
+        # K covers several whole-row tilings (3 / 12 / 36 / 48 groups of 256; 9216 = 36 groups in the 128-lane
+        # packed tile) and the unrotated quant.
         for group, k, rows in (
             (256, 768, 1040),
             (256, 3072, 1040),
+            (256, 9216, 1040),
             (256, 12288, 1040),
             (256, 12288, 64),
             (0, 3072, 96),
@@ -621,6 +798,15 @@ def _probe(device: Any) -> Optional[str]:
             ws = (torch.rand(48, generator = gen) * 1e-2 + 1e-4).to(device)
             bias = torch.randn(48, generator = gen).to(dtype).to(device)
             q, s = ops.rotq(x, group)
+            if _rotq_fast_on(x.device) and _rotq_fast_tile(k, group) is not None:
+                # The packed kernel must give rotq_rows' bytes: a card where it does not keeps rotq_rows.
+                oq, os_ = _rotq_launch(x, group, fast = False)
+                # rotq_rows itself failing (stock maths came back) is reported below as a broken launch
+                if not _STATE.get("broken") and not (
+                    torch.equal(q, oq) and torch.equal(s.view(torch.int32), os_.view(torch.int32))
+                ):
+                    _rotq_fast_off(x.device, f"codes differ from rotq_rows ({dtype}, K {k})")
+                    q, s = oq, os_
             rq, rs = reference_rotq(x, group)
             diff = (q.int() - rq.int()).abs()
             # The rotation's fp32 accumulation order may move a bf16 tie: at most one code, rarely.
@@ -666,8 +852,9 @@ def _parity_store() -> Any:
     return _PARITY_STORE[0]
 
 
-def _stored_parity(key: Any, slot: str) -> Optional[tuple[Optional[str]]]:
-    """(why,) from the probe cache for this card / arch / driver / torch / Triton / source, else None (probe)."""
+def _stored_parity(key: Any, slot: str) -> Optional[tuple]:
+    """(why, why the packed rotq is off or None) from the probe cache for this card / arch / driver / torch /
+    Triton / source, else None (probe)."""
     try:
         ns = _parity_store()
         hit = None if ns is None else ns.get(f"cuda:{int(key.index)}", slot)
@@ -676,7 +863,8 @@ def _stored_parity(key: Any, slot: str) -> Optional[tuple[Optional[str]]]:
     if not isinstance(hit, dict) or "why" not in hit:
         return None
     why = hit["why"]
-    return (why,) if _durable(why) else None
+    fast_off = hit.get("fast_off")
+    return (why, fast_off if isinstance(fast_off, str) else None) if _durable(why) else None
 
 
 def _durable(why: Any) -> bool:
@@ -684,13 +872,18 @@ def _durable(why: Any) -> bool:
     return why is None or (isinstance(why, str) and bool(_PARITY_MISMATCH.match(why)))
 
 
-def _store_parity(key: Any, slot: str, why: Optional[str]) -> None:
+def _store_parity(
+    key: Any,
+    slot: str,
+    why: Optional[str],
+    fast_off: Optional[str] = None,
+) -> None:
     if not _durable(why):
         return
     try:
         ns = _parity_store()
         if ns is not None:
-            ns.put(f"cuda:{int(key.index)}", slot, {"why": why})
+            ns.put(f"cuda:{int(key.index)}", slot, {"why": why, "fast_off": fast_off})
     except Exception:  # noqa: BLE001 - a cache write never fails a load
         pass
 
@@ -735,6 +928,8 @@ def prepare(device: Any = None) -> bool:
             stored = _stored_parity(key, slot)
             if stored is not None:
                 why = stored[0]
+                if stored[1] is not None:
+                    _ROTQ_FAST_OFF.setdefault(key.index, stored[1])
             else:
                 try:
                     from .diffusion_rdna_int8_tile_race import suspended
@@ -746,7 +941,15 @@ def prepare(device: Any = None) -> bool:
                         # a full card is transient: the next call probes again
                         return False
                 else:
-                    _store_parity(key, slot, why)
+                    fast_off = _ROTQ_FAST_OFF.get(key.index)
+                    # A bit mismatch repeats on this card and toolchain: stored. A packed build failure may not:
+                    # nothing is stored, so the next process probes the packed kernel again rather than reading
+                    # "on" for a kernel this probe never checked.
+                    if not (fast_off or "").startswith(_FAST_BUILD_FAILED):
+                        # a mismatch is stored as off; the arch gate re-applies on its own (same slot, same arch)
+                        _store_parity(
+                            key, slot, why, fast_off if fast_off and "differ" in fast_off else None
+                        )
         devices[key] = why
         if why is None:
             ops = _ops()
