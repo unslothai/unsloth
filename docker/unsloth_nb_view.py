@@ -169,7 +169,10 @@ def build_view(
             link = os.path.join(folder, fname)
             target = os.path.join(nb_dir, fname)
             # A user rename keeps only that copy; cross-listed copies still present stay.
-            if os.path.realpath(target) in kept and os.path.relpath(link, view) not in rebuilt:
+            if (
+                os.path.realpath(target) in kept
+                and _slot(os.path.relpath(link, view)) not in rebuilt
+            ):
                 continue
             rel = os.path.relpath(target, folder)
             try:
@@ -206,6 +209,12 @@ def _points_into(link, nb_real):
     return target == nb_real or target.startswith(nb_real + os.sep)
 
 
+def _slot(rel):
+    # Section name without its `NN ` number, so a renumbered section still matches.
+    folder, fname = os.path.split(rel)
+    return re.sub(r"^\d+ ", "", folder), fname
+
+
 def _clear_view(path, nb_real, owned):
     # VIEW is JupyterLab's landing dir: unlink only our links, rmdir emptied dirs, keep root.
     kept, removed = set(), set()
@@ -224,7 +233,7 @@ def _clear_view(path, nb_real, owned):
                     continue
                 try:
                     os.remove(p)
-                    removed.add(os.path.relpath(p, path))
+                    removed.add(_slot(os.path.relpath(p, path)))
                 except OSError:
                     pass
         for name in dirs:

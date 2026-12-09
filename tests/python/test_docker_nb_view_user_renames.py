@@ -156,3 +156,21 @@ def test_an_extra_user_link_does_not_remove_the_generated_one(view_mod, tree):
     view_mod.build_view(str(dest), str(view))
 
     assert os.path.islink(gen) and os.path.islink(extra)
+
+
+def test_a_cross_listed_copy_survives_when_its_section_is_renumbered(view_mod, tree):
+    dest, view = tree
+    vision = "### Vision\n[Gemma](nb/Gemma3_%284B%29.ipynb)\n"
+    (dest / "README.md").write_text(README + vision, encoding = "utf-8")
+    view_mod.build_view(str(dest), str(view))
+    os.rename(view / "02 Gemma" / "Gemma3_(4B).ipynb", view / "02 Gemma" / "Mine.ipynb")
+    (dest / "README.md").write_text(
+        README + "### Audio\n[Gemma3N](nb/Gemma3N_%284B%29-Audio.ipynb)\n" + vision,
+        encoding = "utf-8",
+    )
+
+    view_mod.build_view(str(dest), str(view))
+
+    assert os.path.islink(view / "02 Gemma" / "Mine.ipynb")
+    assert os.path.islink(view / "04 Vision" / "Gemma3_(4B).ipynb")
+    assert not os.path.lexists(view / "02 Gemma" / "Gemma3_(4B).ipynb")
