@@ -567,6 +567,16 @@ _HUB_UPLOAD_IGNORE = ["export_metadata.json", "unsloth_gguf_lora.json", "._*"]
 # or base upload (GGUF files carry one each) (upload_folder never removes remote files on its own; one it uploads in the
 # same commit is kept).
 _REAP_REPORT = "reap_report.json"
+# Root weights an earlier export left: a stale model.safetensors shadows a new shard index.
+_FULL_WEIGHT_DELETE_PATTERNS = [
+    _REAP_REPORT,
+    "model.safetensors",
+    "model-?????-of-?????.safetensors",
+    "model.safetensors.index.json",
+    "pytorch_model.bin",
+    "pytorch_model-?????-of-?????.bin",
+    "pytorch_model.bin.index.json",
+]
 
 _STAGING_PREFIX = "unsloth-hub-upload-"
 _WEIGHT_SHARD = re.compile(r"model.*-\d{5}-of-\d{5}")
@@ -750,6 +760,20 @@ def _open_hub_repo(hf_api, repo_id, private):
     return repo_id
 
 
+def _should_publish_model_card(hf_api, repo_id):
+    try:
+        return not hf_api.file_exists(repo_id, "README.md", repo_type = "model")
+    except Exception as exception:
+        logger.warning(f"Could not check the model card for {repo_id}: {exception}")
+        return False
+
+
+def _hub_upload_ignore_patterns(hf_api, repo_id, folder):
+    if (Path(folder) / "README.md").is_file() and not _should_publish_model_card(hf_api, repo_id):
+        return [*_HUB_UPLOAD_IGNORE, "README.md"]
+    return _HUB_UPLOAD_IGNORE
+
+
 def _hub_push_token(hf_token: HfTokenArg) -> HfTokenArg:
     if hf_token is None:
         from huggingface_hub import get_token
@@ -853,8 +877,8 @@ def _push_mlx_merged(
             repo_id = repo_id,
             repo_type = "model",
             allow_patterns = _escaped_patterns(written),
-            ignore_patterns = _HUB_UPLOAD_IGNORE,
-            delete_patterns = [_REAP_REPORT],
+            ignore_patterns = _hub_upload_ignore_patterns(hf_api, repo_id, upload_dir),
+            delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
         )
     return repo_id
 
@@ -2055,7 +2079,7 @@ class ExportBackend:
                                     repo_type = "model",
                                     allow_patterns = _escaped_patterns(written),
                                     ignore_patterns = _HUB_UPLOAD_IGNORE,
-                                    delete_patterns = [_REAP_REPORT],
+                                    delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
                                 )
                                 uploaded = True
                     if uploaded:
@@ -2211,17 +2235,17 @@ class ExportBackend:
                             _ensure_hub_repo_private(hf_api, repo_id)
                         username = repo_id.split("/")[0]
 
-                        content = MODEL_CARD.format(
-                            username = username,
-                            base_model = base_model,
-                            model_type = self.current_model.config.model_type,
-                            method = "",
-                            extra = "unsloth",
-                        )
-                        card = ModelCard(content)
-                        card.push_to_hub(
-                            repo_id, token = hf_token, commit_message = "Unsloth Model Card"
-                        )
+                        if _should_publish_model_card(hf_api, repo_id):
+                            content = MODEL_CARD.format(
+                                username = username,
+                                base_model = base_model,
+                                model_type = self.current_model.config.model_type,
+                                method = "",
+                                extra = "unsloth",
+                            )
+                            ModelCard(content).push_to_hub(
+                                repo_id, token = hf_token, commit_message = "Unsloth Model Card"
+                            )
 
                         if save_directory:
                             hf_api.upload_folder(
@@ -2230,7 +2254,7 @@ class ExportBackend:
                                 repo_type = "model",
                                 allow_patterns = _escaped_patterns(written),
                                 ignore_patterns = _HUB_UPLOAD_IGNORE,
-                                delete_patterns = [_REAP_REPORT],
+                                delete_patterns = _FULL_WEIGHT_DELETE_PATTERNS,
                             )
                             logger.info(f"Model pushed successfully to {repo_id}")
                         else:
@@ -2568,16 +2592,19 @@ class ExportBackend:
                         )
                     # Last (advertises the files), best-effort: RepoCard hardcodes huggingface.co.
                     try:
-                        ModelCard(
-                            GGUF_MODEL_CARD.format(
-                                name = repo_id.split("/")[-1],
-                                repo_id = repo_id,
-                                vlm_tag = "\n- vision-language-model" if exported_is_vlm else "",
-                                files = "\n".join(
-                                    f"- `{os.path.basename(f)}`" for f in exported_ggufs
-                                ),
+                        if not hf_api.file_exists(repo_id, "README.md", repo_type = "model"):
+                            ModelCard(
+                                GGUF_MODEL_CARD.format(
+                                    name = repo_id.split("/")[-1],
+                                    repo_id = repo_id,
+                                    vlm_tag = "\n- vision-language-model" if exported_is_vlm else "",
+                                    files = "\n".join(
+                                        f"- `{os.path.basename(f)}`" for f in exported_ggufs
+                                    ),
+                                )
+                            ).push_to_hub(
+                                repo_id, token = hf_token, commit_message = "Unsloth Model Card"
                             )
-                        ).push_to_hub(repo_id, token = hf_token, commit_message = "Unsloth Model Card")
                     except Exception as exception:
                         logger.warning(f"Could not publish the model card: {exception}")
                 else:
@@ -3227,7 +3254,9 @@ class ExportBackend:
                             folder_path = upload_dir,
                             repo_id = repo_id,
                             repo_type = "model",
-                            ignore_patterns = _HUB_UPLOAD_IGNORE,
+                            ignore_patterns = _hub_upload_ignore_patterns(
+                                hf_api, repo_id, upload_dir
+                            ),
                         )
                 elif _IS_MLX:
                     with tempfile.TemporaryDirectory() as tmp_dir:

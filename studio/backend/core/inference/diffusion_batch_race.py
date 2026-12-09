@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import math
 import random
+import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator, Optional, Sequence
@@ -575,6 +576,11 @@ class WouldRecord(RuntimeError):
     """Raised before an idle-race step runs if it would record or warm a CUDA graph; that size is skipped."""
 
 
+class StanceOverridden(WouldRecord):
+    """An idle-race step ran while another render held a stronger stance (force_eager / eager_on_recompile): it ran
+    eager and could not raise its recompile, so that size is skipped and nothing is stored."""
+
+
 def would_compile(exc: BaseException) -> bool:
     text = f"{type(exc).__name__}: {exc}"
     return "fail_on_recompile" in text or "RecompileError" in text
@@ -728,6 +734,8 @@ def run_race(
             _graphs_bypassed(handles) if eager else _nullctx(),
             cuda_graph.forced_eager() if eager else _nullctx(),
             dynamo_eager() if eager and path_dynamo_off[0] else _nullctx(),
+            # A one-image OOM must reach the capacity rule, not retry inside this arm's clock.
+            no_oom_split(),
             _abort_on_request(idle, _Aborted),
             prompt_cache.fresh_encodes(),
         ):
@@ -1123,26 +1131,109 @@ def dynamo_stance(force: bool, no_compile: bool = False) -> Iterator[None]:
     """``force``: compiled modules run eager (``torch.compiler.set_stance("force_eager")``) for the render holding
     the generation slot; ``no_compile`` (idle race): a recompile raises instead, so the race skips that size."""
     if not force and no_compile and stance_supported():
-        import torch
+        with _STANCE_LOCK:
+            overrides = _STANCE_STATE["overrides"]
         try:
-            stance = torch.compiler.set_stance("fail_on_recompile")
+            stance = process_stance("fail_on_recompile")
+            stance.__enter__()
         except Exception:  # noqa: BLE001 - a torch without that stance: today's call
             stance = None
         if stance is not None:
-            with stance:
+            try:
                 yield
+            finally:
+                with _STANCE_LOCK:
+                    overridden = _STANCE_STATE["overrides"] != overrides
+                stance.__exit__(None, None, None)
+            if overridden:
+                # Another backend's render (a video batch) held a stronger stance: this step ran eager, compiled
+                # nothing and raised nothing, so its timing and would_compile answer are not this load's.
+                raise StanceOverridden(
+                    "another render held a stronger torch.compile stance than fail_on_recompile "
+                    "during this race step, so it ran eager"
+                )
             return
     if not force or not stance_supported():
         yield
         return
-    import torch
 
     token = _stance_var().set(True)
     try:
-        with torch.compiler.set_stance("force_eager"):
+        with process_stance("force_eager"):
             yield
     finally:
         _stance_var().reset(token)
+
+
+# torch.compiler.set_stance is process wide and restores the stance it replaced, so two holders on different threads
+# (an image render and a video batch, each on its own backend lock) that exit out of order left the first one's
+# stance set for good. Every Studio holder goes through process_stance: one owner, a count per stance, the strongest
+# held stance applied, the stance found before the first holder put back after the last.
+_STANCE_RANK = {"force_eager": 3, "eager_on_recompile": 2, "fail_on_recompile": 1}
+_STANCE_LOCK = threading.Lock()
+_STANCE_HELD: dict = {}
+# overrides: times a fail_on_recompile holder (the idle race) found a stronger stance applied
+_STANCE_STATE: dict = {"restore": None, "applied": None, "entries": 0, "overrides": 0}
+
+
+def _held_stance() -> Optional[str]:
+    held = [name for name, count in _STANCE_HELD.items() if count > 0]
+    return max(held, key = lambda name: _STANCE_RANK.get(name, 0)) if held else None
+
+
+@contextmanager
+def process_stance(name: str) -> Iterator[None]:
+    """Hold ``torch.compiler.set_stance(name)`` for this context, shared with every other Studio holder."""
+    import torch
+
+    with _STANCE_LOCK:
+        _STANCE_HELD[name] = _STANCE_HELD.get(name, 0) + 1
+        _STANCE_STATE["entries"] += 1
+        try:
+            _apply_held_stance(torch)
+        except BaseException:
+            _release_stance(name, torch)
+            raise
+    try:
+        yield
+    finally:
+        with _STANCE_LOCK:
+            _release_stance(name, torch)
+
+
+def stance_mark() -> tuple:
+    """(holders entered so far, whether any holds a stance now): a background compile spanning a change saw it."""
+    with _STANCE_LOCK:
+        return (_STANCE_STATE["entries"], _held_stance() is not None)
+
+
+def _release_stance(name: str, torch: Any) -> None:
+    left = _STANCE_HELD.get(name, 0) - 1
+    if left > 0:
+        _STANCE_HELD[name] = left
+    else:
+        _STANCE_HELD.pop(name, None)
+    _apply_held_stance(torch)
+
+
+def _apply_held_stance(torch: Any) -> None:
+    """Caller holds _STANCE_LOCK."""
+    want = _held_stance()
+    if _STANCE_HELD.get("fail_on_recompile") and want != "fail_on_recompile":
+        _STANCE_STATE["overrides"] += 1
+    if want == _STANCE_STATE["applied"]:
+        return
+    if want is None:
+        restore, _STANCE_STATE["restore"] = _STANCE_STATE["restore"], None
+        _STANCE_STATE["applied"] = None
+        if restore is not None:
+            restore.__exit__(None, None, None)
+        return
+    applied = torch.compiler.set_stance(want)
+    if _STANCE_STATE["restore"] is None:
+        # The first holder's handle remembers the stance found before any holder, put back after the last.
+        _STANCE_STATE["restore"] = applied
+    _STANCE_STATE["applied"] = want
 
 
 _STANCE_EAGER: Any = None

@@ -194,7 +194,7 @@ test("thinking without effort levels is a switch, as Preserve thinking is", () =
   );
   assert.match(
     picker,
-    /const showThinkingSwitch =\s*!pane && reasoning\.supportsReasoning && !showEffort;/,
+    /const showThinkingSwitch =\s*ownsReasoning && reasoning\.supportsReasoning && !showEffort;/,
   );
   assert.match(picker, /<SwitchRow\s+label="Thinking"/);
   assert.match(picker, /<SwitchRow\s+label="Preserve thinking"/);
@@ -522,10 +522,26 @@ test("On Device sort and format filter follow the header picker's options", asyn
     ["c", "b", "a"],
   );
   assert.deepEqual(
-    sortDeviceRows(rows, "recent", (r) => (r.label === "c" ? 10 : -1)).map(
+    sortDeviceRows(rows, "recent", (r) => (r.label === "c" ? 10_000 : -1)).map(
       (r) => r.label,
     ),
     ["c", "a", "b"],
+  );
+  const sec = 1_700_000_000;
+  const recent = [
+    row("old-load", "gguf", 1, sec),
+    row("new-download", "gguf", 1, sec + 3600),
+    row("never-loaded", "gguf", 1, sec + 60),
+  ];
+  const loadedAt = (when: number) => (r: { label: string }) =>
+    r.label === "old-load" ? when * 1000 : -1;
+  assert.deepEqual(
+    sortDeviceRows(recent, "recent", loadedAt(sec + 1800)).map((r) => r.label),
+    ["new-download", "old-load", "never-loaded"],
+  );
+  assert.deepEqual(
+    sortDeviceRows(recent, "recent", loadedAt(sec + 7200)).map((r) => r.label),
+    ["old-load", "new-download", "never-loaded"],
   );
   assert.deepEqual(
     rows.filter((r) => matchesFormat(r, "safetensors")).map((r) => r.label),
@@ -907,7 +923,7 @@ test("the search ignores IME confirmation keys, and Chat keeps an adopted handof
   );
 });
 
-test("Compare panes pick through the composer picker, with no reasoning or eject", () => {
+test("Compare panes pick through the composer picker, each with its own thinking and no eject", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   const header = page.slice(
     page.indexOf("function GeneralCompareHeader"),
@@ -919,7 +935,7 @@ test("Compare panes pick through the composer picker, with no reasoning or eject
   );
   assert.match(
     header,
-    /selection: \{\s*id: value,\s*ggufVariant: selectedGgufVariant \?\? null,\s*config: selectedConfig \?\? null,\s*\}/,
+    /selection: \{\s*id: value,\s*ggufVariant: selectedGgufVariant \?\? null,\s*config: selectedConfig \?\? null,[^}]*reasoningPane: side === "left" \? "model1" : "model2",\s*\}/,
   );
   assert.doesNotMatch(header, /<ModelSelector/);
   const picker = readSrc(
@@ -931,7 +947,7 @@ test("Compare panes pick through the composer picker, with no reasoning or eject
   );
   assert.match(
     picker,
-    /const reasoningChip = pane \? null : reasoning\.chipLabel;/,
+    /const ownsReasoning = !pane \|\| pane\.reasoningPane !== undefined;[\s\S]*const reasoningChip = ownsReasoning \? reasoning\.chipLabel : null;/,
   );
   assert.match(picker, /const chosenLoaded = pane\s*\? pane\.loaded === true/);
   // Reopened Run settings start from the pane's own config, not the saved one.
@@ -965,7 +981,7 @@ test("Compare and the API page always show the picker's dropdown chevron", () =>
     picker.match(
       /\{\(chosenName \|\| modelLoading \|\| pending\) && !pane \? null : \(\s*<HugeiconsIcon\s*icon=\{ChevronDownStandardIcon\}/g,
     )?.length,
-    2,
+    1,
   );
 });
 
@@ -1598,11 +1614,11 @@ test("an open on-device quant list asks the Hub for updates, as the header picke
   );
   assert.match(
     picker,
-    /quantsOpenFor\(row\.key\) &&\s*updatesReadAt\.current\.get\(row\.key\) !== quantsEpoch/,
+    /quantsOpenFor\(row\.key\) &&\s*pickerUpdates\.canScan\(row\.id\) &&\s*updatesReadAt\.current\.get\(row\.key\) !== updateEpoch[\s\S]*?await scanRowUpdates\(row, \(\) => live, \{/,
   );
   assert.match(
     picker,
-    /const \{ quants \} = await rowQuants\(\{\s*\.\.\.target,\s*remote: true,\s*everyQuant: true,\s*\}\);/,
+    /return rowQuants\(\{\s*\.\.\.target,\s*remote: true,\s*everyQuant: true,?\s*\}\)\.then\(/,
   );
 });
 
@@ -1650,7 +1666,7 @@ test("a pinned-quant row reads its repo's disk state, opens its own Run settings
   );
   assert.match(
     picker,
-    /\}, \[\s*open,\s*shownRows,\s*deviceQuants,\s*expandQuantizations,\s*quantsOpenByRow,\s*quantsEpoch,\s*\]\);/,
+    /\}, \[\s*open,\s*shownRows,\s*diskQuants,\s*devicePartials,\s*expandQuantizations,\s*quantsOpenByRow,\s*online,\s*updateEpoch,\s*\]\);/,
   );
 });
 
@@ -1675,12 +1691,12 @@ test("a model with no logo of its own shows a letter tile from its name", () => 
   const logo = readSrc("features/chat/api-provider-logo.tsx");
   assert.match(logo, /if \(!src && letter\) \{\s+return \(\s+<LetterTile/);
   assert.match(picker, /\) : hasRowMark\(row\) \? \(/);
-  assert.equal(picker.match(/chosenName && chosenEjectable \? \(/g)?.length, 2);
+  assert.equal(picker.match(/chosenName && chosenEjectable \? \(/g)?.length, 1);
   assert.equal(
     picker.match(
       /: "-my-0\.5 -mr-1\.5 w-0 overflow-hidden group-hover\/chip:-mx-0\.5 group-hover\/chip:w-\[calc\(18px\*var\(--ui-space-scale,1\)\)\]"/g,
     )?.length,
-    2,
+    1,
   );
 });
 
@@ -1756,7 +1772,7 @@ test("a connected model in use offers eject, which clears the pick", () => {
     picker,
     /const chosenExternal =\s+!pane && Boolean\(checkpoint && isExternalModelId\(checkpoint\)\);\s+const chosenEjectable = chosenLoaded \|\| chosenExternal;/,
   );
-  assert.equal(picker.match(/chosenName && chosenEjectable \?/g)?.length, 2);
+  assert.equal(picker.match(/chosenName && chosenEjectable \?/g)?.length, 1);
   assert.match(picker, /\(chosenEjectable \|\| loadedModels\.length > 0\)/);
   assert.match(picker, /!pending && chosenEjectable && !modelLoading/);
   assert.match(
@@ -1814,7 +1830,7 @@ test("only small screens change: every phone class and branch is gated on the mo
   assert.doesNotMatch(picker, /pointer-coarse:/);
   assert.match(picker, /const smallScreen = useIsMobile\(\);/);
   assert.match(picker, /data-pill-detail=\{chipDetail\}/);
-  assert.match(picker, /setChipTipOpen\(next && !chipIconOnly\(\)\)/);
+  assert.match(picker, /setChipTipOpen\(next && chipTip && !chipIconOnly\(\)\)/);
   assert.match(picker, /isMobileViewport\(\) &&\s+label instanceof HTMLElement/);
   const css = readSrc("index.css");
   const small = css.slice(css.indexOf("@media (width < 48rem) {"));
@@ -1984,4 +2000,15 @@ test("each pinned quant of a repo with two loaded quants is its own loaded copy"
       ["Q2_K", false, undefined],
     ],
   );
+});
+
+test("hovering the Effort slider shows the chip's Select effort hint", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /<EffortSlider\s+title="Effort"\s+hint=\{/);
+  const slider = readSrc(
+    "components/assistant-ui/composer-model-picker/effort-slider.tsx",
+  );
+  assert.match(slider, /onPointerEnter=\{\(\) => setHintOpen\(false\)\}/);
 });

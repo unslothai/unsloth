@@ -595,10 +595,8 @@
   },
   "wan2.2-ti2v-5b": {
    "cudnn_benchmark": false,
-   "filter_reduction_configs": false,
-   "filter_reduction_configs_archs": [
-    "gfx1151"
-   ],
+   "filter_reduction_configs": true,
+   "filter_reduction_configs_archs": [],
    "vae_fused_encoder": true
   },
   "z-image": {
@@ -1760,7 +1758,12 @@
      []
     ],
     "convrot_variant_repos": [],
-    "exclude": [],
+    "exclude": [
+     "modulation",
+     "timestep_embed",
+     "norm_out",
+     "context_embedder"
+    ],
     "pad": [],
     "runtime_quant": [],
     "streamed_weight_only": [],

@@ -97,6 +97,8 @@ _VARIANT_HASH_CACHE: "OrderedDict[tuple[str, str, str, bool], tuple[frozenset[st
 _VARIANT_REQUIREMENT_CACHE: "OrderedDict[tuple[str, str, str], tuple[_GgufVariantRequirement, float]]" = OrderedDict()
 _VARIANT_REQUIREMENT_NEG_CACHE: "OrderedDict[tuple[str, str], float]" = OrderedDict()
 _VARIANT_HASH_MAX = 512
+# Keyed by commit, which never changes, so a successful lookup is kept; a failed one retries after the negative TTL.
+_SNAPSHOT_FILE_HASHES: "OrderedDict[tuple[str, str, str], tuple[dict[str, str], Optional[float]]]" = OrderedDict()
 # Hashes derive from mutable remote revision metadata; same TTL as requirements.
 _VARIANT_HASH_POS_TTL = 60.0
 # Requirements expire on a TTL so a moved repo revision is picked up, not pinned for the process.
@@ -106,6 +108,13 @@ _VARIANT_REQUIREMENT_NEG_TTL = 60.0
 # Fail fast on a slow link so the variant render isn't blocked for seconds.
 _GGUF_METADATA_TIMEOUT_SECONDS = 5.0
 _VARIANT_HASH_LOCK = threading.Lock()
+_HF_UPDATE_REQUIREMENTS: "OrderedDict[tuple[str, str], tuple[Optional[dict], float]]" = (
+    OrderedDict()
+)
+_HF_UPDATE_POS_TTL = 300.0
+_HF_UPDATE_NEG_TTL = 120.0
+_HF_UPDATE_TIMEOUT_SECONDS = 3.0
+_HF_UPDATE_COOLDOWNS: dict[str, float] = {}
 
 
 class VariantIncompleteDeleteResult(NamedTuple):
@@ -372,6 +381,67 @@ def _gguf_all_variant_requirements(
     return _fetch_gguf_variant_requirements(repo_id, hf_token, siblings = siblings)
 
 
+def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequirement]]:
+    """Return upstream plans for an additive verdict, {} for no verdict, or None outside ModelScope."""
+    try:
+        from utils.hub_settings import active_source, hugging_face_endpoint, MODELSCOPE
+
+        if active_source() != MODELSCOPE:
+            return None
+        if hf_env_offline():
+            return {}
+        from hub.modelscope.upstream import has_explicit_repo_alias
+
+        if has_explicit_repo_alias("model", repo_id):
+            return {}
+        endpoint = hugging_face_endpoint()
+    except Exception:
+        return {}
+    key = (endpoint, repo_id.lower())
+    now = time.monotonic()
+    with _VARIANT_HASH_LOCK:
+        cached = _HF_UPDATE_REQUIREMENTS.get(key)
+        if cached is not None:
+            known, stamp = cached
+            if now - stamp < (_HF_UPDATE_POS_TTL if known is not None else _HF_UPDATE_NEG_TTL):
+                return known or {}
+        if now < _HF_UPDATE_COOLDOWNS.get(endpoint, 0.0):
+            return {}
+    from huggingface_hub.errors import OfflineModeIsEnabled
+
+    unreachable = False
+    try:
+        from huggingface_hub import HfApi
+        info = HfApi(endpoint = endpoint, token = False).model_info(
+            repo_id,
+            files_metadata = True,
+            timeout = _HF_UPDATE_TIMEOUT_SECONDS,
+        )
+        found: Optional[dict] = _build_gguf_variant_requirements(list(info.siblings)) or {}
+    except OfflineModeIsEnabled:
+        return {}
+    except Exception as e:
+        from httpx import TransportError
+
+        from core.inference.hub_reachability import connection_failed
+
+        logger.debug("Hugging Face hashes for the update check of %s unavailable: %s", repo_id, e)
+        found = None
+        unreachable = isinstance(e, TransportError) or connection_failed(e)
+    now = time.monotonic()
+    with _VARIANT_HASH_LOCK:
+        if unreachable:
+            for host, retry_at in tuple(_HF_UPDATE_COOLDOWNS.items()):
+                if now >= retry_at:
+                    _HF_UPDATE_COOLDOWNS.pop(host)
+            _HF_UPDATE_COOLDOWNS[endpoint] = now + _HF_UPDATE_NEG_TTL
+        _HF_UPDATE_REQUIREMENTS[key] = (found, now)
+        _HF_UPDATE_REQUIREMENTS.move_to_end(key)
+        while len(_HF_UPDATE_REQUIREMENTS) > _VARIANT_HASH_MAX:
+            _HF_UPDATE_REQUIREMENTS.popitem(last = False)
+    return found or {}
+
+
 def _manifest_variant_blob_hashes(
     repo_id: str,
     variant: str,
@@ -586,8 +656,52 @@ def _partial_resumable_for_variant(
     )
 
 
+def _snapshot_file_hashes(repo_id: str, commit: str, hf_token: Optional[str]) -> dict[str, str]:
+    key = (repo_id.lower(), commit, hf_cache_scan.token_fingerprint(hf_token))
+    with _VARIANT_HASH_LOCK:
+        cached = _SNAPSHOT_FILE_HASHES.get(key)
+    if cached is not None and (
+        cached[1] is None or (time.monotonic() - cached[1]) < _VARIANT_REQUIREMENT_NEG_TTL
+    ):
+        return cached[0]
+    try:
+        from huggingface_hub import HfApi
+
+        info = call_with_anonymous_retry(
+            lambda token: HfApi(token = token).model_info(
+                repo_id,
+                revision = commit,
+                files_metadata = True,
+                timeout = _GGUF_METADATA_TIMEOUT_SECONDS,
+            ),
+            hf_token,
+        )
+        hashes = {
+            s.rfilename: sha
+            for s in info.siblings
+            if isinstance(s.rfilename, str) and (sha := sibling_sha256(s))
+        }
+        failed_at = None
+    except Exception as e:
+        logger.warning(
+            "model_info failed resolving %s at %s: %s",
+            repo_id,
+            commit,
+            download_registry.scrub_secrets(str(e), hf_token = hf_token),
+        )
+        hashes, failed_at = {}, time.monotonic()
+    with _VARIANT_HASH_LOCK:
+        _SNAPSHOT_FILE_HASHES[key] = (hashes, failed_at)
+        _SNAPSHOT_FILE_HASHES.move_to_end(key)
+        while len(_SNAPSHOT_FILE_HASHES) > _VARIANT_HASH_MAX:
+            _SNAPSHOT_FILE_HASHES.popitem(last = False)
+    return hashes
+
+
 def _local_main_gguf_blobs_by_quant(
-    repo_id: str, repo_cache_dir: Optional[Path] = None
+    repo_id: str,
+    repo_cache_dir: Optional[Path] = None,
+    hf_token: Optional[str] = None,
 ) -> dict[str, dict[str, set[str]]]:
     """Shared companions are copied into every quant bucket, so update checks need no remote call."""
     result: dict[str, dict[str, set[str]]] = {}
@@ -617,6 +731,7 @@ def _local_main_gguf_blobs_by_quant(
             for path, hashes in cache_inventory._repo_gguf_blob_map(
                 repo_info,
                 include_companions = True,
+                snapshot_hashes = lambda commit: _snapshot_file_hashes(repo_id, commit, hf_token),
             ).items():
                 normalized = str(path).replace("\\", "/")
                 if not hashes:
@@ -657,6 +772,8 @@ def _variant_update_available_from_requirement(
     requirement: Optional[_GgufVariantRequirement],
     variant: str,
     alternates: Optional[dict[str, frozenset[str]]] = None,
+    *,
+    missing_is_update: bool = True,
 ) -> bool:
     if requirement is None or not local_blobs:
         return False
@@ -674,7 +791,9 @@ def _variant_update_available_from_requirement(
             continue
         local_set = local_by_posix.get(path)
         if not local_set:
-            return True
+            if missing_is_update:
+                return True
+            continue
         if remote_blob in local_set:
             continue
         # An earlier blob the repo declares equivalent (unsloth_alternates.json) is current too.
@@ -1612,6 +1731,30 @@ def _local_variant_gguf(
     return None
 
 
+def _reused_variant_gguf(
+    answer: "VariantsAnswer",
+    repo_id: str,
+    variant,
+    local_path: Optional[str] = None,
+) -> Optional[str]:
+    """The cached GGUF a load of ``variant`` reuses (``cached_gguf_for_load``), else the row's own;
+    a request pinned to a snapshot loads from that snapshot only."""
+    if (
+        not is_local_path(repo_id)
+        and _is_valid_repo_id(repo_id)
+        and variant.quant
+        and _snapshot_scope_for_request(repo_id, local_path) is None
+    ):
+        try:
+            from core.inference.llama_cpp import cached_gguf_for_load
+            path = cached_gguf_for_load(repo_id, str(variant.quant))
+        except Exception:  # noqa: BLE001 -- fall back to the row's own file
+            path = None
+        if path:
+            return path
+    return _local_variant_gguf(answer, repo_id, variant, local_path)
+
+
 def _remote_lookup_bytes(
     repo_id: str,
     filename: str,
@@ -1749,6 +1892,112 @@ async def _with_lookup_tables(
         return answer._replace(response = answer.response.model_copy(update = {"variants": updated}))
     except Exception as exc:  # noqa: BLE001 -- the listing never fails on this
         logger.debug("lookup tables: listing annotation skipped for %s (%s)", repo_id, exc)
+        return answer
+
+
+async def _with_single_file_engram(
+    answer: "VariantsAnswer",
+    repo_id: str,
+    *,
+    hf_token: Optional[str],
+    offline: bool,
+    prefer_local_cache: bool,
+    local_path: Optional[str] = None,
+) -> "VariantsAnswer":
+    """Names the table a single-file quant bundles (no table shard for ``bundled_table``) from
+    the size of its table tensor."""
+    try:
+        from core.inference.engram_tables import single_file_bundled_table
+        from hub.utils.gguf_lookup_tables import local_lookup_info, remote_cached, shard_names
+
+        response = answer.response
+        details = list(response.engram_tables or ())
+        tables = engram_tables((t.filename, int(t.size_bytes or 0)) for t in details)
+        variants = list(response.variants)
+        todo = [
+            (index, v)
+            for index, v in enumerate(variants)
+            if not v.engram_precision
+            and str(v.filename or "").lower().endswith(".gguf")
+            and len(shard_names(str(v.filename))) == 1
+        ]
+        if not tables or not todo:
+            return answer
+        found: dict[int, int] = {}
+        remote = []
+        for index, v in todo:
+            if v.downloaded:
+                # The copy a load reuses, which may predate the header the pricing pass read.
+                path = await listing_thread(
+                    True, _reused_variant_gguf, answer, repo_id, v, local_path
+                )
+                if path:
+                    found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
+                    continue
+            if int(v.lookup_table_bytes or 0) > 0:
+                found[index] = int(v.lookup_table_bytes)
+                continue
+            path = await listing_thread(True, _local_variant_gguf, answer, repo_id, v, local_path)
+            if path:
+                found[index] = (await listing_thread(True, local_lookup_info, path, "auto"))[1]
+                if found[index]:
+                    continue
+            remote.append((index, v))
+        if (
+            remote
+            and not offline
+            and not prefer_local_cache
+            and _lookup_remote_enabled()
+            and not is_local_path(repo_id)
+            and _is_valid_repo_id(repo_id)
+        ):
+            deadline = asyncio.get_running_loop().time() + _LOOKUP_DEADLINE_S
+            fingerprint = hf_cache_scan.token_fingerprint(hf_token)
+            tasks = {}
+            for index, v in remote:
+                identity = int(v.size_bytes or 0)
+                cached = remote_cached(repo_id, v.filename, None, identity, mode = "auto")
+                if cached is not None:
+                    found[index] = cached[1]
+                    continue
+                # The lookup-table pass's key, so an in-flight read of the same header is shared.
+                key = ("table", repo_id.lower(), v.filename, identity, "auto", fingerprint)
+                task = asyncio.ensure_future(
+                    _lookup_await_once(
+                        key,
+                        deadline,
+                        _remote_lookup_bytes,
+                        repo_id,
+                        v.filename,
+                        hf_token,
+                        identity,
+                        "auto",
+                    )
+                )
+                tasks[task] = index
+            for task, value in zip(tasks, await asyncio.gather(*tasks)):
+                found[tasks[task]] = int(value or 0)
+        cached_tables = [t.precision for t in details if t.downloaded]
+        own_by_quant: dict[str, str] = {}
+        for index, table_bytes in found.items():
+            table = single_file_bundled_table(table_bytes, tables)
+            if table is None:
+                continue
+            v = variants[index]
+            own = table.precision
+            ready = [own, *(p for p in cached_tables if p != own)] if v.downloaded else []
+            variants[index] = v.model_copy(update = {"engram_precision": own, "engram_ready": ready})
+            own_by_quant[str(v.quant or "").lower()] = own
+        if not own_by_quant:
+            return answer
+        if not offline and _is_valid_repo_id(repo_id):
+            remembered = remembered_listing(repo_id)
+            remember_listing(
+                repo_id, tables, {**(remembered[1] if remembered else {}), **own_by_quant}
+            )
+        return answer._replace(response = response.model_copy(update = {"variants": variants}))
+    except Exception as exc:  # noqa: BLE001 -- the listing never fails on this
+        logger.debug("engram: single-file tables skipped for %s (%s)", repo_id, exc)
         return answer
 
 
@@ -2667,7 +2916,7 @@ async def get_gguf_variants_answer(
             )
 
         local_blobs_by_quant = (
-            _local_main_gguf_blobs_by_quant(repo_id, repo_cache_dir)
+            _local_main_gguf_blobs_by_quant(repo_id, repo_cache_dir, hf_token)
             if cache_reads_authorized
             else {}
         )
@@ -2700,9 +2949,25 @@ async def get_gguf_variants_answer(
                     precision
                     for table in requirement.engram_tables
                     if (precision := engram_table_precision(table.path)) != own
-                    and _filenames_cached(frozenset({table.path}), int(table.size or 0))
+                    and _table_cached(table.path, int(table.size or 0))
                 ]
             return ready
+
+        def _table_cached(table_path: str, size: int) -> bool:
+            if _filenames_cached(frozenset({table_path}), size):
+                return True
+            precision = (engram_table_precision(table_path) or "").upper()
+            return size > 0 and any(
+                r is not None
+                and r.engram_shard is not None
+                and (r.engram_precision or "").upper() == precision
+                and int(r.engram_shard.size or 0) == size
+                and any(
+                    by_filename.get(r.engram_shard.path.lower()) == size
+                    for by_filename, _by_quant in cached_snapshots
+                )
+                for r in requirements_by_quant.values()
+            )
 
         def _has_previous_download(
             quant: str, requirement: Optional[_GgufVariantRequirement]
@@ -2770,14 +3035,19 @@ async def get_gguf_variants_answer(
                     continue
             return False
 
+        hf_update_requirements = (
+            _hf_update_requirements(repo_id)
+            if local_blobs_by_quant and not (prefer_local_cache or offline)
+            else None
+        )
+
         def _variant_detail(v) -> GgufVariantDetail:
             is_partial = v.quant in partial_quants
-            requirement = requirements_by_quant.get(v.quant.lower())
+            key = v.quant.lower()
+            requirement = requirements_by_quant.get(key)
+            local_blobs = local_blobs_by_quant.get(key, {})
             has_update = not is_partial and _variant_update_available_from_requirement(
-                local_blobs_by_quant.get(v.quant.lower(), {}),
-                requirement,
-                v.quant,
-                alternates,
+                local_blobs, requirement, v.quant, alternates
             )
             downloaded = not is_partial and (
                 _is_fully_downloaded(v)
@@ -2786,6 +3056,14 @@ async def get_gguf_variants_answer(
             engram_ready = _engram_ready(requirement, downloaded)
             # A quant whose own table shard was skipped for a cached standalone table is on disk too.
             downloaded = downloaded or (bool(engram_ready) and not is_partial)
+            if downloaded and hf_update_requirements is not None:
+                has_update = has_update or _variant_update_available_from_requirement(
+                    local_blobs,
+                    hf_update_requirements.get(key),
+                    v.quant,
+                    alternates,
+                    missing_is_update = False,
+                )
             pending_drafter = _pending_drafter(requirement, v.quant)
             return GgufVariantDetail(
                 filename = v.filename,
@@ -2843,7 +3121,7 @@ async def get_gguf_variants_answer(
                     precision = table.precision,
                     filename = table.filename,
                     size_bytes = table.size_bytes,
-                    downloaded = _filenames_cached(frozenset({table.filename}), table.size_bytes),
+                    downloaded = _table_cached(table.filename, table.size_bytes),
                 )
                 for table in repo_tables
             ],
@@ -3043,7 +3321,7 @@ async def get_gguf_variants_answer(
             )
             if mlx_answer is not None:
                 return mlx_answer
-        return await _with_lookup_tables(
+        answer = await _with_lookup_tables(
             answer,
             repo_id,
             hf_token = hf_token,
@@ -3051,6 +3329,14 @@ async def get_gguf_variants_answer(
             prefer_local_cache = bool(prefer_local_cache),
             local_path = local_path,
             listing_info = hub_model_info[-1] if hub_model_info else None,
+        )
+        return await _with_single_file_engram(
+            answer,
+            repo_id,
+            hf_token = hf_token,
+            offline = bool(offline),
+            prefer_local_cache = bool(prefer_local_cache),
+            local_path = local_path,
         )
     except HTTPException as exc:
         # Offline, a repo with no cached GGUF raises here, before the MLX fallback above.

@@ -838,6 +838,12 @@ def test_a_dynamo_off_win_is_served_with_dynamo_off_and_nothing_else_is(monkeypa
     assert (
         engine._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is False
     ), "never under a background compile"
+    engine._bg_compile_running = lambda: False
+    monkeypatch.setattr(diffusion_module.bg_compile, "any_compiling", lambda: True)
+    assert (
+        engine._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is False
+    ), "never under another backend's (video) background compile"
+    monkeypatch.setattr(diffusion_module.bg_compile, "any_compiling", lambda: False)
     plain = _engine(speed_optims = ())
     assert plain._batched_dynamo_off(2, 1024, 1024, 1.0, 4) is False
 
@@ -1461,6 +1467,59 @@ def test_a_size_whose_step_would_record_or_compile_is_skipped_and_smaller_sizes_
     assert 2 in stored
 
 
+def test_an_idle_race_size_timed_under_another_renders_force_eager_is_not_stored(monkeypatch):
+    """A video batch's force_eager outranks the race's fail_on_recompile: that size ran eager and raised nothing, so
+    its verdict was persisted as if timed on the load's own compiled graphs."""
+    import torch
+
+    if not race.stance_supported():
+        pytest.skip("torch has no compiler.set_stance")
+    stored = {}
+    monkeypatch.setattr(
+        race, "record", lambda state, w, h, g, k, v, steps = None: stored.setdefault(k, v) is v
+    )
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        rows = list(prompts) if prompts else [prompt]
+        with race.dynamo_stance(False, no_compile = True):
+            if len(rows) == 3:
+                with race.process_stance("force_eager"):  # a video batch on its own backend lock
+                    pass
+            return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    t = {"t": 0.0}
+
+    def clock():
+        t["t"] += 1.0
+        return t["t"]
+
+    torch.compiler.set_stance("default")
+    try:
+        report = race.run_race(
+            generate,
+            types.SimpleNamespace(cuda_graphs = ()),
+            idle = lambda: True,
+            width = 512,
+            height = 512,
+            sizes = (2, 3),
+            repeats = 3,
+            clock = clock,
+            idle_safe = True,
+        )
+    finally:
+        torch.compiler.set_stance("default")
+    three = report["sizes"]["3"]
+    assert three["would_record"] and not three["persisted"] and 3 not in stored
+    assert "stronger torch.compile stance" in three["skipped"]
+    assert 2 in stored
+
+
 def test_an_idle_race_render_that_keeps_dynamo_on_fails_on_recompile(monkeypatch):
     import torch
 
@@ -1509,3 +1568,41 @@ def test_the_idle_race_queues_no_cutlass_row_race(monkeypatch, racing):
     finally:
         idle_race._RACING.reset(token)
     assert seen == ([] if racing else ["defer", "later"])
+
+
+def test_every_race_render_blocks_the_engines_oom_retry(monkeypatch):
+    """A one-image OOM in the serial arm must reach the capacity rule, not retry inside that arm's clock."""
+    from core.inference.diffusion_batched import oom_split_blocked
+
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    seen = []
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        rows = list(prompts) if prompts else [prompt]
+        seen.append((len(rows), oom_split_blocked()))
+        return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    t = {"t": 0.0}
+
+    def clock():
+        t["t"] += 1.0
+        return t["t"]
+
+    race.run_race(
+        generate,
+        types.SimpleNamespace(cuda_graphs = ()),
+        idle = lambda: True,
+        width = 512,
+        height = 512,
+        sizes = (2,),
+        repeats = 2,
+        clock = clock,
+    )
+    assert any(n == 1 for n, _ in seen) and any(n == 2 for n, _ in seen)
+    assert all(blocked for _, blocked in seen), seen

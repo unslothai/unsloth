@@ -651,6 +651,30 @@ class _SumOverGroup(torch.autograd.Function):
         return grad, None
 
 
+def _cp_packed_tail_mask(manager, rows: int, device) -> Optional[torch.Tensor]:
+    """[1, rows] of this shard's tokens before a packed row's pad_to_multiple_of tail, or None when the shard
+    has no tail. packed_seq_lengths stays global; shards are contiguous, rank r holds rows [r * rows, ...)."""
+    from .models.moe_router_aux import _packed_mask_enabled, _packed_real_tokens
+
+    lengths = getattr(manager, "packed_seq_lengths", None)
+    if (
+        not _packed_mask_enabled()
+        or not torch.is_tensor(lengths)
+        or lengths.dim() != 1
+        or not lengths.numel()
+    ):
+        return None
+    start = manager.mesh.get_local_rank() * rows
+    positions = torch.arange(start, start + rows, device = device)
+    if torch.compiler.is_compiling():
+        # A tensor comparison: no data-dependent branch, no specialization on each document split.
+        return (positions < lengths.sum().to(device)).reshape(1, -1)
+    used = _packed_real_tokens(lengths)
+    if used >= start + rows:
+        return None
+    return (positions < used).reshape(1, -1)
+
+
 def _cp_load_balancing_loss(original):
     @functools.wraps(original)
     def load_balancing_loss_func(
@@ -699,6 +723,9 @@ def _cp_load_balancing_loss(original):
         if real is not None:
             real = real.reshape(1, -1).to(gate_logits[0].device)
             mask = real if mask is None else mask.to(real.device) & real
+        tail = _cp_packed_tail_mask(manager, rows, gate_logits[0].device)
+        if tail is not None:
+            mask = tail if mask is None else mask.to(tail.device) & tail
         stats = _router_statistics(gate_logits, num_experts, top_k, mask)
         stats = _SumOverGroup.apply(stats, manager.mesh.get_group())
         return _load_balancing_from_statistics(stats, num_experts) * scale
@@ -2457,6 +2484,10 @@ def patch_sft_trainer(install_cp_methods: bool = False) -> None:
             **({"layout": layout} if layout is not None else {}),
         )
         _check_native_fsdp2_reduces_over_cp(self.model, manager)
+        if backend == "ulysses":
+            # Also covers context_parallel_size in the config alone (no UNSLOTH_CP_SIZE at import).
+            from .nccl_env import apply_ulysses_graph_register_env
+            apply_ulysses_graph_register_env(ulysses = True)
         _install_cp_router_aux(self, manager)
         self._context_parallel_manager = manager
         if "_unsloth_cp_bound_methods" not in self.__dict__:
@@ -3390,36 +3421,14 @@ def _check_same_prompts(prompts, manager) -> None:
         )
 
 
-_BATCH_DIGEST_KEYS = ("input_ids", "labels", "attention_mask", "position_ids", "token_type_ids")
-_BATCH_DIGEST_MODALITY = ("pixel_", "image_", "video_", "audio_", "input_features", "aspect_ratio")
-
-
-def _batch_digest_keys(inputs):
-    if not hasattr(inputs, "get") or not hasattr(inputs, "keys"):
-        return []
-    return sorted(
-        key
-        for key in inputs.keys()
-        if isinstance(key, str)
-        and (key in _BATCH_DIGEST_KEYS or key.startswith(_BATCH_DIGEST_MODALITY))
-    )
+from .batch_digest import batch_digest
 
 
 def _check_same_batch(inputs, manager) -> None:
-    import hashlib
-
     if not (dist.is_available() and dist.is_initialized()):
         return
-    digest = hashlib.sha256()
-    for name in _batch_digest_keys(inputs):
-        tensor = inputs.get(name)
-        if isinstance(tensor, torch.Tensor):
-            digest.update(f"{name}:{tuple(tensor.shape)}:{tensor.dtype}".encode())
-            # A byte view hashes bf16 / fp16 pixels too (numpy has no bfloat16).
-            flat = tensor.detach().cpu().contiguous().reshape(-1)
-            digest.update(flat.view(torch.uint8).numpy().tobytes())
     digests = [None] * manager.size
-    dist.all_gather_object(digests, digest.hexdigest(), group = manager.group)
+    dist.all_gather_object(digests, batch_digest(inputs), group = manager.group)
     if len(set(digests)) != 1:
         raise RuntimeError(
             "Unsloth: context parallel peers received different batches. Random per-sample transforms "
@@ -3667,6 +3676,10 @@ def patch_rl_trainer(trainer_cls, kind: str) -> None:
         ref_model = getattr(self, "ref_model", None)
         _check_cp_trainer(self, size, backend, [self.model, ref_model])
         manager = ContextParallelManager(size, backend)
+        # context_parallel_size in DPOConfig / GRPOConfig alone (no UNSLOTH_CP_SIZE at import), as for SFT.
+        from .nccl_env import apply_ulysses_graph_register_env
+
+        apply_ulysses_graph_register_env(ulysses = True)
         self._context_parallel_manager = manager
         if "_unsloth_cp_bound_methods" not in self.__dict__:
             _bind_instance_methods(self, cp_methods)

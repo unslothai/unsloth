@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import threading
@@ -19,7 +20,26 @@ _FILE_NAME = "diffusion_quant_probe.json"
 _FORMAT = 1
 _MAX_ENTRIES = 32
 # Env prefixes that can change a verdict.
-_ENV_PREFIXES = ("UNSLOTH_DIFFUSION_", "UNSLOTH_NVFP4", "UNSLOTH_INT8", "TORCHAO", "TORCHINDUCTOR_")
+_ENV_PREFIXES = (
+    "UNSLOTH_DIFFUSION_",
+    "UNSLOTH_NVFP4",
+    "UNSLOTH_INT8",
+    "UNSLOTH_NATIVE_INT8",
+    "TORCHAO",
+    "TORCHINDUCTOR_",
+)
+# ROCm switches that change which kernels a probe sees: the gfx target torch reports, AOTriton's experimental SDPA
+# kernels and Studio's fused-SDPA opt-in; Windows PAL copy switches (a user override returns stale D2H bytes, so a
+# verdict taken under it must not outlive it); interpreted Triton (a CPU-interpreted pass proves nothing on the GPU).
+# ROCm fingerprints only: Studio sets the AOTriton one on every platform.
+_ROCM_ENV_PREFIXES = (
+    "HSA_OVERRIDE_GFX_VERSION",
+    "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL",
+    "UNSLOTH_ALLOW_ROCM_",
+    "PAL_DISABLE_SDMA",
+    "AMD_SERIALIZE_COPY",
+    "TRITON_INTERPRET",
+)
 _ENV_IGNORED = frozenset(
     {
         _ENV,
@@ -179,6 +199,43 @@ def _rocm_driver() -> Optional[str]:
     return None if not found or found.endswith(":?") else found
 
 
+def _is_rocm(torch: Any, hip: Any) -> bool:
+    """ROCm build, AMD SDK / Radeon wheels included: they leave ``torch.version.hip`` unset."""
+    if hip:
+        return True
+    try:
+        from .rocm_bf16 import is_rocm_torch
+        return bool(is_rocm_torch(torch))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+_ROCM_DIST_PREFIXES = ("rocm", "amd-torch-device", "amd_torch_device")
+_ROCM_DISTS: list = []  # [sorted "name==version" list], read once per process
+
+
+def _rocm_distributions() -> list[str]:
+    """Installed ROCm SDK / AMD per-arch device packages: ``unsloth studio update`` can repair them under the same
+    torch version, and a verdict taken on a broken set must not outlive the repair."""
+    if not _ROCM_DISTS:
+        found: set = set()
+        try:
+            from importlib.metadata import distributions
+            dists = list(distributions())
+        except Exception:  # noqa: BLE001 - unreadable metadata keys as an empty set
+            dists = []
+        for dist in dists:
+            try:  # one broken .dist-info must not truncate the list
+                meta = dist.metadata
+                name = str((meta.get("Name") if meta is not None else None) or "").strip().lower()
+                if name.startswith(_ROCM_DIST_PREFIXES):
+                    found.add(f"{name}=={dist.version}")
+            except Exception:  # noqa: BLE001
+                continue
+        _ROCM_DISTS.append(sorted(found))
+    return _ROCM_DISTS[0]
+
+
 def _driver_identity(hip: bool) -> Optional[str]:
     """The GPU driver this process runs on, read once per process; None when it cannot be read, so a verdict that a
     driver update could change is never adopted on an unknown driver."""
@@ -267,11 +324,12 @@ def mps_label(identity: Optional[dict[str, Any]] = None) -> Optional[str]:
     return f"{found['chip']}, {int(found['gpu_cores'])}-core GPU, {gib} GB"
 
 
-def _env_switches() -> dict[str, str]:
+def _env_switches(rocm: bool = False) -> dict[str, str]:
+    prefixes = _ENV_PREFIXES + _ROCM_ENV_PREFIXES if rocm else _ENV_PREFIXES
     return {
         k: v
         for k, v in sorted(os.environ.items())
-        if k.startswith(_ENV_PREFIXES) and k not in _ENV_IGNORED
+        if k.startswith(prefixes) and k not in _ENV_IGNORED
     }
 
 
@@ -330,11 +388,12 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
         if not uuid:
             return None
         hip = getattr(torch.version, "hip", None)
-        driver = _driver_identity(bool(hip))
+        rocm = _is_rocm(torch, hip)
+        driver = _driver_identity(rocm)
         if driver is None:  # a driver change could not be seen: never persisted
             return None
-        env = _env_switches()
-        return {
+        env = _env_switches(rocm)
+        fp = {
             "format": _FORMAT,
             "torch": str(torch.__version__),
             "torch_cuda": str(torch.version.cuda),
@@ -348,6 +407,9 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
             "probe_source": _source_digest(),
             "env": env,
         }
+        if rocm:  # NVIDIA fingerprints stay byte-identical
+            fp["rocm_packages"] = _rocm_distributions()
+        return fp
     except Exception:  # noqa: BLE001 - unidentifiable card: never persisted
         return None
 
@@ -533,3 +595,62 @@ class Namespace:
 
     def forget(self) -> None:
         self._tables.clear()
+
+
+# A close or broken race is used in this process only and re-measured by the next one.
+RACE_STORE_MARGIN = 0.05
+# Triton switches that change how a stored kernel verdict was compiled or run; part of each kernel module's key.
+TRITON_KERNEL_ENVS = ("TRITON_INTERPRET", "TRITON_PTXAS_PATH", "TRITON_PTXAS_BLACKWELL_PATH")
+
+
+def race_clear(
+    a: Any,
+    b: Any,
+    margin: float = RACE_STORE_MARGIN,
+) -> bool:
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (a, b)):
+        return False
+    if not (math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0):
+        return False
+    return abs(a - b) >= margin * max(a, b)
+
+
+class CardStore:
+    """A module's on-device check verdicts, per CUDA card, in a lazily built ``Namespace`` keyed by the probe
+    fingerprint (card, driver, torch, CUDA, Triton, torchao, env) plus the digest of ``sources``. ``get`` is a miss
+    and ``put`` a skipped write on any error: a check is then run as if nothing were stored."""
+
+    def __init__(
+        self,
+        name: str,
+        sources: tuple,
+        extra: Optional[Any] = None,
+    ) -> None:
+        self._args = (str(name), tuple(sources), extra)
+        self._ns: list = []  # [Namespace or None]
+
+    def _namespace(self) -> Optional[Namespace]:
+        if not self._ns:
+            try:
+                name, sources, extra = self._args
+                self._ns.append(Namespace(name, sources, extra = extra))
+            except Exception:  # noqa: BLE001
+                self._ns.append(None)
+        return self._ns[0]
+
+    def get(self, index: Any, slot: str) -> Any:
+        try:
+            ns = self._namespace()
+            return None if ns is None else ns.get(f"cuda:{int(index)}", str(slot))
+        except Exception:  # noqa: BLE001 - a miss, never an error
+            return None
+
+    def put(self, index: Any, slot: str, value: Any) -> bool:
+        try:
+            ns = self._namespace()
+            return bool(ns is not None and ns.put(f"cuda:{int(index)}", str(slot), value))
+        except Exception:  # noqa: BLE001 - a cache write never fails a load
+            return False
+
+    def forget(self) -> None:
+        self._ns.clear()

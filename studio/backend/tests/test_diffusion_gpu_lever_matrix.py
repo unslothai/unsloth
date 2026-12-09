@@ -517,6 +517,21 @@ def card_sim(p: GpuProfile, model: Any = "profile"):
     ):
         return torch.empty(size, dtype = dtype or torch.int64)
 
+    real_generator, real_rand, real_randn = torch.Generator, torch.rand, torch.randn
+
+    def cpu_generator(device = None):
+        return real_generator()
+
+    def cpu_draw(fn):
+        def draw(
+            *a,
+            device = None,
+            **k,
+        ):
+            return fn(*a, **k)
+
+        return draw
+
     def to_device(self, *a, **k):
         if a and isinstance(a[0], (torch.device, str)) and str(a[0]).startswith("cuda"):
             return self
@@ -567,7 +582,13 @@ def card_sim(p: GpuProfile, model: Any = "profile"):
                 empty_cache = lambda: None,
                 device = lambda *a, **k: _contextlib.nullcontext(),
             ),
-            _pinned(torch, randint = lazy_randint),
+            _pinned(
+                torch,
+                randint = lazy_randint,
+                Generator = cpu_generator,
+                rand = cpu_draw(real_rand),
+                randn = cpu_draw(real_randn),
+            ),
             _pinned(torch.Tensor, to = to_device),
         ):
             yield sim
@@ -711,6 +732,7 @@ def _race_schedule_cell(p: GpuProfile, renders: int = 4) -> dict:
             cfg = {"where": where, "serves_from_render": served}
             if where == "deferred":
                 cfg["b2b_bound"] = defer.max_renders()
+                cfg["per_render"] = defer.per_render()
             return lever(served > 0, cfg = cfg, why = None if served else "race_never_ran")
     finally:
         defer._reset_for_tests()
@@ -1049,6 +1071,8 @@ def probe_nvfp4(p: GpuProfile) -> dict:
         out["any.mxfp8.tensor_cores"] = lever(False, why = "below_sm100")
     elif why and "not CUDA" in why:
         out["any.mxfp8.tensor_cores"] = lever(False, why = _na_code(p))
+    elif why and "ROCm build" in why:
+        out["any.mxfp8.tensor_cores"] = lever(False, why = "rocm_no_mx_gemm")
     elif why:  # any other refusal is recorded, never read as passing the gate
         out["any.mxfp8.tensor_cores"] = lever(False, why = "other")
     elif p.rocm:
@@ -2713,7 +2737,6 @@ FUTURE_ARCH_EXCLUSIONS: dict = {
     + " (RDNA W8A8 rows)",
     "gfx1250.any.vae_upsample_fold": _NEEDS.format("gfx1250")
     + " (MIOpen fold measured on gfx1151)",
-    "gfx1250.*.inductor_reduction_filter": _NEEDS.format("gfx1250"),
     "gfx1250.*.rocm_weight_pitch": _NEEDS.format("gfx1250")
     + " (Linear row pitch K + 64 is gated to gfx11xx, default-on only where measured: gfx1151)",
 }
@@ -3014,6 +3037,7 @@ INT8_ATTENTION_AUTO_TABLES = {
     "ROCM_AUTO_DITS": {
         ("gfx1151", "linux"): frozenset({"QwenImage21Transformer2DModel", "WanTransformer3DModel"}),
         ("gfx1151", "win32"): frozenset({"QwenImage21Transformer2DModel"}),
+        ("gfx1201", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
     },
     "FAMILY_RACE_TOKENS": {"MiniMaxH3Transformer3DModel": (16384, 8192)},
 }
@@ -3577,20 +3601,28 @@ def _huge_rows_on_cutlass(
 
 
 def test_incident_r8_19547_deferred_race_serves_back_to_back_renders(monkeypatch):
-    """R8, #19308 (fixed by #19547): the deferred image race never ran under back-to-back renders; it must serve
-    from render 2."""
+    from core.inference import diffusion_int8_cutlass_defer as defer
+
     p = PROFILES["rtx6000_ada"]
     with clean_policy_env(), mock_profile(p):
         cell = _race_schedule_cell(p)
+    # #21047 option 2: the render-end quota races this one shape
     assert cell == lever(
-        True, cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 1}
+        True,
+        cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 0, "per_render": 1},
     ), cell
-    from core.inference import diffusion_int8_cutlass_defer as defer
-
-    monkeypatch.setenv(defer.MAX_RENDERS_ENV, "0")
+    monkeypatch.setenv(defer.PER_RENDER_ENV, "0")
     with mock_profile(p):
-        before = _race_schedule_cell(p)
-    assert before["on"] is False and before["why"] == "race_never_ran", before
+        idle_only = _race_schedule_cell(p)
+    assert idle_only["on"] is False and idle_only["why"] == "race_never_ran", idle_only
+    monkeypatch.delenv(defer.PER_RENDER_ENV)
+    monkeypatch.setenv(defer.MAX_RENDERS_ENV, "1")
+    with mock_profile(p):
+        opt_in = _race_schedule_cell(p)
+    assert opt_in == lever(
+        True,
+        cfg = {"where": "deferred", "serves_from_render": 2, "b2b_bound": 1, "per_render": 1},
+    ), opt_in
 
 
 @pytest.mark.parametrize("key", ["rtx3090", "a100_40", "a100_80"])

@@ -619,6 +619,13 @@ def test_render_columns_emits_both_answers_with_separator(capsys):
     assert "│" in out
 
 
+def test_render_columns_shows_bracket_text_as_written(capsys):
+    render_columns("base", "- [x] done, then arr[i]", "tuned", "close [/x] tag")
+    out = capsys.readouterr().out
+    assert "[x] done" in out and "arr[i]" in out
+    assert "[/x] tag" in out
+
+
 def test_you_prompt_matches_readline_backend(monkeypatch):
     gnu = types.ModuleType("readline")
     gnu.__doc__ = "Importing this module enables command line editing using GNU readline."

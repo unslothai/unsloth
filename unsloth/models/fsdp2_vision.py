@@ -538,6 +538,32 @@ def _vision_modules(mm, tower):
     return modules
 
 
+def frozen_encoders_without_dummy(model):
+    """Frozen encoders with no dummy input; inline encoders (Mllama) stay out: their cross-attention sits in the LM."""
+    found = []
+
+    def add(modules):
+        modules = [m for m in modules if isinstance(m, torch.nn.Module)]
+        params = [p for m in modules for p in m.parameters()]
+        if params and not any(p.requires_grad for p in params):
+            found.extend(m for m in modules if all(m is not f for f in found))
+
+    mm = _multimodal_module(model)
+    tower = _vision_tower(mm) if mm is not None else None
+    if tower is not None:
+        dummy = _dummy_inputs(mm, tower)
+        if dummy is None or _missing_required(mm.get_image_features, dummy):
+            add(_vision_modules(mm, tower))
+        children = mm.__dict__.get("_modules", {})
+        names = list(_VIDEO_TOWER_NAMES) + [n for n in children if _VIDEO_TOWER_RE.match(n)]
+        videos = [children.get(n) for n in names]
+        add([v for v in videos if isinstance(v, torch.nn.Module) and v is not tower][:1])
+    host = _audio_host(model, mm)
+    if host is not None:
+        add(_audio_modules(host))
+    return found
+
+
 def _managed_by_fsdp(*modules):
     """Param issues a grad collective if DTensor with grad, or replicated trainable with hook."""
     try:

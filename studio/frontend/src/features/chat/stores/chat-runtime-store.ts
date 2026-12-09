@@ -33,6 +33,8 @@ import {
 import { isNpuModelId } from "@/features/npu/api";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import { persistReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+// eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
+import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
 import {
   loadedContextFields,
   type MlxKvQuant,
@@ -2938,6 +2940,12 @@ type ToolStatusEntry = {
 
 export type LoadedModelSummary = { id: string; quant?: string | null; checkpoint?: string };
 
+export type FailedModelLoad = {
+  id: string;
+  displayName?: string;
+  meta: ModelSelectorChangeMeta;
+};
+
 type ChatRuntimeStore = {
   settingsHydrated: boolean;
   threadScopedSettingsPending: boolean;
@@ -2963,6 +2971,8 @@ type ChatRuntimeStore = {
   modelsError: string | null;
   // Set only when a LOAD fails, so attach gates can tell it from "no model picked".
   lastModelLoadError: string | null;
+  // Last local load that failed, so Run settings can edit its settings with nothing loaded.
+  failedModelLoad: FailedModelLoad | null;
   activeGgufVariant: string | null;
   /** Resident per status, not the picker; undefined until first read to avoid a flash. */
   residentCheckpoint: string | null | undefined;
@@ -3077,6 +3087,7 @@ type ChatRuntimeStore = {
       /** The tool the approval is for: only a card naming that tool may ask or answer. */
       toolName?: string;
       sandboxPaths?: SandboxPaths;
+      rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
   webFetchToolsEnabled: boolean;
@@ -3214,6 +3225,7 @@ type ChatRuntimeStore = {
   pendingImageEditReference: PendingImageEditReference | null;
   contextUsage: ContextUsageSnapshot | null;
   contextUsageByThreadId: Record<string, ContextUsageSnapshot>;
+  externalContextWindows: Record<string, { window: number; displayOnly: boolean }>;
   modelLoading: boolean;
   loadingModelPick: (LoadingModelPick & { selectionSuperseded: boolean }) | null;
   activeLoadId: string | null;
@@ -3269,6 +3281,7 @@ type ChatRuntimeStore = {
   setHfToken: (token: string) => void;
   setModelsError: (error: string | null) => void;
   setLastModelLoadError: (error: string | null) => void;
+  setFailedModelLoad: (failed: FailedModelLoad | null) => void;
   setCheckpoint: (
     modelId: string,
     ggufVariant?: string | null,
@@ -3422,6 +3435,7 @@ type ChatRuntimeStore = {
     threadId: string,
     usage: ContextUsageSnapshot | null,
   ) => void;
+  setExternalContextWindow: (checkpoint: string, window: number | null, displayOnly: boolean) => void;
 };
 
 type PersistedChatSettings = Awaited<
@@ -4993,6 +5007,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   hfToken: useHfTokenStore.getState().token,
   modelsError: null,
   lastModelLoadError: null,
+  failedModelLoad: null,
   activeGgufVariant: null,
   residentCheckpoint: undefined,
   loadedModels: [],
@@ -5090,7 +5105,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   autoCompactEnabled: DEFAULT_AUTO_COMPACT_ENABLED,
   keepRunningWhenTabClosed: DEFAULT_KEEP_RUNNING_WHEN_TAB_CLOSED,
   maxToolCallsPerMessage: DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE,
-  toolCallTimeout: 5,
+  toolCallTimeout: 10,
   kvCacheDtype: null,
   mlxKvQuant: null,
   loadedMlxKvQuantRequested: null,
@@ -5196,6 +5211,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   pendingImageEditReference: null,
   contextUsage: null,
   contextUsageByThreadId: {},
+  externalContextWindows: {},
   modelLoading: false,
   loadingModelPick: null,
   activeLoadId: null,
@@ -5735,6 +5751,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setHfToken: (hfToken) => useHfTokenStore.getState().setToken(hfToken),
   setModelsError: (modelsError) => set({ modelsError }),
   setLastModelLoadError: (lastModelLoadError) => set({ lastModelLoadError }),
+  setFailedModelLoad: (failedModelLoad) => set({ failedModelLoad }),
   setCheckpoint: (modelId, ggufVariant, options) => {
     modelId = withoutNamedQuant(modelId, ggufVariant);
     let scheduleQwenMigration = false;
@@ -5833,6 +5850,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         : nextParams;
       return {
         params: restoredParams,
+        failedModelLoad: null,
         loadingModelPick:
           checkpointChanged && state.loadingModelPick
             ? { ...state.loadingModelPick, selectionSuperseded: true }
@@ -7287,6 +7305,23 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
         delete next[state.activeThreadId];
       }
       return { contextUsage: stamped, contextUsageByThreadId: next };
+    }),
+  setExternalContextWindow: (checkpoint, window, displayOnly) =>
+    set((state) => {
+      const known = state.externalContextWindows[checkpoint];
+      if (window === null) {
+        if (!known) return state;
+        const { [checkpoint]: _cleared, ...rest } = state.externalContextWindows;
+        return { externalContextWindows: rest };
+      }
+      return known?.window === window && known.displayOnly === displayOnly
+        ? state
+        : {
+            externalContextWindows: {
+              ...state.externalContextWindows,
+              [checkpoint]: { window, displayOnly },
+            },
+          };
     }),
   setThreadContextUsage: (threadId, usage) =>
     set((state) => {

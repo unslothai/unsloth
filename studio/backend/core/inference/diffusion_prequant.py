@@ -214,15 +214,66 @@ def _register_prequant_safe_globals() -> bool:
         return ok
 
 
+# "0" restores the torchao answer for the native ROCm ConvRot read (Windows ROCm then quantises the dense shards at load).
+NATIVE_CONVROT_READ_ENV = "UNSLOTH_ROCM_HOSTED_INT8_NO_TORCHAO"
+_NATIVE_CONVROT_READ = contextvars.ContextVar("unsloth_prequant_native_convrot_read", default = False)
+
+
+class native_convrot_read:
+    """Scope in which the consumer of a hosted int8 file is the native ROCm reader (``load_native_from_hosted``), which
+    opens a ConvRot safetensors build with plain ``safetensors``: see ``_native_convrot_readable``."""
+
+    def __init__(self, active: bool = True):
+        self._active = bool(active)
+        self._token = None
+
+    def __enter__(self) -> "native_convrot_read":
+        self._token = _NATIVE_CONVROT_READ.set(self._active)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        _NATIVE_CONVROT_READ.reset(self._token)
+
+
+def _native_convrot_readable(scheme: Optional[str], filename: Optional[str]) -> bool:
+    """A hosted int8 ConvRot safetensors file, inside ``native_convrot_read``, while torchao is the Windows ROCm stub:
+    readable. The stub refuses every torchao subclass, yet the native reader needs none. Everywhere else (a real
+    torchao, any other scheme or file, any other consumer) the torchao answer stands. Never raises."""
+    try:
+        if not _NATIVE_CONVROT_READ.get():
+            return False
+        if (os.environ.get(NATIVE_CONVROT_READ_ENV) or "").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return False
+        if (scheme or "int8").strip().lower() != "int8":
+            return False
+        if not str(filename or "").lower().endswith("-convrot.safetensors"):
+            return False
+        from core._torchao_stub import is_stubbed
+
+        if not is_stubbed("torchao"):
+            return False
+        from .prequant_safetensors import plain_safetensors_supported
+
+        return bool(plain_safetensors_supported())
+    except Exception:  # noqa: BLE001 - unanswerable keeps the torchao answer
+        return False
+
+
 def restricted_prequant_load_supported(
     scheme: Optional[str] = None, filename: Optional[str] = None
 ) -> bool:
     """Per scheme (torchao retires int8 constructors before fp8); with a safetensors filename, answer for that file, which needs no allowlist
-    but does need a torchao that can rebuild the scheme's subclass (0.16 cannot rebuild nvfp4 / mxfp8)."""
+    but does need a torchao that can rebuild the scheme's subclass (0.16 cannot rebuild nvfp4 / mxfp8), or the native
+    ROCm reader for a ConvRot int8 build (``native_convrot_read``)."""
     from .prequant_safetensors import is_safetensors_checkpoint, safetensors_scheme_supported
 
     if is_safetensors_checkpoint(filename):
-        return safetensors_scheme_supported(scheme)
+        return safetensors_scheme_supported(scheme) or _native_convrot_readable(scheme, filename)
     if _is_nvfp4_scheme(scheme):
         # Safetensors only: a pickle is never readable; the scheme-only question is the safetensors one.
         return filename is None and safetensors_scheme_supported(scheme)
@@ -2422,10 +2473,6 @@ def load_prequantized_transformer(
                 config_subfolder = config_subfolder,
                 logger = logger,
             )
-            # ComfyUI files never pass through _load_prequant_checkpoint, which installs this for Studio's own.
-            from .diffusion_transformer_quant import _resolve_fast_accum
-
-            _install_fp8_unit_scale(fast_accum = _resolve_fast_accum(fast_accum))
             from .diffusion_convrot import declares_rotation, is_rotated_linear, warm_rotation_cache
 
             comfy_rotated = any(is_rotated_linear(m) for m in transformer.modules())
@@ -3121,11 +3168,30 @@ def _validate_checkpoint(
     # Reject quantised layers the runtime now excludes; a stale baked set crashes denoising.
     ckpt_excludes = meta.get("exclude_name_tokens")
     if ckpt_excludes is not None:
-        from .diffusion_transformer_quant import exclude_tokens_for_scheme
+        from .diffusion_transformer_quant import (
+            exclude_tokens_for_scheme,
+            fp8_accuracy_exclude_tokens,
+        )
 
         # Excludes depend on scheme and family; an artifact with older tokens is re-quantised, not loaded.
         expected = tuple(exclude_tokens_for_scheme(scheme, meta.get("family")))
-        if not isinstance(ckpt_excludes, (list, tuple)) or not set(expected) <= set(ckpt_excludes):
+        missing = (
+            set(expected) - set(ckpt_excludes) if isinstance(ckpt_excludes, (list, tuple)) else None
+        )
+        if (
+            missing
+            and scheme == "fp8"
+            and missing <= set(fp8_accuracy_exclude_tokens(meta.get("family")))
+            and (_LOCAL_FILES_ONLY.get() or hub_offline())
+        ):
+            # Offline, the dense shards a re-quantise needs may be absent: the older build still runs, as it did before.
+            if logger is not None:
+                logger.warning(
+                    "diffusion.prequant: fp8 checkpoint predates the fp8 keep-list %s; "
+                    "using it offline (online loads quantise the dense weights instead)",
+                    sorted(missing),
+                )
+        elif missing is None or missing:
             _warn(
                 logger,
                 scheme,

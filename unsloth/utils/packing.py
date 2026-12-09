@@ -22,7 +22,7 @@ import os
 import sys
 from collections import OrderedDict
 from collections.abc import Mapping
-from functools import wraps
+from functools import lru_cache, wraps
 from typing import Any, Iterable, NamedTuple, Optional, Sequence, Tuple
 
 import torch
@@ -331,6 +331,14 @@ def _install_host_lengths_carry() -> None:
     accelerate_data_loader.send_to_device = send_to_device
 
 
+def _install_packed_router_aux_mask(model) -> None:
+    try:
+        from ..models.moe_router_aux import install_packed_router_aux_mask
+        install_packed_router_aux_mask(model)
+    except Exception as exc:
+        logging.getLogger(__name__).info(f"Unsloth: packed router aux mask not installed ({exc})")
+
+
 def enable_sample_packing(
     model,
     trainer,
@@ -350,6 +358,7 @@ def enable_sample_packing(
         return
     _enable_hf_packed_attention(model, trainer)
     _scope_flash_attention_impl(model, trainer, sequence_lengths_key)
+    _install_packed_router_aux_mask(model)
     if getattr(collator, "_unsloth_packing_wrapped", False):
         return
 
@@ -392,6 +401,7 @@ def enable_padding_free_metadata(model, trainer):
         return
     # Before the already-wrapped return: a reused collator's new trainer still needs scoping.
     _scope_flash_attention_impl(model, trainer)
+    _install_packed_router_aux_mask(model)
     if getattr(collator, "_unsloth_padding_free_lengths_wrapped", False):
         return
 
@@ -509,7 +519,7 @@ def _stateful_mixer_kind(module) -> Optional[str]:
     chunked scan) / "short_conv" / "ple" take boundary metadata, "unsupported" leaks with no kernel
     fix (Mamba1 selective scan, lightning attention, RWKV), None is stateless."""
     name = type(module).__name__
-    if name == "Qwen4ExpTextPLELayer":
+    if name in ("Qwen4ExpTextPLELayer", "Qwen4MoeTextPLELayer"):
         return "ple"
     if name.endswith("GatedDeltaNet"):
         if hasattr(module, "conv1d"):
@@ -535,31 +545,176 @@ def _stateful_mixer_kind(module) -> Optional[str]:
 _PACKING_BOUNDARY_BLIND_MODULES = (
     "DeepseekV4CSACompressor",
     "DeepseekV4HCACompressor",
-    # DeepSeek-V4.1 port: engram n-grams hash across the whole row; the compressor pools row-wide token counts.
-    "DeepseekV41NgramHashState",
-    "DeepseekV41Compressor",
     "ZayaCCAProjection",
     "RecurrentGemmaRglru",
 )
 _PACKING_BOUNDARY_BLIND_MODEL_TYPES = (
     "deepseek_v4",
-    "deepseek_v41",
-    "deepseek_v41_text",
     "zaya",
     "recurrent_gemma",
 )
+# DeepSeek-V4.1: the engram n-gram hash and the compressors run over the whole row they get. Unsloth's native port
+# (unsloth/models/deepseek_v41) moves every packed document to its own row before they run and says so with
+# _unsloth_packed_rows_per_document, so packing is exact there. Any other implementation stays refused.
+_PER_DOCUMENT_ROW_MODULES = ("DeepseekV41NgramHashState", "DeepseekV41Compressor")
+_PER_DOCUMENT_ROW_MODEL_TYPES = ("deepseek_v41", "deepseek_v41_text")
+
+
+def packs_rows_per_document(model) -> bool:
+    """True when the model splits packed rows into one row per document itself (any sliding window, pooling or
+    n-gram hash then sees one document only). Off under GRPO routing replay: its per-token route table follows the
+    input layout, not the relaid-out rows."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str) or _routing_replay_requested():
+        return False
+    try:
+        return any(
+            getattr(m, "_unsloth_packed_rows_per_document", False) is True for m in modules()
+        )
+    except Exception:
+        return False
+
+
+def _routing_replay_requested() -> bool:
+    return any(
+        os.environ.get(name, "0") == "1"
+        for name in ("UNSLOTH_GRPO_ROUTING_REPLAY", "UNSLOTH_GRPO_ROUTING_REPLAY_R2")
+    )
+
+
+def _native_deepseek_v41_loads() -> bool:
+    # A model given by name loads through the native port unless transformers ships its own deepseek_v41.
+    if _routing_replay_requested():
+        return False
+    try:
+        from ..models.deepseek_v41 import transformers_has_deepseek_v41
+    except Exception:
+        return False
+    try:
+        return not transformers_has_deepseek_v41()
+    except Exception:
+        return False
+
+
+# A relayout forward always holds this many documents at full width: a padding-free batch of a usual per-device
+# batch size stays one forward (every forward reads the touched expert weights again), like its padded batch would.
+RELAYOUT_MIN_ROWS = 8
+
+
+def _ranks_run_collectives() -> bool:
+    try:
+        import torch.distributed as dist
+        return dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+    except Exception:
+        return True
+
+
+def splits_rows_per_document(model, model_types = ()) -> bool:
+    """packs_rows_per_document for an instance; for a model given by name, whether the native port loads."""
+    if callable(getattr(model, "modules", None)) and not isinstance(model, str):
+        return packs_rows_per_document(model)
+    return any(t in _PER_DOCUMENT_ROW_MODEL_TYPES for t in model_types or ()) and (
+        _native_deepseek_v41_loads()
+    )
+
+
+@lru_cache(maxsize = None)
+def _packer_keeps_document_lengths(strategy) -> bool:
+    # Behaviour, not version: legacy TRL packers and the "wrapped" strategy drop document lengths.
+    try:
+        from datasets import Dataset
+        from trl.data_utils import pack_dataset
+
+        rows = Dataset.from_dict({"input_ids": [[1, 2, 3], [4, 5, 6]]})
+        if strategy is None:
+            packed = pack_dataset(rows, 8)
+        else:
+            packed = pack_dataset(rows, 8, strategy = strategy)
+        return any(name in packed.column_names for name in ("seq_lengths", "position_ids"))
+    except Exception:
+        return False
+
+
+def set_relayout_min_rows(model, dataset_packed) -> None:
+    """Dataset-packed rows are full already: cap every relayout forward at the input's tokens (min_rows 1), else a
+    long document beside short ones would widen to RELAYOUT_MIN_ROWS full-width rows."""
+    modules = getattr(model, "modules", None)
+    if not callable(modules) or isinstance(model, str):
+        return
+    for module in modules():
+        if getattr(module, "_unsloth_packed_rows_per_document", False) is True:
+            if dataset_packed:
+                module._unsloth_relayout_min_rows = 1
+            else:
+                module.__dict__.pop("_unsloth_relayout_min_rows", None)
+
+
+def per_document_packing_blocker(config) -> Optional[str]:
+    """Why dataset packing stays off for a model that splits packed rows per document, else None. It needs the
+    packer's document lengths (the position_ids resets the model splits on), and under multi-GPU training every
+    document of a batch goes into one relayout forward, so packed rows of short documents would pad past memory.
+    Padding-free batches stay bounded (the documents of one device batch)."""
+    try:
+        world = int(os.environ.get("WORLD_SIZE", "1").strip() or 1)
+    except ValueError:
+        world = 1
+    if world > 1 or _ranks_run_collectives():
+        return "multi-GPU training relayouts every packed document in one forward"
+    if not _packer_keeps_document_lengths(getattr(config, "packing_strategy", None)):
+        return "the dataset packer keeps no document lengths"
+    return None
+
+
+def relayout_groups(
+    lengths,
+    budget,
+    min_rows = RELAYOUT_MIN_ROWS,
+):
+    """Packed-row segment indices grouped longest first, each group one right-padded [rows, longest] batch of at most
+    max(budget, min_rows * its longest) tokens, kept in input order inside a group (routing replay and the
+    expert-parallel pad mask read rows in that order). Left-padded and plain batches stay one group, and so does
+    every batch under torch.distributed: ranks with other document lengths would run another number of forwards
+    and desync the expert all-to-all / FSDP all-gathers."""
+    if _ranks_run_collectives():
+        return [list(range(len(lengths)))] if lengths else []
+    order = sorted(range(len(lengths)), key = lambda k: -lengths[k])
+    groups, group, width = [], [], 0
+    for k in order:
+        if group and width * (len(group) + 1) > max(budget, min_rows * width):
+            groups.append(group)
+            group = []
+        if not group:
+            width = lengths[k]
+        group.append(k)
+    if group:
+        groups.append(group)
+    return [sorted(g) for g in groups]
 
 
 def packing_boundary_blocker(model, model_types = ()) -> Optional[str]:
     modules = getattr(model, "modules", None)
-    if callable(modules) and not isinstance(model, str):
+    instance = callable(modules) and not isinstance(model, str)
+    per_document = None
+    if instance:
         for module in modules():
             name = type(module).__name__
             if name in _PACKING_BOUNDARY_BLIND_MODULES:
                 return name
+            if name in _PER_DOCUMENT_ROW_MODULES:
+                if per_document is None:
+                    per_document = packs_rows_per_document(model)
+                if not per_document:
+                    return name
     for model_type in model_types or ():
         if model_type in _PACKING_BOUNDARY_BLIND_MODEL_TYPES:
             return model_type
+        if model_type in _PER_DOCUMENT_ROW_MODEL_TYPES:
+            if per_document is None:
+                per_document = (
+                    packs_rows_per_document(model) if instance else _native_deepseek_v41_loads()
+                )
+            if not per_document:
+                return model_type
     return None
 
 
@@ -1908,12 +2063,57 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
         model.forward = types.MethodType(forward_with_varlen, model)
         model._unsloth_varlen_forward_wrapped = True
 
+    _install_compression_mask_varlen(model)
     _wrap_generate_clears_varlen(model, hybrid_modules)
     model._unsloth_hybrid_opt_in_device = (
         None if torch_varlen_only else _hybrid_opt_in_device(hybrid_modules)
     )
     HYBRID_PACKING_STATS["patched"] += 1
     return True
+
+
+@lru_cache(maxsize = None)
+def _builds_compression_mask(cls) -> bool:
+    try:
+        source = inspect.getsource(cls.forward)
+    except (OSError, TypeError):
+        return False
+    return "create_compression_mask(" in source
+
+
+def _install_compression_mask_varlen(model) -> None:
+    """Qwen4 on transformers >= 5.26 builds its indexed-attention mask with create_compression_mask, which
+    keeps packed documents apart only from cu_seq_lens_q (position_ids no longer reach it). Hand the text
+    model the packed row's boundaries; the hook sits on the text model, so a vision tower never sees them."""
+    for module in model.modules():
+        if getattr(module, "_unsloth_compression_varlen_hook", False):
+            continue
+        if not _builds_compression_mask(type(module)):
+            continue
+
+        def pre_hook(mod, args, kwargs):
+            varlen = _PACKED[0]
+            if varlen is None or kwargs.get("cu_seq_lens_q") is not None:
+                return None
+            embeds = kwargs.get("inputs_embeds")
+            ids = kwargs.get("input_ids")
+            if ids is None and args:
+                ids = args[0]
+            row = embeds if embeds is not None else ids
+            if not isinstance(row, torch.Tensor) or row.shape[0] != 1:
+                return None
+            cu_seqlens = varlen[0].to(row.device)
+            total = row.shape[1]
+            if int(cu_seqlens[-1]) > total:
+                return None
+            if int(cu_seqlens[-1]) < total:
+                # A pad_to_multiple_of tail is its own segment.
+                cu_seqlens = torch.cat([cu_seqlens, cu_seqlens.new_full((1,), total)])
+            kwargs["cu_seq_lens_q"] = cu_seqlens
+            return args, kwargs
+
+        module.register_forward_pre_hook(pre_hook, with_kwargs = True)
+        module._unsloth_compression_varlen_hook = True
 
 
 def _wrap_generate_clears_varlen(model, hybrid_modules) -> None:
@@ -2448,4 +2648,9 @@ __all__ = [
     "mask_packed_boundary_labels",
     "clear_packed_caches",
     "packing_boundary_blocker",
+    "packs_rows_per_document",
+    "relayout_groups",
+    "per_document_packing_blocker",
+    "splits_rows_per_document",
+    "set_relayout_min_rows",
 ]

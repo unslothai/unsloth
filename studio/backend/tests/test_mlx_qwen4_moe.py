@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import importlib
 import json
+import shutil
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -79,6 +80,8 @@ def _text_config(**over):
         ple_layer_ids = [2],
         tie_word_embeddings = False,
         layer_types = ["linear_attention"] * 3 + ["indexed_attention"],
+        output_gate_type = "silu",
+        split_ngram_parts = 128,
     )
     t.update(over)
     return t
@@ -117,7 +120,12 @@ def _kl(ref, out):
 
 @pytest.fixture(scope = "module", autouse = True)
 def _patched():
+    # These pin the compat layer over mlx-vlm's own qwen4_exp; test_mlx_qwen4_fused.py covers the vendored one.
+    env = pytest.MonkeyPatch()
+    env.setenv(Q.FUSED_ENV, "0")
     Q.patch_qwen4_moe()
+    yield
+    env.undo()
 
 
 @needs_lm
@@ -225,6 +233,12 @@ def test_flat_causal_lm_checkpoint_folds_like_the_nested_one():
         np.array(w_flat[hc]),
         1.0 + np.array(raw["model.language_model.layers.0.attn_hyper_connection.hc_norm.weight"]),
     )
+    # An MTP head kept in its HF layout neither makes a converted checkpoint look raw nor hides a raw one.
+    for checkpoint in (flat_raw, w_flat):
+        w = flat.sanitize(dict(checkpoint, **_mtp_head()))
+        assert set(w) == set(w_flat)
+        for k in w:
+            np.testing.assert_array_equal(np.array(w[k]), np.array(w_flat[k]), err_msg = k)
 
 
 @needs_lm
@@ -252,7 +266,7 @@ def test_mlx_vlm_builds_the_vision_tower():
         pytest.skip("installed mlx-vlm ships qwen4_moe, so no alias is installed")
     cfg_mod = importlib.import_module("mlx_vlm.models.qwen4_exp.config")
     assert V.MODEL_REMAPPING["qwen4_moe"] == "qwen4_exp"
-    for model_type in ("qwen4_moe_vision", "qwen4_moe"):
+    for model_type in ("qwen4_moe_vision", "qwen4_moe", "Qwen4_Moe_Vision"):
         vc = cfg_mod.VisionConfig.from_dict(
             {
                 "model_type": model_type,
@@ -270,6 +284,54 @@ def test_mlx_vlm_builds_the_vision_tower():
         )
         assert vc.model_type == "qwen4_exp_vision"
         VisionModel(vc)
+
+
+def _mtp_head():
+    return {
+        "mtp.layers.0.attn_hyper_connection.block_inject_weight.weight": mx.ones((2, 2)),
+        "mtp.layers.0.mlp.experts.gate_up_proj": mx.ones((2, 4, 2)),
+        "mtp.layers.0.self_attn.q_norm.weight": mx.ones((2,)),
+    }
+
+
+def test_mlx_lm_layout_keeps_the_vision_tower_and_mtp_keys():
+    import mlx.nn as nn
+
+    class _Stub:
+        language_model = nn.Module()
+
+    weights = {
+        "model.layers.0.mlp.gate.weight": mx.zeros((2, 2)),
+        "model.layers.0.self_attn.q_norm.weight": mx.ones((2,)),
+        "lm_head.weight": mx.zeros((2, 2)),
+        "vision_tower.blocks.0.attn.qkv.weight": mx.ones((6, 2)),
+        "vision_tower.blocks.0.norm1.weight": mx.ones((2,)),
+        "model.visual.merger.norm.weight": mx.ones((2,)),
+        **_mtp_head(),
+    }
+    assert Q._is_mlx_lm_layout(weights)
+    inject = "model.layers.0.attn_hyper_connection.block_inject_weight.weight"
+    assert not Q._is_mlx_lm_layout({**weights, inject: mx.ones((2, 2))})
+    out = Q._from_mlx_lm_layout(_Stub(), weights)
+    assert set(out) == {
+        "language_model.model.layers.0.mlp.gate.weight",
+        "language_model.model.layers.0.self_attn.q_norm.weight",
+        "language_model.lm_head.weight",
+        "vision_tower.blocks.0.attn.qkv.weight",
+        "vision_tower.blocks.0.norm1.weight",
+        "model.visual.merger.norm.weight",
+        *_mtp_head(),
+    }
+    # Folded text norms unfold (1 -> 0); vision and MTP norms pass through.
+    np.testing.assert_array_equal(
+        np.array(out["language_model.model.layers.0.self_attn.q_norm.weight"]), 0
+    )
+    np.testing.assert_array_equal(np.array(out["vision_tower.blocks.0.norm1.weight"]), 1)
+    np.testing.assert_array_equal(np.array(out["mtp.layers.0.self_attn.q_norm.weight"]), 1)
+    assert (
+        out["vision_tower.blocks.0.attn.qkv.weight"]
+        is weights["vision_tower.blocks.0.attn.qkv.weight"]
+    )
 
 
 @needs_vlm
@@ -347,12 +409,12 @@ def test_mlx_vlm_processor_from_tokenizer_compat_without_remote_code(tmp_path):
     assert processor.image_processor.patch_size == 16
 
 
-def _hf_tiny(tmp_path: Path):
+def _hf_tiny(tmp_path: Path, **over):
     torch = pytest.importorskip("torch")
     transformers = pytest.importorskip("transformers")
     if not hasattr(transformers, "Qwen4MoeForConditionalGeneration"):
         pytest.skip("this transformers has no qwen4_moe")
-    text = _text_config()
+    text = _text_config(**over)
     for k in ("model_type", "max_position_embeddings"):
         text.pop(k)
     cfg = transformers.Qwen4MoeConfig(
@@ -444,7 +506,9 @@ def test_quantized_pack_round_trip(tmp_path):
 def test_mlx_vlm_logits_match_transformers(tmp_path):
     from mlx_vlm.utils import load_model
 
-    hf, torch = _hf_tiny(tmp_path)
+    # mlx-vlm's Metal gated-delta kernel keeps Dk / 32 state floats per thread: a 16-wide key head
+    # declares a zero-length array, which Metal refuses to compile (real Qwen4 heads are 128 wide).
+    hf, torch = _hf_tiny(tmp_path, linear_key_head_dim = 32, linear_value_head_dim = 32)
     ids = np.random.default_rng(4).integers(2, 512, (1, 40))
     with torch.no_grad():
         ref = hf(input_ids = torch.from_numpy(ids)).logits.double().numpy()
@@ -454,3 +518,257 @@ def test_mlx_vlm_logits_match_transformers(tmp_path):
     out = np.array(getattr(out, "logits", out).astype(mx.float32)).astype(np.float64)
     assert np.isfinite(out).all()
     assert _kl(ref, out) < 1e-3 and (out.argmax(-1) == ref.argmax(-1)).mean() >= 0.9, _kl(ref, out)
+
+
+def _save_tiny_mlx_vlm(
+    path: Path,
+    mix_down_apart = None,
+    **over,
+):
+    import mlx.nn as nn
+    import mlx_vlm.utils as V
+
+    vision = {
+        "depth": 1,
+        "hidden_size": 32,
+        "num_heads": 2,
+        "intermediate_size": 64,
+        "out_hidden_size": 64,
+        "num_position_embeddings": 64,
+        "patch_size": 16,
+    }
+    config = dict(
+        _config(ple_embed_dim = 128, linear_key_head_dim = 32, linear_value_head_dim = 32, **over),
+        vision_config = vision,
+    )
+    model_class, _ = V.get_model_and_args(config = copy.deepcopy(config))
+    cfg = dict(copy.deepcopy(config), audio_config = {})
+    model = model_class.Model(
+        V.update_module_configs(
+            model_class.ModelConfig.from_dict(cfg),
+            model_class,
+            cfg,
+            ["text", "vision", "perceiver", "projector", "audio"],
+        )
+    )
+    rng = np.random.default_rng(5)
+    # Multiples of 2**-7 in [-0.25, 0.25]: `1 + w` is exact in bfloat16, as mlx-lm stores it.
+    norms = [
+        (k, mx.array(rng.integers(-32, 33, v.shape) / 128, dtype = v.dtype))
+        for k, v in tree_flatten(model.language_model.parameters())
+        if k.endswith(".weight") and v.ndim == 1
+    ]
+    model.language_model.load_weights(norms, strict = False)
+    quantization = {"group_size": 32, "bits": 4, "mode": "affine"}
+    eight = {"group_size": 32, "bits": 8, "mode": "affine"}
+
+    def predicate(p, m):
+        if not p.startswith("language_model.") or p.endswith("mlp.gate"):
+            return False
+        if not hasattr(m, "to_quantized") or m.weight.shape[-1] % 32:
+            return False
+        if mix_down_apart and p.endswith("block_inject_weight"):
+            return True
+        if mix_down_apart and p.endswith("input_mix_weight_down"):
+            quantization[p] = mix_down_apart
+            return mix_down_apart
+        if p.endswith(("input_mix_weight_down", "block_inject_weight")) or ".ngram_embedding." in p:
+            quantization[p] = eight
+            return eight
+        return True
+
+    nn.quantize(model, group_size = 32, bits = 4, class_predicate = predicate)
+    V.save_weights(path, model)
+    V.save_config(dict(config, quantization = quantization), path / "config.json")
+    return quantization
+
+
+def _as_mlx_lm_layout(src: Path, dst: Path):
+    """What mlx-lm's qwen4_exp conversion writes for the mlx-vlm checkpoint `src`."""
+    folded = (
+        "q_layernorm.weight",
+        "k_layernorm.weight",
+        "q_norm.weight",
+        "k_norm.weight",
+        "hc_norm.weight",
+        "norm_key.weight",
+        "norm_query.weight",
+        "norm_conv.weight",
+    )
+    weights = mx.load(str(src / "model.safetensors"))
+    config = json.loads((src / "config.json").read_text())
+    out = {}
+    for k, v in weights.items():
+        if k.startswith("language_model.") and not k.endswith(
+            ("layer_multipliers", "ngram_heads_vocab_sizes", "ngram_heads_offsets")
+        ):
+            k = k[len("language_model.") :]
+            out[k] = (1.0 + v).astype(mx.bfloat16) if k.endswith(folded) else v
+    quantization = {
+        k[len("language_model.") :] if isinstance(v, dict) else k: v
+        for k, v in config["quantization"].items()
+        if ".block_inject_weight" not in k and ".ngram_embedding." not in k
+    }
+    for k in [k for k in out if ".block_inject_weight." in k]:
+        down = k.replace("block_inject_weight", "input_mix_weight_down")
+        out[down] = mx.concatenate([out[down], out.pop(k)])
+    # mlx-lm drops the padding rows and keeps one table per n-gram head.
+    for k in [k for k in out if k.endswith("ngram_embedding.shards.0.weight")]:
+        p = k[: -len("shards.0.weight")]
+        sizes = weights[f"language_model.{p[: -len('ngram_embedding.')]}ngram_heads_vocab_sizes"]
+        starts = np.cumsum([0] + sizes.tolist())
+        n = sum(q.startswith(p + "shards.") and q.endswith(".weight") for q in out)
+        for part in ("weight", "scales", "biases"):
+            table = mx.concatenate([out.pop(f"{p}shards.{i}.{part}") for i in range(n)])
+            for h in range(len(starts) - 1):
+                out[f"{p}{h}.{part}"] = table[int(starts[h]) : int(starts[h + 1])]
+        for h in range(len(starts) - 1):
+            quantization[f"{p}{h}"] = config["quantization"][f"language_model.{p}shards.0"]
+    config.pop("vision_config")
+    dst.mkdir()
+    mx.save_safetensors(str(dst / "model.safetensors"), out)
+    (dst / "config.json").write_text(json.dumps(dict(config, quantization = quantization)))
+
+
+@needs_vlm
+def test_mlx_vlm_loads_the_mlx_lm_checkpoint_layout(tmp_path, monkeypatch):
+    from mlx_vlm.models import qwen4_exp
+    from mlx_vlm.utils import load_model, save_weights
+
+    quantization = _save_tiny_mlx_vlm(tmp_path / "vlm")
+    assert any(k.endswith("block_inject_weight") for k in quantization)
+    assert any(".ngram_embedding.shards." in k for k in quantization)
+    _as_mlx_lm_layout(tmp_path / "vlm", tmp_path / "lm")
+    ids = mx.array(np.random.default_rng(6).integers(2, 512, (2, 24)))
+
+    def logits(model):
+        out = model.language_model(ids)
+        return np.array(getattr(out, "logits", out).astype(mx.float32))
+
+    # Without n-gram tables only the merged block inject needs its source's quantization.
+    assert any(
+        k.endswith("block_inject_weight")
+        for k in _save_tiny_mlx_vlm(tmp_path / "vlm_no_ple", ple_layer_ids = [])
+    )
+    _as_mlx_lm_layout(tmp_path / "vlm_no_ple", tmp_path / "lm_no_ple")
+    # The model's own aliases (none in this mlx-vlm) stay ahead of the mlx-lm ones.
+    monkeypatch.setattr(
+        qwen4_exp.Model, "quantization_path_aliases", lambda self, p: ("own." + p,), raising = False
+    )
+    no_ple = load_model(tmp_path / "lm_no_ple")
+    no_ple_ref = logits(load_model(tmp_path / "vlm_no_ple"))
+    np.testing.assert_array_equal(logits(no_ple), no_ple_ref)
+    inject = "language_model.model.layers.0.attn_hyper_connection.block_inject_weight"
+    assert no_ple.quantization_path_aliases(inject) == (
+        "own." + inject,
+        "model.layers.0.attn_hyper_connection.input_mix_weight_down",
+        "language_model.model.layers.0.attn_hyper_connection.input_mix_weight_down",
+    )
+    save_weights(tmp_path / "saved_no_ple", no_ple)
+    shutil.copy(tmp_path / "lm_no_ple" / "config.json", tmp_path / "saved_no_ple")
+    np.testing.assert_array_equal(logits(load_model(tmp_path / "saved_no_ple")), no_ple_ref)
+    # A native checkpoint that quantizes the block inject (default 4-bit affine) apart from its mix down keeps its
+    # own format, even with mlx-lm-style unprefixed quantization keys (mlx-vlm accepts both); mxfp4 packs to the
+    # same widths as the 4-bit affine block inject.
+    for name, apart in (
+        ("8bit", {"group_size": 32, "bits": 8, "mode": "affine"}),
+        ("mxfp4", {"group_size": 32, "bits": 4, "mode": "mxfp4"}),
+    ):
+        native = tmp_path / f"vlm_apart_{name}"
+        _save_tiny_mlx_vlm(native, mix_down_apart = apart, ple_layer_ids = [])
+        config = json.loads((native / "config.json").read_text())
+        config["quantization"] = {
+            k.removeprefix("language_model."): v for k, v in config["quantization"].items()
+        }
+        (native / "config.json").write_text(json.dumps(config))
+        # Loading at all is the check: aliasing to the mix down would reject the block inject's tensors.
+        assert np.isfinite(logits(load_model(native))).all()
+    ref = logits(load_model(tmp_path / "vlm"))
+    assert np.isfinite(ref).all()
+    converted = load_model(tmp_path / "lm")
+    np.testing.assert_array_equal(logits(converted), ref)
+    for name, src in (("bf16", "vlm"), ("bf16", "lm"), ("mixed_case", "lm")):
+        shutil.copytree(tmp_path / src, tmp_path / f"{src}_{name}")
+        weights = mx.load(str(tmp_path / f"{src}_{name}" / "model.safetensors"))
+        config = json.loads((tmp_path / f"{src}_{name}" / "config.json").read_text())
+        if name == "mixed_case":
+            config["model_type"], config["text_config"]["model_type"] = (
+                "Qwen4_Moe",
+                "Qwen4_Moe_Text",
+            )
+        else:
+            for key in [k for k in weights if ".ngram_embedding." in k and k.endswith(".scales")]:
+                p = key[: -len(".scales")]
+                spec = config["quantization"].pop(p)
+                weights[f"{p}.weight"] = mx.dequantize(
+                    weights[f"{p}.weight"],
+                    weights.pop(key),
+                    weights.pop(f"{p}.biases"),
+                    group_size = spec["group_size"],
+                    bits = spec["bits"],
+                ).astype(mx.bfloat16)
+        mx.save_safetensors(str(tmp_path / f"{src}_{name}" / "model.safetensors"), weights)
+        (tmp_path / f"{src}_{name}" / "config.json").write_text(json.dumps(config))
+    lm_bf16 = load_model(tmp_path / "lm_bf16")
+    np.testing.assert_array_equal(logits(lm_bf16), logits(load_model(tmp_path / "vlm_bf16")))
+    lm_bf16.sanitize(dict(tree_flatten(lm_bf16.parameters())))
+    assert getattr(lm_bf16.config, "model_path", "unset") is not None
+    np.testing.assert_array_equal(logits(load_model(tmp_path / "lm_mixed_case")), ref)
+    # The base model's MTP head grafted unchanged as an extra shard.
+    shutil.copytree(tmp_path / "lm", tmp_path / "lm_mtp")
+    mx.save_safetensors(str(tmp_path / "lm_mtp" / "model-mtp.safetensors"), _mtp_head())
+    np.testing.assert_array_equal(logits(load_model(tmp_path / "lm_mtp")), ref)
+    # Replaying sanitize on the loaded model (as unsloth-zoo's exports do) leaves it intact.
+    converted.sanitize(dict(tree_flatten(converted.parameters())))
+    np.testing.assert_array_equal(logits(converted), ref)
+    zoo_utils = (
+        importlib.import_module("unsloth_zoo.mlx.utils") if _has("unsloth_zoo.mlx.utils") else None
+    )
+    if hasattr(zoo_utils, "_mlx_measure_norm_offsets"):
+        lm = {
+            k: v
+            for f in sorted((tmp_path / "lm").glob("*.safetensors"))
+            for k, v in mx.load(str(f)).items()
+        }
+        replay = lambda probe: zoo_utils._mlx_sanitize_probe(converted, probe)
+        assert zoo_utils._mlx_measure_norm_offsets(replay, lm) == {}
+    # A merged save writes the converted model's own tree with the checkpoint's config.
+    save_weights(tmp_path / "saved", converted)
+    shutil.copy(tmp_path / "lm" / "config.json", tmp_path / "saved")
+    np.testing.assert_array_equal(logits(load_model(tmp_path / "saved")), ref)
+
+
+@needs_vlm
+def test_native_mlx_vlm_qwen4_moe_still_converts_the_mlx_lm_layout(monkeypatch):
+    import sys
+    import types
+
+    from mlx_vlm.models import qwen4_exp
+
+    if not _has("mlx_vlm.models.qwen4_moe"):
+        native = types.ModuleType("mlx_vlm.models.qwen4_moe")
+        native.Model = type(
+            "Model", (qwen4_exp.Model,), {"sanitize": qwen4_exp.Model.sanitize.__wrapped__}
+        )
+        monkeypatch.setitem(sys.modules, "mlx_vlm.models.qwen4_moe", native)
+    model_cls = importlib.import_module("mlx_vlm.models.qwen4_moe").Model
+    text_cls = getattr(
+        _has("mlx_vlm.models.qwen4_moe_text")
+        and importlib.import_module("mlx_vlm.models.qwen4_moe_text"),
+        "Model",
+        None,
+    )
+    if text_cls is not None:
+        unwrapped = getattr(text_cls.sanitize, "__wrapped__", text_cls.sanitize)
+        monkeypatch.setattr(text_cls, "sanitize", unwrapped)
+    assert Q._patch_mlx_vlm()
+    assert getattr(model_cls.sanitize, "_unsloth_qwen4_moe", False)
+    assert text_cls is None or getattr(text_cls.sanitize, "_unsloth_qwen4_moe", False)
+
+
+@needs_vlm
+def test_offload_pricing_takes_the_route_the_load_takes():
+    from core.inference import mlx_memory as mm
+    with mm._on_route(False):
+        assert mm._builds_on_mlx_vlm(_config()) is (not _has("mlx_lm.models.qwen4_exp"))
+        assert not mm._builds_on_mlx_vlm({"model_type": "llama"})

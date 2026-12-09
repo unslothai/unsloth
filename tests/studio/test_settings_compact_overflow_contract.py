@@ -64,13 +64,35 @@ def test_settings_monitor_link_can_shrink():
             ), f"{tsx.name}: MonitorLink hides its heading outside a titled SettingsSection"
 
 
+def _divs_around(source, marker):
+    """className of every <div> still open where `marker` appears, outermost first."""
+    stack = []
+    for tag in re.finditer(r"<div\b[^>]*>|</div>", source[: source.index(marker)]):
+        text = tag.group(0)
+        if text == "</div>":
+            stack.pop()
+        elif not text.endswith("/>"):
+            classes = re.search(r'className="([^"]*)"', text)
+            stack.append(classes.group(1) if classes else "")
+    return stack
+
+
 def test_remote_access_card_can_shrink():
     source = REMOTE_ACCESS.read_text(encoding = "utf-8")
-    assert '<div className="flex min-w-0 items-start gap-3">' in source
-    assert '<div className="flex min-w-0 flex-col gap-0.5">' in source
-    assert "<UrlPill url={url} />" in source
-    assert "block w-full break-all border" in URL_PILL.read_text(encoding = "utf-8")
-    assert "<RemoteUrlPanel url={status?.url ?? null} />" in source
+    assert re.search(r"<RemoteUrlPanel\b[^>]*\bstatus=\{status\}", source)
+    panel = source[source.index("function RemoteUrlPanel") :]
+    panel = panel[: panel.index("\n}\n")]
+    pill_use = re.search(r"<UrlPill\b[^>]*\burl=\{status\.url\}", panel)
+    assert pill_use, "the remote URL is no longer shown through UrlPill"
+    # A long URL wraps only if every flex row around the pill may shrink below its content (min-w-0);
+    # a column stretches its children to its own width (#21951 stacks the card as one column).
+    for classes in _divs_around(panel, pill_use.group()):
+        words = classes.split()
+        if "flex" in words and "flex-col" not in words:
+            assert "min-w-0" in words, f"the URL sits in a flex row that cannot shrink: {classes!r}"
+    pill = URL_PILL.read_text(encoding = "utf-8")
+    assert "block w-full break-all border" in pill
+    assert '"relative min-w-0"' in pill
 
 
 def test_embedding_model_controls_stack_on_the_narrowest_viewports():

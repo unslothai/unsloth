@@ -762,7 +762,7 @@ def apply_speed_optims(
         ):
             applied["int8_gemm_eager"] = True
 
-    if mode in (SPEED_DEFAULT, SPEED_MAX) and on_cuda and tf32_enabled():
+    if mode in (SPEED_DEFAULT, SPEED_MAX) and on_cuda and tf32_wanted(family):
         applied["tf32"] = _enable_tf32(logger)
     if mode == SPEED_MAX:
         applied["fused_qkv"] = _fuse_qkv(pipe, logger)
@@ -949,6 +949,20 @@ def arm_graphs_after_placement(
                 logger.info(
                     "diffusion.cuda_graph: off for this load (both guidance branches share each streamed "
                     "block's upload instead)"
+                )
+            return applied
+        from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
+
+        if planned_graphs_off(pipe):
+            # placed from the graph-free peak: graph pools would sit above the reserve the placement kept
+            cuda_graph.uninstall_all(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+            pipe._unsloth_cuda_graphs = ()
+            pipe._unsloth_cuda_graph_after_placement = False
+            pipe._unsloth_cuda_graph_reason = "placed from the graph-free peak"
+            applied["cuda_graph"] = False
+            if logger is not None:
+                logger.info(
+                    "diffusion.cuda_graph: off for this load (placed from the graph-free peak)"
                 )
             return applied
         handles, reason = cuda_graph.arm_after_placement(pipe, logger = logger)
@@ -1424,8 +1438,11 @@ def _compile_repeated_blocks(
     # A block whose attention runs inside sdpa_kernel would otherwise bypass AOTAutogradCache on every start.
     try:
         from . import diffusion_aot_cache
+
         diffusion_aot_cache.install(logger)
         diffusion_aot_cache.pin_autotune_key(logger)
+        # Local FX graph cache hits restore the same pickled paths, with or without a compile-cache bundle.
+        diffusion_aot_cache.relocate_pickled_autotune_paths(logger)
     except Exception as exc:  # noqa: BLE001 - optimisation only
         _warn(logger, "sdpa aot cache", exc)
     if unet is not None:
@@ -1505,6 +1522,15 @@ def _compile_repeated_blocks(
             )
         except Exception as exc:  # noqa: BLE001 - optimisation only
             _warn(logger, "native int8 rotation + act quant", exc)
+        # arm the opaque CUTLASS op before the compile traces the Linears
+        try:
+            from .diffusion_int8_cutlass import install_traced as install_cutlass_traced
+            moved = offload_active if denoiser_offloaded is None else bool(denoiser_offloaded)
+            transformer._unsloth_cutlass_traced = install_cutlass_traced(
+                transformer, logger, device = onload_device if moved else None
+            )
+        except Exception as exc:  # noqa: BLE001
+            _warn(logger, "sm75 traced CUTLASS int8 GEMM", exc)
         # Patches run after the int8 GEMM swap; ConvRot sharing reads the swap's leftovers.
         _install_compile_patches(
             "pre_compile",
@@ -1515,6 +1541,10 @@ def _compile_repeated_blocks(
         )
         try:
             transformer.compile_repeated_blocks(**dit_kwargs)
+            from .diffusion_tp2 import stages_uncompiled
+
+            if stages_uncompiled(transformer):
+                continue
             engaged = True
             # Kept so a caller compiling below an offload hook (MiniMax-H3) uses these exact compile settings.
             try:
@@ -2261,6 +2291,56 @@ TF32_ENV = "UNSLOTH_DIFFUSION_TF32"
 def tf32_enabled() -> bool:
     import os
     return (os.environ.get(TF32_ENV) or "").strip().lower() not in ("0", "off", "false", "no")
+
+
+def tf32_wanted(family: Any) -> bool:
+    """TF32 on the default tier: "0" / "1" force it; unset keeps it on unless the family declares ``strict_fp32``."""
+    import os
+
+    value = (os.environ.get(TF32_ENV) or "").strip().lower()
+    if value:
+        return value not in ("0", "off", "false", "no")
+    return not bool(getattr(family, "strict_fp32", False))
+
+
+@contextmanager
+def _tf32_off() -> Iterator[None]:
+    import torch
+
+    saved = []
+    for obj in (
+        getattr(torch.backends.cuda, "matmul", None),
+        getattr(torch.backends, "cudnn", None),
+    ):
+        # Legacy flag first (what _enable_tf32 writes); torch >= 2.9 raises on it once fp32_precision was set.
+        for name, off in (("allow_tf32", False), ("fp32_precision", "ieee")):
+            try:
+                before = getattr(obj, name)
+                setattr(obj, name, off)
+            except Exception:  # noqa: BLE001 - missing or refused: try the other API
+                continue
+            saved.append((obj, name, before))
+            break
+    try:
+        yield
+    finally:
+        for obj, name, before in reversed(saved):
+            try:
+                setattr(obj, name, before)
+            except Exception:  # noqa: BLE001 - best-effort restore
+                pass
+
+
+def family_render_tf32_scope(family: Any, device: Any) -> Any:
+    """Hold TF32 off for a render of a ``strict_fp32`` family: the flag is process-wide, so a co-resident load can
+    have turned it on. ``UNSLOTH_DIFFUSION_TF32=1`` opts out."""
+    if (
+        not getattr(family, "strict_fp32", False)
+        or tf32_wanted(family)
+        or not str(device or "").startswith("cuda")
+    ):
+        return nullcontext()
+    return _tf32_off()
 
 
 def _enable_tf32(logger: Any) -> bool:

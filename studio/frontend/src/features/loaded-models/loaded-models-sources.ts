@@ -47,6 +47,8 @@ export type LoadedModelEntry = {
   servingCheckpoint?: string;
   residentMib?: number;
   residentOnGpu?: boolean;
+  /** A Vulkan llama.cpp's buffers in MiB by Vulkan ordinal. */
+  residentVulkanMib?: Readonly<Record<string, number>>;
   /** One short line: quantisation, family, device. */
   detail: string;
   /** Only on a `tts` row: the Audio page workflows that run the model, first one first. */
@@ -198,6 +200,17 @@ function residentMib(value: unknown): { residentMib?: number } {
     : {};
 }
 
+function residentVulkanMib(value: unknown): { residentVulkanMib?: Record<string, number> } {
+  if (!value || typeof value !== "object") return {};
+  const sizes = Object.fromEntries(
+    Object.entries(value).filter(
+      ([ordinal, mib]) =>
+        /^\d+$/.test(ordinal) && typeof mib === "number" && Number.isFinite(mib) && mib > 0,
+    ),
+  ) as Record<string, number>;
+  return Object.keys(sizes).length > 0 ? { residentVulkanMib: sizes } : {};
+}
+
 /** Rows for whatever the chat runtime holds. `audio_type` splits TTS and whisper
  *  out of the chat row: same picker, but neither answers prompts. */
 export function describeInferenceStatus(
@@ -248,6 +261,7 @@ export function describeInferenceStatus(
       ),
       ...residentMib(status.resident_mib),
       ...(typeof status.resident_on_gpu === "boolean" ? { residentOnGpu: status.resident_on_gpu } : {}),
+      ...residentVulkanMib(status.resident_vulkan_mib),
     });
   }
   // /status reports the whole load, so loads started in another tab still show.
@@ -323,6 +337,7 @@ export function withServingResident(
     ...entry,
     ...residentMib(status.resident_mib),
     ...(typeof status.resident_on_gpu === "boolean" ? { residentOnGpu: status.resident_on_gpu } : {}),
+    ...residentVulkanMib(status.resident_vulkan_mib),
   };
 }
 
@@ -580,6 +595,8 @@ export function sameLoadedModels(
       entry.servingCheckpoint === other.servingCheckpoint &&
       entry.residentMib === other.residentMib &&
       entry.residentOnGpu === other.residentOnGpu &&
+      JSON.stringify(entry.residentVulkanMib ?? null) ===
+        JSON.stringify(other.residentVulkanMib ?? null) &&
       (entry.workflows ?? []).join() === (other.workflows ?? []).join()
     );
   });
