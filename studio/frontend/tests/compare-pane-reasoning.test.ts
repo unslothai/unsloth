@@ -30,6 +30,10 @@ test("each compare pane sends its own thinking; an unset pane follows the global
   for (const modelType of [undefined, "base", "lora"]) {
     assert.equal(withComparePaneReasoning(runtime, modelType), runtime);
   }
+  // LoRA compare's panes keep their own choices too.
+  setChoice("lora", { enabled: false });
+  assert.equal(withComparePaneReasoning(runtime, "lora").reasoningEnabled, false);
+  assert.equal(withComparePaneReasoning(runtime, "base"), runtime);
 });
 
 test("recording a pane's capabilities keeps its thinking choice", () => {
@@ -49,9 +53,9 @@ test("recording a pane's capabilities keeps its thinking choice", () => {
   assert.equal(pane?.caps?.forId, "unsloth/Qwen3.8-27B-GGUF");
 });
 
-test("model compare drops the composer's Thinking pill and applies each pane's choice", () => {
+test("compare's composer has no Thinking pill; each pane sets and sends its own", () => {
   const composer = readSrc("features/chat/shared-composer.tsx");
-  assert.match(composer, /const showReasoningControl =\s*!model1 &&/);
+  assert.doesNotMatch(composer, /unsloth-thinking-pill|showReasoningControl/);
   assert.match(composer, /ensureModelLoaded\(model1, "model1"\)/);
   assert.match(composer, /ensureModelLoaded\(model2, "model2"\)/);
   assert.match(composer, /withComparePaneReasoning\(paneState, pane\)\.reasoningEnabled/);
@@ -68,4 +72,13 @@ test("the compare composer strip takes the wallpaper wash, not an opaque backgro
   const page = readSrc("features/chat/chat-page.tsx");
   const shell = page.slice(page.indexOf("function CompareShell"), page.indexOf("function LoraCompareContent"));
   assert.match(shell, /data-wallpaper-reading-surface=""\s*className="shrink-0 bg-background/);
+});
+
+test("LoRA compare's pane headers carry each side's thinking", () => {
+  const page = readSrc("features/chat/chat-page.tsx");
+  const lora = page.slice(page.indexOf("const LoraCompareContent"), page.indexOf("composerModelChipShown"));
+  assert.match(lora, /Base Model\s*<\/span>\s*<ComparePaneThinking pane="base" modelId=\{checkpoint\} align="start" \/>/);
+  assert.match(lora, /Fine-tuned\s*<\/span>\s*<ComparePaneThinking pane="lora" modelId=\{checkpoint\} align="end" \/>/);
+  const control = readSrc("features/chat/compare-pane-thinking.tsx");
+  assert.match(control, /useComposerReasoning\(\{ key: pane, id: modelId \}\)/);
 });

@@ -50,6 +50,7 @@ import {
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
 import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
+import { ComparePaneThinking } from "./compare-pane-thinking";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -1590,10 +1591,11 @@ const LoraCompareContent = memo(function LoraCompareContent({
             threadsSettled ? markInitialHistoryReady : undefined
           }
           header={
-            <div className="shrink-0 px-3 py-1.5">
+            <div className="flex shrink-0 items-center gap-2 px-3 py-1.5">
               <span className="text-ui-10 font-semibold uppercase tracking-wider text-muted-foreground">
                 Base Model
               </span>
+              <ComparePaneThinking pane="base" modelId={checkpoint} align="start" />
             </div>
           }
         />
@@ -1609,10 +1611,11 @@ const LoraCompareContent = memo(function LoraCompareContent({
           }
           borderClassName="border-t border-border/60 lg:border-t-0 lg:border-l"
           header={
-            <div className="shrink-0 px-3 py-1.5 text-start lg:text-end lg:pr-[calc(4rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]">
+            <div className="flex shrink-0 items-center justify-start gap-2 px-3 py-1.5 lg:justify-end lg:pr-[calc(4rem*var(--ui-space-scale,1)+var(--studio-chat-header-right-inset,var(--studio-window-control-inset,0px)))]">
               <span className="text-ui-10 font-semibold uppercase tracking-wider text-primary">
                 Fine-tuned
               </span>
+              <ComparePaneThinking pane="lora" modelId={checkpoint} align="end" />
             </div>
           }
         />

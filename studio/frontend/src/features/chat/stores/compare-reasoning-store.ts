@@ -4,7 +4,7 @@
 import { create } from "zustand";
 import type { ReasoningEffort, ReasoningStyle } from "./chat-runtime-store";
 
-export type ComparePaneKey = "model1" | "model2";
+export type ComparePaneKey = "model1" | "model2" | "base" | "lora";
 
 /** Known only once the pane's local model has been loaded. */
 export interface ComparePaneReasoningCaps {
@@ -50,7 +50,12 @@ export const useCompareReasoningStore = create<CompareReasoningState>()(
 );
 
 export function isComparePaneKey(value: unknown): value is ComparePaneKey {
-  return value === "model1" || value === "model2";
+  return (
+    value === "model1" ||
+    value === "model2" ||
+    value === "base" ||
+    value === "lora"
+  );
 }
 
 export function withComparePaneReasoning<
