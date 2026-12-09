@@ -963,6 +963,7 @@ export const de = {
     holdToFloat: "{action} · gedrückt halten zum Abkoppeln",
     synthFailed: "Sprache konnte nicht erzeugt werden. Versuchen Sie es erneut.",
     transcriptionFailed: "Transkription fehlgeschlagen. Versuchen Sie es erneut.",
+    micAccessFailed: "Der Sprachmodus konnte nicht auf das Mikrofon zugreifen.",
     loadFailed: "Das Sprachmodell konnte nicht geladen werden. Versuchen Sie es erneut oder wählen Sie eine andere Stimme.",
     setUp: "Sprachmodus: Modelle wählen und starten",
   },
@@ -2470,10 +2471,6 @@ export const de = {
             spoken: {
               label: "Gesprochene Antwort",
               description: "Ein bis drei kurze Sätze in einfacher Sprache, bei langen Antworten zuerst eine Kurzfassung. Code oder Listen nur, wenn Sie danach fragen.",
-            },
-            voice: {
-              label: "Einfache Sätze",
-              description: "Einfache Sätze ohne Markdown, Listen, Code oder Links, eine Frage nach der anderen, Zahlen und Daten so gesagt, wie ein Mensch sie sagen würde.",
             },
             custom: {
               label: "Eigene Anweisung",

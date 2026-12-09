@@ -3,13 +3,12 @@
 
 from __future__ import annotations
 
-import json
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from core.inference.audio_cpp_clip_sidecar import (
+from core.inference.clip_audiocpp_sidecar import (
     CLIP_SAMPLE_RATE,
     AudioCppClipSidecar,
     ClipModelNotDownloadedError,
@@ -50,10 +49,6 @@ BUILTIN_DETECTORS: dict[str, BuiltinDetector] = {
 DEFAULT_VAD_MODEL = "builtin/earshot-vad"
 _ASSETS = Path(__file__).resolve().parents[2] / "assets" / "audio"
 _WEIGHT_SUFFIXES = (".safetensors", ".gguf")
-
-
-VadError = ClipError
-VadUnavailableError = ClipUnavailableError
 
 
 def _canonical(model: Optional[str]) -> str:
@@ -97,7 +92,7 @@ def detectors() -> list[dict]:
         try:
             _builtin_model(d)
             available = True
-        except VadUnavailableError:
+        except ClipUnavailableError:
             available = False
         listed.append({"id": d.id, "label": d.display_name, "available": available})
     return listed
@@ -108,13 +103,13 @@ def _builtin_model(detector: BuiltinDetector) -> AudioCppModel:
     # An unknown release (a custom build) is not an old one.
     release = runtime_release_key(binary) if binary else None
     if detector.min_runtime and release is not None and release < detector.min_runtime:
-        raise VadUnavailableError(
+        raise ClipUnavailableError(
             f"{detector.display_name} needs a newer audio runtime. Update the audio runtime from "
             "the update banner, or run `unsloth studio update`."
         )
     weights = _weights(detector, binary)
     if not weights:
-        raise VadUnavailableError(f"{detector.display_name} is not included in this install.")
+        raise ClipUnavailableError(f"{detector.display_name} is not included in this install.")
     files = tuple(RepoFile(p.name, p.stat().st_size) for p in weights)
     # A package variant: the runtime loads the whole folder.
     variant = AudioCppVariant("builtin", files, "")
@@ -146,7 +141,7 @@ def resolve_vad_model(
         return _builtin_model(builtin)
     if is_builtin_id(identifier):
         # Hub-shaped, but not a Hub id: never look it up.
-        raise VadError(f"'{model}' is not a detector Unsloth Studio includes.")
+        raise ClipError(f"'{model}' is not a detector Unsloth Studio includes.")
     return resolve_hub_model(
         identifier, "vad", "detect speech with", network = network, hf_token = hf_token
     )
@@ -170,25 +165,6 @@ def segments_from_result(payload: dict, fallback_rate: int) -> dict:
         )
         speech_ms += (end - start) * 1000.0 / rate
     return {"segments": segments, "speech_ms": round(speech_ms, 1), "sample_rate": rate}
-
-
-def _debug_dump(wav_bytes: bytes, payload: dict, result: dict) -> None:
-    import os
-    import time
-
-    folder = os.environ.get("UNSLOTH_VAD_DEBUG_DIR")
-    if not folder:
-        return
-    try:
-        root = Path(folder)
-        root.mkdir(parents = True, exist_ok = True)
-        stem = root / f"clip-{time.strftime('%H%M%S')}-{int(time.time() * 1000) % 1000:03d}"
-        stem.with_suffix(".wav").write_bytes(wav_bytes)
-        stem.with_suffix(".json").write_text(
-            json.dumps({"raw": payload, "result": result}, indent = 1), encoding = "utf-8"
-        )
-    except OSError:
-        pass
 
 
 class AudioCppVadSidecar(AudioCppClipSidecar):
@@ -232,11 +208,10 @@ class AudioCppVadSidecar(AudioCppClipSidecar):
         audio: bytes,
         model: Optional[str] = None,
     ) -> dict:
-        model_id, payload, wav_bytes = self.run_clip(audio, model)
+        model_id, payload, _ = self.run_clip(audio, model)
         result = segments_from_result(payload, CLIP_SAMPLE_RATE)
         result["model"] = model_id
         result["bars"] = speech_bars(model_id)
-        _debug_dump(wav_bytes, payload, result)
         return result
 
 

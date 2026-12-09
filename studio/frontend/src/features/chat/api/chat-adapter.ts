@@ -336,6 +336,7 @@ import {
   withLoadedModelOverrides,
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
+  studioToolsOn,
   useChatRuntimeStore,
 } from "../stores/chat-runtime-store";
 import {
@@ -2103,7 +2104,6 @@ export function messagesUsePrivateContent(messages: RunMessages): boolean {
   });
 }
 
-/** Every clip on one user message, in the order it was attached. */
 function userAudioClips(message: RunMessage, skipVoiceRecording = false): string[] {
   message = modelVisibleMessage(message);
   const clips: string[] = [];
@@ -2710,13 +2710,14 @@ function withVoiceReplyShaping(instructions: string): string {
   return withReplyInstruction(instructions, replyInstruction, replyInstructionCustom);
 }
 
-function voiceReplyShaping(): boolean {
+function shouldShapeVoiceReply(): boolean {
   return getVoiceMode() === "active" && useVoiceSettingsStore.getState().replyInstruction !== "none";
 }
 
-// Speech waits for the first non-thinking token, so use the lowest level.
+// Speech waits for the first non-thinking token, so use the lowest level unless voice thinking is on.
 function requestReasoningEffort<T extends string>(effort: T, levels: readonly T[]): T {
-  return voiceReplyShaping() && levels.length > 0 ? levels[0] : effort;
+  const clamp = shouldShapeVoiceReply() && !useVoiceSettingsStore.getState().voiceThinking;
+  return clamp && levels.length > 0 ? levels[0] : effort;
 }
 
 // Answered once per thread and reused, so sandbox, RAG scope and instructions never mix two projects.
@@ -7476,18 +7477,16 @@ export function createOpenAIStreamAdapter(
             };
           }
 
-          const studioToolsOn =
-            supportsTools &&
-            (toolsEnabled ||
-              codeToolsEnabled ||
-              mcpEnabledForChat ||
-              ragEnabled ||
-              projectRagEnabled ||
-              skillTools.length > 0 ||
-              stepwiseTools ||
-              localMediaTools.length > 0 ||
-              deepResearchArmed);
-          const voiceTurnAsText = getVoiceMode() === "active" && studioToolsOn;
+          const toolLoopOn = studioToolsOn({
+            supportsTools,
+            toolsEnabled,
+            codeTools: codeToolsEnabled,
+            mcp: mcpEnabledForChat,
+            rag: ragEnabled || projectRagEnabled,
+            deepResearch: deepResearchArmed,
+            turnTools: localMediaTools.length > 0 || skillTools.length > 0 || stepwiseTools,
+          });
+          const voiceTurnAsText = getVoiceMode() === "active" && toolLoopOn;
           const turnAudioBase64 = findLatestUserAudioBase64(
             currentTurnMessages,
             !queuedRunSettings && !continuation,
@@ -7525,7 +7524,7 @@ export function createOpenAIStreamAdapter(
             // Omit when unset (server draws a seed) or unread, so a stale GGUF pin is never sent.
             // Voice omits it too: a fixed seed turns llama.cpp's prompt cache off.
             ...(params.seed == null ||
-            voiceReplyShaping() ||
+            getVoiceMode() === "active" ||
             !modelReadsSamplingSeed(activeModel, runtime.loadedEngine)
               ? {}
               : { seed: params.seed }),
@@ -7567,7 +7566,7 @@ export function createOpenAIStreamAdapter(
               : { confirm_tool_calls: permissionMode === "ask" }),
             bypass_permissions: bypassPermissions,
             ...(deepResearchArmed ? { deep_research_armed: true } : {}),
-            ...(studioToolsOn
+            ...(toolLoopOn
               ? {
                   enable_tools: true,
                   enabled_tools: [

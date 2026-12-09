@@ -154,6 +154,7 @@ export function CustomFoldersControls({
     handleRemoveFolder,
     browseForFolder,
   } = folders;
+  const customFoldersCollapsed = collapsed;
   return (
     <>
       <div
@@ -208,15 +209,15 @@ export function CustomFoldersControls({
           <button
             type="button"
             aria-label={
-              collapsed
+              customFoldersCollapsed
                 ? "Expand custom folders"
                 : "Collapse custom folders"
             }
-            title={collapsed ? "Expand" : "Collapse"}
+            title={customFoldersCollapsed ? "Expand" : "Collapse"}
             onClick={() => onCollapsedChange((v) => !v)}
             className="-mr-0.5 shrink-0 rounded p-1 text-muted-foreground/80 transition-colors hover:text-foreground"
           >
-            {collapsed ? (
+            {customFoldersCollapsed ? (
               <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-3" />
             ) : (
               <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3" />
@@ -225,7 +226,7 @@ export function CustomFoldersControls({
         </div>
       </div>
 
-      {!collapsed &&
+      {!customFoldersCollapsed &&
         scanFolders.map((f) => {
           const problem = scanFolderStatusCopy(f.status);
           return (
@@ -265,7 +266,7 @@ export function CustomFoldersControls({
           );
         })}
 
-      {!collapsed &&
+      {!customFoldersCollapsed &&
         (() => {
           const registered = new Set(scanFolders.map((f) => f.path));
           const unregistered = recommendedFolders.filter(
@@ -291,7 +292,7 @@ export function CustomFoldersControls({
           );
         })()}
 
-      {!collapsed && showFolderInput && (
+      {!customFoldersCollapsed && showFolderInput && (
         <div className="px-2.5 pb-1 pt-0.5">
           <div className="flex items-center gap-1">
             <HugeiconsIcon

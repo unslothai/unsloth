@@ -24,7 +24,6 @@ the binary.
 from __future__ import annotations
 
 import http.client
-import io
 import json
 import os
 import re
@@ -37,7 +36,6 @@ import threading
 import time
 import urllib.request
 import uuid
-import wave
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Optional
@@ -720,17 +718,9 @@ def _supports_request_path(binary: str) -> bool:
 
 def _pcm_to_wav_bytes(decoded_audio) -> bytes:
     """Wrap decoded float32 mono 16 kHz PCM into an in-memory 16-bit WAV."""
-    import numpy as np
+    from core.inference.speech_wav import wav_bytes
 
-    clipped = np.clip(decoded_audio, -1.0, 1.0)
-    pcm16 = (clipped * 32767.0).astype("<i2")
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(_TARGET_SAMPLE_RATE)
-        w.writeframes(pcm16.tobytes())
-    return buf.getvalue()
+    return wav_bytes(decoded_audio, _TARGET_SAMPLE_RATE)
 
 
 class GgmlSttSidecar:

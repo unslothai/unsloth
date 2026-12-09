@@ -103,9 +103,11 @@ def test_a_resolve_error_is_404_not_a_500_with_its_text(client, monkeypatch):
     assert "secret" not in res.text
 
 
-@pytest.mark.parametrize("model", ["", "   ", "x" * 513])
-def test_a_blank_or_oversized_id_is_refused(client, calls, model):
-    assert client.get(URL, params = {"model": model}).status_code == 400
+@pytest.mark.parametrize(
+    "params, status", [({}, 400), ({"model": "   "}, 400), ({"model": "x" * 513}, 422)]
+)
+def test_a_blank_or_oversized_id_is_refused(client, calls, params, status):
+    assert client.get(URL, params = params).status_code == status
     assert calls == []
 
 

@@ -96,7 +96,7 @@ function useVoicePanelProps(): Omit<VoicePanelProps, "anchor"> {
       disabled: !s.params.checkpoint,
     })),
   );
-  return { ...s, onSttDownload: () => requestSttDownload(s.sttModelId) };
+  return { ...s, onSttDownload: () => requestSttDownload(s.sttModelId, { voice: true }) };
 }
 
 export const VoicePanel: FC<{ anchor?: "header" | "composer" }> = ({ anchor = "header" }) => (
@@ -471,9 +471,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
           const wrapper = focusAfterCancelRef.current;
           if (!wrapper) return;
           focusAfterCancelRef.current = null;
-          const startButton = wrapper.querySelector<HTMLElement>(
-            `button[aria-label="${CSS.escape(t("voiceControls.start"))}"]`,
-          );
+          const startButton = wrapper.querySelector<HTMLElement>("button[data-voice-start]");
           if (!startButton) return;
           event.preventDefault();
           startButton.focus();

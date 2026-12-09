@@ -187,3 +187,33 @@ def test_a_non_owner_first_call_resolves_the_installation_wide_pick(monkeypatch,
 
     assert run_as(alice, models.available, "judge")
     assert run_as(OWNER, models.available, "judge")
+
+
+def test_row_meta_reuses_the_folder_size_until_the_folder_changes(monkeypatch, tmp_path):
+    import os
+
+    folder = tmp_path / "laya-ft"
+    folder.mkdir()
+    (folder / "model.safetensors").write_bytes(b"x" * 10)
+    checkpoint = SimpleNamespace(source = str(folder), layout = "laya", download_bytes = None)
+    vd._folder_bytes.cache_clear()
+    walks = []
+    real_rglob = type(folder).rglob
+    monkeypatch.setattr(
+        type(folder), "rglob", lambda self, p: walks.append(p) or real_rglob(self, p)
+    )
+    assert vd.row_meta(checkpoint)["size_bytes"] == 10
+    assert vd.row_meta(checkpoint)["size_bytes"] == 10 and len(walks) == 1
+    (folder / "extra.bin").write_bytes(b"y" * 5)
+    stamp = folder.stat().st_mtime_ns + 1_000_000_000
+    os.utime(folder, ns = (stamp, stamp))
+    assert vd.row_meta(checkpoint)["size_bytes"] == 15 and len(walks) == 2
+
+
+def test_row_meta_reads_past_a_broken_clef_config(tmp_path):
+    folder = tmp_path / "clef"
+    folder.mkdir()
+    (folder / "unsloth_decision_config.json").write_text("[1, 2]", encoding = "utf-8")
+    checkpoint = SimpleNamespace(source = str(folder), layout = "clef", download_bytes = None)
+    meta = vd.row_meta(checkpoint)
+    assert meta["family"] == "Clef" and meta["params"] is None

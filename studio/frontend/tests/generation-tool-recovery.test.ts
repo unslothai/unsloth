@@ -585,7 +585,7 @@ async function recoverRun(
     contextUsageMarkers,
     readGenerationProgress,
     keepVoiceHeard,
-    writtenHeardCustom: () => undefined,
+    writtenHeardMetadata: () => undefined,
     orderBySelectedBranch,
     providerCompactionConnectionKey,
     RUN_CHECKPOINT_INTERVAL_MS,

@@ -17,6 +17,8 @@ import {
   STT_MODEL_REPOS,
   type SttModel,
   migrateVoiceSettings,
+} from "./stt-model-catalog";
+import {
   DEFAULT_VOICE_REPLY_INSTRUCTION,
   DEFAULT_VOICE_TURN_ENDING,
   VOICE_TURN_ENDINGS,
@@ -27,7 +29,7 @@ import {
   VOICE_ROLLOUT_DEFAULTS,
   type VoiceReplyInstruction,
   type VoiceRolloutSetting,
-} from "./stt-model-catalog";
+} from "../../chat/voice/voice-mode-options";
 import { syncSttDevicePreference } from "../api/stt-device";
 
 import {
@@ -481,7 +483,7 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
     {
       name: "unsloth_voice_settings",
       storage: createJSONStorage(() => quotaSafeLocalStorage),
-      version: 4,
+      version: 1,
       migrate: migrateVoiceSettings,
       merge: (persisted, current) => {
         const saved = persisted as Partial<VoiceSettingsState> | undefined;

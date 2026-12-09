@@ -32,10 +32,17 @@ import {
   voiceUtterancePending,
   withoutVoiceText,
 } from "@/features/chat/adapters/studio-voice-loop-adapter";
+import { browserAgentToolsForTurn } from "@/features/browser/agent/tools";
 import { getActiveChatGenerationRuns } from "@/features/chat/api/chat-generation-api";
+import { computerUseToolsForTurn } from "@/features/computer-use/tools";
 import { splitStreaming, useTtsPlayer } from "@/features/chat/hooks/use-tts-player";
 import { useChatActive } from "@/features/chat/runtime-provider";
-import { codeToolsOn, useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import {
+  codeToolsOn,
+  localMediaToolsForTurn,
+  studioToolsOn,
+  useChatRuntimeStore,
+} from "@/features/chat/stores/chat-runtime-store";
 import { stopChatThread
 } from "@/features/chat/utils/stop-chat-thread";
 import {
@@ -140,6 +147,7 @@ import {
   coalescedTurnAudio,
   lastUserTurnHasAudio,
   voiceTurnAttachment,
+  withHeldTurnAudio,
   withoutAudioPlayer,
 } from "./turn-audio";
 import { isRevealPrefix, isTypedVoiceSubmit } from "./typed-send";
@@ -173,7 +181,7 @@ function voicedApprovalCount(s: ReturnType<typeof useChatRuntimeStore.getState>)
   return pending ? pending.more + 1 : 0;
 }
 
-function speaksWithChatModel(): boolean {
+function usingChatModelVoice(): boolean {
   const s = useChatRuntimeStore.getState();
   return isChatModelVoice(s.selectedVoiceModelId) && chatModelSpeaks(s);
 }
@@ -194,6 +202,7 @@ const VOICE_RUN_SETTLE_MAX_MS = 6000;
 const VOICE_RUN_SETTLE_POLL_MS = 150;
 // Clip swaps at sentence boundaries stay under this, so only a real synth stall turns the orb lilac.
 const SYNTH_GAP_MS = 350;
+const STREAM_POLL_MS = 150;
 const HEARD_SAVE_PATIENCE_MS = 30 * 60_000;
 
 export { VoiceOrb };
@@ -223,6 +232,7 @@ export const VoiceEngine: FC = () => {
   const [voiceMode, setVoiceModeState] = useState(getVoiceMode());
   const voiceCoalesceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firstTurnHeldRef = useRef<string | null>(null);
+  const firstTurnAudioRef = useRef<string | null>(null);
   // Bumped per armed coalesced run: a start still settling after a newer utterance must not fire.
   const coalesceSeqRef = useRef(0);
   const voiceModeRef = useRef(getVoiceMode());
@@ -391,7 +401,7 @@ export const VoiceEngine: FC = () => {
   const lastAsideAtRef = useRef(0);
   const sayAsideRef = useRef(sayAside);
   sayAsideRef.current = (...args: Parameters<typeof sayAside>) => {
-    if (speaksWithChatModel()) return;
+    if (usingChatModelVoice()) return;
     lastAsideAtRef.current = Date.now();
     return sayAside(...args);
   };
@@ -399,7 +409,7 @@ export const VoiceEngine: FC = () => {
   const spokenThisTurnRef = useRef(false);
   const warmAsidesIfTts = useCallback(
     async (texts: readonly string[]) => {
-      if (!speaksWithChatModel()) await warmAsides(texts);
+      if (!usingChatModelVoice()) await warmAsides(texts);
     },
     [warmAsides],
   );
@@ -475,7 +485,9 @@ export const VoiceEngine: FC = () => {
     const composer = auiRef.current.composer();
     // A barge-in cuts playback without its end firing, so held utterances go now or surface later as a stale prompt.
     const first = voiceCoalesceTimerRef.current !== null ? firstTurnHeldRef.current : null;
+    const firstAudio = firstTurnAudioRef.current;
     firstTurnHeldRef.current = null;
+    firstTurnAudioRef.current = null;
     const held = [
       ...(first !== null && first !== said ? [first] : []),
       ...queuedUtteranceRef.current.filter((q) => q !== said),
@@ -483,7 +495,7 @@ export const VoiceEngine: FC = () => {
     queuedUtteranceRef.current = [];
     const text = held.length ? [...held, said].join(" ") : said;
     if (held.length) voiceTrace("engine.foldHeld", { held, text });
-    const taken = takeVoiceTurnAudio();
+    const taken = withHeldTurnAudio(first !== null && first !== said ? firstAudio : undefined, takeVoiceTurnAudio());
     // Non-GGUF backends refuse audio with an image or video: send the transcript.
     const visual = composer
       .getState()
@@ -494,13 +506,22 @@ export const VoiceEngine: FC = () => {
       .attachments.some((a) => a.type === "audio" || /^audio\//.test(a.contentType ?? ""));
     const rt = useChatRuntimeStore.getState();
     // The audio route skips the tool loop: with tools on, send the transcript.
-    const toolsOn =
-      rt.supportsTools &&
-      (rt.toolsEnabled || codeToolsOn(rt) || rt.mcpEnabledForChat || rt.ragEnabled || rt.deepResearchEnabled);
+    const toolsOn = studioToolsOn({
+      supportsTools: rt.supportsTools,
+      toolsEnabled: rt.toolsEnabled,
+      codeTools: codeToolsOn(rt),
+      mcp: rt.mcpEnabledForChat,
+      rag: rt.ragEnabled,
+      deepResearch: rt.deepResearchEnabled,
+      turnTools:
+        browserAgentToolsForTurn().length > 0 ||
+        computerUseToolsForTurn().length > 0 ||
+        localMediaToolsForTurn(rt).length > 0,
+    });
     const turnAudio =
       !visual &&
       !toolsOn &&
-      !(attachedAudio && (speaksWithChatModel() || rt.loadedIsMlx === true)) &&
+      !(attachedAudio && (usingChatModelVoice() || rt.loadedIsMlx === true)) &&
       voiceHearsAudio(rt, useVoiceSettingsStore.getState().micTarget)
         ? taken
         : null;
@@ -547,12 +568,8 @@ export const VoiceEngine: FC = () => {
       composer.setText("");
       setTimeout(() => deferredClear(1), DEFERRED_CLEAR_MS);
     };
-    const sendThroughComposer = () => {
-      if (!turnAudio) {
-        sendNow();
-        return;
-      }
-      const bytes = Uint8Array.from(atob(turnAudio), (c) => c.charCodeAt(0));
+    const attachTurnAudio = (audio: string, then: () => void) => {
+      const bytes = Uint8Array.from(atob(audio), (c) => c.charCodeAt(0));
       // A chat switch mid-attach resets the turn, so old words never reach the new chat.
       const turn = voiceNotesEpoch();
       const fromThread = useChatRuntimeStore.getState().activeThreadId;
@@ -562,8 +579,12 @@ export const VoiceEngine: FC = () => {
         .then(() => {
           if (voiceModeRef.current !== "active" || voiceNotesEpoch() !== turn) return;
           if (useChatRuntimeStore.getState().activeThreadId !== fromThread) return;
-          sendNow();
+          then();
         });
+    };
+    const sendThroughComposer = () => {
+      if (turnAudio) attachTurnAudio(turnAudio, sendNow);
+      else sendNow();
     };
 
     // First message: the append + startRun path goes stale across the first-send remount.
@@ -586,9 +607,11 @@ export const VoiceEngine: FC = () => {
           return;
         }
         firstTurnHeldRef.current = null;
+        firstTurnAudioRef.current = null;
         sendThroughComposer();
       };
       firstTurnHeldRef.current = text;
+      firstTurnAudioRef.current = taken;
       if (voiceCoalesceTimerRef.current) clearTimeout(voiceCoalesceTimerRef.current);
       voiceCoalesceTimerRef.current = setTimeout(sendFirst, VOICE_COALESCE_MS);
       return;
@@ -602,21 +625,8 @@ export const VoiceEngine: FC = () => {
         composer.setText(text);
         composer.send({ startRun: false });
       };
-      if (turnAudio) {
-        const bytes = Uint8Array.from(atob(turnAudio), (c) => c.charCodeAt(0));
-        const turn = voiceNotesEpoch();
-        void composer
-          .addAttachment(new File([bytes], "voice.wav", { type: "audio/wav" }))
-          .catch((error: unknown) => voiceTrace("engine.turnAudioAttachFailed", { message: String(error) }))
-          .then(() => {
-            if (voiceModeRef.current !== "active" || voiceNotesEpoch() !== turn) return;
-            send();
-            if (!voiceCoalesceTimerRef.current)
-              voiceCoalesceTimerRef.current = setTimeout(() => fireCoalescedRun(0), VOICE_COALESCE_MS);
-          });
-      } else {
-        send();
-      }
+      if (turnAudio) attachTurnAudio(turnAudio, send);
+      else send();
       appended = true;
     } else {
       try {
@@ -875,7 +885,7 @@ export const VoiceEngine: FC = () => {
     clearFiller();
     fillerAnsweredRef.current = false;
     const notesEpoch = voiceNotesEpoch();
-    const fillerVerdict = speaksWithChatModel()
+    const fillerVerdict = usingChatModelVoice()
       ? Promise.resolve(null)
       : fillerFromModel(text, prevAskedQuestion);
     void fillerVerdict.then((fromModel) => {
@@ -1262,7 +1272,7 @@ export const VoiceEngine: FC = () => {
         streamBegunRef.current = true;
         streamGenRef.current++;
         spokenRunRef.current =
-          speaksWithChatModel() && lastUserTurnHasAudio(auiRef.current.thread().getState().messages);
+          usingChatModelVoice() && lastUserTurnHasAudio(auiRef.current.thread().getState().messages);
         spokenClipsRef.current = 0;
         _voicedThreadId = useChatRuntimeStore.getState().activeThreadId;
         runStartedAtRef.current = Date.now();
@@ -1289,10 +1299,10 @@ export const VoiceEngine: FC = () => {
           const f = fillerRef.current;
           const text = latestAssistantText();
           const live = liveVoiceTurn();
-          // First text part, sampled every 150 ms; thinking is not text.
+          // First text part, sampled once per poll; thinking is not text.
           if (live && text && _firstTokenTurn !== live) {
             _firstTokenTurn = live;
-            voiceTrace("turn.firstToken", { turnId: live, approxMs: 150 });
+            voiceTrace("turn.firstToken", { turnId: live, approxMs: STREAM_POLL_MS });
           }
           if (!(f && !f.queued) && !spokenRunRef.current) {
             feedTextRef.current(text);
@@ -1350,7 +1360,7 @@ export const VoiceEngine: FC = () => {
             sayAsideRef.current(pickWriting());
           }
           setIsReasoning(latestAssistantIsReasoning());
-        }, 150);
+        }, STREAM_POLL_MS);
       }
       return;
     }
@@ -1876,12 +1886,11 @@ export const VoiceMuteButton: FC = () => {
 // Desktop only: a hold shows the floating orb, and the click after release is swallowed.
 function useOrbWidgetHold() {
   const firedRef = useRef(false);
+  const holdRef = useRef<HoldToStop | null>(null);
   // Screen coordinates are already logical (CSS) pixels, so no scale factor applies.
   const cursorRef = useRef<{ x: number; y: number } | null>(null);
-  const holdRef = useRef<HoldToStop | null>(null);
-  const pressHold = () => {
-    if (!isTauri) return;
-    holdRef.current ??= createHoldToStop(
+  if (isTauri && !holdRef.current) {
+    holdRef.current = createHoldToStop(
       (phase) => {
         if (phase !== "armed") return;
         firedRef.current = true;
@@ -1896,8 +1905,7 @@ function useOrbWidgetHold() {
       ORB_WIDGET_LONG_PRESS_MS,
       ORB_WIDGET_LONG_PRESS_MS,
     );
-    holdRef.current.press();
-  };
+  }
   useEffect(() => () => holdRef.current?.dispose(), []);
   const cancel = () => holdRef.current?.cancel();
   return {
@@ -1906,7 +1914,7 @@ function useOrbWidgetHold() {
         if (e.button !== 0) return;
         firedRef.current = false;
         cursorRef.current = { x: e.screenX, y: e.screenY };
-        pressHold();
+        holdRef.current?.press();
       },
       onPointerMove: (e: React.PointerEvent) => {
         cursorRef.current = { x: e.screenX, y: e.screenY };
@@ -1960,6 +1968,7 @@ export const VoiceControlButton: FC = () => {
     <TooltipIconButton
       tooltip={isTauri ? t("voiceControls.holdToFloat", { action: tooltip }) : tooltip}
       aria-label={tooltip}
+      data-voice-start={active ? undefined : ""}
       variant="ghost"
       className="size-8 rounded-full"
       {...hold.handlers}

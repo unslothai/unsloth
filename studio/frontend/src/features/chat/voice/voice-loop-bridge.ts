@@ -26,10 +26,19 @@ let voiceListen: (() => DictationAdapter.Session | null) | null = null;
 
 export const loadVoiceMode = () => import("./voice-engine");
 
+// Only recent replies can still be cut or saved, so the oldest entries go.
+const HEARD_CUTS_KEPT = 64;
+
+function setRecent<V>(map: Map<string, V>, key: string, value: V): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > HEARD_CUTS_KEPT) map.delete(map.keys().next().value as string);
+}
+
 const pendingHeardCuts = new Map<string, { offset: number }>();
 
 export function setPendingHeardCut(messageId: string, cut: { offset: number }): void {
-  pendingHeardCuts.set(messageId, cut);
+  setRecent(pendingHeardCuts, messageId, cut);
 }
 
 export function pendingHeardCut(messageId: string): { offset: number } | null {
@@ -44,10 +53,10 @@ export function clearPendingHeardCut(messageId: string): void {
 const writtenHeardCuts = new Map<string, { offset: number; at: number } | null>();
 
 export function noteWrittenHeardCut(messageId: string, heard: { offset: number; at: number } | null): void {
-  writtenHeardCuts.set(messageId, heard);
+  setRecent(writtenHeardCuts, messageId, heard);
 }
 
-export function writtenHeardCustom(messageId: string): Record<string, unknown> | undefined {
+export function writtenHeardMetadata(messageId: string): Record<string, unknown> | undefined {
   if (!writtenHeardCuts.has(messageId)) return undefined;
   const heard = writtenHeardCuts.get(messageId);
   return heard ? { voiceHeard: heard } : {};
@@ -177,7 +186,7 @@ export function requestVoiceOff(): void {
   voiceTogglesPending = 0;
   if (voiceMode === "off") return;
   if (voiceToggle) voiceToggle();
-  else voiceMode = "off";
+  else setVoiceMode("off");
 }
 
 export function registerVoiceThreadReset(fn: ((prevThreadId: string | null) => void) | null): void {

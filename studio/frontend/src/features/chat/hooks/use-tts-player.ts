@@ -15,6 +15,7 @@ import type { PlayedChunk, PlayedEntry } from "../voice/heard-cut";
 import { cleanTtsClip } from "../voice/tts-clip-clean";
 import { firstClauseCut, pauseAfterChunk, planTtsChunk, spokenChunk } from "../voice/tts-chunk-plan";
 import { useVoiceSettingsStore, voiceTtsOptionsKey } from "../../settings/stores/voice-settings-store";
+import { detectTranslateLanguage } from "../../translate/detect-language";
 import { voiceModeRequestOptions } from "../voice/voice-tts-options";
 import { normalizeForSpeech } from "../voice/speech-normalize";
 import { getVoicePlayContext, settleVoiceTurn } from "../voice/voice-loop-bridge";
@@ -214,6 +215,11 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   const failedReqRef = useRef(-1);
   // ensure() keeps no failure state: one failed voice load per reply, not one load and toast per sentence.
   const slotFailedReqRef = useRef(-1);
+  const replyLanguageRef = useRef<{ reqId: number; text: string; language: string | null }>({
+    reqId: -1,
+    text: "",
+    language: null,
+  });
   const rafRef = useRef<number | null>(null);
   const pausedRef = useRef(false);
   const heldRef = useRef(false);
@@ -277,6 +283,16 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     setIsPlaying(false);
   }, []);
 
+  // One sentence is often too short to tell, so detect over the reply so far; the UI locale is the fallback.
+  const replyLanguage = useCallback((sentence: string, reqId: number): string => {
+    const prev = replyLanguageRef.current;
+    const same = prev.reqId === reqId;
+    const text = same ? `${prev.text} ${sentence}`.slice(-2000) : sentence;
+    const language = detectTranslateLanguage(text) ?? (same ? prev.language : null);
+    replyLanguageRef.current = { reqId, text, language };
+    return language ?? getLocale();
+  }, []);
+
   const synthesize = useCallback(
     async (
       sentence: string,
@@ -290,7 +306,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
           useChatRuntimeStore.getState();
         // Normalized for the request only; the reply and heard-cut log keep the original.
         const { speechNormalize, dictationLanguage } = useVoiceSettingsStore.getState();
-        const language = dictationLanguage === "auto" ? getLocale() : dictationLanguage;
+        const language = dictationLanguage === "auto" ? replyLanguage(sentence, reqId) : dictationLanguage;
         const spoken = speechNormalize ? normalizeForSpeech(sentence, language) : sentence;
         const signal = abortRef.current?.signal;
         // The chat model's voice uses params.checkpoint, which may be a kept slot.
@@ -381,7 +397,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       cleaned.forEach((data, c) => out.getChannelData(c).set(data));
       return out;
     },
-    [],
+    [replyLanguage],
   );
 
   const schedule = useCallback(

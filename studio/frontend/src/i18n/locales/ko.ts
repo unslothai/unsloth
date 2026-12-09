@@ -960,6 +960,7 @@ export const ko = {
     holdToFloat: "{action} · 길게 눌러 분리",
     synthFailed: "음성을 합성하지 못했습니다. 다시 시도해 주세요.",
     transcriptionFailed: "음성 인식에 실패했습니다. 다시 시도해 주세요.",
+    micAccessFailed: "음성 모드에서 마이크에 접근할 수 없습니다.",
     loadFailed: "음성 모델을 불러오지 못했습니다. 다시 시도하거나 다른 음성을 선택하세요.",
     setUp: "음성 모드: 모델을 고르고 시작",
   },
@@ -2441,10 +2442,6 @@ export const ko = {
             spoken: {
               label: "구어 답변",
               description: "쉬운 말로 된 짧은 문장 1~3개, 답이 길면 짧은 요약부터. 코드나 목록은 요청할 때만.",
-            },
-            voice: {
-              label: "쉬운 문장",
-              description: "Markdown, 목록, 코드, 링크 없는 쉬운 문장으로, 질문은 한 번에 하나, 숫자와 날짜는 사람이 말하듯 읽습니다.",
             },
             custom: {
               label: "직접 입력",

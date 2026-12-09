@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { VoiceReplyInstruction } from "./voice-mode-options.ts";
+
 // Appended last so the prompt prefix stays byte-stable across turns.
 
-export const SPOKEN_REPLY_INSTRUCTIONS =
+export const SPOKEN_REPLY_INSTRUCTION =
   "This is a spoken conversation: your reply is read aloud to the user. Answer the way a person " +
   "would say it, in one to three short sentences of plain speech, in the user's language. Do not " +
-  "use lists, headings, markdown, emoji or code unless the user asks for them. When the full " +
+  "use lists, headings, markdown, emoji, code or links unless the user asks for them. Ask at most " +
+  "one question at a time, and say numbers, dates and units the way a person would. When the full " +
   "answer is long, give the short version first and offer to go on.";
-
-export const VOICE_INSTRUCTION =
-  "You are speaking aloud. Answer in plain sentences without markdown, lists, tables, code or links. Keep answers to one to three short sentences unless asked for more, and ask at most one question at a time. Say numbers, dates and units the way a person would say them.";
 
 export const CONVERSATION_INSTRUCTION =
   "You are in a live voice conversation. The user is talking to you, and what you write is read aloud by a text-to-speech voice and also shown in the chat.\n" +
@@ -24,22 +24,18 @@ export const CONVERSATION_INSTRUCTION =
   "\n" +
   "These limits apply to your final spoken reply, not to any thinking before it.";
 
-export type ReplyInstructionChoice = "conversation" | "spoken" | "voice" | "custom" | "none";
-
 export function withReplyInstruction(
   systemPrompt: string,
-  choice: ReplyInstructionChoice,
+  choice: VoiceReplyInstruction,
   custom: string,
 ): string {
   const added =
     choice === "conversation"
       ? [CONVERSATION_INSTRUCTION]
       : choice === "spoken"
-        ? [SPOKEN_REPLY_INSTRUCTIONS]
-        : choice === "voice"
-          ? [VOICE_INSTRUCTION]
-          : choice === "custom" && custom.trim()
-            ? [custom.trim()]
-            : [];
+        ? [SPOKEN_REPLY_INSTRUCTION]
+        : choice === "custom" && custom.trim()
+          ? [custom.trim()]
+          : [];
   return [systemPrompt.trimEnd(), ...added].filter(Boolean).join("\n\n");
 }

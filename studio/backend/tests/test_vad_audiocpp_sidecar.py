@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.inference import audio_cpp_clip_sidecar as clip
+from core.inference import clip_audiocpp_sidecar as clip
 from core.inference import audio_cpp_models as acm
 from core.inference import vad_audiocpp_sidecar as vad
 
@@ -154,9 +154,9 @@ def test_only_vad_models_resolve(monkeypatch):
         default_variant = "Q8_0",
     )
     monkeypatch.setattr(clip, "resolve", lambda *a, **k: fake)
-    with pytest.raises(vad.VadError, match = "not a voice activity detection model"):
+    with pytest.raises(vad.ClipError, match = "not a voice activity detection model"):
         vad.resolve_vad_model(fake.id)
-    with pytest.raises(vad.VadError, match = "not an audio GGUF"):
+    with pytest.raises(vad.ClipError, match = "not an audio GGUF"):
         vad.resolve_vad_model("not a model id at all!!")
 
 
@@ -281,7 +281,6 @@ def test_a_detect_keeps_the_server_it_loaded_until_the_run_ends(monkeypatch):
     )
     monkeypatch.setattr(clip.audio_cpp_files, "materialize", lambda e: "pulsevad.gguf")
     monkeypatch.setattr(stt_sidecar, "_training_active", lambda: False)
-    monkeypatch.delenv("UNSLOTH_VAD_DEBUG_DIR", raising = False)
     in_run = threading.Event()
     answer = threading.Event()
     stopped = []
@@ -351,10 +350,10 @@ def test_a_download_resolves_the_repo_with_the_callers_token(monkeypatch):
         "_download_missing",
         staticmethod(lambda e, token: seen.append(("download", token))),
     )
-    from core.inference import audio_cpp_clip_sidecar
+    from core.inference import clip_audiocpp_sidecar
 
     monkeypatch.setattr(
-        audio_cpp_clip_sidecar,
+        clip_audiocpp_sidecar,
         "forget",
         lambda identifier = None: seen.append(("forget", identifier)),
     )
@@ -370,12 +369,28 @@ def test_a_download_resolves_the_repo_with_the_callers_token(monkeypatch):
 
 def test_a_detector_refused_during_an_audio_runtime_update_is_retryable():
     from core.inference import audio_cpp_server
-    from core.inference.vad_audiocpp_sidecar import VadUnavailableError
+    from core.inference.clip_audiocpp_sidecar import ClipUnavailableError
     from routes import inference
 
     audio_cpp_server.UPDATE_IN_PROGRESS.set()
     try:
-        assert inference._clip_http_error(VadUnavailableError("updating"), "VAD").status_code == 503
+        err = ClipUnavailableError("updating")
+        assert inference._clip_http_error(err, "VAD").status_code == 503
     finally:
         audio_cpp_server.UPDATE_IN_PROGRESS.clear()
-    assert inference._clip_http_error(VadUnavailableError("no runtime"), "VAD").status_code == 501
+    assert inference._clip_http_error(ClipUnavailableError("no runtime"), "VAD").status_code == 501
+
+
+def test_no_detector_starts_while_the_audio_runtime_is_being_replaced(monkeypatch):
+    from core.inference import audio_cpp_server
+
+    touched = []
+    monkeypatch.setattr(vad, "resolve_vad_model", lambda *a, **k: touched.append("resolve"))
+    monkeypatch.setattr(clip.audio_cpp_files, "materialize", lambda e: touched.append("files"))
+    audio_cpp_server.UPDATE_IN_PROGRESS.set()
+    try:
+        with pytest.raises(clip.ClipUnavailableError, match = "being updated"):
+            vad.AudioCppVadSidecar().load(PULSEVAD)
+    finally:
+        audio_cpp_server.UPDATE_IN_PROGRESS.clear()
+    assert touched == []

@@ -264,8 +264,10 @@ export const OrbWidgetView: FC = () => {
   useEffect(() => {
     let off: (() => void) | null = null;
     let disposed = false;
-    // A listener resolving after unmount is dropped at once.
-    const adopt = (unlisten: () => void) => {
+    void listen<unknown>(ORB_WIDGET_SPECTRUM_EVENT, ({ payload }) => {
+      remote.level = unpackSpectrum(payload, remote.bands);
+      remote.side = (payload as { side?: string } | null)?.side ?? null;
+    }).then((unlisten) => {
       if (disposed) unlisten();
       else {
         const prev = off;
@@ -274,11 +276,7 @@ export const OrbWidgetView: FC = () => {
           unlisten();
         };
       }
-    };
-    void listen<unknown>(ORB_WIDGET_SPECTRUM_EVENT, ({ payload }) => {
-      remote.level = unpackSpectrum(payload, remote.bands);
-      remote.side = (payload as { side?: string } | null)?.side ?? null;
-    }).then(adopt);
+    });
     void listen<OrbWidgetSnapshot>(ORB_WIDGET_STATE_EVENT, ({ payload }) =>
       // Only a real change re-renders; the pulse and the wave never go through React.
       setState((prev) =>
@@ -294,7 +292,14 @@ export const OrbWidgetView: FC = () => {
           : payload,
       ),
     ).then((unlisten) => {
-      adopt(unlisten);
+      if (disposed) unlisten();
+      else {
+        const prev = off;
+        off = () => {
+          prev?.();
+          unlisten();
+        };
+      }
       void emitTo("main", ORB_WIDGET_READY_EVENT).catch(() => undefined);
     });
     return () => {

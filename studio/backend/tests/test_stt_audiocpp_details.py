@@ -314,6 +314,39 @@ def test_moss_looping_on_a_short_clip_is_no_words_not_a_failure(
         assert stt.runtime_inference_failure() is None
 
 
+def test_moss_retries_a_looped_short_clip_at_the_full_budget_and_keeps_its_words(
+    fake, side, source, monkeypatch
+):
+    sent = []
+
+    def post_json(self, path, payload, **kwargs):
+        sent.append(payload["options"]["max_tokens"])
+        if len(sent) == 1:
+            raise srv.AudioCppRequestError(
+                500, "MOSS-Transcribe-Diarize reached max_tokens before EOS; increase max_tokens"
+            )
+        return 200, json.dumps({"text": "Concord returned."}).encode()
+
+    monkeypatch.setattr(srv.AudioCppServer, "post_json", post_json)
+    monkeypatch.setattr(stt, "_wav_rate_and_duration", lambda _path: (16000, 2.0))
+    assert side.transcribe_path(source, MOSS, None)["text"] == "Concord returned."
+    assert sent[0] < stt._MOSS_DEFAULT_MAX_TOKENS and sent[1] == stt._MOSS_DEFAULT_MAX_TOKENS
+
+
+def test_a_load_that_would_restart_the_server_waits_for_an_open_live_session(fake, side):
+    side.load(QWEN3)
+    side._live_open = 1
+    for other in (lambda: side.load(MOSS), lambda: side.load(QWEN3, timestamps = True)):
+        with pytest.raises(stt.SttModelBusyError):
+            other()
+    assert len(fake.starts) == 1 and side.loaded_model is not None
+    # The same model untimed is the running server: no restart, so no refusal.
+    side.load(QWEN3)
+    side._live_open = 0
+    side.load(MOSS)
+    assert len(fake.starts) == 2
+
+
 def test_moss_reads_the_source_in_place_with_speakers(fake, side, source):
     result = side.transcribe_path(source, MOSS, None, timestamps = True)
     (body,) = fake.bodies

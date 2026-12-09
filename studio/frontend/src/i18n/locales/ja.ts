@@ -961,6 +961,7 @@ export const ja = {
     holdToFloat: "{action} · 長押しで切り離す",
     synthFailed: "音声を合成できませんでした。もう一度お試しください。",
     transcriptionFailed: "文字起こしに失敗しました。もう一度お試しください。",
+    micAccessFailed: "音声モードでマイクにアクセスできませんでした。",
     loadFailed: "音声モデルを読み込めませんでした。もう一度お試しいただくか、別の音声を選んでください。",
     setUp: "音声モード: モデルを選んで開始",
   },
@@ -2443,10 +2444,6 @@ export const ja = {
             spoken: {
               label: "話し言葉の返答",
               description: "平易な話し言葉で短い文を 1〜3 文。長い答えは先に要約を伝えます。コードやリストは頼まれたときだけ。",
-            },
-            voice: {
-              label: "平易な文",
-              description: "Markdown、リスト、コード、リンクを使わない平易な文で、質問は一度にひとつ、数字や日付は人が言うように読みます。",
             },
             custom: {
               label: "カスタム",

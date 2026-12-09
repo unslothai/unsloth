@@ -31,7 +31,7 @@ import {
   type VoiceReplyInstruction,
   type VoiceRolloutSetting,
   type VoiceTurnEnding,
-} from "../stores/stt-model-catalog";
+} from "@/features/chat/voice/voice-mode-options";
 import { useVoiceSettingsStore } from "../stores/voice-settings-store";
 import { SettingsRow } from "./settings-row";
 

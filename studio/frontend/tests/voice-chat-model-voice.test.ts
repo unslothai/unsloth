@@ -11,6 +11,7 @@ import {
   downsample,
   lastUserTurnHasAudio,
   voiceTurnAttachment,
+  withHeldTurnAudio,
   withoutAudioPlayer,
 } from "../src/features/chat/voice/turn-audio.ts";
 import {
@@ -150,6 +151,17 @@ test("bubbles coalesced into one run send all their speech on the newest", () =>
   assert.equal(wavInfo(coalescedTurnAudio([reply, bubble(a), bubble(ab)], c)).dataBytes, (100 + 50 + 25) * 2);
   assert.equal(coalescedTurnAudio([bubble(a), reply], c), c);
   assert.equal(coalescedTurnAudio([], c), c);
+});
+
+test("a first message's held fragment keeps its clip when the next fragment folds in", () => {
+  const a = pcmWavBase64(new Float32Array(100), 16000);
+  const b = pcmWavBase64(new Float32Array(50), 16000);
+  assert.equal(wavInfo(withHeldTurnAudio(a, b) ?? "").dataBytes, (100 + 50) * 2);
+  assert.equal(withHeldTurnAudio(undefined, b), b);
+  assert.equal(withHeldTurnAudio(undefined, null), null);
+  // Half the words as audio would drop the rest: send the transcript instead.
+  assert.equal(withHeldTurnAudio(null, b), null);
+  assert.equal(withHeldTurnAudio(a, null), null);
 });
 
 test("switching an owned audio.cpp voice to the chat model's voice unloads it", () => {

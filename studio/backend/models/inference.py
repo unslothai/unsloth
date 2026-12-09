@@ -784,6 +784,12 @@ class SttLoadRequest(SttContextSettings):
         return self
 
 
+class ClipModelRequest(BaseModel):
+    """Voice mode's speech detector or turn model to load."""
+
+    model: Optional[str] = None
+
+
 class ValidateModelRequest(BaseModel):
     """Check whether an identifier resolves to a ModelConfig; does NOT load weights."""
 
@@ -3327,11 +3333,13 @@ class ChatCompletionRequest(BaseModel):
         None,
         description = (
             'Output modalities, as OpenAI\'s. ["text", "audio"] asks a model that speaks (status '
-            "speaks) to answer the spoken question in audio_base64 in its own voice as well: the "
-            "reply text, then message.audio / delta.audio {data: base64 wav, format: wav, "
-            "sample_rate}. The model samples the reply its own way, so sampling settings do not "
+            "speaks) to answer the spoken question in audio_base64 in its own voice as well: "
+            "message.audio {data: base64 wav, format: wav, sample_rate} beside the reply text. "
+            "Streamed, text and delta.audio arrive as they are made, the audio as headerless "
+            "{format: pcm16} chunks to concatenate (with X-Unsloth-Events: 1, each chunk is its "
+            "own wav). The model samples the reply its own way, so sampling settings do not "
             "apply and stop sequences are refused; max_tokens and usage count speech frames as "
-            "well as text tokens; a streamed reply arrives whole, as one text delta and one audio delta."
+            "well as text tokens."
         ),
     )
     extra_audio_base64: Optional[List[str]] = Field(

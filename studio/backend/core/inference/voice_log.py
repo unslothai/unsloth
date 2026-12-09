@@ -93,7 +93,7 @@ def _read_lines(path: Path) -> list[dict]:
     return out
 
 
-TRACE_DIR_ENV = "UNSLOTH_VAD_DEBUG_DIR"
+TRACE_DIR_ENV = "UNSLOTH_VOICE_TRACE_DIR"
 
 
 def trace_enabled() -> bool:

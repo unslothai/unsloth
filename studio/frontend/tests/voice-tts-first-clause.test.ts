@@ -26,6 +26,7 @@ const { queueSentences } = loadWithStubs<Player>(
       [
         "@/features/chat/adapters/studio-speech-synthesis-adapter",
         "@/features/chat/stores/chat-runtime-store",
+        "../../translate/detect-language",
         "../../settings/stores/voice-settings-store",
         "@/i18n",
         "@/lib/toast",

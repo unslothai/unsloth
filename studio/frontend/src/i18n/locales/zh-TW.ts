@@ -1005,6 +1005,7 @@ export const zhTW = {
     holdToFloat: "{action} · 按住以浮動顯示",
     synthFailed: "無法合成語音。請再試一次。",
     transcriptionFailed: "轉錄失敗。請再試一次。",
+    micAccessFailed: "語音模式無法存取麥克風。",
     loadFailed: "無法載入語音模型。請再試一次，或選擇其他聲音。",
     setUp: "語音模式：選擇模型並開始",
   },
@@ -2510,10 +2511,6 @@ export const zhTW = {
             spoken: {
               label: "口語回覆",
               description: "用平實的口語說一到三句短句，答案較長時先給簡短版本。只有在你要求時才給出程式碼或清單。",
-            },
-            voice: {
-              label: "平實句子",
-              description: "不用 Markdown、清單、程式碼或連結的平實句子，一次只問一個問題，數字和日期依人說話的方式唸。",
             },
             custom: {
               label: "自訂",

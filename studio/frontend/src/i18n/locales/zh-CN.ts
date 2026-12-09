@@ -960,6 +960,7 @@ export const zhCN = {
     holdToFloat: "{action} · 长按可分离",
     synthFailed: "无法合成语音。请重试。",
     transcriptionFailed: "转写失败。请重试。",
+    micAccessFailed: "语音模式无法访问麦克风。",
     loadFailed: "无法加载语音模型。请重试，或选择其他声音。",
     setUp: "语音模式：选择模型并开始",
   },
@@ -2430,10 +2431,6 @@ export const zhCN = {
             spoken: {
               label: "口语回复",
               description: "用平实的口语说一到三句短句，答案较长时先给简短版本。只有在你要求时才给出代码或列表。",
-            },
-            voice: {
-              label: "平实句子",
-              description: "不用 Markdown、列表、代码或链接的平实句子，一次只问一个问题，数字和日期按人说话的方式读。",
             },
             custom: {
               label: "自定义",

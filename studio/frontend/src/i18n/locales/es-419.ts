@@ -1069,6 +1069,7 @@ export const es419 = {
     holdToFloat: "{action} · mantén presionado para hacerlo flotante",
     synthFailed: "No se pudo sintetizar la voz. Inténtalo de nuevo.",
     transcriptionFailed: "La transcripción falló. Inténtalo de nuevo.",
+    micAccessFailed: "No se pudo acceder al micrófono para el modo de voz.",
     loadFailed: "No se pudo cargar el modelo de voz. Inténtalo de nuevo o elige otra voz.",
     setUp: "Modo de voz: elige los modelos y empieza",
   },
@@ -2658,10 +2659,6 @@ export const es419 = {
             spoken: {
               label: "Respuesta hablada",
               description: "De una a tres frases cortas en lenguaje sencillo, con una versión breve primero cuando la respuesta es larga. Código o listas solo si los pides.",
-            },
-            voice: {
-              label: "Frases sencillas",
-              description: "Frases sencillas sin markdown, listas, código ni enlaces, una pregunta a la vez, con números y fechas dichos como lo haría una persona.",
             },
             custom: {
               label: "Personalizada",

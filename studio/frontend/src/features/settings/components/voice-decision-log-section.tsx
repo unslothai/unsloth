@@ -54,18 +54,10 @@ const isErrorKind = (k: string): k is ErrorKind => (ERROR_KINDS as readonly stri
 const CARDS = "grid grid-cols-[repeat(auto-fit,minmax(calc(11rem*var(--ui-space-scale,1)),1fr))] gap-2 py-3";
 const ALL_CHATS = "__all__";
 
-const SIZE_UNITS = ["byte", "kilobyte", "megabyte"] as const;
-const PERCENT = new Intl.NumberFormat(undefined, { style: "percent" });
-const COUNT = new Intl.NumberFormat();
-
 function formatBytes(n: number): string {
-  const step = n < 1024 ? 0 : n < 1024 * 1024 ? 1 : 2;
-  return new Intl.NumberFormat(undefined, {
-    style: "unit",
-    unit: SIZE_UNITS[step],
-    unitDisplay: "short",
-    maximumFractionDigits: step === 0 ? 0 : 1,
-  }).format(n / 1024 ** step);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function ModelCard({
@@ -92,14 +84,14 @@ function ModelCard({
           <span className="text-lg font-semibold text-foreground">
             {stats?.accuracy === null || stats?.accuracy === undefined
               ? t("settings.voice.voiceMode.noOutcomes")
-              : PERCENT.format(stats.accuracy)}
+              : `${Math.round(stats.accuracy * 100)}%`}
           </span>
           <span className="text-xs text-muted-foreground">
             {t("settings.voice.voiceMode.verdictsAndLatency", {
-              n: COUNT.format(verdicts),
+              n: String(verdicts),
               ms: stats?.latency_p50_ms === null || stats?.latency_p50_ms === undefined
                 ? "–"
-                : COUNT.format(Math.round(stats.latency_p50_ms)),
+                : String(Math.round(stats.latency_p50_ms)),
             })}
           </span>
           {errors.map(([kind, count]) => (

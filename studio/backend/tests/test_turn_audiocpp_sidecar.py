@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.inference import audio_cpp_clip_sidecar as clip
+from core.inference import clip_audiocpp_sidecar as clip
 from core.inference import audio_cpp_models as acm
 from core.inference import turn_audiocpp_sidecar as turn
 

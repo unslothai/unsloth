@@ -963,6 +963,7 @@ export const fr = {
     holdToFloat: "{action} · maintenir pour détacher",
     synthFailed: "Impossible de synthétiser la voix. Réessayez.",
     transcriptionFailed: "La transcription a échoué. Réessayez.",
+    micAccessFailed: "Impossible d'accéder au microphone pour le mode vocal.",
     loadFailed: "Impossible de charger le modèle vocal. Réessayez ou choisissez une autre voix.",
     setUp: "Mode vocal : choisir les modèles et démarrer",
   },
@@ -2470,10 +2471,6 @@ export const fr = {
             spoken: {
               label: "Réponse parlée",
               description: "Une à trois phrases courtes en langage simple, avec une version courte d’abord quand la réponse est longue. Du code ou des listes seulement si vous le demandez.",
-            },
-            voice: {
-              label: "Phrases simples",
-              description: "Des phrases simples sans markdown, listes, code ni liens, une question à la fois, nombres et dates dits comme le ferait une personne.",
             },
             custom: {
               label: "Personnalisée",

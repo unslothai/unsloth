@@ -795,8 +795,10 @@ def test_a_spoken_question_gets_a_spoken_reply(monkeypatch, stream, stop):
     monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]])
     body = {"model": "m", "messages": [{"role": "user", "content": ""}], "audio_base64": AUDIO_B64}
     body.update(modalities = ["text", "audio"], stream = stream, **({"stop": stop} if stop else {}))
+    # Unsloth Studio's own client: its stream keeps each chunk a WAV (pcm16 is covered below).
+    headers = {"X-Unsloth-Events": "1"}
     with _route_client() as client:
-        response = client.post("/chat/completions", json = body)
+        response = client.post("/chat/completions", json = body, headers = headers)
 
     if stop:
         assert response.status_code == 400 and not seen
@@ -969,3 +971,58 @@ def _fresh_prepared_audio_cache():
     inference_route._clear_prepared_audio_cache()
     yield
     inference_route._clear_prepared_audio_cache()
+
+
+@pytest.mark.parametrize("ui_events", [False, True])
+def test_a_streamed_spoken_reply_plays_whole_when_its_audio_deltas_are_joined(
+    monkeypatch, ui_events
+):
+    import base64
+    import io
+    import json
+    import wave
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from core.inference.speech_wav import speech_item
+
+    chunks = [speech_item(np.full(n, 0.25, dtype = np.float32), 24000) for n in (480, 1440, 960)]
+
+    def _generate(**kwargs):
+        yield "Paris."
+        yield from chunks
+
+    backend = SimpleNamespace(active_model_name = "m", generate_audio_input_response = _generate)
+    backend.models = {"m": {"is_mlx": False, "has_audio_input": True, "speaks": True}}
+    idle = SimpleNamespace(is_loaded = False)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_decode_audio_clips", lambda clips: [[0.0]] * len(clips))
+    body = {
+        "model": "m",
+        "messages": [{"role": "user", "content": ""}],
+        "audio_base64": AUDIO_B64,
+        "modalities": ["text", "audio"],
+        "stream": True,
+    }
+    headers = {"X-Unsloth-Events": "1"} if ui_events else {}
+    with _route_client() as client:
+        response = client.post("/chat/completions", json = body, headers = headers)
+
+    assert response.status_code == 200, response.text
+    lines = [l[6:] for l in response.text.splitlines() if l.startswith("data: {")]
+    deltas = [json.loads(line)["choices"][0]["delta"] for line in lines if '"choices"' in line]
+    audio = [d["audio"] for d in deltas if d.get("audio")]
+    assert len(audio) == 3 and {a["sample_rate"] for a in audio} == {24000}
+    if ui_events:
+        # Unsloth Studio's own client plays each chunk as its own WAV.
+        assert [a["format"] for a in audio] == ["wav"] * 3
+        assert [a["data"] for a in audio] == [c["speech"] for c in chunks]
+    else:
+        # An OpenAI client concatenates the decoded deltas, so they must carry no headers.
+        assert [a["format"] for a in audio] == ["pcm16"] * 3
+        joined = b"".join(base64.b64decode(a["data"]) for a in audio)
+        assert len(joined) == 2 * (480 + 1440 + 960)
+        with wave.open(io.BytesIO(base64.b64decode(chunks[0]["speech"]))) as first:
+            assert joined.startswith(first.readframes(first.getnframes()))

@@ -11,7 +11,6 @@ export interface BargeGate {
   bleed: number;
   loudMs: number;
   holdMs: number;
-  /** The last frame stepped was over the bar. */
   wasLoud: boolean;
 }
 

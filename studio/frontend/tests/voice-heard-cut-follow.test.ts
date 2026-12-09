@@ -5,7 +5,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { keepVoiceHeard } from "../src/features/chat/voice/heard-cut.ts";
-import { noteWrittenHeardCut, writtenHeardCustom } from "../src/features/chat/voice/voice-loop-bridge.ts";
+import {
+  noteWrittenHeardCut,
+  pendingHeardCut,
+  setPendingHeardCut,
+  writtenHeardMetadata,
+} from "../src/features/chat/voice/voice-loop-bridge.ts";
 
 const cut = { offset: 148, at: 1 };
 
@@ -33,9 +38,22 @@ test("a cut the user cleared with Use full reply is not written back from an old
 });
 
 test("with the thread off screen, the cut this session last wrote stands in for the open copy", () => {
-  assert.equal(writtenHeardCustom("r-offscreen"), undefined);
+  assert.equal(writtenHeardMetadata("r-offscreen"), undefined);
   noteWrittenHeardCut("r-offscreen", cut);
-  assert.deepEqual(keepVoiceHeard({ stopReason: "stop" }, writtenHeardCustom("r-offscreen")), { stopReason: "stop", voiceHeard: cut });
+  assert.deepEqual(keepVoiceHeard({ stopReason: "stop" }, writtenHeardMetadata("r-offscreen")), { stopReason: "stop", voiceHeard: cut });
   noteWrittenHeardCut("r-offscreen", null);
-  assert.deepEqual(keepVoiceHeard({ voiceHeard: cut }, writtenHeardCustom("r-offscreen")), {});
+  assert.deepEqual(keepVoiceHeard({ voiceHeard: cut }, writtenHeardMetadata("r-offscreen")), {});
+});
+
+test("only recent replies keep a written or pending cut", () => {
+  noteWrittenHeardCut("r-old", cut);
+  setPendingHeardCut("p-old", { offset: 1 });
+  for (let i = 0; i < 100; i++) {
+    noteWrittenHeardCut(`r-${i}`, cut);
+    setPendingHeardCut(`p-${i}`, { offset: i });
+  }
+  assert.equal(writtenHeardMetadata("r-old"), undefined);
+  assert.equal(pendingHeardCut("p-old"), null);
+  assert.deepEqual(writtenHeardMetadata("r-99"), { voiceHeard: cut });
+  assert.deepEqual(pendingHeardCut("p-99"), { offset: 99 });
 });

@@ -1070,6 +1070,7 @@ export const pl = {
     holdToFloat: "{action} · przytrzymaj, aby odpiąć",
     synthFailed: "Nie udało się zsyntetyzować mowy. Spróbuj ponownie.",
     transcriptionFailed: "Transkrypcja nie powiodła się. Spróbuj ponownie.",
+    micAccessFailed: "Tryb głosowy nie mógł uzyskać dostępu do mikrofonu.",
     loadFailed: "Nie udało się wczytać modelu głosu. Spróbuj ponownie lub wybierz inny głos.",
     setUp: "Tryb głosowy: wybierz modele i zacznij",
   },
@@ -2657,10 +2658,6 @@ export const pl = {
             spoken: {
               label: "Odpowiedź mówiona",
               description: "Od jednego do trzech krótkich zdań prostym językiem, z krótką wersją na początku, gdy odpowiedź jest długa. Kod lub listy tylko na prośbę.",
-            },
-            voice: {
-              label: "Proste zdania",
-              description: "Proste zdania bez markdownu, list, kodu i linków, jedno pytanie naraz, liczby i daty wypowiadane tak, jak powiedziałby je człowiek.",
             },
             custom: {
               label: "Własna",

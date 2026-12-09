@@ -2149,10 +2149,6 @@ export const it = {
               label: "Risposta parlata",
               description: "Da una a tre frasi brevi in linguaggio semplice, con una versione breve prima quando la risposta è lunga. Codice o elenchi solo se li chiedi.",
             },
-            voice: {
-              label: "Frasi semplici",
-              description: "Frasi semplici senza markdown, elenchi, codice o link, una domanda alla volta, numeri e date detti come li direbbe una persona.",
-            },
             custom: {
               label: "Personalizzata",
               description: "La tua istruzione, inviata dopo le istruzioni della chat mentre è attiva la modalità vocale.",
@@ -4416,6 +4412,7 @@ export const it = {
     holdToFloat: "{action} · tieni premuto per staccare",
     synthFailed: "Impossibile sintetizzare la voce. Riprova.",
     transcriptionFailed: "Trascrizione non riuscita. Riprova.",
+    micAccessFailed: "Impossibile accedere al microfono per la modalità vocale.",
     loadFailed: "Impossibile caricare il modello vocale. Riprova o scegli un'altra voce.",
     setUp: "Modalità vocale: scegli i modelli e inizia",
   },

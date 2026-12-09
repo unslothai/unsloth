@@ -61,7 +61,7 @@ import {
   reportLayaOutcome,
 } from "@/features/chat/voice/voice-models-client";
 import { createTurnAudio } from "@/features/chat/voice/turn-audio";
-import { TURN_THRESHOLDS, fuseTurn } from "@/features/chat/voice/turn-fuser";
+import { fuseTurn } from "@/features/chat/voice/turn-fuser";
 import {
   TURN_ASK_AFTER_MS,
   TURN_END_AFTER_MS,
@@ -265,13 +265,14 @@ const readsCutOff = (text: string, modelId: string | undefined) =>
 async function turnUnfinished(
   text: string,
   modelId: string | undefined,
-  soundedP: number | null = null,
-  judgeBar: number = TURN_THRESHOLDS.text,
+  sounded: { audioFinished: boolean; judgeBar: number } | null = null,
 ): Promise<boolean> {
   const r = await judgeTurnComplete(text);
   if (r === null) return readsCutOff(text, modelId);
   const unfinished =
-    soundedP === null ? !r.finished : fuseTurn({ pText: r.p, pAudio: soundedP }, { text: judgeBar, audio: TURN_THRESHOLDS.audio }) !== "confirmed";
+    sounded === null
+      ? !r.finished
+      : fuseTurn({ pText: r.p, audioFinished: sounded.audioFinished }, sounded.judgeBar) !== "confirmed";
   heldJudgeId = unfinished ? (r?.id ?? null) : null;
   if (r?.id && !unfinished) watchFinished(r.id);
   return unfinished;
@@ -430,7 +431,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     let soundedFinished = false;
     let questionKey: string | null = null;
     let questionReadKey: string | null = null;
-    let turnP: number | null = null;
+    let turnHeardEnd = false;
     let turnId: string | null = null;
     const startTurn = () => {
       turnId ??= heldTurn?.turnId ?? newTurnId();
@@ -704,7 +705,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     const turnEnd = createTurnEndCheck(
       (wav, signal) => askTurnEnd(wav, signal, ports.settings().dictationLanguage),
       (answer, ms) => {
-        turnP = answer.p;
+        turnHeardEnd = answer.p !== null && answer.finished;
         voiceTrace("turn.end", { ...answer, ms, turnId });
       },
     );
@@ -924,7 +925,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           judged &&
           (soundedFinished
             ? turnEnding === "smartTurnJudge"
-              ? await turnUnfinished(transcript, modelId, turnP, turnJudgeBar)
+              ? await turnUnfinished(transcript, modelId, { audioFinished: turnHeardEnd, judgeBar: turnJudgeBar })
               : readsCutOff(transcript, modelId)
             : await turnUnfinished(transcript, modelId));
         if (judged) voiceTrace("turn.judgeDone", { turnId, unfinished, soundedFinished });
@@ -1447,7 +1448,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           return;
         }
         if (!ended) {
-          toast.error("Could not access the microphone for voice mode.", {
+          toast.error(translate("voiceControls.micAccessFailed"), {
             description: name ? `${name}: ${message}` : message,
           });
         }

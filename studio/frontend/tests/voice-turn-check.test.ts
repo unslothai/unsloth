@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { DEFAULT_VOICE_TURN_ENDING, VOICE_TURN_ENDINGS } from "../src/features/settings/stores/stt-model-catalog.ts";
+import { DEFAULT_VOICE_TURN_ENDING, VOICE_TURN_ENDINGS } from "../src/features/chat/voice/voice-mode-options.ts";
 
 test("Smart Turn is the default; the judge lane and the fixed pause stay choices", () => {
   assert.equal(DEFAULT_VOICE_TURN_ENDING, "smartTurn");

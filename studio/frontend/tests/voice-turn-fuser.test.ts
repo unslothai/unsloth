@@ -4,22 +4,20 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { fuseTurn, } from "../src/features/chat/voice/turn-fuser.ts";
+import { fuseTurn } from "../src/features/chat/voice/turn-fuser.ts";
 
-test("a turn is confirmed only when the text and the audio both say it ended", () => {
-  assert.equal(fuseTurn({ pText: 0.9, pAudio: 0.9 }), "confirmed");
-  assert.equal(fuseTurn({ pText: 0.65, pAudio: 0.5 }), "confirmed");
-  assert.equal(fuseTurn({ pText: 0.64, pAudio: 0.99 }), "today");
-  assert.equal(fuseTurn({ pText: 0.99, pAudio: 0.49 }), "today");
+test("a turn is confirmed only when the audio ended and the judge clears the bar", () => {
+  assert.equal(fuseTurn({ pText: 0.9, audioFinished: true }, 0.65), "confirmed");
+  assert.equal(fuseTurn({ pText: 0.65, audioFinished: true }, 0.65), "confirmed");
+  assert.equal(fuseTurn({ pText: 0.64, audioFinished: true }, 0.65), "unconfirmed");
+  assert.equal(fuseTurn({ pText: 0.99, audioFinished: false }, 0.65), "unconfirmed");
 });
 
-test("with no judge the audio decides alone; with no audio score today's path stays", () => {
-  assert.equal(fuseTurn({ pText: null, pAudio: 0.99 }), "confirmed");
-  assert.equal(fuseTurn({ pText: null, pAudio: 0.49 }), "today");
-  assert.equal(fuseTurn({ pText: 0.99, pAudio: null }), "today");
-  assert.equal(fuseTurn({ pText: null, pAudio: null }), "today");
+test("with no judge score the audio decides alone", () => {
+  assert.equal(fuseTurn({ pText: null, audioFinished: true }, 0.65), "confirmed");
+  assert.equal(fuseTurn({ pText: null, audioFinished: false }, 0.65), "unconfirmed");
 });
 
-test("thresholds can be passed in", () => {
-  assert.equal(fuseTurn({ pText: 0.5, pAudio: 0.3 }, { text: 0.4, audio: 0.2 }), "confirmed");
+test("the judge bar is the user's setting", () => {
+  assert.equal(fuseTurn({ pText: 0.5, audioFinished: true }, 0.4), "confirmed");
 });

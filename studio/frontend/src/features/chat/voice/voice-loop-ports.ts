@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { SttModel, VoiceTurnEnding } from "../../settings/stores/stt-model-catalog.ts";
+import type { SttModel } from "../../settings/stores/stt-model-catalog.ts";
+import type { VoiceTurnEnding } from "./voice-mode-options.ts";
 import type { MicTarget } from "../../settings/stores/voice-settings-store.ts";
 import type { VoiceOrbState } from "./orb-state.ts";
 

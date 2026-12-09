@@ -69,14 +69,21 @@ export function readsUnfinished(transcript: string, punctuates: boolean): boolea
 let loading: Promise<boolean> | null = null;
 
 export function loadTurnModel(): Promise<boolean> {
-  loading ??= authFetch("/api/inference/audio/turn/load", {
+  if (loading) return loading;
+  const attempt: Promise<boolean> = authFetch("/api/inference/audio/turn/load", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({}),
   })
     .then((response) => response.ok)
-    .catch(() => false);
-  return loading;
+    .catch(() => false)
+    .then((ok) => {
+      // A failed load is retried on the next call, not cached.
+      if (!ok && loading === attempt) loading = null;
+      return ok;
+    });
+  loading = attempt;
+  return attempt;
 }
 
 export async function unloadTurnModel(): Promise<void> {

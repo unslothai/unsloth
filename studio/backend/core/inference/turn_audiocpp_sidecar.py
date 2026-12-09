@@ -6,7 +6,7 @@ from __future__ import annotations
 import threading
 from typing import Optional
 
-from core.inference.audio_cpp_clip_sidecar import (
+from core.inference.clip_audiocpp_sidecar import (
     AudioCppClipSidecar,
     ClipUnavailableError,
     resolve_hub_model,

@@ -1056,6 +1056,7 @@ export const tr = {
     holdToFloat: "{action} · kayan pencere için basılı tutun",
     synthFailed: "Konuşma sentezlenemedi. Tekrar deneyin.",
     transcriptionFailed: "Metne dönüştürme başarısız oldu. Tekrar deneyin.",
+    micAccessFailed: "Sesli mod için mikrofona erişilemedi.",
     loadFailed: "Ses modeli yüklenemedi. Tekrar deneyin veya başka bir ses seçin.",
     setUp: "Sesli mod: modelleri seçin ve başlayın",
   },
@@ -2634,10 +2635,6 @@ export const tr = {
             spoken: {
               label: "Sesli yanıt",
               description: "Sade konuşmayla bir ila üç kısa cümle; yanıt uzunsa önce kısa bir özet. Kod veya listeler yalnızca siz isterseniz.",
-            },
-            voice: {
-              label: "Sade cümleler",
-              description: "Markdown, liste, kod ve bağlantı olmadan sade cümleler, bir seferde tek soru, sayılar ve tarihler bir insanın söyleyeceği gibi.",
             },
             custom: {
               label: "Özel",

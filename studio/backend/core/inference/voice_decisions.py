@@ -108,6 +108,12 @@ def set_checkpoint(name: Optional[str]) -> None:
     run_as(OWNER, upsert_app_settings, {SETTING_KEY: name or ""}, read_back = False)
 
 
+@functools.lru_cache(maxsize = 64)
+def _folder_bytes(folder: str, mtime_ns: int) -> int:
+    # Keyed on the folder's mtime: the picker re-reads every row on each open.
+    return sum(p.stat().st_size for p in Path(folder).rglob("*") if p.is_file())
+
+
 def row_meta(checkpoint) -> dict:
     family, params, gguf, size, mtime = "Laya", None, None, checkpoint.download_bytes or None, None
     folder = Path(checkpoint.source).expanduser()
@@ -124,17 +130,18 @@ def row_meta(checkpoint) -> dict:
                 family = named.group(0) if named else family
                 found = re.search(r"(\d+(?:\.\d+)?)[Bb]\b", base)
                 params = f"{found.group(1)}B" if found else None
-            except Exception:
+            except (OSError, ValueError, AttributeError):
                 pass
         try:
             from core.export.decision import current_export
             export = current_export(folder, checkpoint.layout)
             gguf = export["quantizations"][0] if export else None
-        except Exception:
+        except (OSError, KeyError, TypeError, ValueError):
             gguf = None
         try:
-            size = sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
-            mtime = folder.stat().st_mtime
+            stat = folder.stat()
+            size = _folder_bytes(str(folder), stat.st_mtime_ns)
+            mtime = stat.st_mtime
         except OSError:
             pass
     return {"family": family, "params": params, "gguf": gguf, "size_bytes": size, "mtime": mtime}

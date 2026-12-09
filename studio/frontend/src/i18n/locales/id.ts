@@ -1062,6 +1062,7 @@ export const id = {
     holdToFloat: "{action} · tahan untuk mengambang",
     synthFailed: "Tidak dapat menyintesis suara. Coba lagi.",
     transcriptionFailed: "Transkripsi gagal. Coba lagi.",
+    micAccessFailed: "Tidak dapat mengakses mikrofon untuk mode suara.",
     loadFailed: "Model suara gagal dimuat. Coba lagi atau pilih suara lain.",
     setUp: "Mode suara: pilih model dan mulai",
   },
@@ -2637,10 +2638,6 @@ export const id = {
             spoken: {
               label: "Balasan lisan",
               description: "Satu sampai tiga kalimat pendek dengan bahasa lisan sederhana, dengan versi singkat dulu jika jawabannya panjang. Kode atau daftar hanya jika Anda memintanya.",
-            },
-            voice: {
-              label: "Kalimat sederhana",
-              description: "Kalimat sederhana tanpa markdown, daftar, kode, atau tautan, satu pertanyaan sekaligus, angka dan tanggal diucapkan seperti cara orang mengucapkannya.",
             },
             custom: {
               label: "Kustom",

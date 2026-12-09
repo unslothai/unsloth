@@ -1015,6 +1015,7 @@ export const sv = {
     holdToFloat: "{action} · håll in för att lossa",
     synthFailed: "Det gick inte att syntetisera tal. Försök igen.",
     transcriptionFailed: "Transkriberingen misslyckades. Försök igen.",
+    micAccessFailed: "Det gick inte att komma åt mikrofonen för röstläget.",
     loadFailed: "Det gick inte att läsa in röstmodellen. Försök igen eller välj en annan röst.",
     setUp: "Röstläge: välj modeller och starta",
   },
@@ -2562,10 +2563,6 @@ export const sv = {
             spoken: {
               label: "Talat svar",
               description: "En till tre korta meningar i enkelt tal, med en kort version först när svaret är långt. Kod eller listor bara när du ber om det.",
-            },
-            voice: {
-              label: "Enkla meningar",
-              description: "Enkla meningar utan markdown, listor, kod eller länkar, en fråga i taget, med tal och datum sagda som en människa skulle säga dem.",
             },
             custom: {
               label: "Egen",

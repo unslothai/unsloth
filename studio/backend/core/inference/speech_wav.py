@@ -8,17 +8,31 @@ import io
 import wave
 
 
-def speech_item(samples, sample_rate: int) -> dict:
+def wav_bytes(samples, sample_rate: int) -> bytes:
+    """Float mono samples in [-1, 1] as a 16-bit PCM WAV."""
     import numpy as np
 
-    pcm = (np.clip(samples.reshape(-1), -1.0, 1.0) * 32767).astype(np.int16)
+    pcm = (np.clip(np.asarray(samples).reshape(-1), -1.0, 1.0) * 32767.0).astype("<i2")
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
         wf.writeframes(pcm.tobytes())
-    return {"speech": base64.b64encode(buf.getvalue()).decode("ascii"), "sample_rate": sample_rate}
+    return buf.getvalue()
+
+
+def speech_item(samples, sample_rate: int) -> dict:
+    return {
+        "speech": base64.b64encode(wav_bytes(samples, sample_rate)).decode("ascii"),
+        "sample_rate": sample_rate,
+    }
+
+
+def speech_pcm16(item: dict) -> str:
+    """A speech item's audio as base64 headerless PCM16, which a client can concatenate."""
+    with wave.open(io.BytesIO(base64.b64decode(item["speech"]))) as clip:
+        return base64.b64encode(clip.readframes(clip.getnframes())).decode("ascii")
 
 
 def join_speech(items: list) -> tuple:

@@ -1411,6 +1411,19 @@ export function localMediaToolsForTurn(
   ];
 }
 
+/** Whether a Studio turn runs the tool loop; voice reads it too, since the audio route skips that loop. */
+export function studioToolsOn(t: {
+  supportsTools: boolean;
+  toolsEnabled: boolean;
+  codeTools: boolean;
+  mcp: boolean;
+  rag: boolean;
+  deepResearch: boolean;
+  turnTools: boolean;
+}): boolean {
+  return t.supportsTools && (t.toolsEnabled || t.codeTools || t.mcp || t.rag || t.deepResearch || t.turnTools);
+}
+
 type MediaStatusSnapshot = {
   chat_swap_available?: boolean;
   loaded?: boolean;

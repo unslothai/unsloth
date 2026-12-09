@@ -7,7 +7,7 @@ import { useAppShellReadySignal } from "@/components/app-readiness";
 import { authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { isMcpToolOnly, mcpImageMappingsEnabled, projectMcpServers } from "./api/mcp-image";
 import { keepVoiceHeard } from "./voice/heard-cut";
-import { writtenHeardCustom } from "./voice/voice-loop-bridge";
+import { writtenHeardMetadata } from "./voice/voice-loop-bridge";
 import { listMcpServers } from "./api/mcp-servers-api";
 import {
   classifiedAttachmentFile,
@@ -1634,7 +1634,7 @@ function scheduleGenerationRecovery(
       save = true,
     ) => {
       // Off screen, the cut this session last wrote stands in for the open copy.
-      nextMetadata = keepVoiceHeard(nextMetadata, liveCustom() ?? writtenHeardCustom(storedMessage.id));
+      nextMetadata = keepVoiceHeard(nextMetadata, liveCustom() ?? writtenHeardMetadata(storedMessage.id));
       currentMetadata = nextMetadata;
       const content = rebuild();
       if (save) {
@@ -1650,7 +1650,7 @@ function scheduleGenerationRecovery(
           // A newer server status can reject this save; settlement retries with full content.
         });
         // "Use full reply" may land mid-save, so the open copy's cut is read again.
-        nextMetadata = keepVoiceHeard(nextMetadata, liveCustom() ?? writtenHeardCustom(storedMessage.id));
+        nextMetadata = keepVoiceHeard(nextMetadata, liveCustom() ?? writtenHeardMetadata(storedMessage.id));
         currentMetadata = nextMetadata;
       }
 

@@ -968,6 +968,7 @@ export const en = {
     holdToFloat: "{action} · hold to float",
     synthFailed: "Could not synthesize speech. Try again.",
     transcriptionFailed: "Transcription failed. Try again.",
+    micAccessFailed: "Could not access the microphone for voice mode.",
     loadFailed: "Couldn't load the voice model. Try again, or pick another voice.",
   },
   context: {
@@ -2430,11 +2431,6 @@ export const en = {
               label: "Spoken reply",
               description:
                 "One to three short sentences in plain speech, starting with the short version when there's more to say. Code or lists only when you ask.",
-            },
-            voice: {
-              label: "Plain sentences",
-              description:
-                "Plain sentences with no markdown, lists, code or links. Asks one question at a time and says numbers and dates the way a person would.",
             },
             custom: {
               label: "Custom",

@@ -8,20 +8,18 @@ import test from "node:test";
 
 import {
   CONVERSATION_INSTRUCTION,
-  SPOKEN_REPLY_INSTRUCTIONS,
-  VOICE_INSTRUCTION,
+  SPOKEN_REPLY_INSTRUCTION,
   withReplyInstruction,
   } from "../src/features/chat/voice/voice-instruction.ts";
 
 test("each spoken-reply choice adds its text last, and none or a blank custom adds nothing", () => {
   const base = "Be kind.";
   assert.equal(withReplyInstruction(base, "conversation", ""), `Be kind.\n\n${CONVERSATION_INSTRUCTION}`);
-  assert.equal(withReplyInstruction(base, "spoken", ""), `Be kind.\n\n${SPOKEN_REPLY_INSTRUCTIONS}`);
-  assert.equal(withReplyInstruction(base, "voice", ""), `Be kind.\n\n${VOICE_INSTRUCTION}`);
+  assert.equal(withReplyInstruction(base, "spoken", ""), `Be kind.\n\n${SPOKEN_REPLY_INSTRUCTION}`);
   assert.equal(withReplyInstruction(base, "custom", "  One sentence only.  "), "Be kind.\n\nOne sentence only.");
   assert.equal(withReplyInstruction(base, "custom", "   "), base);
   assert.equal(withReplyInstruction(base, "none", "ignored"), base);
-  assert.equal(withReplyInstruction("", "voice", ""), VOICE_INSTRUCTION);
+  assert.equal(withReplyInstruction("", "spoken", ""), SPOKEN_REPLY_INSTRUCTION);
 });
 
 test("the conversation prompt covers misheard words, tools and thinking, and stays fixed text", () => {

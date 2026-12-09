@@ -479,9 +479,9 @@ def test_the_trace_probe_loads_no_decision_model(monkeypatch, tmp_path):
 
     monkeypatch.setattr(voice_models, "get_voice_models", fail)
     client = _voice_client([inference.studio_router])
-    monkeypatch.delenv("UNSLOTH_VAD_DEBUG_DIR", raising = False)
+    monkeypatch.delenv("UNSLOTH_VOICE_TRACE_DIR", raising = False)
     assert client.get("/api/inference/voice/trace").json() == {"trace": False}
-    monkeypatch.setenv("UNSLOTH_VAD_DEBUG_DIR", str(tmp_path))
+    monkeypatch.setenv("UNSLOTH_VOICE_TRACE_DIR", str(tmp_path))
     assert client.get("/api/inference/voice/trace").json() == {"trace": True}
 
 

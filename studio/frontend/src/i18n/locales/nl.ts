@@ -1072,6 +1072,7 @@ export const nl = {
     holdToFloat: "{action} · ingedrukt houden om te laten zweven",
     synthFailed: "Kan geen spraak synthetiseren. Probeer het opnieuw.",
     transcriptionFailed: "Transcriptie mislukt. Probeer het opnieuw.",
+    micAccessFailed: "Kan de microfoon niet openen voor de spraakmodus.",
     loadFailed: "Het spraakmodel kon niet worden geladen. Probeer het opnieuw of kies een andere stem.",
     setUp: "Spraakmodus: kies modellen en start",
   },
@@ -2659,10 +2660,6 @@ export const nl = {
             spoken: {
               label: "Gesproken antwoord",
               description: "Eén tot drie korte zinnen in gewone taal, met eerst een korte versie als het antwoord lang is. Code of lijsten alleen als je erom vraagt.",
-            },
-            voice: {
-              label: "Gewone zinnen",
-              description: "Gewone zinnen zonder markdown, lijsten, code of links, één vraag tegelijk, met getallen en datums zoals een mens ze zegt.",
             },
             custom: {
               label: "Aangepast",

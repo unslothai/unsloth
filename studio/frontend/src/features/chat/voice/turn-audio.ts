@@ -116,6 +116,12 @@ export function coalescedTurnAudio(messages: readonly Message[], turn: string): 
   return turn;
 }
 
+/** A held fragment's clip goes first; if either side has none, send no audio so no words are lost. */
+export function withHeldTurnAudio(held: string | null | undefined, taken: string | null): string | null {
+  if (held === undefined) return taken;
+  return held && taken ? joinWavBase64([held, taken]) : null;
+}
+
 const AUDIO_PLAYER = /<audio-player\b[^>]*\/>/g;
 
 // Blanked, not removed, so offsets stay valid; callers trim.

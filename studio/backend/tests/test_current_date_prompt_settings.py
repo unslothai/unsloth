@@ -708,6 +708,9 @@ class TestDateStaysInTheSystemTurn:
         assert asks([{"role": "user", "content": "What is the capital of France?"}])
         assert not asks([{"role": "user", "content": ""}])
         assert not asks([{"role": "assistant", "content": "hi"}, {"role": "user", "content": " "}])
+        # Only the newest user turn counts: an earlier typed question is already answered.
+        assert not asks([{"role": "user", "content": "hi"}, {"role": "user", "content": ""}])
+        assert not asks([{"role": "assistant", "content": "hi"}])
         assert (
             self.inference._AUDIO_ANSWER_SYSTEM_PROMPT != self.inference._AUDIO_INPUT_SYSTEM_PROMPT
         )

@@ -1062,6 +1062,7 @@ export const vi = {
     holdToFloat: "{action} · giữ để thả nổi",
     synthFailed: "Không thể tổng hợp giọng nói. Hãy thử lại.",
     transcriptionFailed: "Chép lời thất bại. Hãy thử lại.",
+    micAccessFailed: "Không thể truy cập micrô cho chế độ giọng nói.",
     loadFailed: "Không tải được mô hình giọng nói. Hãy thử lại hoặc chọn giọng khác.",
     setUp: "Chế độ giọng nói: chọn mô hình và bắt đầu",
   },
@@ -2644,10 +2645,6 @@ export const vi = {
             spoken: {
               label: "Trả lời bằng lời",
               description: "Một đến ba câu ngắn bằng lời nói đơn giản, có bản tóm tắt trước khi câu trả lời dài. Chỉ có mã hoặc danh sách khi bạn yêu cầu.",
-            },
-            voice: {
-              label: "Câu đơn giản",
-              description: "Câu đơn giản không có markdown, danh sách, mã hay liên kết, mỗi lần một câu hỏi, số và ngày được nói như cách một người nói.",
             },
             custom: {
               label: "Tùy chỉnh",

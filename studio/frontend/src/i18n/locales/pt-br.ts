@@ -962,6 +962,7 @@ export const ptBR = {
     holdToFloat: "{action} · segure para destacar",
     synthFailed: "Não foi possível sintetizar a fala. Tente novamente.",
     transcriptionFailed: "Falha na transcrição. Tente novamente.",
+    micAccessFailed: "Não foi possível acessar o microfone para o modo de voz.",
     loadFailed: "Não foi possível carregar o modelo de voz. Tente novamente ou escolha outra voz.",
     setUp: "Modo de voz: escolha os modelos e comece",
   },
@@ -2461,10 +2462,6 @@ export const ptBR = {
             spoken: {
               label: "Resposta falada",
               description: "De uma a três frases curtas em linguagem simples, com uma versão curta primeiro quando a resposta é longa. Código ou listas só quando você pede.",
-            },
-            voice: {
-              label: "Frases simples",
-              description: "Frases simples sem markdown, listas, código ou links, uma pergunta por vez, com números e datas ditos como uma pessoa diria.",
             },
             custom: {
               label: "Personalizada",

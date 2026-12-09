@@ -105,3 +105,17 @@ test("a reply waits out the gap after speech heard while it was about to start",
   assert.equal(stillInTurn(false, 5000, 5000 + TURN_CONTINUE_GRACE_MS - 1), true, "the turn is still being recorded");
   assert.equal(stillInTurn(false, 5000, 5000 + TURN_CONTINUE_GRACE_MS), false);
 });
+
+test("a failed turn-model load is retried, a good one is reused", async () => {
+  const calls: string[] = [];
+  let ok = false;
+  const { loadTurnModel } = await load((url) => {
+    calls.push(url);
+    return Promise.resolve(json({}, ok ? 200 : 500));
+  });
+  assert.equal(await loadTurnModel(), false);
+  ok = true;
+  assert.equal(await loadTurnModel(), true);
+  assert.equal(await loadTurnModel(), true);
+  assert.equal(calls.length, 2);
+});

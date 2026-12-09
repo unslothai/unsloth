@@ -8087,6 +8087,7 @@ const ComposerRightControls: FC<{
             <TooltipIconButton
               tooltip={t("voiceControls.start")}
               aria-label={t("voiceControls.start")}
+              data-voice-start=""
               type="button"
               variant="ghost"
               className="size-9 rounded-full text-foreground"

@@ -54,6 +54,7 @@ from core.inference.stt_sidecar import (
     STT_KEEP_ALIVE_SECONDS,
     SttAudioDecodeError,
     SttLoadCancelledError,
+    SttModelBusyError,
     SttModelIdError,
     SttModelNotDownloadedError,
     SttTranscriptionCancelledError,
@@ -127,12 +128,15 @@ def _moss_max_tokens(duration: Optional[float]) -> Optional[int]:
     return budget
 
 
+_HIT_TOKEN_CAP = "max_tokens before EOS"
+
+
 def _looped_short_clip(detail: str, options: dict) -> bool:
     cap = options.get("max_tokens")
     return (
         isinstance(cap, int)
         and cap < _MOSS_DEFAULT_MAX_TOKENS
-        and "max_tokens before EOS" in (detail or "")
+        and _HIT_TOKEN_CAP in (detail or "")
     )
 
 
@@ -975,6 +979,11 @@ class AudioCppSttSidecar:
                 self._loaded_as = _reported_name(model, entry)
                 self._schedule_idle_unload_locked()
                 return
+            if self._live_open and self._server_alive():
+                # A restart would cut off the open live session.
+                raise SttModelBusyError(
+                    "Voice mode is transcribing live. Try again once it stops listening."
+                )
             model_path = self._ensure_model_downloaded(entry)
             served = entry
             if aligned:
@@ -1187,6 +1196,7 @@ class AudioCppSttSidecar:
         options: dict,
         *,
         timeout: float = _TRANSCRIBE_TIMEOUT_SECONDS,
+        short_retry: bool = False,
     ) -> dict:
         server = self._server
         if server is None:
@@ -1231,6 +1241,17 @@ class AudioCppSttSidecar:
                 # The server rejected this clip or option (e.g. an unsupported language), not a broken runtime.
                 raise SttAudioDecodeError(detail) from exc
             if _looped_short_clip(exc.detail, options):
+                # The short cap may have cut real words; once more at the full budget.
+                logger.info(
+                    "audio.cpp: %s hit the short-clip cap (%s); retrying",
+                    server.model.family,
+                    detail,
+                )
+                retry = {**options, "max_tokens": _MOSS_DEFAULT_MAX_TOKENS}
+                return self._post_details(
+                    path, lang, cancel_event, retry, timeout = timeout, short_retry = True
+                )
+            if short_retry and _HIT_TOKEN_CAP in (exc.detail or ""):
                 logger.info(
                     "audio.cpp: %s heard no words in a short clip (%s)", server.model.family, detail
                 )

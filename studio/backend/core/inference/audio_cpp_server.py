@@ -514,9 +514,7 @@ class AudioCppServer:
         max_threads: Optional[int] = None,
         streaming: bool = False,
     ) -> "AudioCppServer":
-        """on_process gets the Popen as soon as it exists, so training can preempt and terminate a
-        start. max_threads caps a small model that more threads only slow down. streaming starts
-        the model in the runtime's streaming mode, which still answers whole-file requests."""
+        """on_process gets the Popen once created: training can preempt and terminate a start."""
         binary = ensure_binary()
         problem = model_runtime_problem(model, binary)
         if problem:

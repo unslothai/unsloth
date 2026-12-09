@@ -1724,9 +1724,20 @@ def _speech_reply_audio(item: dict) -> dict:
     return {"data": item.get("speech"), "format": "wav", "sample_rate": item.get("sample_rate")}
 
 
+def _speech_stream_audio(item: dict, ui_events: bool) -> dict:
+    """Unsloth Studio plays each chunk as a WAV; OpenAI clients join deltas, so they get PCM16."""
+    if ui_events:
+        return _speech_reply_audio(item)
+    from core.inference.speech_wav import speech_pcm16
+
+    return {"data": speech_pcm16(item), "format": "pcm16", "sample_rate": item.get("sample_rate")}
+
+
 def _joined_speech_reply(items: list) -> dict:
     if not items:
         return {}
+    if len(items) == 1:
+        return _speech_reply_audio(items[0])
     import base64
 
     from core.inference.speech_wav import join_speech
@@ -3744,6 +3755,7 @@ from models.inference import (
     SearchImagesLookupRequest,
     TranscribeRequest,
     SttLoadRequest,
+    ClipModelRequest,
     validate_stt_context_length,
     GenerateRequest,
     DiffusionLoadRequest,
@@ -29846,12 +29858,8 @@ async def stt_live_audio(
     return Response(status_code = 204)
 
 
-class ClipModelRequest(BaseModel):
-    model: Optional[str] = None
-
-
 def _clip_http_error(exc: Exception, what: str) -> HTTPException:
-    from core.inference.audio_cpp_clip_sidecar import (
+    from core.inference.clip_audiocpp_sidecar import (
         ClipModelNotDownloadedError,
         ClipError,
         ClipUnavailableError,
@@ -29888,7 +29896,7 @@ async def _require_hub_audio_model_access(identifier: str) -> None:
 async def _load_clip_sidecar(
     sidecar, model: Optional[str], hf_token, what: str, modality: str
 ) -> JSONResponse:
-    from core.inference.audio_cpp_clip_sidecar import ClipModelNotDownloadedError
+    from core.inference.clip_audiocpp_sidecar import ClipModelNotDownloadedError
 
     try:
         try:
@@ -29918,7 +29926,7 @@ async def _claim_clip_load(
 
 
 async def _clip_body(request: Request) -> bytes:
-    from core.inference.audio_cpp_clip_sidecar import MAX_CLIP_BYTES
+    from core.inference.clip_audiocpp_sidecar import MAX_CLIP_BYTES
 
     chunks: list[bytes] = []
     size = 0
@@ -37045,7 +37053,9 @@ async def produce_openai_chat_completions(
                                     completion_id,
                                     created,
                                     model_name,
-                                    delta = ChoiceDelta(audio = _speech_reply_audio(chunk_text)),
+                                    delta = ChoiceDelta(
+                                        audio = _speech_stream_audio(chunk_text, _ui_events)
+                                    ),
                                     finish_reason = None,
                                 )
                                 continue
@@ -57747,16 +57757,16 @@ _AUDIO_MODEL_ID_MAX = 512
 
 @studio_router.get("/audio/model-options", response_model = AudioModelOptionsResponse)
 async def get_audio_model_options(
-    model: str,
     request: Request,
+    model: Optional[str] = Query(None, max_length = _AUDIO_MODEL_ID_MAX),
     current_subject: str = Depends(get_current_subject),
 ):
     """Speakers and options; from disk, or the Hub spec if not downloaded."""
     from core.inference import audio_cpp_models
     from core.inference.audio_cpp_backend import model_info_fields
 
-    model = model.strip()
-    if not model or len(model) > _AUDIO_MODEL_ID_MAX:
+    model = (model or "").strip()
+    if not model:
         raise HTTPException(status_code = 400, detail = "Name a speech model.")
     await _require_hub_audio_model_access(model)
     hf_token = _auto_download_hf_token(request)

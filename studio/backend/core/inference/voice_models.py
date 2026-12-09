@@ -1,18 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The three small voice-mode models: turn judge, filler picker, interject decision.
-
-With a Decision checkpoint picked (voice_decisions) all three are that one checkpoint's questions.
-Otherwise they are the built-in classifiers, which need UNSLOTH_VOICE_MODELS_DIR or _HUB:
-judge: ModernBERT sequence classifier, P(the user finished the turn), CPU.
-filler: int8 ONNX ModernBERT classifier over the ASR text (TF-IDF gate + class pickle when the ONNX
-folder is absent), a phrase from phrases.json, an echo slot from the int8 ONNX tagger (rules otherwise).
-interject: TF-IDF + hand features over (running prompt, new utterance, elapsed), restart | ignore | queue.
-
-Each loads on first use. A model that fails to load (no dir, no torch, bad pickle) is unavailable
-with its reason and is tried again after LOAD_RETRY_S: ``available``, ``reason`` and ``status`` never
-raise, and ``judge``, ``filler`` and ``interject`` raise VoiceModelUnavailable for a model that is not loaded.
-"""
+"""Voice mode's turn judge, filler and interject models: built-in, or one Decision checkpoint."""
 
 from __future__ import annotations
 

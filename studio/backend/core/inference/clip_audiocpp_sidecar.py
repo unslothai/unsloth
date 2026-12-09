@@ -20,6 +20,7 @@ from core.inference.audio_cpp_models import (
     resolve,
     split_variant_ref,
 )
+from core.inference import audio_cpp_server
 from core.inference.audio_cpp_server import (
     AudioCppServer,
     AudioCppUnavailableError,
@@ -121,10 +122,6 @@ class AudioCppClipSidecar:
         with self._lock:
             return self._on_cpu
 
-    @property
-    def is_loading(self) -> bool:
-        return self._loading is not None
-
     def state(self) -> dict:
         # No lock: a status read must not wait behind a clip run.
         model = self._model
@@ -161,6 +158,9 @@ class AudioCppClipSidecar:
         model: Optional[str],
         hf_token: Optional[str] = None,
     ) -> str:
+        if audio_cpp_server.UPDATE_IN_PROGRESS.is_set():
+            # The tree is being replaced; the next check after the update reloads it.
+            raise ClipUnavailableError("The audio runtime is being updated. Try again in a moment.")
         known = self._known_cpu_id(model)
         with self._lock:
             if (

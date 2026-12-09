@@ -188,8 +188,6 @@ const RULES: Readonly<Record<string, readonly (readonly [RegExp, Spoken])[]>> = 
 export function normalizeForSpeech(text: string, locale: string): string {
   const key = locale.split("-")[0].toLowerCase();
   const rules = Object.hasOwn(RULES, key) ? RULES[key] : [];
-  return rules.reduce(
-    (out, [pattern, spoken]) => (typeof spoken === "string" ? out.replace(pattern, spoken) : out.replace(pattern, spoken)),
-    text,
-  );
+  // The cast only picks an overload: replace takes a string or a function at runtime.
+  return rules.reduce((out, [pattern, spoken]) => out.replace(pattern, spoken as string), text);
 }

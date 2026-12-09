@@ -61,14 +61,6 @@ export function createClipLedger(deps: ClipLedgerDeps): ClipLedger {
     if (entries.size === 0) deps.onIdle();
   };
 
-  const stopQuietly = (source: LedgerSource) => {
-    try {
-      source.stop();
-    } catch {
-      // stop() throws if the source never started.
-    }
-  };
-
   const forceEnd = (e: Entry) => {
     const ctx = deps.ctx();
     deps.trace("tts.clipWatchdog", {
@@ -76,7 +68,11 @@ export function createClipLedger(deps: ClipLedgerDeps): ClipLedger {
       ms: Math.round(deps.now() - e.addedAt),
       ctx: ctx?.state,
     });
-    stopQuietly(e.source);
+    try {
+      e.source.stop();
+    } catch {
+      // never started
+    }
     remove(e);
     if (ctx && ctx.state !== "running" && !deps.frozen()) void ctx.resume().catch(() => {});
   };
@@ -142,7 +138,11 @@ export function createClipLedger(deps: ClipLedgerDeps): ClipLedger {
       for (const e of entries) {
         deps.clearTimer(e.timer);
         e.source.onended = null;
-        stopQuietly(e.source);
+        try {
+          e.source.stop();
+        } catch {
+          // never started
+        }
       }
       entries.clear();
     },

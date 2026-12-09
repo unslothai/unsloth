@@ -1063,6 +1063,7 @@ export const cs = {
     holdToFloat: "{action} · podržením uvolníte do plovoucího okna",
     synthFailed: "Řeč se nepodařilo syntetizovat. Zkuste to znovu.",
     transcriptionFailed: "Přepis se nezdařil. Zkuste to znovu.",
+    micAccessFailed: "Hlasový režim nemá přístup k mikrofonu.",
     loadFailed: "Hlasový model se nepodařilo načíst. Zkuste to znovu nebo vyberte jiný hlas.",
     setUp: "Hlasový režim: vyberte modely a začněte",
   },
@@ -2642,10 +2643,6 @@ export const cs = {
             spoken: {
               label: "Mluvená odpověď",
               description: "Jedna až tři krátké věty jednoduchou řečí, u dlouhé odpovědi nejdřív krátká verze. Kód nebo seznamy jen na požádání.",
-            },
-            voice: {
-              label: "Jednoduché věty",
-              description: "Jednoduché věty bez markdownu, seznamů, kódu a odkazů, jedna otázka po druhé, čísla a data vyslovená tak, jak by je řekl člověk.",
             },
             custom: {
               label: "Vlastní",

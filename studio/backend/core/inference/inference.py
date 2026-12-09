@@ -3067,7 +3067,7 @@ class InferenceBackend:
         )
 
     def _stream_speech(self, conversation, prefill, max_new_tokens, use_adapter, cancel_event):
-        import base64
+        """Yields text deltas (str) and speech chunks (speech_item dicts) as they are made."""
         import queue
 
         model_info = self.models[self.active_model_name]
