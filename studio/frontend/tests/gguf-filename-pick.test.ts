@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isStrataPleTable } from "../src/features/hub/lib/gguf-filename.ts";
 import { pickGgufFilename } from "../src/lib/gguf-filename-pick.ts";
 
 const Q4 = {
@@ -68,19 +67,4 @@ test("an empty or malformed listing resolves to nothing", () => {
     pickGgufFilename([{ filename: "model.safetensors", quant: "BF16" }]),
     null,
   );
-});
-
-test("only the standalone Qwen4 Strata PLE tables are companion files", () => {
-  for (const file of [
-    "Qwen4-35B-A3B-PLE-Q4.gguf",
-    String.raw`C:\models\Qwen4-35B-A3B-PLE-Q8_0.GGUF`,
-    "snapshot/Qwen4-35B-A3B-PLE-Q8_0.gguf",
-  ]) assert.equal(isStrataPleTable(file), true, file);
-  for (const file of [
-    "Qwen4-35B-A3B-Q8_0.gguf",
-    "Qwen4-35B-A3B-PLE-Q4.gguf/model.gguf",
-    "Other-Qwen4-35B-A3B-PLE-Q4.gguf",
-    "Q8_0",
-    undefined,
-  ]) assert.equal(isStrataPleTable(file), false, file);
 });

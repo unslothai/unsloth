@@ -49,7 +49,6 @@ import { useHubPageUrl } from "../lib/hub-page-url";
 import type { HubModelRunSelection } from "../lib/model-run-selection";
 
 import {
-  isStrataPleTable,
   ggufFilenamesMatch,
   ggufSelectionOverrideMatchesIntent,
 } from "../lib/gguf-filename";
@@ -88,6 +87,7 @@ interface LocalOnDeviceCardProps {
   sourceLabel: string;
   source: LocalModelInfo["source"];
   path: string;
+  isStrataPle?: boolean;
   /** False for media GGUFs: they run through the media planner, so the KV estimate is wrong. */
   showMemoryBar?: boolean;
   isGguf: boolean;
@@ -239,6 +239,7 @@ export function LocalOnDeviceCard({
   sourceLabel,
   source,
   path,
+  isStrataPle,
   showMemoryBar = true,
   isGguf,
   requiresVariant = false,
@@ -497,7 +498,7 @@ export function LocalOnDeviceCard({
   const selectedVariantReady =
     !needsVariantSelection ||
     (selectedVariant?.downloaded === true && selectedVariant.partial !== true);
-  const pleTable = isStrataPleTable(selectedVariant?.filename ?? localGgufPath);
+  const pleTable = selectedVariant?.is_strata_ple ?? isStrataPle;
   const showRunAction =
     !pleTable && Boolean(onRun) && selectedVariantReady && !updateJobActive && !isLoading;
 

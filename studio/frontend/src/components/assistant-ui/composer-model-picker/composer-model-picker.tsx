@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isStrataPleTable, STRATA_PLE_DESCRIPTION } from "@/features/hub/lib/gguf-filename";
+import { STRATA_PLE_DESCRIPTION } from "@/features/hub/lib/gguf-filename";
 import { ModelMemoryBarFor } from "@/components/model-memory-bar";
 import { Button } from "@/components/ui/button";
 import {
@@ -470,6 +470,7 @@ function loraMeta(lora: LoraModelOption): ModelSelectorChangeMeta {
         : "lora",
     isLora,
     isDownloaded: true,
+    ...(lora.isStrataPle && { isStrataPle: true }),
     isGguf: lora.isDirectGguf === true || Boolean(lora.ggufBase),
     ...(lora.audioType
       ? {
@@ -518,6 +519,7 @@ function ggufMeta(
     loadId: onDisk ? (row.gguf?.load_id ?? undefined) : undefined,
     ggufVariant: variant.quant,
     ggufFilename: variant.filename,
+    ...(variant.is_strata_ple && { isStrataPle: true }),
     isDownloaded: onDisk,
     expectedBytes: quantBytes(variant),
     isGguf,
@@ -3465,7 +3467,7 @@ export function ComposerModelPicker({
       handOff(row);
       return;
     }
-    if (isStrataPleTable(quant.filename)) {
+    if (quant.is_strata_ple) {
       toast.info(STRATA_PLE_DESCRIPTION);
       return;
     }
@@ -3551,7 +3553,7 @@ export function ComposerModelPicker({
         pickWhole();
         return;
       }
-      if (list.length === 1 && !isStrataPleTable(list[0].filename)) {
+      if (list.length === 1 && !list[0].is_strata_ple) {
         if (pickSeq.current === seq) {
           setOffer(null);
           pickOfferQuant(row, list[0], !mlx, hasVision);
@@ -3780,7 +3782,7 @@ export function ComposerModelPicker({
       downloadUnloadableMlx(row);
       return;
     }
-    if (row.kind === "local" && isStrataPleTable(row.id)) return;
+    if (row.kind === "local" && row.lora?.isStrataPle) return;
     const seq = supersede();
     if (row.npu) {
       pickNpu(row, row.npu, seq);
@@ -4749,7 +4751,7 @@ export function ComposerModelPicker({
             ? onDisk[0]
             : undefined;
     const pleTable = (row.kind === "gguf" || row.kind === "local") &&
-      isStrataPleTable(savedVariant?.filename ?? row.id);
+      (savedVariant?.is_strata_ple ?? row.lora?.isStrataPle);
     const headerUpdates = pickerRowUpdates(
       updateCandidates,
       row.favoriteQuant ? (savedVariant ?? null) : undefined,
@@ -5405,7 +5407,7 @@ export function ComposerModelPicker({
     },
   ) => {
     const fit = classifyVariantFitOnCard(quantBudget.fitOf, variant, 0);
-    const pleTable = isStrataPleTable(variant.filename);
+    const pleTable = variant.is_strata_ple;
     return (
       <div
         key={variant.filename || variant.quant}

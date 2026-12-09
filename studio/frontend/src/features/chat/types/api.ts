@@ -164,6 +164,7 @@ export interface ValidateModelResponse {
 }
 
 export interface GgufVariantDetail {
+  is_strata_ple?: boolean;
   context_length?: number | null;
   cache_path?: string | null;
   /** Stand-in for a redacted `cache_path`; API-key callers use it to target one copy. */

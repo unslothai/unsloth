@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isStrataPleTable, STRATA_PLE_DESCRIPTION } from "@/features/hub/lib/gguf-filename";
+import { STRATA_PLE_DESCRIPTION } from "@/features/hub/lib/gguf-filename";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import {
   compactSearchHaystack,
@@ -2030,6 +2030,7 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
     loadId: isDownloaded ? c.load_id : undefined,
     ggufVariant: variant.quant,
     ggufFilename: variant.filename,
+    ...(variant.is_strata_ple && { isStrataPle: true }),
     isDownloaded,
     expectedBytes,
     isGguf: true,
@@ -2046,7 +2047,7 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
         <div className="min-w-0 flex-1">
           <ModelRow
             label={onDeviceRepoLabel(c.repo_id)}
-            companionTable={isStrataPleTable(variant.filename)}
+            companionTable={variant.is_strata_ple === true}
             tooltipText={localPathTooltip(
               c.repo_id,
               c.cache_path,
@@ -2383,7 +2384,7 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
           <ModelRow
             label={name}
             meta={isGguf ? "GGUF" : "Local"}
-            companionTable={isDirectGguf && isStrataPleTable(m.path)}
+            companionTable={isDirectGguf && m.is_strata_ple === true}
             tooltipText={localPathTooltip(name, m.path)}
             selected={isSelected}
             loaded={loaded}
@@ -2397,7 +2398,7 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
             onClick={() => {
               const a = actions.get();
               if (isDirectGguf) {
-                a.select(m.id, localDirectGgufMeta(m.task));
+                a.select(m.id, localDirectGgufMeta(m.task, m.is_strata_ple));
               } else if (isGguf) {
                 a.toggleGgufExpanded(m.id);
               } else {
@@ -2444,9 +2445,9 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
             <ModelLoadSettingsAction
               ariaLabel={`Inference settings for ${name}`}
               onConfigure={() =>
-                actions.get().configure(m.id, localDirectGgufMeta(m.task))
+                actions.get().configure(m.id, localDirectGgufMeta(m.task, m.is_strata_ple))
               }
-              savedFor={modelConfigTarget(m.id, localDirectGgufMeta(m.task))}
+              savedFor={modelConfigTarget(m.id, localDirectGgufMeta(m.task, m.is_strata_ple))}
             />
           )}
           {!isGguf && canConfigure && (
@@ -2889,6 +2890,7 @@ function GgufVariantExpander({
       sizeBytes?: number,
       downloadPresentation?: ModelSelectorChangeMeta["downloadPresentation"],
       contextLength: number | null = nativeContext,
+      isStrataPle = false,
     ): ModelSelectorChangeMeta => {
       const isAvailable = isLocalPath || downloaded === true;
       return {
@@ -2898,6 +2900,7 @@ function GgufVariantExpander({
         loadId: downloaded === true ? loadId : undefined,
         ggufVariant: quant,
         ggufFilename: filename,
+        ...(isStrataPle && { isStrataPle }),
         isDownloaded: isLocalPath ? true : downloaded,
         expectedBytes: sizeBytes,
         downloadPresentation,
@@ -3233,7 +3236,7 @@ function GgufVariantExpander({
           companionBytesByKey.get(v.dependency_key ?? "") ?? null;
         // A folder has no download to resume; a quant short a shard has no files to load.
         const unusableLocal = isLocalPath && v.partial === true;
-        const pleTable = isStrataPleTable(v.filename);
+        const pleTable = v.is_strata_ple === true;
         const keyBase = `${repoId}:${v.filename}`;
         const variantOptionKey = makeModelOptionKey("gguf-variant", keyBase);
         const selectMeta = variantSelectMeta(
@@ -3243,6 +3246,7 @@ function GgufVariantExpander({
           expectedBytes,
           pendingDrafterPresentation(v),
           variantContext,
+          pleTable,
         );
         // Settings can be saved before the download, so every quant shows its own.
         const configTarget = onConfigure
@@ -3795,8 +3799,9 @@ function localModelMeta(
 
 function localDirectGgufMeta(
   pipelineTag?: string | null,
+  isStrataPle?: boolean,
 ): ModelSelectorChangeMeta {
-  return localModelMeta(true, pipelineTag);
+  return { ...localModelMeta(true, pipelineTag), ...(isStrataPle && { isStrataPle }) };
 }
 
 function hubRepoUrl(id: string | null | undefined): string | undefined {
@@ -5597,7 +5602,7 @@ export function HubModelPicker({
 
   const onSelect = useCallback(
     (id: string, meta: ModelSelectorChangeMeta) => {
-      if (meta.source !== "external" && isStrataPleTable(meta.ggufFilename ?? meta.loadId ?? id)) {
+      if (meta.source !== "external" && meta.isStrataPle) {
         toast.info(STRATA_PLE_DESCRIPTION);
         return;
       }
@@ -7468,7 +7473,7 @@ export function HubModelPicker({
       source: "hub",
       isLora: false,
       ggufVariant: entry.quant,
-      ...(isStrataPleTable(pinnedVariant?.filename) && { ggufFilename: pinnedVariant?.filename }),
+      ...(pinnedVariant?.is_strata_ple && { isStrataPle: true, ggufFilename: pinnedVariant.filename }),
       isDownloaded: true,
       isGguf: true,
       isVision: pinnedVisionHint,
@@ -7485,7 +7490,7 @@ export function HubModelPicker({
         <div className="min-w-0 flex-1">
           <ModelRow
             label={entry.repoId}
-            companionTable={isStrataPleTable(pinnedVariant?.filename)}
+            companionTable={pinnedVariant?.is_strata_ple === true}
             tooltipText={`${entry.repoId} (${ggufQuantDetailLabel(
               entry.quant,
             )})`}

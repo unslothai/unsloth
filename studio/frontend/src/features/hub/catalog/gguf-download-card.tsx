@@ -80,7 +80,6 @@ import { useOnlineStatus } from "../hooks/use-online-status";
 import { type GgufVariantDetail, deleteCachedModel } from "../inventory";
 import { formatBytes } from "../lib/format";
 import {
-  isStrataPleTable,
   ggufFilenamesMatch,
   ggufSelectionOverrideMatchesIntent,
 } from "../lib/gguf-filename";
@@ -1083,7 +1082,7 @@ export function GgufDownloadCard({
     downloadingThisVariant ||
     cancelling ||
     downloadAction.starting);
-  const pleTable = isStrataPleTable(selected?.filename);
+  const pleTable = selected?.is_strata_ple;
   const showRunAction = !pleTable && !hubPlan &&
     Boolean(onRun) &&
     selected?.downloaded === true &&

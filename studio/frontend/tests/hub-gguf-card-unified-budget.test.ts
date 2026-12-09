@@ -257,19 +257,19 @@ test("starting a download pins the recommended quant so a moving Metal budget ke
 
 test("the Hub offers a Strata table for download and hides Run once cached", () => {
   const filename = "Qwen4-35B-A3B-PLE-Q8_0.gguf";
-  function card(file: string, downloaded: boolean) {
-    return elements(loadCard(undefined, [{ ...VARIANTS[1], filename: file, downloaded }])
+  function card(file: string, downloaded: boolean, companion: boolean) {
+    return elements(loadCard(undefined, [{ ...VARIANTS[1], filename: file, downloaded, is_strata_ple: companion }])
       .GgufDownloadCard({
         repoId: "strata-engine/Qwen4-35B-A3B-Strata",
         preferredFile: file,
         onRun: () => assert.fail("rendering must not load the file"),
       }));
   }
-  const download = card(filename, false).find(node => node.props["aria-label"] === "Download");
+  const download = card(filename, false, true).find(node => node.props["aria-label"] === "Download");
   assert.ok(download);
   assert.ok(!download.props.disabled);
-  for (const [file, companion] of [[filename, true], [VARIANTS[1].filename, false]] as const) {
-    const hasRun = card(file, true).some(node =>
+  for (const [file, companion] of [[filename, true], [filename, false], [VARIANTS[1].filename, false]] as const) {
+    const hasRun = card(file, true, companion).some(node =>
       String(node.props.label ?? "").startsWith("Configure and run "),
     );
     assert.equal(hasRun, !companion);

@@ -32,10 +32,5 @@ export function ggufSelectionOverrideMatchesIntent(
   );
 }
 
-/** Standalone lookup-table files published with the native Qwen4 Strata packs. */
-export function isStrataPleTable(path?: string | null): boolean {
-  return /(?:^|[/\\])Qwen4-35B-A3B-PLE-(?:Q4|Q8_0)\.gguf$/i.test(path ?? "");
-}
-
 export const STRATA_PLE_DESCRIPTION =
   "Companion lookup table for a Qwen4 Strata model. It cannot run on its own.";
