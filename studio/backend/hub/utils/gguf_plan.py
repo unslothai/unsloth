@@ -475,7 +475,10 @@ def _with_audio_cpp_extras(plan: GgufVariantPlan, siblings: Sequence) -> GgufVar
     )
 
 
-def build_gguf_variant_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:
+def build_gguf_variant_plans(
+    siblings: Sequence, repo_id: Optional[str] = None
+) -> dict[str, GgufVariantPlan]:
+    """``repo_id`` joins the weight name in the Qwen4 test for MTP/ DFlash sidecars, as _download_dflash decides."""
     # Family grouping keeps the family holding the lexicographically first name, which is the "._" one, so the plan fetched the sidecar and marked the variant complete, leaving header-based local discovery no main GGUF to load.
     siblings = drop_shadowed_appledouble_siblings(list(siblings))
     package_plans = _audio_cpp_package_plans(siblings)
@@ -532,6 +535,7 @@ def build_gguf_variant_plans(siblings: Sequence) -> dict[str, GgufVariantPlan]:
             target_weight_name,
             [n for n in all_weight_names if n != target_weight_name],
             max_bytes = sum(max(0, int(file.size or 0)) for file in kept_main),
+            model_names = (repo_id,),
         )
         expected_files = (
             *main_expected,
@@ -597,10 +601,14 @@ def _precision_folder_plan(expected: tuple[ExpectedFile, ...]) -> GgufVariantPla
     )
 
 
-def resolve_variant_plan(siblings: Sequence, variant: str) -> Optional[GgufVariantPlan]:
+def resolve_variant_plan(
+    siblings: Sequence,
+    variant: str,
+    repo_id: Optional[str] = None,
+) -> Optional[GgufVariantPlan]:
     """A GGUF variant's plan, else the MLX precision folder of that name."""
     siblings = list(siblings)
-    plan = plan_for_variant(build_gguf_variant_plans(siblings), variant)
+    plan = plan_for_variant(build_gguf_variant_plans(siblings, repo_id), variant)
     if plan is not None:
         return plan
     return precision_folder_plans(siblings).get((variant or "").strip().lower())

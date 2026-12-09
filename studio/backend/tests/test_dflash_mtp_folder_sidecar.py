@@ -315,6 +315,19 @@ def test_local_detection_finds_mtp_folder_and_prefers_root(tmp_path):
     assert detect_dflash_file(str(weight)) == str(root)
 
 
+def test_plan_uses_the_repo_id_for_a_generically_named_qwen4_weight():
+    from hub.utils.gguf_plan import build_gguf_variant_plans, resolve_variant_plan
+
+    siblings = [
+        SimpleNamespace(rfilename = n, size = s, lfs = {"sha256": n})
+        for n, s in (("model-Q4_K_M.gguf", 20_000), (MTP_Q8, 900))
+    ]
+    # Same family decision as _download_dflash (repo id + weight name): the repo makes it Qwen4.
+    assert MTP_Q8 in build_gguf_variant_plans(siblings, REPO)["q4_k_m"].target_filenames
+    assert MTP_Q8 in resolve_variant_plan(siblings, "Q4_K_M", REPO).target_filenames
+    assert MTP_Q8 not in build_gguf_variant_plans(siblings)["q4_k_m"].target_filenames
+
+
 def test_mtp_folder_sidecar_is_never_a_main_quant(tmp_path):
     from hub.utils.gguf_plan import build_gguf_variant_plans
     from core.inference.llama_cpp import _is_companion_gguf_path
