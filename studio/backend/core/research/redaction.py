@@ -170,7 +170,7 @@ _USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’]|['’](?=\w))"""
 _CURL_USER = re.compile(
     # Only argument-free flags group before u/U ("-sSu"); "-HUser-Agent:x" is a header.
     r"(?is)\bcurl\b.*?\s(?:(?:-[0-9#BGIJLNORSZafgijklnqsvZ]*[uU]|--user|--proxy-user)"
-    r"(?:\s+|=)?[^\s:]*:\S|--oauth2-bearer(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
+    r"(?:\s+|=)?[^\s:]*:|--oauth2-bearer(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
 )
 # Any HAR object naming Authorization, whatever members sit between its name and value.
 _HAR_AUTHORIZATION = re.compile(
@@ -212,7 +212,7 @@ _QUERY_EMAIL = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 _QUERY_PRIVATE_ID = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _QUERY_OPAQUE_TOKEN = re.compile(
     r"\b(?:eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
-    r"|sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}"
+    r"|sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}"
     r"|hf_(?:oauth_[A-Za-z0-9._~+/=-]{20,}|[A-Za-z0-9]{20,})|glpat-[A-Za-z0-9_-]{20,}"
     r"|AKIA[A-Z0-9]{16})\b"
@@ -388,7 +388,8 @@ def _has_credential_label(text: str) -> bool:
 
 _AUTHORITY_START = re.compile(r"//|%2f%2f")
 # Literal delimiters only: an encoded "%2F" inside a password does not end its authority.
-_AUTHORITY = re.compile(r"""(?:[^/?#\s"'`”’<>\\]|'(?![\s,;:}\])]*(?:[,;}\])\s]|$)))*""")
+# A shell escape ("\\$") stays in the authority; an escaped quote still ends it.
+_AUTHORITY = re.compile(r"""(?:[^/?#\s"'`”’<>\\]|\\[^\s"'/]|'(?![\s,;:}\])]*(?:[,;}\])\s]|$)))*""")
 
 
 def _authorities(token: str) -> list[str]:
