@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isStrataPleTable, STRATA_PLE_DESCRIPTION } from "@/features/hub/lib/gguf-filename";
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import {
   compactSearchHaystack,
@@ -1231,6 +1232,7 @@ export function ModelRow({
   selected,
   loaded = false,
   onClick,
+  companionTable = false,
   vramStatus,
   vramEst,
   vramBudget,
@@ -1258,6 +1260,7 @@ export function ModelRow({
   /** Override badge state when authoritative runtime state is available. */
   loaded?: boolean;
   onClick: () => void;
+  companionTable?: boolean;
   vramStatus?: PickerFitStatus | null;
   vramEst?: number;
   vramBudget?: CuratedBudget;
@@ -1420,6 +1423,8 @@ export function ModelRow({
     <button
       type="button"
       {...optionProps}
+      disabled={companionTable}
+      title={companionTable ? STRATA_PLE_DESCRIPTION : undefined}
       onKeyDown={(event) => {
         if (event.key === "ArrowDown" && onArrowDownIntoChildren?.()) {
           event.preventDefault();
@@ -2041,6 +2046,7 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
         <div className="min-w-0 flex-1">
           <ModelRow
             label={onDeviceRepoLabel(c.repo_id)}
+            companionTable={isStrataPleTable(variant.filename)}
             tooltipText={localPathTooltip(
               c.repo_id,
               c.cache_path,
@@ -2377,6 +2383,7 @@ const LocalModelDeviceRow = memo(function LocalModelDeviceRow({
           <ModelRow
             label={name}
             meta={isGguf ? "GGUF" : "Local"}
+            companionTable={isDirectGguf && isStrataPleTable(m.path)}
             tooltipText={localPathTooltip(name, m.path)}
             selected={isSelected}
             loaded={loaded}
@@ -3226,6 +3233,7 @@ function GgufVariantExpander({
           companionBytesByKey.get(v.dependency_key ?? "") ?? null;
         // A folder has no download to resume; a quant short a shard has no files to load.
         const unusableLocal = isLocalPath && v.partial === true;
+        const pleTable = isStrataPleTable(v.filename);
         const keyBase = `${repoId}:${v.filename}`;
         const variantOptionKey = makeModelOptionKey("gguf-variant", keyBase);
         const selectMeta = variantSelectMeta(
@@ -3244,7 +3252,8 @@ function GgufVariantExpander({
           <button
             type="button"
             {...variantList.getOptionProps(variantOptionKey, false)}
-            disabled={unusableLocal}
+            disabled={unusableLocal || pleTable}
+            title={pleTable ? STRATA_PLE_DESCRIPTION : undefined}
             onClick={() => onSelect(repoId, selectMeta)}
             className={cn(
               "flex min-w-0 flex-1 items-center justify-between gap-2 rounded-full py-1 pl-2 pr-1.5 text-left text-sm transition-colors hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
@@ -3259,7 +3268,9 @@ function GgufVariantExpander({
                   hideH3PrunedBuild,
                 })}
               </span>
-              {unusableLocal ? (
+              {pleTable ? (
+                <span className="ml-1.5 font-sans text-muted-foreground">Lookup table</span>
+              ) : unusableLocal ? (
                 <span className="ml-1.5 text-ui-9 font-sans font-medium text-amber-700 dark:text-amber-300">
                   incomplete
                 </span>
@@ -5586,6 +5597,10 @@ export function HubModelPicker({
 
   const onSelect = useCallback(
     (id: string, meta: ModelSelectorChangeMeta) => {
+      if (meta.source !== "external" && isStrataPleTable(meta.ggufFilename ?? meta.loadId ?? id)) {
+        toast.info(STRATA_PLE_DESCRIPTION);
+        return;
+      }
       if (!task) {
         const pickedTask = taskForMediaPick(
           meta.pipelineTag,
@@ -5906,13 +5921,13 @@ export function HubModelPicker({
     /** Verified downloads by pin key; the value is the copy the listing resolved them in. */
     downloaded: ReadonlyMap<string, string | null>;
     visionByRepo: ReadonlyMap<string, boolean>;
-    sizes: ReadonlyMap<string, number>;
+    variants: ReadonlyMap<string, GgufVariantDetail>;
     lookupTables: ReadonlyMap<string, number>;
   }>({
     validated: false,
     downloaded: new Map(),
     visionByRepo: new Map(),
-    sizes: new Map(),
+    variants: new Map(),
     lookupTables: new Map(),
   });
   const prunePinnedQuantValidation = useCallback(
@@ -5958,9 +5973,9 @@ export function HubModelPicker({
                 variant.cache_ref ?? variant.cache_path ?? null,
               ],
             ),
-            sizes: downloaded.map(
+            variants: downloaded.map(
               (variant) =>
-                [pinKey(repoId, variant.quant), variant.size_bytes] as const,
+                [pinKey(repoId, variant.quant), variant] as const,
             ),
             lookupTables: downloaded.map(
               (variant) =>
@@ -5976,7 +5991,7 @@ export function HubModelPicker({
             repoId,
             hasVision: undefined,
             downloaded: [],
-            sizes: [],
+            variants: [],
             lookupTables: [],
           };
         }
@@ -5993,7 +6008,7 @@ export function HubModelPicker({
                 : [[group.repoId, group.hasVision] as const],
             ),
           ),
-          sizes: new Map(groups.flatMap((group) => group.sizes)),
+          variants: new Map(groups.flatMap((group) => group.variants)),
           lookupTables: new Map(
             groups.flatMap((group) => group.lookupTables),
           ),
@@ -7442,9 +7457,10 @@ export function HubModelPicker({
       pinnedQuantValidation.visionByRepo.get(entry.repoId) === false
         ? false
         : undefined;
-    const sizeBytes = pinnedQuantValidation.sizes.get(
+    const pinnedVariant = pinnedQuantValidation.variants.get(
       pinKey(entry.repoId, entry.quant),
     );
+    const sizeBytes = pinnedVariant?.size_bytes;
     const hasVision =
       pinnedQuantValidation.visionByRepo.get(entry.repoId) ??
       sortedCachedGguf.find((c) => c.repo_id === entry.repoId)?.has_vision;
@@ -7452,6 +7468,7 @@ export function HubModelPicker({
       source: "hub",
       isLora: false,
       ggufVariant: entry.quant,
+      ...(isStrataPleTable(pinnedVariant?.filename) && { ggufFilename: pinnedVariant?.filename }),
       isDownloaded: true,
       isGguf: true,
       isVision: pinnedVisionHint,
@@ -7468,6 +7485,7 @@ export function HubModelPicker({
         <div className="min-w-0 flex-1">
           <ModelRow
             label={entry.repoId}
+            companionTable={isStrataPleTable(pinnedVariant?.filename)}
             tooltipText={`${entry.repoId} (${ggufQuantDetailLabel(
               entry.quant,
             )})`}
@@ -7496,19 +7514,7 @@ export function HubModelPicker({
             selected={isSelected}
             loaded={isLoaded}
             optionProps={hubModelList.getOptionProps(optionKey, isSelected)}
-            onClick={() =>
-              onSelect(entry.repoId, {
-                source: "hub",
-                isLora: false,
-                ggufVariant: entry.quant,
-                isDownloaded: true,
-                // A GGUF pick; without it pages request a pipeline. No filename: the pin stores a label.
-                isGguf: true,
-                isVision: pinnedVisionHint,
-                pipelineTag:
-                  diffusionTaskById.get(entry.repoId.toLowerCase()) ?? null,
-              })
-            }
+            onClick={() => onSelect(entry.repoId, configMeta)}
             vramStatus={null}
             className={downloadedRowButtonClassName}
           />

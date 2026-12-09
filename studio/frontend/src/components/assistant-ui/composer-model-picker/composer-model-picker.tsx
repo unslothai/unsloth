@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isStrataPleTable, STRATA_PLE_DESCRIPTION } from "@/features/hub/lib/gguf-filename";
 import { ModelMemoryBarFor } from "@/components/model-memory-bar";
 import { Button } from "@/components/ui/button";
 import {
@@ -3464,6 +3465,10 @@ export function ComposerModelPicker({
       handOff(row);
       return;
     }
+    if (isStrataPleTable(quant.filename)) {
+      toast.info(STRATA_PLE_DESCRIPTION);
+      return;
+    }
     if (row.id !== chosen?.id) {
       setPending(row);
     }
@@ -3546,7 +3551,7 @@ export function ComposerModelPicker({
         pickWhole();
         return;
       }
-      if (list.length === 1) {
+      if (list.length === 1 && !isStrataPleTable(list[0].filename)) {
         if (pickSeq.current === seq) {
           setOffer(null);
           pickOfferQuant(row, list[0], !mlx, hasVision);
@@ -3775,6 +3780,7 @@ export function ComposerModelPicker({
       downloadUnloadableMlx(row);
       return;
     }
+    if (row.kind === "local" && isStrataPleTable(row.id)) return;
     const seq = supersede();
     if (row.npu) {
       pickNpu(row, row.npu, seq);
@@ -4742,6 +4748,8 @@ export function ComposerModelPicker({
           : onDisk.length === 1
             ? onDisk[0]
             : undefined;
+    const pleTable = (row.kind === "gguf" || row.kind === "local") &&
+      isStrataPleTable(savedVariant?.filename ?? row.id);
     const headerUpdates = pickerRowUpdates(
       updateCandidates,
       row.favoriteQuant ? (savedVariant ?? null) : undefined,
@@ -4810,6 +4818,7 @@ export function ComposerModelPicker({
             tabIndex={-1}
             id={`${OPTION_ID}-${index}`}
             aria-selected={isChosen}
+            aria-disabled={row.kind === "local" && pleTable ? true : undefined}
             data-row-index={index}
             data-active={rowActive ? "true" : undefined}
             data-current={rowCurrent ? "true" : undefined}
@@ -4906,6 +4915,7 @@ export function ComposerModelPicker({
                 onPress={pressHeaderUpdate}
               />
             ) : null}
+            {pleTable && <span className="text-xs text-muted-foreground">Lookup table</span>}
             {soleQuant ? (
               <QuantPill quant={soleQuant} gguf={row.format === "gguf"} />
             ) : null}
@@ -4959,6 +4969,7 @@ export function ComposerModelPicker({
             ) : null}
             <span
               role="toolbar"
+              aria-disabled={pleTable ? false : undefined}
               aria-label={`${row.label} actions`}
               className="-ml-[calc(3px*var(--ui-space-scale,1))] flex shrink-0 items-center"
               // Menus portal out but bubble through React: keep their clicks off the row.
@@ -5394,6 +5405,7 @@ export function ComposerModelPicker({
     },
   ) => {
     const fit = classifyVariantFitOnCard(quantBudget.fitOf, variant, 0);
+    const pleTable = isStrataPleTable(variant.filename);
     return (
       <div
         key={variant.filename || variant.quant}
@@ -5407,6 +5419,8 @@ export function ComposerModelPicker({
           type="button"
           data-model-picker-option=""
           data-quant-option=""
+          disabled={pleTable}
+          title={pleTable ? STRATA_PLE_DESCRIPTION : undefined}
           onClick={onPick}
           onKeyDown={(event) => {
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -5427,13 +5441,17 @@ export function ComposerModelPicker({
             >
               {ggufVariantPickerLabel(variant)}
             </span>
-            <QuantStatus
-              variant={variant}
-              loaded={loaded}
-              recommended={recommended}
-              onDevice={onDevice}
-              onUpdate={onUpdate}
-            />
+            {pleTable ? (
+              <span className="text-xs text-muted-foreground">Lookup table</span>
+            ) : (
+              <QuantStatus
+                variant={variant}
+                loaded={loaded}
+                recommended={recommended}
+                onDevice={onDevice}
+                onUpdate={onUpdate}
+              />
+            )}
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
             <FitBadge status={fit} />

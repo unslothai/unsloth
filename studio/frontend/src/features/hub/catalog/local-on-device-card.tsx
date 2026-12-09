@@ -49,6 +49,8 @@ import { useHubPageUrl } from "../lib/hub-page-url";
 import type { HubModelRunSelection } from "../lib/model-run-selection";
 
 import {
+  isStrataPleTable,
+  STRATA_PLE_DESCRIPTION,
   ggufFilenamesMatch,
   ggufSelectionOverrideMatchesIntent,
 } from "../lib/gguf-filename";
@@ -496,6 +498,7 @@ export function LocalOnDeviceCard({
   const selectedVariantReady =
     !needsVariantSelection ||
     (selectedVariant?.downloaded === true && selectedVariant.partial !== true);
+  const pleTable = isStrataPleTable(selectedVariant?.filename ?? localGgufPath);
   const showRunAction =
     Boolean(onRun) && selectedVariantReady && !updateJobActive && !isLoading;
 
@@ -784,6 +787,7 @@ export function LocalOnDeviceCard({
           </div>
           {showRunAction && onRun && (
             <ModelRunActionButton
+              disabledReason={pleTable ? STRATA_PLE_DESCRIPTION : undefined}
               label={`Configure and run ${displayName.trim() || "this model"}`}
               loading={runPending}
               onClick={() =>
@@ -804,6 +808,7 @@ export function LocalOnDeviceCard({
             />
           )}
         </div>
+        {pleTable && <p className="px-3 py-1 text-xs text-muted-foreground">{STRATA_PLE_DESCRIPTION}</p>}
         {/* Render the full-width memory bar below the horizontal card row so it
             does not compete with row controls for width. */}
         {/* A direct .gguf path skips variant selection, so selectedQuant is null.

@@ -94,17 +94,21 @@ export function ModelRunActionButton({
   label,
   onClick,
   loading = false,
+  disabledReason,
 }: {
   label: string;
   onClick: () => void;
   loading?: boolean;
+  disabledReason?: string;
 }) {
   return (
     <button
       type="button"
       aria-label={loading ? `${label}. Opening configuration.` : label}
+      aria-description={disabledReason}
+      title={disabledReason}
       aria-busy={loading}
-      disabled={loading}
+      disabled={loading || Boolean(disabledReason)}
       onClick={onClick}
       className="hub-run-action-btn"
     >

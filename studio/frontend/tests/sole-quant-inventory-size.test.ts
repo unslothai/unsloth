@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "@typescript/typescript6";
 
+import { isStrataPleTable } from "../src/features/hub/lib/gguf-filename.ts";
 import { formatBytes } from "../src/features/hub/lib/format.ts";
 
 const source = ts.createSourceFile(
@@ -84,6 +85,7 @@ const names = [
   "ejectMenuItemsFor",
   "ModelLoadSettingsAction",
   "formatBytes",
+  "isStrataPleTable",
 ];
 const modelRow = Symbol("ModelRow");
 const values = [
@@ -111,13 +113,14 @@ const values = [
   () => [],
   "settings",
   formatBytes,
+  isStrataPleTable,
 ];
 const renderRow = new Function(
   ...names,
   `${compiled}\nreturn SoleQuantGgufDeviceRow;`,
 )(...values) as (props: unknown) => Node;
 
-function modelProperties(cachedBytes: number): Record<string, unknown> {
+function modelProperties(cachedBytes: number, filename = "model.gguf"): Record<string, unknown> {
   const tree = renderRow({
     repo: {
       repo_id: "example/model-GGUF",
@@ -128,7 +131,7 @@ function modelProperties(cachedBytes: number): Record<string, unknown> {
     sole: {
       variant: {
         quant: "Q4_K_M",
-        filename: "model.gguf",
+        filename,
         size_bytes: 1_000_000_000,
         downloaded: true,
       },
@@ -165,4 +168,9 @@ test("single quant row displays the same cached inventory size as the Hub, retai
 
 test("missing inventory size falls back to the known GGUF size", () => {
   assert.equal(modelProperties(0).meta, "GGUF · 1.0GB");
+});
+
+test("a cached lookup table stays visible as the sole quant with standalone selection disabled", () => {
+  assert.equal(modelProperties(1000, "Qwen4-35B-A3B-PLE-Q4.gguf").companionTable, true);
+  assert.equal(modelProperties(1000, "Qwen4-35B-A3B-Q4_K_M.gguf").companionTable, false);
 });

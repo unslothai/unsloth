@@ -428,7 +428,7 @@ test("a quant still resolving never overrides a newer pick", () => {
   );
   assert.match(
     picker,
-    /if \(list\.length === 1\) \{\s+if \(pickSeq\.current === seq\)/,
+    /if \(list\.length === 1 && !isStrataPleTable\(list\[0\]\.filename\)\) \{\s+if \(pickSeq\.current === seq\)/,
   );
   assert.match(picker, /const seq = supersede\(\);/);
 });
