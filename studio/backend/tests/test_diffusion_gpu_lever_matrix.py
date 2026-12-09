@@ -1071,6 +1071,8 @@ def probe_nvfp4(p: GpuProfile) -> dict:
         out["any.mxfp8.tensor_cores"] = lever(False, why = "below_sm100")
     elif why and "not CUDA" in why:
         out["any.mxfp8.tensor_cores"] = lever(False, why = _na_code(p))
+    elif why and "ROCm build" in why:
+        out["any.mxfp8.tensor_cores"] = lever(False, why = "rocm_no_mx_gemm")
     elif why:  # any other refusal is recorded, never read as passing the gate
         out["any.mxfp8.tensor_cores"] = lever(False, why = "other")
     elif p.rocm:
