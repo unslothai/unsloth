@@ -6969,7 +6969,7 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
     # gpt-oss has no moe_intermediate_size: intermediate_size is its expert width.
     ffn = text_config.intermediate_size if stacked else text_config.moe_intermediate_size
     if ffn is None:
-        # Dense Gemma 4 (E2B, E4B, 31B): no experts, leave the adapter to the converter.
+        # Dense Gemma 4 has no experts: leave its adapter to the converter.
         return None
     ffn = int(ffn)
     stacks = {
