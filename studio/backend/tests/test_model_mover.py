@@ -122,13 +122,9 @@ def test_move_hf_cache_repo_materializes_blobs_and_relative_symlinks(move_env):
     repo_dir, _blob = _write_hf_repo(hf_cache, "models--org--demo")
     snap_dir = repo_dir / "snapshots" / "rev1"
     (repo_dir / "extra.txt").write_text("meta")
-    move_env["rows"].append(
-        _row(snap_dir, "hf_cache", model_id = "org/demo", load_id = str(repo_dir))
-    )
+    move_env["rows"].append(_row(snap_dir, "hf_cache", model_id = "org/demo", load_id = str(repo_dir)))
 
-    result = asyncio.run(
-        model_mover.move_local_model_response(str(snap_dir), str(folder_b))
-    )
+    result = asyncio.run(model_mover.move_local_model_response(str(snap_dir), str(folder_b)))
 
     dst_repo = folder_b / "models--org--demo"
     assert result.status == "moved"
@@ -155,9 +151,7 @@ def test_move_hf_repo_materializes_external_blobs_and_preserves_shared_ones(move
     unshared_blob.write_bytes(b"only-demo")
     shared_blob.write_bytes(b"used-by-both")
 
-    repo_demo, _ = _write_hf_repo(
-        hf_cache, "models--org--demo", external_blob_path = unshared_blob
-    )
+    repo_demo, _ = _write_hf_repo(hf_cache, "models--org--demo", external_blob_path = unshared_blob)
     (repo_demo / "snapshots" / "rev1" / "shared.bin").symlink_to(shared_blob)
 
     # Another HF repo references shared_blob so it must stay in shared_store.
@@ -166,9 +160,7 @@ def test_move_hf_repo_materializes_external_blobs_and_preserves_shared_ones(move
     move_env["rows"].append(
         _row(repo_demo, "hf_cache", model_id = "org/demo", load_id = str(repo_demo))
     )
-    result = asyncio.run(
-        model_mover.move_local_model_response(str(repo_demo), str(folder_b))
-    )
+    result = asyncio.run(model_mover.move_local_model_response(str(repo_demo), str(folder_b)))
 
     dst_repo = Path(result.destination_path)
     assert (dst_repo / "snapshots" / "rev1" / "model.safetensors").read_bytes() == b"only-demo"
@@ -187,15 +179,15 @@ def test_move_with_leave_symlink_creates_valid_compatibility_link(move_env):
     )
 
     result = asyncio.run(
-        model_mover.move_local_model_response(
-            str(repo_dir), str(folder_b), leave_symlink = True
-        )
+        model_mover.move_local_model_response(str(repo_dir), str(folder_b), leave_symlink = True)
     )
 
     assert result.symlink_created is True
     assert repo_dir.is_symlink()
     assert repo_dir.resolve() == (folder_b / "models--org--linked").resolve()
-    assert (repo_dir / "snapshots" / "rev1" / "model.safetensors").read_bytes() == b"weights-payload"
+    assert (
+        repo_dir / "snapshots" / "rev1" / "model.safetensors"
+    ).read_bytes() == b"weights-payload"
 
 
 def test_move_standalone_file_split_gguf_and_dir_between_custom_folders(move_env):
@@ -218,7 +210,9 @@ def test_move_standalone_file_split_gguf_and_dir_between_custom_folders(move_env
     assert (folder_b / shards[0].name).read_bytes() == b"shard-0"
     assert (folder_b / shards[1].name).read_bytes() == b"shard-1"
 
-    res_dir = asyncio.run(model_mover.move_local_model_response(str(nested_dir), str(folder_a.parent / "custom_b")))
+    res_dir = asyncio.run(
+        model_mover.move_local_model_response(str(nested_dir), str(folder_a.parent / "custom_b"))
+    )
     assert res_dir.destination_path == str(folder_b / "local-model")
     assert (folder_b / "local-model" / "config.json").read_text() == "{}"
     assert not (folder_a / "publisher").exists()
@@ -306,9 +300,7 @@ def test_move_cleans_up_staging_on_copy_failure_and_keeps_source(move_env, monke
     hf_cache = move_env["hf_cache"]
     folder_b = move_env["folder_b"]
     repo_dir, _ = _write_hf_repo(hf_cache, "models--org--fail")
-    move_env["rows"].append(
-        _row(repo_dir, "hf_cache", model_id = "org/fail", load_id = str(repo_dir))
-    )
+    move_env["rows"].append(_row(repo_dir, "hf_cache", model_id = "org/fail", load_id = str(repo_dir)))
 
     def boom(*_args, **_kwargs):
         raise OSError(errno.ENOSPC, "disk full")

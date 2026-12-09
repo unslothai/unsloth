@@ -49,8 +49,7 @@ def _hf_repo_dir_for_path(path: Path) -> Optional[Path]:
 
 
 async def _listed_row_for_move(
-    path: str,
-    row_id: Optional[str] = None,
+    path: str, row_id: Optional[str] = None
 ) -> tuple[LocalModelInfo, Path]:
     if not path or not path.strip():
         raise HTTPException(status_code = 400, detail = "path is required")
@@ -71,7 +70,9 @@ async def _listed_row_for_move(
             row_repo = _hf_repo_dir_for_path(Path(row.path))
             if row_repo is not None:
                 row_repo_id = _identity(row_repo)
-                if row_repo_id == wanted or (wanted_repo is not None and row_repo_id == wanted_repo):
+                if row_repo_id == wanted or (
+                    wanted_repo is not None and row_repo_id == wanted_repo
+                ):
                     return True
         return False
 
@@ -460,9 +461,7 @@ async def move_local_model_response(
         custom_folders = await asyncio.to_thread(local_inventory.list_scan_folders)
     except Exception as e:  # noqa: BLE001 -- fail closed on unreadable scan folders
         logger.warning("Could not read scan folders for model move: %s", scrub_paths(e))
-        raise HTTPException(
-            status_code = 503, detail = "Could not read the scanned folders; try again"
-        )
+        raise HTTPException(status_code = 503, detail = "Could not read the scanned folders; try again")
 
     dst_parent = await asyncio.to_thread(_validate_destination_dir, destination_dir, custom_folders)
     protected = await asyncio.to_thread(local_model_actions._protected_roots, custom_folders)
