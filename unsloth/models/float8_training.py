@@ -1033,8 +1033,11 @@ def _int8_masters_to_device(bases):
 
 def _int8_masters_back_to_host(moved):
     # Reattaches each master's original host tensor: no allocation, so the roll back itself cannot fail.
+    # A layer already detached is a plain 16-bit layer and keeps its master on the GPU.
     with torch.no_grad():
         for module, state, host in reversed(moved):
+            if module.__dict__.get("_unsloth_fp8_lora") is not state:
+                continue
             module.weight.data = host
             state.offloaded = True
             state._key = state._weight_key(module.weight)
@@ -1084,8 +1087,7 @@ def settle_int8_lora_auto(model, inputs):
     try:
         restore_fp8_lora_for_inference(model)
     except BaseException:
-        if owner.__dict__.get("_unsloth_fp8_lora_bases"):
-            _int8_masters_back_to_host(moved)
+        _int8_masters_back_to_host(moved)
         raise
     for module in model.modules():
         module.__dict__.pop("_unsloth_fused_lora_forward", None)

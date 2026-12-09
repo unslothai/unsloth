@@ -395,6 +395,24 @@ def test_oom_while_detaching_is_raised_after_the_roll_back(monkeypatch):
     assert all("_unsloth_fp8_lora" in lora.base_layer.__dict__ for lora in model)
 
 
+def test_interrupt_mid_detach_keeps_every_layer_working(monkeypatch):
+    # The first layer is already detached (plain 16-bit on the GPU) when the interrupt lands: it keeps its
+    # master; the still-int8 layer gets its host master back.
+    model, states = _host_model()
+    hosts = [lora.base_layer.weight.data_ptr() for lora in model]
+    _gpu(monkeypatch, 40 * GIB)
+
+    def _interrupted(model):
+        model[0].base_layer.__dict__.pop("_unsloth_fp8_lora")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(f8t, "restore_fp8_lora_for_inference", _interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        f8t.settle_int8_lora_auto(model, _ids(1, 128))
+    assert model[0].base_layer.weight.data_ptr() != hosts[0]
+    assert model[1].base_layer.weight.data_ptr() == hosts[1] and states[1].offloaded
+
+
 def _patched_trainer(monkeypatch, settle):
     from unsloth.models import _utils
 
