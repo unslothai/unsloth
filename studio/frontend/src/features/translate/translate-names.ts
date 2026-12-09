@@ -67,39 +67,6 @@ export function nameInsideName(shorter: string, longer: string): boolean {
   );
 }
 
-/** The words of `longer` around `name` when `name` opens or closes it; null otherwise. */
-export function restOfName(name: string, longer: string): string | null {
-  if (longer.startsWith(`${name} `)) return longer.slice(name.length + 1);
-  if (longer.endsWith(` ${name}`)) return longer.slice(0, -name.length - 1);
-  return null;
-}
-
-/**
- * What is left of a longer name's spelling once the rest of the name's own
- * spelling is taken out. Word positions alone prove nothing: "Lake Victoria" is
- * "विक्टोरिया झील" in Hindi. Null unless the rest appears once, at either end,
- * and leaves as many words as the name has: "Puente de Londres" less "Puente"
- * is "de Londres", which carries grammar, not just London.
- */
-export function spellingInsideName(
-  longerTarget: string,
-  restTarget: string,
-  nameWords: number,
-): string | null {
-  const words = longerTarget.trim().split(/\s+/u);
-  const rest = restTarget.trim().split(/\s+/u).join(" ");
-  const restLength = rest.split(" ").length;
-  if (restLength >= words.length) return null;
-  const starts = words.flatMap((_, at) =>
-    words.slice(at, at + restLength).join(" ") === rest ? [at] : [],
-  );
-  if (starts.length !== 1) return null;
-  const at = starts[0];
-  if (at !== 0 && at + restLength !== words.length) return null;
-  if (words.length - restLength !== nameWords) return null;
-  return [...words.slice(0, at), ...words.slice(at + restLength)].join(" ");
-}
-
 // Scripts written without spaces between words, where a name's spelling has no word boundary to check.
 const UNSPACED =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
