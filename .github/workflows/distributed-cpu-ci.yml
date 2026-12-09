@@ -238,11 +238,7 @@ jobs:
           # file's test time (379 of 1015 s measured with 2 workers), moved to test_parallel_cp_pipeline_gloo.py
           # and run beside it, also on 2 workers. A test_parallel_c[!p]* or test_parallel_cp_[!cp]* gloo file
           # matches neither shard and is reported dropped.
-          # 2026-12-08: the parts below were down to 2 to 5 minutes of tests each (medians over about 38
-          # runs) while every job pays about 1.3 minutes of checkout and install and holds a runner from
-          # the queue shared with every other PR, where runs waited a median 2.5 hours to start. They are
-          # merged back to parts of about 6 to 9 minutes of tests: gloo-cp 3 to 2, gloo-tp 2 to 1,
-          # gloo-pp 4 to 2, gloo-pp-env 3 to 2.
+          # Keep parts at ~6-9 min of tests: each job also pays ~1.3 min of checkout and install and waits for a shared runner.
           - shard: gloo-cp-1
             split: 1/2
             workers: 2
@@ -297,7 +293,7 @@ jobs:
 
       # No pip cache, node or ruff-unsloth here, unlike Backend CI's repo-cpu-tests: uv installs every
       # package below without reading pip's cache, which then only served `pip install uv` and took 5 to
-      # 16 s to restore, and no multi-rank test runs node or ruff. Every job paid for each step. The
+      # 16 s to restore, and no multi-rank test runs node or ruff. The
       # install itself stays identical to Backend CI's (tests/test_ci_repo_cpu_shards.py).
       - name: Install uv (the installer of the next step)
         run: pip install uv
@@ -381,7 +377,6 @@ jobs:
       fail-fast: false
       # Two workers (-n 2): four, each spawning 2 to 8 gloo ranks, come close to the runner's 16 GB.
       matrix:
-        # Five parts ran 3.5 to 4.5 minutes of tests each (2026-12-08); three keep each near 7.
         part: ['1/3', '2/3', '3/3']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
