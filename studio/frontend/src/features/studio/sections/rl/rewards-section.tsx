@@ -362,7 +362,8 @@ export function RewardsSection(): ReactElement {
 
   // Each reward compares against its own compare_to column, as in training; an edit replaces them all.
   const referenceFor = (column: string) =>
-    column === "answer" || referenceEdit !== null
+    // With no row the reference stands in for every column, as the backend scores it.
+    column === "answer" || referenceEdit !== null || !previewRow
       ? reference
       : previewCell(previewRow?.[column]);
   // The raw row and the run's role mapping: the backend builds each reward's inputs with
