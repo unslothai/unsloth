@@ -199,8 +199,7 @@ class ExportOrchestrator:
                 "error": None if success else (message or None),
             }
 
-        # None means the operation never produced a result; its exception propagates to the route.
-        # An empty string is a returned worker failure without further detail and is still recorded.
+        # message None: the exception propagates to the route. "" is a detail-less worker failure, still logged.
         if status == "error" and (diagnostic is not None or message is not None):
             operation = f"export.{kind.removeprefix('export_')}" if kind else "export"
             log_job_error(operation, diagnostic or message, op_id)

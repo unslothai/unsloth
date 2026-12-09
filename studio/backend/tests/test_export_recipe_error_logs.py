@@ -42,7 +42,6 @@ def test_export_preflight_and_success(exporter, monkeypatch, outcome):
     assert ok == (outcome == "success")
     if outcome in ("missing worker", "changed checkpoint"):
         assert failures == [("export.gguf", message, "op")]
-        # A refused export has never replaced the last completed operation in the UI.
         assert exporter._last_op is None
     else:
         assert failures == []
