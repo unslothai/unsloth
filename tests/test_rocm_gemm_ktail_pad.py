@@ -247,6 +247,19 @@ def test_gate_reads_gcn_arch(monkeypatch, arch, picked):
     assert (0 in fast_lora._ktail_device_indices()) is picked
 
 
+def test_gate_skips_unreadable_device(monkeypatch):
+    def props(i):
+        if i == 0:
+            raise RuntimeError("unreadable")
+        return types.SimpleNamespace(gcnArchName = "gfx1201")
+
+    monkeypatch.setattr(fast_lora, "_KTAIL_OFF", False)
+    monkeypatch.setattr(torch.version, "hip", "7.13.0")
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", props)
+    assert fast_lora._ktail_device_indices() == frozenset({1})
+
+
 def test_gate_off_on_cuda_and_cpu(monkeypatch):
     monkeypatch.setattr(fast_lora, "_KTAIL_FORCE", False)
     monkeypatch.setattr(fast_lora, "_KTAIL_OFF", False)

@@ -439,15 +439,19 @@ def _ktail_device_indices():
     if _KTAIL_OFF or torch.version.hip is None:
         return frozenset()
     try:
-        return frozenset(
-            index
-            for index in range(torch.cuda.device_count())
-            if str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", "")).startswith(
-                "gfx12"
-            )
-        )
+        count = torch.cuda.device_count()
     except Exception:
         return frozenset()
+    indices = set()
+    # Per device: one unreadable card must not drop the gfx12 card beside it.
+    for index in range(count):
+        try:
+            arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", ""))
+        except Exception:
+            continue
+        if arch.startswith("gfx12"):
+            indices.add(index)
+    return frozenset(indices)
 
 
 _KTAIL_DEVICES = _ktail_device_indices()
