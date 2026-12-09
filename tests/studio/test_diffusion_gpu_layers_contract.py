@@ -24,26 +24,28 @@ TREE = ast.parse(SRC)
 def llama_cpp():
     """Import the backend module directly; skip if the studio deps aren't installed."""
     backend = str(REPO_ROOT / "studio" / "backend")
-    if backend not in sys.path:
-        sys.path.insert(0, backend)
-    # A private copy of the package, so the Metal stub below never touches the real one.
+    # A private copy lets us stub Metal without mutating the real backend.
+    name = "_llama_cpp_under_test"
     spec = importlib.util.spec_from_file_location(
-        "_llama_cpp_under_test",
-        SOURCE_PATH / "__init__.py",
-        submodule_search_locations = [str(SOURCE_PATH)],
+        name, SOURCE_PATH / "__init__.py", submodule_search_locations = [str(SOURCE_PATH)]
     )
     module = importlib.util.module_from_spec(spec)
     try:
-        spec.loader.exec_module(module)
-    except Exception as exc:
-        pytest.skip(f"llama_cpp not importable here: {exc}")
+        with pytest.MonkeyPatch.context() as patch:
+            patch.syspath_prepend(backend)
+            sys.modules[name] = module
+            try:
+                spec.loader.exec_module(module)
+            except ModuleNotFoundError as exc:
+                if exc.name == name or (exc.name or "").startswith(name + "."):
+                    raise
+                pytest.skip(f"llama_cpp dependency unavailable: {exc}")
+        module._metal_device_is_paravirtual = lambda: False
+        yield module
     finally:
-        # studio/backend on sys.path shadows generic top-level names (utils, state, models, ...).
-        if sys.path and sys.path[0] == backend:
-            sys.path.pop(0)
-    # The dedupe comparators consult the Metal device; a Mac would normalize to the CPU pin.
-    module._metal_device_is_paravirtual = lambda: False
-    return module
+        for key in tuple(sys.modules):
+            if key == name or key.startswith(name + "."):
+                del sys.modules[key]
 
 
 def _function(name: str) -> ast.FunctionDef:

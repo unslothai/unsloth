@@ -18,18 +18,27 @@ from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_m
 from utils.process_lifetime import is_signalable_pid as _is_signalable_pid
 from utils.paths.storage_roots import studio_root
 
-from .binary_runtime import _is_external_link
-from .core_types import _serving_backends_snapshot
+import httpx
+from typing import Mapping
+from .binary_runtime import (
+    _is_external_link,
+)
+from .core_types import (
+    _serving_backends_snapshot,
+)
 from .launch_support import (
     _PROC_ROOT,
     _QUIT_SIGNAL_EXIT_GRACE_S,
     _SIGKILL_REAP_TIMEOUT_S,
     _expanded_user_path,
+    _local_ssl_context,
 )
-from .log import logger
-from .moe_cache import _LLAMA_CACHE_RAM_DEFAULT_MIB
-
-# LlamaCppBackend is bound by the package after the class has been composed.
+from .log import (
+    logger,
+)
+from .moe_cache import (
+    _LLAMA_CACHE_RAM_DEFAULT_MIB,
+)
 
 
 class _ShutdownMixin:
@@ -83,6 +92,8 @@ class _ShutdownMixin:
             self._vision_disabled_by_user = False
             self._engram_precision = None
             self._launch_ple = None
+            self._gguf_lora_path = None
+            self._gguf_lora_identity = None
             self._is_audio = False
             self._audio_type = None
             self._audio_probed = False
@@ -138,12 +149,16 @@ class _ShutdownMixin:
             self._reasoning_default = True
             self._supports_preserve_thinking = False
             self._preserve_thinking_default = False
+            self._reasoning_effort_default = None
             self._supports_tools = False
             self._cache_type_kv = None
+            self._effective_cache_type_kv = None
+            self._cache_type_kv_auto_stepped = False
             # Not a bare pid_is_running read: kills are async, so asking right after one answers its own latency.
             self._gpu_ids = None
             self._requested_gpu_ids = None
             self._tensor_parallel = False
+            self._auto_tensor_parallel = False
             self._gpu_memory_mode = "auto"
             self._gpu_layers = -1
             self._n_cpu_moe = 0
@@ -178,10 +193,13 @@ class _ShutdownMixin:
             self._key_length_mla = None
             self._kv_key_length_swa = None
             self._kv_value_length_swa = None
+            self._indexer_key_length = None
+            self._compress_ratios = None
             self._ssm_inner_size = None
             self._ssm_state_size = None
             self._ssm_group_count = None
             self._ssm_conv_kernel = None
+            self._ssm_time_step_rank = None
             self._kda_head_dim = None
             self._shared_kv_layers = None
             self._nextn_predict_layers = None
@@ -329,6 +347,78 @@ class _ShutdownMixin:
                 "recorded so the next launch can reap them"
             )
         return survivors
+
+    def _start_idle_clock_watch(
+        self,
+        binary,
+        detected_gpus,
+        *,
+        cpu_only: bool = False,
+        child_env: Optional[Mapping[str, str]] = None,
+    ) -> None:
+        previous = getattr(self, "_idle_clock_monitor", None)
+        if previous is not None:
+            previous.stop()
+        self._idle_clock_monitor = None
+        self._idle_clock_warning = None
+        if not sys.platform.startswith("win"):
+            return
+        try:
+            from core.inference import gpu_idle_clocks
+
+            # Only the cards the child sees: Auto pins its pick, a CPU child gets none.
+            child_ids = getattr(self, "_child_gpu_physical_ids", None)
+            if child_ids is not None:
+                gpu_ids = list(dict.fromkeys(int(i) for i in child_ids))
+            else:
+                gpu_ids = gpu_idle_clocks.child_gpu_ids(
+                    (child_env or {}).get("CUDA_VISIBLE_DEVICES"),
+                    self._gpu_ids or [int(i) for i, _free in detected_gpus or ()],
+                )
+            argv = getattr(self, "_launched_argv", None)
+            if argv:
+                if not gpu_idle_clocks.argv_splits_layers_on_gpus(argv):
+                    return
+                # A --device / --tensor-split leaving visible cards unused: those idle correctly.
+                gpu_ids = gpu_idle_clocks.participating_gpu_ids(argv, gpu_ids)
+            if not gpu_idle_clocks.should_watch(
+                platform = sys.platform,
+                backends = self._installed_ggml_backends(binary),
+                gpu_ids = gpu_ids,
+                cpu_only = cpu_only,
+            ):
+                return
+            proc = self._process
+            base_url = self.base_url
+            headers = self._auth_headers
+
+            def _read_slots():
+                resp = httpx.get(
+                    f"{base_url}/slots",
+                    headers = headers,
+                    timeout = 2.0,
+                    trust_env = False,
+                    verify = _local_ssl_context(),
+                )
+                return resp.json() if resp.status_code == 200 else None
+
+            def _alive() -> bool:
+                return self._process is proc and bool(self._healthy)
+
+            def _warn(message: str) -> None:
+                if not _alive():
+                    return
+                logger.warning(message)
+                self._idle_clock_warning = message
+
+            self._idle_clock_monitor = gpu_idle_clocks.IdleClockMonitor(
+                gpu_ids = gpu_ids,
+                read_slots = _read_slots,
+                on_warning = _warn,
+                alive = _alive,
+            ).start()
+        except Exception as exc:
+            logger.debug("GPU idle clock check not started: %s", exc)
 
     def _publish_healthy(self) -> bool:
         """Publishes _healthy under the spawn lock, so a stale load cannot publish after teardown."""

@@ -47,7 +47,7 @@ from utils.log_retention import prune_log_dir
 from dataclasses import replace
 from utils.paths.storage_roots import studio_root
 from utils.child_stdio import utf8_child_env
-
+from core.inference.llama_server_args import _last_flag_value, parse_ctx_checkpoints_override
 from .binary_runtime import (
     _CPU_RUNTIME_OWNER_FILE,
     _GGML_GPU_BACKEND_RE,
@@ -69,17 +69,24 @@ from .draft_args import (
 from .launch_flags import (
     _LLAMA_ARG_TRUE_FALSE_AUTO_VALUES,
     _LLAMA_ARG_TRUE_OR_AUTO_VALUES,
+    _env_ctx_checkpoints_override,
     _env_fixes_gpu_layers,
     _strip_flag_pairs,
     _studio_cpu_thread_cap,
 )
-from .launch_support import _metal_capable_host
-from .log import logger
+from .launch_support import (
+    _metal_capable_host,
+)
+from .log import (
+    logger,
+)
 from .memory_policy import (
+    _OVERRIDE_TENSOR_FLAGS,
     _THREAD_OVERRIDE_FLAGS,
     _TP_UNMEASURED_CTX,
     _active_vram_fraction,
     _extra_args_set_any_flag,
+    _guard_moe_cache_direct_io,
     _vram_usable_mib,
 )
 from .moe_cache import (
@@ -88,14 +95,11 @@ from .moe_cache import (
 )
 from .placement_args import (
     _MMPROJ_OFFLOAD_ENV_VAR,
-    _OVERRIDE_TENSOR_FLAGS,
     _paravirtual_draft_ngl_flag,
     _paravirtual_mmproj_pinnable,
     _paravirtual_strip_gpu_overrides,
     _resolved_mmproj_offload,
 )
-
-# LlamaCppBackend is bound by the package after the class has been composed.
 
 
 class _LaunchRetryMixin:
@@ -604,6 +608,137 @@ class _LaunchRetryMixin:
             return True
         return -returncode in (4, 6, 7, 8, 11)  # SIGILL SIGABRT SIGBUS SIGFPE SIGSEGV
 
+    _STATUS_HEAP_CORRUPTION = 0xC0000374
+
+    @classmethod
+    def _is_heap_corruption(cls, returncode: Optional[int]) -> bool:
+        """Windows STATUS_HEAP_CORRUPTION (3221226356): the heap manager aborted the child on bad host memory."""
+        return returncode is not None and (returncode & 0xFFFFFFFF) == cls._STATUS_HEAP_CORRUPTION
+
+    # Silent hipGraphLaunch crashes on Windows ROCm (#20432); 0xC0000409 is ggml's abort, so it needs a graph call in the log.
+    _HIP_GRAPH_SILENT_CRASH_CODES = frozenset({0xC0000374, 0xC0000005})
+    _HIP_GRAPH_ABORT_CODE = 0xC0000409
+    # ggml_cuda_error prints "ROCm error: <msg>", the function, then the failing call; its abort line has no colon.
+    _GGML_GPU_ERROR_RE = re.compile(r"\b(?:ROCm|CUDA) error: |out of memory", re.IGNORECASE)
+    # The failing call or its function name, never the source path after " at ".
+    _GGML_GRAPH_CALL_RE = re.compile(
+        r"\b(?:cuda|hip)Graph\w*\s*\(|in function \w*graph\w*", re.IGNORECASE
+    )
+
+    @classmethod
+    def _hip_graph_crash_dir(
+        cls,
+        proc,
+        env: Optional[Mapping[str, str]],
+        output: Optional[str] = None,
+    ) -> Optional[str]:
+        """Lib dir of a Windows HIP child whose crash may be in HIP graphs, else None.
+
+        A silent heap corruption / access violation counts; a logged ggml GPU error (e.g. an
+        over-committed card's "unspecified launch failure" in hipStreamSynchronize) counts only
+        when it names a graph call. A misread costs one reload with graphs off for the session.
+        """
+        code = getattr(proc, "returncode", None)
+        if sys.platform != "win32" or code is None or env is None:
+            return None
+        code &= 0xFFFFFFFF
+        if code not in cls._HIP_GRAPH_SILENT_CRASH_CODES and code != cls._HIP_GRAPH_ABORT_CODE:
+            return None
+        if "GGML_CUDA_DISABLE_GRAPHS" in env:  # ggml reads presence
+            return None
+        lines = (output or "").splitlines()
+        err = next(
+            (i for i in range(len(lines) - 1, -1, -1) if cls._GGML_GPU_ERROR_RE.search(lines[i])),
+            None,
+        )
+        if err is None:
+            if code == cls._HIP_GRAPH_ABORT_CODE:
+                return None
+        elif not cls._GGML_GRAPH_CALL_RE.search("\n".join(lines[err + 1 : err + 3])):
+            return None
+        args = getattr(proc, "args", None)
+        binary = args[0] if isinstance(args, (list, tuple)) and args else None
+        if not binary:
+            return None
+        try:
+            lib_dir = _llama_lib_dir(str(binary))
+            if not any(lib_dir.glob("ggml-hip.dll")):
+                return None
+        except OSError:
+            return None
+        return os.path.normcase(str(lib_dir))
+
+    def _hip_graph_crash_dir_of(self, proc) -> Optional[str]:
+        launched = getattr(self, "_process_env", None)
+        env = launched[1] if launched and launched[0] is proc else None
+        if env is None or sys.platform != "win32":
+            return None
+        drain = getattr(self, "_stdout_thread", None)
+        if drain is not None and drain is not threading.current_thread():
+            drain.join(timeout = 2)  # the crash's last lines can still be in the pipe
+        return self._hip_graph_crash_dir(proc, env, "\n".join(self._stdout_lines[-200:]))
+
+    _STATUS_ACCESS_VIOLATION = 0xC0000005
+    _CKPT_CRASH_WARNING = (
+        "llama-server hit an access violation (0xC0000005) on Windows Vulkan with an AMD GPU "
+        "before finishing its first request, with context checkpoints on; %s with "
+        "--ctx-checkpoints 0 for this model for the rest of the session. Follow-ups that do "
+        "not extend the cached prompt will re-read the whole conversation."
+    )
+
+    @staticmethod
+    def _ctx_checkpoints_off_key(argv) -> Optional[tuple[str, str]]:
+        args = [str(a) for a in argv or ()]
+        model = _last_flag_value(args, frozenset({"-m", "--model", "-hf", "--hf-repo"}))
+        if not args or not model:
+            return None
+        return (os.path.normcase(args[0]), os.path.normcase(str(model)))
+
+    @staticmethod
+    def _with_ctx_checkpoints_off(cmd, flag: str) -> list[str]:
+        kept = _strip_flag_pairs(cmd, _CTX_CHECKPOINTS_FLAGS)
+        kept = [a for a in kept if a.split("=", 1)[0] not in _CTX_CHECKPOINTS_FLAGS]
+        return kept + [str(flag), "0"]
+
+    @staticmethod
+    def _vulkan_targets_are_amd_discrete(binary: Optional[str], gpu_indices = None) -> bool:
+        """Every targeted Vulkan device is a discrete AMD card; an unread type or name declines."""
+        if not LlamaCppBackend._vulkan_offload_is_discrete(binary, gpu_indices):
+            return False
+        try:
+            rows = LlamaCppBackend._run_vulkan_probe(binary)
+        except Exception:
+            return False
+        wanted = set(gpu_indices) if gpu_indices else None
+        names = [str(r.get("name") or "") for r in rows if wanted is None or r["index"] in wanted]
+        return bool(names) and all(re.search(r"\b(?:amd|radeon)\b", n, re.I) for n in names)
+
+    def _vulkan_ckpt_crash_key(self, proc) -> Optional[tuple[str, str]]:
+        """Key for a one-time --ctx-checkpoints 0 respawn: a Windows Vulkan discrete AMD child
+        with checkpoints on that hit an access violation before finishing a request, else None."""
+        code = getattr(proc, "returncode", None)
+        if sys.platform != "win32" or code is None:
+            return None
+        if (code & 0xFFFFFFFF) != self._STATUS_ACCESS_VIOLATION:
+            return None
+        # getattr: a partly built backend (tests, teardown) has no launch state.
+        if not getattr(self, "_vulkan_amd_ckpt_flag", None):
+            return None
+        if proc is getattr(self, "_served_process", None):
+            return None
+        launched = getattr(self, "_process_env", None)
+        env = launched[1] if launched and launched[0] is proc else None
+        if env is None:
+            return None
+        args = [str(a) for a in getattr(proc, "args", None) or ()]
+        count = parse_ctx_checkpoints_override(args)
+        if count is None:
+            count = _env_ctx_checkpoints_override(env)
+        if count == 0:  # unset means the build default, which is on
+            return None
+        key = self._ctx_checkpoints_off_key(args)
+        return None if key is None or key in getattr(self, "_ctx_checkpoints_off_keys", ()) else key
+
     @staticmethod
     def _is_abort_exit(returncode: Optional[int]) -> bool:
         """Windows CRT abort() exit 3 from GGML_ASSERT (MSVC); not a POSIX signal or NTSTATUS."""
@@ -766,26 +901,18 @@ class _LaunchRetryMixin:
 
     @staticmethod
     def _retry_cache_tuning_flags(
-        cmd: list[str],
-        *,
-        cache_ram: Optional[int],
-        ctx_checkpoints: Optional[int],
-        server_caps: Mapping[str, Any],
+        cmd: list[str], *, cache_ram: Optional[int], server_caps: Mapping[str, Any]
     ) -> list[str]:
         """Skips cache flags already in cmd; appended ones would win the last-wins parse."""
         # Short spellings state the setting too; appending after one would clobber the user's value.
         stated = {_flag_name(str(token)) for token in cmd}
-        flags: list[str] = []
         if (
             cache_ram is None
             and server_caps.get("supports_cache_ram")
             and not (_CACHE_RAM_FLAGS & stated)
         ):
-            flags.extend(["--cache-ram", "0"])
-        checkpoints_flag = server_caps.get("ctx_checkpoints_flag")
-        if ctx_checkpoints is None and checkpoints_flag and not (_CTX_CHECKPOINTS_FLAGS & stated):
-            flags.extend([str(checkpoints_flag), "0"])
-        return flags
+            return ["--cache-ram", "0"]
+        return []
 
     @staticmethod
     def _without_flag_pairs(cmd: list[str], pairs: list[str]) -> list[str]:
@@ -1251,6 +1378,7 @@ class _LaunchRetryMixin:
         self._n_cpu_moe = intent.n_cpu_moe
         self._tensor_split = intent.tensor_split
         self._tensor_parallel = intent.tensor_parallel
+        self._auto_tensor_parallel = False
         self._gpu_ids = intent.gpu_ids
         self._requested_gpu_ids = None
         self._layer_preserves_tensor_intent = False
@@ -1316,9 +1444,16 @@ class _LaunchRetryMixin:
             return list(argv)
         raised, before = tokens
         argv = list(argv)
-        for i in range(len(argv) - len(raised) + 1):
-            if argv[i : i + len(raised)] == raised:
-                return [*argv[:i], *before, *argv[i + len(raised) :]]
+        swap = getattr(self, "_moe_cache_ubatch_swap", None)
+        variants = [raised]
+        if swap is not None and "--ubatch-size" in raised:
+            # A retry that dropped the cache also swapped the raised -ub value.
+            k = raised.index("--ubatch-size") + 1
+            variants.append([*raised[:k], swap[1], *raised[k + 1 :]])
+        for seq in variants:
+            for i in range(len(argv) - len(seq) + 1):
+                if argv[i : i + len(seq)] == seq:
+                    return [*argv[:i], *before, *argv[i + len(seq) :]]
         return argv
 
     def _drop_moe_cache(
@@ -1331,6 +1466,17 @@ class _LaunchRetryMixin:
         stripped = _without_subsequence(list(argv), tokens)
         if tokens and stripped != list(argv) and why:
             logger.info("MoE cache: dropping --moe-cache-mib auto for the %s.", why)
+        swap = getattr(self, "_moe_cache_ubatch_swap", None)
+        if tokens and stripped != list(argv) and swap is not None:
+            # The full raise stood only on the cache: without it, the residency fallback.
+            raised = ["--ubatch-size", swap[0]]
+            i = next((j for j in range(len(stripped)) if stripped[j : j + 2] == raised), None)
+            if i is not None:
+                stripped = [*stripped[:i], "--ubatch-size", swap[1], *stripped[i + 2 :]]
+                if why:
+                    logger.info(
+                        "MoE experts: --ubatch-size %s -> %s without the expert cache.", *swap
+                    )
         return stripped
 
     def _moe_cache_auto_eligible(
@@ -1588,7 +1734,9 @@ class _LaunchRetryMixin:
                 "Intel or AMD GPU. Older integrated GPUs and their drivers can fault "
                 "inside Vulkan device initialization. Update your Vulkan driver (Mesa "
                 "on Linux), or reinstall llama.cpp on CPU with "
-                "UNSLOTH_LLAMA_CPP_BACKEND=cpu unsloth studio update."
+                "UNSLOTH_LLAMA_CPP_BACKEND=cpu unsloth studio update. On an AMD GPU "
+                "with ROCm installed, UNSLOTH_LLAMA_CPP_BACKEND=rocm unsloth studio "
+                "update installs the ROCm build instead."
             )
         if backend == "hip":
             var = "HIP_VISIBLE_DEVICES" if sys.platform == "win32" else "ROCR_VISIBLE_DEVICES"
@@ -1626,6 +1774,7 @@ class _LaunchRetryMixin:
         # Drop an orphan Popen a concurrent load may have stored past Phase 1.
         self._kill_process()
         self._child_gpu_physical_ids = child_gpu_physical_ids
+        self._launched_argv = list(cmd)
 
         self._stdout_lines = []
         # Tees llama-server output to a log file for post-mortems; the parent keeps only the last 50 lines.
@@ -1648,6 +1797,7 @@ class _LaunchRetryMixin:
             logger.warning(f"Could not open llama-server log file: {e}")
             self._llama_log_path = None
 
+        _guard_moe_cache_direct_io(cmd, env)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
 

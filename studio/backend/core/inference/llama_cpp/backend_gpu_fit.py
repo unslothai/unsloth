@@ -25,7 +25,7 @@ from core.inference.llama_server_args import (
     load_mode_left_auto,
     resolve_effective_memory_state,
 )
-
+from utils.rocm_pal_env import strip_copy_serialize_default
 from .binary_runtime import (
     _HOST_RAM_HEADROOM_MIB,
     _PAGEABLE_AUTO_OVERRIDE_NOTE,
@@ -44,14 +44,22 @@ from .draft_args import (
     _pass_through_overrides_placement,
     _sidecar_adapter_bytes,
 )
-from .launch_flags import _kv_offload_from_args
-from .log import logger
+from .launch_flags import (
+    _kv_offload_from_args,
+)
+from .log import (
+    logger,
+)
 from .memory_policy import (
     _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB,
     _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB,
+    _WindowsPagefile,
     _active_vram_fraction,
     _kv_bytes_per_elem,
+    _moe_switch,
     _vram_usable_mib,
+    _windows_host_commit_headroom_mib,
+    _windows_pagefile_state,
     _windows_private_memory,
 )
 from .moe_cache import (
@@ -61,10 +69,14 @@ from .moe_cache import (
     _LLAMA_SERVER_HOST_MIB,
     _PINNED_HOST_SAFE_FRAC,
     _PINNED_HOST_SAFE_FRAC_WINDOWS,
+    _ROCM_MOE_PIN_ENV,
+    _ROCM_MOE_PIN_LOAD_MARGIN_MIB,
     _SMALL_CARD_SINGLE_SLOT_MIB,
+    _WIN_MOE_PIN_ENV,
+    _WIN_MOE_PIN_FREE_FRAC,
+    _WIN_MOE_PIN_FREE_MIB,
+    _WIN_MOE_PIN_MIN_TOTAL_MIB,
 )
-
-# LlamaCppBackend is bound by the package after the class has been composed.
 
 
 class _GpuFitMixin:
@@ -130,13 +142,21 @@ class _GpuFitMixin:
             self._variant_fallback_warning,
             self._tensor_parallel_notice,
             self._last_load_warning,
+            getattr(self, "_idle_clock_warning", None),
         )
         return " ".join(notice for notice in notices if notice) or None
+
+    @property
+    def prelaunch_load_notice(self) -> Optional[str]:
+        """Pre-launch warning of the load in flight, for the load-progress poll; None otherwise."""
+        return getattr(self, "_prelaunch_load_notice", None)
 
     def _begin_load_warnings(self) -> None:
         """Clears the old notice only once a load commits; a rejected try keeps it."""
         self._last_load_warning = None
+        self._prelaunch_load_notice = None
         self.hub_access_warning = None
+        self._idle_clock_warning = None
         # The advice describes the dying child's placement, not its replacement.
         self._last_carveout_advice = None
 
@@ -333,9 +353,10 @@ class _GpuFitMixin:
         extra_args: Optional[Iterable[str]] = None,
         env: Optional[Mapping[str, str]] = None,
         lazy_read_bytes: int = 0,
-        announce: bool = True,
+        announce: Optional[bool] = True,
     ) -> Optional[str]:
         """``"none"`` when the fit proves the load needs no demand paging, else None.
+        ``announce`` None is the launch's own pricing with the log deferred to its caller.
 
         mmap exists to demand-page a footprint the machine cannot hold, and llama.cpp
         builds its async pinned-buffer upload path ONLY when mmap is off
@@ -596,6 +617,89 @@ class _GpuFitMixin:
         cache = max(0, int(state_bytes)) if prompt_cache_bytes is None else prompt_cache_bytes
         return max(0, cache) + _LLAMA_SERVER_HOST_MIB * 1024 * 1024
 
+    def _win_moe_pin_ignores_share(self) -> bool:
+        """Windows CUDA build, a MoE model and the switch not off."""
+        return (
+            sys.platform == "win32"
+            and (getattr(self, "_n_experts", None) or 0) > 1
+            and _moe_switch(_WIN_MOE_PIN_ENV) != "off"
+            and LlamaCppBackend._sysmem_fallback_risk()
+        )
+
+    def _rocm_moe_pin_ignores_share(self, gpus: Iterable[Any] = ()) -> bool:
+        if not (
+            sys.platform.startswith("linux")
+            and (getattr(self, "_n_experts", None) or 0) > 1
+            and _moe_switch(_ROCM_MOE_PIN_ENV) != "off"
+        ):
+            return False
+        try:
+            # Judge the build itself: a ROCm torch or AMD host does not make another build HIP.
+            backends = LlamaCppBackend._installed_ggml_backends()
+            if backends and "hip" not in backends:
+                return False
+            if not LlamaCppBackend._llama_server_runs_on_rocm():
+                return False
+            ids = {row[0] for row in gpus or ()}
+            # APU VRAM is host RAM already: its loads keep the share cap.
+            return not (ids and ids & set(LlamaCppBackend._rocm_unified_memory_gpu_ids()))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _moe_pin_ignores_share(self, gpus: Iterable[Any] = ()) -> bool:
+        return LlamaCppBackend._win_moe_pin_ignores_share(
+            self
+        ) or LlamaCppBackend._rocm_moe_pin_ignores_share(self, gpus)
+
+    def _win_moe_pin_cache_cap(
+        self, fit_kwargs: Mapping[str, Any], planned_mib: Optional[int], state_bytes: int
+    ) -> Optional[int]:
+        """The sized prompt cache, lowered until a pin the Windows MoE rule admitted still keeps it."""
+        total = self._host_memory_capacity_mib()
+        gpus = fit_kwargs.get("gpus") or ()
+        if (
+            not total
+            or total <= _WIN_MOE_PIN_MIN_TOTAL_MIB
+            or not list(gpus)
+            or not LlamaCppBackend._moe_pin_ignores_share(self, gpus)
+        ):
+            return planned_mib
+
+        def keeps(mib: int) -> bool:
+            return self._pinned_load_mode_keeps(
+                fit_kwargs,
+                self._llama_server_growth_bytes(mib * 1024 * 1024, state_bytes),
+                announce = False,
+            )
+
+        cap = _LLAMA_CACHE_RAM_DEFAULT_MIB if planned_mib is None else planned_mib
+        if keeps(cap):
+            return planned_mib
+        lo, hi = 0, cap - 1
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if keeps(mid):
+                lo = mid
+            else:
+                hi = mid - 1
+        return lo if lo >= _CACHE_RAM_MIN_USEFUL_MIB else 0
+
+    def _pin_within_share(
+        self, fit_kwargs: Mapping[str, Any], growth_bytes: int, total: int
+    ) -> bool:
+        frac = _PINNED_HOST_SAFE_FRAC_WINDOWS if sys.platform == "win32" else _PINNED_HOST_SAFE_FRAC
+        return (
+            self._fit_derived_load_mode(
+                **{
+                    **fit_kwargs,
+                    "host_only_bytes": fit_kwargs.get("host_only_bytes", 0) + growth_bytes,
+                    "avail_mib": int(total * frac) + _HOST_RAM_HEADROOM_MIB,
+                    "announce": False,
+                }
+            )
+            == self._FIT_LOAD_MODE
+        )
+
     def _pinned_load_mode_keeps(
         self,
         fit_kwargs: Mapping[str, Any],
@@ -633,6 +737,32 @@ class _GpuFitMixin:
         total = self._host_memory_capacity_mib()
         if not total:
             return True
+        win_rule = LlamaCppBackend._win_moe_pin_ignores_share(self)
+        rocm_rule = not win_rule and LlamaCppBackend._rocm_moe_pin_ignores_share(
+            self, fit_kwargs.get("gpus") or ()
+        )
+        if total > _WIN_MOE_PIN_MIN_TOTAL_MIB and (win_rule or rocm_rule):
+            avail = fit_kwargs.get("avail_mib")
+            if avail is None:
+                avail = self._available_system_memory_mib()
+            keep_free = max(_WIN_MOE_PIN_FREE_MIB, int(total * _WIN_MOE_PIN_FREE_FRAC))
+            if rocm_rule:
+                keep_free += _ROCM_MOE_PIN_LOAD_MARGIN_MIB
+            if (
+                avail is not None
+                and self._fit_derived_load_mode(
+                    **{
+                        **fit_kwargs,
+                        "host_only_bytes": fit_kwargs.get("host_only_bytes", 0) + growth_bytes,
+                        "avail_mib": int(avail) - keep_free + _HOST_RAM_HEADROOM_MIB,
+                        "announce": False,
+                    }
+                )
+                == self._FIT_LOAD_MODE
+            ):
+                if rocm_rule and not self._pin_within_share(fit_kwargs, growth_bytes, total):
+                    self._rocm_pin_past_share = True
+                return True
         frac = _PINNED_HOST_SAFE_FRAC_WINDOWS if sys.platform == "win32" else _PINNED_HOST_SAFE_FRAC
         if (
             self._fit_derived_load_mode(
@@ -657,6 +787,8 @@ class _GpuFitMixin:
                 )
             return False
         return True
+
+    _rocm_pin_past_share = False
 
     # Only ever reassigned, so the shared default is safe; the --cache-ram pair this launch sized.
     _sized_cache_ram_flags: list[str] = []
@@ -804,29 +936,142 @@ class _GpuFitMixin:
             f"Auto.{kv_hint}"
         )
 
+    _GPU_COMMIT_SETTINGS_PATH = (
+        "System > About > Advanced system settings > Performance > Advanced > Virtual memory"
+    )
+
     @staticmethod
     def _gpu_commit_headroom_message(
-        untouched_mib: int, headroom_mib: Optional[int]
+        untouched_mib: int,
+        headroom_mib: Optional[int],
+        *,
+        advise: bool = True,
     ) -> Optional[str]:
-        """Advisory for commit Windows reserves for GPU memory; None while there is room."""
         if headroom_mib is None or untouched_mib < _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB:
             return None
         if headroom_mib >= _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB:
             return None
         held_gib = untouched_mib / 1024
+        if not advise:
+            return (
+                f"Measured after the load: llama-server holds about {held_gib:.1f} GiB of commit "
+                f"it never uses in RAM, and {headroom_mib / 1024:.1f} GiB of commit is left on "
+                f"this system."
+            )
         return (
             f"On Windows the GPU driver reserves system commit for the model's GPU memory: "
             f"llama-server holds about {held_gib:.1f} GiB of commit it never uses in RAM, and "
             f"only {headroom_mib / 1024:.1f} GiB of commit is left on this system. Studio cannot "
             f"release it, and when the commit limit runs out other apps can fail to start or "
             f"crash. Let Windows manage the page file size, or raise it by at least "
-            f"{math.ceil(held_gib)} GiB, under System > About > Advanced system settings > "
-            f"Performance > Advanced > Virtual memory."
+            f"{math.ceil(held_gib)} GiB, under {LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH}."
         )
 
     @staticmethod
-    def _windows_gpu_commit_notice(pid: Optional[int], binary: Optional[str]) -> Optional[str]:
-        """Measures a loaded GPU child on Windows; never raises, since it only adds a notice."""
+    def _gpu_commit_prelaunch_message(
+        gpu_mib: int,
+        private_mib: int,
+        headroom_mib: Optional[int],
+        pagefile: Optional[_WindowsPagefile] = None,
+    ) -> Optional[str]:
+        """Pre-launch twin of _gpu_commit_headroom_message; page file growth counts as room."""
+        if headroom_mib is None or gpu_mib < _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB:
+            return None
+        need_mib = gpu_mib + max(0, private_mib)
+        left_mib = headroom_mib - need_mib
+        growth_mib = max(0, pagefile.growth_mib) if pagefile else 0
+        if left_mib + growth_mib >= _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB:
+            return None
+        short_gib = max(
+            1, math.ceil((_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB - left_mib - growth_mib) / 1024)
+        )
+        host = (
+            f" and about {private_mib / 1024:.1f} GiB in system RAM" if private_mib >= 512 else ""
+        )
+        text = (
+            f"On Windows the GPU driver reserves system commit for the model's GPU memory. This "
+            f"load puts about {gpu_mib / 1024:.1f} GiB on the GPU{host}, and only "
+            f"{headroom_mib / 1024:.1f} GiB of commit is free on this system, so about "
+            f"{max(0, left_mib) / 1024:.1f} GiB would be left once it loads. Loading anyway, but "
+            f"when the commit limit runs out other apps can fail to start or crash."
+        )
+        where = LlamaCppBackend._GPU_COMMIT_SETTINGS_PATH
+        if pagefile is not None and pagefile.mode == "system":
+            return (
+                f"{text} Windows manages the page file size here, but it can grow by only about "
+                f"{growth_mib / 1024:.1f} GiB more. Close other apps before loading, free space "
+                f"on the drive that holds the page file, or set a custom page file size at least "
+                f"{short_gib} GiB larger under {where}."
+            )
+        return (
+            f"{text} Let Windows manage the page file size, or raise it by at least "
+            f"{short_gib} GiB, under {where}."
+        )
+
+    def _windows_gpu_commit_prelaunch_notice(
+        self,
+        cmd: Iterable[str],
+        reachable_gpus: Iterable[tuple],
+        env: Optional[Mapping[str, str]] = None,
+        *,
+        binary: Optional[str] = None,
+        child_has_no_gpu: bool = False,
+        auto_unmapped: bool = False,
+        shared_gpu_ids: Iterable[int] = (),
+        integrated_gpu_ids: Iterable[int] = (),
+        commit_headroom_mib: Optional[int] = None,
+    ) -> Optional[str]:
+        """Windows GPU commit pre-load warning (#16015); never blocks the load."""
+        if sys.platform != "win32" or child_has_no_gpu:
+            return None
+        try:
+            if not self._installed_ggml_backends(binary) & {"cuda", "hip", "vulkan"}:
+                return None
+            priced = self._windows_launch_commit_bytes(
+                cmd,
+                reachable_gpus,
+                env,
+                child_has_no_gpu = child_has_no_gpu,
+                auto_unmapped = auto_unmapped,
+                shared_gpu_ids = shared_gpu_ids,
+                integrated_gpu_ids = integrated_gpu_ids,
+                price_gpu = True,
+            )
+            if not priced:
+                return None
+            private_mib, gpu_mib = (int(v) // (1024 * 1024) for v in priced)
+            if commit_headroom_mib is None:
+                commit_headroom_mib = _windows_host_commit_headroom_mib()
+            if commit_headroom_mib is None:
+                return None
+            left_mib = commit_headroom_mib - gpu_mib - private_mib
+            pagefile = (
+                _windows_pagefile_state()
+                if left_mib < _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
+                else None
+            )
+            logger.info(
+                "Windows GPU commit pre-check: about %d MiB on the GPU, %d MiB private host, "
+                "%d MiB commit headroom, page file %s",
+                gpu_mib,
+                private_mib,
+                commit_headroom_mib,
+                f"{pagefile.mode} (+{pagefile.growth_mib} MiB growable)"
+                if pagefile
+                else "not read",
+            )
+            return self._gpu_commit_prelaunch_message(
+                gpu_mib, private_mib, commit_headroom_mib, pagefile
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Windows GPU commit pre-check skipped: %s", e)
+            return None
+
+    @staticmethod
+    def _windows_gpu_commit_measurement(
+        pid: Optional[int], binary: Optional[str]
+    ) -> Optional[tuple[int, Optional[int]]]:
+        """(untouched GPU-child commit, commit headroom) MiB; None when not measured."""
         if sys.platform != "win32" or not pid:
             return None
         try:
@@ -838,12 +1083,60 @@ class _GpuFitMixin:
             if counters is None:
                 return None
             untouched_mib = max(0, counters[0] - counters[1]) // (1024 * 1024)
-            return LlamaCppBackend._gpu_commit_headroom_message(
-                untouched_mib, _windows_commit_headroom_mib()
-            )
+            return untouched_mib, _windows_commit_headroom_mib()
         except Exception as e:  # noqa: BLE001 - a failed probe must not fail the load
             logger.debug("GPU commit headroom check failed: %s", e)
             return None
+
+    @staticmethod
+    def _windows_gpu_commit_notice(
+        pid: Optional[int],
+        binary: Optional[str],
+        *,
+        advise: bool = True,
+    ) -> Optional[str]:
+        measured = LlamaCppBackend._windows_gpu_commit_measurement(pid, binary)
+        if measured is None:
+            return None
+        return LlamaCppBackend._gpu_commit_headroom_message(*measured, advise = advise)
+
+    def _settle_gpu_commit_notices(
+        self, prelaunch: Optional[str], pid: Optional[int], binary: Optional[str]
+    ) -> None:
+        """Measurement wins: amend a standing pre-launch warning, withdraw it when cleared."""
+        standing = bool(prelaunch) and prelaunch in (self._last_load_warning or "")
+        measured = self._windows_gpu_commit_measurement(pid, binary)
+        if measured is None:
+            return
+        notice = self._gpu_commit_headroom_message(*measured, advise = not standing)
+        if standing and not notice and measured[1] is not None:
+            self._withdraw_load_warning_note(prelaunch)
+            logger.info(
+                "Withdrew the pre-launch GPU commit warning: after the load llama-server holds "
+                "%d MiB of untouched commit and %d MiB of commit is left.",
+                measured[0],
+                measured[1],
+            )
+            return
+        if notice:
+            if self._last_load_warning:
+                logger.warning(notice)
+                self._amend_load_warning(" " + notice)
+            else:
+                self._record_load_warning(notice)
+
+    def _withdraw_load_warning_note(self, note: Optional[str]) -> None:
+        if note and note == getattr(self, "_prelaunch_load_notice", None):
+            self._prelaunch_load_notice = None
+        current = self._last_load_warning
+        if not note or not current or note not in current:
+            return
+        remaining = (
+            current.replace(" " + note, "", 1)
+            if (" " + note) in current
+            else current.replace(note, "", 1)
+        )
+        self._last_load_warning = remaining.strip() or None
 
     # Skip the wait when the last kill is older than this; the driver has already reclaimed it.
     _VRAM_SETTLE_WINDOW_S: float = 15.0
@@ -1024,6 +1317,8 @@ class _GpuFitMixin:
     # (binary, mtime, architecture) that llama.cpp refused under --split-mode tensor: the
     # allow-list is per architecture and per build, so an update re-asks.
     _tensor_split_unsupported_archs: set[tuple[str, int, str]] = set()
+
+    _auto_tensor_split_failed: set[tuple[Optional[tuple[str, int]], str]] = set()
 
     # Warned binary dirs: the env is rebuilt per launch and probe, so warn once per binary.
     _missing_cuda_runtime_warned: set[str] = set()
@@ -1253,6 +1548,8 @@ class _GpuFitMixin:
         env = child_env_without_native_path_secret()
         # Every child inherits this env, so strip an off-meaning GGML_CUDA_P2P here (ggml reads presence).
         LlamaCppBackend._sanitize_p2p_env(env)
+        # Studio's torch-only AMD_SERIALIZE_COPY=3 crashes llama-server on Windows ROCm (#20432).
+        strip_copy_serialize_default(env)
         # _llama_lib_dir resolves the llama-server symlink to the real build/bin.
         binary_dir = str(_llama_lib_dir(binary))
 

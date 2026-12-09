@@ -22,6 +22,7 @@ import weakref
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 COND_BLOCKS_ENV = "UNSLOTH_DIFFUSION_COND_BLOCKS"
 OFFLOAD_COND_ENV = "UNSLOTH_DIFFUSION_OFFLOAD_COND_CACHE"
@@ -418,9 +419,7 @@ def _flux3_cached_forward(
             compact = True,
             target_temb = target_temb,
         )
-        if (
-            not torch.compiler.is_compiling()
-        ):  # a module int Dynamo would guard on: one recompile per call
+        if not _thread_compiling():  # a module int Dynamo would guard on: one recompile per call
             _stats(self)["compact"] = _stats(self).get("compact", 0) + 1
     encoder_hidden_states = unsloth_cond["txt_states"]
     txt_single_mod = unsloth_cond["txt_single_mod"]
@@ -645,7 +644,7 @@ def _pre_hook(module: Any, args: tuple, kwargs: dict) -> Any:
     if args or kwargs.get(COND_KWARG) is not None or not module.__dict__.get("_unsloth_cond_live"):
         return None
     if (
-        torch.compiler.is_compiling()
+        _thread_compiling()
     ):  # a whole-model compile: identity cache and counters stay out of the graph
         return None
     if torch.is_grad_enabled() or kwargs.get("target_timestep") is not None:

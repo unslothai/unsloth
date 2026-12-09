@@ -16,17 +16,14 @@ from typing import (
 )
 from core.inference.llama_server_args import (
     _SPLIT_MODE_FLAGS,
-    _TENSOR_SPLIT_FLAGS,
     _flag_name,
     extra_args_disable_mmproj,
     extra_args_image_max_tokens,
     extra_args_mmproj_auto,
     parse_ctx_override,
 )
-
 from .draft_args import (
     _draft_n_ubatch,
-    _extra_args_device,
 )
 from .launch_flags import (
     _DEFAULT_LLAMA_N_BATCH,
@@ -37,9 +34,15 @@ from .launch_flags import (
     _MMPROJ_UNKNOWN_UBATCH,
     _args_place_tensors_on_cpu,
     _env_places_tensors_on_cpu,
+    _extra_args_device,
 )
-from .log import logger
-from .memory_policy import _TENSOR_SPLIT_FLAGS
+from .log import (
+    logger,
+)
+from .memory_policy import (
+    _TENSOR_SPLIT_FLAGS,
+    _override_targets_host,
+)
 
 
 def _capped_draft_n_ubatch(args, env, ctx, *batch_defaults) -> Optional[int]:
@@ -413,8 +416,38 @@ def _embedding_batch_ubatch(
     return (n_batch if batch_named else n_ctx), (n_ubatch if ubatch_named else n_ctx)
 
 
+# MEAN/CLS batches follow the context; non-causal attention cost is quadratic in it (#22358).
+_POOLED_AUTO_MAX_CTX = 8192
+
+
+def _pooled_auto_ctx_cap(
+    pooling_type: Optional[int],
+    native_ctx: Optional[int],
+    n_batch: Optional[int],
+    n_ubatch: Optional[int],
+    extra_args: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]] = None,
+) -> int:
+    if pooling_type not in (1, 2) or not native_ctx or native_ctx <= _POOLED_AUTO_MAX_CTX:
+        return 0
+    _, _, batch_named, ubatch_named = _named_batch_sizes(extra_args, env, n_batch, n_ubatch)
+    if batch_named and ubatch_named:
+        return 0
+    return _POOLED_AUTO_MAX_CTX
+
+
 # With MoE experts in host RAM, a larger micro-batch cuts PCIe expert copies; 4096 was slower.
 _MOE_SPILL_N_UBATCH = 2048
+# Smaller raises tried, largest first, when the full one would evict too many resident experts.
+_MOE_SPILL_PARTIAL_N_UBATCHES = (1536, 1024)
+_MOE_SPILL_CACHE_MIN_KEPT = 0.9
+# The smallest raise (1024) may keep this share.
+_MOE_SPILL_CACHE_PARTIAL_MIN_KEPT = 0.8
+_MOE_SPILL_CACHE_MIN_KEPT_LEGACY = 0.5
+_MOE_UB_CACHE_ROOM_ENV = "UNSLOTH_MOE_UB_CACHE_ROOM"
+# Without a resident-share price, a raise's extra compute buffer (at the load's context) may take at
+# most this share of the smallest card's free memory.
+_MOE_SPILL_UB_UNPRICED_ROOM_SHARE = 0.10
 
 
 def _moe_spill_batch_ubatch(
@@ -443,13 +476,26 @@ def _moe_spill_batch_ubatch(
 # gives each expert more rows (B200: +21% at 4K, +14% at 32K; 2048 loses ground at 32K, 4096 loses
 # outright); KLD vs ub 512 is 0.002 (rounding-order noise); costs ~225 MiB + 1.2 MiB per 1K ctx.
 _INKLING_RESIDENT_N_UBATCH = 1024
+# Qwen4-35B-A3B on one R9700, 8K prompt, same binary: ub 512 / 2048 / 4096 read 3,261 / 3,848 /
+# 3,739 tok/s (+18% at 2048), decode unchanged and identical output.
+# Measured on 35B-A3B only; other qwen4exp Qwen4 sizes inherit it.
+_QWEN4_RESIDENT_N_UBATCH = 2048
 # Free VRAM the raised launch must still leave, on top of the occupancy cap.
-_INKLING_UBATCH_MIN_FREE_MIB = 256
+_RESIDENT_MOE_UBATCH_MIN_FREE_MIB = 256
 # "on" = raise without the headroom gate, "off" = never raise, else auto.
 _INKLING_UBATCH_ENV = "UNSLOTH_INKLING_UBATCH"
+_QWEN4_UBATCH_ENV = "UNSLOTH_QWEN4_UBATCH"
+# Architecture -> (micro-batch, log label, switch) for a MoE with every expert on the GPU.
+_RESIDENT_MOE_UBATCH = {
+    **{
+        arch: (_INKLING_RESIDENT_N_UBATCH, "Inkling 2", _INKLING_UBATCH_ENV)
+        for arch in _INKLING2_ARCHS
+    },
+    "qwen4exp": (_QWEN4_RESIDENT_N_UBATCH, "Qwen4", _QWEN4_UBATCH_ENV),
+}
 
 
-def _inkling_resident_batch_ubatch(
+def _resident_moe_batch_ubatch(
     n_batch: Optional[int],
     n_ubatch: Optional[int],
     *,
@@ -457,26 +503,19 @@ def _inkling_resident_batch_ubatch(
     experts_resident: bool,
     user_named_batch: bool,
 ) -> tuple[Optional[int], Optional[int]]:
-    """The raised pair for an all-GPU Inkling 2 load; a user-set batch always wins."""
-    if user_named_batch or not experts_resident or architecture not in _INKLING2_ARCHS:
+    """The raised pair for an all-GPU MoE in _RESIDENT_MOE_UBATCH; a user-set batch always wins."""
+    entry = _RESIDENT_MOE_UBATCH.get(architecture or "")
+    if user_named_batch or not experts_resident or entry is None:
         return n_batch, n_ubatch
+    target = entry[0]
     current = _DEFAULT_LLAMA_N_UBATCH if n_ubatch is None else int(n_ubatch)
-    if current >= _INKLING_RESIDENT_N_UBATCH:
+    if current >= target:
         return n_batch, n_ubatch
     # llama.cpp caps the micro-batch at the batch, so keep batch >= micro-batch.
     batch = _DEFAULT_LLAMA_N_BATCH if n_batch is None else int(n_batch)
-    if batch < _INKLING_RESIDENT_N_UBATCH:
-        n_batch = _INKLING_RESIDENT_N_UBATCH
-    return n_batch, _INKLING_RESIDENT_N_UBATCH
-
-
-def _override_targets_host(value: str) -> bool:
-    """Whether an ``--override-tensor`` value sends any tensor to host memory
-    (``CPU``, ``CPU_REPACK``, ``CUDA_Host``, ...), not only to GPUs."""
-    targets = [
-        part.rsplit("=", 1)[-1].strip().lower() for part in str(value).split(",") if "=" in part
-    ]
-    return any(t.startswith("cpu") or t.endswith("_host") for t in targets)
+    if batch < target:
+        n_batch = target
+    return n_batch, target
 
 
 def _expert_spill_places_tensors_on_cpu(

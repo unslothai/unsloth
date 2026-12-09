@@ -11,10 +11,12 @@ import time
 from typing import Optional
 from pathlib import Path
 
-from .launch_support import _expanded_user_path
-from .log import logger
-
-# LlamaCppBackend is bound by the package after the class has been composed.
+from .launch_support import (
+    _expanded_user_path,
+)
+from .log import (
+    logger,
+)
 
 
 class _BinaryDiscoveryMixin:

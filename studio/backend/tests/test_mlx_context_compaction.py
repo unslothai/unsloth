@@ -238,6 +238,50 @@ def test_a_request_resets_only_where_search_can_follow_and_names_only_an_offered
     assert whole > retrieval_budget(1200, 200, after, reply_returns = True)
 
 
+def test_a_checkpoint_reset_restates_the_previous_turn(archive_calls):
+    """The orchestrator fit (MLX, managed engines) restates the reply a follow-up points at."""
+    previous = [
+        {"role": "user", "content": "Write the garden invitation."},
+        {"role": "assistant", "content": "Bring a seed packet on Thursday."},
+    ]
+    followup = {"role": "user", "content": "Shorten that."}
+    messages = [*_thread()[:-1], *previous, followup]
+
+    result = _fit(
+        _backend(),
+        messages,
+        context_policy = "checkpoint",
+        thread_id = "thread-1",
+        tool_loop = True,
+        tools = [WEB, SEARCH],
+    )
+
+    truncation = result["events"][-1]
+    assert truncation["checkpoint_started"] is True and truncation["kept_turns"] == 1
+    assert result["messages"][1:] == [*previous, followup]
+    assert truncation["boundary_messages"] == len(messages) - 1
+
+
+def test_a_checkpoint_reset_restates_an_older_picture_turn(archive_calls):
+    backend, messages = _backend(), _thread()
+    backend.count_chat_tokens = _count_pictures
+    messages[2] = _pictured("The depot sign.")
+
+    result = _fit(
+        backend,
+        messages,
+        context_policy = "checkpoint",
+        thread_id = "thread-1",
+        tool_loop = True,
+        tools = [WEB, SEARCH],
+        images = [PICTURE],
+    )
+
+    truncation = result["events"][-1]
+    assert truncation["checkpoint_started"] is True and truncation["kept_turns"] == 2
+    assert result["messages"][1:3] == messages[2:4] and result["dropped_images"] == []
+
+
 QUESTION = {"role": "user", "content": "What changed in release 4?"}
 ANSWERED = {"role": "assistant", "content": "OK."}
 CALL = '<tool_call>{"name":"web_search","arguments":{"query":"release %d"}}</tool_call>'
@@ -315,7 +359,7 @@ def test_a_turn_that_is_not_fitted_leaves_the_saved_boundary_to_the_next(
 
     def _saved_boundary(*_args, **_kwargs):
         asked.append(1)
-        return saved, False, False, False
+        return saved, False, False
 
     monkeypatch.setattr(llama_cpp, "_sticky_compaction_details", _saved_boundary)
     first, second = ({"role": "user", "content": letter * 400} for letter in "ab")

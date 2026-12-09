@@ -3,6 +3,7 @@
 
 """Expert parallel (UNSLOTH_EP_SIZE) in the registry: its refusals, family eligibility and cells. CPU, meta models."""
 
+import sys
 import types
 
 import pytest
@@ -289,10 +290,49 @@ def test_fast_inference_under_ep_kill_switch_and_replicas(clean_env):
     assert "not proven" in ep_native.ep_vllm_family_problem("deepseek_v3")
 
 
-@pytest.mark.parametrize("family", ["qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "qwen3_vl_moe_text"])
-def test_ep_vllm_proven_families_are_admitted(family):
+@pytest.mark.parametrize(
+    "family",
+    ["qwen3_moe", "qwen2_moe", "qwen3_vl_moe", "qwen3_vl_moe_text", "mixtral", "qwen3_next"],
+)
+def test_ep_vllm_proven_families_are_admitted(family, monkeypatch):
     from unsloth.models import ep_native
+    for name, (_, lacks) in list(ep_native._EP_VLLM_ZOO_FIXES.items()):
+        monkeypatch.setitem(ep_native._EP_VLLM_ZOO_FIXES, name, (lambda: True, lacks))
     assert ep_native.ep_vllm_family_problem(family) is None
+
+
+@pytest.mark.parametrize("family, fix", [("mixtral", "#3110"), ("qwen3_next", "#3113")])
+def test_ep_vllm_refuses_family_when_unsloth_zoo_predates_its_fix(family, fix, monkeypatch):
+    from unsloth.models import ep_native
+
+    lacks = ep_native._EP_VLLM_ZOO_FIXES[family][1]
+    monkeypatch.setitem(ep_native._EP_VLLM_ZOO_FIXES, family, (lambda: False, lacks))
+    why = ep_native.ep_vllm_family_problem(family)
+    assert why is not None and fix in why and "upgrade unsloth_zoo" in why, why
+
+    def broken():
+        raise ImportError("old unsloth_zoo")
+
+    monkeypatch.setitem(ep_native._EP_VLLM_ZOO_FIXES, family, (broken, lacks))
+    assert "upgrade unsloth_zoo" in ep_native.ep_vllm_family_problem(family)
+
+
+def test_ep_vllm_zoo_probes_read_the_fixes(monkeypatch):
+    import unsloth_zoo
+    from unsloth.models import ep_native
+
+    fixed = types.ModuleType("unsloth_zoo.empty_model")
+    fixed._gdn_is_qwen3_next_layout = lambda gdn: True
+    fixed.get_model_layer_config = lambda: {
+        "standard_layers": ["model.layers.{kk}.block_sparse_moe.gate.weight"]
+    }
+    old = types.ModuleType("unsloth_zoo.empty_model")
+    old.get_model_layer_config = lambda: {"standard_layers": ["model.layers.{kk}.mlp.gate.weight"]}
+    for module, expect in ((fixed, True), (old, False)):
+        monkeypatch.setitem(sys.modules, "unsloth_zoo.empty_model", module)
+        monkeypatch.setattr(unsloth_zoo, "empty_model", module, raising = False)
+        assert ep_native._zoo_rebuilds_mixtral_experts() is expect
+        assert ep_native._zoo_splits_qwen3_next_gdn() is expect
 
 
 def test_ep_vllm_vision_admits_only_proven_vision_families():
@@ -307,8 +347,6 @@ def test_ep_vllm_vision_admits_only_proven_vision_families():
 @pytest.mark.parametrize(
     "family, reason",
     [
-        ("mixtral", "block_sparse_moe"),
-        ("qwen3_next", "in_proj_qkvz"),
         ("glm4_moe", "not proven"),
         ("gpt_oss", "not proven"),
     ],
@@ -423,3 +461,96 @@ def test_gpt_oss_with_zoo_bnb4bit_experts_shards_by_structure():
         plain = AutoModelForCausalLM.from_config(config)
     assert caps._ep_blocker(plain, 2) == ""
     ep_native.ep_refuse_per_expert_lists(plain)
+
+
+@pytest.mark.parametrize(
+    "optim",
+    ["muon", "torch.optim.muon", "unslothmuon", "adafactor"],
+)
+@pytest.mark.parametrize(
+    "trained",
+    [dict(expert_lora = True, mode = "lora"), dict(mode = "full")],
+    ids = ["expert_lora", "full"],
+)
+def test_ep_refuses_whole_parameter_optimizers_on_expert_slices(optim, trained):
+    """Muon / Adafactor would step this rank's expert slice as a whole parameter."""
+    message = _refusal(_ep_query(optim = optim, **trained))
+    assert message.startswith(
+        "Unsloth: ep x optimizer: Muon or Adafactor under expert parallel"
+    ), message
+    assert "adamw_torch" in message and "ep 2" in message, message
+
+
+def test_ep_keeps_adamw_and_muon_without_trainable_experts():
+    for optim in ("adamw_torch", "adamw_torch_fused", "adamw_8bit", "adamw_4bit_unsloth"):
+        caps.check(_ep_query(optim = optim, expert_lora = True, mode = "lora"), cells = False)
+    # Expert stacks frozen (LoRA on attention / shared layers only): every trained parameter is whole on each rank.
+    caps.check(_ep_query(optim = "muon", expert_lora = False, mode = "lora"), cells = False)
+    caps.check(_ep_query(optim = "adafactor", expert_lora = False, mode = "lora"), cells = False)
+    caps.check(_ep_query(optim = "muon", ep = 1, expert_lora = True, mode = "lora"), cells = False)
+
+
+def test_ep_refuses_a_prebuilt_muon_on_expert_slices(monkeypatch):
+    """Trainer(optimizers = (opt, ...)): check_layout reads only args.optim, so the instance is checked too."""
+    model = _meta("qwen3_moe")
+    monkeypatch.setattr(caps, "_expert_lora", lambda m: True)
+    monkeypatch.setattr(caps, "_mode", lambda m: "lora")
+    monkeypatch.setattr(
+        caps, "_ep_stacks", lambda m, ep: True
+    )  # transformers 4.x qwen3_moe is a list
+    Muon = type("UnslothMuon", (torch.optim.SGD,), {})
+    params = [torch.nn.Parameter(torch.randn(4, 4))]
+    args = types.SimpleNamespace(optim = "adamw_torch", optim_args = None)
+    with pytest.raises(NotImplementedError, match = r"^Unsloth: ep x optimizer: "):
+        caps.refuse_ep_shard_unaware_optimizer(
+            _ep_layout(), None, model, args, Muon(params, lr = 0.1)
+        )
+    caps.refuse_ep_shard_unaware_optimizer(
+        _ep_layout(), None, model, args, torch.optim.AdamW(params)
+    )
+    caps.refuse_ep_shard_unaware_optimizer(_ep_layout(), None, model, args, None)
+    caps.refuse_ep_shard_unaware_optimizer(
+        _ep_layout(ep = 1), None, model, args, Muon(params, lr = 0.1)
+    )
+
+
+def test_trainer_precheck_refuses_a_prebuilt_muon_under_ep(clean_env, monkeypatch):
+    from unsloth.models import _utils
+
+    clean_env.setenv("UNSLOTH_EP_SIZE", "2")
+    clean_env.setenv("WORLD_SIZE", "2")
+    monkeypatch.setattr(caps, "_expert_lora", lambda m: True)
+    monkeypatch.setattr(caps, "_mode", lambda m: "lora")
+    monkeypatch.setattr(
+        caps, "_ep_stacks", lambda m, ep: True
+    )  # transformers 4.x qwen3_moe is a list
+
+    class Trainer:
+        def __init__(
+            self,
+            model = None,
+            args = None,
+            optimizers = (None, None),
+        ):
+            pass
+
+    trainer = object.__new__(Trainer)
+    args = types.SimpleNamespace(packing = False, optim = "adamw_torch", optim_args = None)
+    params = [torch.nn.Parameter(torch.randn(4, 4))]
+    Muon = type("UnslothMuon", (torch.optim.SGD,), {})
+    model = _meta("qwen3_moe")
+    with pytest.raises(NotImplementedError, match = r"^Unsloth: ep x optimizer: "):
+        _utils._parallel_capabilities_pre(
+            trainer,
+            Trainer.__init__,
+            (),
+            {"args": args, "optimizers": (Muon(params, lr = 0.1), None)},
+            model,
+        )
+    _utils._parallel_capabilities_pre(
+        trainer,
+        Trainer.__init__,
+        (),
+        {"args": args, "optimizers": (torch.optim.AdamW(params), None)},
+        model,
+    )

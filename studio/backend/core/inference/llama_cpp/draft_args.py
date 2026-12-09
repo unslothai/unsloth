@@ -3,27 +3,16 @@
 
 """Draft model arguments and device selection."""
 
-import functools
 import math
-import mmap
 import os
 import re
 
-from typing import (
-    Collection,
-    Iterable,
-    List,
-    Mapping,
-    NamedTuple,
-    Optional,
-    Union,
-)
+from typing import Iterable, List, Mapping, NamedTuple, Optional, Union
 from pathlib import Path
 from core.inference.llama_server_args import (
     _DEVICE_FLAGS,
     _GPU_LAYER_FLAGS,
     _SPLIT_MODE_FLAGS,
-    _TENSOR_SPLIT_FLAGS,
     _flag_name,
     _last_flag_value,
     fit_is_effectively_on,
@@ -31,31 +20,38 @@ from core.inference.llama_server_args import (
     parse_split_mode_override,
     split_policy_starves_devices,
 )
-
 from .binary_runtime import (
+    _GGML_GPU_LIB_GLOBS,
+    _LLAMA_LIB_GLOBS,
+    _lib_dir_matches,
     _llama_lib_dir,
     _resolve_llama_binary,
 )
 from .launch_flags import (
     _FIT_MEASURES_BORROWED_DRAFT_MARKERS,
-    _LLAMA_ARG_TRUE_VALUES,
+    _TARGET_ROLLBACK_SPEC_TYPES,
     _accumulated_spec_types,
     _args_place_tensors_on_cpu,
     _binary_has_any_marker,
+    _device_selection_is_cpu,
     _env_fixes_gpu_layers,
     _env_places_tensors_on_cpu,
+    _extra_args_device,
+    _extra_args_main_device,
     _is_positive_int,
     _linked_llama_libs,
 )
 from .memory_policy import (
+    _LLAMA_ARG_TRUE_VALUES,
     _LLAMA_FIT_MIN_CTX,
+    _MOE_CACHE_PROMPT_REUSE_ENV,
+    _MOE_CACHE_PROMPT_REUSE_RE,
+    _OVERRIDE_TENSOR_FLAGS,
     _TENSOR_SPLIT_FLAGS,
     _extra_args_set_any_flag,
     _extra_args_set_spec_type,
+    _planned_main_cache_types,
 )
-from .placement_args import _OVERRIDE_TENSOR_FLAGS
-
-# LlamaCppBackend is bound by the package after the class has been composed.
 
 
 _CUDA_LIKE_DEVICE_RE = re.compile(r"(?i)(cuda|rocm|hip)\d+$")
@@ -188,45 +184,14 @@ _INKLING2_MULTI_SEQ_DENSE_RE = re.compile(rb"inkling2_loop: %zu cache slots exce
 _INKLING2_MULTI_SEQ_DENSE_BUILD = 12649
 # First build with the DSpark speed fixes; b12776 and older run DSpark at 0.56-0.94x of plain decoding.
 _DSPARK_AUTO_MIN_BUILD = 12823
+# Auto keeps a spilled Inkling 2 Mini's DSpark only if no expert leaves the GPU: 54-86% shares decoded 0.30-0.97x of
+# off (L4, T4, RTX 6000 Ada, #21204's 4070 / 5070 Ti); a 71% load won 1.04-1.07x on fast host RAM, 0.31x on an L4.
+_SIDECAR_SPILL_MIN_RESIDENT_SHARE = 1.0
 # 386 fix drops dense reserve; attn_inp_k_pos*/attn_inp_rel_shift* survive strip only from it.
 _INKLING2_BANDED_POS_RES = (
     re.compile(rb"attn_inp_k_pos_swa\x00"),
     re.compile(rb"attn_inp_rel_shift_swa\x00"),
 )
-_LLAMA_LIB_GLOBS = ("libllama.so*", "libllama*.dylib", "llama.dll")
-_GGML_GPU_LIB_GLOBS = {
-    "cuda": ("libggml-cuda.so*", "ggml-cuda.dll"),
-    "hip": ("libggml-hip.so*", "ggml-hip.dll"),
-}
-
-
-@functools.lru_cache(maxsize = 16)
-def _lib_matches(path: str, _mtime_ns: int, _size: int, pattern: "re.Pattern[bytes]") -> bool:
-    try:
-        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as data:
-            return pattern.search(data) is not None
-    except (OSError, ValueError):
-        return False
-
-
-def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[bytes]") -> bool:
-    """Whether a library matching ``globs`` in ``lib_dir`` contains ``marker``; fails closed."""
-    for pattern in globs:
-        try:
-            candidates = sorted(lib_dir.glob(pattern))
-        except OSError:
-            continue
-        for candidate in candidates:
-            try:
-                resolved = candidate.resolve()
-                st = resolved.stat()
-            except OSError:
-                continue
-            if resolved.is_file() and _lib_matches(
-                str(resolved), st.st_mtime_ns, st.st_size, marker
-            ):
-                return True
-    return False
 
 
 def _gpu_lib_has_banded_quant_kv(lib_dir: Path, backend: str) -> bool:
@@ -247,6 +212,28 @@ def _llama_lib_has_banded_pos(lib_dir: Path) -> bool:
     return all(
         _lib_dir_matches(lib_dir, _LLAMA_LIB_GLOBS, marker) for marker in _INKLING2_BANDED_POS_RES
     )
+
+
+def _llama_lib_reuses_pageable_moe_cache(
+    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Whether libllama beside ``binary`` copies cached experts for prompt micro-batches when the
+    host experts are pageable (_MOE_CACHE_PAGEABLE_ENV), and the launch env does not turn that
+    off; fails closed."""
+    if not binary:
+        return False
+    raw = str((os.environ if env is None else env).get(_MOE_CACHE_PROMPT_REUSE_ENV) or "").strip()
+    if raw:
+        # llama.cpp reads it with atoi: only a value that parses to 0 turns the reuse off.
+        match = re.match(r"[+-]?\d+", raw)
+        if match and int(match.group(0)) == 0:
+            return False
+    try:
+        return _lib_dir_matches(
+            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _MOE_CACHE_PROMPT_REUSE_RE
+        )
+    except Exception:  # noqa: BLE001 -- an unreadable lib dir is "not known"
+        return False
 
 
 class _Inkling2BandedSupport(NamedTuple):
@@ -607,6 +594,43 @@ def _extra_args_draft_cache_types(
     return k_type, v_type
 
 
+def _draft_cache_type_to_emit(
+    spec_draft_cache_type: Optional[str],
+    cache_type_kv: Optional[str],
+    extra_args: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    mirror: bool = True,
+) -> Optional[str]:
+    """The requested draft KV type, else (``mirror``) the main one: llama.cpp keeps a draft or MTP cache at f16 without -ctkd/-ctvd.
+
+    Callers mirror only on Vulkan: on CUDA (A100) a q4_0 draft KV saved 798 MiB but grew the draft
+    compute buffer by 896 MiB. The mirror needs the main K and V to match (an MLA draft context
+    refuses K != V) and stands down when extras or env set either draft side."""
+    explicit = spec_draft_cache_type.strip().lower() if spec_draft_cache_type else None
+    if explicit:
+        return explicit if explicit in _VALID_KV_CACHE_TYPES else None
+    if not mirror or any(_extra_args_draft_cache_types(extra_args, env)):
+        return None
+    main_k, main_v = _planned_main_cache_types(cache_type_kv, extra_args, env)
+    if main_k == main_v and main_k in _VALID_KV_CACHE_TYPES and main_k != "f16":
+        return main_k
+    return None
+
+
+def _args_run_a_draft_context(
+    args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """A draft model (argv, Hub or inherited env) or a draft spec type, MTP included, gives llama-server a second KV cache."""
+    tokens = [str(a) for a in args or ()]
+    env = env or {}
+    if _extra_args_mtp_draft_source(tokens, env)[0]:
+        return True
+    return bool(
+        _accumulated_spec_types(tokens, env) & (_TARGET_ROLLBACK_SPEC_TYPES | {"draft-simple"})
+    )
+
+
 _DRAFT_GPU_LAYER_FLAGS = frozenset(
     {"--spec-draft-ngl", "-ngld", "--gpu-layers-draft", "--n-gpu-layers-draft"}
 )
@@ -802,6 +826,36 @@ def _sidecar_adapter_bytes(extra_args: Optional[Iterable[str]]) -> Optional[int]
     return total
 
 
+def _with_studio_lora(extra_args: Optional[Iterable[str]], lora_path: Optional[str]) -> list[str]:
+    args = [str(a) for a in extra_args] if extra_args else []
+    if lora_path:
+        args += ["--lora", lora_path]
+    return args
+
+
+def _without_studio_lora(
+    extra_args: Optional[Iterable[str]], lora_path: Optional[str]
+) -> list[str]:
+    """Strips the last matching ``--lora`` pair: Studio's, which is appended last."""
+    args = [str(a) for a in extra_args] if extra_args else []
+    if lora_path:
+        for i in range(len(args) - 2, -1, -1):
+            if args[i] == "--lora" and args[i + 1] == lora_path:
+                return args[:i] + args[i + 2 :]
+    return args
+
+
+def _lora_file_identity(path: Optional[str]) -> Optional[tuple]:
+    """A re-export to the same path is a different adapter."""
+    if not path:
+        return None
+    try:
+        stat = Path(path).stat()
+        return (str(Path(path).resolve()), stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    except (OSError, RuntimeError):
+        return ("missing", path)
+
+
 def _extra_args_draft_offloaded_to_cpu(
     extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
 ) -> bool:
@@ -828,25 +882,6 @@ def _margin_mib_for(margin: Union[float, Mapping[int, float], None], idx: int) -
             return 0.0
         return max(0.0, float(margin.get(int(idx), max(margin.values()))))
     return max(0.0, float(margin or 0.0))
-
-
-def _extra_args_device(
-    extra_args: Optional[Iterable[str]], flags: Collection[str]
-) -> Optional[str]:
-    """Return the last value for any device flag in ``flags``."""
-    args = [str(a) for a in extra_args] if extra_args else []
-    value: Optional[str] = None
-    for i, raw in enumerate(args):
-        flag = _flag_name(raw)
-        _, eq, inline = raw.partition("=")
-        if flag in flags:
-            value = inline if eq else (args[i + 1] if i + 1 < len(args) else "")
-    return value
-
-
-def _extra_args_main_device(extra_args: Optional[Iterable[str]]) -> Optional[str]:
-    """Return the last explicit main-device value, if any."""
-    return _extra_args_device(extra_args, {"--device", "-dev"})
 
 
 def _without_subsequence(tokens: List[str], run: List[str]) -> List[str]:
@@ -886,9 +921,6 @@ def _subsequence_index(tokens: List[str], run: List[str], hint: int) -> int:
         if tokens[i : i + len(run)] == run:
             return i
     return max(0, min(hint, len(tokens)))
-
-
-_CPU_DEVICE_VALUES = frozenset({"cpu", "none"})
 
 
 def _pass_through_overrides_placement(
@@ -931,19 +963,6 @@ def _pass_through_overrides_placement(
         or _args_place_tensors_on_cpu(extra_args)
         or _env_places_tensors_on_cpu(source_env)
     )
-
-
-def _device_selection_is_cpu(
-    extra_args: Optional[Iterable[str]], env: Optional[Mapping[str, str]] = None
-) -> bool:
-    """argv beats the env twin; an unreadable value answers True, like every other unknown in the gate."""
-    value = _extra_args_main_device(extra_args)
-    if value is None and env:
-        value = env.get("LLAMA_ARG_DEVICE")
-    if value is None:
-        return False
-    devices = [d.strip().lower() for d in str(value).split(",") if d.strip()]
-    return not devices or all(d in _CPU_DEVICE_VALUES for d in devices)
 
 
 def _split_mode_confines_to_one_device(

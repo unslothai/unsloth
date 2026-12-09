@@ -42,6 +42,8 @@ class _Member:
     future: "asyncio.Future[dict[str, Any]]"
     owner: Hashable = None
     seeded: bool = False
+    # The member's own stop check, read once more just before the call so a stopped member is not rendered.
+    check: Optional[Callable[[], None]] = None
 
 
 @dataclass
@@ -304,20 +306,19 @@ async def _generate_once(
     seeded_ok: Optional[Callable[[], bool]] = None,
     seeded_fits: Optional[Callable[[int], bool]] = None,
     adapter: Any = None,
+    seed_is_random: bool = False,
 ) -> Optional[dict[str, Any]]:
     """None = render alone. ``check`` raises when a joined member must leave. ``seeded_ok``: an explicitly seeded
-    request may join; ``seeded_fits``: sizes a batch with a seeded member may fire at (None = any)."""
+    request may join; ``seeded_fits``: sizes a batch with a seeded member may fire at (None = any).
+    ``seed_is_random``: the client drew ``seed``; it is used, but the request batches like one without a seed."""
+    seeded = seed is not None and not seed_is_random
     cap = batch_max()
     if seeded_join_enabled():
         seeded_fits = None
     if cap <= 1 or n >= cap:
         trace.fallback("over the batch cap")
         return None
-    if (
-        seed is not None
-        and not seeded_join_enabled()
-        and not (seeded_ok is not None and seeded_ok())
-    ):
+    if seeded and not seeded_join_enabled() and not (seeded_ok is not None and seeded_ok()):
         trace.fallback("explicit seed")
         return None
     loop = asyncio.get_running_loop()
@@ -325,7 +326,7 @@ async def _generate_once(
     if batch is not None:
         if batch.images + n <= cap:
             member = _Member(
-                prompt, request_seeds(seed, n), loop.create_future(), owner, seed is not None
+                prompt, request_seeds(seed, n), loop.create_future(), owner, seeded, check
             )
             batch.members.append(member)
             batch.images += n
@@ -347,7 +348,7 @@ async def _generate_once(
 
     batch = _OPEN[key] = _Batch(key)
     batch.members.append(
-        _Member(prompt, request_seeds(seed, n), loop.create_future(), owner, seed is not None)
+        _Member(prompt, request_seeds(seed, n), loop.create_future(), owner, seeded)
     )
     batch.images = n
     trace.count("led")
@@ -362,18 +363,30 @@ async def _generate_once(
                     await wait()
                 else:
                     await asyncio.sleep(POLL_S)
-        except Exception as exc:
-            if shared_outcome(exc):
+        except BaseException as exc:
+            if isinstance(exc, Exception) and shared_outcome(exc):
                 _share(exc, batch.members[1:], owner)
+            # Nothing ran: the rest coalesce again behind the slot, not each alone.
+            left_out = {id(member) for member in batch.members[1:] if member.prompt.strip()}
             raise
         _close(batch)
         batch.fired = True
+        for member in batch.members[1:]:
+            if member.check is not None and not member.future.done():
+                try:
+                    member.check()
+                except Exception:  # noqa: BLE001 -- a stopped member leaves; its own check raises its stop
+                    member.future.cancel()
+                    trace.count("dropped_before_call")
         leader = batch.members[0]
         # A blank prompt fails the whole call: render it alone.
         if not leader.prompt.strip():
             trace.fallback("blank prompt")
             return None
-        members = [member for member in batch.members if member.prompt.strip()]
+        members = [
+            member for member in batch.members if member.prompt.strip() and not member.future.done()
+        ]
+        eligible = len(members)
         if fits is not None or seeded_fits is not None:
             members = _fitting_prefix(members, fits, seeded_fits)
         taken = {id(member) for member in members} if len(members) > 1 else set()
@@ -387,7 +400,7 @@ async def _generate_once(
             if id(member) in left_out and not member.future.done():
                 member.future.set_exception(_RunAlone(_LEFT_OUT_MSG))
         if len(members) <= 1:
-            trace.fallback("no admitted batch size" if len(batch.members) > 1 else "nobody joined")
+            trace.fallback("no admitted batch size" if eligible > 1 else "nobody joined")
             return None
         logger.info(
             "images.batch: %d requests from %d accounts render as one call of %d images",

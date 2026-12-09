@@ -478,6 +478,33 @@ def _local_path_can_chat(path: str | Path, base_model: Optional[str] = None) -> 
 LOCAL_DELETE_SOURCES = frozenset({"models_dir", "lmstudio", "custom", "ollama", "hermes", "omlx"})
 
 
+def _nested_training_gguf(folder: Path) -> Optional[str]:
+    from utils.models.model_config import _main_gguf_rel_files, _pick_best_gguf, detect_gguf_model
+    best = _pick_best_gguf(_main_gguf_rel_files(folder))
+    return detect_gguf_model(str(folder / best), model_root = str(folder)) if best else None
+
+
+def _gguf_train_block_reason(gguf_path: str | Path) -> Optional[str]:
+    from utils.models.gguf_training import gguf_training_block_reason
+    from utils.models.model_config import detect_gguf_model
+    from utils.paths.path_utils import file_contents_available_locally
+
+    try:
+        path = Path(gguf_path)
+        # The row's own folder is the root: no custom-folder registry lookup while listing.
+        found = str(path) if path.is_file() else detect_gguf_model(str(path), model_root = str(path))
+        if not found and path.is_dir():
+            found = _nested_training_gguf(path)
+        # Never open a cloud placeholder: reading its header recalls the whole file.
+        if not found or not file_contents_available_locally(found):
+            return "This GGUF could not be read."
+        return gguf_training_block_reason(found)
+    except Exception as error:
+        from loggers import get_logger
+        get_logger(__name__).debug("GGUF trainability check failed for %s: %s", gguf_path, error)
+        return "This GGUF could not be read."
+
+
 def _capabilities_for_format(
     model_format: ModelFormat,
     source: str,
@@ -485,14 +512,20 @@ def _capabilities_for_format(
     partial: bool = False,
     requires_variant: bool = False,
     can_chat_override: Optional[bool] = None,
+    gguf_path: Optional[str | Path] = None,
 ) -> LocalModelCapabilities:
     is_complete = not partial
     can_chat = model_format in {"gguf", "safetensors", "adapter", "checkpoint"}
     if can_chat_override is not None:
         can_chat = can_chat and can_chat_override
     can_train = model_format in {"safetensors", "checkpoint"} and is_complete
+    train_block_reason = None
+    if model_format == "gguf" and is_complete and gguf_path is not None:
+        train_block_reason = _gguf_train_block_reason(gguf_path)
+        can_train = train_block_reason is None
     return LocalModelCapabilities(
         can_train = can_train,
+        train_block_reason = train_block_reason,
         can_chat = can_chat and is_complete,
         can_delete = source == "hf_cache" or source in LOCAL_DELETE_SOURCES,
         can_download = False,
@@ -918,6 +951,7 @@ def _local_model_info(
             partial = partial,
             requires_variant = requires_variant,
             can_chat_override = can_chat_override,
+            gguf_path = load_path if model_format == "gguf" else None,
         ),
     )
 

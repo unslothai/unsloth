@@ -35,7 +35,13 @@ from core.inference.stream_errors import (
     stream_error_from_chunk,
 )
 from dataclasses import replace
-
+from core.inference.marco_reasoning import (
+    MARCO_ANSWER_GRAMMAR,
+    is_marco_deepresearch,
+    repair_marco_reasoning_stream,
+    with_marco_answer_boundary,
+)
+from core.inference.stream_errors import stopping_word_from_chunk
 from .compaction import (
     _DEFAULT_FIRST_TOKEN_TIMEOUT_S,
     _DEFAULT_MAX_TOKENS_FLOOR,
@@ -61,13 +67,29 @@ from .core_types import (
     _apply_seeded_llama_request,
     _automatic_recovery_load,
     _is_gpu_device_lost,
+    _report_stopping_word,
 )
-from .draft_args import _extra_args_mtp_draft_path
-from .launch_flags import _child_spec_env
-from .launch_support import _local_ssl_context
-from .log import logger
-from .memory_policy import _extra_args_set_spec_type
-from .spec_args import _canonicalize_spec_mode
+from .draft_args import (
+    _extra_args_mtp_draft_path,
+)
+from .launch_flags import (
+    _child_spec_env,
+)
+from .launch_support import (
+    _local_ssl_context,
+)
+from .log import (
+    logger,
+)
+from .memory_policy import (
+    _extra_args_set_spec_type,
+)
+from .server_log import (
+    _LOG_LEVEL_TOKEN_RE,
+)
+from .spec_args import (
+    _canonicalize_spec_mode,
+)
 from .timings import (
     _backfill_usage_from_timings,
     _llama_chunk_has_generated_output,
@@ -82,8 +104,6 @@ from .tool_loop_text import (
     _quote_cut_event,
     _with_template_extras,
 )
-
-# LlamaCppBackend is bound by the package after the class has been composed.
 
 
 class _GenerationMixin:
@@ -131,6 +151,16 @@ class _GenerationMixin:
         return result
 
     # ── Generation (proxy to llama-server) ────────────────────────
+
+    def _repair_marco_reasoning(self, payload: dict) -> bool:
+        if getattr(self, "_chat_template_override", None) or payload.get("continue_final_message"):
+            return False
+        kwargs = payload.get("chat_template_kwargs") or {}
+        if not kwargs.get("enable_thinking", getattr(self, "_reasoning_default", True)):
+            return False
+        return is_marco_deepresearch(getattr(self, "_gguf_name", None)) or is_marco_deepresearch(
+            getattr(self, "_model_identifier", None)
+        )
 
     @contextlib.contextmanager
     def _open_stream(self, url: str, payload: dict, cancel_event):
@@ -569,6 +599,18 @@ class _GenerationMixin:
                 )
                 if self._died_of_gpu_oom(proc):
                     self._note_gpu_oom_strike(intent)
+                graphs_dir = self._hip_graph_crash_dir_of(proc)
+                ckpt_key = None if graphs_dir is not None else self._vulkan_ckpt_crash_key(proc)
+                if graphs_dir is not None:
+                    self._hip_graphs_off_dirs.add(graphs_dir)
+                    logger.warning(
+                        "Exit 0x%08X may be a HIP graphs crash on Windows ROCm; respawning "
+                        "with GGML_CUDA_DISABLE_GRAPHS=1.",
+                        proc.returncode & 0xFFFFFFFF,
+                    )
+                elif ckpt_key is not None:
+                    self._ctx_checkpoints_off_keys.add(ckpt_key)
+                    logger.warning(self._CKPT_CRASH_WARNING, "respawning")
                 try:
                     with _automatic_recovery_load():
                         started = bool(self.load_model(intent))
@@ -580,6 +622,11 @@ class _GenerationMixin:
                     logger.info("Respawn undone: the model was unloaded during the reload.")
                     self.unload_model()
                     return False
+                if started:
+                    pin = getattr(self, "_crash_pin", None)
+                    if pin:
+                        with self._lock:
+                            self._apply_crash_pin(pin)
                 return started
 
     def _stop_stats_logger(self) -> None:
@@ -738,6 +785,84 @@ class _GenerationMixin:
             # Its last lines can still be in the pipe when the exit status lands.
             drain.join(timeout = 2)
         return proc is not None and getattr(self, "_gpu_oom_process", None) is proc
+
+    # Exit codes a stop from outside leaves: TerminateProcess / Stop-Process (1, -1), SIGTERM, SIGINT, a clean exit.
+    _EXTERNAL_STOP_EXIT_CODES = frozenset((0, 1, -1, 0xFFFFFFFF, -2, -15))
+    _CRASH_LOG_MARKERS = (
+        "ggml_assert",
+        "ggml_abort",
+        "terminate called",
+        "segmentation fault",
+        "out of memory",
+        "device lost",
+        "devicelost",
+        "exception",
+    )
+
+    def _exit_shows_a_crash(self, proc) -> bool:
+        """Whether the dead child crashed, not stopped from outside: a stop exit code and no error in its log tail."""
+        rc = proc.poll()
+        if rc not in self._EXTERNAL_STOP_EXIT_CODES:
+            return True  # SIGKILL (an OOM kill), a fault, abort() or an unknown code
+        drain = getattr(self, "_stdout_thread", None)
+        if drain is not None and drain is not threading.current_thread():
+            drain.join(timeout = 2)
+        for line in list(self._stdout_lines)[-30:]:
+            low = line.lower()
+            level = _LOG_LEVEL_TOKEN_RE.match(line)
+            if (level and level.group(1) == "E") or any(m in low for m in self._CRASH_LOG_MARKERS):
+                return True
+        return False
+
+    # Unreadable crashes (exit 1, quiet log) would respawn with MTP forever: cap per user load.
+    _MAX_STOP_RESPAWNS = 2
+
+    def _respawn_as_stopped(self, proc) -> bool:
+        """Whether the dead child reads as stopped from outside and may respawn with MTP."""
+        if self._exit_shows_a_crash(proc):
+            return False
+        with self._mtp_runtime_fallback_lock:
+            counted, n = getattr(self, "_stop_respawns", (None, 0))
+            if counted is not proc:
+                n += 1
+                self._stop_respawns = (proc, n)
+        if n > self._MAX_STOP_RESPAWNS:
+            logger.warning(
+                "llama-server exited (code %s) %d times since this load with no crash in its log; "
+                "treating it as an MTP failure.",
+                proc.poll(),
+                n,
+            )
+            return False
+        logger.warning(
+            "llama-server exited (code %s) with no crash in its log, so it was stopped, not an MTP "
+            "failure; respawning with the same settings.",
+            proc.poll(),
+        )
+        return True
+
+    def _apply_crash_pin(self, restored: dict) -> None:
+        """Restores the pre-crash requested state; the slot identity follows, or saves read as a file swap."""
+        for name, value in restored.items():
+            setattr(self, name, value)
+        identity = getattr(self, "_slot_loaded_identity", None)
+        if identity is not None:
+            self._slot_loaded_identity = (identity[0], self._slot_launch_fingerprint())
+
+    def _rekey_oom_strikes(
+        self,
+        old_key,
+        new_key,
+        only = ("_metal_oom_strikes", "_gpu_oom_strikes"),
+    ):
+        """Moves OOM strikes charged to ``old_key`` onto ``new_key``; returns the attributes moved."""
+        moved = []
+        for attr in only:
+            prior = getattr(self, attr, None)
+            if prior is not None and prior[0] == old_key:
+                setattr(self, attr, (new_key, prior[1]))
+                moved.append(attr)
+        return tuple(moved)
 
     def _note_gpu_oom_strike(self, intent) -> None:
         key = self._metal_oom_key(intent)
@@ -983,6 +1108,7 @@ class _GenerationMixin:
         compact_context: bool = False,
         chat_template_kwargs: Optional[dict] = None,
         record_cut_thought: bool = True,
+        stream_answer: bool = False,
     ) -> Generator[Union[str, dict], None, None]:
         """Streams a chat completion via /v1/chat/completions (llama-server applies template and vision); yields cumulative text like InferenceBackend."""
         if not self.is_loaded:
@@ -991,6 +1117,7 @@ class _GenerationMixin:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
             )
+        messages = self._without_promoted_thought_echo(messages, preserve_thinking)
 
         from core.inference.chat_template_helpers import (
             neutralize_control_markup_in_messages,
@@ -1044,6 +1171,17 @@ class _GenerationMixin:
             # llama-server applies the template; it rejects both flags set true.
             payload["continue_final_message"] = True
             payload["add_generation_prompt"] = False
+        repair_marco = self._repair_marco_reasoning(payload)
+        # The boundary costs output tokens and can collide with caller-provided stops.
+        expect_marco_answer_boundary = (
+            repair_marco and stream_answer and not stop and (max_tokens is None or max_tokens >= 64)
+        )
+        if expect_marco_answer_boundary:
+            openai_messages = with_marco_answer_boundary(openai_messages)
+            payload["messages"] = neutralize_control_markup_in_messages(
+                openai_messages, None, self.markup_profile
+            )
+            payload["grammar"] = MARCO_ANSWER_GRAMMAR
         payload["max_tokens"] = (
             max_tokens
             if max_tokens is not None
@@ -1058,14 +1196,12 @@ class _GenerationMixin:
                     _backend_supports_tools(self),
                     tools_withheld = tools_withheld,
                 )
-                _sticky, _sticky_is_checkpoint, _sticky_manual, _sticky_tool_answer = (
-                    _sticky_compaction_details(
-                        thread_id,
-                        _before_fit,
-                        context_policy = context_policy,
-                        can_reset = _can_reset,
-                        compaction_headroom_ratio = compaction_headroom_ratio,
-                    )
+                _sticky, _sticky_is_checkpoint, _sticky_manual = _sticky_compaction_details(
+                    thread_id,
+                    _before_fit,
+                    context_policy = context_policy,
+                    can_reset = _can_reset,
+                    compaction_headroom_ratio = compaction_headroom_ratio,
                 )
                 openai_messages, truncation = _fit_with_instruction_pins(
                     openai_messages,
@@ -1088,12 +1224,10 @@ class _GenerationMixin:
                     sticky_dropped = _sticky,
                     sticky_is_checkpoint = _sticky_is_checkpoint,
                     sticky_manual = _sticky_manual,
-                    sticky_tool_answer = _sticky_tool_answer,
                     force_reset = compact_context,
                     keeps_boundary = _keeps_compaction_boundary(thread_id),
                     can_reset = _can_reset,
                     recall_offered = False,
-                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 if truncation:
@@ -1166,6 +1300,7 @@ class _GenerationMixin:
             payload["thinking_budget_tokens"] = _budget
         if stop:
             payload["stop"] = stop
+            _report_stopping_word(payload)
         _apply_seeded_llama_request(payload, seed)
         payload["stream_options"] = {"include_usage": True}
 
@@ -1177,6 +1312,7 @@ class _GenerationMixin:
         _metadata_usage = None
         _metadata_timings = None
         _metadata_finish_reason = None
+        _metadata_stop_sequence = None
 
         def _replay_on_replacement_server():
             context_overflow_ = retry_context_overflow
@@ -1221,6 +1357,7 @@ class _GenerationMixin:
                 thinking_budget_tokens = thinking_budget_tokens,
                 compact_context = compact_context,
                 chat_template_kwargs = chat_template_kwargs,
+                stream_answer = stream_answer,
                 _allow_respawn_retry = False,
             )
 
@@ -1235,11 +1372,16 @@ class _GenerationMixin:
                 answer_text = ""
                 reasoning_text = ""
                 _prov_entry = None
-                for raw_chunk in self._iter_text_cancellable(
+                chunks = self._iter_text_cancellable(
                     response,
                     cancel_event,
                     first_token_deadline = first_token_deadline,
-                ):
+                )
+                if repair_marco:
+                    chunks = repair_marco_reasoning_stream(
+                        chunks, expect_answer_boundary = expect_marco_answer_boundary
+                    )
+                for raw_chunk in chunks:
                     buffer += raw_chunk
                     while "\n" in buffer:
                         line, buffer = buffer.split("\n", 1)
@@ -1278,12 +1420,19 @@ class _GenerationMixin:
                             if data.get("type") == "diffusion_frame":
                                 yield data
                                 continue
+                            if data.get("type") == "marco_reasoning_only":
+                                promote_reasoning_only = False
+                            if expect_marco_answer_boundary and data.get("type") == "marco_answer":
+                                if reasoning_provenance is not None:
+                                    reasoning_provenance["split"] = True
                             _chunk_timings = data.get("timings")
                             if _chunk_timings:
                                 _metadata_timings = _chunk_timings
                             _chunk_usage = data.get("usage")
                             if _chunk_usage:
                                 _metadata_usage = _chunk_usage
+                            if "__verbose" in data:
+                                _metadata_stop_sequence = stopping_word_from_chunk(data)
                             # Error chunks have no choices; raise so the failure is surfaced.
                             _stream_error = stream_error_from_chunk(data)
                             if _stream_error is not None:
@@ -1369,6 +1518,7 @@ class _GenerationMixin:
                         "usage": _metadata_usage or {},
                         "timings": _metadata_timings,
                         "finish_reason": _metadata_finish_reason,
+                        "stop_sequence": _metadata_stop_sequence,
                     }
 
         except _LlamaStreamCancelled:

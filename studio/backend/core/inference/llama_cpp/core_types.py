@@ -21,11 +21,6 @@ from typing import (
 from pathlib import Path
 from dataclasses import dataclass
 
-from .memory_policy import (
-    _APPLE_UNIFIED_MEMORY_FRACTION,
-    _APPLE_WIRED_CEILING_FRACTION,
-)
-
 
 # Floor for a GGUF TTS read; the subprocess backend needs a much larger base.
 _GGUF_AUDIO_READ_TIMEOUT = 300.0
@@ -238,6 +233,22 @@ def _is_gpu_device_lost(exc: BaseException) -> bool:
     return any(marker in text for marker in _GPU_DEVICE_LOST_MARKERS)
 
 
+class _SinceEpochCancelEvent:
+    """Request cancel, or an unload since ``epoch``; a past unload stays set until load_model clears it."""
+
+    __slots__ = ("_backend", "_epoch", "_request")
+
+    def __init__(self, backend, epoch: int, request: Optional[threading.Event]):
+        self._backend = backend
+        self._epoch = epoch
+        self._request = request
+
+    def is_set(self) -> bool:
+        if self._request is not None and self._request.is_set():
+            return True
+        return self._backend._unload_epoch != self._epoch and self._backend._cancel_event.is_set()
+
+
 class _CombinedCancelEvent:
     __slots__ = ("_events",)
 
@@ -274,6 +285,7 @@ class GgufLoadIntent:
     mtp_draft_path: Optional[str] = None
     dspark_draft_path: Optional[str] = None
     dflash_draft_path: Optional[str] = None
+    gguf_lora_path: Optional[str] = None
     hf_repo: Optional[str] = None
     hf_variant: Optional[str] = None
     hf_token: Optional[str] = None
@@ -388,6 +400,7 @@ _LLAMA_RANDOM_SEED = 0xFFFFFFFF
 
 
 _EMPTY_THINK_PROBE_LOCK = threading.Lock()
+_THOUGHT_AFTER_TOOL_RETRY_S = 60.0
 
 
 def _apply_seeded_llama_request(
@@ -408,6 +421,13 @@ def _apply_seeded_llama_request(
     # Compared as uint32: the schemas also accept 4294967295, the same "pick at random".
     if (seed & 0xFFFFFFFF) != _LLAMA_RANDOM_SEED:
         payload["cache_prompt"] = False
+
+
+def _report_stopping_word(payload: dict) -> None:
+    if payload.get("stop"):
+        # OpenAI-style replies say only "stop"; llama-server's debug field names the matched string.
+        fields = payload.get("response_fields") or []
+        payload.update(verbose = True, response_fields = [*fields, "stopping_word"])
 
 
 # Extra --fit-target per mid-session OOM; an identical respawn repeats the allocation (#16177).
@@ -466,3 +486,10 @@ class _SlotLaunchFingerprint(NamedTuple):
     kv_cache_unified: object
     n_ubatch: object
     flash_attn: object
+
+
+# Apple unified memory is shared with the OS, so tighter than VRAM; matches the 0.85 in mlx_inference.py but is not kept in sync.
+_APPLE_UNIFIED_MEMORY_FRACTION = 0.85
+
+# The 5% of wired headroom held back absorbs error in the footprint estimate.
+_APPLE_WIRED_CEILING_FRACTION = 0.95

@@ -56,6 +56,35 @@ def _local_bytes(model):
     return total
 
 
+def _dpo():
+    import importlib.util
+
+    path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "unsloth", "models", "dpo.py"
+    )
+    spec = importlib.util.spec_from_file_location("_unsloth_dpo_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _dense_head(model):
+    import ast
+
+    path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "unsloth", "models", "rl_replacements.py"
+    )
+    tree = ast.parse(open(path, encoding = "utf-8").read())
+    fn = next(
+        n
+        for n in tree.body
+        if isinstance(n, ast.FunctionDef) and n.name == "_unsloth_gkd_dense_head"
+    )
+    ns = {"torch": torch}
+    exec(compile(ast.Module(body = [fn], type_ignores = []), path, "exec"), ns)
+    return ns["_unsloth_gkd_dense_head"](model)
+
+
 def _worker(rank, world, port, out, case):
     os.environ.update(
         MASTER_ADDR = "127.0.0.1",
@@ -86,7 +115,7 @@ def _worker(rank, world, port, out, case):
         trainer = SimpleNamespace(model = policy, ref_model = ref, args = args)
         result = native.native_fsdp2_shard_reference(trainer)
         after = _logps(trainer.ref_model, ids)
-        head_err = None
+        head_err = fused = outside = None
         if case == "on":
             # DPO / KTO chunked logprobs: the reference head is read after its forward, inside compute_loss.
             class Trainer:
@@ -96,11 +125,36 @@ def _worker(rank, world, port, out, case):
                         logits = out.hidden_states[-1] @ self.ref_model.lm_head.weight.T
                     return (logits - out.logits).abs().max().item()
 
+                # The fused / chunked head lookups run before the reference forward.
+                def get_batch_loss_metrics(self, model, inputs):
+                    _, dpo_head = _dpo()._output_head(self, self.ref_model)
+                    dense = _dense_head(self.ref_model)
+                    if dense is None or dpo_head is None:
+                        return (dense is None, dpo_head is None, None)
+                    with torch.no_grad():
+                        out = self.ref_model(input_ids = inputs, output_hidden_states = True)
+                        logits = (out.hidden_states[-1] @ dense.weight.T)[:, :-1].float()
+                    logps = (
+                        torch.log_softmax(logits, -1).gather(-1, inputs[:, 1:, None]).squeeze(-1)
+                    )
+                    return (False, False, (logps - before).abs().max().item())
+
+                def prediction_step(self, model, inputs):
+                    return _dense_head(self.ref_model) is None
+
             native.wrap_native_fsdp2_shard_reference(Trainer)
             held = Trainer()
             held.ref_model = trainer.ref_model
+            held.accelerator = SimpleNamespace(unwrap_model = lambda m: m)
             head_err = held.compute_loss(policy, ids)
             head_err = (head_err, hasattr(trainer.ref_model.lm_head.weight, "to_local"))
+            fused = held.get_batch_loss_metrics(policy, ids)
+            fused = (fused, hasattr(trainer.ref_model.lm_head.weight, "to_local"))
+            fused = fused + (held.prediction_step(policy, ids),)
+            outside = (
+                _dense_head(trainer.ref_model) is None,
+                hasattr(trainer.ref_model.lm_head.weight, "to_local"),
+            )
         out.put(
             (
                 rank,
@@ -117,6 +171,8 @@ def _worker(rank, world, port, out, case):
                     max_err = (after - before).abs().max().item(),
                     grads = any(p.requires_grad for p in trainer.ref_model.parameters()),
                     head_err = head_err,
+                    fused = fused,
+                    outside = outside,
                 ),
             )
         )
@@ -154,6 +210,10 @@ def test_reference_is_sharded_and_scores_the_same():
         assert not r["grads"]
         head_err, resharded = r["head_err"]
         assert head_err < 1e-5 and resharded, r["head_err"]
+        (dense_missing, dpo_missing, logp_err), resharded, dense_alone_missing = r["fused"]
+        assert not dense_missing and not dpo_missing and not dense_alone_missing, r["fused"]
+        assert logp_err < 1e-5 and resharded, r["fused"]
+        assert r["outside"] == (True, True), r["outside"]
 
 
 @pytest.mark.parametrize("case", ["default_off", "sync_ref_model"])

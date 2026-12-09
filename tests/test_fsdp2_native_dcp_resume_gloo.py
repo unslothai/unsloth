@@ -607,9 +607,17 @@ def _case_unstepped(native, dist, rank, tmp):
     return res
 
 
-def _case_momentum(native, dist, rank, tmp):
+def _case_momentum(
+    native,
+    dist,
+    rank,
+    tmp,
+    compiled = False,
+):
     """SGD saved with momentum, resumed into SGD built with momentum = 0, whose fresh optimizer state
-    is empty: the momentum buffers must still be read (the restored param groups ask for them)."""
+    is empty: the momentum buffers must still be read (the restored param groups ask for them).
+    compiled: the resumed model's decoder layers are torch.compile wrappers during the load, so its
+    parameter names carry `_orig_mod.` (the checkpoint's do not)."""
 
     def _new(seed, momentum):
         model = native.shard_model(_model(seed), native.FSDP2Config(param_dtype = torch.float32))
@@ -633,8 +641,16 @@ def _case_momentum(native, dist, rank, tmp):
     m, o = _new(2, 0.0)
     native.native_load_model_checkpoint(m, ckpt)
     res = {}
+    layers = m.model.layers
+    plain = list(layers)
     try:
+        if compiled:
+            for i, layer in enumerate(plain):
+                layers[i] = torch.compile(layer, backend = "eager")  # never called: only the names
+            res["wrapped"] = sum("_orig_mod." in n for n, _ in m.named_parameters())
         native.native_load_optimizer(m, o, os.path.join(ckpt, "optimizer_dcp"))
+        for i, layer in enumerate(plain):
+            layers[i] = layer
         res["buffers"] = sum("momentum_buffer" in st for st in o.state.values())
         res["momentum"] = o.param_groups[0]["momentum"]
         loss = _step(m, o, 3, rank).item()
@@ -722,7 +738,7 @@ def _case_reshard(native, dist, rank, tmp, phase):
     return res
 
 
-_SHORT_TIMEOUT_CASES = ("amsgrad", "unstepped", "momentum", "bnb_keys")
+_SHORT_TIMEOUT_CASES = ("amsgrad", "unstepped", "momentum", "momentum_compiled", "bnb_keys")
 
 
 def _worker(rank, world, port, out, case, tmp):
@@ -744,8 +760,8 @@ def _worker(rank, world, port, out, case, tmp):
             res = _case_amsgrad(native, dist, rank, tmp)
         elif case == "unstepped":
             res = _case_unstepped(native, dist, rank, tmp)
-        elif case == "momentum":
-            res = _case_momentum(native, dist, rank, tmp)
+        elif case in ("momentum", "momentum_compiled"):
+            res = _case_momentum(native, dist, rank, tmp, compiled = case == "momentum_compiled")
         elif case == "bnb_keys":
             res = _case_bnb_keys(native, dist, rank, tmp)
         elif case.startswith("reshard_"):
@@ -924,10 +940,12 @@ def test_sharded_optimizer_resumes_a_parameter_never_stepped(tmp_path):
         assert r["after_diff"] == [] and r["optim_diff"] == [], r
 
 
-def test_sharded_optimizer_restores_state_the_fresh_optimizer_lacks(tmp_path):
+@pytest.mark.parametrize("case", ["momentum", "momentum_compiled"])
+def test_sharded_optimizer_restores_state_the_fresh_optimizer_lacks(case, tmp_path):
     pytest.importorskip("transformers")
-    for rank, r in _run("momentum", str(tmp_path), timeout = 600).items():
+    for rank, r in _run(case, str(tmp_path), timeout = 600).items():
         assert "error" not in r, r
+        assert case == "momentum" or r["wrapped"] > 0, r
         assert r["momentum"] == 0.9 and r["buffers"] > 0, r
         assert r["loss"][0] == r["loss"][1], r
         assert r["after_diff"] == [] and r["optim_diff"] == [], r

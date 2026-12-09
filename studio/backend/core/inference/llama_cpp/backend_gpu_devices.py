@@ -36,6 +36,7 @@ from utils.subprocess_compat import (
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
 
+import time
 from .binary_runtime import (
     _DEVICE_VISIBILITY_ENV,
     _HOST_RAM_HEADROOM_MIB,
@@ -43,20 +44,19 @@ from .binary_runtime import (
     _MISSING,
     _NEEDS_ROCM_CLASSIFICATION,
     _SELF_EVIDENTLY_DISCRETE,
+    _WINDOWS_APU_CARVE_OUT_TTL_S,
     _apply_igpu_host_reserve_mib,
+    _listed_device_rows,
     _llama_lib_dir,
     _load_probe_memo_get,
     _load_probe_memo_put,
-    _parse_listed_devices,
     _resolve_llama_binary,
     _windows_integrated_cuda_commit_mib,
 )
 from .draft_args import (
-    _CPU_DEVICE_VALUES,
     _count_subsequence,
-    _device_selection_is_cpu,
-    _extra_args_device,
-    _extra_args_main_device,
+    _extra_args_draft_offloaded_to_cpu,
+    _extra_args_mtp_draft_source,
     _sidecar_adapter_paths,
     _split_mode_confines_to_one_device,
     _without_subsequence,
@@ -66,16 +66,35 @@ from .gguf_cache import (
     _gguf_set_bytes,
 )
 from .launch_flags import (
+    _CPU_DEVICE_VALUES,
+    _QWEN4_NEW_HEAD_DEEPER_BACKENDS,
+    _args_keep_target_on_cpu,
     _args_place_tensors_on_cpu,
+    _args_put_experts_on_cpu,
+    _child_spec_env,
+    _device_selection_is_cpu,
     _env_fixes_gpu_layers,
     _env_places_tensors_on_cpu,
+    _extra_args_device,
+    _extra_args_main_device,
+    _is_qwen4_family,
+    _qwen4_mtp_head_updated,
 )
-from .launch_support import _extra_args_have_tensor_split
-from .log import logger
+from .launch_support import (
+    _extra_args_have_tensor_split,
+    _metal_capable_host,
+)
+from .log import (
+    logger,
+)
 from .memory_policy import (
     _FIT_CONTROL_ENV_VARS,
     _FIT_CONTROL_FLAGS,
+    _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB,
     _extra_args_set_any_flag,
+    _extra_args_set_spec_type,
+    _windows_host_commit_headroom_mib,
+    _windows_pagefile_state,
 )
 from .moe_cache import (
     _LAZY_MODE_SPELLINGS,
@@ -83,6 +102,9 @@ from .moe_cache import (
     _LAZY_RESIDENT_MARGIN_FRAC,
     _NEXTN_SKIPPED_WITHOUT_MTP_ARCHS,
     _NEXTN_SKIP_MIN_BUILD,
+    _PCIE_LANE_GBPS,
+    _RS_REPLAY_ARCHS,
+    _RS_REPLAY_MIN_BUILD,
     _effective_lazy_mode,
     _gpu_device_node_present,
     _host_forced_in_files,
@@ -94,8 +116,6 @@ from .moe_cache import (
     _prompt_cache_host_bytes,
     _without_torch_gpu_probe,
 )
-
-# LlamaCppBackend is bound by the package after the class has been composed.
 
 
 class _GpuDevicesMixin:
@@ -198,6 +218,116 @@ class _GpuDevicesMixin:
         launch = getattr(self, "_launch_ple", None)
         return launch[1] if launch and model_path and launch[0] == model_path else None
 
+    def _qwen4_draft_placement_resident(
+        self,
+        extra_args: Optional[Iterable[str]],
+        env: Mapping[str, str],
+        gpu_memory_mode: Optional[str] = None,
+        gpu_layers: Optional[int] = None,
+        n_cpu_moe: Optional[int] = None,
+    ) -> bool:
+        """No placement that keeps main's depth (_build_speculative_flags' spilled): the target, a layer range,
+        routed experts or the drafter on CPU. Fit verdicts are handled where the fit runs."""
+        manual = gpu_memory_mode == "manual" and gpu_layers is not None and gpu_layers >= 0
+        argv = [
+            *(["--gpu-layers", str(gpu_layers)] if manual else []),
+            *(["--n-cpu-moe", str(n_cpu_moe)] if manual and n_cpu_moe else []),
+            *(extra_args or []),
+        ]
+        return not (
+            _args_keep_target_on_cpu(argv, env)
+            or _args_put_experts_on_cpu(argv, env)
+            or _extra_args_draft_offloaded_to_cpu(argv, env = env)
+            or self._partially_offloads_layers(argv, env, fit_implies_partial = False)
+        )
+
+    def _qwen4_new_mtp_head(
+        self,
+        model_names: Iterable[Optional[str]],
+        model_path: Optional[str],
+        mtp_draft_path: Optional[str] = None,
+        *,
+        binary: Optional[str] = None,
+        extra_args: Optional[Iterable[str]] = None,
+    ) -> bool:
+        """A Qwen4 whose MTP drafter is the 12-07 update, drafting on a GPU family in
+        _QWEN4_NEW_HEAD_DEEPER_BACKENDS. The drafter is the launch's: an extras draft (a repo id is never
+        proven new), else Studio's sidecar (skipped when the model embeds a head or extras own --spec-type),
+        else an env draft the child keeps (_child_spec_env), else the model."""
+        if not _is_qwen4_family(model_names, getattr(self, "_gguf_general_names", ())):
+            return False
+        sidecar = (
+            mtp_draft_path
+            if mtp_draft_path
+            and not self._nextn_predict_layers
+            and not _extra_args_set_spec_type(extra_args)
+            else None
+        )
+        user_draft, user_remote = _extra_args_mtp_draft_source(extra_args, env = {})
+        if user_draft is None and sidecar is None:
+            user_draft, user_remote = _extra_args_mtp_draft_source(
+                (), env = _child_spec_env(extra_args)
+            )
+        if user_remote:
+            return False
+        drafter = user_draft or sidecar or model_path
+        return _qwen4_mtp_head_updated(drafter) and (
+            self._mtp_draft_gpu_backend(binary) in _QWEN4_NEW_HEAD_DEEPER_BACKENDS
+        )
+
+    def _mtp_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
+        """GPU family a draft runs on: "metal", "vulkan", "sycl", "unified" (any visible integrated CUDA SoC or
+        AMD APU, as _discrete_gpu_for_expert_spill tells them apart), "rocm" or "cuda"."""
+        if _metal_capable_host():
+            return "metal"
+        if self._is_vulkan_backend(binary):
+            return "vulkan"
+        if self._is_sycl_only_backend(binary):
+            return "sycl"
+        if self._amd_apu_wants_unified_memory() or self._integrated_cuda_unified_memory():
+            return "unified"
+        if "hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm():
+            return "rocm"
+        return "cuda"
+
+    @staticmethod
+    def _nvidia_max_link_gbps() -> Optional[float]:
+        """Fastest NVIDIA host link in GB/s from max gen/width (current gen downshifts at idle); None on failure."""
+        try:
+            from utils.hardware import gpu_query
+            result = gpu_query.run_nvidia_smi(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 10,
+                env = child_env_without_native_path_secret(),
+                **_windows_hidden_subprocess_kwargs(),
+            )
+        except Exception as e:
+            logger.debug("PCIe link query failed: %s", e)
+            return None
+        if result.returncode != 0:
+            return None
+        best: Optional[float] = None
+        for line in (result.stdout or "").strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            try:
+                gbps = _PCIE_LANE_GBPS[int(parts[0])] * int(parts[1])
+            except (IndexError, KeyError, ValueError):
+                return None
+            best = gbps if best is None else max(best, gbps)
+        return best
+
+    def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
+        kind = self._mtp_draft_gpu_backend(binary)
+        return "apu" if kind == "unified" and self._amd_apu_wants_unified_memory() else kind
+
     def _gguf_files_read(self, model_path: str) -> list[str]:
         from core.inference.engram_tables import files_llama_reads
         from core.inference.offload_layout import split_shard_paths
@@ -212,11 +342,16 @@ class _GpuDevicesMixin:
         lenient: bool = False,
     ) -> int:
         """On-disk bytes llama-server reads; with an external Engram table, that table replaces the
-        quant's own shard; lenient counts what it can read instead of raising."""
-        if self._ple_path_for(model_path) is None:
+        quant's own shard, or the table inside a single-file quant; lenient counts what it can read
+        instead of raising."""
+        ple_path = self._ple_path_for(model_path)
+        if ple_path is None:
             if lenient:
                 return _gguf_set_bytes(Path(model_path))
             return self._get_gguf_size_bytes(model_path)
+        from core.inference.lookup_tables import PLE_TABLE_TENSOR
+        from hub.utils.gguf_lookup_tables import header_of_local
+
         total = 0
         for path in self._gguf_files_read(model_path):
             try:
@@ -224,6 +359,12 @@ class _GpuDevicesMixin:
             except OSError:
                 if not lenient:
                     raise
+                continue
+            if path != ple_path:
+                try:
+                    total -= header_of_local(path)[1].get(PLE_TABLE_TENSOR, 0)
+                except Exception:  # noqa: BLE001 -- unreadable header: count the whole file
+                    pass
         return total
 
     def _gguf_tensor_scan(
@@ -296,11 +437,60 @@ class _GpuDevicesMixin:
         self._gguf_tensor_table_cache = (key, result)
         return result
 
-    def _unloaded_nextn_bytes(self, model_path: Optional[str]) -> int:
+    def _target_keeps_rollback_copies(self) -> bool:
+        """False when the build replays a GDN target's pending tokens; an unknown build keeps the copies."""
+        if getattr(self, "_architecture", None) not in _RS_REPLAY_ARCHS:
+            return True
+        try:
+            build = self.probe_build_number()
+        except Exception:  # noqa: BLE001
+            build = None
+        return build is None or build < _RS_REPLAY_MIN_BUILD
+
+    def _target_spec_state_bytes(self, n_parallel: int, n_max: int) -> int:
+        """Target recurrent state speculation adds: n_max rollback copies, or a replay build's pending conv columns."""
+        if not n_max or n_max <= 0:
+            return 0
+        if self._target_keeps_rollback_copies():
+            return self._rollback_state_bytes(n_parallel) * n_max
+        return self._rs_replay_pending_bytes(n_parallel, n_max)
+
+    def _rs_replay_pending_bytes(self, n_parallel: int, n_max: int) -> int:
+        """Replay keeps n_max + 1 pending tokens per slot (llama-memory-recurrent.cpp, n_pend):
+        conv columns plus the k, v, gate and beta rows (spk, spv, spgb), all f32."""
+        if n_max <= 0:
+            return 0
+        dims = self._mamba_state_dims()
+        if dims is not None:
+            n_recurrent, conv_channels = dims[0], dims[1]
+            d_inner = int(self._ssm_inner_size or 0)
+            n_k = (conv_channels - d_inner) // 2
+            d_state = int(self._ssm_state_size or 0)
+            # ssm.time_step_rank is the v-head count; GDN v heads are d_state wide.
+            n_gb = int(
+                getattr(self, "_ssm_time_step_rank", None) or (d_inner // d_state if d_state else 0)
+            )
+            per_token = conv_channels + n_k + d_inner + 2 * n_gb
+        elif self._recurrent_state_bytes(1) > 0:
+            # KDA layout (Kimi): q, k, v convolutions; k, v and a per-key-dim gate and beta.
+            n_recurrent = sum(
+                1 for i in range(self._n_layers) if self._kv_heads_for_layer(i, 1) == 0
+            )
+            per_token = 7 * (self._n_heads or 1) * self._kda_head_dim
+        else:
+            return 0
+        return int(n_recurrent * per_token * (n_max + 1) * 4 * max(1, n_parallel))
+
+    def _unloaded_nextn_bytes(
+        self,
+        model_path: Optional[str],
+        *,
+        experts_only: bool = False,
+    ) -> int:
         """Bytes of the embedded NextN/MTP blocks llama.cpp leaves unloaded without
         ``--spec-type draft-mtp`` (nextn_flags marks them TENSOR_SKIP unless load_mtp).
         Only for architectures measured to skip them; 0 when unknown or unreadable."""
-        from core.inference.offload_layout import _BLOCK_RE
+        from core.inference.offload_layout import _BLOCK_RE, _MOE_EXPERT_RE
 
         nextn = int(getattr(self, "_nextn_predict_layers", None) or 0)
         n_blocks = int(getattr(self, "_n_layers", None) or 0)
@@ -323,7 +513,11 @@ class _GpuDevicesMixin:
 
         def in_head(name: str) -> bool:
             match = _BLOCK_RE.match(name)
-            return bool(match) and int(match.group(1)) >= first
+            return (
+                bool(match)
+                and int(match.group(1)) >= first
+                and (not experts_only or bool(_MOE_EXPERT_RE.match(match.group(2))))
+            )
 
         try:
             return sum(
@@ -1079,6 +1273,13 @@ class _GpuDevicesMixin:
     def _run_list_devices(
         binary: str, env: Optional[Mapping[str, str]] = None
     ) -> Optional[list[str]]:
+        rows = LlamaCppBackend._run_list_device_rows(binary, env)
+        return None if rows is None else [ident for ident, _ in rows]
+
+    @staticmethod
+    def _run_list_device_rows(
+        binary: str, env: Optional[Mapping[str, str]] = None
+    ) -> Optional[list[tuple[str, str]]]:
         """``--list-devices`` once, parsed. The flag prints and exits, so this leaves no
         server behind; it is on the argv denylist for that reason, which does not apply
         to Unsloth calling it deliberately."""
@@ -1113,7 +1314,7 @@ class _GpuDevicesMixin:
         if result.returncode != 0:
             logger.debug(f"llama-server --list-devices exited {result.returncode}")
             return None
-        return _parse_listed_devices(result.stdout)
+        return _listed_device_rows(result.stdout)
 
     @staticmethod
     def _is_vulkan_backend(binary: Optional[str] = None) -> bool:
@@ -1545,6 +1746,31 @@ class _GpuDevicesMixin:
             return False
 
     @staticmethod
+    def _llama_server_runs_on_rocm(binary: Optional[str] = None) -> bool:
+        """Whether llama-server runs on ROCm, without torch: a HIP lib beside it, else a ROCm
+        prebuilt marker, else an AMD-only host for a build of unknown kind; a ROCm torch counts too."""
+        try:
+            backends = LlamaCppBackend._installed_ggml_backends(binary)
+            if "hip" in backends:
+                return True
+            if not backends.intersection({"cuda", "vulkan", "sycl"}):
+                from utils.llama_cpp_freshness import read_install_marker
+                from utils.prebuilt.llama_backend import marker_backend
+
+                kind = marker_backend(
+                    read_install_marker(binary or LlamaCppBackend._find_llama_server_binary())
+                )
+                if kind == "rocm":
+                    return True
+                if kind is None:
+                    from utils.llama_cpp_path_settings import host_gpu_vendors
+                    if host_gpu_vendors() == {"amd"}:
+                        return True
+        except Exception as e:
+            logger.debug(f"llama-server backend probe failed: {e}")
+        return LlamaCppBackend._host_torch_is_rocm()
+
+    @staticmethod
     def _rocm_classification_answered() -> bool:
         """Page-lock skip may treat no APU and could-not-tell alike; loader choice may not."""
         try:
@@ -1809,6 +2035,53 @@ class _GpuDevicesMixin:
             return float(hw._ROCM_WIN_ADAPTER_MIN_BYTES)
         return used
 
+    # (monotonic time, residency generation, MiB): the usage read is two PowerShell spawns (~4 s).
+    _WINDOWS_APU_CARVE_OUT_FREE: Optional[tuple[float, int, Optional[int]]] = None
+
+    @staticmethod
+    def _windows_apu_carve_out_free_mib() -> Optional[int]:
+        """Unused BIOS carve-out MiB of the only AMD/Intel APU on Windows (registry dedicated less
+        WDDM usage); None off Windows, under managed memory, or when either reading is missing."""
+        if sys.platform != "win32":
+            return None
+        # Managed (GGML_CUDA_ENABLE_UNIFIED_MEMORY) allocations are host-backed, not carve-out.
+        if not LlamaCppBackend._unified_memory_opted_out() and (
+            "GGML_CUDA_ENABLE_UNIFIED_MEMORY" in os.environ
+            or LlamaCppBackend._unified_memory_opted_in()
+        ):
+            return None
+        from utils import gpu_memory_events
+        from utils.hardware import gpu_query
+
+        now = time.monotonic()
+        generation = gpu_memory_events.generation()
+        cached = LlamaCppBackend._WINDOWS_APU_CARVE_OUT_FREE
+        # Another process can fill the carve-out without bumping the generation.
+        if (
+            gpu_query.enabled()
+            and not gpu_query.fresh_reads_active()
+            and cached is not None
+            and cached[1] == generation
+            and now - cached[0] < _WINDOWS_APU_CARVE_OUT_TTL_S
+        ):
+            return cached[2]
+        answer = None
+        try:
+            carve_out = LlamaCppBackend._igpu_dedicated_memory_bytes(rocm_fallback = False)
+            used = (
+                LlamaCppBackend._windows_apu_gpu_used_bytes()
+                if carve_out and carve_out > 0
+                else None
+            )
+            if used is not None:
+                # Used (dedicated + shared) fills the carve-out first, so this never over-credits.
+                answer = max(0, int(carve_out) - int(used)) // (1024 * 1024)
+        except Exception:
+            answer = None
+        # Stamped after the read: it takes ~4 s, close to the TTL.
+        LlamaCppBackend._WINDOWS_APU_CARVE_OUT_FREE = (time.monotonic(), generation, answer)
+        return answer
+
     # PHYSICAL integrated ids, keyed per visibility mask; integratedness cannot change under a fixed mask.
     _INTEGRATED_CUDA_IDS: dict[tuple, set[int]] = {}
 
@@ -2031,6 +2304,64 @@ class _GpuDevicesMixin:
                 continue
             out[idx] = max(out[idx], int(free_mib) - commit_free)
         return out
+
+    @staticmethod
+    def _cap_windows_discrete_commit_rows(
+        gpus: list[tuple[int, int, int]],
+    ) -> list[tuple[int, int, int]]:
+        """Windows backs every discrete GPU allocation with system commit (#16015): cap each free row
+        at what a load can take and still leave _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB of commit,
+        counting page file growth. Per card, not split: the probe runs before the load picks its
+        cards, and a split would starve a card the load uses alone. The gap goes to --fit-target via
+        _note_commit_fit_headroom, so llama.cpp's fitter keeps it free."""
+        if sys.platform != "win32" or not gpus:
+            return gpus
+        if os.environ.get("UNSLOTH_WINDOWS_GPU_COMMIT_CAP", "1").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return gpus
+        try:
+            integrated = set(LlamaCppBackend._integrated_cuda_gpu_ids() or ())
+            discrete = [g for g in gpus if g[0] not in integrated]
+            if not discrete:
+                return gpus
+            headroom = _windows_host_commit_headroom_mib()
+            if headroom is None:
+                return gpus
+            pagefile = _windows_pagefile_state()
+            growth = pagefile.growth_mib if pagefile is not None else 0
+            budget = max(0, int(headroom) + int(growth) - _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB)
+            out = []
+            for idx, free_mib, total_mib in gpus:
+                if idx in integrated:
+                    out.append((idx, free_mib, total_mib))
+                    continue
+                if int(free_mib) <= budget:
+                    LlamaCppBackend._WINDOWS_COMMIT_FIT_HEADROOM_MIB.pop(idx, None)
+                    LlamaCppBackend._WINDOWS_COMMIT_FREE_MIB.pop(idx, None)
+                    out.append((idx, free_mib, total_mib))
+                    continue
+                logger.info(
+                    "Windows commit: capping GPU %s free memory at %d MiB (of %d MiB) so the load "
+                    "leaves %d MiB of system commit (headroom %d MiB, page file growth %d MiB).",
+                    idx,
+                    budget,
+                    int(free_mib),
+                    _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB,
+                    int(headroom),
+                    int(growth),
+                )
+                LlamaCppBackend._note_commit_fit_headroom(
+                    idx, int(free_mib), (budget, total_mib), 1
+                )
+                out.append((idx, budget, total_mib))
+            return out
+        except Exception as e:  # noqa: BLE001 - an unread commit keeps the driver's rows
+            logger.debug(f"Windows discrete GPU commit cap failed: {e}")
+            return gpus
 
     @staticmethod
     def _integrated_cuda_unified_memory(gpu_indices = None) -> bool:

@@ -7,7 +7,9 @@ import contextlib
 
 from typing import Optional
 
-from .log import logger
+from .log import (
+    logger,
+)
 
 
 def _hf_endpoint_host() -> str:

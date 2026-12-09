@@ -13,7 +13,12 @@ import threading
 from typing import Optional
 from pathlib import Path
 
-from .core_types import _apple_wired_headroom_bytes
+import functools
+import mmap
+from typing import Iterable
+from .core_types import (
+    _apple_wired_headroom_bytes,
+)
 
 
 def _wsl_system_rocm_lib_dirs() -> "list[str]":
@@ -84,8 +89,79 @@ def _native_linux_system_rocm_lib_dirs(binary_dir: str = "") -> "list[str]":
     return out
 
 
+_LLAMA_LIB_GLOBS = ("libllama.so*", "libllama*.dylib", "llama.dll")
+_GGML_GPU_LIB_GLOBS = {
+    "cuda": ("libggml-cuda.so*", "ggml-cuda.dll"),
+    "hip": ("libggml-hip.so*", "ggml-hip.dll"),
+}
+
+
+@functools.lru_cache(maxsize = 16)
+def _lib_matches(path: str, _mtime_ns: int, _size: int, pattern: "re.Pattern[bytes]") -> bool:
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as data:
+            return pattern.search(data) is not None
+    except (OSError, ValueError):
+        return False
+
+
+def _lib_dir_matches(lib_dir: Path, globs: Iterable[str], marker: "re.Pattern[bytes]") -> bool:
+    """Whether a library matching ``globs`` in ``lib_dir`` contains ``marker``; fails closed."""
+    for pattern in globs:
+        try:
+            candidates = sorted(lib_dir.glob(pattern))
+        except OSError:
+            continue
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+                st = resolved.stat()
+            except OSError:
+                continue
+            if resolved.is_file() and _lib_matches(
+                str(resolved), st.st_mtime_ns, st.st_size, marker
+            ):
+                return True
+    return False
+
+
+# nvcc stamps every fatbin it builds with this line, prebuilt or source build alike.
+_CUDA_TOOLKIT_STAMP_RE = re.compile(rb"Cuda compilation tools, release (\d+)\.(\d+)")
+
+
+@functools.lru_cache(maxsize = 16)
+def _lib_cuda_toolkit(path: str, _mtime_ns: int, _size: int) -> Optional[tuple[int, int]]:
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access = mmap.ACCESS_READ) as data:
+            match = _CUDA_TOOLKIT_STAMP_RE.search(data)
+            return (int(match.group(1)), int(match.group(2))) if match else None
+    except (OSError, ValueError):
+        return None
+
+
+def _ggml_cuda_toolkit(lib_dir: Path) -> Optional[tuple[int, int]]:
+    """CUDA toolkit (major, minor) the ggml CUDA library beside llama-server was built with; None if unknown."""
+    for pattern in _GGML_GPU_LIB_GLOBS["cuda"]:
+        try:
+            candidates = sorted(lib_dir.glob(pattern))
+        except OSError:
+            continue
+        for candidate in candidates:
+            try:
+                resolved = candidate.resolve()
+                st = resolved.stat()
+            except OSError:
+                continue
+            if resolved.is_file():
+                found = _lib_cuda_toolkit(str(resolved), st.st_mtime_ns, st.st_size)
+                if found is not None:
+                    return found
+    return None
+
+
 # Matches llama.cpp's --fit margin; an iGPU's VRAM is shared system RAM.
 _IGPU_HOST_RESERVE_MIB = 1024
+_WINDOWS_APU_CARVE_OUT_TTL_S = 5.0
 _HOST_RAM_HEADROOM_MIB = 2048
 # The host keeps the larger of a GB floor or a RAM share, else the desktop becomes unusable.
 _CARVEOUT_ADVICE_MIN_HOST_GB = 8
@@ -309,6 +385,17 @@ def _apple_wired_headroom_bytes_for_load() -> Optional[int]:
 _VULKAN_INVENTORY_TTL_S = 30.0
 _vulkan_inventory_lock = threading.Lock()
 _vulkan_inventory_cache: dict = {}
+# Same rule for the HIP --list-devices inventory (#22093): one llama-server spawn per window.
+_HIP_INVENTORY_TTL_S = 30.0
+_hip_inventory_lock = threading.Lock()
+_hip_inventory_cache: dict = {}
+# Any of these renumbers HIP ordinals, so a listed ROCm<i> would no longer be physical id i.
+_HIP_ORDINAL_MASK_ENV = (
+    "CUDA_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "GPU_DEVICE_ORDINAL",
+)
 
 # Discrete by construction: `_weights_in_host_memory` classifies them upstream. Vulkan
 # gets the shared-memory probe; SYCL/OpenCL/MUSA/CANN may be integrated, so they decline.
@@ -329,8 +416,11 @@ _DEVICE_VISIBILITY_ENV = (
 )
 
 # No internal spaces in the id excludes ggml_cuda_init's '  Device 0:' lines.
-_LISTED_DEVICE_RE = re.compile(r"^\s+(\S+):\s")
+_LISTED_DEVICE_RE = re.compile(r"^\s+(\S+):\s(.*)$")
 _LIST_DEVICES_HEADER = "Available devices:"
+# A --list-devices row: "ROCm0: AMD Radeon RX 9070 XT (16304 MiB, 16152 MiB free)".
+_LISTED_ROCM_ID_RE = re.compile(r"^ROCm(\d+)$")
+_LISTED_DEVICE_MEMORY_RE = re.compile(r"^(.*?)\s*\((\d+) MiB, (\d+) MiB free\)\s*$")
 
 
 class _ExitedProcess:
@@ -348,8 +438,8 @@ class _ExitedProcess:
         return self.returncode
 
 
-def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
-    """Only lines below the header count: backend init logging above it also has colons."""
+def _listed_device_rows(text: Optional[str]) -> Optional[list[tuple[str, str]]]:
+    """(id, description) rows below the header: backend init logging above it also has colons."""
     if not text:
         return None
     lines = text.splitlines()
@@ -359,7 +449,7 @@ def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
     else:
         # No header: an old build or unreadable output, neither of which is evidence.
         return None
-    devices = []
+    rows = []
     for line in lines[index + 1 :]:
         if not line.strip():
             continue
@@ -367,8 +457,19 @@ def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
             break  # dedent ends the block
         match = _LISTED_DEVICE_RE.match(line)
         if match:
-            devices.append(match.group(1))
-    return devices
+            rows.append((match.group(1), match.group(2)))
+    return rows
+
+
+def _parse_listed_devices(text: Optional[str]) -> Optional[list[str]]:
+    rows = _listed_device_rows(text)
+    return None if rows is None else [ident for ident, _ in rows]
+
+
+# Software rasterizers llama.cpp's Vulkan backend may list; never a GPU for Auto sizing.
+_SOFTWARE_GPU_NAME_RE = re.compile(
+    r"llvmpipe|lavapipe|swiftshader|microsoft basic render", re.IGNORECASE
+)
 
 
 # Exact or versioned soname: a prefix match also hit 'ggml-cuda.dll.disabled'.

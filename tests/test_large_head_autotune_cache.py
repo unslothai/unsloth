@@ -41,16 +41,22 @@ def test_autotuners_cache_results_and_kill_switch(monkeypatch):
     off = _load("_lh_autotune_cache_off")
     assert off._AUTOTUNE_CACHE_KWARGS == {}
     for name in _KERNELS:
-        # Kill switch off: cache_results falls back to Triton's global setting.
-        assert getattr(off, name).cache_results is _global_autotune_cache(), name
+        # Kill switch: no disk cache, whatever Triton's global setting.
+        assert getattr(off, name).cache_results is False, name
 
 
-def _global_autotune_cache():
-    try:
-        from triton import knobs
-        return bool(knobs.autotuning.cache) and not knobs.runtime.interpret
-    except (ImportError, AttributeError):
-        return os.environ.get("TRITON_CACHE_AUTOTUNING") == "1"
+@pytest.mark.skipif(not _HAS_CACHE_RESULTS, reason = "Triton without autotune(cache_results=)")
+def test_kill_switch_overrides_tritons_global_autotune_cache(monkeypatch):
+    # vLLM exports TRITON_CACHE_AUTOTUNING=1; Triton ORs it into every autotuner's cache_results.
+    monkeypatch.setenv("TRITON_CACHE_AUTOTUNING", "1")
+    monkeypatch.setenv("UNSLOTH_LH_AUTOTUNE_CACHE", "0")
+    off = _load("_lh_autotune_cache_off_global_on")
+    for name in _KERNELS:
+        assert getattr(off, name).cache_results is False, name
+    monkeypatch.setenv("UNSLOTH_LH_AUTOTUNE_CACHE", "1")
+    on = _load("_lh_autotune_cache_on_global_on")
+    for name in _KERNELS:
+        assert getattr(on, name).cache_results is True, name
 
 
 _RUN = textwrap.dedent(
@@ -116,3 +122,8 @@ def test_second_process_skips_benchmarking_with_identical_outputs(tmp_path):
     # Kill switch re-benchmarks and may pick another config, so outputs are not compared.
     third, _ = _run(tmp_path, "third", {"UNSLOTH_LH_AUTOTUNE_CACHE": "0"})
     assert all(third.values()), third
+    # ... even when Triton's global switch (set by vLLM) would read the warm cache.
+    fourth, _ = _run(
+        tmp_path, "fourth", {"UNSLOTH_LH_AUTOTUNE_CACHE": "0", "TRITON_CACHE_AUTOTUNING": "1"}
+    )
+    assert all(fourth.values()), fourth

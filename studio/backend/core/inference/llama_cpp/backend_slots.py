@@ -22,11 +22,21 @@ from .core_types import (
     _SLOT_SAVE_MAX_BYTES,
     _SlotLaunchFingerprint,
 )
-from .gguf_cache import _SHARD_FULL_RE
-from .launch_flags import _LLAMA_ARG_FALSE_VALUES
-from .launch_support import _local_ssl_context
-from .log import logger
-from .memory_policy import _kv_bytes_per_elem
+from .gguf_cache import (
+    _SHARD_FULL_RE,
+)
+from .launch_flags import (
+    _LLAMA_ARG_FALSE_VALUES,
+)
+from .launch_support import (
+    _local_ssl_context,
+)
+from .log import (
+    logger,
+)
+from .memory_policy import (
+    _kv_bytes_per_elem,
+)
 
 
 class _SlotsMixin:
@@ -219,6 +229,9 @@ class _SlotsMixin:
         ple = self._ple_path_for(getattr(self, "_gguf_path", None))
         if ple and ple not in files:
             files.append(ple)
+        lora = getattr(self, "_gguf_lora_path", None)
+        if lora and lora not in files:
+            files.append(lora)
         return files
 
     def _prompt_cache_off(self) -> bool:
@@ -236,6 +249,22 @@ class _SlotsMixin:
             return True
         env = (os.environ.get("LLAMA_ARG_CACHE_PROMPT") or "").strip().lower()
         return env in _LLAMA_ARG_FALSE_VALUES
+
+    def _slot_cached_tokens(self) -> Optional[int]:
+        """Tokens GET /slots reports, None when it cannot. A restored slot counts 0 until it runs a task."""
+        try:
+            resp = httpx.get(
+                f"{self.base_url}/slots",
+                headers = self._auth_headers,
+                timeout = 2.0,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            )
+            if resp.status_code != 200:
+                return None
+            return sum(int(slot["n_prompt_tokens"]) for slot in resp.json() if "id_task" in slot)
+        except Exception:
+            return None
 
     def save_slots_for_resume(
         self, should_abort: Optional[Callable[[], bool]] = None
@@ -268,31 +297,43 @@ class _SlotsMixin:
         ):
             logger.debug("Skipping slot save: model files changed on disk since load")
             return None
+        cached = self._slot_cached_tokens()
         try:
-            estimate = self._estimate_kv_cache_bytes(
+            context_total = (
                 self._kv_cache_context_total
                 or self._effective_context_length
                 or self._context_length
-                or 0,
-                max(self._effective_cache_types, key = _kv_bytes_per_elem),
-                n_parallel = self.effective_parallel_slots,
-                swa_full = self._swa_full,
-                kv_unified = self._kv_cache_unified,
-                n_ubatch = self._n_ubatch,
-                flash_attn = self._flash_attn_enabled,
+                or 0
             )
+
+            def kv_bytes(n_ctx: int, ctx_checkpoints: int = 0) -> int:
+                return self._estimate_kv_cache_bytes(
+                    n_ctx,
+                    max(self._effective_cache_types, key = _kv_bytes_per_elem),
+                    n_parallel = self.effective_parallel_slots,
+                    swa_full = self._swa_full,
+                    kv_unified = self._kv_cache_unified,
+                    n_ubatch = self._n_ubatch,
+                    ctx_checkpoints = ctx_checkpoints,
+                    flash_attn = self._flash_attn_enabled,
+                )
+
+            # A save writes the cached tokens, not the whole window (#9037).
+            estimate = kv_bytes(context_total if cached is None else min(cached, context_total))
             # Skip the write when the estimate alone exceeds the cap; no write-then-discard.
             if estimate > _SLOT_SAVE_MAX_BYTES:
-                logger.debug(
-                    "Skipping slot save: estimated %d bytes exceeds cap %d",
+                logger.info(
+                    "Skipping slot save: estimated %d bytes exceeds cap %d "
+                    "(raise UNSLOTH_SLOT_SAVE_MAX_BYTES to keep long chats across a reload)",
                     estimate,
                     _SLOT_SAVE_MAX_BYTES,
                 )
                 return None
+            # The write has no size limit, so the disk must hold the most the slots can.
             # A 0 estimate means unknown, so require room for the whole cap.
-            required = (estimate if estimate > 0 else _SLOT_SAVE_MAX_BYTES) + (1 << 30)
-            if shutil.disk_usage(save_dir).free < required:
-                logger.debug("Skipping slot save: insufficient free disk")
+            most = kv_bytes(context_total, self._slot_ctx_checkpoints)
+            if shutil.disk_usage(save_dir).free < (most or _SLOT_SAVE_MAX_BYTES) + (1 << 30):
+                logger.info("Skipping slot save: insufficient free disk")
                 return None
         except Exception:
             pass
@@ -352,7 +393,7 @@ class _SlotsMixin:
         if not entries:
             return None
         if total_bytes > _SLOT_SAVE_MAX_BYTES:
-            logger.debug(
+            logger.info(
                 "Discarding slot save: %d bytes exceeds cap %d",
                 total_bytes,
                 _SLOT_SAVE_MAX_BYTES,

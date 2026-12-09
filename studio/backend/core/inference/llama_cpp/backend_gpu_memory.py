@@ -21,7 +21,6 @@ from typing import (
 )
 from pathlib import Path
 from core.inference.llama_server_args import (
-    _TENSOR_SPLIT_FLAGS,
     _last_flag_value,
     apply_load_mode_policy,
     apply_model_memory_policy,
@@ -41,47 +40,61 @@ from utils.subprocess_compat import (
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
 
-from .batch_args import _extra_args_n_ubatch
+from .batch_args import (
+    _extra_args_n_ubatch,
+)
 from .binary_runtime import (
     _CARVEOUT_ADVICE_HOST_FRACTION,
     _CARVEOUT_ADVICE_MIN_HOST_GB,
     _CARVEOUT_NOMINAL_SLACK_GB,
     _CGROUP_ROOT,
     _GGML_GPU_BACKEND_RE,
+    _HIP_INVENTORY_TTL_S,
+    _HIP_ORDINAL_MASK_ENV,
     _HOST_RAM_HEADROOM_MIB,
     _IGPU_HOST_RESERVE_MIB,
+    _LISTED_DEVICE_MEMORY_RE,
+    _LISTED_ROCM_ID_RE,
     _LOAD_PROBE_STATE,
     _PROC_SELF_CGROUP,
+    _SOFTWARE_GPU_NAME_RE,
     _VULKAN_INVENTORY_TTL_S,
     _apple_wired_headroom_bytes_for_load,
     _apply_igpu_host_reserve_mib,
+    _hip_inventory_cache,
+    _hip_inventory_lock,
     _lib_dir_has_ggml_backend,
     _llama_lib_dir,
     _load_probe_memo_armed,
     _load_probe_memo_get,
     _load_probe_memo_put,
     _loader_path_var,
+    _resolve_llama_binary,
     _vulkan_inventory_cache,
     _vulkan_inventory_lock,
     _windows_integrated_cuda_commit_mib,
 )
+from .core_types import (
+    _APPLE_UNIFIED_MEMORY_FRACTION,
+)
 from .draft_args import (
-    _CPU_DEVICE_VALUES,
     _METAL_FIT_PROBE_TIMEOUT_S,
-    _device_selection_is_cpu,
-    _extra_args_device,
-    _extra_args_main_device,
     _fit_target_values,
     _parse_metal_memory_breakdown,
     _single_device_fit_margin,
     _split_mode_confines_to_one_device,
 )
-from .gguf_cache import _info_once_per_load
+from .gguf_cache import (
+    _info_once_per_load,
+)
 from .launch_flags import (
-    _LLAMA_ARG_TRUE_VALUES,
+    _CPU_DEVICE_VALUES,
     _args_place_tensors_on_cpu,
+    _device_selection_is_cpu,
     _env_fixes_gpu_layers,
     _env_places_tensors_on_cpu,
+    _extra_args_device,
+    _extra_args_main_device,
     _extra_args_requests_mtp,
     _flash_attn_enabled_from_args,
     _is_positive_int,
@@ -89,13 +102,17 @@ from .launch_flags import (
     _kv_unified_from_args,
     _swa_full_from_args_or_env,
 )
-from .launch_support import _metal_capable_host
-from .log import logger
+from .launch_support import (
+    _metal_capable_host,
+)
+from .log import (
+    logger,
+)
 from .memory_policy import (
     _AMD_SMI_TOTAL_TOLERANCE,
-    _APPLE_UNIFIED_MEMORY_FRACTION,
     _FIT_MIN_CTX,
     _IGPU_PAGED_FIT_HEADROOM_MIB,
+    _LLAMA_ARG_TRUE_VALUES,
     _LLAMA_FIT_MIN_CTX,
     _LLAMA_FIT_TARGET_DEFAULT_MIB,
     _TENSOR_SPLIT_FLAGS,
@@ -109,8 +126,6 @@ from .moe_cache import (
     _GPU_MEMORY_SKIP_TORCH,
     _LAZY_MODE_SPELLINGS,
 )
-
-# LlamaCppBackend is bound by the package after the class has been composed.
 
 
 class _GpuMemoryMixin:
@@ -1526,7 +1541,9 @@ class _GpuMemoryMixin:
                     if for_llama_server:
                         gpus = LlamaCppBackend._cuda_sm_gate_keep(binary, gpus)
                     # The CLI row is the carve-out, not the pool. Discrete rows unchanged.
-                    return LlamaCppBackend._widen_integrated_cuda_rows(gpus)
+                    return LlamaCppBackend._cap_windows_discrete_commit_rows(
+                        LlamaCppBackend._widen_integrated_cuda_rows(gpus)
+                    )
         except Exception as e:
             logger.debug(f"nvidia-smi probe failed: {e}")
 
@@ -1537,7 +1554,9 @@ class _GpuMemoryMixin:
             if for_llama_server:
                 nvml_gpus = LlamaCppBackend._cuda_sm_gate_keep(binary, nvml_gpus)
             # nvidia-smi IS NVML: same carve-out, same PCI indexing, same correction.
-            return LlamaCppBackend._widen_integrated_cuda_rows(nvml_gpus)
+            return LlamaCppBackend._cap_windows_discrete_commit_rows(
+                LlamaCppBackend._widen_integrated_cuda_rows(nvml_gpus)
+            )
 
         # ── AMD ROCm via amd-smi ─────────────────────────────────────
         rocm_gpus = LlamaCppBackend._get_gpu_memory_amd_smi(
@@ -1552,9 +1571,14 @@ class _GpuMemoryMixin:
             if _GPU_MEMORY_SKIP_TORCH.get()
             else LlamaCppBackend._get_gpu_memory_torch(binary, for_llama_server)
         )
+        if not gpus and not _GPU_MEMORY_SKIP_TORCH.get():
+            # No ROCm torch to ask (chat-only install): the HIP build enumerates its own cards (#22093).
+            gpus = LlamaCppBackend._get_gpu_memory_hip_list_devices(binary)
         if not gpus and mig_card_rows:
             LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = True
-            return LlamaCppBackend._widen_integrated_cuda_rows(mig_card_rows)
+            return LlamaCppBackend._cap_windows_discrete_commit_rows(
+                LlamaCppBackend._widen_integrated_cuda_rows(mig_card_rows)
+            )
         if gpus or not (for_llama_server and unsized_ids):
             return gpus
         return LlamaCppBackend._tegra_unified_memory_rows(unsized_ids)
@@ -1629,8 +1653,10 @@ class _GpuMemoryMixin:
                 if shared:
                     # ROCm free is unreliable on a shared pool (Windows free==total); cap at system RAM before taking the reserve.
                     avail = LlamaCppBackend._available_system_memory_mib()
-                    if avail is not None:
-                        raw_mib = min(raw_mib, avail)
+                    if avail is not None and raw_mib > avail:
+                        # Windows RAM excludes the BIOS carve-out, which HIP allocates from first.
+                        carve_out_mib = LlamaCppBackend._windows_apu_carve_out_free_mib()
+                        raw_mib = min(raw_mib, avail + (carve_out_mib or 0))
                 elif integrated:
                     commit = _windows_integrated_cuda_commit_mib(raw_mib, total_mib)
                     LlamaCppBackend._note_commit_fit_headroom(
@@ -1669,6 +1695,112 @@ class _GpuMemoryMixin:
         except Exception as e:
             logger.debug(f"torch GPU probe failed: {e}")
             return []
+
+    @staticmethod
+    def _get_gpu_memory_hip_list_devices(binary: Optional[str]) -> list[tuple[int, int, int]]:
+        """The HIP --list-devices arm of ``_get_gpu_memory``: physical ids, as the inventory
+        declines under any mask; [] whenever ``hip_device_inventory`` does not apply."""
+        rows = LlamaCppBackend.hip_device_inventory(binary)
+        if not rows:
+            return []
+        # HIP ordinals with no mask in force, as the torch arm reports them.
+        LlamaCppBackend._GPU_IDS_ARE_PCI_INDICES = False
+        logger.info(
+            "ROCm GPU memory from llama-server --list-devices (no ROCm PyTorch): "
+            + ", ".join(f"ROCm{r['index']}={r['free_mib']}MiB" for r in rows)
+        )
+        return [(r["index"], r["free_mib"], r["total_mib"]) for r in rows]
+
+    @staticmethod
+    def hip_device_inventory(binary: Optional[str] = None, *, display: bool = False) -> list[dict]:
+        """Discrete ROCm cards a HIP llama.cpp build enumerates itself (``--list-devices``), for a
+        host where no ROCm PyTorch can: a chat-only (no-torch) Windows install runs llama-server on
+        the bundled HIP runtime, but the amd-smi and torch arms both need ROCm torch, so the load was
+        planned blind and Settings showed no GPU (#22093). Rows ``{index, name, free_mib,
+        total_mib}``. [] (keep the old behaviour) for a non-HIP build, a ROCm torch (its arms own the
+        arch gate and APU pools), any visibility mask (ordinals would not be physical ids), an APU
+        (its pool is host RAM), a failed probe, or ``UNSLOTH_LLAMA_HIP_LIST_DEVICES=0``."""
+        if os.environ.get("UNSLOTH_LLAMA_HIP_LIST_DEVICES", "1").strip().lower() in (
+            "0",
+            "false",
+            "no",
+            "off",
+        ):
+            return []
+        binary = binary or LlamaCppBackend._find_llama_server_binary()
+        if not binary or "hip" not in LlamaCppBackend._installed_ggml_backends(binary):
+            return []
+        try:
+            import torch
+            if LlamaCppBackend._torch_is_rocm(torch):
+                return []
+        except Exception:  # noqa: BLE001 - no torch at all is the case this serves
+            pass
+        if any(os.environ.get(name) is not None for name in _HIP_ORDINAL_MASK_ENV):
+            return []
+        memo = _load_probe_memo_get("hip_list_devices", binary)
+        if memo is not None:
+            return [dict(row) for row in memo]
+        from utils import gpu_memory_events
+        from utils.hardware import gpu_query
+
+        # Placement and settle reads always spawn; ``display`` is the Settings inventory, polled
+        # outside display_reads().
+        use_cache = (
+            (display or gpu_query.display_cache_allowed())
+            and not gpu_query.fresh_reads_active()
+            and not _load_probe_memo_armed()
+        )
+        generation = gpu_memory_events.generation()
+        if use_cache:
+            with _hip_inventory_lock:
+                entry = _hip_inventory_cache.get(binary)
+            if (
+                entry is not None
+                and time.monotonic() - entry[0] < _HIP_INVENTORY_TTL_S
+                and entry[1] == generation
+            ):
+                return [dict(row) for row in entry[2]]
+        from types import SimpleNamespace
+
+        from core.training.worker import _rocm_classify_unified_memory
+
+        listed = LlamaCppBackend._run_list_device_rows(binary)
+        rows: list[dict] = []
+        for ident, description in listed or ():
+            id_match = _LISTED_ROCM_ID_RE.match(ident)
+            mem_match = _LISTED_DEVICE_MEMORY_RE.match(description)
+            if not id_match or not mem_match:
+                continue
+            name = mem_match.group(1).strip()
+            total_mib = int(mem_match.group(2))
+            free_mib = min(int(mem_match.group(3)), total_mib)
+            if total_mib <= 0:
+                continue
+            if _rocm_classify_unified_memory(SimpleNamespace(name = name))[1]:
+                # An APU's listed total is a carve-out, not its pool: leave it to the unsized path.
+                continue
+            rows.append(
+                {
+                    "index": int(id_match.group(1)),
+                    "name": name or ident,
+                    "free_mib": free_mib,
+                    "total_mib": total_mib,
+                }
+            )
+        rows.sort(key = lambda row: row["index"])
+        _load_probe_memo_put("hip_list_devices", binary, [dict(row) for row in rows])
+        # A failed probe is never cached; an APU-only listing is, else each poll respawns it.
+        with _hip_inventory_lock:
+            if listed is not None:
+                _hip_inventory_cache[binary] = (
+                    time.monotonic(),
+                    generation,
+                    [dict(row) for row in rows],
+                )
+            else:
+                _hip_inventory_cache.pop(binary, None)
+        return rows
 
     @staticmethod
     def _vulkan_auto_gpu_memory(gpus: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
@@ -1909,6 +2041,46 @@ class _GpuMemoryMixin:
 
     _ARGV_MODEL = frozenset({"-m", "--model"})
     _ARGV_RPC = frozenset({"--rpc"})
+
+    # Vulkan-only builds whose --list-devices ran and named no hardware GPU, keyed by binary stamp.
+    _vulkan_no_gpu_verdicts: dict[str, tuple] = {}
+
+    @staticmethod
+    def _vulkan_only_build_lists_no_gpu(
+        binary: Optional[str] = None, env: Optional[Mapping[str, str]] = None
+    ) -> bool:
+        """Vulkan-only build whose --list-devices names no hardware GPU: a CPU host for Auto sizing. A failed probe answers False, so a real GPU keeps the unsized launch."""
+        binary = binary or LlamaCppBackend._find_llama_server_binary()
+        if not binary:
+            return False
+        source = os.environ if env is None else env
+        if any(
+            str(source.get(k, "") or "").strip()
+            for k in ("GGML_BACKEND_PATH", "GGML_VK_VISIBLE_DEVICES")
+        ):
+            return False
+        try:
+            resolved = _resolve_llama_binary(binary)
+            files = tuple(path.name for path in resolved.parent.iterdir() if path.is_file())
+        except OSError:
+            return False
+        gpu_libs = [name for name in files if _GGML_GPU_BACKEND_RE.match(name)]
+        if not gpu_libs or any("vulkan" not in name.lower() for name in gpu_libs):
+            return False
+        key = str(resolved)
+        stamp = LlamaCppBackend._binary_stamp(resolved)
+        cached = LlamaCppBackend._vulkan_no_gpu_verdicts.get(key)
+        if cached is not None and stamp and cached[0] == stamp:
+            return cached[1]
+        # Launch env, so a probe that cannot load the Vulkan lib does not read as no GPU.
+        rows = LlamaCppBackend._run_list_device_rows(binary, env)
+        verdict = rows is not None and not any(
+            ident.lower().startswith("vulkan") and not _SOFTWARE_GPU_NAME_RE.search(name)
+            for ident, name in rows
+        )
+        if stamp and rows is not None:
+            LlamaCppBackend._vulkan_no_gpu_verdicts[key] = (stamp, verdict)
+        return verdict
 
     @staticmethod
     def _binary_ships_no_gpu_backend(
@@ -2203,7 +2375,9 @@ class _GpuMemoryMixin:
         need_mib = model_size_bytes / (1024 * 1024)
         if need_mib <= avail_mib - headroom_mib:
             return None
-        free_hint = " (on WSL, raise the memory limit in .wslconfig)" if part == "APU" else ""
+        free_hint = (
+            " (raise the WSL memory limit in .wslconfig)" if part == "APU" and _is_wsl() else ""
+        )
         return (
             f"This model needs about {need_mib / 1024:.0f} GB but only about "
             f"{avail_mib / 1024:.0f} GB of memory is available. On a unified-memory "
@@ -2531,25 +2705,19 @@ class _GpuMemoryMixin:
             return min(cpu_layers, allocating) / allocating
         return layer_share
 
-    def _windows_host_commit_refusal(
+    def _windows_launch_commit_bytes(
         self,
         cmd: Iterable[str],
         reachable_gpus: Iterable[tuple],
         env: Optional[Mapping[str, str]] = None,
         *,
         child_has_no_gpu: bool = False,
-        avail_mib: Optional[int] = None,
         auto_unmapped: bool = False,
         shared_gpu_ids: Iterable[int] = (),
         integrated_gpu_ids: Iterable[int] = (),
-        commit_headroom_mib = None,
-    ) -> Optional[str]:
-        """Pre-launch check on Windows only: private host bytes (weights that spill past free VRAM
-        when the load mode copies them, plus the KV cache share held in host RAM) against
-        min(available RAM, commit headroom). Memory-mapped weights are file-backed and charge no
-        commit, so a mapped spill stays the advisory's business. Never raises."""
-        if sys.platform != "win32":
-            return None
+        price_gpu: bool = False,
+    ) -> Optional[tuple[int, int]]:
+        """(private host bytes, GPU bytes) the launch commits on Windows; None when unpriced."""
         try:
             argv = [str(a) for a in cmd or ()]
             _env = os.environ if env is None else env
@@ -2648,12 +2816,15 @@ class _GpuMemoryMixin:
             ):
                 # A layer split keeps the KV of the layers left on the CPU in host RAM.
                 kv_on_host = max(kv_on_host, spill / resident)
-            if kv_on_host and n_ctx > 0:
+            price_gpu = price_gpu and bool(gpus) and not child_has_no_gpu
+            parallel_raw = _extra_args_device(argv, frozenset({"-np", "--parallel"}))
+            if parallel_raw is None:
+                parallel_raw = str(_env.get("LLAMA_ARG_N_PARALLEL") or "")
+            n_parallel = max(1, int(parallel_raw) if parallel_raw.strip().isdigit() else 1)
+            private_before_kv = private
+            kv = 0
+            if (kv_on_host or price_gpu) and n_ctx > 0:
                 k_type, v_type = _effective_main_cache_types(argv, _env)
-                parallel_raw = _extra_args_device(argv, frozenset({"-np", "--parallel"}))
-                if parallel_raw is None:
-                    parallel_raw = str(_env.get("LLAMA_ARG_N_PARALLEL") or "")
-                n_parallel = max(1, int(parallel_raw) if parallel_raw.strip().isdigit() else 1)
                 # Every cache knob the child resolves from argv and the environment.
                 shape = dict(
                     n_parallel = n_parallel,
@@ -2679,7 +2850,11 @@ class _GpuMemoryMixin:
                     v_len = getattr(self, "_kv_value_length", None)
                     k_frac = k_len / (k_len + v_len) if k_len and v_len else 0.5
                     kv_v = self._estimate_kv_cache_bytes(n_ctx, v_type, **shape)
-                    kv = int(kv * k_frac + kv_v * (1 - k_frac))
+                    # The indexer key cache holds K only, so it stays at the K type.
+                    layout = dict(n_parallel = shape["n_parallel"], kv_unified = shape["kv_unified"])
+                    idx_k = self._indexer_kv_bytes(n_ctx, k_type, **layout)
+                    idx_v = self._indexer_kv_bytes(n_ctx, v_type, **layout)
+                    kv = int((kv - idx_k) * k_frac + (kv_v - idx_v) * (1 - k_frac)) + idx_k
                 # Per-slot weights only map onto layers when slots and physical layers agree.
                 if 0 < kv_on_host < 1 and n_layers and n_phys == n_layers:
                     cpu_layers = min(n_layers, max(0, round(kv_on_host * n_layers)))
@@ -2703,6 +2878,71 @@ class _GpuMemoryMixin:
                     else:
                         kv_on_host = self._windows_host_kv_share(kv_on_host, n_layers, n_ctx, shape)
                 private += int(kv * kv_on_host)
+            if not price_gpu:
+                return private, 0
+            # WDDM backs GPU allocations with system commit, so the GPU side counts toward it.
+            kv_gpu = max(0, kv - (private - private_before_kv))
+            compute = 0
+            try:
+                n_ubatch = _extra_args_n_ubatch(argv, _env, n_ctx) if n_ctx > 0 else None
+                compute = int(
+                    self._estimate_compute_buffer_bytes(
+                        n_ubatch = n_ubatch, n_parallel = n_parallel, per_device_tensor = False
+                    )
+                    or 0
+                )
+                if n_ctx > 0:
+                    compute += len(gpus) * int(
+                        self._compute_buffer_ctx_bytes(
+                            n_ctx,
+                            n_ubatch,
+                            _effective_main_cache_types(argv, _env)[0],
+                            layer_split = len(gpus) > 1,
+                            flash_attn = _flash_attn_enabled_from_args(argv, env = _env),
+                            n_parallel = n_parallel,
+                            swa_full = _swa_full_from_args_or_env(argv, _env),
+                        )
+                        or 0
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+            margin_mib = 0.0
+            if fit_is_effectively_on(argv, _env):
+                margin_mib = fit_target_margin_in(argv, _env) or _LLAMA_FIT_TARGET_DEFAULT_MIB
+            cap = sum(max(0.0, row[1] - margin_mib) for row in gpus) * 1024 * 1024
+            gpu = int(min(cap, free_vram_bytes + kv_gpu + compute))
+            return private, max(0, gpu)
+        except Exception as e:  # noqa: BLE001
+            logger.debug("Windows launch commit pricing skipped: %s", e)
+            return None
+
+    def _windows_host_commit_refusal(
+        self,
+        cmd: Iterable[str],
+        reachable_gpus: Iterable[tuple],
+        env: Optional[Mapping[str, str]] = None,
+        *,
+        child_has_no_gpu: bool = False,
+        avail_mib: Optional[int] = None,
+        auto_unmapped: bool = False,
+        shared_gpu_ids: Iterable[int] = (),
+        integrated_gpu_ids: Iterable[int] = (),
+        commit_headroom_mib = None,
+    ) -> Optional[str]:
+        """Host bytes vs min(available RAM, commit headroom); mapped weights charge no commit."""
+        if sys.platform != "win32":
+            return None
+        try:
+            priced = self._windows_launch_commit_bytes(
+                cmd,
+                reachable_gpus,
+                env,
+                child_has_no_gpu = child_has_no_gpu,
+                auto_unmapped = auto_unmapped,
+                shared_gpu_ids = shared_gpu_ids,
+                integrated_gpu_ids = integrated_gpu_ids,
+            )
+            private = priced[0] if priced else 0
             if private <= 0:
                 return None
             if avail_mib is None:

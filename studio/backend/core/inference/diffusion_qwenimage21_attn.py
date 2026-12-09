@@ -11,6 +11,7 @@ import os
 from typing import Any, Optional
 
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 STRIDED_ATTN_ENV = "UNSLOTH_DIFFUSION_Q21_STRIDED_ATTN"
 _CUDNN = "_native_cudnn"
@@ -147,9 +148,8 @@ def maybe_strided(backend: Any, args: tuple, kwargs: dict) -> Optional[Any]:
     if not isinstance(backend, StridedCudnn):
         return None
     qkv = plain_qkv(backend, args, kwargs)
-    import torch
 
-    if not torch.compiler.is_compiling():
+    if not _thread_compiling():
         STATS["strided" if qkv is not None else "stock"] = (
             STATS.get("strided" if qkv is not None else "stock", 0) + 1
         )

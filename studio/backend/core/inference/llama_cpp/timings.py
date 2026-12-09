@@ -6,7 +6,9 @@
 import json
 import math
 
-from .log import logger
+from .log import (
+    logger,
+)
 
 
 def _join_thoughts(before: str, thought: str) -> str:

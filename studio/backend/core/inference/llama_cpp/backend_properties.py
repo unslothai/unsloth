@@ -29,6 +29,9 @@ from core.inference.context_window import (
 )
 from dataclasses import replace
 
+import json
+import threading
+import time
 from .batch_args import (
     _extra_args_n_parallel,
     _extra_args_split_mode,
@@ -37,18 +40,21 @@ from .core_types import (
     GgufLoadIntent,
     _EMPTY_THINK_PROBE_LOCK,
     _SPEC_KIND_CAPABILITY,
+    _THOUGHT_AFTER_TOOL_RETRY_S,
 )
 from .draft_args import (
-    _extra_args_device,
-    _extra_args_main_device,
     _normalized_load_mode,
     _sidecar_adapter_paths,
 )
-from .gguf_cache import _mtp_drafter_loads_standalone
+from .gguf_cache import (
+    _mtp_drafter_loads_standalone,
+)
 from .launch_flags import (
     _args_place_tensors_on_cpu,
     _diffusion_manual_ngl,
     _env_places_tensors_on_cpu,
+    _extra_args_device,
+    _extra_args_main_device,
     _kv_offload_from_args,
     _swa_full_from_args_or_env,
 )
@@ -56,31 +62,42 @@ from .launch_support import (
     _extra_args_have_tensor_split,
     _local_ssl_context,
 )
-from .log import logger
+from .log import (
+    logger,
+)
 from .memory_policy import (
     _extra_args_set_spec_type,
     _planned_main_cache_types,
 )
-from .placement_args import _metal_device_is_paravirtual
+from .placement_args import (
+    _metal_device_is_paravirtual,
+)
 from .reasoning import (
     _REASONING_EFFORT_CLAMPS_LOGGED,
+    _TEMPLATE_OFF_EFFORT_ALIASES,
     _clamp_reasoning_effort_to_levels,
     _coerce_reasoning_effort,
     _fit_reasoning_effort_to_template,
     _rendered_chat_template,
+    _template_off_alias,
     _thinking_off_effort,
+    reasoning_effort_is_off,
 )
 from .server_log import (
     _GPU_BUFFER_RE,
+    _VULKAN_BUFFER_RE,
     _extra_weight_file_bytes,
 )
-from .spec_args import _canonicalize_spec_mode
+from .spec_args import (
+    _canonicalize_spec_mode,
+)
 from .tool_loop_text import (
     _LFM_CALL_OPENER,
+    _drop_promoted_thought_echo,
     _image_token_price,
+    _template_replays_past_thought,
+    _with_template_extras,
 )
-
-# LlamaCppBackend is bound by the package after the class has been composed.
 
 
 class _PropertiesMixin:
@@ -149,9 +166,30 @@ class _PropertiesMixin:
         picked = scanned[which]
         return dict(picked) if picked else None
 
+    def vulkan_gpu_footprint_gb(self) -> Optional[dict[int, float]]:
+        """Every device buffer a Vulkan llama-server logged, by Vulkan ordinal (the index of
+        /api/system's inference_gpu devices); None without a live child or Vulkan buffers. Which
+        of those cards the Live monitor displays is /api/system's call (is_displayed_gpu)."""
+        process = self._process
+        if process is None or process.poll() is not None:
+            return None
+        cached = getattr(self, "_vulkan_footprint_cache", None)
+        if cached is not None and cached[0] is process:
+            return dict(cached[1]) or None
+        healthy = bool(getattr(self, "_healthy", False))
+        _model, total = self._scan_gpu_buffers(None, _VULKAN_BUFFER_RE)
+        if self._process is not process or process.poll() is not None:
+            return None
+        if healthy:
+            self._vulkan_footprint_cache = (process, dict(total or {}))
+        return dict(total) if total else None
+
     def _scan_gpu_buffers(
-        self, physical_ids: list
+        self,
+        physical_ids: Optional[list],
+        pattern: "re.Pattern[str]" = _GPU_BUFFER_RE,
     ) -> "tuple[Optional[dict[int, float]], Optional[dict[int, float]]]":
+        """``physical_ids`` maps the child's ordinals to physical ids; None keys by the ordinal itself."""
         model: dict[int, float] = {}
         total: dict[int, float] = {}
         # Peak compute per (allocator, GPU) per llama_context (target, drafter). Sizes in a context's first
@@ -159,7 +197,7 @@ class _PropertiesMixin:
         contexts: list[dict[tuple[str, int], float]] = [{}]
         reserves = 0
         for line in list(self._stdout_lines):
-            match = _GPU_BUFFER_RE.search(line)
+            match = pattern.search(line)
             if match is None:
                 if "constructing llama_context" in line:
                     contexts.append({})
@@ -168,9 +206,12 @@ class _PropertiesMixin:
                     reserves += 1
                 continue
             ordinal = int(match.group(1))
-            if ordinal >= len(physical_ids):
+            if physical_ids is None:
+                physical = ordinal
+            elif ordinal >= len(physical_ids):
                 return None, None
-            physical = int(physical_ids[ordinal])
+            else:
+                physical = int(physical_ids[ordinal])
             kind = match.group(2).strip().lower()
             gb = float(match.group(3)) / 1024.0
             if kind == "compute":
@@ -323,6 +364,11 @@ class _PropertiesMixin:
         return self._gguf_path
 
     @property
+    def gguf_lora(self) -> Optional[str]:
+        lora = getattr(self, "_gguf_lora_path", None)
+        return os.path.basename(lora) if lora else None
+
+    @property
     def hf_repo(self) -> Optional[str]:
         """HF repo of the loaded model, or None for local/native file loads."""
         return self._hf_repo
@@ -398,6 +444,15 @@ class _PropertiesMixin:
             else self._extra_args
         )
         return list(stored) if stored is not None else None
+
+    @property
+    def asked_n_ctx(self) -> int:
+        """n_ctx of the load as asked; an MTP-crash reload pinned to the served context keeps the ask."""
+        pinned = getattr(self, "_crash_pinned_ask_n_ctx", None)
+        if pinned is not None:
+            return pinned
+        intent = self._last_load_intent
+        return int(intent.n_ctx) if intent is not None else 0
 
     @property
     def requested_n_ctx(self) -> int:
@@ -795,6 +850,11 @@ class _PropertiesMixin:
         return self._preserve_thinking_default
 
     @property
+    def reasoning_effort_default(self) -> Optional[str]:
+        """The model family's own default effort level when Studio's global default is not offered."""
+        return self._reasoning_effort_default
+
+    @property
     def reasoning_default(self) -> bool:
         return self._reasoning_default
 
@@ -821,6 +881,24 @@ class _PropertiesMixin:
                 getattr(self, "_architecture", None), {"reasoning_effort": effort}
             )
         return {"enable_thinking": enable_thinking}
+
+    def _without_promoted_thought_echo(
+        self, messages: list[dict], preserve_thinking: Optional[bool]
+    ) -> list[dict]:
+        """Only where the template replays past thinking; elsewhere the copy is the model's only record of it."""
+        replays = (
+            preserve_thinking
+            if preserve_thinking is not None
+            else getattr(self, "_preserve_thinking_default", False)
+        )
+        if not (getattr(self, "_supports_preserve_thinking", False) and replays):
+            return messages
+        template = getattr(self, "_chat_template_override", None) or getattr(
+            self, "_chat_template", None
+        )
+        if not template or not _template_replays_past_thought(template, True):
+            return messages
+        return _drop_promoted_thought_echo(messages)
 
     def _replay_preserve_thinking(
         self,
@@ -929,6 +1007,100 @@ class _PropertiesMixin:
         self._empty_think_preserve_probe = (key, result)
         return result
 
+    def _template_drops_thinking_after_tool_result(
+        self,
+        enable_thinking: Optional[bool],
+        reasoning_effort: Optional[str],
+        chat_template_kwargs: Optional[dict],
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
+        """Whether this request thinks but the template opens no thought after a tool result. Probed
+        against the server's own render, once per server and request kwargs; Stop leaves it unasked."""
+        if not self._supports_reasoning or self._reasoning_always_on:
+            return False
+        sent = _with_template_extras(
+            self._request_reasoning_kwargs(enable_thinking, reasoning_effort, None),
+            chat_template_kwargs,
+        )
+        off = _with_template_extras(
+            self._request_reasoning_kwargs(False, None, None), chat_template_kwargs
+        )
+        if (sent or {}) == (off or {}):
+            return False
+        server = self._empty_think_probe_key()
+        sent_key = json.dumps(sent, sort_keys = True, default = str)
+
+        def _known():
+            cached = getattr(self, "_thought_after_tool_probe", None)
+            entry = cached[1].get(sent_key) if cached is not None and cached[0] == server else None
+            if entry is None or (entry[1] is not None and time.monotonic() >= entry[1]):
+                return None
+            return entry[0]
+
+        def _stopped():
+            return bool(cancel_event is not None and cancel_event.is_set())
+
+        known = _known()
+        if known is not None:
+            return known
+        lock = self.__dict__.setdefault("_thought_after_tool_lock", threading.Lock())
+        while not lock.acquire(timeout = 0.1):
+            if _stopped():
+                return False
+        try:
+            known = _known()
+            if known is not None:
+                return known
+            from core.inference.chat_template_helpers import (
+                THOUGHT_PROBE_TOOL,
+                drops_thinking_after_tool_result,
+            )
+
+            unanswered = []
+            try:
+                with httpx.Client(
+                    timeout = 5,
+                    headers = self._auth_headers,
+                    trust_env = False,
+                    verify = _local_ssl_context(),
+                ) as client:
+
+                    def _render(messages, thinking, add_generation_prompt):
+                        if _stopped():
+                            return None
+                        # With tools, as the completion sends them: they select a tool_use template.
+                        r = client.post(
+                            f"{self.base_url}/apply-template",
+                            json = {
+                                "messages": messages,
+                                "tools": [THOUGHT_PROBE_TOOL],
+                                "chat_template_kwargs": (sent if thinking else off) or {},
+                                "add_generation_prompt": add_generation_prompt,
+                            },
+                        )
+                        # A 4xx is the template's answer; anything else unanswered is asked again later.
+                        if r.status_code != 200 and not (
+                            400 <= r.status_code < 500 and r.status_code not in (408, 429)
+                        ):
+                            unanswered.append(r.status_code)
+                        prompt = r.json().get("prompt") if r.status_code == 200 else None
+                        return prompt if isinstance(prompt, str) else None
+
+                    result = drops_thinking_after_tool_result(_render)
+            except Exception:  # noqa: BLE001 -- unanswered: keep the injected search for a while
+                result, unanswered = False, [None]
+            if _stopped():
+                return False
+            cached = getattr(self, "_thought_after_tool_probe", None)
+            if cached is None or cached[0] != server or len(cached[1]) >= 16:
+                cached = (server, {})
+                self._thought_after_tool_probe = cached
+            retry_at = time.monotonic() + _THOUGHT_AFTER_TOOL_RETRY_S if unanswered else None
+            cached[1][sent_key] = (result, retry_at)
+            return result
+        finally:
+            lock.release()
+
     def _request_reasoning_kwargs(
         self,
         enable_thinking: Optional[bool],
@@ -942,7 +1114,7 @@ class _PropertiesMixin:
         if self._supports_reasoning and not self._reasoning_always_on:
             if self._reasoning_style == "enable_thinking_effort":
                 # GLM-5.2 style: effort only matters while thinking is on; never coerce off into 'low'.
-                thinking_off = enable_thinking is False or reasoning_effort == "none"
+                thinking_off = enable_thinking is False or reasoning_effort_is_off(reasoning_effort)
                 # Clamp unsupported levels to avoid template defaults or errors.
                 effort = (
                     None
@@ -960,17 +1132,18 @@ class _PropertiesMixin:
                             f"template {list(self._reasoning_effort_levels)}; using '{effort}'"
                         )
                 # A named effort implies thinking on, else the template defaults it off.
-                if enable_thinking is not None or reasoning_effort == "none" or effort is not None:
+                if enable_thinking is not None or thinking_off or effort is not None:
                     kwargs["enable_thinking"] = not thinking_off
+                if thinking_off and (off := _template_off_alias(_rendered_chat_template(self))):
+                    effort = off
                 if effort is not None:
                     kwargs["reasoning_effort"] = effort
             elif self._reasoning_style == "reasoning_effort":
                 _levels = getattr(self, "_reasoning_effort_levels", None) or ()
                 _template = _rendered_chat_template(self)
                 reasoning_effort = _fit_reasoning_effort_to_template(_template, reasoning_effort)
-                if reasoning_effort in ("none", "low", "medium", "high") or (
-                    reasoning_effort in _levels
-                ):
+                basic = ("none", "low", "medium", "high")
+                if reasoning_effort in (*basic, *_levels, *_TEMPLATE_OFF_EFFORT_ALIASES):
                     kwargs["reasoning_effort"] = reasoning_effort
                 elif reasoning_effort == "minimal":
                     kwargs["reasoning_effort"] = "low"
@@ -1002,7 +1175,16 @@ class _PropertiesMixin:
 
     @property
     def cache_type_kv(self) -> Optional[str]:
+        """Requested KV type; a fit-stepped one is not recorded, so echoing it back changes nothing."""
         return self._cache_type_kv
+
+    @property
+    def effective_cache_type_kv(self) -> Optional[str]:
+        return self._effective_cache_type_kv
+
+    @property
+    def cache_type_kv_auto_stepped(self) -> bool:
+        return self._cache_type_kv_auto_stepped
 
     @property
     def tensor_parallel(self) -> bool:
@@ -1159,6 +1341,11 @@ class _PropertiesMixin:
                 return False
         elif not _tensor_parallel_matches_loaded(
             extra_args, intent.tensor_parallel, self._tensor_parallel
+        ) and not (
+            # Auto picked tensor for this same request; an identical repeat picks it again.
+            self._auto_tensor_parallel
+            and self._tensor_parallel
+            and not _effective_tensor_parallel(extra_args, intent.tensor_parallel)
         ):
             # Only a RECORDED drop excuses a live layer server against a tensor request.
             if not (self._arch_gate_dropped_tensor_parallel and not self._tensor_parallel):

@@ -226,7 +226,8 @@ def test_a_held_back_win_keeps_a_compiled_size(monkeypatch):
 
 def test_the_race_persists_the_path_it_ran_and_the_gate_reads_it(monkeypatch):
     """Without graph handles the race has only the ``batched`` arm, and that arm runs eager: the verdict says so, and
-    only an eager (or any) G2c verdict may let it serve."""
+    only an eager (or any) G2c verdict may let it serve; the fake rows are bit-exact, so that admission is off."""
+    monkeypatch.setenv(quality.BIT_EXACT_ENV, "0")
     stored = {}
     monkeypatch.setattr(
         race, "record", lambda state, w, h, g, k, v, steps = None: stored.setdefault(k, v) is v

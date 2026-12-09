@@ -68,6 +68,7 @@ from core.inference.mcp_images import (
     is_image_tool as mcp_is_image_tool,
     is_synthetic_image_turn as mcp_is_synthetic_image_turn,
 )
+from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_facts import (
     STEPWISE,
     repeatable,
@@ -105,7 +106,9 @@ from core.inference.stream_errors import (
     stream_error_from_chunk,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
-
+from core.inference.context_window import compact_newest_tool_arguments, turn_overflow_tokens
+from core.inference.marco_reasoning import repair_marco_reasoning_stream
+from core.inference.stream_errors import stopping_word_from_chunk
 from .answer_artifacts import (
     _has_answer_artifact,
     _text_outside_think,
@@ -117,6 +120,7 @@ from .compaction import (
     _backend_supports_tools,
     _boundary_metadata,
     _can_reset_epoch,
+    _compaction_change_note,
     _compaction_fit_kwargs,
     _compaction_reporter,
     _conversation_recall_reserve,
@@ -124,6 +128,7 @@ from .compaction import (
     _fit_with_instruction_pins,
     _keeps_compaction_boundary,
     _memory_tool_withheld,
+    _message_with_call,
     _records_boundary,
     _request_uses_checkpoint,
     _retrieval_budget,
@@ -133,8 +138,11 @@ from .compaction import (
 from .core_types import (
     _LlamaStreamCancelled,
     _apply_seeded_llama_request,
+    _report_stopping_word,
 )
-from .log import logger
+from .log import (
+    logger,
+)
 from .timings import (
     _backfill_usage_from_timings,
     _context_usage_event,
@@ -156,6 +164,7 @@ from .tool_loop_text import (
     _MIN_USEFUL_RESULT_TOKENS,
     _PROVISIONAL_ARGS_MIN_CHARS,
     _UNSET,
+    _exact_tool_replay_enabled,
     _finalize_reasoning_only_cumulative,
     _gguf_active_tool_names,
     _gguf_has_genuine_tool_signal,
@@ -164,10 +173,13 @@ from .tool_loop_text import (
     _is_rehearsal_prefix,
     _is_window_notice,
     _mcp_image_tokens,
+    _message_digest,
     _note_before_envelopes,
+    _open_live_tool_turn,
     _quote_cut_event,
     _should_suppress_forced_no_tool_output,
     _sniff_text_tool_name,
+    _splice_live_tool_turns,
     _with_banned_token,
     _with_template_extras,
     client_tool_calls_in,
@@ -247,10 +259,20 @@ class _ToolLoopMixin:
           {"type": "content", "text": "token"}            -- streamed content tokens (cumulative)
           {"type": "reasoning", "text": "token"}          -- streamed reasoning tokens (cumulative)
         """
+        _model_key = getattr(self, "_model_identifier", None)
+        _incoming_digests = (
+            [_message_digest(message) for message in messages]
+            if thread_id and _exact_tool_replay_enabled()
+            else None
+        )
+        if _incoming_digests is not None:
+            messages = _splice_live_tool_turns(thread_id, messages, _incoming_digests, _model_key)
+        _caller_promote_reasoning_only = promote_reasoning_only
         if replay_preserve_thinking:
             preserve_thinking = self._replay_preserve_thinking(
                 preserve_thinking, messages, enable_thinking, reasoning_effort
             )
+        messages = self._without_promoted_thought_echo(messages, preserve_thinking)
         from core.inference.tool_stream_exec import (
             accepts_kwarg,
             accepts_output_callback,
@@ -303,6 +325,7 @@ class _ToolLoopMixin:
                 messages, mcp_image_targets(_gguf_active_tool_names(tools))
             )
         conversation = restore_replayed_tool_results(messages)
+        _live_turn = _open_live_tool_turn(thread_id, _incoming_digests, conversation, _model_key)
         # Seeded with tool results an explicit skill load relies on, so fitting keeps them.
         _rolling_anchor_ids: set[int] = set(instruction_anchor_ids or ())
         # Recall once per request, or each refit stacks more recalled turns.
@@ -402,6 +425,14 @@ class _ToolLoopMixin:
             and not (
                 continue_final_message and trailing_assistant_resume_kind(conversation) is not None
             )
+            # Without a thought opener after tool results, the search would cost the reply its reasoning;
+            # a knowledge-base search already ends the prompt in a tool result.
+            and (
+                _auto
+                or not self._template_drops_thinking_after_tool_result(
+                    enable_thinking, reasoning_effort, chat_template_kwargs, cancel_event
+                )
+            )
         ):
             _mcp_auto = mcp_match_exchange
             conversation.extend(_mcp_auto["messages"])
@@ -433,6 +464,7 @@ class _ToolLoopMixin:
         _loop_reasoning: list[str] = []
         _accumulated_predicted_ms = 0.0
         _accumulated_predicted_n = 0
+        _stop_sequence = None
         # GGUF buffers reasoning; emit server-side timing before answer text.
         _reasoning_started_at: Optional[float] = None
         _reasoning_summary_emitted = False
@@ -582,6 +614,7 @@ class _ToolLoopMixin:
                 ),
                 "timings": _mt,
                 "finish_reason": finish_reason,
+                "stop_sequence": _stop_sequence,
             }
 
         def _flush_reasoning_and_buffer():
@@ -707,6 +740,8 @@ class _ToolLoopMixin:
         _markup_cache = _sweep_cache()
 
         def _sendable(messages, markup_cache):
+            if _live_turn is not None:
+                _live_turn["sent"] = list(messages)
             return neutralize_control_markup_in_messages(
                 tool_controller.messages_to_send(messages), markup_cache, self.markup_profile
             )
@@ -877,6 +912,12 @@ class _ToolLoopMixin:
             active_tools = tool_controller.active_tools()
             if not active_tools:
                 return None
+            # The fit's first count is then a newest window, not this whole history (#21257).
+            if (
+                sum(self._estimate_countable_message(m) for m in round_conversation)
+                > 1.5 * self._effective_context_length
+            ):
+                return None
             safe_tools = _round_tool_choice(active_tools)[0]
             reasoning_kw = _round_reasoning_kw()
 
@@ -960,13 +1001,8 @@ class _ToolLoopMixin:
                     )
                     # The saved boundary and /compact both apply once, to the loop's first fit.
                     _iteration_force_reset = compact_context and not _sticky_boundary_applied
-                    (
-                        _iteration_sticky,
-                        _iteration_sticky_is_checkpoint,
-                        _iteration_sticky_manual,
-                        _iteration_tool_answer,
-                    ) = (
-                        (0, True, False, False)
+                    _iteration_sticky, _iteration_sticky_is_checkpoint, _iteration_sticky_manual = (
+                        (0, True, False)
                         if _sticky_boundary_applied
                         else _sticky_compaction_details(
                             thread_id,
@@ -997,9 +1033,7 @@ class _ToolLoopMixin:
                         sticky_dropped = _iteration_sticky,
                         sticky_is_checkpoint = _iteration_sticky_is_checkpoint,
                         sticky_manual = _iteration_sticky_manual,
-                        sticky_tool_answer = _iteration_tool_answer,
                         force_reset = _iteration_force_reset,
-                        keep_previous_image = getattr(self, "is_vision", False),
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
                     # Accounted for in this request now, whatever the fit decided.
@@ -1227,6 +1261,7 @@ class _ToolLoopMixin:
                 _continuation_max_tokens = None
             if stop:
                 payload["stop"] = stop
+                _report_stopping_word(payload)
             _apply_seeded_llama_request(payload, seed, reuse_prompt_cache = _prompt_sent)
             _prompt_sent = True
 
@@ -1278,7 +1313,6 @@ class _ToolLoopMixin:
                             tools_withheld = _memory_tool_withheld(thread_id, tools),
                         ),
                         recall_offered = "search_conversation" in (_enabled_tool_names or ()),
-                        keep_previous_image = getattr(self, "is_vision", False),
                         **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                     )
                     _loop_cut = _loop_cut or bool(truncation and truncation.get("dropped_messages"))
@@ -1385,18 +1419,32 @@ class _ToolLoopMixin:
                             logger.debug("reply-room fit: prompt count failed", exc_info = True)
                             _prompt_now = None
                         if _prompt_now is not None and _prompt_now > _reply_target:
-                            _roomy, _n_roomy = compact_completed_tool_arguments(
-                                conversation, protect_last = 1
+                            _roomy, _n_roomy = compact_newest_tool_arguments(
+                                conversation,
+                                protect_last = 1,
+                                tokens_to_free = _prompt_now - _reply_target,
+                                fits = lambda fitted: _fit_count_tokens(
+                                    fitted, safe_tools, _reasoning_kw
+                                )
+                                <= _reply_target,
                             )
                             if _n_roomy:
+                                _where = _compaction_change_note(
+                                    conversation,
+                                    _roomy,
+                                    lambda prefix: _fit_count_tokens(
+                                        prefix, safe_tools, _reasoning_kw
+                                    ),
+                                )
                                 conversation[:] = _roomy
                                 payload["messages"] = _sendable(conversation, _markup_cache)
                                 logger.info(
                                     "Compacted %d completed tool call(s) for reply room: "
-                                    "prompt was %d tokens against a %d-token budget",
+                                    "prompt was %d tokens against a %d-token budget%s",
                                     _n_roomy,
                                     _prompt_now,
                                     _reply_target,
+                                    _where,
                                 )
                 _budget = self._window_thinking_budget(
                     conversation,
@@ -1422,13 +1470,19 @@ class _ToolLoopMixin:
                     for truncation in _respawn_truncations:
                         yield {"type": "context_truncated", **truncation}
                     raw_buf = ""
-                    for raw_chunk in self._iter_tool_round_text(
+                    # A thoughts-only Marco round must not turn promotion off for later turns.
+                    if not payload.get("continue_final_message"):
+                        promote_reasoning_only = _caller_promote_reasoning_only
+                    chunks = self._iter_tool_round_text(
                         response,
                         payload,
                         cancel_event,
                         first_token_deadline,
                         on_respawn = _refit_iteration_after_respawn,
-                    ):
+                    )
+                    if self._repair_marco_reasoning(payload):
+                        chunks = repair_marco_reasoning_stream(chunks)
+                    for raw_chunk in chunks:
                         raw_buf += raw_chunk
                         while "\n" in raw_buf:
                             line, raw_buf = raw_buf.split("\n", 1)
@@ -1472,6 +1526,8 @@ class _ToolLoopMixin:
                                 chunk_data = json.loads(line[5:])
                                 if not isinstance(chunk_data, dict):
                                     continue
+                                if chunk_data.get("type") == "marco_reasoning_only":
+                                    promote_reasoning_only = False
                                 if on_decode_slot is not None:
                                     slot = self.decode_slot_from_chunk(chunk_data)
                                     if slot is not None:
@@ -1484,6 +1540,8 @@ class _ToolLoopMixin:
                                 _cu = chunk_data.get("usage")
                                 if _cu:
                                     _iter_usage = _cu
+                                if "__verbose" in chunk_data:
+                                    _stop_sequence = stopping_word_from_chunk(chunk_data)
 
                                 # Error chunks have no choices; don't drop them.
                                 _stream_error = stream_error_from_chunk(chunk_data)
@@ -2315,7 +2373,10 @@ class _ToolLoopMixin:
                             and not _is_reprompt_repeat(_stripped, _last_reprompt_text)
                             # _stripped is what gets replayed; intent text may be a short tail.
                             and len(_stripped) < _REPROMPT_MAX_CHARS
-                            and _is_short_intent_without_action(_intent_text)
+                            # Promoted reasoning is a display fallback; the model did not ask the user.
+                            and _is_short_intent_without_action(
+                                _intent_text, shown = bool(_visible_answer)
+                            )
                             and not (_artifact_text and _has_answer_artifact(_artifact_text))
                         ):
                             _reprompt_count += 1
@@ -2509,6 +2570,10 @@ class _ToolLoopMixin:
                     }
                     yield _build_metadata_event(_iter_usage, _iter_timings, _iter_finish_reason)
                     return
+
+                # Only a finished turn: a stream cut inside the name could heal to a shorter tool.
+                if has_structured_tc and _iter_finish_reason in ("tool_calls", "stop"):
+                    tool_controller.fill_empty_arguments(tool_calls)
 
                 _over_cap: list = []
                 if tool_calls and not has_structured_tc and len(tool_calls) > 1:
@@ -2913,6 +2978,8 @@ class _ToolLoopMixin:
                     _compact_after_execution = False
                     # Exact count of the prompt compaction WILL produce, so the result budget below is priced against it.
                     _compacted_turn_tokens: Optional[int] = None
+                    # Prompt ceiling the rescue priced this result against; set inside the worker-thread closure.
+                    _rescue_ceiling: list = [None]
                     if self._effective_context_length:
                         # This iteration's cap, like every other sizing decision in it.
                         _room_target = prompt_budget(
@@ -2962,16 +3029,41 @@ class _ToolLoopMixin:
                                     break
                                 if _attempt == 0:
                                     # Compact history first, then re-price against the real tokenizer instead of trusting the saving.
-                                    _compacted, _n = compact_completed_tool_arguments(
-                                        conversation, protect_last = 1
+                                    _compacted, _n = compact_newest_tool_arguments(
+                                        conversation,
+                                        protect_last = 1,
+                                        tokens_to_free = turn_overflow_tokens(
+                                            self._effective_context_length, _turn_tokens
+                                        ),
+                                        fits = lambda fitted: turn_is_servable(
+                                            self._effective_context_length,
+                                            max_tokens,
+                                            _fit_count_tokens(
+                                                [*fitted, _probe_message],
+                                                safe_tools,
+                                                _reasoning_kw,
+                                            ),
+                                        ),
                                     )
                                     if _n:
+                                        _where = _compaction_change_note(
+                                            conversation,
+                                            _compacted,
+                                            lambda prefix: _fit_count_tokens(
+                                                prefix, safe_tools, _reasoning_kw
+                                            ),
+                                        )
                                         conversation[:] = _compacted
+                                        # A batch adds its next calls to this handle, so point it at the rebuilt message.
+                                        assistant_msg = _message_with_call(
+                                            conversation, decision.tool_call_id, assistant_msg
+                                        )
                                         _compacted_calls = _n
                                         logger.info(
                                             "Compacted arguments of %d completed tool call(s) "
-                                            "to fit the context window",
+                                            "to fit the context window%s",
                                             _n,
+                                            _where,
                                         )
                                         continue
                                 # The refusal renders the call arguments, so compact them too or the next generation overflows the window; nothing ran, so nothing on disk reflects them.
@@ -3203,7 +3295,6 @@ class _ToolLoopMixin:
                                                 _over_cap, _MAX_TOOL_CALLS_PER_TURN
                                             )
                                         )
-                                    # A near-zero budget yields only a truncation notice the model reads as a failure and retries; compact first, since compaction reclaims that room.
                                     _pending_args = 0
                                     _pending_exact = True
                                     if _pending_msgs:
@@ -3267,54 +3358,54 @@ class _ToolLoopMixin:
                                         _result_max_tokens,
                                         _spent + _pending_args,
                                     ) // (len(_pending) + 1)
-                                    # A near-zero budget yields only a truncation notice; compact first.
+                                    # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                     if (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         and self._effective_context_length
                                     ):
-                                        _roomier, _n_roomier = compact_completed_tool_arguments(
+                                        _every, _n_every = compact_completed_tool_arguments(
                                             conversation, protect_last = 1
                                         )
-                                        if _n_roomier:
-                                            conversation[:] = _roomier
+                                        _spent_every = None
+                                        if _n_every:
                                             try:
                                                 # Same stand-in reply as initial sizing; else reply-gated templates drop this call's args from count.
-                                                _spent_after = self.count_chat_tokens(
-                                                    neutralize_control_markup_in_messages(
-                                                        self._countable_messages(
-                                                            [*conversation, _size_probe]
-                                                        ),
-                                                        _markup_cache,
-                                                        self.markup_profile,
-                                                    ),
-                                                    None,
+                                                _spent_every = _fit_count_tokens(
+                                                    [*_every, _size_probe],
                                                     safe_tools,
-                                                    strict = True,
-                                                    chat_template_kwargs = _reasoning_kw,
+                                                    _reasoning_kw,
                                                 )
                                             except Exception:
                                                 logger.debug(
                                                     "result budget rescue: count failed",
                                                     exc_info = True,
                                                 )
-                                                _spent_after = None
-                                            if _spent_after is not None:
-                                                _rescued = tool_result_budget(
-                                                    self._effective_context_length,
-                                                    # Same cap as the first pricing, else the rescue
-                                                    # measures a different request.
-                                                    _result_max_tokens,
-                                                    _spent_after + _pending_args,
-                                                ) // (len(_pending) + 1)
+                                        if _spent_every is not None:
+                                            _rescued = tool_result_budget(
+                                                self._effective_context_length,
+                                                # Same cap as the first pricing, else the rescue
+                                                # measures a different request.
+                                                _result_max_tokens,
+                                                _spent_every + _pending_args,
+                                            ) // (len(_pending) + 1)
+                                            if _rescued > _result_budget:
                                                 logger.info(
-                                                    "Result budget for %s was %d; compacted "
-                                                    "%d completed call(s) and it is now %d",
+                                                    "Result budget for %s was %d; it is %d against "
+                                                    "the prompt with %d completed call(s) compacted "
+                                                    "(%d -> %d tokens)",
                                                     decision.tool_name,
                                                     _result_budget,
-                                                    _n_roomier,
                                                     _rescued,
+                                                    _n_every,
+                                                    _spent,
+                                                    _spent_every,
                                                 )
-                                                _result_budget = max(_result_budget, _rescued)
+                                                _result_budget = _rescued
+                                                _rescue_ceiling[0] = tool_result_budget(
+                                                    self._effective_context_length,
+                                                    _result_max_tokens,
+                                                    _pending_args,
+                                                )
                                     if (
                                         _read_host is not None
                                         and _preflight_succeeded
@@ -3402,6 +3493,10 @@ class _ToolLoopMixin:
                                 execute_tool, "python_analyses"
                             ):
                                 kwargs["python_analyses"] = _analyses
+                            if offers_background_tasks(tools) and accepts_kwarg(
+                                execute_tool, "background_tasks"
+                            ):
+                                kwargs["background_tasks"] = True
                             return execute_tool(
                                 _decision.tool_name,
                                 _decision.arguments,
@@ -3516,7 +3611,55 @@ class _ToolLoopMixin:
                     _forced_choice_resolved = True
                     _tool_end = completion.tool_end_event()
                     yield _tool_end
-                    conversation.append(completion.tool_message())
+                    _tool_message = completion.tool_message()
+                    _rebuilt_turn = False
+                    _result_ceiling = _rescue_ceiling[0]
+                    # The rescue priced this result against room only compaction frees: free what it took.
+                    if _result_ceiling is not None:
+
+                        def _with_result(fitted, _message = _tool_message):
+                            return _fit_count_tokens([*fitted, _message], safe_tools, _reasoning_kw)
+
+                        try:
+                            _with_result_tokens = _with_result(conversation)
+                        except Exception:
+                            logger.debug("rescued result: prompt count failed", exc_info = True)
+                            _with_result_tokens = None
+                        if _with_result_tokens is None:
+                            # Unverified, so apply the compaction the budget assumed rather than overflow the next fit.
+                            _fitted, _n_fitted = compact_completed_tool_arguments(
+                                conversation, protect_last = 1
+                            )
+                            _why = "its prompt could not be counted"
+                        elif _with_result_tokens > _result_ceiling:
+                            _fitted, _n_fitted = compact_newest_tool_arguments(
+                                conversation,
+                                protect_last = 1,
+                                tokens_to_free = _with_result_tokens - _result_ceiling,
+                                fits = lambda fitted: _with_result(fitted) <= _result_ceiling,
+                            )
+                            _why = (
+                                f"prompt was {_with_result_tokens} tokens against a "
+                                f"{_result_ceiling}-token ceiling"
+                            )
+                        else:
+                            _n_fitted = 0
+                        if _n_fitted:
+                            _where = _compaction_change_note(
+                                conversation,
+                                _fitted,
+                                lambda prefix: _fit_count_tokens(prefix, safe_tools, _reasoning_kw),
+                            )
+                            conversation[:] = _fitted
+                            _rebuilt_turn = True
+                            logger.info(
+                                "Compacted %d completed tool call(s) for the %s result: %s%s",
+                                _n_fitted,
+                                decision.tool_name,
+                                _why,
+                                _where,
+                            )
+                    conversation.append(_tool_message)
                     if _tool_end.get("tool_call_id"):
                         _tool_card_by_message[id(conversation[-1])] = _tool_end["tool_call_id"]
                     # Parse images only for a model shown them; the marker test runs first.
@@ -3528,7 +3671,6 @@ class _ToolLoopMixin:
                     if _completion_images:
                         batch_mcp_images.append(_completion_images)
                     if _compact_after_execution and decision.tool_call_id:
-                        # Compaction rebuilds the messages, so rebind to the live message carrying this call; scan backwards because ids restart at call_0 every turn.
                         _before_len = len(json.dumps(conversation, default = str))
                         conversation[:] = compact_executed_call_arguments(
                             conversation, decision.tool_call_id
@@ -3539,16 +3681,11 @@ class _ToolLoopMixin:
                             _before_len,
                             len(json.dumps(conversation, default = str)),
                         )
-                        # The loop also ends on the outer iteration range that no-op and continuation turns consume; missing it causes a retry and a no-tools user turn.
-                        for _msg in reversed(conversation):
-                            if _msg.get("role") != "assistant":
-                                continue
-                            if any(
-                                (_tc or {}).get("id") == decision.tool_call_id
-                                for _tc in (_msg.get("tool_calls") or [])
-                            ):
-                                assistant_msg = _msg
-                                break
+                        _rebuilt_turn = True
+                    if _rebuilt_turn:
+                        assistant_msg = _message_with_call(
+                            conversation, decision.tool_call_id, assistant_msg
+                        )
 
                     if _forced_tool_call_pending:
                         _forced_tool_call_pending = False
@@ -3782,8 +3919,8 @@ class _ToolLoopMixin:
                 _final_can_reset = _can_reset_epoch(
                     thread_id, _backend_supports_tools(self), tools_withheld = True
                 )
-                _final_sticky, _final_sticky_is_checkpoint, _, _final_tool_answer = (
-                    (0, True, False, False)
+                _final_sticky, _final_sticky_is_checkpoint, _ = (
+                    (0, True, False)
                     if _sticky_boundary_applied
                     else _sticky_compaction_details(
                         thread_id,
@@ -3816,8 +3953,6 @@ class _ToolLoopMixin:
                     reserve_tokens = _conversation_recall_reserve(thread_id),
                     sticky_dropped = _final_sticky,
                     sticky_is_checkpoint = _final_sticky_is_checkpoint,
-                    sticky_tool_answer = _final_tool_answer,
-                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 _sticky_boundary_applied = True
@@ -3918,6 +4053,7 @@ class _ToolLoopMixin:
         stream_payload["max_tokens"] = _final_max_tokens
         if stop:
             stream_payload["stop"] = stop
+            _report_stopping_word(stream_payload)
         _apply_seeded_llama_request(stream_payload, seed, reuse_prompt_cache = _prompt_sent)
         stream_payload["stream_options"] = {"include_usage": True}
 
@@ -3989,7 +4125,6 @@ class _ToolLoopMixin:
                         # The final pass again, so again tool_choice is "none".
                         tools_withheld = True,
                     ),
-                    keep_previous_image = getattr(self, "is_vision", False),
                     **_compaction_fit_kwargs(context_policy, compaction_headroom_ratio),
                 )
                 if truncation:
@@ -4152,11 +4287,16 @@ class _ToolLoopMixin:
                     for truncation in _final_respawn_truncations:
                         yield {"type": "context_truncated", **truncation}
                     buffer = ""
-                    for raw_chunk in self._iter_text_cancellable(
+                    if not stream_payload.get("continue_final_message"):
+                        promote_reasoning_only = _caller_promote_reasoning_only
+                    chunks = self._iter_text_cancellable(
                         response,
                         cancel_event,
                         first_token_deadline = first_token_deadline,
-                    ):
+                    )
+                    if self._repair_marco_reasoning(stream_payload):
+                        chunks = repair_marco_reasoning_stream(chunks)
+                    for raw_chunk in chunks:
                         buffer += raw_chunk
                         while "\n" in buffer:
                             line, buffer = buffer.split("\n", 1)
@@ -4199,6 +4339,8 @@ class _ToolLoopMixin:
                                 chunk_data = json.loads(line[5:])
                                 if not isinstance(chunk_data, dict):
                                     continue
+                                if chunk_data.get("type") == "marco_reasoning_only":
+                                    promote_reasoning_only = False
 
                                 _report_live_llama_timings(perf_callback, chunk_data)
                                 _chunk_timings = chunk_data.get("timings")
@@ -4207,6 +4349,8 @@ class _ToolLoopMixin:
                                 _chunk_usage = chunk_data.get("usage")
                                 if _chunk_usage:
                                     _metadata_usage = _chunk_usage
+                                if "__verbose" in chunk_data:
+                                    _stop_sequence = stopping_word_from_chunk(chunk_data)
                                 # See the note on the first stream loop.
                                 _stream_error = stream_error_from_chunk(chunk_data)
                                 if _stream_error is not None:

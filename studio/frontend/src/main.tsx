@@ -106,6 +106,9 @@ if (isTauri && document.documentElement.classList.contains("render-linux")) {
       if (status.legacyCompositor) {
         document.documentElement.classList.add("webkit-legacy-compositor");
       }
+      if (status.compositingOff) {
+        document.documentElement.classList.add("webkit-no-compositing");
+      }
     },
     () => undefined,
   );

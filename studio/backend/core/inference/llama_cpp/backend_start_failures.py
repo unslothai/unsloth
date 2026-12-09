@@ -20,19 +20,19 @@ from utils.gguf_archs import (
     is_foreign_asr_gguf_architecture,
     is_speech_gguf_architecture,
 )
-
+from utils.paths.path_utils import _is_wsl
 from .binary_runtime import (
     _is_installer_entrypoint,
     _llama_lib_dir,
     _resolve_llama_binary,
 )
-from .server_log import _PORT_OWNER_REFUSED_MARKER
+from .server_log import (
+    _PORT_OWNER_REFUSED_MARKER,
+)
 from .tool_loop_text import (
     _FAILURE_QUOTE_CHARS,
     _FAILURE_SCAN_TAIL_CHARS,
 )
-
-# LlamaCppBackend is bound by the package after the class has been composed.
 
 
 class _StartFailureMixin:
@@ -780,11 +780,11 @@ class _StartFailureMixin:
                     log_path,
                     secrets,
                 )
+            wsl_hint = " (raise the WSL memory limit in .wslconfig)" if _is_wsl() else ""
             return (
                 "llama-server was stopped by the operating system (signal 9), "
                 "most likely out of memory. Try a smaller or more quantized "
-                "GGUF, lower the context length, or free memory (on WSL, raise "
-                "the memory limit in .wslconfig)."
+                f"GGUF, lower the context length, or free memory{wsl_hint}."
             )
         # SIGTERM is also how unload/cancel stops the server; report neutrally.
         if returncode == -15:
@@ -792,6 +792,17 @@ class _StartFailureMixin:
                 "llama-server was terminated (signal 15) before it became "
                 "healthy. If you cancelled or unloaded the model this is "
                 "expected; otherwise check the llama-server log for the cause."
+            )
+
+        if LlamaCppBackend._is_heap_corruption(returncode):
+            return LlamaCppBackend._with_startup_diagnostics(
+                f"llama-server crashed with heap corruption (STATUS_HEAP_CORRUPTION, exit "
+                f"{returncode}, 0x{(returncode or 0) & 0xFFFFFFFF:X}) while loading. This is a "
+                "fault in the llama.cpp GPU runtime or driver, not a bad GGUF and not a "
+                "memory shortage. Try the Vulkan backend.",
+                output,
+                log_path,
+                secrets,
             )
 
         # A startup stall is not a bad GGUF; memory pressure or a proxy intercepting the loopback probe can also cause it.

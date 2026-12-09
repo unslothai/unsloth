@@ -13,9 +13,16 @@ from utils.gguf_archs import (
     is_speech_gguf_architecture,
 )
 from utils import gguf_archs as _gguf_archs
-
-from .launch_support import _DECISION_ONLY_GGUF_TYPES
-from .log import logger
+from utils.gguf_archs import is_drafter_only_gguf_architecture
+from .drafters import (
+    _DRAFTER_DISPLAY_LABELS,
+)
+from .launch_support import (
+    _DECISION_ONLY_GGUF_TYPES,
+)
+from .log import (
+    logger,
+)
 
 
 class _PreflightMixin:
@@ -112,15 +119,34 @@ class _PreflightMixin:
             logger.debug("Family probe failed for ambiguous image arch: %s", e)
             return True
 
+    _DRAFTER_ONLY_SPEC_TYPES = {"gemma4-assistant": ("Gemma 4 assistant", "draft-mtp")}
+
+    def _drafter_only_gguf_refusal(self, arch: str) -> str:
+        label, spec_type = self._DRAFTER_ONLY_SPEC_TYPES.get(
+            arch, (_DRAFTER_DISPLAY_LABELS.get(arch, arch), f"draft-{arch}")
+        )
+        target = getattr(self, "_base_model_name", None)
+        target_text = f"the model it drafts for ({target})" if target else "the model it drafts for"
+        return (
+            f"This file is a {label} speculative-decoding drafter. For chat, load {target_text}. "
+            f"The Studio owner can attach the drafter to that model with "
+            f'`--spec-type {spec_type} --model-draft "<path to this file>"` in the custom '
+            "llama.cpp arguments."
+        )
+
     def _non_chat_gguf_refusal(self, gguf_path: str) -> Optional[str]:
-        """Header-only refusal: adapter GGUFs, media architectures, or no architecture at all."""
+        """Check the GGUF header before loading it for chat."""
         # Metadata, not filenames: an adapter may declare a chat arch; a merged LoRA is a full model.
         # Checked before the walk gate: a type that was read is definitive even from a partial prefix.
         if getattr(self, "_gguf_type", None) == "adapter":
-            return (
-                "This GGUF is a LoRA adapter and needs a matching base model. "
-                "Select a full model GGUF for chat, or use this adapter with its base model."
-            )
+            # A resolved pair never gets here; name the base this adapter needs.
+            from utils.models.gguf_lora import missing_base_refusal, resolve_gguf_lora
+            try:
+                target = resolve_gguf_lora(gguf_path) if gguf_path else None
+            except Exception as e:  # noqa: BLE001 -- the refusal stands without the name
+                logger.debug("LoRA GGUF base lookup failed for %s: %s", gguf_path, e)
+                target = None
+            return missing_base_refusal(target.base_name if target is not None else None)
         decision_type = (getattr(self, "_decision_type", None) or "").strip().lower()
         if decision_type in _DECISION_ONLY_GGUF_TYPES:
             return (
@@ -130,6 +156,8 @@ class _PreflightMixin:
                 "API > Decision API."
             )
         arch = (self._architecture or "").strip().lower()
+        if is_drafter_only_gguf_architecture(arch):
+            return self._drafter_only_gguf_refusal(arch)
         # A media arch is KV 0 so a partial remote prefix can carry it; the walk still gates the no-arch fallback, since an incomplete read looks like none.
         if (
             arch not in self._DIFFUSION_ARCHES

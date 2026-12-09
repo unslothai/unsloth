@@ -18,8 +18,12 @@ from .draft_args import (
     _extra_args_mtp_draft_source,
     _sidecar_adapter_paths,
 )
-from .gguf_cache import _gguf_set_bytes
-from .memory_policy import _extra_args_set_any_flag
+from .gguf_cache import (
+    _gguf_set_bytes,
+)
+from .memory_policy import (
+    _extra_args_set_any_flag,
+)
 
 
 _PARAVIRTUAL_DIFFUSION_NO_NGL_ERROR = (
@@ -132,6 +136,10 @@ _GPU_BUFFER_RE = re.compile(
     r"\b(?:CUDA|ROCm|ROCM|HIP|SYCL)(\d+)\s+([A-Za-z0-9_ ]+?)\s+buffer size\s*=\s*"
     r"([0-9]+(?:\.[0-9]+)?)\s+MiB\b",
     re.IGNORECASE,
+)
+# Vulkan<i> is the ordinal --device Vulkan<i> selects, kept under a pin; Vulkan_Host is host RAM.
+_VULKAN_BUFFER_RE = re.compile(
+    r"\bVulkan(\d+)\s+([A-Za-z0-9_ ]+?)\s+buffer size\s*=\s*([0-9]+(?:\.[0-9]+)?)\s+MiB\b"
 )
 _DEVICE_ROW_RE = re.compile(
     # MTL: ggml-metal names its devices MTL0, MTL1 (GGML_METAL_NAME), never "Metal".

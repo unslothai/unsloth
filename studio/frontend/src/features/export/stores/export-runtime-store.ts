@@ -45,6 +45,8 @@ const RECOVERY_POLL_INTERVAL_MS = 1500;
 const RECOVERY_GRACE_MS = 15000; // wait this long for the op to appear on status
 const RECOVERY_MAX_MS = 2 * 60 * 60 * 1000;
 const RECOVERY_MAX_STATUS_FAILS = 5;
+// Prefix of the backend's CHECKPOINT_CHANGED refusal (core/export/orchestrator.py).
+const CHECKPOINT_CHANGED = "The loaded checkpoint changed";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -456,16 +458,18 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
       }
     };
 
+    const loadedPath =
+      params.sourceMode === "checkpoint" ? params.checkpointPath : params.source;
+    let checkpointReplaced = false;
     try {
       if (params.sourceMode === "checkpoint") {
-        if (!params.checkpointPath) {
+        if (!loadedPath) {
           throw new Error("No checkpoint selected");
         }
-        const checkpointPath = params.checkpointPath;
         await runRecoverableOp((op_id) =>
           loadCheckpoint({
             op_id,
-            checkpoint_path: checkpointPath,
+            checkpoint_path: loadedPath,
             trust_remote_code: params.trustRemoteCode,
             approved_remote_code_fingerprint:
               params.approvedRemoteCodeFingerprint ?? null,
@@ -506,6 +510,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
           const { outputPath, details: mergedDetails } = await runRecoverableOp((op_id) =>
             exportMerged({
               op_id,
+              expected_checkpoint: loadedPath,
               save_directory: params.saveDirectory,
               format_type: sel.formatType,
               compressed_method: sel.compressedMethod,
@@ -530,6 +535,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         const { outputPath, details } = await runRecoverableOp((op_id) =>
           exportGGUF({
             op_id,
+            expected_checkpoint: loadedPath,
             save_directory: params.saveDirectory,
             quantization_method: params.quantLevels,
             push_to_hub: pushToHub,
@@ -566,6 +572,7 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         const { outputPath, details: loraDetails } = await runRecoverableOp((op_id) =>
           exportLoRA({
             op_id,
+            expected_checkpoint: loadedPath,
             save_directory: params.saveDirectory,
             push_to_hub: pushToHub,
             repo_id: params.repoId,
@@ -599,6 +606,8 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
         },
       });
     } catch (err) {
+      checkpointReplaced =
+        err instanceof Error && err.message.startsWith(CHECKPOINT_CHANGED);
       if (!isCurrent()) return;
       if (get().cancelRequested || err instanceof ExportCanceledError) {
         set({
@@ -618,10 +627,13 @@ export const useExportRuntimeStore = create<ExportRuntimeStore>()((set, get) => 
     } finally {
       // Only the run that still owns the store releases ownership and frees the worker.
       if (isCurrent()) {
-        try {
-          await cleanupExport();
-        } catch {
-          // ignore
+        // A refusal means another window's load replaced ours; that worker is its to free.
+        if (!checkpointReplaced) {
+          try {
+            await cleanupExport();
+          } catch {
+            // ignore
+          }
         }
         if (isCurrent()) {
           set({ ownsRun: false });

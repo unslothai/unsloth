@@ -25,7 +25,9 @@ from core.inference.llama_server_args import (
     resolve_reasoning_budget_message,
 )
 
-from .binary_runtime import _llama_lib_dir
+from .binary_runtime import (
+    _llama_lib_dir,
+)
 from .draft_args import (
     _INKLING2_BANDED_LEGACY,
     _INKLING2_MULTI_SEQ_DENSE_BUILD,
@@ -35,8 +37,19 @@ from .draft_args import (
     _llama_lib_has_banded_pos,
     _llama_lib_has_multi_seq_dense,
 )
-from .log import logger
-from .server_log import _TRACE_VERBOSITY_HELP_RE
+from .log import (
+    logger,
+)
+from .memory_policy import (
+    _CUDA_SPARSE_QUANT_KV_BUILD,
+    _CUDA_SPARSE_QUANT_KV_MIN_SM,
+    _CUDA_SPARSE_QUANT_KV_REPO,
+    _QWEN4_KV_CUDA_STEP_ENV,
+    _moe_switch,
+)
+from .server_log import (
+    _TRACE_VERBOSITY_HELP_RE,
+)
 
 
 class _CapabilityProbeMixin:
@@ -174,6 +187,50 @@ class _CapabilityProbeMixin:
                 return False
         return True
 
+    @classmethod
+    def _cuda_quant_kv_decodes_near_f16(
+        cls,
+        binary: Optional[str] = None,
+        gpu_ids: Optional[Iterable[int]] = None,
+    ) -> bool:
+        """A managed unslothai CUDA prebuilt carrying #501, every planned card (and the arch the bundle
+        runs on it) sm_75+. Unknown marker, build, backend or caps: False. Never raises."""
+        switch = _moe_switch(_QWEN4_KV_CUDA_STEP_ENV)
+        if switch != "auto":
+            return switch == "on"
+        try:
+            from utils.llama_cpp_freshness import read_install_marker
+            from utils.prebuilt.llama_backend import marker_backend
+
+            binary = binary or cls._find_llama_server_binary()
+            if not binary:
+                return False
+            marker = read_install_marker(binary) or {}
+            repo = marker.get("binary_repo") or marker.get("published_repo")
+            tag = str(marker.get("binary_release_tag") or marker.get("release_tag") or "")
+            match = re.match(r"b(\d+)-mix-", tag)
+            if (
+                repo != _CUDA_SPARSE_QUANT_KV_REPO
+                or not match
+                or int(match.group(1)) < _CUDA_SPARSE_QUANT_KV_BUILD
+                or marker_backend(marker) != "cuda"
+            ):
+                return False
+            caps = cls._cuda_compute_caps()
+            ids = list(caps) if gpu_ids is None else [int(i) for i in gpu_ids]
+            if not ids or any(i not in caps for i in ids):
+                return False
+            sms = cls._installed_llama_cuda_sms(binary)
+            for i in ids:
+                sm = caps[i]
+                ran = max((s for s in sms if s <= sm), default = 0) if sms else sm
+                if ran < _CUDA_SPARSE_QUANT_KV_MIN_SM:
+                    return False
+            return True
+        except Exception as exc:  # noqa: BLE001 -- unknown keeps the f16 floor
+            logger.debug("CUDA quantized-KV decode probe failed: %s", exc)
+            return False
+
     def _inkling2_banded(self) -> "_Inkling2BandedSupport":
         support = getattr(self, "_inkling2_banded_support", _INKLING2_BANDED_LEGACY)
         if support is None:
@@ -220,6 +277,8 @@ class _CapabilityProbeMixin:
                 "spec_draft_n_max_flag": None,
                 "spec_draft_n_max_default": None,
                 "supports_kv_unified": False,
+                "supports_split_mode_tensor": False,
+                "supports_spec_draft_sampling": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
                 "supports_no_context_shift": True,
                 "supports_jinja": True,
@@ -251,6 +310,7 @@ class _CapabilityProbeMixin:
                 "supports_load_mode_auto": False,
                 "supports_moe_cache": False,
                 "supports_moe_cache_auto": False,
+                "supports_moe_cache_cpu_share": False,
                 "supports_lazy_mode": False,
                 "supports_ple": False,
                 "lazy_mode_flag": None,
@@ -297,6 +357,8 @@ class _CapabilityProbeMixin:
         spec_draft_n_max_flag: Optional[str] = None
         spec_draft_n_max_default: Optional[int] = None
         supports_kv_unified = False
+        supports_split_mode_tensor = False
+        supports_spec_draft_sampling = False
         supports_trace_verbosity = False
         # See the fallback dict: these fail open.
         supports_no_context_shift = True
@@ -324,6 +386,7 @@ class _CapabilityProbeMixin:
         supports_load_mode_auto = False
         supports_moe_cache = False
         supports_moe_cache_auto = False
+        supports_moe_cache_cpu_share = False
         supports_cache_ram_auto = False
         supports_lazy_mode = False
         supports_ple = False
@@ -489,6 +552,20 @@ class _CapabilityProbeMixin:
                     spec_draft_n_max_default = int(_n_max_default.group(1))
 
             supports_kv_unified = _is_real("--kv-unified")
+            supports_split_mode_tensor = bool(
+                probe_ok
+                and _is_real("--split-mode")
+                and re.search(r"\btensor\b", (blocks.get("--split-mode") or "").lower())
+            )
+            # Trusted only when the flag's help block offers the probabilistic mode.
+            supports_spec_draft_sampling = bool(
+                probe_ok
+                and _is_real("--spec-draft-sampling")
+                and re.search(
+                    r"(?<![a-z0-9_-])probabilistic(?![a-z0-9_-])",
+                    (blocks.get("--spec-draft-sampling") or "").lower(),
+                )
+            )
             # Fails closed: an older build's level 4 may be per-token debug on the decode path.
             supports_trace_verbosity = bool(
                 probe_ok
@@ -554,6 +631,9 @@ class _CapabilityProbeMixin:
                     r"(?<![a-z0-9_-])auto(?![a-z0-9_-])",
                     (blocks.get("--moe-cache-mib") or "").lower(),
                 )
+            )
+            supports_moe_cache_cpu_share = bool(
+                supports_moe_cache and _is_real("--moe-cache-cpu-share")
             )
             if probe_ok:
                 lazy_mode_flag = next(
@@ -634,6 +714,8 @@ class _CapabilityProbeMixin:
             "spec_draft_n_max_flag": spec_draft_n_max_flag,
             "spec_draft_n_max_default": spec_draft_n_max_default,
             "supports_kv_unified": supports_kv_unified,
+            "supports_split_mode_tensor": supports_split_mode_tensor,
+            "supports_spec_draft_sampling": supports_spec_draft_sampling,
             "supports_no_context_shift": supports_no_context_shift,
             "supports_jinja": supports_jinja,
             "supports_api_key_file": supports_api_key_file,
@@ -664,6 +746,7 @@ class _CapabilityProbeMixin:
             "supports_load_mode_auto": supports_load_mode_auto,
             "supports_moe_cache": supports_moe_cache,
             "supports_moe_cache_auto": supports_moe_cache_auto,
+            "supports_moe_cache_cpu_share": supports_moe_cache_cpu_share,
             "supports_lazy_mode": supports_lazy_mode,
             "supports_ple": supports_ple,
             "lazy_mode_flag": lazy_mode_flag,

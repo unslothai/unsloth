@@ -817,7 +817,7 @@ def test_the_sticky_boundary_is_applied_once_per_request():
     source = package_source()
     text = source
     assert "_sticky_boundary_applied = True" in text
-    assert "(0, True, False, False) if _sticky_boundary_applied" in " ".join(text.split())
+    assert "(0, True, False) if _sticky_boundary_applied" in " ".join(text.split())
 
 
 def test_conversation_search_top_k_is_clamped(archived, monkeypatch):

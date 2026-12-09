@@ -10,7 +10,9 @@ from typing import (
     Optional,
 )
 
-from .log import logger
+from .log import (
+    logger,
+)
 
 
 def _build_ngram_mod_flags(

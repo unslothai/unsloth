@@ -14,12 +14,21 @@ from typing import (
 )
 from core.inference.llama_server_args import extra_args_disable_mmproj
 
-from .binary_runtime import _load_probe_memo_scope
-from .core_types import GgufLoadIntent
-from .gguf_cache import _hub_download_blocks_gguf_load
-from .spec_args import _canonicalize_spec_mode
-
-# LlamaCppBackend is bound by the package after the class has been composed.
+from .binary_runtime import (
+    _load_probe_memo_scope,
+)
+from .core_types import (
+    GgufLoadIntent,
+)
+from .gguf_cache import (
+    _hub_download_blocks_gguf_load,
+)
+from .log import (
+    logger,
+)
+from .spec_args import (
+    _canonicalize_spec_mode,
+)
 
 
 # Active GGUF loads by normalized repo ID.
@@ -126,5 +135,42 @@ def _with_gguf_load_marker(load: Callable):
                     f"'{hf_repo}' is currently being downloaded by the download manager"
                 )
             return load(self, intent, load_cancel_event = load_cancel_event)
+
+    return wrapped
+
+
+def _retry_failed_auto_tensor_split(load: Callable):
+    """Auto's tensor split is no request, so its failure is latched and retried as a layer split."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        self._auto_tensor_launch_key = None
+        try:
+            loaded = load(self, intent, load_cancel_event = load_cancel_event)
+            error = None
+        except Exception as exc:
+            loaded, error = False, exc
+        key = self._auto_tensor_launch_key
+        cancelled = self._cancel_event.is_set() or bool(
+            load_cancel_event is not None and load_cancel_event.is_set()
+        )
+        if loaded or key is None or cancelled:
+            if error is not None:
+                raise error
+            return loaded
+        LlamaCppBackend._auto_tensor_split_failed.add(key[:2])
+        # The tensor launch's scheduler abort says nothing about the layer split.
+        LlamaCppBackend._forget_sched_reserve_abort(*key[2:])
+        logger.warning(
+            "Automatic --split-mode tensor failed for '%s' (%s); loading with a layer split.",
+            intent.model_identifier,
+            error or "llama-server did not start",
+        )
+        self._auto_tensor_launch_key = None
+        return load(self, intent, load_cancel_event = load_cancel_event)
 
     return wrapped

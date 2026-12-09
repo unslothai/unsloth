@@ -35,13 +35,19 @@ from .launch_flags import (
     _shim_supports_ngl,
     _visual_server_splits_gpus,
 )
-from .log import logger
+from .log import (
+    logger,
+)
 from .memory_policy import (
     _active_vram_fraction,
     _vram_usable_mib,
 )
-from .placement_args import _metal_device_is_paravirtual
-from .server_log import _PARAVIRTUAL_DIFFUSION_NO_NGL_ERROR
+from .placement_args import (
+    _metal_device_is_paravirtual,
+)
+from .server_log import (
+    _PARAVIRTUAL_DIFFUSION_NO_NGL_ERROR,
+)
 
 
 class _DiffusionRunnerMixin:
@@ -426,10 +432,14 @@ class _DiffusionRunnerMixin:
         # A diffusion model must not report the last model's vision state.
         self._disable_vision = False
         self._engram_precision = None
+        self._gguf_lora_path = None
+        self._gguf_lora_identity = None
         self._vision_disabled_by_user = False
         self._is_audio = False  # clear any prior TTS/audio model's routing flag
         self._model_identifier = model_identifier
         self._cache_type_kv = None
+        self._effective_cache_type_kv = None
+        self._cache_type_kv_auto_stepped = False
         self._reasoning_budget = -1
         self._reasoning_budget_message = ""
         self._requested_reasoning_budget = -1
@@ -483,6 +493,7 @@ class _DiffusionRunnerMixin:
         self._spill_plan_flags = []
         # Diffusion is never tensor-parallel: clear prior TP state, since phase 1 only kills the process; else /status misreports TP and re-Apply reloads.
         self._tensor_parallel = False
+        self._auto_tensor_parallel = False
         # A diffusion runner holds VRAM; a leftover arch-gate flag would claim it does not, letting the arbiter run a competing workload into it.
         self._arch_gate_forced_cpu = False
         # Record devices the runner got (lowest selected GPU or the split); drop unused members of a

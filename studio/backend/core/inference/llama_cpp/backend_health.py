@@ -31,24 +31,30 @@ from .core_types import (
 )
 from .draft_args import (
     _COMPANION_DEVICE_FLAG_GROUPS,
-    _extra_args_device,
     _extra_args_mtp_draft_path,
 )
 from .launch_flags import (
     _child_spec_env,
+    _extra_args_device,
     _extra_args_requests_mtp,
 )
-from .launch_support import _local_ssl_context
-from .log import logger
+from .launch_support import (
+    _local_ssl_context,
+)
+from .log import (
+    logger,
+)
 from .memory_policy import (
     _LLAMA_FIT_TARGET_DEFAULT_MIB,
     _VRAM_FLOOR_RESERVE_MIB,
     _extra_args_set_spec_type,
 )
-from .server_log import _PORT_OWNER_REFUSED_MARKER
-from .spec_args import _canonicalize_spec_mode
-
-# LlamaCppBackend is bound by the package after the class has been composed.
+from .server_log import (
+    _PORT_OWNER_REFUSED_MARKER,
+)
+from .spec_args import (
+    _canonicalize_spec_mode,
+)
 
 
 class _HealthMixin:
@@ -79,12 +85,16 @@ class _HealthMixin:
         # Still serving: a transient error, so leave the caller its normal retry.
         if proc.poll() is None and self._server_socket_is_open():
             return False
+        # Stopped from outside, not crashed: the caller's respawn replays the plan with MTP.
+        if not sidecar_oom and proc.poll() is not None and self._respawn_as_stopped(proc):
+            return False
         with self._mtp_runtime_fallback_lock:
             if self._mtp_runtime_fallback_in_progress:
                 return False
             self._mtp_runtime_fallback_in_progress = True
 
         def _recover():
+            graphs_off_proc = None
             try:
                 # Confirm exit so a transient stream error can't disable MTP.
                 deadline = time.monotonic() + 5.0
@@ -93,7 +103,28 @@ class _HealthMixin:
                 if proc.poll() is None:
                     logger.debug("Generation error but llama-server is alive; keeping MTP.")
                     return
-                if not sidecar_oom:
+                if not sidecar_oom and self._respawn_as_stopped(proc):
+                    # Release first: _respawn_if_dead defers to a reload in progress.
+                    with self._mtp_runtime_fallback_lock:
+                        self._mtp_runtime_fallback_in_progress = False
+                    self._respawn_if_dead()
+                    return
+                graphs_dir = None if sidecar_oom else self._hip_graph_crash_dir_of(proc)
+                ckpt_key = (
+                    None
+                    if sidecar_oom or graphs_dir is not None
+                    else self._vulkan_ckpt_crash_key(proc)
+                )
+                if graphs_dir is not None:
+                    logger.warning(
+                        "llama-server exited mid-generation with MTP speculative decoding "
+                        "(exit 0x%08X, may be a HIP graphs crash on Windows ROCm); reloading "
+                        "with MTP and GGML_CUDA_DISABLE_GRAPHS=1.",
+                        proc.returncode & 0xFFFFFFFF,
+                    )
+                elif ckpt_key is not None:
+                    logger.warning(self._CKPT_CRASH_WARNING, "reloading with MTP kept")
+                elif not sidecar_oom:
                     logger.warning(
                         "llama-server exited mid-generation with MTP speculative "
                         "decoding (%s); reloading without speculative decoding.",
@@ -120,6 +151,46 @@ class _HealthMixin:
                             return
                         unload_epoch = self._unload_epoch
                         dropped_draft = self._mtp_draft_path or self._mtp_draft_suppressed_path
+                        # What served, so the reload drops only speculation: a re-plan without the
+                        # drafter would give Auto back the slots and context it traded for it.
+                        served_ctx = getattr(self, "_kv_cache_context_total", None)
+                        served_slots = self.effective_parallel_slots
+                        asked = (
+                            self._requested_n_ctx,
+                            self._requested_n_parallel,
+                            self._slots_cut_for_drafter,
+                            self._slots_cut_for_host_ram,
+                        )
+                        if graphs_dir is not None or ckpt_key is not None:
+                            # Else the identical intent is adopted as already loaded and nothing respawns.
+                            self._healthy = False
+                    if graphs_dir is not None or ckpt_key is not None:
+                        # Same plan, MTP kept; a second crash finds the variable set and drops MTP.
+                        if graphs_dir is not None:
+                            self._hip_graphs_off_dirs.add(graphs_dir)
+                        else:
+                            self._ctx_checkpoints_off_keys.add(ckpt_key)
+                        with _automatic_recovery_load():
+                            started = bool(self.load_model(snapshot))
+                        if not started:
+                            logger.info("Same-plan crash reload stopped before it was ready.")
+                            return
+                        with self._lock:
+                            undo_reload = (
+                                self._cancel_event.is_set() or self._unload_epoch != unload_epoch
+                            )
+                        if undo_reload:
+                            logger.info(
+                                "Same-plan crash reload undone: the model was unloaded during reload."
+                            )
+                            self.unload_model()
+                            return
+                        logger.info(
+                            "Reloaded with MTP and %s after the crash.",
+                            "HIP graphs off" if graphs_dir is not None else "checkpoints off",
+                        )
+                        graphs_off_proc = self._process
+                        return
                     # llama.cpp appends spec types, so strip them from extras.
                     _ea = list(snapshot.extra_args or ())
                     fallback_extra_args = snapshot.extra_args
@@ -138,10 +209,32 @@ class _HealthMixin:
                         snapshot,
                         speculative_type = "off",
                         extra_args = fallback_extra_args,
+                        n_parallel = served_slots,
+                        n_parallel_from_default = False,
                     )
-                    with _automatic_recovery_load():
-                        started = bool(self.load_model(fallback))
+                    if served_ctx:
+                        # Studio-chosen stays Studio-chosen, so an allocation OOM still halves it.
+                        fallback = replace(
+                            fallback,
+                            n_ctx = int(served_ctx),
+                            max_seq_length_auto_derived = bool(
+                                snapshot.max_seq_length_auto_derived or int(snapshot.n_ctx) <= 0
+                            ),
+                        )
+                    # Strikes are keyed by intent; move them first so the fit sees the earned headroom.
+                    oom_keys = (self._metal_oom_key(snapshot), self._metal_oom_key(fallback))
+                    with self._lock:
+                        moved = self._rekey_oom_strikes(*oom_keys)
+                    try:
+                        with _automatic_recovery_load():
+                            started = bool(self.load_model(fallback))
+                    except Exception:
+                        with self._lock:
+                            self._rekey_oom_strikes(*reversed(oom_keys), only = moved)
+                        raise
                     if not started:
+                        with self._lock:
+                            self._rekey_oom_strikes(*reversed(oom_keys), only = moved)
                         logger.info("MTP-crash reload stopped before the replacement was ready.")
                         return
                     undo_reload = False
@@ -149,25 +242,35 @@ class _HealthMixin:
                         if self._cancel_event.is_set() or self._unload_epoch != unload_epoch:
                             undo_reload = True
                         else:
+                            restored = {
+                                # Restore the mode and reason load_model off cleared (for /status);
+                                # None if extras set --spec-type, as the duplicate-load match expects.
+                                "_requested_spec_mode": None
+                                if _extra_args_set_spec_type(_ea)
+                                else _canonicalize_spec_mode(requested_mode),
+                                "_spec_fallback_reason": "runtime_error",
+                                # Requested against requested: the pinned ask must not read as a new load.
+                                "_requested_n_ctx": asked[0],
+                                "_requested_n_parallel": asked[1],
+                                "_slots_cut_for_drafter": asked[2],
+                                "_slots_cut_for_host_ram": asked[3],
+                                "_crash_pinned_ask_n_ctx": int(snapshot.n_ctx),
+                            }
                             # Keep original extras: a stripped list triggers an MTP reload.
                             if fallback_extra_args is not snapshot.extra_args:
-                                self._requested_extra_args = (
+                                restored["_requested_extra_args"] = (
                                     self._strip_device_extra_args(_ea)
                                     if self._gpu_ids_own_placement(snapshot.gpu_ids)
                                     else list(_ea)
                                 )
-                            # Restore the mode and reason load_model off cleared (for /status); None
-                            # if extras set --spec-type, as the duplicate-load match expects.
-                            self._requested_spec_mode = (
-                                None
-                                if _extra_args_set_spec_type(_ea)
-                                else _canonicalize_spec_mode(requested_mode)
-                            )
-                            self._spec_fallback_reason = "runtime_error"
                             # Keep Auto identity so requests match, not a sidecar relaunch.
                             if dropped_draft:
-                                self._mtp_draft_path = None
-                                self._mtp_draft_suppressed_path = dropped_draft
+                                restored["_mtp_draft_path"] = None
+                                restored["_mtp_draft_suppressed_path"] = dropped_draft
+                            self._apply_crash_pin(restored)
+                            # A later plain respawn replays the pinned intent and reapplies these; only a
+                            # user load (not under automatic recovery) clears them.
+                            self._crash_pin = restored
                     if undo_reload:
                         logger.info(
                             "MTP-crash reload undone: the model was unloaded during reload."
@@ -180,6 +283,14 @@ class _HealthMixin:
             finally:
                 with self._mtp_runtime_fallback_lock:
                     self._mtp_runtime_fallback_in_progress = False
+                # Its watchdog may have seen it die while this claim was held, and declined.
+                if (
+                    graphs_off_proc is not None
+                    and graphs_off_proc is not proc
+                    and graphs_off_proc is self._process
+                    and graphs_off_proc.poll() is not None
+                ):
+                    self._maybe_recover_from_mtp_crash() or self._respawn_if_dead()
 
         try:
             threading.Thread(target = _recover, daemon = True, name = "mtp-crash-reload").start()

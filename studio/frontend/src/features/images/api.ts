@@ -254,6 +254,8 @@ export interface DiffusionGenerateRequest {
   steps?: number;
   guidance?: number;
   seed?: number;
+  // `seed` was drawn here, not picked: the server may render this request in one batched call with others.
+  seed_is_random?: boolean;
   batch_size?: number;
   init_image?: string;
   mask_image?: string;

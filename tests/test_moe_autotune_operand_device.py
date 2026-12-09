@@ -47,7 +47,9 @@ def ac(monkeypatch, tmp_path):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
             monkeypatch.delitem(sys.modules, name)
+    # expanduser reads USERPROFILE (not HOME) on Windows.
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.delenv("UNSLOTH_MOE_DISABLE_AUTOTUNE", raising = False)
     module = importlib.import_module("unsloth.kernels.moe.autotune_cache")
     module.clear_cache()
@@ -55,6 +57,16 @@ def ac(monkeypatch, tmp_path):
     for name in list(sys.modules):
         if name.startswith("unsloth.kernels.moe."):
             sys.modules.pop(name, None)
+
+
+def test_disk_cache_resolves_inside_tmp_path_on_windows(ac, monkeypatch, tmp_path):
+    import ntpath
+    import os
+
+    monkeypatch.setattr(os.path, "expanduser", ntpath.expanduser)
+    monkeypatch.setattr(os, "makedirs", lambda *a, **k: None)
+    path = ac._get_cache_file_path("key")
+    assert ntpath.normcase(path).startswith(ntpath.normcase(str(tmp_path))), path
 
 
 def _gpus(

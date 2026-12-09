@@ -426,6 +426,16 @@ _VENV_T5_DIR = _VENV_T5_550_DIR
 # llm-compressor-main shadow for FP8/FP4 export of newer-transformers models; like .venv_t5_* but also shadows compressed-tensors; --no-deps.
 _VENV_LLMCOMPRESSOR_DIR = str(_studio_root() / ".venv_llmcompressor")
 
+# Training a LoRA on a GGUF (gguf_packed) needs transformers' GGUF quantizer: Unsloth's pin ceiling, installed at
+# runtime on the first GGUF run. Its hub / tokenizers floors are newer than the env's, so they ride along.
+TRANSFORMERS_GGUF_VERSION = "5.18.0"
+_VENV_T5_GGUF_DIR = str(_studio_root() / ".venv_t5_gguf")
+# GGUF architectures whose model types ship after that pin train in a second fixed sidecar on the first release
+# with them (same hub / tokenizers floors); every other GGUF stays on the pin above.
+TRANSFORMERS_GGUF_524_VERSION = "5.24.0"
+_VENV_T5_GGUF_524_DIR = str(_studio_root() / ".venv_t5_gguf_524")
+_GGUF_524_ARCHITECTURES = frozenset({"inkling2", "inkling2_loop"})
+
 # User-consented "latest transformers" sidecar (utils/transformers_latest.py); pinned version in a marker file.
 _VENV_T5_LATEST_DIR = str(_studio_root() / ".venv_t5_latest")
 _LATEST_PIN_MARKER = ".unsloth_pinned_transformers"
@@ -448,28 +458,110 @@ def get_transformers_activation_tier(model_name: str, hf_token: str | None = Non
     return tier
 
 
+def _gguf_sidecar(gguf_file = None, architecture = None) -> tuple[str, str, tuple[str, ...]]:
+    """(transformers version, sidecar dir, packages) that train *gguf_file*, from its `general.architecture`
+    (or *architecture*, the one a run recorded, when the file is not on disk)."""
+    if gguf_file and architecture is None:
+        from utils.models.gguf_metadata import read_gguf_architecture
+        architecture = read_gguf_architecture(os.fspath(gguf_file))
+    if architecture in _GGUF_524_ARCHITECTURES:
+        return TRANSFORMERS_GGUF_524_VERSION, _VENV_T5_GGUF_524_DIR, _VENV_T5_GGUF_524_PACKAGES
+    return TRANSFORMERS_GGUF_VERSION, _VENV_T5_GGUF_DIR, _VENV_T5_GGUF_PACKAGES
+
+
+def gguf_training_transformers_version(gguf_file = None) -> str:
+    return _gguf_sidecar(gguf_file)[0]
+
+
+def gguf_training_transformers_ready(gguf_file = None) -> tuple[bool, str]:
+    """(True, version) when training on a GGUF can run now or install its sidecar on start; else (False, why).
+    The sidecar is installed on the first GGUF run, so only an offline machine without it is refused."""
+    version, venv_dir, packages = _gguf_sidecar(gguf_file)
+    # transformers 5.24 requires Python >= 3.11; the installer still accepts 3.10 for the 5.18 sidecar.
+    if venv_dir == _VENV_T5_GGUF_524_DIR and sys.version_info < (3, 11):
+        return False, (
+            f"Training on this GGUF needs transformers {version}, which needs Python 3.11 or newer; this "
+            f"Unsloth runs Python {sys.version_info[0]}.{sys.version_info[1]}. Reinstall Unsloth with Python 3.11+."
+        )
+    if _venv_dir_is_valid_and_undamaged(venv_dir, packages):
+        return True, version
+    if hf_env_offline():
+        return False, (
+            f"Training on this GGUF needs transformers {version}, which Unsloth installs on the "
+            "first run, but offline mode is on. Turn it off for that first run."
+        )
+    return True, version
+
+
+def _disable_hub_kernels() -> None:
+    # With the kernels pin, every load kernelizes and train() fetches Hub kernel code, which can 429.
+    os.environ.setdefault("USE_HUB_KERNELS", "NO")
+
+
+def _activate_latest_sidecar() -> None:
+    pinned = latest_venv_pinned_version()
+    if pinned is None or not _ensure_venv_t5_latest_exists():
+        raise RuntimeError(
+            f"Cannot activate the latest-transformers sidecar: "
+            f".venv_t5_latest missing or unpinned at {_VENV_T5_LATEST_DIR}"
+        )
+    _disable_hub_kernels()
+    if _VENV_T5_LATEST_DIR not in sys.path:
+        sys.path.insert(0, _VENV_T5_LATEST_DIR)
+    logger.info(
+        "Prepended transformers %s venv to sys.path from %s "
+        "(path only; the loaded version is confirmed later by "
+        "'Subprocess loaded transformers ...' on first import)",
+        pinned,
+        _VENV_T5_LATEST_DIR,
+    )
+    _pp = os.environ.get("PYTHONPATH", "")
+    os.environ["PYTHONPATH"] = _VENV_T5_LATEST_DIR + (os.pathsep + _pp if _pp else "")
+
+
+def activate_transformers_for_gguf_training(gguf_file = None, architecture = None) -> None:
+    """Training on a GGUF (gguf_packed) needs transformers' GGUF quantizer (>= 5.18): its own fixed sidecar,
+    installed here on the first GGUF run. Must run before ML imports."""
+    version, venv_dir, packages = _gguf_sidecar(gguf_file, architecture)
+    if not _ensure_venv_t5_gguf_exists(gguf_file, architecture):
+        raise RuntimeError(
+            f"Cannot install transformers {version} for training on a GGUF into "
+            f"{venv_dir}; see the Unsloth logs."
+        )
+    if venv_dir != _VENV_T5_GGUF_DIR:
+        # Its loads run local_files_only; a Hub kernel lookup there fails rather than falls back.
+        _disable_hub_kernels()
+    if venv_dir not in sys.path:
+        sys.path.insert(0, venv_dir)
+    logger.info(
+        "Prepended transformers %s venv to sys.path from %s for GGUF training",
+        version,
+        venv_dir,
+    )
+    _pp = os.environ.get("PYTHONPATH", "")
+    os.environ["PYTHONPATH"] = venv_dir + (os.pathsep + _pp if _pp else "")
+
+
 def activate_transformers_for_subprocess(model_name: str, hf_token: str | None = None) -> None:
     """Must run before ML imports; token forwarded for gated repos; full checkpoints tier by local config.json, since _name_or_path may be unreachable."""
+    try:
+        from utils.models.gguf_training import gguf_training_base, gguf_training_origin
+    except ImportError:
+        gguf_training_base = gguf_training_origin = lambda _path: None  # noqa: E731
+    # An adapter trained on a GGUF reloads its base the packed way, which only the GGUF sidecar can.
+    base_gguf = gguf_training_base(model_name)
+    if base_gguf is not None:
+        activate_transformers_for_gguf_training(base_gguf)
+        return
+    origin = gguf_training_origin(model_name)
+    if origin is not None:
+        # Its base left the cache: export downloads it again, so the sidecar follows the recorded architecture.
+        activate_transformers_for_gguf_training(architecture = origin.get("architecture"))
+        return
     tier = get_transformers_activation_tier(model_name, hf_token)
 
     if tier == "latest":
-        pinned = latest_venv_pinned_version()
-        if pinned is None or not _ensure_venv_t5_latest_exists():
-            raise RuntimeError(
-                f"Cannot activate the latest-transformers sidecar: "
-                f".venv_t5_latest missing or unpinned at {_VENV_T5_LATEST_DIR}"
-            )
-        if _VENV_T5_LATEST_DIR not in sys.path:
-            sys.path.insert(0, _VENV_T5_LATEST_DIR)
-        logger.info(
-            "Prepended transformers %s venv to sys.path from %s "
-            "(path only; the loaded version is confirmed later by "
-            "'Subprocess loaded transformers ...' on first import)",
-            pinned,
-            _VENV_T5_LATEST_DIR,
-        )
-        _pp = os.environ.get("PYTHONPATH", "")
-        os.environ["PYTHONPATH"] = _VENV_T5_LATEST_DIR + (os.pathsep + _pp if _pp else "")
+        _activate_latest_sidecar()
     elif tier == "510":
         if not _ensure_venv_t5_510_exists():
             raise RuntimeError(
@@ -553,14 +645,9 @@ def latest_tier_active_for(model_name: str, hf_token: str | None = None) -> bool
         return False
 
 
-# Latest-sidecar architectures whose bnb 4-bit load Unsloth core validates, so they keep QLoRA.
-LATEST_TIER_4BIT_MODEL_TYPES = frozenset(
-    {"inkling2", "inkling2_text", "inkling2_loop", "inkling2_loop_text"}
-)
-
-
 def latest_tier_keeps_4bit(model_type) -> bool:
-    return isinstance(model_type, str) and model_type in LATEST_TIER_4BIT_MODEL_TYPES
+    from utils.core_capabilities import expert_4bit_model_type
+    return expert_4bit_model_type(model_type)
 
 
 def latest_tier_upgrade_keeps_4bit(
@@ -601,11 +688,12 @@ def _sidecar_forces_16bit(model_name: str, hf_token: str | None = None) -> bool:
             cfg = _load_config_json(model_name, hf_token)
         if not isinstance(cfg, dict):
             return True
-        # A bnb-quantized checkpoint loads 4-bit from its own config whatever the flag says.
-        quant = cfg.get("quantization_config")
-        if isinstance(quant, dict) and quant.get("quant_method") == "bitsandbytes":
-            return False
-        return not any(latest_tier_keeps_4bit(t) for t in _model_types_from_config(cfg))
+        from utils.core_capabilities import four_bit_load
+
+        keeps_4bit, why = four_bit_load(cfg)
+        if not keeps_4bit:
+            logger.debug("Latest-transformers sidecar loads %s in 16-bit: %s", model_name, why)
+        return not keeps_4bit
     except Exception:
         return True
 
@@ -1247,6 +1335,17 @@ def _remote_code_min_version(cfg: dict | None) -> tuple[int, int, int] | None:
         return None
     # Patch releases keep remote-code APIs: 5.5.9 still fits the 5.5.4 default.
     return (v[0], v[1], 0)
+
+
+def config_maps_custom_config(cfg: dict | None) -> bool:
+    """Whether config.json or a sub-config maps AutoConfig (a tokenizer- or processor-only auto_map does not)."""
+    if not isinstance(cfg, dict):
+        return False
+    for level in (cfg, *(sub for sub in cfg.values() if isinstance(sub, dict))):
+        auto_map = level.get("auto_map")
+        if isinstance(auto_map, dict) and "AutoConfig" in auto_map:
+            return True
+    return False
 
 
 def _remote_code_tier(cfg: dict | None) -> str | None:
@@ -2231,6 +2330,19 @@ _VENV_T5_550_PACKAGES = (
 # Backwards-compat alias
 _VENV_T5_PACKAGES = _VENV_T5_550_PACKAGES
 
+_VENV_T5_GGUF_PACKAGES = (
+    f"transformers=={TRANSFORMERS_GGUF_VERSION}",
+    "huggingface_hub==1.33.0",
+    "hf_xet==1.8.0",
+    "tokenizers==0.23.3",
+    "tiktoken",
+)
+
+_VENV_T5_GGUF_524_PACKAGES = (
+    f"transformers=={TRANSFORMERS_GGUF_524_VERSION}",
+    *_VENV_T5_GGUF_PACKAGES[1:],
+)
+
 # transformers 4.57.6 refuses to import next to huggingface_hub 1.x.
 _VENV_T4_457_PACKAGES = (
     f"transformers=={TRANSFORMERS_457_VERSION}",
@@ -2862,6 +2974,14 @@ def _close_quietly(handle) -> None:
         pass
 
 
+def _lock_file_writable(path: str) -> bool:
+    try:
+        with open(path, "a+b"):
+            return True
+    except OSError:
+        return False
+
+
 @contextlib.contextmanager
 def _file_lock(path: str, wait_seconds: float):
     """A cross-process lock on *path*, waited for up to *wait_seconds*. Yields True when
@@ -3104,8 +3224,16 @@ def _ensure_venv_dir(venv_dir: str, packages: tuple[str, ...], label: str) -> bo
         return _top_up_optional_packages(venv_dir, packages)
 
     # One repair per tier across processes, else the loser can delete the winner's tree.
-    with _file_lock(_rebuild_lock_path(venv_dir), _REBUILD_WAIT_SECONDS) as held:
+    lock_path = _rebuild_lock_path(venv_dir)
+    with _file_lock(lock_path, _REBUILD_WAIT_SECONDS) as held:
         if not held:
+            if not _lock_file_writable(lock_path):
+                logger.warning(
+                    "%s: cannot write the rebuild lock %s (a read-only disk or folder); the sidecar cannot be built here",
+                    venv_dir,
+                    lock_path,
+                )
+                return False
             # Another process is still building it: deferred, this activation goes without.
             logger.warning(
                 "%s: the rebuild lock was not obtained; leaving the repair to the process holding it",
@@ -3241,6 +3369,11 @@ def _ensure_venv_t5_510_exists() -> bool:
     )
 
 
+def _ensure_venv_t5_gguf_exists(gguf_file = None, architecture = None) -> bool:
+    version, venv_dir, packages = _gguf_sidecar(gguf_file, architecture)
+    return _ensure_venv_dir(venv_dir, packages, f"transformers {version} (GGUF training)")
+
+
 def _ensure_venv_t4_457_exists() -> bool:
     return _ensure_venv_dir(
         _VENV_T4_457_DIR,
@@ -3263,19 +3396,23 @@ def _is_valid_version_string(version: str) -> bool:
     return isinstance(version, str) and re.fullmatch(_LATEST_VERSION_RE, version) is not None
 
 
-# Only plain recipe package specs may come from the on-disk pin; anything else is rebuilt.
-_PIN_SPEC_RE = re.compile(r"^[A-Za-z0-9_.-]+(==[A-Za-z0-9_.+-]+)?$")
-_PIN_ALLOWED_NAMES = frozenset(
+LATEST_SIDECAR_SHADOW_DEPS = frozenset(
     {
-        "transformers",
-        "huggingface_hub",
         "huggingface-hub",
-        "hf_xet",
         "hf-xet",
-        "tiktoken",
         "tokenizers",
         "safetensors",
+        "kernels",
+        "tomlkit",
+        "click",
+        "httpx2",
+        "httpcore2",
     }
+)
+
+_PIN_SPEC_RE = re.compile(r"^[A-Za-z0-9_.-]+(==[A-Za-z0-9_.+-]+)?$")
+_PIN_ALLOWED_NAMES = frozenset(
+    {"transformers", "huggingface_hub", "hf_xet", "tiktoken"} | LATEST_SIDECAR_SHADOW_DEPS
 )
 
 
@@ -3982,6 +4119,7 @@ def ensure_transformers_version(model_name: str) -> None:
         target_version = pinned
         venv_dir = _VENV_T5_LATEST_DIR
         ensure_fn = _ensure_venv_t5_latest_exists
+        _disable_hub_kernels()
     elif tier == "510":
         target_version = TRANSFORMERS_510_VERSION
         venv_dir = _VENV_T5_510_DIR

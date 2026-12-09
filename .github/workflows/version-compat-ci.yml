@@ -12,6 +12,8 @@ on:
       - 'tests/version_compat/**'
       # Only this workflow runs the modules.json trust gate.
       - 'tests/test_st_modules_json_trust_gate.py'
+      # The floor lane is the only torch 2.6 run of this Dynamo regression test.
+      - 'tests/test_multi_lora.py'
       - 'pyproject.toml'
       # Same trigger set as cap-site-consistency, so a cap moved in another workflow runs this job.
       - '.github/workflows/**'
@@ -233,6 +235,17 @@ jobs:
             tests/vllm_compat/test_unsloth_zoo_imports.py \
             tests/vllm_compat/test_extended_module_imports.py \
             tests/test_st_modules_json_trust_gate.py \
+            -v --tb=short
+      - name: Multi-LoRA backward traces under Dynamo
+        env:
+          UNSLOTH_IS_PRESENT: '1'
+          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION: python
+        # Dynamo stays on here (no UNSLOTH_COMPILE_DISABLE): torch 2.6 traces an autograd.Function backward
+        # in strict mode, and the general CPU shards resolve a newer torch, so only the floor lane catches it.
+        run: |
+          cd unsloth
+          PYTHONPATH=. python -m pytest \
+            "tests/test_multi_lora.py::test_backward_traces_fullgraph_cpu" \
             -v --tb=short
 
       - name: Save the pip cache

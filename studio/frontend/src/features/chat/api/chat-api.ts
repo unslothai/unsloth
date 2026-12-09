@@ -538,6 +538,12 @@ export interface ChatCountTokensResponse {
     tools: number;
     messages: number;
     tool_names: string[];
+    memory_tokens?: number;
+    skill_tokens?: number;
+    mcp_tokens?: number;
+    mcp_names?: string[];
+    mcp_servers?: string[];
+    deferred_mcp_names?: string[];
   };
   context_length?: number | null;
   compaction_budget?: number | null;
@@ -766,6 +772,8 @@ export interface LoadProgressResponse {
   bytes_loaded: number;
   bytes_total: number;
   fraction: number;
+  /** Advisory recorded before the launch (Windows GPU commit), shown while the load runs. */
+  warning?: string | null;
 }
 
 /** GGUF load mmap/upload progress, covering the download-to-ready window for large models. */
@@ -871,9 +879,11 @@ export async function getCachedModelPath(
 export async function revealCachedModel(
   repoId: string,
   variant?: string,
+  cachePath?: string | null,
 ): Promise<void> {
   const payload: Record<string, string> = { repo_id: repoId };
   if (variant) payload.variant = variant;
+  if (cachePath) payload.cache_path = cachePath;
   const response = await authFetch("/api/models/reveal-cached-model", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -919,6 +929,24 @@ export function advertisedThreadPatchGuards(): boolean | null {
   return advertisedPatchGuards;
 }
 
+let chatSleepSupport = false;
+const chatSleepSupportListeners = new Set<() => void>();
+
+export function chatSleepSupported(): boolean {
+  return chatSleepSupport;
+}
+
+export function subscribeChatSleepSupport(listener: () => void): () => void {
+  chatSleepSupportListeners.add(listener);
+  return () => chatSleepSupportListeners.delete(listener);
+}
+
+function noteChatSleepSupport(supported: boolean): void {
+  if (chatSleepSupport === supported) return;
+  chatSleepSupport = supported;
+  for (const listener of chatSleepSupportListeners) listener();
+}
+
 function noteAdvertisedPatchGuards(data: unknown): void {
   const advertised = readAdvertisedPatchGuards(data);
   if (advertised !== null) advertisedPatchGuards = advertised;
@@ -961,10 +989,14 @@ export interface SidebarRowRecord {
   /** Compare rows: each pane's own title, by `threadIds` position. */
   threadTitles?: string[] | null;
   projectId?: string | null;
+  sleepUntil?: number | null;
+  sleepEvent?: string | null;
+  wokeAt?: number | null;
 }
 
 export interface SidebarRowsRequest {
   archived: boolean;
+  sleeping: boolean;
   projectId: string | null;
   unfiledOnly: boolean;
   includeIds: string[] | null;
@@ -999,6 +1031,7 @@ export async function fetchSidebarRows(
   }
   const body: SidebarRowsRequest = {
     archived: request.archived,
+    sleeping: request.sleeping,
     projectId: request.projectId,
     unfiledOnly: request.unfiledOnly,
     includeIds: request.includeIds,
@@ -1008,15 +1041,18 @@ export async function fetchSidebarRows(
     limit: request.limit,
     cursor: request.cursor,
   };
+  // Only when asked for: a server without sleep rejects a field it does not know.
+  const sent = request.sleeping ? body : { ...body, sleeping: undefined };
   const response = await authFetch("/api/chat/sidebar/rows", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(sent),
   });
   if (response.status === 404 || response.status === 405) return null;
   if (response.status === 400 && request.cursor) throw new SidebarCursorRejectedError();
-  const data = await parseJsonOrThrow<SidebarRowsPage>(response);
+  const data = await parseJsonOrThrow<SidebarRowsPage & { sleep?: boolean }>(response);
   noteAdvertisedPatchGuards(data);
+  noteChatSleepSupport(data.sleep === true);
   return {
     rows: Array.isArray(data.rows) ? data.rows : [],
     nextCursor: data.nextCursor ?? null,
@@ -1375,9 +1411,11 @@ export async function listChatProjects(
 
 export async function getChatProject(
   projectId: string,
+  args: { requireWorkspace?: boolean } = {},
 ): Promise<ProjectRecord | null> {
+  const query = args.requireWorkspace === false ? "?require_workspace=false" : "";
   const response = await authFetch(
-    `/api/chat/projects/${encodeURIComponent(projectId)}`,
+    `/api/chat/projects/${encodeURIComponent(projectId)}${query}`,
   );
   if (response.status === 404) return null;
   return parseJsonOrThrow<ProjectRecord>(response);

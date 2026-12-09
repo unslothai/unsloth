@@ -14,19 +14,21 @@ from core.inference.llama_server_args import (
     _DEVICE_FLAGS,
     _GPU_LAYER_FLAGS,
     _LAYER_OFFLOAD_FLAGS,
-    _TENSOR_SPLIT_FLAGS,
     _last_flag_value,
     fit_target_margin_in,
 )
-
+import httpx
+import time
+from typing import Sequence
 from .batch_args import (
     _extra_args_n_parallel,
     _extra_args_split_mode,
     _extra_args_tensor_split,
 )
-from .binary_runtime import _HOST_RAM_HEADROOM_MIB
+from .binary_runtime import (
+    _HOST_RAM_HEADROOM_MIB,
+)
 from .draft_args import (
-    _extra_args_device,
     _extra_args_draft_device_pin,
     _sidecar_adapter_bytes,
     _without_subsequence,
@@ -34,10 +36,16 @@ from .draft_args import (
 from .launch_flags import (
     _args_place_tensors_on_cpu,
     _env_places_tensors_on_cpu,
+    _extra_args_device,
     _kv_offload_from_args,
     _spilled_decode_threads,
 )
-from .log import logger
+from .launch_support import (
+    _local_ssl_context,
+)
+from .log import (
+    logger,
+)
 from .memory_policy import (
     _TENSOR_SPLIT_FLAGS,
     _extra_args_set_any_flag,
@@ -208,6 +216,7 @@ class _TensorSpillMixin:
 
         # Flat compute buffer, charged once on device 0.
         extra_gpu_bytes += int(inputs.get("compute_buffer_flat") or 0)
+        extra_gpu_bytes += int(inputs.get("experts_on_host_compute") or 0)
 
         # A projector set via env that Studio never sized still loads on GPU; decline.
         if inputs.get("env_mmproj_unsized"):
@@ -371,3 +380,53 @@ class _TensorSpillMixin:
             if a in ("-fit", "--fit") or a.startswith(("-fit=", "--fit=")):
                 return False
         return True
+
+    # About 200 tokens, so it takes the expert cache's large-batch path (over 32 tokens).
+    _MOE_CACHE_WARMUP_PROMPT = (
+        "The history of the printing press shows how a single technical change can reshape a "
+        "society. Before movable type, books were copied by hand, which made them rare, costly "
+        "and often inconsistent. Once presses spread across European cities in the late fifteenth "
+        "century, printers produced bibles, grammars, calendars, legal codes and pamphlets in "
+        "large numbers. Literacy rose, scholars compared identical editions, and new ideas moved "
+        "faster than any authority could control. Merchants used printed tables for prices and "
+        "distances, while governments learned to publish laws and taxes in standard forms. The "
+        "same pattern appears with later inventions such as the telegraph, the radio and the "
+        "internet: a cheaper way to copy and send information changes who can learn, who can "
+        "argue in public, and how quickly a mistake or a discovery travels. Summarize this "
+        "paragraph in one sentence."
+    )
+
+    def _warm_moe_cache(
+        self,
+        cmd: Sequence[str],
+        timeout: float = 60.0,
+    ) -> None:
+        """Pay the expert cache's one-time first large-batch cost before the load is published.
+        UNSLOTH_MOE_CACHE_WARMUP=0: off."""
+        if os.environ.get("UNSLOTH_MOE_CACHE_WARMUP", "1").strip() == "0":
+            return
+        if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
+            return
+        t0 = time.monotonic()
+        try:
+            resp = httpx.post(
+                f"{self.base_url}/completion",
+                json = {
+                    "prompt": self._MOE_CACHE_WARMUP_PROMPT,
+                    "n_predict": 1,
+                    "temperature": 0.0,
+                    "cache_prompt": False,
+                    "stream": False,
+                },
+                timeout = timeout,
+                headers = self._auth_headers,
+                trust_env = False,
+                verify = _local_ssl_context(),
+            )
+            logger.info(
+                "MoE cache warm-up request: HTTP %s in %.2f s",
+                resp.status_code,
+                time.monotonic() - t0,
+            )
+        except Exception as e:
+            logger.debug(f"MoE cache warm-up request failed: {e}")

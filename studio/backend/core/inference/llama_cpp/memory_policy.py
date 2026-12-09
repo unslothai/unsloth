@@ -26,18 +26,19 @@ from core.inference.llama_server_args import (
     selects_spec_type,
 )
 
+import shutil
+from core.inference.llama_server_args import _CACHE_TYPE_K_FLAGS, _CACHE_TYPE_V_FLAGS
+from typing import Any, NamedTuple, Sequence
+from .log import (
+    logger,
+)
+
 
 # Below this, draft-mtp regresses vs spec-off; auto mode drops MTP under it.
 _MTP_MIN_SIZE_B = 3.0
 
 # Cap GPU occupancy at 97%; the 3% covers fragmentation, per-device CUDA context and MoE routing, not the modelled compute buffer.
 _CTX_FIT_VRAM_FRACTION = 0.97
-
-# Apple unified memory is shared with the OS, so tighter than VRAM; matches the 0.85 in mlx_inference.py but is not kept in sync.
-_APPLE_UNIFIED_MEMORY_FRACTION = 0.85
-
-# The 5% of wired headroom held back absorbs error in the footprint estimate.
-_APPLE_WIRED_CEILING_FRACTION = 0.95
 
 # 8192 floor (llama.cpp 4096 is too short for chat); a result at the search floor is that floor, not a measurement; Metal re-prices from _FIT_FLOOR_MIN_CTX.
 _FIT_MIN_CTX = 8192
@@ -52,8 +53,40 @@ _TP_UNMEASURED_CTX = 4096
 # Auto offload context when no GPU subset holds the model; prefers a chat-useful size, kept separate from _FIT_MIN_CTX (search and Apple floor).
 _AUTO_OFFLOAD_CTX = 8192
 
+# Share of the GPU budget Auto may give a spilling MoE's context: --fit offloads its routed experts first.
+_SPILLED_MOE_CTX_SHARE = 0.25
+
+
+def _spill_aware_ceiling_enabled() -> bool:
+    """Whether an explicit context on a MoE prices the spilled --fit plan (experts on host) for its UI
+    ceiling and overcommit notice, as Auto does; UNSLOTH_SPILL_AWARE_CEILING=off restores resident-only."""
+    return os.environ.get("UNSLOTH_SPILL_AWARE_CEILING", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 # Auto context on unified memory; 65536 is the floor unsloth start agents need.
 _APPLE_AUTO_CTX = 65536
+
+# CPU-only Auto may go past _APPLE_AUTO_CTX toward the native window while weights + KV + compute stay
+# within this share of total RAM (the rest is the OS, the prompt cache and other apps).
+_CPU_AUTO_RAM_SHARE = 0.5
+
+
+def _blind_plan_ctx_cap_enabled() -> bool:
+    """Whether Auto sizes the context to host RAM when no GPU could be enumerated (a Chat only
+    install on a ROCm host has no torch to list it, #21554); UNSLOTH_BLIND_PLAN_CTX_CAP=off restores
+    the unsized native window."""
+    return os.environ.get("UNSLOTH_BLIND_PLAN_CTX_CAP", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
 
 # Must stay >= fit search floor or the Auto re-check flips --fit off (test pins it). amd-smi vs HIP VRAM totals differing over 10% are different scopes.
 _AMD_SMI_TOTAL_TOLERANCE = 0.10
@@ -99,13 +132,132 @@ _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION = 0.125
 
 # WDDM backs GPU allocations with system commit the process never touches (#16015).
 _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB = 2048
-_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 4096
+# Commit a discrete GPU load leaves free on Windows: Auto sizes to it, and the notices warn under it.
+_WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB = 1024
+_WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB = _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB
 
 
 def _windows_host_commit_headroom_mib() -> Optional[int]:
     """Commit headroom for the pre-launch host check; module-level so tests stub the real reading."""
     from core.inference.diffusion_memory import _windows_commit_headroom_mib
     return _windows_commit_headroom_mib()
+
+
+class _WindowsPagefile(NamedTuple):
+    """Page file mode ("system", "custom" or "none"); growth_mib is commit they can still add."""
+
+    mode: str
+    growth_mib: int
+
+
+_MEMORY_MANAGEMENT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
+
+
+def _parse_paging_files(lines: Iterable[str]) -> list[tuple[str, Optional[int]]]:
+    """(path, maximum MiB) per PagingFiles entry; maximum None when Windows sizes the file."""
+    entries = []
+    for raw in lines or ():
+        line = str(raw or "").strip()
+        if not line:
+            continue
+        parts = line.rsplit(None, 2)
+        if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+            path, maximum = parts[0], int(parts[2])
+            entries.append((path, maximum if maximum > 0 else None))
+        else:
+            entries.append((line, None))
+    return entries
+
+
+def _windows_total_ram_mib() -> int:
+    try:
+        from ctypes import wintypes
+
+        class _MEMORYSTATUSEX(ctypes.Structure):
+            _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD)] + [
+                (name, ctypes.c_ulonglong)
+                for name in (
+                    "ullTotalPhys",
+                    "ullAvailPhys",
+                    "ullTotalPageFile",
+                    "ullAvailPageFile",
+                    "ullTotalVirtual",
+                    "ullAvailVirtual",
+                    "ullAvailExtendedVirtual",
+                )
+            ]
+
+        status = _MEMORYSTATUSEX()
+        status.dwLength = ctypes.sizeof(status)
+        if not ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(status)):
+            return 0
+        return int(status.ullTotalPhys) // (1024 * 1024)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _windows_pagefile_disk(path: str, drive: str) -> Optional[tuple[int, int, int]]:
+    """(page file, volume, free) MiB or None when unreadable. os.stat reads a locked page file."""
+    try:
+        current = os.stat(path).st_size
+        disk = shutil.disk_usage(drive + "\\")
+    except OSError:
+        return None
+    mib = 1024 * 1024
+    return current // mib, disk.total // mib, disk.free // mib
+
+
+def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
+    """Page file setup from the registry; None off Windows or when unreadable."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ntpath
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _MEMORY_MANAGEMENT_KEY) as key:
+            try:
+                lines, _kind = winreg.QueryValueEx(key, "PagingFiles")
+            except FileNotFoundError:
+                lines = []
+            try:
+                automatic = bool(winreg.QueryValueEx(key, "AutomaticManagedPagefile")[0])
+            except (FileNotFoundError, OSError):
+                automatic = False
+        if isinstance(lines, str):
+            lines = [lines]
+        entries = _parse_paging_files(lines)
+        if automatic and not entries:
+            entries = [("?:\\pagefile.sys", None)]
+        if not entries:
+            return _WindowsPagefile("none", 0)
+        ram_mib = _windows_total_ram_mib()
+        system_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\")
+        managed = False
+        growth = 0
+        for path, maximum in entries:
+            if maximum is None:
+                managed = True
+            if path.startswith("?:"):
+                path = system_drive + path[2:]
+            drive = ntpath.splitdrive(path)[0]
+            if not drive:
+                continue
+            sized = _windows_pagefile_disk(path, drive)
+            if sized is None:
+                continue
+            current, disk_total, disk_free = sized
+            if maximum is None:
+                if not ram_mib:
+                    continue
+                maximum = min(max(3 * ram_mib, 4096), disk_total // 8)
+            # Keep 1 GB of the drive free, as Windows does when growing for a crash dump.
+            room = disk_free - 1024
+            growth += max(0, min(maximum - current, room))
+        return _WindowsPagefile("system" if managed else "custom", growth)
+    except Exception as e:  # noqa: BLE001
+        logger.debug("Could not read the Windows page file setup: %s", e)
+        return None
 
 
 def _windows_private_memory(pid: int) -> Optional[tuple[int, int]]:
@@ -285,6 +437,145 @@ def _env_main_cache_type_for_budget(env: Optional[Mapping[str, str]] = None) -> 
     return heaviest
 
 
+_KV_STEP_ENV = "UNSLOTH_KV_STEP"
+_KV_STEP_AUTO_TARGET_CTX = 131072
+_QWEN4_KV_STEP_AUTO_TARGET_CTX = 262144
+_QWEN4_CTX_POLICY_ENV = "UNSLOTH_QWEN4_CTX_POLICY"
+# A resident Qwen4 plan under this context yields to a capped spill reaching _QWEN4_SPILL_CTX_GAIN x it.
+_QWEN4_RESIDENT_MIN_CTX = 65536
+_QWEN4_SPILL_CTX_GAIN = 2.0
+_QWEN4_SPILL_CTX_CAP = 65536
+_QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE = 0.2
+# Under the expert cache MTP lost 13% decode at a 0.204 share on an RTX 3060 12 GB and won 11% at 0.316.
+_QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE = 0.3
+# Flash-Next MTP lost to no drafting at resident expert shares 0.24-0.45 (b13069, expert cache). The 0.5 floor sits
+# above the worst loser; shares from 0.5 up to a full fit are unmeasured.
+_FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE = 0.5
+# f16 KV is kept once it reaches this: a quantized KV cache decodes slower at depth.
+_QWEN4_KV_F16_ENOUGH_CTX = 131072
+# Qwen3.8-Flash-Next (qwen4exp, not Qwen4): q8_0 KV decodes 18% faster than f16 at depth 0 and no slower at 16K/64K (RTX 4090, UD-Q2_K_XL).
+_FLASHNEXT_CACHE_KV_ENV = "UNSLOTH_FLASHNEXT_CACHE_KV"
+_FLASHNEXT_CACHE_KV_TYPE = "q8_0"
+# unslothai/llama.cpp#501 (first shipped in b13029-mix-3d14997): CUDA sparse FA decode over a q8_0 KV
+# cache converts only the selected rows, so q8_0 decodes within ~1-4% of f16 at depth on sm_75+ and
+# the floor above is dropped there. Not ROCm / Vulkan / Metal / CPU, nor unknown or custom builds.
+_QWEN4_KV_CUDA_STEP_ENV = "UNSLOTH_QWEN4_KV_CUDA_STEP"
+_CUDA_SPARSE_QUANT_KV_BUILD = 13029
+_CUDA_SPARSE_QUANT_KV_REPO = "unslothai/llama.cpp"
+_CUDA_SPARSE_QUANT_KV_MIN_SM = 75
+
+
+def _apple_auto_ctx_cap(qwen4_measured: bool) -> int:
+    if qwen4_measured and _moe_switch(_QWEN4_CTX_POLICY_ENV) != "off":
+        return _QWEN4_KV_STEP_AUTO_TARGET_CTX
+    return _APPLE_AUTO_CTX
+
+
+# q8_0 only: q4_0 is never picked automatically (decode at 128K is 41% slower than f16); a user-set q4_0 stays.
+_KV_STEP_TYPES = ("q8_0",)
+
+
+def _kv_step_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    e = os.environ if env is None else env
+    return (e.get(_KV_STEP_ENV) or "").strip().lower() not in {
+        "0",
+        "off",
+        "false",
+        "no",
+        "disabled",
+    }
+
+
+def _mtp_slot_pick(cands: Sequence[tuple[int, int]], goal: int) -> int:
+    """Most slots that reach the best context or ``goal`` (with no goal, the most slots)."""
+    if not cands:
+        return 0
+    best = max(c for _s, c in cands)
+    for s, c in cands:
+        if goal <= 0 or c >= best or c >= goal:
+            return s
+    return cands[-1][0]
+
+
+def _kv_step_target_ctx(
+    requested_ctx: int,
+    planned_ctx: int,
+    cap: int = 0,
+) -> int:
+    if requested_ctx > 0:
+        return requested_ctx
+    if planned_ctx <= 0:
+        return 0
+    return min(planned_ctx, cap or _KV_STEP_AUTO_TARGET_CTX)
+
+
+def _kv_step_user_owned(
+    request_type: Optional[str],
+    extra_args: Optional[Iterable[str]],
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    if request_type is not None and request_type.strip().lower() in _VALID_CACHE_TYPES:
+        return True
+    if _extra_args_set_any_flag(extra_args, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS):
+        return True
+    e = os.environ if env is None else env
+    return any(
+        (e.get(var) or "").strip() for var in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V")
+    )
+
+
+def _kv_step_pick(
+    reach_at: Callable[[Optional[str]], int],
+    target_ctx: int,
+    types: Iterable[str],
+    *,
+    spills_at: Optional[Callable[[Optional[str]], bool]] = None,
+    resident_floor: int = 0,
+    f16_enough: int = 0,
+    spill_mib_at: Optional[Callable[[Optional[str]], Optional[float]]] = None,
+) -> tuple[Optional[str], list[tuple[str, int]]]:
+    """First type (None = f16, then ``types``) reaching ``target_ctx``, else most; a spill yields to a resident one.
+
+    With ``spill_mib_at``, a spill with no resident type yields to one holding the same context with less spilled.
+    """
+    order = (None, *types)
+    planned: dict[Optional[str], int] = {}
+    reaches: list[tuple[str, int]] = []
+
+    def ctx_at(kv_type: Optional[str]) -> int:
+        if kv_type not in planned:
+            planned[kv_type] = int(reach_at(kv_type) or 0)
+            reaches.append((kv_type or "f16", planned[kv_type]))
+        return planned[kv_type]
+
+    picked: Optional[str] = None
+    best_ctx = -1
+    for kv_type in order:
+        ctx = ctx_at(kv_type)
+        if kv_type is None and f16_enough > 0 and ctx >= f16_enough:
+            return None, reaches
+        if ctx >= target_ctx:
+            picked = kv_type
+            break
+        if ctx > best_ctx:
+            picked, best_ctx = kv_type, ctx
+    if spills_at is None or not spills_at(picked):
+        return picked, reaches
+    need = min(resident_floor, planned[picked]) if resident_floor > 0 else planned[picked]
+    for kv_type in order[order.index(picked) + 1 :]:
+        if ctx_at(kv_type) >= need and not spills_at(kv_type):
+            return kv_type, reaches
+    base_spill = spill_mib_at(picked) if spill_mib_at is not None else None
+    if base_spill is not None:
+        for kv_type in order[order.index(picked) + 1 :]:
+            if ctx_at(kv_type) < planned[picked]:
+                continue
+            spill = spill_mib_at(kv_type)
+            if spill is not None and spill < base_spill:
+                return kv_type, reaches
+    return picked, reaches
+
+
 def _extra_args_main_cache_type_for_budget(extra_args: Optional[Iterable[str]]) -> Optional[str]:
     """Budget by the heavier axis: resolve_cache_type_kv keeps the last-wins type and under-reserves."""
     k, v = parse_cache_override_per_axis(extra_args)
@@ -360,6 +651,45 @@ _MLA_MTP_FAST_ARCHS = frozenset({"glm5next", "glm5-next"})
 _FAST_MTP_MIN_CTX = 65536
 # Max share of the target-only Auto context a drafter may take at one slot.
 _MTP_SLOT_CTX_TRIM = 0.10
+_EMBEDDED_MTP_CTX_LOSS_MAX = 0.15
+
+
+def _embedded_mtp_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
+    return (
+        0 < ctx_with <= ctx_without
+        and ctx_with >= ctx_without * (1 - _EMBEDDED_MTP_CTX_LOSS_MAX)
+        and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX)
+    )
+
+
+def _drafter_file_pays_ctx(ctx_without: int, ctx_with: int) -> bool:
+    """Only the fast-MTP floor: a share bound would drop it on a big card that a spilled card keeps."""
+    return 0 < ctx_with <= ctx_without and ctx_with >= min(ctx_without, _FAST_MTP_MIN_CTX)
+
+
+_REASONING_SLOT_CTX_FLOOR = 32768
+# Max reasoning-floor spill share where a dense / hybrid MTP head still pays (T4: 4.2% pays, 7.9% does not).
+_SMALL_SPILL_MTP_FRAC = 0.06
+_REASONING_SPILL_HOST_SHARE = 0.85
+
+
+def _reasoning_floor_slot_steps(n_parallel: int) -> list[int]:
+    steps: list[int] = []
+    s = int(n_parallel)
+    while s > 1:
+        s = max(1, s // 2)
+        steps.append(s)
+    return steps
+
+
+def _reasoning_floor_slots(
+    n_parallel: int,
+    ctx: int,
+    floor: int = _REASONING_SLOT_CTX_FLOOR,
+) -> int:
+    if n_parallel <= 1 or ctx <= 0 or ctx // n_parallel >= floor:
+        return n_parallel
+    return next((s for s in _reasoning_floor_slot_steps(n_parallel) if ctx // s >= floor), 1)
 
 
 def _arch_has_fast_mla_mtp(architecture: Optional[str]) -> bool:
@@ -380,6 +710,51 @@ def _mla_mtp_auto_enabled() -> bool:
         "yes",
         "on",
     )
+
+
+_SPEC_DRAFT_SAMPLING_ENV = "UNSLOTH_SPEC_DRAFT_SAMPLING"
+_SPEC_DRAFT_SAMPLING_FLAGS = frozenset({"--spec-draft-sampling"})
+
+
+def _extra_args_select_stateful_sampler(extra_args: Optional[Sequence[str]]) -> bool:
+    """Mirostat or adaptive-p in the extras: their state updates from the chain's own pick, which
+    rejection verification can replace, so those launches keep the greedy draft."""
+    mirostat = _last_flag_value(extra_args, frozenset({"--mirostat"}))
+    if mirostat is not None and mirostat.strip() not in ("", "0"):
+        return True
+    samplers = _last_flag_value(extra_args, frozenset({"--samplers"}))
+    if samplers and any(
+        name.strip().lower() in ("adaptive_p", "adaptive-p", "adaptivep")
+        for name in samplers.split(";")
+    ):
+        return True
+    sequence = _last_flag_value(extra_args, frozenset({"--sampler-seq", "--sampling-seq"}))
+    return bool(sequence) and "a" in sequence
+
+
+def _spec_draft_sampling_flags(
+    caps: Optional[Mapping[str, Any]],
+    extra_args: Optional[Sequence[str]],
+    env: Optional[Mapping[str, str]] = None,
+) -> list[str]:
+    """``--spec-draft-sampling probabilistic`` for an MTP launch: at T > 0 the draft is sampled and
+    the target verifies it by rejection sampling, so its output distribution is unchanged and more
+    drafts are accepted; T = 0 stays greedy inside llama-server. Never overrides a user choice."""
+    env = os.environ if env is None else env
+    if not (caps or {}).get("supports_spec_draft_sampling"):
+        return []
+    if str(env.get(_SPEC_DRAFT_SAMPLING_ENV) or "").strip().lower() in ("greedy", "0", "off"):
+        return []
+    if env.get("LLAMA_ARG_SPEC_DRAFT_SAMPLING"):
+        return []
+    if _extra_args_set_any_flag(extra_args, _SPEC_DRAFT_SAMPLING_FLAGS):
+        return []
+    try:
+        if _extra_args_select_stateful_sampler(extra_args):
+            return []
+    except ValueError:
+        return []  # a sampler flag with no value: leave the choice to llama-server's default
+    return ["--spec-draft-sampling", "probabilistic"]
 
 
 def _extra_args_set_spec_type(extra_args: Optional[Iterable[str]]) -> bool:
@@ -431,6 +806,7 @@ _VRAM_FIT_VOIDING_ENV_VARS = (
 _THREAD_OVERRIDE_FLAGS = frozenset({"-t", "--threads"})
 _GENERATION_CPU_AFFINITY_FLAGS = frozenset({"-C", "--cpu-mask", "-Cr", "--cpu-range"})
 _TENSOR_SPLIT_FLAGS = frozenset({"--tensor-split", "-ts"})
+_LLAMA_ARG_TRUE_VALUES = frozenset({"on", "enabled", "true", "1"})
 
 
 def _extra_args_set_any_flag(extra_args: Optional[Iterable[str]], flags: Collection[str]) -> bool:
@@ -475,3 +851,143 @@ def _explicit_device_ordinals_needed(extra_args: Optional[Iterable[str]]) -> Opt
     if split is not None:
         need = max(need, len([part for part in re.split(r"[,/]", split) if part.strip()]))
     return need
+
+
+_OVERRIDE_TENSOR_FLAGS: frozenset = frozenset(
+    {
+        "-ot",
+        "--override-tensor",
+        "-otd",
+        "--override-tensor-draft",
+        "--spec-draft-override-tensor",
+    }
+)
+
+
+def _override_targets_host(value: str) -> bool:
+    """Whether an ``--override-tensor`` value sends any tensor to host memory
+    (``CPU``, ``CPU_REPACK``, ``CUDA_Host``, ...), not only to GPUs."""
+    targets = [
+        part.rsplit("=", 1)[-1].strip().lower() for part in str(value).split(",") if "=" in part
+    ]
+    return any(t.startswith("cpu") or t.endswith("_host") for t in targets)
+
+
+# Only a libllama with the reuse change reads this variable (=0 turns the change off again).
+_MOE_CACHE_PROMPT_REUSE_ENV = "LLAMA_MOE_CACHE_PROMPT_REUSE"
+_MOE_CACHE_PROMPT_REUSE_RE = re.compile(rb"LLAMA_MOE_CACHE_PROMPT_REUSE\x00")
+# llama.cpp copies memory-mapped experts into host memory for the device lookup only when they plus
+# max(2 GiB, 1/16 of them) fit the available RAM (llama-moe-cache.cpp materialize_mapped).
+_MOE_CACHE_MATERIALIZE_MIN_MARGIN = 2 * 1024**3
+# cudaMemcpyBatchAsync (CUDA 12.8) is what lets mapped host memory join the batched copy.
+_CUDA_BATCH_COPY_TOOLKIT = (12, 8)
+# =0 on either leaves the mapped experts pageable on CUDA too (no device lookup, or no host copy).
+_MOE_CACHE_MAPPING_ENVS = ("LLAMA_MOE_CACHE_DEVICE", "LLAMA_MOE_CACHE_MATERIALIZE")
+# "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
+_MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
+_MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
+_MOE_SWITCH_ON = frozenset({"1", "on", "true", "yes", "force"})
+_MOE_SWITCH_OFF = frozenset({"0", "off", "false", "no", "never"})
+
+
+def _moe_switch(name: str, env: Optional[Mapping[str, str]] = None) -> str:
+    """``"on"``, ``"off"`` or ``"auto"`` for one of the MoE override env vars."""
+    raw = str((os.environ if env is None else env).get(name) or "").strip().lower()
+    if raw in _MOE_SWITCH_ON:
+        return "on"
+    if raw in _MOE_SWITCH_OFF:
+        return "off"
+    return "auto"
+
+
+# unslothai/llama.cpp #268 from 2ed8d09 to b68bf323 seeds the MoE cache before the direct-I/O uploads
+# are flushed: garbage output (#22062) once the mapped experts exceed 1.2x free RAM. Exact tags only:
+# the -mix- hash covers the pins, and the fixed set reuses the same b130xx bases.
+_MOE_CACHE_DIRECT_IO_ENV = "LLAMA_MOE_CACHE_DIRECT_IO"
+_MOE_CACHE_DIRECT_IO_GUARD_ENV = "UNSLOTH_MOE_CACHE_DIRECT_IO_GUARD"
+_MOE_CACHE_DIRECT_IO_BAD_TAGS = frozenset(
+    {"b13029-mix-3d14997", "b13042-mix-4eb7550", "b13043-mix-0991e41", "b13043-mix-6501605"}
+)
+
+
+def _prebuilt_moe_cache_direct_io_broken(binary: Optional[str]) -> bool:
+    """Whether the installed managed prebuilt is a build with the #268 direct-I/O seed bug. Never raises."""
+    if not binary:
+        return False
+    try:
+        from utils.llama_cpp_freshness import read_install_marker
+
+        marker = read_install_marker(binary) or {}
+        repo = marker.get("binary_repo") or marker.get("published_repo")
+        tag = str(marker.get("binary_release_tag") or marker.get("release_tag") or "")
+        return repo == _CUDA_SPARSE_QUANT_KV_REPO and tag in _MOE_CACHE_DIRECT_IO_BAD_TAGS
+    except Exception as exc:  # noqa: BLE001 -- unknown build: leave llama.cpp's default
+        logger.debug("MoE cache direct-I/O build probe failed: %s", exc)
+        return False
+
+
+def _guard_moe_cache_direct_io(
+    cmd: Sequence[str],
+    env: dict,
+    binary: Optional[str] = None,
+) -> bool:
+    """Set LLAMA_MOE_CACHE_DIRECT_IO=0 (cache stays on) when cmd uses the MoE cache on an affected
+    prebuilt (#22062). A non-empty user value wins (llama.cpp reads empty as unset).
+    UNSLOTH_MOE_CACHE_DIRECT_IO_GUARD=off disables it, =on forces it for any build."""
+    switch = _moe_switch(_MOE_CACHE_DIRECT_IO_GUARD_ENV)
+    if switch == "off" or env.get(_MOE_CACHE_DIRECT_IO_ENV):
+        return False
+    if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
+        return False
+    if switch != "on" and not _prebuilt_moe_cache_direct_io_broken(
+        binary or (cmd[0] if cmd else None)
+    ):
+        return False
+    env[_MOE_CACHE_DIRECT_IO_ENV] = "0"
+    logger.info(
+        "MoE cache: this llama.cpp build can fill the expert cache with garbage when direct I/O "
+        "turns on (low free RAM, #22062); launching with %s=0, the cache stays on. "
+        "%s=off to skip.",
+        _MOE_CACHE_DIRECT_IO_ENV,
+        _MOE_CACHE_DIRECT_IO_GUARD_ENV,
+    )
+    return True
+
+
+def _spilled_moe_auto_ctx(
+    floor: int,
+    ceiling: int,
+    budget_bytes: float,
+    dense_bytes: float,
+    ctx_bytes: Callable[[int], float],
+    grow_bytes: Callable[[int], float],
+    *,
+    share: Optional[float] = None,
+    step: int = 256,
+    holds: Optional[Callable[[int], bool]] = None,
+) -> int:
+    """Largest ctx in [floor, ceiling] that fits the budget beside dense_bytes, with growth within share and
+    ``holds(ctx)`` true; else floor."""
+    if ceiling <= floor or budget_bytes <= 0 or dense_bytes <= 0:
+        return floor
+    share = _SPILLED_MOE_CTX_SHARE if share is None else share
+
+    def _fits(ctx: int) -> bool:
+        return (
+            grow_bytes(ctx) <= share * budget_bytes
+            and dense_bytes + ctx_bytes(ctx) <= budget_bytes
+            and (holds is None or holds(ctx))
+        )
+
+    lo, hi = floor // step, ceiling // step
+    if hi <= lo or not _fits(lo * step):
+        return floor
+    if _fits(hi * step):
+        return max(floor, hi * step)
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        if _fits(mid * step):
+            lo = mid
+        else:
+            hi = mid
+    return max(floor, lo * step)

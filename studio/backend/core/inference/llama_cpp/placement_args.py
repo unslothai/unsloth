@@ -32,12 +32,15 @@ from core.inference.llama_video_input import video_tools
 
 from .launch_flags import (
     _LLAMA_ARG_FALSE_VALUES,
-    _LLAMA_ARG_TRUE_VALUES,
     _env_ctx_checkpoints_override,
 )
-from .log import logger
+from .log import (
+    logger,
+)
 from .memory_policy import (
     _FIT_MIN_CTX,
+    _LLAMA_ARG_TRUE_VALUES,
+    _OVERRIDE_TENSOR_FLAGS,
     _extra_args_set_any_flag,
 )
 
@@ -48,6 +51,13 @@ def _paravirtual_metal_allowed() -> bool:
         "true",
         "yes",
     )
+
+
+_USE_ALL_GPUS_ENV = "UNSLOTH_GGUF_USE_ALL_GPUS"
+
+
+def _gguf_use_all_gpus() -> bool:
+    return os.environ.get(_USE_ALL_GPUS_ENV, "").strip().lower() in ("1", "true", "yes")
 
 
 def _names_look_virtual(names: str) -> bool:
@@ -306,6 +316,22 @@ def _spec_start_failure(output: str) -> tuple[str, str]:
     )
 
 
+# llama.cpp's graph_reserve failure: the compute buffer, which grows with the micro-batch, did not fit.
+_COMPUTE_BUFFER_ALLOC_FAILED_RE = re.compile(
+    r"failed to allocate compute (?:pp )?buffers", re.IGNORECASE
+)
+# Frames and log prefixes of the vision projector loader (libmtmd / clip).
+_PROJECTOR_LOAD_RE = re.compile(r"\bmtmd_|\bclip_|clip\.cpp|clip_model_loader", re.IGNORECASE)
+
+
+def _projector_memory_failure(output: str) -> bool:
+    """A GPU allocation failure while the vision projector was loading: the text model was up."""
+    text = output or ""
+    return LlamaCppBackend._is_gpu_memory_start_failure(text) and bool(
+        _PROJECTOR_LOAD_RE.search(text)
+    )
+
+
 def _target_failed_before_drafter(output: str, drafter_path: Optional[str]) -> bool:
     """The target context loads before the drafter, so its OOM is not the drafter's fault."""
     if not drafter_path or "loading draft model" in output:
@@ -506,17 +532,6 @@ def _resolved_mmproj_offload(
     """Argv overrides the inherited environment here, and only silence in both gives None."""
     from_args = _extra_args_mmproj_offload_value(extra_args)
     return from_args if from_args is not None else _env_mmproj_offload_value(env)
-
-
-_OVERRIDE_TENSOR_FLAGS: frozenset = frozenset(
-    {
-        "-ot",
-        "--override-tensor",
-        "-otd",
-        "--override-tensor-draft",
-        "--spec-draft-override-tensor",
-    }
-)
 
 
 def _paravirtual_strip_gpu_overrides(

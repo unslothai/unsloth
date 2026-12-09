@@ -35,11 +35,15 @@ from .backend_spill import _TensorSpillMixin
 from .backend_start_failures import _StartFailureMixin
 from .backend_tokens import _TokenCountingMixin
 from .backend_tool_loop import _ToolLoopMixin
+
+from typing import Union
 from .core_types import (
     GgufLoadIntent,
     _CpuFallbackRuntime,
 )
-from .draft_args import _Inkling2BandedSupport
+from .draft_args import (
+    _Inkling2BandedSupport,
+)
 
 
 class LlamaCppBackend(
@@ -78,6 +82,8 @@ class LlamaCppBackend(
         self._port: Optional[int] = None
         # Load-in-flight memory notice returned on LoadResponse; _begin_load_warnings clears it per load.
         self._last_load_warning: Optional[str] = None
+        # The pre-launch GPU commit warning, readable while the load is still running.
+        self._prelaunch_load_notice: Optional[str] = None
         # Same, for a quant fallback: the download fills the pair, the launch publishes it.
         self._variant_fallback_warning: Optional[str] = None
         # Why a tensor-parallel request launched with a layer split instead; cleared per load.
@@ -89,6 +95,8 @@ class LlamaCppBackend(
         self._last_carveout_advice: Optional[dict] = None
         self._model_identifier: Optional[str] = None
         self._gguf_path: Optional[str] = None
+        self._gguf_lora_path: Optional[str] = None
+        self._gguf_lora_identity: Optional[tuple] = None
         # A local link can be retargeted while _gguf_path stays the same.
         self._gguf_load_identity: Optional[tuple] = None
         self._hf_repo: Optional[str] = None
@@ -171,8 +179,11 @@ class LlamaCppBackend(
         self._requested_n_ubatch: Optional[int] = None
         # The expert-spill micro-batch raise: the pair before it, and the argv tokens.
         self._moe_spill_batch_restore: Optional[tuple[Optional[int], Optional[int]]] = None
+        self._moe_cache_follow_main = False
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
+        # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
+        self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
         # Tuning group the last load asked for, not what ran: none = defaults or extras/env; Model
         # Memory can replace the load mode; Windows full-offload owns the two cache knobs.
         self._requested_load_mode: Optional[str] = None
@@ -195,10 +206,16 @@ class LlamaCppBackend(
         self._reasoning_effort_levels: list = []
         self._supports_preserve_thinking: bool = False
         self._preserve_thinking_default: bool = False
+        self._reasoning_effort_default: Optional[str] = None
         self._supports_tools: bool = False
         self._cache_type_kv: Optional[str] = None
+        self._effective_cache_type_kv: Optional[str] = None
+        self._cache_type_kv_auto_stepped: bool = False
         # Whether --split-mode tensor was applied on the active load.
         self._tensor_parallel: bool = False
+        # Set when Auto, not the request, chose --split-mode tensor.
+        self._auto_tensor_parallel: bool = False
+        self._auto_tensor_launch_key: Optional[tuple] = None
         # GPU memory strategy applied on the active load ("auto"/"manual").
         self._gpu_memory_mode: str = "auto"
         # Manual-mode load options (echoed back so the UI round-trips them).
@@ -223,6 +240,7 @@ class LlamaCppBackend(
         self._gpu_ids: Optional[List[int]] = None
         # Automatic placement leaves _gpu_ids unset, so do not infer this from status state.
         self._child_gpu_physical_ids: Optional[tuple[int, ...]] = None
+        self._launched_argv: Optional[list[str]] = None
         # RAW pin, so a narrowed [0, 1] re-sent as [0, 1] still dedupes.
         self._requested_gpu_ids: Optional[List[int]] = None
         # Layer load kept multi-GPU only to honor a downgraded tensor request, so a later tensor-off reloads.
@@ -280,11 +298,15 @@ class LlamaCppBackend(
         self._key_length_mla: Optional[int] = None
         self._kv_key_length_swa: Optional[int] = None
         self._kv_value_length_swa: Optional[int] = None
+        self._indexer_key_length: Optional[int] = None
+        self._compress_ratios: Optional[Union[int, list[int]]] = None
         self._ssm_inner_size: Optional[int] = None
         self._ssm_state_size: Optional[int] = None
         self._ssm_group_count: Optional[int] = None
         self._ssm_conv_kernel: Optional[int] = None
+        self._ssm_time_step_rank: Optional[int] = None
         self._kda_head_dim: Optional[int] = None
+        self._gguf_general_name: Optional[str] = None
         # Last N layers reuse earlier KV (Gemma 3n / Gemma 4 shared_kv_layers).
         self._shared_kv_layers: Optional[int] = None
         # MTP head count (llama.cpp #22673); >0 enables --spec-type draft-mtp.
@@ -294,6 +316,14 @@ class LlamaCppBackend(
         self._serial_load_lock = threading.RLock()
         # Serialises respawns so many generations on a killed server trigger one reload (_respawn_if_dead).
         self._respawn_lock = threading.Lock()
+        # Windows HIP build dirs whose children crashed in HIP graphs; their launches get GGML_CUDA_DISABLE_GRAPHS=1 (#20432).
+        self._hip_graphs_off_dirs: set[str] = set()
+        # (binary, model) pairs whose Windows Vulkan AMD child died of an access violation with checkpoints on; later launches pass --ctx-checkpoints 0.
+        self._ctx_checkpoints_off_keys: set[tuple[str, str]] = set()
+        # This load's --ctx-checkpoints spelling when it runs Windows Vulkan on discrete AMD cards, else None.
+        self._vulkan_amd_ckpt_flag: Optional[str] = None
+        # Child that finished a request after publish; its later crash is not a first-request one.
+        self._served_process = None
         # load_model clears _cancel_event, so a racing respawn needs this to survive the clear.
         self._unload_epoch = 0
         # Set during binary swaps; load_model() rejects fast so no server starts from a half-swapped binary.
@@ -311,6 +341,8 @@ class LlamaCppBackend(
         # Watchdog recovers MTP crashes no request observes (direct proxy, nothing in flight).
         self._mtp_watchdog_thread: Optional[threading.Thread] = None
         self._mtp_watchdog_stop = threading.Event()
+        self._idle_clock_monitor = None
+        self._idle_clock_warning: Optional[str] = None
         # True when MTP actually runs, Unsloth- or user/env; gates watchdog and recovery.
         self._mtp_runtime_fallback_active = False
         # (load key, count) of Metal OOM retirements, and the key that stopped respawning.
@@ -334,6 +366,8 @@ class LlamaCppBackend(
         self._slot_long_rope: Optional[bool] = None
         # (gguf_identity, launch_fingerprint) at load lets a slot save detect swapped model files.
         self._slot_loaded_identity: Optional[tuple] = None
+        # Context checkpoints each slot may hold on this server; a save appends them to its file.
+        self._slot_ctx_checkpoints: int = 0
         self._prompt_cache_disabled: bool = False
         self._swa_full: bool = False
         self._kv_cache_unified: bool = False

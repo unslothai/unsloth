@@ -384,6 +384,8 @@ def _auto_8bit_common_reason(arguments, extra):
         return "load_in_16bit"
     if extra.get("float8_training", None) not in (None, False):
         return "float8_training"
+    if extra.get("gguf_packed", False) and extra.get("gguf_file", None):
+        return "gguf_packed"
     try:
         from ..precision.hardware import dtype_tag
     except Exception:

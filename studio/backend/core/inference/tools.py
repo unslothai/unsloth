@@ -52,6 +52,8 @@ from contextvars import ContextVar
 # What a truncated result costs besides its body, charged where the cut is decided rather than held back in advance.
 from .context_window import _RESULT_NOTICE_RESERVE, compaction_receipt_field
 from .browser_agent import (
+    BROWSER_CONTENT_CLOSE,
+    BROWSER_CONTENT_OPEN,
     BROWSER_TOOL_NAMES,
     execute_browser_tool,
     is_browser_tool,
@@ -60,6 +62,7 @@ from .browser_agent import (
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
 from . import file_history
+from . import self_kill_guard
 
 # Window of the model serving THIS request (set by execute_tool). Unset falls back to the
 # global probe, which is wrong for external providers.
@@ -133,7 +136,7 @@ from core.inference.tool_confinement import ToolConfinementUnavailable, account_
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
 from integrations.unreal import mcp_adapter as unreal_mcp_adapter
 from pathlib import Path
-from utils.paths.storage_roots import RetiredAccountError, ensure_dir
+from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 
 from . import os_sandbox
 
@@ -2021,6 +2024,15 @@ def _join_escaped_newlines(text: str) -> str:
 
 
 def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str]:
+    posix = _shell_is_posix() if posix is None else posix
+    blocked = _scan_blocked_shell_words(command, posix = posix)
+    # The shell runs only python here; the inert body was screened as Python instead of as shell words.
+    if posix and blocked and _is_screened_python_heredoc(command):
+        return set()
+    return blocked
+
+
+def _scan_blocked_shell_words(command: str, posix: "bool | None" = None) -> set[str]:
     """Matches blocked names only at command position, not as arguments; `posix` names the shell dialect."""
     blocked: set[str] = set()
 
@@ -2202,7 +2214,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
                 break
             _name, _sep, _value = nxt.partition("=")
             if _sep and _value:
-                blocked |= _find_blocked_commands(_value, posix = posix)
+                blocked |= _scan_blocked_shell_words(_value, posix = posix)
 
     # find -exec/-execdir and fd -x/-X/--exec/--exec-batch all invoke CMD directly.
     for i, tok in enumerate(tokens):
@@ -2368,13 +2380,13 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
                 continue  # skip Windows switches like /s, /q, /v:on
             prev_base = os.path.basename(prev).lower()
             if is_unix_c and prev_base in _SHELLS:
-                blocked |= _find_blocked_commands(tokens[i + 1], posix = posix)
+                blocked |= _scan_blocked_shell_words(tokens[i + 1], posix = posix)
             elif is_win_c and prev_base in _SHELLS_WIN:
                 # The cmd lexer keeps quote marks, so `"powershell` would match nothing.
                 payload = tokens[i + 1]
                 if len(payload) > 1 and payload[0] == '"' and payload[-1] == '"':
                     payload = payload[1:-1]
-                blocked |= _find_blocked_commands(payload, posix = posix)
+                blocked |= _scan_blocked_shell_words(payload, posix = posix)
                 # cmd runs a leading quoted path as the program (`cmd /c "C:\x y\pwsh.exe" -c ...`); `""prog" args"`
                 # loses its outer pair first. The posix lexer already handed that path over as one token.
                 if lexed_posix:
@@ -2397,7 +2409,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
             j += 2 if _win_switch(tokens[j].lower()) in _START_SWITCHES_WITH_VALUE else 1
         # A quoted first argument is the window title, so the program is the next token.
         if j < len(tokens):
-            blocked |= _find_blocked_commands(tokens[j], posix = posix)
+            blocked |= _scan_blocked_shell_words(tokens[j], posix = posix)
             if not _is_start_title(tokens[j]):
                 blocked |= {_blocked_program_path(tokens[j], program_slot = True)} - {""}
         if j + 1 < len(tokens) and _is_start_title(tokens[j]):
@@ -2406,7 +2418,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
             while k < len(tokens) and _win_switch(tokens[k].lower()) in _START_SWITCHES:
                 k += 2 if _win_switch(tokens[k].lower()) in _START_SWITCHES_WITH_VALUE else 1
             if k < len(tokens):
-                blocked |= _find_blocked_commands(tokens[k], posix = posix)
+                blocked |= _scan_blocked_shell_words(tokens[k], posix = posix)
                 blocked |= {_blocked_program_path(tokens[k], program_slot = True)} - {""}
 
     # sed `e COMMAND` runs a shell command; screen it like `bash -c`.
@@ -2450,7 +2462,7 @@ def _find_blocked_commands(command: str, posix: "bool | None" = None) -> set[str
             for variant in _sed_program_variants(alternative, sed_vars or {}):
                 for payload in _sed_exec_payloads(variant):
                     if payload:
-                        blocked |= _find_blocked_commands(payload, posix = posix)
+                        blocked |= _scan_blocked_shell_words(payload, posix = posix)
 
     return blocked
 
@@ -5830,6 +5842,198 @@ def _cmd_reading(command: str) -> str:
     return _CMD_CONTROL_RE.sub(" & ", text)
 
 
+# Each alternative starts on a distinct character, so matching stays linear; an open quote runs to the end.
+_CMD_OPERAND = r'(?=\S)(?:"[^"]*"|[^\s"])*(?:"[^"]*)?'
+_CMD_CONDITION = (
+    rf"(?:/i\s+)?(?:not\s+)?(?:(?:exist|defined|errorlevel|cmdextversion)\s+{_CMD_OPERAND}"
+    rf'|(?=[^\s=])(?:"[^"]*"|[^\s"=])*\s*==\s*{_CMD_OPERAND}'
+    rf"|{_CMD_OPERAND}\s+(?:equ|neq|lss|leq|gtr|geq)\s+{_CMD_OPERAND})"
+)
+_CMD_PREFIX_RE = re.compile(
+    rf"(?i)(?:\s*@+|\s*(?:if\s+{_CMD_CONDITION}|call|else|for\s[^&|()]*\([^()]*\)\s*do)(?=\s))+"
+)
+
+
+# Arguments split on space and tab only, as Windows splits them (a no-break space is part of a name).
+_CMD_WORD_RE = re.compile(r'\d?[<>]+|(?:"[^"]*"?|[^ \t"<>])+')
+# Escaped metacharacters stay one word; an escaped quote becomes a placeholder, not a quote.
+_CMD_ESCAPES = {"&": "", "|": "", "(": "", ")": "", "<": "", ">": "", '"': "\ue006"}
+_CMD_UNESCAPES = {v: k for k, v in _CMD_ESCAPES.items()}
+_CMD_ESCAPE_RE = re.compile(r'"[^"]*"?|\^(.?)')
+_CMD_CONSOLE_NAMES = frozenset({"con", "con:", "conin$"})
+_CMD_DEVICE_NAMES = frozenset({"con", "conin$", "nul", "aux", "prn"})
+_CMD_STDIN_READERS = frozenset({"more", "sort", "find", "findstr"})
+_CMD_SORT_VALUE_FLAGS = frozenset({"/o", "/t", "/l", "/m", "/rec", "/+"})
+_CMD_MAX_NESTING = 16
+# cmd.exe refuses a longer line, so it cannot wait on one.
+_CMD_MAX_LINE = 8191
+_CMD_COPY_LIST_RE = re.compile(r'(?:"[^"]*"?|[^,;"])+')
+_CMD_COPY_JOIN_RE = re.compile(r'(?:"[^"]*"?|[^+"])+')
+
+
+def _is_cmd_console(word: str) -> bool:
+    return word.strip('"').lower() in _CMD_CONSOLE_NAMES
+
+
+def _cmd_unescape(match: "re.Match[str]") -> str:
+    if match.group(0).startswith('"'):
+        return match.group(0)
+    char = match.group(1)
+    return _CMD_ESCAPES.get(char, char)
+
+
+def _cmd_segments(text: str) -> "list[tuple[str, bool]]":
+    """(command, piped_in) per simple command, prefixes stripped; ( ) group only at a command start."""
+    segments, current, piped, blank, depth, quoted = [], [], False, True, 0, False
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if blank and not quoted and not ch.isspace():
+            prefix = _CMD_PREFIX_RE.match(text, i)
+            if prefix and prefix.end() > i:
+                i = prefix.end()
+                continue
+        boundary = None
+        if ch == '"':
+            quoted = not quoted
+        elif not quoted and ch in "&|":
+            double = text[i + 1 : i + 2] == ch
+            boundary, step = ch == "|" and not double, 2 if double else 1
+        elif not quoted and ch == "(" and blank:
+            depth, boundary, step = depth + 1, False, 1
+        elif not quoted and ch == ")" and depth:
+            depth, boundary, step = depth - 1, False, 1
+        if boundary is None:
+            current.append(ch)
+            blank = blank and ch.isspace()
+            i += 1
+            continue
+        if blank and ch == "(":
+            # `a | (b)` still pipes into b.
+            boundary = piped
+        segments.append(("".join(current), piped))
+        current, piped, blank = [], boundary, True
+        i += step
+    segments.append(("".join(current), piped))
+    return [(segment, piped_in) for segment, piped_in in segments if segment.strip()]
+
+
+def _more_pauses(names: "list[str]") -> bool:
+    """True when more pauses between files; files are never read, so each one counts as text."""
+    for index, name in enumerate(names):
+        if name.lower().rstrip(":") in _CMD_DEVICE_NAMES:
+            return False
+        if any(ch in name for ch in "*?") or index < len(names) - 1:
+            return True
+    return False
+
+
+def _cmd_start_target(args: "list[str]") -> "list[str]":
+    rest = list(args)
+    if rest and rest[0].startswith('"'):
+        rest.pop(0)
+    while rest and rest[0].startswith("/"):
+        flag = rest.pop(0).lower()
+        if flag in ("/d", "/node", "/affinity") and rest:
+            rest.pop(0)
+    return rest
+
+
+def _cmd_waits_for_a_key(
+    command: str,
+    isolated: bool = True,
+    console_stdin: bool = False,
+    depth: int = 0,
+) -> bool:
+    """True when cmd would block on a key press. Reads only the text, before any sandbox grant."""
+    if len(command) > _CMD_MAX_LINE:
+        return False
+    if depth > _CMD_MAX_NESTING:
+        return True
+    text = _CMD_ESCAPE_RE.sub(_cmd_unescape, command)
+    for segment, piped_in in _cmd_segments(text):
+        words = _CMD_WORD_RE.findall(segment)
+        operands, stdin_console, redirected_in, i = [], False, False, 0
+        while i < len(words):
+            word = words[i]
+            if word.lstrip("0123456789").startswith(("<", ">")):
+                if "<" in word and i + 1 < len(words):
+                    redirected_in = True
+                    stdin_console = _is_cmd_console(words[i + 1])
+                i += 2
+                continue
+            operands.append(word)
+            i += 1
+        if console_stdin and not redirected_in and not piped_in:
+            stdin_console = True
+        if not operands:
+            continue
+        program, _, glued = operands[0].strip('"').partition("/")
+        name, extension = ntpath.splitext(ntpath.basename(program))
+        # A .bat or .cmd is a script, not the pager; cmd still reads `type.bat` as the builtin type.
+        if extension.lower() in (".bat", ".cmd") and name.lower() not in ("type", "copy", "set"):
+            continue
+        name = name.lower()
+        args = ([f"/{glued}"] if glued else []) + operands[1:]
+        flags = [a.lower() for a in args if a.startswith("/")]
+        if name == "cmd" and any(f in ("/c", "/k") for f in flags):
+            rest = args[next(i for i, a in enumerate(args) if a.lower() in ("/c", "/k")) + 1 :]
+            nested = " ".join(rest)
+            # cmd /c drops one outer quote pair; escapes inside it are left for the inner cmd to consume.
+            quoted = len(nested) > 1 and nested[0] == nested[-1] == '"'
+            if quoted:
+                nested = nested[1:-1]
+            for placeholder, char in _CMD_UNESCAPES.items():
+                nested = nested.replace(placeholder, f"^{char}" if quoted else char)
+            if _cmd_waits_for_a_key(nested, isolated, stdin_console, depth + 1):
+                return True
+            continue
+        if name == "start":
+            # On the host a started more can keep the console (and the call) waiting; MXC has none.
+            target = _cmd_start_target(args)
+            if (
+                not isolated
+                and target
+                and _cmd_waits_for_a_key(" ".join(target), isolated, False, depth + 1)
+            ):
+                return True
+            continue
+        if name == "sort":
+            files, skip_value = [], False
+            for a in args:
+                if skip_value:
+                    skip_value = False
+                elif a.lower() in _CMD_SORT_VALUE_FLAGS:
+                    skip_value = True
+                elif not a.startswith("/"):
+                    files.append(a)
+        else:
+            files = [a for a in args if not a.startswith(("/", "+"))]
+        if name in ("find", "findstr") and not any(f.startswith(("/c:", "/g:")) for f in flags):
+            files = files[1:]
+        # Windows find reads the console only inside MXC; on the host it gets end of input.
+        readers = _CMD_STDIN_READERS if isolated else _CMD_STDIN_READERS - {"find"}
+        if stdin_console and ((name in readers and not files) or (name == "set" and "/p" in flags)):
+            return True
+        if name == "copy":
+            parts = [p for f in files for p in _CMD_COPY_LIST_RE.findall(f)]
+            if (
+                parts
+                and len(parts) <= 2
+                and any(_is_cmd_console(src) for src in _CMD_COPY_JOIN_RE.findall(parts[0]))
+            ):
+                return True
+        elif name == "type" and any(_is_cmd_console(f) for f in files):
+            return True
+        elif name == "sort" and len(files) == 1 and _is_cmd_console(files[0]):
+            return True
+        elif name == "more":
+            plain = [a.strip('"') for a in args]
+            if _more_pauses([a for a in plain if not a.startswith(("/", "+"))]):
+                return True
+    return False
+
+
 # Request sandbox level; at Low the host shell runs, so never assume the isolated cmd profile.
 _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
     "unsloth_classifying_sandbox_level", default = None
@@ -7037,6 +7241,8 @@ _ALWAYS_SAFE_TOOLS = frozenset(
         "deep_research",
         "mcp_tool_search",
         "view_image",
+        # Reads, waits for or stops only the python/terminal calls this chat already started.
+        "background_task",
         # Gated in the chat tab instead, which knows what each ref on the live page is: submits,
         # purchases, sign-ins and new sites ask there, in every permission mode.
         *BROWSER_TOOL_NAMES,
@@ -7048,7 +7254,7 @@ _ALWAYS_SAFE_TOOLS = frozenset(
 
 def never_needs_approval(name: str) -> bool:
     """search_conversation only reads this chat's own compacted turns (#11671)."""
-    return name in {"search_conversation", "update_memory"}
+    return name in {"search_conversation", "update_memory", "background_task"}
 
 
 def is_always_safe_tool(name: str) -> bool:
@@ -7537,6 +7743,43 @@ def _python_reads_stdin_program(words: list) -> "bool | None":
     return True
 
 
+_QUOTED_PYTHON_STDIN = re.compile(
+    r"[ \t]*python(?:3(?:\.[0-9]+)?)?(?:[ \t]+-)?[ \t]*"
+    r"""<<(?P<strip_tabs>-?)[ \t]*(?P<quote>["'])(?P<delimiter>[A-Za-z_][A-Za-z0-9_]*)(?P=quote)[ \t]*"""
+)
+
+
+def _python_heredoc_is_high_risk(body: list[str]) -> bool:
+    cookie = next(filter(None, map(_SOURCE_ENCODING_RE.match, body[:2])), None)
+    if cookie and cookie.group(1).lower().replace("_", "-") not in (
+        "utf-8",
+        "utf8",
+        "ascii",
+        "latin-1",
+    ):
+        return True
+    return _inline_python_is_high_risk("\n".join(body))
+
+
+def _is_screened_python_heredoc(command: str) -> bool:
+    if len(command) > _MAX_TERMINAL_SCAN_CHARS or "\r" in command or "\0" in command:
+        return False
+    header, _, rest = command.partition("\n")
+    match = _QUOTED_PYTHON_STDIN.fullmatch(header)
+    if not match:
+        return False
+    lines = rest.rstrip("\n").split("\n")
+    if match["strip_tabs"]:
+        lines = [line.lstrip("\t") for line in lines]
+    # Bash ends the body at the first terminator line and runs what follows as shell.
+    if lines[-1] != match["delimiter"] or match["delimiter"] in lines[:-1]:
+        return False
+    try:
+        return not _python_heredoc_is_high_risk(lines[:-1])
+    except (RecursionError, ValueError):
+        return False
+
+
 def _heredoc_feeds_risky_program(command: str, depth: int) -> bool:
     """Heredocs taken in shell order, each owned by its simple command: Python executing stdin gets
     the body screened. Other interpreters, a second stdin redirection, expansions in an unquoted
@@ -7663,18 +7906,9 @@ def _heredoc_feeds_risky_program(command: str, depth: int) -> bool:
                 return True
             if not reads:
                 continue
-            program = "\n".join(body)
-            cookie = next(filter(None, map(_SOURCE_ENCODING_RE.match, body[:2])), None)
-            if cookie and cookie.group(1).lower().replace("_", "-") not in (
-                "utf-8",
-                "utf8",
-                "ascii",
-                "latin-1",
-            ):
+            if not quoted and re.search(r"[$`]|\\[\\$`\n]", "\n".join(body) + "\n"):
                 return True
-            if not quoted and re.search(r"[$`]|\\[\\$`\n]", program + "\n"):
-                return True
-            if _inline_python_is_high_risk(program):
+            if _python_heredoc_is_high_risk(body):
                 return True
     return False
 
@@ -9883,6 +10117,31 @@ def _sandbox_temp_dir(workdir: str) -> str:
     return temp_dir
 
 
+# Leaves room under macOS's 104-byte AF_UNIX limit for multiprocessing's pymp-*/listener-* sockets.
+_PROJECT_TEMP_ROOT_MAX = 40
+_project_temp_dirs: dict[tuple[str, str], str] = {}
+_project_temp_lock = threading.Lock()
+
+
+def _project_tool_temp_dir(workdir: str) -> str:
+    """Scratch outside the project, kept across calls so a `nohup cmd &` job keeps its TMPDIR."""
+    real_workdir = os.path.realpath(workdir)
+    if os_sandbox._is_within(str(shared_tmp_root().resolve()), real_workdir):
+        raise OSError("Studio's temporary storage is inside the project working folder")
+    root = str(tmp_root().resolve())
+    if sys.platform != "win32" and len(root) > _PROJECT_TEMP_ROOT_MAX and os.path.isdir("/tmp"):
+        short = os.path.realpath("/tmp")
+        if not os_sandbox._is_within(short, real_workdir):
+            root = short
+    key = (root, real_workdir)
+    with _project_temp_lock:
+        path = _project_temp_dirs.get(key)
+        if path is None or not os.path.isdir(path) or os.path.islink(path):
+            path = tempfile.mkdtemp(prefix = "project-tool-", dir = root)
+            _project_temp_dirs[key] = path
+        return path
+
+
 def _is_sandbox_temp_dir(temp_dir: str, workdir: str) -> bool:
     """Exact stored spelling and a real directory, not a link, since os.walk does not follow links."""
     try:
@@ -9960,11 +10219,16 @@ def _safe_path(shell: "str | None" = None) -> "tuple[str, str]":
     return os.pathsep.join(deduped), git_ext
 
 
-def _build_safe_env(workdir: str, shell: "str | None" = None) -> dict[str, str]:
+def _build_safe_env(
+    workdir: str,
+    shell: "str | None" = None,
+    *,
+    private_temp_dir: "str | None" = None,
+) -> dict[str, str]:
     """Env is built from a whitelist, not inherited; user-writable PATH entries could shadow commands."""
     path, git_ext = _safe_path(shell)
     venv = os.environ.get("VIRTUAL_ENV")
-    temp_dir = _sandbox_temp_dir(workdir)
+    temp_dir = private_temp_dir or _sandbox_temp_dir(workdir)
     _ensure_sandbox_site_bytecode()
     env = {
         "PATH": path,
@@ -9983,12 +10247,11 @@ def _build_safe_env(workdir: str, shell: "str | None" = None) -> dict[str, str]:
     }
     if venv:
         env["VIRTUAL_ENV"] = venv
+    if private_temp_dir is not None or sys.platform == "win32":
+        env.update(TEMP = temp_dir, TMP = temp_dir)
     # Windows needs SystemRoot for Python/subprocess to work.
     if sys.platform == "win32":
         env["SystemRoot"] = os.environ.get("SystemRoot", r"C:\Windows")
-        # Windows honours TEMP/TMP, not TMPDIR; unset, a child falls back to GetTempPath and writes outside the workdir.
-        env["TEMP"] = temp_dir
-        env["TMP"] = temp_dir
         # Path.home() ignores HOME on Windows; a workdir USERPROFILE would instead send pip's cache to .\pip in the cwd.
         env["HOMEDRIVE"], env["HOMEPATH"] = os.path.splitdrive(workdir)
         # Restrict PATHEXT so cwd .BAT/.CMD cannot hijack bare names (#7317).
@@ -10132,7 +10395,7 @@ def _is_secret_env_value(value: str) -> bool:
     return _URL_USERINFO_RE.search(value) is not None or _SECRET_VALUE_RE.search(value) is not None
 
 
-def _build_bypass_env(workdir: str) -> dict[str, str]:
+def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) -> dict[str, str]:
     """Bypass env: host minus credential vars, HOME at workdir; not enough alone, since a same-UID child reads parent env via procfs, so callers must also harden."""
     env = {
         k: v
@@ -10141,10 +10404,10 @@ def _build_bypass_env(workdir: str) -> dict[str, str]:
         and not _is_secret_env_value(v)
         and not _is_cred_location_env_name(k)
     }
-    temp_dir = _sandbox_temp_dir(workdir)
+    temp_dir = private_temp_dir or _sandbox_temp_dir(workdir)
     env["HOME"] = workdir
     env["TMPDIR"] = temp_dir
-    # Repoint TEMP/TMP/TMPDIR so writes land in the session sandbox on every OS.
+    # Windows also needs TEMP and TMP for callers of GetTempPath.
     env["TEMP"] = temp_dir
     env["TMP"] = temp_dir
     # Bypass inherits the operator's PYTHONPATH, so prepend.
@@ -10159,6 +10422,41 @@ def _build_bypass_env(workdir: str) -> dict[str, str]:
     env.setdefault("MPLBACKEND", "Agg")
     env["PYTHONUNBUFFERED"] = "1"
     return env
+
+
+def _host_gh_config_dir() -> str:
+    """Follow gh's config lookup using Studio's environment before the home rewrite."""
+    if path := os.environ.get("GH_CONFIG_DIR"):
+        return path
+    if path := os.environ.get("XDG_CONFIG_HOME"):
+        return os.path.join(path, "gh")
+    if sys.platform == "win32" and (path := os.environ.get("APPDATA")):
+        return os.path.join(path, "GitHub CLI")
+    return os.path.join(os.path.expanduser("~"), ".config", "gh")
+
+
+_HOST_GH_SHIM_DIR: str | None = None
+
+
+def _host_gh_shim_dir() -> str | None:
+    """macOS gh finds its keychain token through HOME, so a PATH shim gives gh alone the real one."""
+    global _HOST_GH_SHIM_DIR
+    if sys.platform != "darwin":
+        return None
+    if _HOST_GH_SHIM_DIR and os.path.isfile(os.path.join(_HOST_GH_SHIM_DIR, "gh")):
+        return _HOST_GH_SHIM_DIR
+    gh = shutil.which("gh")
+    if gh is None:
+        return None
+    shim_dir = tempfile.mkdtemp(prefix = "unsloth-gh-")
+    shim = os.path.join(shim_dir, "gh")
+    with open(shim, "w", encoding = "utf-8") as script:
+        script.write(
+            f'#!/bin/sh\nHOME={shlex.quote(os.path.expanduser("~"))} exec {shlex.quote(gh)} "$@"\n'
+        )
+    os.chmod(shim, 0o755)
+    _HOST_GH_SHIM_DIR = shim_dir
+    return shim_dir
 
 
 # Read by _sandbox_preexec after the fork, so it is resolved here first: the settings store cannot be read in the child.
@@ -10316,6 +10614,16 @@ def _completion_reason(proc, timed_out: bool, cancel_event) -> str:
     ):
         return "cancelled"
     return "finished"
+
+
+def _record_task_end(task, proc, timed_out: bool, output: str, sandboxed: bool) -> None:
+    """A background task's exit, plus the sandbox note its result would have led with."""
+    task.exit_code = proc.returncode
+    if timed_out and task.stopped_by is None:
+        task.stopped_by = "ceiling"
+    task.note = (
+        _memory_exceeded_note(proc) + _file_size_exceeded_note(proc, output, sandboxed)
+    ).strip()
 
 
 def _memory_exceeded_note(proc) -> str:
@@ -11582,8 +11890,14 @@ def forget_orphaned_project(project_id: str, is_chat: bool = False) -> None:
         pass
 
 
-def list_orphaned_projects() -> "list[tuple[str, str, str | None, bool, bool]]":
-    """Every recorded (id, folder, project root, pending, is a chat) still there."""
+def list_orphaned_projects(
+    *, include_missing: bool = False
+) -> "list[tuple[str, str, str | None, bool, bool]]":
+    """Recorded (id, folder, project root, pending, is a chat), hiding missing folders by default.
+
+    Missing folders stay recorded: their drive may be offline. Path reservations include them,
+    while explicit cleanup removes records after deleting the workspace.
+    """
     import json as _json
 
     records = []
@@ -11610,10 +11924,8 @@ def list_orphaned_projects() -> "list[tuple[str, str, str | None, bool, bool]]":
             record_id = record["id"]
         except (ValueError, TypeError, KeyError):
             continue
-        if _recorded_workspace_remains(path, root):
+        if include_missing or _recorded_workspace_remains(path, root):
             records.append((record_id, path, root, pending, is_chat))
-        else:
-            forget_orphaned_project(record_id, is_chat)
     return records
 
 
@@ -11839,15 +12151,24 @@ def _get_project_workdir(session_id: str) -> str | None:
     if _thread_exists(session_id):
         # A chat may use this id too; sharing the project's workspace would run its tools there.
         return None
+    from storage.studio_db import ProjectWorkspaceUnavailableError, ensure_chat_project_workspace
+
     try:
-        from storage.studio_db import ensure_chat_project_workspace
         project = ensure_chat_project_workspace(project_id)
+    except ProjectWorkspaceUnavailableError:
+        # A live project must not silently start using a fresh session sandbox.
+        raise
     except Exception:
         logger.warning("Failed to resolve project sandbox for %s", session_id, exc_info = True)
         return None
     if not project:
         # The project is gone but a forked chat still shows cards for this sandbox.
         return _orphaned_project_workdir(project_id)
+    from storage.studio_db import available_project_working_folder, require_project_directory
+
+    working_folder = available_project_working_folder(project)
+    if working_folder:
+        return working_folder
     root_path = project.get("rootPath")
     sandbox_path = project.get("sandboxPath")
     if not root_path or not sandbox_path:
@@ -11861,9 +12182,11 @@ def _get_project_workdir(session_id: str) -> str | None:
         or not sandbox_real.startswith(root_real + os.sep)
     ):
         return None
-    from storage.studio_db import available_project_working_folder
-
-    return available_project_working_folder(project) or sandbox_real
+    if project.get("workingFolder"):
+        # The linked folder may have disappeared after ensure skipped the managed workspace.
+        require_project_directory(root_real)
+        require_project_directory(sandbox_real)
+    return sandbox_real
 
 
 def _is_windows_reparse_point(path: str) -> bool:
@@ -12548,7 +12871,14 @@ def _get_workdir(session_id: str | None = None) -> str:
         else:
             workdir = _sandbox_fallback(sandbox_root_path, "_default", create = True)
         created = not os.path.isdir(workdir)
-        os.makedirs(workdir, exist_ok = True)
+        if project_workdir:
+            from storage.studio_db import require_project_directory
+
+            # Project creation allocates its folders. A disconnect after resolution must not
+            # make an empty replacement here, including for linked and kept project folders.
+            require_project_directory(workdir)
+        else:
+            os.makedirs(workdir, exist_ok = True)
         if not project_workdir and not session_id:
             # Fallback dirs are claimed like any other, so the next run knows this one is the one we made.
             _claim_sandbox(workdir, "_default")
@@ -12758,7 +13088,15 @@ def remove_session_sandbox(session_id: str, delete_files: bool = False) -> bool:
     """Drops a deleted chat's sandbox, its only handle: empty folders always go; files need delete_files as they are the user's. Project workspaces are excluded."""
     if not session_id:
         return False
-    if session_id.startswith(_PROJECT_SESSION_PREFIX) and _get_project_workdir(session_id):
+    # An offline project still owns its workspace; only a separately claimed chat sandbox may go.
+    is_project = False
+    if session_id.startswith(_PROJECT_SESSION_PREFIX):
+        from storage.studio_db import ProjectWorkspaceUnavailableError
+        try:
+            is_project = bool(_get_project_workdir(session_id))
+        except ProjectWorkspaceUnavailableError:
+            is_project = True
+    if is_project:
         # Unless this id has its own sandbox: the row goes first and the files would stay behind.
         root_here = os.path.realpath(sandbox_root())
         if not _claimed_by_this_run(session_id, root_here) and not _marked_sandbox_in(
@@ -13195,15 +13533,13 @@ def _edit_file_replace_all(value: object) -> "bool | None":
     return None
 
 
-def _edit_file_created_sentinel(target: str, workdir: str) -> str:
-    """__FILES__ row offering a download for a new file; only servable paths (inside workdir, within
-    depth) qualify; edits are skipped since the creating row already serves current bytes."""
+def _edit_file_downloadable_name(target: str, workdir: str) -> "str | None":
+    """Return the canonical relative path only when the sandbox route can serve it."""
     try:
         root = os.path.realpath(workdir)
         relative = os.path.relpath(target, root)
-        size = os.stat(target).st_size
     except (OSError, ValueError):
-        return ""
+        return None
     parts = relative.split(os.sep)
     if (
         parts[0] == os.pardir
@@ -13211,8 +13547,19 @@ def _edit_file_created_sentinel(target: str, workdir: str) -> str:
         or len(_user_path_parts(parts, root)) > _MAX_SANDBOX_PATH_SEGMENTS
         or not all(_servable_segment(part) for part in parts)
     ):
+        return None
+    return "/".join(parts)
+
+
+def _edit_file_created_sentinel(target: str, workdir: str) -> str:
+    name = _edit_file_downloadable_name(target, workdir)
+    if name is None:
         return ""
-    return "\n__FILES__:" + json.dumps([{"name": "/".join(parts), "size": size}])
+    try:
+        size = os.stat(target).st_size
+    except OSError:
+        return ""
+    return "\n__FILES__:" + json.dumps([{"name": name, "size": size}])
 
 
 def _edit_file_parent(
@@ -13548,6 +13895,11 @@ def _edit_file_apply(
     )
     if error:
         return error
+    if session_id:
+        relative = _edit_file_downloadable_name(target, _get_workdir(session_id))
+        if relative is not None:
+            # The ./ form records the resolved sandbox path without adding another download chip.
+            name = f"./{relative}"
     # Windowed around the first replacement, rather than diffing the whole file.
     return _edit_file_receipt(
         before,
@@ -13709,8 +14061,9 @@ _FULL_ACCESS_CLAUSE = {
     ),
     "terminal": (
         " The code sandbox is disabled, so absolute paths do resolve as the shell "
-        "resolves them. Python you launch from here is the exception: it loads the "
-        "same shim as the python tool and gets the same rewrites, so a create "
+        "resolves them. HOME and Windows profile directories point to the working directory. "
+        "Python you launch from here is the exception: it loads the same shim as "
+        "the python tool and gets the same rewrites, so a create "
         "under a directory that does not exist lands in the working directory."
     ),
 }
@@ -13796,6 +14149,20 @@ TERMINAL_TOOL_FULL_ACCESS = {
     "function": {
         **TERMINAL_TOOL["function"],
         "description": _to_full_access(TERMINAL_TOOL["function"]["description"], "terminal"),
+        "parameters": {
+            **TERMINAL_TOOL["function"]["parameters"],
+            "properties": {
+                **TERMINAL_TOOL["function"]["parameters"]["properties"],
+                "use_host_gh_config": {
+                    "type": "boolean",
+                    "description": (
+                        "Set true for a requested GitHub CLI (gh) operation that needs the host's "
+                        "existing login or config, such as opening a pull request. Uses the host's "
+                        "GitHub CLI config directory for this command."
+                    ),
+                },
+            },
+        },
     },
 }
 
@@ -15098,7 +15465,7 @@ def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
     )
 
 
-def cached_mcp_tools() -> tuple[list[dict], bool]:
+def cached_mcp_tools(*, inventory: dict | None = None) -> tuple[list[dict], bool]:
     """Reads only cached MCP schemas so a background count never probes servers; complete is False for an uncached server not in cool-off; callers must decline."""
     servers = _enabled_mcp_servers(mcp_servers_db.list_servers())
     if not stdio_mcp_enabled():
@@ -15114,7 +15481,20 @@ def cached_mcp_tools() -> tuple[list[dict], bool]:
             continue
         payload = [public_tool(server, tool) for tool in payload]
         listed.append((server, payload, _mcp_specs_for_server(server, payload)))
-    return _mcp_listing(listed), complete
+    active = _mcp_listing(listed)
+    if inventory is not None:
+        names = {spec["function"]["name"] for spec in active}
+        inventory.update(
+            active_names = sorted(names),
+            servers = [server.get("display_name") or server["id"] for server, _, _ in listed],
+            deferred_names = [
+                spec["function"]["name"]
+                for _, _, specs in listed
+                for spec in specs
+                if spec["function"]["name"] not in names
+            ],
+        )
+    return active, complete
 
 
 async def _discover_mcp_tools(server: dict) -> list[dict]:
@@ -15288,6 +15668,107 @@ def _render_html_result(arguments: dict) -> str:
     )
 
 
+def _run_code_tool_backgroundable(
+    name: str,
+    arguments: dict,
+    *,
+    cancel_event,
+    effective_timeout,
+    session_id: "str | None",
+    thread_id: str,
+    disable_sandbox: bool,
+    output_callback,
+    tool_execution_mode: str,
+    host_access_approved: bool,
+    python_analyses: "PythonCallAnalyses | None",
+) -> str:
+    """python/terminal in a chat with background tasks: past the window the call keeps running."""
+    from . import tool_tasks
+
+    source = arguments.get("code" if name == "python" else "command", "")
+
+    def _call(task, timeout, cancel, callback) -> str:
+        if name == "python":
+            return _python_exec(
+                source,
+                cancel,
+                timeout,
+                session_id,
+                disable_sandbox = disable_sandbox,
+                output_callback = callback,
+                thread_id = thread_id,
+                tool_execution_mode = tool_execution_mode,
+                host_access_approved = host_access_approved,
+                task = task,
+            )
+        return _bash_exec(
+            source,
+            cancel,
+            timeout,
+            session_id,
+            disable_sandbox = disable_sandbox,
+            output_callback = callback,
+            thread_id = thread_id,
+            tool_execution_mode = tool_execution_mode,
+            host_access_approved = host_access_approved,
+            use_host_gh_config = arguments.get("use_host_gh_config") is True,
+            task = task,
+        )
+
+    def _enter():
+        stack = contextlib.ExitStack()
+        stack.enter_context(_session_in_flight(session_id))
+        if name == "python":
+            stack.enter_context(using_python_call_analyses(python_analyses))
+        return stack
+
+    usable = (
+        isinstance(source, str) and bool(source.strip()) and not tool_tasks.background_disabled()
+    )
+    if usable:
+        # Before the window is chosen: under Max a retry would otherwise run a second copy.
+        duplicate = tool_tasks.running_duplicate(thread_id, name, source)
+        if duplicate is not None:
+            refusal = (
+                f"Not started: the same {name} call is already running as background task "
+                f'{duplicate.label}. Check it with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} {{"task_id": '
+                f'"{duplicate.label}"}}, or stop it first to run it again.'
+            )
+            # The id is the model's only handle on the running copy, so it outlasts the wording.
+            shorter = (f"Already running as task {duplicate.label}.", duplicate.label)
+            return next(
+                (text for text in (refusal, *shorter) if _model_text_fits(text)), duplicate.label
+            )
+    explicit = arguments.get("background") is True
+    if effective_timeout is None:
+        window = tool_tasks.EXPLICIT_GRACE_S if explicit else None
+    else:
+        window = (
+            min(tool_tasks.EXPLICIT_GRACE_S, effective_timeout) if explicit else effective_timeout
+        )
+    if not usable or window is None:
+        with _enter():
+            return _call(None, effective_timeout, cancel_event, output_callback)
+    if explicit and not tool_tasks.has_room(thread_id):
+        # Asked for the background with no slot free: holding the reply for the grace is pointless.
+        return _truncate(
+            "Not started: this chat already has the most background tasks running at once. Stop "
+            f"one with {tool_tasks.BACKGROUND_TASK_TOOL_NAME} first."
+        )
+    return tool_tasks.run_backgroundable(
+        name,
+        source,
+        lambda task: _call(task, window, task.proc_cancel, task.tee),
+        thread_id = thread_id,
+        session_id = session_id,
+        window_s = window,
+        explicit = explicit,
+        turn_cancel = cancel_event,
+        card_callback = output_callback,
+        enter = _enter,
+    )
+
+
 def execute_tool(
     name: str,
     arguments: dict,
@@ -15311,6 +15792,7 @@ def execute_tool(
     mcp_image = None,
     started_read: "StartedUrlRead | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
+    background_tasks: bool = False,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -15350,7 +15832,7 @@ def execute_tool(
         timeout if timeout is None or isinstance(timeout, (int, float)) else _EXEC_TIMEOUT
     )
     if is_browser_tool(name):
-        return execute_browser_tool(
+        result = execute_browser_tool(
             name,
             arguments,
             cancel_event = cancel_event,
@@ -15359,6 +15841,7 @@ def execute_tool(
             website_policy = website_policy,
             timeout = effective_timeout,
         )
+        return _fit_result_to_room(result, name)
     if name == "update_memory":
         from core.chat_memory import execute
         return execute(arguments, thread_id)
@@ -15617,6 +16100,30 @@ def execute_tool(
             name,
         )
     # Both run with the session's sandbox as cwd, so a chat deleted mid-call must not unlink it from under them.
+    if name == "background_task":
+        from . import tool_tasks
+        result = tool_tasks.execute_background_task(
+            arguments,
+            thread_id = thread_id,
+            cancel_event = cancel_event,
+            timeout = effective_timeout,
+            output_callback = output_callback,
+        )
+        return _fit_result_to_room(result, name)
+    if name in ("python", "terminal") and background_tasks and thread_id:
+        return _run_code_tool_backgroundable(
+            name,
+            arguments,
+            cancel_event = cancel_event,
+            effective_timeout = effective_timeout,
+            session_id = session_id,
+            thread_id = thread_id,
+            disable_sandbox = disable_sandbox,
+            output_callback = output_callback,
+            tool_execution_mode = tool_execution_mode,
+            host_access_approved = host_access_approved,
+            python_analyses = python_analyses,
+        )
     if name == "python":
         with _session_in_flight(session_id), using_python_call_analyses(python_analyses):
             return _python_exec(
@@ -15642,6 +16149,7 @@ def execute_tool(
                 thread_id = thread_id,
                 tool_execution_mode = tool_execution_mode,
                 host_access_approved = host_access_approved,
+                use_host_gh_config = arguments.get("use_host_gh_config") is True,
             )
     if name == "view_image":
         from .view_image import view_image
@@ -15752,6 +16260,10 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
         return "Searching earlier conversation is unavailable on this server."
     if not conversation_archive.enabled():
         return "Searching earlier conversation is unavailable on this server."
+    # Offered before the first trim; skip retrieval (and an embedder start) on an empty scope.
+    if not conversation_archive.has_archive(str(thread_id)):
+        # Not "nothing was removed": a trim whose archive write failed also lands here.
+        return "No earlier turns of this conversation have been archived, so there is nothing to search."
 
     # Clamped: a negative top_k slices as out[:-1], nearly the whole pool.
     requested = _opt_int((arguments or {}).get("top_k"))
@@ -18488,6 +19000,10 @@ def _exact_prefix_chars(
             per_char = (prior_spent - spent) / (prior_chars - chars)
             if per_char > 0:
                 fitted = min(fitted, chars - int((spent - token_budget) / per_char))
+            else:
+                # Removing characters did not save a token. Bisect toward the
+                # floor so a plateau cannot consume every remaining probe.
+                fitted = min(fitted, (chars + floor) // 2)
         previous = (chars, spent)
         # The floor still applies, and stopping here saves a round trip that cannot change the answer.
         if fitted <= floor:
@@ -18692,6 +19208,15 @@ def _render_page(page, max_chars: int | None = None) -> str:
     return _truncate_page_text(site_links.strip(text), max_chars)
 
 
+def _is_ddgs_servfail(exc: BaseException) -> bool:
+    # ddgs wraps primp's error as text. Preserve negative answers (NXDOMAIN) and explicit refusals.
+    message = str(exc)
+    return (
+        message.startswith("DNSError:")
+        and " > DNS error: error response: Server Failure" in message
+    )
+
+
 def _search_failure_message(exc: BaseException, timeout: int) -> str:
     """ddgs raises for empty sweeps too, so a generic Search failed message would misreport them."""
     name = type(exc).__name__
@@ -18712,6 +19237,11 @@ def _search_failure_message(exc: BaseException, timeout: int) -> str:
     if name == "TimeoutException":
         budget = f" within {timeout}s" if timeout else ""
         return f"Search failed: the search engines did not respond{budget}."
+    if _is_ddgs_servfail(exc):
+        return (
+            "Search failed: a DNS lookup failed while contacting a search engine. "
+            "Check your network or VPN DNS settings, or read a known URL directly."
+        )
     # Only the base exception, so a subclass that happens to quote the phrase stays an error.
     if name == "DDGSException" and _DDGS_EMPTY_SWEEP in str(exc):
         return EMPTY_SEARCH_RESULTS[0]
@@ -18905,8 +19435,7 @@ def _ddgs_http1_replay(args, kwargs, config):
 
 
 def _install_ddgs_http1_retry() -> None:
-    """Replay a ddgs request once over plain HTTP/1.1 after a connection reset (#12638): primp has
-    no HTTP/1.1-only mode. Successful requests are untouched; wraps each class once; never raises."""
+    """Retry a connection reset or primp DNS SERVFAIL once with httpx and its system resolver."""
     try:
         import inspect
 
@@ -18963,7 +19492,8 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
             return orig_request(self, *args, **kwargs)
         except Exception as exc:
             config = getattr(self, "_unsloth_http1_config", None)
-            if config is None or not _is_connection_reset(exc):
+            dns_servfail = _is_ddgs_servfail(exc)
+            if config is None or not (dns_servfail or _is_connection_reset(exc)):
                 raise
             timeout = config.get("timeout")
             if timeout:
@@ -18971,6 +19501,13 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
                 if timeout <= 0:
                     raise
             client = getattr(self, "client", None)
+            proxy = config.get("proxy")
+            if dns_servfail:
+                import httpx
+
+                # primp may have taken its proxy from the environment. Keep it on the DNS retry.
+                proxy = proxy or getattr(client, "proxy", None)
+                timeout = httpx.Timeout(timeout, connect = _search_connect_timeout(timeout))
             # httpx's jar only: primp 0.15 (ddgs 9.8.0) get_cookies aborts the process on a miss.
             cookies = getattr(client, "cookies", None)
             # httpx may lack primp's zstd decoder, so let it pick accept-encoding.
@@ -18979,7 +19516,7 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
             replay = {
                 "headers": headers,
                 "cookies": cookies,
-                "proxy": config.get("proxy"),
+                "proxy": proxy,
                 "timeout": timeout,
                 "verify": config.get("verify", True),
                 "follow_redirects": follow_redirects,
@@ -19719,10 +20256,10 @@ def _check_signal_escape_patterns(code: str):
         for arg in args_nodes:
             s = _extract_string_from_node(arg)
             if s is not None:
-                found |= _find_blocked_commands(s)
+                found |= _scan_blocked_shell_words(s)
             strs = _extract_strings_from_list(arg)
             for s in strs:
-                found |= _find_blocked_commands(s)
+                found |= _scan_blocked_shell_words(s)
         return found
 
     _STAR_EXPORTS = frozenset(
@@ -23064,6 +23601,31 @@ def _truncate(
     return head + common + f" -- continue with:\n  {resume})" + hint
 
 
+def _model_text_fits(text: str) -> bool:
+    """Whether `text` fits the request's priced room, measured as `_timed_out_result` measures it."""
+    room = _request_result_room()
+    if room is None:
+        return True
+    return _text_token_cost(text, _window_context_tokens()) + _appended_by_the_loop(text) <= room
+
+
+def _split_ui_envelope(result: str) -> "tuple[str, str]":
+    """(model-visible text, trailing file/image sentinels); the model never sees the second part."""
+    starts = [i for i in (result.find("\n__FILES__:"), result.find("\n__IMAGES__:")) if i != -1]
+    if not starts:
+        return result, ""
+    return result[: min(starts)], result[min(starts) :]
+
+
+def _append_if_fits(result: str, note: str) -> "tuple[str, bool]":
+    """`note` after the model-visible text, only if the whole still fits the request's room."""
+    body, envelope = _split_ui_envelope(result)
+    candidate = f"{body.rstrip(chr(10))}\n\n{note}"
+    if not _model_text_fits(candidate):
+        return result, False
+    return candidate + envelope, True
+
+
 def _fit_result_to_room(text, name = None):
     """Cap a tool that does not cap its own output, when this request priced its room.
 
@@ -23095,7 +23657,42 @@ def _fit_result_to_room(text, name = None):
     body, suffix = _split_frontend_suffix(text, name)
     if not body:
         return text
-    fitted = _truncate(body, _other_tool_result_char_budget(name))
+    cap = _other_tool_result_char_budget(name)
+    if is_browser_tool(name) and body.startswith("Error:"):
+        # The tool loop records success or failure from this prefix.
+        limit = _dense_char_limit(body, cap, reserve_tokens = _appended_by_the_loop(body))
+        return body[: max(len("Error:"), limit)] + suffix
+    if is_browser_tool(name) and body.startswith(BROWSER_CONTENT_OPEN):
+        if len(body) <= _dense_char_limit(body, cap):
+            return text
+        # Page content cannot contain the closing fence. Keep the trusted footer,
+        # screenshot dimensions and image envelope intact when shortening the page.
+        page, close, footer = body[len(BROWSER_CONTENT_OPEN) :].partition(BROWSER_CONTENT_CLOSE)
+        # A navigation or snapshot can open the same numbered file as a read.
+        # Its original page boundary would skip rows after we shorten it.
+        page, numbered_file = re.subn(
+            r"\A(File: [^\n]*\n(?:[^\n]*? )?)Lines \d+-\d+ of (\d+)\."
+            r"(?: browser_read_file with start_line \d+ reads on\.)?",
+            r"\1File lines: \2.",
+            page,
+            count = 1,
+        )
+        hint = (
+            "\n[Resume with browser_read_file at the first incomplete or unseen start_line.]"
+            if numbered_file or name == "browser_read_file"
+            else "\n[Browser output truncated.]"
+        )
+        tail = hint + close + footer
+        framing = BROWSER_CONTENT_OPEN + tail
+        limit = _dense_char_limit(
+            page,
+            max(0, cap - len(framing)),
+            reserve_tokens = _text_token_cost(framing, _window_context_tokens()),
+        )
+        if not limit:
+            return _zero_room_stub(len(body), None, True) + suffix
+        return BROWSER_CONTENT_OPEN + page[:limit] + tail + suffix
+    fitted = _truncate(body, cap)
     return fitted + suffix if fitted is not body else text
 
 
@@ -24165,8 +24762,12 @@ def _drain_process_output(
     cancel_event = None,
     *,
     pgid = None,
+    handoff = None,
 ) -> "tuple[str, bool, tuple[int, int]]":
-    """Streams stdout to output_callback like communicate, keeping only a rolling tail past the head."""
+    """Streams stdout to output_callback like communicate, keeping only a rolling tail past the head.
+
+    `handoff` (a background task) is asked at the timeout; when it accepts, waiting goes on to its
+    ceiling instead of stopping the call."""
     chunks: list[str] = []
     tail: "deque[str]" = deque()
     kept = joined = tail_chars = omitted_chars = omitted_lines = 0
@@ -24210,10 +24811,37 @@ def _drain_process_output(
     reader.start()
     started_at = time.monotonic()
     timed_out = False
+    # Leader ended past the window: only the grace and busy caps bound the rest of the read.
+    exited_late = False
     try:
         _wait_process(proc, timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
+
+        def _still_running() -> bool:
+            try:
+                return proc.poll() is None
+            except Exception:  # noqa: BLE001 - unknown counts as running, as before
+                return True
+
+        if handoff is not None and handoff.try_handoff(_still_running):
+            timeout = handoff.ceiling_s
+            try:
+                _wait_process(
+                    proc,
+                    None if timeout is None else max(0.0, started_at + timeout - time.monotonic()),
+                )
+                timed_out = False
+                exited_late = True
+            except subprocess.TimeoutExpired:
+                pass
+        elif handoff is not None and not _still_running():
+            # Ended while the handoff was decided: a finished call, not a timeout.
+            timed_out = False
+            timeout = None
+            exited_late = True
+            handoff.declined = "exited"
+    if timed_out:
         _kill_process_tree(proc)
         # Also kill the pre-captured group in case the leader was reaped first.
         _killpg_captured(pgid)
@@ -24247,8 +24875,11 @@ def _drain_process_output(
                 timed_out = True
                 _killpg_captured(pgid)
                 break
+            if give_up and exited_late:
+                # Something outside the group still holds stdout; stop waiting for it.
+                break
             reader.join(timeout = 0.25)
-    reader.join(timeout = 5)
+    reader.join(timeout = 0.5 if exited_late else 5)
     output = "".join(chunks) + "".join(tail)
     if background_stopped:
         output += ("\n" if output and not output.endswith("\n") else "") + _BACKGROUND_STOPPED_NOTE
@@ -24331,10 +24962,24 @@ def _volume_timestamps_finely(workdir: str) -> bool:
     return True
 
 
+# Openings of a background handoff notice (tool_tasks._handoff_statuses), which the card parses.
+_HANDOFF_OPENINGS = (
+    "[Still running after ",
+    "[Started in the background as task ",
+    "[In the background as task ",
+)
+
+
 def _defuse_sentinels(text: str) -> str:
-    """Adds a space before printed __FILES__ and __IMAGES__ lines, so the program cannot fake them."""
+    """Adds a space before printed __FILES__, __IMAGES__ and handoff lines, so the program cannot fake them."""
     for marker in ("\n__FILES__:", "\n__IMAGES__:"):
         text = text.replace(marker, "\n " + marker[1:])
+    if "[" in text:
+        for opening in _HANDOFF_OPENINGS:
+            if opening in text:
+                text = text.replace("\n" + opening, "\n " + opening)
+                if text.startswith(opening):
+                    text = " " + text
     return text
 
 
@@ -24727,8 +25372,11 @@ def _python_exec(
     *,
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
+    task = None,
 ) -> str:
     """disable_sandbox skips safety analysis and rlimits, and uses the host env minus secrets."""
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
     if not code or not code.strip():
         return "No code provided."
 
@@ -24739,6 +25387,8 @@ def _python_exec(
             code, _guard_workdir
         ) or _python_builds_a_credential_path(code, _guard_workdir):
             return _STUDIO_CREDENTIAL_BLOCKED
+        if self_kill_guard.python_kills_studio(code):
+            return self_kill_guard.refusal()
 
         source_encoding = _python_source_encoding(code)
         if source_encoding is None:
@@ -24775,7 +25425,11 @@ def _python_exec(
     try:
         workdir = _get_workdir(session_id)
         confinement = _account_confinement()
-    except (ToolConfinementUnavailable, RetiredAccountError) as exc:
+    except (
+        ToolConfinementUnavailable,
+        RetiredAccountError,
+        ProjectWorkspaceUnavailableError,
+    ) as exc:
         return _truncate(f"Execution error: {exc}")
     # No spill in shared sandboxes (`_default` or a project): see `_spill_scope`.
     spill_scope = _spill_scope(session_id, thread_id)
@@ -24793,7 +25447,15 @@ def _python_exec(
         with os.fdopen(fd, "w", encoding = source_encoding) as f:
             f.write(code)
 
-        safe_env = _build_bypass_env(workdir) if disable_sandbox else _build_safe_env(workdir)
+        # Managed accounts keep their outer boundary (some confinement objects are placeholders).
+        use_launch_planner = confinement is None or not confinement.confines
+        chosen = _chosen_project(session_id, workdir) if use_launch_planner else None
+        private_temp_dir = _project_tool_temp_dir(workdir) if chosen is not None else None
+        safe_env = (
+            _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
+            if disable_sandbox
+            else _build_safe_env(workdir, private_temp_dir = private_temp_dir)
+        )
         if disable_sandbox:
             # Match the sandboxed Python path without changing bypass shell I/O.
             safe_env = dict(safe_env)
@@ -24820,9 +25482,7 @@ def _python_exec(
         )
         if base_preexec is _sandbox_preexec:
             _refresh_sandbox_memory_limit()
-        # Managed accounts keep their own boundary as the outer contract; `confines`, not `is not None` (placeholder).
-        if confinement is None or not confinement.confines:
-            chosen = _chosen_project(session_id, workdir)
+        if use_launch_planner:
             prepared = _prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
                     argv = (sys.executable, "-u", tmp_path),
@@ -24830,9 +25490,11 @@ def _python_exec(
                     env = safe_env,
                     preexec_fn = base_preexec,
                     requested_mode = requested_mode,
-                    timeout_seconds = timeout,
+                    # A background task outlives the window: an isolated launch keeps its own clock.
+                    timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "python",
                     cancel_event = cancel_event,
+                    private_temp_dir = private_temp_dir,
                 ),
                 host_access_approved = host_access_approved and _reaches_host_paths("python", code),
                 user_folder = chosen is not None,
@@ -24865,8 +25527,10 @@ def _python_exec(
 
         # Always drain this way: it kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
-            proc, timeout, output_callback, cancel_event, pgid = pgid
+            proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
+        if task is not None:
+            _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:
@@ -24946,6 +25610,11 @@ _CMD_MULTILINE_REFUSED = (
     "Execution error: the Terminal runs cmd, which runs only the first line of a multi-line "
     "command. Send one line per call and chain dependent commands with &&."
 )
+_CMD_KEYPRESS_REFUSED = (
+    "Execution error: the Terminal runs cmd, and this command waits for a key press it can never "
+    "get (more pauses between files; con reads the keyboard), so it would hang until the timeout. "
+    "Print files with type, e.g. type a.txt b.txt, or run more on one file at a time."
+)
 
 
 def _bash_exec(
@@ -24959,10 +25628,21 @@ def _bash_exec(
     *,
     tool_execution_mode: str = "auto",
     host_access_approved: bool = False,
+    use_host_gh_config: bool = False,
+    task = None,
 ) -> str:
     """disable_sandbox skips the command blocklist and rlimits; the host env minus secrets is used."""
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+
     if not command or not command.strip():
         return "No command provided."
+    gh_config_dir = None
+    if use_host_gh_config:
+        if not disable_sandbox:
+            return "Execution error: Using the host GitHub CLI config requires Full access."
+        gh_config_dir = _host_gh_config_dir()
+        if _is_secret_env_value(gh_config_dir):
+            return "Execution error: The GitHub CLI config path contains a credential."
 
     # Refused in every mode: this install's bearer would reach the serving provider.
     try:
@@ -24970,6 +25650,8 @@ def _bash_exec(
             command, _tool_workdir_for_guard(session_id) if _needs_a_workdir(command) else None
         ):
             return _STUDIO_CREDENTIAL_BLOCKED
+        if self_kill_guard.kills_studio(command):
+            return self_kill_guard.refusal()
     except RecursionError:
         return _TERMINAL_TOO_DEEP_TO_SCREEN
 
@@ -24982,6 +25664,13 @@ def _bash_exec(
         command = command.strip()
         if "\n" in command or "\r" in command:
             return _CMD_MULTILINE_REFUSED
+    if profile in _CMD_PROFILES:
+        try:
+            waits = _cmd_waits_for_a_key(command, profile == "cmd_isolated")
+        except (ValueError, RecursionError):
+            waits = False
+        if waits:
+            return _CMD_KEYPRESS_REFUSED
 
     # Block dangerous commands (skipped when the sandbox is disabled)
     contained: set[str] = set()
@@ -24993,7 +25682,7 @@ def _bash_exec(
             unescaped = command.replace("^", "")
             blocked = set().union(
                 *(
-                    _find_blocked_commands(text, posix = posix)
+                    _scan_blocked_shell_words(text, posix = posix)
                     for text in (command, unescaped, _cmd_reading(command))
                     for posix in (False, True)
                 )
@@ -25049,7 +25738,11 @@ def _bash_exec(
         try:
             workdir = _get_workdir(session_id)
             confinement = _account_confinement()
-        except (ToolConfinementUnavailable, RetiredAccountError) as exc:
+        except (
+            ToolConfinementUnavailable,
+            RetiredAccountError,
+            ProjectWorkspaceUnavailableError,
+        ) as exc:
             return _truncate(f"Execution error: {exc}")
         # Same scoping as _python_exec: nothing is retained in a sandbox that is shared.
         spill_scope = _spill_scope(session_id, thread_id)
@@ -25057,11 +25750,22 @@ def _bash_exec(
         call_token = _call_started(workdir)
         # Same pre-run snapshot as _python_exec, so files a command writes are reported, not "(no output)".
         _before = _snapshot_and_history_begin(workdir, call_token, session_id)
+        chosen = _chosen_project(session_id, workdir)
+        chosen_folder = chosen is not None
+        private_temp_dir = _project_tool_temp_dir(workdir) if chosen_folder else None
         safe_env = (
-            _build_bypass_env(workdir)
+            _build_bypass_env(workdir, private_temp_dir = private_temp_dir)
             if disable_sandbox
-            else _build_safe_env(workdir, shell = profile if profile == "cmd_isolated" else None)
+            else _build_safe_env(
+                workdir,
+                shell = profile if profile == "cmd_isolated" else None,
+                private_temp_dir = private_temp_dir,
+            )
         )
+        if gh_config_dir is not None:
+            safe_env["GH_CONFIG_DIR"] = gh_config_dir
+            if gh_shim_dir := _host_gh_shim_dir():
+                safe_env["PATH"] = gh_shim_dir + os.pathsep + safe_env.get("PATH", "")
         popen_kwargs = dict(
             stdout = subprocess.PIPE,
             stderr = subprocess.STDOUT,
@@ -25084,8 +25788,6 @@ def _bash_exec(
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
         # A chosen project folder in Auto keeps this cmd but runs it with software safeguards, unless the project keeps the sandbox.
-        chosen = _chosen_project(session_id, workdir)
-        chosen_folder = chosen is not None
         folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder"))
         host_folder = chosen_folder and not folder_sandboxed
         forced_required = profile == "cmd_isolated" and requested_mode == "auto" and not host_folder
@@ -25107,10 +25809,12 @@ def _bash_exec(
                     env = safe_env,
                     preexec_fn = base_preexec,
                     requested_mode = requested_mode,
-                    timeout_seconds = timeout,
+                    # A background task outlives the window: an isolated launch keeps its own clock.
+                    timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "terminal",
                     cancel_event = cancel_event,
                     egress_proxy = bool(contained & _OS_SANDBOX_PROXIED_COMMANDS),
+                    private_temp_dir = private_temp_dir,
                 ),
                 host_access_approved = host_reach_approved,
                 user_folder = chosen_folder,
@@ -25159,8 +25863,10 @@ def _bash_exec(
 
         # Always drain via _drain_process_output: kills the group on cancel and keeps output byte-identical.
         output, timed_out, omitted = _drain_process_output(
-            proc, timeout, output_callback, cancel_event, pgid = pgid
+            proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
+        if task is not None:
+            _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
             proc._unsloth_completion_reason = _completion_reason(proc, timed_out, cancel_event)
         if prepared is not None:

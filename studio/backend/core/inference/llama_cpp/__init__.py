@@ -19,6 +19,7 @@ import types as _types
 # patch by string (``patch("core.inference.llama_cpp.hf_hub_download_with_xet_fallback")``)
 # remain attributes of this module.
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+
 import ast
 import atexit
 import base64
@@ -27,10 +28,12 @@ import collections
 import weakref
 import contextlib
 import contextvars
+import copy
 import ctypes
 import errno
 import functools
 import hashlib
+import inspect
 import io
 import itertools
 import json
@@ -40,13 +43,16 @@ import mmap
 import os
 import re
 import struct
+
 from core.inference.inference_gate import holds_inference
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
 from utils import host_memory as _host_memory
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
+from utils.rocm_pal_env import strip_copy_serialize_default
 from utils.utils import hf_env_offline
+
 import shutil
 import signal
 import socket
@@ -57,6 +63,7 @@ import tempfile
 import threading
 import time
 import uuid
+
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import (
@@ -85,12 +92,15 @@ from core.inference.context_window import (
     prompt_budget,
     compact_completed_tool_arguments,
     compact_executed_call_arguments,
+    compact_newest_tool_arguments,
     compact_refused_tool_arguments,
+    _last_index_with_call,
     estimate_message_tokens_with_priced_images,
     _reply_floor,
     estimate_messages_tokens_conservative,
     estimate_messages_tokens_dense,
     evicted_messages,
+    first_changed_message,
     fit_rolling_context,
     has_unpriced_media,
     image_dimensions,
@@ -100,9 +110,16 @@ from core.inference.context_window import (
     fit_oversized_attachments,
     tool_result_budget,
     turn_is_servable,
+    turn_overflow_tokens,
 )
 from core.inference.llama_tool_schema import llama_grammar_tools
 from core.inference.llama_video_input import video_tools
+from core.inference.marco_reasoning import (
+    MARCO_ANSWER_GRAMMAR,
+    is_marco_deepresearch,
+    repair_marco_reasoning_stream,
+    with_marco_answer_boundary,
+)
 from core.inference.engram_tables import (
     EngramTable,
     bundled_table,
@@ -121,13 +138,22 @@ from core.inference.lookup_tables import (
     is_per_layer_embedding as _is_per_layer_embedding,
     lazy_read_bytes as _lookup_lazy_read_bytes,
 )
-from core.inference.stream_errors import is_tool_parse_rejection, stream_error_from_chunk
+from core.inference.stream_errors import (
+    is_tool_parse_rejection,
+    stopping_word_from_chunk,
+    stream_error_from_chunk,
+)
 from hub.utils.hf_errors import modelscope_missing
 from hub.utils.hf_tokens import (
     call_hub_with_anonymous_retry,
     call_with_anonymous_retry,
     hf_token_rejected_hint,
     is_rejected_credential_error,
+)
+from core.inference.auto_tensor_split import (
+    AUTO_TENSOR_SPLIT_ENV,
+    auto_tensor_split_reason,
+    nvidia_smi_rows,
 )
 from core.inference.llama_server_args import (
     _CACHE_RAM_FLAGS,
@@ -193,9 +219,6 @@ from core.inference.llama_server_args import (
     strip_split_mode_only,
     translate_ngram_mod_args,
 )
-
-
-# Shares constants with the multi-format parser so BUFFERING also catches Llama-3, Mistral, Gemma 4.
 from core.inference.tool_call_parser import (
     _GEMMA_BARE_TC_PREFIX_RE,
     _balanced_brace_end,
@@ -219,7 +242,6 @@ from core.inference.tool_call_parser import (
 from core.tool_healing import (
     _markerless_promotable,
 )
-
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
 from utils.download_capacity import download_free_bytes
@@ -260,6 +282,7 @@ from core.inference.mcp_images import (
     is_synthetic_image_turn as mcp_is_synthetic_image_turn,
     mentions_images as mcp_images_mentioned_in,
 )
+from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_facts import STEPWISE, repeatable
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
@@ -294,18 +317,16 @@ from utils.first_token_timeout import (
     socket_timeout,
     start_first_token_wait,
 )
-
-# The leaf module, not utils.models: importing anything from that package runs its __init__,
-# which pulls in model_config and therefore PyYAML. This is the chat backend, imported wherever
-# Unsloth's Python is, so it must not make the whole models package a hard import dependency.
 from utils import gguf_archs as _gguf_archs
 from utils import gguf_names as _gguf_names
 from utils.gguf_archs import (
     SPEECH_GGUF_ARCHS as _SPEECH_GGUF_ARCHS,
     is_audio_cpp_gguf_architecture,
+    is_drafter_only_gguf_architecture,
     is_foreign_asr_gguf_architecture,
     is_speech_gguf_architecture,
 )
+
 
 from . import (
     compaction as _compaction,
@@ -353,7 +374,6 @@ from . import (
     backend_tokens as _backend_tokens,
     backend as _backend,
 )
-
 from .compaction import (
     _backend_supports_tools,
     _memory_tool_withheld,
@@ -376,6 +396,8 @@ from .compaction import (
     _with_transcript_link,
     _records_boundary,
     _effective_headroom_ratio,
+    _message_with_call,
+    _compaction_change_note,
     _boundary_metadata,
     _branch_non_system,
     _branch_boundary_anchor,
@@ -408,7 +430,9 @@ from .compaction import (
     _archive_and_recall,
     _inject_recall,
 )
-from .log import logger
+from .log import (
+    logger,
+)
 from .core_types import (
     _GGUF_AUDIO_READ_TIMEOUT,
     LlamaServerNotFoundError,
@@ -435,6 +459,7 @@ from .core_types import (
     _AUTO_RECOVERY_LOAD,
     _automatic_recovery_load,
     _is_gpu_device_lost,
+    _SinceEpochCancelEvent,
     _CombinedCancelEvent,
     GgufLoadIntent,
     _CpuFallbackRuntime,
@@ -445,7 +470,9 @@ from .core_types import (
     _SPEC_KIND_CAPABILITY,
     _LLAMA_RANDOM_SEED,
     _EMPTY_THINK_PROBE_LOCK,
+    _THOUGHT_AFTER_TOOL_RETRY_S,
     _apply_seeded_llama_request,
+    _report_stopping_word,
     _GPU_OOM_HEADROOM_STEP_MIB,
     _GPU_OOM_HEADROOM_MAX_STRIKES,
     _SLOT_SAVE_MAX_BYTES,
@@ -453,6 +480,8 @@ from .core_types import (
     _SLOT_RESUME_STRICT_FLAGS,
     _slot_rope_regime,
     _SlotLaunchFingerprint,
+    _APPLE_UNIFIED_MEMORY_FRACTION,
+    _APPLE_WIRED_CEILING_FRACTION,
 )
 from .server_log import (
     _PARAVIRTUAL_DIFFUSION_NO_NGL_ERROR,
@@ -475,6 +504,7 @@ from .server_log import (
     _log_shows_load_stages,
     _trace_verbosity_args,
     _GPU_BUFFER_RE,
+    _VULKAN_BUFFER_RE,
     _DEVICE_ROW_RE,
     _GPU_DEVICE_PREFIXES,
     _MODEL_BUFFER_RE,
@@ -498,7 +528,15 @@ from .binary_runtime import (
     _wsl_system_rocm_lib_dirs,
     _bundled_hip_present,
     _native_linux_system_rocm_lib_dirs,
+    _LLAMA_LIB_GLOBS,
+    _GGML_GPU_LIB_GLOBS,
+    _lib_matches,
+    _lib_dir_matches,
+    _CUDA_TOOLKIT_STAMP_RE,
+    _lib_cuda_toolkit,
+    _ggml_cuda_toolkit,
     _IGPU_HOST_RESERVE_MIB,
+    _WINDOWS_APU_CARVE_OUT_TTL_S,
     _HOST_RAM_HEADROOM_MIB,
     _CARVEOUT_ADVICE_MIN_HOST_GB,
     _CARVEOUT_ADVICE_HOST_FRACTION,
@@ -529,13 +567,21 @@ from .binary_runtime import (
     _VULKAN_INVENTORY_TTL_S,
     _vulkan_inventory_lock,
     _vulkan_inventory_cache,
+    _HIP_INVENTORY_TTL_S,
+    _hip_inventory_lock,
+    _hip_inventory_cache,
+    _HIP_ORDINAL_MASK_ENV,
     _SELF_EVIDENTLY_DISCRETE,
     _NEEDS_ROCM_CLASSIFICATION,
     _DEVICE_VISIBILITY_ENV,
     _LISTED_DEVICE_RE,
     _LIST_DEVICES_HEADER,
+    _LISTED_ROCM_ID_RE,
+    _LISTED_DEVICE_MEMORY_RE,
     _ExitedProcess,
+    _listed_device_rows,
     _parse_listed_devices,
+    _SOFTWARE_GPU_NAME_RE,
     _GGML_GPU_BACKEND_RE,
     _LLAMA_SHARED_LIB_RE,
     _cpu_runtime_owner_alive,
@@ -570,6 +616,21 @@ from .answer_artifacts import (
 from .tool_loop_text import (
     _RESPAWN_REAP_GRACE_S,
     _finalize_reasoning_only_cumulative,
+    _LIVE_TOOL_TURNS_LOCK,
+    _LIVE_TOOL_TURNS,
+    _LIVE_TOOL_TURN_THREADS,
+    _LIVE_TOOL_TURNS_PER_THREAD,
+    _exact_tool_replay_enabled,
+    _message_digest,
+    _tool_result_ids,
+    _open_live_tool_turn,
+    _live_tool_turn_tail,
+    _assistant_texts,
+    _splice_live_tool_turns,
+    _single_text,
+    _template_replays_past_thought,
+    _PROMOTED_THOUGHT_MIN_CHARS,
+    _drop_promoted_thought_echo,
     _ends_inside_quote,
     _quote_cut_event,
     _PROVISIONAL_ARGS_MIN_CHARS,
@@ -655,6 +716,9 @@ from .gguf_cache import (
     _engram_table_unfetchable_reason,
     _engram_table_cache_dir,
     _cached_engram_table,
+    _single_file_bundled_table,
+    _ENGRAM_METADATA_TIMEOUTS,
+    _engram_model_info,
     _resolve_engram_swap,
     _companion_repo_files,
     _forget_companion_listings,
@@ -695,10 +759,13 @@ from .hf_offline import (
 )
 from .reasoning import (
     _REASONING_EFFORT_SCALE,
+    _TEMPLATE_OFF_EFFORT_ALIASES,
     _QWEN38_MODEL_RE,
     _extract_reasoning_effort_levels,
     _REASONING_EFFORT_ALLOWLIST_RE,
     _reasoning_effort_allowlist,
+    _template_off_alias,
+    reasoning_effort_is_off,
     _REASONING_EFFORT_CLAMPS_LOGGED,
     _clamp_reasoning_effort_to_levels,
     _fit_reasoning_effort_to_template,
@@ -728,6 +795,10 @@ from .drafters import (
     _is_dspark_drafter_path,
     _is_dflash_drafter_path,
     _is_root_dflash_drafter_path,
+    _is_dflash_sidecar_path,
+    _pick_dflash_sidecar,
+    _dflash_rejection_key,
+    _dflash_sidecar_depth,
     _BIG_ENDIAN_GGUF_FILENAME_RE,
     _GGUF_KNOWN_QUANT_RE,
     _DSPARK_BEFORE_QUANT_RE,
@@ -742,18 +813,21 @@ from .load_markers import (
     zero_vram_chat_load,
     hf_gguf_load_in_flight,
     _with_gguf_load_marker,
+    _retry_failed_auto_tensor_split,
 )
 from .memory_policy import (
     _MTP_MIN_SIZE_B,
     _CTX_FIT_VRAM_FRACTION,
-    _APPLE_UNIFIED_MEMORY_FRACTION,
-    _APPLE_WIRED_CEILING_FRACTION,
     _FIT_MIN_CTX,
     _FIT_FLOOR_MIN_CTX,
     _LLAMA_FIT_MIN_CTX,
     _TP_UNMEASURED_CTX,
     _AUTO_OFFLOAD_CTX,
+    _SPILLED_MOE_CTX_SHARE,
+    _spill_aware_ceiling_enabled,
     _APPLE_AUTO_CTX,
+    _CPU_AUTO_RAM_SHARE,
+    _blind_plan_ctx_cap_enabled,
     _AMD_SMI_TOTAL_TOLERANCE,
     _MTP_VRAM_RESERVE_FRAC,
     _VRAM_FLOOR_RESERVE_MIB,
@@ -765,7 +839,14 @@ from .memory_policy import (
     _WINDOWS_SYSMEM_FALLBACK_MAX_FRACTION,
     _WINDOWS_GPU_UNTOUCHED_COMMIT_MIN_MIB,
     _WINDOWS_GPU_COMMIT_HEADROOM_WARN_MIB,
+    _WINDOWS_GPU_COMMIT_CAP_RESERVE_MIB,
     _windows_host_commit_headroom_mib,
+    _WindowsPagefile,
+    _MEMORY_MANAGEMENT_KEY,
+    _parse_paging_files,
+    _windows_total_ram_mib,
+    _windows_pagefile_disk,
+    _windows_pagefile_state,
     _windows_private_memory,
     _vram_reserve_floor_mib,
     _vram_usable_mib,
@@ -779,6 +860,30 @@ from .memory_policy import (
     _pad_kv_cells,
     _kv_cache_cell_layout,
     _env_main_cache_type_for_budget,
+    _KV_STEP_ENV,
+    _KV_STEP_AUTO_TARGET_CTX,
+    _QWEN4_KV_STEP_AUTO_TARGET_CTX,
+    _QWEN4_CTX_POLICY_ENV,
+    _QWEN4_RESIDENT_MIN_CTX,
+    _QWEN4_SPILL_CTX_GAIN,
+    _QWEN4_SPILL_CTX_CAP,
+    _QWEN4_SPILLED_MTP_MIN_RESIDENT_SHARE,
+    _QWEN4_CACHED_SPILL_MTP_MIN_RESIDENT_SHARE,
+    _FLASHNEXT_SPILL_MTP_MIN_RESIDENT_SHARE,
+    _QWEN4_KV_F16_ENOUGH_CTX,
+    _FLASHNEXT_CACHE_KV_ENV,
+    _FLASHNEXT_CACHE_KV_TYPE,
+    _QWEN4_KV_CUDA_STEP_ENV,
+    _CUDA_SPARSE_QUANT_KV_BUILD,
+    _CUDA_SPARSE_QUANT_KV_REPO,
+    _CUDA_SPARSE_QUANT_KV_MIN_SM,
+    _apple_auto_ctx_cap,
+    _KV_STEP_TYPES,
+    _kv_step_enabled,
+    _mtp_slot_pick,
+    _kv_step_target_ctx,
+    _kv_step_user_owned,
+    _kv_step_pick,
     _extra_args_main_cache_type_for_budget,
     _effective_main_cache_types,
     _planned_main_cache_types,
@@ -788,9 +893,21 @@ from .memory_policy import (
     _MLA_MTP_FAST_ARCHS,
     _FAST_MTP_MIN_CTX,
     _MTP_SLOT_CTX_TRIM,
+    _EMBEDDED_MTP_CTX_LOSS_MAX,
+    _embedded_mtp_pays_ctx,
+    _drafter_file_pays_ctx,
+    _REASONING_SLOT_CTX_FLOOR,
+    _SMALL_SPILL_MTP_FRAC,
+    _REASONING_SPILL_HOST_SHARE,
+    _reasoning_floor_slot_steps,
+    _reasoning_floor_slots,
     _arch_has_fast_mla_mtp,
     _arch_mtp_skips_target_kv_copy,
     _mla_mtp_auto_enabled,
+    _SPEC_DRAFT_SAMPLING_ENV,
+    _SPEC_DRAFT_SAMPLING_FLAGS,
+    _extra_args_select_stateful_sampler,
+    _spec_draft_sampling_flags,
     _extra_args_set_spec_type,
     _GPU_OFFLOAD_OVERRIDE_FLAGS,
     _CPU_MOE_COUNT_FLAGS,
@@ -805,24 +922,47 @@ from .memory_policy import (
     _THREAD_OVERRIDE_FLAGS,
     _GENERATION_CPU_AFFINITY_FLAGS,
     _TENSOR_SPLIT_FLAGS,
+    _LLAMA_ARG_TRUE_VALUES,
     _extra_args_set_any_flag,
     _explicit_device_ordinals_needed,
+    _OVERRIDE_TENSOR_FLAGS,
+    _override_targets_host,
+    _MOE_CACHE_PROMPT_REUSE_ENV,
+    _MOE_CACHE_PROMPT_REUSE_RE,
+    _MOE_CACHE_MATERIALIZE_MIN_MARGIN,
+    _CUDA_BATCH_COPY_TOOLKIT,
+    _MOE_CACHE_MAPPING_ENVS,
+    _MTP_ROLLBACK_RESERVE_ENV,
+    _MTP_SLOTS_CTX_FIRST_ENV,
+    _MOE_SWITCH_ON,
+    _MOE_SWITCH_OFF,
+    _moe_switch,
+    _MOE_CACHE_DIRECT_IO_ENV,
+    _MOE_CACHE_DIRECT_IO_GUARD_ENV,
+    _MOE_CACHE_DIRECT_IO_BAD_TAGS,
+    _prebuilt_moe_cache_direct_io_broken,
+    _guard_moe_cache_direct_io,
+    _spilled_moe_auto_ctx,
 )
 from .launch_flags import (
     _linux_math_core_count,
     _studio_cpu_thread_cap,
     _spilled_decode_threads,
+    _restricted_cpu_count,
+    _small_smt_host_threads,
+    _restricted_cpu_default_threads,
     _strip_flag_pairs,
     _DEFAULT_LLAMA_N_BATCH,
     _DEFAULT_LLAMA_N_UBATCH,
     _MMPROJ_NON_CAUSAL_IMAGE_TOKENS,
     _MMPROJ_UNKNOWN_UBATCH,
     _GEMMA4V_CAUSAL_TEXT_N_EMBD,
-    _LLAMA_ARG_TRUE_VALUES,
     _LLAMA_ARG_FALSE_VALUES,
     _LLAMA_ARG_AUTO_VALUES,
     _LLAMA_ARG_TRUE_OR_AUTO_VALUES,
     _LLAMA_ARG_TRUE_FALSE_AUTO_VALUES,
+    _args_put_experts_on_cpu,
+    _args_keep_target_on_cpu,
     _diffusion_manual_ngl,
     _scale_diffusion_required_gb,
     _DIFFUSION_RUNNER_OVERHEAD_MIB,
@@ -850,6 +990,7 @@ from .launch_flags import (
     _args_place_tensors_on_cpu,
     _env_places_tensors_on_cpu,
     _env_fixes_gpu_layers,
+    _layer_count_keeps_every_layer_on_gpu,
     _pipeline_parallel_disabled_by_args,
     _kv_unified_from_args,
     _FLASH_ATTN_INCOMPATIBLE_ARCHITECTURES,
@@ -868,6 +1009,38 @@ from .launch_flags import (
     _LOOP_VISIT_ARCHS,
     _INKLING2_ARCHS,
     _dspark_default_draft_n_max,
+    _QWEN4_MTP_DRAFT_N_MAX,
+    _QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX,
+    _QWEN4_NEW_HEAD_SHORT_CTX_MAX,
+    _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX,
+    _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV,
+    _QWEN4_NEW_HEAD_DEEPER_BACKENDS,
+    _QWEN4_SPLIT_MTP_DRAFT_N_MAX,
+    _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4,
+    _DFLASH_DRAFT_N_MAX_RESIDENT,
+    _DFLASH_DRAFT_N_MAX_SPILLED,
+    _DFLASH_DRAFT_N_MAX_SPLIT,
+    _DFLASH_DRAFT_N_MAX_FALLBACK,
+    _DFLASH_DRAFT_N_MAX_ENV,
+    _dflash_block_size,
+    _dflash_default_draft_n_max,
+    _DFLASH2_TAP_FIX_ENV,
+    _DFLASH2_TAP_FIX_RE,
+    _llama_build_has_dflash2_tap_fix,
+    _dflash2_stream_mean_forced,
+    _qwen4_dflash2_target,
+    _qwen4_dflash2_lacks_tap_fix,
+    _HF_CACHE_REPO_RE,
+    _model_name_tails,
+    _is_qwen4_family,
+    _qwen4_new_head_draft_n_max,
+    _mtp_default_draft_n_max,
+    _QWEN4_MTP_NEW_HEAD_ENV,
+    _QWEN4_MTP_HEAD_TENSOR,
+    _QWEN4_MTP_HEAD_SHAPE,
+    _QWEN4_NEW_MTP_HEAD_SHA256,
+    _qwen4_mtp_head_sha256,
+    _qwen4_mtp_head_updated,
     _SSM_FFN_FREE_LAYER_ARCHS,
     _TARGET_KV_EXCLUDES_NEXTN_ARCHS,
     _accumulated_spec_types,
@@ -875,6 +1048,10 @@ from .launch_flags import (
     _extra_args_requests_dspark,
     _dflash_drafter_breaks_on_images,
     _extra_args_requests_dflash,
+    _extra_args_device,
+    _extra_args_main_device,
+    _CPU_DEVICE_VALUES,
+    _device_selection_is_cpu,
 )
 from .draft_args import (
     _CUDA_LIKE_DEVICE_RE,
@@ -888,14 +1065,12 @@ from .draft_args import (
     _INKLING2_MULTI_SEQ_DENSE_RE,
     _INKLING2_MULTI_SEQ_DENSE_BUILD,
     _DSPARK_AUTO_MIN_BUILD,
+    _SIDECAR_SPILL_MIN_RESIDENT_SHARE,
     _INKLING2_BANDED_POS_RES,
-    _LLAMA_LIB_GLOBS,
-    _GGML_GPU_LIB_GLOBS,
-    _lib_matches,
-    _lib_dir_matches,
     _gpu_lib_has_banded_quant_kv,
     _llama_lib_has_multi_seq_dense,
     _llama_lib_has_banded_pos,
+    _llama_lib_reuses_pageable_moe_cache,
     _Inkling2BandedSupport,
     _INKLING2_BANDED_LEGACY,
     _INKLING2_BANDED_BACKENDS,
@@ -921,6 +1096,8 @@ from .draft_args import (
     _parse_metal_memory_breakdown,
     _VALID_KV_CACHE_TYPES,
     _extra_args_draft_cache_types,
+    _draft_cache_type_to_emit,
+    _args_run_a_draft_context,
     _DRAFT_GPU_LAYER_FLAGS,
     _extra_args_draft_gpu_layers,
     _draft_is_split_across_host,
@@ -933,16 +1110,15 @@ from .draft_args import (
     _SIDECAR_ADAPTER_FLAGS,
     _sidecar_adapter_paths,
     _sidecar_adapter_bytes,
+    _with_studio_lora,
+    _without_studio_lora,
+    _lora_file_identity,
     _extra_args_draft_offloaded_to_cpu,
     _margin_mib_for,
-    _extra_args_device,
-    _extra_args_main_device,
     _without_subsequence,
     _count_subsequence,
     _subsequence_index,
-    _CPU_DEVICE_VALUES,
     _pass_through_overrides_placement,
-    _device_selection_is_cpu,
     _split_mode_confines_to_one_device,
     _extra_args_draft_device,
     _GPU_DEVICE_TOKEN_RE,
@@ -955,6 +1131,8 @@ from .draft_args import (
 )
 from .placement_args import (
     _paravirtual_metal_allowed,
+    _USE_ALL_GPUS_ENV,
+    _gguf_use_all_gpus,
     _names_look_virtual,
     _metal_device_is_paravirtual,
     _metal_device_looks_paravirtual_quick,
@@ -972,6 +1150,9 @@ from .placement_args import (
     _MMPROJ_OFFLOAD_FLAGS,
     _extra_args_set_mmproj_offload,
     _spec_start_failure,
+    _COMPUTE_BUFFER_ALLOC_FAILED_RE,
+    _PROJECTOR_LOAD_RE,
+    _projector_memory_failure,
     _target_failed_before_drafter,
     _CTX_HALVE_FLOOR,
     _CTX_HALVE_MAX,
@@ -992,7 +1173,6 @@ from .placement_args import (
     _env_sets_mmproj_offload,
     _env_mmproj_offload_value,
     _resolved_mmproj_offload,
-    _OVERRIDE_TENSOR_FLAGS,
     _paravirtual_strip_gpu_overrides,
     ParavirtualPlacement,
     paravirtual_normalized_request,
@@ -1006,8 +1186,8 @@ from .batch_args import (
     _extra_args_tensor_split,
     _pass_through_reprices_cache,
     _extra_args_n_parallel,
-    _launched_batch_sizes,
     _named_batch_sizes,
+    _launched_batch_sizes,
     _extra_args_n_ubatch,
     _read_gguf_embedding_length,
     _unknown_projector_ubatch,
@@ -1015,13 +1195,23 @@ from .batch_args import (
     _launch_required_ubatch,
     _batch_ubatch_for_mmproj,
     _embedding_batch_ubatch,
+    _POOLED_AUTO_MAX_CTX,
+    _pooled_auto_ctx_cap,
     _MOE_SPILL_N_UBATCH,
+    _MOE_SPILL_PARTIAL_N_UBATCHES,
+    _MOE_SPILL_CACHE_MIN_KEPT,
+    _MOE_SPILL_CACHE_PARTIAL_MIN_KEPT,
+    _MOE_SPILL_CACHE_MIN_KEPT_LEGACY,
+    _MOE_UB_CACHE_ROOM_ENV,
+    _MOE_SPILL_UB_UNPRICED_ROOM_SHARE,
     _moe_spill_batch_ubatch,
     _INKLING_RESIDENT_N_UBATCH,
-    _INKLING_UBATCH_MIN_FREE_MIB,
+    _QWEN4_RESIDENT_N_UBATCH,
+    _RESIDENT_MOE_UBATCH_MIN_FREE_MIB,
     _INKLING_UBATCH_ENV,
-    _inkling_resident_batch_ubatch,
-    _override_targets_host,
+    _QWEN4_UBATCH_ENV,
+    _RESIDENT_MOE_UBATCH,
+    _resident_moe_batch_ubatch,
     _expert_spill_places_tensors_on_cpu,
 )
 from .moe_cache import (
@@ -1031,12 +1221,32 @@ from .moe_cache import (
     _MOE_CACHE_WITH_DRAFTER,
     _MOE_SPILL_UB_MAX_RESIDENT_LOSS,
     _MOE_CACHE_ENV,
+    _MOE_CACHE_CPU_SHARE_ENV,
+    _MOE_CACHE_CPU_SHARE_DEFAULT,
+    _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS,
+    _PCIE_LANE_GBPS,
+    _MOE_CACHE_MMAP_ENV,
+    _MOE_CACHE_PAGEABLE_ENV,
     _MOE_SPILL_UBATCH_ENV,
-    _MOE_SWITCH_ON,
-    _MOE_SWITCH_OFF,
-    _moe_switch,
+    _MOE_SPILL_SLOTS_ENV,
+    _MOE_SPILL_DEFAULT_SLOTS,
     _moe_resident_expert_share,
+    _MOE_CACHE_ANY_SPILL_ARCH,
+    _MOE_PIN_FOR_CACHE_ARCHS,
+    _MOE_CACHE_ALL_ENV,
+    _MOE_CACHE_ALL_MAX_RESIDENT_SHARE,
+    _MOE_CACHE_ALL_MIN_TOKEN_SETS,
+    _MOE_CACHE_ALL_MIN_MIB,
+    _MOE_CACHE_ALL_EXCLUDED_ARCHS,
+    _SPILLED_MOE_MTP_DRAFT_N_MAX,
+    _SPILLED_MOE_MTP_SCRATCH_MIB,
+    _SPILLED_MOE_MTP_MIN_RESIDENT_SHARE,
+    _SPILLED_MOE_MTP_MIN_DECODE_THREADS,
     _moe_cache_share_admits,
+    _moe_cache_cpu_share_tokens,
+    _spill_mtp_below_floor,
+    _spill_mtp_host_too_weak,
+    _moe_spill_default_slots,
     _moe_spill_raise_keeps_experts,
     _MOE_CACHE_USER_OWNED_FLAGS,
     _MOE_CACHE_USER_OWNED_ENV,
@@ -1046,16 +1256,26 @@ from .moe_cache import (
     _LAZY_RESIDENT_MARGIN_FRAC,
     _NEXTN_SKIPPED_WITHOUT_MTP_ARCHS,
     _NEXTN_SKIP_MIN_BUILD,
+    _RS_REPLAY_ARCHS,
+    _RS_REPLAY_MIN_BUILD,
     _LAZY_MODE_SPELLINGS,
     _LLAMA_CACHE_RAM_DEFAULT_MIB,
     _LLAMA_SERVER_HOST_MIB,
     _PINNED_HOST_SAFE_FRAC,
     _PINNED_HOST_SAFE_FRAC_WINDOWS,
+    _WIN_MOE_PIN_ENV,
+    _WIN_MOE_PIN_FREE_MIB,
+    _WIN_MOE_PIN_FREE_FRAC,
+    _WIN_MOE_PIN_MIN_TOTAL_MIB,
+    _ROCM_MOE_PIN_ENV,
+    _ROCM_MOE_PIN_LOAD_MARGIN_MIB,
     _SMALL_CARD_SINGLE_SLOT_MIB,
     _CACHE_RAM_MIN_USEFUL_MIB,
     _CACHE_RAM_LOWERED_SHARE,
     _prompt_cache_host_bytes,
     _argv_loads_pinned,
+    _moe_cache_host_expert_bytes,
+    _moe_cache_dropped_by_mmap,
     _GPU_MEMORY_SKIP_TORCH,
     _gpu_device_node_present,
     _without_torch_gpu_probe,
@@ -1181,7 +1401,9 @@ for _module in (
     _backend_start_failures,
     _backend_tokens,
     _draft_args,
+    _launch_flags,
     _load_markers,
+    _placement_args,
 ):
     _module.LlamaCppBackend = LlamaCppBackend
 del _module

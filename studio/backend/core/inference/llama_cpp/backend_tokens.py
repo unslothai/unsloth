@@ -14,7 +14,9 @@ from core.inference.inference_gate import holds_inference
 from core.inference.llama_tool_schema import llama_grammar_tools
 from hub.utils.hf_errors import modelscope_missing
 
-from .core_types import _GGUF_AUDIO_READ_TIMEOUT
+from .core_types import (
+    _GGUF_AUDIO_READ_TIMEOUT,
+)
 from .launch_support import (
     CountAborted,
     _COUNT_TIMEOUT_FLOOR_S,
@@ -25,9 +27,9 @@ from .launch_support import (
     _count_timeout,
     _local_ssl_context,
 )
-from .log import logger
-
-# LlamaCppBackend is bound by the package after the class has been composed.
+from .log import (
+    logger,
+)
 
 
 class _TokenCountingMixin:

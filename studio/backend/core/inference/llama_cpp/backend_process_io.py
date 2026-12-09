@@ -12,13 +12,14 @@ import time
 from typing import Optional
 from pathlib import Path
 
-from .binary_runtime import _HOST_RAM_HEADROOM_MIB
+from .binary_runtime import (
+    _HOST_RAM_HEADROOM_MIB,
+)
 from .core_types import (
     _DRAFT_CONTEXT_FAILURE_MARKERS,
     _GPU_DEVICE_LOST_MARKERS,
     _METAL_BACKEND_POISONED_MARKERS,
 )
-from .draft_args import _extra_args_device
 from .gguf_cache import (
     _cached_candidate_matches_revision_size,
     _cached_complete_candidate,
@@ -39,8 +40,11 @@ from .hf_offline import (
 from .launch_flags import (
     _LOOP_SLOT_ARCHS,
     _LOOP_VISIT_ARCHS,
+    _extra_args_device,
 )
-from .log import logger
+from .log import (
+    logger,
+)
 from .reasoning import (
     _note_gguf_metadata_read,
     detect_reasoning_flags,
@@ -60,9 +64,9 @@ from .server_log import (
     _log_shows_load_stages,
     _socket_owner_is_always_named,
 )
-from .swa_cache import _resolve_swa_pattern
-
-# LlamaCppBackend is bound by the package after the class has been composed.
+from .swa_cache import (
+    _resolve_swa_pattern,
+)
 
 
 class _ProcessIoMixin:
@@ -237,6 +241,13 @@ class _ProcessIoMixin:
                         health_probe_event = getattr(self, "_health_probe_event", None)
                         if health_probe_event is not None:
                             health_probe_event.set()
+                    # Studio's own probes finish before publish, so only a user request counts.
+                    if (
+                        "stop processing" in line
+                        and getattr(self, "_healthy", False)
+                        and getattr(self, "_served_process", None) is not proc
+                    ):
+                        self._served_process = proc
                     # Unprefixed lines continue the previous record (e.g. a request dump).
                     level = _LOG_LEVEL_TOKEN_RE.match(line)
                     if level is not None:
@@ -650,6 +661,7 @@ class _ProcessIoMixin:
         # Reset so stale flags do not carry over when switching models.
         self._context_length = None
         self._chat_template = None
+        self._gguf_name = None
         self._empty_chat_render_refused = False
         self._markup_tokens = []
         self._markup_profile = None
@@ -660,6 +672,7 @@ class _ProcessIoMixin:
         self._reasoning_default = True
         self._supports_preserve_thinking = False
         self._preserve_thinking_default = False
+        self._reasoning_effort_default = None
         self._supports_tools = False
         self._n_layers = None
         self._n_experts = None
@@ -694,16 +707,22 @@ class _ProcessIoMixin:
         self._key_length_mla = None
         self._kv_key_length_swa = None
         self._kv_value_length_swa = None
+        self._indexer_key_length = None
+        self._compress_ratios = None
         self._ssm_inner_size = None
         self._ssm_state_size = None
         self._ssm_group_count = None
         self._ssm_conv_kernel = None
+        self._ssm_time_step_rank = None
         self._kda_head_dim = None
+        self._gguf_general_name = None
         self._shared_kv_layers = None
         self._nextn_predict_layers = None
         self._architecture = None
+        self._gguf_general_names = ()
         self._gguf_type = None
         self._decision_type = None
+        self._base_model_name = None
         self._is_diffusion = False
         self._gguf_header_parsed = False
         self._gguf_split_index = None
@@ -712,6 +731,7 @@ class _ProcessIoMixin:
             canvas_seen = False
             WANTED = {
                 "general.architecture",
+                "general.name",
                 "general.type",
                 "tokenizer.chat_template",
                 # Vocab size = tokens array length (no vocab_size key in many GGUFs).
@@ -725,7 +745,9 @@ class _ProcessIoMixin:
                 "general.base_model.0.repo_url",
                 "general.base_model.0.organization",
                 "general.base_model.0.name",
+                "general.name",
                 "general.basename",
+                "general.name",
                 "general.organization",
                 "general.size_label",
                 "general.finetune",
@@ -824,11 +846,14 @@ class _ProcessIoMixin:
                                         f"{arch}.attention.key_length_mla": "key_length_mla",
                                         f"{arch}.attention.key_length_swa": "kv_key_length_swa",
                                         f"{arch}.attention.value_length_swa": "kv_value_length_swa",
+                                        f"{arch}.attention.indexer.key_length": "indexer_key_length",
+                                        f"{arch}.attention.compress_ratios": "compress_ratios",
                                         f"{arch}.attention.shared_kv_layers": "shared_kv_layers",
                                         f"{arch}.ssm.inner_size": "ssm_inner_size",
                                         f"{arch}.ssm.state_size": "ssm_state_size",
                                         f"{arch}.ssm.group_count": "ssm_group_count",
                                         f"{arch}.ssm.conv_kernel": "ssm_conv_kernel",
+                                        f"{arch}.ssm.time_step_rank": "ssm_time_step_rank",
                                         f"{arch}.kda.head_dim": "kda_head_dim",
                                         f"{arch}.nextn_predict_layers": "nextn_predict_layers",
                                         f"{arch}.attn_res.block_size": "attn_res_block_size",
@@ -880,6 +905,8 @@ class _ProcessIoMixin:
                                         self._n_kv_heads = max(self._n_kv_heads_by_layer)
                                 elif attr == "n_heads" and val_a:
                                     self._n_heads_by_layer = [int(x) for x in val_a]
+                                elif attr == "compress_ratios" and val_a is not None:
+                                    self._compress_ratios = [int(x) for x in val_a]
                                 elif attr == "sliding_window_pattern" and val_a is not None:
                                     self._sliding_window_pattern = [bool(x) for x in val_a]
                                     sliding_window_pattern_period = None
@@ -940,10 +967,17 @@ class _ProcessIoMixin:
                     (i + 1) % sliding_window_pattern_period != 0 for i in range(self._n_layers)
                 ]
 
+            # Family hints for per-model defaults (see _is_qwen4_family).
+            self._gguf_general_names = tuple(
+                general[k] for k in ("general.name", "general.basename") if general.get(k)
+            )
+
             if arch in _LOOP_SLOT_ARCHS:
                 self._expand_loop_slots()
             elif arch in _LOOP_VISIT_ARCHS:
                 self._count_loop_weight_layers()
+
+            self._base_model_name = (general.get("general.base_model.0.name") or "").strip() or None
 
             # Diffusion models skip the resolver: no SWA pattern, and it can raise for them.
             if (
@@ -978,8 +1012,10 @@ class _ProcessIoMixin:
                     hf_repo_candidates,
                 )
 
+            self._gguf_general_name = general.get("general.name") or general.get("general.basename")
             # Only a complete walk means _architecture None is 'declares none', not 'read stopped early'.
             self._gguf_header_parsed = kv_complete
+            self._gguf_name = general.get("general.name")
 
             # Many call sites re-read the header per request; only log the first read of a file.
             first_read = _note_gguf_metadata_read(gguf_path)
@@ -1001,6 +1037,7 @@ class _ProcessIoMixin:
                 self._reasoning_always_on = flags["reasoning_always_on"]
                 self._supports_preserve_thinking = flags["supports_preserve_thinking"]
                 self._preserve_thinking_default = flags["preserve_thinking_default"]
+                self._reasoning_effort_default = flags.get("reasoning_effort_default")
                 self._supports_tools = flags["supports_tools"]
         except Exception as e:
             logger.warning(f"Failed to read GGUF metadata: {e}")

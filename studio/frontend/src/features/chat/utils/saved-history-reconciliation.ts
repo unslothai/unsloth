@@ -3,6 +3,7 @@
 
 import type { ExportedMessageRepository, ThreadMessage } from "@assistant-ui/react";
 
+import { withoutGeminiContinuationReplay } from "../gemini-thought-replay";
 import type { MessageRecord } from "../types";
 import {
   readIncompleteInfo,
@@ -14,7 +15,7 @@ import {
   orderParentsFirst,
   resolveSavedBranchHead,
 } from "./message-order";
-import { withMessageRevision } from "./saved-context-usage";
+import { revisionOf, withMessageRevision } from "./saved-context-usage";
 import {
   generationNeedsRecovery,
   generationRawContent,
@@ -77,6 +78,9 @@ export function shouldReconcileOrdinaryStoredAssistant(options: {
   }
 
   const runtimeMeta = runtimeCustom(runtime);
+  const storedRevision = revisionOf(storedMeta);
+  const runtimeRevision = revisionOf(runtimeMeta);
+  if (storedRevision < runtimeRevision) return false;
   const runtimeRunId = runtimeMeta.generationRunId;
   if (typeof runtimeRunId === "string") {
     if (isLiveGenerationRun(runtimeRunId)) {
@@ -87,6 +91,7 @@ export function shouldReconcileOrdinaryStoredAssistant(options: {
     }
   }
 
+  if (storedRevision > runtimeRevision) return true;
   const storedKey = contentProjectionKey(stored.content);
   const runtimeKey = contentProjectionKey(runtime.content);
   return (
@@ -118,7 +123,12 @@ export function reconcileOrdinarySavedMessagesInExport(
       return item;
     }
 
-    const imported = recoveredContentToImport(item.message.content, stored.content);
+    const custom = runtimeCustom(item.message);
+    const storedRevision = revisionOf(stored.metadata);
+    const edited = storedRevision > revisionOf(custom);
+    const imported = edited
+      ? stored.content
+      : recoveredContentToImport(item.message.content, stored.content);
     const runtimeKey = contentProjectionKey(item.message.content);
     if (
       imported === item.message.content &&
@@ -128,25 +138,31 @@ export function reconcileOrdinarySavedMessagesInExport(
       return item;
     }
 
-    const custom = runtimeCustom(item.message);
     const incomplete = readIncompleteInfo({ custom: stored.metadata });
     const statusChanged = incomplete?.reason !== readIncompleteInfo({ custom })?.reason;
-    if (!statusChanged && contentProjectionKey(imported) === runtimeKey) {
+    if (!edited && !statusChanged && contentProjectionKey(imported) === runtimeKey) {
       return item;
     }
 
     changed = true;
-    const nextCustom = statusChanged
-      ? { ...custom, incomplete: incomplete ?? undefined }
-      : custom;
+    const savedReplay = stored.metadata?.geminiContinuationReplay;
+    const nextCustom = {
+      ...custom,
+      ...(statusChanged && { incomplete: incomplete ?? undefined }),
+      ...(edited && { revision: storedRevision }),
+      ...(edited && savedReplay !== undefined && { geminiContinuationReplay: savedReplay }),
+    };
     const status = restoredAssistantStatus({ custom: nextCustom });
+    const metadata = { ...item.message.metadata, custom: nextCustom };
     return {
       ...item,
       message: {
         ...item.message,
         content: imported as ThreadMessage["content"],
         status,
-        metadata: { ...item.message.metadata, custom: nextCustom },
+        metadata: edited && savedReplay === undefined
+          ? withoutGeminiContinuationReplay(metadata)
+          : metadata,
       } as ThreadMessage,
     };
   });
@@ -207,7 +223,7 @@ function reconcileStoredTopology(
   storedMessages: readonly MessageRecord[],
   confirmedAtRead: ReadonlySet<string>,
 ): ExportedMessageRepository | null {
-  const stored = new Set(storedMessages.map(({ id }) => id));
+  const stored = new Map(storedMessages.map((message) => [message.id, message]));
   const oldParents = new Map(exported.messages.map((item) => [item.message.id, item.parentId]));
   const removed = new Set(
     [...oldParents.keys()].filter((id) => confirmedAtRead.has(id) && !stored.has(id)),
@@ -226,11 +242,17 @@ function reconcileStoredTopology(
     const parentId = survivingParent(item.parentId);
     if (item.parentId === parentId) return item;
     changed = true;
+    const saved = stored.get(item.message.id);
+    const savedRevision = saved?.parentId === parentId ? revisionOf(saved.metadata) : 0;
+    const { metadata } = item.message;
+    const revision = Math.max(savedRevision, revisionOf(metadata?.custom));
     return {
       parentId,
       message: {
         ...item.message,
-        metadata: withMessageRevision(item.message.metadata),
+        metadata: savedRevision
+          ? { ...metadata, custom: { ...metadata?.custom, revision } }
+          : withMessageRevision(metadata),
       } as ThreadMessage,
     };
   });
@@ -258,6 +280,7 @@ type ThreadImportExport = {
   import: (data: ExportedMessageRepository) => void;
   getState?: () => {
     isRunning?: boolean;
+    isLoading?: boolean;
     messages: readonly { composer?: { isEditing?: boolean } }[];
   };
 };
@@ -290,7 +313,11 @@ export function reconcileOrdinarySavedMessagesInView(
     const thread = view.thread();
     // Import replaces the whole repository, including the live run or open prompt edit.
     const state = thread.getState?.();
-    if (state?.isRunning || state?.messages.some((message) => message.composer?.isEditing)) {
+    if (
+      state?.isRunning ||
+      state?.isLoading ||
+      state?.messages.some((message) => message.composer?.isEditing)
+    ) {
       return false;
     }
     const exported = thread.export();
