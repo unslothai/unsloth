@@ -575,7 +575,13 @@ def test_create_list_and_read(client, monkeypatch):
 
 def test_an_interval_schedule_is_stored_and_returned_as_sent(client, monkeypatch):
     monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T12:00:00+00:00"))
-    schedule = {"kind": "weekly", "time": "09:00", "days": [1, 5], "every": 2, "start": "2026-10-14"}
+    schedule = {
+        "kind": "weekly",
+        "time": "09:00",
+        "days": [1, 5],
+        "every": 2,
+        "start": "2026-10-14",
+    }
     task = create(client, schedule = schedule).json()
     assert task["schedule"] == schedule
     assert task["nextRunAt"] == ms("2026-10-16T09:00:00+00:00")

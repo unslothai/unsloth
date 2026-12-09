@@ -65,9 +65,7 @@ Clock = Annotated[str, AfterValidator(_check_clock)]
 LocalMinute = Annotated[str, AfterValidator(_check_local_minute)]
 LocalDay = Annotated[str, AfterValidator(_check_local_day)]
 # ISO weekdays: 1 is Monday, 7 is Sunday.
-Weekdays = Annotated[
-    list[int], Field(min_length = 1, max_length = 7), AfterValidator(_check_weekdays)
-]
+Weekdays = Annotated[list[int], Field(min_length = 1, max_length = 7), AfterValidator(_check_weekdays)]
 
 
 class _Schedule(BaseModel):
