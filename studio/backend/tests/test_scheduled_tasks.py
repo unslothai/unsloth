@@ -2740,6 +2740,31 @@ def test_only_data_and_progress_comments_count_as_progress(chunk, progress):
     assert scheduler_module._shows_progress(chunk) is progress
 
 
+def test_the_progress_markers_are_the_ones_the_routes_send():
+    sent = {
+        inference_routes._OPENAI_TOOL_HEARTBEAT_SSE,
+        inference_routes._OPENAI_PREFILL_PROGRESS_SSE,
+        inference_routes._OPENAI_ADMISSION_SSE_WAIT,
+        inference_routes._OPENAI_ADMISSION_SSE_DONE,
+    }
+    assert {marker.decode() + "\n\n" for marker in scheduler_module._PROGRESS_MARKERS} == sent
+    assert not scheduler_module._shows_progress(inference_routes._OPENAI_PASSTHROUGH_SSE_KEEPALIVE)
+
+
+def test_a_run_admitted_late_gets_the_full_limit_to_answer(monkeypatch):
+    real_start = llama_keepwarm.InferenceActivityReservation.start
+
+    async def slow_admission(self, cancel_event = None):
+        await asyncio.sleep(0.15)
+        await real_start(self, cancel_event)
+
+    monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", slow_admission)
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    stream = _local_stream(_delta("Done."), "data: [DONE]\n\n", pause = 0.1)
+
+    assert generate(monkeypatch, FakeProducer(stream)).content == "Done."
+
+
 def test_a_timed_out_run_counts_as_inference_until_its_worker_unwinds(monkeypatch):
     monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.01)

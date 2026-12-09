@@ -33,9 +33,9 @@ _POLL_SECONDS = 60.0
 _MIN_SLEEP_SECONDS = 1.0
 _HEARTBEAT_SECONDS = 30.0
 _STALE_RUN_MS = 2 * 60 * 1000
-# A run ends after this long without progress, as Chat's background runs do; total time is not capped.
+# Without progress, as Chat's background runs; total time is not capped.
 _RUN_TIMEOUT_SECONDS = 20 * 60
-# Comments the stream sends while the model is still working. `: keep-alive` is also sent while stalled.
+# Not `: keep-alive`: the routes also send it while generation is stalled.
 _PROGRESS_MARKERS = (
     b": tool-heartbeat",
     b": prefill-progress",
@@ -743,7 +743,6 @@ def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
 
 
 def _shows_progress(chunk: Any) -> bool:
-    """A data line or a progress comment: the model is still working on the run."""
     raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
     for line in raw.splitlines():
         line = line.strip()
@@ -753,7 +752,6 @@ def _shows_progress(chunk: Any) -> bool:
 
 
 def _streamed_model(chunk: Any) -> Optional[str]:
-    """The model a stream's data chunk names, which a collected reply would otherwise lose."""
     raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
     for line in raw.splitlines():
         if line.startswith(b"data:"):
@@ -771,7 +769,6 @@ async def _stamping_progress(
     stamp: Any,
     seen: Optional[dict] = None,
 ):
-    """Relay a reply's stream unchanged, stamping each chunk that shows progress."""
     try:
         async for chunk in chunks:
             if _shows_progress(chunk):
@@ -832,7 +829,6 @@ async def generate_answer(
     if holder is not None:
         holder.pending = swap or carried
     loop = asyncio.get_running_loop()
-    # Moved on by every sign of progress, so a slow model that keeps working is not cut off.
     progressed_at = loop.time()
 
     def stamp_progress() -> None:
@@ -873,6 +869,8 @@ async def generate_answer(
                 await asyncio.wait_for(activity.start(cancel_event), timeout = _RUN_TIMEOUT_SECONDS)
             except TimeoutError:
                 raise RunFailed("timeout") from None
+            # Admission is progress, as `: admission-done` is on the stream.
+            stamp_progress()
             if cancel_event.is_set():
                 raise RunFailed("cancelled")
             if away_swap is not None:
@@ -910,7 +908,7 @@ async def generate_answer(
                         *history,
                         {"role": "user", "content": task["prompt"]},
                     ],
-                    # Streamed as Chat streams it: its chunks and progress comments show the run is still working.
+                    # Streamed so its chunks show progress.
                     "stream": True,
                     "stream_options": {"include_usage": True},
                     "cancel_id": run["id"],
@@ -954,10 +952,9 @@ async def generate_answer(
                         reply.body_iterator = _stamping_progress(
                             reply.body_iterator,
                             stamp_progress,
-                            # A connection run is named by its connection, not by what the provider calls itself.
+                            # A connection run keeps its connection's name.
                             serving if provider is None else None,
                         )
-                        # Thinking can arrive as a leading <think> block in content, the form Chat shows; save it apart.
                         reply.body_iterator = _relay_split_thinking(
                             reply.body_iterator,
                             payload.stop,
