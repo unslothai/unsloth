@@ -3110,7 +3110,7 @@ class TestResponsesStreamAdapter:
         monkeypatch.setattr(
             chat_memory,
             "context",
-            lambda thread_id, limit: {
+            lambda thread_id, limit, thread = None: {
                 "text": "remembered: tabs" if thread_id else "",
                 "omitted": 0,
             },
