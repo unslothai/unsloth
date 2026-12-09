@@ -48,6 +48,8 @@ def _clean(monkeypatch):
     ):
         monkeypatch.delenv(env, raising = False)
     monkeypatch.setenv(defer.IDLE_ENV, "0")
+    # the quota schedule these tests pin (an image load's eager race: test_diffusion_int8_cutlass_quick_race.py)
+    monkeypatch.setenv(cut.QUICK_RACE_ENV, "0")
     for d in _DICTS:
         d.clear()
     defer._reset_for_tests()
@@ -1258,7 +1260,9 @@ def test_the_image_backend_hands_the_generation_cancel_to_the_wait(monkeypatch):
     from core.inference.diffusion import DiffusionBackend
 
     seen = []
-    monkeypatch.setattr(defer, "render_begin", lambda cancel = None: seen.append(cancel) or False)
+    monkeypatch.setattr(
+        defer, "render_begin", lambda cancel = None, key = None: seen.append(cancel) or False
+    )
     backend = object.__new__(DiffusionBackend)
     backend._lock = threading.RLock()
     backend._state = types.SimpleNamespace(cuda_graphs = (), bg_compile = None)
@@ -1267,7 +1271,7 @@ def test_the_image_backend_hands_the_generation_cancel_to_the_wait(monkeypatch):
         pass
     assert seen == [ev]
     src = __import__("inspect").getsource(DiffusionBackend.generate)
-    assert "self._int8_defer_render(cancel)" in src
+    assert "self._int8_defer_render(\n                cancel," in src
 
 
 def test_a_new_load_asks_again_for_a_16384_row_race_an_unload_dropped(monkeypatch):

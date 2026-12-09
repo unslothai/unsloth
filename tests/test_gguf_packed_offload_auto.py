@@ -485,9 +485,10 @@ def test_offloaded_packed_gguf_trains_with_the_llama_paths_padding(tmp_path, dis
 
 
 def test_plan_kwargs_carry_the_host_budget(tmp_path, monkeypatch):
-    """Packed loads have no disk tier, so offload_layers = 'auto' sizes the swapped layers against host RAM at plan
+    """Packed loads without a disk tier (UNSLOTH_GGUF_OFFLOAD_DISK=0) size the swapped layers against host RAM at plan
     time: a count host RAM cannot hold is refused before any weight loads, not halfway through the load."""
     _needs_packed_loading()
+    monkeypatch.setenv("UNSLOTH_GGUF_OFFLOAD_DISK", "0")
     block_swap = pytest.importorskip("unsloth_zoo.block_swap")
     if not hasattr(block_swap, "host_offload_budget_bytes"):
         pytest.skip(

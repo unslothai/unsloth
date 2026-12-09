@@ -5,6 +5,9 @@
 Runs on CPU: the triton dequant is replaced by its torch twin and fp8_linear by a recording stand-in.
 """
 
+import ast
+import inspect
+import textwrap
 import types
 
 import pytest
@@ -22,6 +25,26 @@ def _dequant(W, scale):
     if W.stride(0) == 1 and W.stride(1) != 1:
         return _dequant(W.t(), scale).t()
     return fp8._torch_blockwise_dequant(W, scale, [BLOCK, BLOCK], torch.float32)
+
+
+def _saved_tensor_names():
+    """The names LoRA_MLP.backward unpacks ctx.saved_tensors into, read from its source."""
+    tree = ast.parse(textwrap.dedent(inspect.getsource(fast_lora.LoRA_MLP.backward)))
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Attribute)
+            and node.value.attr == "saved_tensors"
+        ):
+            return [elt.id for elt in node.targets[0].elts]
+    raise AssertionError("LoRA_MLP.backward no longer unpacks ctx.saved_tensors")
+
+
+def _saved_tensors(**given):
+    """Saved tensors in backward's unpack order; unset ones are None, which backward reads as feature off."""
+    names = _saved_tensor_names()
+    assert set(given) <= set(names), set(given) - set(names)
+    return tuple(given.get(name) for name in names)
 
 
 def _fp8_weight(out_f, in_f, seed):
@@ -83,8 +106,19 @@ def _backward(downW, downW_quant):
             2.0,
             backward_function,
         ),
-        saved_tensors = (gateA, gateB, upA, upB, downA, downB, X, e, gg, None, None, None),
+        saved_tensors = _saved_tensors(
+            gateA = gateA,
+            gateB = gateB,
+            upA = upA,
+            upB = upB,
+            downA = downA,
+            downB = downB,
+            X = X,
+            e = e,
+            g = gg,
+        ),
         inplace = False,
+        dora_glu = False,
         dropout_p = (0.0, 0.0, 0.0),
         biases = (False, False, False),
         _fwd_used_autocast = False,

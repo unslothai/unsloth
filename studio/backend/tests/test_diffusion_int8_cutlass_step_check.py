@@ -249,6 +249,7 @@ class _Studio:
             after,
             owner = None,
             drain = True,
+            pace_after = 0,
         ):
             self.jobs.append([before, *units, after])
             self.drains.append(drain)

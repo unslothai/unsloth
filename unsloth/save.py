@@ -110,7 +110,11 @@ from .models.inkling2 import (
     raise_if_merging_inkling2,
     save_inkling2_merged_16bit,
 )
-from .ollama_template_mappers import OLLAMA_TEMPLATES, MODEL_TO_OLLAMA_TEMPLATE_MAPPER
+from .ollama_template_mappers import (
+    OLLAMA_TEMPLATES,
+    MODEL_TO_OLLAMA_TEMPLATE_MAPPER,
+    _format_ollama_system_line,
+)
 from .device_type import clean_gpu_cache
 from transformers import ProcessorMixin, PreTrainedTokenizerBase
 from huggingface_hub import HfApi
@@ -1137,6 +1141,9 @@ def _without_runtime_truncation(
 def _left_padding_side(tokenizer):
     # Restore even when the write raises: a caught save error must not leave training left-padded.
     source_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    if getattr(source_tokenizer, "_unsloth_keep_padding_side", False):
+        yield
+        return
     old_padding_side = source_tokenizer.padding_side
     source_tokenizer.padding_side = "left"
     try:
@@ -3974,16 +3981,10 @@ def fix_tokenizer_bos_token(tokenizer):
 
 
 _OLLAMA_SYSTEM_RE = re.compile(r'^SYSTEM """.*?"""[ \t]*\n?', flags = re.DOTALL | re.MULTILINE)
-# Ollama ends a """ value at the first line break preceded by """, so such a message would be cut short.
-_OLLAMA_SYSTEM_CUT_RE = re.compile(r'"""\s*\n')
 
 
 def _set_ollama_system_message(modelfile, system_message):
-    if _OLLAMA_SYSTEM_CUT_RE.search(system_message):
-        raise ValueError(
-            'Unsloth: The system message has a line ending in """, which an Ollama Modelfile cannot hold.'
-        )
-    system_line = f'SYSTEM """{system_message}"""\n' if system_message != "" else ""
+    system_line = _format_ollama_system_line(system_message) + "\n" if system_message != "" else ""
     modelfile, n_found = _OLLAMA_SYSTEM_RE.subn(lambda _: system_line, modelfile, count = 1)
     if n_found == 0 and system_line:
         modelfile = modelfile.rstrip("\n") + "\n" + system_line
@@ -6866,6 +6867,15 @@ def _lora_gguf_converter_input(
         for n, m in model.named_modules()
         if isinstance(getattr(m, "scaling", None), dict) and "default" in m.scaling
     }
+    from transformers.pytorch_utils import Conv1D
+
+    # Conv1D stores (in, out), so the converter transposes the (A, B) pair: store (B.T, A.T) to get (A, B) back.
+    conv1d = set()
+    for n in live:
+        base = model.get_submodule(n).get_base_layer()
+        cls = getattr(base, "source_cls", None)
+        if isinstance(base, Conv1D) or (isinstance(cls, type) and issubclass(cls, Conv1D)):
+            conv1d.add(n + ".lora_B.weight")
     weights = load_peft_weights(source, device = "cpu")
     factors = {}
     for key in weights:
@@ -6882,13 +6892,16 @@ def _lora_gguf_converter_input(
         factors[key] = scale * r / gguf_alpha
     # As saved only if llama.cpp, now or once it reads use_rslora / alpha_pattern, applies exactly these factors.
     if (
-        not (rewritten_base or rslora or alphas)
+        not (rewritten_base or rslora or alphas or conv1d)
         and alpha
         and all(abs(f - 1) < 1e-9 for f in factors.values())
     ):
         return source
     for key, factor in factors.items():
         weights[key] = (weights[key].float() * factor).to(weights[key].dtype)
+    for key in conv1d & weights.keys():
+        a = key[: -len("B.weight")] + "A.weight"
+        weights[a], weights[key] = weights[key].T, weights[a].T
     # A fresh folder: `source` may be scratch_dir, and Windows cannot replace a file it just read.
     out = os.path.join(scratch_dir, "gguf")
     os.makedirs(out, exist_ok = True)
@@ -6921,10 +6934,16 @@ _GGUF_LORA_STACKED_EXPERT_NAMES = {
         "block_sparse_moe.experts.w2",
     ),
 }
+# llama.cpp applies ffn_down_exps.scale (router.per_expert_scale) to the base experts only, so the down pair absorbs it.
+_GGUF_LORA_FUSED_EXPERT_STACKS = {
+    "gemma4": "router.per_expert_scale",
+    "gemma4_text": "router.per_expert_scale",
+}
 _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
 
 def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
+    import contextlib
     import json
     from safetensors.torch import save_file
     from peft.utils import load_peft_weights
@@ -6935,18 +6954,25 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         return None
     config = getattr(model, "config", None)
     text_config = getattr(config, "text_config", None) or config
-    leaves = stacked = None
+    leaves = stacked = fused_scale = None
     for candidate in (config, text_config):
         model_type = getattr(candidate, "model_type", None)
         leaves = leaves or _GGUF_LORA_PER_EXPERT_LEAVES.get(model_type)
         stacked = stacked or _GGUF_LORA_STACKED_EXPERT_NAMES.get(model_type)
-    if stacked is not None:
+        fused_scale = fused_scale or _GGUF_LORA_FUSED_EXPERT_STACKS.get(model_type)
+    if fused_scale is not None:
+        leaves = ("gate_proj", "up_proj", "down_proj")
+    elif stacked is not None:
         leaves = stacked
     elif leaves is None:
         return None
     hidden = int(text_config.hidden_size)
     # gpt-oss has no moe_intermediate_size: intermediate_size is its expert width.
-    ffn = int(text_config.intermediate_size if stacked else text_config.moe_intermediate_size)
+    ffn = text_config.intermediate_size if stacked else text_config.moe_intermediate_size
+    if ffn is None:
+        # Dense Gemma 4 has no experts: leave its adapter to the converter.
+        return None
+    ffn = int(ffn)
     stacks = {
         "gate_up_proj": ((2 * ffn, hidden), leaves[:2]),
         "down_proj": ((hidden, ffn), leaves[2:]),
@@ -7022,12 +7048,63 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         owner = prefix
         while owner.endswith(".base_layer"):
             owner = owner[: -len(".base_layer")]
+        if fused_scale is not None:
+            owners.setdefault(owner, {})[parameter] = (A, B)
+            continue
         rows = B.shape[1] // len(targets)
         for i, leaf in enumerate(targets):
             # gpt-oss interleaves gate / up (even / odd rows), the others concatenate them gate first.
             part = B[:, i :: len(targets)] if stacked else B[:, i * rows : (i + 1) * rows]
             owners.setdefault(owner, {})[leaf] = (A, part)
     for owner, adapted in owners.items():
+        if fused_scale is not None:
+            if not owner.endswith(".experts"):
+                raise NotImplementedError(
+                    f"Unsloth: LoRA GGUF export: unexpected Gemma 4 expert module {owner}. "
+                    "Export the merged model as GGUF instead."
+                )
+            for parameter, (A, B) in adapted.items():
+                if parameter == "down_proj":
+                    scale_name = owner[: -len("experts")] + fused_scale
+                    holder, _, attribute = scale_name.rpartition(".")
+                    try:
+                        holder_module = model.get_submodule(holder)
+                    except AttributeError:
+                        holder_module = None
+                    scale = None
+                    if holder_module is not None:
+                        # Offloaded layers hold an empty placeholder scale until fetched back.
+                        resident = contextlib.nullcontext()
+                        try:
+                            from unsloth_zoo.block_swap import (
+                                offload_active,
+                                swapped_weights_resident,
+                            )
+                            if offload_active():
+                                resident = swapped_weights_resident(holder_module)
+                        except Exception:
+                            pass
+                        with resident:
+                            scale = getattr(holder_module, attribute, None)
+                            if isinstance(scale, torch.Tensor):
+                                scale = scale.detach().to(
+                                    device = "cpu", dtype = torch.float32, copy = True
+                                )
+                    if not isinstance(scale, torch.Tensor) or scale.numel() != A.shape[0]:
+                        raise NotImplementedError(
+                            f"Unsloth: LoRA GGUF export: no {A.shape[0]}-expert {scale_name} for the expert LoRA "
+                            f"of {owner}. Export the merged model as GGUF instead."
+                        )
+                    scale = scale.reshape(-1, 1, 1)
+                    B = (B.float() * scale).to(B.dtype)
+                # (E, r, in) / (E, out, r): the converter yields ggml (in, r, E) / (r, out, E), what mul_mat_id reads.
+                out[f"{owner}.{parameter}.lora_A.weight"] = A.clone(
+                    memory_format = torch.contiguous_format
+                )
+                out[f"{owner}.{parameter}.lora_B.weight"] = B.clone(
+                    memory_format = torch.contiguous_format
+                )
+            continue
         if stacked:
             if not owner.endswith(".mlp.experts"):
                 raise NotImplementedError(
@@ -9490,6 +9567,11 @@ def _snapshot_dispatch_state(root):
         root.named_buffers(remove_duplicate = False)
     )
     places = {name: tensor.device for name, tensor in named}
+    # Packed GGUF blocks held in host RAM next to their int8 codes belong on their GPU.
+    for name, mod in root.named_modules():
+        home = mod.__dict__.get("_unsloth_gguf_packed_home")
+        if home is not None:
+            places[f"{name}.weight_packed" if name else "weight_packed"] = home
     # Tied weights share one storage, but the CPU round trip repoints every tensor while tied_params_map is keyed on the old pointer, so replaying hooks alone yields independent copies: double VRAM and divergent updates. Skip meta tensors, since offloaded parameters all have pointer 0 and would collapse into one fake tied group.
     groups = {}
     for name, tensor in named:
@@ -9617,6 +9699,18 @@ def _restore_dispatch_state(root, snapshot) -> None:
         _drop_accelerator_tied_param_cache(snapshot)
 
 
+def _parameter_homes(model):
+    """Devices of the model's parameters; packed GGUF blocks in host RAM next to their int8 codes count as on their
+    GPU."""
+    modules = getattr(model, "modules", None)
+    homes = {
+        id(mod._parameters.get("weight_packed")): mod.__dict__["_unsloth_gguf_packed_home"]
+        for mod in (modules() if callable(modules) else ())
+        if "_unsloth_gguf_packed_home" in getattr(mod, "__dict__", {})
+    }
+    return [homes.get(id(p), p.device) for p in model.parameters()]
+
+
 def _offload_model_for_quantize_subprocess(model):
     """Best-effort: move the model's weights off the GPU before the quantized export loads its own copy from disk, so the GPUs need not hold both. Returns an opaque token for ``_restore_model_after_quantize_subprocess`` (None if nothing moved). A single-device CUDA/XPU model goes ``.to("cpu")`` and is restored with ``.to(device)``. An accelerate-dispatched model (a multi-GPU ``device_map`` shard) has its hooks removed and is moved to CPU, restored by replaying the dispatch: a plain ``.to("cpu")`` is invalid there, which is why the old single-device-only move left every GPU holding a full copy. A map spilling to CPU is still released, but disk/meta targets are left alone, since accelerate keeps those parameters off the model and moving would materialize the whole checkpoint. Quantized (bnb) models are attempted too rather than skipped, because Unsloth exports load 4-bit by DEFAULT and skipping them left a shard on every GPU. transformers refuses ``.to()`` for some bitsandbytes builds and that refusal raises before anything moves, so the failure path restores the model and returns None, the old behaviour."""
     try:
@@ -9654,9 +9748,10 @@ def _offload_model_for_quantize_subprocess(model):
             if snapshot is not None:
                 _drop_accelerator_tied_param_cache(snapshot)
             return ("dispatch", dict(device_map))
-        devices = {str(p.device) for p in model.parameters()}
+        homes = _parameter_homes(model)
+        devices = {str(d) for d in homes}
         if len(devices) == 1 and next(iter(devices)).startswith(("cuda", "xpu")):
-            device = next(model.parameters()).device
+            device = homes[0]
             try:
                 model.to("cpu")
             except Exception:
@@ -10138,6 +10233,8 @@ def _unsloth_save_torchao(
                 trust_remote_code = model_trust,
                 **dtype_kw,
             )
+        # fp8 weights: an all-zero row would be written as NaN codes (scale amax / 448 = 0).
+        _finite_float8_zero_scales(quantized_model)
         staged_tokenizer = auto_processor.from_pretrained(staging, trust_remote_code = tok_trust)
 
         quantized_model.save_pretrained(out_dir, safe_serialization = safe_serialization)

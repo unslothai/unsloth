@@ -434,6 +434,9 @@ def _doc_column(key: str) -> str:
 
 def _gold_options(value, top = True):
     # None alternates drop, an option-less list matches its literal text; rstrip: responses are stripped
+    if value is None:
+        # an absent answer, not the word "None"
+        return []
     if isinstance(value, list):
         options = [o for item in value if item is not None for o in _gold_options(item, False)]
         return options or ([str(value)] if top else [])
@@ -451,7 +454,7 @@ def doc_to_target(row):
 
 def process_results(doc, results):
     # few-shot examples still show gold as written
-    golds = _gold_options(doc_to_target(doc))
+    golds = _gold_options(doc[TARGET_KEY])
     response = results[0]
     # a single-line option ends at the first newline, where a single-line dataset's stop ends it
     first_line = response.split("\\n")[0]
@@ -546,7 +549,8 @@ def _completion_budget(
     sizes = [
         (
             prompt_size("" if row.get(input_key) is None else str(row.get(input_key))),
-            sorted(count(o) + 16 for o in _gold_options(row.get(target_key))),
+            # a row with no answer reserves nothing
+            sorted(count(o) + 16 for o in _gold_options(row.get(target_key))) or [0],
         )
         for row in rows
     ]

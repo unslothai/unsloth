@@ -8,6 +8,20 @@ export function isBackendDownForDesktopUpdate(): boolean {
   return backendDownForUpdate;
 }
 
+// Hooks that are installing an engine (llama.cpp, whisper.cpp, audio.cpp) right now, by owner.
+const enginesUpdating = new Set<string>();
+
+/** Marks `owner` as installing (or no longer installing) an engine update. */
+export function trackEngineUpdate(owner: string, active: boolean): void {
+  if (active) enginesUpdating.add(owner);
+  else enginesUpdating.delete(owner);
+}
+
+/** Whether an engine update the user started is still installing, read when the app update starts. */
+export function engineUpdateInFlight(): boolean {
+  return enginesUpdating.size > 0;
+}
+
 /** Holds the flag until `resync` settles, since recovery spawns a backend without waiting. */
 export function followDesktopUpdateScreen(
   isUpdating: boolean,

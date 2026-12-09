@@ -263,4 +263,49 @@ def test_torchao_export_estimate_counts_baked_expert_copies_in_full(monkeypatch,
         offload_4bit = True,
         converts_in_place = True,
     )
-    assert seen == [2 * expert_bytes + linear_bytes + linear_bytes // 2]
+    # Plus the bake's workspace for the largest stack (fsdp2_save._QAT_BAKE_WORKSPACE).
+    workspace = fsdp2_save._QAT_BAKE_WORKSPACE * expert_bytes
+    assert seen == [2 * expert_bytes + linear_bytes + linear_bytes // 2 + workspace]
+
+
+def test_torchao_convert_device_is_per_thread():
+    import threading
+
+    from unsloth.models import _utils, fsdp2_save
+
+    seen = []
+    with fsdp2_save._torchao_convert_device(torch.device("meta")):
+        worker = threading.Thread(target = lambda: seen.append(bool(_utils._TORCHAO_CONVERT_DEVICE)))
+        worker.start()
+        worker.join()
+        assert _utils._TORCHAO_CONVERT_DEVICE[-1] == torch.device("meta")
+    assert seen == [False] and not _utils._TORCHAO_CONVERT_DEVICE
+
+
+def test_writer_estimate_counts_replicated_stacks_and_bake_workspace():
+    from unsloth.models import fsdp2_save
+    from unsloth.models.qat_expert_stacks import _HOOKS
+
+    model = torch.nn.Module()
+    model.experts = torch.nn.Module()
+    model.experts.w = torch.nn.Parameter(torch.zeros(4, 16, 32, dtype = torch.bfloat16))
+    model.experts.__dict__[_HOOKS] = {"w": (None, False)}
+    stack = 4 * 16 * 32 * 2
+    # A plain (replicated, e.g. FSDP2 ignored_params) stack is not gathered, yet the bake copies it in full.
+    assert fsdp2_save._qat_bake_extra_bytes(model) == stack + fsdp2_save._QAT_BAKE_WORKSPACE * stack
+    NVFP4FakeQuantizeConfig = type("NVFP4FakeQuantizeConfig", (), {})
+    model.experts.__dict__[_HOOKS] = {"w": (NVFP4FakeQuantizeConfig(), False)}
+    assert (
+        fsdp2_save._qat_bake_extra_bytes(model)
+        == stack + fsdp2_save._QAT_BAKE_WORKSPACE_FP4 * stack
+    )
+    # Host RAM check: a CPU-resident replicated stack bakes on the host; nothing does without CPU offload.
+    assert (
+        fsdp2_save._qat_bake_extra_bytes(model, host_offload = True)
+        == stack + fsdp2_save._QAT_BAKE_WORKSPACE_FP4 * stack
+    )
+    model.experts.w = torch.nn.Parameter(
+        torch.zeros(4, 16, 32, dtype = torch.bfloat16, device = "meta")
+    )
+    assert fsdp2_save._qat_bake_extra_bytes(model, host_offload = True) == 0
+    assert fsdp2_save._qat_bake_extra_bytes(model, host_offload = False) == 0

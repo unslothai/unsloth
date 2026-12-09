@@ -164,9 +164,10 @@ class TestEmbeddedDraftKv:
         assert unified == 5120 * bytes_per_cell
         assert separate == 5376 * bytes_per_cell
 
-    def test_embedded_draft_kv_floored_at_f16(self):
+    def test_embedded_draft_kv_floored_at_f16_on_vulkan(self):
         # Single-layer head: quantized draft KV fits less than f16 (llama.cpp#24102), so floor at f16.
         b = _make_backend()
+        b._is_vulkan_backend = lambda _binary = None: True
         f16 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "f16", draft_cache_type_v = "f16")
         q8 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "q8_0", draft_cache_type_v = "q8_0")
         q4 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "q4_0", draft_cache_type_v = "q4_0")
@@ -174,14 +175,30 @@ class TestEmbeddedDraftKv:
         assert q8 == f16 and q4 == f16
         assert f32 == pytest.approx(f16 * 2.0)
 
-    def test_draft_kv_split_axes_no_under_reserve(self):
+    def test_quantized_embedded_draft_kv_adds_dequant_off_vulkan(self):
+        # CUDA / HIP: a quantized head cache grows draft compute by about an f16 KV (A100 q4_0: +896 MiB).
         b = _make_backend()
+        b._is_vulkan_backend = lambda _binary = None: False
+        f16 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "f16", draft_cache_type_v = "f16")
+        q4 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "q4_0", draft_cache_type_v = "q4_0")
+        f32 = b._mtp_draft_kv_bytes(65536, draft_cache_type_k = "f32", draft_cache_type_v = "f32")
+        q4_only = b._nextn_kv_bytes(65536, _kv_bytes_per_elem("q4_0"), _kv_bytes_per_elem("q4_0"))
+        assert q4 == f16 + q4_only and f16 < q4 < 2 * f16
+        assert f32 == pytest.approx(f16 * 2.0)
+
+    @pytest.mark.parametrize("vulkan", [True, False])
+    def test_draft_kv_split_axes_no_under_reserve(self, vulkan):
+        b = _make_backend()
+        b._is_vulkan_backend = lambda _binary = None: vulkan
         both_q4 = b._mtp_draft_kv_bytes(
             131072, draft_cache_type_k = "q4_0", draft_cache_type_v = "q4_0"
         )
         k_only = b._mtp_draft_kv_bytes(131072, draft_cache_type_k = "q4_0")
         both_f16 = b._mtp_draft_kv_bytes(131072, draft_cache_type_k = "f16", draft_cache_type_v = "f16")
-        assert both_q4 == k_only == both_f16
+        if vulkan:
+            assert both_q4 == k_only == both_f16
+        else:
+            assert both_f16 < both_q4 < k_only < 2 * both_f16
 
     def test_flash_attn_off_uses_model_wide_v_width(self):
         b = _make_backend(n_layers = 2)

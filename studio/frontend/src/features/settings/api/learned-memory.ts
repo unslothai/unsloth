@@ -2,7 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import { formatApiErrorBody } from "@/lib/format-fastapi-error";
+import {
+  formatApiErrorBody,
+  readFastApiError,
+} from "@/lib/format-fastapi-error";
 
 export type LearnedMemory = {
   enabled: boolean;
@@ -57,6 +60,7 @@ function parseMemory(body: unknown): LearnedMemory {
 export async function requestLearnedMemory(
   query: string,
   patch?: object,
+  fallback = patch ? "Could not save memory." : "Could not load memory.",
 ): Promise<LearnedMemory> {
   const response = await authFetch(
     `/api/settings/learned-memory?${query}`,
@@ -70,7 +74,113 @@ export async function requestLearnedMemory(
   );
   if (!response.ok) {
     const body: unknown = await response.json().catch(() => null);
-    throw new Error(formatApiErrorBody(body) ?? "Could not save memory.");
+    throw new Error(formatApiErrorBody(body) ?? fallback);
   }
   return parseMemory(await response.json());
+}
+
+type MemoryFact = {
+  scope: "personal" | "project";
+  key: string;
+  value: string;
+};
+
+export type ContextMemorySnapshot = {
+  status:
+    | "enabled"
+    | "settings_disabled"
+    | "thread_disabled"
+    | "missing_thread";
+  facts: readonly MemoryFact[];
+  saved_here: readonly MemoryFact[];
+  omitted: number;
+};
+
+function hasOmittedCount(body: unknown): body is { omitted: number } {
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "omitted" in body &&
+    typeof body.omitted === "number" &&
+    Number.isSafeInteger(body.omitted) &&
+    body.omitted >= 0
+  );
+}
+
+function isMemoryFact(fact: unknown): fact is MemoryFact {
+  return (
+    typeof fact === "object" &&
+    fact !== null &&
+    "scope" in fact &&
+    (fact.scope === "personal" || fact.scope === "project") &&
+    "key" in fact &&
+    typeof fact.key === "string" &&
+    "value" in fact &&
+    typeof fact.value === "string"
+  );
+}
+
+async function fetchMemoryContext(
+  threadId: string,
+  contextLength: number,
+  fallback: string,
+): Promise<unknown> {
+  const query = new URLSearchParams({
+    thread_id: threadId,
+    context_length: String(contextLength),
+  });
+  const response = await authFetch(`/api/chat/memory-context?${query}`);
+  if (!response.ok) {
+    throw new Error(await readFastApiError(response, fallback));
+  }
+  return response.json();
+}
+
+export async function getMemoryContext(
+  threadId: string,
+  contextLength: number,
+) {
+  const body = await fetchMemoryContext(
+    threadId,
+    contextLength,
+    "Could not load chat memory.",
+  );
+  if (
+    !hasOmittedCount(body) ||
+    !("text" in body) ||
+    typeof body.text !== "string"
+  ) {
+    throw new Error("Invalid chat memory response.");
+  }
+  return { text: body.text, omitted: body.omitted };
+}
+
+export async function loadChatContextMemory(
+  threadId: string,
+  contextLength: number,
+  fallback: string,
+): Promise<ContextMemorySnapshot> {
+  const body = await fetchMemoryContext(threadId, contextLength, fallback);
+  if (
+    !hasOmittedCount(body) ||
+    !("status" in body) ||
+    (body.status !== "enabled" &&
+      body.status !== "settings_disabled" &&
+      body.status !== "thread_disabled" &&
+      body.status !== "missing_thread") ||
+    !("facts" in body) ||
+    !Array.isArray(body.facts) ||
+    !body.facts.every(isMemoryFact) ||
+    !("saved_here" in body) ||
+    !Array.isArray(body.saved_here) ||
+    !body.saved_here.every(isMemoryFact)
+  ) {
+    throw new Error(fallback);
+  }
+  return {
+    status: body.status,
+    facts: body.facts,
+    saved_here: body.saved_here,
+    omitted: body.omitted,
+  };
 }

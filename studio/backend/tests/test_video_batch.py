@@ -1036,6 +1036,7 @@ def _entry(
         clip_key = ("wan2.2-ti2v-5b", 1280, 704, frames),
         steps = steps,
         pinned_model = ("wan",),
+        batch_target = ("wan",),
         starting = False,
         arrival = 0,
     ), video_routes
@@ -1101,6 +1102,129 @@ def test_batch_mates_key_on_the_guidance_the_clip_runs(
 @pytest.fixture(params = ["page", "api"])
 def kind(request):
     return request.param
+
+
+_RESIDENT = ("Lightricks/LTX-2.5", "pipeline", None, None, "ltx-2.5", ())
+_LTX25 = detect_video_family("Lightricks/LTX-2.5-Diffusers")
+_A14B = detect_video_family("Wan-AI/Wan2.2-T2V-A14B-Diffusers")
+# A stand-in: no batch family ships a flow-shift control yet (the request validator refuses one).
+_SHIFTED = dataclasses.replace(_LTX25, default_flow_shift = 12.0, default_audio_flow_shift = 3.0)
+
+
+def _admitted(
+    name,
+    kind,
+    fam = _LTX25,
+    target = _RESIDENT,
+    **fields,
+):
+    entry, routes = _entry(name, name, kind = kind)
+    entry.clip_key = (fam.name, 768, 512, 121)
+    page = entry.page
+    for key, value in fields.items():
+        setattr(page, key, value)
+    if kind == "page":
+        page.model = fields.get("model")
+        entry.pinned_model = target
+        shifts = (page.guidance_2, page.flow_shift, getattr(page, "audio_flow_shift", None))
+    else:
+        entry.page = None
+        entry.pinned_model = None
+        entry.batch_target = target
+        entry.body = types.SimpleNamespace(
+            last_frame = None,
+            reference_images = None,
+            guidance = None,
+            fps = None,
+            model = fields.get("model"),
+        )
+        entry.inputs = types.SimpleNamespace(reference_audios = None, decoded_images = None)
+        shifts = (None, None, None)
+    entry.batch_guidance = routes._queued_guidance(fam, {"guidance": fam.default_guidance}, None)
+    entry.batch_fps = 24
+    entry.batch_shifts = routes._queued_batch_shifts(fam, *shifts)
+    return entry, routes
+
+
+@pytest.mark.parametrize("other", ["api", "chat"])
+@pytest.mark.parametrize("page_first", [True, False])
+def test_a_page_clip_and_an_api_clip_on_one_resident_share_a_denoise(
+    monkeypatch, other, page_first
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    page, routes = _admitted("p", "page")
+    api, _ = _admitted("a", other, model = "ltx-2.5")
+    head, mate = (page, api) if page_first else (api, page)
+    assert routes._batch_shape(head) == routes._batch_shape(mate)
+    assert routes._batch_mates(head, [head, mate]) == [mate]
+
+
+@pytest.mark.parametrize(
+    "fam, page_fields, api_target, together",
+    [
+        (_LTX25, {}, _RESIDENT, True),
+        (_LTX25, {"model": "Lightricks/LTX-2.5"}, _RESIDENT, True),
+        (_LTX25, {"guidance_2": 2.0}, _RESIDENT, True),
+        (_LTX25, {}, ("Lightricks/LTX-2.5", "gguf", "Q4_K_M", None, "ltx-2.5", ()), False),
+        (_LTX25, {}, ("switch", "Lightricks/LTX-2.5", None, "pipeline", None), False),
+        (_LTX25, {}, None, False),
+        (_SHIFTED, {"flow_shift": 12.0, "audio_flow_shift": 3.0}, _RESIDENT, True),
+        (_SHIFTED, {"flow_shift": 9.0}, _RESIDENT, False),
+        (_SHIFTED, {"audio_flow_shift": 2.0}, _RESIDENT, False),
+        (_A14B, {"guidance_2": 2.0}, _RESIDENT, False),
+        (_A14B, {}, _RESIDENT, True),
+    ],
+    ids = [
+        "same_resident",
+        "page_names_the_resident",
+        "guidance_2_unread",
+        "another_build",
+        "a_switch",
+        "no_known_build",
+        "released_shifts_spelled_out",
+        "flow_shift",
+        "audio_flow_shift",
+        "guidance_2_second_expert",
+        "wan_same_resident",
+    ],
+)
+def test_page_and_api_clips_split_on_the_build_and_shifts_they_run(
+    monkeypatch, fam, page_fields, api_target, together
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    page, routes = _admitted("p", "page", fam, **page_fields)
+    api, _ = _admitted("a", "api", fam, target = api_target)
+    assert routes._batch_mates(page, [page, api]) == ([api] if together else [])
+    assert routes._batch_mates(api, [api, page]) == ([page] if together else [])
+
+
+def test_a_page_clip_pinned_to_another_resident_never_rides_with_an_api_clip(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    page, routes = _admitted(
+        "p", "page", target = ("Lightricks/LTX-2.5", "gguf", "Q8_0", None, "ltx-2.5", ())
+    )
+    api, _ = _admitted("a", "api")
+    chat, _ = _admitted("c", "chat")
+    assert routes._batch_mates(api, [api, chat, page]) == [chat]
+    assert routes._batch_mates(page, [page, api, chat]) == []
+
+
+def test_a_lone_clip_has_no_mates_from_any_entry_point(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    for kind in ("page", "api", "chat"):
+        entry, routes = _admitted("x", kind)
+        assert routes._batch_shape(entry) is not None
+        assert routes._batch_mates(entry, [entry]) == []
+    page, _ = _admitted("p", "page")
+    api, _ = _admitted("a", "api")
+    monkeypatch.setenv(video_batch.ENV, "off")
+    assert routes._batch_mates(page, [page, api]) == []
+
+
+def test_the_engine_key_ignores_guidance_2_a_family_never_reads():
+    assert video_batch.batch_guidance_2(_LTX25, 2.0) is None
+    assert video_batch.batch_guidance_2(_A14B, 2.0) == 2.0
+    assert video_batch.batch_guidance_2(_A14B, None) is None
 
 
 def test_the_drainer_opens_a_batch_hands_over_its_mates_and_seals(monkeypatch):
@@ -1352,3 +1476,121 @@ def test_ltx25_clip_left_over_pairs_with_a_late_arrival_and_the_kill_switch_keep
     monkeypatch.delenv(video_batch.SPLIT_ENV)
     monkeypatch.setenv(video_batch.ENV, "force")
     assert video_batch.admitted_rows("ltx-2.5", 3) == 3
+
+
+def _small_defaults(backend):
+    """The tiny load's family with the test canvas's frame count and fps as its defaults."""
+    object.__setattr__(
+        backend._state,
+        "family",
+        dataclasses.replace(backend._state.family, default_num_frames = 5, default_fps = 16),
+    )
+
+
+@pytest.mark.parametrize("lead_first", [False, True])
+@pytest.mark.parametrize(
+    "lead, ride",
+    [
+        ({"num_frames": None}, {"num_frames": 5}),
+        ({"fps": None}, {"fps": 16}),
+        ({"num_frames": 6}, {"num_frames": 5}),
+    ],
+    ids = ["blank_vs_default_frames", "blank_vs_default_fps", "unsnapped_vs_snapped"],
+)
+def test_a_clip_joins_a_batch_on_the_frames_and_fps_it_renders(
+    monkeypatch, saved, lead, ride, lead_first
+):
+    backend = _backend(monkeypatch)
+    _small_defaults(backend)
+    a, b = ({**_SHAPE, **lead}, {**_SHAPE, **ride})
+    if not lead_first:
+        a, b = b, a
+    a = {k: v for k, v in a.items() if v is not None}
+    b = {k: v for k, v in b.items() if v is not None}
+    reached, release = _hold_steps(monkeypatch, backend)
+    backend.begin_generate(prompt = "a", seed = 1, video_id = "lead", batch_open = True, **a)
+    backend.begin_generate(prompt = "b", seed = 2, video_id = "ride", join = True, **b)
+    assert backend.seal_batch() == 2
+    release.set()
+    _wait_idle(backend)
+    assert set(saved) == {"lead", "ride"}
+    assert len(saved["lead"][0]) == len(saved["ride"][0]) == 5
+
+
+@pytest.mark.parametrize(
+    "other",
+    [{"num_frames": 9}, {"fps": 24}, {"num_frames": None, "fps": None, "steps": 2}],
+    ids = ["more_frames", "other_fps", "other_steps"],
+)
+def test_clips_that_render_differently_still_never_share_a_batch(monkeypatch, saved, other):
+    backend = _backend(monkeypatch)
+    _small_defaults(backend)
+    reached, release = _hold_steps(monkeypatch, backend)
+    backend.begin_generate(prompt = "a", seed = 1, video_id = "lead", batch_open = True, **_SHAPE)
+    ride = {k: v for k, v in {**_SHAPE, **other}.items() if v is not None}
+    with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
+        backend.begin_generate(prompt = "b", video_id = "ride", join = True, **ride)
+    release.set()
+    _wait_idle(backend)
+    assert set(saved) == {"lead"}
+
+
+def test_resolved_frames_fps_matches_the_render():
+    wan = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    h3 = detect_video_family("MiniMaxAI/MiniMax-H3")
+    resolve = video_batch.resolved_frames_fps
+    assert resolve(wan, None, None) == resolve(wan, 121, 24) == (121, 24)
+    assert resolve(wan, 34, 16) == resolve(wan, 33, 16) == (33, 16)
+    assert resolve(wan, 37, None) != resolve(wan, 33, None)
+    # H3 renders its own fps whatever the request sends.
+    assert resolve(h3, None, 30) == resolve(h3, None, None) == (124, h3.default_fps)
+    assert resolve(None, 7, None) == (7, None)
+
+
+def test_auto_shape_judges_a_blank_or_unsnapped_count_on_the_frames_it_renders(monkeypatch):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    wan = dataclasses.replace(
+        detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers"), default_num_frames = 33
+    )
+    for frames in (None, 33, 34):
+        assert (
+            video_batch.auto_shape_decline(wan, width = 960, height = 544, num_frames = frames, steps = 12)
+            is None
+        ), frames
+    assert video_batch.auto_shape_decline(wan, width = 960, height = 544, num_frames = 37, steps = 12)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "a, b, together",
+    [
+        ((None, None), (121, 24), True),
+        ((122, 24), (121, 24), True),
+        ((None, 24), (None, None), True),
+        ((None, None), (81, 24), False),
+        ((None, None), (121, 16), False),
+    ],
+    ids = ["blank_vs_default", "unsnapped_vs_snapped", "blank_fps", "other_frames", "other_fps"],
+)
+def test_batch_mates_key_on_the_frames_and_fps_the_clip_renders(
+    monkeypatch, a, b, together, reverse, kind
+):
+    monkeypatch.delenv(video_batch.ENV, raising = False)
+    fam = detect_video_family("Wan-AI/Wan2.2-TI2V-5B-Diffusers")
+    entries = []
+    for name, (frames, fps) in (("h", a), ("m", b)):
+        entry, routes = _entry(name, name, kind = kind, fps = fps)
+        if kind == "api":
+            entry.body = types.SimpleNamespace(
+                last_frame = None, reference_images = None, guidance = 5.0, fps = fps, model = None
+            )
+            entry.inputs = types.SimpleNamespace(reference_audios = None, decoded_images = None)
+        resolve = getattr(routes, "_queued_frames_fps", None)
+        key_frames, key_fps = (
+            resolve(fam, frames or fam.default_num_frames, fps) if resolve else (frames, None)
+        )
+        entry.clip_key = (fam.name, 1280, 704, key_frames)
+        entry.batch_fps = key_fps
+        entries.append(entry)
+    head, mate = entries[::-1] if reverse else entries
+    assert routes._batch_mates(head, [head, mate]) == ([mate] if together else [])

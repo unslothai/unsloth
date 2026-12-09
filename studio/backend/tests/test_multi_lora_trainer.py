@@ -1162,6 +1162,43 @@ def test_routing_check_runs_on_a_kernel_without_expert_support(monkeypatch):
     assert [name for name, _ in multi_lora_trainer._routed_modules(model)] == ["0"]
 
 
+@pytest.mark.parametrize(
+    "optim, cls",
+    [
+        ("adamw_torch_fused", "torch.optim.AdamW"),
+        ("adamw_4bit_unsloth", "unsloth.optimizers.adamw_4bit.AdamW4bit"),
+        ("adamw_bnb_8bit", "bitsandbytes.optim.AdamW8bit"),
+    ],
+)
+def test_a_batchable_optimizer_member_trains_as_it_would_alone(monkeypatch, tmp_path, optim, cls):
+    module, _, name = cls.rpartition(".")
+    klass = getattr(pytest.importorskip(module), name)
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    built = []
+    original = klass.__init__
+
+    def tracked(self, *args, **kwargs):
+        built.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(klass, "__init__", tracked)
+    batched, _, _ = _run(monkeypatch, MEMBERS[:2], optim = optim)
+    # The batched trainer built the requested optimizer with one group per member.
+    assert len(built) == 1 and len(built[0].param_groups) == 2
+    alone, _, _ = _run(monkeypatch, [MEMBERS[1]], optim = optim)
+    out = {}
+    for label, events in (("batched", batched), ("alone", alone)):
+        mine = _member_events(events, "job_b")
+        assert mine[-1]["type"] == "complete"
+        out[label] = (
+            [e["loss"] for e in mine if e["type"] == "progress"],
+            load_file(os.path.join(mine[0]["output_dir"], "adapter_model.safetensors")),
+        )
+    assert out["batched"][0][1:] == pytest.approx(out["alone"][0][1:], rel = 1e-4)
+    for key, value in out["alone"][1].items():
+        torch.testing.assert_close(out["batched"][1][key], value, atol = 1e-5, rtol = 1e-4)
+
+
 @pytest.mark.parametrize("kind", ["dense", "moe"])
 def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     from unsloth.optimizers import muon

@@ -31,6 +31,7 @@ def cuda_cap(monkeypatch):
     monkeypatch.setattr(torch.Tensor, "is_cuda", property(lambda self: True))
     monkeypatch.setattr(G, "_triton_fma_below_sm80", lambda: True, raising = False)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.delenv("UNSLOTH_GGUF_PRE_SM80_FUSED", raising = False)
 
     def set_cap(cap):
         monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: cap)
@@ -92,7 +93,10 @@ def test_generic_path_honours_forced_graphs(cuda_cap, monkeypatch):
 def test_every_expert_device_counts_and_placement_is_reread(cuda_cap, monkeypatch):
     caps = {0: (8, 9), 1: (7, 5)}
     monkeypatch.setattr(
-        torch.cuda, "get_device_capability", lambda device = None: caps[torch.device(device).index]
+        torch.cuda,
+        "get_device_capability",
+        # Plain ints too: torch.device(0) raises on CPU-only wheels (no accelerator).
+        lambda device = None: caps[device if isinstance(device, int) else torch.device(device).index],
     )
     model = torch.nn.Module()
     for i, idx in enumerate((0, 1)):
@@ -127,3 +131,13 @@ def test_triton_version_parse(monkeypatch):
     for version, fma in (("3.2.0", False), ("3.3.0", True), ("3.8.0", True), ("4.0.0", True)):
         monkeypatch.setitem(sys.modules, "triton", types.SimpleNamespace(__version__ = version))
         assert G._triton_fma_below_sm80() is fma
+
+
+@pytest.mark.parametrize(
+    "value, covered", [("1", True), ("on", True), ("0", False), ("off", False)]
+)
+def test_forced_fused_grouped_kernel_keeps_graphs(cuda_cap, monkeypatch, value, covered):
+    # Eager decode takes the same fused grouped kernel then: nothing to gain from declining graphs.
+    cuda_cap((7, 5))
+    monkeypatch.setenv("UNSLOTH_GGUF_PRE_SM80_FUSED", value)
+    assert G.default_covers(_model()) is covered

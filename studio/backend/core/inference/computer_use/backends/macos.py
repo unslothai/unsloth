@@ -90,6 +90,18 @@ def _load() -> tuple[Any, Any]:
     sig(lib, "CGWindowListCopyWindowInfo", ref, u32, u32)
     sig(lib, "CGRectMakeWithDictionaryRepresentation", ctypes.c_bool, ref, ctypes.POINTER(_Rect))
     sig(lib, "AXIsProcessTrusted", ctypes.c_bool)
+    sig(lib, "AXUIElementCreateSystemWide", ref)
+    sig(lib, "AXUIElementSetMessagingTimeout", i32, ref, ctypes.c_float)
+    sig(
+        lib,
+        "AXUIElementCopyElementAtPosition",
+        i32,
+        ref,
+        ctypes.c_float,
+        ctypes.c_float,
+        ctypes.POINTER(ref),
+    )
+    sig(lib, "AXUIElementGetPid", i32, ref, ctypes.POINTER(i32))
     for name in (
         "CGPreflightScreenCaptureAccess",
         "CGRequestScreenCaptureAccess",
@@ -435,18 +447,43 @@ class MacBackend(Backend):
             if 0 <= layer < _DOCK_LEVEL and window.bounds is not None
         ]
 
+    def _pid_at(self, x: float, y: float) -> int:
+        system = self._lib.AXUIElementCreateSystemWide()
+        if not system:
+            return 0
+        element = ctypes.c_void_p()
+        pid = ctypes.c_int32(0)
+        try:
+            self._lib.AXUIElementSetMessagingTimeout(system, 1.0)
+            if not self._lib.AXUIElementCopyElementAtPosition(system, x, y, ctypes.byref(element)):
+                self._lib.AXUIElementGetPid(element, ctypes.byref(pid))
+        finally:
+            if element:
+                self._cf.CFRelease(element)
+            self._cf.CFRelease(system)
+        return pid.value
+
     def window_at(self, x: float, y: float) -> Optional[FrontWindow]:
-        from ..policy import is_security_prompt
+        from ..policy import is_own_window, is_security_prompt
+
+        dock = 0
         for layer, _number, window in self._windows():
             if window.bounds is None or not window.contains(x, y):
                 continue
             # A password prompt floats above normal windows, so it is found at any level.
             if layer != 0 and is_security_prompt(window):
                 return window
+            if layer == _DOCK_LEVEL and window.app == "Dock":
+                dock = window.pid
             if layer == 0:
                 app, bundle, pid = self._front_app()
                 if pid and window.pid == pid:
-                    return FrontWindow(app or window.app, bundle, window.title, pid, window.bounds)
+                    window = FrontWindow(
+                        app or window.app, bundle, window.title, pid, window.bounds
+                    )
+                # The Dock's window spans the screen; only a hit test tells its icons from Unsloth.
+                if dock and is_own_window(window) and self._pid_at(x, y) == dock:
+                    return FrontWindow()
                 return window
         return None
 

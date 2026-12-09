@@ -55,7 +55,7 @@ export function convertedImageType(file: {
   return kind === null ? null : (CONVERTED_IMAGE_TYPES[kind] ?? null);
 }
 
-const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024;
+export const MAX_CHAT_IMAGE_BYTES = 20 * 1024 * 1024;
 
 export function getChatImageSizeError(file: {
   name: string;

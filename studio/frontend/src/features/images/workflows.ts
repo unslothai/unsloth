@@ -38,7 +38,7 @@ export const WORKFLOW_TABS: Array<{
     requires: null,
     // Not the pencil: that is the sidebar's New chat icon.
     icon: AiImageIcon,
-    hint: "Generate a new image from a prompt",
+    hint: "Generate images from prompts",
   },
   {
     id: "edit",

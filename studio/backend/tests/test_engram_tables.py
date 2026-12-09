@@ -157,6 +157,16 @@ class TestDiscovery:
         )
         assert [(t.precision, t.size_bytes) for t in tables] == [("Q8_0", 3)]
 
+    def test_estimate_table_bytes_prefers_the_listing_then_checks_cached_tables(self, monkeypatch):
+        from core.inference import engram_tables as et
+
+        listing = engram_tables([(_table_name("BF16"), 100)])
+        cached = {_table_name("BF16"): 90, _table_name("IQ4_NL"): 20}
+        monkeypatch.setattr(et, "remembered_listing", lambda _: (listing, {}))
+        monkeypatch.setattr(et, "cached_sizes", lambda *_: cached)
+        for precision, size in (("bf16", 100), ("IQ4_NL", 20), ("Q8_0", None)):
+            assert et.estimate_table_bytes(REPO, precision) == size
+
     @pytest.mark.parametrize(
         "quant, shard, precision",
         [
@@ -251,7 +261,9 @@ class TestResolveSwap:
         fail = None,
     ):
         names = [n for n, _ in files if n.startswith("UD-IQ1_S/")]
-        monkeypatch.setattr(lc, "_resolve_variant_gguf_files", lambda *a: (names[0], names[1:]))
+        monkeypatch.setattr(
+            lc, "_resolve_variant_gguf_files", lambda *a, **k: (names[0], names[1:])
+        )
 
         class _Api:
             def __init__(self, token = None):
@@ -261,6 +273,7 @@ class TestResolveSwap:
                 self,
                 repo,
                 files_metadata = False,
+                timeout = None,
             ):
                 if fail is not None:
                     raise fail
@@ -834,6 +847,7 @@ class TestCachedQuantLoads:
             token,
             precision,
             load_path = None,
+            cancel_event = None,
         ):
             seen["repo"], seen["load_path"] = repo, load_path
             return lc.EngramSwap(EngramTable(precision, _table_name(precision), 1), None)
@@ -1157,7 +1171,7 @@ class TestSingleFileQuants:
 
         import hub.utils.gguf_lookup_tables as glt
 
-        monkeypatch.setattr(lc, "_resolve_variant_gguf_files", lambda *a: (SINGLE_QUANT, []))
+        monkeypatch.setattr(lc, "_resolve_variant_gguf_files", lambda *a, **k: (SINGLE_QUANT, []))
         files = [(SINGLE_QUANT, 20000000000)] + [
             (_single_table_name(p), s) for p, s in SINGLE_TABLES.items()
         ]
@@ -1170,6 +1184,7 @@ class TestSingleFileQuants:
                 self,
                 repo,
                 files_metadata = False,
+                timeout = None,
             ):
                 return SimpleNamespace(
                     siblings = [SimpleNamespace(rfilename = n, size = s) for n, s in files]
@@ -1381,3 +1396,183 @@ class TestSingleFileQuants:
         variants = self._list(monkeypatch, answer, {}).response.variants
         assert variants[0].engram_precision == "Q8_0"
         assert variants[0].engram_ready == []
+
+
+class TestSwapMetadataIsBounded:
+    """A Hub read that never answers must not hang an Engram switch: both listings are bounded."""
+
+    def _stalled_hub(self, monkeypatch, *, seen):
+        import threading
+
+        import huggingface_hub
+
+        never = threading.Event()
+
+        def list_repo_files(*a, **k):
+            seen.append("list_repo_files")
+            never.wait(5)
+            raise AssertionError("an unbounded list_repo_files read")
+
+        class _Api:
+            def __init__(self, token = None):
+                pass
+
+            def model_info(
+                self,
+                repo,
+                files_metadata = False,
+                timeout = None,
+            ):
+                seen.append(timeout)
+                if timeout is None:
+                    never.wait(5)
+                    raise AssertionError("an unbounded model_info read")
+                raise TimeoutError(f"read timed out after {timeout} s")
+
+        monkeypatch.setattr(huggingface_hub, "list_repo_files", list_repo_files)
+        monkeypatch.setattr(huggingface_hub, "HfApi", _Api)
+
+    def _resolve_in_thread(self, *args, **kwargs):
+        import threading
+
+        out = {}
+
+        def run():
+            try:
+                out["swap"] = lc._resolve_engram_swap(*args, **kwargs)
+            except BaseException as e:  # noqa: BLE001 - surfaced by the assertions
+                out["error"] = e
+
+        worker = threading.Thread(target = run, daemon = True)
+        worker.start()
+        worker.join(3)
+        assert not worker.is_alive(), "the Engram swap is still waiting on the Hub"
+        return out
+
+    def test_a_stalled_listing_times_out_and_falls_back_to_the_cache(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(lc, "_ENGRAM_METADATA_TIMEOUTS", (0.01, 0.02))
+        snap, names = _swapped_snapshot(tmp_path, absent = 3)
+        import utils.models.model_config as mc
+
+        monkeypatch.setattr(mc, "_iter_hf_cache_snapshots", lambda repo, *a, **k: [snap])
+        monkeypatch.setattr(lc, "_cached_gguf_snapshots", lambda repo: [snap])
+        _tables_in(monkeypatch, snap)
+        seen = []
+        self._stalled_hub(monkeypatch, seen = seen)
+        out = self._resolve_in_thread(REPO, "UD-IQ1_S", None, "Q5_1")
+        assert "error" not in out, out.get("error")
+        assert out["swap"].table.precision == "Q5_1"
+        assert out["swap"].bundled_shard == names[2]
+        # The worker's two bounded tries, then the cache; no unbounded read of either listing.
+        assert seen == [0.01, 0.02]
+
+    def test_the_default_bounds_match_the_download_worker(self):
+        from hub.workers import hf_download
+        assert lc._ENGRAM_METADATA_TIMEOUTS == (
+            hf_download._METADATA_REQUEST_TIMEOUT,
+            hf_download._METADATA_RETRY_TIMEOUT,
+        )
+
+    def test_a_cancelled_load_stops_before_reading_the_hub(self, monkeypatch):
+        import threading
+
+        seen = []
+        self._stalled_hub(monkeypatch, seen = seen)
+        cancel = threading.Event()
+        cancel.set()
+        out = self._resolve_in_thread(REPO, "UD-IQ1_S", None, "Q5_1", cancel_event = cancel)
+        assert isinstance(out.get("error"), lc.GgufDownloadCancelled), out
+        assert seen == []
+
+
+class _ReachedHub(BaseException):
+    """Reached the Hub listing; BaseException, so the resolver's ``except Exception`` misses it."""
+
+
+class TestUnloadLeavesNoCancelForTheNextLoad:
+    """#22178: a finished unload must not cancel the next Engram swap (409 until restart)."""
+
+    @staticmethod
+    def _backend(*, unloaded: bool):
+        import threading
+
+        backend = object.__new__(LlamaCppBackend)
+        backend._cancel_event = threading.Event()
+        backend._unload_epoch = 0
+        if unloaded:
+            backend._cancel_event.set()
+            backend._unload_epoch += 1
+        return backend
+
+    @staticmethod
+    def _intent():
+        return SimpleNamespace(
+            gguf_path = None,
+            mmproj_path = None,
+            mtp_draft_path = None,
+            dspark_draft_path = None,
+            dflash_draft_path = None,
+            hf_repo = REPO,
+            hf_variant = "UD-Q4_K_XL",
+            hf_token = None,
+            engram_precision = "Q8_0",
+        )
+
+    @staticmethod
+    def _load(backend, intent, load_cancel_event):
+        import inspect
+        return inspect.unwrap(LlamaCppBackend.load_model)(
+            backend, intent, load_cancel_event = load_cancel_event
+        )
+
+    @pytest.fixture
+    def hub(self, monkeypatch):
+        import contextlib
+
+        monkeypatch.setattr(lc, "_hf_offline_if_unreachable", contextlib.nullcontext)
+
+        def reached(*_a, **_k):
+            raise _ReachedHub()
+
+        monkeypatch.setattr(lc, "call_with_anonymous_retry", reached)
+
+    @pytest.mark.parametrize("with_request_event", [True, False])
+    def test_a_finished_unload_does_not_cancel_the_next_engram_load(self, hub, with_request_event):
+        import threading
+        backend = self._backend(unloaded = True)
+        with pytest.raises(_ReachedHub):
+            self._load(backend, self._intent(), threading.Event() if with_request_event else None)
+
+    def test_the_request_cancel_still_stops_the_swap(self, hub):
+        import threading
+
+        cancel = threading.Event()
+        cancel.set()
+        with pytest.raises(lc.GgufDownloadCancelled):
+            self._load(self._backend(unloaded = False), self._intent(), cancel)
+
+    def test_an_unload_during_the_swap_still_cancels_it(self, monkeypatch):
+        import contextlib
+        import threading
+
+        monkeypatch.setattr(lc, "_hf_offline_if_unreachable", contextlib.nullcontext)
+        backend = self._backend(unloaded = True)
+        seen = {}
+
+        def resolve(
+            *_a,
+            cancel_event = None,
+            **_k,
+        ):
+            backend._cancel_event.set()
+            backend._unload_epoch += 1
+            seen["cancelled"] = cancel_event.is_set()
+            raise _ReachedHub()
+
+        monkeypatch.setattr(lc, "_resolve_engram_swap", resolve)
+        with pytest.raises(_ReachedHub):
+            self._load(backend, self._intent(), threading.Event())
+        assert seen["cancelled"] is True
+
+    def test_load_cancelled_still_reports_the_unload_until_load_model_clears_it(self):
+        assert self._backend(unloaded = True).load_cancelled() is True

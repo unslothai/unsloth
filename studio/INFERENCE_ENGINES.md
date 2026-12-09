@@ -255,6 +255,24 @@ For an explicitly configured runtime, Studio checks NPU availability and backend
 readiness with Lemonade and lets it download the models. Unset both variables
 and restart Studio to return to automatic provisioning.
 
+## AMD ONNX (OGA) models on the NPU
+
+On Windows with an XDNA 2 NPU, the NPU list also shows AMD's ONNX Runtime GenAI
+models from Lemonade's `ryzenai-llm` recipe, next to the FastFlowLM ones:
+
+- `*-Hybrid` models (`amd/<name>-onnx-ryzenai-1.7-hybrid`) prefill the prompt on
+  the NPU and generate on the integrated Radeon GPU.
+- `*-NPU` models (`amd/<name>-onnx-ryzenai-npu`) run on the NPU alone.
+
+They need Studio's private Lemonade server. Where Studio runs FastFlowLM directly
+(the default on supported hosts), set `UNSLOTH_NPU_LEMONADE=1` in the environment
+that starts Studio, or use a custom Lemonade archive as above. Lemonade downloads them
+from Hugging Face into its own cache under the Studio home. The first load of one
+installs Lemonade's pinned `ryzenai-server`. FastFlowLM's advanced settings
+don't apply to them, and Auto context leaves the context to Lemonade's default.
+Lemonade's `*-CPU` ONNX builds aren't listed, since GGUF already covers the CPU.
+The engine is Windows only, so these models don't show up on Linux.
+
 ## Maintaining profiles
 
 Run from the repository root using uv. Seed each output file with `uv pip freeze`
@@ -312,9 +330,22 @@ client-owned tool calls and tool-call healing.
 The engine picker lists only the engines that load the selected model's format. An
 EXL3 checkpoint, which the Default backend cannot read, is offered ExLlamaV3. Server
 engines load a model at its stored precision and take none of the multi-GPU,
-precision, KV cache or seed options above. Studio installs ExLlamaV3 on Linux or
-Windows x64 with an NVIDIA GPU and Strata on Linux x86_64 with an NVIDIA or AMD GPU.
-Both install only when requested in Studio or Desktop.
+precision, KV cache or seed options above. Unsloth installs ExLlamaV3 on Linux or Windows x64 with an NVIDIA GPU.
+Strata uses its native release on Windows x64 and Linux x86_64.
+On Windows and Linux it requires a supported NVIDIA or AMD GPU. For Qwen4-35B-A3B,
+the pinned Strata release includes the Qwen4 optimizations and recognizes the
+UD-IQ4_XS, UD-IQ3_XXS and UD-Q4_K_XL GGUF builds. Other quantizations may
+require the default engine. To use Strata, install it under **Settings > System >
+Inference engines**, then select it when loading the GGUF.
+
+Strata limits:
+- Pick Qwen4-35B-A3B from the Hub (`unsloth/Qwen4-35B-A3B-GGUF`). Strata 0.2.28 rejects
+  a local copy of these files ("not a model size Strata knows"), even an identical one.
+- The first load downloads Strata's engine (about 0.6 GB) and its own copy of the build
+  plus derived files into the engine folder: about 59 GB for UD-Q4_K_XL, separate from
+  the Hugging Face cache. Later loads reuse it; the first load needs the network.
+- Strata needs the full Unsloth install. A GGUF-only install (`UNSLOTH_NO_TORCH=1`)
+  cannot assign a GPU to an engine.
 
 A server you start yourself, including Project Maya, is added under
 **Settings > Connections** as a custom server. Unsloth recognises TabbyAPI, Strata

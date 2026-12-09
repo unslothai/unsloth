@@ -30,6 +30,7 @@ from auth.authentication import (
     require_ui_session_for_local_commands,
 )
 from core.inference.mcp_client import (
+    DEFAULT_OAUTH_CALLBACK_HOST,
     TOOL_CACHE_INVALIDATING_FIELDS,
     UI_RESOURCE_SCHEME,
     StdioStderr,
@@ -46,6 +47,7 @@ from core.inference.mcp_client import (
     join_stdio_command,
     list_tools_async,
     oauth_client_kwargs,
+    oauth_probe_error,
     parse_server_headers,
     parse_stdio_command,
     probe_timeout,
@@ -235,6 +237,7 @@ def _row_to_response(row: dict, *, include_headers: bool = True) -> McpServerRes
         use_oauth = bool(row.get("use_oauth")),
         oauth_client_id = row.get("oauth_client_id"),
         has_oauth_client_secret = bool(row.get("oauth_client_secret")),
+        oauth_callback_host = row.get("oauth_callback_host"),
         image_input_mappings = image_input_mappings(row),
         image_mappings_active = _image_mappings_active(row),
         created_at = row["created_at"],
@@ -570,6 +573,7 @@ async def create_mcp_server(
         image_input_mappings_json = _mappings_json(payload.image_input_mappings),
         oauth_client_id = client_id,
         oauth_client_secret = client_secret,
+        oauth_callback_host = payload.oauth_callback_host if use_oauth else None,
     )
     return _row_to_response(mcp_servers_db.get_server(server_id))
 
@@ -606,11 +610,14 @@ def _changes_from_payload(payload: McpServerUpdate) -> dict:
         changes["oauth_client_id"] = (payload.oauth_client_id or "").strip() or None
     if "oauth_client_secret" in sent:
         changes["oauth_client_secret"] = payload.oauth_client_secret or None
+    if "oauth_callback_host" in sent:
+        changes["oauth_callback_host"] = payload.oauth_callback_host or DEFAULT_OAUTH_CALLBACK_HOST
     # stdio is OAuth-less: drop a stale OAuth flag when switching to a command.
     if "url" in changes and is_stdio(changes["url"]):
         changes["use_oauth"] = False
     if changes.get("use_oauth") is False:
         changes["oauth_client_id"] = changes["oauth_client_secret"] = None
+        changes["oauth_callback_host"] = None
     return changes
 
 
@@ -634,6 +641,12 @@ async def update_mcp_server(
                 status_code = 400,
                 detail = "Use the managed integration setup to configure or enable this server.",
             )
+    # Only OAuth rows hold a host.
+    if not changes.get("use_oauth", old.get("use_oauth")):
+        if "oauth_callback_host" in changes:
+            changes["oauth_callback_host"] = None
+    elif not changes.get("oauth_callback_host", old.get("oauth_callback_host")):
+        changes["oauth_callback_host"] = DEFAULT_OAUTH_CALLBACK_HOST
     client_id = changes.get("oauth_client_id", old.get("oauth_client_id"))
     # A secret belongs to one client at one origin: a new client ID or URL drops it unless replaced.
     if "oauth_client_secret" not in changes and (
@@ -671,7 +684,7 @@ async def update_mcp_server(
         or changes.get("use_oauth") is False
         or any(
             changes.get(k, old.get(k)) != old.get(k)
-            for k in ("oauth_client_id", "oauth_client_secret")
+            for k in ("oauth_client_id", "oauth_client_secret", "oauth_callback_host")
         )
     ):
         await clear_oauth_tokens_async(old["url"])
@@ -788,9 +801,8 @@ async def refresh_mcp_server_tools(
         ):
             # Start the cool-off so the next send does not re-hang; a row changed mid-probe must not be parked
             record_probe_failure(server_id, use_oauth)
-        return McpServerProbeResult(
-            ok = False, error = stdio_probe_error(server["url"], safe_curated_detail(exc), stderr)
-        )
+        detail = stdio_probe_error(server["url"], safe_curated_detail(exc), stderr)
+        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
 
     current = mcp_servers_db.get_server(server_id)
     if current is not None and not any(
@@ -874,10 +886,18 @@ async def test_mcp_server(
     headers = _normalize_headers(payload.headers)
     use_oauth = payload.use_oauth and not is_stdio(url)
     client_id, client_secret = _oauth_client(payload.oauth_client_id, payload.oauth_client_secret)
-    if use_oauth and payload.server_id and client_id and not client_secret:
+    callback_host = payload.oauth_callback_host
+    oauth = {}
+    if use_oauth and payload.server_id:
         stored = mcp_servers_db.get_server(payload.server_id) or {}
-        if stored.get("url") == url and stored.get("oauth_client_id") == client_id:
-            client_secret = stored.get("oauth_client_secret")
+        if stored.get("url") == url:
+            if client_id and not client_secret and stored.get("oauth_client_id") == client_id:
+                client_secret = stored.get("oauth_client_secret")
+            saved_host = stored.get("oauth_callback_host")
+            callback_host = callback_host or saved_host
+            # The saved token is keyed by URL and would answer for a host no sign-in has used yet.
+            if stored.get("use_oauth") and callback_host != saved_host:
+                oauth["oauth_isolated"] = True
     stderr = StdioStderr()
     try:
         with capture_stdio_stderr(url, stderr):
@@ -887,10 +907,15 @@ async def test_mcp_server(
                 timeout = probe_timeout(url, use_oauth),
                 use_oauth = use_oauth,
                 **oauth_client_kwargs(
-                    {"oauth_client_id": client_id, "oauth_client_secret": client_secret}
+                    {
+                        "oauth_client_id": client_id,
+                        "oauth_client_secret": client_secret,
+                        "oauth_callback_host": callback_host,
+                    }
                     if use_oauth
                     else {}
                 ),
+                **oauth,
             )
     except Exception as exc:  # noqa: BLE001
         logger.error(
@@ -899,9 +924,8 @@ async def test_mcp_server(
             stderr = stderr.tail or None,
             exc_info = True,
         )
-        return McpServerProbeResult(
-            ok = False, error = stdio_probe_error(url, safe_curated_detail(exc), stderr)
-        )
+        detail = stdio_probe_error(url, safe_curated_detail(exc), stderr)
+        return McpServerProbeResult(ok = False, error = oauth_probe_error(detail, exc, use_oauth))
 
     return McpServerProbeResult(ok = True, tool_count = len(tools))
 

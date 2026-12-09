@@ -1,0 +1,199 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+import ast
+import os
+
+import pytest
+import torch
+
+from unsloth.models import _utils as utils_mod
+from unsloth.models import _uma_safetensors as uma_mod
+from unsloth.models import gguf_packed as gp
+
+GIB = 2**30
+_real_block_swap_load_device = utils_mod.block_swap_load_device
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _sparse(path, size):
+    with open(path, "wb") as f:
+        f.truncate(size)
+    return path
+
+
+@pytest.fixture
+def card(monkeypatch):
+    state = {"free": 10, "device": 0, "integrated": False, "hip": None}
+    monkeypatch.setattr(utils_mod, "block_swap_load_device", lambda device_map: state["device"])
+    monkeypatch.setattr(uma_mod, "is_integrated_unified_memory_gpu", lambda: state["integrated"])
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda device = None: (int(state["free"] * GIB), 16 * GIB)
+    )
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    monkeypatch.delenv("UNSLOTH_GGUF_AUTO_OFFLOAD", raising = False)
+    monkeypatch.delenv("WORLD_SIZE", raising = False)
+    return state
+
+
+def _kwargs(path, **extra):
+    return {"gguf_file": os.path.basename(path), "gguf_packed": True, **extra}
+
+
+def _call(folder, kwargs, **extra):
+    return gp.gguf_packed_offload_default(str(folder), kwargs, **extra)
+
+
+def test_a_gguf_larger_than_the_card_loads_with_auto(tmp_path, card, capsys):
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs) is True
+    assert kwargs["offload_layers"] == "auto"
+    assert "UNSLOTH_GGUF_AUTO_OFFLOAD=0" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "device_map", ["default", "sequential", "auto", None, 0, "cuda:0", {"": 0}]
+)
+def test_the_default_device_map_on_one_card_counts(tmp_path, card, monkeypatch, device_map):
+    # The real device check, not the fixture's: FastLanguageModel's default map must resolve to the one card.
+    from unsloth.models.loader_utils import DEFAULT_DEVICE_MAP
+
+    if device_map == "default":
+        device_map = DEFAULT_DEVICE_MAP
+    monkeypatch.setattr(utils_mod, "block_swap_load_device", _real_block_swap_load_device)
+    monkeypatch.setattr(utils_mod, "DEVICE_TYPE_TORCH", "cuda", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs, device_map = device_map) is True
+    assert kwargs["offload_layers"] == "auto"
+
+
+def test_a_map_over_two_cards_is_left_alone(tmp_path, card, monkeypatch):
+    monkeypatch.setattr(utils_mod, "block_swap_load_device", _real_block_swap_load_device)
+    monkeypatch.setattr(utils_mod, "DEVICE_TYPE_TORCH", "cuda", raising = False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs, device_map = "sequential") is False
+    assert "offload_layers" not in kwargs
+
+
+def test_a_gguf_that_fits_loads_as_before(tmp_path, card):
+    path = _sparse(tmp_path / "small.gguf", 2 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs) is False
+    assert "offload_layers" not in kwargs
+
+
+def test_every_split_shard_counts(tmp_path, card):
+    first = _sparse(tmp_path / "m-00001-of-00002.gguf", 4 * GIB)
+    _sparse(tmp_path / "m-00002-of-00002.gguf", 4 * GIB)
+    kwargs = _kwargs(first)
+    assert _call(tmp_path, kwargs) is True
+    assert kwargs["offload_layers"] == "auto"
+
+
+@pytest.mark.parametrize(
+    "given", [{"offload_layers": 0}, {"offload_layers": 4}, {"block_swap_layers": 2}]
+)
+def test_an_explicit_offload_choice_is_kept(tmp_path, card, given):
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = _kwargs(path, **given)
+    assert _call(tmp_path, kwargs) is False
+    assert {k: kwargs[k] for k in given} == given
+    assert "offload_layers" not in kwargs or "offload_layers" in given
+
+
+def test_the_kill_switch(tmp_path, card, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_GGUF_AUTO_OFFLOAD", "0")
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs) is False
+    assert "offload_layers" not in kwargs
+
+
+def test_a_dense_gguf_load_is_left_alone(tmp_path, card):
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = {"gguf_file": os.path.basename(path)}
+    assert _call(tmp_path, kwargs) is False
+    assert "offload_layers" not in kwargs
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"full_finetuning": True},
+        {"fast_inference": True},
+        {"use_gradient_checkpointing": False},
+        {"use_gradient_checkpointing": "false"},
+    ],
+)
+def test_loads_block_swap_refuses_are_left_alone(tmp_path, card, extra):
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs, **extra) is False
+    assert "offload_layers" not in kwargs
+
+
+@pytest.mark.parametrize("what", ["no_single_card", "integrated", "hip", "distributed"])
+def test_cards_the_default_does_not_cover(tmp_path, card, monkeypatch, what):
+    if what == "no_single_card":
+        card["device"] = None
+    elif what == "integrated":
+        card["integrated"] = True
+    elif what == "hip":
+        monkeypatch.setattr(torch.version, "hip", "7.1", raising = False)
+    else:
+        monkeypatch.setenv("WORLD_SIZE", "2")
+    path = _sparse(tmp_path / "big.gguf", 9 * GIB)
+    kwargs = _kwargs(path)
+    assert _call(tmp_path, kwargs) is False
+    assert "offload_layers" not in kwargs
+
+
+def _from_pretrained(cls_name):
+    mod = ast.parse(
+        open(os.path.join(HERE, "unsloth", "models", "loader.py"), encoding = "utf-8").read()
+    )
+    for cls in (n for n in mod.body if isinstance(n, ast.ClassDef) and n.name == cls_name):
+        for fn in cls.body:
+            if isinstance(fn, ast.FunctionDef) and fn.name == "from_pretrained":
+                return fn
+    raise AssertionError(f"{cls_name}.from_pretrained not found")
+
+
+def _first_call_line(fn, name):
+    lines = [
+        n.lineno
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == name
+    ]
+    assert lines, f"{fn.name} never calls {name}"
+    return min(lines)
+
+
+@pytest.mark.parametrize("cls_name", ["FastLanguageModel", "FastModel"])
+def test_both_entry_points_apply_the_default_after_the_packed_check(cls_name):
+    fn = _from_pretrained(cls_name)
+    packed = _first_call_line(fn, "check_gguf_packed_request")
+    default = _first_call_line(fn, "gguf_packed_offload_default")
+    assert packed < default
+
+
+def test_fast_language_model_decides_the_delegation_after_the_default():
+    # The FastModel delegation reads offload_layers from kwargs, so the default must be in place first.
+    fn = _from_pretrained("FastLanguageModel")
+    default = _first_call_line(fn, "gguf_packed_offload_default")
+    assign = [
+        n.lineno
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Assign)
+        and any(getattr(t, "id", None) == "_gguf_packed_offload" for t in n.targets)
+    ]
+    assert assign and default < min(assign)
