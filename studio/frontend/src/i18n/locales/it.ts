@@ -6111,6 +6111,7 @@ export const it = {
         custom: "Scrivi il tuo. Mantieni i tag richiesti allineati alle tue ricompense.",
       },
       systemPrompt: "Prompt di sistema",
+      systemPromptTooLong: "Il prompt di sistema supera gli 8.000 caratteri. Accorcialo per avviare l'addestramento.",
       previewTitle: "Cosa vede il modello, riga 1",
       system: "system",
       user: "user",

@@ -5974,6 +5974,7 @@ export const ja = {
         custom: "自分で書きます。求めるタグを報酬と揃えてください。",
       },
       systemPrompt: "システムプロンプト",
+      systemPromptTooLong: "システムプロンプトが 8,000 文字を超えています。トレーニングを開始するには短くしてください。",
       previewTitle: "モデルに見える内容（1行目）",
       system: "system",
       user: "user",

@@ -6119,6 +6119,7 @@ export const de = {
         custom: "Schreib deinen eigenen. Halte die verlangten Tags mit deinen Belohnungen abgestimmt.",
       },
       systemPrompt: "Systemprompt",
+      systemPromptTooLong: "Der Systemprompt hat über 8.000 Zeichen. Kürze ihn, um das Training zu starten.",
       previewTitle: "Was das Modell sieht, Zeile 1",
       system: "system",
       user: "user",

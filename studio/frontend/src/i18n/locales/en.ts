@@ -6086,6 +6086,7 @@ export const en = {
         custom: "Write your own. Keep the tags it asks for in step with your rewards.",
       },
       systemPrompt: "System prompt",
+      systemPromptTooLong: "The system prompt is over 8,000 characters. Shorten it to start training.",
       previewTitle: "What the model sees, row 1",
       system: "system",
       user: "user",

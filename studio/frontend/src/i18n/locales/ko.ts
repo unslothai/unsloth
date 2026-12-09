@@ -6012,6 +6012,7 @@ export const ko = {
         custom: "직접 작성합니다. 요청하는 태그를 보상과 맞춰 두세요.",
       },
       systemPrompt: "시스템 프롬프트",
+      systemPromptTooLong: "시스템 프롬프트가 8,000자를 넘습니다. 학습을 시작하려면 줄이세요.",
       previewTitle: "모델이 보는 내용, 1행",
       system: "system",
       user: "user",

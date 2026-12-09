@@ -5922,6 +5922,7 @@ export const zhCN = {
         custom: "自己编写。让它要求的标签与你的奖励保持一致。",
       },
       systemPrompt: "系统提示",
+      systemPromptTooLong: "系统提示超过 8,000 个字符。请缩短后再开始训练。",
       previewTitle: "模型看到的内容，第 1 行",
       system: "system",
       user: "user",

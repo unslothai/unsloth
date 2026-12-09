@@ -6479,6 +6479,7 @@ export const pl = {
         custom: "Napisz własny. Dbaj, by tagi, o które prosi, zgadzały się z Twoimi nagrodami.",
       },
       systemPrompt: "Prompt systemowy",
+      systemPromptTooLong: "Prompt systemowy ma ponad 8000 znaków. Skróć go, aby rozpocząć trening.",
       previewTitle: "Co widzi model, wiersz 1",
       system: "system",
       user: "user",

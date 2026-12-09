@@ -39,6 +39,7 @@ import {
   previewCell,
   previewRewards,
   readRewardHead,
+  rowWithReference,
   summarizeRule,
   useRlWorkspaceStore,
   useTrainingConfigStore,
@@ -347,13 +348,20 @@ export function RewardsSection(): ReactElement {
     }
     try {
       // The raw row and the run's role mapping: the backend builds each reward's inputs with
-      // training's own row conversion. An edited answer replaces the row's answer cell; with no
-      // row, the reference shown is what every reward compares against.
+      // training's own row conversion. An edited reference replaces the answer cell and every
+      // compare_to column the selected rewards read; with no row it stands in for all of them.
+      const row =
+        previewRow &&
+        rowWithReference(
+          previewRow,
+          referenceEdit,
+          rewards.map((r) => byName.get(r.name)?.rule?.compare_to),
+        );
       const res = await previewRewards(
         rewards,
         completion,
         previewRow ? referenceEdit : reference || null,
-        previewRow,
+        row,
         mapping,
       );
       if (request !== previewRequest.current) return;
