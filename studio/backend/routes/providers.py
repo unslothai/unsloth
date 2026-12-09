@@ -1426,7 +1426,7 @@ _NAME_INDEX_NAMESPACES = (
 
 
 def _chat_catalog_contexts(namespace: str) -> dict[str, int | None]:
-    # snapshotNamespace in model-catalog.ts: the served catalog over the bundled snapshot.
+    # Mirrors snapshotNamespace in model-catalog.ts.
     bundled = MODEL_CATALOG_CONTEXTS.get(namespace) or {}
     served = ((_model_catalog_cache or {}).get("providers") or {}).get(namespace)
     if not isinstance(served, dict):
@@ -1466,7 +1466,7 @@ def _context_by_name(model: str) -> int | None:
 
 
 def cached_catalog_chat_context(provider_type: str, model: str) -> int | None:
-    # Chat's window for a connection model: resolveModelCatalogEntry in model-catalog.ts.
+    # Mirrors resolveModelCatalogEntry in model-catalog.ts.
     global _model_catalog_cache
     if _model_catalog_cache is None:
         _model_catalog_cache = _read_model_catalog_file()

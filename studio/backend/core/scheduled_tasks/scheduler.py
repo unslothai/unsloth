@@ -236,7 +236,7 @@ def _run_memory(task: dict) -> Optional[dict]:
 
 
 def _connection_memory_limit(config: dict, model: str) -> Optional[int]:
-    # The budget Chat's apiCompactionRequestFields gives remembered facts on this connection.
+    # The budget Chat's apiCompactionRequestFields gives remembered facts.
     from routes.providers import cached_catalog_chat_context
     from storage import studio_db
 
