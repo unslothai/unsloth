@@ -157,7 +157,9 @@ _QUERY_PUBLIC_ASSIGNMENT_SUFFIXES = (
 _QUERY_BEARER = re.compile(r"(?i)\bbearer\s+((?:[A-Za-z0-9._~+/=-]|\\/){8,}\S*)")
 _BEARER_PROSE_WORD = (
     r"(?:auth(?:entication|enticated?|ori[sz]ation|ori[sz]ed)|credentials?|securit(?:y|ies)"
-    r"|instruments?|certificates?|documents?|middleware|mechanisms?|strateg(?:y|ies))"
+    r"|instruments?|certificates?|documents?|middleware|mechanisms?|strateg(?:y|ies)"
+    # Lowercase English words by suffix ("validation", "implementation"); random keys rarely end so.
+    r"|(?-i:[a-z]+(?:tion|sion|ment|ness|ance|ence|ity|ing|ture|able|ible|ive|ator))s?)"
 )
 _BEARER_PROSE = re.compile(
     rf"""(?i){_BEARER_PROSE_WORD}(?:\\?/{_BEARER_PROSE_WORD})*[.,;:!?)\]}}"'”’]*"""
@@ -193,6 +195,13 @@ _SUBSCRIPT_LABEL = re.compile(
     r"""|\.(?i:set|append|add|put|header|set_?request_?header|set_?header|add_?header|put_?header)\(\s*"""
     r"""\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*,"""
 )
+# A credential passed as its own CLI argument ("--api-key VALUE"), checked for a key shape.
+_CLI_SECRET_OPTION = re.compile(
+    r"(?i)(?:^|\s)--?(?:api[-_]?key|token|password|passwd|secret|client[-_]?secret"
+    r"|(?:access|auth|hf|bearer|refresh)[-_]?token)\s+['\"]?([^\s'\"$%-][^\s'\"]*)"
+)
+# HTTP(S)_PROXY=user:password@host needs no scheme.
+_PROXY_ENV_USERINFO = re.compile(r"(?i)\b\w*_proxy\s*=\s*['\"]?(?:\w+://)?[^\s:@/'\"]*:[^\s@'\"]+@")
 # Any HAR object naming Authorization, whatever members sit between its name and value.
 _HAR_AUTHORIZATION = re.compile(
     r'(?i)\{[^{}]*?\\?"name\\?"\s*:\s*\\?"[\w-]*authorization\\?"[^{}]*\}'
@@ -521,6 +530,8 @@ def _chat_query_holds_credential(query: str) -> bool:
         return True
     if (
         _CURL_USER.search(query)
+        or _PROXY_ENV_USERINFO.search(query)
+        or any(_CREDENTIAL_SHAPE.match(value) for value in _CLI_SECRET_OPTION.findall(query))
         or any(
             # Authorization values are judged by the header pass, which keeps a bare scheme.
             (_credential_label(name) or name.lower().endswith("secret"))
