@@ -171,7 +171,12 @@ class TestPlan:
         assert not any(engram_table_precision(p) for p in plan.target_filenames)
 
 
-def _ista_snapshot(root: Path, *, table: bool = True, missing_tensors: int = 1) -> Path:
+def _ista_snapshot(
+    root: Path,
+    *,
+    table: bool = True,
+    missing_tensors: int = 1,
+) -> Path:
     """IQ3_XXS as downloaded: shard 1 of 2 and the BF16 table, which is the missing shard."""
     snap = root / "models--ISTA-DASLab--Qwen4-35B-A3B-GSQ-RCO-GGUF" / "snapshots" / "abc"
     tensors = [(f"blk.{i}.attn_q.weight", [8, 8], F16) for i in range(3)]
@@ -292,9 +297,7 @@ class TestVariantsListing:
         cache = snap.parent.parent
         (cache / "refs").mkdir()
         (cache / "refs" / "main").write_text("abc")
-        sizes = {
-            name: (snap / name).stat().st_size for name in (IQ3_XXS, BF16_TABLE, Q8_TABLE)
-        }
+        sizes = {name: (snap / name).stat().st_size for name in (IQ3_XXS, BF16_TABLE, Q8_TABLE)}
         siblings = _siblings(sizes)
         variant = GgufVariantInfo(filename = IQ3_XXS, quant = "IQ3_XXS", size_bytes = sizes[IQ3_XXS])
         monkeypatch.setattr(gv, "list_gguf_variants", lambda *a, **k: ([variant], False, siblings))
