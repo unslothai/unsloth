@@ -1,9 +1,4 @@
-"""GPU-free regression coverage for _set_generate_param, the helper that avoids
-transformers' "Passing `generation_config` together with generation-related
-arguments" deprecation warning (GenerationMixin._prepare_generation_config)
-when unsloth_base_fast_generate needs to set a field that is also a recognized
-GenerationConfig attribute (pad_token_id, cache_implementation, compile_config),
-AST-extracted so no unsloth/CUDA import is needed."""
+"""_set_generate_param: GenerationConfig fields go on a copy of the caller's generation_config, never beside it."""
 
 import ast
 import copy
@@ -33,8 +28,6 @@ def test_no_generation_config_sets_a_plain_kwarg():
 
 
 def test_no_generation_config_overwrite_false_still_sets_the_kwarg():
-    # overwrite only governs behavior against an existing generation_config value;
-    # with no config at all there is nothing to preserve, so the kwarg is set either way.
     kwargs = {"pad_token_id": 7}
     set_generate_param(kwargs, "pad_token_id", 99, overwrite = False)
     assert kwargs == {"pad_token_id": 99}
@@ -65,9 +58,6 @@ def test_config_present_default_overwrite_forces_the_value():
 
 
 def test_no_leftover_kwarg_is_ever_left_alongside_an_explicit_config():
-    # This is the actual bug being fixed: transformers flags any GenerationConfig
-    # field present both on an explicit generation_config and as a raw kwarg. Neither
-    # overwrite mode may ever leave one behind when a config was passed.
     for overwrite in (True, False):
         generation_config = SimpleNamespace(compile_config = None)
         kwargs = {"generation_config": generation_config, "compile_config": "stale"}
@@ -76,7 +66,6 @@ def test_no_leftover_kwarg_is_ever_left_alongside_an_explicit_config():
 
 
 def test_a_raw_kwarg_next_to_a_config_still_wins_and_moves_onto_it():
-    # transformers applies kwargs after the config merge, so the caller's value won before.
     generation_config = SimpleNamespace(pad_token_id = 7)
     kwargs = {"generation_config": generation_config, "pad_token_id": 99}
     set_generate_param(kwargs, "pad_token_id", kwargs.get("pad_token_id", 0), overwrite = False)
@@ -97,7 +86,6 @@ def test_a_raw_kwarg_next_to_a_config_still_wins_and_moves_onto_it():
 
 
 def test_an_explicit_none_next_to_a_config_still_wins():
-    # GenerationConfig.update writes None too, so cache_implementation=None used to disable the cache.
     generation_config = SimpleNamespace(cache_implementation = "static")
     kwargs = {"generation_config": generation_config, "cache_implementation": None}
     set_generate_param(kwargs, "cache_implementation", "static")
@@ -114,7 +102,6 @@ def test_a_forced_value_beats_a_raw_kwarg_next_to_a_config():
 
 
 def test_the_callers_config_is_never_mutated():
-    # TRL reuses one generation_config for every rollout; a value set for one call must not leak into the next.
     generation_config = SimpleNamespace(pad_token_id = None, cache_implementation = "static")
     kwargs = {"generation_config": generation_config, "pad_token_id": 11}
     set_generate_param(kwargs, "pad_token_id", kwargs.get("pad_token_id", 0), overwrite = False)
@@ -123,14 +110,3 @@ def test_the_callers_config_is_never_mutated():
     assert kwargs["generation_config"].pad_token_id == 11
     assert generation_config.pad_token_id is None
     assert generation_config.cache_implementation == "static"
-
-
-if __name__ == "__main__":
-    tests = [
-        value
-        for name, value in sorted(globals().items())
-        if name.startswith("test_") and callable(value)
-    ]
-    for test in tests:
-        test()
-    print(f"OK: {len(tests)} _set_generate_param regression tests passed")

@@ -270,9 +270,8 @@ def _set_generate_param(
     overwrite = True,
     force = False,
 ):
-    # A GenerationConfig field passed as a kwarg beside generation_config (TRL rollouts) makes transformers
-    # warn, so set it on a copy of the caller's config (TRL reuses it across rollouts). The caller's kwarg
-    # still wins unless force; overwrite = False keeps a value the config already has.
+    # transformers 5 warns on a GenerationConfig field passed beside generation_config (TRL rollouts): set it on
+    # a copy (TRL reuses the config). A caller kwarg still wins unless force; overwrite = False keeps the config's.
     config = kwargs.get("generation_config")
     if config is None:
         kwargs[name] = value
