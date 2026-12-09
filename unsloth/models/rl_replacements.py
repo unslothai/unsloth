@@ -11184,7 +11184,10 @@ def _unsloth_dpo_chunked_head(
             )
             _config = getattr(unwrapped, "config", None)
             if (
-                head._forward_hooks
+                hasattr(
+                    head, "_hf_hook"
+                )  # accelerate wraps forward; the scorer reads the weight directly
+                or head._forward_hooks
                 or head._forward_pre_hooks
                 or head._backward_hooks
                 or getattr(head, "_backward_pre_hooks", None)

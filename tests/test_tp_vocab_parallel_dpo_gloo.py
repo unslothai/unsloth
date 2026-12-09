@@ -223,6 +223,17 @@ def _case_concatenated(rank, world, tmp):
         is None
     )
     out["shared_ref_fallbacks"] = dict(trainer._unsloth_dpo_chunked_fallbacks)
+    head = tp_model.get_output_embeddings()
+    head._hf_hook = object()  # accelerate's add_hook_to_module marker
+    try:
+        out["hf_hook_refused"] = (
+            rl._unsloth_dpo_chunked_head(
+                trainer, tp_model, None, "concatenated_forward", True, True
+            )
+            is None
+        )
+    finally:
+        del head._hf_hook
     batch = _inputs(tp_model.config.vocab_size)
     labels, mask = batch["input_ids"][:, 1:], batch["completion_mask"][:, 1:].bool()
     start = dict(tpn.VOCAB_PARALLEL_CALLS)
@@ -352,6 +363,7 @@ def test_dpo_concatenated_forward_scores_vocab_slices():
         assert "output head is not a dense nn.Linear" in res["kto_fallbacks"], res["kto_fallbacks"]
         assert res["admitted"]
         assert res["shared_ref_refused"]
+        assert res["hf_hook_refused"]
         assert (
             "vocab-parallel LoRA head on the shared reference pass" in res["shared_ref_fallbacks"]
         )
