@@ -11774,7 +11774,6 @@ def _loaded_satisfies(requested: str) -> bool:
     if not matches:
         return False
     if looks_like_quant(variant):
-        # Besides llama.cpp, only a server engine serving a GGUF carries a quant identity.
         served = _managed_engine_gguf_variant(backend)
         return bool(served) and served.lower() == variant.lower()
     if variant:
@@ -42440,7 +42439,6 @@ def _active_mlx_backend():
 
 
 def _managed_engine_alive(backend) -> bool:
-    """False only for a server engine whose process has exited; nothing else is judged."""
     engine = getattr(backend, "_managed_engine", None)
     if engine is None:
         return True

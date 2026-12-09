@@ -13600,7 +13600,6 @@ def _wire_strata(monkeypatch, orchestrator):
 
 @pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
 def test_a_gguf_a_server_engine_serves_is_not_reloaded_per_request(monkeypatch, name):
-    # #22186: Strata was stopped and restarted on every /v1/chat/completions call.
     rec = _wire_strata(monkeypatch, _StrataOrchestrator())
     _run_hook(name)
     _run_hook(name)
@@ -13636,7 +13635,6 @@ def test_a_dead_server_engine_does_not_count_as_serving(monkeypatch, name, activ
 
 
 def test_a_switch_a_server_engine_served_records_the_alias_on_the_orchestrator(monkeypatch):
-    # The load runs through the orchestrator, so the alias must not land on the empty llama.cpp backend.
     orchestrator = _StrataOrchestrator()
     orchestrator.active_model_name = None
     orchestrator.models = {}
