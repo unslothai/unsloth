@@ -302,3 +302,48 @@ def test_per_tensor_route_passes_v_floor(own, monkeypatch):
                  beta1 = 0.9, beta2 = 0.999, eps = 1e-8)  # fmt: skip
         assert own._adam_8bit(a)
     assert seen == [(None, True), ()]
+
+
+def test_needs_triton_kernels_for_the_weight(own, monkeypatch):
+    """No floored kernel (UNSLOTH_BNB_SHIM_TRITON=0, Triton missing, bfloat16 below sm80): keep 32-bit state."""
+    kernels = {"k": object()}
+    bf16_ok = {"ok": True}
+    stand_in = types.SimpleNamespace(
+        _is_rocm_torch = lambda torch: False,
+        _triton_kernels = lambda device: kernels["k"],
+        _bf16_triton_ok = lambda device: bf16_ok["ok"],
+    )
+    monkeypatch.setattr(own, "_stand_in", lambda: stand_in)
+    p = lambda dtype: types.SimpleNamespace(is_cuda = True, device = "cuda:0", dtype = dtype)
+    assert own._param_on_own_kernel_device(p(torch.float16))
+    assert not own._param_on_own_kernel_device(types.SimpleNamespace(is_cuda = False))
+    bf16_ok["ok"] = False
+    assert own._param_on_own_kernel_device(p(torch.float16))
+    assert not own._param_on_own_kernel_device(p(torch.bfloat16))
+    kernels["k"] = None
+    assert not own._param_on_own_kernel_device(p(torch.float16))
+
+
+def test_torch_fallback_floors_second_moment():
+    """The torch route (no Triton, a failed launch) floors v like the kernels: a rare row sharing a block with a
+    frequent one keeps a nonzero code."""
+    path = os.path.join(REPO, "unsloth", "bnb_shim", "bitsandbytes", "optim", "_adam_torch.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_adam_torch_floor_test", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    qmap1 = torch.linspace(-1.0, 1.0, 256)
+    qmap2 = torch.linspace(0.0, 1.0, 256)
+    g = torch.cat([torch.full((128,), 1.0), torch.full((128,), 1e-3)])
+    codes = {}
+    for floor in (False, True):
+        p = torch.zeros(256)
+        s1 = torch.full((256,), 128, dtype = torch.uint8)
+        s2 = torch.zeros(256, dtype = torch.uint8)
+        a1, a2 = torch.zeros(1), torch.zeros(1)
+        mod.adam_8bit_blockwise_torch(
+            p, g, s1, s2, qmap1, qmap2, a1, a2, 1, 1e-3, 0.9, 0.999, 1e-8, 0.0, v_floor = floor
+        )
+        codes[floor] = s2
+    assert (codes[False][128:] == 0).all()
+    assert (codes[True][128:] > 0).all()
+    assert torch.equal(codes[False][:128], codes[True][:128])

@@ -258,6 +258,41 @@ def test_embedding_state_second_moment_keeps_a_code(multi_tensor):
     assert out["emb_zero_codes"] == 0, out
 
 
+# The multi-tensor and per-tensor routes give 8-bit embedding state the same update rule (bfloat16 weight, weight
+# decay: the floor must not switch on the fused decay rounding of adamw_4bit_unsloth).
+ROUTE_PARITY = """
+import json, sys, torch
+import bitsandbytes as bnb
+import unsloth.optimizers.own_8bit
+dev = "cuda"
+torch.manual_seed(0)
+emb = torch.nn.Embedding(64, 640, device = dev, dtype = torch.bfloat16)
+bnb.optim.GlobalOptimManager.get_instance().register_module_override(emb, "weight", {"optim_bits": 32})
+opt = bnb.optim.AdamW([emb.weight], lr = 1e-2, weight_decay = 0.1, optim_bits = 8, is_paged = False)
+for t in range(8):
+    g = torch.randn(64, 640, device = dev, generator = torch.Generator(device = dev).manual_seed(t))
+    emb.weight.grad = (g * torch.rand(64, 1, device = dev) ** 8).to(torch.bfloat16)
+    opt.step()
+st = opt.state[emb.weight]
+print("OUT " + json.dumps({
+    "kind": str(st["state1"].dtype),
+    "w": emb.weight.detach().view(torch.int16).double().sum().item(),
+    "w_bytes": emb.weight.detach().view(torch.int16).cpu().tolist()[:4],
+    "s1": st["state1"].double().sum().item(),
+    "s2": st["state2"].double().sum().item(),
+    "zero_v": int((st["state2"] == 0).sum()),
+}))
+"""
+
+
+@pytest.mark.skipif(not NVIDIA, reason = "8-bit embedding state is CUDA only")
+def test_embedding_state_routes_agree():
+    multi = run(ROUTE_PARITY, extra_env = {"UNSLOTH_BNB_SHIM_MULTI_TENSOR": "1"})
+    single = run(ROUTE_PARITY, extra_env = {"UNSLOTH_BNB_SHIM_MULTI_TENSOR": "0"})
+    assert multi["kind"] == "torch.uint8", multi
+    assert multi == single, (multi, single)
+
+
 KERNEL_VS_TORCH = """
 import json, torch
 import bitsandbytes as bnb

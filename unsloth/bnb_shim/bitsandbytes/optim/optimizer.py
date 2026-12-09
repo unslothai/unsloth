@@ -391,7 +391,8 @@ def _multi_tensor_step(
             v = st.get(k)
             if not torch.is_tensor(v) or v.device != device or not v.is_contiguous():
                 return False
-        # 8-bit embedding state (own_8bit.embedding_state_8bit) launches apart with a floored second moment
+        # 8-bit embedding state (own_8bit.embedding_state_8bit) launches apart with a floored second moment,
+        # rounding the weight as the per-tensor V_FLOOR kernel does
         floor = eight and floored is not None and floored(p)
         parts.setdefault((p.dtype, eight, floor), []).append((gindex, p, st))
     plans = optimizer.__dict__.setdefault(_PLANS, {})
@@ -442,7 +443,7 @@ def _multi_tensor_step(
                 seeds = seeds if any(x >= 0 for x in seeds) else None
             plan.set_seeds(seeds)
             rounded = rounded or seeds is not None
-            plan.launch(group_scalars, own = key_of[id(plan)])
+            plan.launch(group_scalars, v_floor = key_of[id(plan)])
             kernels.bump_versions([p for _, p, _ in members])
         except Exception as error:
             # A failed launch leaves this plan's device step counts unknown: rebuild next time.
@@ -1024,6 +1025,7 @@ class Optimizer2State(Optimizer8bit):
                 beta2,
                 eps,
                 weight_decay,
+                v_floor = _v_floor_of(p),
             )
         else:
             adam_32bit_torch(

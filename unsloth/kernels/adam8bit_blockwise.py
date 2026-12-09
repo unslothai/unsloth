@@ -476,6 +476,7 @@ def _adam8bit_multi_kernel(
     BLOCK: tl.constexpr,  # 256
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
     OWN: tl.constexpr,  # adamw_4bit_unsloth (not bitsandbytes): positive v keeps a code, the weight rounds once
+    V_FLOOR: tl.constexpr = False,  # positive v keeps a code, bitsandbytes' weight rounding (8-bit embedding state)
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
@@ -542,13 +543,12 @@ def _adam8bit_multi_kernel(
     code_neg = tl.load(Q1 + q1).to(tl.int32, bitcast = True) < 0
     s1_neg = s1.to(tl.int32, bitcast = True) < 0
     flip = code_neg != s1_neg
-    if OWN:
-        flip = flip & (
-            s1 != 0.0
-        )  # a -0.0 moment keeps the zero code (a negative code is momentum with v = 0)
+    if OWN or V_FLOOR:
+        # A -0.0 moment keeps the zero code (a negative code is momentum with v = 0).
+        flip = flip & (s1 != 0.0)
     q1 = tl.where(flip, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
-    if OWN:
+    if OWN or V_FLOOR:
         q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)
     tl.store(S1 + offs, (q1 & 255).to(tl.uint8), valid)
     tl.store(S2 + offs, q2.to(tl.uint8), valid)
@@ -1078,11 +1078,13 @@ class MultiTensorPlan:
         gnorm_scale = 1.0,
         decay_before = None,
         own = False,
+        v_floor = False,
     ):
         """group_scalars: up to MAX_GROUPS (lr, beta1, beta2, eps, weight_decay) tuples. decay_before: None follows
         decay_first() (bitsandbytes' installed order), True / False pins it. own (adamw_4bit_unsloth): a positive
         second moment never encodes to zero (m / eps would jump the weight), decay and update round to the weight
-        dtype once."""
+        dtype once. v_floor: the same second-moment floor with bitsandbytes' weight rounding (8-bit embedding
+        state, as adam_8bit_blockwise_step's v_floor)."""
         if self.blocks == 0:
             return
         first = decay_first() if decay_before is None else bool(decay_before)
@@ -1109,6 +1111,7 @@ class MultiTensorPlan:
                     BLOCK = BLOCKSIZE,
                     EXACT = _EXACT,
                     OWN = bool(own),
+                    V_FLOOR = bool(v_floor) and not own,
                 )  # fmt: skip
             else:
                 _run(

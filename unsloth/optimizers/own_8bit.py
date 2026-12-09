@@ -481,8 +481,14 @@ def v_floor(p):
 
 
 def _param_on_own_kernel_device(p):
-    """CUDA, not ROCm: where the own 8-bit kernel steps the weight."""
-    return p.is_cuda and not _stand_in()._is_rocm_torch(torch)
+    """CUDA, not ROCm, with the Triton kernels loadable for p's dtype: where the floored kernel steps the
+    weight (installed bitsandbytes' own CUDA kernel, the fallback otherwise, has no floor)."""
+    if not p.is_cuda:
+        return False
+    stand_in = _stand_in()
+    if stand_in._is_rocm_torch(torch) or stand_in._triton_kernels(p.device) is None:
+        return False
+    return p.dtype is not torch.bfloat16 or stand_in._bf16_triton_ok(p.device)
 
 
 def embedding_state_8bit(optimizer, gindex, pindex, config):
