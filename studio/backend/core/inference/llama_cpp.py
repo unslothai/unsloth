@@ -3780,28 +3780,34 @@ def _is_root_dflash_drafter_path(path: str) -> bool:
     return "/" not in normalized and _is_dflash_drafter_path(normalized)
 
 
-def _is_dflash_sidecar_path(path: str) -> bool:
-    """Root dflash- GGUF, or one directly under MTP/ (Qwen4 ships it beside mtp-*); any other nested dflash- file is a weight."""
-    return _gguf_names.is_dflash_sidecar_path(path)
+def _is_dflash_sidecar_path(path: str, qwen4: bool = False) -> bool:
+    """Root dflash- GGUF, or with qwen4 one directly under MTP/ (Qwen4 ships it beside mtp-*); any other nested dflash- file is a weight."""
+    return _gguf_names.is_dflash_sidecar_path(path, qwen4 = qwen4)
 
 
-def _pick_dflash_sidecar(candidates: list[str], weight_name: Optional[str] = None) -> Optional[str]:
-    """Root before MTP/, then Q8_0-first pairing, among complete sets: the launch pick without its size bound or header retries."""
+def _pick_dflash_sidecar(
+    candidates: list[str],
+    weight_name: Optional[str] = None,
+    model_names: Iterable[Optional[str]] = (),
+) -> Optional[str]:
+    """Root before MTP/ (MTP/ only for a Qwen4 target, by weight_name / model_names), then Q8_0-first pairing, among complete sets: the launch pick without its size bound or header retries."""
     from utils.models.drafters import dflash_repo_preference_key, split_listing_is_complete
+
+    qwen4 = _is_qwen4_family([*model_names, weight_name])
 
     others = [
         Path(name).name
         for name in candidates
-        if name.lower().endswith(".gguf") and not _is_dflash_sidecar_path(name)
+        if name.lower().endswith(".gguf") and not _is_dflash_sidecar_path(name, qwen4)
     ]
     files = sorted(
         (
             name
             for name in candidates
-            if _is_dflash_sidecar_path(name) and split_listing_is_complete(candidates, name)
+            if _is_dflash_sidecar_path(name, qwen4) and split_listing_is_complete(candidates, name)
         ),
         key = lambda name: (
-            _dflash_sidecar_depth(name),
+            _dflash_sidecar_depth(name, qwen4),
             *dflash_repo_preference_key(Path(name).name, weight_name, others),
         ),
     )
@@ -3816,9 +3822,9 @@ def _dflash_rejection_key(path: str) -> str:
     return parts[-1]
 
 
-def _dflash_sidecar_depth(path: str) -> int:
+def _dflash_sidecar_depth(path: str, qwen4: bool = False) -> int:
     """Sort key putting a root sidecar ahead of an MTP/ copy."""
-    depth = _gguf_names.dflash_sidecar_depth(path)
+    depth = _gguf_names.dflash_sidecar_depth(path, qwen4 = qwen4)
     return 2 if depth is None else depth
 
 
@@ -26272,22 +26278,26 @@ class LlamaCppBackend:
                 else _iter_hf_cache_snapshots(hf_repo, cache_dir)
             )
             weight_name = Path(near_path).name if near_path else None
+            # MTP/ only for a Qwen4 target; every other repo keeps the root-only rule.
+            qwen4 = _is_qwen4_family([hf_repo, near_path])
             ranked: list[tuple[tuple, Path]] = []
             for snap in snapshots:
                 names = _gguf_snapshot_files(snap)
                 # Every non-sidecar GGUF here, nested dflash-*.gguf outside MTP/ included, is a weight a sidecar could name.
-                others = [Path(name).name for name in names if not _is_dflash_sidecar_path(name)]
+                others = [
+                    Path(name).name for name in names if not _is_dflash_sidecar_path(name, qwen4)
+                ]
                 # Root before MTP/, then the usual ranking.
                 ranked.extend(
                     (
                         (
-                            _dflash_sidecar_depth(name),
+                            _dflash_sidecar_depth(name, qwen4),
                             *dflash_repo_preference_key(Path(name).name, weight_name, others),
                         ),
                         snap / name,
                     )
                     for name in names
-                    if _is_dflash_sidecar_path(name)
+                    if _is_dflash_sidecar_path(name, qwen4)
                 )
             for _, candidate in sorted(ranked, key = lambda entry: entry[0]):
                 if not candidate.is_file():
@@ -26326,6 +26336,8 @@ class LlamaCppBackend:
         if cancel_event.is_set():
             return None
         weight_name = Path(near_path).name if near_path else None
+        # MTP/ only for a Qwen4 target; every other repo keeps the root-only rule.
+        qwen4 = _is_qwen4_family([hf_repo, near_path])
         # Whatever a previous load concluded, this one is asking again.
         self._dflash_retry_needed = False
 
@@ -26350,7 +26362,7 @@ class LlamaCppBackend:
             if snap is None:
                 return sizes
             for name in candidates:
-                if "/" in name.replace("\\", "/") and not _is_dflash_sidecar_path(name):
+                if "/" in name.replace("\\", "/") and not _is_dflash_sidecar_path(name, qwen4):
                     continue
                 try:
                     sizes[name] = (snap / name).stat().st_size
@@ -26369,12 +26381,12 @@ class LlamaCppBackend:
             others = [
                 Path(name).name
                 for name in candidates
-                if name.lower().endswith(".gguf") and not _is_dflash_sidecar_path(name)
+                if name.lower().endswith(".gguf") and not _is_dflash_sidecar_path(name, qwen4)
             ]
             eligible = [
                 name
                 for name in candidates
-                if _is_dflash_sidecar_path(name)
+                if _is_dflash_sidecar_path(name, qwen4)
                 and _dflash_rejection_key(name) not in rejected
                 # Before ranking, as dflash_plan_files: the fetch refuses a half-listed set, and returning one would end the loop.
                 and split_listing_is_complete(candidates, name)
@@ -26403,7 +26415,7 @@ class LlamaCppBackend:
             files = sorted(
                 kept,
                 key = lambda name: (
-                    _dflash_sidecar_depth(name),
+                    _dflash_sidecar_depth(name, qwen4),
                     *dflash_repo_preference_key(Path(name).name, weight_name, others),
                 ),
             )
@@ -26484,7 +26496,8 @@ class LlamaCppBackend:
 
     @staticmethod
     def _remote_root_gguf_sizes(hf_repo: str, hf_token: Optional[str] = None) -> dict[str, int]:
-        """Sizes come from model_info (list_repo_files has names only); empty means no size bound. Root files plus MTP/ DFlash sidecars."""
+        """Sizes come from model_info (list_repo_files has names only); empty means no size bound. Root files plus, for a Qwen4 repo, MTP/ DFlash sidecars."""
+        qwen4 = _is_qwen4_family([hf_repo])
         try:
             from huggingface_hub import model_info
             info = call_hub_with_anonymous_retry(model_info, hf_token, hf_repo, files_metadata = True)
@@ -26492,7 +26505,7 @@ class LlamaCppBackend:
                 name: int(getattr(sibling, "size", 0) or 0)
                 for sibling in (getattr(info, "siblings", None) or [])
                 if isinstance(name := getattr(sibling, "rfilename", None), str)
-                and ("/" not in name or _is_dflash_sidecar_path(name))
+                and ("/" not in name or _is_dflash_sidecar_path(name, qwen4))
             }
         except Exception as exc:
             logger.debug("Could not size the DFlash candidates for %s: %s", hf_repo, exc)

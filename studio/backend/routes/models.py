@@ -3756,9 +3756,9 @@ async def get_kv_cache_estimate(
                         _snapshot_dir_of,
                     )
 
-                    # Same pick as the launch (root or MTP/, Q8_0 first), so estimate and load agree.
+                    # Same pick as the launch (root, or MTP/ for Qwen4, Q8_0 first), so estimate and load agree.
                     def _pick_dflash(candidates: list[str]) -> Optional[str]:
-                        return _pick_dflash_sidecar(candidates, Path(path).name)
+                        return _pick_dflash_sidecar(candidates, Path(path).name, [repo_id, path])
 
                     _caps = be.probe_server_capabilities() or {}
                     if _snapshot_dir_of(path) is not None:

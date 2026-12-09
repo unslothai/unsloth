@@ -72,24 +72,33 @@ def drafter_path_kind(path: str) -> Optional[str]:
     return None
 
 
-# Folder a DFlash sidecar may ship in beside the MTP drafters (MTP/dflash-<model>-Q8_0.gguf).
+# Folder a DFlash sidecar may ship in beside the MTP drafters (MTP/dflash-<model>-Q8_0.gguf). Qwen4 only for now.
 DFLASH_SIDECAR_DIR = "mtp"
 
 
-def dflash_sidecar_depth(path: str) -> Optional[int]:
-    """0 for a root dflash- GGUF, 1 for one directly under MTP/, None otherwise: a dflash- file in any other folder is a weight."""
+def is_qwen4_dflash_target(*names: Optional[str]) -> bool:
+    """Whether the MTP/ DFlash lookup applies: the target's repo id / file name is Qwen4 by _is_qwen4_family (Flash-Next shares qwen4exp, so never by architecture). Off on any doubt."""
+    try:
+        from core.inference.llama_cpp import _is_qwen4_family
+    except Exception:
+        return False
+    return _is_qwen4_family(names)
+
+
+def dflash_sidecar_depth(path: str, *, qwen4: bool = False) -> Optional[int]:
+    """0 for a root dflash- GGUF, 1 for one directly under MTP/ when the target is Qwen4, None otherwise: a dflash- file in any other folder (or under MTP/ of another model) is a weight."""
     parts = [segment for segment in path.replace("\\", "/").split("/") if segment]
     if not parts or drafter_path_kind(parts[-1]) != "dflash":
         return None
     if len(parts) == 1:
         return 0
-    if len(parts) == 2 and parts[0].lower() == DFLASH_SIDECAR_DIR:
+    if qwen4 and len(parts) == 2 and parts[0].lower() == DFLASH_SIDECAR_DIR:
         return 1
     return None
 
 
-def is_dflash_sidecar_path(path: str) -> bool:
-    return dflash_sidecar_depth(path) is not None
+def is_dflash_sidecar_path(path: str, *, qwen4: bool = False) -> bool:
+    return dflash_sidecar_depth(path, qwen4 = qwen4) is not None
 
 
 def is_mtp_drafter_path(path: str) -> bool:

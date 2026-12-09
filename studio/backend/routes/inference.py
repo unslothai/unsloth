@@ -14390,6 +14390,7 @@ def _remote_gguf_companion_bytes(
             _gguf_extra_shards,
             _is_dflash_sidecar_path,
             _is_dspark_drafter_path,
+            _is_qwen4_family,
         )
         from huggingface_hub import model_info
         from utils.models.drafters import dflash_budget_bytes, split_listing_is_complete
@@ -14401,6 +14402,8 @@ def _remote_gguf_companion_bytes(
         mtp_bytes = 0
         dspark_candidates: list[tuple[str, int]] = []
         dflash_sizes: dict[str, int] = {}
+        # MTP/ DFlash sidecars count only for a Qwen4 repo.
+        _qwen4 = _is_qwen4_family([repo])
         from hub.utils.gguf import drop_shadowed_appledouble_siblings
 
         # Same listing the downloader uses, so a sidecar cannot outrank the real drafter.
@@ -14418,8 +14421,8 @@ def _remote_gguf_companion_bytes(
                 listed_mmproj_bytes += size
             if include_dspark and _is_dspark_drafter_path(name):
                 dspark_candidates.append((name, size))
-            # Root or MTP/, matching _download_dflash's picker.
-            if include_dflash and _is_dflash_sidecar_path(name):
+            # Root, or MTP/ for a Qwen4 repo, matching _download_dflash's picker.
+            if include_dflash and _is_dflash_sidecar_path(name, _qwen4):
                 dflash_sizes[name] = size
         # Price whole shard sets (llama-server maps every shard); drop incomplete sets.
         _dspark_sizes = dict(dspark_candidates)

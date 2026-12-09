@@ -59,8 +59,12 @@ def _write_gguf(
     return path
 
 
-def _snapshot(tmp_path: Path, files: dict[str, str]) -> Path:
-    snap = tmp_path / "hub" / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / "abc"
+def _snapshot(
+    tmp_path: Path,
+    files: dict[str, str],
+    repo: str = REPO,
+) -> Path:
+    snap = tmp_path / "hub" / f"models--{repo.replace('/', '--')}" / "snapshots" / "abc"
     for name, arch in files.items():
         _write_gguf(snap / name, arch)
     return snap
@@ -82,7 +86,10 @@ def _snapshot(tmp_path: Path, files: dict[str, str]) -> Path:
 )
 def test_dflash_sidecar_path(path, expected):
     from core.inference.llama_cpp import _is_dflash_sidecar_path, _is_root_dflash_drafter_path
-    assert _is_dflash_sidecar_path(path) is expected
+
+    assert _is_dflash_sidecar_path(path, qwen4 = True) is expected
+    # MTP/ is Qwen4-only: off by default, root-only as released Studio.
+    assert _is_dflash_sidecar_path(path) is (expected and "/" not in path.replace("\\", "/"))
     # Released Studio's root-only predicate is unchanged.
     assert _is_root_dflash_drafter_path(path) is (expected and "/" not in path.replace("\\", "/"))
 
@@ -93,6 +100,7 @@ def _download_pick(
     *,
     near_path = None,
     sizes = None,
+    repo = REPO,
 ):
     from core.inference.llama_cpp import LlamaCppBackend
     import core.inference.llama_cpp as llama_cpp_module
@@ -117,7 +125,7 @@ def _download_pick(
 
     b = LlamaCppBackend()
     b._download_companion_gguf = _fake_companion
-    b._download_dflash(hf_repo = REPO, near_path = near_path, binary = "/fake/llama-server")
+    b._download_dflash(hf_repo = repo, near_path = near_path, binary = "/fake/llama-server")
     return picked.get("name")
 
 
@@ -433,3 +441,122 @@ def test_a_non_prefixed_dflash_name_under_mtp_is_not_a_drafter_launch():
     name = "MTP/Qwen4-35B-A3B-DFlash2-Q8_0.gguf"
     assert not _is_dflash_sidecar_path(name)
     assert _pick_mtp([WEIGHT, name, "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"]) != name
+
+
+# Non-Qwen4 repos (Qwen3.8-Flash-Next shares arch qwen4exp; Gemma): MTP/dflash-*.gguf is NOT a sidecar
+# anywhere, exactly as on origin/main; only a root dflash-*.gguf counts.
+NON_QWEN4 = [
+    ("unsloth/Qwen3.8-Flash-Next-GGUF", "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf", "Qwen3.8-Flash-Next"),
+    ("unsloth/gemma-4-31B-it-GGUF", "gemma-4-31B-it-UD-Q4_K_XL.gguf", "gemma-4-31B-it"),
+]
+
+
+def _non_qwen4_listing(weight: str, stem: str) -> list[str]:
+    return [
+        weight,
+        f"{stem}-Q8_0.gguf",
+        f"MTP/mtp-{stem}-Q8_0.gguf",
+        f"MTP/dflash-{stem}-Q8_0.gguf",
+        f"MTP/dflash-{stem}-Q4_K_M.gguf",
+    ]
+
+
+@pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)
+def test_non_qwen4_launch_pick_ignores_mtp_folder(monkeypatch, repo, weight, stem):
+    listing = _non_qwen4_listing(weight, stem)
+    assert _download_pick(monkeypatch, listing, repo = repo) is None
+    root = f"dflash-{stem}-Q8_0.gguf"
+    assert _download_pick(monkeypatch, [*listing, root], repo = repo) == root
+
+
+@pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)
+def test_non_qwen4_remote_sizes_stay_root_only(monkeypatch, repo, weight, stem):
+    import huggingface_hub
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    siblings = [
+        SimpleNamespace(rfilename = weight, size = 10),
+        SimpleNamespace(rfilename = f"MTP/dflash-{stem}-Q8_0.gguf", size = 20),
+    ]
+    monkeypatch.setattr(
+        huggingface_hub, "model_info", lambda *a, **k: SimpleNamespace(siblings = siblings)
+    )
+    assert LlamaCppBackend._remote_root_gguf_sizes(repo) == {weight: 10}
+
+
+@pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)
+def test_non_qwen4_download_plan_ignores_mtp_folder(repo, weight, stem):
+    from hub.utils.gguf_plan import (
+        build_gguf_variant_plans,
+        dflash_plan_files,
+        preferred_dflash_sibling,
+    )
+
+    listing = _non_qwen4_listing(weight, stem)
+    siblings = [SimpleNamespace(rfilename = n, size = 100, lfs = {"sha256": n}) for n in listing]
+    plans = build_gguf_variant_plans(siblings)
+    assert plans
+    for plan in plans.values():
+        assert not any(f.lower().startswith("mtp/dflash-") for f in plan.target_filenames)
+    assert preferred_dflash_sibling(siblings, weight, model_names = [repo]) is None
+    assert dflash_plan_files(siblings, weight, max_bytes = 10_000, model_names = [repo]) == ()
+    root = SimpleNamespace(rfilename = f"dflash-{stem}-Q8_0.gguf", size = 50, lfs = {"sha256": "r"})
+    assert preferred_dflash_sibling([*siblings, root], weight).rfilename == root.rfilename
+
+
+@pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)
+def test_non_qwen4_estimate_probe_ignores_mtp_folder(tmp_path, repo, weight, stem):
+    from core.inference.llama_cpp import _companion_snapshot_sibling, _pick_dflash_sidecar
+
+    listing = _non_qwen4_listing(weight, stem)
+    assert _pick_dflash_sidecar(listing, weight, [repo]) is None
+    root = f"dflash-{stem}-Q8_0.gguf"
+    assert _pick_dflash_sidecar([*listing, root], weight, [repo]) == root
+    snap = _snapshot(
+        tmp_path,
+        {weight: "qwen4exp", f"MTP/dflash-{stem}-Q8_0.gguf": "dflash"},
+        repo = repo,
+    )
+    assert (
+        _companion_snapshot_sibling(
+            str(snap / weight), lambda names: _pick_dflash_sidecar(names, weight, [repo])
+        )
+        is None
+    )
+
+
+@pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)
+def test_non_qwen4_sizing_ignores_mtp_folder(monkeypatch, repo, weight, stem):
+    import huggingface_hub
+    import routes.inference as inference_routes
+
+    siblings = [
+        SimpleNamespace(rfilename = weight, size = 20_000),
+        SimpleNamespace(rfilename = f"MTP/dflash-{stem}-Q8_0.gguf", size = 900),
+    ]
+    monkeypatch.setattr(
+        huggingface_hub, "model_info", lambda *a, **k: SimpleNamespace(siblings = siblings)
+    )
+    kw = dict(hf_token = None, include_mmproj = False, include_mtp = False, weight_bytes = 20_000)
+    assert inference_routes._remote_gguf_companion_bytes(repo, include_dflash = True, **kw) == 0
+
+
+@pytest.mark.parametrize("repo, weight, stem", NON_QWEN4)
+def test_non_qwen4_offline_and_local_scan_ignore_mtp_folder(tmp_path, repo, weight, stem):
+    from core.inference.llama_cpp import LlamaCppBackend
+    from utils.models.drafters import detect_dflash_file
+
+    snap = _snapshot(
+        tmp_path,
+        {weight: "qwen4exp", f"MTP/dflash-{stem}-Q8_0.gguf": "dflash"},
+        repo = repo,
+    )
+    hub = str(tmp_path / "hub")
+    b = LlamaCppBackend()
+    assert b._cached_repo_dflash_drafter(repo, cache_dir = hub) is None
+    assert b._cached_repo_dflash_drafter(repo, cache_dir = hub, near_path = str(snap / weight)) is None
+    assert detect_dflash_file(str(snap / weight)) is None
+    # A root sidecar still counts, as on origin/main.
+    root = _write_gguf(snap / f"dflash-{stem}-Q8_0.gguf", "dflash")
+    assert b._cached_repo_dflash_drafter(repo, cache_dir = hub) == str(root)
+    assert detect_dflash_file(str(snap / weight)) == str(root)

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 from typing import Callable, Optional
 
-from utils.gguf_names import DFLASH_SIDECAR_DIR
+from utils.gguf_names import DFLASH_SIDECAR_DIR, is_qwen4_dflash_target
 from utils.models.gguf_metadata import read_gguf_architecture
 from utils.models.drafters.common import (
     _drafter_launch_path,
@@ -36,8 +36,9 @@ def detect_dflash_file(
     path: str,
     search_root: Optional[str] = None,
     accept: Optional[Callable[[str], bool]] = None,
+    qwen4: Optional[bool] = None,
 ) -> Optional[str]:
-    """Root level or directly under MTP/ (root first), not dflash/ (a family name for real weights); header checked, since dflash-kquant.gguf names no family; a family-named sidecar ranks first."""
+    """Root level, or directly under MTP/ for a Qwen4 target (root first; qwen4=None decides by path / search_root name), not dflash/ (a family name for real weights); header checked, since dflash-kquant.gguf names no family; a family-named sidecar ranks first."""
     from utils.models.model_config import _local_gguf_load_path
 
     def _rank(candidate: Path) -> tuple[int, int, int, int, int, str]:
@@ -54,6 +55,8 @@ def detect_dflash_file(
 
     p = Path(path)
     weight_name = p.name if p.suffix.lower() == ".gguf" else None
+    if qwen4 is None:
+        qwen4 = is_qwen4_dflash_target(str(path), search_root)
     start_dir = p.parent if p.is_file() else p
     # Not assets/: the sidecar names no family, so it is ambiguous in Hermes' shared pool.
     dirs = [start_dir]
@@ -70,9 +73,9 @@ def detect_dflash_file(
             entries = list(root.iterdir())
         except OSError:
             continue
-        # One level of MTP/ too: Qwen4 repos ship MTP/dflash-<model>-Q8_0.gguf beside the MTP drafters.
+        # One level of MTP/ too, Qwen4 only for now: Qwen4 repos ship MTP/dflash-<model>-Q8_0.gguf beside the MTP drafters.
         nested: list[Path] = []
-        for entry in entries:
+        for entry in entries if qwen4 else ():
             if entry.name.lower() == DFLASH_SIDECAR_DIR:
                 try:
                     if entry.is_dir():
