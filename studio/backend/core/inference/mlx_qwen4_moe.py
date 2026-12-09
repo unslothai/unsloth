@@ -167,8 +167,7 @@ def _build_mlx_lm_module() -> types.ModuleType:
 
 
 def _root_tokenizer_needs_remote_code(path) -> bool:
-    # Re-quants can keep the base repo's remote-code root tokenizer (tiktoken, xgrammar) beside a
-    # tokenizer.json; building it fails without that code, and mlx-vlm's processor patch hides the error.
+    # Re-quants keep the base repo's remote-code tokenizer (needs xgrammar) beside a root tokenizer.json.
     try:
         with open(os.path.join(path, "tokenizer_config.json"), encoding = "utf-8") as f:
             config = json.load(f)

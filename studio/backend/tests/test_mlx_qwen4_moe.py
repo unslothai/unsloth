@@ -257,8 +257,6 @@ def test_tokenizer_from_tokenizer_compat(tmp_path):
 
 
 def test_tokenizer_compat_when_root_tokenizer_needs_remote_code(tmp_path):
-    # Re-quants keep the base repo's remote-code root tokenizer (tiktoken, xgrammar) next to its
-    # tokenizer.json; the official MLX repo instead ships a plain root tokenizer_config.json.
     (tmp_path / "tokenizer-compat").mkdir()
     (tmp_path / "tokenizer-compat" / "tokenizer.json").write_text(json.dumps({}))
     (tmp_path / "tokenizer.json").write_text(json.dumps({}))
@@ -391,8 +389,7 @@ def test_mlx_vlm_processor_from_tokenizer_compat_without_remote_code(tmp_path):
 
 @needs_vlm
 def test_mlx_vlm_processor_skips_a_remote_code_root_tokenizer_json(tmp_path):
-    # A root tokenizer.json must not route the load to the remote-code root tokenizer: that load
-    # fails, mlx-vlm's patch swallows it and the stock fallback returns the bare video processor.
+    # Otherwise mlx-vlm swallows the remote-code failure and returns the bare video processor.
     _check_processor_from_tokenizer_compat(tmp_path, root_tokenizer_json = True)
 
 
