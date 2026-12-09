@@ -356,7 +356,10 @@ def format_rl_dataset(
     extra = [
         c
         for c in wanted
-        if c in columns and c not in _RL_OUTPUT_COLUMNS[objective] and c not in _REWARD_CALL_KEYS
+        if c in columns
+        and c not in _RL_OUTPUT_COLUMNS[objective]
+        and c not in _REWARD_CALL_KEYS
+        and not c.startswith(_STUDIO_COLUMN_PREFIX)
     ]
     used = set(roles.values())
     extra += [c for c in _TRL_ROW_COLUMNS if c in columns and c not in used and c not in extra]
