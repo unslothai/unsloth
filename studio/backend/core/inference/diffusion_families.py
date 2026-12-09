@@ -381,7 +381,7 @@ _KREA2_RDNA_EXPLICIT_W8A8 = (
     "weight-only int8 on gfx1151 (1024^2, 8 steps), LPIPS vs bf16 no worse"
 )
 _ZIMAGE_RDNA_EXPLICIT_W8A8 = (
-    "compiled int8 W8A8 from the hosted ConvRot file measured 19.9 -> 18.0 s/image (Windows) and 19.5 -> 17.1 "
+    "compiled int8 W8A8 ConvRot g256 (hosted file) measured 19.9 -> 18.0 s/image (Windows) and 19.5 -> 17.1 "
     "(Linux) against compiled weight-only int8 on gfx1151 (1024^2, 8 steps)"
 )
 # FLUX.3 renders black in plain float16; UNSLOTH_STUDIO_FLUX3_FP16=1 keeps fp16.

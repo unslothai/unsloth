@@ -131,6 +131,10 @@ def test_krea2_w8a8_quantises_on_the_card(gfx1151, monkeypatch):
     for family in ("flux.3-klein-base", "qwen-image", None):
         assert tq.rdna_w8a8_host_quant_device(_target(), family, True) is None
     assert tq.rdna_w8a8_host_quant_device(_target("cpu"), "krea-2", True) is None
+    # an unmeasured arch (W8A8 forced by UNSLOTH_NATIVE_INT8_ACT=1) builds where the weights lie
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1100")
+    assert tq.rdna_w8a8_host_quant_device(_target(), "krea-2", True) is None
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _torch, _ordinal: "gfx1151")
     monkeypatch.setenv(nq.NATIVE_QUANT_ON_DEVICE_ENV, "0")
     assert tq.rdna_w8a8_host_quant_device(_target(), "krea-2", True) is None
     monkeypatch.delenv(nq.NATIVE_QUANT_ON_DEVICE_ENV)

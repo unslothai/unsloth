@@ -1774,7 +1774,7 @@ def rdna_w8a8_host_quant_device(target: Any, family: Optional[str], act_int8: An
     Kill switch UNSLOTH_NATIVE_QUANT_ON_DEVICE=0."""
     if not act_int8 or str(family or "").strip().lower() not in RDNA_W8A8_QUANT_ON_CARD:
         return None
-    if not _rocm_cuda(target):
+    if not _rocm_cuda(target) or not _rdna_explicit_w8a8_arch_measured(target):
         return None
     try:
         import torch
