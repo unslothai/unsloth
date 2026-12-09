@@ -1942,22 +1942,35 @@ def _gguf_only_local_folder(name: str) -> bool:
         return False
 
 
+def _cached_gguf_search_path(name: str, values: dict) -> Optional[str]:
+    """Where /start looks for a Hub GGUF: the cached snapshot carrying model metadata it would train, else the
+    client's path only as a snapshot of this repo's cache."""
+    hint = values.get("model_local_path")
+    model_local_path = normalize_path(hint) if hint else None
+    if model_local_path or hf_env_offline():
+        from core.training.training import _resolve_model_snapshot
+        snapshot = _resolve_model_snapshot(name, model_local_path)
+        if snapshot:
+            if not values.get("gguf_variant") and detect_gguf_model(snapshot) is None:
+                return _detect_local_gguf(Path(snapshot)) or snapshot
+            return snapshot
+    return _repo_cache_path(name, hint)
+
+
 def _plan_gguf_file(values: dict) -> Optional[str]:
     """The GGUF /start would train for a GGUF selection (files already on this device, never a download), so the
     plan sizes it as /start's plan does; None otherwise."""
     name = values["model_name"]
     model_format = (values.get("model_format") or "").strip().lower()
     if model_format != "gguf" and not name.lower().endswith(".gguf"):
-        if model_format or not _gguf_only_local_folder(name):
+        # "unknown" is no hint either: /start probes the folder for its weights.
+        if model_format not in ("", "unknown") or not _gguf_only_local_folder(name):
             return None
     from utils.models.gguf_training import resolve_training_gguf
     from utils.paths import is_local_path
 
     try:
-        # As /start: a client path counts only as a snapshot of this repo's cache.
-        local = (
-            None if is_local_path(name) else _repo_cache_path(name, values.get("model_local_path"))
-        )
+        local = None if is_local_path(name) else _cached_gguf_search_path(name, values)
         found = resolve_training_gguf(name, values.get("gguf_variant"), local)
         if found is None and is_local_path(name) and not values.get("gguf_variant"):
             # As /start: a folder whose only GGUF sits in a subfolder.

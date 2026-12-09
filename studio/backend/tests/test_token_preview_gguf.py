@@ -260,3 +260,56 @@ def test_a_failed_sidecar_install_is_reported_without_a_worker(tmp_path, monkeyp
         )
     assert excinfo.value.status_code == 422 and "5.18.0" in excinfo.value.detail
     assert calls == []
+
+
+def test_an_unknown_format_gguf_folder_previews_its_gguf(tmp_path, captured):
+    path, _ = _tiny_gguf(tmp_path / "model")
+    _call_route(
+        TokenPreviewRequest(model_name = str(tmp_path / "model"), model_format = "unknown", text = "hi")
+    )
+    assert captured[-1][1]["gguf_file"] == str(path)
+
+
+def test_a_cached_repo_previews_the_snapshot_start_trains(tmp_path, captured, monkeypatch):
+    """Two cached revisions: /start trains the one with model metadata, not refs/main."""
+    from hub.utils import hf_cache_state
+
+    cache = tmp_path / "hub"
+    repo = cache / "models--org--m-GGUF"
+    older, _ = _tiny_gguf(repo / "snapshots" / ("a" * 40), name = "m-Q8_0.gguf")
+    (older.parent / "config.json").write_text("{}")
+    _tiny_gguf(repo / "snapshots" / ("b" * 40), name = "m-Q4_K_M.gguf")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("b" * 40)
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *args: [cache])
+    _call_route(
+        TokenPreviewRequest(
+            model_name = "org/m-GGUF", model_format = "gguf", model_local_path = str(repo), text = "hi"
+        )
+    )
+    assert captured[-1][1]["gguf_file"] == str(older)
+
+
+def test_the_worker_reads_the_gguf_tokenizer_in_the_packed_scope(monkeypatch, tmp_path):
+    import contextlib
+
+    from unsloth import _gguf_load
+
+    state = {"inside": False, "seen": None}
+
+    @contextlib.contextmanager
+    def scope():
+        state["inside"] = True
+        try:
+            yield
+        finally:
+            state["inside"] = False
+
+    def load(folder, name, **kwargs):
+        state["seen"] = state["inside"]
+        return object()
+
+    monkeypatch.setattr(_gguf_load, "_packed_config_scope", scope)
+    monkeypatch.setattr(_gguf_load, "load_gguf_tokenizer_if_missing", load)
+    token_preview_worker._load_gguf_tokenizer(str(tmp_path / "m.gguf"))
+    assert state["seen"] is True

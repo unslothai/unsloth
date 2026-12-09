@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -32,10 +33,12 @@ _EXAMPLE_CONVERSATION = [
 def _load_gguf_tokenizer(gguf_file: str):
     """As training's ``_load_gguf_tokenizer``: the folder's own tokenizer, else the GGUF's metadata."""
     from transformers import AutoTokenizer
-    from unsloth._gguf_load import load_gguf_tokenizer_if_missing
+    from unsloth._gguf_load import _packed_config_scope, load_gguf_tokenizer_if_missing
 
     folder, name = os.path.split(gguf_file)
-    tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
+    # The packed loader training uses builds its tokenizer in this scope: same pre-tokenizer splits, whole specials.
+    with _packed_config_scope() or contextlib.nullcontext():
+        tokenizer = load_gguf_tokenizer_if_missing(folder, name, local_files_only = True)
     if tokenizer is None:
         tokenizer = AutoTokenizer.from_pretrained(folder, local_files_only = True)
     return tokenizer
