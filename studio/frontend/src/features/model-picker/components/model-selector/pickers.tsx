@@ -4,7 +4,6 @@
 import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import {
   compactSearchHaystack,
-  compactSearchTerms,
   createHaystackCache,
   compactHaystackHasTerms,
 } from "@/lib/search-match";
@@ -73,7 +72,12 @@ import {
   isHuggingFaceOffline,
   formatBytes,
 } from "@/features/hub";
-import { type HfModelResult, useHubModelSearch } from "@/features/hub";
+import {
+  type HfModelResult,
+  modelSearchQuery,
+  modelSearchTermsFor,
+  useHubModelSearch,
+} from "@/features/hub";
 import {
   classifyUnslothSupport,
   downloadManager,
@@ -4000,9 +4004,11 @@ export function HubModelPicker({
   };
   const loadedRows = useMemo(() => {
     if (!isChatPicker || section !== "recommended") return [];
-    const terms = compactSearchTerms(debouncedQuery);
+    const haystack = (m: (typeof loadedModels)[number]) =>
+      compactSearchHaystack(m.id);
+    const terms = modelSearchTermsFor(debouncedQuery, loadedModels, haystack);
     return loadedModels.filter((m) =>
-      compactHaystackHasTerms(compactSearchHaystack(m.id), terms),
+      compactHaystackHasTerms(haystack(m), terms),
     );
   }, [isChatPicker, section, debouncedQuery, loadedModels]);
   const loadedRowIds = useMemo(
@@ -5380,8 +5386,13 @@ export function HubModelPicker({
   const expanderRamGb = expanderScopedGpu.systemRamAvailableGb;
 
   const localTerms = useMemo(
-    () => compactSearchTerms(debouncedQuery),
-    [debouncedQuery],
+    () =>
+      modelSearchTermsFor(
+        debouncedQuery,
+        [...lmStudioModels, ...localDirModels, ...customFolderModels],
+        localModelHaystack,
+      ),
+    [debouncedQuery, lmStudioModels, localDirModels, customFolderModels],
   );
   const matchesLocalQuery = (m: LocalModelInfo) =>
     compactHaystackHasTerms(localModelHaystack(m), localTerms);
@@ -5638,7 +5649,9 @@ export function HubModelPicker({
   );
 
   const fineTunedRows = useMemo(() => {
-    const terms = compactSearchTerms(debouncedQuery);
+    const haystack = (m: (typeof loraModels)[number]) =>
+      compactSearchHaystack(m.name, m.baseModel, m.id);
+    const terms = modelSearchTermsFor(debouncedQuery, loraModels, haystack);
     return loraModels
       .filter(
         (m) =>
@@ -5652,9 +5665,7 @@ export function HubModelPicker({
       .filter((m) =>
         nativeAudioCheckpointIsLoadable(m.audioType, m.exportType),
       )
-      .filter((m) =>
-        compactHaystackHasTerms(compactSearchHaystack(m.name, m.baseModel, m.id), terms),
-      )
+      .filter((m) => compactHaystackHasTerms(haystack(m), terms))
       .slice()
       .sort((a, b) => {
         const aTime = a.updatedAt ?? -1;
@@ -5669,7 +5680,11 @@ export function HubModelPicker({
       return sortedCachedGguf.filter((c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter),
       );
-    const terms = compactSearchTerms(debouncedQuery);
+    const terms = modelSearchTermsFor(
+      debouncedQuery,
+      sortedCachedGguf,
+      repoIdHaystack,
+    );
     return sortedCachedGguf.filter(
       (c) =>
         matchesFormatFilter(c.repo_id, true, formatFilter) &&
@@ -5685,7 +5700,11 @@ export function HubModelPicker({
         cachedRepoHasMlxTag(c),
       );
     if (!showHfSection) return sortedCachedModels.filter(matches);
-    const terms = compactSearchTerms(debouncedQuery);
+    const terms = modelSearchTermsFor(
+      debouncedQuery,
+      sortedCachedModels,
+      repoIdHaystack,
+    );
     return sortedCachedModels.filter(
       (c) => matches(c) && compactHaystackHasTerms(repoIdHaystack(c), terms),
     );
@@ -5705,6 +5724,19 @@ export function HubModelPicker({
         model.repo_id.trim().toLowerCase(),
       ),
     );
+    const matchesQuery = (
+      model: (typeof additionalOnDeviceModels)[number],
+      query: string,
+    ) =>
+      pickerSearchMatches(
+        model.id,
+        [model.id],
+        `${model.name} ${model.description ?? ""} ${model.descriptionSuffix ?? ""}`,
+        query,
+      );
+    const query = modelSearchQuery(debouncedQuery, (typed) =>
+      additionalOnDeviceModels.some((model) => matchesQuery(model, typed)),
+    );
     const seen = new Set<string>();
     const filtered = additionalOnDeviceModels.filter((model) => {
       const id = model.id.trim().toLowerCase();
@@ -5712,12 +5744,7 @@ export function HubModelPicker({
       seen.add(id);
       return (
         matchesFormatFilter(model.id, model.isGguf === true, formatFilter) &&
-        pickerSearchMatches(
-          model.id,
-          [model.id],
-          `${model.name} ${model.description ?? ""} ${model.descriptionSuffix ?? ""}`,
-          debouncedQuery,
-        )
+        matchesQuery(model, query)
       );
     });
     return sortCachedRepos(
@@ -6014,11 +6041,17 @@ export function HubModelPicker({
   );
 
   const pinnedQuants = useMemo(() => {
-    const terms = compactSearchTerms(debouncedQuery);
+    const haystack = (entry: (typeof pinnedQuantCandidates)[number]) =>
+      compactSearchHaystack(entry.repoId, entry.quant);
+    const terms = modelSearchTermsFor(
+      debouncedQuery,
+      pinnedQuantCandidates,
+      haystack,
+    );
     return pinnedQuantCandidates.filter(
       (entry) =>
         downloadedPinnedQuantPaths.has(pinKey(entry.repoId, entry.quant)) &&
-        compactHaystackHasTerms(compactSearchHaystack(entry.repoId, entry.quant), terms),
+        compactHaystackHasTerms(haystack(entry), terms),
     );
   }, [debouncedQuery, downloadedPinnedQuantPaths, pinnedQuantCandidates]);
 
@@ -6187,23 +6220,27 @@ export function HubModelPicker({
 
   const filteredRecommendedIds = useMemo(() => {
     if (!showHfSection) return [];
+    // Seeds included: recommendedIds hides downloaded models, which the unfiltered Recommended
+    // list still paints, so without them a curated pick vanishes from search once on disk.
+    const ids = dedupe([
+      ...searchableRecommendedIds(catalogSeedIds, recommendedIds),
+      ...moreRows.map((r) => r.id),
+    ]);
+    // What the row shows, plus the vendor id a mirror row answers to.
+    const matchesQuery = (id: string, query: string) =>
+      pickerSearchMatches(
+        id,
+        aliasesOf(id),
+        moreById.get(id.toLowerCase())?.name ??
+          (catalog ? curatedRow(id).name : null),
+        query,
+      );
+    const query = modelSearchQuery(debouncedQuery, (typed) =>
+      ids.some((id) => matchesQuery(id, typed)),
+    );
     return (
-      // Seeds included: recommendedIds hides downloaded models, which the unfiltered Recommended
-      // list still paints, so without them a curated pick vanishes from search once on disk.
-      dedupe([
-        ...searchableRecommendedIds(catalogSeedIds, recommendedIds),
-        ...moreRows.map((r) => r.id),
-      ])
-        // What the row shows, plus the vendor id a mirror row answers to.
-        .filter((id) =>
-          pickerSearchMatches(
-            id,
-            aliasesOf(id),
-            moreById.get(id.toLowerCase())?.name ??
-              (catalog ? curatedRow(id).name : null),
-            debouncedQuery,
-          ),
-        )
+      ids
+        .filter((id) => matchesQuery(id, query))
         .filter((id) =>
           matchesFormatFilter(
             id,
@@ -6356,14 +6393,11 @@ export function HubModelPicker({
 
   // A pin moves a row into the Pinned group rather than copying it.
   const connectedMatches = useMemo(() => {
-    const terms = compactSearchTerms(debouncedQuery);
+    const haystack = (model: (typeof externalModels)[number]) =>
+      compactSearchHaystack(model.name, model.providerName, model.id);
+    const terms = modelSearchTermsFor(debouncedQuery, externalModels, haystack);
     return externalModels.filter((model) => {
-      if (
-        !compactHaystackHasTerms(
-          compactSearchHaystack(model.name, model.providerName, model.id),
-          terms,
-        )
-      ) {
+      if (!compactHaystackHasTerms(haystack(model), terms)) {
         return false;
       }
       if (connectedModality === "all") return true;
