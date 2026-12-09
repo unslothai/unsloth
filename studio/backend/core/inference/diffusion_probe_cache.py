@@ -203,6 +203,27 @@ def _is_rocm(torch: Any, hip: Any) -> bool:
         return False
 
 
+_ROCM_DIST_PREFIXES = ("rocm", "amd-torch-device", "amd_torch_device")
+_ROCM_DISTS: list = []  # [sorted "name==version" list], read once per process
+
+
+def _rocm_distributions() -> list[str]:
+    """Installed ROCm SDK / AMD per-arch device packages: ``unsloth studio update`` can repair them under the same
+    torch version, and a verdict taken on a broken set must not outlive the repair."""
+    if not _ROCM_DISTS:
+        found: set = set()
+        try:
+            from importlib.metadata import distributions
+            for dist in distributions():
+                name = str(dist.metadata.get("Name") or "").strip().lower()
+                if name.startswith(_ROCM_DIST_PREFIXES):
+                    found.add(f"{name}=={dist.version}")
+        except Exception:  # noqa: BLE001 - unreadable metadata keys as an empty set
+            pass
+        _ROCM_DISTS.append(sorted(found))
+    return _ROCM_DISTS[0]
+
+
 def _driver_identity(hip: bool) -> Optional[str]:
     """The GPU driver this process runs on, read once per process; None when it cannot be read, so a verdict that a
     driver update could change is never adopted on an unknown driver."""
@@ -354,11 +375,12 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
         if not uuid:
             return None
         hip = getattr(torch.version, "hip", None)
-        driver = _driver_identity(_is_rocm(torch, hip))
+        rocm = _is_rocm(torch, hip)
+        driver = _driver_identity(rocm)
         if driver is None:  # a driver change could not be seen: never persisted
             return None
         env = _env_switches()
-        return {
+        fp = {
             "format": _FORMAT,
             "torch": str(torch.__version__),
             "torch_cuda": str(torch.version.cuda),
@@ -372,6 +394,9 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
             "probe_source": _source_digest(),
             "env": env,
         }
+        if rocm:  # NVIDIA fingerprints stay byte-identical
+            fp["rocm_packages"] = _rocm_distributions()
+        return fp
     except Exception:  # noqa: BLE001 - unidentifiable card: never persisted
         return None
 

@@ -290,3 +290,53 @@ def test_rdna_w8a8_parity_persists_passes_and_mismatches_only(monkeypatch, rocm,
     assert rdna.prepare("cuda:0") is (verdict is None)
     assert len(calls) == 1 and len(calls2) == (0 if stored else 1)
     assert rdna.enabled_for(0) is (verdict is None)
+
+
+def test_rdna_w8a8_parity_digest_covers_the_modules_the_probe_runs():
+    from pathlib import Path
+    here = Path(rdna.__file__).resolve().parent
+    for name in (
+        "diffusion_convrot.py",
+        "diffusion_rdna_int8_tile_race.py",
+        "diffusion_native_w8a8_rdna.py",
+        "triton_closure_globals.py",
+    ):
+        assert name in rdna._PARITY_SOURCES
+        assert (here / name).is_file()
+
+
+def test_a_cgroup_v1_quota_caps_the_probe_pool(monkeypatch, tmp_path):
+    # Older container runtimes expose only cpu.cfs_quota_us / cpu.cfs_period_us.
+    from utils import cpu_threads
+
+    monkeypatch.setattr(cpu_threads.sys, "platform", "linux")
+    monkeypatch.setattr(cpu_threads, "_cgroup_v2_cpu_quota", lambda *a, **k: None)
+    monkeypatch.setattr(cpu_threads, "_cgroup_v1_cpu_quota", lambda *a, **k: 4.0)
+    monkeypatch.delenv("TORCHINDUCTOR_COMPILE_THREADS", raising = False)
+    assert rc._cpu_limit() == 4
+    assert rc.probe_compile_threads(32) == 1
+
+
+def test_a_rocm_package_repair_reprobes(monkeypatch, rocm):
+    # `unsloth studio update` can repair the AMD device / SDK packages under the same torch version.
+    monkeypatch.setattr(pc, "_ROCM_DISTS", [["amd-torch-device-gfx1151==1.0"]])
+    calls = _counting_probe(monkeypatch)
+    rc.rocm_block_compile_probe(0)
+    rocm["new_process"]()
+    monkeypatch.setattr(pc, "_ROCM_DISTS", [["amd-torch-device-gfx1151==1.1"]])
+    rc.rocm_block_compile_probe(0)
+    assert calls == [0, 0]
+
+
+def test_nvidia_fingerprint_has_no_rocm_packages(monkeypatch):
+    props = types.SimpleNamespace(name = "NVIDIA L4", uuid = "GPU-nv", major = 8, minor = 9)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index: props)
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(torch, "__version__", "2.9.1+cu130")
+    monkeypatch.setattr(pc, "_DRIVER", [])
+    monkeypatch.setattr(pc, "_nvidia_driver", lambda: "nvrm580.95.05")
+    monkeypatch.setattr(pc, "_rocm_distributions", lambda: pytest.fail("NVIDIA read ROCm packages"))
+    fp = pc.fingerprint("cuda:0")
+    assert fp is not None and "rocm_packages" not in fp

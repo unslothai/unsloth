@@ -585,7 +585,15 @@ def _probe(device: Any) -> Optional[str]:
     return None
 
 
-_PARITY_SOURCES = ("diffusion_native_w8a8_rdna.py", "rocm_bf16.py")
+# The probe also runs the ConvRot Hadamard, the kernels' closure globals and the tile race's suspended() default
+# tile: edits there re-probe.
+_PARITY_SOURCES = (
+    "diffusion_native_w8a8_rdna.py",
+    "rocm_bf16.py",
+    "diffusion_convrot.py",
+    "diffusion_rdna_int8_tile_race.py",
+    "triton_closure_globals.py",
+)
 _PARITY_STORE: list = []  # [Namespace or None]
 _PARITY_MISMATCH = re.compile(r"^(?:rotate\+quant (?:codes|scales) differ|int8 GEMM differs) \(")
 

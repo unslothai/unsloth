@@ -267,6 +267,8 @@ def _probe_rocm_sdpa_kernels(device: str, dtype: Any) -> tuple[str, ...]:
 
 _SDPA_CHILD_SOURCES = ("diffusion_attention.py", "rocm_sdpa_probe.py")
 _SDPA_CHILD_STORE: list = []  # [Namespace or None]
+# Namespace tables are not thread-safe and two dtypes may probe one card at once; never held across the children.
+_SDPA_CHILD_STORE_LOCK = threading.Lock()
 
 
 def _sdpa_child_store() -> Any:
@@ -288,12 +290,13 @@ def _rocm_sdpa_children_stored(device: str, dtype: Any) -> tuple[str, ...]:
         if arch
         else None
     )
-    ns = _sdpa_child_store() if slot else None
-    if ns is not None:
+    with _SDPA_CHILD_STORE_LOCK:
+        ns = _sdpa_child_store() if slot else None
         try:
-            hit = ns.get(str(device), slot)
+            hit = None if ns is None else ns.get(str(device), slot)
         except Exception:  # noqa: BLE001
             hit = None
+    if ns is not None:
         known = (SDPA_MATH, SDPA_FLASH, SDPA_MEM_EFFICIENT)
         if (
             isinstance(hit, list)
@@ -311,7 +314,8 @@ def _rocm_sdpa_children_stored(device: str, dtype: Any) -> tuple[str, ...]:
     available = _run_rocm_sdpa_children(device, dtype)
     if available and ns is not None:
         try:
-            ns.put(str(device), slot, list(available))
+            with _SDPA_CHILD_STORE_LOCK:
+                ns.put(str(device), slot, list(available))
         except Exception:  # noqa: BLE001 - a cache write never fails a load
             pass
     return available

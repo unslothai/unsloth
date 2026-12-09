@@ -206,9 +206,10 @@ def _persist(index: Any, slot: Optional[str], ok: bool, why: str) -> None:
 
 
 def _cpu_limit() -> Optional[int]:
+    # cgroup v2 cpu.max, else v1 cfs quota (older container runtimes); None off Linux or when unlimited.
     try:
-        from .cpu_quota import _cgroup_cpu_limit
-        return _cgroup_cpu_limit()
+        from utils.cpu_threads import _cpu_quota_cpus
+        return _cpu_quota_cpus()
     except Exception:  # noqa: BLE001
         return None
 
