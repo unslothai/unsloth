@@ -1072,7 +1072,10 @@ def _refetch_gguf_training_base(checkpoint_path: str, token) -> Tuple[Optional[s
             f"This adapter was trained on the GGUF {where}, and the copy downloaded again does not match "
             "the file it was trained on."
         )
-    return base or paths[0], None
+    if base is None or _missing_split_shards(base):
+        # The recorded folder may still hold only the first shard; the fresh download has the whole set.
+        base = paths[0]
+    return base, None
 
 
 def _split_gguf_names(filename: str) -> List[str]:
@@ -1113,6 +1116,18 @@ def _gguf_size_matches(path: str, size: int) -> bool:
     return _size_matches(Path(path), size)
 
 
+# Trainer state and GGUF exports the adapter reload never reads (checkpoint-N folders carry optimizer.pt).
+_STAGE_SKIP = frozenset(
+    {
+        "adapter_config.json",
+        "optimizer.pt",
+        "scheduler.pt",
+        "training_args.bin",
+        "trainer_state.json",
+    }
+)
+
+
 @contextlib.contextmanager
 def _adapter_on_gguf_base(checkpoint_path: str, gguf_base: str):
     """The adapter folder to load with its base folder at ``gguf_base``'s folder. The loader reads the base from
@@ -1144,13 +1159,21 @@ def _adapter_on_gguf_base(checkpoint_path: str, gguf_base: str):
         config["unsloth_gguf_file"] = os.path.abspath(gguf_base)
     with tempfile.TemporaryDirectory(prefix = "unsloth_gguf_adapter_") as staged:
         for entry in folder.iterdir():
-            if entry.name == "adapter_config.json" or not entry.is_file():
+            if (
+                entry.name in _STAGE_SKIP
+                or entry.name.startswith("rng_state")
+                or entry.suffix.lower() == ".gguf"
+                or not entry.is_file()
+            ):
                 continue
             target = os.path.join(staged, entry.name)
             try:
                 os.symlink(entry.resolve(), target)
             except OSError:  # Windows without symlink rights
-                shutil.copy2(entry, target)
+                try:
+                    os.link(entry.resolve(), target)
+                except OSError:
+                    shutil.copy2(entry, target)
         with open(os.path.join(staged, "adapter_config.json"), "w", encoding = "utf-8") as f:
             json.dump(config, f, indent = 2)
         yield staged

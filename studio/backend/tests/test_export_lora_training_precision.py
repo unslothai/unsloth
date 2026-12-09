@@ -479,3 +479,58 @@ def test_refetch_replaces_a_cached_base_that_is_not_the_trained_on_file(tmp_path
     forced.clear()
     base, refusal = export_mod._refetch_gguf_training_base(str(run), None)
     assert base is None and "does not match" in refusal and forced == [False, True]
+
+
+def test_refetch_of_missing_shards_loads_the_complete_set_not_the_recorded_first_shard(
+    tmp_path, monkeypatch
+):
+    import huggingface_hub
+
+    run = _gguf_run_after_cache_move(tmp_path)
+    old = Path(json.loads((run / "adapter_config.json").read_text())["base_model_name_or_path"])
+    old.mkdir(parents = True)
+    (old / "Model-Q4_K_M-00001-of-00002.gguf").write_bytes(b"GGUF")
+    config = json.loads((run / "adapter_config.json").read_text())
+    config["unsloth_gguf_file"] = str(old / "Model-Q4_K_M-00001-of-00002.gguf")
+    (run / "adapter_config.json").write_text(json.dumps(config))
+    new = tmp_path / "new_hub" / "models--org--Model-GGUF" / "snapshots" / "rev1"
+    new.mkdir(parents = True)
+
+    def hf_hub_download(
+        repo,
+        filename,
+        revision = None,
+        token = None,
+        force_download = False,
+    ):
+        (new / filename).write_bytes(b"GGUF")
+        return str(new / filename)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
+    monkeypatch.setattr(export_mod, "_hf_offline", lambda *a: False)
+    monkeypatch.setattr(export_mod, "_trained_on_size", lambda _p: None)
+
+    base, refusal = export_mod._refetch_gguf_training_base(str(run), None)
+
+    assert refusal is None and base == str(new / "Model-Q4_K_M-00001-of-00002.gguf")
+
+
+def test_staged_adapter_skips_trainer_state_and_gguf_exports(tmp_path, monkeypatch):
+    run = _gguf_run_after_cache_move(tmp_path)
+    for name in (
+        "optimizer.pt",
+        "scheduler.pt",
+        "rng_state_0.pth",
+        "Model-lora-q8_0.gguf",
+        "tokenizer.json",
+    ):
+        (run / name).write_bytes(b"x")
+    moved = tmp_path / "new_hub" / "snap"
+    moved.mkdir(parents = True)
+    (moved / "Model-Q4_K_M.gguf").write_bytes(b"GGUF")
+    monkeypatch.setattr(
+        export_mod.os, "symlink", lambda *a: (_ for _ in ()).throw(OSError("no rights"))
+    )
+    with export_mod._adapter_on_gguf_base(str(run), str(moved / "Model-Q4_K_M.gguf")) as staged:
+        names = sorted(p.name for p in Path(staged).iterdir())
+    assert names == ["adapter_config.json", "adapter_model.safetensors", "tokenizer.json"]
