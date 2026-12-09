@@ -1892,7 +1892,6 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(forced_neox, 12000 / (1024**3), places = 9)
 
     def test_auto_drops_the_qwen4_dflash_charge_on_a_build_without_the_tap_fix(self):
-        """unslothai/llama.cpp#544: Auto runs MTP on such a build, so the sidecar is not charged; forced still is."""
         import os
         import struct
         import tempfile

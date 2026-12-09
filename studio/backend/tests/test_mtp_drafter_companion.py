@@ -4422,9 +4422,6 @@ def test_download_dflash_local_sizes_keep_the_hub_sized_picks(
     assert hub_calls == expected_calls[0 if hub_sizes else 1]
 
 
-# unslothai/llama.cpp#544: Qwen4's DFlash2 drafter only beats MTP on a build with the tap fix, so Auto needs its marker.
-
-
 def _qwen4_files(tmp_path):
     return {
         "qwen4": _gguf_header(
@@ -4467,7 +4464,6 @@ _OLD_LIB = b"\x7fELF ... qwen4exp\x00draft-dflash\x00 ..."
     [
         (_FIXED_LIB, b"\x7fELF server", True),
         (_OLD_LIB, b"\x7fELF server", False),
-        # Statically linked: the server carries libllama's strings.
         (None, b"\x7fELF server LLAMA_DFLASH2_HC_MEAN\x00", True),
         (None, b"\x7fELF server", False),
     ],
@@ -4526,7 +4522,6 @@ def _qwen4_auto_load(
     files = _qwen4_files(tmp_path)
     if fixed is not None:
         monkeypatch.setattr(llama_cpp_module, "_llama_build_has_dflash2_tap_fix", lambda _b: fixed)
-    # fixed None: the real probe on /bin/llama, which has no libllama beside it (unreadable build).
     monkeypatch.delenv("LLAMA_DFLASH2_HC_MEAN", raising = False)
     return _dflash_fetch_during_auto_load(
         monkeypatch,
@@ -4589,7 +4584,6 @@ def test_the_kill_switch_env_counts_as_no_tap_fix(monkeypatch, tmp_path):
 
 
 def test_other_dflash_targets_ignore_the_tap_fix(monkeypatch, tmp_path):
-    """Flash-Next keeps the stream mean on every build, so an old build still runs its DFlash2 drafter."""
     seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = False, model = "flash_next")
     assert seen["dflash_fetched"] is True
     assert seen["dflash_promoted"] is True
@@ -4608,7 +4602,6 @@ def test_other_dflash_targets_ignore_the_tap_fix(monkeypatch, tmp_path):
 def test_an_explicit_dflash_choice_still_wins_with_a_warning(monkeypatch, tmp_path, kwargs, fixed):
     seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = fixed, **kwargs)
     if kwargs.get("speculative_type") == "dflash":
-        # Forced DFlash fetches the sidecar whatever the build.
         assert seen["dflash_fetched"] is True
     assert not any("tap fix" in m for m in seen["log"])
     assert any("tap fix" in m for m in seen["warnings"]) is (not fixed)

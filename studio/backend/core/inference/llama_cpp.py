@@ -6819,17 +6819,13 @@ def _dflash_default_draft_n_max(path: Optional[str], *, backend: str, spilled: b
     return max(1, min(n, block - 1)) if block and block > 1 else n
 
 
-# unslothai/llama.cpp#544 (first in b13069-mix-eb52623): qwen4exp feeds Qwen4-35B-A3B's DFlash2 drafter the mixed
-# hyper-connection rows it was trained on. Upstream and older prebuilts list draft-dflash too but feed the stream mean, and
-# DFlash2 then decodes slower than MTP (RTX Spark 76.2 / 60.1 tok/s vs MTP n2 87.7 / 68.4; with the fix 101.5 / 75.7).
-# Its getenv kill switch is the only trace the fix leaves in libllama. Flash-Next keeps the stream mean on every build.
+# unslothai/llama.cpp#544 tap fix marker: its getenv kill switch, the only trace the fix leaves in libllama.
 _DFLASH2_TAP_FIX_ENV = "LLAMA_DFLASH2_HC_MEAN"
 _DFLASH2_TAP_FIX_RE = re.compile(re.escape(_DFLASH2_TAP_FIX_ENV.encode()))
 
 
 def _llama_build_has_dflash2_tap_fix(binary: Optional[str]) -> bool:
-    """Whether libllama beside ``binary`` (or the server itself, when linked statically) has the qwen4exp DFlash2 tap
-    fix; fails closed, so an unreadable build counts as without it."""
+    """Whether libllama beside ``binary``, or the server itself when linked statically, has the tap fix."""
     if not binary:
         return False
     try:
@@ -6845,7 +6841,6 @@ def _llama_build_has_dflash2_tap_fix(binary: Optional[str]) -> bool:
 
 
 def _dflash2_stream_mean_forced(env: Optional[Mapping[str, str]] = None) -> bool:
-    """LLAMA_DFLASH2_HC_MEAN set to a nonzero integer puts a fixed build back on the stream mean (atoi, as llama.cpp)."""
     raw = str((os.environ if env is None else env).get(_DFLASH2_TAP_FIX_ENV) or "").strip()
     m = re.match(r"[+-]?\d+", raw)
     return bool(m) and int(m.group(0)) != 0
@@ -6854,8 +6849,7 @@ def _dflash2_stream_mean_forced(env: Optional[Mapping[str, str]] = None) -> bool
 def _qwen4_dflash2_target(
     model_path: Optional[str], model_names: Iterable[Optional[str]] = ()
 ) -> bool:
-    """A qwen4exp GGUF named Qwen4 (_is_qwen4_family), the target the tap fix changes; read from the header, since
-    the backend's metadata may still describe the resident model. Flash-Next and unreadable files are not."""
+    """A qwen4exp Qwen4 GGUF, judged from its header: backend metadata may still describe the resident model."""
     if not model_path:
         return False
     try:
@@ -6879,7 +6873,6 @@ def _qwen4_dflash2_lacks_tap_fix(
     model_path: Optional[str],
     model_names: Iterable[Optional[str]] = (),
 ) -> bool:
-    """True for a Qwen4 target whose build would feed DFlash2 the stream mean: no tap fix, or the env forcing it."""
     if not _qwen4_dflash2_target(model_path, model_names):
         return False
     return _dflash2_stream_mean_forced() or not _llama_build_has_dflash2_tap_fix(binary)
@@ -29849,7 +29842,6 @@ class LlamaCppBackend:
             _dflash_tap_fix_verdicts: dict = {}
 
             def _dflash_lacks_tap_fix() -> bool:
-                """A Qwen4 target on a build that feeds DFlash2 the stream mean (see _qwen4_dflash2_lacks_tap_fix)."""
                 if model_path not in _dflash_tap_fix_verdicts:
                     _dflash_tap_fix_verdicts[model_path] = _qwen4_dflash2_lacks_tap_fix(
                         binary, model_path, (model_identifier, hf_repo)
@@ -29968,7 +29960,6 @@ class LlamaCppBackend:
                             )
                             and not _extra_args_set_spec_type(extra_args)
                         ):
-                            # Decided from the target header and the build, so Auto never fetches a sidecar it skips.
                             if _spec_canon == "auto" and _dflash_lacks_tap_fix():
                                 _log_auto_dflash_tap_fix_missing("not fetching the DFlash sidecar")
                             else:
@@ -30124,7 +30115,6 @@ class LlamaCppBackend:
                     dflash_draft_path,
                 )
 
-            # An explicit DFlash choice still runs on a build without the tap fix, with a warning.
             if (
                 (_spec_canon == "dflash" and not _extra_args_set_spec_type(extra_args))
                 or _extra_args_requests_dflash(extra_args, env = _child_spec_env(extra_args))

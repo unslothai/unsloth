@@ -15246,7 +15246,7 @@ def _estimate_gguf_required_gb(
                     getattr(config, "gguf_dflash_file", None),
                     str(_vd_mmproj),
                 )
-        # Mirrors load_model's tap-fix rule: Auto keeps MTP on a Qwen4 whose build lacks unslothai/llama.cpp#544.
+        # Mirrors load_model's tap-fix rule (unslothai/llama.cpp#544).
         if _auto_dflash and getattr(config, "gguf_dflash_file", None):
             try:
                 if _qwen4_dflash2_lacks_tap_fix(
