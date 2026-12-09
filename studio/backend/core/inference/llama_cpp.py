@@ -48164,6 +48164,8 @@ class LlamaCppBackend:
         _last_tool_result_key: list = [None]
         _identical_result_runs: list = [0]
         _starved_call: list = [False]
+        # After one rescue, later calls are priced the same way, or the room it left lands them just above the floor.
+        _turn_rescued: list = [False]
 
         # Re-prompts don't use the caller's tool budget; only when tool iterations are allowed.
         _extra = _MAX_REPROMPTS + 1 if max_tool_iterations > 0 else 0
@@ -50794,8 +50796,9 @@ class LlamaCppBackend:
                                     # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                     if (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                        and self._effective_context_length
-                                    ):
+                                        or _turn_rescued[0]
+                                    ) and self._effective_context_length:
+                                        _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         _every, _n_every = compact_completed_tool_arguments(
                                             conversation, protect_last = 1
                                         )
@@ -50834,12 +50837,16 @@ class LlamaCppBackend:
                                                     _spent_every,
                                                 )
                                                 _result_budget = _rescued
-                                            # Armed even when no room is won, so the calls still compact rather than the next fit dropping turns.
+                                                _compact_after = True
+                                        # Armed for a starved call even when no room is won or the count failed, so the
+                                        # calls still compact rather than the next fit dropping turns.
+                                        if _n_every and _compact_after:
                                             _rescue_ceiling[0] = tool_result_budget(
                                                 self._effective_context_length,
                                                 _result_max_tokens,
                                                 _pending_args,
                                             )
+                                            _turn_rescued[0] = True
                                     if (
                                         _read_host is not None
                                         and _preflight_succeeded
