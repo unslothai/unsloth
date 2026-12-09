@@ -763,7 +763,7 @@ export const pl = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Strata wymaga pełnej instalacji Unsloth Studio.",
+    strataFullInstall: "Strata wymaga pełnej instalacji Unsloth.",
     useLlamaCpp: "Użyj llama.cpp",
     gpu: "Procesory GPU",
     gpuHelp: "Wybierz procesory GPU do użycia.",
@@ -2847,6 +2847,8 @@ export const pl = {
           "Zalecana naprawa: ta instalacja ma PyTorch {torch}, starszy niż zarządzany {managedTorch}, na którym obsługiwane są karty GPU z serii RTX 50.",
         recommendedDriver:
           "PyTorch {torch} jest starszy niż zarządzany {managedTorch}, na którym obsługiwane są karty GPU z serii RTX 50, ale ten sterownik GPU nie obsługuje CUDA 13. Najpierw zaktualizuj sterownik GPU, a potem napraw instalację.",
+        recommendedMpsTorch:
+          "Zalecana naprawa: ten Mac ma PyTorch {torch}, który nie ma połączonego jądra uwagi dla GPU Apple. Naprawa aktualizuje go do {managedTorch}, co znacznie przyspiesza uwagę dla obrazów i wideo.",
       },
       resetPreferences: {
         sectionTitle: "Strefa zagrożenia",

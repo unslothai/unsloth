@@ -246,6 +246,7 @@ from ..kernels import (
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rope_embedding import register_split_model
 from ._cache_kwarg import get_cache_kwarg
+from ..utils.per_layer_config import kv_heads_and_head_dim
 from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
 from ._lora_scale_warning import warn_low_rank_lora_alpha
 from ._utils import (
@@ -309,6 +310,7 @@ from .gguf_packed import (
     _remember_gguf_load,
     gguf_input_embedding_on_host,
     gguf_packed_auto_offload_plan,
+    gguf_packed_planner_inputs,
     gguf_packed_offload_disk,
     gguf_offload_placement_message,
 )
@@ -2362,8 +2364,8 @@ def _static_cache_bytes(
             if type(getattr(layer, "max_cache_len", None)) is int
         )
     n_heads = text_config.num_attention_heads
-    kv_heads = getattr(text_config, "num_key_value_heads", None) or n_heads
-    head_dim = getattr(text_config, "head_dim", None) or text_config.hidden_size // n_heads
+    # Heterogeneous configs (Gemma 4, transformers >= 5.15) raise on a global head_dim: take the widest K / V row.
+    kv_heads, head_dim = kv_heads_and_head_dim(text_config, n_heads, text_config.hidden_size)
     # MLA (DeepSeek) caches keys of nope + rope dims and values of v_head_dim.
     nope = getattr(text_config, "qk_nope_head_dim", None)
     rope = getattr(text_config, "qk_rope_head_dim", None)
@@ -5298,6 +5300,13 @@ class FastBaseModel:
                 "a caller-supplied config may not describe the repo the planner rebuilds"
             )
 
+        _gguf_hub_kwargs = dict(
+            subfolder = kwargs.get("subfolder"),
+            revision = _revision,
+            token = token,
+            cache_dir = kwargs.get("cache_dir"),
+            local_files_only = local_files_only or None,
+        )
         # A no-op unless the caller asked for "unsloth" (or set UNSLOTH_AUTO_DEVICE_MAP); an already-planned map comes back unchanged.
         device_map = resolve_unsloth_device_map(
             requested_device_map(device_map),
@@ -5308,6 +5317,18 @@ class FastBaseModel:
             skip_reason = _planner_skip_reason,
             planner_config = _planner_config,
             planner_config_reason = _planner_config_reason,
+            # Packed GGUF layers stay GGUF blocks; a model rebuilt from the config would size them dense.
+            planner_inputs = (
+                lambda: gguf_packed_planner_inputs(
+                    model_name,
+                    kwargs.get("gguf_file"),
+                    auto_config,
+                    torch_dtype if isinstance(torch_dtype, torch.dtype) else None,
+                    _gguf_hub_kwargs,
+                )
+            )
+            if _gguf_packed_load
+            else None,
             **planner_config_overrides(kwargs),
             token = token,
             trust_remote_code = trust_remote_code,
@@ -5353,11 +5374,7 @@ class FastBaseModel:
                     kwargs.get("gguf_file"),
                     auto_config,
                     torch_dtype,
-                    subfolder = kwargs.get("subfolder"),
-                    revision = _revision,
-                    token = token,
-                    cache_dir = kwargs.get("cache_dir"),
-                    local_files_only = local_files_only or None,
+                    **_gguf_hub_kwargs,
                 )
                 if _gguf_packed_load
                 else ({}, None)

@@ -698,7 +698,7 @@ export const ar = {
     },
   },
   managedEngines: {
-    strataFullInstall: "يتطلب Strata التثبيت الكامل لـ Unsloth Studio.",
+    strataFullInstall: "يتطلب Strata التثبيت الكامل لـ Unsloth.",
     useLlamaCpp: "استخدام llama.cpp",
     gpu: "وحدات GPU",
     gpuHelp: "اختر وحدات GPU التي تريد استخدامها.",
@@ -2604,6 +2604,8 @@ export const ar = {
           "يُنصح بالإصلاح: يحتوي هذا التثبيت على PyTorch {torch}، وهو أقدم من الإصدار المُدار {managedTorch} الذي تدعم عليه وحدات RTX من الفئة 50.",
         recommendedDriver:
           "PyTorch {torch} أقدم من الإصدار المُدار {managedTorch} الذي تدعم عليه وحدات RTX من الفئة 50، لكن برنامج تشغيل وحدة معالجة الرسومات هذا لا يدعم CUDA 13. حدّث برنامج التشغيل أولًا، ثم أصلح التثبيت.",
+        recommendedMpsTorch:
+          "يُنصح بالإصلاح: يعمل هذا الـ Mac بـ PyTorch {torch}، الذي لا يحتوي على نواة انتباه مدمجة لوحدة معالجة الرسومات من Apple. يرقّيه الإصلاح إلى {managedTorch}، ما يجعل الانتباه في الصور والفيديو أسرع بكثير.",
       },
       resetPreferences: {
         sectionTitle: "منطقة الخطر",

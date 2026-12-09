@@ -760,7 +760,7 @@ export const tr = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Strata için Unsloth Studio’nun tam kurulumu gerekir.",
+    strataFullInstall: "Strata için Unsloth’un tam kurulumu gerekir.",
     useLlamaCpp: "llama.cpp kullan",
     gpu: "GPU'lar",
     gpuHelp: "Kullanılacak GPU'ları seçin.",
@@ -2808,6 +2808,8 @@ export const tr = {
           "Onarım önerilir: bu kurulumda PyTorch {torch} var; bu, RTX 50 serisi GPU'ların desteklendiği yönetilen {managedTorch} sürümünden eski.",
         recommendedDriver:
           "PyTorch {torch}, RTX 50 serisi GPU'ların desteklendiği yönetilen {managedTorch} sürümünden eski, ancak bu GPU sürücüsü CUDA 13'ü desteklemiyor. Önce GPU sürücüsünü güncelleyin, ardından kurulumu onarın.",
+        recommendedMpsTorch:
+          "Onarım önerilir: bu Mac'te Apple GPU için birleştirilmiş dikkat çekirdeği olmayan PyTorch {torch} var. Onarım onu {managedTorch} sürümüne yükseltir ve görüntü ile video dikkatini çok daha hızlı hale getirir.",
       },
       resetPreferences: {
         sectionTitle: "Tehlikeli bölge",

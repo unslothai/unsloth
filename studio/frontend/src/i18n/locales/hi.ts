@@ -698,7 +698,7 @@ export const hi = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Strata के लिए Unsloth Studio का पूरा इंस्टॉलेशन ज़रूरी है।",
+    strataFullInstall: "Strata के लिए Unsloth का पूरा इंस्टॉलेशन ज़रूरी है।",
     useLlamaCpp: "llama.cpp का उपयोग करें",
     gpu: "GPU",
     gpuHelp: "चुनें कि कौन-से GPU इस्तेमाल करने हैं।",
@@ -2609,6 +2609,8 @@ export const hi = {
           "मरम्मत की सलाह: इस इंस्टॉल में PyTorch {torch} है, जो प्रबंधित {managedTorch} से पुराना है, जिस पर RTX 50-सीरीज़ GPU समर्थित हैं।",
         recommendedDriver:
           "PyTorch {torch} प्रबंधित {managedTorch} से पुराना है, जिस पर RTX 50-सीरीज़ GPU समर्थित हैं, लेकिन यह GPU ड्राइवर CUDA 13 का समर्थन नहीं करता। पहले GPU ड्राइवर अपडेट करें, फिर इंस्टॉलेशन की मरम्मत करें।",
+        recommendedMpsTorch:
+          "मरम्मत की सलाह दी जाती है: इस Mac में PyTorch {torch} है, जिसमें Apple GPU के लिए फ़्यूज़्ड अटेंशन कर्नेल नहीं है। मरम्मत इसे {managedTorch} में अपग्रेड करती है, जिससे इमेज और वीडियो अटेंशन बहुत तेज़ हो जाता है।",
       },
       resetPreferences: {
         sectionTitle: "खतरनाक क्षेत्र",

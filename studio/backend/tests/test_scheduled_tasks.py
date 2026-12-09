@@ -1246,7 +1246,7 @@ def test_a_run_asks_the_loaded_model_for_text_only(monkeypatch):
     assert answer == Answer(content = "Dawn light.", reasoning = "Short.", model = "gemma-3")
     payload = producer.payload
     assert "model" not in payload.model_fields_set
-    assert payload.stream is False
+    assert payload.stream is True
     assert payload.tool_choice == "none" and payload.enabled_tools == []
     assert payload.cancel_id == "run-1"
     system, user = payload.messages
@@ -2810,6 +2810,169 @@ def test_a_run_that_never_answers_is_stopped(monkeypatch):
         generate(monkeypatch, producer, cancel_event = cancel_event)
     assert failure.value.code == "timeout"
     assert cancel_event.is_set() and producer.cancelled
+
+
+def _local_stream(*parts, pause = 0.0):
+    from fastapi.responses import StreamingResponse
+    async def chunks():
+        for part in parts:
+            await asyncio.sleep(pause)
+            yield part.encode()
+
+    return StreamingResponse(chunks(), media_type = "text/event-stream")
+
+
+def _delta(text, model = "Qwen4-35B-A3B-GGUF"):
+    chunk = {"id": "c1", "model": model, "choices": [{"index": 0, "delta": {"content": text}}]}
+    return f"data: {json.dumps(chunk)}\n\n"
+
+
+def test_a_local_run_that_keeps_making_progress_outlasts_the_limit(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    stream = _local_stream(
+        ": prefill-progress\n\n",
+        ": tool-heartbeat\n\n",
+        _delta("Server "),
+        _delta("is fine."),
+        "data: [DONE]\n\n",
+        pause = 0.1,
+    )
+    producer = FakeProducer(stream)
+    monkeypatch.setattr(
+        inference_routes, "_loaded_slot_ident", lambda: "unsloth/Qwen4-35B-A3B-GGUF"
+    )
+
+    answer = generate(monkeypatch, producer)
+
+    assert answer.content == "Server is fine."
+    assert answer.model == "Qwen4-35B-A3B-GGUF"
+
+
+def _serving_llama(monkeypatch, reasoning):
+    monkeypatch.setattr(
+        inference_routes,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(
+            is_loaded = True,
+            supports_reasoning = reasoning,
+            reasoning_always_on = reasoning,
+            model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+            hf_variant = None,
+        ),
+    )
+
+
+def test_a_local_run_saves_streamed_thinking_apart_from_the_answer(monkeypatch):
+    _serving_llama(monkeypatch, reasoning = True)
+    stream = _local_stream(
+        _delta("<think>Check the server.</think>"),
+        _delta("All good."),
+        "data: [DONE]\n\n",
+    )
+
+    answer = generate(monkeypatch, FakeProducer(stream))
+
+    assert (answer.content, answer.reasoning) == ("All good.", "Check the server.")
+
+
+def test_a_local_model_without_reasoning_keeps_a_literal_think_block(monkeypatch):
+    _serving_llama(monkeypatch, reasoning = False)
+    stream = _local_stream(_delta("<think>A tag.</think>"), _delta(" Done."), "data: [DONE]\n\n")
+
+    answer = generate(monkeypatch, FakeProducer(stream))
+
+    assert (answer.content, answer.reasoning) == ("<think>A tag.</think> Done.", "")
+
+
+def test_a_local_run_with_only_keep_alives_is_stopped_as_stalled(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.05)
+    stream = _local_stream(*([": keep-alive\n\n"] * 20), _delta("Too late."), pause = 0.05)
+    cancel_event = threading.Event()
+
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, FakeProducer(stream), cancel_event = cancel_event)
+
+    assert failure.value.code == "timeout"
+    assert cancel_event.is_set()
+
+
+def test_a_local_run_that_stops_progressing_midway_is_stopped(monkeypatch):
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(scheduler_module, "_CANCEL_GRACE_SECONDS", 0.05)
+
+    async def stalls():
+        yield _delta("Half ").encode()
+        await asyncio.sleep(3600)
+        yield _delta("never.").encode()
+
+    from fastapi.responses import StreamingResponse
+
+    producer = FakeProducer(StreamingResponse(stalls(), media_type = "text/event-stream"))
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, producer)
+    assert failure.value.code == "timeout"
+
+
+@pytest.mark.parametrize(
+    "chunk, progress",
+    [
+        (b": keep-alive\n\n", False),
+        (b"\n\n", False),
+        (b": prefill-progress\n\n", True),
+        (b": tool-heartbeat\n\n", True),
+        (b": admission-wait\n\n", True),
+        (b": keep-alive\n\ndata: {}\n\n", True),
+        ("data: [DONE]\n\n", True),
+    ],
+)
+def test_only_data_and_progress_comments_count_as_progress(chunk, progress):
+    assert scheduler_module._shows_progress(chunk) is progress
+
+
+def test_the_progress_markers_are_the_ones_the_routes_send():
+    sent = {
+        inference_routes._OPENAI_TOOL_HEARTBEAT_SSE,
+        inference_routes._OPENAI_PREFILL_PROGRESS_SSE,
+        inference_routes._OPENAI_ADMISSION_SSE_WAIT,
+        inference_routes._OPENAI_ADMISSION_SSE_DONE,
+    }
+    assert {marker.decode() + "\n\n" for marker in scheduler_module._PROGRESS_MARKERS} == sent
+    assert not scheduler_module._shows_progress(inference_routes._OPENAI_PASSTHROUGH_SSE_KEEPALIVE)
+
+
+def test_a_local_stream_error_is_reported_not_taken_for_a_cancel(monkeypatch):
+    from fastapi.responses import StreamingResponse
+
+    cancel_event = threading.Event()
+    error = {"error": {"message": "The prompt is too long for this model.", "code": 400}}
+
+    async def fails():
+        try:
+            yield f"data: {json.dumps(error)}\n\ndata: [DONE]\n\n".encode()
+        finally:
+            # As the route does once an in-band error ends its stream.
+            cancel_event.set()
+
+    producer = FakeProducer(StreamingResponse(fails(), media_type = "text/event-stream"))
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, producer, cancel_event = cancel_event)
+    assert failure.value.code is None
+    assert "too long" in str(failure.value)
+
+
+def test_a_run_admitted_late_gets_the_full_limit_to_answer(monkeypatch):
+    real_start = llama_keepwarm.InferenceActivityReservation.start
+
+    async def slow_admission(self, cancel_event = None):
+        await asyncio.sleep(0.15)
+        await real_start(self, cancel_event)
+
+    monkeypatch.setattr(llama_keepwarm.InferenceActivityReservation, "start", slow_admission)
+    monkeypatch.setattr(scheduler_module, "_RUN_TIMEOUT_SECONDS", 0.2)
+    stream = _local_stream(_delta("Done."), "data: [DONE]\n\n", pause = 0.1)
+
+    assert generate(monkeypatch, FakeProducer(stream)).content == "Done."
 
 
 def test_a_timed_out_run_counts_as_inference_until_its_worker_unwinds(monkeypatch):

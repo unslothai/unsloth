@@ -761,7 +761,7 @@ export const vi = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Strata yêu cầu cài đặt đầy đủ Unsloth Studio.",
+    strataFullInstall: "Strata yêu cầu cài đặt đầy đủ Unsloth.",
     useLlamaCpp: "Dùng llama.cpp",
     gpu: "GPU",
     gpuHelp: "Chọn GPU sẽ sử dụng.",
@@ -2817,6 +2817,8 @@ export const vi = {
           "Nên sửa chữa: bản cài đặt này có PyTorch {torch}, cũ hơn {managedTorch} được quản lý mà GPU dòng RTX 50 được hỗ trợ.",
         recommendedDriver:
           "PyTorch {torch} cũ hơn {managedTorch} được quản lý mà GPU dòng RTX 50 được hỗ trợ, nhưng trình điều khiển GPU này không hỗ trợ CUDA 13. Hãy cập nhật trình điều khiển GPU trước, rồi sửa chữa bản cài đặt.",
+        recommendedMpsTorch:
+          "Nên sửa chữa: máy Mac này dùng PyTorch {torch}, không có nhân attention hợp nhất cho GPU Apple. Sửa chữa sẽ nâng cấp lên {managedTorch}, giúp attention cho ảnh và video nhanh hơn nhiều.",
       },
       resetPreferences: {
         sectionTitle: "Vùng nguy hiểm",

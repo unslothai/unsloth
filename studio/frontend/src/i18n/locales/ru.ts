@@ -698,7 +698,7 @@ export const ru = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Для Strata требуется полная установка Unsloth Studio.",
+    strataFullInstall: "Для Strata требуется полная установка Unsloth.",
     useLlamaCpp: "Использовать llama.cpp",
     gpu: "GPU",
     gpuHelp: "Выберите, какие GPU использовать.",
@@ -2615,6 +2615,8 @@ export const ru = {
           "Рекомендуется восстановление: в этой установке PyTorch {torch}, старее управляемой версии {managedTorch}, на которой поддерживаются GPU серии RTX 50.",
         recommendedDriver:
           "PyTorch {torch} старее управляемой версии {managedTorch}, на которой поддерживаются GPU серии RTX 50, но этот драйвер GPU не поддерживает CUDA 13. Сначала обновите драйвер GPU, затем восстановите установку.",
+        recommendedMpsTorch:
+          "Рекомендуется восстановление: на этом Mac установлен PyTorch {torch}, в котором нет объединённого ядра внимания для GPU Apple. Восстановление обновит его до {managedTorch}, и внимание для изображений и видео станет намного быстрее.",
       },
       resetPreferences: {
         sectionTitle: "Опасная зона",

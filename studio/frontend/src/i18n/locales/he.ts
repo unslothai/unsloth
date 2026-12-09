@@ -718,7 +718,7 @@ export const he = {
     },
   },
   managedEngines: {
-    strataFullInstall: "כדי להשתמש ב-Strata נדרשת התקנה מלאה של Unsloth Studio.",
+    strataFullInstall: "כדי להשתמש ב-Strata נדרשת התקנה מלאה של Unsloth.",
     useLlamaCpp: "השתמש ב-llama.cpp",
     gpu: "GPUs",
     gpuHelp: "בחר באילו GPUs להשתמש.",
@@ -2671,6 +2671,8 @@ export const he = {
           "מומלץ לתקן: בהתקנה זו PyTorch {torch}, ישן יותר מהגרסה המנוהלת {managedTorch} שבה נתמכים מעבדי RTX מסדרה 50.",
         recommendedDriver:
           "PyTorch {torch} ישן יותר מהגרסה המנוהלת {managedTorch} שבה נתמכים מעבדי RTX מסדרה 50, אבל מנהל ההתקן של ה-GPU הזה לא תומך ב-CUDA 13. עדכנו קודם את מנהל ההתקן של ה-GPU ואז תקנו את ההתקנה.",
+        recommendedMpsTorch:
+          "מומלץ לתקן: ב-Mac הזה מותקן PyTorch {torch}, שאין בו ליבת attention משולבת ל-GPU של Apple. התיקון משדרג אותו ל-{managedTorch}, וכך ה-attention בתמונות ובווידאו מהיר בהרבה.",
       },
       resetPreferences: {
         sectionTitle: "אזור סכנה",

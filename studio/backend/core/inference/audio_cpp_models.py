@@ -105,6 +105,8 @@ class CloneSpec:
     instructions: bool = False
     # Reads a free voice or style description beside the reference (Breeze, VoxCPM2).
     description: bool = False
+    # Option carrying the reference path instead of voice_ref; audio.cpp refuses both at once.
+    reference_option: Optional[str] = None
 
 
 @dataclass(frozen = True)
@@ -796,7 +798,6 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             "magpie_tts",
             # Its spec lists clone, but from a short reference clip it may not keep the voice.
             "dramabox",
-            "vibevoice",
             "glm_tts",
             "outetts",
             "sanotts",
@@ -804,6 +805,13 @@ _FAMILY_LIST: tuple[AudioCppFamily, ...] = (
             "zipvoice",
             "audio8_tts",
         )
+    ),
+    # One reference is Speaker 1. voice_samples, unlike voice_ref, caps the clip at the
+    # runtime's prompt limit (10 s off CUDA/ROCm) and caches its encoding.
+    AudioCppFamily(
+        "vibevoice",
+        "tts",
+        clone = CloneSpec("unused", reference_option = "voice_samples"),
     ),
     # Voice design only: every voice is designed from the instruction.
     AudioCppFamily(

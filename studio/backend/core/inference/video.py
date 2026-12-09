@@ -57,6 +57,7 @@ from .diffusion_int8_attention import resolve_policy as int8_attention_policy
 from .diffusion_int8_attention import resolved_entry as int8_resolved_entry
 from .diffusion_attention import (
     SDPA_MATH_ONLY_MESSAGE,
+    sdpa_math_only_message,
     annotate_attention_resolved,
     apply_attention_backend,
     attention_resolved_entry,
@@ -7353,7 +7354,10 @@ def _log_failed_generation(request_shape: Optional[dict[str, Any]], exc: BaseExc
                 _probe_target(request_shape), request_shape.get("attention_head_dims")
             )
         ):
-            logger.error("video.generate_failed_request: %s", SDPA_MATH_ONLY_MESSAGE)
+            logger.error(
+                "video.generate_failed_request: %s",
+                sdpa_math_only_message(_probe_target(request_shape)),
+            )
     except Exception:  # noqa: BLE001 - diagnostics never mask the real failure
         pass
 

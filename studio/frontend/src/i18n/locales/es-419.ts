@@ -764,7 +764,7 @@ export const es419 = {
     },
   },
   managedEngines: {
-    strataFullInstall: "Strata requiere la instalación completa de Unsloth Studio.",
+    strataFullInstall: "Strata requiere la instalación completa de Unsloth.",
     useLlamaCpp: "Usar llama.cpp",
     gpu: "GPU",
     gpuHelp: "Elige qué GPU usar.",
@@ -2851,6 +2851,8 @@ export const es419 = {
           "Se recomienda reparar: esta instalación tiene PyTorch {torch}, anterior al {managedTorch} administrado con el que se admiten las GPU de la serie RTX 50.",
         recommendedDriver:
           "PyTorch {torch} es anterior al {managedTorch} administrado con el que se admiten las GPU de la serie RTX 50, pero este controlador de GPU no admite CUDA 13. Actualiza primero el controlador de GPU y luego repara la instalación.",
+        recommendedMpsTorch:
+          "Se recomienda reparar: esta Mac tiene PyTorch {torch}, que no tiene un kernel de atención fusionado para la GPU de Apple. La reparación lo actualiza a {managedTorch}, lo que hace mucho más rápida la atención en imágenes y videos.",
       },
       resetPreferences: {
         sectionTitle: "Zona de peligro",
