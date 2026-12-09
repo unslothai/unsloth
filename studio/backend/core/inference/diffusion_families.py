@@ -504,8 +504,8 @@ _MOSS_IMAGE_CONVROT_SUFFIXES = (
     "proj.ffn_down",
 )
 
-# All 101 int8 Linear widths are 256-divisible.
 _FLUX2_KLEIN_FP8_KEEP = ("modulation", "timestep_embed", "norm_out", "context_embedder")
+# All 101 int8 Linear widths are 256-divisible.
 _FLUX2_KLEIN_CONVROT_SUFFIXES = (
     "context_embedder",
     "attn.to_q",
@@ -629,7 +629,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             turing_auto_int8 = _FLUX2_KLEIN_TURING_AUTO_INT8,
             # FP8 only: timestep conditioning and text projection stay bf16, the layers BFL's own fp8 file keeps
             # bf16. L4, 4B, 4 steps, 16 renders vs bf16: LPIPS mean 0.108 -> 0.081 (BFL fp8 0.082), max 0.314 -> 0.147.
-            # The hosted fp8 file predates this and is quantised at load until it is rebuilt; int8 is unchanged.
+            # The hosted fp8 file predates this: refused online (dense weights quantised instead), used offline; int8 unchanged.
             fp8_exclude_tokens = _FLUX2_KLEIN_FP8_KEEP,
             # LPIPS vs fp16 (4B, T4 W8A8, 16 renders): plain 0.103 -> ConvRot 0.037; A100 0.092 -> 0.034.
             int8_convrot = ConvRotSpec(

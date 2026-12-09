@@ -67,7 +67,7 @@ class FamilyProfile:
     # scheme (FLUX.3: per-token modulations, the 20480-wide text projection, the text-stream per-mode blocks).
     quant_exclude_tokens: tuple[str, ...] = ()
     # Name tokens left dense for the fp8 scheme only (int8 keeps its own table above, so hosted int8 files still
-    # validate). Baked into fp8 artifacts like the rest: a hosted fp8 file built without them is quantised at load.
+    # validate). Baked into fp8 artifacts like the rest: a hosted fp8 file built without them is refused online, used offline.
     fp8_exclude_tokens: tuple[str, ...] = ()
     # fp8 Linears dequantised to bf16 at load (no act quant); not an exclusion, so hosted fp8 files still validate.
     fp8_weight_only_tokens: tuple[str, ...] = ()

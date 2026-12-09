@@ -143,6 +143,15 @@ def test_stale_hosted_fp8_file_still_loads_offline(monkeypatch):
     assert _validate(_hosted_fp8(HOSTED_FP8), True, monkeypatch)
 
 
+def test_local_files_only_load_takes_the_stale_file_too(monkeypatch):
+    import core.inference.diffusion_prequant as pq
+    token = pq._LOCAL_FILES_ONLY.set(True)
+    try:
+        assert _validate(_hosted_fp8(HOSTED_FP8), False, monkeypatch)
+    finally:
+        pq._LOCAL_FILES_ONLY.reset(token)
+
+
 def test_offline_leniency_covers_only_the_fp8_keep_list(monkeypatch):
     stale = _hosted_fp8(HOSTED_FP8)
     stale["metadata"]["family"] = (
