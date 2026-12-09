@@ -9,6 +9,7 @@ import test from "node:test";
 import {
   formatAxisMetric,
   formatMetric,
+  seriesTooltipRow,
 } from "../src/features/studio/sections/charts/utils.ts";
 
 test("a large metric keeps every digit", () => {
@@ -75,4 +76,23 @@ test("no formatted metric is shorter than its integer part", () => {
       }
     }
   }
+});
+
+test("an RL chart tooltip row rounds the value and names the series", () => {
+  const config = { s0: { label: "Total" }, smoothed: { label: "Smoothed" } };
+  assert.deepEqual(seriesTooltipRow(0.6832547604624826, "smoothed", config), [
+    formatMetric(0.6832547604624826),
+    "Smoothed",
+  ]);
+  assert.notEqual(seriesTooltipRow(0.6832547604624826, "s0", config)[0], "0.6832547604624826");
+  assert.deepEqual(seriesTooltipRow(2, "other", config), [formatMetric(2), "other"]);
+});
+
+test("the RL charts' tooltip goes through seriesTooltipRow", async () => {
+  const { readFileSync } = await import("node:fs");
+  const src = readFileSync(
+    new URL("../src/features/studio/sections/charts/rl-charts.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(src, /formatter=\{\(value, name\) =>\s+seriesTooltipRow\(value, name, config\)/);
 });

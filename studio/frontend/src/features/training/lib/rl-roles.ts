@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isTextDiffusionModelId } from "@/features/hub/lib/model-capabilities";
 import type { TrainingObjective } from "@/types/training";
 
 export type RlObjective = Exclude<TrainingObjective, "sft">;
@@ -8,6 +9,7 @@ export type RlObjective = Exclude<TrainingObjective, "sft">;
 /** RL needs a text dataset and a text or vision-language model; the backend refuses the rest. */
 export function rlObjectiveSupported(s: {
   modelType: string | null;
+  selectedModel?: string | null;
   isEmbeddingModel?: boolean;
   isDatasetImage?: boolean | null;
   isDatasetAudio?: boolean;
@@ -18,12 +20,14 @@ export function rlObjectiveSupported(s: {
     !s.isDatasetAudio &&
     s.modelType !== "decision" &&
     s.modelType !== "embeddings" &&
-    s.modelType !== "audio"
+    s.modelType !== "audio" &&
+    !isTextDiffusionModelId(s.selectedModel)
   );
 }
 
 export function effectiveTrainingObjective(s: {
   modelType: string | null;
+  selectedModel?: string | null;
   isEmbeddingModel?: boolean;
   isDatasetImage?: boolean | null;
   isDatasetAudio?: boolean;
@@ -144,6 +148,50 @@ export function missingRewardColumns(
   return [...new Set(compareTo)].filter((column) =>
     column === "answer" ? !hasAnswer : !columns.includes(column),
   );
+}
+
+/** Try it's row: an edited reference replaces every raw compare_to cell (the answer role's
+ * cell is replaced by the backend), so each selected reward scores against the edit. */
+export function rowWithReference(
+  row: Record<string, unknown>,
+  reference: string | null,
+  compareTo: readonly unknown[],
+): Record<string, unknown> {
+  if (reference === null) return row;
+  const cells = compareTo.filter(
+    (c): c is string => typeof c === "string" && c !== "answer" && Object.hasOwn(row, c),
+  );
+  return { ...row, ...Object.fromEntries(cells.map((c) => [c, reference])) };
+}
+
+/** Adds rewards to a run's selection up to ``max``. Existing entries are never dropped, even
+ * past the limit (an imported YAML can carry more; Start reports that). */
+export function withAddedRewards<T extends { name: string; weight: number }>(
+  current: readonly T[],
+  names: readonly string[],
+  max: number,
+): (T | { name: string; weight: number })[] {
+  const taken = new Set(current.map((r) => r.name));
+  const room = Math.max(0, max - current.length);
+  const added = [...new Set(names)]
+    .filter((name) => !taken.has(name))
+    .slice(0, room)
+    .map((name) => ({ name, weight: 1 }));
+  return [...current, ...added];
+}
+
+/** The row column Try it shows as the reference: the first selected reward's compare_to
+ * column ("answer" is the mapped answer role), else the answer role. */
+export function tryItReferenceColumn(
+  compareTo: readonly unknown[],
+  answerColumn: string | undefined,
+  row: Record<string, unknown> | null,
+): string | undefined {
+  const first = compareTo.find((c): c is string => typeof c === "string");
+  if (first && first !== "answer" && row && Object.hasOwn(row, first)) {
+    return first;
+  }
+  return answerColumn;
 }
 
 export function isRlRole(name: string): name is RlRole {

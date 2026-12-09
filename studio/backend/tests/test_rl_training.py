@@ -101,7 +101,7 @@ def test_preference_rows_without_a_prompt_column_use_the_shared_turns(objective)
 
 @pytest.mark.parametrize("objective", ["dpo", "orpo"])
 @pytest.mark.parametrize("empty", ["chosen", "rejected"])
-def test_an_empty_preference_conversation_is_refused_by_name(objective, empty):
+def test_an_empty_preference_conversation_is_skipped_and_counted(objective, empty):
     row = {
         "prompt": "2+2?",
         "chosen": [{"role": "assistant", "content": "4"}],
@@ -109,16 +109,66 @@ def test_an_empty_preference_conversation_is_refused_by_name(objective, empty):
     }
     good = dict(row)
     row[empty] = []
-    with pytest.raises(ValueError, match = f"empty {empty}"):
-        format_rl_dataset(Dataset.from_list([good, row]), objective)
+    warnings = []
+    out, _ = format_rl_dataset(
+        Dataset.from_list([good, row, good]), objective, on_warning = warnings.append
+    )
+    assert len(out) == 2
+    assert warnings == ["Skipped 1 of 3 rows with an empty chosen or rejected reply."]
+    with pytest.raises(ValueError, match = f"every row has an empty one .*empty {empty}"):
+        format_rl_dataset(Dataset.from_list([row, row]), objective)
 
 
 @pytest.mark.parametrize("cell", [None, "", "  "])
 @pytest.mark.parametrize("empty", ["chosen", "rejected"])
-def test_a_null_or_blank_preference_cell_is_refused_by_name(empty, cell):
+def test_a_null_or_blank_preference_cell_is_skipped(empty, cell):
     good = {"prompt": "2+2?", "chosen": "4", "rejected": "5"}
+    out, _ = format_rl_dataset(Dataset.from_list([good, {**good, empty: cell}]), "dpo")
+    assert len(out) == 1
     with pytest.raises(ValueError, match = f"empty {empty}"):
-        format_rl_dataset(Dataset.from_list([good, {**good, empty: cell}]), "dpo")
+        format_rl_dataset(Dataset.from_list([{**good, empty: cell}]), "dpo")
+
+
+def test_ultrafeedback_rows_with_an_empty_last_reply_are_skipped():
+    # UltraFeedback stores chosen/rejected as whole conversations; 81 of 61k rows end in "".
+    def conv(reply):
+        return [{"role": "user", "content": "Hi?"}, {"role": "assistant", "content": reply}]
+
+    rows = [
+        {"prompt": "Hi?", "chosen": conv("Hello."), "rejected": conv("Go away.")},
+        {"prompt": "Hi?", "chosen": conv("Hello."), "rejected": conv("")},
+        {"prompt": "Hi?", "chosen": conv(""), "rejected": conv("Go away.")},
+    ]
+    warnings = []
+    out, _ = format_rl_dataset(Dataset.from_list(rows), "dpo", on_warning = warnings.append)
+    assert len(out) == 1
+    assert out[0]["chosen"] == [{"role": "assistant", "content": "Hello."}]
+    assert warnings == ["Skipped 2 of 3 rows with an empty chosen or rejected reply."]
+
+
+def test_an_empty_middle_assistant_turn_stays_and_only_the_last_reply_counts():
+    # orpo-dpo-mix-40k has empty assistant turns inside conversations; they stay in the prompt.
+    def conv(reply):
+        return [
+            {"role": "user", "content": "a"},
+            {"role": "assistant", "content": ""},
+            {"role": "user", "content": "b"},
+            {"role": "assistant", "content": reply},
+        ]
+
+    rows = [{"chosen": conv("yes"), "rejected": conv("no")}]
+    out, _ = format_rl_dataset(Dataset.from_list(rows), "orpo")
+    assert len(out) == 1
+    assert [m["content"] for m in out[0]["prompt"]] == ["a", "", "b"]
+    assert out[0]["chosen"] == [{"role": "assistant", "content": "yes"}]
+    # Text only in an earlier turn is not a reply: the final one is empty, so the row is skipped.
+    warnings = []
+    out, _ = format_rl_dataset(
+        Dataset.from_list([*rows, {"chosen": conv("yes"), "rejected": conv("")}]),
+        "orpo",
+        on_warning = warnings.append,
+    )
+    assert len(out) == 1 and len(warnings) == 1
 
 
 def test_missing_roles_name_the_columns_found():
@@ -133,6 +183,21 @@ def test_rl_lengths_fit_inside_max_seq_length():
         "grpo", 512, {"max_prompt_length": 10_000, "max_completion_length": 10_000}
     )
     assert prompt + completion <= 512
+
+
+def test_rl_lengths_keep_a_set_completion_and_warn_on_a_clamp():
+    warnings = []
+    # Only the completion is set: it is kept and the prompt gets the rest, with no warning.
+    assert rl_lengths("grpo", 2048, {"max_completion_length": 1800}, warnings.append) == (248, 1800)
+    assert warnings == []
+    # Both set and too long: the completion is cut to fit, and that is said.
+    assert rl_lengths(
+        "grpo", 2048, {"max_prompt_length": 512, "max_completion_length": 1800}, warnings.append
+    ) == (512, 1536)
+    assert len(warnings) == 1 and "1800" in warnings[0] and "1536" in warnings[0]
+    warnings.clear()
+    assert rl_lengths("grpo", 1024, {"max_completion_length": 5000}, warnings.append) == (16, 1008)
+    assert len(warnings) == 1 and "5000" in warnings[0]
 
 
 def test_rl_log_metrics_picks_rl_keys_only():
@@ -2202,17 +2267,16 @@ def test_unsloth_optimizers_reach_an_rl_config(optim):
 
 
 @pytest.mark.parametrize("empty", ["chosen", "rejected"])
-def test_a_preference_reply_with_no_text_is_refused_by_name(empty):
+def test_a_preference_reply_with_no_text_is_skipped_or_refused_by_name(empty):
     good = {
         "prompt": "2+2?",
         "chosen": [{"role": "assistant", "content": "4"}],
         "rejected": [{"role": "assistant", "content": "5"}],
     }
+    blank = {**good, empty: [{"role": "assistant", "content": " "}]}
+    assert len(format_rl_dataset(Dataset.from_list([good, blank]), "dpo")[0]) == 1
     with pytest.raises(ValueError, match = f"empty {empty}"):
-        format_rl_dataset(
-            Dataset.from_list([good, {**good, empty: [{"role": "assistant", "content": " "}]}]),
-            "dpo",
-        )
+        format_rl_dataset(Dataset.from_list([blank]), "dpo")
 
 
 def test_a_tool_call_reply_with_no_text_is_a_reply():
@@ -2270,3 +2334,44 @@ def test_an_assistant_prefill_prompt_is_rendered_and_its_prefill_kept():
     out, rendered = render_grpo_prompts(ds, Tok(), None)
     assert rendered and out[0]["prompt"] == "<user>2+2?<assistant><answer>"
     assert out[0][PREFILL_COLUMN] == "<answer>"
+
+
+@pytest.mark.parametrize(
+    "objective, profile, refused",
+    [
+        ("grpo", "llada", True),
+        ("dpo", "dream", True),
+        ("sft", "llada", False),
+        ("grpo", None, False),
+    ],
+)
+def test_rl_refuses_a_text_diffusion_model_before_it_loads(
+    monkeypatch, objective, profile, refused
+):
+    from fastapi import HTTPException
+
+    import routes.training as training_routes
+    import utils.models.diffusion_lm as diffusion_lm
+
+    monkeypatch.setattr(diffusion_lm, "diffusion_lm_profile_for_model", lambda *a, **k: profile)
+    preflight = training_routes._ModelPreflightResult(
+        model_name = "GSAI-ML/LLaDA-8B-Instruct", model_local_path = None, cached_model_pin = None
+    )
+    if refused:
+        with pytest.raises(HTTPException) as exc:
+            training_routes._refuse_rl_on_text_diffusion_model(objective, preflight, None)
+        assert exc.value.status_code == 400 and "text-diffusion" in exc.value.detail
+    else:
+        training_routes._refuse_rl_on_text_diffusion_model(objective, preflight, None)
+
+
+@pytest.mark.parametrize("objective", ["dpo", "grpo"])
+@pytest.mark.parametrize("cell", [None, "", "   "])
+def test_an_empty_mapped_prompt_is_refused_by_name(objective, cell):
+    good = {"question": "2+2?", "chosen": "4", "rejected": "5", "answer": "4"}
+    with pytest.raises(ValueError, match = "empty 'question' cell"):
+        format_rl_dataset(
+            Dataset.from_list([good, {**good, "question": cell}]),
+            objective,
+            mapping = {"question": "prompt"},
+        )

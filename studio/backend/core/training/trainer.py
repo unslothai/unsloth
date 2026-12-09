@@ -4636,7 +4636,13 @@ class UnslothTrainer:
 
         num_proc = dataset_map_num_proc(None)
         formatted, roles = format_rl_dataset(
-            dataset, objective, custom_format_mapping, keep_columns, num_proc, system_prompt
+            dataset,
+            objective,
+            custom_format_mapping,
+            keep_columns,
+            num_proc,
+            system_prompt,
+            on_warning = self._record_warning,
         )
         if eval_dataset is not None:
             eval_dataset, _ = format_rl_dataset(
@@ -4646,6 +4652,7 @@ class UnslothTrainer:
                 keep_columns,
                 num_proc,
                 system_prompt,
+                on_warning = lambda text: self._record_warning(f"Eval split: {text}"),
             )
         elif split_eval:
             split_result = self._resolve_eval_split_from_dataset(formatted)
@@ -5762,7 +5769,11 @@ class UnslothTrainer:
                     and getattr(rl_tokenizer, "chat_template", None)
                 ):
                     self.tokenizer.chat_template = rl_tokenizer.chat_template
-                from core.training.rl import reasoning_format_refusal, rl_lengths
+                from core.training.rl import (
+                    reasoning_format_refusal,
+                    rl_lengths,
+                    start_reward_worker,
+                )
                 from core.training.rl_format import (
                     load_warmup_source,
                     run_format_warmup,
@@ -5780,54 +5791,69 @@ class UnslothTrainer:
                 warmup_steps = warmup_steps_to_run(
                     rl_settings, objective, bool(training_args.get("resume_from_checkpoint"))
                 )
-                warmup_source = None
-                if warmup_steps > 0:
-                    try:
-                        warmup_source = load_warmup_source()
-                    except Exception:
-                        # Not in the run's cache preflight: offline, skip it rather than fail the run.
-                        if not hf_env_offline():
-                            raise
-                        self._record_warning(warmup_offline_warning())
-                        warmup_steps = 0
-                if warmup_steps > 0:
-                    self._update_progress(
-                        status_message = f"Format warm-up: step 0 of {warmup_steps}..."
+                reward_worker = None
+                if objective == "grpo" and warmup_steps > 0:
+                    # Before the warm-up too: a Python reward that can't load costs no SFT steps.
+                    reward_worker = start_reward_worker(
+                        training_args.get("reward_specs") or [], rl_settings
                     )
-                    run_format_warmup(
-                        self.model,
-                        rl_tokenizer,
-                        config_args,
-                        warmup_steps,
-                        should_stop = lambda: self.should_stop,
-                        dataset = warmup_source,
-                        on_step = lambda step, steps: self._update_progress(
-                            status_message = f"Format warm-up: step {step} of {steps}..."
-                        ),
-                        max_completion_length = rl_lengths(
-                            "grpo",
-                            int(config_args.get("max_seq_length") or 2048),
-                            rl_settings or {},
-                        )[1],
-                    )
-                    if self.should_stop:
+                try:
+                    warmup_source = None
+                    if warmup_steps > 0:
+                        try:
+                            warmup_source = load_warmup_source()
+                        except Exception:
+                            # Not in the run's cache preflight: offline, skip it rather than fail the run.
+                            if not hf_env_offline():
+                                raise
+                            self._record_warning(warmup_offline_warning())
+                            warmup_steps = 0
+                    if warmup_steps > 0:
                         self._update_progress(
-                            is_training = False, status_message = "Training cancelled."
+                            status_message = f"Format warm-up: step 0 of {warmup_steps}..."
                         )
-                        return
-                logger.info(f"Configuring {objective.upper()} trainer\n")
-                self.trainer = build_rl_trainer(
-                    objective,
-                    model = self.model,
-                    tokenizer = rl_tokenizer,
-                    train_dataset = rl_train,
-                    eval_dataset = eval_dataset,
-                    config_args = config_args,
-                    settings = rl_settings,
-                    reward_specs = training_args.get("reward_specs") or [],
-                    on_warning = self._record_warning,
-                    continues_adapter = getattr(self, "continues_adapter", False),
-                )
+                        run_format_warmup(
+                            self.model,
+                            rl_tokenizer,
+                            config_args,
+                            warmup_steps,
+                            should_stop = lambda: self.should_stop,
+                            dataset = warmup_source,
+                            on_step = lambda step, steps: self._update_progress(
+                                status_message = f"Format warm-up: step {step} of {steps}..."
+                            ),
+                            max_completion_length = rl_lengths(
+                                "grpo",
+                                int(config_args.get("max_seq_length") or 2048),
+                                rl_settings or {},
+                            )[1],
+                        )
+                        if self.should_stop:
+                            if reward_worker is not None:
+                                reward_worker.close()
+                            self._update_progress(
+                                is_training = False, status_message = "Training cancelled."
+                            )
+                            return
+                    logger.info(f"Configuring {objective.upper()} trainer\n")
+                    self.trainer = build_rl_trainer(
+                        objective,
+                        model = self.model,
+                        tokenizer = rl_tokenizer,
+                        train_dataset = rl_train,
+                        eval_dataset = eval_dataset,
+                        config_args = config_args,
+                        settings = rl_settings,
+                        reward_specs = training_args.get("reward_specs") or [],
+                        on_warning = self._record_warning,
+                        continues_adapter = getattr(self, "continues_adapter", False),
+                        reward_worker = reward_worker,
+                    )
+                except BaseException:
+                    # The trainer owns the worker once built; until then a failure closes it here.
+                    if reward_worker is not None:
+                        reward_worker.close()
+                    raise
                 if rl_tokenizer is not self.tokenizer:
                     self.trainer.processing_class = self.tokenizer
             elif self.is_audio_vlm and not raw_text_mode:

@@ -11,7 +11,7 @@ import {
 } from "@/features/training";
 import { type TranslationKey, useT } from "@/i18n";
 import type { TrainingObjective } from "@/types/training";
-import type { ReactElement } from "react";
+import { type ReactElement, useEffect } from "react";
 
 const HINT_KEYS: Record<TrainingObjective, TranslationKey> = {
   sft: "rl.objective.sftHint",
@@ -37,6 +37,11 @@ export function ObjectiveSelect(): ReactElement {
       : t("rl.objective.cptLocked");
   // A locked selector shows what the run will use, not a stored RL choice it ignores.
   const objective = rlLocked ? "sft" : selected;
+  // A draft saved on another machine can carry an RL objective MLX can't train; make the run SFT too.
+  const stored = useTrainingConfigStore((s) => s.trainingObjective);
+  useEffect(() => {
+    if (isMac && stored !== "sft") setObjective("sft");
+  }, [isMac, stored, setObjective]);
 
   return (
     <div className="flex flex-col gap-1.5">

@@ -153,3 +153,61 @@ test("compare_to is saved trimmed, as the backend validates it", () => {
   );
   assert.equal((body as DraftRule).compare_to, "answer");
 });
+
+test("the compare_to field keeps what is typed, and with no row every column shows the tested reference", () => {
+  const dialog = readFileSync(
+    new URL("../src/features/studio/sections/rl/reward-editor-dialog.tsx", import.meta.url),
+    "utf8",
+  );
+  // Bound to the raw value: a trimmed binding eats the space in "gold answer" as it is typed.
+  assert.match(dialog, /value=\{String\(rule\.compare_to\)\}/);
+  const section = readFileSync(
+    new URL("../src/features/studio/sections/rl/rewards-section.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(section, /if \(referenceEdit !== null \|\| !previewRow\) return reference;/);
+  // With a row, each reward shows its own column; "answer" is the mapped answer role's cell.
+  assert.match(section, /const source = column === "answer" \? answerColumn : column;/);
+});
+
+test("a dirty draft hides the editor's corner close button, like the Escape and outside-click guards", () => {
+  const dialog = readFileSync(
+    new URL("../src/features/studio/sections/rl/reward-editor-dialog.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(dialog, /showCloseButton=\{!dirty\}/);
+  assert.match(dialog, /onEscapeKeyDown=\{guard\}/);
+});
+
+test("a preview result is only returned for the inputs it was scored with", () => {
+  const hook = readFileSync(
+    new URL("../src/features/training/hooks/use-reward-preview.ts", import.meta.url),
+    "utf8",
+  );
+  assert.match(hook, /setState\(\{ key, result, error: null \}\)/);
+  assert.match(hook, /empty \|\| state\.key !== key/);
+});
+
+test("saving or importing into the run never drops rewards already selected", () => {
+  const section = readFileSync(
+    new URL("../src/features/studio/sections/rl/rewards-section.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(section, /setRewards\(withAddedRewards\(current, names, MAX_GRPO_REWARDS\)\)/);
+  assert.doesNotMatch(section, /\.slice\(0, MAX_GRPO_REWARDS\)/);
+});
+
+test("the reward editor scores a loaded row raw, as training reads a structured cell", () => {
+  const dialog = readFileSync(
+    new URL("../src/features/studio/sections/rl/reward-editor-dialog.tsx", import.meta.url),
+    "utf8",
+  );
+  // A dict cell is str()-ed in training; JSON text from the editor would not match it.
+  assert.match(dialog, /reference: row \? referenceEdit : reference \|\| null,/);
+  assert.match(dialog, /row: row && rowWithReference\(row, referenceEdit, \[rule\.compare_to\]\)/);
+  const section = readFileSync(
+    new URL("../src/features/studio/sections/rl/rewards-section.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(section, /row=\{previewRow\}\s+mapping=\{mapping\}/);
+});
