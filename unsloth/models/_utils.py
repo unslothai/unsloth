@@ -7087,6 +7087,25 @@ def patch_gradient_accumulation_fix(Trainer):
             Trainer.training_step = _unsloth_training_step_settling_fallbacks
             Trainer._unsloth_settles_eager_fallbacks = True
 
+    # The automatic int8 LoRA base decides at the first step: a micro-batch too small to win goes back to bf16.
+    if not getattr(Trainer, "_unsloth_settles_int8_lora_auto", False):
+        _training_step_before_int8_auto = Trainer.training_step
+
+        @functools.wraps(_training_step_before_int8_auto)
+        def _unsloth_training_step_settling_int8_auto(self, *args, **kwargs):
+            if not self.__dict__.get("_unsloth_int8_lora_auto_settled", False):
+                self.__dict__["_unsloth_int8_lora_auto_settled"] = True
+                inputs = args[1] if len(args) > 1 else kwargs.get("inputs")
+                try:
+                    from .float8_training import settle_int8_lora_auto
+                    settle_int8_lora_auto(getattr(self, "model", None), inputs)
+                except Exception:
+                    pass
+            return _training_step_before_int8_auto(self, *args, **kwargs)
+
+        Trainer.training_step = _unsloth_training_step_settling_int8_auto
+        Trainer._unsloth_settles_int8_lora_auto = True
+
     # Wrap Trainer.__init__: pre-init, shadow accepts_loss_kwargs on the model passed in (covers PEFT wrapping after from_pretrained); post-init, clamp accelerator GA to 1 for the transformers 5.0-5.5 GradientAccumulationPlugin regression. No-op on 4.x and 5.6+ (#4982).
     if not getattr(Trainer, "_unsloth_init_wrapped_for_accelerate_gas", False):
         _original_trainer_init = Trainer.__init__

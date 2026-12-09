@@ -844,6 +844,84 @@ def int8_lora_auto_reason(
     return None
 
 
+# Each int8 call pays a fixed 55-95 us (activation quantization + launches) that its GEMM only wins back above
+# a row count falling with the projection size: per projection 700-800 rows at hidden 2048 (Qwen3-1.7B) and
+# 200-350 at hidden 4096 (Qwen3-8B) on RTX 5090 / 4090. End to end, the automatic int8 base measured 0.89-0.94x
+# bfloat16 at 1.7B 1 x 512 tokens and 0.86x at 8B 1 x 256, but 1.17-1.25x at 1.7B 1 x 1024 and 1.10x at
+# 8B 1 x 512. Under this many tokens per micro-batch the automatic pick goes back to bfloat16 at the first step.
+_INT8_LORA_AUTO_MIN_TOKENS_AT_2048 = 1024
+_INT8_LORA_AUTO_MIN_TOKENS_EXPONENT = 1.3
+
+
+def int8_lora_auto_min_tokens(hidden):
+    """Tokens per micro-batch below which the automatic int8 base is slower than bfloat16 (hidden size based;
+    UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS overrides, 0 keeps int8 at any batch)."""
+    import os
+
+    override = os.environ.get("UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS", "").strip()
+    if override:
+        try:
+            return max(0, int(override))
+        except ValueError:
+            pass
+    if not isinstance(hidden, int) or hidden <= 0:
+        return _INT8_LORA_AUTO_MIN_TOKENS_AT_2048
+    return int(
+        _INT8_LORA_AUTO_MIN_TOKENS_AT_2048 * (2048 / hidden) ** _INT8_LORA_AUTO_MIN_TOKENS_EXPONENT
+    )
+
+
+def _micro_batch_tokens(inputs):
+    """Rows every frozen-base GEMM sees in this micro-batch (padding included), else None."""
+    from collections.abc import Mapping
+
+    if not isinstance(inputs, Mapping):
+        return None
+    ids = inputs.get("input_ids")
+    if isinstance(ids, torch.Tensor) and ids.dim() >= 1:
+        return int(ids.numel())
+    embeds = inputs.get("inputs_embeds")
+    if isinstance(embeds, torch.Tensor) and embeds.dim() >= 2:
+        return int(embeds.numel() // max(embeds.shape[-1], 1))
+    return None
+
+
+def settle_int8_lora_auto(model, inputs):
+    """At the first training step: an automatic int8 base on a micro-batch too small to win goes back to bfloat16
+    (masters back on the GPU, int8 codes dropped; the memory a bfloat16 LoRA run uses). Returns 'bf16', 'int8'
+    or None (not an automatic int8 base, or the micro-batch size is unknown)."""
+    if model is None or _model_attr(model, "_unsloth_int8_lora_auto", bool) is not True:
+        return None
+    owner = _fp8_lora_owner(model)
+    if not owner.__dict__.get("_unsloth_fp8_lora_bases"):
+        return None
+    tokens = _micro_batch_tokens(inputs)
+    if tokens is None:
+        return None
+    hidden = _model_hidden_size(model)
+    floor = int8_lora_auto_min_tokens(hidden)
+    if tokens >= floor:
+        return "int8"
+    restore_fp8_lora_for_inference(model)
+    for module in model.modules():
+        module.__dict__.pop("_unsloth_fused_lora_forward", None)
+    # enable_fp8_lora (for_training) must not convert it again.
+    owner.__dict__["_unsloth_int8_lora_auto_small_batch"] = tokens
+    try:
+        model._unsloth_int8_lora_auto = False
+    except Exception:
+        pass
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    _record_engagement(model, INT8_LORA_RECIPE, 0, detail = {"skipped": "small micro-batch"})
+    print(
+        f"Unsloth: {tokens} tokens per micro-batch is below {floor} (hidden size {hidden}), where the int8 LoRA "
+        "base was measured slower than bfloat16; training this run in bfloat16. Larger batches (or packing) "
+        "keep int8; UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS=0 keeps int8 at any batch."
+    )
+    return "bf16"
+
+
 def int8_lora_auto_expected(
     full_finetuning = False,
     qat_scheme = None,
@@ -1842,6 +1920,9 @@ def enable_fp8_lora(
     if recipe is None:
         return []
     int8 = is_int8_lora_recipe(recipe)
+    if int8 and _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_auto_small_batch"):
+        # settle_int8_lora_auto put this run back on bfloat16.
+        return []
     fp8_kernels = _load_fp8_lora_kernels()
     if int8:
         from ..kernels import int8_lora as kernels
