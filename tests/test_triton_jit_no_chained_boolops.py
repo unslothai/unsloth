@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Triton < 3.4 (torch 2.6 / 2.7, still supported) rejects a chained boolean like `A and B and C` inside
-@triton.jit code with "chained boolean operators (A or B or C) are not supported". Triton compiles lazily, so
-import-only CI on those versions never sees it. Keep every boolean operator in Unsloth's jit kernels to two
-operands (parenthesise longer chains)."""
+"""Triton < 3.4 rejects chained boolean ops in @triton.jit code; import-only CI never compiles kernels."""
 
 import ast
 import glob
@@ -26,7 +23,6 @@ def _is_jit_decorator(node):
 def _chained_boolops(path):
     with open(path, encoding = "utf-8") as f:
         tree = ast.parse(f.read(), filename = path)
-    # Kernels also get jitted by call: `_kernel = triton.jit(_kernel, do_not_specialize = ...)`.
     wrapped = {
         node.args[0].id
         for node in ast.walk(tree)
