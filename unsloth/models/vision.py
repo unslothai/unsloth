@@ -6508,6 +6508,16 @@ class FastBaseModel:
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
         if _expert_lora_note:
             setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
+        if (
+            _offload_layers_auto
+            and _embedding_needed is not None
+            and not _ddp_auto_swap
+            and not is_distributed()
+            and getattr(model, "_unsloth_block_swap", None) is None
+            and use_gradient_checkpointing
+        ):
+            # "auto" planned no layer; the trainer still re-plans for its real batch.
+            model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
 
         # Run last: patch_model_and_tokenizer drops embedding _hf_hook; split models hit cross-device lookups
         _base = model.get_base_model() if hasattr(model, "get_base_model") else model
