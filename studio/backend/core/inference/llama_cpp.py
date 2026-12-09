@@ -11029,9 +11029,7 @@ class LlamaCppBackend:
         self._cache_type_kv: Optional[str] = None
         self._effective_cache_type_kv: Optional[str] = None
         self._cache_type_kv_auto_stepped: bool = False
-        # Whether the active load's request, extras or env named a KV type (False is Auto, which may step).
-        self._cache_types_pinned: bool = False
-        # The type the active load's request named (None is Auto), which status reports back.
+        # The type the active load's request named (None is Auto, which may step), which status reports back.
         self._requested_cache_type_kv: Optional[str] = None
         # Whether --split-mode tensor was applied on the active load.
         self._tensor_parallel: bool = False
@@ -12346,10 +12344,6 @@ class LlamaCppBackend:
         return self._cache_type_kv_auto_stepped
 
     @property
-    def cache_types_pinned(self) -> bool:
-        return self._cache_types_pinned
-
-    @property
     def tensor_parallel(self) -> bool:
         """Whether --split-mode tensor is active on the loaded server."""
         return self._tensor_parallel
@@ -12499,10 +12493,9 @@ class LlamaCppBackend:
         ):
             return False
         # Auto and a pinned f16 plan the same pair, but only Auto may step, and status reports the ask.
-        # Diffusion runners ignore KV types, so an env pin must not reject an identical load.
-        if not self._is_diffusion and (
-            self._cache_types_pinned != _kv_step_user_owned(intent.cache_type_kv, _invoked_extras)
-            or self._requested_cache_type_kv != _requested_kv_type(intent.cache_type_kv)
+        # Diffusion runners ignore KV types and record no ask.
+        if not self._is_diffusion and self._requested_cache_type_kv != _requested_kv_type(
+            intent.cache_type_kv
         ):
             return False
         # Virtualised Metal never launches a tensor split, so judge the normalized request, else an extras -sm tensor the pin leaves in place would never match.
@@ -25593,7 +25586,6 @@ class LlamaCppBackend:
         self._flash_attn_enabled = True
         self._effective_cache_types = ("f16", "f16")
         self._requested_cache_types = ("f16", "f16")
-        self._cache_types_pinned = False
         self._requested_cache_type_kv = None
         self._kv_cache_context_total = None
         # False means confirmed to hold no VRAM and makes the coordinator skip the unload, so claim it only for a zero-layer split.
@@ -42596,7 +42588,6 @@ class LlamaCppBackend:
                 # flash-attn crash recovery) reset quantized V to f16, so the matcher needs it or
                 # repeat loads are rejected.
                 self._requested_cache_types = _planned_cache_pair
-                self._cache_types_pinned = _kv_step_user_type
                 self._requested_cache_type_kv = _requested_kv
                 self._slot_ctx_checkpoints = effective_ctx_checkpoints_for_caps(
                     server_caps, _last_spawn_cmd, None, env = env
@@ -43761,7 +43752,6 @@ class LlamaCppBackend:
             self._flash_attn_enabled = True
             self._effective_cache_types = ("f16", "f16")
             self._requested_cache_types = ("f16", "f16")
-            self._cache_types_pinned = False
             self._requested_cache_type_kv = None
             self._kv_cache_context_total = None
             self._chat_template = None

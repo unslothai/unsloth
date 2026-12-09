@@ -311,7 +311,6 @@ class _AliasLoadRecorder(_LoadRecorder):
         self.backend.requested_spec_mode = request.speculative_type or "auto"
         self.backend.requested_extra_args = request.llama_extra_args
         self.backend._requested_cache_types = (request.cache_type_kv or "f16",) * 2
-        self.backend.cache_types_pinned = request.cache_type_kv is not None
 
 
 def _loaded_with_other_settings(monkeypatch, *, enabled):
@@ -565,7 +564,6 @@ def test_an_f16_alias_reloads_an_auto_load_but_not_a_pinned_f16_one(monkeypatch,
     rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
         "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16" if pinned else None
     )
-    rec.backend.cache_types_pinned = pinned
     alias = {**_FAST, "load_settings": {**_FAST_ALIAS, "kv_cache_dtype": "f16"}}
     _run_alias_hook(monkeypatch, alias = alias)
     _run_alias_hook(monkeypatch, alias = alias)
@@ -578,7 +576,6 @@ def test_a_context_only_alias_reloads_a_model_another_alias_pinned_to_f16(monkey
     rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
         "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16"
     )
-    rec.backend.cache_types_pinned = True
     alias = {**_FAST, "load_settings": {"max_seq_length": 4096}}
     _run_alias_hook(monkeypatch, alias = alias)
     _run_alias_hook(monkeypatch, alias = alias)
@@ -590,7 +587,6 @@ def test_a_context_only_alias_is_not_met_by_an_auto_load_the_saved_flags_would_p
     rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
     backend = rec.backend
     backend.last_load_intent = llama_cpp_mod.GgufLoadIntent("unsloth/a-gguf", n_ctx = 4096)
-    backend.cache_types_pinned = False
     context_only = {"max_seq_length": 4096}
     monkeypatch.setattr(settings, "get_model_override", lambda model_id: {})
     assert inference_route._launched_with(backend, context_only) is True
@@ -601,7 +597,6 @@ def test_a_context_only_alias_is_not_met_by_an_auto_load_the_saved_flags_would_p
     assert inference_route._launched_with(backend, context_only) is False
     # Loaded with those flags, the same alias is met.
     backend.requested_extra_args = saved_flags
-    backend.cache_types_pinned = True
     assert inference_route._launched_with(backend, context_only) is True
 
 

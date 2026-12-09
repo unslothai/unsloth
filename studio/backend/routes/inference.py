@@ -11214,25 +11214,22 @@ def _launched_with(backend, settings: dict[str, Any]) -> bool:
     wanted |= named
     wanted["speculative_type"] = _canonicalize_spec_mode(wanted["speculative_type"])
     # Launch flags may run another cache or context; a named setting strips them, so must match.
+    resident_pair = tuple(
+        getattr(backend, "_requested_cache_types", None)
+        or _planned_main_cache_types(intent.cache_type_kv, extras)
+    )
+    # Auto plans the same pair as a pinned f16 but may step to q8_0, so it serves no named type.
+    resident_pinned = _kv_step_user_owned(intent.cache_type_kv, extras)
     if "kv_cache_dtype" in named:
-        k_type, v_type = getattr(
-            backend, "_requested_cache_types", None
-        ) or _planned_main_cache_types(intent.cache_type_kv, extras)
-        # An Auto load plans the same pair as a pinned f16 but may run q8_0, so it serves no named type.
-        pinned = getattr(backend, "cache_types_pinned", True)
-        launched["kv_cache_dtype"] = k_type if pinned and k_type == v_type else None
+        k_type, v_type = resident_pair
+        launched["kv_cache_dtype"] = k_type if resident_pinned and k_type == v_type else None
     else:
         # A blank field reloads Auto with the saved or inherited flags, which may pin a type the resident lacks.
         reload_extras = extras if load_extras is None else load_extras
-        resident_pinned = getattr(backend, "cache_types_pinned", None)
-        if resident_pinned is None:
-            resident_pinned = _kv_step_user_owned(intent.cache_type_kv, extras)
-        resident_pair = getattr(
-            backend, "_requested_cache_types", None
-        ) or _planned_main_cache_types(intent.cache_type_kv, extras)
-        if _kv_step_user_owned(None, reload_extras) != resident_pinned or tuple(
-            _planned_main_cache_types(None, reload_extras)
-        ) != tuple(resident_pair):
+        if (
+            _kv_step_user_owned(None, reload_extras) != resident_pinned
+            or tuple(_planned_main_cache_types(None, reload_extras)) != resident_pair
+        ):
             return False
     if (
         "max_seq_length" in named

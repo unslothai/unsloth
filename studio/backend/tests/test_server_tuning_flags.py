@@ -313,25 +313,23 @@ def test_dedupe_reads_auto_and_unset_as_the_same_load():
     assert _normalized_load_mode("AUTO ") is None
 
 
-_F16_FLAGS = ["--cache-type-k", "f16", "--cache-type-v", "f16"]
-
-
+@pytest.mark.parametrize("env_pin", [False, True])
 @pytest.mark.parametrize("stepped", [True, False])
-def test_dedupe_tells_an_auto_load_from_a_pinned_f16(monkeypatch, stepped):
+def test_dedupe_tells_an_auto_load_from_a_pinned_f16(monkeypatch, stepped, env_pin):
     for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V"):
-        monkeypatch.delenv(name, raising = False)
+        if env_pin:
+            monkeypatch.setenv(name, "f16")
+        else:
+            monkeypatch.delenv(name, raising = False)
     backend = _loaded_backend()
     # Auto and a pinned f16 both record the requested (f16, f16) pair, whatever the launch ran:
     # a step to q8_0, or a flash-attn crash recovery that keeps K at q8_0 and clears the step flag.
     backend._requested_cache_types = ("f16", "f16")
     backend._cache_type_kv_auto_stepped = stepped
-    backend._cache_types_pinned = False
     assert backend._runtime_matches_intent(_intent(), None) is True
     assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is False
-    assert backend._runtime_matches_intent(_intent(), _F16_FLAGS) is False
 
     backend._cache_type_kv_auto_stepped = False
-    backend._cache_types_pinned = True
     backend._requested_cache_type_kv = "f16"
     assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
     assert backend._runtime_matches_intent(_intent(cache_type_kv = " F16 "), None) is True
@@ -339,37 +337,20 @@ def test_dedupe_tells_an_auto_load_from_a_pinned_f16(monkeypatch, stepped):
     assert backend._runtime_matches_intent(_intent(), None) is False
 
 
-def test_dedupe_compares_the_asked_type_when_the_env_pins_one(monkeypatch):
-    # The env makes every load pinned, so only the ask tells Auto from f16, and status reports the ask.
-    monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_K", "f16")
-    monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_V", "f16")
-    backend = _loaded_backend()
-    backend._requested_cache_types = ("f16", "f16")
-    backend._cache_types_pinned = True
-    assert backend._runtime_matches_intent(_intent(), None) is True
-    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is False
-    backend._requested_cache_type_kv = "f16"
-    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
-    assert backend._runtime_matches_intent(_intent(), None) is False
-
-
-def test_dedupe_ignores_an_env_kv_pin_for_diffusion(monkeypatch):
-    monkeypatch.setenv("LLAMA_ARG_CACHE_TYPE_K", "f16")
+def test_dedupe_ignores_the_kv_ask_for_diffusion():
+    # Diffusion runners ignore KV types and record no ask, so a pinned type must not force reloads.
     backend = _loaded_backend()
     backend._is_diffusion = True
     backend._diffusion_requested_ngl = None
     backend._gpu_layers = -1
-    backend._cache_types_pinned = False
-    assert backend._runtime_matches_intent(_intent(), None) is True
+    assert backend._runtime_matches_intent(_intent(cache_type_kv = "f16"), None) is True
 
 
-def test_unload_forgets_a_pinned_cache_type():
+def test_unload_forgets_the_asked_cache_type():
     backend = _loaded_backend()
-    backend._cache_types_pinned = True
     backend._requested_cache_type_kv = "f16"
     backend._process = None
     backend.unload_model()
-    assert backend.cache_types_pinned is False
     assert backend._requested_cache_type_kv is None
 
 

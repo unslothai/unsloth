@@ -170,7 +170,6 @@ def test_a_named_cache_type_overrides_inherited_cache_flags(monkeypatch):
     backend._extra_args_source = ("owner/repo", "Q4_K_M")
     # The resident asked for f16 too, but its own --cache-type flags won and it runs q8_0.
     backend._requested_cache_types = ("q8_0", "q8_0")
-    backend._cache_types_pinned = True
     backend._requested_cache_type_kv = "f16"
     monkeypatch.setattr(route, "get_llama_cpp_backend", lambda: backend)
     kwargs = dict(
