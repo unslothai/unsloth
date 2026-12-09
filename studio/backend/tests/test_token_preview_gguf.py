@@ -403,3 +403,35 @@ def test_the_cache_hint_is_checked_off_the_event_loop(tmp_path, captured, monkey
         TokenPreviewRequest(model_name = str(tmp_path / "model"), model_format = "gguf", text = "hi")
     )
     assert threads and threading.main_thread() not in threads
+
+
+def test_a_selected_revision_without_the_variant_is_refused(tmp_path, captured, monkeypatch):
+    from hub.utils import hf_cache_state
+
+    cache = tmp_path / "hub"
+    repo = cache / "models--org--v-GGUF"
+    picked, _ = _tiny_gguf(repo / "snapshots" / ("a" * 40), name = "v-Q8_0.gguf")
+    (picked.parent / "config.json").write_text("{}")
+    _tiny_gguf(repo / "snapshots" / ("b" * 40), name = "v-Q4_K_M.gguf")
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("b" * 40)
+    monkeypatch.setattr(hf_cache_state, "hf_cache_roots", lambda *args, **kwargs: [cache])
+    from utils.models import model_config
+
+    # The Hub-cache fallback that would otherwise find the other revision's variant.
+    other = repo / "snapshots" / ("b" * 40)
+    monkeypatch.setattr(
+        model_config, "_iter_hf_cache_snapshots", lambda *args, **kwargs: iter([other])
+    )
+    with pytest.raises(HTTPException) as excinfo:
+        _call_route(
+            TokenPreviewRequest(
+                model_name = "org/v-GGUF",
+                model_format = "gguf",
+                model_local_path = str(picked.parent),
+                gguf_variant = "Q4_K_M",
+                text = "hi",
+            )
+        )
+    assert excinfo.value.status_code == 422
+    assert captured == []

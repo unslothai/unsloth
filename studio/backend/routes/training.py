@@ -1953,13 +1953,18 @@ def _cached_gguf_search_path(name: str, values: dict) -> Optional[str]:
         from core.training.training import _resolve_model_snapshot
         snapshot = _resolve_model_snapshot(name, model_local_path)
         if snapshot:
-            if not values.get("gguf_variant") and detect_gguf_model(snapshot) is None:
+            variant = values.get("gguf_variant")
+            if variant:
+                from utils.models.model_config import _find_local_gguf_by_variant
+                found = snapshot if _find_local_gguf_by_variant(snapshot, variant) else None
+            elif detect_gguf_model(snapshot) is None:
                 found = _detect_local_gguf(Path(snapshot))
-                if found is None:
-                    # /start refuses this revision for its missing weights; never another revision's GGUF.
-                    raise LookupError(f"no GGUF in {snapshot}")
-                return found
-            return snapshot
+            else:
+                found = snapshot
+            if found is None:
+                # /start refuses this revision for its missing weights; never another revision's GGUF.
+                raise LookupError(f"no GGUF in {snapshot}")
+            return found
     return _repo_cache_path(name, model_local_path)
 
 
