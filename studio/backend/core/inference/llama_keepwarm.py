@@ -975,9 +975,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                         slot: _loaded_identity(slot.llama) or _mlx_identity(slot.orchestrator)
                         for slot in list(model_slots.slots)
                     }
-                    if await asyncio.to_thread(
-                        model_slots.unload_extra_models, _user_pinned, True
-                    ):
+                    if await asyncio.to_thread(model_slots.unload_extra_models, _user_pinned, True):
                         await asyncio.to_thread(release_chat_gpu_claim)
                         for slot, identity in kept.items():
                             if slot not in model_slots.slots and slot not in model_slots.stuck:
