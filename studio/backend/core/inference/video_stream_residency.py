@@ -7,7 +7,9 @@ UNSLOTH_VIDEO_DIT_RESIDENT_BLOCKS=0 (top group only), UNSLOTH_VIDEO_DIT_RESIDENT
 (estimate only), UNSLOTH_VIDEO_DIT_RESIDENT_WARM_ONLY=0 (stored peaks widen a process's first render too),
 UNSLOTH_VIDEO_DIT_RESIDENT_OOM_RETRY=0 (an out-of-memory render with groups resident fails as is),
 UNSLOTH_VIDEO_DIT_DECODE_LEND=0 (the denoise keeps only what also fits beside the VAE decode). Low VRAM stays
-streamed unless UNSLOTH_DIFFUSION_LOW_VRAM_PROMOTE=1."""
+streamed unless UNSLOTH_DIFFUSION_LOW_VRAM_PROMOTE=1. UNSLOTH_VIDEO_OOM_LEAN_RETRY=0: a fully streamed render that runs
+out of memory before its first step finishes fails as is (no retry with the CFG branches one call each and one
+group prefetched ahead)."""
 
 from __future__ import annotations
 
@@ -20,6 +22,9 @@ VIDEO_DIT_RESIDENT_MEASURED_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_MEASURED"
 VIDEO_DIT_RESIDENT_WARM_ONLY_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_WARM_ONLY"
 VIDEO_DIT_RESIDENT_OOM_RETRY_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_OOM_RETRY"
 VIDEO_DIT_DECODE_LEND_ENV = "UNSLOTH_VIDEO_DIT_DECODE_LEND"
+VIDEO_OOM_LEAN_RETRY_ENV = "UNSLOTH_VIDEO_OOM_LEAN_RETRY"
+# every denoiser a video pipe may stream (Wan2.2-A14B's second expert, a CFG replica)
+_DENOISER_ATTRS = ("transformer", "transformer_2", "unconditional_transformer")
 # "1": keep denoiser groups resident beside a live CFG-parallel replica too (measured slower: 2x RTX 4060 Ti 16 GB,
 # Wan2.2-TI2V-5B 1280x704x41, 2.69 s/step all streamed vs 2.90 with 9 groups and 3.95 with all 31 resident)
 VIDEO_DIT_RESIDENT_BESIDE_REPLICA_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_BESIDE_REPLICA"
@@ -42,6 +47,7 @@ _COUNTS: dict[str, int] = {
     "groups": 0,
     "cold_skips": 0,
     "oom_retries": 0,
+    "lean_retries": 0,
     "lends": 0,
     "lent_mib": 0,
     "decode_returns": 0,
@@ -75,6 +81,10 @@ def warm_only_enabled() -> bool:
 
 def oom_retry_enabled() -> bool:
     return not _off(VIDEO_DIT_RESIDENT_OOM_RETRY_ENV)
+
+
+def lean_retry_enabled() -> bool:
+    return not _off(VIDEO_OOM_LEAN_RETRY_ENV)
 
 
 def decode_lend_enabled() -> bool:
@@ -968,4 +978,53 @@ def stream_after_oom(pipe: Any, *, logger: Any = None) -> bool:
             logger.warning(
                 "video.dit_resident: could not stream the denoiser after the OOM (%s)", exc
             )
+        return False
+
+
+def lean_retry_after_oom(
+    pipe: Any,
+    *,
+    steps_started: int,
+    logger: Any = None,
+) -> bool:
+    """A render that ran out of memory before its first denoise step finished, with no resident group left to stream
+    (``stream_after_oom`` declined): run it once more with this render's CFG branches one call each (no paired or
+    doubled call) and every streamed denoiser one group ahead, after freeing the failed attempt's cache. True = the
+    caller may retry; False when it is off, a step already finished, or neither lever has anything left to give
+    (the same render would fail the same way). Never raises."""
+    if not lean_retry_enabled() or int(steps_started or 0) > 0 or pipe is None:
+        return False
+    try:
+        import gc
+
+        import torch
+
+        from .diffusion_cfg_batch import hold_plain_for_render
+        from .diffusion_offload_prefetch import module_prefetchers, set_request_prefetch_depth
+
+        levers = []
+        if hold_plain_for_render(pipe, "out of memory before the first step finished", logger):
+            levers.append("CFG branches one call each")
+        prefetchers: list = []
+        for name in _DENOISER_ATTRS:
+            prefetchers.extend(module_prefetchers(getattr(pipe, name, None)))
+        deeper = [pf for pf in prefetchers if int(getattr(pf, "depth", 1) or 1) > 1]
+        if deeper and set_request_prefetch_depth(deeper, 1):
+            levers.append("one group prefetched ahead")
+        if not levers:
+            return False
+        # the caller frees again once it has dropped the failed attempt's traceback
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+        _COUNTS["lean_retries"] += 1
+        if logger is not None:
+            logger.warning(
+                "video.memory: out of memory before the first denoise step finished; rendering once more with %s",
+                " and ".join(levers),
+            )
+        return True
+    except Exception as exc:  # noqa: BLE001 -- the original error is reported instead
+        if logger is not None:
+            logger.warning("video.memory: could not prepare the out-of-memory retry (%s)", exc)
         return False
