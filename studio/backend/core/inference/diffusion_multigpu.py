@@ -396,9 +396,8 @@ def models_kept_loaded() -> bool:
 
 
 def _masked_host_reason() -> Optional[str]:
-    """Why an automatic load runs on one card when CUDA_VISIBLE_DEVICES leaves this process one card of a host
-    nvidia-smi counts several on (a launcher or service unit narrowing the mask), else None. Reads the cached device,
-    mask and physical count only; a one-GPU host, an unmasked host, ROCm and an unconfirmed count stay silent."""
+    """Why Automatic stays on one card when CUDA_VISIBLE_DEVICES shows one card of a host nvidia-smi counts several
+    on, else None. Cached device, mask and count only."""
     try:
         from utils.hardware import hardware as hw
 

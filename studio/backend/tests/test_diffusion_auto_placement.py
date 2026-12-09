@@ -1358,8 +1358,7 @@ def _masked_host(
 
 
 def test_masked_multi_gpu_host_says_why_automatic_uses_one_card(monkeypatch, caplog):
-    # A launcher that narrows CUDA_VISIBLE_DEVICES to one card of a 2-card host: Automatic cannot reach the other card
-    # and, before this, said nothing (status multi_gpu null, no diffusion.multigpu line).
+    # Before: a mask hiding the second card left status multi_gpu null and logged nothing.
     _masked_host(monkeypatch, "0", [0])
     selection, note = mg.one_card_note(None, mg.AUTOMATIC_ORDINALS)
     assert selection is None and note is not None and note.automatic
@@ -1375,10 +1374,10 @@ def test_masked_multi_gpu_host_says_why_automatic_uses_one_card(monkeypatch, cap
 @pytest.mark.parametrize(
     "mask, visible, physical, from_smi",
     [
-        (None, [0], 1, True),  # one GPU on the host: unchanged, silent
-        ("0", [0], 1, True),  # masked single-GPU host: nothing hidden
-        ("0", [0], 2, False),  # physical count not confirmed by nvidia-smi
-        ("", [], 2, True),  # every card hidden: not a GPU load at all
+        (None, [0], 1, True),
+        ("0", [0], 1, True),
+        ("0", [0], 2, False),
+        ("", [], 2, True),
     ],
 )
 def test_single_gpu_and_unconfirmed_hosts_stay_silent(
