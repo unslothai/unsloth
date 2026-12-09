@@ -12258,8 +12258,9 @@ class DiffusionBackend:
 
                     if (
                         transformer_quant_pinned is not None
-                        # AUTO's Turing int8 is AUTO's own pick: a decline loads fp16 as before, never refuses.
+                        # AUTO's Turing / discrete ROCm int8 is AUTO's own pick: a decline loads 16-bit as before.
                         and turing_auto_int8 is None
+                        and rocm_discrete_auto_int8 is None
                         and not precision_fallback_allowed()
                         # Refuse known failures before downloading a pipeline.
                         and (
@@ -13481,6 +13482,15 @@ class DiffusionBackend:
                                     f"auto int8 W8A8 on RDNA is resident-only; the '{plan.offload_policy}' "
                                     "offload keeps the bf16 transformer"
                                 )
+                            elif rocm_discrete_auto_int8 is not None and not keeps_resident:
+                                # The loaded-weights replan streams the int8 DiT too: AUTO keeps bf16 (the pick stays set
+                                # so the pinned-precision refusal below still treats this as AUTO's choice).
+                                native_scheme = None
+                                plan = bf16_plan
+                                inplace_decline = (
+                                    "auto int8 on this discrete ROCm GPU is resident-only; the "
+                                    f"'{plan.offload_policy}' offload keeps the bf16 transformer"
+                                )
                             elif not keeps_resident and native_scheme is None:
                                 plan, inplace_decline = _inplace_torchao_placement(
                                     plan,
@@ -13658,6 +13668,7 @@ class DiffusionBackend:
                             transformer_quant_engaged is None
                             and transformer_quant_pinned is not None
                             and turing_auto_int8 is None
+                            and rocm_discrete_auto_int8 is None
                             and not precision_fallback_allowed()
                         ):
                             # Rebound, not deleted: the enclosing finally reads `pipe`.

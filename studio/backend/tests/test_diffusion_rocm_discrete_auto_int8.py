@@ -282,3 +282,50 @@ def test_qwen_never_takes_the_klein_auto_int8_rule(rocm, monkeypatch):
     backend, seen = _backend(monkeypatch)
     assert _ask(backend, _plan(BF16_MODEL), family = "qwen-image-2.1") is None
     assert not seen
+
+
+def _load_pipeline_tests():
+    import ast
+    import inspect
+
+    tree = ast.parse(inspect.getsource(d))
+    return [node for node in ast.walk(tree) if isinstance(node, ast.If)], ast
+
+
+def _names_in(node, ast):
+    return {ast.unparse(c) for c in ast.walk(node) if isinstance(c, ast.Compare)} | {
+        ast.unparse(c) for c in ast.walk(node) if isinstance(c, ast.UnaryOp)
+    }
+
+
+def test_a_declined_auto_rocm_int8_loads_bf16_instead_of_refusing():
+    # AUTO's pick pins int8 like a request: every pinned-precision refusal that spares the Turing AUTO pick must spare
+    # this one too, else a failed int8 build refuses an AUTO load that loaded bf16 before.
+    ifs, ast = _load_pipeline_tests()
+    refusals = [
+        n
+        for n in ifs
+        if {"transformer_quant_pinned is not None", "turing_auto_int8 is None"}
+        <= _names_in(n.test, ast)
+    ]
+    assert len(refusals) >= 2
+    for node in refusals:
+        assert "rocm_discrete_auto_int8 is None" in _names_in(node.test, ast), ast.unparse(
+            node.test
+        )
+
+
+def test_auto_rocm_int8_reverts_to_bf16_when_the_loaded_replan_streams():
+    ifs, ast = _load_pipeline_tests()
+    reverts = [
+        n
+        for n in ifs
+        if {"rocm_discrete_auto_int8 is not None", "not keeps_resident"} <= _names_in(n.test, ast)
+    ]
+    assert len(reverts) == 1
+    body = "\n".join(ast.unparse(s) for s in reverts[0].body)
+    assert (
+        "native_scheme = None" in body and "plan = bf16_plan" in body and "inplace_decline" in body
+    )
+    # the pick stays set so the refusal above still reads this as AUTO's choice
+    assert "rocm_discrete_auto_int8 = None" not in body
