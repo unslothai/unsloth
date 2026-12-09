@@ -9095,13 +9095,10 @@ _MOE_CACHE_WITH_DRAFTER = True
 _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 # "on" = ungated v0.1.906, "off" = v0.1.905 (no cache / no raise), else auto.
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
-# Decode batches (under CUDA's offload batch of 32) compute this share of misses on CPU, prompt batches never.
 _MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
 _MOE_CACHE_CPU_SHARE_DEFAULT = "1"
-# Default share only up to a 16 GB/s link (PCIe 3 x16 / 4 x8): every measured win was at or below it;
-# a B200 on PCIe 5 x16 (63 GB/s) decoded Qwen3-30B-A3B 35% slower with share 1. An explicit env share skips it.
+# Default share only on links up to 16 GB/s (PCIe 3 x16 / 4 x8); a B200 on PCIe 5 x16 decoded 35% slower at share 1.
 _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS = 16.0
-# Usable GB/s per lane by PCIe generation (encoding overhead included).
 _PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
@@ -9326,7 +9323,6 @@ def _moe_cache_cpu_share_tokens(
     if raw in _MOE_SWITCH_OFF:
         return []
     if raw in ("", "auto"):
-        # Unknown link: keep uploading every miss.
         if link_gbps is None or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS:
             return []
         raw = _MOE_CACHE_CPU_SHARE_DEFAULT
@@ -14086,8 +14082,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _nvidia_max_link_gbps() -> Optional[float]:
-        """Fastest host link of any NVIDIA GPU in GB/s, from max gen and width (the current gen downshifts
-        at idle); None when nvidia-smi cannot answer for every GPU."""
+        """Fastest NVIDIA host link in GB/s from max gen/width (current gen downshifts at idle); None on failure."""
         try:
             from utils.hardware import gpu_query
             result = gpu_query.run_nvidia_smi(
@@ -38848,7 +38843,7 @@ class LlamaCppBackend:
                             _moe_host_expert_bytes / (1024**3),
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
-                    # Measured on NVIDIA CUDA only; other backends keep uploading every miss.
+                    # Measured on NVIDIA CUDA only.
                     _cpu_share = (
                         _moe_cache_cpu_share_tokens(
                             cmd, server_caps, link_gbps = self._nvidia_max_link_gbps()

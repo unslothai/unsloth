@@ -5454,7 +5454,6 @@ def _cpu_share(cmd):
 
 @pytest.fixture
 def _slow_link(monkeypatch):
-    """A PCIe 4 x8 card, the measured case; pinned so the host's own link never decides."""
     monkeypatch.setattr(LlamaCppBackend, "_nvidia_max_link_gbps", staticmethod(lambda: 15.75))
 
 
@@ -5508,10 +5507,10 @@ def test_no_cpu_share_off_discrete_cuda(tmp_path, _moe_cache_host, _slow_link, m
 @pytest.mark.parametrize(
     "link, env, want",
     [
-        (63.0, None, []),  # PCIe 5 x16: measured slower with the share
-        (None, None, []),  # unknown link
+        (63.0, None, []),
+        (None, None, []),
         (16.0, None, ["1"]),
-        (63.0, "on", ["1"]),  # an explicit share skips the link gate
+        (63.0, "on", ["1"]),
         (63.0, "0.5", ["0.5"]),
     ],
 )
