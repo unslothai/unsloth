@@ -108,17 +108,23 @@ def _prepared_in(data: Path, env_path: Path, build: str) -> bool:
         return False
 
 
-def _has_legacy_model(data: Path, build: str | None, env_path: Path) -> bool:
+def _has_legacy_model(
+    data: Path,
+    build: str | None,
+    env_path: Path,
+    shared = False,
+) -> bool:
     models = data / "models"
     try:
         if build:
-            # Any build's files count: the table and reader are shared across builds.
+            # shared: another build's files count too, the table and reader serve every build.
+            builds = list(_QWEN4_SHARDS) if shared else [build]
+            names = [f"Qwen4-35B-A3B-{b}-00001-of-00002.gguf" for b in builds]
+            names += [_TABLE[0], _READER[0]] if shared else []
             folder = models / _FAMILY
-            names = [f"Qwen4-35B-A3B-{b}-00001-of-00002.gguf" for b in _QWEN4_SHARDS]
-            names += [_TABLE[0], _READER[0]]
             if any((folder / (n + s)).is_file() for n in names for s in ("", ".part")):
                 return True
-            return any(_prepared_in(data, env_path, b) for b in _QWEN4_SHARDS)
+            return any(_prepared_in(data, env_path, b) for b in builds)
         return models.is_dir() and next(models.iterdir(), None) is not None
     except OSError:
         return False
@@ -268,8 +274,16 @@ class Strata(ServerEngine):
         catalog = build and not launch.model_path
         # Links must live on the cache's volume; they outlive the HF snapshot they came from.
         linked = launch.hub_cache / STRATA_CACHE_DIR if catalog and launch.hub_cache else None
+        # Strata saves the last --data-dir, so the pre-upgrade root stays a candidate.
+        original = launch.env_path / "share" / "strata" if catalog and not windows else None
+        roots = [d for d in dict.fromkeys((legacy, original, linked)) if d]
         keep = next(
-            (d for d in (legacy, linked) if d and _has_legacy_model(d, build, launch.env_path)),
+            (
+                d
+                for shared in (False, True)
+                for d in roots
+                if _has_legacy_model(d, build, launch.env_path, shared)
+            ),
             None,
         )
         data = keep or launch.model_data_dir or legacy

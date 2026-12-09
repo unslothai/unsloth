@@ -1158,6 +1158,34 @@ def test_strata_cancel_verification_leaves_no_catalog_file(tmp_path):
     assert source.read_bytes() == b"part1"
 
 
+def test_strata_switching_back_finds_the_build_in_the_original_root(tmp_path, monkeypatch):
+    from core.inference import engine_strata
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Linux")
+    env = tmp_path / "strata"
+    cache = tmp_path / "hub"
+    linked = cache / ".unsloth-strata"
+    family = "models/qwen4-35b-a3b"
+    (linked / family).mkdir(parents = True)
+    (linked / family / "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf").write_bytes(b"iq3")
+    original = env / "share" / "strata"
+    (original / family).mkdir(parents = True)
+    (original / family / "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf").write_bytes(b"q4")
+    settings = env / "config" / "strata" / "settings.json"
+    settings.parent.mkdir(parents = True)
+    settings.write_text(json.dumps({"data_dir": str(linked)}), encoding = "utf-8")
+    launch = _launch(
+        tmp_path,
+        env_path = env,
+        served_name = "unsloth/Qwen4-35B-A3B-GGUF",
+        model_path = None,
+        hub_cache = cache,
+        options = {"gguf_file": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"},
+    )
+    argv = [str(x) for x in engine_specs.SERVER_ENGINES["strata"].command(launch).argv]
+    assert argv[argv.index("--data-dir") + 1] == str(original)
+
+
 def test_removing_strata_removes_its_cache_side_data(tmp_path, monkeypatch):
     from utils import hf_cache_settings
 
