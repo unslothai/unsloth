@@ -44,7 +44,6 @@ def _host(
     amd_supported = True,
     env = None,
 ):
-    """Pins torch's view, the vendor check and the torch-free inventory; nothing is read off the runner."""
     import utils.hardware as hardware
     import utils.hardware.hardware as hw
     import utils.llama_cpp_path_settings as ps

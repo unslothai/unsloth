@@ -1531,7 +1531,6 @@ _ROCM_FLAGGED_APU_ARCHES = frozenset({"gfx1150", "gfx1151", "gfx1152"})
 
 
 def qualified_gpu_id(backend: Optional[str], index: Any) -> Optional[str]:
-    """``cuda:0`` / ``rocm:0``: bare indices repeat across vendors."""
     if not backend or not isinstance(index, int):
         return None
     return f"{backend}:{index}"
@@ -1609,8 +1608,7 @@ def other_vendor_gpu_report(torch_backend: Optional[str]) -> Dict[str, Any]:
 
 
 def _linux_rocm_cards() -> Optional[list[Dict[str, Any]]]:
-    """The AMD GPUs ROCm enumerates, in HIP device order with each card's own gfx target: KFD topology joined to DRM
-    sysfs VRAM by PCI address. None when the two KFD readers disagree, since a shifted list would misname a card."""
+    """AMD GPUs in HIP order with per-card gfx (KFD joined to DRM VRAM by PCI); None when the KFD readers disagree."""
     pci_ids = _rocm_kfd_gpu_pci_ids()
     try:
         from . import amd
