@@ -2469,7 +2469,7 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
         return
     if blocker is None:
         if packing_on:
-            # Probe the mask packed forwards will use: the position_ids hook lets OPT / AFMoE / XGLM / BioGPT isolate.
+            # Probe with the mask packed forwards use (OPT / AFMoE / XGLM / BioGPT need the position_ids hook).
             try:
                 from unsloth.utils.packing import _install_packed_mask_position_ids
                 _install_packed_mask_position_ids(unwrapped)

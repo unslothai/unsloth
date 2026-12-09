@@ -180,7 +180,7 @@ def _tiny_hookable(model_type):
     try:
         config = transformers.AutoConfig.for_model(model_type, **small, **extra)
     except (KeyError, ValueError):
-        pytest.skip(f"{model_type} is not in this transformers")
+        pytest.skip(reason = f"{model_type} is not in this transformers version")
     torch.manual_seed(0)
     impl = "eager" if model_type == "xglm" else "sdpa"  # XGLM has no SDPA path
     return transformers.AutoModelForCausalLM.from_config(config, attn_implementation = impl).float()
@@ -194,7 +194,9 @@ def test_hooked_mask_keeps_packing_on(model_type):
     packing = sys.modules["unsloth.utils.packing"]
     model = _tiny_hookable(model_type).train()
     if packing.packing_boundary_blocker(model, (model.config.model_type,)) is not None:
-        pytest.skip(f"{model_type} is refused packing statically here")
+        pytest.skip(
+            reason = f"{model_type} is refused statically by the legacy causal mask check (transformers 4.x)"
+        )
     namespace = _namespace()
     assert namespace[PROBE](_trainer(), model) is True
     namespace[HELPER](_trainer(), model)
