@@ -110,12 +110,12 @@ def spec(body):
 )
 def test_explanation_preserves_training_scores(body, text, reference, score, reason):
     reward = spec(body)
-    [preview] = rewards.preview_scores([reward], text, reference = reference, explain = True)
+    [preview], _ = rewards.preview_scores([reward], text, reference = reference, explain = True)
     assert preview["score"] == score
     assert preview["explanation"]["reason"] == reason
     assert rewards.make_reward_func(reward)(completions = [text], answer = [reference]) == [score]
-    assert rewards.preview_scores([reward], text, reference = reference) == [
-        {"name": "example", "score": score}
+    assert rewards.preview_scores([reward], text, reference = reference)[0] == [
+        {"name": "example", "score": score, "error": None}
     ]
 
 
@@ -126,7 +126,7 @@ reference_extract: {regex: '#### (.*)'}
 normalize: [strip, remove_commas, lower]
 score: {match: 2}
 """)
-    [result] = rewards.preview_scores(
+    [result], _ = rewards.preview_scores(
         [reward], "<answer> 1,000 </answer>", reference = "work #### 1000", explain = True
     )
     details = result["explanation"]
@@ -135,7 +135,7 @@ score: {match: 2}
     assert details["normalized_response"] == details["normalized_reference"] == "1000"
     assert details["normalizers"] == ["strip", "remove_commas", "lower"]
     assert details["reference_fallback"] is False
-    [fallback] = rewards.preview_scores(
+    [fallback], _ = rewards.preview_scores(
         [reward], "<answer>1000</answer>", reference = "1000", explain = True
     )
     assert fallback["explanation"]["reference_fallback"] is True
@@ -144,7 +144,7 @@ score: {match: 2}
 
 def test_numeric_zero_reference_uses_absolute_error_and_first_matching_band():
     reward = spec("type: numeric\nbands: [{within: 1, score: 1}, {within: 0.1, score: 2}]")
-    [result] = rewards.preview_scores([reward], "0.05", reference = "0", explain = True)
+    [result], _ = rewards.preview_scores([reward], "0.05", reference = "0", explain = True)
     assert result["score"] == 2
     assert result["explanation"]["error_kind"] == "absolute"
     assert result["explanation"]["error"] == "0.05"
@@ -153,7 +153,7 @@ def test_numeric_zero_reference_uses_absolute_error_and_first_matching_band():
 
 def test_overflowing_numeric_error_is_json_serializable():
     reward = spec("type: numeric\nbands: [{within: 0.1, score: 1}]\nelse: -1")
-    [result] = rewards.preview_scores([reward], "1e308", reference = "1e-308", explain = True)
+    [result], _ = rewards.preview_scores([reward], "1e308", reference = "1e-308", explain = True)
     assert result["score"] == -1
     assert result["explanation"]["reason"] == "outside_tolerance"
     json.dumps(result, allow_nan = False)
@@ -161,7 +161,7 @@ def test_overflowing_numeric_error_is_json_serializable():
 
 def test_json_explanation_identifies_missing_keys():
     reward = spec("type: json_schema\nschema: {required: [a, b]}")
-    [result] = rewards.preview_scores([reward], '{"a": 1}', explain = True)
+    [result], _ = rewards.preview_scores([reward], '{"a": 1}', explain = True)
     assert result["explanation"]["missing_keys"] == ["b"]
 
 
@@ -173,7 +173,7 @@ def test_regex_timeout_is_not_reported_as_an_ordinary_mismatch(monkeypatch):
             raise TimeoutError
 
     monkeypatch.setattr(rewards._rx, "compile", lambda *args, **kwargs: TimedOut())
-    [result] = rewards.preview_scores([reward], "a", explain = True)
+    [result], _ = rewards.preview_scores([reward], "a", explain = True)
     assert result["score"] == -1
     assert result["explanation"]["reason"] == "regex_timeout"
 
@@ -192,7 +192,7 @@ def test_a_retry_that_matches_after_a_timeout_is_reported_as_a_match(monkeypatch
             return compiled.fullmatch(text)
 
     monkeypatch.setattr(rewards._rx, "compile", lambda *args, **kwargs: TimesOutOnce())
-    [result] = rewards.preview_scores([reward], " aa ", explain = True)
+    [result], _ = rewards.preview_scores([reward], " aa ", explain = True)
     assert result["score"] == 1
     assert result["explanation"]["reason"] == "matched"
 
@@ -209,7 +209,11 @@ def test_preview_api_explanations_are_optional_and_weights_are_unchanged(tmp_pat
         "reference": "72",
     }
     plain = client.post("/api/rewards/preview", json = payload).json()
-    assert plain == {"scores": [{"name": "exact-answer", "score": 2, "weighted": -1}], "total": -1}
+    assert plain == {
+        "scores": [{"name": "exact-answer", "score": 2, "weighted": -1, "error": None}],
+        "total": -1,
+        "isolation": None,
+    }
     response = client.post("/api/rewards/preview", json = {**payload, "explain": True})
     assert response.status_code == 200, response.text
     explained = response.json()
