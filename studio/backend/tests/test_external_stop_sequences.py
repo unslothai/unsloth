@@ -71,6 +71,34 @@ def test_a_held_back_tail_is_sent_when_the_provider_closes_without_done():
     assert closed == [True]
 
 
+def test_held_back_text_is_sent_before_a_provider_error():
+    error = "data: " + json.dumps({"error": {"message": "timed out", "type": "server_error"}})
+    out, closed = _run([_chunk("Hello there.\nAl"), error], ["\nAlex:"])
+    assert out[-1] == error
+    assert _text(out[:-1]) == "Hello there.\nAl"
+    assert closed == [True]
+
+
+def test_held_back_text_is_sent_before_a_provider_exception():
+    out = []
+
+    async def upstream():
+        yield _chunk("Hello there.\nAl")
+        raise RuntimeError("connection reset")
+
+    async def collect():
+        async for line in _enforce_stop_sequences(upstream(), ["\nAlex:"], "m"):
+            out.append(line)
+
+    try:
+        asyncio.run(collect())
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("the provider error was swallowed")
+    assert _text(out) == "Hello there.\nAl"
+
+
 def test_held_back_text_is_sent_before_a_tool_call():
     tool = "data: " + json.dumps(
         {

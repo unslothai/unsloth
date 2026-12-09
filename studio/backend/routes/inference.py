@@ -49069,6 +49069,11 @@ async def _enforce_stop_sequences(gen, stops: list[str], model: str):
                     chunk = None
             choices = chunk.get("choices") if isinstance(chunk, dict) else None
             if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                if isinstance(chunk, dict) and chunk.get("error") is not None:
+                    # The client stops reading at an error, so the reply keeps only what came before it.
+                    held = held_chunk()
+                    if held:
+                        yield held
                 yield line
                 continue
             last_id = chunk.get("id") or last_id
@@ -49101,6 +49106,12 @@ async def _enforce_stop_sequences(gen, stops: list[str], model: str):
         held = held_chunk()
         if held:
             yield held
+    except Exception:
+        # The error reported after this ends the reply, so the held text goes out first.
+        held = held_chunk()
+        if held:
+            yield held
+        raise
     finally:
         # Ends the provider request once the stop is seen.
         await gen.aclose()
