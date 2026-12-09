@@ -23,6 +23,7 @@ from transformers.models.llama.modeling_llama import logger
 from peft import PeftModelForCausalLM
 import torch
 import collections
+import contextlib
 import numpy as np
 import gc
 import subprocess
@@ -1257,31 +1258,34 @@ def load_correct_tokenizer(
 ):
     # A GGUF repo with no tokenizer files: the tokenizer lives in the GGUF's metadata.
     from ._gguf_load import load_gguf_tokenizer_if_missing
+    from .models.loader_utils import _force_hf_offline
 
-    tokenizer = load_gguf_tokenizer_if_missing(
-        tokenizer_name,
-        gguf_file,
-        revision = revision,
-        token = token,
-        cache_dir = None if cache_dir == "huggingface_tokenizers_cache" else cache_dir,
-        local_files_only = local_files_only,
-        model_max_length = model_max_length,
-        padding_side = padding_side,
-        trust_remote_code = trust_remote_code,
-    )
-    if tokenizer is None:
-        tokenizer = _load_correct_tokenizer(
-            tokenizer_name = tokenizer_name,
+    # transformers < 5 still calls model_info() under local_files_only, so force offline too.
+    with _force_hf_offline() if local_files_only else contextlib.nullcontext():
+        tokenizer = load_gguf_tokenizer_if_missing(
+            tokenizer_name,
+            gguf_file,
+            revision = revision,
+            token = token,
+            cache_dir = None if cache_dir == "huggingface_tokenizers_cache" else cache_dir,
+            local_files_only = local_files_only,
             model_max_length = model_max_length,
             padding_side = padding_side,
-            token = token,
             trust_remote_code = trust_remote_code,
-            cache_dir = cache_dir,
-            fix_tokenizer = fix_tokenizer,
-            revision = revision,
-            config = config,
-            local_files_only = local_files_only,
         )
+        if tokenizer is None:
+            tokenizer = _load_correct_tokenizer(
+                tokenizer_name = tokenizer_name,
+                model_max_length = model_max_length,
+                padding_side = padding_side,
+                token = token,
+                trust_remote_code = trust_remote_code,
+                cache_dir = cache_dir,
+                fix_tokenizer = fix_tokenizer,
+                revision = revision,
+                config = config,
+                local_files_only = local_files_only,
+            )
 
     if fix_tokenizer:
         _fix_pad_token(tokenizer)

@@ -3,6 +3,7 @@
 
 """_load_correct_tokenizer must not load the slow tokenizer on branches that return the fast one unchanged."""
 
+import os
 import types
 from unittest.mock import patch
 
@@ -93,6 +94,7 @@ def test_non_gguf_load_respects_local_files_only(
 
     def from_pretrained(name, **kwargs):
         kind = "slow" if kwargs.get("use_fast") is False else "fast"
+        assert (os.environ.get("HF_HUB_OFFLINE") == "1") == local_only
         loads.append((kind, kwargs.get("local_files_only", False)))
         if not v5 and kind == "slow":
             raise OSError("slow tokenizer unavailable")
@@ -121,6 +123,7 @@ def test_non_gguf_load_respects_local_files_only(
 
     assert result.kind == "fast"
     assert (revisions, loads) == ([local_only], [(kind, local_only) for kind in expected])
+    assert "HF_HUB_OFFLINE" not in os.environ
 
 
 class _V5Tok:
