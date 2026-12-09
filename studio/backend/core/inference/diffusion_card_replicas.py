@@ -558,8 +558,12 @@ class ReplicaProcess:
     def call(
         self, kwargs: Mapping[str, Any], cancel: threading.Event, closed: Callable[[], bool]
     ) -> Any:
+        from utils.account_context import current_account
+
+        # The child renders as the requesting account (embeddings, LoRA visibility), not its default owner.
+        account = dataclasses.asdict(current_account())
         with self._io_lock:
-            self.conn.send(("generate", dict(kwargs)))
+            self.conn.send(("generate", dict(kwargs), account))
         reply = self._wait_reply(cancel, None, closed)
         kind = reply[0]
         if kind == "ok":
@@ -640,6 +644,9 @@ class _PrimaryOwner:
         self._primary = primary
         self._load_kwargs = dict(load_kwargs)
         self._free_card = free_card
+        # Retired servers still stopping: teardown waits for them too, so their card is free before the next load.
+        self._stopping_lock = threading.Lock()
+        self._stopping: list[Any] = []
 
     def _generate_impl(self, **kwargs: Any) -> Any:
         return self._primary(**kwargs)
@@ -681,7 +688,17 @@ class _PrimaryOwner:
         return None
 
     def _stop_reserved(self, server: Any) -> None:
-        server.stop()
+        with self._stopping_lock:
+            self._stopping.append(server)
+        try:
+            server.stop()
+        finally:
+            with self._stopping_lock:
+                self._stopping.remove(server)
+
+    def stopping(self) -> list[Any]:
+        with self._stopping_lock:
+            return list(self._stopping)
 
 
 class ImageReplicaPool(ReplicaPool):
@@ -787,6 +804,10 @@ def stop_pool(pool: Optional[ImageReplicaPool]) -> None:
     if pool is None:
         return
     servers = pool.close()
+    owner = getattr(pool, "_owner", None)
+    for server in owner.stopping() if hasattr(owner, "stopping") else ():
+        if server not in servers:
+            servers.append(server)
     for server in servers:
         try:
             server.stop()

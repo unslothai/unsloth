@@ -76,11 +76,19 @@ def main() -> int:
             continue
         box: dict[str, Any] = {}
 
-        def _render(kwargs: dict[str, Any] = message[1]) -> None:
+        def _render(
+            kwargs: dict[str, Any] = message[1],
+            account: Any = message[2] if len(message) > 2 else None,
+        ) -> None:
+            from utils.account_context import AccountContext, bind_account, reset_account
+            token = bind_account(AccountContext(**account)) if account else None
             try:
                 box["result"] = backend.generate(**kwargs)
             except BaseException as exc:  # noqa: BLE001 -- sent to the parent
                 box["error"] = exc
+            finally:
+                if token is not None:
+                    reset_account(token)
 
         worker = threading.Thread(target = _render, name = "image-replica-render", daemon = True)
         worker.start()

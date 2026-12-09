@@ -525,6 +525,7 @@ class _FakeChildBackend:
         self._state = None
         self._active_generate_cancel = None
         self.loaded_with = None
+        self.accounts: list = []
 
     def begin_load(self, **kw):
         self.loaded_with = kw
@@ -534,6 +535,9 @@ class _FakeChildBackend:
         return {"repo_id": self.loaded_with["repo_id"], "family": "flux.3-klein"}
 
     def generate(self, **kw):
+        from utils.account_context import current_account_id
+
+        self.accounts.append(current_account_id())
         cancel = threading.Event()
         self._active_generate_cancel = cancel
         try:
@@ -641,6 +645,11 @@ def test_replica_process_protocol_end_to_end(monkeypatch):
         and not isinstance(errors[0], cr.ReplicaFailure)
     )
     assert lane._generate_impl(prompt = "after", seed = 2)["images"] == ["img:after:2"]
+    # the child renders as the requesting account, not its default owner
+    from utils.account_context import AccountContext, run_as
+
+    run_as(AccountContext("acct-7", "alice"), lambda: lane._generate_impl(prompt = "mine", seed = 3))
+    assert child.accounts[-1] == "acct-7" and child.accounts[-2] == "owner"
     server.stop()
     assert not server.is_alive()
 
@@ -729,3 +738,29 @@ def test_a_stale_pool_never_moves_a_later_loads_parts():
     with pytest.raises(RuntimeError, match = "load changed"):
         b._free_card_for_replica(1, state = old)
     assert b._free_card_for_replica(1, state = b._state) == []
+
+
+def test_teardown_also_stops_a_retired_replica_still_stopping():
+    cr = _cr()
+    release, stopped = threading.Event(), []
+
+    class Server:
+        def __init__(self, name):
+            self.name = name
+
+        def stop(self):
+            if self.name == "retired" and not stopped:
+                release.wait(5)
+            stopped.append(self.name)
+
+    owner = cr._PrimaryOwner(lambda **kw: None, {})
+    retired = Server("retired")
+    t = threading.Thread(target = owner._stop_reserved, args = (retired,), daemon = True)
+    t.start()
+    assert _until(lambda: owner.stopping() == [retired])
+    pool = types.SimpleNamespace(_owner = owner, close = lambda: [Server("live")])
+    cr.stop_pool(pool)
+    assert stopped == ["live", "retired"]
+    release.set()
+    t.join(5)
+    assert owner.stopping() == []
