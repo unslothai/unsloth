@@ -81,6 +81,45 @@ def pytest_runtest_setup(item):
     item.stash[_TESTS_PACKAGE_BEFORE] = (list(sys.path), _tests_package_origin())
 
 
+def _remove_orphaned_global_torch_hooks() -> list[str]:
+    if "torch" not in sys.modules:
+        return []
+    from global_hook_guard import remove_orphan_hooks
+    return remove_orphan_hooks()
+
+
+@pytest.hookimpl(tryfirst = True, specname = "pytest_runtest_setup")
+def pytest_runtest_setup_orphaned_global_torch_hooks(item):
+    earlier = _remove_orphaned_global_torch_hooks()
+    if earlier:
+        import warnings
+        warnings.warn(
+            "global torch hook(s) from a module that cannot be imported were registered before this test "
+            "(at collection, or by a test this guard did not see) and were removed: "
+            + "; ".join(earlier),
+            stacklevel = 2,
+        )
+
+
+@pytest.hookimpl(wrapper = True, specname = "pytest_runtest_teardown")
+def pytest_runtest_teardown_orphaned_global_torch_hooks(item, nextitem):
+    """A test that leaves a global optimizer / nn.Module hook from a module that cannot be imported (a file executed
+    under a private name) errors at its own teardown, and the hook is removed: a later compiled optimizer step in the
+    worker would inline it and fail to import it. After the fixtures, so a monkeypatched sys.modules is restored.
+    See tests/_shared/global_hook_guard.py."""
+    result = yield
+    leaked = _remove_orphaned_global_torch_hooks()
+    if leaked:
+        pytest.fail(
+            "test left global torch hook(s) whose module cannot be imported (a file executed under a name that "
+            "is not registered, or no longer is): "
+            + "; ".join(leaked)
+            + "; register the module in sys.modules for as long as its hooks live, or do not execute the file",
+            pytrace = False,
+        )
+    return result
+
+
 @pytest.hookimpl(wrapper = True)
 def pytest_runtest_teardown(item, nextitem):
     # studio/backend (put first on sys.path by the CLI) holds another `tests` package: left there, later spawn
