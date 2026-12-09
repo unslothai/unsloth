@@ -29,6 +29,7 @@ REPLICAS_ENV = "UNSLOTH_STUDIO_IMAGE_REPLICAS"
 WORKER_ADDRESS_ENV = "UNSLOTH_IMAGE_REPLICA_ADDRESS"
 WORKER_KEY_ENV = "UNSLOTH_IMAGE_REPLICA_KEY"
 LOG_NAME = "diffusion.replicas"
+STOP_WAIT_S = 60.0
 
 MODE_OFF = "off"
 MODE_AUTO = "auto"
@@ -630,9 +631,10 @@ class _PrimaryOwner:
         self._load_kwargs = dict(load_kwargs)
         self._free_card = free_card
         self._track_cancel = track_cancel
-        # Retired servers still stopping: teardown waits for them too, so their card is free before the next load.
-        self._stopping_lock = threading.Lock()
+        # Reserved before a retired server leaves its lane, so teardown waits for its card to be free.
+        self._stopping_cond = threading.Condition()
         self._stopping: list[Any] = []
+        self._pending_stops = 0
 
     def _generate_impl(self, **kwargs: Any) -> Any:
         return self._primary(**kwargs)
@@ -672,20 +674,27 @@ class _PrimaryOwner:
         server.stop()
 
     def _reserve_replica_stop(self) -> None:
-        return None
+        with self._stopping_cond:
+            self._pending_stops += 1
 
     def _stop_reserved(self, server: Any) -> None:
-        with self._stopping_lock:
+        with self._stopping_cond:
             self._stopping.append(server)
         try:
             server.stop()
         finally:
-            with self._stopping_lock:
+            with self._stopping_cond:
                 self._stopping.remove(server)
+                self._pending_stops = max(0, self._pending_stops - 1)
+                self._stopping_cond.notify_all()
 
     def stopping(self) -> list[Any]:
-        with self._stopping_lock:
+        with self._stopping_cond:
             return list(self._stopping)
+
+    def wait_stops(self, timeout: float) -> bool:
+        with self._stopping_cond:
+            return self._stopping_cond.wait_for(lambda: self._pending_stops == 0, timeout)
 
 
 class ImageReplicaPool(ReplicaPool):
@@ -814,6 +823,9 @@ def stop_pool(pool: Optional[ImageReplicaPool]) -> None:
             server.stop()
         except Exception as exc:  # noqa: BLE001
             logger.warning("%s: a replica did not stop cleanly: %s", LOG_NAME, exc)
+    # A stop is 30 s at most (ReplicaProcess.stop); the bound only covers a stop thread that never started.
+    if hasattr(owner, "wait_stops") and not owner.wait_stops(STOP_WAIT_S):
+        logger.warning("%s: a retired replica was still stopping after %ss", LOG_NAME, STOP_WAIT_S)
 
 
 __all__ = [

@@ -739,6 +739,28 @@ def test_teardown_also_stops_a_retired_replica_still_stopping():
     assert owner.stopping() == []
 
 
+def test_teardown_waits_for_a_reserved_stop_whose_thread_has_not_started():
+    cr = _cr()
+    stopped = []
+
+    class Server:
+        def stop(self):
+            stopped.append(self)
+
+    owner = cr._PrimaryOwner(lambda **kw: None, {})
+    retired = Server()
+    owner._reserve_replica_stop()
+    pool = types.SimpleNamespace(_owner = owner, close = lambda: [])
+    done = threading.Event()
+    t = threading.Thread(target = lambda: (cr.stop_pool(pool), done.set()), daemon = True)
+    t.start()
+    assert not done.wait(0.3)
+    owner._stop_reserved(retired)
+    assert done.wait(5)
+    assert stopped == [retired]
+    t.join(5)
+
+
 def test_stop_reaches_a_render_on_a_replica_of_the_same_account():
     from core.inference.diffusion import DiffusionBackend
     from utils.account_context import AccountContext, run_as
