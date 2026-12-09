@@ -31,9 +31,7 @@ from storage import chat_generation_runs_db as db
 logger = get_logger(__name__)
 # Followers only see appended chunks, so this is the chat's text frame rate: at most one commit per display frame.
 _EVENT_FLUSH_SECONDS = 1 / 60
-# How long a cancelled producer keeps waiting for its stream to close. A run cancelled before its first token
-# sat in "cancelling" for good: the engine dropped the task, the stream never ended, and the first-token wait
-# kept renewing the lease, so the thread refused every later turn with "already has an active generation".
+# How long a cancelled producer waits for its stream to close: one cancelled pre-token never closes, and held the thread.
 _CANCEL_DRAIN_SECONDS = 3.0
 # Reading pauses past this many events behind a running commit, so a wedged database cannot buffer a generation.
 _MAX_PENDING_EVENTS = 4096
@@ -791,6 +789,7 @@ class ChatGenerationSupervisor:
                 if cancel_event.is_set():
                     cancelled_at = cancelled_at or time.monotonic()
                     if time.monotonic() - cancelled_at >= _CANCEL_DRAIN_SECONDS:
+                        stopped = True
                         break
                 timeout = None
                 if pending and write_task is None:

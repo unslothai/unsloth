@@ -16,7 +16,10 @@ test("the voiced thread outlives a VoiceEngine remount (New Chat)", () => {
   assert.doesNotMatch(engine, /voicedThreadRef\s*=\s*useRef/);
   assert.match(engine, /^let _voicedThreadId: string \| null = null;$/m);
   assert.match(engine, /voiceRunToStop\(\s*prevThreadId,\s*_voicedThreadId,/);
-  assert.match(engine, /const turnOff = useCallback\(\(\) => \{[^}]{0,200}_voicedThreadId = null;/);
+  assert.match(
+    engine,
+    /const turnOff = useCallback\(\(\) => \{[^}]{0,200}_voicedThreadId = null;/,
+  );
   assert.match(
     engine,
     /if \(_voicedThreadId && !useChatRuntimeStore\.getState\(\)\.runningByThreadId\[_voicedThreadId\]\)/,
@@ -27,5 +30,8 @@ test("with the voiced id kept, the reset stops the old thread's run", () => {
   const running = { "thread-A": true };
   assert.equal(voiceRunToStop("thread-A", "thread-A", running), "thread-A");
   assert.equal(voiceRunToStop("thread-A", null, running), null);
-  assert.equal(voiceRunToStop("thread-A", "thread-A", { "thread-A": false }), null);
+  assert.equal(
+    voiceRunToStop("thread-A", "thread-A", { "thread-A": false }),
+    null,
+  );
 });

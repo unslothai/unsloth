@@ -435,22 +435,13 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
         )
           ? savedSttModel
           : DEFAULT_STT_MODEL;
-        // Carry over the old header picker's mic pin once (else a webcam mic box drops to another input), then drop the key.
         let micDeviceId = asString(saved?.micDeviceId, "default");
-        try {
-          const legacyMic = localStorage.getItem(LEGACY_LOOP_MIC_KEY);
-          if (legacyMic !== null) {
-            if (micDeviceId === "default" && legacyMic) micDeviceId = legacyMic;
-            const carried = micDeviceId;
-            queueMicrotask(() => {
-              useVoiceSettingsStore.setState({ micDeviceId: carried });
-              try {
-                localStorage.removeItem(LEGACY_LOOP_MIC_KEY);
-              } catch {
-              }
-            });
+        // Only settings saved before the mic moved here: a "default" picked since is the user's choice.
+        if (typeof saved?.micDeviceId !== "string") {
+          try {
+            micDeviceId = localStorage.getItem(LEGACY_LOOP_MIC_KEY) || "default";
+          } catch {
           }
-        } catch {
         }
         return {
           ...current,

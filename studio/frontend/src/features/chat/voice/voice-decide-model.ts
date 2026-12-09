@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { authFetch } from "@/features/auth";
 import { useEffect, useState } from "react";
 
@@ -33,8 +32,7 @@ async function read(res: Response): Promise<VoiceDecisionStatus> {
     let detail = `HTTP ${res.status}`;
     try {
       detail = ((await res.json()) as { detail?: string }).detail ?? detail;
-    } catch {
-    }
+    } catch {}
     throw new Error(detail);
   }
   return (await res.json()) as VoiceDecisionStatus;

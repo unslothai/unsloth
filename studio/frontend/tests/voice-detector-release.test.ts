@@ -11,13 +11,14 @@ const chatPage = readSrc("features/chat/chat-page.tsx");
 test("voice mode going off releases the speech detector, which has no idle unload", () => {
   assert.match(
     chatPage,
-    /if \(voiceMode !== "off" \|\| was === "off"\) return;\s*unloadOwnVoice\(\);\s*void unloadSttModel\(\)\.catch\(\(\) => \{\}\);\s*void unloadVadModel\(\);/,
+    /function releaseVoiceDetector\(\): void \{\s*void unloadVadModel\(\);\s*useChatRuntimeStore\.getState\(\)\.setVadSlotLoaded\(false\);/,
   );
+  assert.match(chatPage, /if \(was !== "off"\) releaseVoiceDetector\(\);/);
 });
 
 test("leaving Chat with voice mode on releases the speech detector too", () => {
   assert.match(
     chatPage,
-    /if \(prevVoiceModeRef\.current === "off"\) return;\s*void unloadSttModel\(\)\.catch\(\(\) => \{\}\);\s*void unloadVadModel\(\);/,
+    /voiceSlot\.close\(\);\s*if \(prevVoiceModeRef\.current !== "off"\) \{\s*releaseVoiceDetector\(\);/,
   );
 });

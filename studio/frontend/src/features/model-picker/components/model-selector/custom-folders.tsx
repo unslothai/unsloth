@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { useIsAccountOwner } from "@/features/auth";
 import { listRecommendedFolders } from "@/features/chat";
 import {
@@ -10,19 +9,26 @@ import {
   folderDisplayName,
   removeScanFolderFromStore,
   scanFolderStatusCopy,
-  useScanFolders as useScanFolderStore,
+  useScanFolders,
 } from "@/features/hub";
 import { pickNativeModelFolder } from "@/features/native-intents";
 import { toast } from "@/lib/toast";
-import { ChevronDownStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import {
+  ChevronDownStandardIcon,
+  ChevronRightStandardIcon,
+} from "@/lib/chevron-icons";
 import { Folder02Icon } from "@/lib/folder-icons";
-import { Cancel01Icon, PlusSignIcon, Search01Icon } from "@hugeicons/core-free-icons";
+import {
+  Cancel01Icon,
+  PlusSignIcon,
+  Search01Icon,
+} from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type Ref, useCallback, useEffect, useState } from "react";
 import { FolderBrowser } from "./folder-browser";
 
-export function useScanFolders(onChanged?: () => void) {
-  const { folders: scanFolders } = useScanFolderStore();
+export function useCustomFolders(onChanged?: () => void) {
+  const { folders: scanFolders } = useScanFolders();
   const [folderInput, setFolderInput] = useState("");
   const [folderError, setFolderError] = useState<string | null>(null);
   const [showFolderInput, setShowFolderInput] = useState(false);
@@ -30,6 +36,8 @@ export function useScanFolders(onChanged?: () => void) {
   const [showFolderBrowser, setShowFolderBrowser] = useState(false);
   const [recommendedFolders, setRecommendedFolders] = useState<string[]>([]);
 
+  // The store's mutations bump the inventory version, which refetches every inventory reader
+  // (this picker's included); a forced refresh on top would scan twice.
   const handleAddFolder = useCallback(
     async (overridePath?: string) => {
       // An explicit path avoids racing the `setFolderInput` update.
@@ -38,6 +46,7 @@ export function useScanFolders(onChanged?: () => void) {
       if (!trimmed || folderLoading) return;
       setFolderError(null);
       setFolderLoading(true);
+      // The typed-input panel is closed here, so surface failures via toast.
       const fromBrowser = overridePath !== undefined;
       try {
         const { folder, alreadyAdded } = await addScanFolderToStore(trimmed);
@@ -125,7 +134,7 @@ export function useScanFolders(onChanged?: () => void) {
   };
 }
 
-export type ScanFolders = ReturnType<typeof useScanFolders>;
+export type CustomFolders = ReturnType<typeof useCustomFolders>;
 
 export function CustomFoldersControls({
   folders,
@@ -133,7 +142,7 @@ export function CustomFoldersControls({
   onCollapsedChange,
   sectionRef,
 }: {
-  folders: ScanFolders;
+  folders: CustomFolders;
   collapsed: boolean;
   onCollapsedChange: (update: (collapsed: boolean) => boolean) => void;
   sectionRef?: Ref<HTMLDivElement>;
@@ -154,7 +163,6 @@ export function CustomFoldersControls({
     handleRemoveFolder,
     browseForFolder,
   } = folders;
-  const customFoldersCollapsed = collapsed;
   return (
     <>
       <div
@@ -209,24 +217,28 @@ export function CustomFoldersControls({
           <button
             type="button"
             aria-label={
-              customFoldersCollapsed
-                ? "Expand custom folders"
-                : "Collapse custom folders"
+              collapsed ? "Expand custom folders" : "Collapse custom folders"
             }
-            title={customFoldersCollapsed ? "Expand" : "Collapse"}
+            title={collapsed ? "Expand" : "Collapse"}
             onClick={() => onCollapsedChange((v) => !v)}
-            className="-mr-0.5 shrink-0 rounded p-1 text-muted-foreground/80 transition-colors hover:text-foreground"
+            className="-mr-0.5 shrink-0 rounded p-1 text-muted-foreground/80 transition-colors hover:text-foreground max-md:-my-1.5 max-md:p-2.5"
           >
-            {customFoldersCollapsed ? (
-              <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-3" />
+            {collapsed ? (
+              <HugeiconsIcon
+                icon={ChevronRightStandardIcon}
+                className="size-3"
+              />
             ) : (
-              <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3" />
+              <HugeiconsIcon
+                icon={ChevronDownStandardIcon}
+                className="size-3"
+              />
             )}
           </button>
         </div>
       </div>
 
-      {!customFoldersCollapsed &&
+      {!collapsed &&
         scanFolders.map((f) => {
           const problem = scanFolderStatusCopy(f.status);
           return (
@@ -266,7 +278,7 @@ export function CustomFoldersControls({
           );
         })}
 
-      {!customFoldersCollapsed &&
+      {!collapsed &&
         (() => {
           const registered = new Set(scanFolders.map((f) => f.path));
           const unregistered = recommendedFolders.filter(
@@ -292,7 +304,7 @@ export function CustomFoldersControls({
           );
         })()}
 
-      {!customFoldersCollapsed && showFolderInput && (
+      {!collapsed && showFolderInput && (
         <div className="px-2.5 pb-1 pt-0.5">
           <div className="flex items-center gap-1">
             <HugeiconsIcon
@@ -359,6 +371,7 @@ export function CustomFoldersControls({
         onSelect={(picked) => {
           setFolderInput(picked);
           setFolderError(null);
+          // Pass the path explicitly: `folderInput` state has not flushed yet.
           void handleAddFolder(picked);
         }}
       />

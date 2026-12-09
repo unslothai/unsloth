@@ -971,6 +971,32 @@ export const sv = {
     },
     holdToStopAria: "{label}, håll in för att stoppa",
     holdToStopTip: "{label} · håll in för att stoppa",
+    decisions: {
+      turnSent: "{pct}% skickat",
+      turnWaiting: "{pct}% väntar",
+      fillerSpoke: "pratade {pct}%",
+      fillerQuiet: "tyst {pct}%",
+      sentDone: "Skickat, {pct}% klart",
+      waitingDone: "Väntar, {pct}% klart",
+      quiet: "Tyst",
+      kept: "Behållen",
+      dropped: "Kasserad",
+      droppedWhy: "Kasserad, {why}",
+      actionPct: "{action}, {pct}%",
+      action: {
+        restart: "Starta om",
+        queue: "Kö",
+        ignore: "Ignorera",
+        amend: "Komplettera",
+        replace: "Ersätt",
+      },
+      why: {
+        repeat: "upprepat ord",
+        echo: "eko av svaret",
+        backchannel: "bara ”mm”",
+        noise: "transkriberingsbrus",
+      },
+    },
   },
   // The voice loop's composer buttons and its toasts.
   voiceControls: {

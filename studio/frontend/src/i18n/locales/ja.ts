@@ -917,6 +917,32 @@ export const ja = {
     },
     holdToStopAria: "{label}、長押しで停止",
     holdToStopTip: "{label} · 長押しで停止",
+    decisions: {
+      turnSent: "{pct}% 送信済み",
+      turnWaiting: "{pct}% 待機中",
+      fillerSpoke: "発話 {pct}%",
+      fillerQuiet: "無言 {pct}%",
+      sentDone: "送信済み、{pct}% 完了",
+      waitingDone: "待機中、{pct}% 完了",
+      quiet: "無言",
+      kept: "採用",
+      dropped: "破棄",
+      droppedWhy: "破棄、{why}",
+      actionPct: "{action}、{pct}%",
+      action: {
+        restart: "再開",
+        queue: "キュー",
+        ignore: "無視",
+        amend: "追記",
+        replace: "置き換え",
+      },
+      why: {
+        repeat: "繰り返しの単語",
+        echo: "回答のエコー",
+        backchannel: "「うん」だけ",
+        noise: "文字起こしのノイズ",
+      },
+    },
   },
   // The voice loop's composer buttons and its toasts.
   voiceControls: {

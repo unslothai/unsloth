@@ -12,9 +12,13 @@ export const DEFAULT_VOICE_ORB_OVERLAY_PREFS: VoiceOrbOverlayPrefs = {
 };
 
 export function readVoiceOrbOverlayPrefs(saved: unknown): VoiceOrbOverlayPrefs {
-  const s = (saved ?? {}) as Partial<Record<keyof VoiceOrbOverlayPrefs, unknown>>;
+  const s = (saved ?? {}) as Partial<
+    Record<keyof VoiceOrbOverlayPrefs, unknown>
+  >;
   return {
-    showVoiceArcs: typeof s.showVoiceArcs === "boolean" ? s.showVoiceArcs : false,
-    showVoiceCaption: typeof s.showVoiceCaption === "boolean" ? s.showVoiceCaption : false,
+    showVoiceArcs:
+      typeof s.showVoiceArcs === "boolean" ? s.showVoiceArcs : false,
+    showVoiceCaption:
+      typeof s.showVoiceCaption === "boolean" ? s.showVoiceCaption : false,
   };
 }

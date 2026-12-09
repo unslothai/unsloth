@@ -918,6 +918,32 @@ export const ru = {
     },
     holdToStopAria: "{label}, удерживайте, чтобы остановить",
     holdToStopTip: "{label} · удерживайте, чтобы остановить",
+    decisions: {
+      turnSent: "{pct}% отправлено",
+      turnWaiting: "{pct}% ждёт",
+      fillerSpoke: "сказал {pct}%",
+      fillerQuiet: "молчал {pct}%",
+      sentDone: "Отправлено, готово на {pct}%",
+      waitingDone: "Ждёт, готово на {pct}%",
+      quiet: "Молчит",
+      kept: "Оставлено",
+      dropped: "Отброшено",
+      droppedWhy: "Отброшено, {why}",
+      actionPct: "{action}, {pct}%",
+      action: {
+        restart: "Перезапуск",
+        queue: "Очередь",
+        ignore: "Игнорировать",
+        amend: "Дополнить",
+        replace: "Заменить",
+      },
+      why: {
+        repeat: "повтор слова",
+        echo: "эхо ответа",
+        backchannel: "только «угу»",
+        noise: "шум распознавания",
+      },
+    },
   },
   // The voice loop's composer buttons and its toasts.
   voiceControls: {

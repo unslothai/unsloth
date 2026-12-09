@@ -954,6 +954,32 @@ export const he = {
     },
     holdToStopAria: "{label}, החזיקו לעצירה",
     holdToStopTip: "{label} · החזיקו לעצירה",
+    decisions: {
+      turnSent: "{pct}% נשלח",
+      turnWaiting: "{pct}% ממתין",
+      fillerSpoke: "דיבר {pct}%",
+      fillerQuiet: "שקט {pct}%",
+      sentDone: "נשלח, הושלם {pct}%",
+      waitingDone: "ממתין, הושלם {pct}%",
+      quiet: "שקט",
+      kept: "נשמר",
+      dropped: "נזרק",
+      droppedWhy: "נזרק, {why}",
+      actionPct: "{action}, {pct}%",
+      action: {
+        restart: "התחלה מחדש",
+        queue: "תור",
+        ignore: "התעלמות",
+        amend: "השלמה",
+        replace: "החלפה",
+      },
+      why: {
+        repeat: "מילה חוזרת",
+        echo: "הד של התשובה",
+        backchannel: "רק \"אהה\"",
+        noise: "רעש תמלול",
+      },
+    },
   },
   // The voice loop's composer buttons and its toasts.
   voiceControls: {

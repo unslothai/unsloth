@@ -21,7 +21,10 @@ type Pt = [number, number];
 type Seg = { p0: Pt; c1: Pt; c2: Pt; p1: Pt };
 
 function bump(center: number, width = 3, height = 0.8): Float32Array {
-  return Float32Array.from({ length: BANDS }, (_, i) => height * Math.exp(-((i - center) ** 2) / (2 * width * width)));
+  return Float32Array.from(
+    { length: BANDS },
+    (_, i) => height * Math.exp(-((i - center) ** 2) / (2 * width * width)),
+  );
 }
 
 function shape(bands: Float32Array, phase = REST) {
@@ -59,7 +62,8 @@ function sample(segs: Seg[], per = 40): Pt[] {
 }
 
 const radius = ([x, y]: Pt) => Math.hypot(x, y);
-const max = (a: ArrayLike<number>) => Array.from(a).reduce((m, v) => Math.max(m, v), 0);
+const max = (a: ArrayLike<number>) =>
+  Array.from(a).reduce((m, v) => Math.max(m, v), 0);
 
 function original(bands: Float32Array, a: number, phase: number): number {
   const x = ((1 - Math.cos(a + phase)) / 2) * (BANDS - 1);
@@ -83,8 +87,13 @@ test("every control point is the original edge with its gaps pinched in, at any 
     const bands = bump(9);
     const { ctl } = shape(bands, phase);
     for (let i = 0; i < BLOB_CONTROLS; i++) {
-      assert.ok(Math.abs(ctl.angle[i] - ((i * 2 * Math.PI) / BLOB_CONTROLS - phase)) < 1e-6);
-      assert.ok(Math.abs(ctl.offset[i] - original(bands, ctl.angle[i], phase)) < 1e-6);
+      assert.ok(
+        Math.abs(ctl.angle[i] - ((i * 2 * Math.PI) / BLOB_CONTROLS - phase)) <
+          1e-6,
+      );
+      assert.ok(
+        Math.abs(ctl.offset[i] - original(bands, ctl.angle[i], phase)) < 1e-6,
+      );
     }
   }
 });
@@ -97,7 +106,8 @@ test("tangents are continuous at every joint", () => {
       const out = segs[(i + 1) % segs.length];
       const a: Pt = [into.p1[0] - into.c2[0], into.p1[1] - into.c2[1]];
       const b: Pt = [out.c1[0] - out.p0[0], out.c1[1] - out.p0[1]];
-      const cos = (a[0] * b[0] + a[1] * b[1]) / (Math.hypot(...a) * Math.hypot(...b));
+      const cos =
+        (a[0] * b[0] + a[1] * b[1]) / (Math.hypot(...a) * Math.hypot(...b));
       assert.ok(cos > 0.995, `joint ${i} at phase ${phase}: ${cos}`);
     }
   }
@@ -113,18 +123,25 @@ test("at rest, low bands at the bottom and high at the top, mirrored left and ri
   assert.equal(low[bottom], max(low));
   assert.ok(low[top] < 0.1 * low[bottom]);
   assert.ok(high[top] > 10 * high[bottom]);
-  for (let j = 1; j < n / 2; j++) assert.ok(Math.abs(low[j] - low[n - j]) < 1e-5);
+  for (let j = 1; j < n / 2; j++)
+    assert.ok(Math.abs(low[j] - low[n - j]) < 1e-5);
 });
 
 test("a voice reads as a big blob on one side and a little one on the other", () => {
   const bands = Float32Array.from(
     { length: BANDS },
-    (_, i) => 0.9 * Math.exp(-((i - 6) ** 2) / 18) + 0.3 * Math.exp(-((i - 26) ** 2) / 8),
+    (_, i) =>
+      0.9 * Math.exp(-((i - 6) ** 2) / 18) +
+      0.3 * Math.exp(-((i - 26) ** 2) / 8),
   );
   const { ctl } = shape(bands);
   const n = BLOB_CONTROLS;
-  const lower = Array.from(ctl.offset).filter((_, i) => Math.sin(ctl.angle[i]) > 0);
-  const upper = Array.from(ctl.offset).filter((_, i) => Math.sin(ctl.angle[i]) < 0);
+  const lower = Array.from(ctl.offset).filter(
+    (_, i) => Math.sin(ctl.angle[i]) > 0,
+  );
+  const upper = Array.from(ctl.offset).filter(
+    (_, i) => Math.sin(ctl.angle[i]) < 0,
+  );
   const big = max(lower);
   const little = max(upper);
   assert.ok(big > 2 * little && little > 0.1, `${big} vs ${little}`);
@@ -137,7 +154,10 @@ test("the curve never overshoots: its furthest point is the loudest band at +40%
     const far = max(pts.map(radius));
     assert.ok(far <= BASE + max(bands) * BLOB_AMP_PX + 0.3, `${far}`);
     // The gaps pinch in, never by more than the pinch.
-    assert.ok(Math.min(...pts.map(radius)) >= BASE - BLOB_PINCH * max(bands) * BLOB_AMP_PX - 0.3);
+    assert.ok(
+      Math.min(...pts.map(radius)) >=
+        BASE - BLOB_PINCH * max(bands) * BLOB_AMP_PX - 0.3,
+    );
   }
 });
 

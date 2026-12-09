@@ -327,25 +327,42 @@ const RING_W = 6.5;
 const RING = Math.ceil(2 * (RING_R + RING_W));
 const ARC_DEG = 120;
 const GAP_DEG = 7;
+type Translate = ReturnType<typeof useT>;
+
 const ARCS: Array<{
   key: keyof VoiceDecisions;
   start: number;
   color: string;
-  label: string;
+  label: TranslationKey;
 }> = [
-  { key: "turn", start: 180, color: "#fb7185", label: "turn" },
-  { key: "filler", start: 300, color: "#38bdf8", label: "filler" },
-  { key: "interject", start: 60, color: "#818cf8", label: "interrupt" },
+  { key: "turn", start: 180, color: "#fb7185", label: "voiceOrb.help.turnName" },
+  { key: "filler", start: 300, color: "#38bdf8", label: "voiceOrb.help.fillerName" },
+  { key: "interject", start: 60, color: "#818cf8", label: "voiceOrb.help.interruptName" },
 ];
 
-function arcValue(d: VoiceDecisions, key: keyof VoiceDecisions): string {
-  if (key === "turn") return d.turn ? `${Math.round(d.turn.p * 100)}% ${d.turn.sent ? "sent" : "wait"}` : "";
+const pct = (p: number) => String(Math.round(p * 100));
+
+function arcValue(d: VoiceDecisions, key: keyof VoiceDecisions, t: Translate): string {
+  if (key === "turn")
+    return d.turn
+      ? t(d.turn.sent ? "voiceOrb.decisions.turnSent" : "voiceOrb.decisions.turnWaiting", { pct: pct(d.turn.p) })
+      : "";
   if (key === "filler")
-    return d.filler ? `${d.filler.phrase ? "spoke" : "quiet"} ${Math.round(d.filler.p * 100)}%` : "";
-  return d.interject ? `${d.interject.action} ${Math.round(d.interject.confidence * 100)}%` : "";
+    return d.filler
+      ? t(d.filler.phrase ? "voiceOrb.decisions.fillerSpoke" : "voiceOrb.decisions.fillerQuiet", {
+          pct: pct(d.filler.p),
+        })
+      : "";
+  return d.interject
+    ? t("voiceOrb.decisions.actionPct", {
+        action: t(`voiceOrb.decisions.action.${d.interject.action}`),
+        pct: pct(d.interject.confidence),
+      })
+    : "";
 }
 
 const VoiceDecisionRing: FC = () => {
+  const t = useT();
   const d = useVoiceDecisions();
   // The canvas is wider than the ring so the labels outside it are never clipped.
   const PAD = 110;
@@ -373,7 +390,7 @@ const VoiceDecisionRing: FC = () => {
         const lx = C + Math.sin(mid) * (RING_R + 18);
         const ly = C - Math.cos(mid) * (RING_R + 18);
         const anchor = Math.sin(mid) < -0.1 ? "end" : Math.sin(mid) > 0.1 ? "start" : "middle";
-        const value = arcValue(d, arc.key);
+        const value = arcValue(d, arc.key, t);
         const above = Math.cos(mid) > 0.5;
         const labelY = above ? ly - 14 : ly;
         const valueY = above ? ly : ly + 14;
@@ -393,7 +410,7 @@ const VoiceDecisionRing: FC = () => {
                 textTransform: "uppercase",
               }}
             >
-              {arc.label}
+              {t(arc.label)}
             </text>
             <AnimatePresence initial={false}>
               {value && (
@@ -513,42 +530,48 @@ type LatestDecision = {
   quote: boolean;
 };
 
-function latestDecision(d: VoiceDecisions): LatestDecision | undefined {
+function latestDecision(d: VoiceDecisions, t: Translate): LatestDecision | undefined {
   const interjectKind = d.interject?.kind ?? d.interject?.action;
   return [
     d.turn && {
       at: d.turn.at,
-      tag: "turn",
+      tag: t("voiceOrb.help.turnName"),
       color: "#fb7185",
-      text: `${d.turn.sent ? "Sent" : "Waiting"}, ${Math.round(d.turn.p * 100)}% done`,
+      text: t(d.turn.sent ? "voiceOrb.decisions.sentDone" : "voiceOrb.decisions.waitingDone", { pct: pct(d.turn.p) }),
       quote: false,
     },
     d.filler && {
       at: d.filler.at,
-      tag: "filler",
+      tag: t("voiceOrb.help.fillerName"),
       color: "#38bdf8",
-      text: d.filler.phrase || "Quiet",
+      text: d.filler.phrase || t("voiceOrb.decisions.quiet"),
       quote: Boolean(d.filler.phrase),
     },
-    d.interject && {
-      at: d.interject.at,
-      tag: "interrupt",
-      color: "#818cf8",
-      text: `${interjectKind?.[0]?.toUpperCase() ?? ""}${interjectKind?.slice(1) ?? ""}, ${Math.round(d.interject.confidence * 100)}%`,
-      quote: false,
-    },
+    d.interject &&
+      interjectKind && {
+        at: d.interject.at,
+        tag: t("voiceOrb.help.interruptName"),
+        color: "#818cf8",
+        text: t("voiceOrb.decisions.actionPct", {
+          action: t(`voiceOrb.decisions.action.${interjectKind}`),
+          pct: pct(d.interject.confidence),
+        }),
+        quote: false,
+      },
     d.vad && {
       at: d.vad.at,
-      tag: "vad",
+      tag: "VAD",
       color: "#34d399",
-      text: d.vad.kept ? "Kept" : "Dropped",
+      text: t(d.vad.kept ? "voiceOrb.decisions.kept" : "voiceOrb.decisions.dropped"),
       quote: false,
     },
     d.stt && {
       at: d.stt.at,
-      tag: "stt",
+      tag: "STT",
       color: "#94a3b8",
-      text: d.stt.kept ? "Kept" : `Dropped, ${d.stt.why}`,
+      text: d.stt.kept
+        ? t("voiceOrb.decisions.kept")
+        : t("voiceOrb.decisions.droppedWhy", { why: t(`voiceOrb.decisions.why.${d.stt.why}`) }),
       quote: false,
     },
   ]
@@ -557,7 +580,8 @@ function latestDecision(d: VoiceDecisions): LatestDecision | undefined {
 }
 
 const VoiceDecisionCaption: FC = () => {
-  const latest = latestDecision(useVoiceDecisions());
+  const t = useT();
+  const latest = latestDecision(useVoiceDecisions(), t);
   return (
     <div className="flex h-9 items-center justify-center">
       <AnimatePresence mode="wait">
@@ -614,42 +638,42 @@ const ORB_KEYFRAMES = `
         }
 `;
 
-const ORB_EDGE_MAX_R = ORB_R + 3 + BLOB_AMP;
-
 const scalePx = (shadow: string, k: number) =>
   shadow.replace(/(\d+(?:\.\d+)?)px/g, (_, n: string) => `${Number(n) * k}px`);
 
-export const OrbBall: FC<{
+// The ball itself, shared by the in-chat orb and the floating widget. `live` false stops its pulse,
+// edge and icon: minimized, the sphere kept repainting under an invisible layer and the swap back stuttered.
+const OrbSphere: FC<{
   orbState: OrbStateName | null;
-  muted: boolean;
-  size: number;
+  icon: IconKind | null;
+  size?: number;
+  live?: boolean;
   read?: SpectrumReader;
-}> = ({ orbState, muted, size, read }) => {
+}> = ({ orbState, icon, size = 140, live = true, read }) => {
   const k = size / 140;
   const cfg = orbState ? orbConfig[orbState] : null;
-  const icon =
-    orbState && muted && (orbState === "listening" || orbState === "hearing")
-      ? ("mic-off" as const)
-      : orbState
-        ? orbMeta[orbState].icon
-        : null;
   const blobRef = useRef<HTMLDivElement | null>(null);
-  useBlobClip(blobRef, orbState ? SPECTRUM_SIDE[orbState] : undefined, Boolean(read), read, k);
+  useBlobClip(blobRef, orbState ? SPECTRUM_SIDE[orbState] : undefined, live, read, k);
   return (
-    <ScaleHandoff animationKey={cfg ? `${cfg.animation} ${cfg.duration}` : ""} style={{ width: size, height: size }}>
-      <style>{ORB_KEYFRAMES}</style>
+    <ScaleHandoff
+      animationKey={cfg && live ? `${cfg.animation} ${cfg.duration}` : ""}
+      className="relative grid place-items-center"
+      style={{ width: size, height: size }}
+    >
       <div
         data-orb-pulse
         aria-hidden
+        // Not `all`: animating transform fights the breathe keyframe on every state swap.
         className="relative grid size-full place-items-center transition-[box-shadow] duration-300 ease-out"
         style={{
           borderRadius: "50%",
           // Its own layer, so the pulse is a compositor transform and never a repaint.
           willChange: "transform",
           boxShadow: scalePx(cfg?.shadow ?? ORB_IDLE_SHADOW, k),
-          animation: cfg ? `${cfg.animation} ${cfg.duration} ease-in-out infinite` : undefined,
+          animation: cfg && live ? `${cfg.animation} ${cfg.duration} ease-in-out infinite` : undefined,
         }}
       >
+        {/* Bigger than the shadow disc so the spectrum can push past it; clipped to the live blob. */}
         <div
           ref={blobRef}
           className="absolute"
@@ -660,23 +684,54 @@ export const OrbBall: FC<{
             top: (size - ORB_BOX * k) / 2,
             borderRadius: "50%",
             clipPath: `circle(${ORB_R * k}px at 50% 50%)`,
+            // Its own layer, so the per-frame edge never repaints the glow's shadow.
             transform: "translateZ(0)",
           }}
         >
+          {/* No state yet falls back to the resting tones: a green orb with no loop behind it reads as live. */}
           <GradientCrossfade gradient={cfg?.gradient ?? ORB_IDLE_GRADIENT} />
         </div>
-        <div
-          style={{
-            gridArea: "1 / 1",
-            display: "grid",
-            placeItems: "center",
-            transform: `scale(${k})`,
-          }}
-        >
-          {icon && <OrbIcon icon={icon} />}
-        </div>
+        {/* Unmounted when not live, so the spinner and dots stop animating under a hidden overlay.
+            Both glyphs share one grid cell: the old one fades out under the new one. */}
+        <AnimatePresence initial={false}>
+          <motion.div
+            key={live ? (icon ?? "none") : "hidden"}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.09 }}
+            style={{
+              display: "grid",
+              placeItems: "center",
+              gridArea: "1 / 1",
+              transform: k === 1 ? undefined : `scale(${k})`,
+            }}
+          >
+            {live && icon && <OrbIcon icon={icon} />}
+          </motion.div>
+        </AnimatePresence>
       </div>
     </ScaleHandoff>
+  );
+};
+
+export const OrbBall: FC<{
+  orbState: OrbStateName | null;
+  muted: boolean;
+  size: number;
+  read?: SpectrumReader;
+}> = ({ orbState, muted, size, read }) => {
+  const icon =
+    orbState && muted && (orbState === "listening" || orbState === "hearing")
+      ? ("mic-off" as const)
+      : orbState
+        ? orbMeta[orbState].icon
+        : null;
+  return (
+    <>
+      <style>{ORB_KEYFRAMES}</style>
+      <OrbSphere orbState={orbState} icon={icon} size={size} read={read} />
+    </>
   );
 };
 
@@ -755,7 +810,8 @@ export const VoiceOrb: FC = () => {
 
   const showArcs = useVoiceSettingsStore((s) => s.showVoiceArcs);
   const showCaption = useVoiceSettingsStore((s) => s.showVoiceCaption);
-  const hasDecision = latestDecision(useVoiceDecisions()) !== undefined;
+  const decisions = useVoiceDecisions();
+  const hasDecision = Boolean(decisions.turn || decisions.filler || decisions.interject || decisions.vad || decisions.stt);
   // Filtered below to the voiced chat: the store also holds Compare panes' and background chats' calls.
   const confirmations = useChatRuntimeStore((s) => s.toolConfirmations);
   const voiceThreadId = useChatRuntimeStore((s) => s.activeThreadId);
@@ -772,7 +828,6 @@ export const VoiceOrb: FC = () => {
   const muted = useChatRuntimeStore((s) => s.voiceMuted);
   const heldForEdit = useChatRuntimeStore((s) => s.voiceHeldForEdit);
   const t = useT();
-  const cfg = orbState ? orbConfig[orbState] : null;
   const meta =
     orbState && muted && (orbState === "listening" || orbState === "hearing")
       ? { label: t("voiceOrb.states.muted"), icon: "mic-off" as const }
@@ -799,9 +854,6 @@ export const VoiceOrb: FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [showOverlay, setVoiceOrbCollapsed]);
 
-  const blobRef = useRef<HTMLDivElement | null>(null);
-  useBlobClip(blobRef, orbState ? SPECTRUM_SIDE[orbState] : undefined, showOverlay);
-
   return (
     <>
       <style>{ORB_KEYFRAMES}</style>
@@ -822,11 +874,7 @@ export const VoiceOrb: FC = () => {
             transition: "transform 150ms ease-out",
           }}
         >
-          {/* Original sphere: a single radial-gradient ball with a soft glow that
-            breathes/pulses via the CSS keyframes. The state icon is a near-black
-            deboss ("door hole") carved into the surface. It lives INSIDE the ball,
-            so it grows and shrinks with the sphere -- reading as part of the
-            surface rather than floating on top. */}
+          {/* The state icon is debossed into the ball, so it grows and shrinks with the sphere. */}
           <div ref={ringRef} className="relative grid place-items-center" style={{ width: RING, height: RING }}>
             {/* The stack under the ball: status, decision chip, approval card. Each keeps a fixed
             gap to the one above; the arcs off or the chip hidden pull the rest up. */}
@@ -866,65 +914,7 @@ export const VoiceOrb: FC = () => {
             </div>
             {showOverlay && showArcs && <VoiceDecisionRing />}
             <VadRipple />
-            <ScaleHandoff
-              animationKey={cfg && showOverlay ? `${cfg.animation} ${cfg.duration}` : ""}
-              className="relative grid place-items-center"
-            >
-              <div
-                data-orb-pulse
-                // Not `all`: animating transform fights the breathe keyframe on every state swap.
-                className="relative grid place-items-center transition-[box-shadow] duration-300 ease-out"
-                aria-hidden
-                style={{
-                  width: 140,
-                  height: 140,
-                  borderRadius: "50%",
-                  boxShadow: cfg?.shadow ?? "none",
-                  // Only while shown: minimized, the sphere kept repainting under an invisible layer and the swap back stuttered.
-                  animation: cfg && showOverlay ? `${cfg.animation} ${cfg.duration} ease-in-out infinite` : undefined,
-                }}
-              >
-                {/* The coloured body, bigger than the shadow disc so the spectrum can push
-                past it; clipped to the live blob (a circle when nothing is talking). */}
-                <div
-                  ref={blobRef}
-                  className="absolute grid place-items-center"
-                  style={{
-                    width: ORB_BOX,
-                    height: ORB_BOX,
-                    borderRadius: "50%",
-                    clipPath: `circle(${ORB_R}px at 50% 50%)`,
-                    // Its own layer, so the per-frame edge never repaints the glow's shadow.
-                    transform: "translateZ(0)",
-                  }}
-                >
-                  {/* No state yet falls back to the resting tones, not to listening's
-                  green: a green orb with no loop behind it reads as live. */}
-                  <GradientCrossfade gradient={cfg?.gradient ?? ORB_IDLE_GRADIENT} />
-                </div>
-                {/* Keyed on visibility too, so the icon unmounts when minimized: the
-                speaking bars run a requestAnimationFrame loop that has no business
-                ticking under a hidden overlay. */}
-                {/* Both glyphs share one grid cell, so the old one fades out under the
-                new one instead of leaving a blank frame between them. */}
-                <AnimatePresence initial={false}>
-                  <motion.div
-                    key={showOverlay ? (meta?.icon ?? "none") : "hidden"}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.09 }}
-                    style={{
-                      display: "grid",
-                      placeItems: "center",
-                      gridArea: "1 / 1",
-                    }}
-                  >
-                    {meta && <OrbIcon icon={meta.icon} />}
-                  </motion.div>
-                </AnimatePresence>
-              </div>
-            </ScaleHandoff>
+            <OrbSphere orbState={orbState} icon={meta?.icon ?? null} live={showOverlay} />
           </div>
 
           {/* Holds the stack's default room in the column, so the ball sits where it always

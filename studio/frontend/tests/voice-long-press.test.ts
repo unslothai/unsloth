@@ -10,7 +10,7 @@ import {
   createHoldToStop,
   type HoldPhase,
   type HoldTimers,
-} from "../src/features/chat/voice/hold-to-stop.ts";
+} from "../src/features/chat/voice/long-press.ts";
 
 function clock() {
   let t = 0;

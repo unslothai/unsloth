@@ -919,6 +919,32 @@ export const es = {
     },
     holdToStopAria: "{label}, mantén pulsado para detener",
     holdToStopTip: "{label} · mantén pulsado para detener",
+    decisions: {
+      turnSent: "{pct}% enviado",
+      turnWaiting: "{pct}% en espera",
+      fillerSpoke: "habló {pct}%",
+      fillerQuiet: "callado {pct}%",
+      sentDone: "Enviado, {pct}% completo",
+      waitingDone: "En espera, {pct}% completo",
+      quiet: "Callado",
+      kept: "Conservado",
+      dropped: "Descartado",
+      droppedWhy: "Descartado, {why}",
+      actionPct: "{action}, {pct}%",
+      action: {
+        restart: "Reiniciar",
+        queue: "Cola",
+        ignore: "Ignorar",
+        amend: "Ampliar",
+        replace: "Reemplazar",
+      },
+      why: {
+        repeat: "palabra repetida",
+        echo: "eco de la respuesta",
+        backchannel: "solo «ajá»",
+        noise: "ruido de transcripción",
+      },
+    },
   },
   // The voice loop's composer buttons and its toasts.
   voiceControls: {

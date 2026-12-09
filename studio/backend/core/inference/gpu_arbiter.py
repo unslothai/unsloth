@@ -347,6 +347,11 @@ def _media_loading(owner: str) -> bool:
     return bool(_media_backend(owner).loading_repo_ids())
 
 
+def media_loading_on_gpu() -> bool:
+    """A resident image or video model still loading; lock-safe under ``_lock`` (an ``admit`` check)."""
+    return any(owner in _residents and _media_loading(owner) for owner in (DIFFUSION, VIDEO))
+
+
 def _chat_occupied() -> bool:
     """Chat load in flight, stuck slot, unreadable primary is occupied; Always never evicts it."""
     try:

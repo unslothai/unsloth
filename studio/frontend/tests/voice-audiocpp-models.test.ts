@@ -10,9 +10,11 @@ import {
   VOICE_DEFAULT_TTS_MODEL,
   VOICE_TTS_MODELS,
   migrateVoiceTtsModel,
+  rememberVoiceSpeakers,
   servedVoiceTtsModel,
   voiceIdServes,
   voiceLoadNeedsCpu,
+  voiceSpeakerFor,
   voiceTtsCanClone,
 } from "../src/features/chat/voice/voice-models.ts";
 import { AUDIO_CPP_STT_MODELS } from "../src/features/settings/stores/stt-model-catalog.ts";
@@ -79,4 +81,13 @@ test("voice mode never offers a voice that needs a description it cannot send", 
   const maya = "audio-cpp/audio.cpp-gguf/Maya1-GGUF";
   assert.ok(!VOICE_TTS_MODELS.some((id) => id.toLowerCase() === maya.toLowerCase()));
   assert.equal(migrateVoiceTtsModel(maya), VOICE_DEFAULT_TTS_MODEL);
+});
+
+test("a built-in speaker reaches the synthesizer only if the loaded model lists it", () => {
+  // An unfetched list keeps the saved pick, so a reload does not drop it before the panel opens.
+  assert.equal(voiceSpeakerFor("org/Unfetched-GGUF", "af_heart"), "af_heart");
+  rememberVoiceSpeakers("org/Kokoro-GGUF", ["af_heart", "am_adam"]);
+  assert.equal(voiceSpeakerFor("org/kokoro-gguf", "am_adam"), "am_adam");
+  assert.equal(voiceSpeakerFor("org/Kokoro-GGUF", "speaker_3"), "");
+  assert.equal(voiceSpeakerFor("org/Kokoro-GGUF", ""), "");
 });

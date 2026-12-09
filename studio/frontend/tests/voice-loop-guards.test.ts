@@ -145,7 +145,7 @@ test("speech begun just before the reply ended keeps its opening frames", () => 
 
 test("a temporary chat never asks for its voice decisions to be logged", () => {
   const client = readSrc("features/chat/voice/voice-models-client.ts");
-  assert.match(client, /const temporary = useChatRuntimeStore\.getState\(\)\.incognito \|\| \(threadId !== null && isThreadIncognito\(threadId\)\);/);
+  assert.match(client, /const temporary =\s*useChatRuntimeStore\.getState\(\)\.incognito \|\|\s*\(threadId !== null && isThreadIncognito\(threadId\)\);/);
   assert.match(client, /threadId !== null &&\s*voice\.voiceLogEnabled &&\s*!temporary &&/);
 });
 
@@ -370,7 +370,7 @@ test("a voice turn whose attachment send is slow still gets its reply", () => {
 test("assistive tech's bare click pauses voice; a handled press is not tapped twice", () => {
   const button = readSrc("components/assistant-ui/voice-pause-stop-button.tsx");
   assert.match(button, /const release = \(\) => \{\s*releasedAtRef\.current = performance\.now\(\);/);
-  assert.match(button, /if \(e\.detail === 0 && performance\.now\(\) - releasedAtRef\.current > 500\) requestVoicePauseToggle\(\);/);
+  assert.match(button, /if \(\s*e\.detail === 0 &&\s*performance\.now\(\) - releasedAtRef\.current > 500\s*\)\s*requestVoicePauseToggle\(\);/);
 });
 
 test("turning voice on stops a read-aloud already playing before the mic opens", () => {
@@ -418,7 +418,7 @@ test("the dictation mic stays a direct child of the composer controls", () => {
 
 test("signing out ends voice; a held continuation keeps the coalesced reply waiting", () => {
   const page = readSrc("features/chat/chat-page.tsx");
-  assert.match(page, /useChatRuntimeStore\.getState\(\)\.setVadSlotLoaded\(false\);\s*(?:\/\/[^\n]*\n\s*)?endVoiceOnSignOut\(\);\s*useChatRuntimeStore\.getState\(\)\.setVoiceMode\("off"\);/);
+  assert.match(page, /voiceSlot\.close\(\);\s*if \(prevVoiceModeRef\.current !== "off"\) \{\s*releaseVoiceDetector\(\);\s*endVoiceOnSignOut\(\);\s*useChatRuntimeStore\.getState\(\)\.setVoiceMode\("off"\);/);
   assert.match(loop, /registerVoiceSessionEnd\(\(\) => liveSession\?\.cancel\(\)\);/);
   assert.match(loop, /return utterancesPending > 0 \|\| heldTurn !== null;/);
 });

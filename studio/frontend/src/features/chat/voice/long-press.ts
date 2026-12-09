@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 export const HOLD_TO_STOP_MS = 600;
 /** A press released inside this is a tap; a longer one that never armed does nothing. */
 export const TAP_MAX_MS = 300;

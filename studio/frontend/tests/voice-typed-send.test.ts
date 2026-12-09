@@ -18,7 +18,9 @@ function composer(state: { paused: boolean; held?: string; parked?: string }) {
   const sent: string[] = [];
   let stopped = 0;
   registerVoiceTypedSubmit((box) => {
-    const shown = [state.parked ?? "", state.held ?? ""].filter(Boolean).join(" ");
+    const shown = [state.parked ?? "", state.held ?? ""]
+      .filter(Boolean)
+      .join(" ");
     if (!isTypedVoiceSubmit({ box, shown, paused: state.paused })) return false;
     sent.push(box.trim());
     return true;
@@ -78,5 +80,8 @@ test("the engine registers the typed send, cancels the session and skips the int
   const src = read("features/chat/voice/voice-engine.tsx");
   assert.match(src, /registerVoiceTypedSubmit\(\(box\) =>/);
   assert.match(src, /cancelVoiceSession\(\);\s*submitTranscript\(box, true\)/);
-  assert.match(src, /if \(!typed && thread\.getState\(\)\.isRunning && \(latestAssistantIsReasoning\(\) \|\| replyNotStarted\(\)\)\)/);
+  assert.match(
+    src,
+    /if \(!typed && thread\.getState\(\)\.isRunning && \(latestAssistantIsReasoning\(\) \|\| replyNotStarted\(\)\)\)/,
+  );
 });

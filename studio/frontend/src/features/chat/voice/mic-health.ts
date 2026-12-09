@@ -10,7 +10,10 @@ export type SilenceWatch = {
   due: (now: number) => boolean;
 };
 
-export function createSilenceWatch(startedAt: number, silentMs: number = MIC_SILENT_MS): SilenceWatch {
+export function createSilenceWatch(
+  startedAt: number,
+  silentMs: number = MIC_SILENT_MS,
+): SilenceWatch {
   let lastLive = startedAt;
   let fired = false;
   return {

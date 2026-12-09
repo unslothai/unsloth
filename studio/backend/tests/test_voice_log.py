@@ -50,12 +50,19 @@ def test_append_writes_only_training_fields(tmp_path):
     assert line["source"] == "api" and line["outcome"] is None and line["thread_id"] == "abc"
 
 
-def test_row_account_reports_who_logged_a_row():
+def test_an_outcome_and_a_read_stay_with_the_rows_account():
+    from utils.account_context import OWNER_ACCOUNT_ID
+
     mine = vl.append("judge", {"text": "hi"}, "hold", 0.2, 1.0, account = "alice")
     legacy = vl.append("judge", {"text": "yo"}, "hold", 0.2, 1.0)
-    assert vl.row_account(mine) == (True, "alice")
-    assert vl.row_account(legacy) == (True, None)
-    assert vl.row_account("missing") == (False, None)
+    assert not vl.set_outcome(mine, "flushed", account = "bob")
+    assert not vl.set_outcome("missing", "flushed", account = "alice")
+    assert vl.set_outcome(mine, "flushed", account = "alice")
+    assert vl.set_outcome(legacy, "flushed", account = OWNER_ACCOUNT_ID)
+    assert [r["id"] for r in vl.read_rows("alice")] == [mine]
+    assert [r["id"] for r in vl.read_rows(OWNER_ACCOUNT_ID)] == [legacy]
+    assert vl.stats(account = "alice")["rows"] == 1
+    assert len(vl.export_rows(only = "all", account = OWNER_ACCOUNT_ID)) == 1
 
 
 def test_outcome_merges_on_read_and_latest_wins():
@@ -216,3 +223,15 @@ def test_an_outcome_reported_after_the_last_export_is_in_the_next_one(monkeypatc
     monkeypatch.setattr(vl.time, "time", lambda: 4102444800.0)  # 2100-01-01
     vl.set_outcome(row_id, "continued_quickly")
     assert [r["text"] for r in vl.export_rows(since = since)] == ["so I was thinking"]
+
+
+def test_an_accounts_clear_keeps_other_accounts_rows():
+    from utils.account_context import OWNER_ACCOUNT_ID
+
+    alice = vl.append("judge", {"text": "my pin"}, "hold", 0.2, 1.0, account = "alice")
+    vl.append("judge", {"text": "hello"}, "hold", 0.2, 1.0)
+    vl.set_outcome(alice, "flushed")
+    assert vl.clear(OWNER_ACCOUNT_ID) == 1
+    assert [(r["id"], r["outcome"]) for r in vl.read_rows()] == [(alice, "flushed")]
+    assert vl.clear("alice") == 1
+    assert vl.read_rows() == [] and not vl.log_path().exists()

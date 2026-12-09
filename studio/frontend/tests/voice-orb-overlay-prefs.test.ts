@@ -16,8 +16,16 @@ test("the decision arcs and caption are hidden by default", () => {
     showVoiceArcs: false,
     showVoiceCaption: false,
   });
-  for (const saved of [undefined, null, {}, { showVoiceArcs: "no", showVoiceCaption: 0 }]) {
-    assert.deepEqual(readVoiceOrbOverlayPrefs(saved), DEFAULT_VOICE_ORB_OVERLAY_PREFS);
+  for (const saved of [
+    undefined,
+    null,
+    {},
+    { showVoiceArcs: "no", showVoiceCaption: 0 },
+  ]) {
+    assert.deepEqual(
+      readVoiceOrbOverlayPrefs(saved),
+      DEFAULT_VOICE_ORB_OVERLAY_PREFS,
+    );
   }
 });
 
@@ -26,16 +34,17 @@ test("each toggle persists on its own", () => {
     showVoiceArcs: true,
     showVoiceCaption: false,
   });
-  assert.deepEqual(readVoiceOrbOverlayPrefs({ showVoiceArcs: true, showVoiceCaption: false }), {
-    showVoiceArcs: true,
-    showVoiceCaption: false,
-  });
+  assert.deepEqual(
+    readVoiceOrbOverlayPrefs({ showVoiceArcs: true, showVoiceCaption: false }),
+    {
+      showVoiceArcs: true,
+      showVoiceCaption: false,
+    },
+  );
 });
 
-test("the voice settings store starts from the defaults and restores saved values", () => {
-  const store = readSrc("features/settings/stores/voice-settings-store.ts");
-  assert.match(store, /\.\.\.DEFAULT_VOICE_ORB_OVERLAY_PREFS,/);
-  assert.match(store, /\.\.\.readVoiceOrbOverlayPrefs\(saved\),/);
+// The store's side is a behaviour test in voice-settings-storage-sync; the orb needs a React render.
+test("the orb shows the arcs and the chip only when their toggles are on", () => {
   const orb = readSrc("components/assistant-ui/voice-orb.tsx");
   assert.match(orb, /showOverlay && showArcs && <VoiceDecisionRing \/>/);
   assert.match(orb, /chip: showOverlay && showCaption && hasDecision/);

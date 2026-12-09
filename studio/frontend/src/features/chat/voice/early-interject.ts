@@ -11,7 +11,11 @@ export type EarlyAnswer = {
 
 export type EarlyInterjectDeps = {
   ask: (fragment: string) => Promise<EarlyAnswer | null>;
-  cancel: (info: { fragment: string; kind: string | null; gapMs: number }) => void;
+  cancel: (info: {
+    fragment: string;
+    kind: string | null;
+    gapMs: number;
+  }) => void;
   now: () => number;
   trace?: (event: string, data: Record<string, unknown>) => void;
 };
@@ -38,7 +42,12 @@ export function createEarlyInterject(deps: EarlyInterjectDeps): EarlyInterject {
   return {
     fragment: (text) => {
       if (current || !text.trim()) return;
-      const entry: Entry = { fragment: text, at: deps.now(), state: "asking", kind: null };
+      const entry: Entry = {
+        fragment: text,
+        at: deps.now(),
+        state: "asking",
+        kind: null,
+      };
       current = entry;
       void deps.ask(text).then(
         (answer) => {
@@ -51,7 +60,11 @@ export function createEarlyInterject(deps: EarlyInterjectDeps): EarlyInterject {
           }
           entry.state = "restarted";
           entry.kind = answer?.kind ?? null;
-          deps.cancel({ fragment: text, kind: entry.kind, gapMs: deps.now() - entry.at });
+          deps.cancel({
+            fragment: text,
+            kind: entry.kind,
+            gapMs: deps.now() - entry.at,
+          });
         },
         () => {
           if (current === entry) entry.state = "deferred";
@@ -61,7 +74,10 @@ export function createEarlyInterject(deps: EarlyInterjectDeps): EarlyInterject {
     complete: () => {
       const e = current;
       current = null;
-      if (e?.state === "restarted" && deps.now() - e.at < EARLY_RESTART_MAX_AGE_MS) {
+      if (
+        e?.state === "restarted" &&
+        deps.now() - e.at < EARLY_RESTART_MAX_AGE_MS
+      ) {
         return { restarted: true, kind: e.kind };
       }
       return { restarted: false, kind: null };

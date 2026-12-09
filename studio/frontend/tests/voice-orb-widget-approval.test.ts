@@ -13,7 +13,6 @@ import {
   ORB_WIDGET_POPUP_CARD_HEIGHT,
   ORB_WIDGET_POPUP_WIDTH,
   ORB_WIDGET_WIDTH,
-  alwaysAllowToolName,
   applyOrbWidgetTheme,
   clampToScreens,
   isOrbWidgetDecision,
@@ -23,14 +22,24 @@ import {
   sameApproval,
 } from "../src/features/chat/voice/orb-widget.ts";
 
-const entry = (thread: string) => ({ approvalId: "a", sessionId: "s", autoAllowKey: `s:${thread}` });
+const entry = (thread: string) => ({
+  approvalId: "a",
+  sessionId: "s",
+  autoAllowKey: `s:${thread}`,
+});
 const screen = { x: 0, y: 0, width: 1440, height: 900 };
 const nowhere = () => false;
 
 test("a pending approval shows the voiced chat's first call, with a count of the rest", () => {
   const a = entry("A");
-  assert.deepEqual(pendingApproval({ call1: a }, "A", nowhere), { id: "call1", more: 0 });
-  assert.deepEqual(pendingApproval({ call1: a, call2: a, call3: a }, "A", nowhere), { id: "call1", more: 2 });
+  assert.deepEqual(pendingApproval({ call1: a }, "A", nowhere), {
+    id: "call1",
+    more: 0,
+  });
+  assert.deepEqual(
+    pendingApproval({ call1: a, call2: a, call3: a }, "A", nowhere),
+    { id: "call1", more: 2 },
+  );
 });
 
 test("a call parked in another chat (a Compare pane, a background run) is not the voiced chat's", () => {
@@ -39,25 +48,27 @@ test("a call parked in another chat (a Compare pane, a background run) is not th
     "call-voice-thread-A": entry("A"),
     "call-background-C": entry("C"),
   };
-  assert.deepEqual(pendingApproval(store, "A", nowhere), { id: "call-voice-thread-A", more: 0 });
-  assert.equal(pendingApproval({ "call-compare-pane-B": entry("B") }, "A", nowhere), null);
+  assert.deepEqual(pendingApproval(store, "A", nowhere), {
+    id: "call-voice-thread-A",
+    more: 0,
+  });
+  assert.equal(
+    pendingApproval({ "call-compare-pane-B": entry("B") }, "A", nowhere),
+    null,
+  );
   assert.equal(pendingApproval({ x: entry("xA") }, "A", nowhere), null);
 });
 
 test("a call the voice loop finds in its own thread counts even when its scope has no thread", () => {
-  const store = { unthreaded: { approvalId: "a", sessionId: "s", autoAllowKey: "s" }, other: entry("B") };
+  const store = {
+    unthreaded: { approvalId: "a", sessionId: "s", autoAllowKey: "s" },
+    other: entry("B"),
+  };
   assert.deepEqual(
     pendingApproval(store, null, (id) => id === "unthreaded"),
     { id: "unthreaded", more: 0 },
   );
   assert.equal(pendingApproval(store, null, nowhere), null);
-});
-
-test("Always allow is offered only for a tool the voiced thread names", () => {
-  assert.equal(alwaysAllowToolName({ toolName: "web_search" }), "web_search");
-  for (const unknown of [null, undefined, {}, { toolName: "" }, { toolName: "  " }]) {
-    assert.equal(alwaysAllowToolName(unknown), null);
-  }
 });
 
 test("sameApproval compares every field the popup shows", () => {
@@ -80,7 +91,8 @@ test("the widget takes the main window's theme and palette the way theme-boot.js
   const attrs = new Map<string, string>();
   const root = {
     classList: {
-      toggle: (name: string, force: boolean) => (force ? classes.add(name) : classes.delete(name)),
+      toggle: (name: string, force: boolean) =>
+        force ? classes.add(name) : classes.delete(name),
     },
     style: { colorScheme: "light" },
     setAttribute: (n: string, v: string) => attrs.set(n, v),
@@ -169,7 +181,10 @@ test("off the right edge the card slides left of centre, moving the ball as litt
   const pos = { x: screen.width - 120, y: 300 };
   const c = cardOnScreen(pos, [screen]);
   assert.ok(c.right <= screen.width);
-  assert.ok(c.p.popupX < (ORB_WIDGET_WIDTH - ORB_WIDGET_POPUP_WIDTH) / 2, "shifted off centre");
+  assert.ok(
+    c.p.popupX < (ORB_WIDGET_WIDTH - ORB_WIDGET_POPUP_WIDTH) / 2,
+    "shifted off centre",
+  );
   assert.ok(c.p.at.x <= pos.x && pos.x - c.p.at.x < ORB_WIDGET_WIDTH);
 });
 
@@ -186,7 +201,10 @@ test("a ball at the left edge gets its x back once the approval is answered", ()
   assert.ok(p.at.x > pos.x);
   assert.deepEqual(p.shift, { x: p.at.x - pos.x, y: p.at.y - pos.y });
   assert.deepEqual(restoreAfterPopup(p.at, p.shift), pos);
-  assert.equal(restoreAfterPopup(p.at, p.shift).x + ORB_WIDGET_CENTER.x, pos.x + ORB_WIDGET_CENTER.x);
+  assert.equal(
+    restoreAfterPopup(p.at, p.shift).x + ORB_WIDGET_CENTER.x,
+    pos.x + ORB_WIDGET_CENTER.x,
+  );
 });
 
 test("every shift, sideways or up, is undone on dismiss, at 1x and 2x", () => {
@@ -200,7 +218,11 @@ test("every shift, sideways or up, is undone on dismiss, at 1x and 2x", () => {
       { x: 1440 + 1920 - 100, y: 25 + 1055 - 120 },
     ]) {
       const p = placeApprovalPopup(pos, frames, scale);
-      assert.deepEqual(restoreAfterPopup(p.at, p.shift), pos, JSON.stringify({ pos, scale }));
+      assert.deepEqual(
+        restoreAfterPopup(p.at, p.shift),
+        pos,
+        JSON.stringify({ pos, scale }),
+      );
     }
   }
   const still = placeApprovalPopup({ x: 600, y: 300 }, [screen]);
@@ -211,5 +233,8 @@ test("dragged while the card shows, it lands where it was dropped less the shift
   const pos = { x: -90, y: 300 };
   const p = placeApprovalPopup(pos, [screen]);
   const dropped = { x: p.at.x + 300, y: p.at.y + 40 };
-  assert.deepEqual(restoreAfterPopup(dropped, p.shift), { x: pos.x + 300, y: pos.y + 40 });
+  assert.deepEqual(restoreAfterPopup(dropped, p.shift), {
+    x: pos.x + 300,
+    y: pos.y + 40,
+  });
 });

@@ -19,7 +19,11 @@ export type HeldEdit = {
 
 export function createHeldEdit(deps: HeldEditDeps): HeldEdit {
   let owned = false;
-  const set = (next: boolean, why: string, data: Record<string, unknown> = {}) => {
+  const set = (
+    next: boolean,
+    why: string,
+    data: Record<string, unknown> = {},
+  ) => {
     if (owned === next) return;
     owned = next;
     deps.trace?.(next ? "hold.userEdit" : "hold.userEditEnd", { why, ...data });

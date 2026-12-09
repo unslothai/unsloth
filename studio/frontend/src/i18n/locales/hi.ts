@@ -917,6 +917,32 @@ export const hi = {
     },
     holdToStopAria: "{label}, रोकने के लिए दबाए रखें",
     holdToStopTip: "{label} · रोकने के लिए दबाए रखें",
+    decisions: {
+      turnSent: "{pct}% भेजा गया",
+      turnWaiting: "{pct}% प्रतीक्षा में",
+      fillerSpoke: "बोला {pct}%",
+      fillerQuiet: "चुप {pct}%",
+      sentDone: "भेजा गया, {pct}% पूरा",
+      waitingDone: "प्रतीक्षा में, {pct}% पूरा",
+      quiet: "चुप",
+      kept: "रखा गया",
+      dropped: "छोड़ा गया",
+      droppedWhy: "छोड़ा गया, {why}",
+      actionPct: "{action}, {pct}%",
+      action: {
+        restart: "फिर से शुरू",
+        queue: "कतार",
+        ignore: "अनदेखा",
+        amend: "जोड़ें",
+        replace: "बदलें",
+      },
+      why: {
+        repeat: "दोहराया गया शब्द",
+        echo: "जवाब की गूँज",
+        backchannel: "सिर्फ़ \"हम्म\"",
+        noise: "ट्रांसक्रिप्शन का शोर",
+      },
+    },
   },
   // The voice loop's composer buttons and its toasts.
   voiceControls: {

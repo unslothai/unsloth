@@ -5485,10 +5485,13 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   setVoiceOrbState: (voiceOrbState) => set({ voiceOrbState }),
   setVoiceOrbCollapsed: (voiceOrbCollapsed) => set({ voiceOrbCollapsed }),
   setEnsureVoiceSlotLoaded: (ensureVoiceSlotLoaded) => set({ ensureVoiceSlotLoaded }),
+  // A built-in speaker belongs to one model's list, so a new TTS model drops it.
   setSelectedVoiceModelId: (selectedVoiceModelId) =>
-    set(() => {
+    set((s) => {
       saveString(CHAT_VOICE_MODEL_ID_KEY, selectedVoiceModelId);
-      return { selectedVoiceModelId };
+      if (selectedVoiceModelId === s.selectedVoiceModelId) return { selectedVoiceModelId };
+      saveString(CHAT_VOICE_SPEAKER_KEY, "");
+      return { selectedVoiceModelId, selectedVoiceSpeaker: "" };
     }),
   setSelectedVoiceId: (selectedVoiceId) =>
     set(() => {

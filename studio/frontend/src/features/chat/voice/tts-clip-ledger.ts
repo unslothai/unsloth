@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 export const CLIP_WATCHDOG_GRACE_MS = 2000;
 
 export interface LedgerContext {
@@ -74,7 +73,8 @@ export function createClipLedger(deps: ClipLedgerDeps): ClipLedger {
       // never started
     }
     remove(e);
-    if (ctx && ctx.state !== "running" && !deps.frozen()) void ctx.resume().catch(() => {});
+    if (ctx && ctx.state !== "running" && !deps.frozen())
+      void ctx.resume().catch(() => {});
   };
 
   const budgetMs = (e: Entry) => {
@@ -92,7 +92,12 @@ export function createClipLedger(deps: ClipLedgerDeps): ClipLedger {
     if (!entries.has(e)) return;
     const ctx = deps.ctx();
     if (deps.frozen()) return arm(e);
-    if (ctx && ctx.state === "running" && ctx.currentTime > e.seenTime && ctx.currentTime < e.start + e.duration) {
+    if (
+      ctx &&
+      ctx.state === "running" &&
+      ctx.currentTime > e.seenTime &&
+      ctx.currentTime < e.start + e.duration
+    ) {
       return arm(e);
     }
     forceEnd(e);
@@ -107,7 +112,12 @@ export function createClipLedger(deps: ClipLedgerDeps): ClipLedger {
     },
     clips: () => entries,
     add(clip) {
-      const e: Entry = { ...clip, addedAt: deps.now(), seenTime: 0, timer: null };
+      const e: Entry = {
+        ...clip,
+        addedAt: deps.now(),
+        seenTime: 0,
+        timer: null,
+      };
       const wasEmpty = entries.size === 0;
       entries.add(e);
       e.source.onended = () => remove(e);
@@ -126,7 +136,10 @@ export function createClipLedger(deps: ClipLedgerDeps): ClipLedger {
       if (deps.frozen()) return 0;
       let n = 0;
       for (const e of [...entries]) {
-        const stale = !ctx || ctx.state !== "running" || ctx.currentTime >= e.start + e.duration;
+        const stale =
+          !ctx ||
+          ctx.state !== "running" ||
+          ctx.currentTime >= e.start + e.duration;
         if (stale) {
           forceEnd(e);
           n++;
@@ -150,7 +163,10 @@ export function createClipLedger(deps: ClipLedgerDeps): ClipLedger {
 }
 
 // A patient aside is dropped only for something actually audible; a stuck clip is reaped instead.
-export function asideBlocked(ledger: ClipLedger, opts: { patient: boolean; replySynth: boolean }): boolean {
+export function asideBlocked(
+  ledger: ClipLedger,
+  opts: { patient: boolean; replySynth: boolean },
+): boolean {
   if (!opts.patient) return ledger.size > 0 || opts.replySynth;
   if (ledger.audible()) return true;
   ledger.reapStale();

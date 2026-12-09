@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { authFetch } from "@/features/auth";
 
 let enabled: boolean | null = null;
@@ -24,7 +23,10 @@ async function check(): Promise<boolean> {
   return probe;
 }
 
-export function voiceTrace(event: string, detail?: Record<string, unknown>): void {
+export function voiceTrace(
+  event: string,
+  detail?: Record<string, unknown>,
+): void {
   const t = performance.now();
   void check().then((on) => {
     if (!on) return;

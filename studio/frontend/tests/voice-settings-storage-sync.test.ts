@@ -66,11 +66,23 @@ test("writes to other keys leave the settings alone", () => {
 
 test("a system-default mic chosen after the legacy picker stays the default across reloads", async () => {
   store.set("unsloth_chat_mic_device_id", "old-usb-mic");
-  await useVoiceSettingsStore.persist.rehydrate();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(useVoiceSettingsStore.getState().micDeviceId, "old-usb-mic");
-  assert.equal(store.has("unsloth_chat_mic_device_id"), false);
   useVoiceSettingsStore.getState().setMicDeviceId("default");
+  assert.equal(saved().micDeviceId, "default");
   await useVoiceSettingsStore.persist.rehydrate();
   assert.equal(useVoiceSettingsStore.getState().micDeviceId, "default");
+  store.delete("unsloth_chat_mic_device_id");
+});
+
+test("the decision arcs and caption start hidden and each saved toggle comes back", async () => {
+  assert.equal(useVoiceSettingsStore.getState().showVoiceArcs, false);
+  assert.equal(useVoiceSettingsStore.getState().showVoiceCaption, false);
+  useVoiceSettingsStore.getState().setShowVoiceArcs(true);
+  assert.equal(saved().showVoiceArcs, true);
+  const snapshot = { ...saved(), showVoiceCaption: "yes" };
+  useVoiceSettingsStore.getState().setShowVoiceArcs(false);
+  store.set(KEY, JSON.stringify({ state: snapshot, version: 1 }));
+  await useVoiceSettingsStore.persist.rehydrate();
+  assert.equal(useVoiceSettingsStore.getState().showVoiceArcs, true);
+  assert.equal(useVoiceSettingsStore.getState().showVoiceCaption, false);
+  useVoiceSettingsStore.getState().setShowVoiceArcs(false);
 });

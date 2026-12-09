@@ -94,7 +94,6 @@ def test_interject_maps_four_classes_onto_three_actions(monkeypatch, choice, act
     assert out["merged_prompt"] == merged
     assert out["confidence"] == 0.9
     assert out["probs"]["restart"] == pytest.approx(probs["amend"] + probs["replace"])
-    assert "ms" in out
 
 
 def test_voice_models_routes_through_the_checkpoint(monkeypatch, tmp_path):

@@ -1516,10 +1516,7 @@ def _beside_admit(checkpoint):
         from core.inference import gpu_arbiter
         from core.inference.gpu_residency import chat_load_in_flight
 
-        loading = chat_load_in_flight() or any(
-            owner in gpu_arbiter._residents and gpu_arbiter._media_loading(owner)
-            for owner in (gpu_arbiter.DIFFUSION, gpu_arbiter.VIDEO)
-        )
+        loading = chat_load_in_flight() or gpu_arbiter.media_loading_on_gpu()
         if loading or not _fits_beside(checkpoint):
             raise gpu_arbiter.GpuOwnerBusyError(gpu_arbiter.DECISIONS)
 
@@ -1927,9 +1924,12 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
     _clef_blocked_by_training(checkpoint)
     misplaced = _misplaced()
     placement = None
+    # An in-flight load of it is joined, not repriced: its own memory would make it look like it no longer fits.
+    in_flight = _loading == checkpoint
     if (
         _wants_gpu(checkpoint)
         and _gpu_taken()
+        and not in_flight
         and not (_loaded == checkpoint and _agent is not None)
     ):
         # Outside _state_lock: pricing it probes the GPU.
@@ -1937,7 +1937,7 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
     with _state_lock:
         if _loaded == checkpoint and _agent is not None and not misplaced:
             return None
-        if _wants_gpu(checkpoint) and placement is None:
+        if _wants_gpu(checkpoint) and placement is None and _loading != checkpoint:
             if _gpu_taken():
                 busy = _GPU_BUSY.format(
                     checkpoint.name if _is_mlx(checkpoint) else "a decision model through llama.cpp"

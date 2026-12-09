@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
-const ORB_IDLE_GRADIENT_VALUE =
+// Theme tokens, not fixed greys: a flat mid-grey reads as disabled chrome on light and a hole on dark.
+export const ORB_IDLE_GRADIENT =
   "radial-gradient(circle at 40% 35%, var(--voice-orb-idle-from), var(--voice-orb-idle-to))";
+export const ORB_IDLE_SHADOW = "0 0 26px 6px var(--voice-orb-idle-glow)";
 
 export const orbConfig = {
   waiting: {
-    gradient:
-      "radial-gradient(circle at 40% 35%, var(--voice-orb-idle-from), var(--voice-orb-idle-to))",
+    gradient: ORB_IDLE_GRADIENT,
     animation: "voice-orb-breathe",
     duration: "4.5s",
-    shadow: "0 0 26px 6px var(--voice-orb-idle-glow)",
+    shadow: ORB_IDLE_SHADOW,
   },
   listening: {
     gradient: "radial-gradient(circle at 40% 35%, #34d399, #059669)",
@@ -62,19 +62,14 @@ export const orbConfig = {
     shadow: "0 0 32px 8px rgba(56,189,248,0.35)",
   },
   paused: {
-    gradient: ORB_IDLE_GRADIENT_VALUE,
+    gradient: ORB_IDLE_GRADIENT,
     animation: "voice-orb-breathe",
     duration: "6s",
-    shadow: "0 0 26px 6px var(--voice-orb-idle-glow)",
+    shadow: ORB_IDLE_SHADOW,
   },
 } as const;
 
 export type OrbStateName = keyof typeof orbConfig;
-
-// Theme tokens, not fixed greys: a flat mid-grey reads as disabled chrome on light and a hole on dark.
-export const ORB_IDLE_GRADIENT =
-  "radial-gradient(circle at 40% 35%, var(--voice-orb-idle-from), var(--voice-orb-idle-to))";
-export const ORB_IDLE_SHADOW = "0 0 26px 6px var(--voice-orb-idle-glow)";
 
 export const SPECTRUM_SIDE: Partial<Record<OrbStateName, "input" | "output">> =
   {

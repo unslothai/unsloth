@@ -1,14 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""The three small voice-mode models: turn judge, filler picker, interject decision.
+"""Voice mode's three small CPU models: turn judge, filler picker, interject decision.
 
-judge: ModernBERT sequence classifier, P(the user finished the turn), CPU.
-filler: int8 ONNX ModernBERT classifier over the ASR text (TF-IDF gate + class pickle when the ONNX
-folder is absent), a phrase from phrases.json, an echo slot from the int8 ONNX tagger (rules otherwise).
-interject: TF-IDF + hand features over (running prompt, new utterance, elapsed), restart | ignore | queue.
-
-Each loads on first use. A model that fails to load (no dir, no torch, bad pickle) stays
-unavailable with its reason; nothing here raises past ``available``/``reason``.
+Each loads on first use; a failed load is unavailable with its reason until a retry after ``LOAD_RETRY_SECONDS``.
 """
 
 from __future__ import annotations
@@ -29,6 +23,7 @@ ENV_DIR = "UNSLOTH_VOICE_MODELS_DIR"
 ENV_HUB = "UNSLOTH_VOICE_MODELS_HUB"
 BUNDLED_PHRASES = Path(__file__).with_name("voice_phrases.json")
 MODELS = ("judge", "filler", "interject")
+LOAD_RETRY_SECONDS = 30.0
 
 JUDGE_MAX_LENGTH = 64
 JUDGE_THREADS = 4
@@ -62,6 +57,8 @@ HUB_FILES = {
     ],
     "interject": ["models/tfidf_lr/*"],
 }
+# What a Decision checkpoint's filler still reads from the filler repo: it brings its own classifier.
+FILLER_BANK_FILES = [p for p in HUB_FILES["filler"] if FILLER_ONNX not in p]
 _MARKER = {
     "judge": (f"models/{JUDGE_ONNX}/onnx/model_int8.onnx", "models/modernbert_base/config.json"),
     "filler": ("phrases.json",),
@@ -69,7 +66,12 @@ _MARKER = {
 }
 
 
-def resolve_model_dir(name: str, root: Optional[Path], hub: Optional[str]) -> Path:
+def resolve_model_dir(
+    name: str,
+    root: Optional[Path],
+    hub: Optional[str],
+    allow_patterns: Optional[list[str]] = None,
+) -> Path:
     """The folder holding one model: ``root/<name>`` when it is complete, else the hub snapshot."""
     if root is None and not hub:
         raise FileNotFoundError(f"no voice models configured (set {ENV_DIR} or {ENV_HUB})")
@@ -80,7 +82,9 @@ def resolve_model_dir(name: str, root: Optional[Path], hub: Optional[str]) -> Pa
         return local
     from huggingface_hub import snapshot_download
 
-    return Path(snapshot_download(f"{hub}/voice-{name}", allow_patterns = HUB_FILES[name]))
+    return Path(
+        snapshot_download(f"{hub}/voice-{name}", allow_patterns = allow_patterns or HUB_FILES[name])
+    )
 
 
 def featurize(text: str, prev_q: bool = False) -> str:
@@ -586,9 +590,12 @@ class _Filler:
         self,
         root: Path,
         seed: Optional[int] = None,
+        classifier: bool = True,
     ):
         models = root / "models"
-        if (models / FILLER_ONNX).is_dir():
+        if not classifier:
+            self.clf = self.backend = None
+        elif (models / FILLER_ONNX).is_dir():
             self.clf, self.backend = _OnnxClassifier(models / FILLER_ONNX), "onnx"
         else:
             self.clf, self.backend = _TfidfClassifier(models / "tfidf_lr"), "tfidf"
@@ -871,7 +878,7 @@ class _TorchJudge:
             return self.torch.softmax(self.model(**enc).logits.float(), -1)[0, 1].item()
 
 
-def _Judge(root: Path):
+def _load_judge(root: Path):
     onnx = root / "models" / JUDGE_ONNX
     if (onnx / "onnx" / "model_int8.onnx").exists():
         return _OnnxJudge(onnx)
@@ -890,10 +897,11 @@ class VoiceModels:
         self._lock = threading.Lock()
         self._models: dict[str, Any] = {}
         self._errors: dict[str, str] = {}
+        self._failed_at: dict[str, float] = {}
         self._dirs: dict[str, Path] = {}
         self._decision_error: Optional[tuple[str, str]] = None
 
-    _loaders = {"judge": _Judge, "filler": _Filler, "interject": _Interject}
+    _loaders = {"judge": _load_judge, "filler": _Filler, "interject": _Interject}
 
     def _decision(self):
         """The Decision fine-tune voice mode runs on when one is configured, loaded once for all three."""
@@ -959,8 +967,8 @@ class VoiceModels:
         if self.root is None and not self.hub:
             filler = _Filler.bank_only()
         else:
-            self._dirs[name] = resolve_model_dir(name, self.root, self.hub)
-            filler = _Filler(self._dirs[name])
+            self._dirs[name] = resolve_model_dir(name, self.root, self.hub, FILLER_BANK_FILES)
+            filler = _Filler(self._dirs[name], classifier = False)
         filler.clf = voice_decisions.DecisionFillerClassifier(voice, filler.bank)
         filler.backend = voice.backend
         return filler
@@ -972,11 +980,14 @@ class VoiceModels:
             if name in self._models:
                 return self._models[name]
             if name in self._errors:
-                return None
+                if time.monotonic() - self._failed_at.get(name, 0.0) < LOAD_RETRY_SECONDS:
+                    return None
+                del self._errors[name]
             try:
                 self._models[name] = self._load(name)
             except Exception as exc:  # noqa: BLE001 - the model stays unavailable, the route answers 503
                 self._errors[name] = f"{type(exc).__name__}: {exc}"
+                self._failed_at[name] = time.monotonic()
                 return None
             return self._models[name]
 
@@ -1002,15 +1013,21 @@ class VoiceModels:
         out["errors"] = dict(self._errors)
         return out
 
+    def _require(self, name: str) -> Any:
+        model = self._get(name)
+        if model is None:
+            raise RuntimeError(self.reason(name) or f"voice {name} model is unavailable")
+        return model
+
     def judge(self, text: str) -> float:
-        return self._get("judge")(text)
+        return self._require("judge")(text)
 
     def filler(
         self,
         text: str,
         prev_q: bool = False,
     ) -> dict:
-        return self._get("filler").predict(text, prev_q)
+        return self._require("filler").predict(text, prev_q)
 
     def interject(
         self,
@@ -1018,7 +1035,7 @@ class VoiceModels:
         utterance: str,
         elapsed_s: float = 2.0,
     ) -> dict:
-        return self._get("interject").predict(prompt, utterance, elapsed_s)
+        return self._require("interject").predict(prompt, utterance, elapsed_s)
 
 
 _instance: Optional[VoiceModels] = None

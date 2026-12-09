@@ -72,7 +72,11 @@ test("mic opens run one at a time, never overlapping", async () => {
     open--;
     return name;
   };
-  const results = await Promise.all([run(opener("a", 20)), run(opener("b", 1)), run(opener("c", 5))]);
+  const results = await Promise.all([
+    run(opener("a", 20)),
+    run(opener("b", 1)),
+    run(opener("c", 5)),
+  ]);
   assert.deepEqual(results, ["a", "b", "c"]);
   assert.equal(most, 1);
   assert.deepEqual(order, ["a+", "a-", "b+", "b-", "c+", "c-"]);

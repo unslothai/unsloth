@@ -7,11 +7,12 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
+import { fetchSttStatus, sttEngineStatusFor } from "@/features/chat";
 import {
   setVoiceDecision,
   useVoiceDecision,
   type VoiceLoadState,
-} from "@/features/chat/voice/decision-checkpoint";
+} from "@/features/chat/voice/voice-decide-model";
 import { voicePillIconClass } from "@/features/chat/voice/voice-pill-tone";
 import { DotTag } from "@/features/hub";
 // Deep import: through the eager model-picker index it would land in the startup bundle.
@@ -27,7 +28,7 @@ import { AiSpeechIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type FC, useRef, useState } from "react";
+import { type FC, useEffect, useRef, useState } from "react";
 import { SttModelSelector, sttRepoForKey } from "./stt-model-selector";
 import { VadModelSelector } from "./vad-model-selector";
 import {
@@ -63,6 +64,42 @@ const STATE_KEY: Record<VoiceLoadState, TranslationKey> = {
 function shortName(id: string): string {
   const leaf = id.split(/[\\/]/).filter(Boolean).pop() ?? id;
   return leaf.replace(/-GGUF$/i, "");
+}
+
+// Read from the sidecar: Dictate, Settings or the idle timeout can load or unload it under the panel.
+function useSttState(
+  modelKey: string,
+  refreshKey: unknown,
+): VoiceLoadState | null {
+  const [state, setState] = useState<VoiceLoadState | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = async () => {
+      try {
+        const engine = sttEngineStatusFor(
+          await fetchSttStatus(undefined, modelKey),
+          modelKey,
+        );
+        if (cancelled) return;
+        const next: VoiceLoadState = engine?.loading
+          ? "loading"
+          : engine?.loaded_model === modelKey
+            ? "loaded"
+            : "not_loaded";
+        setState(next);
+        if (next === "loading") timer = setTimeout(read, 1500);
+      } catch {
+        if (!cancelled) setState(null);
+      }
+    };
+    void read();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [modelKey, refreshKey]);
+  return state;
 }
 
 const ROW =
@@ -106,6 +143,7 @@ export const VoicePanel: FC<VoicePanelProps> = ({
   const rowRefs = useRef<Partial<Record<Role, HTMLButtonElement | null>>>({});
   const decision = useVoiceDecision(open);
   const preset = useVoicePreset(ttsModelId, ttsLoaded);
+  const sttState = useSttState(sttModelId, open);
 
   const ttsState: VoiceLoadState = ttsLoading
     ? "loading"
@@ -136,7 +174,7 @@ export const VoicePanel: FC<VoicePanelProps> = ({
     },
     transcribe: {
       name: shortName(sttRepoForKey(sttModelId)),
-      state: "loaded",
+      state: sttState,
       enabled: true,
     },
     decide: {
@@ -203,7 +241,7 @@ export const VoicePanel: FC<VoicePanelProps> = ({
           <SttModelSelector
             value={sttModelId}
             onValueChange={onSttModelChange}
-            ready={true}
+            ready={sttState === "loaded"}
             onClose={back}
           />
         );

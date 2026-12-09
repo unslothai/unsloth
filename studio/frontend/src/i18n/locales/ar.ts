@@ -917,6 +917,32 @@ export const ar = {
     },
     holdToStopAria: "{label}، اضغط مطولًا للإيقاف",
     holdToStopTip: "{label} · اضغط مطولًا للإيقاف",
+    decisions: {
+      turnSent: "{pct}% أُرسل",
+      turnWaiting: "{pct}% في الانتظار",
+      fillerSpoke: "تحدّث {pct}%",
+      fillerQuiet: "صامت {pct}%",
+      sentDone: "أُرسل، اكتمل {pct}%",
+      waitingDone: "في الانتظار، اكتمل {pct}%",
+      quiet: "صامت",
+      kept: "أُبقي",
+      dropped: "أُسقط",
+      droppedWhy: "أُسقط، {why}",
+      actionPct: "{action}، {pct}%",
+      action: {
+        restart: "إعادة البدء",
+        queue: "الطابور",
+        ignore: "التجاهل",
+        amend: "إضافة",
+        replace: "استبدال",
+      },
+      why: {
+        repeat: "كلمة مكررة",
+        echo: "صدى الرد",
+        backchannel: "مجرد «اممم»",
+        noise: "ضوضاء التفريغ",
+      },
+    },
   },
   // The voice loop's composer buttons and its toasts.
   voiceControls: {

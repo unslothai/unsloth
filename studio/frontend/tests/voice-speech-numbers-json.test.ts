@@ -14,7 +14,8 @@ function speak(reply: string, step = 1): string[] {
   const queued: string[] = [];
   for (let i = step; i < reply.length + step; i += step) {
     const { complete } = splitStreaming(reply.slice(0, i));
-    while (queued.length < complete.length) queued.push(complete[queued.length] ?? "");
+    while (queued.length < complete.length)
+      queued.push(complete[queued.length] ?? "");
   }
   const all = splitIntoSentences(speakableReply(reply));
   while (queued.length < all.length) queued.push(all[queued.length] ?? "");
@@ -39,9 +40,15 @@ test("every streamed prefix agrees with the finished split across a digit bounda
 
 test("a decimal with no space still reads as one number, and holds mid-stream", () => {
   const reply = "It is about 2.5 centimeters long. Small.";
-  assert.deepEqual(splitIntoSentences(reply), ["It is about 2.5 centimeters long.", "Small."]);
+  assert.deepEqual(splitIntoSentences(reply), [
+    "It is about 2.5 centimeters long.",
+    "Small.",
+  ]);
   assert.deepEqual(splitStreaming("It is about 2.").complete, []);
-  assert.deepEqual(speak(reply), ["It is about 2.5 centimeters long.", "Small."]);
+  assert.deepEqual(speak(reply), [
+    "It is about 2.5 centimeters long.",
+    "Small.",
+  ]);
 });
 
 test("a number ending a line is not glued to a number starting the next", () => {
@@ -52,7 +59,8 @@ test("a number ending a line is not glued to a number starting the next", () => 
 });
 
 test("an unfenced JSON block is not voiced, streamed or whole", () => {
-  const reply = 'Here it is:\n{\n  "name": "Ada",\n  "tags": ["a.b", "c"],\n  "nested": {\n    "on": true\n  }\n}\nDone.';
+  const reply =
+    'Here it is:\n{\n  "name": "Ada",\n  "tags": ["a.b", "c"],\n  "nested": {\n    "on": true\n  }\n}\nDone.';
   const spoken = speak(reply);
   assert.deepEqual(spoken, ["Here it is:", "Done."]);
   const array = '[\n  {"id": 1},\n  {"id": 2}\n]\nThat is all.';
@@ -60,12 +68,14 @@ test("an unfenced JSON block is not voiced, streamed or whole", () => {
 });
 
 test("lone key/value lines are dropped, streamed char by char", () => {
-  const reply = 'Settings:\n"name": "Ada",\n"count": 3.5,\n"enabled": false\nAll set.';
+  const reply =
+    'Settings:\n"name": "Ada",\n"count": 3.5,\n"enabled": false\nAll set.';
   assert.deepEqual(speak(reply), ["Settings:", "All set."]);
 });
 
 test("prose with quotes and a colon is still voiced", () => {
-  const reply = '"Rule one": "Be kind," she said. Then she left.\nHe said "no": that was it.\n"It works. Try it."';
+  const reply =
+    '"Rule one": "Be kind," she said. Then she left.\nHe said "no": that was it.\n"It works. Try it."';
   const spoken = speak(reply);
   assert.deepEqual(spoken, [
     '"Rule one": "Be kind," she said.',

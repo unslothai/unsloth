@@ -40,7 +40,6 @@ import {
   requestVoiceThreadReset,
 } from "@/features/chat/voice/voice-loop-bridge";
 import { isAudioCppFolderId } from "@/features/audio/audio-cpp-catalog";
-import { unloadSttModel } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { clearHeldTurn } from "@/features/chat/adapters/studio-voice-loop-adapter";
 import {
   type ComposerModelPickerSource,
@@ -48,15 +47,9 @@ import {
 } from "@/components/assistant-ui/composer-model-picker/context";
 import { ComposerModelPicker } from "@/components/assistant-ui/composer-model-picker/composer-model-picker";
 import { rowReachPx } from "@/components/assistant-ui/distant-rows";
-import { unloadVadModel } from "@/features/chat/voice/vad-client";
-import {
-  holdForServing,
-  releaseBeforeBorrow,
-  settleVoiceLoad,
-  type VoiceHold,
-  voiceToUnload,
-} from "@/features/chat/voice/voice-ownership";
 import { LibraryAttachmentTargetContext } from "@/features/library";
+import { createVoiceSlotOwner } from "@/features/chat/voice/voice-slot-owner";
+import { unloadVadModel } from "@/features/chat/voice/vad-client";
 import { usePlatformStore } from "@/config/env";
 import { CopyableErrorChip } from "@/components/ui/copyable-error-chip";
 import {
@@ -3034,6 +3027,11 @@ const ContextPanel = lazy(() =>
 );
 
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
+function releaseVoiceDetector(): void {
+  void unloadVadModel();
+  useChatRuntimeStore.getState().setVadSlotLoaded(false);
+}
+
 export function ChatPage({
   search,
   active,
@@ -3348,131 +3346,59 @@ export function ChatPage({
   const setSelectedSttModelId = useChatRuntimeStore(
     (s) => s.setSelectedSttModelId,
   );
-  // Only a voice this page loaded is ever unloaded; whichever is picked when a load settles ends up loaded.
-  const loadedVoiceRef = useRef<VoiceHold | null>(null);
-  const voiceLoadRef = useRef<Promise<boolean> | null>(null);
-  // Bumped whenever voice mode lets go, so a load still in flight knows it is no longer wanted.
-  const voiceEpochRef = useRef(0);
-  const ensureVoiceSlotLoaded = useCallback((): Promise<boolean> => {
-    if (useChatRuntimeStore.getState().voiceMode !== "active") return Promise.resolve(false);
-    if (voiceLoadRef.current) return voiceLoadRef.current;
-    const run = (async () => {
-      const store = useChatRuntimeStore.getState();
-      const id = store.selectedVoiceModelId;
-      const epoch = voiceEpochRef.current;
-      try {
-        const { loadVoice, servedVoice, unloadVoice, voiceServing } = await loadVoiceMode();
-        if (await voiceServing(id)) {
-          if (epoch !== voiceEpochRef.current) return false;
-          const release = releaseBeforeBorrow(loadedVoiceRef.current, id);
-          if (release) {
-            loadedVoiceRef.current = null;
-            await unloadVoice(release).catch(() => {});
-          }
-          loadedVoiceRef.current = holdForServing(loadedVoiceRef.current, id);
-          // A pick changed during the check: the new voice is not loaded yet.
-          store.setVoiceSlotLoaded(useChatRuntimeStore.getState().selectedVoiceModelId === id);
-          return true;
-        }
-        // A voice already serving becomes the pick instead of a second voice loading beside it.
-        const served = loadedVoiceRef.current === null ? await servedVoice() : null;
-        if (served) {
-          if (epoch !== voiceEpochRef.current) return false;
-          loadedVoiceRef.current = holdForServing(null, served);
-          store.setSelectedVoiceModelId(served);
-          store.setVoiceSlotLoaded(true);
-          return true;
-        }
-        // With no chat model the voice would take the empty seat and the next chat load would replace it.
-        if (!store.params.checkpoint) return false;
-        store.setVoiceSlotLoaded(false);
-        store.setVoiceSlotLoading(true);
-        const previous = loadedVoiceRef.current;
-        if (previous && previous.id !== id) {
-          loadedVoiceRef.current = null;
-          const own = voiceToUnload(previous);
-          if (own) await unloadVoice(own).catch(() => {});
-          if (epoch !== voiceEpochRef.current) return false;
-        }
-        await loadVoice(id);
-        const settled = settleVoiceLoad(id, epoch, voiceEpochRef.current);
-        if (settled.unload) {
-          await unloadVoice(settled.unload).catch(() => {});
-          return false;
-        }
-        loadedVoiceRef.current = settled.hold;
-        useChatRuntimeStore.getState().setVoiceSlotLoaded(
-          useChatRuntimeStore.getState().selectedVoiceModelId === id,
-        );
-        return true;
-      } catch (error) {
+  const [voiceSlot] = useState(() =>
+    createVoiceSlotOwner({
+      api: loadVoiceMode,
+      pickedVoice: () => useChatRuntimeStore.getState().selectedVoiceModelId,
+      pickVoice: (id) => useChatRuntimeStore.getState().setSelectedVoiceModelId(id),
+      hasChatModel: () => Boolean(useChatRuntimeStore.getState().params.checkpoint),
+      voiceOff: () => useChatRuntimeStore.getState().voiceMode !== "active",
+      setLoaded: (loaded) =>
+        useChatRuntimeStore.getState().setVoiceSlotLoaded(loaded),
+      setLoading: (loading) =>
+        useChatRuntimeStore.getState().setVoiceSlotLoading(loading),
+      onError: (error) =>
         toast.error("Voice model failed to load", {
           description: error instanceof Error ? error.message : undefined,
-        });
-        return false;
-      } finally {
-        useChatRuntimeStore.getState().setVoiceSlotLoading(false);
-        voiceLoadRef.current = null;
-      }
-    })();
-    voiceLoadRef.current = run;
-    return run;
-  }, []);
+        }),
+    }),
+  );
 
   useEffect(() => {
     const register = useChatRuntimeStore.getState().setEnsureVoiceSlotLoaded;
-    register(ensureVoiceSlotLoaded);
+    register(voiceSlot.ensure);
     return () => register(null);
-  }, [ensureVoiceSlotLoaded]);
-
-  const unloadOwnVoice = useCallback(() => {
-    const id = voiceToUnload(loadedVoiceRef.current);
-    loadedVoiceRef.current = null;
-    voiceEpochRef.current += 1;
-    useChatRuntimeStore.getState().setVoiceSlotLoaded(false);
-    if (id) {
-      void loadVoiceMode()
-        .then(({ unloadVoice }) => unloadVoice(id))
-        .catch(() => {});
-    }
-  }, []);
+  }, [voiceSlot]);
 
   const hasChatCheckpoint = useChatRuntimeStore((s) => Boolean(s.params.checkpoint));
   useEffect(() => {
     if (voiceMode !== "active" || !hasChatCheckpoint) return;
-    if (loadedVoiceRef.current?.id !== selectedVoiceModelId) {
+    if (voiceSlot.loadedId !== selectedVoiceModelId) {
       useChatRuntimeStore.getState().setVoiceSlotLoaded(false);
     }
-    const epoch = voiceEpochRef.current;
-    void (voiceLoadRef.current ?? Promise.resolve(true)).then(() =>
-      epoch === voiceEpochRef.current ? ensureVoiceSlotLoaded() : false,
-    );
-  }, [voiceMode, selectedVoiceModelId, hasChatCheckpoint, ensureVoiceSlotLoaded]);
+    void voiceSlot.ensureAfterPending();
+  }, [voiceMode, selectedVoiceModelId, hasChatCheckpoint, voiceSlot]);
 
   const prevVoiceModeRef = useRef(voiceMode);
   useEffect(() => {
     const was = prevVoiceModeRef.current;
     prevVoiceModeRef.current = voiceMode;
-    if (voiceMode !== "off" || was === "off") return;
-    unloadOwnVoice();
-    void unloadSttModel().catch(() => {});
-    void unloadVadModel();
-    useChatRuntimeStore.getState().setVadSlotLoaded(false);
-  }, [voiceMode, unloadOwnVoice]);
+    if (voiceMode !== "off") return;
+    voiceSlot.unloadOwn();
+    if (was !== "off") releaseVoiceDetector();
+  }, [voiceMode, voiceSlot]);
 
-  useEffect(
-    () => () => {
-      unloadOwnVoice();
-      if (prevVoiceModeRef.current === "off") return;
-      void unloadSttModel().catch(() => {});
-      void unloadVadModel();
-      useChatRuntimeStore.getState().setVadSlotLoaded(false);
-      // Chat only unmounts on sign-out: voice ends with it instead of reopening the mic on the next login.
-      endVoiceOnSignOut();
-      useChatRuntimeStore.getState().setVoiceMode("off");
-    },
-    [unloadOwnVoice],
-  );
+  useEffect(() => {
+    voiceSlot.open();
+    return () => {
+      voiceSlot.close();
+      if (prevVoiceModeRef.current !== "off") {
+        releaseVoiceDetector();
+        endVoiceOnSignOut();
+        useChatRuntimeStore.getState().setVoiceMode("off");
+      }
+    };
+  }, [voiceSlot]);
 
   const prevConnectionsEnabledRef = useRef(connectionsEnabled);
   useEffect(() => {

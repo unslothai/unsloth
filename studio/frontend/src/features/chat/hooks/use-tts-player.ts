@@ -12,7 +12,7 @@ import { planTtsChunk } from "../voice/tts-chunk-plan";
 import { getVoicePlayContext } from "../voice/voice-loop-bridge";
 import { outputSpectrumNode } from "../voice/voice-spectrum";
 import { voiceTrace } from "../voice/voice-trace";
-import { voiceTtsCanClone } from "../voice/voice-models";
+import { voiceSpeakerFor, voiceTtsCanClone } from "../voice/voice-models";
 import { asideBlocked, createClipLedger, type ClipLedger } from "../voice/tts-clip-ledger";
 
 export { splitStreaming };
@@ -53,7 +53,6 @@ interface Stream {
   sentences: string[];
   next: number;
   final: boolean;
-  extra: number;
 }
 
 function currentVoiceKey(): string {
@@ -128,7 +127,6 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
   }));
-  const clipsRef = useRef(ledger);
 
   const primeAudio = useCallback(() => {
     void getPlayCtx()?.resume().catch(() => {});
@@ -137,21 +135,21 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   const meter = useCallback(() => {
     const ctx = getPlayCtx();
     rafRef.current = null;
-    if (!ctx || clipsRef.current.size === 0) {
+    if (!ctx || ledger.size === 0) {
       voiceOutputLevel.current = 0;
       return;
     }
     let level = 0;
-    for (const clip of clipsRef.current.clips()) {
+    for (const clip of ledger.clips()) {
       const i = Math.floor((ctx.currentTime - clip.start) / ENVELOPE_BUCKET_S);
       if (i >= 0 && i < clip.env.length) level = clip.env[i] ?? 0;
     }
     voiceOutputLevel.current = level;
     rafRef.current = requestAnimationFrame(meter);
-  }, []);
+  }, [ledger]);
 
   const stop = useCallback(() => {
-    voiceTrace("tts.stop", { clips: clipsRef.current.size, stream: Boolean(streamRef.current) });
+    voiceTrace("tts.stop", { clips: ledger.size, stream: Boolean(streamRef.current) });
     reqRef.current += 1;
     if (pausedRef.current) {
       pausedRef.current = false;
@@ -159,7 +157,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     }
     abortRef.current?.abort();
     abortRef.current = null;
-    clipsRef.current.clear();
+    ledger.clear();
     playHeadRef.current = 0;
     streamRef.current = null;
     if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
@@ -167,7 +165,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     voiceOutputLevel.current = 0;
     setIsSpeaking(false);
     setIsPlaying(false);
-  }, []);
+  }, [ledger]);
 
   const synthesize = useCallback(
     async (sentence: string, reqId: number): Promise<AudioBuffer | null> => {
@@ -179,7 +177,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         return generateStudioTtsAudio(sentence, abortRef.current?.signal, {
           model: selectedVoiceModelId,
           voiceId: voiceTtsCanClone(selectedVoiceModelId) ? selectedVoiceId : "",
-          speaker: selectedVoiceSpeaker,
+          speaker: voiceSpeakerFor(selectedVoiceModelId, selectedVoiceSpeaker),
         });
       };
       // A named generation lets "switch model by request" swap the chat model out for the voice: own the slot first.
@@ -222,7 +220,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       let decoded: AudioBuffer;
       try {
         decoded = await ctx.decodeAudioData(bytes.slice(0));
-      } catch (error) {
+      } catch {
         // A clip the decoder refused once has decoded on the second try, so retry once before giving up.
         voiceTrace("tts.decodeRetry", { bytes: bytes.byteLength });
         decoded = await ctx.decodeAudioData(bytes.slice(0));
@@ -251,11 +249,11 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       source.buffer = buffer;
       source.connect(outputSpectrumNode(ctx));
       const start = Math.max(ctx.currentTime + 0.02, playHeadRef.current);
-      clipsRef.current.add({ source, start, duration: buffer.duration, text, env: envelopeOf(buffer) });
+      ledger.add({ source, start, duration: buffer.duration, text, env: envelopeOf(buffer) });
       playHeadRef.current = start + buffer.duration;
       if (rafRef.current === null) rafRef.current = requestAnimationFrame(meter);
     },
-    [meter],
+    [meter, ledger],
   );
 
   const run = useCallback(
@@ -268,7 +266,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         const st = streamRef.current;
         if (!live() || !st) return;
         if (st.next < st.sentences.length) {
-          if (clipsRef.current.size >= (heldRef.current ? MAX_QUEUED_CLIPS_HELD : MAX_QUEUED_CLIPS)) {
+          if (ledger.size >= (heldRef.current ? MAX_QUEUED_CLIPS_HELD : MAX_QUEUED_CLIPS)) {
             await sleep(40);
             continue;
           }
@@ -277,7 +275,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
             pending,
             first,
             final: st.final,
-            playing: clipsRef.current.size > 0,
+            playing: ledger.size > 0,
             waitedMs: waitSince === null ? 0 : performance.now() - waitSince,
           });
           if (take === 0) {
@@ -325,7 +323,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         }
       }
       const ctx = getPlayCtx();
-      while (live() && clipsRef.current.size > 0) {
+      while (live() && ledger.size > 0) {
         if (ctx && ctx.currentTime > playHeadRef.current + 0.5) break;
         await sleep(50);
       }
@@ -341,14 +339,14 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
       setIsPlaying(false);
       onEndRef.current?.();
     },
-    [synthesize, schedule],
+    [synthesize, schedule, ledger],
   );
 
   const beginStream = useCallback(() => {
     stop();
     const reqId = reqRef.current;
     abortRef.current = new AbortController();
-    streamRef.current = { reqId, sentences: [], next: 0, final: false, extra: 0 };
+    streamRef.current = { reqId, sentences: [], next: 0, final: false };
     setIsSpeaking(true);
     void run(reqId);
   }, [stop, run]);
@@ -357,8 +355,8 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     const st = streamRef.current;
     if (!st || st.reqId !== reqRef.current) return;
     const { complete } = splitStreaming(text);
-    while (st.sentences.length - st.extra < complete.length) {
-      st.sentences.push(complete[st.sentences.length - st.extra] ?? "");
+    while (st.sentences.length < complete.length) {
+      st.sentences.push(complete[st.sentences.length] ?? "");
     }
   }, []);
 
@@ -374,12 +372,12 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         return;
       }
       const reqId = reqRef.current;
-      const blocked = () => asideBlocked(clipsRef.current, { patient, replySynth: realSynthRef.current });
+      const blocked = () => asideBlocked(ledger, { patient, replySynth: realSynthRef.current });
       const play = (buffer: AudioBuffer, cached: boolean, said = text) => {
         // The reply may have ended while this synthesized: a late filler would talk over the next turn.
         if (reqRef.current !== reqId || streamRef.current !== st || st.final) return;
         if (blocked()) {
-          voiceTrace("tts.asideDropped", { text: said, cached, clips: clipsRef.current.size, synth: realSynthRef.current });
+          voiceTrace("tts.asideDropped", { text: said, cached, clips: ledger.size, synth: realSynthRef.current });
           return;
         }
         voiceTrace("tts.aside", { text: said, cached });
@@ -392,7 +390,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         return;
       }
       if (blocked()) {
-        voiceTrace("tts.asideDropped", { text, cached: false, clips: clipsRef.current.size, synth: realSynthRef.current });
+        voiceTrace("tts.asideDropped", { text, cached: false, clips: ledger.size, synth: realSynthRef.current });
         return;
       }
       // Live synthesis competes with the model for the GPU: say a ready stand-in now, cache this one.
@@ -421,7 +419,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         })
         .catch(() => {});
     },
-    [synthesize, schedule, asides, keepAside],
+    [synthesize, schedule, asides, keepAside, ledger],
   );
 
   const warmAsides = useCallback(
@@ -453,8 +451,8 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     const st = streamRef.current;
     if (!st || st.reqId !== reqRef.current) return;
     const all = splitIntoSentences(speakableReply(finalText));
-    while (st.sentences.length - st.extra < all.length) {
-      st.sentences.push(all[st.sentences.length - st.extra] ?? "");
+    while (st.sentences.length < all.length) {
+      st.sentences.push(all[st.sentences.length] ?? "");
     }
     st.final = true;
     voiceTrace("tts.streamEnd", { sentences: st.sentences.length, tail: finalText.slice(-60) });
@@ -470,28 +468,28 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
 
   // Held even with no clip scheduled: the next sentence is often still synthesizing and must not start under the check.
   const pausePlayback = useCallback(() => {
-    voiceTrace("tts.pause", { paused: pausedRef.current, stream: Boolean(streamRef.current), clips: clipsRef.current.size });
+    voiceTrace("tts.pause", { paused: pausedRef.current, stream: Boolean(streamRef.current), clips: ledger.size });
     if (pausedRef.current || !streamRef.current) return;
     pausedRef.current = true;
     void getPlayCtx()?.suspend().catch(() => {});
-  }, []);
+  }, [ledger]);
 
   const resumePlayback = useCallback(() => {
-    voiceTrace("tts.resume", { paused: pausedRef.current, stream: Boolean(streamRef.current), clips: clipsRef.current.size, ctx: getPlayCtx()?.state });
+    voiceTrace("tts.resume", { paused: pausedRef.current, stream: Boolean(streamRef.current), clips: ledger.size, ctx: getPlayCtx()?.state });
     if (!pausedRef.current) return;
     pausedRef.current = false;
     if (!heldRef.current) void getPlayCtx()?.resume().catch(() => {});
-  }, []);
+  }, [ledger]);
 
   const holdPlayback = useCallback((held: boolean) => {
-    voiceTrace("tts.hold", { held, stream: Boolean(streamRef.current), clips: clipsRef.current.size });
+    voiceTrace("tts.hold", { held, stream: Boolean(streamRef.current), clips: ledger.size });
     if (heldRef.current === held) return;
     heldRef.current = held;
     const ctx = getPlayCtx();
     if (!ctx) return;
     if (held) void ctx.suspend().catch(() => {});
     else if (!pausedRef.current) void ctx.resume().catch(() => {});
-  }, []);
+  }, [ledger]);
 
   useEffect(() => stop, [stop]);
 
@@ -500,13 +498,13 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     if (!ctx) return;
     const wake = () => {
       if (pausedRef.current || heldRef.current) return;
-      if (ctx.state !== "running" && clipsRef.current.size > 0) {
+      if (ctx.state !== "running" && ledger.size > 0) {
         void ctx.resume().catch(() => {});
       }
     };
     ctx.addEventListener("statechange", wake);
     return () => ctx.removeEventListener("statechange", wake);
-  }, []);
+  }, [ledger]);
 
   return {
     isSpeaking,
@@ -523,9 +521,9 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     holdPlayback,
     primeAudio,
   };
-}export interface AsideOptions {
+}
+
+export interface AsideOptions {
   standIns?: readonly string[];
   patient?: boolean;
 }
-
-

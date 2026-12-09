@@ -8,7 +8,10 @@ import test from "node:test";
 import { en } from "../src/i18n/locales/en.ts";
 
 const read = (relative: string) =>
-  readFileSync(new URL(`../src/features/chat/${relative}`, import.meta.url), "utf8");
+  readFileSync(
+    new URL(`../src/features/chat/${relative}`, import.meta.url),
+    "utf8",
+  );
 
 test("voice buttons and toasts go through i18n", () => {
   const sources = [

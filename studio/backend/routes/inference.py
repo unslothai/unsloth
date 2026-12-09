@@ -20922,10 +20922,15 @@ def _retire_other_voices(request: LoadRequest) -> None:
     task = _voice_task(request)
     if task is None:
         return
+    # visible() is every slot for the owner: another account's kept voice is not the caller's to retire.
+    account = current_account_id()
     doomed = [
         slot
         for slot in model_slots.visible()
-        if slot.voice and slot.request is not None and _voice_task(slot.request) == task
+        if slot.voice
+        and slot.account == account
+        and slot.request is not None
+        and _voice_task(slot.request) == task
     ]
     for slot in doomed:
         reports = _kept_slot_reports(slot)
@@ -29669,6 +29674,17 @@ def _vad_http_error(exc: Exception) -> HTTPException:
     return HTTPException(status_code = 500, detail = safe_error_detail(exc))
 
 
+def _require_vad_access(model: Optional[str]) -> None:
+    """The detector is install-wide, so a managed account needs a grant on the model it names, as for STT."""
+    if not account_access.managed_account():
+        return
+    from core.inference.audio_cpp_models import repo_of
+    from core.inference.vad_audiocpp_sidecar import DEFAULT_VAD_MODEL
+
+    reference = (model or "").strip() or DEFAULT_VAD_MODEL
+    account_access.require_model_access(repo_of(reference) or reference)
+
+
 @studio_router.get("/audio/vad/status")
 async def vad_status(current_subject: str = Depends(get_current_subject)):
     from core.inference.vad_audiocpp_sidecar import get_audio_cpp_vad_sidecar
@@ -29677,17 +29693,6 @@ async def vad_status(current_subject: str = Depends(get_current_subject)):
     if account_access.resident_hidden("vad", status.get("loaded_model")):
         status = {**status, "loaded_model": None}
     return JSONResponse(content = status)
-
-
-async def _require_vad_model_access(model: Optional[str]) -> None:
-    """A managed account may load or download only the detectors its model access allows, as for STT."""
-    if not account_access.managed_account():
-        return
-    from core.inference.audio_cpp_models import repo_of
-    from core.inference.vad_audiocpp_sidecar import DEFAULT_VAD_MODEL
-
-    identifier = (model or "").strip() or DEFAULT_VAD_MODEL
-    await asyncio.to_thread(account_access.require_model_access, repo_of(identifier) or identifier)
 
 
 @studio_router.post("/audio/vad/load")
@@ -29702,7 +29707,7 @@ async def vad_load(
         get_audio_cpp_vad_sidecar,
     )
 
-    await _require_vad_model_access(payload.model)
+    await asyncio.to_thread(_require_vad_access, payload.model)
     sidecar = get_audio_cpp_vad_sidecar()
     try:
         try:
@@ -29740,7 +29745,6 @@ async def vad_detect(
     """Speech segments in a raw WAV body: ``{segments: [{start_s, end_s, confidence}], speech_ms}``."""
     from core.inference.vad_audiocpp_sidecar import MAX_CLIP_BYTES, get_audio_cpp_vad_sidecar
 
-    await _require_vad_model_access(model)
     chunks: list[bytes] = []
     size = 0
     async for chunk in request.stream():
@@ -29748,6 +29752,8 @@ async def vad_detect(
         if size > MAX_CLIP_BYTES:
             raise HTTPException(status_code = 413, detail = "Audio is too large.")
         chunks.append(chunk)
+    # detect loads the model it names, so it takes the same grant as an explicit load.
+    await asyncio.to_thread(_require_vad_access, model)
     sidecar = get_audio_cpp_vad_sidecar()
     before = await asyncio.to_thread(lambda: sidecar.loaded_model)
     try:
@@ -29765,9 +29771,8 @@ async def vad_detect(
     return JSONResponse(content = result)
 
 
-# Voice mode's small text models: is the turn finished, what filler to say, what an interruption means.
-# They sit on ``router`` so ``/v1/voice/*`` mirrors them for API clients; ``log`` opts a call into the
-# voice decision log (the app sends it from its settings toggle, an API client has to ask).
+# Voice mode's small text models, on ``router`` so ``/v1/voice/*`` mirrors them; ``log`` opts a call into
+# the voice decision log (the app sends it from its settings toggle, an API client has to ask).
 class VoiceJudgeRequest(BaseModel):
     text: str
     log: bool = False
@@ -29857,6 +29862,18 @@ class VoiceDecisionPick(BaseModel):
     name: Optional[str] = None
 
 
+# folder -> (mtime, bytes): a GET lists every folder, and walking each checkpoint's files every time is slow.
+_decision_size_cache: dict[str, tuple[float, int]] = {}
+
+
+def _decision_folder_size(folder: Path, mtime: float) -> int:
+    cached = _decision_size_cache.get(str(folder))
+    if cached is None or cached[0] != mtime:
+        cached = (mtime, sum(p.stat().st_size for p in folder.rglob("*") if p.is_file()))
+        _decision_size_cache[str(folder)] = cached
+    return cached[1]
+
+
 def _decision_row_meta(checkpoint) -> dict:
     """The picker row's badges: family and parameter size, a current GGUF export, size on disk, age."""
     import re
@@ -29872,24 +29889,21 @@ def _decision_row_meta(checkpoint) -> dict:
                     (folder / "unsloth_decision_config.json").read_text(encoding = "utf-8")
                 )
                 base = str(config.get("base_model") or "").rsplit("/", 1)[-1]
-                family = (
-                    re.match(r"[A-Za-z]+", base).group(0)
-                    if re.match(r"[A-Za-z]+", base)
-                    else family
-                )
+                named = re.match(r"[A-Za-z]+", base)
+                family = named.group(0) if named else family
                 found = re.search(r"(\d+(?:\.\d+)?)[Bb]\b", base)
                 params = f"{found.group(1)}B" if found else None
-            except Exception:
+            except (OSError, ValueError, AttributeError):
                 pass
         try:
             from core.export.decision import current_export
             export = current_export(folder, checkpoint.layout)
             gguf = export["quantizations"][0] if export else None
-        except Exception:
+        except (OSError, ValueError, KeyError, IndexError, TypeError):
             gguf = None
         try:
-            size = sum(p.stat().st_size for p in folder.rglob("*") if p.is_file())
             mtime = folder.stat().st_mtime
+            size = _decision_folder_size(folder, mtime)
         except OSError:
             pass
     return {"family": family, "params": params, "gguf": gguf, "size_bytes": size, "mtime": mtime}
@@ -29899,7 +29913,7 @@ def _voice_decision_response() -> dict:
     from core.inference import voice_decisions
     from core.inference.voice_models import get_voice_models
     from core.systemone import catalog
-    from routes.settings import _clef_availability
+    from routes.settings import clef_availability
 
     clef_reason = catalog.clef_unsupported_reason(wait = False)
     stock = [c for c in catalog.CHECKPOINTS.values() if c.layout == "laya"]
@@ -29919,7 +29933,7 @@ def _voice_decision_response() -> dict:
             "path": c.source if kind(c) != "catalog" else None,
             "available": True,
             "unavailable_reason": None,
-            **_clef_availability(c, clef_reason),
+            **clef_availability(c, clef_reason),
             **_decision_row_meta(c),
         }
         for c in [*stock, *catalog.fine_tunes(), *folders]
@@ -30049,6 +30063,7 @@ async def voice_interject(
     result = await _voice_decide(
         models.interject, payload.prompt, payload.utterance, payload.elapsed_s
     )
+    # Timed here for both backends, as the judge is: the tfidf one does not time itself.
     result["ms"] = round((time.perf_counter() - t0) * 1000, 2)
     inputs = {
         "prompt": payload.prompt,
@@ -30074,12 +30089,8 @@ async def voice_outcome(
     """What happened after a logged verdict, keyed by the ``id`` the call returned."""
     from core.inference import voice_log
 
-    found, account = await asyncio.to_thread(voice_log.row_account, payload.id)
-    if not found:
-        raise HTTPException(status_code = 404, detail = "Not found")
-    auth_policy.require_account_scope(account)
     if not await asyncio.to_thread(
-        voice_log.set_outcome, payload.id, payload.outcome, payload.detail
+        voice_log.set_outcome, payload.id, payload.outcome, payload.detail, current_account_id()
     ):
         raise HTTPException(status_code = 404, detail = "Not found")
     return JSONResponse(content = {"ok": True})
@@ -30088,7 +30099,9 @@ async def voice_outcome(
 @studio_router.get("/voice/laya/stats", dependencies = [Depends(auth_policy.require_owner)])
 async def voice_laya_stats(current_subject: str = Depends(get_current_subject)):
     from core.inference import voice_log
-    return JSONResponse(content = await asyncio.to_thread(voice_log.stats))
+    return JSONResponse(
+        content = await asyncio.to_thread(voice_log.stats, account = current_account_id())
+    )
 
 
 @studio_router.get("/voice/laya/export", dependencies = [Depends(auth_policy.require_owner)])
@@ -30110,6 +30123,7 @@ async def voice_laya_export(
         thread_id = thread_id,
         since = since,
         mix = mix,
+        account = current_account_id(),
     )
     name = f"laya-{model}-{only}.jsonl"
     return Response(
@@ -30125,7 +30139,8 @@ async def voice_laya_export(
 @studio_router.delete("/voice/laya/log", dependencies = [Depends(auth_policy.require_owner)])
 async def voice_laya_clear(current_subject: str = Depends(get_current_subject)):
     from core.inference import voice_log
-    return JSONResponse(content = {"removed": await asyncio.to_thread(voice_log.clear)})
+    removed = await asyncio.to_thread(voice_log.clear, current_account_id())
+    return JSONResponse(content = {"removed": removed})
 
 
 @router.post("/audio/cancel")

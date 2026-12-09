@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 const BASELINE_MS = 50;
 const FRAME_MS = 20;
 // Neighbours down to EXTEND_DB stay with the onset frame, so soft onsets and releases are kept.
@@ -53,14 +52,21 @@ export function cleanTtsClip(
   let off = frames - 1;
   while (db[off]! <= peak - ONSET_DB) off--;
   while (off < frames - 1 && db[off + 1]! > peak - EXTEND_DB) off++;
-  const start = Math.max(0, on * hop - Math.round((sampleRate * PRE_MS) / 1000));
-  const end = Math.min(ref.length, (off + 1) * hop + Math.round((sampleRate * POST_MS) / 1000));
+  const start = Math.max(
+    0,
+    on * hop - Math.round((sampleRate * PRE_MS) / 1000),
+  );
+  const end = Math.min(
+    ref.length,
+    (off + 1) * hop + Math.round((sampleRate * POST_MS) / 1000),
+  );
   const fin = Math.round((sampleRate * FADE_IN_MS) / 1000);
   const fout = Math.round((sampleRate * FADE_OUT_MS) / 1000);
   return flat.map((c) => {
     const y = c.slice(start, end);
     for (let i = 0; i < Math.min(fin, y.length); i++) y[i] = y[i]! * (i / fin);
-    for (let i = 0; i < Math.min(fout, y.length); i++) y[y.length - 1 - i] = y[y.length - 1 - i]! * (i / fout);
+    for (let i = 0; i < Math.min(fout, y.length); i++)
+      y[y.length - 1 - i] = y[y.length - 1 - i]! * (i / fout);
     return y;
   });
 }

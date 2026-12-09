@@ -2588,6 +2588,7 @@ export const Thread: FC<{
             hideComposer={hideComposer}
             bottomOffsetPx={footerBottomPx}
           />
+          {/* Compare's read-only panes hide the composer: the orb would cover both conversations. */}
           {voiceRequested && !hideComposer && (
             <Suspense fallback={null}>
               <VoiceOrb />
@@ -8073,46 +8074,41 @@ const ComposerRightControls: FC<{
           )}
         </ComposerPrimitive.If>
       )}
-      {/* Voice mode owns the send slot: one button the whole time, in place of the
-          arrow, the run's stop and the stop-speaking button, so the controls never
-          change width under the orb. Tap pauses or resumes; a hold cuts whatever
-          is in flight (reply, run, held utterances) and goes back to listening.
-          Voice mode stays on; the plus-menu Voice item turns it off and unloads. */}
-      {/* A research run keeps its own Stop: the voice button cancels only a chat run. */}
-      {/* While voice is only being configured, typed Send and Stop still work. */}
+      {/* Active voice owns the send slot so the controls keep their width under the orb;
+          a research run keeps its own Stop, and configuring still types and sends. */}
       {voiceActive && !isResearchActive ? (
         <VoicePauseStopButton />
       ) : (
-      <AuiIf
-        condition={({ thread }) =>
-          !thread.isRunning && !isQueueRunning && !isResearchActive
-        }
-      >
-        <ComposerPrimitive.Send asChild={true}>
-          <TooltipIconButton
-            tooltip={
-              pendingSend
-                ? "Waiting for documents…"
-                : t("promptQueue.sendTooltip", { shortcut: shortcutLabels.send })
-            }
-            side="bottom"
-            type="submit"
-            variant="primary"
-            size="icon"
-            // Stay clickable while docs index so a click can queue; disable once a send is parked.
-            disabled={disabled || pendingSend}
-            onClick={(event) => onSendClick?.(event)}
-            className="aui-composer-send ml-1.5 size-9 rounded-full"
-            aria-label={t("promptQueue.sendLabel")}
-          >
-            {pendingSend ? (
-              <Spinner className="size-[calc(18px*var(--ui-space-scale,1))]" />
-            ) : (
-              <ArrowUpIcon className="unsloth-send-icon aui-composer-send-icon size-[calc(21px*var(--ui-space-scale,1))] stroke-2" />
-            )}
-          </TooltipIconButton>
-        </ComposerPrimitive.Send>
-      </AuiIf>
+        <AuiIf
+          condition={({ thread }) =>
+            !thread.isRunning && !isQueueRunning && !isResearchActive
+          }
+        >
+          <ComposerPrimitive.Send asChild={true}>
+            <TooltipIconButton
+              tooltip={
+                pendingSend
+                  ? "Waiting for documents…"
+                  : t("promptQueue.sendTooltip", { shortcut: shortcutLabels.send })
+              }
+              side="bottom"
+              type="submit"
+              variant="primary"
+              size="icon"
+              // Stay clickable while docs index so a click can queue; disable once a send is parked.
+              disabled={disabled || pendingSend}
+              onClick={(event) => onSendClick?.(event)}
+              className="aui-composer-send ml-1.5 size-9 rounded-full"
+              aria-label={t("promptQueue.sendLabel")}
+            >
+              {pendingSend ? (
+                <Spinner className="size-[calc(18px*var(--ui-space-scale,1))]" />
+              ) : (
+                <ArrowUpIcon className="unsloth-send-icon aui-composer-send-icon size-[calc(21px*var(--ui-space-scale,1))] stroke-2" />
+              )}
+            </TooltipIconButton>
+          </ComposerPrimitive.Send>
+        </AuiIf>
       )}
       {!voiceActive && isQueueRunning && !isResearchActive ? (
         <AuiIf condition={({ thread }) => !thread.isRunning}>

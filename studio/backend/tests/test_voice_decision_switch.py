@@ -211,12 +211,17 @@ def test_voice_log_routes_are_owner_only_and_outcomes_stay_with_their_account(
     assert posted.status_code == 200
 
     _as_account(monkeypatch, "owner", "owner")
-    assert client.get("/api/inference/voice/laya/stats").json()["rows"] == 2
+    # The owner's stats and export hold only the owner's rows, never another account's words.
+    assert client.get("/api/inference/voice/laya/stats").json()["rows"] == 1
+    exported = client.get("/api/inference/voice/laya/export?only=all").text
+    assert "hello" in exported and "my pin" not in exported
     assert {r["id"]: r["outcome"] for r in voice_log.read_rows()} == {
         alice: "flushed",
         owners: None,
     }
-    assert client.delete("/api/inference/voice/laya/log").json() == {"removed": 2}
+    # The owner's clear leaves alice's rows and outcome alone.
+    assert client.delete("/api/inference/voice/laya/log").json() == {"removed": 1}
+    assert {r["id"]: r["outcome"] for r in voice_log.read_rows()} == {alice: "flushed"}
 
 
 def test_a_loading_decision_checkpoint_answers_503(monkeypatch):
@@ -271,18 +276,24 @@ def test_retiring_a_voice_skips_one_a_request_holds(monkeypatch):
     from core.inference import model_slots
     from routes import inference
 
-    busy = SimpleNamespace(voice = True, request = SimpleNamespace(), refs = 1, generations = set())
-    idle = SimpleNamespace(voice = True, request = SimpleNamespace(), refs = 0, generations = set())
-    monkeypatch.setattr(model_slots, "slots", [busy, idle])
-    monkeypatch.setattr(model_slots, "visible", lambda: [busy, idle])
+    def slot(refs, account = "owner"):
+        return SimpleNamespace(
+            voice = True, request = SimpleNamespace(), refs = refs, generations = set(), account = account
+        )
+
+    busy, idle, alices = slot(1), slot(0), slot(0, "alice")
+    monkeypatch.setattr(model_slots, "slots", [busy, idle, alices])
+    monkeypatch.setattr(model_slots, "visible", lambda: [busy, idle, alices])
+    monkeypatch.setattr(inference, "current_account_id", lambda: "owner")
     dropped = []
     monkeypatch.setattr(model_slots, "drop", dropped.append)
     monkeypatch.setattr(inference, "_voice_task", lambda request: "tts")
     monkeypatch.setattr(inference, "_kept_slot_reports", lambda slot: [])
 
     inference._retire_other_voices(SimpleNamespace())
+    # Alice's kept voice is not the owner's to retire, though the owner sees every slot.
     assert dropped == [idle]
-    assert model_slots.slots == [busy]
+    assert model_slots.slots == [busy, alices]
 
 
 def test_a_symlinked_child_outside_the_folder_is_not_listed(monkeypatch, tmp_path):

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,6 +26,7 @@ import {
   clearLayaLog,
   exportLayaLog,
   fetchLayaStats,
+  layaExportCoversAll,
   type LayaModel,
   type LayaModelStats,
   type LayaStats,
@@ -49,8 +49,10 @@ const ERROR_KINDS = [
   "too_late",
 ] as const;
 type ErrorKind = (typeof ERROR_KINDS)[number];
-const isErrorKind = (k: string): k is ErrorKind => (ERROR_KINDS as readonly string[]).includes(k);
-const CARDS = "grid grid-cols-[repeat(auto-fit,minmax(calc(11rem*var(--ui-space-scale,1)),1fr))] gap-2 py-3";
+const isErrorKind = (k: string): k is ErrorKind =>
+  (ERROR_KINDS as readonly string[]).includes(k);
+const CARDS =
+  "grid grid-cols-[repeat(auto-fit,minmax(calc(11rem*var(--ui-space-scale,1)),1fr))] gap-2 py-3";
 const ALL_CHATS = "__all__";
 
 function formatBytes(n: number): string {
@@ -88,14 +90,19 @@ function ModelCard({
           <span className="text-xs text-muted-foreground">
             {t("settings.voice.voiceMode.verdictsAndLatency", {
               n: String(verdicts),
-              ms: stats?.latency_p50_ms === null || stats?.latency_p50_ms === undefined
-                ? "–"
-                : String(Math.round(stats.latency_p50_ms)),
+              ms:
+                stats?.latency_p50_ms === null ||
+                stats?.latency_p50_ms === undefined
+                  ? "–"
+                  : String(Math.round(stats.latency_p50_ms)),
             })}
           </span>
           {errors.map(([kind, count]) => (
             <span key={kind} className="text-xs text-muted-foreground">
-              {isErrorKind(kind) ? t(`settings.voice.voiceMode.errors.${kind}`) : kind}: {count}
+              {isErrorKind(kind)
+                ? t(`settings.voice.voiceMode.errors.${kind}`)
+                : kind}
+              : {count}
             </span>
           ))}
         </>
@@ -134,7 +141,9 @@ export function VoiceDecisionLogSection() {
   useEffect(() => {
     if (!isOwner) return;
     void listStoredChatThreads({ includeArchived: true })
-      .then((list) => setThreads(list.map((th) => ({ id: th.id, title: th.title }))))
+      .then((list) =>
+        setThreads(list.map((th) => ({ id: th.id, title: th.title }))),
+      )
       .catch(() => setThreads([]));
   }, [isOwner]);
 
@@ -143,17 +152,20 @@ export function VoiceDecisionLogSection() {
     setBusy(true);
     // Taken before the request: rows logged while the save dialog is open go in the next export.
     const cutoff = Date.now();
+    const threadId = chat === ALL_CHATS ? null : chat;
     try {
       const n = await exportLayaLog({
         model,
         only,
-        threadId: chat === ALL_CHATS ? null : chat,
-        since: sinceLast && exportedAt ? new Date(exportedAt).toISOString() : null,
+        threadId,
+        since:
+          sinceLast && exportedAt ? new Date(exportedAt).toISOString() : null,
       });
-      setExportedAt(cutoff);
+      if (layaExportCoversAll({ model, only, threadId })) setExportedAt(cutoff);
       toast.success(t("settings.voice.voiceMode.exported", { n: String(n) }));
     } catch (error) {
-      if (!isDownloadCancelled(error)) toast.error(t("settings.voice.voiceMode.exportFailed"));
+      if (!isDownloadCancelled(error))
+        toast.error(t("settings.voice.voiceMode.exportFailed"));
     } finally {
       setBusy(false);
     }
@@ -211,12 +223,21 @@ export function VoiceDecisionLogSection() {
             className="items-start"
           >
             <div className="flex flex-wrap items-center justify-end gap-2">
-              <Select value={model} onValueChange={(v) => setModel(v as LayaModel | "all")}>
-                <SelectTrigger size="sm" className="w-36" aria-label={t("settings.voice.voiceMode.modelLabel")}>
+              <Select
+                value={model}
+                onValueChange={(v) => setModel(v as LayaModel | "all")}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-36"
+                  aria-label={t("settings.voice.voiceMode.modelLabel")}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">{t("settings.voice.voiceMode.models.all")}</SelectItem>
+                  <SelectItem value="all">
+                    {t("settings.voice.voiceMode.models.all")}
+                  </SelectItem>
                   {MODELS.map((m) => (
                     <SelectItem key={m} value={m}>
                       {t(`settings.voice.voiceMode.models.${m}`)}
@@ -224,21 +245,40 @@ export function VoiceDecisionLogSection() {
                   ))}
                 </SelectContent>
               </Select>
-              <Select value={only} onValueChange={(v) => setOnly(v === "all" ? "all" : "disagreements")}>
-                <SelectTrigger size="sm" className="w-44" aria-label={t("settings.voice.voiceMode.onlyLabel")}>
+              <Select
+                value={only}
+                onValueChange={(v) =>
+                  setOnly(v === "all" ? "all" : "disagreements")
+                }
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-44"
+                  aria-label={t("settings.voice.voiceMode.onlyLabel")}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="disagreements">{t("settings.voice.voiceMode.onlyDisagreements")}</SelectItem>
-                  <SelectItem value="all">{t("settings.voice.voiceMode.onlyAll")}</SelectItem>
+                  <SelectItem value="disagreements">
+                    {t("settings.voice.voiceMode.onlyDisagreements")}
+                  </SelectItem>
+                  <SelectItem value="all">
+                    {t("settings.voice.voiceMode.onlyAll")}
+                  </SelectItem>
                 </SelectContent>
               </Select>
               <Select value={chat} onValueChange={setChat}>
-                <SelectTrigger size="sm" className="w-44" aria-label={t("settings.voice.voiceMode.chatLabel")}>
+                <SelectTrigger
+                  size="sm"
+                  className="w-44"
+                  aria-label={t("settings.voice.voiceMode.chatLabel")}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={ALL_CHATS}>{t("settings.voice.voiceMode.allChats")}</SelectItem>
+                  <SelectItem value={ALL_CHATS}>
+                    {t("settings.voice.voiceMode.allChats")}
+                  </SelectItem>
                   {threads.map((th) => (
                     <SelectItem key={th.id} value={th.id}>
                       <span className="truncate">{th.title}</span>
@@ -250,17 +290,28 @@ export function VoiceDecisionLogSection() {
                 value={sinceLast ? "since" : "all"}
                 onValueChange={(v) => setSinceLast(v === "since")}
               >
-                <SelectTrigger size="sm" className="w-40" aria-label={t("settings.voice.voiceMode.sinceLabel")}>
+                <SelectTrigger
+                  size="sm"
+                  className="w-40"
+                  aria-label={t("settings.voice.voiceMode.sinceLabel")}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="all">{t("settings.voice.voiceMode.sinceAll")}</SelectItem>
+                  <SelectItem value="all">
+                    {t("settings.voice.voiceMode.sinceAll")}
+                  </SelectItem>
                   <SelectItem value="since" disabled={!exportedAt}>
                     {t("settings.voice.voiceMode.sinceLast")}
                   </SelectItem>
                 </SelectContent>
               </Select>
-              <Button variant="outline" size="sm" disabled={busy || rows === 0} onClick={() => void doExport()}>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy || rows === 0}
+                onClick={() => void doExport()}
+              >
                 {t("settings.voice.voiceMode.exportButton")}
               </Button>
             </div>
@@ -269,16 +320,28 @@ export function VoiceDecisionLogSection() {
             label={t("settings.voice.voiceMode.clearLabel")}
             description={t("settings.voice.voiceMode.clearDescription")}
           >
-            <Button variant="outline" size="sm" disabled={busy || rows === 0} onClick={() => setConfirmClear(true)}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy || rows === 0}
+              onClick={() => setConfirmClear(true)}
+            >
               {t("settings.voice.voiceMode.clearButton")}
             </Button>
           </SettingsRow>
-          <AlertDialog open={confirmClear} onOpenChange={(open) => !open && setConfirmClear(false)}>
+          <AlertDialog
+            open={confirmClear}
+            onOpenChange={(open) => !open && setConfirmClear(false)}
+          >
             <AlertDialogContent>
               <AlertDialogHeader>
-                <AlertDialogTitle>{t("settings.voice.voiceMode.clearConfirmTitle")}</AlertDialogTitle>
+                <AlertDialogTitle>
+                  {t("settings.voice.voiceMode.clearConfirmTitle")}
+                </AlertDialogTitle>
                 <AlertDialogDescription>
-                  {t("settings.voice.voiceMode.clearConfirmDescription", { rows: String(rows) })}
+                  {t("settings.voice.voiceMode.clearConfirmDescription", {
+                    rows: String(rows),
+                  })}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

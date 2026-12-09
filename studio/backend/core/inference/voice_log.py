@@ -15,13 +15,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-MODELS = ("judge", "filler", "interject")
+from core.inference.voice_models import MODELS
+
 # Must match JUDGE_SEND_THRESHOLD in the frontend client.
 JUDGE_SEND_THRESHOLD = 0.65
 
-# A verdict is wrong when the outcome contradicts it. "restart" has no derivable error signal yet
-# (the reply changing topic is not observable), so only ignore->repeated and queue->reasked count for
-# interject; a quiet filler has none either.
+# A verdict is wrong when the outcome contradicts it; "restart" and a quiet filler have no observable error yet.
 ERROR_KINDS: dict[str, dict[tuple[str, str], str]] = {
     "judge": {
         ("finished", "continued_quickly"): "finished_but_continued",
@@ -56,13 +55,6 @@ def outcomes_path() -> Path:
     # Outcomes live in a side file keyed by row id and merge on read: an append never rewrites the
     # log under a concurrent judge call.
     return log_dir() / "laya-outcomes.jsonl"
-
-
-def _append_line(path: Path, row: dict) -> None:
-    with _LOCK:
-        path.parent.mkdir(parents = True, exist_ok = True)
-        with open(path, "a", encoding = "utf-8") as f:
-            f.write(json.dumps(row, ensure_ascii = False) + "\n")
 
 
 def _read_lines(path: Path) -> list[dict]:
@@ -126,16 +118,25 @@ def append(
     return row_id
 
 
+def _owned_by(row: dict, account: Optional[str]) -> bool:
+    from utils.account_context import OWNER_ACCOUNT_ID
+
+    # ``None`` rows predate accounts and are the owner's.
+    return account is None or (row.get("account") or OWNER_ACCOUNT_ID) == account
+
+
 def set_outcome(
     row_id: str,
     outcome: str,
     detail: Optional[dict] = None,
+    account: Optional[str] = None,
 ) -> bool:
-    """Record what happened after ``row_id``; False when the row is gone (its chat was deleted)."""
+    """Record what happened after ``row_id``; False when the row is gone or, with ``account``, not its."""
     row = {"id": row_id, "outcome": outcome, "detail": detail or None, "at": time.time()}
     # Under the lock delete_thread_rows takes, so an outcome racing a chat delete cannot leave its words behind.
     with _LOCK:
-        if not any(r.get("id") == row_id for r in _read_lines(log_path())):
+        logged = next((r for r in _read_lines(log_path()) if r.get("id") == row_id), None)
+        if logged is None or not _owned_by(logged, account):
             return False
         path = outcomes_path()
         path.parent.mkdir(parents = True, exist_ok = True)
@@ -144,17 +145,9 @@ def set_outcome(
     return True
 
 
-def row_account(row_id: str) -> tuple[bool, Optional[str]]:
-    """Whether ``row_id`` is logged, and the account that logged it (``None`` predates accounts)."""
-    for row in _read_lines(log_path()):
-        if row.get("id") == row_id:
-            return True, row.get("account")
-    return False, None
-
-
-def read_rows() -> list[dict]:
-    """Every log row with its latest outcome merged in."""
-    rows = _read_lines(log_path())
+def read_rows(account: Optional[str] = None) -> list[dict]:
+    """Every log row (with ``account``, only that account's) with its latest outcome merged in."""
+    rows = [r for r in _read_lines(log_path()) if _owned_by(r, account)]
     outcomes: dict[str, dict] = {}
     for o in _read_lines(outcomes_path()):
         if o.get("id"):
@@ -191,8 +184,8 @@ def _percentile(values: list[float], q: float) -> Optional[float]:
     return round(ordered[idx], 1)
 
 
-def stats(rows: Optional[list[dict]] = None) -> dict:
-    rows = read_rows() if rows is None else rows
+def stats(rows: Optional[list[dict]] = None, account: Optional[str] = None) -> dict:
+    rows = read_rows(account) if rows is None else rows
     per: dict[str, Any] = {}
     for model in MODELS:
         mine = [r for r in rows if r.get("model") == model]
@@ -271,8 +264,9 @@ def export_rows(
     since: Optional[str] = None,
     mix: bool = False,
     rng: Optional[random.Random] = None,
+    account: Optional[str] = None,
 ) -> list[dict]:
-    rows = read_rows() if rows is None else rows
+    rows = read_rows(account) if rows is None else rows
     if model != "all":
         rows = [r for r in rows if r.get("model") == model]
     if thread_id:
@@ -307,31 +301,36 @@ def _rewrite(path: Path, rows: list[dict]) -> None:
     os.replace(tmp, path)
 
 
-def clear() -> int:
+def clear(account: Optional[str] = None) -> int:
+    """Drop every row (with ``account``, only that account's) and their outcomes."""
     with _LOCK:
-        n = len(_read_lines(log_path()))
-        for p in (log_path(), outcomes_path()):
-            try:
-                p.unlink()
-            except FileNotFoundError:
-                pass
-    return n
+        rows = _read_lines(log_path())
+        keep = [r for r in rows if account is not None and not _owned_by(r, account)]
+        if not keep:
+            for p in (log_path(), outcomes_path()):
+                try:
+                    p.unlink()
+                except FileNotFoundError:
+                    pass
+        elif len(keep) != len(rows):
+            kept = {r.get("id") for r in keep}
+            _rewrite(log_path(), keep)
+            if outcomes_path().exists():
+                _rewrite(
+                    outcomes_path(),
+                    [o for o in _read_lines(outcomes_path()) if o.get("id") in kept],
+                )
+    return len(rows) - len(keep)
 
 
 def delete_thread_rows(thread_ids, account: Optional[str] = None) -> int:
-    """Drop the rows logged for the given chats; the outcomes side file follows. With ``account``,
-    only that account's rows (``None`` rows predate accounts and are the owner's): thread ids
-    come from the caller, and the log is shared by every account."""
-    from utils.account_context import OWNER_ACCOUNT_ID
-
+    """Drop the given chats' rows and their outcomes; with ``account``, only that account's (the log is shared)."""
     ids = {str(t) for t in thread_ids or [] if t}
     if not ids:
         return 0
 
     def doomed(r) -> bool:
-        if r.get("thread_id") not in ids:
-            return False
-        return account is None or (r.get("account") or OWNER_ACCOUNT_ID) == account
+        return r.get("thread_id") in ids and _owned_by(r, account)
 
     with _LOCK:
         if account is not None:

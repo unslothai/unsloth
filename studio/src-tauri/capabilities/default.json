@@ -25,7 +25,6 @@
     "core:window:allow-set-fullscreen",
     "core:window:allow-unmaximize",
     "core:window:allow-close",
-    "core:window:allow-destroy",
     "core:window:allow-set-theme",
     "core:webview:allow-set-webview-zoom",
     "core:webview:allow-create-webview-window",

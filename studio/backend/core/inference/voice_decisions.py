@@ -2,17 +2,14 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 """Voice mode on a Studio Decision fine-tune: judge, filler and interject as one checkpoint's questions.
 
-The states and questions here are the training side's (voice-endpointing-data
-decision/build_decision_v2.py); a change on either side means a retrain. Picked by the
-``voice_decision_checkpoint`` setting, else ``UNSLOTH_VOICE_DECISION_CHECKPOINT`` (a Decision
-catalog name such as ``laya-ft:<run folder>``).
+The states and questions must match the training data's (a change means a retrain); the checkpoint is the
+``voice_decision_checkpoint`` setting, else ``UNSLOTH_VOICE_DECISION_CHECKPOINT``.
 """
 
 from __future__ import annotations
 
 import os
 import re
-import time
 from typing import Any, Optional
 
 ENV_CHECKPOINT = "UNSLOTH_VOICE_DECISION_CHECKPOINT"
@@ -221,7 +218,4 @@ class DecisionInterject:
         utterance: str,
         elapsed_s: float = 2.0,
     ) -> dict:
-        t0 = time.perf_counter()
-        out = self.voice.interject(prompt, utterance, elapsed_s)
-        out["ms"] = round((time.perf_counter() - t0) * 1000, 2)
-        return out
+        return self.voice.interject(prompt, utterance, elapsed_s)

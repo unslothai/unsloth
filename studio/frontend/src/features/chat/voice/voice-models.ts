@@ -58,3 +58,15 @@ export function voiceLoadNeedsCpu(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? "");
   return /enough (free )?memory|out of memory/i.test(message);
 }
+
+const builtinSpeakers = new Map<string, readonly string[]>();
+
+export function rememberVoiceSpeakers(modelId: string, values: readonly string[]): void {
+  builtinSpeakers.set(modelId.toLowerCase(), values);
+}
+
+// A speaker from another model's list must not reach the synthesizer; an unfetched list keeps the saved pick.
+export function voiceSpeakerFor(modelId: string, speaker: string): string {
+  const values = builtinSpeakers.get(modelId.toLowerCase());
+  return speaker && (!values || values.includes(speaker)) ? speaker : "";
+}

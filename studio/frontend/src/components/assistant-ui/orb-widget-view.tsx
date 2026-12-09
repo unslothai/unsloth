@@ -10,9 +10,20 @@ import {
   getCurrentWindow,
 } from "@tauri-apps/api/window";
 import { Maximize2Icon, PlayIcon, SquareIcon } from "lucide-react";
-import { type FC, type PointerEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type FC,
+  type PointerEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
-import { OrbBall, type OrbStateName, type SpectrumReader } from "@/components/assistant-ui/voice-orb";
+import {
+  OrbBall,
+  type OrbStateName,
+  type SpectrumReader,
+} from "@/components/assistant-ui/voice-orb";
 import { Button } from "@/components/ui/button";
 import {
   type Area,
@@ -100,12 +111,8 @@ function useWindowDrag(pad: { current: number }) {
     });
     if (d.sent && d.sent.x === next.x && d.sent.y === next.y) return;
     d.sent = next;
-    const t0 = performance.now();
     void getCurrentWindow()
       .setPosition(new LogicalPosition(next.x, next.y))
-      .then(() => {
-        if (import.meta.env.DEV) console.debug(`orb widget move ${(performance.now() - t0).toFixed(1)} ms`);
-      })
       .catch(() => undefined);
   };
   const end = () => {
@@ -131,7 +138,11 @@ function useWindowDrag(pad: { current: number }) {
     onPointerMove: (e: PointerEvent<HTMLDivElement>) => {
       const d = drag.current;
       if (!d) return;
-      const target = dragTarget(d.start, { x: e.screenX, y: e.screenY }, d.moving);
+      const target = dragTarget(
+        d.start,
+        { x: e.screenX, y: e.screenY },
+        d.moving,
+      );
       if (!target) return;
       d.moving = true;
       d.target = target;
@@ -147,7 +158,9 @@ const send = (action: OrbWidgetAction) => {
 };
 
 const decide = (id: string, decision: "allow" | "deny") => {
-  void emitTo("main", ORB_WIDGET_APPROVAL_EVENT, { id, decision }).catch(() => undefined);
+  void emitTo("main", ORB_WIDGET_APPROVAL_EVENT, { id, decision }).catch(
+    () => undefined,
+  );
 };
 
 async function visibleFrames(): Promise<Area[]> {
@@ -161,39 +174,55 @@ async function visibleFrames(): Promise<Area[]> {
 }
 
 // Placed in physical pixels, so monitors at different scales keep the card inside the widget's frame.
+// One chain: a hide that overlapped a show read the shifted spot and restored to the wrong place.
 function useApprovalRoom(
   showing: boolean,
   pad: { current: number },
   shift: { current: Point },
 ): PopupPlacement | null {
   const [place, setPlace] = useState<PopupPlacement | null>(null);
+  const chain = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
     let cancelled = false;
     const win = getCurrentWindow();
-    void (async () => {
-      const [k, at] = await Promise.all([win.scaleFactor(), win.outerPosition()]);
+    const show = async () => {
+      const [k, at] = await Promise.all([
+        win.scaleFactor(),
+        win.outerPosition(),
+      ]);
       if (cancelled) return;
-      if (showing) {
-        const next = placeApprovalPopup({ x: at.x, y: at.y }, await visibleFrames(), k);
-        if (cancelled) return;
-        // Set before the move, so the saved spot never takes the shifted one.
-        shift.current = next.shift;
-        await win.setSize(new LogicalSize(ORB_WIDGET_WIDTH, ORB_WIDGET_GROWN_HEIGHT));
-        await win.setPosition(new PhysicalPosition(next.at.x, next.at.y));
-        pad.current = next.pad;
-        setPlace(next);
-      } else {
-        const moved = shift.current;
-        shift.current = { x: 0, y: 0 };
-        pad.current = 0;
-        setPlace(null);
-        if (moved.x || moved.y) {
-          const back = restoreAfterPopup({ x: at.x, y: at.y }, moved);
-          await win.setPosition(new PhysicalPosition(back.x, back.y));
-        }
-        await win.setSize(new LogicalSize(ORB_WIDGET_WIDTH, ORB_WIDGET_HEIGHT));
+      const next = placeApprovalPopup(
+        { x: at.x, y: at.y },
+        await visibleFrames(),
+        k,
+      );
+      if (cancelled) return;
+      await win.setSize(
+        new LogicalSize(ORB_WIDGET_WIDTH, ORB_WIDGET_GROWN_HEIGHT),
+      );
+      if (cancelled) return;
+      // Set before the move, so the saved spot never takes the shifted one.
+      shift.current = next.shift;
+      await win.setPosition(new PhysicalPosition(next.at.x, next.at.y));
+      pad.current = next.pad;
+      if (!cancelled) setPlace(next);
+    };
+    // Runs to the end even when superseded: it is the undo, and the next show starts from it.
+    const hide = async () => {
+      setPlace(null);
+      pad.current = 0;
+      const moved = shift.current;
+      if (moved.x || moved.y) {
+        const at = await win.outerPosition();
+        const back = restoreAfterPopup({ x: at.x, y: at.y }, moved);
+        await win.setPosition(new PhysicalPosition(back.x, back.y));
       }
-    })().catch(() => undefined);
+      shift.current = { x: 0, y: 0 };
+      await win.setSize(new LogicalSize(ORB_WIDGET_WIDTH, ORB_WIDGET_HEIGHT));
+    };
+    chain.current = chain.current
+      .then(showing ? show : hide)
+      .catch(() => undefined);
     return () => {
       cancelled = true;
     };
@@ -201,7 +230,8 @@ function useApprovalRoom(
   return place;
 }
 
-const PILL = "h-[calc(26px*var(--ui-space-scale,1))] rounded-full px-2.5 text-ui-11";
+const PILL =
+  "h-[calc(26px*var(--ui-space-scale,1))] rounded-full px-2.5 text-ui-11";
 
 const ApprovalPopup: FC<{
   approval: OrbWidgetApproval;
@@ -217,23 +247,44 @@ const ApprovalPopup: FC<{
       width: ORB_WIDGET_POPUP_WIDTH,
     }}
   >
-    <p className="truncate px-0.5 text-ui-11 leading-4 text-foreground/80" title={approval.line}>
+    <p
+      className="truncate px-0.5 text-ui-11 leading-4 text-foreground/80"
+      title={approval.line}
+    >
       {approval.brief}
     </p>
     <div className="flex items-center gap-1">
-      <Button size="xs" className={PILL} onClick={() => decide(approval.id, "allow")}>
+      <Button
+        size="xs"
+        className={PILL}
+        onClick={() => decide(approval.id, "allow")}
+      >
         {approval.allow}
       </Button>
-      <Button size="xs" variant="destructive" className={PILL} onClick={() => decide(approval.id, "deny")}>
+      <Button
+        size="xs"
+        variant="destructive"
+        className={PILL}
+        onClick={() => decide(approval.id, "deny")}
+      >
         {approval.deny}
       </Button>
-      {approval.more ? <span className="ml-auto pr-0.5 text-ui-11 text-muted-foreground">{approval.more}</span> : null}
+      {approval.more ? (
+        <span className="ml-auto pr-0.5 text-ui-11 text-muted-foreground">
+          {approval.more}
+        </span>
+      ) : null}
     </div>
   </div>
 );
 
 const PauseBars: FC = () => (
-  <svg aria-hidden={true} viewBox="0 0 16 16" className="size-3.5" fill="currentColor">
+  <svg
+    aria-hidden={true}
+    viewBox="0 0 16 16"
+    className="size-3.5"
+    fill="currentColor"
+  >
     <rect x="3.5" y="2.5" width="2.6" height="11" rx="1.3" />
     <rect x="9.9" y="2.5" width="2.6" height="11" rx="1.3" />
   </svg>
@@ -325,8 +376,7 @@ export const OrbWidgetView: FC = () => {
                   y: (payload.y - shift.current.y) / k,
                 }),
               );
-            } catch {
-            }
+            } catch {}
           });
         }, 250);
       })
@@ -357,8 +407,13 @@ export const OrbWidgetView: FC = () => {
   const orbState = (state?.orbState ?? null) as OrbStateName | null;
   return (
     <div className="relative h-full w-full select-none">
-      {approval && place ? <ApprovalPopup approval={approval} place={place} /> : null}
-      <div className="group absolute inset-x-0" style={{ top: offset, height: ORB_WIDGET_HEIGHT }}>
+      {approval && place ? (
+        <ApprovalPopup approval={approval} place={place} />
+      ) : null}
+      <div
+        className="group absolute inset-x-0"
+        style={{ top: offset, height: ORB_WIDGET_HEIGHT }}
+      >
         <div
           className={cn(
             "absolute left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-border/60 bg-background/85 px-1 py-0.5 shadow-sm",
@@ -366,8 +421,15 @@ export const OrbWidgetView: FC = () => {
           )}
           style={{ top: ORB_WIDGET_BAR_TOP }}
         >
-          <BarButton label={(paused ? labels?.resume : labels?.pause) ?? ""} onClick={() => send("toggle-pause")}>
-            {paused ? <PlayIcon className="size-3.5 fill-current" /> : <PauseBars />}
+          <BarButton
+            label={(paused ? labels?.resume : labels?.pause) ?? ""}
+            onClick={() => send("toggle-pause")}
+          >
+            {paused ? (
+              <PlayIcon className="size-3.5 fill-current" />
+            ) : (
+              <PauseBars />
+            )}
           </BarButton>
           <BarButton label={labels?.stop ?? ""} onClick={() => send("stop")}>
             <SquareIcon className="size-3 fill-current" />
@@ -387,7 +449,12 @@ export const OrbWidgetView: FC = () => {
           {...dragHandlers}
           onDoubleClick={() => send("back")}
         >
-          <OrbBall orbState={orbState} muted={state?.muted ?? false} size={ORB_WIDGET_BALL} read={readRemote} />
+          <OrbBall
+            orbState={orbState}
+            muted={state?.muted ?? false}
+            size={ORB_WIDGET_BALL}
+            read={readRemote}
+          />
         </div>
       </div>
     </div>

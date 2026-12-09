@@ -916,6 +916,32 @@ export const ko = {
     },
     holdToStopAria: "{label}, 길게 눌러 중지",
     holdToStopTip: "{label} · 길게 눌러 중지",
+    decisions: {
+      turnSent: "{pct}% 전송됨",
+      turnWaiting: "{pct}% 대기 중",
+      fillerSpoke: "말함 {pct}%",
+      fillerQuiet: "조용함 {pct}%",
+      sentDone: "전송됨, {pct}% 완료",
+      waitingDone: "대기 중, {pct}% 완료",
+      quiet: "조용함",
+      kept: "유지",
+      dropped: "버림",
+      droppedWhy: "버림, {why}",
+      actionPct: "{action}, {pct}%",
+      action: {
+        restart: "다시 시작",
+        queue: "대기열",
+        ignore: "무시",
+        amend: "보충",
+        replace: "대체",
+      },
+      why: {
+        repeat: "반복된 단어",
+        echo: "답변의 에코",
+        backchannel: "\"음\"뿐",
+        noise: "받아쓰기 잡음",
+      },
+    },
   },
   // The voice loop's composer buttons and its toasts.
   voiceControls: {

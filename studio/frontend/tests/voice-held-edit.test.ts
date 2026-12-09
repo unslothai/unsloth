@@ -95,7 +95,10 @@ test("a click during the hold stops the timer sending; Enter sends; the next tur
   assert.equal(l.edit.owned, false);
 
   l.hear("thanks", false);
-  assert.deepEqual(l.sent, ["could you tell me the weather in Paris", "thanks"]);
+  assert.deepEqual(l.sent, [
+    "could you tell me the weather in Paris",
+    "thanks",
+  ]);
   assert.deepEqual(l.events, ["hold.userEdit", "hold.userEditEnd"]);
   assert.deepEqual(l.captions, [true, false]);
 });

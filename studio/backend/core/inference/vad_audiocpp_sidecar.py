@@ -138,18 +138,11 @@ class AudioCppVadSidecar:
         self._server: Optional[AudioCppServer] = None
         self._model: Optional[AudioCppModel] = None
         self._loading: Optional[str] = None
-        self._on_cpu = False
 
     @property
     def loaded_model(self) -> Optional[str]:
         with self._lock:
             return self._model.id if self._model and self._server_alive() else None
-
-    @property
-    def on_cpu(self) -> bool:
-        """Whether the live server runs on the CPU (it holds no VRAM through training)."""
-        with self._lock:
-            return self._on_cpu
 
     @property
     def is_loading(self) -> bool:
@@ -192,17 +185,8 @@ class AudioCppVadSidecar:
         hf_token: Optional[str] = None,
     ) -> str:
         entry = resolve_vad_model(model, network = False)
-        from core.inference.stt_sidecar import _training_active
-
         with self._lock:
-            # Under the lock training admission's release takes, so a load cannot start on a GPU admission just freed.
-            on_cpu = _training_active()
-            if (
-                self._model is not None
-                and self._model.id == entry.id
-                and self._server_alive()
-                and self._on_cpu == on_cpu
-            ):
+            if self._model is not None and self._model.id == entry.id and self._server_alive():
                 return entry.id
             try:
                 path = audio_cpp_files.materialize(entry)
@@ -216,12 +200,12 @@ class AudioCppVadSidecar:
             try:
                 self._release_locked()
                 try:
-                    server = AudioCppServer.start(entry, path, force_cpu = on_cpu)
+                    # A tiny model: on the CPU it never holds GPU memory chat or training needs.
+                    server = AudioCppServer.start(entry, path, force_cpu = True)
                 except AudioCppUnavailableError as exc:
                     raise VadUnavailableError(str(exc)) from exc
                 self._server = server
                 self._model = entry
-                self._on_cpu = on_cpu
             finally:
                 self._loading = None
         return entry.id

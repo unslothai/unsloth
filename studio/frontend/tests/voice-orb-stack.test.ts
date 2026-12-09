@@ -68,9 +68,18 @@ test("the stack glides to its place rather than jumping, and the ball's room nev
 
 test("the approval card shows while a voiced call waits and goes once it is answered", () => {
   const voiced = { autoAllowKey: "s:A" };
-  assert.deepEqual(pendingApproval({ a: voiced, b: voiced }, "A", () => false), { id: "a", more: 1 });
-  assert.equal(pendingApproval({}, "A", () => false), null);
-  assert.match(orb, /pendingApproval\(confirmations, voiceThreadId, \(id\) => describeToolCall\(id\) !== null\)/);
+  assert.deepEqual(
+    pendingApproval({ a: voiced, b: voiced }, "A", () => false),
+    { id: "a", more: 1 },
+  );
+  assert.equal(
+    pendingApproval({}, "A", () => false),
+    null,
+  );
+  assert.match(
+    orb,
+    /pendingApproval\(confirmations, voiceThreadId, \(id\) => describeToolCall\(id\) !== null\)/,
+  );
   assert.match(orb, /card: showOverlay && approval !== null/);
   assert.match(
     orb,
@@ -80,7 +89,10 @@ test("the approval card shows while a voiced call waits and goes once it is answ
 
 test("the card is one wrapping row with no expand toggle", () => {
   const card = readFileSync(
-    new URL("../src/components/assistant-ui/orb-approval-card.tsx", import.meta.url),
+    new URL(
+      "../src/components/assistant-ui/orb-approval-card.tsx",
+      import.meta.url,
+    ),
     "utf-8",
   );
   assert.doesNotMatch(card, /aria-expanded|ChevronDownIcon/);

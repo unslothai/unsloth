@@ -1579,6 +1579,27 @@ def test_a_beside_load_rechecks_its_room_when_the_arbiter_admits_it(
     assert stub.records("start") == []
 
 
+def test_a_second_call_joins_a_beside_load_without_repricing_it(home, stub, monkeypatch):
+    import threading
+
+    laya = catalog.fine_tune(f"laya-ft:{_laya_fine_tune(home.outputs, 'laya_joined').name}")
+    monkeypatch.setattr(laya_runtime, "_native_gpu", lambda: True)
+    forced = laya_runtime.select(laya, preference = "llama.cpp")[0]
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    monkeypatch.setattr(
+        laya_runtime, "_placement", lambda checkpoint: pytest.fail("repriced an in-flight load")
+    )
+    release = threading.Event()
+    loader = threading.Thread(target = release.wait, daemon = True)
+    loader.start()
+    monkeypatch.setattr(laya_runtime, "_loading", forced)
+    monkeypatch.setattr(laya_runtime, "_loader", loader)
+    try:
+        assert laya_runtime._ensure_loading(forced) is loader
+    finally:
+        release.set()
+
+
 @pytest.mark.parametrize("mode", ["unknown_arch", "unknown_vocab"])
 def test_a_laya_export_llama_cpp_cannot_load_is_refused_and_remembered(home, client, stub, mode):
     laya = catalog.fine_tune(f"laya-ft:{_laya_fine_tune(home.outputs).name}")

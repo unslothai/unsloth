@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::Manager;
@@ -26,7 +25,6 @@ pub(crate) fn enter_orb_widget_mode(
     set_main_floating(&app, true)
 }
 
-/// WebKit mutes capture in a hidden view, so on macOS the main window stays ordered in, transparent and click-through.
 pub(crate) fn leave(app: &tauri::AppHandle) {
     if !FLOATING.swap(false, Ordering::SeqCst) {
         return;
@@ -78,6 +76,7 @@ fn show_widget(widget: &tauri::WebviewWindow, at: Option<(f64, f64)>) -> Result<
     Ok(())
 }
 
+// WebKit mutes capture in a hidden view, so on macOS the main window stays ordered in, transparent and click-through.
 #[cfg(target_os = "macos")]
 fn set_main_floating(app: &tauri::AppHandle, floating: bool) -> Result<(), String> {
     let webview = app.get_webview("main").ok_or("The main webview is missing")?;

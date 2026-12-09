@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 export const SPECTRUM_BANDS = 32;
 const FFT_SIZE = 2048;
 const F_LO = 90;
@@ -44,8 +43,9 @@ const READ_REUSE_MS = 8;
 
 export function bandEdges(
   sampleRate: number,
-  fftSize: number = FFT_SIZE,): Int32Array {
-  const binHz =sampleRate / fftSize;
+  fftSize: number = FFT_SIZE,
+): Int32Array {
+  const binHz = sampleRate / fftSize;
   const bins = fftSize / 2;
   const edges = new Int32Array(SPECTRUM_BANDS + 1);
   for (let i = 0; i <= SPECTRUM_BANDS; i++) {
@@ -56,7 +56,7 @@ export function bandEdges(
 }
 
 export function createBandState(
-    raw: Float32Array,
+  raw: Float32Array,
   edges: Int32Array,
 ): BandState {
   const tilt = new Float32Array(SPECTRUM_BANDS);
@@ -164,7 +164,10 @@ function makeTap(ctx: AudioContext): Tap {
   };
 }
 
-export function attachInputSpectrum(ctx: AudioContext, source: AudioNode): void {
+export function attachInputSpectrum(
+  ctx: AudioContext,
+  source: AudioNode,
+): void {
   const tap = makeTap(ctx);
   source.connect(tap.analyser);
   taps.input = tap;
@@ -178,8 +181,7 @@ export function detachInputSpectrum(): void {
     if (taps.input?.clock) taps.input.clock.onaudioprocess = null;
     taps.input?.clock?.disconnect();
     taps.input?.analyser.disconnect();
-  } catch {
-  }
+  } catch {}
   taps.input = null;
 }
 
@@ -207,8 +209,7 @@ export function pauseOutputSpectrum(): void {
   try {
     tap.analyser.disconnect(clock);
     clock.disconnect();
-  } catch {
-  }
+  } catch {}
 }
 
 export function readSpectrum(side: Side, out: Float32Array): number {
@@ -223,8 +224,9 @@ export function readSpectrum(side: Side, out: Float32Array): number {
     out.set(tap.out);
     return tap.level;
   }
-  tap.analyser.getFloatFrequencyData(tap.raw); tap.level = shapeBands(tap, tap.out, now);
+  tap.analyser.getFloatFrequencyData(tap.raw);
+  tap.level = shapeBands(tap, tap.out, now);
   tap.readAt = now;
-  out.set (tap.out);
+  out.set(tap.out);
   return tap.level;
-  }
+}

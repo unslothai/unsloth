@@ -1,12 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { resetPromptQueuesForThread } from "@/components/assistant-ui/thread";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
-import {
-  VoiceOrb
-} from "@/components/assistant-ui/voice-orb";
+import { VoiceOrb } from "@/components/assistant-ui/voice-orb";
 import {
   StudioVoiceLoopAdapter,
   cancelVoiceSession,
@@ -30,10 +27,8 @@ import {
 import { getActiveChatGenerationRuns } from "@/features/chat/api/chat-generation-api";
 import { splitStreaming, useTtsPlayer } from "@/features/chat/hooks/use-tts-player";
 import { useChatActive } from "@/features/chat/runtime-provider";
-import { useChatRuntimeStore
-} from "@/features/chat/stores/chat-runtime-store";
-import { stopChatThread
-} from "@/features/chat/utils/stop-chat-thread";
+import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { stopChatThread } from "@/features/chat/utils/stop-chat-thread";
 import {
   REPEAT_WINDOW_MS,
   interjectOutcomeFor,
@@ -45,7 +40,8 @@ import {
 import { ORB_IDLE_GRADIENT, orbConfig } from "@/features/chat/voice/orb-config";
 import { deriveOrbState } from "@/features/chat/voice/orb-state";
 import {
-  ASIDE_MIN_GAP_MS, type FillerDecision,
+  ASIDE_MIN_GAP_MS,
+  type FillerDecision,
   QUIET_FALLBACK_AFTER_MS,
   SILENT_VERDICT_LIMIT_MS,
   STAGE2_AFTER_MS,
@@ -62,7 +58,8 @@ import {
   setPendingFiller,
   setPendingReplace,
   toolKindOf,
-  voiceNotesEpoch, } from "@/features/chat/voice/thinking-filler";
+  voiceNotesEpoch,
+} from "@/features/chat/voice/thinking-filler";
 import { clearVoiceDecisions } from "@/features/chat/voice/voice-decisions";
 import {
   describeToolCall,
@@ -107,7 +104,7 @@ import {
   type EarlyInterject,
   createEarlyInterject,
 } from "./early-interject";
-import { type HoldToStop, createHoldToStop } from "./hold-to-stop";
+import { type HoldToStop, createHoldToStop } from "./long-press";
 import { type OrbDwell, createOrbDwell } from "./orb-dwell";
 import { ORB_WIDGET_LONG_PRESS_MS, pendingApproval } from "./orb-widget";
 import { isRevealPrefix, isTypedVoiceSubmit } from "./typed-send";
@@ -831,7 +828,6 @@ export const VoiceEngine: FC = () => {
   const commitUtteranceRef = useRef(commitUtterance);
   commitUtteranceRef.current = commitUtterance;
 
-
   const confirmationCount = useChatRuntimeStore(voicedApprovalCount);
   const confirmationsSeenRef = useRef(0);
   useEffect(() => {
@@ -1043,11 +1039,9 @@ export const VoiceEngine: FC = () => {
         streamPollRef.current = setInterval(() => {
           const f = fillerRef.current;
           const text = latestAssistantText();
-          if (f && !f.queued) {
-          } else {
-            feedTextRef.current(text);
-          }
+          if (!f || f.queued) feedTextRef.current(text);
           const now = Date.now();
+          const toolKinds = latestAssistantToolKinds();
           const awaitingApproval = voicedApprovalCount(useChatRuntimeStore.getState()) > 0;
           const asideGapOk = now - lastAsideAtRef.current >= ASIDE_MIN_GAP_MS;
           if (
@@ -1060,9 +1054,8 @@ export const VoiceEngine: FC = () => {
             now - f.spokenAt >= STAGE2_AFTER_MS
           ) {
             f.stage2Done = true;
-            sayAsideRef.current(pickStage2(latestAssistantToolKinds()));
+            sayAsideRef.current(pickStage2(toolKinds));
           }
-          const toolKinds = latestAssistantToolKinds();
           const silenceOverrun =
             !text && (toolKinds.length > 0 || now - runStartedAtRef.current >= SILENT_VERDICT_LIMIT_MS);
           if (
@@ -1248,7 +1241,6 @@ export const VoiceEngine: FC = () => {
     // The pick is not cleared: null means silence now, so voice would open mute every time.
     primeAudio();
   }, [turnOff, primeAudio]);
-
 
   // Chat stays mounted (inert) on other routes: leaving it ends voice so speech can't auto-send there.
   const chatActive = useChatActive();
@@ -1453,7 +1445,6 @@ export const VoiceEngine: FC = () => {
     });
     return () => registerVoiceTypedSubmit(null);
   }, [submitTranscript]);
-
 
   return null;
 };

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import { authFetch } from "@/features/auth";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { isThreadIncognito } from "@/features/chat/utils/chat-history-storage";
@@ -19,7 +18,11 @@ const TIMEOUT_MS = 400;
 const INTERJECT_TIMEOUT_MS = 1500;
 export const JUDGE_SEND_THRESHOLD = 0.65;
 
-async function post<T>(path: string, body: unknown, timeoutMs = TIMEOUT_MS): Promise<T | null> {
+async function post<T>(
+  path: string,
+  body: unknown,
+  timeoutMs = TIMEOUT_MS,
+): Promise<T | null> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   const call = (async () => {
@@ -51,7 +54,9 @@ function logFields(): { log: boolean; thread_id: string | null } {
   const threadId = useChatRuntimeStore.getState().activeThreadId ?? null;
   const voice = useVoiceSettingsStore.getState();
   // A temporary chat is never saved, so its transcripts stay out of the voice log too.
-  const temporary = useChatRuntimeStore.getState().incognito || (threadId !== null && isThreadIncognito(threadId));
+  const temporary =
+    useChatRuntimeStore.getState().incognito ||
+    (threadId !== null && isThreadIncognito(threadId));
   const log =
     // No thread yet (a New Chat's first turn): a row without one would outlive the chat's deletion.
     threadId !== null &&
@@ -80,12 +85,18 @@ export interface JudgeAnswer {
   id: string | null;
 }
 
-export async function judgeTurnComplete(text: string): Promise<JudgeAnswer | null> {
+export async function judgeTurnComplete(
+  text: string,
+): Promise<JudgeAnswer | null> {
   const fields = logFields();
-  const r = await post<{ p_complete: number; id?: string | null }>("judge", { text, ...fields });
+  const r = await post<{ p_complete: number; id?: string | null }>("judge", {
+    text,
+    ...fields,
+  });
   if (typeof r?.p_complete !== "number") return null;
   publishTurnDecision(r.p_complete, r.p_complete >= JUDGE_SEND_THRESHOLD);
-  if (fields.log) voiceTrace("laya.judge", { id: r.id ?? null, p: r.p_complete });
+  if (fields.log)
+    voiceTrace("laya.judge", { id: r.id ?? null, p: r.p_complete });
   return { p: r.p_complete, id: r.id ?? null };
 }
 
@@ -103,10 +114,16 @@ export async function fillerFromModel(
   }>("filler", { text, prev_q: prevAssistantAskedQuestion, ...fields });
   if (!r) return null;
   publishFillerDecision(r.say ? r.phrase : "", r.confidence ?? (r.say ? 1 : 0));
-  if (fields.log) voiceTrace("laya.filler", { id: r.id ?? null, say: r.say, cls: r.class });
+  if (fields.log)
+    voiceTrace("laya.filler", { id: r.id ?? null, say: r.say, cls: r.class });
   const logId = r.id ?? null;
   return r.say
-    ? { say: true, cls: r.class as FillerDecision["cls"], phrase: r.phrase, logId }
+    ? {
+        say: true,
+        cls: r.class as FillerDecision["cls"],
+        phrase: r.phrase,
+        logId,
+      }
     : { say: false, cls: "none", phrase: "", logId };
 }
 
@@ -139,6 +156,7 @@ export async function interjectAction(
   if (!r?.action) return null;
   const kind = r.kind === "amend" || r.kind === "replace" ? r.kind : null;
   publishInterjectDecision(r.action, r.confidence ?? 0, kind ?? undefined);
-  if (fields.log) voiceTrace("laya.interject", { id: r.id ?? null, action: r.action, kind });
+  if (fields.log)
+    voiceTrace("laya.interject", { id: r.id ?? null, action: r.action, kind });
   return { action: r.action, kind, id: r.id ?? null };
 }

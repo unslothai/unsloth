@@ -28,12 +28,10 @@ import {
 } from "@/components/ui/tooltip";
 import { isTouchClick } from "@/components/ui/touch-click";
 import { usePlatformStore } from "@/config/env";
-import { useIsAccountOwner } from "@/features/auth";
 import { ApiProviderLogo } from "@/features/chat";
 import {
   deleteFineTunedModel,
   listGgufVariants,
-  listRecommendedFolders,
   revealFineTunedModel,
 } from "@/features/chat";
 import {
@@ -82,21 +80,14 @@ import {
   jobKeyOf,
   partialSetFromRows,
   pendingDrafterPresentation,
-  scanFolderStatusCopy,
   useDownloadManagerStore,
   useHfTokenStore,
   HubFailureHint,
   useHubAvailability,
   useOnlineStatus,
-  type ScanFolderInfo,
-  addScanFolderToStore,
-  folderDisplayName,
-  removeScanFolderFromStore,
-  useScanFolders,
 } from "@/features/hub";
 import type { HfTaskFilter } from "@/features/hub/hooks/use-hub-model-search";
 import { INVENTORY_FRESHNESS_WINDOW_MS } from "@/features/hub/inventory";
-import { pickNativeModelFolder } from "@/features/native-intents";
 import {
   type NpuCatalog,
   type NpuModel,
@@ -141,14 +132,12 @@ import { cn, formatCompact } from "@/lib/utils";
 import type { VramFitStatus } from "@/lib/vram";
 import { checkVramFit, estimateLoadingVram } from "@/lib/vram";
 import {
-  Cancel01Icon,
   DashboardCircleIcon,
   Flag01Icon,
   FlimSlateIcon,
   HelpCircleIcon,
   ImageIcon,
   InformationCircleIcon,
-  PlusSignIcon,
   RemoveCircleIcon,
   Search01Icon,
   StarIcon,
@@ -212,7 +201,7 @@ import {
   connectedModelMarks,
 } from "./connected-model-meta";
 import { ConnectedModelSettingsDialog } from "./connected-model-settings-dialog";
-import { FolderBrowser } from "./folder-browser";
+import { CustomFoldersControls, useCustomFolders } from "./custom-folders";
 import { curatedArtifactIsOfferable } from "./host-artifact-policy";
 import { localGgufKindFor } from "./local-gguf-policy";
 import {
@@ -4331,91 +4320,11 @@ export function HubModelPicker({
     setUpdateConflictKey(null);
   }, [updateConflictKey]);
 
-  const { folders: scanFolders } = useScanFolders();
-  const [folderInput, setFolderInput] = useState("");
-  const [folderError, setFolderError] = useState<string | null>(null);
-  const [showFolderInput, setShowFolderInput] = useState(false);
-  const [folderLoading, setFolderLoading] = useState(false);
-  const [showFolderBrowser, setShowFolderBrowser] = useState(false);
-  const [recommendedFolders, setRecommendedFolders] = useState<string[]>([]);
+  const customFolders = useCustomFolders(onFoldersChange);
 
   const refreshLocalModelsList = useCallback(() => {
     void pickerInventory.refreshInventory();
   }, [pickerInventory.refreshInventory]);
-
-  // The store's mutations bump the inventory version, which refetches every inventory reader
-  // (this picker's included); a forced refresh on top would scan twice.
-  const handleAddFolder = useCallback(
-    async (overridePath?: string) => {
-      // An explicit path avoids racing the `setFolderInput` update.
-      const raw = overridePath !== undefined ? overridePath : folderInput;
-      const trimmed = raw.trim();
-      if (!trimmed || folderLoading) return;
-      setFolderError(null);
-      setFolderLoading(true);
-      // The typed-input panel is closed here, so surface failures via toast.
-      const fromBrowser = overridePath !== undefined;
-      try {
-        const { folder, alreadyAdded } = await addScanFolderToStore(trimmed);
-        setFolderInput("");
-        setShowFolderInput(false);
-        if (alreadyAdded) {
-          toast.info("Already in your folders", {
-            description: folderDisplayName(folder.path),
-          });
-        }
-        onFoldersChange?.();
-      } catch (e) {
-        const message = e instanceof Error ? e.message : "Failed to add folder";
-        setFolderError(message);
-        if (fromBrowser) {
-          toast.error("Couldn't add folder", { description: message });
-        }
-      } finally {
-        setFolderLoading(false);
-      }
-    },
-    [folderInput, folderLoading, onFoldersChange],
-  );
-
-  const isOwner = useIsAccountOwner();
-  const browseForFolder = useCallback(async () => {
-    const picked = await pickNativeModelFolder(isOwner);
-    if (picked === undefined) {
-      setShowFolderBrowser(true);
-    } else if (picked) {
-      setFolderInput(picked);
-      setFolderError(null);
-      void handleAddFolder(picked);
-    }
-  }, [handleAddFolder, isOwner]);
-
-  const handleRemoveFolder = useCallback(
-    async (folder: ScanFolderInfo) => {
-      try {
-        await removeScanFolderFromStore(folder.id);
-        onFoldersChange?.();
-        toast.success("Folder removed", {
-          description: folderDisplayName(folder.path),
-          action: {
-            label: "Undo",
-            onClick: () => {
-              addScanFolderToStore(folder.path, Boolean(folder.recursive))
-                .then(() => onFoldersChange?.())
-                .catch((e) =>
-                  toast.error("Couldn't restore folder", {
-                    description: e instanceof Error ? e.message : undefined,
-                  }),
-                );
-            },
-          },
-        });
-      } catch (e) {
-        toast.error(e instanceof Error ? e.message : "Failed to remove folder");
-      }
-    },
-    [onFoldersChange],
-  );
 
   const refreshCachedLists = useCallback(() => {
     void pickerInventory.refreshInventory();
@@ -4452,12 +4361,6 @@ export function HubModelPicker({
       startManagedUpdate(repoId, quant, expectedBytes),
     [startManagedUpdate],
   );
-
-  useEffect(() => {
-    listRecommendedFolders()
-      .then(setRecommendedFolders)
-      .catch(() => {});
-  }, []);
 
   useEffect(() => {
     if (!shouldRefreshPickerInventoryOnMount(cachedReadyAtMount.current)) {
@@ -8366,229 +8269,11 @@ export function HubModelPicker({
 
                 {showCustom ? (
                   <>
-                    <div
-                      ref={customFolderSectionRef}
-                      className="mt-3 flex items-center gap-1 border-t border-border px-2.5 pb-1 pt-3"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void browseForFolder()}
-                        title="Browse folders on the server"
-                        className="flex items-center gap-1.5 text-ui-10 font-semibold uppercase tracking-wider text-muted-foreground transition-colors hover:text-foreground"
-                      >
-                        <HugeiconsIcon
-                          icon={Folder02Icon}
-                          className="size-3.5"
-                        />
-                        Custom folders
-                      </button>
-                      <div className="flex items-center gap-0.5">
-                        <button
-                          type="button"
-                          aria-label={
-                            showFolderInput
-                              ? "Cancel adding folder"
-                              : "Add scan folder by path"
-                          }
-                          title={
-                            showFolderInput ? "Cancel" : "Add by typing a path"
-                          }
-                          onClick={() => {
-                            setShowFolderInput((open) => {
-                              if (open) {
-                                setFolderInput("");
-                                setFolderError(null);
-                              }
-                              return !open;
-                            });
-                          }}
-                          className="shrink-0 rounded p-1 text-muted-foreground/80 transition-colors hover:text-foreground"
-                        >
-                          <HugeiconsIcon
-                            icon={showFolderInput ? Cancel01Icon : PlusSignIcon}
-                            className="size-3"
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Browse for a folder on the server"
-                          title="Browse folders on the server"
-                          onClick={() => void browseForFolder()}
-                          className="shrink-0 rounded p-0.5 text-muted-foreground/80 transition-colors hover:text-foreground"
-                        >
-                          <HugeiconsIcon
-                            icon={Search01Icon}
-                            className="size-2.5"
-                          />
-                        </button>
-                      </div>
-                      <div className="ml-auto">
-                        <button
-                          type="button"
-                          aria-label={
-                            customFoldersCollapsed
-                              ? "Expand custom folders"
-                              : "Collapse custom folders"
-                          }
-                          title={customFoldersCollapsed ? "Expand" : "Collapse"}
-                          onClick={() => setCustomFoldersCollapsed((v) => !v)}
-                          className="-mr-0.5 shrink-0 rounded p-1 text-muted-foreground/80 transition-colors hover:text-foreground max-md:-my-1.5 max-md:p-2.5"
-                        >
-                          {customFoldersCollapsed ? (
-                            <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-3" />
-                          ) : (
-                            <HugeiconsIcon icon={ChevronDownStandardIcon} className="size-3" />
-                          )}
-                        </button>
-                      </div>
-                    </div>
-
-                    {!customFoldersCollapsed &&
-                      scanFolders.map((f) => {
-                        const problem = scanFolderStatusCopy(f.status);
-                        return (
-                          <div
-                            key={f.id}
-                            className="group flex items-center gap-1.5 px-2.5 py-0.5"
-                          >
-                            <HugeiconsIcon
-                              icon={Folder02Icon}
-                              className="size-3 shrink-0 text-muted-foreground/80"
-                            />
-                            <div className="min-w-0 flex-1">
-                              <span
-                                className="block truncate font-mono text-ui-10 text-muted-foreground/80"
-                                title={f.path}
-                              >
-                                {f.path}
-                              </span>
-                              {problem ? (
-                                <span
-                                  className="block truncate text-ui-10 text-amber-600 dark:text-amber-500"
-                                  title={problem.hint}
-                                >
-                                  {problem.title}
-                                </span>
-                              ) : null}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleRemoveFolder(f)}
-                              aria-label={`Remove folder ${f.path}`}
-                              className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive focus-visible:bg-destructive/10 focus-visible:text-destructive"
-                            >
-                              <HugeiconsIcon
-                                icon={Cancel01Icon}
-                                className="size-3"
-                              />
-                            </button>
-                          </div>
-                        );
-                      })}
-
-                    {!customFoldersCollapsed &&
-                      (() => {
-                        const registered = new Set(
-                          scanFolders.map((f) => f.path),
-                        );
-                        const unregistered = recommendedFolders.filter(
-                          (p) => !registered.has(p),
-                        );
-                        if (unregistered.length === 0) return null;
-                        return (
-                          <div className="flex flex-wrap gap-1 px-2.5 pb-0.5">
-                            {unregistered.map((p) => (
-                              <button
-                                key={p}
-                                type="button"
-                                onClick={() => void handleAddFolder(p)}
-                                disabled={folderLoading}
-                                title={`Add ${p}`}
-                                className="rounded-full border border-dashed border-border px-2 py-0.5 font-mono text-ui-10 text-muted-foreground/80 transition-colors hover:border-[color-mix(in_oklab,var(--foreground)_calc(30%*var(--contrast-edge-gain,1)),transparent)] hover:bg-accent hover:text-foreground disabled:opacity-40"
-                              >
-                                <span className="text-ui-11 font-semibold">
-                                  +
-                                </span>{" "}
-                                {p.length > 30 ? `...${p.slice(-27)}` : p}
-                              </button>
-                            ))}
-                          </div>
-                        );
-                      })()}
-
-                    {!customFoldersCollapsed && showFolderInput && (
-                      <div className="px-2.5 pb-1 pt-0.5">
-                        <div className="flex items-center gap-1">
-                          <HugeiconsIcon
-                            icon={Folder02Icon}
-                            className="size-3 shrink-0 text-muted-foreground/80"
-                          />
-                          <input
-                            value={folderInput}
-                            onChange={(e) => {
-                              setFolderInput(e.target.value);
-                              setFolderError(null);
-                            }}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter") {
-                                e.preventDefault();
-                                handleAddFolder();
-                              }
-                              if (e.key === "Escape") {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                setShowFolderInput(false);
-                                setFolderInput("");
-                                setFolderError(null);
-                              }
-                            }}
-                            placeholder="/path/to/models"
-                            className="h-6 min-w-0 flex-1 rounded border border-border bg-transparent px-1.5 font-mono text-ui-10 text-foreground outline-none placeholder:text-muted-foreground/80 focus:border-[color-mix(in_oklab,var(--foreground)_calc(20%*var(--contrast-edge-gain,1)),transparent)]"
-                            disabled={folderLoading}
-                            autoFocus={true}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void browseForFolder()}
-                            disabled={folderLoading}
-                            aria-label="Browse for folder"
-                            title="Browse folders on the server"
-                            className="flex h-6 shrink-0 items-center justify-center rounded border border-border px-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
-                          >
-                            <HugeiconsIcon
-                              icon={Search01Icon}
-                              className="size-3"
-                            />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              void handleAddFolder();
-                            }}
-                            disabled={folderLoading || !folderInput.trim()}
-                            className="h-6 shrink-0 rounded border border-border px-1.5 text-ui-10 text-muted-foreground transition-colors hover:bg-accent disabled:opacity-40"
-                          >
-                            Add
-                          </button>
-                        </div>
-                        {folderError && (
-                          <p className="px-0.5 pt-0.5 text-ui-10 text-destructive">
-                            {folderError}
-                          </p>
-                        )}
-                      </div>
-                    )}
-
-                    <FolderBrowser
-                      open={showFolderBrowser}
-                      onOpenChange={setShowFolderBrowser}
-                      initialPath={folderInput.trim() || undefined}
-                      onSelect={(picked) => {
-                        setFolderInput(picked);
-                        setFolderError(null);
-                        // Pass the path explicitly: `folderInput` state has not flushed yet.
-                        void handleAddFolder(picked);
-                      }}
+                    <CustomFoldersControls
+                      folders={customFolders}
+                      collapsed={customFoldersCollapsed}
+                      onCollapsedChange={setCustomFoldersCollapsed}
+                      sectionRef={customFolderSectionRef}
                     />
 
                     {!customFoldersCollapsed &&

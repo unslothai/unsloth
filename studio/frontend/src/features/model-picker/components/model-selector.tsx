@@ -514,86 +514,86 @@ function ModelSelectorContent({
   }, [showingConfig]);
 
   const panel = (
-    <>
-        <TooltipProvider
-          delayDuration={0}
-          skipDelayDuration={0}
-          disableHoverableContent={true}
-        >
-          {visibleConfigTarget ? (
-            <div className="min-h-0 w-full overflow-y-auto pt-4.5 pr-[calc(var(--spacing)*5+min(var(--overlay-scrollbar-gutter,0px),var(--spacing)*2))] pb-4.5 pl-7 [scrollbar-gutter:stable]">
-              <ModelConfigPage
-                key={modelConfigInstanceKey(
-                  visibleConfigTarget.configId ?? visibleConfigTarget.id,
-                  visibleConfigTarget.ggufVariant,
-                  null,
-                )}
-                target={visibleConfigTarget}
-                onBack={() => setConfigTarget(null)}
-                onRun={(config, isDiffusion) =>
-                  onSelect(
-                    visibleConfigTarget.configId ?? visibleConfigTarget.id,
-                    {
-                      ...visibleConfigTarget.meta,
-                      config,
-                      isDiffusion,
-                      forceReload: true,
-                    },
-                  )
-                }
-                loadedConfig={null}
-                loadedContextLength={null}
-                initialConfig={null}
+    <TooltipProvider
+      delayDuration={0}
+      skipDelayDuration={0}
+      disableHoverableContent={true}
+    >
+      {visibleConfigTarget ? (
+        // 28px sides like the list's text; the right is 20px plus the bar, an overlay strip capped at 8px.
+        <div className="min-h-0 w-full overflow-y-auto pt-4.5 pr-[calc(var(--spacing)*5+min(var(--overlay-scrollbar-gutter,0px),var(--spacing)*2))] pb-4.5 pl-7 [scrollbar-gutter:stable]">
+          <ModelConfigPage
+            key={modelConfigInstanceKey(
+              visibleConfigTarget.configId ?? visibleConfigTarget.id,
+              visibleConfigTarget.ggufVariant,
+              null,
+            )}
+            target={visibleConfigTarget}
+            onBack={() => setConfigTarget(null)}
+            onRun={(config, isDiffusion) =>
+              onSelect(
+                visibleConfigTarget.configId ?? visibleConfigTarget.id,
+                {
+                  ...visibleConfigTarget.meta,
+                  config,
+                  isDiffusion,
+                  forceReload: true,
+                },
+              )
+            }
+            loadedConfig={null}
+            loadedContextLength={null}
+            initialConfig={null}
+          />
+        </div>
+      ) : (
+        <>
+          <HubModelPicker
+            open={open}
+            models={models}
+            additionalOnDeviceModels={additionalOnDeviceModels}
+            loadedModelIdOverride={loadedModelIdOverride}
+            loadedGgufVariantOverride={loadedGgufVariantOverride}
+            externalModels={externalModels}
+            value={value}
+            valueLoaded={loaded}
+            onSelect={handlePick}
+            resolveDownloadFootprint={resolveDownloadFootprint}
+            onBrowseHub={onBrowseHub}
+            browseHubHint={browseHubHint}
+            onConfigureConnection={onConfigureConnection}
+            onConfigure={openConfigPage}
+            onEject={hasSelection && onEject ? onEject : undefined}
+            task={task}
+            catalog={catalog}
+            communityModelPolicy={communityModelPolicy}
+            opaqueKind={opaqueKind}
+            rowFilter={rowFilter}
+            cpuLoad={cpuLoad}
+            moreModels={moreModels}
+            npu={npu}
+            onDeviceInventoryChange={setHasDeviceModels}
+            section={effectiveHubSection}
+            sectionToggle={
+              <PillTabs
+                // The panel reserves --picker-tab-pad per pill, so keep the two in step.
+                className="[&_[role=tab]]:px-[calc(0.75rem*var(--ui-space-scale,1)_+_var(--picker-tab-pad)/2)]"
+                ariaLabel={t("picker.hubSectionAriaLabel")}
+                tabs={hubSectionTabs}
+                value={effectiveHubSection}
+                onValueChange={(next) => {
+                  const section = next as HubSection;
+                  setSectionChosenThisOpen(true);
+                  setHubSection(section);
+                  saveLastHubSection(section);
+                }}
+                fit={true}
               />
-            </div>
-          ) : (
-            <>
-              <HubModelPicker
-                open={open}
-                models={models}
-                additionalOnDeviceModels={additionalOnDeviceModels}
-                loadedModelIdOverride={loadedModelIdOverride}
-                loadedGgufVariantOverride={loadedGgufVariantOverride}
-                externalModels={externalModels}
-                value={value}
-                valueLoaded={loaded}
-                onSelect={handlePick}
-                resolveDownloadFootprint={resolveDownloadFootprint}
-                onBrowseHub={onBrowseHub}
-                browseHubHint={browseHubHint}
-                onConfigureConnection={onConfigureConnection}
-                onConfigure={openConfigPage}
-                onEject={hasSelection && onEject ? onEject : undefined}
-                task={task}
-                catalog={catalog}
-                communityModelPolicy={communityModelPolicy}
-                opaqueKind={opaqueKind}
-                rowFilter={rowFilter}
-                cpuLoad={cpuLoad}
-                moreModels={moreModels}
-                npu={npu}
-                onDeviceInventoryChange={setHasDeviceModels}
-                section={effectiveHubSection}
-                sectionToggle={
-                  <PillTabs
-                    className="[&_[role=tab]]:px-[calc(0.75rem*var(--ui-space-scale,1)_+_var(--picker-tab-pad)/2)]"
-                    ariaLabel={t("picker.hubSectionAriaLabel")}
-                    tabs={hubSectionTabs}
-                    value={effectiveHubSection}
-                    onValueChange={(next) => {
-                      const section = next as HubSection;
-                      setSectionChosenThisOpen(true);
-                      setHubSection(section);
-                      saveLastHubSection(section);
-                    }}
-                    fit={true}
-                  />
-                }
-              />
-            </>
-          )}
-        </TooltipProvider>
-    </>
+            }
+          />
+        </>
+      )}
+    </TooltipProvider>
   );
   if (embedded) {
     return (

@@ -682,14 +682,14 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           return;
         }
         if (transcript && isHallucinatedTranscript(transcript)) {
-          publishSttDecision(false, "repeated word");
+          publishSttDecision(false, "repeat");
           transcript = "";
         }
         voiceTrace("stt", { transcript, bargedIn, heldTurn: heldTurn?.text ?? null });
         if (transcript && bargedIn && isReplyEcho(transcript, getVoiceReplyText())) {
           voiceTrace("barge.abort", { why: "echo" });
           settleFinished(false);
-          publishSttDecision(false, "echo of the reply");
+          publishSttDecision(false, "echo");
           requestVoiceBargeAbort();
           finish("stopped");
           setTimeout(() => requestVoiceResume(), 0);
@@ -702,7 +702,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         if (transcript && (isBackchannel(transcript) || noise)) {
           voiceTrace("stt.drop", { transcript, why: "noise" });
           settleFinished(false);
-          publishSttDecision(false, isBackchannel(transcript) ? "breath" : "cough");
+          publishSttDecision(false, isBackchannel(transcript) ? "backchannel" : "noise");
           if (bargedIn) {
             voiceTrace("barge.abort", { why: "backchannel" });
             requestVoiceBargeAbort();

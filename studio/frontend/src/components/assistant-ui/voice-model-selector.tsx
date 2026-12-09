@@ -12,6 +12,7 @@ import { authFetch } from "@/features/auth";
 import { useChatRuntimeStore } from "@/features/chat";
 import {
   VOICE_TTS_MODELS,
+  rememberVoiceSpeakers,
   voiceTtsCanClone,
 } from "@/features/chat/voice/voice-models";
 import { ModelSelector } from "@/features/model-picker";
@@ -106,6 +107,7 @@ function useBuiltinSpeakers(loadedId: string): BuiltinSpeakers | null {
         const values = Array.isArray(voice?.values)
           ? voice.values.filter((v): v is string => typeof v === "string")
           : [];
+        rememberVoiceSpeakers(loadedId, values);
         if (!cancelled) setSpeakers({ family: status.audio_family ?? null, values });
       } catch {
       }
@@ -155,6 +157,7 @@ export const VoicePresetPanel: FC<{
   const speaker = useChatRuntimeStore((s) => s.selectedVoiceSpeaker);
   const setSpeaker = useChatRuntimeStore((s) => s.setSelectedVoiceSpeaker);
   const speakers = preset.speakers;
+  const builtinPicked = Boolean(speakers?.values.includes(speaker));
 
   useEffect(() => {
     if (preset.canClone) void useAudioVoicesStore.getState().refresh();
@@ -178,7 +181,10 @@ export const VoicePresetPanel: FC<{
                 setSavedVoiceId("");
                 onClose();
               }}
-              className={cn(row, !savedVoiceId && speaker === choice && "bg-muted")}
+              className={cn(
+                row,
+                !savedVoiceId && speaker === choice && "bg-muted",
+              )}
             >
               {audioVoiceLabel(choice, speakers.family)}
             </button>
@@ -192,9 +198,10 @@ export const VoicePresetPanel: FC<{
             type="button"
             onClick={() => {
               setSavedVoiceId("");
+              setSpeaker("");
               onClose();
             }}
-            className={cn(row, !savedVoiceId && "bg-muted")}
+            className={cn(row, !savedVoiceId && !builtinPicked && "bg-muted")}
           >
             {labels.modelsOwn}
           </button>

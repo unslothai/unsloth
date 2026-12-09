@@ -918,6 +918,32 @@ export const ptBR = {
     },
     holdToStopAria: "{label}, segure para parar",
     holdToStopTip: "{label} · segure para parar",
+    decisions: {
+      turnSent: "{pct}% enviado",
+      turnWaiting: "{pct}% aguardando",
+      fillerSpoke: "falou {pct}%",
+      fillerQuiet: "quieto {pct}%",
+      sentDone: "Enviado, {pct}% concluído",
+      waitingDone: "Aguardando, {pct}% concluído",
+      quiet: "Quieto",
+      kept: "Mantido",
+      dropped: "Descartado",
+      droppedWhy: "Descartado, {why}",
+      actionPct: "{action}, {pct}%",
+      action: {
+        restart: "Reiniciar",
+        queue: "Fila",
+        ignore: "Ignorar",
+        amend: "Complementar",
+        replace: "Substituir",
+      },
+      why: {
+        repeat: "palavra repetida",
+        echo: "eco da resposta",
+        backchannel: "só “aham”",
+        noise: "ruído da transcrição",
+      },
+    },
   },
   // The voice loop's composer buttons and its toasts.
   voiceControls: {

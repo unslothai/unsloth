@@ -916,6 +916,32 @@ export const zhCN = {
     },
     holdToStopAria: "{label}，按住以停止",
     holdToStopTip: "{label} · 按住以停止",
+    decisions: {
+      turnSent: "{pct}% 已发送",
+      turnWaiting: "{pct}% 等待中",
+      fillerSpoke: "已说 {pct}%",
+      fillerQuiet: "安静 {pct}%",
+      sentDone: "已发送，完成 {pct}%",
+      waitingDone: "等待中，完成 {pct}%",
+      quiet: "安静",
+      kept: "保留",
+      dropped: "丢弃",
+      droppedWhy: "丢弃，{why}",
+      actionPct: "{action}，{pct}%",
+      action: {
+        restart: "重新开始",
+        queue: "排队",
+        ignore: "忽略",
+        amend: "补充",
+        replace: "替换",
+      },
+      why: {
+        repeat: "重复的词",
+        echo: "回答的回声",
+        backchannel: "只是“嗯”",
+        noise: "转写噪声",
+      },
+    },
   },
   // The voice loop's composer buttons and its toasts.
   voiceControls: {
