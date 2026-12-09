@@ -8,12 +8,22 @@ Below torch 2.13, MPS SDPA always runs the MPSGraph path, which builds the full 
 Silicon installs take torch 2.13, whose prefill kernel never builds the scores, but existing homes keep their torch.
 Each query row of an attention call is independent, so running at most MPS_SCORE_ELEMENTS scores per call and
 concatenating the rows is the same computation; it also caps the score memory. Calls the prefill kernel serves, calls
-under the cap and every non-MPS call go to SDPA unchanged. ``UNSLOTH_MPS_ATTENTION_GUARD=0`` turns it off."""
+under the cap and every non-MPS call go to SDPA unchanged. ``UNSLOTH_MPS_ATTENTION_GUARD=0`` turns it off.
+
+Without the prefill kernel the MPSGraph SDPA is also slow: on an M5 Max (torch 2.10, bf16, head_dim 128) a Z-Image
+1024 px call takes 49 ms where fp16 matmul + softmax + matmul over query chunks takes 12 ms. Large unmasked,
+non-causal half-precision multi-head inference calls the prefill kernel does not take therefore run as query-chunked
+matmul attention (``matmul_attention``, a score tensor of at most MATMUL_SCORE_ELEMENTS per chunk): the DiT joint
+attention of Z-Image, FLUX, Qwen-Image, SD3 and the video DiTs. The logits are computed in fp16 (bf16 logits lose 3
+mantissa bits), with no host sync. Single-head or wide-head calls (VAE mid-block attention, head dim 512, no QK norm)
+keep SDPA, as do masked, causal, fp32, training and compiled calls. ``UNSLOTH_MPS_MATMUL_ATTENTION=0`` keeps all on
+SDPA."""
 
 from __future__ import annotations
 
 import functools
 import logging
+import math
 import os
 import sys
 from typing import Any, Optional
@@ -23,13 +33,21 @@ from .inference.diffusion_compiling import is_compiling as _thread_compiling
 # where macOS 15 / torch 2.11 SDPA starts returning wrong values.
 MPS_SCORE_ELEMENTS = 2**28
 GUARD_ENV = "UNSLOTH_MPS_ATTENTION_GUARD"
+MATMUL_ENV = "UNSLOTH_MPS_MATMUL_ATTENTION"
+# Score elements per matmul chunk: 256 MiB in half precision, plus as much again for the softmax output.
+MATMUL_SCORE_ELEMENTS = 2**27
+# Smaller calls stay on SDPA: the matmul route is measured at DiT sizes (Z-Image 512 px is 3.5e7 elements).
+MATMUL_MIN_ELEMENTS = 2**24
+# Head dims the route takes: the DiT ones. A QK-normed DiT bounds |logit| by sqrt(head_dim) * max |norm weight|^2, far
+# inside fp16; the VAE's single 512-wide head has no norm and keeps SDPA.
+MATMUL_HEAD_DIMS = frozenset((64, 72, 80, 96, 128, 256))
 _GUARD_ATTR = "_unsloth_mps_large_attention_guard"
 _ARG_NAMES = ("attn_mask", "dropout_p", "is_causal", "scale", "enable_gqa")
 
 logger = logging.getLogger(__name__)
 
 # Calls split into chunks since the guard was installed (a test / status hook).
-stats = {"chunked_calls": 0}
+stats = {"chunked_calls": 0, "matmul_calls": 0}
 
 
 def _is_mps(t: Any) -> bool:
@@ -95,6 +113,84 @@ def _split(sdpa: Any, query: Any, key: Any, value: Any, rows: int, kwargs: dict)
     return torch.cat(outputs, dim = -2)
 
 
+def _matmul_disabled() -> bool:
+    return os.environ.get(MATMUL_ENV, "").strip().lower() in ("0", "false", "no", "off")
+
+
+def matmul_rows(query: Any, key: Any, value: Any, bound: dict) -> Optional[int]:
+    """Query rows per chunk when this call should run as matmul attention, else None (SDPA keeps it). Only large,
+    unmasked, non-causal, dropout-free fp16 / bf16 inference calls shaped [B, H >= 2, S, D in MATMUL_HEAD_DIMS] with
+    matching K / V batch dims qualify; the caller has already ruled out the prefill kernel."""
+    import torch
+
+    if _matmul_disabled() or _compiling():
+        return None
+    if (
+        query.dtype not in (torch.float16, torch.bfloat16)
+        or key.dtype != query.dtype
+        or value.dtype != query.dtype
+    ):
+        return None
+    if (
+        bound.get("attn_mask") is not None
+        or bool(bound.get("is_causal", False))
+        or bool(bound.get("enable_gqa", False))
+    ):
+        return None
+    if float(bound.get("dropout_p", 0.0) or 0.0) != 0.0:
+        return None
+    if torch.is_grad_enabled() and any(t.requires_grad for t in (query, key, value)):
+        return None
+    if query.dim() != 4 or key.dim() != 4 or value.dim() != 4 or query.shape[1] < 2:
+        return None
+    lead = tuple(query.shape[:-2])
+    if tuple(key.shape[:-2]) != lead or tuple(value.shape[:-2]) != lead:
+        return None
+    sq, sk = query.shape[-2], key.shape[-2]
+    if query.shape[-1] not in MATMUL_HEAD_DIMS or value.shape[-1] not in MATMUL_HEAD_DIMS:
+        return None
+    if query.shape[-1] != key.shape[-1] or value.shape[-2] != sk or sq < 1 or sk < 1:
+        return None
+    batch = 1
+    for n in lead:
+        batch *= n
+    if batch * sq * sk < MATMUL_MIN_ELEMENTS:
+        return None
+    return max(1, min(sq, MATMUL_SCORE_ELEMENTS // max(batch * sk, 1)))
+
+
+def matmul_attention(
+    query: Any,
+    key: Any,
+    value: Any,
+    rows: int,
+    scale: Optional[float] = None,
+) -> Any:
+    """softmax(scale * Q K^T) V over query-row chunks, in fp16: bf16 logits lose 3 mantissa bits (several times the
+    error of SDPA on peaked attention), fp16 logits stay near it. No host sync: the call stays asynchronous."""
+    import torch
+
+    dtype = query.dtype
+    *lead, sq, d = query.shape
+    sk, dv = key.shape[-2], value.shape[-1]
+    batch = 1
+    for n in lead:
+        batch *= n
+    if scale is None:
+        scale = 1.0 / math.sqrt(d)
+    compute = torch.float16
+    q = query.reshape(batch, sq, d).to(compute) * scale
+    kt = key.reshape(batch, sk, d).to(compute).transpose(1, 2)
+    v = value.reshape(batch, sk, dv).to(compute)
+    out = torch.empty((batch, sq, dv), device = query.device, dtype = compute)
+    for start in range(0, sq, rows):
+        end = min(start + rows, sq)
+        probs = torch.bmm(q[:, start:end], kt).softmax(dim = -1)
+        torch.bmm(probs, v, out = out[:, start:end])
+        del probs
+    return out.to(dtype).reshape(*lead, sq, dv)
+
+
 def guard_sdpa(sdpa: Any) -> Any:
     """``sdpa`` with every MPS call past the score cap that the prefill kernel does not take split by query rows."""
     if getattr(sdpa, _GUARD_ATTR, False):
@@ -110,6 +206,10 @@ def guard_sdpa(sdpa: Any) -> Any:
                 return sdpa(query, key, value, *args, **kwargs)
         bound.update(kwargs)
         mask = bound.get("attn_mask")
+        mm_rows = matmul_rows(query, key, value, bound)
+        if mm_rows is not None and not _prefill_serves(query, key, value, mask):
+            stats["matmul_calls"] += 1
+            return matmul_attention(query, key, value, mm_rows, bound.get("scale"))
         rows = chunk_rows(query, key)
         if rows is None:
             return sdpa(query, key, value, *args, **kwargs)
