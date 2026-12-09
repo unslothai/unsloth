@@ -6296,6 +6296,28 @@ def _llama_lib_has_banded_pos(lib_dir: Path) -> bool:
     )
 
 
+def _llama_lib_reuses_pageable_moe_cache(
+    binary: Optional[str], env: Optional[Mapping[str, str]] = None
+) -> bool:
+    """Whether libllama beside ``binary`` copies cached experts for prompt micro-batches when the
+    host experts are pageable (_MOE_CACHE_PAGEABLE_ENV), and the launch env does not turn that
+    off; fails closed."""
+    if not binary:
+        return False
+    raw = str((os.environ if env is None else env).get(_MOE_CACHE_PROMPT_REUSE_ENV) or "").strip()
+    if raw:
+        # llama.cpp reads it with atoi: only a value that parses to 0 turns the reuse off.
+        match = re.match(r"[+-]?\d+", raw)
+        if match and int(match.group(0)) == 0:
+            return False
+    try:
+        return _lib_dir_matches(
+            _llama_lib_dir(binary), _LLAMA_LIB_GLOBS, _MOE_CACHE_PROMPT_REUSE_RE
+        )
+    except Exception:  # noqa: BLE001 -- an unreadable lib dir is "not known"
+        return False
+
+
 class _Inkling2BandedSupport(NamedTuple):
     """backend: ggml GPU backend, None if unknown; quant_kv: quantized banded K/V + shared mask;
     tile_kv: every visible CUDA card dequantizes q8_0 / q4_0 in the tile (Turing MMA);
@@ -9012,6 +9034,24 @@ _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
+# The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
+# build, or on a CUDA build that cannot map them (toolkit before 12.8, or RAM too short for llama.cpp
+# to copy them into host memory). A prompt micro-batch then reuses the cache only on a libllama with
+# the prompt reuse change (LLAMA_MOE_CACHE_PROMPT_REUSE); older builds re-upload every routed expert
+# of every prompt micro-batch. R9700 ROCm, Qwen4-35B-A3B UD-Q4_K_XL, 30 GB RAM, Studio's mmap plan:
+# no cache 16K prompt 10.2 s, decode 33.9 tok/s; + cache, reuse build 7.0 s, 64.6 tok/s;
+# + cache, older build 12.7 s. "on" admits it on any build, "off" never, else auto (reuse builds).
+_MOE_CACHE_PAGEABLE_ENV = "UNSLOTH_MOE_CACHE_PAGEABLE"
+# Only a libllama with the reuse change reads this variable (=0 turns the change off again).
+_MOE_CACHE_PROMPT_REUSE_ENV = "LLAMA_MOE_CACHE_PROMPT_REUSE"
+_MOE_CACHE_PROMPT_REUSE_RE = re.compile(rb"LLAMA_MOE_CACHE_PROMPT_REUSE\x00")
+# llama.cpp copies memory-mapped experts into host memory for the device lookup only when they plus
+# max(2 GiB, 1/16 of them) fit the available RAM (llama-moe-cache.cpp materialize_mapped).
+_MOE_CACHE_MATERIALIZE_MIN_MARGIN = 2 * 1024**3
+# cudaMemcpyBatchAsync (CUDA 12.8) is what lets mapped host memory join the batched copy.
+_CUDA_BATCH_COPY_TOOLKIT = (12, 8)
+# =0 on either leaves the mapped experts pageable on CUDA too (no device lookup, or no host copy).
+_MOE_CACHE_MAPPING_ENVS = ("LLAMA_MOE_CACHE_DEVICE", "LLAMA_MOE_CACHE_MATERIALIZE")
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
@@ -20001,9 +20041,10 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]] = None,
         env: Optional[Mapping[str, str]] = None,
         lazy_read_bytes: int = 0,
-        announce: bool = True,
+        announce: Optional[bool] = True,
     ) -> Optional[str]:
         """``"none"`` when the fit proves the load needs no demand paging, else None.
+        ``announce`` None is the launch's own pricing with the log deferred to its caller.
 
         mmap exists to demand-page a footprint the machine cannot hold, and llama.cpp
         builds its async pinned-buffer upload path ONLY when mmap is off
@@ -21936,6 +21977,77 @@ class LlamaCppBackend:
         if arch != _MOE_CACHE_ANY_SPILL_ARCH or self._is_qwen4_model(model_path):
             return False
         return self._moe_cache_all_moe(model_path)
+
+    @staticmethod
+    def _cuda_mapped_experts_stay_pageable(
+        binary: Optional[str],
+        host_expert_bytes: int,
+        avail_bytes: Optional[int],
+        env: Optional[Mapping[str, str]] = None,
+    ) -> bool:
+        """Whether a CUDA build leaves memory-mapped routed experts pageable, so prompt micro-batches
+        cannot take them in the batched copy: a toolkit before 12.8, the device lookup or its copy
+        into host memory turned off, or RAM too short for llama.cpp to make that copy. Unknown
+        answers False (the plan measured on CUDA)."""
+        view = os.environ if env is None else env
+        for name in _MOE_CACHE_MAPPING_ENVS:
+            match = re.match(r"[+-]?\d+", str(view.get(name) or "").strip())
+            if match and int(match.group(0)) == 0:
+                return True
+        try:
+            from utils.llama_cpp_freshness import read_install_marker
+
+            marker = (
+                read_install_marker(binary or LlamaCppBackend._find_llama_server_binary()) or {}
+            )
+            match = re.match(r"(\d+)\.(\d+)", str(marker.get("toolkit_line") or ""))
+            if match and (int(match.group(1)), int(match.group(2))) < _CUDA_BATCH_COPY_TOOLKIT:
+                return True
+        except Exception as e:  # noqa: BLE001 -- unknown toolkit: judge RAM alone
+            logger.debug(f"CUDA toolkit probe failed: {e}")
+        need = max(0, int(host_expert_bytes or 0))
+        if not need or avail_bytes is None:
+            return False
+        return need + max(_MOE_CACHE_MATERIALIZE_MIN_MARGIN, need // 16) > avail_bytes
+
+    def _moe_cache_pageable_admits(
+        self,
+        binary: Optional[str],
+        *,
+        rocm: bool,
+        is_vulkan_backend: bool,
+        host_expert_bytes: int,
+        growth_bytes: int,
+        env: Optional[Mapping[str, str]] = None,
+    ) -> bool:
+        """Whether the expert cache may ride a memory-mapped load (_MOE_CACHE_PAGEABLE_ENV): always
+        where the experts get mapped for the batched copy, else only on a prompt reuse build.
+        Vulkan, Metal and other non-CUDA builds keep their plan (no batched device copy there)."""
+        if is_vulkan_backend:
+            return True
+        if not rocm:
+            from utils.hardware import is_apple_silicon
+
+            try:
+                backends = LlamaCppBackend._installed_ggml_backends(binary)
+            except Exception:  # noqa: BLE001 -- unknown build: judged as CUDA, as the plan was
+                backends = frozenset()
+            if is_apple_silicon() or (backends and "cuda" not in backends):
+                return True
+            avail = self._available_system_memory_mib()
+            avail_bytes = (
+                None if avail is None else max(0, int(avail) * 1024 * 1024 - max(0, growth_bytes))
+            )
+            if not LlamaCppBackend._cuda_mapped_experts_stay_pageable(
+                binary, host_expert_bytes, avail_bytes, env
+            ):
+                return True
+        switch = _moe_switch(_MOE_CACHE_PAGEABLE_ENV)
+        if switch != "auto":
+            return switch == "on"
+        return _llama_lib_reuses_pageable_moe_cache(
+            binary or LlamaCppBackend._find_llama_server_binary(), env
+        )
 
     def _moe_pins_for_cache(self, model_path: Optional[str]) -> bool:
         """Whether a spilled load gets the expert cache where a plain pin is refused (pinned only
@@ -36225,7 +36337,11 @@ class LlamaCppBackend:
                         _fit_load_mode_kwargs["lazy_read_bytes"] = 0
                         _fit_lazy_bytes = 0
                     _spill_inputs["lazy_read_bytes"] = _fit_lazy_bytes
-                    _fit_load_mode = self._fit_derived_load_mode(**_fit_load_mode_kwargs)
+                    # Announced only once the growth check below keeps it: a "using --load-mode none"
+                    # line followed by "keeping mmap" read as a flag the launch then dropped.
+                    _fit_load_mode = self._fit_derived_load_mode(
+                        **_fit_load_mode_kwargs, announce = None
+                    )
                     if _fit_load_mode == self._FIT_LOAD_MODE:
                         _growth_cache = _prompt_cache_host_bytes(
                             cache_ram,
@@ -36245,6 +36361,8 @@ class LlamaCppBackend:
                         ):
                             _fit_load_mode = None
                             _pin_refused = True
+                        elif not self._rocm_pin_past_share:
+                            self._fit_derived_load_mode(**_fit_load_mode_kwargs)
                         _rocm_pin_for_cache_only = self._rocm_pin_past_share
                     if self._moe_cache_on_any_spill(model_path):
                         _spill_mtp_share = _moe_resident_share_now()
@@ -36292,10 +36410,11 @@ class LlamaCppBackend:
                         _moe_expert_bytes = (self._gguf_tensor_scan(model_path) or (None, {}, 0))[2]
                         # The host pins only the experts the fit left on the CPU (its shortfall); measured families only.
                         _moe_host_short = None
-                        # Pin-for-cache plans (pin, host share, mapped cache) were measured on CUDA only.
-                        _moe_pin_for_cache = self._moe_pins_for_cache(
-                            model_path
-                        ) and not self._llama_server_runs_on_rocm(binary)
+                        # Pin-for-cache plans (pin, host share) were measured on CUDA only; ROCm gets
+                        # the mapped cache too, on a build that reuses it from pageable experts.
+                        _moe_on_rocm = self._llama_server_runs_on_rocm(binary)
+                        _moe_map_for_cache = self._moe_pins_for_cache(model_path)
+                        _moe_pin_for_cache = _moe_map_for_cache and not _moe_on_rocm
                         if _moe_pin_for_cache:
                             try:
                                 _moe_host_short = _fitter_vram_shortfall()
@@ -36416,21 +36535,42 @@ class LlamaCppBackend:
                                     "smaller prompt cache."
                                 )
                         elif (
-                            _cache_mmap_left
-                            and _pin_refused
-                            and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
-                            and _moe_pin_for_cache
-                            and _moe_prompt_cache_bytes is not None
-                            and self._fit_derived_load_mode(
-                                **{
-                                    **_fit_load_mode_kwargs,
-                                    "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
-                                    + _cache_growth_floor,
-                                    "announce": False,
-                                }
+                            _mapped_cache_fits := (
+                                _cache_mmap_left
+                                and _pin_refused
+                                and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
+                                and _moe_map_for_cache
+                                and _moe_prompt_cache_bytes is not None
+                                and self._fit_derived_load_mode(
+                                    **{
+                                        **_fit_load_mode_kwargs,
+                                        "host_only_bytes": _fit_load_mode_kwargs["host_only_bytes"]
+                                        + _cache_growth_floor,
+                                        "announce": False,
+                                    }
+                                )
+                                == self._FIT_LOAD_MODE
                             )
-                            == self._FIT_LOAD_MODE
+                        ) and not self._moe_cache_pageable_admits(
+                            binary,
+                            rocm = _moe_on_rocm,
+                            is_vulkan_backend = is_vulkan_backend,
+                            host_expert_bytes = _moe_host_expert_bytes,
+                            growth_bytes = _cache_growth_floor,
+                            env = _fit_env,
                         ):
+                            # Pageable experts on a build that re-uploads them for every prompt
+                            # micro-batch: the cache would cost prompt time (_MOE_CACHE_PAGEABLE_ENV).
+                            _moe_cache_ram_ok = _moe_cache_lazy_table = False
+                            logger.info(
+                                "MoE cache: the routed experts stay in pageable memory on this "
+                                "memory-mapped load%s, and this llama.cpp build re-uploads every "
+                                "expert for each prompt batch; launching without --moe-cache-mib "
+                                "(update llama.cpp, or set %s=on to add it anyway).",
+                                " (ROCm)" if _moe_on_rocm else "",
+                                _MOE_CACHE_PAGEABLE_ENV,
+                            )
+                        elif _mapped_cache_fits:
                             # RAM holds the whole mapped load plus the server's baseline: no thrash.
                             _moe_cache_ram_ok = True
                             _moe_cache_lazy_table = False
@@ -38483,8 +38623,9 @@ class LlamaCppBackend:
                             ),
                         )
                     logger.info(
-                        "MoE experts spill to pinned system RAM on one GPU; adding "
-                        "--moe-cache-mib auto so llama.cpp caches hot experts in VRAM."
+                        "MoE experts spill to %s system RAM on one GPU; adding "
+                        "--moe-cache-mib auto so llama.cpp caches hot experts in VRAM.",
+                        "memory-mapped" if _moe_cache_on_mmap else "pinned",
                     )
                 elif _raise_rides_cache and self._moe_spill_batch_restore is not None:
                     # The cache the full raise counted on is not added (not pinned, not the fitter's
