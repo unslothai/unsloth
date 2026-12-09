@@ -332,13 +332,13 @@ def test_the_search_requires_an_exact_conversion_name(monkeypatch):
 @pytest.mark.parametrize(
     "repo, override, expected",
     [
-        ("unsloth/embeddinggemma-2-GGUF", None, "BF16"),
-        ("Unsloth/EmbeddingGemma-2-GGUF", None, "BF16"),
+        ("unsloth/embeddinggemma-2-GGUF", None, "Q8_0"),
+        ("Unsloth/EmbeddingGemma-2-GGUF", None, "Q8_0"),
         ("unsloth/embeddinggemma-2-GGUF", "F16", "F16"),
-        ("other/embeddinggemma-2-finetune-GGUF", None, "BF16"),
+        ("other/embeddinggemma-2-finetune-GGUF", None, "Q8_0"),
     ],
 )
-def test_remote_plan_prefers_bf16_for_embeddinggemma(monkeypatch, repo, override, expected):
+def test_remote_plan_prefers_q8_0_for_embeddinggemma(monkeypatch, repo, override, expected):
     from core.rag import config as rag_config
 
     if override is None:
@@ -349,7 +349,11 @@ def test_remote_plan_prefers_bf16_for_embeddinggemma(monkeypatch, repo, override
     monkeypatch.setattr(
         settings,
         "_list_repo_files_bounded",
-        lambda repo, token: ["embeddinggemma-2-F16.gguf", "embeddinggemma-2-BF16.gguf"],
+        lambda repo, token: [
+            "embeddinggemma-2-F16.gguf",
+            "embeddinggemma-2-BF16.gguf",
+            "embeddinggemma-2-Q8_0.gguf",
+        ],
     )
 
     assert settings._remote_embedding_gguf_plan([repo], None) == (
