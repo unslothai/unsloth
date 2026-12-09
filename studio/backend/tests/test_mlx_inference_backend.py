@@ -11339,7 +11339,7 @@ def test_a_gbnf_grammar_constrains_the_reply_after_any_reasoning(tiny_tokenizer,
 
 
 def _constraint_accepts(response_format, text):
-    tokenizer = _char_tokenizer(extra_chars = "&\u010a")  # \u010a: the byte-level newline
+    tokenizer = _char_tokenizer(extra_chars = "&$#/TZ\u010a")  # \u010a: the byte-level newline
     constraint = build_constraint(response_format, tokenizer, "chat\n")
     width = len(tokenizer)
     for token_id in tokenizer.encode(text, add_special_tokens = False):
@@ -11362,6 +11362,97 @@ def _constraint_accepts(response_format, text):
 def test_a_gbnf_grammar_matches_what_llama_cpp_matches(grammar, text, accepted):
     gbnf = {"type": gc.GRAMMAR_FORMAT_TYPE, "grammar": grammar}
     assert _constraint_accepts(gbnf, text) == accepted
+
+
+_OBJECT_N = {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
+_ROWS_N = {"$defs": {"R": {"items": _OBJECT_N}}, "$ref": "#/$defs/R"}
+_DRAFT_07 = "http://json-schema.org/draft-07/schema#"
+_A_N, _REF_A, _REQ_B = {"properties": {"n": {}}}, {"$ref": "#/$defs/A"}, {"required": ["b"]}
+_B_A = {"properties": {"b": {}, "a": {}}, "required": ["a"]}
+_TAIL_A = {"items": [{}], "minItems": 2, "additionalItems": _REF_A}
+_PATTERNS = {"patternProperties": {"g": {"patternProperties": {"x": _REF_A}}}}
+_N_B, _REF_N = {"properties": {"n": {}, "b": {}}, **_REQ_B}, {"$ref": "#/$defs/N"}
+_PATTERN_B = {"patternProperties": {"x": {**_REF_A, **_REQ_B}}}
+_ANCHOR_B = {"$anchor": "B", "anyOf": [{**_REF_A, **_REQ_B}, {"type": "null"}]}
+_CONST_A = {"const": {"b": {"c": 1}, "x": 1}, "properties": {"b": _A_N}}
+
+
+def _beside_shared_a(a, **defs):
+    return {"$defs": {"A": _A_N, **defs}, "properties": {"s": _REF_A, "a": a}}
+
+
+_INTO_A = {"$defs": {"A": {"$ref": "#/$defs/B", "properties": {"b": {}}}, "B": {}}}
+
+
+@pytest.mark.parametrize(
+    "schema, text, accepted",
+    [
+        (_OBJECT_N, '{"n":1,"x":2}', False),
+        ({"type": "array", "items": _OBJECT_N}, '[{"n":1,"x":2}]', False),
+        ({"allOf": [_OBJECT_N, {"properties": {"b": {"type": "integer"}}}]}, '{"n":1,"b":2}', True),
+        ({"not": {"type": "string"}, "type": "integer"}, "7", True),
+        ({"properties": {"n": {"type": "integer"}}}, "5", False),
+        ({"maxLength": 3}, "5", False),
+        ({"anyOf": [{"$ref": "#/c/B"}], "c": {"B": _OBJECT_N}}, '{"n":1,"z":2}', False),
+        ({"prefixItems": [{}, {}], "items": False, "maxItems": 1}, "[1]", True),
+        ({"const": {"b": 1, "a": 2}}, '{"b":1,"a":2}', True),
+        ({"const": {"b": 1, "a": 2}}, '{"a":2,"b":1}', False),
+        (
+            {"properties": {"c": {"const": {"$ref": "#/properties/c"}}}},
+            '{"c":{"$ref":"#/properties/c"}}',
+            True,
+        ),
+        ({"$defs": {"u": {"allOf": [{}, {}]}}, "properties": {"n": {}}}, '{"n":1,"x":1}', False),
+        ({"type": "string", "format": "uuid4"}, '"bad"', False),
+        ({"type": "string", "format": "uuid4"}, '"123e4567-e89b-42d3-a456-426614174000"', True),
+        (_beside_shared_a(_PATTERN_B), '{"a":{"x":{"b":1}}}', True),
+        (_beside_shared_a(_PATTERNS, A = _B_A), '{"a":{"g":{"x":{"b":1,"a":2,"z":1}}}}', True),
+        ({"patternProperties": {"x": True}}, '{"x":1}', True),
+        ({**_beside_shared_a(_TAIL_A), "$schema": _DRAFT_07}, '{"a":[0,{"z":1}]}', True),
+        ({"allOf": [{"prefixItems": [{}, {}]}], "maxItems": 1}, "[1]", True),
+        ({"anyOf": [{"minLength": 1}], "type": ["string", "null"]}, "null", True),
+        ({"properties": {"c": {"type": "string", "enum": ["a"]}}}, '{"c":"a","x":1}', False),
+        (
+            {"$defs": {"a": {"allOf": [{"properties": {"a": {}}}, {"properties": {"b": {}}}]}}}
+            | {"properties": {"x": {"$ref": "#/$defs/a"}}},
+            '{"x":{"a":1,"b":1}}',
+            True,
+        ),
+        ({"format": "uuid4", "pattern": "^0"}, '"123e4567-e89b-42d3-a456-426614174000"', False),
+        ({"format": "uuid4", "minLength": 40}, '"' + "x" * 40 + '"', True),
+        ({**_INTO_A, "$ref": "#/$defs/A/properties/b"}, "1", True),
+        ({"prefixItems": [{"type": "integer"}, {"type": "string"}]}, "[1]", False),
+        (_B_A, '{"a":2,"b":1}', True),
+        (_B_A, '{"b":1,"a":2}', False),
+        ({"properties": {"p": _B_A, "s": {"allOf": [{}, {}]}}}, '{"p":{"a":2,"b":1}}', True),
+        ({"allOf": [_OBJECT_N, {"anyOf": [_B_A]}]}, '{"n":1,"b":1,"a":2}', True),
+        ({"format": "date-time"}, '"2026-02-28T18:00:00Z"', True),
+        ({**_OBJECT_N, "required": [], "anyOf": [{"properties": {"b": {}}}]}, '{"b":2}', True),
+        ({"prefixItems": [{"type": "integer"}], "minItems": 2}, "[1]", False),
+        ({**_ROWS_N, "items": {"required": ["a"]}}, '[{"n":1,"a":2}]', True),
+        ({**_ROWS_N, "anyOf": [{"items": {"required": ["a"]}}]}, '[{"n":1,"a":2}]', True),
+        ({**_OBJECT_N, "additionalProperties": {"type": "string"}}, '{"n":1,"x":"q"}', True),
+        ({"properties": {"a": _CONST_A}}, '{"a":{"b":{"c":1},"x":1}}', True),
+        ({"properties": {"v": {"prefixItems": [_A_N], "items": {}}}}, '{"v":[{"x":2}]}', True),
+        ({"$schema": _DRAFT_07, "properties": {"v": {"prefixItems": [{}]}}}, '{"v":[1]}', True),
+        ({"anyOf": [{"enum": [[1]], "prefixItems": [{}, {}]}, {"type": "null"}]}, "[1]", True),
+        ({"anyOf": [{**_A_N, **_REQ_B}, {"type": "null"}]}, '{"b":1}', True),
+        ({"properties": {"a": {**_OBJECT_N, "minProperties": 2}}}, '{"a":{"n":1,"b":1}}', True),
+        (_beside_shared_a({"$ref": "#B"}, B = _ANCHOR_B), '{"a":{"b":1}}', True),
+        ({"properties": {"x": _A_N}, "patternProperties": {"x": _REQ_B}}, '{"x":{"b":1}}', True),
+        ({"properties": {"i": {"enum": ["auto"], "format": "uuid4"}}}, '{"i":"auto"}', True),
+        ({"properties": {"i": {"anyOf": [{"const": "a"}], "format": "uuid4"}}}, '{"i":"a"}', True),
+        ({"$defs": {"N": _N_B}, "allOf": [_REF_N, _OBJECT_N]}, '{"n":1,"b":1}', True),
+        (_beside_shared_a({**_REF_A, "const": {"b": 2}}), '{"a":{"b":2}}', True),
+        (_beside_shared_a({**_REF_A, "enum": [{"b": 2}]}), '{"a":{"b":2}}', True),
+        ({"$schema": _DRAFT_07, "anyOf": [{"type": "null"}, {"items": [{}, {}]}]}, "[1,2]", True),
+        ({"format": "email"}, "5", True),
+        ({"properties": {"a": {}}, "maxProperties": 1}, '{"a":1,"b":2}', False),
+    ],
+)
+def test_a_json_schema_takes_the_llama_cpp_shape_without_loosening(schema, text, accepted):
+    response_format = {"type": "json_schema", "json_schema": {"schema": schema}}
+    assert _constraint_accepts(response_format, text) == accepted
 
 
 def test_reasoning_cannot_spell_the_closer_as_text_and_forge_the_document_boundary():

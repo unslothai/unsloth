@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import threading
+import urllib.parse
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Optional
@@ -33,9 +34,6 @@ MISSING_ENGINE_MESSAGE = (
     "response_format needs a grammar engine, and llguidance did not load. Install or repair "
     "it with `pip install llguidance==1.8.0`, or load a GGUF model to use llama.cpp's."
 )
-
-# json_object promises an object, not any JSON value; spelled canonically to share a grammar.
-_JSON_OBJECT_SCHEMA = '{"type":"object"}'
 
 _PRELUDE_MAX_TOKENS = 4000
 
@@ -165,7 +163,7 @@ def constraint_spec_from_response_format(
                 "JSON Schema object",
             )
         # Absent, null and empty mean this format's own object promise, not llguidance's any-JSON `{}`.
-        schema_json = _JSON_OBJECT_SCHEMA if not supplied else _canonical_schema_json(supplied)
+        schema_json = _canonical_schema_json(supplied or {"type": "object"})
     else:
         schema_json = _canonical_schema_json(_json_schema_from_response_format(response_format))
     if schema_json is not None:
@@ -553,9 +551,227 @@ _CACHE_LOCK = threading.Lock()
 
 def _canonical_schema_json(schema: dict) -> str:
     try:
-        return json.dumps(schema, sort_keys = True, separators = (",", ":"))
+        sent = json.loads(json.dumps(schema))
+        options = sent.get("x-guidance")
+        if options is None or isinstance(options, dict):
+            sent["x-guidance"] = {"lenient": True, **(options or {})}
+        shaped = _in_llama_cpp_shape(json.loads(json.dumps(sent)))
+        sent_json, shaped_json = (
+            json.dumps(_canonical_key_order(s), separators = (",", ":")) for s in (sent, shaped)
+        )
     except (TypeError, ValueError) as exc:
         raise ResponseFormatError(f"response_format schema is not JSON-serializable: {exc}")
+    try:
+        _cached_grammar(shaped_json, prelude_close = None)
+    except ResponseFormatError:
+        # The llama.cpp shape can make a composed schema unsatisfiable: serve it as sent.
+        return sent_json
+    return shaped_json
+
+
+_SUBSCHEMA_KEYS = frozenset(
+    {"additionalProperties", "items", "prefixItems", "additionalItems", "anyOf", "oneOf", "allOf"}
+    | {"not", "if", "then", "else", "contains", "propertyNames"}
+)
+_SUBSCHEMA_MAP_KEYS = frozenset({"properties", "patternProperties", "$defs", "definitions"})
+# _SUBSCHEMA_KEYS is every schema position; _BUILT_KEYS only those that build a document.
+_BUILT_KEYS = frozenset({"additionalProperties", "items", "prefixItems", "anyOf", "oneOf", "allOf"})
+_BUILT_KEYS |= {"properties"}
+_STRING_KEYWORDS = frozenset({"pattern", "minLength", "maxLength"})
+_LITERALS = frozenset({"const", "enum"})
+# llama.cpp writes only these of a node, never its type or format.
+_CHOOSES = frozenset({"$ref", "anyOf", "oneOf", "allOf"})
+_DEFINITION = re.compile(r"#/(\$defs|definitions)/[^/]+")
+# What says which keys an object holds, so closing it, or a part composed with it, could contradict.
+_KEEPS_OPEN = frozenset({"additionalProperties", "minProperties"})
+# llguidance intersects these with any _INTERSECTED keyword beside them, nested parts included.
+_INTERSECTING = frozenset({"allOf", "anyOf", "oneOf", "$ref", "patternProperties"})
+_INTERSECTED = _KEEPS_OPEN | {"properties", "required", "type"}
+_INTERSECTED |= {"items", "prefixItems", "minItems", "maxItems"}
+_ENFORCED_KEYS = _BUILT_KEYS | {"patternProperties", "additionalItems"}
+_UUID = "-".join(f"[0-9a-fA-F]{{{n}}}" for n in (8, 4, 4, 4, 12))
+_LLAMA_CPP_FORMATS = ("date", "time", "date-time", "uuid", *(f"uuid{i}" for i in range(1, 6)))
+
+
+def _canonical_key_order(node):
+    # Property order and const or enum key order are the document's own, so only keywords sort.
+    if not isinstance(node, dict):
+        return node
+    canonical = {}
+    for key, child in sorted(node.items()):
+        if key in _SUBSCHEMA_MAP_KEYS and isinstance(child, dict):
+            names = child.items() if key == "properties" else sorted(child.items())
+            child = {name: _canonical_key_order(sub) for name, sub in names}
+        elif key in _SUBSCHEMA_KEYS:
+            child = (
+                [_canonical_key_order(sub) for sub in child]
+                if isinstance(child, list)
+                else _canonical_key_order(child)
+            )
+        canonical[key] = child
+    return canonical
+
+
+def _in_llama_cpp_shape(schema: dict) -> dict:
+    """The schema in the shape llama.cpp's converter gives a GGUF reply (property order, closed
+    objects, its uuid pattern), never admitting a document the schema itself rejects."""
+    _hoist_references(schema)
+    shapeable = _shapeable(schema)
+    # Before 2020-12, llguidance reads a tuple only as an items array.
+    legacy = re.search(r"draft-0|2019-09", str(schema.get("$schema", ""))) is not None
+    for node in shapeable:
+        _shape_node(node, legacy)
+        if "type" not in node and not _CHOOSES & node.keys():
+            implied = _implied_type(node)
+            if implied is not None:
+                node["type"] = implied
+        declared, required = node.get("properties"), node.get("required")
+        required = required if isinstance(required, list) else []
+        if isinstance(declared, dict) and not _KEEPS_OPEN & node.keys():
+            # A required key the object does not declare stays allowed.
+            if set(required) <= declared.keys():
+                node["additionalProperties"] = False
+        if isinstance(declared, dict):
+            node["properties"] = dict(
+                sorted(declared.items(), key = lambda kv: kv[0] not in required)
+            )
+    return schema
+
+
+def _shapeable(schema: dict) -> list:
+    # Shaping a node changes it at every use, so only nodes llama.cpp builds and llguidance reaches
+    # through nothing else (an allOf part, a pattern, an intersection, a literal) are shaped.
+    def edges(node):
+        plain, built, other = _plain(node), [], []
+        for key in _ENFORCED_KEYS & node.keys():
+            value = node[key]
+            if key in _SUBSCHEMA_MAP_KEYS:
+                value = list(value.values()) if isinstance(value, dict) else []
+            children = value if isinstance(value, list) else [value]
+            (built if plain and key in _BUILT_KEYS - {"allOf"} else other).extend(children)
+        ref = node.get("$ref")
+        if isinstance(ref, str):
+            if ref != "#" and not _DEFINITION.fullmatch(ref):
+                raise LookupError(ref)
+            (built if plain else other).append(
+                schema if ref == "#" else _resolve_pointer(schema, ref)
+            )
+        return [c for c in built if isinstance(c, dict)], [c for c in other if isinstance(c, dict)]
+
+    try:
+        seen, pending, reached = {}, [schema], []
+        while pending:
+            node = pending.pop()
+            if id(node) not in seen:
+                seen[id(node)] = node
+                built, other = edges(node)
+                pending += built
+                reached += other
+        tainted, pending = set(), reached
+        while pending:
+            node = pending.pop()
+            if id(node) not in tainted:
+                tainted.add(id(node))
+                pending += sum(edges(node), [])
+    except LookupError:  # A reference this walk cannot follow may reach any node.
+        return []
+    return [n for n in seen.values() if id(n) not in tainted and _plain(n)]
+
+
+def _plain(node: dict) -> bool:
+    # llama.cpp writes only a literal; llguidance also intersects these parts and reads the tuple.
+    parts, items = _INTERSECTING & node.keys(), node.get("items")
+    return not (
+        _LITERALS & node.keys()
+        or (parts and (len(parts) > 1 or _INTERSECTED & node.keys()))
+        or ("prefixItems" in node and (items is True or isinstance(items, dict)))
+    )
+
+
+def _hoist_references(schema: dict) -> None:
+    # llama.cpp resolves a reference in the client's whole schema, so a target that is not a whole
+    # definition gets a copy in $defs, which shaping the node it points into cannot change.
+    defs, names, pending = schema.get("$defs"), {}, list(_subschemas(schema))
+    if any("$id" in node for node in pending[1:]):
+        return  # A nested resource scopes its own references, which llguidance resolves.
+    while pending:
+        node = pending.pop()
+        ref = node.get("$ref")
+        if not isinstance(ref, str) or not ref.startswith("#/") or _DEFINITION.fullmatch(ref):
+            continue
+        if ref not in names:
+            target = _resolve_pointer(schema, ref)
+            if not isinstance(target, (dict, bool)):
+                continue
+            if not isinstance(defs, dict):
+                defs = schema["$defs"] = {}
+            names[ref] = next(f"ref{i}" for i in range(len(defs) + 1) if f"ref{i}" not in defs)
+            defs[names[ref]] = json.loads(json.dumps(target))
+            if isinstance(defs[names[ref]], dict):
+                pending.extend(_subschemas(defs[names[ref]]))
+        node["$ref"] = f"#/$defs/{names[ref]}"
+
+
+def _resolve_pointer(schema: dict, ref: str):
+    node = schema
+    for part in ref[2:].split("/"):
+        part = urllib.parse.unquote(part).replace("~1", "/").replace("~0", "~")
+        if isinstance(node, dict) and part in node:
+            node = node[part]
+        elif isinstance(node, list) and part.isdigit() and int(part) < len(node):
+            node = node[int(part)]
+        else:
+            return None
+    return node
+
+
+def _shape_node(node: dict, legacy: bool) -> None:
+    items = node.get("items")
+    tuple_items = items if isinstance(items, list) else node.get("prefixItems")
+    if isinstance(tuple_items, list) and isinstance(node.get("maxItems"), int):
+        tuple_items = tuple_items[: node["maxItems"]]
+    minimum = node.get("minItems", 0)
+    if isinstance(tuple_items, list) and isinstance(minimum, int) and minimum <= len(tuple_items):
+        # A tuple holds exactly its listed items, as llama.cpp writes it.
+        if isinstance(items, list) or legacy:
+            node.update(items = tuple_items, additionalItems = False)
+        else:
+            node.update(prefixItems = tuple_items, items = False)
+        node["minItems"] = len(tuple_items)
+        node.pop("maxItems", None)
+    uuid = _known_format(node) and node["format"].startswith("uuid")
+    if uuid and not ({"pattern"} | _CHOOSES) & node.keys():
+        # llguidance knows no uuid1 to uuid5 format, which llama.cpp reads as uuid.
+        node["pattern"] = f"^{_UUID}$"
+        del node["format"]
+
+
+def _known_format(node: dict) -> bool:
+    return node.get("format") in _LLAMA_CPP_FORMATS
+
+
+def _implied_type(node: dict) -> Optional[str]:
+    if "properties" in node or node.get("additionalProperties", True) is not True:
+        return "object"
+    if {"items", "prefixItems"} & node.keys():
+        return "array"
+    if _STRING_KEYWORDS & node.keys() or _known_format(node):
+        return "string"
+    return None
+
+
+def _subschemas(node: dict):
+    yield node
+    for key, value in node.items():
+        if key in _SUBSCHEMA_MAP_KEYS and isinstance(value, dict):
+            children = value.values()
+        elif key in _SUBSCHEMA_KEYS:
+            children = value if isinstance(value, list) else (value,)
+        else:
+            continue
+        for child in children:
+            if isinstance(child, dict):
+                yield from _subschemas(child)
 
 
 def _cached_grammar(schema_json: str, *, prelude_close: Optional[str]) -> str:
