@@ -442,3 +442,13 @@ def test_free_vram_reads_the_recorded_fraction_without_a_getter(monkeypatch):
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *a: 1 * GIB)
     monkeypatch.setitem(dequant_cache._FRACTIONS, 0, 2 / 80)
     assert f8t._cuda_free_bytes(0) == 1 * GIB
+
+
+def test_recorded_fraction_applies_to_the_current_device(monkeypatch):
+    from unsloth.kernels import dequant_cache
+    from unsloth.models import _utils
+
+    monkeypatch.delattr(torch.cuda, "get_per_process_memory_fraction", raising = False)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    monkeypatch.setitem(dequant_cache._FRACTIONS, 0, 0.25)
+    assert _utils._memory_fraction(None) == 0.25

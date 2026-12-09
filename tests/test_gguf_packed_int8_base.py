@@ -436,6 +436,16 @@ def test_auto_on_a100_only_for_measured_families(monkeypatch, model_type, hidden
     assert gp._gguf_int8_auto_class_ok("cuda:0", model) is True
 
 
+def test_auto_on_a100_reads_the_config_through_wrappers(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: (8, 0))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NVIDIA A100-SXM4-80GB")
+    inner = nn.Module()
+    inner.config = types.SimpleNamespace(model_type = "qwen3", hidden_size = 4096)
+    wrapper = nn.Module()
+    wrapper.module = inner
+    assert gp._gguf_int8_auto_class_ok("cuda:0", wrapper) is True
+
+
 def test_only_fused_lora_bases_are_prepared(monkeypatch, fake):
     bases = [_packed_linear(prepared = False), _packed_linear(prepared = False)]
     monkeypatch.setattr(gp, "_gguf_int8_fused_bases", lambda model: {id(bases[0])})

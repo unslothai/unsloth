@@ -13656,8 +13656,12 @@ def _memory_fraction(device):
             return float(get_fraction(device))
         from ..kernels.dequant_cache import _fraction
 
-        device = torch.device("cuda", device) if isinstance(device, int) else torch.device(device)
-        return _fraction(device.index if device.index is not None else torch.cuda.current_device())
+        if device is not None:
+            device = (
+                torch.device("cuda", device) if isinstance(device, int) else torch.device(device)
+            )
+        index = getattr(device, "index", None)
+        return _fraction(index if index is not None else torch.cuda.current_device())
     except Exception:
         return 1.0
 

@@ -1063,10 +1063,18 @@ def _gguf_int8_auto_class_ok(device, model = None):
         if any_card == "datacenter":
             from .float8_training import int8_lora_auto_datacenter_refusal
 
-            # The measured card's dense-model cutoffs (family, hidden size, MoE).
+            # Wrappers (DDP, PPO value heads) carry no config of their own.
+            config = next(
+                (
+                    r.config
+                    for r in _gguf_int8_roots(model)
+                    if getattr(r, "config", None) is not None
+                ),
+                None,
+            )
             return (
                 _datacenter_entry(index, capability) is not None
-                and int8_lora_auto_datacenter_refusal(getattr(model, "config", None), index) is None
+                and int8_lora_auto_datacenter_refusal(config, index) is None
             )
         return bool(_is_geforce(index))
     except Exception:
