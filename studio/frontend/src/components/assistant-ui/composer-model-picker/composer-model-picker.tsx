@@ -64,6 +64,7 @@ import {
   hfApiToken,
   isHiddenModelId,
   jobKeyOf,
+  checkCheckpointUpdate,
   listGgufVariants,
   matchesRecommendedBrowse,
   resolveOwnerProviderLogo,
@@ -228,9 +229,11 @@ import {
   useSyncExternalStore,
 } from "react";
 import {
+  WHOLE_CHECKPOINT,
   applyPickerUpdates,
   createPickerUpdates,
   pickerRowUpdates,
+  storedUpdates,
 } from "./picker-updates";
 import { useAnimatedListHeight } from "./animated-height";
 import { useComposerModelPickerSource } from "./context";
@@ -626,12 +629,44 @@ async function scanRowUpdates(
       }
       onReadStart?.();
       return rowQuants({ ...target, remote: true, everyQuant: true }).then(
-        ({ quants }) => finish(quants),
+        async ({ quants, mlx }) => {
+          if (!wholeMlxCheckpoint(row, mlx, quants)) {
+            return finish(quants);
+          }
+          const whole = await wholeCheckpointUpdate(row);
+          return whole ? finish([whole]) : finish();
+        },
         () => finish(),
       );
     },
     background,
   );
+}
+
+/** A downloaded MLX repo: one whole checkpoint, or precision folders listed like quants. */
+function isCachedMlx(row: Row): boolean {
+  return row.kind === "cached" && row.format === "mlx";
+}
+
+/** Updated as one checkpoint: no listed precision folder is downloaded. */
+function wholeMlxCheckpoint(
+  row: Row,
+  mlx: boolean,
+  list: readonly { downloaded?: boolean }[],
+): boolean {
+  return isCachedMlx(row) && !(mlx && list.some((v) => v.downloaded));
+}
+
+/** Null when the check fails, so a failure is not stored as "no update". */
+async function wholeCheckpointUpdate(row: Row) {
+  const update_available = await checkCheckpointUpdate(
+    row.id,
+    useHfTokenStore.getState().token || undefined,
+    row.cached?.load_id,
+  ).catch(() => null);
+  return update_available === null
+    ? null
+    : { quant: WHOLE_CHECKPOINT, downloaded: true, update_available };
 }
 
 function modelDownloading(repoId: string): boolean {
@@ -2665,8 +2700,7 @@ export function ComposerModelPicker({
     }
     const due = rows.filter(
       (row) =>
-        row.kind === "gguf" &&
-        row.gguf &&
+        ((row.kind === "gguf" && row.gguf) || isCachedMlx(row)) &&
         !row.partial &&
         pickerUpdates.canScan(row.id),
     );
@@ -3495,6 +3529,7 @@ export function ComposerModelPicker({
     const updateGeneration = pickerUpdates.generation(row.id);
     const recordOfferUpdates =
       (row.kind === "gguf" ||
+        isCachedMlx(row) ||
         (row.kind === "hub" && row.onDevice === true && row.hub?.isGguf)) &&
       target.remote &&
       target.everyQuant &&
@@ -3539,7 +3574,8 @@ export function ComposerModelPicker({
       if (!mlx && list.length > 0) {
         noteListedFit(row.id, list);
       }
-      if (recordOfferUpdates) {
+      // A whole checkpoint's listing must not erase its own answer.
+      if (recordOfferUpdates && !wholeMlxCheckpoint(row, mlx, list)) {
         pickerUpdates.record(row.id, list, updateGeneration);
       }
       if (mlxRepo && !(mlx && list.length > 0)) {
@@ -4404,15 +4440,16 @@ export function ComposerModelPicker({
   const startUpdate = async (
     repoId: string,
     variant: GgufVariantDetail,
+    cached?: { cache_path?: string | null },
   ): Promise<void> => {
     const updateCachePath = quantUpdateCachePath(
       variant,
-      cachedGgufById.get(repoId.toLowerCase()),
+      cachedGgufById.get(repoId.toLowerCase()) ?? cached,
     );
     const outcome = await downloadManager.requestStart({
       kind: "model",
       repoId,
-      variant: variant.quant,
+      variant: variant.quant || null,
       expectedBytes: quantBytes(variant),
       ...(updateCachePath ? { updateCachePath } : { downloadDir: null }),
     });
@@ -4441,7 +4478,7 @@ export function ComposerModelPicker({
             <>
               This will update{" "}
               <span className="font-medium text-foreground">
-                {row.id} ({variant.quant})
+                {variant.quant ? `${row.id} (${variant.quant})` : row.id}
               </span>
               .
             </>
@@ -4449,7 +4486,7 @@ export function ComposerModelPicker({
           repoId: row.id,
           variant: variant.quant,
           disabled: source?.deleteDisabled,
-          onConfirm: () => startUpdate(row.id, variant),
+          onConfirm: () => startUpdate(row.id, variant, row.cached),
           onUpdated: () => {
             void inventory.refreshInventory();
           },
@@ -4727,7 +4764,12 @@ export function ComposerModelPicker({
         : undefined;
     const updateCandidates = hubCached
       ? (deviceQuants.get(`gguf:${hubCached.repo_id}`) ?? NO_QUANTS)
-      : onDisk;
+      : isCachedMlx(row)
+        ? storedUpdates(
+            answers.get(`gguf:${row.id}`.toLowerCase()),
+            row.sizeBytes,
+          )
+        : onDisk;
     const partials = partialsOf(row);
     const manyQuants = onDisk.length + partials.length > 1;
     const wholeQuant = onDisk.length === 1 ? onDisk[0].quant : null;
@@ -4742,9 +4784,14 @@ export function ComposerModelPicker({
           : onDisk.length === 1
             ? onDisk[0]
             : undefined;
+    const favoriteFolder = isCachedMlx(row)
+      ? updateCandidates.find(
+          (v) => v.quant === row.favoriteQuant?.toLowerCase(),
+        )
+      : undefined;
     const headerUpdates = pickerRowUpdates(
       updateCandidates,
-      row.favoriteQuant ? (savedVariant ?? null) : undefined,
+      row.favoriteQuant ? (savedVariant ?? favoriteFolder ?? null) : undefined,
     );
     const pressHeaderUpdate = headerUpdates.length === 1
       ? pressUpdateFor(row, headerUpdates[0])
@@ -5532,6 +5579,7 @@ export function ComposerModelPicker({
     );
     const tracksUpdates =
       row.kind === "gguf" ||
+      isCachedMlx(row) ||
       (row.kind === "hub" && row.onDevice === true && row.hub?.isGguf === true);
     const { ordered, recommended } = pickerOrderedGgufVariants(
       tracksUpdates
@@ -5562,7 +5610,8 @@ export function ComposerModelPicker({
             ),
             // The tag's confirm reads the store, so a Discover row without an answer keeps the menu only.
             onUpdate:
-              offer.mlx || (row.kind === "hub" && !offerAnswer)
+              (offer.mlx && !isCachedMlx(row)) ||
+              (row.kind === "hub" && !offerAnswer)
                 ? undefined
                 : pressUpdateFor(row, variant),
           }),

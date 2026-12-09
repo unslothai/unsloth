@@ -17,6 +17,35 @@ interface VariantUpdate {
   update_available?: boolean;
 }
 
+/** The quant an answer records for a downloaded checkpoint with no variants. */
+export const WHOLE_CHECKPOINT = "";
+
+type StoredUpdate = {
+  quant: string;
+  filename: string;
+  size_bytes: number;
+  downloaded: true;
+  update_available: true;
+};
+const NO_STORED_UPDATES: StoredUpdate[] = [];
+
+/** A row with no listed variants, rebuilt from its stored answer; folder names come back lowercased. */
+export function storedUpdates(
+  answer: UpdateAnswer | undefined,
+  sizeBytes = 0,
+): StoredUpdate[] {
+  if (!answer?.quants.size) {
+    return NO_STORED_UPDATES; // stable, so memoized rows without an answer do not re-render
+  }
+  return [...answer.quants].map((quant) => ({
+    quant,
+    filename: "",
+    size_bytes: quant === WHOLE_CHECKPOINT ? sizeBytes : 0,
+    downloaded: true,
+    update_available: true,
+  }));
+}
+
 function repoKey(repoId: string): string {
   return `gguf:${repoId.trim().toLowerCase()}`;
 }

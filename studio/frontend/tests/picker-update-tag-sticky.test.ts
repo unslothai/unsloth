@@ -4,9 +4,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  WHOLE_CHECKPOINT,
   applyPickerUpdates,
   createPickerUpdates,
   pickerRowUpdates,
+  storedUpdates,
 } from "../src/components/assistant-ui/composer-model-picker/picker-updates.ts";
 
 const repo = "Org/Model";
@@ -67,4 +69,25 @@ test("a pinned row shows only its own quant's update", () => {
   assert.deepEqual(pickerRowUpdates([variants[0], updatedQ8], updatedQ8), [
     updatedQ8,
   ]);
+});
+
+test("a whole checkpoint's answer survives a reload and clears once its update starts", () => {
+  let persisted = "";
+  const storage = {
+    getItem: () => persisted,
+    setItem: (_key: string, value: string) => void (persisted = value),
+  };
+  const whole = {
+    quant: WHOLE_CHECKPOINT,
+    downloaded: true,
+    update_available: true,
+  };
+  const store = createPickerUpdates(storage);
+  store.beginScan(repo)?.([whole]);
+  const reloaded = createPickerUpdates(storage).getSnapshot().answers;
+  assert.deepEqual(storedUpdates(reloaded.get(key), 42), [
+    { ...whole, filename: "", size_bytes: 42 },
+  ]);
+  store.forget(repo, WHOLE_CHECKPOINT);
+  assert.deepEqual(storedUpdates(store.getSnapshot().answers.get(key)), []);
 });

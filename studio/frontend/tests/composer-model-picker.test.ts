@@ -2050,6 +2050,30 @@ test("Update is offered on cached and Discover GGUF rows only", () => {
   );
 });
 
+test("a downloaded MLX repo updates as one checkpoint unless a folder is downloaded", () => {
+  const can = (format: "mlx" | "checkpoint") =>
+    canUpdateGgufVariant(
+      { kind: "cached", format },
+      { update_available: true },
+      false,
+    );
+  assert.deepEqual([can("mlx"), can("checkpoint")], [true, false]);
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /if \(recordOfferUpdates && !wholeMlxCheckpoint\(row, mlx, list\)\)/,
+  );
+  assert.match(picker, /!\(mlx && list\.some\(\(v\) => v\.downloaded\)\)/);
+  assert.match(
+    picker,
+    /\.catch\(\(\) => null\);\s*return update_available === null\s*\? null/,
+  );
+  assert.match(picker, /return whole \? finish\(\[whole\]\) : finish\(\);/);
+  assert.match(picker, /favoriteQuant \? \(savedVariant \?\? favoriteFolder \?\? null\)/);
+});
+
 test("an update writes to the copy it updates, not the Download to folder", () => {
   const repo = { cache_path: "/cache/a/models--o--r" };
   assert.equal(
@@ -2101,7 +2125,7 @@ test("Discover GGUF rows can run the Update their tag offers", () => {
   );
   assert.match(
     picker,
-    /offer\.mlx \|\| \(row\.kind === "hub" && !offerAnswer\)\s*\? undefined\s*: pressUpdateFor\(row, variant\)/,
+    /\(offer\.mlx && !isCachedMlx\(row\)\) \|\|\s*\(row\.kind === "hub" && !offerAnswer\)\s*\? undefined\s*: pressUpdateFor\(row, variant\)/,
   );
   assert.match(picker, /onDisk,\s*updateCandidates,\s*resolving === row\.key/);
   assert.match(
