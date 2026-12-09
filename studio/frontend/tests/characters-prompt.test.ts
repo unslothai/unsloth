@@ -691,6 +691,11 @@ test("a chat whose characters were all deleted still alternates roles", () => {
     { id: "u2", role: "user" },
   ];
   assert.deepEqual(alternatingTurns(chat).map((m) => m.id), ["o", "g1", "t", "g2", "u", "r", "u2"]);
+  // A regenerate or Continue runs from the reply's hidden parent; a send keeps it, an export does not.
+  const resumed = chat.slice(0, 3);
+  assert.deepEqual(alternatingTurns(resumed, true).map((m) => m.id), ["o", "g1", "t"]);
+  assert.deepEqual(alternatingTurns(resumed).map((m) => m.id), ["o", "g1"]);
+  assert.deepEqual(alternatingTurns(chat.slice(0, 1), true).map((m) => m.id), ["o"]);
 });
 
 test("one lore budget covers the whole cast", () => {

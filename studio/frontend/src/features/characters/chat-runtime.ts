@@ -216,7 +216,7 @@ export async function prepareCharacterRun(args: {
 
 /** What a run sends: a character chat's shaped turns, else the history minus hidden turn markers (a chat whose cast was all deleted). */
 export function characterOutbound<M extends MessageLike & { id: string }>(run: CharacterRun | null, messages: readonly M[]): M[] {
-  return run ? messages.filter((m) => run.sends(m.id)).map(run.shape) : alternatingTurns(messages);
+  return run ? messages.filter((m) => run.sends(m.id)).map(run.shape) : alternatingTurns(messages, true);
 }
 
 // The context meter recounts the same branch often; reuse its run (and lorebook scan) until the branch changes.
