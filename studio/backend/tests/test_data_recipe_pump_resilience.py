@@ -253,7 +253,11 @@ def test_worker_error_is_logged_once_with_stack_and_key_is_retired(monkeypatch):
     monkeypatch.setattr(m, "_retire_workflow_key", lambda job: retired.append(job.job_id))
     monkeypatch.setattr(m, "_emit", lambda event: events.append(event["type"]))
     m._proc._alive = False
-    err = {"type": manager.EVENT_JOB_ERROR, "error": "provider unavailable", "stack": "worker trace"}
+    err = {
+        "type": manager.EVENT_JOB_ERROR,
+        "error": "provider unavailable",
+        "stack": "worker trace",
+    }
     m._mp_q = _ScriptedQueue([err, err])
     m._pump_loop()
     assert failures == [(("data recipe", err["error"], m._job.job_id), {"stack": "worker trace"})]

@@ -876,7 +876,9 @@ class ExportOrchestrator:
                     )
                     success = resp.get("success", False)
                     if not success:
-                        diagnostic = resp.get("message") or "The export worker could not clean up memory."
+                        diagnostic = (
+                            resp.get("message") or "The export worker could not clean up memory."
+                        )
                 except RuntimeError as exc:
                     diagnostic = str(exc)
 

@@ -15,12 +15,18 @@ def test_job_fields_are_redacted_before_they_reach_the_sink(monkeypatch):
     stack = "model.py at step 7\n" + reason
     job_errors.log_job_error("training", reason, "job-id", stack = stack)
     sink.error.assert_called_once_with(
-        "job_failed", operation = "training", job_id = "job-id",
-        error = "disk full api_key=<redacted>", stack = "model.py at step 7\ndisk full api_key=<redacted>",
+        "job_failed",
+        operation = "training",
+        job_id = "job-id",
+        error = "disk full api_key=<redacted>",
+        stack = "model.py at step 7\ndisk full api_key=<redacted>",
     )
     job_errors.log_job_warning("training", "x" * 9000, "api_key=private_job_id")
     sink.warning.assert_called_once_with(
-        "job_warning", operation = "training", job_id = "api_key=<redacted>", warning = "x" * 8192,
+        "job_warning",
+        operation = "training",
+        job_id = "api_key=<redacted>",
+        warning = "x" * 8192,
     )
 
 
