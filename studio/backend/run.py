@@ -1816,7 +1816,8 @@ class _AsyncLogFile:
         if not data:
             return 0
         with self._cond:
-            if not self._closed:
+            # After a timed-out close the worker may still own the file: queue behind it, never beside it.
+            if not self._direct_locked():
                 if self._queued_chars + len(data) > self._max_chars:
                     self._dropped += 1
                     self._dropped_total += 1
@@ -1835,12 +1836,14 @@ class _AsyncLogFile:
     def flush(self):
         # Non-blocking by design: logging calls flush() after every record, often on the event loop.
         with self._cond:
-            closed = self._closed
-        if closed:
-            try:
-                self._fh.flush()
-            except Exception:
-                pass
+            if self._direct_locked():
+                try:
+                    self._fh.flush()
+                except Exception:
+                    pass
+
+    def _direct_locked(self):
+        return self._closed and not self._queue and not self._busy
 
     def _run(self):
         while True:

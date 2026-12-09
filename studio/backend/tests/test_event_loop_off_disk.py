@@ -296,6 +296,36 @@ def test_writes_after_close_go_straight_to_the_file():
     assert "".join(lines) == "queued\nlate\n"
 
 
+def test_writes_after_a_timed_out_close_stay_behind_the_stuck_batch():
+    lines = []
+    entered, release = threading.Event(), threading.Event()
+
+    class Stuck:
+        def write(self, data):
+            if data == "first\n":
+                entered.set()
+                release.wait(10)
+            lines.append(data)
+
+        def flush(self):
+            pass
+
+    writer = run_mod._AsyncLogFile(Stuck())
+    writer.write("first\n")
+    assert entered.wait(10)
+    writer.write("second\n")
+    assert not writer.close(timeout = 0.1)
+    writer.write("late\n")
+    assert lines == []
+    release.set()
+    deadline = time.monotonic() + 10
+    while len(lines) < 3 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert "".join(lines) == "first\nsecond\nlate\n"
+    writer.write("direct\n")
+    assert lines[-1] == "direct\n"
+
+
 def test_kill_switch_keeps_the_synchronous_file(monkeypatch, tmp_path):
     import faulthandler
 
