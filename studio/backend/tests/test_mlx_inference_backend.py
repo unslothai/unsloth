@@ -11322,6 +11322,22 @@ def test_prelude_is_bounded_so_an_unclosed_think_block_cannot_eat_the_budget(
     )
 
 
+@pytest.mark.parametrize("in_reasoning", [False, True])
+def test_a_gbnf_grammar_constrains_the_reply_after_any_reasoning(tiny_tokenizer, in_reasoning):
+    gbnf = {"type": gc.GRAMMAR_FORMAT_TYPE, "grammar": 'root ::= "yes" | "no"'}
+    prompt = "chat\n<think>\n" if in_reasoning else "chat\n"
+    constraint = build_constraint(gbnf, tiny_tokenizer, prompt, reasoning_is_extracted = True)
+    width = len(tiny_tokenizer)
+    first = {tiny_tokenizer.encode(word, add_special_tokens = False)[0] for word in ("yes", "no")}
+    brace = tiny_tokenizer.encode("{", add_special_tokens = False)[0]
+    if in_reasoning:
+        assert brace in _allowed(constraint, width)
+        for token_id in tiny_tokenizer.encode("abc</think>", add_special_tokens = False):
+            constraint.advance(int(token_id))
+    legal = _allowed(constraint, width)
+    assert first <= legal and brace not in legal
+
+
 def test_reasoning_cannot_spell_the_closer_as_text_and_forge_the_document_boundary():
     tokenizer = _char_tokenizer(extra_chars = "</>")
 

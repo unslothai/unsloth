@@ -2,7 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 """A top-level llama-server ``grammar`` / ``json_schema`` on /v1/chat/completions must reach
-llama-server on GGUF, and be refused where it cannot be applied, never silently dropped."""
+llama-server on GGUF, constrain MLX decoding, and be refused where it cannot be applied, never
+silently dropped."""
 
 from __future__ import annotations
 
@@ -208,7 +209,7 @@ def test_external_provider_refuses_the_constraint(monkeypatch, field, value):
 
 
 @pytest.mark.parametrize("field, value", [("grammar", _GRAMMAR), ("json_schema", _SCHEMA)])
-def test_non_gguf_backend_refuses_the_constraint(monkeypatch, field, value):
+def test_transformers_backend_refuses_the_constraint(monkeypatch, field, value):
     from .test_sf_client_tools_passthrough import _ScriptedBackend, _call, _fixed
 
     backend = _ScriptedBackend(_fixed("unconstrained"))
@@ -218,6 +219,46 @@ def test_non_gguf_backend_refuses_the_constraint(monkeypatch, field, value):
     assert caught.value.status_code == 400
     assert caught.value.detail["error"]["param"] == field
     assert backend.calls == []
+
+
+def _mlx_call(monkeypatch, **fields):
+    from .test_sf_client_tools_passthrough import _ScriptedBackend, _call, _fixed
+
+    pytest.importorskip("llguidance")
+    backend = _ScriptedBackend(_fixed("yes"))
+    backend.models["sf-model"]["is_mlx"] = True
+    _call(_payload(**fields), monkeypatch, backend)
+    return backend
+
+
+_schema_format = lambda schema: {"type": "json_schema", "json_schema": {"schema": schema}}
+
+
+@pytest.mark.parametrize(
+    "fields, response_format",
+    [
+        ({"grammar": _GRAMMAR}, {"type": "grammar", "grammar": _GRAMMAR}),
+        ({"json_schema": _SCHEMA}, _schema_format(_SCHEMA)),
+        ({"json_schema": {}}, _schema_format({"type": "object"})),
+    ],
+)
+def test_mlx_backend_constrains_with_the_constraint(monkeypatch, fields, response_format):
+    assert _mlx_call(monkeypatch, **fields).calls[0]["response_format"] == response_format
+
+
+@pytest.mark.parametrize(
+    "fields, param",
+    [
+        ({"grammar": "root ::= undefined_rule"}, "grammar"),
+        ({"grammar": 'root ::= "\ud800"'}, "grammar"),
+        ({"response_format": {"type": "grammar", "grammar": _GRAMMAR}}, "response_format"),
+        ({"enable_tools": True, "json_schema": _SCHEMA}, "json_schema"),
+    ],
+)
+def test_mlx_backend_refuses_what_it_cannot_express(monkeypatch, fields, param):
+    with pytest.raises(HTTPException) as caught:
+        _mlx_call(monkeypatch, **fields)
+    assert (caught.value.status_code, caught.value.detail["error"]["param"]) == (400, param)
 
 
 def test_npu_refuses_the_constraint():

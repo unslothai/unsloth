@@ -26,6 +26,8 @@ except Exception:
     LLGUIDANCE_VERSION = None
 
 SUPPORTED_RESPONSE_FORMAT_TYPES = ("text", "json_object", "json_schema")
+# The route's form of a top-level GBNF ``grammar``; no client sends it as a response_format.
+GRAMMAR_FORMAT_TYPE = "grammar"
 
 MISSING_ENGINE_MESSAGE = (
     "response_format needs a grammar engine, and llguidance did not load. Install or repair "
@@ -55,6 +57,7 @@ class GrammarDesyncError(RuntimeError):
 class ConstraintSpec:
     grammar: str
     schema_json: Optional[str] = None
+    gbnf: Optional[str] = None
     reasoning_close: Optional[str] = None
     reasoning_close_marker: Optional[str] = None
 
@@ -75,7 +78,10 @@ class ConstraintSpec:
                     "document. Send the request with thinking disabled, or load a GGUF "
                     "build of this model."
                 )
-            grammar = _cached_grammar(self.schema_json, prelude_close = self.reasoning_close)
+            if self.gbnf is not None:
+                grammar = _cached_gbnf_grammar(self.gbnf, prelude_close = self.reasoning_close)
+            else:
+                grammar = _cached_grammar(self.schema_json, prelude_close = self.reasoning_close)
         else:
             grammar = self.grammar
         return GrammarConstraint(
@@ -102,6 +108,7 @@ def build_constraint(
         tokenizer,
         reasoning_markers = markers,
         reply_keeps_special_tokens = reply_keeps_special_tokens,
+        accepts_grammar = True,
     )
     if spec is None:
         return None
@@ -120,13 +127,17 @@ def constraint_spec_from_response_format(
     *,
     reasoning_markers = None,
     reply_keeps_special_tokens: bool = False,
+    accepts_grammar: bool = False,
 ) -> Optional[ConstraintSpec]:
+    """``accepts_grammar`` admits the route's GBNF form, which public validation never does."""
     if response_format is None:
         return None
     if not isinstance(response_format, dict):
         raise ResponseFormatError("response_format must be an object with a 'type' field")
     format_type = response_format.get("type")
-    if format_type not in SUPPORTED_RESPONSE_FORMAT_TYPES:
+    if format_type not in SUPPORTED_RESPONSE_FORMAT_TYPES and not (
+        accepts_grammar and format_type == GRAMMAR_FORMAT_TYPE
+    ):
         raise ResponseFormatError(
             f"unsupported response_format type {format_type!r}; supported: "
             + ", ".join(SUPPORTED_RESPONSE_FORMAT_TYPES)
@@ -141,7 +152,11 @@ def constraint_spec_from_response_format(
     if not LLGUIDANCE_AVAILABLE:
         raise ResponseFormatError(MISSING_ENGINE_MESSAGE)
 
-    if format_type == "json_object":
+    gbnf = schema_json = None
+    if format_type == GRAMMAR_FORMAT_TYPE:
+        gbnf = response_format.get("grammar")
+        grammar = grammar_from_gbnf(gbnf)
+    elif format_type == "json_object":
         supplied = response_format.get("schema")
         if supplied is not None:
             supplied = _require_schema_object(
@@ -153,11 +168,14 @@ def constraint_spec_from_response_format(
         schema_json = _JSON_OBJECT_SCHEMA if not supplied else _canonical_schema_json(supplied)
     else:
         schema_json = _canonical_schema_json(_json_schema_from_response_format(response_format))
+    if schema_json is not None:
+        grammar = _cached_grammar(schema_json, prelude_close = None)
 
     markers = tuple(reasoning_markers) if reasoning_markers else None
     return ConstraintSpec(
-        grammar = _cached_grammar(schema_json, prelude_close = None),
+        grammar = grammar,
         schema_json = schema_json,
+        gbnf = gbnf,
         reasoning_close = _marker_reference(
             tokenizer, markers[1], reply_keeps_special_tokens = reply_keeps_special_tokens
         )
@@ -198,15 +216,32 @@ def grammar_from_gbnf(gbnf: str) -> str:
     """A llama.cpp GBNF grammar as an llguidance one."""
     if not LLGUIDANCE_AVAILABLE:
         raise ResponseFormatError(MISSING_ENGINE_MESSAGE)
-    digest = hashlib.sha256(gbnf.encode("utf-8")).hexdigest()
+    try:
+        digest = hashlib.sha256(gbnf.encode("utf-8")).hexdigest()
+    except UnicodeEncodeError as exc:
+        raise ResponseFormatError(f"invalid grammar: {exc}") from exc
     return _memoized(f"{LLGUIDANCE_VERSION}:gbnf:{digest}", lambda: _compile_gbnf(gbnf))
 
 
-def _compile_gbnf(gbnf: str) -> str:
-    from llguidance.gbnf_to_lark import gbnf_to_lark
+def _gbnf_to_lark(gbnf: str) -> str:
+    """llguidance's GBNF conversion, except that ``.`` also matches a newline, as in llama.cpp."""
+    from llguidance import gbnf_to_lark as converter
 
+    rules = converter.GrammarParser().parse(gbnf)
+    converter.resolve(rules)
+    pending = list(rules.values())
+    while pending:
+        node = pending.pop()
+        if isinstance(node, converter.RegexNode) and node.rx == ".":
+            node.rx = "(?s:.)"
+        pending.extend(node.children())
+    ordered = sorted(rules.values(), key = lambda rule: rule.order)
+    return "%llguidance {}\n\n" + "\n\n".join(str(rule) for rule in ordered) + "\n"
+
+
+def _compile_gbnf(gbnf: str) -> str:
     try:
-        grammar = _llg.LLMatcher.grammar_from_lark(gbnf_to_lark(gbnf))
+        grammar = _llg.LLMatcher.grammar_from_lark(_gbnf_to_lark(gbnf))
     except Exception as exc:
         raise ResponseFormatError(f"invalid grammar: {exc}") from exc
     error = _llg.LLMatcher.validate_grammar(grammar)
@@ -493,21 +528,47 @@ def _compile_grammar(schema_json: str, prelude_close: Optional[str]) -> str:
         if prelude_close is None:
             grammar = _llg.LLMatcher.grammar_from_json_schema(schema_json)
         else:
-            # No textual closer in reasoning (the route splits there); a {0,N} bound here exhausts llguidance's lexer.
-            closer_rx = re.escape(prelude_close).replace("/", "\\/")
-            grammar = (
-                "%llguidance {}\n"
-                "start: prelude doc\n"
-                f"prelude: prelude_text {prelude_close}\n"
-                f"prelude_text[max_tokens={_PRELUDE_MAX_TOKENS}]: "
-                f"/(.|\\n)*/ & ~/(.|\\n)*{closer_rx}(.|\\n)*/\n"
-                f"doc: %json {schema_json}\n"
-            )
+            grammar = _prelude_lark(prelude_close) + f"doc: %json {schema_json}\n"
     except Exception as exc:
         raise ResponseFormatError(f"unsupported JSON Schema: {exc}") from exc
     error = _llg.LLMatcher.validate_grammar(grammar)
     if error:
         raise ResponseFormatError(f"unsupported JSON Schema: {error}")
+    return grammar
+
+
+def _prelude_lark(prelude_close: str) -> str:
+    """A reasoning block up to ``prelude_close``, then the ``doc`` rule the caller appends."""
+    # No textual closer in reasoning (the route splits there); a {0,N} bound exhausts the lexer.
+    closer_rx = re.escape(prelude_close).replace("/", "\\/")
+    return (
+        "%llguidance {}\n"
+        "start: prelude doc\n"
+        f"prelude: prelude_text {prelude_close}\n"
+        f"prelude_text[max_tokens={_PRELUDE_MAX_TOKENS}]: "
+        f"/(.|\\n)*/ & ~/(.|\\n)*{closer_rx}(.|\\n)*/\n"
+    )
+
+
+def _cached_gbnf_grammar(gbnf: str, *, prelude_close: str) -> str:
+    digest = hashlib.sha256(gbnf.encode("utf-8")).hexdigest()
+    key = f"{LLGUIDANCE_VERSION}:gbnf:{prelude_close}:{_PRELUDE_MAX_TOKENS}:{digest}"
+    return _memoized(key, lambda: _compile_gbnf_after_prelude(gbnf, prelude_close))
+
+
+def _compile_gbnf_after_prelude(gbnf: str, prelude_close: str) -> str:
+    # The GBNF keeps its own rule names as a nested grammar, so none can clash with the prelude's.
+    grammar = json.dumps(
+        {
+            "grammars": [
+                {"lark_grammar": _prelude_lark(prelude_close) + "doc: @gbnf\n"},
+                {"name": "gbnf", "lark_grammar": grammar_from_gbnf(gbnf)},
+            ]
+        }
+    )
+    error = _llg.LLMatcher.validate_grammar(grammar)
+    if error:
+        raise ResponseFormatError(f"invalid grammar: {error}")
     return grammar
 
 
