@@ -2217,6 +2217,15 @@ def test_gemma_fold_keeps_the_system_prompt_as_given():
 @pytest.mark.parametrize("optim", ["adamw_4bit_unsloth", "muon"])
 def test_unsloth_optimizers_reach_an_rl_config(optim):
     # TRL's own configs reject these names; SFT builds its args through the same helper.
+    pytest.importorskip("trl")
+    try:
+        import unsloth.optimizers.muon  # noqa: F401
+    except NotImplementedError as exc:  # unsloth refuses to import with no accelerator
+        pytest.skip(str(exc))
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("unsloth", "unsloth_zoo"):
+            raise
+        pytest.skip(str(exc))
     from trl.trainer.dpo_config import DPOConfig
 
     from core.training.rl import _build_config
