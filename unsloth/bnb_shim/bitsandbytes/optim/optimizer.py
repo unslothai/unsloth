@@ -376,6 +376,7 @@ def _multi_tensor_step(
         if len(optimizer.state[p]) == 0:
             optimizer.init_state(group, p, gindex, pindex)
     parts = {}
+    floored = _v_floor_check()
     for gindex, pindex, group, p in active:
         st = optimizer.state[p]
         if torch.is_tensor(st.get("step")) or isinstance(st.get("step"), bool):
@@ -390,7 +391,10 @@ def _multi_tensor_step(
             v = st.get(k)
             if not torch.is_tensor(v) or v.device != device or not v.is_contiguous():
                 return False
-        parts.setdefault((p.dtype, eight), []).append((gindex, p, st))
+        # 8-bit embedding state (own_8bit.embedding_state_8bit) launches apart with a floored second moment,
+        # rounding the weight as the per-tensor V_FLOOR kernel does
+        floor = eight and floored is not None and floored(p)
+        parts.setdefault((p.dtype, eight, floor), []).append((gindex, p, st))
     plans = optimizer.__dict__.setdefault(_PLANS, {})
     if any(
         plan.members_ids != _active_ids(parts.get(key, ())) for key, plan in plans.items()
@@ -403,6 +407,7 @@ def _multi_tensor_step(
     group_scalars = [scalars[g] for g in order]
     slot = {g: i for i, g in enumerate(order)}
     launches = []
+    key_of = {}
     for key, members in parts.items():
         plan = plans.get(key)
         if plan is None or not _plan_matches(plan, members, slot):
@@ -425,6 +430,7 @@ def _multi_tensor_step(
             plan.members_ids = _active_ids(members)
             plans[key] = plan
         launches.append((plan, members))
+        key_of[id(plan)] = key[2]
     seed_for = _stochastic_seeds(optimizer)
     rounded = False
     for plan, members in launches:
@@ -437,7 +443,7 @@ def _multi_tensor_step(
                 seeds = seeds if any(x >= 0 for x in seeds) else None
             plan.set_seeds(seeds)
             rounded = rounded or seeds is not None
-            plan.launch(group_scalars)
+            plan.launch(group_scalars, v_floor = key_of[id(plan)])
             kernels.bump_versions([p for _, p, _ in members])
         except Exception as error:
             # A failed launch leaves this plan's device step counts unknown: rebuild next time.
@@ -455,6 +461,17 @@ def _multi_tensor_step(
 
 
 _SR_STEPS = "_unsloth_sr_multi_tensor_steps"
+
+
+def _v_floor_of(p):
+    floored = _v_floor_check()
+    return floored is not None and floored(p)
+
+
+def _v_floor_check():
+    """own_8bit.v_floor once Unsloth's own 8-bit routing is loaded (it alone marks weights), else None."""
+    import sys
+    return getattr(sys.modules.get("unsloth.optimizers.own_8bit"), "v_floor", None)
 
 
 def _stochastic_seeds(optimizer):
@@ -755,6 +772,13 @@ class Optimizer8bit(torch.optim.Optimizer):
         p = self.param_groups[gindex]["params"][pindex]
         if id(p) in self.mng.pid2config:
             config.update(self.mng.pid2config[id(p)])
+        if config["optim_bits"] == 32 and self.args.optim_bits == 8:
+            # The Trainer's 32-bit embedding override: 8-bit state where Unsloth's kernel steps it. Only once
+            # Unsloth's GPU init loaded own_8bit: importing the unsloth package here fails on a CPU-only host.
+            import sys
+            own = sys.modules.get("unsloth.optimizers.own_8bit")
+            if own is not None:
+                own.embedding_state_8bit(self, gindex, pindex, config)
         return config
 
     def init_state(self, group, p, gindex, pindex):
@@ -965,6 +989,7 @@ class Optimizer2State(Optimizer8bit):
                         beta2,
                         eps,
                         weight_decay,
+                        v_floor = _v_floor_of(p),
                     )
                 else:
                     kernels.compiled_safe_32bit_step(
@@ -1000,6 +1025,7 @@ class Optimizer2State(Optimizer8bit):
                 beta2,
                 eps,
                 weight_decay,
+                v_floor = _v_floor_of(p),
             )
         else:
             adam_32bit_torch(

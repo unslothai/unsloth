@@ -277,6 +277,7 @@ def _adam8bit_blockwise_kernel(
     ROWS: tl.constexpr,  # 256-element blocks per program
     BLOCK: tl.constexpr,  # 256: one absmax per block
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
+    V_FLOOR: tl.constexpr = False,  # a positive second moment never encodes to zero (8-bit embedding state)
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
@@ -327,8 +328,14 @@ def _adam8bit_blockwise_kernel(
     # Keep the first moment's sign (bitsandbytes nudges the code one step towards it).
     code_neg = tl.load(Q1 + q1).to(tl.int32, bitcast = True) < 0
     s1_neg = s1.to(tl.int32, bitcast = True) < 0
-    q1 = tl.where(code_neg != s1_neg, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
+    flip = code_neg != s1_neg
+    if V_FLOOR:
+        # As the multi-tensor kernel's OWN: a -0.0 moment keeps the zero code.
+        flip = flip & (s1 != 0.0)
+    q1 = tl.where(flip, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
+    if V_FLOOR:
+        q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)
     tl.store(S1 + offs, (q1 & 255).to(tl.uint8), valid)
     tl.store(S2 + offs, q2.to(tl.uint8), valid)
 
@@ -469,6 +476,7 @@ def _adam8bit_multi_kernel(
     BLOCK: tl.constexpr,  # 256
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
     OWN: tl.constexpr,  # adamw_4bit_unsloth (not bitsandbytes): positive v keeps a code, the weight rounds once
+    V_FLOOR: tl.constexpr = False,  # positive v keeps a code, bitsandbytes' weight rounding (8-bit embedding state)
 ):  # fmt: skip
     b = tl.program_id(0)
     t = tl.load(BLOCK_T + b)
@@ -535,13 +543,12 @@ def _adam8bit_multi_kernel(
     code_neg = tl.load(Q1 + q1).to(tl.int32, bitcast = True) < 0
     s1_neg = s1.to(tl.int32, bitcast = True) < 0
     flip = code_neg != s1_neg
-    if OWN:
-        flip = flip & (
-            s1 != 0.0
-        )  # a -0.0 moment keeps the zero code (a negative code is momentum with v = 0)
+    if OWN or V_FLOOR:
+        # A -0.0 moment keeps the zero code (a negative code is momentum with v = 0).
+        flip = flip & (s1 != 0.0)
     q1 = tl.where(flip, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
-    if OWN:
+    if OWN or V_FLOOR:
         q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)
     tl.store(S1 + offs, (q1 & 255).to(tl.uint8), valid)
     tl.store(S2 + offs, q2.to(tl.uint8), valid)
@@ -873,13 +880,16 @@ def adam_8bit_blockwise_step(
     weight_decay,
     gnorm_scale = 1.0,
     s2_product_fma = None,
+    v_floor = False,
 ):
     """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. step / lr: Python
-    numbers, or device tensors (CUDA graph capture)."""
+    numbers, or device tensors (CUDA graph capture). v_floor: a positive second moment keeps a nonzero
+    code (MultiTensorPlan.launch's own), for embedding state bitsandbytes would keep in 32-bit."""
+    v_floor = bool(v_floor)
     planned = s2_product_fma is None and type(step) is int and type(lr) is float
     if planned:
         tensors = (p, state1, state2, qmap1, qmap2, absmax1, absmax2)
-        mode = (float(weight_decay) > 0.0, decay_first())
+        mode = (float(weight_decay) > 0.0, decay_first(), v_floor)
         plan = _plan(state1, tensors, g, mode)
         if plan is not None:
             _relaunch(plan, (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, plan.n, plan.sizes, step,
@@ -929,6 +939,7 @@ def adam_8bit_blockwise_step(
         ROWS = _ROWS,
         BLOCK = BLOCKSIZE,
         EXACT = _EXACT,
+        V_FLOOR = v_floor,
     )
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, blocks)
@@ -1067,11 +1078,13 @@ class MultiTensorPlan:
         gnorm_scale = 1.0,
         decay_before = None,
         own = False,
+        v_floor = False,
     ):
         """group_scalars: up to MAX_GROUPS (lr, beta1, beta2, eps, weight_decay) tuples. decay_before: None follows
         decay_first() (bitsandbytes' installed order), True / False pins it. own (adamw_4bit_unsloth): a positive
         second moment never encodes to zero (m / eps would jump the weight), decay and update round to the weight
-        dtype once."""
+        dtype once. v_floor: the same second-moment floor with bitsandbytes' weight rounding (8-bit embedding
+        state, as adam_8bit_blockwise_step's v_floor)."""
         if self.blocks == 0:
             return
         first = decay_first() if decay_before is None else bool(decay_before)
@@ -1098,6 +1111,7 @@ class MultiTensorPlan:
                     BLOCK = BLOCKSIZE,
                     EXACT = _EXACT,
                     OWN = bool(own),
+                    V_FLOOR = bool(v_floor) and not own,
                 )  # fmt: skip
             else:
                 _run(
@@ -1151,10 +1165,11 @@ def _register_ops():
         beta2: float,
         eps: float,
         weight_decay: float,
+        v_floor: bool = False,
     ) -> None:
         adam_8bit_blockwise_step(
             p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, step, lr, beta1, beta2, eps,
-            weight_decay,
+            weight_decay, v_floor = v_floor,
         )  # fmt: skip
 
     @_adam8bit_op.register_fake
@@ -1173,6 +1188,7 @@ def _register_ops():
         beta2,
         eps,
         weight_decay,
+        v_floor = False,
     ):
         return None
 
@@ -1206,13 +1222,14 @@ except Exception:  # an older torch without custom_op support: compiled callers 
     pass
 
 
-def compiled_safe_8bit_step(*args):
+def compiled_safe_8bit_step(*args, v_floor = False):
     """adam_8bit_blockwise_step through the opaque op when traced (scalar step / lr only)."""
+    v_floor = bool(v_floor)
     if torch.compiler.is_compiling() and not (torch.is_tensor(args[8]) or torch.is_tensor(args[9])):
         ops = getattr(torch.ops, _OPS_NS, None)
         if ops is not None and hasattr(ops, "adam8bit_blockwise_step"):
-            return ops.adam8bit_blockwise_step(*args)
-    return adam_8bit_blockwise_step(*args)
+            return ops.adam8bit_blockwise_step(*args, v_floor = v_floor)
+    return adam_8bit_blockwise_step(*args, v_floor = v_floor)
 
 
 def compiled_safe_32bit_step(*args):
