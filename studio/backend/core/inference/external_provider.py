@@ -906,9 +906,13 @@ def llama_server_effort(
             _clamp_reasoning_effort_to_levels,
             detect_reasoning_flags,
         )
+
         levels = detect_reasoning_flags(served_template, model, log_level = "debug")[
             "reasoning_effort_levels"
         ]
+        # A lone max is DeepSeek-V4's escalation, whose name match misses a path or --alias id.
+        if levels == ["max"]:
+            levels = ["high", "max"]
         if levels:
             return _clamp_reasoning_effort_to_levels(effort, levels) or effort
     return _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)

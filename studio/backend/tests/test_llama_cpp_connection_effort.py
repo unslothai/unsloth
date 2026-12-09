@@ -116,3 +116,15 @@ def test_the_probe_controls_match_what_is_sent():
 def test_llama_server_effort_leaves_non_levels_alone():
     assert llama_server_effort("none", QWEN4_TEMPLATE) == "none"
     assert llama_server_effort("", QWEN4_TEMPLATE) == ""
+
+
+@pytest.mark.parametrize(
+    "model", [r"C:\models\DeepSeek-V4-Flash-Q4_K_M.gguf", "dsv4", "unsloth/DeepSeek-V4-Flash-GGUF"]
+)
+@pytest.mark.parametrize(
+    "picked,sent",
+    [("low", "high"), ("medium", "high"), ("high", "high"), ("xhigh", "max"), ("max", "max")],
+)
+def test_deepseek_v4_high_stays_below_max_whatever_the_server_id(model, picked, sent):
+    from test_deepseek_v4_thinking_effort import DEEPSEEK_V4_TEMPLATE
+    assert llama_server_effort(picked, DEEPSEEK_V4_TEMPLATE, model) == sent
