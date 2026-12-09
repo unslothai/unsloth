@@ -6421,6 +6421,7 @@ export const nl = {
       empty: "Geen beloningen geselecteerd. GRPO heeft er minstens één nodig.",
       allZeroWeights: "Alle beloningsgewichten zijn 0. Geef minstens één beloning een gewicht anders dan 0.",
       atLimit: "Een run neemt maximaal {max} beloningen. Haal er een weg om een andere toe te voegen.",
+      tooMany: "Een run neemt maximaal 16 beloningen. Haal er een paar weg om te starten.",
       unavailable: "Deze beloningen ontbreken of zijn ongeldig: {names}. Haal ze uit deze run.",
       add: "Beloning toevoegen",
       import: "Importeren",

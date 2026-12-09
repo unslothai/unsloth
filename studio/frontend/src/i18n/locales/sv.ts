@@ -6225,6 +6225,7 @@ export const sv = {
       empty: "Inga belöningar valda. GRPO behöver minst en.",
       allZeroWeights: "Alla belöningsvikter är 0. Ge minst en belöning en vikt som inte är 0.",
       atLimit: "En körning tar högst {max} belöningar. Ta bort en för att lägga till en annan.",
+      tooMany: "En körning tar högst 16 belöningar. Ta bort några för att starta.",
       unavailable: "De här belöningarna saknas eller är ogiltiga: {names}. Ta bort dem från den här körningen.",
       add: "Lägg till belöning",
       import: "Importera",

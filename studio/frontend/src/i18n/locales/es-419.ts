@@ -6459,6 +6459,7 @@ export const es419 = {
       empty: "No hay recompensas seleccionadas. GRPO necesita al menos una.",
       allZeroWeights: "Todos los pesos de recompensa son 0. Dale a al menos una recompensa un peso distinto de 0.",
       atLimit: "Una ejecución admite como máximo {max} recompensas. Quita una para agregar otra.",
+      tooMany: "Una ejecución admite como máximo 16 recompensas. Quita algunas para empezar.",
       unavailable: "Estas recompensas faltan o no son válidas: {names}. Quítalas de esta ejecución.",
       add: "Agregar recompensa",
       import: "Importar",

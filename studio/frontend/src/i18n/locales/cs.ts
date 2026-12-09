@@ -6390,6 +6390,7 @@ export const cs = {
       empty: "Nejsou vybrány žádné odměny. GRPO potřebuje alespoň jednu.",
       allZeroWeights: "Všechny váhy odměn jsou 0. Dejte alespoň jedné odměně váhu jinou než 0.",
       atLimit: "Běh přijme nejvýše {max} odměn. Odeberte jednu, abyste mohli přidat další.",
+      tooMany: "Běh přijme nejvýše 16 odměn. Některé odeberte, abyste mohli začít.",
       unavailable: "Tyto odměny chybí nebo jsou neplatné: {names}. Odeberte je z tohoto běhu.",
       add: "Přidat odměnu",
       import: "Importovat",

@@ -223,4 +223,11 @@ test("Start is blocked with no GRPO reward or every weight at 0", async () => {
     validateTrainingConfig({ ...oneOn, grpoSystemPrompt: "x".repeat(8000) }, "cuda").ok,
     true,
   );
+  const rewardsOf = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ name: `r${i}`, weight: 1 }));
+  assert.equal(validateTrainingConfig({ ...oneOn, grpoRewards: rewardsOf(16) }, "cuda").ok, true);
+  assert.deepEqual(validateTrainingConfig({ ...oneOn, grpoRewards: rewardsOf(17) }, "cuda"), {
+    ok: false,
+    errorKey: "rl.rewards.tooMany",
+  });
 });
