@@ -328,8 +328,14 @@ def test_detailed_png_reaches_paired_editor_through_body_middleware(app, editor,
         reply = http.post(upload, headers = headers, content = payload)
         assert reply.status_code == (204 if action == "frame" else 200)
         assert state.frame == payload
-        for invalid in ({"Authorization": "Bearer invalid"}, {"X-Unsloth-Preview-Instance": "b" * 32}):
-            assert http.post(upload, headers = {**headers, **invalid}, content = payload).status_code == 401
+        for invalid in (
+            {"Authorization": "Bearer invalid"},
+            {"X-Unsloth-Preview-Instance": "b" * 32},
+        ):
+            assert (
+                http.post(upload, headers = {**headers, **invalid}, content = payload).status_code
+                == 401
+            )
         oversized = bytes(editor_preview.MAX_FRAME + 1)
         assert http.post(upload, headers = headers, content = oversized).status_code == 413
 

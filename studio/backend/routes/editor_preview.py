@@ -223,7 +223,9 @@ def adapter_token_matches(request: HTTPConnection, preview: Preview) -> bool:
     )
 
 
-def adapter_upload_allowed(request: HTTPConnection, editor: str, session_id: str, action: str) -> bool:
+def adapter_upload_allowed(
+    request: HTTPConnection, editor: str, session_id: str, action: str
+) -> bool:
     if not direct_editor_request(request):
         return False
     content_type = request.headers.get("content-type")
@@ -639,8 +641,11 @@ async def store_frame(
             chunks.append(chunk)
     frame = b"".join(chunks)
     encoded = (
-        await asyncio.to_thread(prepare_frame, frame, hosted = preview.hosted, raw_blender = raw_blender)
-        if raw_blender or (preview.hosted and (not frame.startswith(b"\xff\xd8") or size > 256 * 1024))
+        await asyncio.to_thread(
+            prepare_frame, frame, hosted = preview.hosted, raw_blender = raw_blender
+        )
+        if raw_blender
+        or (preview.hosted and (not frame.startswith(b"\xff\xd8") or size > 256 * 1024))
         else prepare_frame(frame, hosted = preview.hosted)
     )
     newest = (
