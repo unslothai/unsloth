@@ -213,6 +213,16 @@ class TestATokenizerTheBuildPredates:
         msg = _classify(self._QWEN4_OUT, self._GGUF, "unsloth/Qwen4-35B-A3B-GGUF", 1, str(binary))
         assert msg.startswith("The installed llama.cpp does not recognise")
 
+    def test_a_custom_runtime_is_not_sent_to_the_updater(self, monkeypatch):
+        monkeypatch.setattr(
+            LlamaCppBackend, "_is_unsloth_managed_binary", staticmethod(lambda _binary: False)
+        )
+        msg = _classify(self._QWEN4_OUT, self._GGUF, "unsloth/Qwen4-35B-A3B-GGUF", 1, "/opt/llama-server")
+        assert "pre-tokenizer ('qwen4')" in msg
+        assert "custom llama.cpp" in msg
+        assert "Settings > About > Engines" not in msg
+        assert "unsloth studio update" not in msg
+
     def test_an_unknown_tokenizer_model_is_named_too(self):
         out = (
             "llama_model_load: error loading model: error loading model vocabulary: "

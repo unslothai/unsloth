@@ -27664,12 +27664,18 @@ class LlamaCppBackend:
             kind = "pre-tokenizer" if tokenizer_match.group(1) else "tokenizer"
             build = LlamaCppBackend._installed_release_tag(binary)
             installed = f"llama.cpp ({_short(build)})" if build else "llama.cpp"
+            # The updater refuses a custom folder or pinned binary, so it cannot fix those.
+            remedy = (
+                "Update llama.cpp from Settings > About > Engines (Check for updates, then "
+                "Update), or run `unsloth studio update`"
+                if LlamaCppBackend._is_unsloth_managed_binary(binary)
+                else "Update or rebuild that custom llama.cpp, or switch back to the bundled runtime"
+            )
             return (
                 f"The installed {installed} does not recognise this GGUF's {kind} "
                 f"('{_short(tokenizer_match.group(2))}'), so the model is newer than this "
-                "llama.cpp build; the file and memory are not the problem. Update llama.cpp from "
-                "Settings > About > Engines (Check for updates, then Update), or run "
-                "`unsloth studio update`, then load the model again."
+                f"llama.cpp build; the file and memory are not the problem. {remedy}, then load "
+                "the model again."
             )
 
         # Other Ollama compat failures, only when the output shows a GGUF compat issue.
