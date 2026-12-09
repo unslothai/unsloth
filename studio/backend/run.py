@@ -1779,8 +1779,8 @@ class _AsyncLogFile:
         self._dropped = 0
         self._dropped_total = 0
         self._cond = threading.Condition(threading.Lock())
-        self._thread = threading.Thread(target = self._run, name = "studio-session-log", daemon = True)
-        self._thread.start()
+        self._worker = threading.Thread(target = self._run, name = "studio-session-log", daemon = True)
+        self._worker.start()
         if hasattr(os, "register_at_fork"):
             import weakref
 
@@ -1872,10 +1872,10 @@ class _AsyncLogFile:
         """Wait until everything queued so far is on the file. Returns False on timeout."""
         import threading
 
-        if threading.current_thread() is self._thread:
+        if threading.current_thread() is self._worker:
             return False
         with self._cond:
-            if self._closed or not self._thread.is_alive():
+            if self._closed or not self._worker.is_alive():
                 return not self._queue
             return self._cond.wait_for(lambda: not self._queue and not self._busy, timeout)
 
@@ -1894,8 +1894,8 @@ class _AsyncLogFile:
                 return False
             self._closed = True
             self._cond.notify_all()
-        if threading.current_thread() is not self._thread:
-            self._thread.join(timeout)
+        if threading.current_thread() is not self._worker:
+            self._worker.join(timeout)
         try:
             self._fh.flush()
         except Exception:
