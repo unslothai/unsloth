@@ -353,3 +353,10 @@ def test_a_non_qwen4_launch_drafts_3_on_resident_cuda(monkeypatch, tmp_path):
     monkeypatch.setattr(lc.LlamaCppBackend, "_is_qwen4_model", lambda self, model_path = None: False)
     _backend, flags = _dflash_flags(monkeypatch, tmp_path, backend_kind = "cuda", spilled = False)
     assert _depth(flags) == 3
+
+
+def test_the_env_depth_is_clamped_to_the_block(monkeypatch, tmp_path):
+    """The env replaces the class default, so it gets the same block clamp (block 8 drafts at most 7)."""
+    monkeypatch.setenv(lc._DFLASH_DRAFT_N_MAX_ENV, "12")
+    drafter = _dflash_gguf(tmp_path / "dflash-x-Q8_0.gguf", 8)
+    assert lc._dflash_default_draft_n_max(drafter, backend = "cuda", spilled = False, qwen4 = True) == 7

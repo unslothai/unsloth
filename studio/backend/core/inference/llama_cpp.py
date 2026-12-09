@@ -6888,15 +6888,16 @@ def _dflash_default_draft_n_max(
     split: bool = False,
     qwen4: bool = False,
 ) -> int:
+    override = 0
     if qwen4:
         raw = str(os.environ.get(_DFLASH_DRAFT_N_MAX_ENV) or "").strip()
         try:
             override = int(raw)
         except ValueError:
             override = 0
-        if override > 0:
-            return override
-    if spilled:
+    if override > 0:
+        n = override
+    elif spilled:
         n = _DFLASH_DRAFT_N_MAX_SPILLED
     elif split and qwen4:
         n = _DFLASH_DRAFT_N_MAX_SPLIT
