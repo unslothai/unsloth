@@ -170,7 +170,7 @@ def test_real_transformers_gemma4_config():
     transformers = pytest.importorskip("transformers")
     config_class = getattr(transformers, "Gemma4TextConfig", None)
     if config_class is None:
-        pytest.skip("this transformers has no Gemma4TextConfig")
+        pytest.skip(reason = "Gemma4TextConfig needs transformers >= 5.5")
     config = config_class(
         hidden_size = 64,
         intermediate_size = 128,
@@ -185,7 +185,7 @@ def test_real_transformers_gemma4_config():
         vocab_size = 128,
     )
     if not getattr(config, "is_heterogeneous", False):
-        pytest.skip("this transformers keeps Gemma 4 homogeneous (< 5.15)")
+        pytest.skip(reason = "per-layer Gemma 4 configs need transformers >= 5.15")
     from unsloth.utils.per_layer_config import config_value, kv_heads_and_head_dim, per_layer_values
 
     with pytest.raises(RuntimeError):
@@ -197,3 +197,54 @@ def test_real_transformers_gemma4_config():
     assert mfu.count_attention_flops_per_pair(config, gradient_checkpointing = False) == expected
     _, dims, *_ = flash_impl.model_facts(SimpleNamespace(config = config, dtype = torch.bfloat16))
     assert (16, 16) in dims and (32, 32) in dims
+
+
+def _real_gemma4_config():
+    transformers = pytest.importorskip("transformers")
+    config_class = getattr(transformers, "Gemma4TextConfig", None)
+    if config_class is None:
+        pytest.skip(reason = "Gemma4TextConfig needs transformers >= 5.5")
+    config = config_class(
+        hidden_size = 64,
+        intermediate_size = 128,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+        head_dim = 16,
+        global_head_dim = 32,
+        num_global_key_value_heads = 1,
+        attention_k_eq_v = True,
+        num_hidden_layers = 3,
+        layer_types = ["sliding_attention", "sliding_attention", "full_attention"],
+        vocab_size = 128,
+    )
+    if not getattr(config, "is_heterogeneous", False):
+        pytest.skip(reason = "per-layer Gemma 4 configs need transformers >= 5.15")
+    return config
+
+
+@pytest.mark.parametrize("layer_idx, kv_heads, head_dim", [(0, 2, 16), (2, 1, 32)])
+def test_packed_block_kernel_reads_the_layer_kv_heads(layer_idx, kv_heads, head_dim, monkeypatch):
+    config = _real_gemma4_config()
+    from transformers.models.gemma4.modeling_gemma4 import Gemma4TextDecoderLayer
+    from unsloth.utils import attention_dispatch
+
+    seen = []
+    monkeypatch.setattr(
+        attention_dispatch,
+        "_packed_varlen_ok_eager",
+        lambda index, dtype, d, heads, kv, *rest: seen.append((d, heads, kv)) or True,
+    )
+    monkeypatch.setattr(torch.backends.cuda, "flash_sdp_enabled", lambda: True)
+    layer = Gemma4TextDecoderLayer(config, layer_idx).train()
+    hidden = torch.zeros(1, 8, 64, dtype = torch.bfloat16)
+    assert attention_dispatch._packed_block_kernel(layer, hidden) is True
+    assert set(seen) == {(head_dim, 4, kv_heads)}
+
+
+def test_dpo_prefix_share_layer_params_on_per_layer_config():
+    from unsloth.models import dpo_prefix_share
+
+    config = _real_gemma4_config()
+    params = dpo_prefix_share._layer_params(SimpleNamespace(config = config))
+    # widest K / V row: sliding 2 x 16 ties full 1 x 32, the first wins
+    assert params == 2 * 64 * 4 * 16 + 2 * 64 * 2 * 16 + 3 * 64 * 128

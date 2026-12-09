@@ -1840,9 +1840,19 @@ def _packed_block_kernel(layer, hidden_states) -> bool:
     n_heads = attention.__dict__.get(
         "_unsloth_tp_heads", getattr(config, "num_attention_heads", None)
     )
-    n_kv_heads = attention.__dict__.get(
-        "_unsloth_tp_kv_heads", getattr(config, "num_key_value_heads", None) or n_heads
-    )
+    if "_unsloth_tp_kv_heads" in attention.__dict__:
+        n_kv_heads = attention.__dict__["_unsloth_tp_kv_heads"]
+    else:
+        try:
+            n_kv_heads = getattr(config, "num_key_value_heads", None) or n_heads
+        except Exception:
+            # Heterogeneous config (Gemma 4 on transformers >= 5.15) raises: use this layer's groups.
+            groups = getattr(attention, "num_key_value_groups", None)
+            n_kv_heads = (
+                n_heads // groups
+                if isinstance(n_heads, int) and isinstance(groups, int) and groups > 0
+                else None
+            )
     if not all(isinstance(n, int) for n in (head_dim, n_heads, n_kv_heads)):
         return False
     # The graph runs aten's flash varlen: torch's bundled FA2, or the FA4 / FA3 flash_impl activated
