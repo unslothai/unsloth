@@ -36,6 +36,13 @@ export const BUILT_IN_ENHANCE_OPTIONS: readonly PromptEnhanceOption[] = [
     instruction:
       "Rewrite it as a clear, well-structured prompt: state the goal and intent up front, then spell out the key details, constraints and expected output the draft implies. Keep every requirement the user gave and do not invent facts about them.",
   },
+  {
+    id: "shorten",
+    name: "Shorten",
+    hint: "Slightly shorter, same meaning",
+    instruction:
+      "Make it slightly shorter, about a fifth fewer words: cut filler, repetition and needless qualifiers. Keep every request, constraint and detail that matters, plus the meaning, tone and language.",
+  },
 ];
 
 export const PROMPT_ENHANCE_STORAGE_KEY = "unsloth_prompt_enhance_options";
