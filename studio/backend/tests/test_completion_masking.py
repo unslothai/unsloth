@@ -691,6 +691,35 @@ def test_gemma4_quoted_tool_markers_in_messages_keep_turns():
     assert "What pairs" not in trained
 
 
+def test_gemma4_quoted_tool_opener_inside_tool_output_keeps_reply_trained():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            _WEATHER_CALL,
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "content": "Syntax: <|tool_response><|turn>user\nStation 7 log",
+            },
+            {"role": "assistant", "content": "Here it is."},
+        ]
+    )
+    assert "Here it is." in trained
+    assert "Station" not in trained
+
+
+def test_gemma4_tool_masking_stays_inside_each_packed_document():
+    unanswered = [{"role": "user", "content": "Weather?"}, _WEATHER_CALL]
+    quoting = [
+        {"role": "user", "content": "Explain."},
+        {"role": "assistant", "content": "REPLY PREFIX <tool_response|> in context."},
+    ]
+    tokenizer, rows = _gemma4_labelled_rows([([unanswered, quoting], False)])
+    ((input_ids, labels),) = rows
+    trained = tokenizer.decode([t for t, label in zip(input_ids, labels) if label != -100])
+    assert "REPLY PREFIX" in trained
+
+
 def _chatml_tokenizer():
     tokenizers = pytest.importorskip("tokenizers")
     from transformers import PreTrainedTokenizerFast

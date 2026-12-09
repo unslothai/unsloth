@@ -97,6 +97,18 @@ def _text_follower(inner):
     return specials, is_blank, follows_text
 
 
+def _documents(size, seq_lengths = None):
+    """(start, stop) of each document in a row; TRL packing records their lengths in seq_lengths."""
+    spans, start = [], 0
+    for length in list(seq_lengths or ()) + [size]:
+        stop = min(start + int(length), size)
+        spans.append((start, stop))
+        start = stop
+        if start >= size:
+            break
+    return spans
+
+
 def _mask_tool_responses(
     trainer,
     start_id,
@@ -106,25 +118,30 @@ def _mask_tool_responses(
     follows_text = None,
 ):
     def mask(batch):
+        lengths = batch.get("seq_lengths") or [None] * len(batch["input_ids"])
         all_labels = []
-        for input_ids, labels in zip(batch["input_ids"], batch["labels"]):
+        for input_ids, labels, seq_lengths in zip(batch["input_ids"], batch["labels"], lengths):
             if start_id in input_ids:
                 input_ids, labels = list(input_ids), list(labels)
-                starts = [i for i, token in enumerate(input_ids) if token == start_id]
-                for start, limit in zip(starts, starts[1:] + [len(input_ids)]):
+                for first, last in _documents(len(input_ids), seq_lengths):
                     # The template opens a tool result after a tool call; one after plain text is quoted.
-                    if follows_text is not None and follows_text(input_ids, start)[0]:
-                        continue
-                    span = input_ids[start + 1 : limit]
-                    end = _tool_block_end(input_ids, start, limit, end_id, quote_id)
-                    # An unanswered tool call has no closing marker; its span ends at the next turn.
-                    if span[:1] == [turn_id]:
-                        stop = 0
-                    elif end is not None:
-                        stop = end - start
-                    else:
-                        stop = span.index(turn_id) if turn_id in span else len(span)
-                    labels[start + 1 : start + 1 + stop] = [-100] * stop
+                    starts = [
+                        i
+                        for i in range(first, last)
+                        if input_ids[i] == start_id
+                        and not (follows_text is not None and follows_text(input_ids, i)[0])
+                    ]
+                    for start, limit in zip(starts, starts[1:] + [last]):
+                        span = input_ids[start + 1 : limit]
+                        end = _tool_block_end(input_ids, start, limit, end_id, quote_id)
+                        # An unanswered tool call has no closing marker; its span ends at the next turn.
+                        if span[:1] == [turn_id]:
+                            stop = 0
+                        elif end is not None:
+                            stop = end - start
+                        else:
+                            stop = span.index(turn_id) if turn_id in span else len(span)
+                        labels[start + 1 : start + 1 + stop] = [-100] * stop
             all_labels.append(labels)
         return {"labels": all_labels}
 
@@ -169,10 +186,12 @@ def _forged_marker_finder(inner, instruction, response):
             if after_text or (k >= 0 and ids[k] in continued):
                 forged.add(i)
         for start_id, end_id, quote_id in tool_pairs:
-            starts = [i for i, token in enumerate(ids) if token == start_id]
+            starts = [
+                i
+                for i, token in enumerate(ids)
+                if token == start_id and not follows_text(ids, i)[0]
+            ]
             for start, limit in zip(starts, starts[1:] + [len(ids)]):
-                if follows_text(ids, start)[0]:
-                    continue
                 k = start + 1
                 while k < limit and ids[k] not in specials and is_blank(ids[k]):
                     k += 1
@@ -186,14 +205,11 @@ def _forged_marker_finder(inner, instruction, response):
 
     def find(ids, seq_lengths = None):
         # Packed rows: each document starts its own turns.
-        forged, start = [], 0
-        for length in list(seq_lengths or ()) + [len(ids)]:
-            stop = min(start + int(length), len(ids))
-            forged += [start + i for i in find_document(ids[start:stop])]
-            start = stop
-            if start >= len(ids):
-                break
-        return forged
+        return [
+            start + i
+            for start, stop in _documents(len(ids), seq_lengths)
+            for i in find_document(ids[start:stop])
+        ]
 
     return find
 
