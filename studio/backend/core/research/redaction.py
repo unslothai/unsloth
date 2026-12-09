@@ -165,8 +165,13 @@ _USERINFO_WORD = r"""(?:(?!%2[Ff])[^\s/?#@"'”’])"""
 _USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’]|['’](?=\w))"""
 # curl -u / --user / --proxy-user / -U take "user:password" (docker -u uid:gid does not).
 _CURL_USER = re.compile(
-    r"(?i:\bcurl\b)[^\n]*?\s(?:-[A-Za-z]*[uU]|--user|--proxy-user)(?:\s+|=)?['\"]?[^\s:'\"]*:\S"
+    r"(?is)\bcurl\b.*?\s(?:-[A-Za-z]*[uU]|--user|--proxy-user)(?:\s+|=)?['\"]?[^\s:'\"]*:\S"
 )
+# Any HAR object naming Authorization, whatever members sit between its name and value.
+_HAR_AUTHORIZATION = re.compile(
+    r'(?i)\{[^{}]*?\\?"name\\?"\s*:\s*\\?"(?:proxy-|x-)?authorization\\?"[^{}]*\}'
+)
+_HAR_VALUE = re.compile(r'(?i)\\?"value\\?"\s*:\s*\\?"([^"\\]*)')
 # A HAR header entry names its credential in "name" ({"name":"X-Api-Key","value":...}).
 _HAR_HEADER_NAME = re.compile(r'(?i)\\?"name\\?"\s*:\s*\\?"([^"\\]{1,100})\\?"')
 _JSON_ESCAPE = re.compile(r"\\+u([0-9A-Fa-f]{4})")
@@ -472,6 +477,12 @@ def _risky_chat_query(query: str, redacted: str) -> bool:
 
 
 def _chat_query_holds_credential(query: str) -> bool:
+    if any(
+        value.strip().lower() not in {"", *_REGISTERED_AUTH_SCHEMES}
+        for entry in _HAR_AUTHORIZATION.finditer(query)
+        for value in _HAR_VALUE.findall(entry[0])
+    ):
+        return True
     if _CURL_USER.search(query) or any(
         # Authorization values are judged by the header pass, which keeps a bare scheme.
         _credential_label(name) and not name.lower().endswith("authorization")

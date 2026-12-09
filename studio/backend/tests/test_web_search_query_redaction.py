@@ -187,6 +187,8 @@ def test_query_of_only_credentials_is_not_sent(engines):
         "curl -u admin:Hunter2b https://api.example.com 401",
         "curl --user=admin:Hunter2b https://api.example.com 401",
         "curl -sSu admin:Hunter2b https://api.example.com",
+        "curl https://api.example.com \\\n  -u admin:Hunter2b",
+        'debug {"name":"Authorization","comment":"","value":"Basic Hunter2b"} 401',
         'debug {"name":"X-Api-Key","value":"Hunter2b"} 401',
         'debug {"url":"//u:Hunter2b@db/prod"} 401',
         "debug postgresql://u:Hunter2a%3A%2F%2FHorse;Hunter2b@db/prod 401",
