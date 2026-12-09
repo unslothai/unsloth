@@ -1608,6 +1608,17 @@ class TestProseCloseTagAfterClosedFunctionCall:
                 {"command": 'echo "<parameter=x>"', "workdir": "/tmp"},
                 id = "lone_literal_parameter_opener_keeps_peer_parameter",
             ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=browser_edit_file>\n"
+                "<parameter=old_text><function=foo><parameter=x></parameter>\n"
+                "<parameter=new_text></parameter></parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "browser_edit_file",
+                {"old_text": "<function=foo><parameter=x>", "new_text": "</parameter>"},
+                id = "incomplete_quoted_call_stays_in_its_own_parameter",
+            ),
         ],
     )
     def test_literal_wrapper_close_and_param_tag_inside_open_parameter(

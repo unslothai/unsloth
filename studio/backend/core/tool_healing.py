@@ -1171,27 +1171,33 @@ def parse_tool_calls_from_text(
     param_tags: list = []
     last_param_close = content.rfind(_PARAM_CLOSE_TAG)
 
+    # Only a complete quoted call counts; a scan that fails stops later openers rescanning its stretch.
+    scanned_to = [0]
+
     def _add_example(start: int) -> None:
+        if start < scanned_to[0]:
+            return
         if not param_tags:
             param_tags.extend(
                 m.start() for m in _EXAMPLE_TAG_RE.finditer(content) if m.group(3) is None
             )
-        end = len(content)
         depth = 0
+        m = None
         for m in _EXAMPLE_TAG_RE.finditer(content, start):
             if m.group(1):
                 depth += 1
             elif m.group(2):
                 if not depth:
-                    end = m.start()
                     break
                 depth -= 1
             else:
-                close = _EXAMPLE_CLOSE_RE.match(content, m.end())
-                end = close.end() if close else m.end()
+                if not depth:
+                    close = _EXAMPLE_CLOSE_RE.match(content, m.end())
+                    example_starts.append(start)
+                    example_ends.append(close.end() if close else m.end())
+                    return
                 break
-        example_starts.append(start)
-        example_ends.append(end)
+        scanned_to[0] = m.end() if m else len(content)
 
     def _in_example(pos: int) -> bool:
         i = bisect.bisect_right(example_starts, pos) - 1
