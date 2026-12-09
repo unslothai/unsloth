@@ -42115,9 +42115,9 @@ async def produce_openai_chat_completions(
                         continue
                     if isinstance(cumulative, GenStreamError):
                         backend.reset_generation_state(cancel_event)
-                        _msg = _friendly_gen_stream_error(cumulative)
-                        api_monitor.fail(monitor_id, _msg)
                         _refused = _refused_parameter(cumulative, payload)
+                        _msg = _named_refusal(_friendly_gen_stream_error(cumulative), _refused)
+                        api_monitor.fail(monitor_id, _msg)
                         yield _openai_stream_error_sse(
                             openai_error_body(
                                 _msg,
@@ -42259,9 +42259,9 @@ async def produce_openai_chat_completions(
             except GenStreamErrorRaised as exc:
                 # Honor the public flag so operational errors surface their real message (compare-mode adapters).
                 backend.reset_generation_state(cancel_event)
-                _msg = _friendly_gen_stream_error(exc)
-                api_monitor.fail(monitor_id, _msg)
                 _refused = _refused_parameter(exc, payload)
+                _msg = _named_refusal(_friendly_gen_stream_error(exc), _refused)
+                api_monitor.fail(monitor_id, _msg)
                 yield _openai_stream_error_sse(
                     openai_error_body(
                         _msg, status = 400, code = "unsupported_parameter", param = _refused
@@ -42409,9 +42409,9 @@ async def produce_openai_chat_completions(
                     )
                 if isinstance(full_text, GenStreamError):
                     backend.reset_generation_state(cancel_event)
-                    _msg = _friendly_gen_stream_error(full_text)
-                    api_monitor.fail(monitor_id, _msg)
                     _refused = _refused_parameter(full_text, payload)
+                    _msg = _named_refusal(_friendly_gen_stream_error(full_text), _refused)
+                    api_monitor.fail(monitor_id, _msg)
                     if _refused:
                         raise _reject(
                             400,
@@ -42667,9 +42667,9 @@ async def produce_openai_chat_completions(
         except GenStreamErrorRaised as exc:
             # Compare-mode adapter failure: honor the public flag and the refused parameter so a contract refusal stays a client error
             backend.reset_generation_state(cancel_event)
-            _msg = _friendly_gen_stream_error(exc)
-            api_monitor.fail(monitor_id, _msg)
             _refused = _refused_parameter(exc, payload)
+            _msg = _named_refusal(_friendly_gen_stream_error(exc), _refused)
+            api_monitor.fail(monitor_id, _msg)
             if _refused:
                 raise _reject(
                     400,
@@ -44637,7 +44637,9 @@ def _mlx_completion_error(failure, message: str, body: dict) -> tuple:
             param = "json_schema"
     if param is None:
         return 500, {"error": {"message": message, "type": "server_error"}}
-    return 400, openai_error_body(message, status = 400, code = code, param = param)
+    return 400, openai_error_body(
+        _named_refusal(message, param), status = 400, code = code, param = param
+    )
 
 
 def _text_completion_chunk(completion_id, created, model_name, text, finish_reason) -> dict:
@@ -55006,6 +55008,13 @@ def _reject_unhonorable_response_format(payload) -> None:
 
 def _guided_decoding_param(payload) -> str:
     return _raw_grammar_param(payload) or "response_format"
+
+
+def _named_refusal(message: str, param: Optional[str]) -> str:
+    """Name the top-level field the client sent in place of ``response_format``."""
+    if param and message.removeprefix("Error: ").startswith("response_format"):
+        return message.replace("response_format", param, 1)
+    return message
 
 
 def _tools_outrank_response_format(payload, tools) -> bool:

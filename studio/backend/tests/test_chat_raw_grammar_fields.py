@@ -225,7 +225,7 @@ def _mlx_call(monkeypatch, **fields):
     from .test_sf_client_tools_passthrough import _ScriptedBackend, _call, _fixed
 
     pytest.importorskip("llguidance")
-    backend = _ScriptedBackend(_fixed("yes"))
+    backend = _ScriptedBackend(_fixed(fields.pop("_reply", "yes")))
     backend.models["sf-model"]["is_mlx"] = True
     _call(_payload(**fields), monkeypatch, backend)
     return backend
@@ -260,6 +260,13 @@ def test_mlx_backend_refuses_what_it_cannot_express(monkeypatch, fields, param):
     with pytest.raises(HTTPException) as caught:
         _mlx_call(monkeypatch, **fields)
     assert (caught.value.status_code, caught.value.detail["error"]["param"]) == (400, param)
+
+
+def test_a_generation_refusal_names_the_field_sent(monkeypatch):
+    from core.inference.orchestrator import GenStreamError
+    error = GenStreamError("Error: response_format x", public = True, openai_param = "response_format")
+    with pytest.raises(HTTPException, match = "'Error: grammar x'"):
+        _mlx_call(monkeypatch, grammar = _GRAMMAR, _reply = error)
 
 
 def test_a_guided_continuation_keeps_a_leading_think_in_its_document(monkeypatch):
