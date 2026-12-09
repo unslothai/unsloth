@@ -31,6 +31,7 @@ from utils.transformers_version import (
     _TRANSFORMERS_510_MODEL_TYPES,
     _TRANSFORMERS_530_MODEL_TYPES,
     _TRANSFORMERS_550_MODEL_TYPES,
+    LATEST_SIDECAR_SHADOW_DEPS,
     ensure_latest_transformers_venv,
     latest_venv_pinned_version,
 )
@@ -92,8 +93,7 @@ _FETCH_MISSING = "__unsloth_fetch_missing__"
 
 
 def _read_within(resp, deadline: float) -> str | None:
-    """Body of resp, or None if still running at deadline; resp.read() has no bound against a
-    drip-fed body, while read1 returns what has arrived so the budget is checked as it comes in."""
+    """Body, or None past deadline; read1 since read() is unbounded on drip-fed bodies."""
     read1 = getattr(resp, "read1", None)
     if read1 is None:
         # A file-like that hands back the whole body in one go has nothing to dribble.
@@ -477,8 +477,8 @@ def check_upgrade_for_model(model_name: str, hf_token: str | None = None) -> dic
         return None
 
 
-# Sidecars install --no-deps: unmet shadowable deps become --target pins, others block.
-_SHADOWABLE_DEPS = frozenset({"tokenizers", "safetensors"})
+# Sidecars install --no-deps: unmet shadowable deps become --target pins (deps checked too); others block.
+_SHADOWABLE_DEPS = LATEST_SIDECAR_SHADOW_DEPS
 # Provided by the sidecar recipe; checked against its pin, not the base env.
 _SIDECAR_PROVIDED = {"huggingface-hub": "1.8.0", "hf-xet": "1.4.2"}
 # CLI-only; never imported at runtime in Unsloth's workers.
@@ -544,13 +544,21 @@ def _fetch_main_requires() -> list[str] | None:
 
 def _fetch_requires_dist(version: str) -> list[str] | None:
     """Core (marker-free, non-extra) requires_dist of transformers *version* from PyPI."""
-    body = _fetch_text(f"https://pypi.org/pypi/transformers/{version}/json")
+    return _fetch_package_requires("transformers", version)
+
+
+def _fetch_package_requires(name: str, version: str) -> list[str] | None:
+    body = _fetch_text(f"https://pypi.org/pypi/{name}/{version}/json")
     if body is None or body == _FETCH_MISSING:
         return None
     try:
-        reqs = json.loads(body).get("info", {}).get("requires_dist")
+        info = json.loads(body)["info"]
+        reqs = info["requires_dist"]
     except Exception:
         return None
+    # null is a release with no dependencies (tomlkit); transformers always declares some.
+    if reqs is None and name != "transformers":
+        return []
     if not isinstance(reqs, list):
         return None
     return [r for r in reqs if isinstance(r, str)]
@@ -592,9 +600,12 @@ def compat_plan(version: str) -> tuple[tuple[str, ...], list[str]]:
         from packaging.requirements import InvalidRequirement, Requirement
     except Exception:
         return (), []
-    extras: list[str] = []
+    pins: dict[str, str] = {}
     blockers: list[str] = []
-    for raw in reqs:
+    met: list = []
+    pending = list(reqs)
+    while pending:
+        raw = pending.pop(0)
         try:
             req = Requirement(raw)
         except InvalidRequirement:
@@ -604,33 +615,116 @@ def compat_plan(version: str) -> tuple[tuple[str, ...], list[str]]:
         name = _canonical_dep_name(req.name)
         if name in _IGNORED_DEPS:
             continue
-        if name in _SIDECAR_PROVIDED:
-            if not req.specifier.contains(_SIDECAR_PROVIDED[name], prereleases = True):
-                # studio.txt already ships a newer hub: pin the base env's hub + hf-xet pair instead.
-                base_pins = _base_env_sidecar_pins()
-                base_name_pin = next((p for p in base_pins if p.startswith(f"{name}==")), None)
-                if base_name_pin and req.specifier.contains(
-                    base_name_pin.split("==", 1)[1], prereleases = True
-                ):
-                    extras.extend(p for p in base_pins if p not in extras)
-                else:
-                    blockers.append(raw)
+        if name in pins:
+            if not req.specifier.contains(pins[name], prereleases = True):
+                blockers.append(raw)
             continue
         try:
             installed = _installed_version(req.name)
         except PackageNotFoundError:
             installed = None
-        if installed is not None and req.specifier.contains(installed, prereleases = True):
+        satisfied = installed is not None and req.specifier.contains(installed, prereleases = True)
+        if name in _SIDECAR_PROVIDED:
+            if req.specifier.contains(_SIDECAR_PROVIDED[name], prereleases = True):
+                met.append((name, req, raw))
+                continue
+            # studio.txt already ships a newer hub: pin the base env's hub + hf-xet pair instead.
+            base_pins = dict(p.split("==", 1) for p in _base_env_sidecar_pins())
+            if (
+                name in base_pins
+                and req.specifier.contains(base_pins[name], prereleases = True)
+                and not base_pins.keys() & pins.keys()
+                and _pins_meet_each_other(base_pins)
+            ):
+                pins.update(base_pins)
+                continue
+            if satisfied:
+                pins[name] = installed
+                pending.extend(_installed_requires(req.name))
+                continue
+        elif satisfied:
+            met.append((name, req, raw))
             continue
-        if name in _SHADOWABLE_DEPS:
-            exact = _resolve_exact_version(name, req.specifier)
-            if exact is None:
-                blockers.append(raw)
-            else:
-                extras.append(f"{name}=={exact}")
-        else:
+        if name not in _SHADOWABLE_DEPS:
             blockers.append(raw)
-    return tuple(extras), blockers
+            continue
+        exact = _resolve_exact_version(name, req.specifier)
+        if exact is None:
+            blockers.append(raw)
+            continue
+        deps = _fetch_package_requires(name, exact)
+        if deps is None:
+            blockers.append(f"{raw} (its dependencies could not be read from PyPI; retry)")
+            continue
+        pins[name] = exact
+        pending.extend(deps)
+    blockers.extend(
+        raw
+        for name, req, raw in met
+        if name in pins and not req.specifier.contains(pins[name], prereleases = True)
+    )
+    return tuple(f"{name}=={pin}" for name, pin in pins.items()), blockers
+
+
+def _installed_requires(name: str) -> list[str]:
+    from importlib.metadata import PackageNotFoundError, requires
+    try:
+        return list(requires(name) or [])
+    except PackageNotFoundError:
+        return []
+
+
+def _installed_distributions() -> list[tuple[str, list[str]]]:
+    from importlib.metadata import distributions
+    return [(d.metadata["Name"], list(d.requires or [])) for d in distributions()]
+
+
+def _warn_shadowed_bounds(extra_packages) -> None:
+    """Warn only, never block: base packages capping a shadowed dep still run on the sidecar's pin."""
+    from packaging.requirements import InvalidRequirement, Requirement
+
+    pins = dict(p.split("==", 1) for p in extra_packages if "==" in p)
+    pins = {_canonical_dep_name(name): version for name, version in pins.items()}
+    violated = []
+    try:
+        dists = _installed_distributions()
+    except Exception:
+        return
+    for owner, requires in dists:
+        # The sidecar carries its own copy of these, so the base env's declarations never load.
+        if _canonical_dep_name(owner) in pins or _canonical_dep_name(owner) == "transformers":
+            continue
+        for raw in requires:
+            try:
+                req = Requirement(raw)
+            except InvalidRequirement:
+                continue
+            if req.marker is not None and not req.marker.evaluate({"extra": ""}):
+                continue
+            name = _canonical_dep_name(req.name)
+            if name in pins and not req.specifier.contains(pins[name], prereleases = True):
+                violated.append(f"{owner} declares {raw} but gets {name}=={pins[name]}")
+    if violated:
+        logger.warning(
+            "Latest transformers sidecar, not blocked (these load and run on it): %s",
+            "; ".join(sorted(set(violated))),
+        )
+
+
+def _pins_meet_each_other(pins: dict[str, str]) -> bool:
+    from packaging.requirements import InvalidRequirement, Requirement
+    for name in pins:
+        for raw in _installed_requires(name):
+            try:
+                req = Requirement(raw)
+            except InvalidRequirement:
+                continue
+            if req.extras or (req.marker is not None and not req.marker.evaluate()):
+                continue
+            other = _canonical_dep_name(req.name)
+            if other in pins and not req.specifier.contains(pins[other], prereleases = True):
+                return False
+    return True
 
 
 def _base_env_sidecar_pins() -> list[str]:
@@ -648,8 +742,7 @@ def _base_env_sidecar_pins() -> list[str]:
 
 
 def is_install_in_progress() -> bool:
-    """True while a latest-transformers install or lazy repair holds the sidecar swap; training and
-    export check it so a fresh worker never activates mid-swap."""
+    """True while a sidecar swap is held; workers check it so none activates mid-swap."""
     from utils.transformers_version import sidecar_swap_in_progress
     return sidecar_swap_in_progress()
 
@@ -709,9 +802,8 @@ def _scan_release_plan(version: str, extra_packages: tuple[str, ...]):
 
 
 def auto_install_preflight(version: str) -> dict | None:
-    """None when an unconfirmed install of *version* may go ahead: it is the current PyPI release
-    and the package scan of its install plan is clean. Otherwise the structured result to return
-    instead, before anything is reserved or unloaded. Never raises."""
+    """None if an unconfirmed install of version may proceed (current PyPI release, scan clean);
+    else the result dict to return, before anything is reserved or unloaded. Never raises."""
     try:
         if _disabled() or hf_env_offline():
             return _consent_required(
@@ -848,6 +940,7 @@ def _install_latest_transformers_locked(
                 f"{version}: this environment does not satisfy {', '.join(blockers)}. "
                 "An Unsloth update is required first.",
             }
+        _warn_shadowed_bounds(extra_packages)
         hashes: dict = {}
         scan_status = None
         # A mirror's artifacts need not match PyPI's digests: no scan or pins, the install as it
@@ -897,8 +990,7 @@ def _install_latest_transformers_locked(
 
 
 def _invalidate_capability_caches():
-    """Drop caches built before the new sidecar existed (tier probes, latest model_type mapping,
-    vision detection); a raw-heuristic False may now defer to the sidecar AutoConfig probe."""
+    """Clears caches built before the sidecar; a raw-heuristic False may defer to AutoConfig."""
     try:
         from utils import transformers_version as tv
         tv._probe_tier_cache.clear()

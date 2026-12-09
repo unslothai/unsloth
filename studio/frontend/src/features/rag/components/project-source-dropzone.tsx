@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// eslint-disable-next-line no-restricted-imports -- The hub index would put the Hub pages in the startup bundle.
+import { formatBytes } from "@/features/hub/lib/format";
 import {
   consumeNativePathToken,
   nativeFileName,
@@ -21,10 +23,10 @@ import {
 } from "../api/rag-api";
 import { watchIngestion } from "../api/save-markdown-source";
 import {
-  RAG_SOURCE_UPLOAD_ACCEPT,
-  SUPPORTED_SOURCES_HINT,
-  isSupportedSourceName,
-  partitionSupported,
+  RAG_LIBRARY_UPLOAD_ACCEPT,
+  SUPPORTED_LIBRARY_SOURCES_HINT,
+  isSupportedLibrarySourceName,
+  partitionLibrarySupported,
 } from "./source-drop-policy";
 import {
   addStagedSources,
@@ -38,22 +40,6 @@ import {
 import { resolveVisionOverrides } from "./vision-overrides";
 
 export type { StagedSource };
-
-function formatSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "";
-  const units = ["B", "KB", "MB", "GB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  const shown =
-    value >= 10 || unit === 0
-      ? String(Math.round(value))
-      : value.toFixed(1).replace(/\.0$/, "");
-  return `${shown} ${units[unit]}`;
-}
 
 const projectsWithPendingSources = new Set<string>();
 
@@ -238,7 +224,7 @@ export function ProjectSourceDropzone({
           unsupported.length === 1
             ? `Can't add ${unsupported[0]}`
             : `Can't add ${unsupported.length} files`,
-          { description: SUPPORTED_SOURCES_HINT },
+          { description: SUPPORTED_LIBRARY_SOURCES_HINT },
         );
       }
       // Name, size and mtime can match for two different files, so never drop one silently.
@@ -255,7 +241,7 @@ export function ProjectSourceDropzone({
 
   const addFiles = useCallback(
     (files: FileList | File[]) => {
-      const { supported, unsupported } = partitionSupported(
+      const { supported, unsupported } = partitionLibrarySupported(
         Array.from(files),
         (file) => file.name,
       );
@@ -267,7 +253,7 @@ export function ProjectSourceDropzone({
   const addNativePaths = useCallback(
     async (paths: string[]) => {
       const claimed = generation.current;
-      const { supported, unsupported } = partitionSupported(
+      const { supported, unsupported } = partitionLibrarySupported(
         paths,
         nativeFileName,
       );
@@ -337,13 +323,13 @@ export function ProjectSourceDropzone({
           endDrag();
           const claimed = generation.current;
           addPending(1);
-          void filesFromDrop(e.dataTransfer, isSupportedSourceName)
+          void filesFromDrop(e.dataTransfer, isSupportedLibrarySourceName)
             .then(
               ({ files, truncated, hadFolder }) => {
                 if (!mounted.current || claimed !== generation.current) return;
                 if (hadFolder && files.length === 0) {
                   toast.info("No supported files in that folder", {
-                    description: SUPPORTED_SOURCES_HINT,
+                    description: SUPPORTED_LIBRARY_SOURCES_HINT,
                   });
                   return;
                 }
@@ -370,7 +356,7 @@ export function ProjectSourceDropzone({
           ref={inputRef}
           type="file"
           multiple={true}
-          accept={RAG_SOURCE_UPLOAD_ACCEPT}
+          accept={RAG_LIBRARY_UPLOAD_ACCEPT}
           className="hidden"
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);
@@ -416,7 +402,7 @@ export function ProjectSourceDropzone({
                     {entry.name}
                   </span>
                   <span className="shrink-0 text-ui-11 text-muted-foreground">
-                    {formatSize(entry.size)}
+                    {entry.size > 0 ? formatBytes(entry.size) : ""}
                   </span>
                   <button
                     type="button"

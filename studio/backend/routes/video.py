@@ -110,6 +110,29 @@ def _video_backend():
     return get_video_backend()
 
 
+async def _fill_default_gguf(request, kind: str, *, local_files_only: bool) -> str:
+    if request.gguf_filename or kind not in ("pipeline", "gguf"):
+        return kind
+    if request.model_kind and request.model_kind != "gguf":
+        return kind
+    from core.inference.video import resolve_video_model_kind
+    from core.inference.video_gguf_default import fill_default_video_gguf
+
+    picked, _kind = await asyncio.to_thread(
+        fill_default_video_gguf,
+        request.model_path,
+        None,
+        None,
+        hf_token = request.hf_token,
+        local_files_only = local_files_only,
+        h3_task = request.h3_task,
+    )
+    if not picked:
+        return kind
+    request.gguf_filename = picked
+    return resolve_video_model_kind(picked, None)
+
+
 def _derived_h3_task(gguf_filename: Optional[str], kind: str) -> Optional[str]:
     """The MiniMax-H3 partition a GGUF load resolves to from its filename, else None."""
     if kind != "gguf" or not gguf_filename:
@@ -206,6 +229,7 @@ async def video_download_plan(
             if sole is not None:
                 request.gguf_filename = sole
                 kind = resolve_video_model_kind(sole, None)
+        kind = await _fill_default_gguf(request, kind, local_files_only = False)
         fam = await asyncio.to_thread(
             backend.validate_load_request,
             request.model_path,
@@ -462,6 +486,7 @@ async def load_video_model_gated(
             if sole is not None:
                 request.gguf_filename = sole
                 kind = resolve_video_model_kind(sole, None)
+        kind = await _fill_default_gguf(request, kind, local_files_only = not user_initiated)
         # Validate cheaply BEFORE touching the GPU so an unloadable pick can't evict chat then 400.
         fam = await asyncio.to_thread(
             backend.validate_load_request,
@@ -912,8 +937,11 @@ async def _queue_page_video(
         prompt = request.prompt,
         clip_key = display.clip_key,
         steps = display.steps,
+        batch_guidance = display.batch_guidance,
+        batch_fps = display.batch_fps,
         arrival = arrival,
         pinned_model = display.pinned_model,
+        batch_shifts = display.batch_shifts,
         payload_bytes = _payload_bytes(request.model_dump()),
     )
     try:
@@ -1107,9 +1135,11 @@ async def _start_page_video(
 async def video_generate_progress(
     current_subject: str = Depends(get_current_subject),
     video_id: Optional[str] = Query(None, max_length = 128),
+    preview: bool = Query(False),
 ):
     """``video_id`` names the caller's clip: once it has ended its own outcome answers, even after
-    a successor's progress replaced it (the queue starts the next clip at once)."""
+    a successor's progress replaced it (the queue starts the next clip at once). ``preview``: a
+    visible page shows the running render's live preview, so the denoise loop keeps producing it."""
     from core.inference.video import get_video_backend
 
     backend = get_video_backend()
@@ -1138,6 +1168,9 @@ async def video_generate_progress(
     if progress is None:
         # The reservation changed hands mid-poll; the successor's progress is not ours to see.
         return account_access.hidden_generate_progress_response(VideoGenerateProgressResponse)
+    if preview is True:  # a direct call gets the Query default object
+        from core.inference.diffusion_preview import note_preview_watch
+        note_preview_watch("video")
     log_media_generation_progress("video", progress)
     return VideoGenerateProgressResponse(**progress)
 
@@ -1186,6 +1219,53 @@ async def cancel_video_generation(
         # Hidden and foreign renders answer the same, so this reveals nothing about them.
         raise HTTPException(status_code = 409, detail = "That video is not rendering.")
     return {"cancelled": cancelled}
+
+
+class VideoFusedGuidanceRaceRequest(BaseModel):
+    width: Optional[int] = None
+    height: Optional[int] = None
+    num_frames: Optional[int] = None
+    steps: Optional[int] = None
+    guidance: Optional[float] = None
+    repeats: int = 3
+
+
+@router.post("/video/fused-guidance/race")
+async def video_fused_guidance_race(
+    body: Optional[VideoFusedGuidanceRaceRequest] = None,
+    current_subject: str = Depends(get_current_subject),
+):
+    """Owner only: race LTX-2.5 dev unfused vs fused guidance on an idle engine and persist the verdict Auto reads.
+    409 when the load cannot be raced or the engine is busy."""
+    import functools
+
+    from core.inference.diffusion_batch_race import RaceRefused
+
+    if account_access.managed_account():
+        raise HTTPException(
+            status_code = 403, detail = "Only the owner can run the fused-guidance race."
+        )
+    body = body or VideoFusedGuidanceRaceRequest()
+    backend = await asyncio.to_thread(_video_backend)
+    race = getattr(backend, "fused_guidance_race", None)
+    if race is None:
+        raise HTTPException(status_code = 409, detail = "The video engine has no fused-guidance race.")
+    try:
+        report = await asyncio.to_thread(
+            functools.partial(
+                race,
+                width = body.width,
+                height = body.height,
+                num_frames = body.num_frames,
+                steps = body.steps,
+                guidance = body.guidance,
+                repeats = max(3, min(int(body.repeats), 10)),
+            )
+        )
+    except RaceRefused as exc:
+        raise HTTPException(status_code = 409, detail = str(exc))
+    status = await asyncio.to_thread(backend.status)
+    return {"race": report, "ltx25_fused_guidance": (status or {}).get("ltx25_fused_guidance")}
 
 
 @router.get("/video/status", response_model = VideoStatusResponse)
@@ -2662,6 +2742,8 @@ async def _start_openai_video(
                 input_reference = reference,
                 video_id = video_id,
                 seed = seed,
+                # Headless (API, chat tool, MCP): nothing shows the preview, so skip the per-step previewer.
+                live_preview = False,
                 **_batch_kwargs(batch),
             )
             controls = dict(
@@ -2785,6 +2867,8 @@ class _QueuedVideo:
     # (family, width, height, frames) and steps, for the ETA.
     clip_key: tuple = (None, None, None, None)
     steps: Optional[int] = None
+    batch_guidance: Optional[float] = None
+    batch_fps: Optional[int] = None
     # (position, eta, monotonic time) last reported, so a shown ETA only counts down.
     shown: Optional[tuple] = _dc_field(default = None, compare = False, repr = False)
     # When its request arrived: the queue keeps arrival order even when a later request was
@@ -2792,6 +2876,9 @@ class _QueuedVideo:
     arrival: int = 0
     # A Video page clip's resident at admission (_resident_identity); its start refuses another.
     pinned_model: Optional[tuple] = None
+    # An API or chat clip's build at admission (its resident or switch checkpoint), judged as pinned_model is.
+    batch_target: Optional[tuple] = None
+    batch_shifts: Optional[tuple] = None
     # Request bytes this entry holds (inline media included), for the queue's memory budget.
     payload_bytes: int = 0
 
@@ -3060,6 +3147,9 @@ class _PageQueueDisplay:
     clip_key: tuple
     steps: Optional[int]
     pinned_model: Optional[tuple] = None
+    batch_guidance: Optional[float] = None
+    batch_fps: Optional[int] = None
+    batch_shifts: Optional[tuple] = None
 
 
 def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
@@ -3087,11 +3177,13 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
         )
     fam = None
     pinned = None
+    h3_task = None
     if resident_renders and status.get("loaded"):
         if account_access.managed_account():
             account_access.require_media_generation_access(status, "video")
         snapshot, state = backend.generation_snapshot()
         fam = getattr(state, "family", None)
+        h3_task = getattr(state, "h3_task", None)
         # Judged on this resident: the start refuses another one rather than render on it.
         pinned = _resident_identity(snapshot, state) if state is not None else None
         if fam is not None:
@@ -3107,21 +3199,81 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
     resident = status.get("repo_id") if fam is not None else None
     model = public_model_id(str(resident or request.model or "video"))
     width, height = request.width, request.height
+    if fam is not None and request.first_frame and not (width and height):
+        # The canvas the start frame resolves to, as /v1/videos judges it (LTX-2.5 matches the source's aspect,
+        # an i2v pipeline the nearest preset), so the queue's size and batch key are the clip's own.
+        try:
+            canvas = _keyframe_canvas(
+                fam, h3_task, request.first_frame, request.last_frame, (width, height)
+            )
+            width, height = int(canvas[2]), int(canvas[3])
+        except Exception:  # noqa: BLE001 -- the start refuses an unreadable frame; here it keeps the preset
+            pass
     presets = defaults.get("resolution_presets") or []
     if not (width and height) and presets:
         width, height = int(presets[0][0]), int(presets[0][1])
     fps = request.fps or defaults.get("fps")
     frames = request.num_frames or defaults.get("num_frames")
     seconds = _format_seconds(int(frames) / float(fps)) if frames and fps else "auto"
-    steps = request.steps or getattr(fam, "default_steps", None)
+    steps = request.steps or defaults.get("steps") or getattr(fam, "default_steps", None)
+    key_frames, key_fps = _queued_frames_fps(fam, frames, request.fps)
     return _PageQueueDisplay(
         model = model,
         size = f"{width}x{height}" if width and height else "auto",
         seconds = seconds,
-        clip_key = (getattr(fam, "name", None), width, height, frames),
+        clip_key = (getattr(fam, "name", None), width, height, key_frames),
         steps = steps,
         pinned_model = pinned,
+        batch_guidance = _queued_guidance(fam, defaults, request.guidance),
+        batch_fps = key_fps,
+        batch_shifts = _queued_batch_shifts(
+            fam, request.guidance_2, request.flow_shift, request.audio_flow_shift
+        ),
     )
+
+
+def _queued_frames_fps(fam: Any, frames: Any, fps: Any) -> tuple:
+    """``video_batch.resolved_frames_fps``; fps None without a family."""
+    from core.inference import video_batch
+
+    if fam is None:
+        return frames, None
+    return video_batch.resolved_frames_fps(fam, frames, fps)
+
+
+def _queued_batch_shifts(
+    fam: Any, guidance_2: Any, flow_shift: Any, audio_flow_shift: Any
+) -> Optional[tuple]:
+    """Guidance and shifts as the engine runs them: a blank shift keys the same as its family default."""
+    from core.inference import video_batch
+
+    if fam is None:
+        return None
+
+    def _f(value: Any) -> Optional[float]:
+        return None if value is None else float(value)
+
+    return (
+        _f(video_batch.batch_guidance_2(fam, guidance_2)),
+        _f(flow_shift if flow_shift is not None else getattr(fam, "default_flow_shift", None)),
+        _f(
+            audio_flow_shift
+            if audio_flow_shift is not None
+            else getattr(fam, "default_audio_flow_shift", None)
+        ),
+    )
+
+
+def _queued_guidance(fam: Any, defaults: dict, guidance: Optional[float]) -> Optional[float]:
+    """Resolves guidance as the engine's _resolved_steps_guidance does, so batch keys match."""
+    if fam is None:
+        return None
+    if not getattr(fam, "supports_cfg", True):
+        return float(fam.default_guidance)
+    if guidance is not None:
+        return float(guidance)
+    default = defaults.get("guidance")
+    return None if default is None else float(default)
 
 
 _page_outcomes: dict[str, list[dict]] = {}
@@ -3272,13 +3424,24 @@ def _queued_job_display(
     )
     if resident_renders and account_access.managed_account():
         account_access.require_media_generation_access(status, "video")
+    target = None
     if resident_renders:
-        state = backend.generation_snapshot()[1]
+        snapshot, state = backend.generation_snapshot()
         fam, h3_task = getattr(state, "family", None), getattr(state, "h3_task", None)
+        if state is not None:
+            target = _resident_identity(snapshot, state)
     else:
         pick = resolve_local_media_model(body.model.strip(), task = VIDEO_TASK)
         fam = pick and _detect_load_family(pick.model_path, pick.gguf_filename, None)
         h3_task = expected_partition(pick) if fam else None
+        if fam:
+            target = (
+                "switch",
+                str(pick.model_path),
+                pick.gguf_filename,
+                getattr(pick, "model_kind", None),
+                h3_task,
+            )
     canvas = None
     if fam is not None:
         try:
@@ -3321,9 +3484,14 @@ def _queued_job_display(
     )
     shape = _VIDEO_SIZE_RE.match(size)
     width, height = (int(shape.group(1)), int(shape.group(2))) if shape else (None, None)
+    key_frames, key_fps = _queued_frames_fps(fam, frames, body.fps)
     clip = (
-        (getattr(fam, "name", None), width, height, frames),
-        body.steps or getattr(fam, "default_steps", None),
+        (getattr(fam, "name", None), width, height, key_frames),
+        body.steps or defaults.get("steps") or getattr(fam, "default_steps", None),
+        _queued_guidance(fam, defaults, body.guidance),
+        key_fps,
+        target,
+        _queued_batch_shifts(fam, None, None, None),
     )
     return model, size, seconds, clip
 
@@ -3394,6 +3562,10 @@ async def _queue_openai_video(
         kind = kind,
         clip_key = clip[0],
         steps = clip[1],
+        batch_guidance = clip[2],
+        batch_fps = clip[3],
+        batch_target = clip[4] if len(clip) > 4 else None,
+        batch_shifts = clip[5] if len(clip) > 5 else None,
         arrival = arrival,
         payload_bytes = _payload_bytes(
             [body.model_dump(), reference, list(inputs.reference_audios or [])]
@@ -3583,17 +3755,23 @@ def _batch_kwargs(batch: Optional[str]) -> dict:
 def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
     """What a queued clip must share with its neighbours to ride one denoise, read off the request; None
     when it renders alone (image, reference, soundtrack or continuation inputs, or a family that never
-    batches). The engine checks again against the resolved request before it takes the clip."""
+    batches). A first frame alone rides with other first-frame clips on the families that batch them.
+    The engine checks again against the resolved request before it takes the clip."""
     from core.inference import video_batch
 
     family = entry.clip_key[0] if entry.clip_key else None
     if family not in video_batch.BATCH_FAMILIES:
         return None
+    first_frame_ok = video_batch.first_frame_batches(family)
+    resolved = getattr(entry, "batch_guidance", None)
+    resolved_fps = getattr(entry, "batch_fps", None)
     if entry.kind == "page":
         request = entry.page
-        if request is None or any(
+        if request is None or (request.first_frame and not first_frame_ok):
+            return None
+        first_frame = bool(request.first_frame)
+        if any(
             (
-                request.first_frame,
                 request.last_frame,
                 request.reference_images,
                 request.reference_videos,
@@ -3603,28 +3781,39 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
             )
         ):
             return None
-        controls = (
-            request.guidance,
+        fps = request.fps if resolved_fps is None else resolved_fps
+        guidance = request.guidance if resolved is None else resolved
+        raw_shifts = (
             request.guidance_2,
             request.flow_shift,
-            request.fps,
-            request.model,
-            entry.pinned_model,
+            getattr(request, "audio_flow_shift", None),
         )
+        target = entry.pinned_model
     else:
         body = entry.body
         inputs = entry.inputs
+        first_frame = entry.reference is not None
         if (
             body is None
-            or entry.reference is not None
+            or (first_frame and not first_frame_ok)
             or body.last_frame
             or body.reference_images
             or getattr(inputs, "reference_audios", None)
-            or getattr(inputs, "decoded_images", None) is not None
+            # The decoded images are the request's own: here only its input_reference can be one.
+            or (getattr(inputs, "decoded_images", None) is not None and not first_frame)
         ):
             return None
-        controls = (body.guidance, None, None, body.fps, body.model, None)
-    return (tuple(entry.clip_key), entry.steps, controls)
+        fps = body.fps if resolved_fps is None else resolved_fps
+        guidance = body.guidance if resolved is None else resolved
+        # /v1/videos and the chat tool cannot set these: the engine runs the family's own.
+        raw_shifts = (None, None, None)
+        target = getattr(entry, "batch_target", None)
+    # Keyed on the build and the engine-resolved shifts, raw fields only as a fallback.
+    if target is None:
+        return None
+    shifts = getattr(entry, "batch_shifts", None)
+    controls = (guidance, *(raw_shifts if shifts is None else shifts), fps, target)
+    return (tuple(entry.clip_key), entry.steps, controls, first_frame)
 
 
 def _batch_mates(head: _QueuedVideo, ordered: list) -> list:
@@ -3648,7 +3837,8 @@ def _batch_mates(head: _QueuedVideo, ordered: list) -> list:
         if _batch_shape(entry) != shape:
             break
         mates.append(entry)
-    return mates
+    state = getattr(_video_backend(), "_state", None)
+    return mates[: video_batch.admitted_rows(shape[0][0], 1 + len(mates), state) - 1]
 
 
 async def _fill_video_batch(mates: list) -> None:

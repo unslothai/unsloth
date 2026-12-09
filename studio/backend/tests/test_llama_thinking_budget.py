@@ -288,3 +288,56 @@ def test_the_budget_count_follows_the_request_it_prices(monkeypatch):
     )
     assert budget == 7
     assert len(backend.counts) == 1
+
+
+def test_a_resumed_thought_is_not_left_to_spend_its_budget_in_the_prefill(monkeypatch):
+    payloads: list[dict] = []
+    backend = _backend(monkeypatch, [[_sse({"content": "ok"}), _done()]], payloads)
+    sent = []
+    partial = {"tokens": list(range(20))}
+    monkeypatch.setattr(
+        backend, "_llama_post_json", lambda path, body: sent.append((path, body)) or partial
+    )
+    resumed = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "", "reasoning_content": "Partway <think> through"},
+    ]
+    answering = [resumed[0], {"role": "assistant", "content": "Partway"}]
+    budget = lambda messages, requested, resume = True, thinking = True: (
+        backend._window_thinking_budget(messages, None, 10, requested, thinking, None, resume)
+    )
+
+    assert budget(resumed, 7) == 21 and budget(resumed, 50) == 50
+    window = backend._window_thinking_budget(resumed, None, None, None, True, None, True)
+    partial = {"tokens": list(range(cut_thought.window_budget(4096, 2000) + 5))}
+    assert backend._window_thinking_budget(resumed, None, None, None, True, None, True) == (
+        window + 6
+    )
+    partial = {"tokens": list(range(20))}
+    assert sent[0] == (
+        "/tokenize",
+        {"content": "Partway < think> through", "add_special": False, "parse_special": True},
+    )
+    sent.clear()
+    assert budget(resumed, 7, resume = False) == 7 and budget(answering, 7) == 7
+    cancelled = threading.Event()
+    cancelled.set()
+    assert backend._window_thinking_budget(resumed, None, 10, 7, True, None, True, cancelled) == 7
+    assert sent == []
+    backend._reasoning_budget = 5
+    assert budget(resumed, None, thinking = False) == 21
+    backend._reasoning_budget = -1
+    assert budget(resumed, None, thinking = False) is None and budget(resumed, -1) == -1
+    partial = None
+    assert budget(resumed, 7) == 7
+
+    partial = {"tokens": list(range(20))}
+    list(
+        backend.generate_chat_completion(
+            messages = resumed,
+            enable_thinking = True,
+            continue_final_message = True,
+            thinking_budget_tokens = 7,
+        )
+    )
+    assert payloads[-1]["thinking_budget_tokens"] == 21

@@ -1149,6 +1149,31 @@ def test_dense_speed_auto_defers_compile_to_third_generation(fake_runtime, tmp_p
     backend.unload()
 
 
+def test_warmup_render_marks_only_the_render_that_compiled(fake_runtime, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    monkeypatch.setattr(dmod, "compile_eligible", lambda *a, **k: True)
+    monkeypatch.setattr(
+        dmod,
+        "apply_speed_optims",
+        lambda pipe, target, **k: {"compiled": k.get("speed_mode") in ("default", "max")},
+    )
+    monkeypatch.setattr(dmod.compile_cache, "begin", lambda **k: None)
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    load = dict(gguf_filename = "model.safetensors", family_override = "qwen-image")
+    backend = DiffusionBackend()
+
+    def renders(n, **load_kw):
+        _load_into(backend, tmp_path, **load, **load_kw)
+        out = [backend.generate(prompt = f"p{i}", steps = 4)["warmup_render"] for i in range(n)]
+        backend.unload()
+        return out
+
+    assert renders(4) == [False, False, True, False]
+    assert renders(2, speed_mode = "default") == [True, False]
+    assert renders(3, speed_mode = "off") == [False, False, False]
+
+
 def test_speed_auto_compile_reports_that_a_reload_brings_lora_back(
     fake_runtime, tmp_path, monkeypatch
 ):
@@ -3052,9 +3077,21 @@ def test_unload_cancels_pipeline_construction(
         live.add(value)
         return value
 
+    holders = []
+
     def reclaim():
         gc.collect()
         reclaimed.append((len(live), backend._transition_owns_slot, backend._lock.locked()))
+        # Name the loader locals still holding a component, so a leak points at its line, not a count.
+        pinned = {id(value) for value in live}
+        frame = sys._getframe(1)
+        while frame is not None:
+            holders.extend(
+                f"{frame.f_code.co_name}.{name}"
+                for name, value in frame.f_locals.items()
+                if id(value) in pinned
+            )
+            frame = frame.f_back
 
     def park(value):
         entered.set()
@@ -3227,7 +3264,10 @@ def test_unload_cancels_pipeline_construction(
     if phase in ("validation", "preinstall"):
         assert not live and not reclaimed
     else:
-        assert reclaimed and all(item == (0, True, True) for item in reclaimed), reclaimed
+        assert reclaimed and all(item == (0, True, True) for item in reclaimed), (
+            reclaimed,
+            holders,
+        )
     if phase in ("resolution", "memory_plan", "dense_plan"):
         assert not transformer_calls and not pipelines, "cancelled planning constructed weights"
     if phase == "dense_fallback":
@@ -8021,6 +8061,83 @@ def test_generate_single_image_oom_drops_the_graphs_before_raising(fake_runtime,
     assert handle.resets == 1, "the graphs stayed pinned across the raise"
 
 
+class _OomOncePipe(_CountingPipe):
+    """The first forward runs out of memory, every later one succeeds."""
+
+    def __call__(
+        self,
+        *,
+        prompt = None,
+        **kwargs,
+    ):
+        if not self.batch_attempts:
+            self.batch_attempts.append(kwargs.get("num_images_per_prompt", 1))
+            raise _FakeOutOfMemoryError("CUDA out of memory. Tried to allocate 2.00 GiB")
+        return super().__call__(prompt = prompt, **kwargs)
+
+
+def test_generate_single_image_oom_with_graphs_retries_once_eager(fake_runtime, tmp_path):
+    """Graphs held: the reset gave their pools back, so the one image retries once, with the graphs bypassed (a
+    recapture would take the freed pools back); the next render captures again."""
+    backend = _load_zimage_backend(tmp_path)
+    pipe = _OomOncePipe()
+    object.__setattr__(backend._state, "pipe", pipe)
+
+    class _Handle:
+        def __init__(self):
+            self.cache = {"k": object()}
+            self.bypass = []
+
+        def reset(self):
+            self.cache = {}
+            return self
+
+        def set_bypass(self, on):
+            self.bypass.append(bool(on))
+            return self
+
+    handle = _Handle()
+    object.__setattr__(backend._state, "cuda_graphs", (handle,))
+
+    out = backend.generate(prompt = "p", seed = 1)
+    assert len(pipe.batch_attempts) == 2 and len(out["images"]) == 1
+    assert handle.bypass == [False, True, False], "bypassed for the retry only"
+    backend.generate(prompt = "p", seed = 2)
+    assert handle.bypass[-1] is False
+
+
+def test_generate_cancelled_single_image_oom_is_not_retried(fake_runtime, tmp_path):
+    """Stop was pressed: an OOM on the way out raises, no fresh eager retry from step 0."""
+    backend = _load_zimage_backend(tmp_path)
+
+    class _CancelThenOomPipe(_OomOncePipe):
+        def __call__(
+            self,
+            *,
+            prompt = None,
+            **kwargs,
+        ):
+            backend.cancel_generate()
+            return super().__call__(prompt = prompt, **kwargs)
+
+    pipe = _CancelThenOomPipe()
+    object.__setattr__(backend._state, "pipe", pipe)
+
+    class _Handle:
+        cache = {"k": object()}
+
+        def reset(self):
+            return self
+
+        def set_bypass(self, on):
+            return self
+
+    object.__setattr__(backend._state, "cuda_graphs", (_Handle(),))
+    with pytest.raises(RuntimeError):
+        backend.generate(prompt = "p", seed = 1)
+    assert len(pipe.batch_attempts) == 1
+
+
 def test_generate_non_oom_error_leaves_the_graphs_alone(fake_runtime, tmp_path):
     """Only an OOM justifies throwing away working graphs; a shape mismatch does not."""
     backend = _load_zimage_backend(tmp_path)
@@ -8327,6 +8444,13 @@ _FLUX_BASE_SIBLINGS = [
 _FLUX_BASE_SIBLINGS_BY_NAME = {s.rfilename: s.size for s in _FLUX_BASE_SIBLINGS}
 
 
+def _api_class(api):
+    """A class standing in for ``huggingface_hub.HfApi``, not a lambda: transformers evaluates ``HfApi | None`` at
+    import, which a function cannot take, so a test that first imports transformers under the patch would fail."""
+
+    return type("HfApi", (api,), {"__init__": lambda self, *a, **k: None})
+
+
 def _fake_hf_api(
     monkeypatch,
     repos,
@@ -8346,7 +8470,7 @@ def _fake_hf_api(
             key = repo_id if repo_id in repos else canonical_base(repo_id)
             return _FakeInfo(repos[key], (shas or {}).get(key))
 
-    monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Api())
+    monkeypatch.setattr("huggingface_hub.HfApi", _api_class(_Api))
     # Never let a developer's real Unsloth cache leak into these hermetic plan tests.
     monkeypatch.setattr(
         DiffusionBackend,
@@ -8869,11 +8993,19 @@ def _h3_image_download_plan(monkeypatch, tmp_path, encoder_repos, te_request):
     )
 
 
+@pytest.mark.parametrize("no_mirror", [False, True])
 @pytest.mark.parametrize("te_request", [None, "none"])
 def test_download_plan_for_minimax_h3_image_stages_the_encoder_its_loader_opens(
-    monkeypatch, tmp_path, te_request
+    monkeypatch, tmp_path, te_request, no_mirror
 ):
-    """The plan never stages the bundled 66.7 GB text_encoder/ or the *_diffusers/ copy."""
+    """The plan never stages the bundled 66.7 GB text_encoder/ or the *_diffusers/ copy. The encoder files come
+    from the byte-identical unsloth/MiniMax-H3 mirror (#20257), or from MiniMaxAI/MiniMax-H3 under
+    UNSLOTH_DIFFUSION_NO_MIRROR."""
+    if no_mirror:
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_NO_MIRROR", "1")
+    else:
+        monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
+    te_repo = "MiniMaxAI/MiniMax-H3" if no_mirror else "unsloth/MiniMax-H3"
     plan = _h3_image_download_plan(monkeypatch, tmp_path, _H3_ENCODER_REPOS, te_request)
     assert plan["plan_failed"] is False
     by_repo = {e["repo_id"]: e["files"] for e in plan["entries"]}
@@ -8884,13 +9016,15 @@ def test_download_plan_for_minimax_h3_image_stages_the_encoder_its_loader_opens(
     if te_request is None:
         assert by_repo["unsloth/MiniMax-H3-FP8"] == [_H3_TE_INT8]
         # int8 encoder is built from the H3 repo's config.
-        assert by_repo["MiniMaxAI/MiniMax-H3"] == ["text_encoder/config.json"]
+        assert by_repo[te_repo] == ["text_encoder/config.json"]
     else:
         assert "unsloth/MiniMax-H3-FP8" not in by_repo
-        assert by_repo["MiniMaxAI/MiniMax-H3"] == [
+        assert by_repo[te_repo] == [
             "text_encoder/config.json",
             "text_encoder/model-00001-of-00002.safetensors",
         ]
+    # One repo stages the encoder: never both the mirror and the upstream.
+    assert not {"MiniMaxAI/MiniMax-H3", "unsloth/MiniMax-H3"} - {te_repo} & set(by_repo)
 
 
 @pytest.mark.parametrize(
@@ -10900,7 +11034,7 @@ def _fake_hf_api_with_shas(monkeypatch, repos):
             siblings, sha = repos[repo_id]
             return _ShaInfo(siblings, sha)
 
-    monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Api())
+    monkeypatch.setattr("huggingface_hub.HfApi", _api_class(_Api))
 
 
 def test_download_plan_pins_each_probe_to_the_commit_it_just_read(monkeypatch):
@@ -13051,7 +13185,7 @@ def _nvfp4_install_probe(
             return _FakeInfo(list(listing or []))
 
     monkeypatch.setattr(inst, "ensure_flashinfer_for_nvfp4", _ensure)
-    monkeypatch.setattr("huggingface_hub.HfApi", lambda *a, **k: _Api())
+    monkeypatch.setattr("huggingface_hub.HfApi", _api_class(_Api))
     monkeypatch.setattr(
         prequant_mod, "restricted_prequant_load_supported", lambda scheme = None, filename = None: True
     )

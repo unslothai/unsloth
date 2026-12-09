@@ -18,9 +18,8 @@ for _up in _iso.parents:
         _spec.loader.exec_module(_mod)  # sets the env vars on import
         break
 
-# One CPU share per xdist worker, set before torch is imported: otherwise each worker starts a
-# torch/OpenMP pool as wide as the machine, slowing CPU training tests; an explicit thread setting
-# is kept; loaded by path because tests/_shared is only put on sys.path below.
+# One CPU share per xdist worker, set before torch import or each worker's OpenMP pool spans the
+# machine; an explicit thread setting wins; loaded by path, as tests/_shared is not on sys.path.
 import os as _os  # noqa: E402
 
 # The suite predates the CPU training backend: a GPU-less runner must keep refusing `import unsloth`
@@ -67,6 +66,82 @@ os.environ.setdefault("UNSLOTH_VULKAN_DEVICE_PROBE", "0")
 os.environ.setdefault("RAG_VEC_ANN_AUTO_INSTALL", "0")
 
 
+_TESTS_PACKAGE_BEFORE = pytest.StashKey[tuple]()
+_REPO_TESTS_INIT = os.path.realpath(os.path.join(os.path.dirname(__file__), "__init__.py"))
+
+
+def _tests_package_origin() -> str | None:
+    import importlib.machinery
+    spec = importlib.machinery.PathFinder.find_spec("tests", list(sys.path))
+    return getattr(spec, "origin", None)
+
+
+@pytest.hookimpl(tryfirst = True)
+def pytest_runtest_setup(item):
+    item.stash[_TESTS_PACKAGE_BEFORE] = (list(sys.path), _tests_package_origin())
+
+
+def _remove_orphaned_global_torch_hooks() -> list[str]:
+    if "torch" not in sys.modules:
+        return []
+    from global_hook_guard import remove_orphan_hooks
+    return remove_orphan_hooks()
+
+
+@pytest.hookimpl(tryfirst = True, specname = "pytest_runtest_setup")
+def pytest_runtest_setup_orphaned_global_torch_hooks(item):
+    earlier = _remove_orphaned_global_torch_hooks()
+    if earlier:
+        import warnings
+        warnings.warn(
+            "global torch hook(s) from a module that cannot be imported were registered before this test "
+            "(at collection, or by a test this guard did not see) and were removed: "
+            + "; ".join(earlier),
+            stacklevel = 2,
+        )
+
+
+@pytest.hookimpl(wrapper = True, specname = "pytest_runtest_teardown")
+def pytest_runtest_teardown_orphaned_global_torch_hooks(item, nextitem):
+    """A test that leaves a global optimizer / nn.Module hook from a module that cannot be imported (a file executed
+    under a private name) errors at its own teardown, and the hook is removed: a later compiled optimizer step in the
+    worker would inline it and fail to import it. After the fixtures, so a monkeypatched sys.modules is restored.
+    See tests/_shared/global_hook_guard.py."""
+    try:
+        result = yield
+    except BaseException:
+        _remove_orphaned_global_torch_hooks()
+        raise
+    leaked = _remove_orphaned_global_torch_hooks()
+    if leaked:
+        pytest.fail(
+            "test left global torch hook(s) whose module cannot be imported (a file executed under a name that "
+            "is not registered, or no longer is): "
+            + "; ".join(leaked)
+            + "; register the module in sys.modules for as long as its hooks live, or do not execute the file",
+            pytrace = False,
+        )
+    return result
+
+
+@pytest.hookimpl(wrapper = True)
+def pytest_runtest_teardown(item, nextitem):
+    # studio/backend (put first on sys.path by the CLI) holds another `tests` package: left there, later spawn
+    # children in the worker cannot import `tests.<file>`. Checked once monkeypatch has been undone.
+    result = yield
+    before, origin = item.stash.get(_TESTS_PACKAGE_BEFORE, (None, None))
+    after = _tests_package_origin()
+    if (
+        before is None
+        or after == origin
+        or after is None
+        or os.path.realpath(after) == _REPO_TESTS_INIT
+    ):
+        return result
+    # Restore rather than fail: Studio's helpers put studio/backend on sys.path by design.
+    sys.path[:] = [p for p in sys.path if p in before]
+
+
 @pytest.fixture(autouse = True)
 def _contain_installer_venv_root(tmp_path_factory, monkeypatch):
     """Imported in the body because tests/_shared is added to sys.path further down this file."""
@@ -83,6 +158,51 @@ def _no_deleted_torch_config_entries():
     install_delete_recorder()
     yield
     check_after_test()
+
+
+@pytest.fixture(autouse = True)
+def _no_leftover_unsloth_trainer_stand_in():
+    """A test that leaves a stand-in for unsloth.trainer in sys.modules errors at its own teardown; see
+    tests/_shared/module_identity_guard.py."""
+    from module_identity_guard import after_test, before_test
+
+    before_test()
+    yield
+    after_test()
+
+
+@pytest.fixture(autouse = True)
+def _no_leftover_torch_function_mode():
+    """A test that leaves a default device or TorchFunctionMode active (set_default_device("meta") restored
+    with set_default_device(<cpu>) keeps a DeviceContext pushed) makes later tests in its worker see a
+    mode: offload_layers then refuses its windows. Fail the leaking test at its teardown and pop the mode."""
+    torch = sys.modules.get("torch")
+    overrides = getattr(torch, "overrides", None)
+    _get_current_function_mode_stack = getattr(overrides, "_get_current_function_mode_stack", None)
+    if _get_current_function_mode_stack is None:
+        yield
+        return
+
+    holder = getattr(torch, "_GLOBAL_DEVICE_CONTEXT", None)
+    device_before = getattr(holder, "device_context", None)
+    depth_before = len(_get_current_function_mode_stack())
+    yield
+    leaked = []
+    if device_before is None and getattr(holder, "device_context", None) is not None:
+        leaked.append(f"default device {torch.get_default_device()}")
+        torch.set_default_device(None)
+    stack = _get_current_function_mode_stack()
+    if len(stack) > depth_before:
+        leaked.extend(type(mode).__name__ for mode in stack[depth_before:])
+        while len(_get_current_function_mode_stack()) > depth_before:
+            torch._C._pop_torch_function_stack()
+    if leaked:
+        pytest.fail(
+            "test left torch function mode(s) active: "
+            + ", ".join(leaked)
+            + "; restore a default device with set_default_device(None) when none was set",
+            pytrace = False,
+        )
 
 
 @pytest.fixture(autouse = True)
@@ -103,6 +223,52 @@ def _fresh_new_mapper_cache():
         loader_utils._NEW_MAPPER_CACHE["entry"] = None
 
 
+# The variables that pick unsloth's device route. Every test in a worker, and every interpreter it spawns,
+# inherits them, so a test module that sets one while it is collected decides the route for all of them
+# (tests/test_pp_native_fused_ce.py once left UNSLOTH_FORCE_CPU=1: 14 tests elsewhere in its shard failed).
+_DEVICE_ROUTE_ENV = (
+    "UNSLOTH_FORCE_CPU",
+    "UNSLOTH_ALLOW_CPU",
+    "UNSLOTH_DISABLE_CPU_FALLBACK",
+    "UNSLOTH_FORCE_GPU_PATH",
+    "CUDA_VISIBLE_DEVICES",
+)
+_DEVICE_ROUTE_AT_START = {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
+
+
+def device_route_changes(before: dict, after: dict) -> list[str]:
+    return [
+        f"{name}: {before[name]!r} -> {after[name]!r}"
+        for name in before
+        if before[name] != after[name]
+    ]
+
+
+@pytest.hookimpl(hookwrapper = True)
+def pytest_make_collect_report(collector):
+    """Fails the collection of a test module that leaves a device route variable changed, and puts it back."""
+    outcome = yield
+    if not isinstance(collector, pytest.Module):
+        return
+    changed = device_route_changes(
+        _DEVICE_ROUTE_AT_START, {name: os.environ.get(name) for name in _DEVICE_ROUTE_ENV}
+    )
+    if not changed:
+        return
+    for name, value in _DEVICE_ROUTE_AT_START.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    report = outcome.get_result()
+    report.outcome = "failed"
+    report.longrepr = (
+        f"{collector.nodeid} changed the device route for every later test while it was imported "
+        f"({'; '.join(changed)}). Set it only inside a test (monkeypatch.setenv) or a child's env=, "
+        "or restore it once the import that needs it is done."
+    )
+
+
 @pytest.hookimpl(trylast = True)
 def pytest_collection_modifyitems(config, items):
     """After xdist tags grouped tests; see tests/_shared/xdist_group_check.py; then UNSLOTH_TEST_SPLIT."""
@@ -120,9 +286,7 @@ def _has_real_accelerator() -> bool:
 
 
 def _preload_device_type(package: str, prereqs: tuple[str, ...] = ()) -> bool:
-    """Pre-load <package>.device_type under a mocked is_available()==True so its
-    @cache captures "cuda"; prereqs are submodules to load first (e.g. 'utils').
-    Returns False if anything is unimportable, so the caller falls back to a stub."""
+    """Mocks is_available() True so @cache captures cuda; prereqs first; False if unimportable."""
     target = f"{package}.device_type"
     if target in sys.modules:
         return True
@@ -174,8 +338,7 @@ def _preload_device_type(package: str, prereqs: tuple[str, ...] = ()) -> bool:
 
 
 def _patch_torch_cuda_for_import() -> None:
-    """Stubs the torch.cuda.* probes that fire at import once DEVICE_TYPE is forced to cuda,
-    returning plausible Ampere values so the import finishes; real-tensor tests still run on CPU."""
+    """Stub torch.cuda import probes (DEVICE_TYPE=cuda) with Ampere values; tests run on CPU."""
     try:
         import torch.cuda.memory as _cuda_memory  # type: ignore
 

@@ -12,6 +12,7 @@ const api = readSrc("features/audio/transcribe-api.ts");
 const hook = readSrc("features/audio/hooks/use-transcription.ts");
 const view = readSrc("features/audio/components/transcript-view.tsx");
 const gallery = readSrc("features/audio/transcript-gallery.tsx");
+const exporter = readSrc("features/audio/transcript-export.ts");
 
 test("the rail takes audio through the shared input card, worded for Transcribe and uncapped", () => {
   assert.match(
@@ -95,7 +96,11 @@ test("both export menus share the timestamp gate, and a download marks only the 
   );
   assert.match(
     gallery,
-    /full = await getTranscript\(record\.id\);[\s\S]*?await downloadTranscript\(format, \{[\s\S]*?details: detailsFrom\(full\),\s*names: full\.speaker_names \?\? \{\},/,
+    /full = await getTranscript\(record\.id\);[\s\S]*?await downloadTranscript\(format, transcriptExportFromRecord\(full\)\);/,
+  );
+  assert.match(
+    exporter,
+    /details: detailsFrom\(record\),\s*names: record\.speaker_names \?\? \{\},/,
   );
   assert.doesNotMatch(gallery, /downloadFile|record\.text, record\.title/);
 });

@@ -1598,12 +1598,12 @@ def test_a_damaged_frame_does_not_drop_the_rest_of_the_audio():
     assert len(decoded) / 16000 > 19
 
 
-def test_a_stream_that_cannot_continue_keeps_the_audio_before_it():
+def test_a_sample_rate_change_midstream_keeps_all_the_audio():
     av = pytest.importorskip("av")
 
     decoded = _REAL_DECODE_AUDIO_BOUNDED(_mp3(av, 44100, 10) + _mp3(av, 22050, 10))
 
-    assert len(decoded) / 16000 > 9.5
+    assert len(decoded) / 16000 > 19.5
 
 
 def test_bounded_decoder_rejects_container_without_audio_stream(monkeypatch):

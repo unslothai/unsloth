@@ -36,6 +36,7 @@ from typing import Any, Optional
 
 from . import diffusion_int8_attention as _I8
 from . import diffusion_qwenimage21_attn as _Q21
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 DISPATCH_ENV = "UNSLOTH_DIFFUSION_INT8_ATTENTION_DISPATCH"
 _DIFFUSERS_DISPATCH = "diffusers.models.attention_dispatch"
@@ -57,13 +58,9 @@ AUTO_DITS = frozenset(
         "ZImageTransformer2DModel",
     }
 )
-# AUTO_DITS members raced only when their own weights are quantized (an INT8 / FP8 checkpoint): measured against its
-# INT8-ConvRot default only, so a bf16 load (the accuracy reference) keeps its attention.
+# Quantized-only under Auto; measured vs INT8-ConvRot, so a bf16 load keeps its attention.
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
-# AUTO_DITS members the unset switch leaves alone in a two-expert pipeline (a ``transformer_2``): Wan 2.2 A14B on A100
-# (hosted INT8 pair, 832x480x33, 10 steps) ran 10% faster per step with the kernel, but the clip drifts step over step
-# through both experts (latent rel L2 0.20 / 0.39 at the end, LPIPS 0.135 / 0.277 against the kernel off, whose own
-# fresh-process repeat is bit-identical): a different clip, not a near copy. Wan 2.2 5B (one expert) keeps its race.
+# Auto skips two-expert pipelines: Wan 2.2 A14B drifts to another clip; 5B keeps its race.
 AUTO_SINGLE_EXPERT_ONLY = frozenset({"WanTransformer3DModel"})
 
 
@@ -94,10 +91,12 @@ AUTO_CUDA_ONLY = frozenset(
 # more than 2% faster end to end. gfx1151 Linux, against flash attention: Qwen-Image-2.1-Turbo 10.5% and Wan2.2-TI2V-5B
 # 6.7% faster; FLUX.3 Klein 2.3% slower and Z-Image-Turbo 1.8% faster stay off. gfx1151 Windows, against torch SDPA:
 # Qwen-Image-2.1-Turbo 3.8 to 4.9% faster; FLUX.3 Klein 1.8 to 3.1% (raced 1.9%), Z-Image-Turbo 1.6% (raced) and
-# Wan2.2-TI2V-5B 1.5% stay off.
+# Wan2.2-TI2V-5B 1.5% stay off. gfx1201 Linux (R9700), against AOTriton flash: Qwen-Image-2.1-Turbo 1024^2 attention
+# 2.77 vs 5.81 ms per call; with the gfx1201 int8 GEMM tiles 0.57 -> 0.45 s/step end to end. Other DiTs unmeasured there.
 ROCM_AUTO_DITS: dict = {
     ("gfx1151", "linux"): frozenset({"QwenImage21Transformer2DModel", "WanTransformer3DModel"}),
     ("gfx1151", "win32"): frozenset({"QwenImage21Transformer2DModel"}),
+    ("gfx1201", "linux"): frozenset({"QwenImage21Transformer2DModel"}),
 }
 # processors that already run the kernel themselves
 _STRIDED_FLAG = "_unsloth_int8"
@@ -138,8 +137,7 @@ def native_block_modules(dit: Any) -> set:
 LONG_RACE_TOKENS = (16384, 8192)
 # the card race wins at 4096 tokens but not 1024: one more point decides the floor between them
 MID_RACE_TOKENS = 2048
-# no route below this many query or key tokens, forced or not: short calls are dominated by quantiser launches
-# and lose to every incumbent measured (126 tokens: 6x slower)
+# No route below this many query or key tokens, forced or not: short calls are quantiser-bound.
 MIN_TOKENS = 1024
 # eager decisions cached per (route, call signature)
 _DECISION_CACHE_MAX = 512
@@ -308,7 +306,6 @@ def _reason(route: Int8Route, args: tuple, kwargs: dict) -> Optional[str]:
 
 
 def _on_card(x: Any, route: Int8Route) -> bool:
-    """Whether a tensor is on a card the route was checked on."""
     return bool(x.is_cuda) and x.device.index in route.cards
 
 
@@ -387,12 +384,11 @@ def _note(outcome: str) -> None:
 
 def routed_dispatch_attention_fn(*args: Any, **kwargs: Any) -> Any:
     """diffusers' ``dispatch_attention_fn`` with the INT8 kernel for the calls of routed processors it can take."""
-    import torch
 
     backend = kwargs.get("backend")
     if isinstance(backend, Int8Route):
         kwargs["backend"] = backend.incumbent
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             # traced once per graph: the checks become guards
             reason = _reason(backend, args, kwargs)
         else:
@@ -588,9 +584,8 @@ def install(
     speed_unset_only: bool = False,
     policy: Any = None,
 ) -> int:
-    """Routes DiT attention to INT8 where allowed; speed_active=False keeps auto routing off so
-    output stays bit-identical; policy on or off beats the env switch; returns count; never
-    raises"""
+    """Routes DiT attention to INT8 where allowed; speed_active=False keeps auto routing off for
+    bit-identical output; policy on or off beats the env switch; returns count; never raises."""
     try:
         return _install(pipe, target, requested, logger, speed_active, speed_unset_only, policy)
     except Exception as exc:  # noqa: BLE001 -- an optimisation: the processors keep their backend
@@ -631,8 +626,7 @@ def _race_wins(
         _LONG_VERDICTS[key] = stored
         return stored
     won = timed = False
-    # an out-of-memory probe is retried once (after freeing the cache); a second one counts as a loss for this call
-    # only: neither cached for the process nor persisted, so a later load races again
+    # OOM is retried once; a second OOM is a loss for this call only: not cached or persisted.
     for _ in range(2):
         q = k = v = None
         try:
@@ -674,8 +668,7 @@ def long_verdict(
     name: str,
     tokens: Optional[tuple] = None,
 ) -> Optional[int]:
-    """The token count from which the kernel wins at ``LONG_RACE_TOKENS`` (where it lost the card race), or None.
-    ``tokens``: another (large, small) pair (a family's ``FAMILY_RACE_TOKENS``)."""
+    """Crossover token count at LONG_RACE_TOKENS (or a FAMILY_RACE_TOKENS pair), else None."""
     from . import diffusion_int8_attention as I8
 
     large, small = tokens or LONG_RACE_TOKENS
@@ -699,9 +692,7 @@ def mid_verdict(
 
 
 def _secondary_cards(primary: int, dits: Any = ()) -> tuple:
-    """The other CUDA cards of this load's multi-GPU selection (a layer split or a CFG replica places DiT blocks
-    there after the attention pick), or, outside a load (the deferred speed profile re-installs at the 3rd image),
-    the other cards ``dits`` already run on: an armed CFG-parallel replica's card and a layer split's block cards."""
+    """Other CUDA cards of this load (layer split or CFG replica); outside one, where dits run."""
     try:
         from .diffusion_multigpu import current_selection
         selection = current_selection()
@@ -892,6 +883,8 @@ def _install(
         floors: dict = {}
         impl = None
         for card in cards:
+            if rocm and not forced and family.get(id(m)) not in rocm_auto_dits(card):
+                continue  # each card of a mixed ROCm load keeps its own measured Auto table
             impl_here = I8.implementation(card, head_dim)
             if impl_here is None or (id(m) in cuda_only and impl_here != "cuda"):
                 continue

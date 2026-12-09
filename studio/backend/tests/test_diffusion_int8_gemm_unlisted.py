@@ -42,6 +42,8 @@ def _reset():
 def _clean(monkeypatch, tmp_path):
     for name in _ENVS:
         monkeypatch.delenv(name, raising = False)
+    # these tests count re-probes across simulated processes; the per-card store would answer them on a real GPU
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_PROBE_CACHE", "0")
     # pre-Triton-3.8 gate; 3.8+ is in test_diffusion_int8_gemm.py
     monkeypatch.setattr(g8, "_triton_at_least", lambda major, minor: False)
     monkeypatch.setattr(g8, "_race_cache_file", lambda: tmp_path / g8._RACE_CACHE_NAME)

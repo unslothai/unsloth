@@ -68,3 +68,38 @@ def test_terminal_stream_renders():
     raw, out = _render(_chunks(PARA * 20), False, terminal = True)
     assert raw == PARA * 20
     assert "bold" in out
+
+
+def test_tag_like_text_is_shown_as_written():
+    text = (
+        "Replace <your-api-key> with your key.\n\n"
+        "Run git clone <repo-url> <directory>, a Vec<T> lives in /home/<user>/models/.\n\n"
+        "<placeholder>\n\n"
+        "Press <kbd>Ctrl</kbd>.\n\n"
+        "</kbd> first\n\n"
+        "**bold** and `code`\n"
+    )
+    raw, out = _render(_chunks(text), False, terminal = False)
+    assert raw == text
+    for kept in (
+        "<your-api-key>",
+        "<repo-url> <directory>",
+        "Vec<T>",
+        "/home/<user>/models/",
+        "<placeholder>",
+        "<kbd>Ctrl</kbd>",
+        "</kbd> first",
+    ):
+        assert kept in out
+    assert "bold and code" in out
+    assert "**" not in out and "`" not in out
+
+
+def test_table_preserves_rich_markdown_rendering():
+    text = "| left | right |\n|---|---|\n| 12 | 34 |\n"
+    buf = io.StringIO()
+    console = Console(file = buf, width = 80, force_terminal = False, color_system = None)
+    console.print(rich.markdown.Markdown(text))
+    raw, out = _render(_chunks(text), False, terminal = False)
+    assert raw == text
+    assert out.strip() == buf.getvalue().strip()

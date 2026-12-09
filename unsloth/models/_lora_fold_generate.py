@@ -66,7 +66,11 @@ _CALLBACKS = ("streamer", "logits_processor", "stopping_criteria", "prefix_allow
 def _has_callbacks(kwargs):
     for name in _CALLBACKS:
         value = (kwargs or {}).get(name, None)
-        if value is not None and not (isinstance(value, (list, tuple)) and len(value) == 0):
+        if isinstance(value, (list, tuple)):
+            if all(getattr(c, "_unsloth_restartable", False) for c in value):
+                continue
+            return True
+        if value is not None:
             return True
     return False
 
@@ -238,11 +242,11 @@ def fold_refusal(model):
         if isinstance(scale, bool) or not isinstance(scale, (int, float)):
             return "scaling", None
         base = module.get_base_layer()
-        W = getattr(base, "weight", None)
         A = module.lora_A[adapter]
         B = module.lora_B[adapter]
         if any(type(m) is not torch.nn.Linear for m in (base, A, B)):
             return "unsupported_layer", None
+        W = getattr(base, "weight", None)
         if A.bias is not None or B.bias is not None:
             return "lora_bias", None
         # QAT computes fake_quant(W) + B @ A; a fold would give fake_quant(W + B @ A).

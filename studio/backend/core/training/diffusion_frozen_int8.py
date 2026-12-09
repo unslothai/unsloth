@@ -187,6 +187,13 @@ class FrozenInt8Linear(nn.Module):
         # .to() / .cuda() may swap in a new weight tensor: register it, or the backward could not find its entry.
         out = super()._apply(fn, recurse)
         self._own_weight()
+        # compute_dtype is a plain attribute: probe via fn; dtype casts update it, device moves don't.
+        try:
+            probe = fn(torch.empty(0, dtype = self.compute_dtype))
+        except Exception:  # noqa: BLE001 -- fn may reject a CPU tensor (.cuda())
+            probe = None
+        if isinstance(probe, torch.Tensor) and probe.is_floating_point():
+            self.compute_dtype = probe.dtype
         return out
 
     def forward(self, x):
@@ -206,9 +213,8 @@ def convert_frozen_int8(
     names,
     device = None,
 ) -> tuple[int, int]:
-    """Swap each frozen nn.Linear in ``names`` for FrozenInt8Linear one at a time; with ``device`` a host Linear
-    moves there just before it is quantized, so the bf16 base is never whole on the device. A layer that fails
-    stays as it was. Returns (converted, failed)."""
+    """Swap frozen nn.Linear in names for FrozenInt8Linear in turn (moved to device first when
+    given, so the bf16 base is never whole there); failures stay; returns (converted, failed)."""
     done = failed = 0
     for fqn in sorted(names):
         parent_name, _, child = fqn.rpartition(".")

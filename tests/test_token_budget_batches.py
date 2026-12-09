@@ -289,6 +289,23 @@ def test_budgeted_training_step_sums_chunks_and_syncs_once(monkeypatch):
     assert seen == [(40, None)]
 
 
+def test_budget_leaves_pipeline_parallel_steps_whole(monkeypatch, capsys):
+    """models/pp_env.py's training_step splits each batch into its own micro-batches and folds the GA window;
+    a budget chunk would reach it as a short batch (an explicit UNSLOTH_PP_MICROBATCHES then need not divide
+    it, and the first chunk of a window's last batch would flush the window)."""
+    monkeypatch.setenv("UNSLOTH_TOKEN_BUDGET", "16")
+    monkeypatch.delenv("UNSLOTH_TOKEN_BALANCE", raising = False)
+    trainer, seen = _fake_trainer()
+    trainer._unsloth_pipeline_parallel = object()  # pp_env.pp_trainer_setup sets the stage here
+    tb.install_token_budget(trainer)
+    batch = _padding_free_batch([5, 9, 3, 12, 7, 4])
+    loss = trainer.training_step(None, batch, 100)
+    assert seen == [(40, 100)]
+    assert abs(float(loss) - 0.40) < 1e-6
+    assert trainer.accelerator.no_sync_calls == 0 and trainer._unsloth_token_budget_splits == 0
+    assert "pipeline parallel" in capsys.readouterr().out
+
+
 def test_balanced_dataloader_end_to_end_with_accelerate_shards(monkeypatch):
     accelerate_data_loader = pytest.importorskip("accelerate.data_loader")
     monkeypatch.setenv("UNSLOTH_TOKEN_BALANCE", "1")
@@ -628,8 +645,12 @@ dist.destroy_process_group()
 """
 
 
-@pytest.mark.parametrize("other, expected", [("8,8", (1, 1)), ("4,5,3,6,2,4,6,4,6", (3, 3))])
-def test_ddp_ranks_split_only_when_every_rank_needs_the_same_count(tmp_path, other, expected):
+# "8,8" fits the budget and has only 2 sequences, too few to match rank 0's 3 chunks; "4,4,4" also
+# fits but can be cut into 3 chunks, so both ranks split.
+@pytest.mark.parametrize(
+    "other, expected", [("8,8", (1, 1)), ("4,5,3,6,2,4,6,4,6", (3, 3)), ("4,4,4", (3, 3))]
+)
+def test_ddp_ranks_split_only_when_every_rank_can_reach_the_same_count(tmp_path, other, expected):
     import subprocess
 
     from tests._rendezvous_port import free_port

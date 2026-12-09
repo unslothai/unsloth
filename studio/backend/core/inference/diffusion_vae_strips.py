@@ -30,6 +30,7 @@ from typing import Any, Optional
 
 from . import diffusion_vae_fused as fused
 from .rocm_bf16 import is_rocm_torch
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 STRIPS_ENV = "UNSLOTH_FLUX_VAE_STRIPS"
 FULL_MAP_ENV = "UNSLOTH_FLUX_VAE_FULL_MAP"
@@ -613,7 +614,7 @@ def _up_rows(
 # path: LPIPS 7e-5 bf16, 1e-6 fp16 T4; PSNR vs fp32 -0.04 to -0.28 dB). Measured on the FLUX.1 / Z-Image / FLUX.2 VAEs
 # (strip decode, cuDNN 9.24), 1024 / 2048 px: T4 fp16 1.11-1.14x, A100 1.06-1.12x, L4 1.05-1.11x, RTX PRO 6000
 # 1.07-1.13x per decode. ``UNSLOTH_VAE_UPSAMPLE_FOLD``: ``0`` off, ``1`` on any device (CUDA, ROCm, MPS, CPU); unset:
-# the measured CUDA cards and the measured ROCm archs only (MPS transposed convs unmeasured).
+# the measured CUDA cards; other NVIDIA cards with a stored race verdict (applied from the next load); the measured ROCm archs (MPS transposed convs unmeasured).
 UPSAMPLE_FOLD_ENV = "UNSLOTH_VAE_UPSAMPLE_FOLD"
 _FOLD_CAPS = frozenset({(7, 5), (8, 0), (8, 9), (12, 0)})
 # gfx1151 (Radeon 8060S, MIOpen): FLUX.2 VAE whole-map strip decode, fold vs the 2x path, LPIPS 3e-5: Linux ROCm 7.13
@@ -639,12 +640,15 @@ def _fold_mode() -> str:
     return "force" if raw in ("1", "on", "true", "yes", "force") else "auto"
 
 
-def _fold_on(x: Any) -> bool:
+def _fold_on(x: Any, conv: Any = None) -> bool:
     mode = _fold_mode()
     if mode == "off":
         return False
     if mode == "force":
         return True
+    raced = getattr(_LOCAL, "fold_race", None)
+    if raced is not None:
+        return bool(raced)
     torch = fused._torch()
     if not x.is_cuda:
         return False
@@ -652,7 +656,14 @@ def _fold_on(x: Any) -> bool:
         if is_rocm_torch(torch):
             arch = str(getattr(torch.cuda.get_device_properties(x.device), "gcnArchName", "") or "")
             return arch.split(":")[0] in _FOLD_ROCM_ARCHS
-        return tuple(torch.cuda.get_device_capability(x.device)) in _FOLD_CAPS
+        if tuple(torch.cuda.get_device_capability(x.device)) in _FOLD_CAPS:
+            return True
+        if conv is None:
+            return False
+        from . import diffusion_vae_fold_race as race
+
+        # other NVIDIA cards: a stored idle-race verdict for this shape, if any
+        return (not race.race_disabled()) and bool(race.verdict(x, conv))
     except Exception:  # noqa: BLE001
         return False
 
@@ -753,7 +764,7 @@ def _upsample(
     (``UPSAMPLE_FOLD_ENV``), except on a decoder whose strip decode or fold failed (``full_map_decode``'s retry and
     later decodes), so a failing fold is not run again."""
     conv = up.conv
-    if _fold_allowed() and _fold_on(x) and _fold_ok(conv, x) and fold_finite(conv):
+    if _fold_allowed() and _fold_on(x, conv) and _fold_ok(conv, x) and fold_finite(conv):
         _LOCAL.folded = True
         out = _fold_upsample(conv, x, None if defer_bias else conv.bias, full_max = _fold_full_max(x))
         return out, (conv.bias if defer_bias else None)
@@ -1029,7 +1040,7 @@ def _call_ok(decoder: Any, z: Any) -> bool:
         and decoder.conv_out.weight.device == z.device
         and not decoder.training
         and not torch.is_grad_enabled()
-        and not torch.compiler.is_compiling()
+        and not _thread_compiling()
     )
 
 

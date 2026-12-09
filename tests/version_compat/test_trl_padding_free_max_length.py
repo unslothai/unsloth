@@ -360,6 +360,13 @@ def _tokenized_dataset(tok, with_labels = False):
     return Dataset.from_list([dict(row) for _ in range(4)])
 
 
+def _tokenized_ids(ids):
+    from datasets import Dataset
+    return Dataset.from_list(
+        [{"input_ids": ids, "attention_mask": [1] * len(ids)} for _ in range(4)]
+    )
+
+
 def _collated_width(trainer):
     rows = [trainer.train_dataset[i] for i in range(2)]
     return int(trainer.data_collator(rows)["input_ids"].shape[-1])
@@ -644,7 +651,7 @@ def _padding_free_codegen_block():
     from unsloth.models import rl
 
     source = inspect.getsource(rl)
-    start = source.index("if getattr(args, 'padding_free', False) is True")
+    start = source.index("if getattr(args, 'max_length', None) is not None and not (")
     return source[start : source.index("extra_args += max_length_check", start)]
 
 
@@ -1004,6 +1011,151 @@ def test_skip_prepare_dataset_does_not_excuse_an_overlength_row(tmp_path, trl_ha
             dataset = _tokenized_dataset,
             dataset_kwargs = {"skip_prepare_dataset": True},
         )
+
+
+@pytest.fixture
+def truncate_map_calls(monkeypatch):
+    from datasets import Dataset
+
+    calls = []
+    original = Dataset.map
+
+    def spy(self, *args, **kwargs):
+        function = args[0] if args else kwargs.get("function")
+        if getattr(function, "__name__", "") == "_unsloth_truncate_rows":
+            calls.append(len(self))
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Dataset, "map", spy)
+    return calls
+
+
+def _short_supervised_rows(tok):
+    ids = tok("The quick brown fox. " * 200)["input_ids"]
+    rows = []
+    for width in (_MODEL_MAX_SEQ_LENGTH, _MODEL_MAX_SEQ_LENGTH // 2, 7):
+        part = list(ids[:width])
+        rows.append({"input_ids": part, "attention_mask": [1] * width, "labels": list(part)})
+    rows.append({"input_ids": list(ids[:9]), "attention_mask": [1] * 9, "labels": [-100] * 9})
+    return rows
+
+
+def _on_disk(rows, path):
+    from datasets import Dataset, load_from_disk
+
+    Dataset.from_list(rows).save_to_disk(str(path))
+    ds = load_from_disk(str(path))
+    assert ds.cache_files, "the split should be file-backed"
+    return ds
+
+
+@pytest.mark.parametrize("padding_free", [True, False])
+def test_a_split_already_within_the_cap_is_not_rewritten(
+    tmp_path, trl_has_guard, truncate_map_calls, padding_free
+):
+    if not trl_has_guard:
+        pytest.skip(reason = "this TRL version does not generate the pre-tokenized cap block")
+    tok = _load_plain()[1]
+    rows = _short_supervised_rows(tok)
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: _on_disk(rows, tmp_path / "train"),
+        eval_dataset = _on_disk(rows, tmp_path / "eval"),
+        padding_free = padding_free,
+    )
+
+    assert truncate_map_calls == [], "a split already within the cap was rewritten"
+    expected = [row for row in rows if any(l != -100 for l in row["labels"])]
+    for split in (trainer.train_dataset, trainer.eval_dataset):
+        got = [
+            {k: list(row[k]) for k in ("input_ids", "attention_mask", "labels")} for row in split
+        ]
+        assert got == expected
+    assert trainer.args.padding_free is padding_free
+
+
+@pytest.mark.parametrize("backing", ["memory", "disk_indices_only", "indexed_disk", "mixed"])
+def test_a_split_requiring_materialization_is_still_mapped(
+    tmp_path, trl_has_guard, truncate_map_calls, backing
+):
+    if not trl_has_guard:
+        pytest.skip(reason = "this TRL version does not generate the pre-tokenized cap block")
+    from datasets import Dataset, concatenate_datasets
+
+    tok = _load_plain()[1]
+    rows = _short_supervised_rows(tok)
+    split = (
+        _on_disk(rows, tmp_path / "train") if backing == "indexed_disk" else Dataset.from_list(rows)
+    )
+    if backing == "mixed":
+        split = concatenate_datasets(
+            [_on_disk(rows[:2], tmp_path / "disk_rows"), Dataset.from_list(rows[2:])]
+        )
+        assert split.cache_files
+    elif backing in ("disk_indices_only", "indexed_disk"):
+        order = [2, 0, 3, 1]
+        split = split.select(order, indices_cache_file_name = str(tmp_path / "indices.arrow"))
+        assert split.cache_files
+        rows = [rows[i] for i in order]
+    trainer = _build(tmp_path, dataset = lambda tok: split, padding_free = False)
+
+    assert truncate_map_calls == [4]
+    expected = [row for row in rows if any(l != -100 for l in row["labels"])]
+    assert [list(row["input_ids"]) for row in trainer.train_dataset] == [
+        row["input_ids"] for row in expected
+    ]
+
+
+def test_an_attested_split_is_not_rewritten(tmp_path, trl_has_guard, truncate_map_calls):
+    if not trl_has_guard:
+        pytest.skip(reason = "this TRL version does not generate the pre-tokenized cap block")
+    tok = _load_plain()[1]
+    rows = _short_supervised_rows(tok)[:3]
+
+    def _attested(claim, name):
+        def make(tok):
+            # torch format keeps Arrow from proving it, so only the claim can.
+            ds = _on_disk(rows, tmp_path / name).with_format("torch")
+            ds._unsloth_truncated_to = claim
+            return ds
+
+        return make
+
+    _build(tmp_path, dataset = _attested(_MODEL_MAX_SEQ_LENGTH, "at_cap"), padding_free = False)
+    assert truncate_map_calls == []
+    _build(tmp_path, dataset = _attested(_MODEL_MAX_SEQ_LENGTH + 1, "wider"), padding_free = False)
+    assert truncate_map_calls == [3]
+
+
+@pytest.mark.parametrize("padding_free", [True, False])
+def test_an_overlength_split_is_still_rewritten(
+    tmp_path, trl_has_guard, truncate_map_calls, padding_free
+):
+    if not trl_has_guard:
+        pytest.skip(reason = "this TRL version does not generate the pre-tokenized cap block")
+    tok = _load_plain()[1]
+    rows = _short_supervised_rows(tok)[:3]
+    ids = tok("The quick brown fox. " * 200)["input_ids"]
+    rows.append({"input_ids": list(ids), "attention_mask": [1] * len(ids), "labels": list(ids)})
+    trainer = _build(
+        tmp_path, dataset = lambda tok: _on_disk(rows, tmp_path / "train"), padding_free = padding_free
+    )
+
+    assert truncate_map_calls == [4]
+    got = [list(row["input_ids"]) for row in trainer.train_dataset]
+    assert got == [row["input_ids"][:_MODEL_MAX_SEQ_LENGTH] for row in rows]
+
+
+def test_an_unsupervised_split_within_the_cap_still_raises(
+    tmp_path, trl_has_guard, truncate_map_calls
+):
+    if not trl_has_guard:
+        pytest.skip(reason = "this TRL version does not generate the pre-tokenized cap block")
+    tok = _load_plain()[1]
+    rows = [_short_supervised_rows(tok)[-1]] * 2
+    with pytest.raises(ValueError, match = "no supervised token"):
+        _build(tmp_path, dataset = lambda tok: _on_disk(rows, tmp_path / "train"), padding_free = False)
+    assert truncate_map_calls == []
 
 
 def test_the_codegen_carries_the_third_round_fixes():
@@ -3264,3 +3416,92 @@ def test_the_rank_window_degrades_to_a_no_op():
     exec("\n".join(line[8:] for line in lines), scope)
     with scope["_unsloth_rank_first"]():
         pass
+
+
+@pytest.mark.parametrize("mode", ["keep_start", "keep_end"])
+def test_padded_pretokenized_rows_are_truncated(tmp_path, trl_has_guard, mode):
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: _tokenized_ids(ids),
+        eval_dataset = _tokenized_ids(ids),
+        padding_free = False,
+        truncation_mode = mode,
+    )
+    kept = ids[:_MODEL_MAX_SEQ_LENGTH] if mode == "keep_start" else ids[-_MODEL_MAX_SEQ_LENGTH:]
+
+    assert trainer.train_dataset[0]["input_ids"] == kept
+    assert trainer.eval_dataset[0]["input_ids"] == kept
+    assert trainer.args.max_length == _MODEL_MAX_SEQ_LENGTH
+    assert trainer.args.padding_free is False
+
+
+def test_an_unpacked_eval_split_beside_a_packed_train_split_is_truncated(tmp_path, trl_has_guard):
+    if not trl_has_guard:
+        pytest.skip("no guard in this TRL: the block under test is not generated at all")
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: _tokenized_ids(ids),
+        eval_dataset = _tokenized_ids(ids),
+        packing = True,
+        eval_packing = False,
+    )
+
+    assert trainer.eval_dataset[0]["input_ids"] == ids[:_MODEL_MAX_SEQ_LENGTH]
+    assert trainer.args.max_length == _MODEL_MAX_SEQ_LENGTH
+
+
+@pytest.mark.parametrize(
+    "column",
+    [
+        "pixel_values",
+        "input_features",
+        "input_values",
+        "image_pixel_values",
+        "audio_input_features",
+        "audio_values",
+    ],
+)
+def test_padded_media_rows_keep_their_tokens(tmp_path, trl_has_guard, column):
+    from datasets import Dataset
+
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    rows = Dataset.from_list([{"input_ids": ids, column: [[0.0]]}] * 4)
+
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: rows,
+        eval_dataset = rows,
+        padding_free = False,
+        remove_unused_columns = False,
+    )
+
+    assert trainer.train_dataset[0]["input_ids"] == ids
+    assert trainer.eval_dataset[0]["input_ids"] == ids
+    assert trainer.get_eval_dataloader().dataset[0]["input_ids"] == ids
+
+
+def test_padded_media_eval_rows_still_drop_unsupervised_rows(tmp_path, trl_has_guard):
+    from datasets import Dataset
+
+    ids = list(range(3, 3 + 2 * _MODEL_MAX_SEQ_LENGTH))
+    rows = Dataset.from_list(
+        [
+            {"input_ids": ids, "labels": ids, "pixel_values": [[0.0]]},
+            {"input_ids": ids, "labels": [-100] * len(ids), "pixel_values": [[0.0]]},
+        ]
+    )
+    trainer = _build(
+        tmp_path,
+        dataset = lambda tok: rows,
+        eval_dataset = rows,
+        padding_free = False,
+        remove_unused_columns = False,
+    )
+
+    capped = trainer.get_eval_dataloader().dataset
+    assert len(capped) == 1
+    assert capped[0]["input_ids"] == ids

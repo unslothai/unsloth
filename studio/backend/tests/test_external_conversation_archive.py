@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from models.inference import ChatCompletionRequest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_external_auto_compaction import _proxy  # noqa: E402
+from test_external_provider_sampling_over_the_wire import _Handler  # noqa: E402
 
 THREAD = "thread-external-archive"
 _FILLER = "word " * 400
@@ -273,9 +275,8 @@ def test_no_compaction_nudge_when_tool_calls_are_disabled(monkeypatch):
     assert "call search_conversation" not in system
 
 
-def test_a_tool_result_this_turn_evicted_is_recalled_for_the_users_question(archive_ready):
-    """The recall filters on the loop's turns and queries the client's, so the model keeps what it
-    found this turn after a fit evicts it (#16187)."""
+def test_a_tool_result_found_this_turn_stays_in_the_prompt(archive_ready):
+    """The fit shortens this turn's results rather than evicting them (#16187)."""
     finding = "The ZEBRA-4471 valve opens at 37 bar"
     request = _chat()[:3] + [
         {"role": "user", "content": "What pressure does the ZEBRA-4471 valve open at?"}
@@ -305,5 +306,270 @@ def test_a_tool_result_this_turn_evicted_is_recalled_for_the_users_question(arch
         loop, _payload(THREAD), branch = request, tool_loop = True
     )
 
-    assert truncation["recalled_chunks"] > 0
-    assert finding in str(fitted)
+    assert truncation is None
+    assert any(m["role"] == "tool" and finding in m["content"] for m in fitted)
+    assert fitted[3] is loop[3]
+
+
+def _tools_off_proxy(
+    monkeypatch,
+    *,
+    archive: bool = True,
+    **fields,
+):
+    """A connection chat sent the way the chat tab sends it with Tools off: enable_tools false."""
+    monkeypatch.setattr(
+        ri, "_thread_has_conversation_archive", lambda thread_id: archive and bool(thread_id)
+    )
+
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+    _, sent = _proxy(
+        "openrouter",
+        [{"role": "user", "content": "What was my first message in this chat?"}],
+        thread_id = fields.pop("thread_id", THREAD),
+        enable_tools = False,
+        **fields,
+    )
+    names = [tool["function"]["name"] for tool in sent.get("tools") or []]
+    system = " ".join(str(m.get("content")) for m in sent["messages"] if m.get("role") == "system")
+    return names, system
+
+
+def test_tools_off_still_offers_search_conversation_alone_once_the_thread_has_an_archive(
+    monkeypatch,
+):
+    names, system = _tools_off_proxy(monkeypatch)
+
+    assert names == ["search_conversation"]
+    assert "call search_conversation before answering" in system
+
+
+def test_tools_off_offers_nothing_before_the_thread_has_an_archive(monkeypatch):
+    names, system = _tools_off_proxy(monkeypatch, archive = False)
+
+    assert names == []
+    assert "search_conversation" not in system
+
+
+def test_tools_off_offers_nothing_without_a_saved_thread(monkeypatch):
+    names, _ = _tools_off_proxy(monkeypatch, thread_id = None)
+
+    assert names == []
+
+
+def test_tools_off_keeps_tool_choice_none(monkeypatch):
+    names, system = _tools_off_proxy(monkeypatch, tool_choice = "none")
+
+    assert names == []
+    assert "search_conversation" not in system
+
+
+def test_tools_off_leaves_a_callers_own_tools_alone(monkeypatch):
+    lookup = {"type": "function", "function": {"name": "lookup", "parameters": {"type": "object"}}}
+    names, _ = _tools_off_proxy(monkeypatch, tools = [lookup])
+
+    assert names == ["lookup"]
+
+
+def test_tools_off_offers_nothing_when_tool_calls_are_switched_off(monkeypatch):
+    names, _ = _tools_off_proxy(monkeypatch, max_tool_calls_per_message = 0)
+
+    assert names == []
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic"])
+def test_a_hosted_only_search_keeps_the_providers_search_beside_recall(monkeypatch, provider):
+    monkeypatch.setattr(ri, "_thread_has_conversation_archive", lambda thread_id: bool(thread_id))
+
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+    _, sent = _proxy(
+        provider,
+        [{"role": "user", "content": "Search the news."}],
+        thread_id = THREAD,
+        enable_tools = True,
+        enabled_tools = ["web_search"],
+    )
+    tools = sent.get("tools") or []
+
+    assert any(tool.get("type", "").startswith("web_search") for tool in tools)
+    names = [tool.get("name") or (tool.get("function") or {}).get("name") for tool in tools]
+    assert "search_conversation" in names
+
+
+def test_kimis_hosted_search_keeps_recall_inline(monkeypatch):
+    monkeypatch.setattr(ri, "_thread_has_conversation_archive", lambda thread_id: bool(thread_id))
+    _, sent = _proxy(
+        "kimi",
+        [{"role": "user", "content": "Search the news."}],
+        thread_id = THREAD,
+        enable_tools = True,
+        enabled_tools = ["web_search"],
+    )
+    # The hosted-search adapter's own request; it carries no function schemas.
+    assert sent["thinking"] == {"type": "disabled"}
+    assert "search_conversation" not in json.dumps(sent.get("tools") or [])
+
+
+class _RecallingProvider(_Handler):
+    """Calls search_conversation when offered, then repeats what it returned."""
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        self.server.recorded.append(body)  # type: ignore[attr-defined]
+        offered = [t["function"]["name"] for t in body.get("tools") or []]
+        found = [m["content"] for m in body["messages"] if m.get("role") == "tool"]
+        if "search_conversation" in offered and not found:
+            arguments = json.dumps({"query": "cardiology report phone number"})
+            call = {"index": 0, "id": "c1", "type": "function"}
+            call["function"] = {"name": "search_conversation", "arguments": arguments}
+            delta, finish = {"tool_calls": [call]}, "tool_calls"
+        else:
+            delta, finish = {"content": str(found[-1]) if found else "no tool"}, "stop"
+        chunks = [{"choices": [{"index": 0, "delta": delta}]}]
+        chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
+        sse = ("".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(sse)))
+        self.end_headers()
+        self.wfile.write(sse)
+
+
+@pytest.mark.parametrize("disable_tools", [False, True])
+def test_tools_off_recall_reaches_an_evicted_turn(archive_ready, monkeypatch, disable_tools):
+    if disable_tools:
+        monkeypatch.setattr("state.tool_policy._tool_policy", False)
+    messages = _chat()
+    _persist(THREAD, messages)
+    ri._fit_external_context(messages, _payload(THREAD))
+
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+    chunks, _ = _proxy(
+        "openrouter",
+        messages,
+        handler = _RecallingProvider,
+        thread_id = THREAD,
+        enable_tools = False,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 3_000,
+        context_window = 4_000,
+    )
+    reply = "".join(
+        str(c["choices"][0].get("delta", {}).get("content") or "")
+        for c in chunks
+        if c.get("choices")
+    )
+
+    assert "055 794 3321" in reply
+
+
+class _NoToolsProvider(_Handler):
+    """Refuses any request carrying tools, as Ollama does for a model without tool support."""
+
+    def do_POST(self) -> None:  # noqa: N802
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        self.server.recorded.append(body)  # type: ignore[attr-defined]
+        if body.get("tools"):
+            error = {"error": {"message": "a-model does not support tools", "code": 400}}
+            raw = json.dumps(error).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+        else:
+            prompt = json.dumps(body["messages"])
+            text = "055 794 3321" if "055 794 3321" in prompt else "not in my prompt"
+            chunks = [{"choices": [{"index": 0, "delta": {"content": text}}]}]
+            chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+            raw = (
+                "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+@pytest.mark.parametrize("provider", ["vllm", "ollama"])
+def test_a_model_that_refuses_tools_falls_back_to_inline_recall(
+    archive_ready, monkeypatch, provider
+):
+    messages = _chat()
+    _persist(THREAD, messages)
+    ri._fit_external_context(messages, _payload(THREAD))
+
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+    chunks, sent = _proxy(
+        provider,
+        messages,
+        handler = _NoToolsProvider,
+        thread_id = THREAD,
+        enable_tools = False,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 3_000,
+        context_window = 4_000,
+    )
+    reply = "".join(
+        str(c["choices"][0].get("delta", {}).get("content") or "")
+        for c in chunks
+        if c.get("choices")
+    )
+
+    assert not sent.get("tools")
+    assert not [c for c in chunks if "error" in c]
+    assert "055 794 3321" in reply
+
+
+class _NoToolsSmallWindowProvider(_NoToolsProvider):
+    """Refuses tools, then refuses the first tool-free prompt as too long."""
+
+    def do_POST(self) -> None:  # noqa: N802
+        if self.server.recorded and not getattr(self.server, "overflowed", False):  # type: ignore[attr-defined]
+            length = int(self.headers.get("Content-Length") or 0)
+            self.server.recorded.append(json.loads(self.rfile.read(length) or b"{}"))  # type: ignore[attr-defined]
+            self.server.overflowed = True  # type: ignore[attr-defined]
+            message = "This model's maximum context length is 2048 tokens. However, you requested 9000 tokens."
+            raw = json.dumps({"error": {"message": message, "code": 400}}).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        super().do_POST()
+
+
+def test_the_tool_free_resend_still_recovers_from_an_overflow(archive_ready, monkeypatch):
+    messages = _chat()
+    _persist(THREAD, messages)
+    ri._fit_external_context(messages, _payload(THREAD))
+
+    async def connected(self) -> bool:
+        return False
+
+    monkeypatch.setattr(Request, "is_disconnected", connected)
+    chunks, sent = _proxy(
+        "vllm",
+        messages,
+        handler = _NoToolsSmallWindowProvider,
+        thread_id = THREAD,
+        enable_tools = False,
+        context_overflow = "truncate_oldest",
+        compaction_threshold = 3_000,
+        context_window = 4_000,
+        compaction_mode = "rolling",
+    )
+
+    assert not sent.get("tools")
+    assert not [c for c in chunks if "error" in c]

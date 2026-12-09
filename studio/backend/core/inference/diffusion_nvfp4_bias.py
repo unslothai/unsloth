@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 try:
     import triton
@@ -68,7 +69,7 @@ def fused_bias_add_(out: Any, bias: Any):
     """``out += bias``, bit-identical to ``add_``; the device guard matters (Triton uses the CURRENT device)."""
     import torch
 
-    if torch.compiler.is_compiling() or not fast_bias_enabled() or not _eligible(out, bias):
+    if _thread_compiling() or not fast_bias_enabled() or not _eligible(out, bias):
         return out.add_(bias)
 
     n_elements = out.numel()

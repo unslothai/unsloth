@@ -3,6 +3,7 @@
 
 """The long-chat gate's area matrix covers every appearance mode and every keyboard-opened surface."""
 
+import re
 import sys
 from pathlib import Path
 
@@ -255,7 +256,14 @@ def test_owner_token_shows_every_settings_tab():
         and claims["role"] == "owner"
         and claims["exp"] > 4_000_000_000
     )
-    assert len(am.settings_tabs()) == 20
+    # Every tab the dialog declares, so a parse that drops tabs fails here and a new tab needs no edit.
+    dialog = (am.SRC / "features" / "settings" / "settings-dialog.tsx").read_text(encoding = "utf-8")
+    block = re.search(r"SETTINGS_TABS[^=]*=\s*\[(.*?)^\]", dialog, re.S | re.M)
+    declared = re.findall(r'\bid:\s*"([a-z0-9-]+)"', block.group(1) if block else dialog)
+    assert len(declared) > 10 and sorted(am.settings_tabs()) == sorted(declared)
+
+
+_TABS = len(am.settings_tabs())
 
 
 class _FakePage:
@@ -273,10 +281,10 @@ class _FakePage:
 @pytest.mark.parametrize(
     "got, ok, words",
     [
-        ({"count": 20, "missing": [], "failed": []}, True, ""),
-        ({"count": 13, "missing": [], "failed": []}, False, "only 13 of 20"),
-        ({"count": 20, "missing": ["agents"], "failed": []}, False, "never committed"),
-        ({"count": 20, "missing": [], "failed": ["data"]}, False, "error boundary"),
+        ({"count": _TABS, "missing": [], "failed": []}, True, ""),
+        ({"count": 13, "missing": [], "failed": []}, False, f"only 13 of {_TABS}"),
+        ({"count": _TABS, "missing": ["agents"], "failed": []}, False, "never committed"),
+        ({"count": _TABS, "missing": [], "failed": ["data"]}, False, "error boundary"),
     ],
 )
 def test_settings_tabs_area_fails_when_a_panel_is_not_measured(got, ok, words):

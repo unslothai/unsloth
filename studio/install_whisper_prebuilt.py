@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -299,33 +300,51 @@ def _llama_ggml_commit(tag: str) -> str | None:
     return tag[end:] if idx >= 0 and end < len(tag) else None
 
 
-_PUBLISHED_GGML_TREE_CACHE: dict[tuple[str, str], str | None] = {}
+_PUBLISHED_LLAMA_MANIFEST_CACHE: dict[tuple[str, str], "dict[str, Any] | None"] = {}
 
 
-def published_llama_ggml_tree(tag: Any, repo: Any = None) -> str | None:
-    """Reads the ggml tree from the published release manifest, not the -mix- suffix; fetches once
-    with no retries, since an unreachable host would stall every tag; failures return None so the
-    caller falls back rather than refusing a valid install."""
+def _published_llama_manifest(tag: Any, repo: Any = None) -> "dict[str, Any] | None":
+    """A llama.cpp release's published manifest, fetched once with no retries, since an
+    unreachable host would stall every tag; failures return None so callers fall back."""
     if not isinstance(tag, str) or not tag:
         return None
     if not (isinstance(repo, str) and repo):
         repo = llama.DEFAULT_PUBLISHED_REPO
     key = (repo, tag)
-    if key in _PUBLISHED_GGML_TREE_CACHE:
-        return _PUBLISHED_GGML_TREE_CACHE[key]
-    tree = None
+    if key in _PUBLISHED_LLAMA_MANIFEST_CACHE:
+        return _PUBLISHED_LLAMA_MANIFEST_CACHE[key]
+    manifest = None
     try:
         payload = _download_host_json_once(
             release_asset_download_url(repo, tag, llama.DEFAULT_PUBLISHED_MANIFEST_ASSET)
         )
         if isinstance(payload, dict):
-            candidate = payload.get("ggml_tree")
-            if isinstance(candidate, str) and candidate:
-                tree = candidate
+            manifest = payload
     except Exception as exc:
-        log(f"slim_selection: could not read ggml_tree for llama {tag}: {exc}")
-    _PUBLISHED_GGML_TREE_CACHE[key] = tree
-    return tree
+        log(f"slim_selection: could not read the manifest for llama {tag}: {exc}")
+    _PUBLISHED_LLAMA_MANIFEST_CACHE[key] = manifest
+    return manifest
+
+
+def published_llama_ggml_tree(tag: Any, repo: Any = None) -> str | None:
+    """Reads the ggml tree from the published release manifest, not the -mix- suffix; None when
+    the manifest is unreadable, so the caller falls back rather than refusing a valid install."""
+    manifest = _published_llama_manifest(tag, repo)
+    candidate = manifest.get("ggml_tree") if manifest is not None else None
+    return candidate if isinstance(candidate, str) and candidate else None
+
+
+def _published_llama_generated_at(tag: Any) -> "datetime | None":
+    """When the fork built *tag*'s release (its manifest's generated_at_utc), or None."""
+    manifest = _published_llama_manifest(tag)
+    stamp = manifest.get("generated_at_utc") if manifest is not None else None
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        parsed = datetime.fromisoformat(stamp.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else None
 
 
 def installed_llama_tree_repo() -> str | None:
@@ -394,8 +413,7 @@ def _ships_windows_gpu_ggml_module(llama_bin_dir: Path) -> bool:
 
 
 def _is_linux_libomp_soname(name: str) -> bool:
-    """LLVM's OpenMP runtime: bundled, so it can go missing. Not host-provided libgomp,
-    and not libomptarget, which a prefix match would sweep up."""
+    """Bundled LLVM libomp only, not host libgomp; a prefix match would sweep up libomptarget."""
     lowered = name.lower()
     return lowered == "libomp.so" or lowered.startswith("libomp.so.")
 
@@ -452,8 +470,7 @@ def slim_pairing_for_artifact(
         return None
     required_sonames = [str(name) for name in sonames]
     if host.is_windows and _ships_windows_gpu_ggml_module(llama_bin_dir):
-        # libomp is only needed by the cpu bundle (arm64 Vulkan builds GGML_OPENMP=OFF); re-check if an
-        # arm64 GPU bundle ever builds with OpenMP.
+        # Only cpu needs libomp; arm64 Vulkan builds GGML_OPENMP=OFF; recheck if that changes.
         required_sonames = [
             name
             for name in required_sonames
@@ -485,9 +502,8 @@ def slim_pairing_for_artifact(
 def select_slim_artifact(
     manifest: dict[str, Any], host: HostInfo, backend: str
 ) -> dict[str, Any] | None:
-    """Paired slim artifact for any backend, or None; slim assets skip fat matching; when slim
-    candidates exist but none pair, log the actionable reason: setup then reports the prebuilt
-    unavailable and dictation stays on Transformers STT."""
+    """Paired slim artifact or None; slim assets skip fat matching; unpaired slim candidates are
+    logged, so setup reports prebuilt unavailable and dictation stays on Transformers STT."""
     if backend not in SLIM_ELIGIBLE_BACKENDS:
         return None
     os_token, arch_token = host_platform_tokens(host)
@@ -544,10 +560,12 @@ def _llama_build(tag: Any) -> int | None:
 
 
 def _installed_llama_is_ahead(manifest: dict[str, Any], host: HostInfo) -> bool:
-    """Whether every slim bundle this host can run needs an older llama.cpp build than the installed one."""
+    """Whether every slim bundle this host can run needs an older llama.cpp than the installed one:
+    an older build, or an earlier-published re-mix of the same build (b13075-mix-e7321a7 before
+    b13075-mix-55ce265); a same-build pair without both manifest timestamps is not older."""
     os_token, arch_token = host_platform_tokens(host)
     required = [
-        _llama_build(artifact.get("requires_llama_tag"))
+        artifact.get("requires_llama_tag")
         for artifact in manifest.get("artifacts", [])
         if artifact.get("os") == os_token
         and artifact.get("arch") == arch_token
@@ -556,18 +574,33 @@ def _installed_llama_is_ahead(manifest: dict[str, Any], host: HostInfo) -> bool:
         and (not host.is_macos or _macos_min_os_ok(host, artifact.get("min_os")))
     ]
     runtime = installed_llama_runtime()
-    installed = _llama_build(runtime[1]) if runtime is not None else None
-    return (
-        bool(required)
-        and installed is not None
-        and all(build is not None and build < installed for build in required)
-    )
+    if runtime is None:
+        return False
+    installed_tag = runtime[1]
+    installed = _llama_build(installed_tag)
+    if not required or installed is None:
+        return False
+
+    def _older(required_tag: Any) -> bool:
+        build = _llama_build(required_tag)
+        if build is None or build > installed:
+            return False
+        if build < installed:
+            return True
+        if required_tag == installed_tag:
+            return False
+        required_at = _published_llama_generated_at(required_tag)
+        if required_at is None:
+            return False
+        installed_at = _published_llama_generated_at(installed_tag)
+        return installed_at is not None and required_at < installed_at
+
+    return all(_older(tag) for tag in required)
 
 
 def _slim_release_incompatibility(manifest: dict[str, Any], host: HostInfo) -> str | None:
     """Explains only a valid slim release this runtime cannot pair; missing files, bad manifests,
-    checksum failures and unsupported platforms are excluded and must never count as
-    kept-existing success."""
+    checksum failures and unsupported platforms must never count as kept-existing success."""
     os_token, arch_token = host_platform_tokens(host)
     candidates = [
         artifact
@@ -884,9 +917,8 @@ def link_ggml_runtime(
     *,
     backend: str | None = None,
 ) -> list[str]:
-    """Hardlinks (not symlinks) to the llama ggml libraries keep the paired build alive across an
-    atomic swap of its install dir; copy only where linking is unsupported or crosses devices;
-    re-run on each install or update to track the pairing; returns sorted names."""
+    """Hardlink (not symlink) llama ggml libs so the paired build survives llama's dir swap; copy
+    only if unsupported or cross-device; re-run to track pairing; returns sorted names."""
     sources = _runtime_library_sources(llama_bin_dir, backend)
     if not any(source.name.startswith(("libggml", "ggml")) for source in sources):
         raise PrebuiltFallback(
@@ -1042,9 +1074,7 @@ def _runtime_file_records(
 
 
 def runtime_file_records(install_dir: Path, selection: Any) -> "dict[str, dict[str, Any]]":
-    """Hook for prebuilt_core.write_prebuilt_metadata that records the staged tree; slim bundles
-    pass their wired ggml filenames so the marker describes the hardlinks it claims as well as
-    the server."""
+    """Hook for write_prebuilt_metadata; slim bundles list wired ggml hardlinks in the marker."""
     is_slim = getattr(selection, "install_kind", None) == "slim"
     linked = selection.linked_libraries if is_slim else None
     runtime_dirs = getattr(selection, "linked_runtime_directories", None) if is_slim else None
@@ -1161,17 +1191,14 @@ def load_prebuilt_metadata(install_dir: Path) -> dict[str, Any] | None:
 def existing_install_matches(
     install_dir: Path, host: HostInfo, selection: InstallSelection
 ) -> bool:
-    """A marker match counts as current only if the server is executable (the sidecar refuses
-    non-executable binaries) and slim wired ggml libraries all exist, since a deleted or moved
-    llama dir breaks dictation while update reports up to date."""
+    """Needs an executable server and wired slim ggml libs; a moved llama dir breaks dictation."""
     if not core.existing_install_matches(_OPS, install_dir, host, selection):
         return False
     return installed_tree_is_intact(install_dir, host)
 
 
 def kept_install_needs_settling(install_dir: Path) -> bool:
-    """Whether settle_kept_install has anything to write: a marker with no payload
-    record, or a slim marker missing either half of its pairing record."""
+    """Needs settling: marker has no payload record, or a slim marker lacks a pairing half."""
     marker = load_prebuilt_metadata(install_dir)
     if not marker:
         return False
@@ -1199,9 +1226,7 @@ def settle_kept_install(install_dir: Path) -> None:
 
 
 def _backfill_runtime_file_records(install_dir: Path) -> None:
-    """Backfills runtime_files on markers from older installs, which would otherwise refetch the
-    release, manifest and checksums on every update; records what is on disk now, never
-    overwrites, never downloads, never raises."""
+    """Backfills runtime_files on old markers from disk; never downloads, overwrites or raises."""
     marker = load_prebuilt_metadata(install_dir)
     if not marker or marker.get("runtime_files"):
         return
@@ -1582,9 +1607,7 @@ def _release_plan_for_host(
         and first_bundle is not None
         and _installed_llama_is_ahead(first_bundle.manifest, host)
     ):
-        # llama.cpp is published before its paired whisper.cpp release. Until that lands, the newest
-        # release pairs with an older llama.cpp and older ones with older still, so a walk finds
-        # nothing and costs a release listing plus two fetches per release on every update.
+        # Newest releases lag llama.cpp, so a walk finds nothing and costs two fetches each.
         assert first_error is not None
         raise first_error
 

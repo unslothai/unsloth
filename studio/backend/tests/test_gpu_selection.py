@@ -613,6 +613,7 @@ class TestVisibleGpuUtilization(_GpuCacheResetMixin, unittest.TestCase):
                     "memory_total_gb": 8.0,
                     "vram_used_gb": 0.77,
                     "vram_free_gb": 7.23,
+                    "vram_free_bytes": 7402 * 1024**2,
                     "vram_utilization_pct": 9.6,
                     "shared_memory": False,
                 }
@@ -1820,7 +1821,8 @@ class TestRouteErrors(unittest.TestCase):
             patch.object(
                 training_route,
                 "_reject_untrainable_model_request",
-                return_value = SimpleNamespace(
+                # The route's own result type, so a field it gains later has its default here too.
+                return_value = training_route._ModelPreflightResult(
                     model_name = "unsloth/test",
                     model_local_path = None,
                     cached_model_pin = None,
