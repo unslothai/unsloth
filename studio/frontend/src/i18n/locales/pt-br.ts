@@ -6011,6 +6011,7 @@ export const ptBR = {
       description: "Como cada resposta gerada é avaliada",
       empty: "Nenhuma recompensa selecionada. O GRPO precisa de pelo menos uma.",
       allZeroWeights: "Todos os pesos de recompensa são 0. Dê a pelo menos uma recompensa um peso diferente de 0.",
+      atLimit: "Uma execução aceita no máximo {max} recompensas. Remova uma para adicionar outra.",
       unavailable: "Estas recompensas estão ausentes ou inválidas: {names}. Remova-as desta execução.",
       add: "Adicionar recompensa",
       import: "Importar",

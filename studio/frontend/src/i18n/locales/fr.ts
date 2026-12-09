@@ -6071,6 +6071,7 @@ export const fr = {
       description: "Comment chaque réponse générée est notée",
       empty: "Aucune récompense sélectionnée. GRPO en a besoin d'au moins une.",
       allZeroWeights: "Tous les poids de récompense valent 0. Donnez à au moins une récompense un poids différent de 0.",
+      atLimit: "Une exécution accepte au plus {max} récompenses. Retirez-en une pour en ajouter une autre.",
       unavailable: "Ces récompenses sont manquantes ou invalides : {names}. Retirez-les de cette exécution.",
       add: "Ajouter une récompense",
       import: "Importer",
