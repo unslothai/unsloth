@@ -1182,6 +1182,13 @@ def test_switching_between_mlx_models_restores_each_ones_prompt_cache(
     assert [m["identity"][0] for m in mlx.restores] == ["unsloth/A-MLX", "unsloth/B-MLX"]
 
 
+def test_an_mlx_speech_model_is_not_saved_when_switched_away(env, mlx, monkeypatch):
+    speech = property(lambda self: {self.active_model_name: {"is_mlx": True, "is_audio": True}})
+    monkeypatch.setattr(_SwitchingMlx, "models", speech)
+    _unload_mlx(monkeypatch, env, mlx)
+    assert mlx.saves == 0 and kw._unload_kv == []
+
+
 def test_gguf_and_mlx_saves_are_restored_only_onto_their_own_model(env, mlx, monkeypatch):
     _unload_mlx(monkeypatch, env, mlx)
     env.reload()

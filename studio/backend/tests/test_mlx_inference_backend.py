@@ -5163,6 +5163,7 @@ def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load
         MLXInferenceBackend,
         VLMPromptSnapshotStore,
         _MLXPromptCacheHistory,
+        cache_entries_nbytes,
     )
 
     def kv(n, seed):
@@ -5206,6 +5207,14 @@ def test_mlx_prompt_cache_resume_restores_the_newest_entries_under_the_same_load
         ("k|img", list(range(6)), False),
         ("k|img", [9] * 5, True),
     ]
+
+    saved._vlm_snapshot_store = VLMPromptSnapshotStore(1)  # every snapshot is held
+    saved._vlm_snapshot_store.store("k|img", list(range(300)), kv(300, 5))
+    for cap, stores in ((1 << 40, ["text", "vlm"]), (cache_entries_nbytes(newest), ["text"])):
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr("core.inference.mlx_inference._resume_save_max_bytes", lambda: cap)
+            slots = saved.save_prompt_cache_for_resume(str(tmp_path))["slots"]
+        assert [slot["store"] for slot in slots] == stores
 
     assert backend(window = 64).restore_prompt_cache_for_resume(manifest) == 0
     (model_dir / "model.safetensors").write_bytes(b"rewritten weights")

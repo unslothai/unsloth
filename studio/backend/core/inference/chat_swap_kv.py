@@ -313,6 +313,9 @@ def mlx_chat_identity(orchestrator):
     if not callable(serves_mlx) or not serves_mlx():
         return None
     name = orchestrator.active_model_name
+    # Speech models are never restored (see llama_keepwarm._resident_mlx).
+    if ((getattr(orchestrator, "models", None) or {}).get(name) or {}).get("is_audio"):
+        return None
     return (name, None, getattr(orchestrator, "_openai_advertised_id", None) or name, "mlx")
 
 

@@ -890,6 +890,7 @@ class VLMPromptSnapshotStore:
         # Unlinked entries whose rows a hand-down already copied.
         self._handed_down = set()
         self.nbytes = 0
+        self._newest_key = None
         # One request's boundary and replay.
         self._held = VLMPromptSnapshotStore(math.inf, 2, holds = False) if holds else None
 
@@ -966,6 +967,7 @@ class VLMPromptSnapshotStore:
         lineage = False,
     ):
         """Only a ``lineage`` its session owns uses the eviction rules; other stores keep LRU."""
+        self._newest_key = key
         compact_sliding_windows(entries)
         nbytes = cache_entries_nbytes(entries)
         if nbytes > self._max_bytes:
@@ -1154,23 +1156,27 @@ class VLMPromptSnapshotStore:
             self.discard(other)
         self.release_held()
 
-    def resume_entries(self):
+    def resume_entries(self, include_held = True):
         """The newest turn's longest boundary snapshot, then its replay."""
         newest = next(reversed(self._entries), None)
-        if newest is None:
+        held = self.held_entries(self._newest_key) if include_held else []
+        key = self._newest_key if held else newest and newest[0]
+        if key is None:
             return []
-        key = newest[0]
-        replay = self._replays.get(key)
-        boundaries = [i for i in self._entries if i[0] == key and not self._is_replay(i)]
+        found = [
+            (i[1], self._entries[i][0], self._is_replay(i)) for i in self._entries if i[0] == key
+        ]
+        found += held
+        # A replay no longer than a held boundary is an older turn's.
+        top = max((len(f[0]) for f in held if not f[2]), default = 0)
+        replays = (f for f in found if f[2] and len(f[0]) > top)
+        replay = max(replays, key = lambda f: len(f[0]), default = None)
+        boundaries = [f for f in found if not f[2]]
         # _touch keeps the longest last, but after an edit that can be an older base the replay's
         # turn no longer extends: prefer the longest one it does.
-        fits = [i for i in boundaries if replay is not None and replay[1][: len(i[1])] == i[1]]
-        boundary = max(fits, key = lambda i: len(i[1])) if fits else next(reversed(boundaries), None)
-        return [
-            (item[0], list(item[1]), self._entries[item][0], self._is_replay(item))
-            for item in (boundary, replay)
-            if item is not None
-        ]
+        fits = [f for f in boundaries if replay is not None and replay[0][: len(f[0])] == f[0]]
+        boundary = max(fits, key = lambda f: len(f[0])) if fits else next(reversed(boundaries), None)
+        return [(key, list(f[0]), f[1], f[2]) for f in (boundary, replay) if f is not None]
 
     def clear(self):
         self._entries.clear()
@@ -4845,13 +4851,13 @@ class _MLXPromptCacheHistory:
             return
         self._lru.insert_cache(key, tokens, cache)
 
-    def resume_entries(self):
+    def resume_entries(self, include_held = True):
         self.settle_lent()
         if self._newest is None:
             return []
         key, tokens = self._newest
         held = self._oversized
-        if held is not None and held[0] == key and held[1] == tokens:
+        if include_held and held is not None and held[0] == key and held[1] == tokens:
             return [(key, tokens, held[2], False)]
         try:
             # The trie's own entry: fetch_nearest_cache would deep-copy it.
@@ -6930,16 +6936,21 @@ class MLXInferenceBackend:
         if not self._generation_lock.acquire(blocking = False):
             return None
         try:
-            kept = [
-                (store_name, store.resume_entries() if store is not None else ())
-                for store_name, store in self._resume_stores()
-            ]
             # llama-slots' bounds: a cap, and 1 GiB of disk left after it.
-            total = sum(cache_entries_nbytes(item[2]) for _, items in kept for item in items)
-            if total > _resume_save_max_bytes() or shutil.disk_usage(directory).free < total + (
-                1 << 30
-            ):
-                logger.debug("MLX prompt cache: %d bytes do not fit the save budget", total)
+            free = shutil.disk_usage(directory).free
+            fits = lambda total: total <= _resume_save_max_bytes() and free >= total + (1 << 30)
+            # Over the bounds: without replays, then without the held turn, then without both.
+            for held, replays in ((True, True), (True, False), (False, True), (False, False)):
+                kept = [
+                    (name, [] if store is None else store.resume_entries(include_held = held))
+                    for name, store in self._resume_stores()
+                ]
+                kept = [(name, [i for i in items if replays or not i[3]]) for name, items in kept]
+                total = sum(cache_entries_nbytes(i[2]) for _, items in kept for i in items)
+                if any(items for _, items in kept) and fits(total):
+                    break
+            else:
+                logger.debug("MLX prompt cache: nothing to save fits the save budget")
                 return None
             slots = []
             for store_name, items in kept:
@@ -6947,8 +6958,6 @@ class MLXInferenceBackend:
                     filename = f"{store_name}-{index}.safetensors"
                     save_resume_cache(os.path.join(directory, filename), key, tokens, entries)
                     slots.append({"filename": filename, "store": store_name, "replay": replay})
-            if not slots:
-                return None
             return {
                 "engine": "mlx",
                 "dir": directory,
@@ -6982,7 +6991,8 @@ class MLXInferenceBackend:
                 if slot["store"] == "text":
                     store.insert(key, tokens, entries)
                 else:
-                    store.store(key, tokens, entries, replay = bool(slot.get("replay")))
+                    # The lineage rules hold a replay over the budget beside its boundary, as when saved.
+                    store.store(key, tokens, entries, replay = bool(slot.get("replay")), lineage = True)
                 restored += 1
         return restored
 
