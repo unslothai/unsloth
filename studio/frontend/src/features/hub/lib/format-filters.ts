@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { isBasaltModel } from "../../../lib/managed-engine.ts";
 import { isGgufLike } from "./model-identifiers.ts";
 
 export type FormatFilterModelFormat =
@@ -135,14 +136,17 @@ const OTHER_QUANT_METHOD = new Set([
   "bitsandbytes",
 ]);
 
-/** The prequantized checkpoint format ("fp8" / "nvfp4" / "exl3") a non-GGUF repo ships, from its name or
- *  quant config, or null. */
+/** The prequantized checkpoint format ("fp8" / "nvfp4" / "exl3" / "basalt") a non-GGUF repo ships, from its
+ *  name or quant config, or null. */
 export function checkpointQuantFormat(result: {
   id: string;
   isGguf: boolean;
   quantMethod?: string;
 }): string | null {
-  if (result.isGguf || OTHER_QUANT_NAME.test(result.id)) return null;
+  if (result.isGguf) return null;
+  // A Basalt pack names its quant too (Qwen3.8-FN-UD-Q4_K_XL.basalt): the container decides who loads it.
+  if (isBasaltModel(result.id)) return "basalt";
+  if (OTHER_QUANT_NAME.test(result.id)) return null;
   if (OTHER_QUANT_METHOD.has(result.quantMethod?.toLowerCase() ?? ""))
     return null;
   for (const [format, pattern] of CHECKPOINT_QUANT_NAME) {

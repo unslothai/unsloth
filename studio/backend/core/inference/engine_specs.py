@@ -69,8 +69,22 @@ class ServerEngine:
     ) -> None:
         raise NotImplementedError
 
+    def check_gpus(self, rows: list) -> Optional[str]:
+        """``rows`` are nvidia-smi's ``(driver_version, compute_cap)``, one per GPU; a reason refuses them all."""
+        return None
+
     def check_model(self, model_dir: Optional[Path], config: Any) -> None:
         """Raise ValueError for a model this engine cannot load; nothing is unloaded before this."""
+
+    def hub_format(self, repo: str, token: Any) -> Optional[str]:
+        """This engine's own format for a Hub repository without config.json, read from its file list."""
+        return None
+
+    def model_options(
+        self, model_dir: Optional[Path], config: Any, token: Any, variant: Optional[str]
+    ) -> dict:
+        """Launch options read from the model before anything unloads (which file of the repository, say)."""
+        return {}
 
     def command(self, launch: Launch) -> Command:
         raise NotImplementedError
@@ -92,13 +106,16 @@ class ServerEngine:
         return None
 
 
+_FILE_FORMATS = {".gguf": "gguf", ".basalt": "basalt"}
+
+
 def model_format(model_dir: Optional[Path], model_path: str = "") -> Optional[str]:
-    if model_path.lower().endswith(".gguf"):
-        return "gguf"
+    if found := _FILE_FORMATS.get(Path(model_path).suffix.lower()):
+        return found
     if model_dir is None:
         return None
     if model_dir.is_file():
-        return "gguf" if model_dir.suffix.lower() == ".gguf" else None
+        return _FILE_FORMATS.get(model_dir.suffix.lower())
     try:
         config = json.loads((model_dir / "config.json").read_text(encoding = "utf-8"))
     except (OSError, ValueError):
@@ -110,6 +127,8 @@ def model_format(model_dir: Optional[Path], model_path: str = "") -> Optional[st
         return "safetensors"
     if any(model_dir.glob("*.gguf")):
         return "gguf"
+    if any(model_dir.glob("*.basalt")):
+        return "basalt"
     return None
 
 
@@ -169,4 +188,4 @@ def identify(probe: Callable[[str], Any]) -> Optional[ServerEngine]:
     return None
 
 
-from . import engine_maya, engine_strata, engine_tabbyapi  # noqa: E402,F401
+from . import engine_basalt, engine_maya, engine_strata, engine_tabbyapi  # noqa: E402,F401

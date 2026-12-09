@@ -752,7 +752,7 @@ def support_reason(
         rows = _driver_rows(gpu_id, wait = wait)
         if rows is _PENDING:
             return "Checking for a supported NVIDIA GPU."
-        return None if rows else f"{server.name} requires an NVIDIA GPU."
+        return server.check_gpus(rows) if rows else f"{server.name} requires an NVIDIA GPU."
     if wsl_host.active():
         # WSL itself is not a prerequisite: installing the engine sets it up.
         reason = wsl_host.support_reason()

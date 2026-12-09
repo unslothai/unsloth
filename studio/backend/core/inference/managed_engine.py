@@ -268,11 +268,14 @@ def _hub_gguf_filename(config, hf_token) -> str:
     raise ValueError("That quantization is not in this GGUF repository.")
 
 
-def _validate_server_model(server, config, hf_token) -> dict:
+def _validate_server_model(server, config, hf_token, variant = None) -> dict:
     local = Path(config.path) if getattr(config, "is_local", False) else None
     found = model_format(local, str(getattr(config, "path", None) or config.identifier))
+    if found is None and local is None and not getattr(config, "is_gguf", False):
+        # A repository of single-file packs has no config.json to read.
+        found = server.hub_format(config.identifier, hf_token)
     metadata = {}
-    if found != "gguf":
+    if found not in ("gguf", "basalt"):
         try:
             if local is not None:
                 source = local / "config.json"
@@ -301,11 +304,15 @@ def _validate_server_model(server, config, hf_token) -> dict:
             "Choose a compatible engine for this model."
         )
     server.check_model(local, config)
+    engine_options = server.model_options(local, config, hf_token, variant)
     gguf_file = None
     if getattr(config, "is_gguf", False) and not getattr(config, "gguf_file", None):
         gguf_file = _hub_gguf_filename(config, hf_token)
     try:
-        template = None if found == "gguf" else _model_chat_template(config, hf_token)
+        # A GGUF or Basalt pack carries its own template; the engine serves it from /props.
+        template = (
+            None if found in ("gguf", "basalt") else _model_chat_template(config, hf_token)
+        )
     except Exception:
         template = None
     options = {
@@ -315,6 +322,7 @@ def _validate_server_model(server, config, hf_token) -> dict:
         "parallelism": "tensor",
         "is_vision": bool(metadata.get("vision_config") or getattr(config, "is_vision", False)),
         "model_format": found,
+        **engine_options,
     }
     if gguf_file:
         options["gguf_file"] = gguf_file
@@ -340,10 +348,11 @@ def validate_model(
     kv_cache_dtype = "auto",
     seed = None,
     gpu_memory_utilization = None,
+    variant = None,
 ) -> dict:
-    """Check plain metadata before releasing the previous resident model."""
+    """Check plain metadata before releasing the previous resident model; ``variant`` picks a server engine's file."""
     if engine in SERVER_ENGINES:
-        return _validate_server_model(SERVER_ENGINES[engine], config, hf_token)
+        return _validate_server_model(SERVER_ENGINES[engine], config, hf_token, variant)
     if config.is_local:
         path = Path(config.path) / "config.json"
     else:
@@ -1208,7 +1217,12 @@ class ManagedEngine:
                 options = dict(options or {}),
             )
         )
-        child_env.update(command.env)
+        extra = dict(command.env)
+        for name in ("PATH", "LD_LIBRARY_PATH"):
+            # The engine's own library folders go first; the host's (the driver's) stay after them.
+            if extra.get(name) and child_env.get(name):
+                extra[name] = os.pathsep.join([extra[name], child_env[name]])
+        child_env.update(extra)
         return [str(part) for part in command.argv], child_env, command.cwd
 
     def _local_snapshot(self, model, env, options) -> str:
@@ -1225,6 +1239,9 @@ class ManagedEngine:
         )
         token = env.get("HF_TOKEN") or (False if implicit_off else None)
         cache = env.get("HF_HUB_CACHE") or None
+        if model_file := (options or {}).get("model_file"):
+            # One file of a repository of alternatives (a Basalt pack): never the whole snapshot.
+            return hf_hub_download(model, model_file, token = token, cache_dir = cache)
         gguf_file = (options or {}).get("gguf_file")
         if gguf_file:
             split = re.match(r"^(.*)-\d{5}-of-(\d{5})\.gguf$", gguf_file, re.IGNORECASE)

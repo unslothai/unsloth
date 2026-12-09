@@ -219,6 +219,31 @@ def test_a_start_can_be_cancelled(fake, monkeypatch, tmp_path, launch_env):
     assert not engine.alive()
 
 
+def test_an_engines_own_library_folders_go_ahead_of_the_hosts(fake, monkeypatch, tmp_path):
+    from core.inference import managed_engine
+
+    monkeypatch.setattr(managed_engine, "driver_library_path", lambda env: "/driver")
+    monkeypatch.setattr(managed_engine, "_child_cuda_mask", lambda ids: "0")
+    own = fake.command
+    monkeypatch.setattr(
+        fake,
+        "command",
+        lambda launch: Command(
+            own(launch).argv, env = {"PATH": "engine-bin", "LD_LIBRARY_PATH": "engine-lib", "KEEP": "1"}
+        ),
+    )
+    engine = managed_engine.ManagedEngine(fake.id)
+    env_path = str(tmp_path / "env")
+
+    _, env, _ = engine._server_command(
+        {"path": env_path}, {"PATH": "host-bin"}, [0], {}, "m", str(tmp_path), 0, None
+    )
+
+    assert env["PATH"].split(os.pathsep) == ["engine-bin", env_path + "/bin", "host-bin"]
+    assert env["LD_LIBRARY_PATH"].split(os.pathsep) == ["engine-lib", "/driver"]
+    assert env["KEEP"] == "1"
+
+
 def test_a_model_in_another_format_is_refused_before_anything_unloads(fake, tmp_path):
     from core.inference.managed_engine import validate_model
 
@@ -556,6 +581,7 @@ def test_strata_counts_tokens_through_its_anthropic_endpoint():
     "health,expected",
     [
         ({"status": "ok", "loaded": True, "service": "strata"}, "strata"),
+        ({"status": "ok", "loaded": True, "service": "basalt", "model": "m"}, "basalt"),
         ({"status": "healthy", "issues": []}, "tabbyapi"),
         ({"status": "ok", "version": "1.1.89", "mcp_tools": False, "unloaded": False}, "maya"),
         ({"status": "ok"}, None),
@@ -570,7 +596,7 @@ def test_each_engine_is_recognised_from_its_own_health_reply(health, expected):
 def test_every_registered_engine_meets_the_contract():
     for name, engine in engine_specs.SERVER_ENGINES.items():
         assert engine.id == name and engine.name and engine.version
-        assert set(engine.formats) <= {"gguf", "exl3", "safetensors"} and engine.formats
+        assert set(engine.formats) <= {"gguf", "exl3", "safetensors", "basalt"} and engine.formats
         assert engine.digest() == type(engine)().digest()
         assert name in engine_install.ENGINE_NAMES
         status = engine_install.status(name)
@@ -874,6 +900,13 @@ def test_the_hub_lists_exl3_models_only_where_an_engine_can_load_them(monkeypatc
 
     monkeypatch.setattr(
         engine_install, "support_reason", lambda name = "vllm", gpu_id = None, *, wait = True: None
+    )
+    assert main._engine_checkpoint_formats() == ["basalt", "exl3"]
+
+    monkeypatch.setattr(
+        engine_install,
+        "support_reason",
+        lambda name = "vllm", gpu_id = None, *, wait = True: "Blackwell only" if name == "basalt" else None,
     )
     assert main._engine_checkpoint_formats() == ["exl3"]
 

@@ -14,6 +14,7 @@ const {
   engineForModel,
   engineLoadsModel,
   engineDisplayName,
+  isBasaltModel,
   isManagedEngineId,
   isStackEngine,
   rememberEngineNames,
@@ -374,4 +375,61 @@ test("a GGUF model on Default keeps the llama.cpp controls; another engine hides
     assert.equal(ggufOnManagedEngine(false, engine), false);
   }
 
+});
+
+const BASALT = row({
+  engine: "basalt",
+  name: "Basalt",
+  formats: ["basalt"],
+  precisions: ["auto"],
+});
+
+test("a Basalt pack is told apart by its repo or file name", () => {
+  for (const id of [
+    "jesdga/Qwen3.8-Flash-Next-Basalt",
+    "jesdga/Qwen4-35B-A3B-Basalt",
+    "org/basalt-packs",
+    "/models/Qwen4-35B-A3B-NVFP4.basalt",
+    "C:\\models\\Gemma-4.BASALT",
+    "  jesdga/Hy4-flash-Basalt  ",
+  ]) {
+    assert.equal(isBasaltModel(id), true, id);
+  }
+  for (const id of [
+    "unsloth/Qwen3-8B-GGUF",
+    "org/Basaltic-7B",
+    "org/model-basalts",
+    "",
+    null,
+    undefined,
+  ]) {
+    assert.equal(isBasaltModel(id), false, String(id));
+  }
+});
+
+test("a Basalt model lists Basalt alone, and Basalt lists for nothing else", () => {
+  const all = [...ALL, BASALT];
+  assert.deepEqual(
+    ids(enginesForModel(all, { isGguf: false, isBasalt: true })),
+    ["basalt"],
+  );
+  assert.deepEqual(ids(enginesForModel(all, { isGguf: true })), ["strata"]);
+  assert.deepEqual(ids(enginesForModel(all, { isGguf: false })), [
+    "vllm",
+    "sglang",
+    "tabbyapi",
+  ]);
+  assert.equal(
+    engineLoadsModel({ formats: undefined }, { isGguf: false, isBasalt: true }),
+    false,
+  );
+  assert.equal(hasPrecisionChoice(BASALT), false);
+  assert.equal(isStackEngine("basalt"), false);
+  assert.deepEqual(nonStackEngineFields("basalt"), {
+    engine_precision: "auto",
+    engine_parallelism: "tensor",
+    engine_kv_cache_dtype: "auto",
+    engine_seed: null,
+    engine_gpu_memory_utilization: null,
+  });
 });
