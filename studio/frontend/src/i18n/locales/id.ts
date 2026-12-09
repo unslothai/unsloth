@@ -760,6 +760,8 @@ export const id = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata memerlukan instalasi lengkap Unsloth Studio.",
+    useLlamaCpp: "Gunakan llama.cpp",
     gpu: "GPU",
     gpuHelp: "Pilih GPU yang akan digunakan.",
     parallelism: "Mode multi-GPU",

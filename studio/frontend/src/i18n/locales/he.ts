@@ -718,6 +718,8 @@ export const he = {
     },
   },
   managedEngines: {
+    strataFullInstall: "כדי להשתמש ב-Strata נדרשת התקנה מלאה של Unsloth Studio.",
+    useLlamaCpp: "השתמש ב-llama.cpp",
     gpu: "GPUs",
     gpuHelp: "בחר באילו GPUs להשתמש.",
     parallelism: "מצב ריבוי GPU",

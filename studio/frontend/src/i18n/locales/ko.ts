@@ -698,6 +698,8 @@ export const ko = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata를 사용하려면 Unsloth Studio를 전체 설치해야 합니다.",
+    useLlamaCpp: "llama.cpp 사용",
     gpu: "GPU",
     gpuHelp: "사용할 GPU를 선택하세요.",
     parallelism: "멀티 GPU 모드",

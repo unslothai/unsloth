@@ -709,6 +709,8 @@ export const en = {
     title: "More engines",
     description: "Extra engines for GPUs (Beta). They may run models faster, especially for batched inference. Install here, then choose in model's run settings.",
     picker: "Inference engine",
+    strataFullInstall: "Strata requires the full install of Unsloth Studio.",
+    useLlamaCpp: "Use llama.cpp",
     precision: "Precision",
     precisionAuto: "Model default",
     precisionHelp: "Model default preserves stored precision. Other options convert unquantized weights when loading.",

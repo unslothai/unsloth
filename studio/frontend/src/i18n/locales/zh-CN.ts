@@ -698,6 +698,8 @@ export const zhCN = {
     },
   },
   managedEngines: {
+    strataFullInstall: "Strata 需要完整版的 Unsloth Studio。",
+    useLlamaCpp: "使用 llama.cpp",
     gpu: "GPU",
     gpuHelp: "选择要使用的 GPU。",
     parallelism: "多 GPU 模式",
