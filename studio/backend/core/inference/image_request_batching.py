@@ -42,6 +42,8 @@ class _Member:
     future: "asyncio.Future[dict[str, Any]]"
     owner: Hashable = None
     seeded: bool = False
+    # The member's own stop check, read once more just before the call so a stopped member is not rendered.
+    check: Optional[Callable[[], None]] = None
 
 
 @dataclass
@@ -323,7 +325,9 @@ async def _generate_once(
     batch = _OPEN.get(key)
     if batch is not None:
         if batch.images + n <= cap:
-            member = _Member(prompt, request_seeds(seed, n), loop.create_future(), owner, seeded)
+            member = _Member(
+                prompt, request_seeds(seed, n), loop.create_future(), owner, seeded, check
+            )
             batch.members.append(member)
             batch.images += n
             trace.count("joined")
@@ -359,18 +363,30 @@ async def _generate_once(
                     await wait()
                 else:
                     await asyncio.sleep(POLL_S)
-        except Exception as exc:
-            if shared_outcome(exc):
+        except BaseException as exc:
+            if isinstance(exc, Exception) and shared_outcome(exc):
                 _share(exc, batch.members[1:], owner)
+            # Nothing ran: the rest coalesce again behind the slot, not each alone.
+            left_out = {id(member) for member in batch.members[1:] if member.prompt.strip()}
             raise
         _close(batch)
         batch.fired = True
+        for member in batch.members[1:]:
+            if member.check is not None and not member.future.done():
+                try:
+                    member.check()
+                except Exception:  # noqa: BLE001 -- a stopped member leaves; its own check raises its stop
+                    member.future.cancel()
+                    trace.count("dropped_before_call")
         leader = batch.members[0]
         # A blank prompt fails the whole call: render it alone.
         if not leader.prompt.strip():
             trace.fallback("blank prompt")
             return None
-        members = [member for member in batch.members if member.prompt.strip()]
+        members = [
+            member for member in batch.members if member.prompt.strip() and not member.future.done()
+        ]
+        eligible = len(members)
         if fits is not None or seeded_fits is not None:
             members = _fitting_prefix(members, fits, seeded_fits)
         taken = {id(member) for member in members} if len(members) > 1 else set()
@@ -384,7 +400,7 @@ async def _generate_once(
             if id(member) in left_out and not member.future.done():
                 member.future.set_exception(_RunAlone(_LEFT_OUT_MSG))
         if len(members) <= 1:
-            trace.fallback("no admitted batch size" if len(batch.members) > 1 else "nobody joined")
+            trace.fallback("no admitted batch size" if eligible > 1 else "nobody joined")
             return None
         logger.info(
             "images.batch: %d requests from %d accounts render as one call of %d images",
