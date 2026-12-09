@@ -162,7 +162,8 @@ _QUERY_URL_PASSWORD = re.compile(
 # Userinfo scans stop at "/" or "%2F" so repeated URL candidates stay linear.
 _USERINFO_CHAR = r"""(?:(?!%2[Ff])[^/?#@"'”’])"""
 _USERINFO_WORD = r"""(?:(?!%2[Ff])[^\s/?#@"'”’])"""
-_USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’])"""
+_USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’]|['’](?=\w))"""
+_JSON_ESCAPE = re.compile(r"\\+u([0-9A-Fa-f]{4})")
 # "scheme://service account:password@host": whitespace inside a username.
 _QUERY_URL_SPACED_USERNAME = re.compile(
     rf"(?::|%3A)(?:/|\\/|%2F){{2}}{_USERNAME_WORD}+(?:[ \t]+{_USERNAME_WORD}+)+:(?:(?!%2[Ff])[^\s/?#])*@",
@@ -373,7 +374,7 @@ def _authorities(token: str) -> list[str]:
     # A bracketed IPv6 host ("[::1]:3000") holds colons that are not a password separator.
     return [
         re.sub(r"^\[[^\]/]*\]", "", re.split(r"[/?#]", part, maxsplit = 1)[0])
-        for part in token.split("://")[1:]
+        for part in re.split(r"(?:^|:)//", token)[1:]
     ]
 
 
@@ -391,8 +392,13 @@ def _has_split_userinfo(query: str) -> bool:
     ]
     for index, token in enumerate(tokens[: max(at, default = 0)]):
         for part in _authorities(token):
-            port = part.partition(":")[2].rstrip("\"'”’)]>,;.")
-            if ":" in part and "@" not in part and not port.isdigit():
+            # A host list ("h1:27017,h2:27017") is host:port pairs, not a password.
+            hosts = part.rstrip("\"'”’)]>,;.").split(",")
+            if (
+                ":" in part
+                and "@" not in part
+                and not all(host.partition(":")[2].isdigit() for host in hosts if ":" in host)
+            ):
                 return True
     return False
 
@@ -448,23 +454,36 @@ def _risky_chat_query(query: str, redacted: str) -> bool:
     return found and bool(_QUERY_AMBIGUOUS.search(query))
 
 
-def _sanitize_public_query(query: str, *, credentials_only: bool = False) -> str:
-    original = query
-    # Keep only tokens the plain passes also keep, so this can never remove less than they do.
-    query = _REVERSED_HAR_HEADER.sub(r"\g<name>\g<sep>\g<value>", query)
-    plain = _redact_public_query(query, authorization = False, credentials_only = credentials_only)
-    with_authorization = _redact_public_query(
-        query, authorization = True, credentials_only = credentials_only
+def _chat_query_holds_credential(query: str) -> bool:
+    plain = _redact_public_query(
+        _REVERSED_HAR_HEADER.sub(r"\g<name>\g<sep>\g<value>", query),
+        authorization = False,
+        credentials_only = True,
     )
+    with_authorization = _redact_public_query(
+        _REVERSED_HAR_HEADER.sub(r"\g<name>\g<sep>\g<value>", query),
+        authorization = True,
+        credentials_only = True,
+    )
+    return (
+        plain != query.split()
+        or with_authorization != plain
+        or _risky_chat_query(query, " ".join(plain))
+    )
+
+
+def _sanitize_public_query(query: str, *, credentials_only: bool = False) -> str:
     if credentials_only:
         # Chat never sends a rewritten query: any detected credential refuses the whole search.
-        if (
-            plain != original.split()
-            or with_authorization != plain
-            or _risky_chat_query(original, " ".join(plain))
-        ):
+        # JSON escapes are decoded too, so {"pass\u0077ord": ...} reads as a password key.
+        decoded = _JSON_ESCAPE.sub(lambda match: chr(int(match[1], 16)), query)
+        if any(map(_chat_query_holds_credential, dict.fromkeys((query, decoded)))):
             raise ValueError("Query held a credential")
-        return original
+        return query
+    # Keep only tokens the plain passes also keep, so this can never remove less than they do.
+    query = _REVERSED_HAR_HEADER.sub(r"\g<name>\g<sep>\g<value>", query)
+    plain = _redact_public_query(query, authorization = False)
+    with_authorization = _redact_public_query(query, authorization = True)
     credentials, exact = set(), set()
     found = [
         value
