@@ -724,15 +724,14 @@ ROCM_CONTIGUOUS_KV_ENV = "UNSLOTH_DIFFUSION_ROCM_CONTIGUOUS_KV"
 ROCM_CONTIGUOUS_KV_ARCHES = ("gfx1151",)
 ROCM_CONTIGUOUS_KV_ATTR = "_unsloth_rocm_contiguous_kv"
 _ROCM_CONTIGUOUS_KV_L2: dict[int, int] = {}  # device index -> L2 bytes, gfx1151 cards only
-# Discrete RDNA (video): AOTriton slows down on strided k/v there too, but the L2 rule would copy small k/v as well,
-# where the copy costs more than it saves. So these cards copy from a measured k + v byte size, and gfx1201 only when
-# the token stride is a power of two of at least 8 KiB (32 or 64 heads of 128 in bf16): on an R9700 that layout ran
-# 1.7x-4x slower from 144 MiB of k + v, while 16 / 20 / 24 / 28 / 40 / 48 heads never gained (the copy cost 1-3%).
-# gfx1100: 60 MiB, any stride (diffusers #15291, W7800: slower at 54 MiB, faster from 63.8 MiB). Bit-identical output.
+# Discrete RDNA (video), gfx1201: AOTriton slows down on strided k/v there too, but only when the token stride is a
+# power of two of at least 8 KiB (32 or 64 heads of 128 in bf16): on an R9700 that layout ran 1.7x-4x slower from
+# 144 MiB of k + v (no change at 128 MiB), while 16 / 20 / 24 / 28 / 40 / 48 heads never gained and the copy cost
+# 1-3%. So the copy needs both floors; the L2 rule would copy small k/v too. Bit-identical output. Other discrete
+# archs stay unchanged until measured on Studio's torch.
 ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[
     str, tuple[int, int]
 ] = {  # arch -> (k + v byte floor, power-of-two stride floor)
-    "gfx1100": (60 * 1024**2, 0),
     "gfx1201": (136 * 1024**2, 8 * 1024),
 }
 _ROCM_CONTIGUOUS_KV_BYTES: dict[
@@ -824,8 +823,8 @@ def _install_contiguous_native() -> bool:
 
 
 def install_rocm_contiguous_kv(target: Any) -> bool:
-    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1100 / gfx1201: k/v from the measured
-    floors. False elsewhere: other GPUs untouched."""
+    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1201: large k/v with a power-of-two
+    token stride. False elsewhere: other GPUs untouched."""
     if os.environ.get(ROCM_CONTIGUOUS_KV_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return False
     if not _is_cuda_rocm(target):

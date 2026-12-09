@@ -48,7 +48,14 @@ def _fake_card(
 
 @pytest.mark.parametrize(
     "arch, rocm",
-    [("gfx1200", True), ("gfx1030", True), ("gfx942", True), ("gfx1100", False), ("", False)],
+    [
+        ("gfx1100", True),
+        ("gfx1200", True),
+        ("gfx1030", True),
+        ("gfx942", True),
+        ("gfx1201", False),
+        ("", False),
+    ],
 )
 def test_other_gpus_keep_the_stock_native_backend(registry, monkeypatch, arch, rocm):
     _fake_card(monkeypatch, arch = arch, rocm = rocm)
@@ -117,7 +124,7 @@ def test_wrapper_hands_sdpa_contiguous_kv_and_keeps_outputs(registry, monkeypatc
     assert seen.pop() == (False, False)
 
 
-@pytest.mark.parametrize("arch", ["gfx1100", "gfx1201"])
+@pytest.mark.parametrize("arch", ["gfx1201"])
 def test_discrete_rdna_installs_with_the_byte_floor(registry, monkeypatch, arch):
     _fake_card(monkeypatch, arch = arch)
     native = registry[AttentionBackendName.NATIVE]
@@ -128,7 +135,7 @@ def test_discrete_rdna_installs_with_the_byte_floor(registry, monkeypatch, arch)
 
 
 def test_discrete_rdna_kill_switch(registry, monkeypatch):
-    _fake_card(monkeypatch, arch = "gfx1100")
+    _fake_card(monkeypatch, arch = "gfx1201")
     monkeypatch.setenv(da.ROCM_CONTIGUOUS_KV_ENV, "off")
     native = registry[AttentionBackendName.NATIVE]
     assert da.install_rocm_contiguous_kv(TARGET) is False
@@ -137,9 +144,7 @@ def test_discrete_rdna_kill_switch(registry, monkeypatch):
 
 
 def test_measured_floors():
-    assert da.ROCM_CONTIGUOUS_KV_MIN_BYTES["gfx1100"] == (60 * 1024**2, 0)
-    assert da.ROCM_CONTIGUOUS_KV_MIN_BYTES["gfx1201"] == (136 * 1024**2, 8 * 1024)
-    assert "gfx1151" not in da.ROCM_CONTIGUOUS_KV_MIN_BYTES
+    assert da.ROCM_CONTIGUOUS_KV_MIN_BYTES == {"gfx1201": (136 * 1024**2, 8 * 1024)}
 
 
 def test_gfx1151_keeps_the_l2_rule(registry, monkeypatch):
@@ -185,7 +190,7 @@ def test_gfx1201_floor_matches_the_measured_onset(monkeypatch):
 
 
 def test_discrete_rdna_wrapper_copies_large_kv_only(registry, monkeypatch):
-    _fake_card(monkeypatch, arch = "gfx1100")
+    _fake_card(monkeypatch, arch = "gfx1201")
     da.install_rocm_contiguous_kv(TARGET)
     monkeypatch.setattr(da, "_ROCM_CONTIGUOUS_KV_BYTES", {None: (2 * 64 * 2 * 16 * 4, 0)})
     wrapped = registry[AttentionBackendName.NATIVE]
