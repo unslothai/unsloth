@@ -5,8 +5,8 @@ from pathlib import Path
 
 
 def test_install_entry_points_agree():
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
-    sections = re.split(r"^## ", readme, flags=re.MULTILINE)
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding = "utf-8")
+    sections = re.split(r"^## ", readme, flags = re.MULTILINE)
     quick = next(s for s in sections if s.splitlines()[0].endswith("Get started"))
     install = next(s for s in sections if s.splitlines()[0].endswith(" Install"))
 
