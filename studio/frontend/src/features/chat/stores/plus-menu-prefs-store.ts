@@ -4,6 +4,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { syncAcrossWindows } from "../../../lib/sync-across-windows.ts";
+import { forcePending } from "../../settings/lib/client-prefs-pending.ts";
 
 // Core items and the "More" overflow are always shown and intentionally not listed here.
 export type PlusMenuItemId =
@@ -14,6 +15,7 @@ export type PlusMenuItemId =
   | "mcp"
   | "skills"
   | "memory"
+  | "enhancePrompt"
   | "savedPrompts"
   | "compareChat"
   | "exportChat"
@@ -28,6 +30,7 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "mcp",
   "skills",
   "memory",
+  "enhancePrompt",
   "savedPrompts",
   "compareChat",
   "exportChat",
@@ -43,6 +46,7 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   skills: true,
   memory: false,
   projects: false,
+  enhancePrompt: false,
   savedPrompts: false,
   compareChat: false,
   exportChat: false,
@@ -128,7 +132,10 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
         set((state) => ({ pins: { ...state.pins, [id]: !state.pins[id] } })),
       order: [...PLUS_MENU_ORDER],
       setOrder: (order) => set({ order: normalizePlusMenuOrder(order) }),
-      resetMenu: () => set({ pins: { ...DEFAULT_PINS }, order: [...PLUS_MENU_ORDER] }),
+      resetMenu: () =>
+        forcePending("plusMenu", ["pins", "order"], () =>
+          set({ pins: { ...DEFAULT_PINS }, order: [...PLUS_MENU_ORDER] }),
+        ),
       pinnedPromptIds: [],
       togglePinnedPrompt: (id) =>
         set((state) => ({

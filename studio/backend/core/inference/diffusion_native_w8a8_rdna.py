@@ -37,6 +37,17 @@ _CFG = {
     "mm_small": (64, 64, 64, 8, 4, 2),
 }
 _SHORT_K = 4096
+# Per-arch GEMM tiles where a card's own sweep beat the shared ones (bit-identical output: same int32 accumulation and
+# fp32 epilogue). gfx1201 (R9700, Triton 3.6) at the Qwen-Image-2.1 1024^2 shapes, 4160 / 4301 rows: K 4096 at
+# 128x128x128 / 4 warps / 1 stage 0.84-0.88x the shared tile's time (N 4096, 12288, 24576), K 12288 at
+# 64x128x128 / 4 warps / 1 stage 0.91x. An explicit UNSLOTH_NATIVE_INT8_RDNA_TILES entry still wins.
+_ARCH_CFG = {
+    "gfx1201": {
+        "mm_large": (64, 128, 128, 8, 4, 1),
+        "mm_large_short_k": (128, 128, 128, 8, 4, 1),
+    },
+}
+_ARCH_BY_CARD: dict = {}
 RDNA_TILES_ENV = "UNSLOTH_NATIVE_INT8_RDNA_TILES"
 
 
@@ -59,7 +70,14 @@ def _tile_overrides(raw: Optional[str]) -> dict:
         return {}
 
 
-_CFG.update(_tile_overrides(os.environ.get(RDNA_TILES_ENV)))
+_ROTQ_DEFAULT = _CFG["rotq"]
+_OVERRIDES = _tile_overrides(os.environ.get(RDNA_TILES_ENV))
+_CFG.update(_OVERRIDES)
+_ROTQ_OVERRIDDEN = "rotq" in _OVERRIDES
+# rotq warps (8-warp / 4-warp time, gfx1151): Triton 3.8 0.66-0.87x, 3.6 0.98-1.15x, 3.9 1.09-1.17x; else the tile's 4.
+_ROTQ_WARPS_BY_TRITON = {(3, 8): 8}
+_ROTQ_WARPS_ARCHS = frozenset({"gfx1151"})
+_ROTQ_WARPS_BY_CARD: dict = {}
 # The per-row reduction tile is [BLOCK_M, ROWS_P2]; AMD WMMA layouts need both dims >= 16.
 _MIN_ROWS_P2 = 16
 
@@ -212,6 +230,43 @@ def _kernels() -> Optional[types.SimpleNamespace]:
     return types.SimpleNamespace(rotq_rows = rotq_rows, w8a8_mm = w8a8_mm, triton = triton)
 
 
+@lru_cache(maxsize = 1)
+def _triton_version() -> Optional[str]:
+    try:
+        import triton
+        return str(triton.__version__)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _rotq_warps(version: Optional[str] = None, arch: Optional[str] = None) -> int:
+    if _ROTQ_OVERRIDDEN:
+        return int(_CFG["rotq"][2])
+    match = re.match(
+        r"(\d+)\.(\d+)", str(version if version is not None else _triton_version() or "")
+    )
+    if match and str(arch or "") in _ROTQ_WARPS_ARCHS:
+        warps = _ROTQ_WARPS_BY_TRITON.get((int(match.group(1)), int(match.group(2))))
+        if warps is not None:
+            return warps
+    return int(_CFG["rotq"][2])
+
+
+def _rotq_warps_for(device: Any) -> int:
+    index = getattr(device, "index", None)
+    warps = _ROTQ_WARPS_BY_CARD.get(index)
+    if warps is None:
+        try:
+            import torch
+
+            from .rocm_bf16 import _device_gfx_arch
+            arch = _device_gfx_arch(torch, index)
+        except Exception:  # noqa: BLE001
+            arch = ""
+        warps = _ROTQ_WARPS_BY_CARD[index] = _rotq_warps(arch = arch)
+    return warps
+
+
 def _rotq_tile(k: int, group: int) -> Optional[tuple]:
     """(group width, groups per row, BLOCK_M, rows per program), or None if K does not fit."""
     g = int(group) if group else _QUANT_CHUNK
@@ -251,7 +306,8 @@ def _rotq_launch(x2: Any, group: int) -> tuple:
     if _STATE.get("broken"):
         return reference_rotq(x2, group)
     g, ng, bm, rows = tile
-    _, bk, warps, stages = _CFG["rotq"]
+    _, bk, _, stages = _CFG["rotq"]
+    warps = _rotq_warps_for(x2.device)
     kern = _kernels()
     triton = kern.triton
     h = build_convrot_hadamard(g, device = x2.device, dtype = x2.dtype) if group else x2
@@ -321,6 +377,8 @@ def _mm_launch(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype: Any) ->
     bias = bias.contiguous() if bias is not None else None
     m, k = xq.shape
     n = wq.shape[0]
+    if k != wq.shape[1]:  # the kernel would read the weight with the activation's K
+        raise ValueError(f"int8 GEMM: activation width {k} != weight width {wq.shape[1]}")
     out = torch.empty((m, n), device = xq.device, dtype = out_dtype)
     if m == 0:
         return out
@@ -337,10 +395,35 @@ def _mm_launch(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype: Any) ->
     return out
 
 
-def _mm_cfg(m: int, k: int) -> tuple:
-    if m < 1024:
-        return _CFG["mm_small"]
-    return _CFG["mm_large_short_k"] if k <= _SHORT_K else _CFG["mm_large"]
+def _mm_cfg(
+    m: int,
+    k: int,
+    arch: Optional[str] = None,
+) -> tuple:
+    name = "mm_small" if m < 1024 else "mm_large_short_k" if k <= _SHORT_K else "mm_large"
+    if name not in _OVERRIDES:
+        tuned = _ARCH_CFG.get(str(arch or ""), {}).get(name)
+        if tuned is not None:
+            return tuned
+    return _CFG[name]
+
+
+def _card_arch(device: Any) -> str:
+    """gfx arch of the operand's card, read once per card ("" when unreadable or not a CUDA / HIP device)."""
+    if getattr(device, "type", None) != "cuda":
+        return ""
+    try:
+        import torch
+
+        index = getattr(device, "index", None)
+        index = int(torch.cuda.current_device() if index is None else index)
+        arch = _ARCH_BY_CARD.get(index)
+        if arch is None:
+            from .rocm_bf16 import _device_gfx_arch
+            arch = _ARCH_BY_CARD[index] = _device_gfx_arch(torch, index)
+    except Exception:  # noqa: BLE001
+        return ""
+    return arch
 
 
 def _launch_mm(xq, xs, wq, ws, bias, out, m, n, k) -> None:
@@ -348,7 +431,7 @@ def _launch_mm(xq, xs, wq, ws, bias, out, m, n, k) -> None:
 
     import torch
 
-    cfg = _mm_cfg(m, k)
+    cfg = _mm_cfg(m, k, _card_arch(xq.device))
     tile = race.pick(xq.device.index, _launch_tile, cfg, xq, xs, wq, ws, bias, out, m, n, k)
     if tile is not None:
         try:
@@ -399,8 +482,12 @@ def _launch_tile(cfg, xq, xs, wq, ws, bias, out, m, n, k) -> None:
 
 
 def reference_rotq(x2: Any, group: int) -> tuple:
-    """Eager ``_w8a8_rows`` prologue: (int8 codes [M, K], fp32 row scales [M, 1])."""
+    """Eager ``_w8a8_rows`` prologue: (int8 codes [..., K], fp32 row scales [..., 1])."""
     import torch
+
+    if x2.dim() != 2:
+        q, s = reference_rotq(x2.reshape(-1, x2.shape[-1]), group)
+        return q.view(x2.shape), s.view(*x2.shape[:-1], 1)
 
     from .diffusion_convrot import build_convrot_hadamard
 
@@ -418,6 +505,10 @@ def reference_mm_stock(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype:
     """The stock ``_w8a8_rows`` GEMM + epilogue (torch._int_mm needs > 16 rows; fewer go through fp32)."""
     import torch
 
+    if xq.dim() != 2:
+        out = reference_mm_stock(xq.reshape(-1, xq.shape[-1]), xs, wq, ws, bias, out_dtype)
+        return out.view(*xq.shape[:-1], wq.shape[0])
+
     if xq.shape[0] > 16 and xq.is_cuda:
         acc = torch._int_mm(xq, wq.t())
     else:
@@ -430,6 +521,10 @@ def reference_mm_stock(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype:
 
 def reference_mm(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype: Any) -> Any:
     import torch
+
+    if xq.dim() != 2:
+        out = reference_mm(xq.reshape(-1, xq.shape[-1]), xs, wq, ws, bias, out_dtype)
+        return out.view(*xq.shape[:-1], wq.shape[0])
 
     acc = torch.matmul(xq.to(torch.float64), wq.t().to(torch.float64)).to(torch.float32)
     out = acc * xs.reshape(-1, 1) * ws.reshape(1, -1)
@@ -451,20 +546,25 @@ def _ops() -> Optional[types.SimpleNamespace]:
     if custom_op is None:
         return None
     try:
-
+        # Both ops take the activation as it is ([..., K]) and flatten it inside: a compiled caller reshaping to
+        # [rows, K] around them handed Inductor a [numel // s1, s1] view whose width symbol it never bound
+        # (NameError: s1, FLUX.3 klein int8 edit on gfx1151).
         @custom_op(
             f"{_NS}::{_ROTQ_OP}",
             mutates_args = (),
             schema = "(Tensor x, int group) -> (Tensor, Tensor)",
         )
         def _rotq(x, group):
-            return _rotq_launch(x, group)
+            k = x.shape[-1]
+            q, s = _rotq_launch(x.reshape(-1, k), group)
+            # contiguous like the fake: the group-0 stock fallback keeps a strided activation's layout
+            return q.contiguous().view(*x.shape[:-1], k), s.view(*x.shape[:-1], 1)
 
         @_rotq.register_fake
         def _(x, group):
             return (
                 x.new_empty(x.shape, dtype = torch.int8),
-                x.new_empty((x.shape[0], 1), dtype = torch.float32),
+                x.new_empty((*x.shape[:-1], 1), dtype = torch.float32),
             )
 
         @custom_op(
@@ -473,11 +573,14 @@ def _ops() -> Optional[types.SimpleNamespace]:
             schema = "(Tensor xq, Tensor xs, Tensor wq, Tensor ws, Tensor? bias, ScalarType out_dtype) -> Tensor",
         )
         def _mm(xq, xs, wq, ws, bias, out_dtype):
-            return _mm_launch(xq, xs, wq, ws, bias, out_dtype)
+            out = _mm_launch(
+                xq.reshape(-1, xq.shape[-1]), xs.reshape(-1, 1), wq, ws, bias, out_dtype
+            )
+            return out.view(*xq.shape[:-1], wq.shape[0])
 
         @_mm.register_fake
         def _(xq, xs, wq, ws, bias, out_dtype):
-            return xq.new_empty((xq.shape[0], wq.shape[0]), dtype = out_dtype)
+            return xq.new_empty((*xq.shape[:-1], wq.shape[0]), dtype = out_dtype)
     except Exception:  # noqa: BLE001 - a registration failure keeps the stock path
         return None
     ns = getattr(torch.ops, _NS)
@@ -540,6 +643,58 @@ def _probe(device: Any) -> Optional[str]:
     return None
 
 
+# The probe also runs the ConvRot Hadamard, the kernels' closure globals and the tile race's suspended() default
+# tile: edits there re-probe.
+_PARITY_SOURCES = (
+    "diffusion_native_w8a8_rdna.py",
+    "rocm_bf16.py",
+    "diffusion_convrot.py",
+    "diffusion_rdna_int8_tile_race.py",
+    "triton_closure_globals.py",
+)
+_PARITY_STORE: list = []  # [Namespace or None]
+_PARITY_MISMATCH = re.compile(r"^(?:rotate\+quant (?:codes|scales) differ|int8 GEMM differs) \(")
+
+
+def _parity_store() -> Any:
+    if not _PARITY_STORE:
+        try:
+            from .diffusion_probe_cache import Namespace
+            _PARITY_STORE.append(Namespace("rdna_w8a8_parity", _PARITY_SOURCES))
+        except Exception:  # noqa: BLE001
+            _PARITY_STORE.append(None)
+    return _PARITY_STORE[0]
+
+
+def _stored_parity(key: Any, slot: str) -> Optional[tuple[Optional[str]]]:
+    """(why,) from the probe cache for this card / arch / driver / torch / Triton / source, else None (probe)."""
+    try:
+        ns = _parity_store()
+        hit = None if ns is None else ns.get(f"cuda:{int(key.index)}", slot)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(hit, dict) or "why" not in hit:
+        return None
+    why = hit["why"]
+    return (why,) if _durable(why) else None
+
+
+def _durable(why: Any) -> bool:
+    # A pass or a parity mismatch repeats on this card and toolchain; a failed launch (an OOM among them) may not.
+    return why is None or (isinstance(why, str) and bool(_PARITY_MISMATCH.match(why)))
+
+
+def _store_parity(key: Any, slot: str, why: Optional[str]) -> None:
+    if not _durable(why):
+        return
+    try:
+        ns = _parity_store()
+        if ns is not None:
+            ns.put(f"cuda:{int(key.index)}", slot, {"why": why})
+    except Exception:  # noqa: BLE001 - a cache write never fails a load
+        pass
+
+
 def _probe_oom(torch: Any, exc: BaseException) -> bool:
     try:
         from . import diffusion_rdna_int8_tile_race as race
@@ -576,15 +731,22 @@ def prepare(device: Any = None) -> bool:
         elif _ops() is None:
             why = "no torch.library.custom_op"
         else:
-            try:
-                from .diffusion_rdna_int8_tile_race import suspended
-                with suspended():
-                    why = _probe(key)
-            except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path
-                why = f"{type(exc).__name__}: {exc}"
-                if _probe_oom(torch, exc):
-                    # a full card is transient: the next call probes again
-                    return False
+            slot = f"parity:{arch}"
+            stored = _stored_parity(key, slot)
+            if stored is not None:
+                why = stored[0]
+            else:
+                try:
+                    from .diffusion_rdna_int8_tile_race import suspended
+                    with suspended():
+                        why = _probe(key)
+                except Exception as exc:  # noqa: BLE001 - a kernel that cannot build keeps the stock path
+                    why = f"{type(exc).__name__}: {exc}"
+                    if _probe_oom(torch, exc):
+                        # a full card is transient: the next call probes again
+                        return False
+                else:
+                    _store_parity(key, slot, why)
         devices[key] = why
         if why is None:
             ops = _ops()
@@ -613,8 +775,9 @@ def state() -> dict:
     return {str(k): why for k, why in _STATE["devices"].items()}
 
 
-def rotq(x2: Any, group: int) -> tuple:
-    return _STATE["rotq"](x2, group)
+def rotq(x: Any, group: int) -> tuple:
+    """(int8 codes, fp32 row scales [..., 1]) of ``x`` ([..., K]): pass the activation as it is, not reshaped."""
+    return _STATE["rotq"](x, group)
 
 
 def w8a8_mm(xq: Any, xs: Any, wq: Any, ws: Any, bias: Any, out_dtype: Any) -> Any:

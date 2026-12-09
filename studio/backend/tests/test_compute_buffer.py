@@ -1292,7 +1292,8 @@ class TestSplitRateRecheckAfterSelection:
                 r"|_cc_split_extra\(\w+, cache_type='q8_0'\)",
                 expression,
             ), expression
-        assert "gpu_indices,use_fit=self._select_gpus_split_aware(" in load
+        assert "returnself._select_gpus_split_aware(" in load
+        assert "gpu_indices,use_fit=_explicit_placement()" in load
         assert (
             "returnmax(0,_cc_bytes(ctx,2,slots,cache_type)//2-_cc_bytes(ctx,1,slots,cache_type),)"
             in load

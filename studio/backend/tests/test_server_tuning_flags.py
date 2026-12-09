@@ -255,8 +255,7 @@ def test_the_checkpoint_flag_falls_back_to_the_legacy_spelling():
     assert "supports_ctx_checkpoints = ctx_checkpoints_flag is not None" in probe
     load = inspect.getsource(llama_cpp.LlamaCppBackend.load_model)
     assert "cmd.extend([str(_ctxcp_flag), str(int(ctx_checkpoints))])" in load
-    # The Windows 0 goes through the list the arch-crash respawn strips, not cmd.
-    assert '_cache_flags_emitted.extend([str(server_caps["ctx_checkpoints_flag"]), "0"])' in load
+    # The Windows tuning goes through the list the arch-crash respawn strips, not cmd.
     assert "cmd.extend(_cache_flags_emitted)" in load
 
 

@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""bitsandbytes' small batch 4-bit matmul for 2 to 16 decode rows: on ROCm only for the measured gfx1151, matched
-by arch name (ROCm reports gfx versions as capabilities), bf16 included, UNSLOTH_BNB_GEMM_4BIT=0 off."""
+"""bitsandbytes' fused 4-bit matmul for small decode batches: on ROCm only for the measured gfx1151 (2 to 512 rows,
+where bitsandbytes itself fuses), matched by arch name (ROCm reports gfx versions as capabilities), bf16 included,
+UNSLOTH_BNB_GEMM_4BIT=0 off."""
 
 import functools
 import types
@@ -139,9 +140,37 @@ def test_sm89_only_with_low_memory_bandwidth(monkeypatch, clock_khz, bus_bits, o
     assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
 
 
-def test_sm120_not_in_the_table(monkeypatch):
+@pytest.mark.parametrize(
+    "name, ok",
+    [
+        ("NVIDIA GeForce RTX 5090", True),
+        ("NVIDIA RTX PRO 6000 Blackwell Workstation Edition", False),
+    ],
+)
+def test_sm120_geforce_only(monkeypatch, name, ok):
     _device(monkeypatch, False, None, (12, 0))
-    assert not U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: name)
+    assert U._bnb_gemm_4bit_arch_ok(torch.device("cuda", 0)) is ok
+
+
+def test_sm120_rule_caps_at_8_rows(monkeypatch):
+    # RTX 5090: +6.6% end to end at batch 8, -1.1% at 16; bitsandbytes' own choice is followed (smaller cards).
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA GeForce RTX 5090")
+    assert _rule(monkeypatch, (12, 0)) == (8, True, True)
+
+
+@pytest.mark.parametrize("capability", [(12, 0), (8, 6)])
+def test_forced_on_non_geforce_gets_the_other_rule(monkeypatch, capability):
+    # UNSLOTH_BNB_GEMM_4BIT=1 on an RTX PRO 6000 / A10: the generic 16-row rule, not the GeForce one.
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_name",
+        lambda *a: "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+    )
+    assert _rule(monkeypatch, capability, env = "1") == U._BNB_GEMM_4BIT_OTHER_RULE
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA GeForce RTX 5080")
+    forced = _rule(monkeypatch, capability, env = "1")
+    assert forced == (U._BNB_GEMM_4BIT_ARCH_RULES[capability][0], True, False)
 
 
 def test_t4_rule_unchanged(monkeypatch):
@@ -466,6 +495,16 @@ def test_sm86_kill_switch_and_stand_in_stay_off(monkeypatch):
     assert U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0))[2]
 
 
+def _bnb_cuda_ops():
+    """bitsandbytes' CUDA backend ops, or skip. importorskip only catches ImportError: on a CPU-only torch the module
+    raises AttributeError (torch._C has no _cuda_getCurrentRawStream) at import."""
+    try:
+        import bitsandbytes.backends.cuda.ops as ops
+    except (ImportError, AttributeError) as exc:
+        pytest.skip(f"bitsandbytes CUDA backend not importable here: {exc!r}")
+    return ops
+
+
 @pytest.mark.parametrize(
     "N, K, rows, ok",
     [
@@ -475,12 +514,7 @@ def test_sm86_kill_switch_and_stand_in_stay_off(monkeypatch):
     ],
 )
 def test_sm86_follows_bitsandbytes_on_small_shapes(monkeypatch, N, K, rows, ok):
-    try:
-        import bitsandbytes.backends.cuda.ops as ops
-    except (ImportError, AttributeError) as exc:
-        # importorskip only catches ImportError: on a CPU-only torch this module raises AttributeError
-        # (torch._C has no _cuda_getCurrentRawStream) at import.
-        pytest.skip(f"bitsandbytes CUDA backend not importable here: {exc!r}")
+    ops = _bnb_cuda_ops()
     if not hasattr(ops, "_gpu_dispatch_props"):
         pytest.skip("bitsandbytes without the sm86 heuristic")
     monkeypatch.setattr(ops, "_gpu_dispatch_props", lambda index: (82, 8, 6))
@@ -500,10 +534,40 @@ def test_sm86_follows_bitsandbytes_on_small_shapes(monkeypatch, N, K, rows, ok):
         assert bool(U._bnb_gemm_4bit_ok(_X(rows, K, torch.bfloat16), W, _state(N, K))) is ok
 
 
+@pytest.mark.parametrize(
+    "num_sms, N, K, rows, ok",
+    [
+        (170, 2048, 1024, 8, True),  # RTX 5090: bitsandbytes fuses every shape up to 8 rows
+        (170, 1536, 1536, 5, True),
+        (48, 2048, 1024, 8, False),  # RTX 5070: Qwen3-0.6B q_proj, bitsandbytes would dequantize
+        (36, 1536, 1536, 5, False),  # RTX 5060 Ti: Qwen2.5-1.5B q_proj
+        (30, 9728, 2560, 8, True),  # large weight: fused
+    ],
+)
+def test_sm120_follows_bitsandbytes_on_small_shapes(monkeypatch, num_sms, N, K, rows, ok):
+    ops = _bnb_cuda_ops()
+    if not hasattr(ops, "_gpu_dispatch_props"):
+        pytest.skip("bitsandbytes without the sm120 heuristic")
+    monkeypatch.setattr(ops, "_gpu_dispatch_props", lambda index: (num_sms, 12, 0))
+    custom_cuda = getattr(
+        ops._gemm_4bit_use_custom_cuda, "__wrapped__", ops._gemm_4bit_use_custom_cuda
+    )
+    monkeypatch.setattr(ops, "_gemm_4bit_use_custom_fn", functools.cache(custom_cuda))
+    _device(monkeypatch, False, None, (12, 0))
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a: "NVIDIA GeForce RTX 5070")
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X, W = None: False)
+    W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
+    with torch.no_grad():
+        assert bool(U._bnb_gemm_4bit_ok(_X(rows, K, torch.bfloat16), W, _state(N, K))) is ok
+
+
 def test_sm86_small_shapes_use_their_own_heuristic_cache(monkeypatch):
     """The sm86 case neither reads the shared heuristic (a host GPU's cached answer, or the ROCm heuristic a HIP
     build binds there) nor leaves the fake RTX 3090's answers in the real CUDA cache."""
-    ops = pytest.importorskip("bitsandbytes.backends.cuda.ops")
+    ops = _bnb_cuda_ops()
     if not hasattr(ops, "_gpu_dispatch_props"):
         pytest.skip(reason = "bitsandbytes < 0.50 has no sm86 heuristic (_gpu_dispatch_props)")
     monkeypatch.setattr(ops, "_gemm_4bit_use_custom_fn", lambda *a: False)
@@ -511,3 +575,96 @@ def test_sm86_small_shapes_use_their_own_heuristic_cache(monkeypatch):
     with pytest.MonkeyPatch.context() as mp:
         test_sm86_follows_bitsandbytes_on_small_shapes(mp, 9728, 2560, 16, True)
     assert ops._gemm_4bit_use_custom_cuda.cache_info().currsize == before
+
+
+def _rocm_rule(
+    monkeypatch,
+    arch,
+    env = None,
+):
+    _device(monkeypatch, True, arch, (11, 5))
+    if env is not None:
+        monkeypatch.setenv("UNSLOTH_BNB_GEMM_4BIT", env)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    return U._bnb_gemm_4bit_device_rule(torch.device("cuda", 0))
+
+
+@pytest.mark.parametrize("arch", ["gfx1151", "gfx1151:sramecc-:xnack-"])
+def test_gfx1151_rule_follows_bitsandbytes_up_to_512_rows(monkeypatch, arch):
+    # bitsandbytes 0.51 fuses there and wins up to its 512-row cap; 0.50 fuses only up to 8 and dequantizes slower than
+    # Unsloth above that, so its own choice decides.
+    assert _rocm_rule(monkeypatch, arch) == (512, True, True)
+    assert U._BNB_GEMM_4BIT_MAX_ROWS >= 512
+
+
+def test_gfx1151_forced_fuses_every_shape(monkeypatch):
+    assert _rocm_rule(monkeypatch, "gfx1151", env = "1") == (512, True, False)
+
+
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", "gfx942:sramecc+:xnack-"])
+def test_other_rocm_archs_forced_keep_the_other_rule(monkeypatch, arch):
+    assert (
+        _rocm_rule(monkeypatch, arch, env = "1") == U._BNB_GEMM_4BIT_OTHER_RULE == (16, True, False)
+    )
+
+
+def test_cuda_rules_unchanged_by_the_rocm_rule():
+    assert U._BNB_GEMM_4BIT_ARCH_RULES == {
+        (7, 5): (16, False, False),
+        (8, 6): (16, True, True),
+        (8, 9): (64, True, True),
+        (12, 0): (8, True, True),
+    }
+
+
+@pytest.mark.parametrize(
+    "rows, picks, ok",
+    [
+        (2, True, True),
+        (16, True, True),
+        (17, True, True),  # above the old 16-row limit
+        (512, True, True),
+        (513, True, False),  # above bitsandbytes' own cap: never asked
+        (17, False, False),  # bitsandbytes 0.50 would dequantize: Unsloth does
+        (8, False, False),
+    ],
+)
+def test_gfx1151_rows_and_bitsandbytes_choice(monkeypatch, rows, picks, ok):
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT", True)
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_DTYPES", (torch.float16, torch.bfloat16))
+    monkeypatch.setattr(U, "_bnb_gemm_4bit_device_ok", lambda device: True)
+    monkeypatch.setattr(U, "_shim_rows_declined", lambda X, W = None: False)
+    _device(monkeypatch, True, "gfx1151", (11, 5))
+    monkeypatch.setattr(U, "_BNB_GEMM_4BIT_RULE", {})
+    asked = []
+    monkeypatch.setattr(U, "_bnb_picks_fused", lambda X, q, r: asked.append(r) or picks)
+    W = types.SimpleNamespace(device = torch.device("cuda", 0), data_ptr = lambda: 0)
+    with torch.no_grad():
+        assert (
+            bool(U._bnb_gemm_4bit_ok(_X(rows, 2560, torch.bfloat16), W, _state(9728, 2560))) is ok
+        )
+    assert asked == ([rows] if rows <= 512 else [])
+
+
+def test_bitsandbytes_choice_honours_its_row_cap(monkeypatch):
+    # bitsandbytes 0.50 on ROCm dequantizes above 256 rows whatever its per-arch heuristic says.
+    import sys
+
+    calls = []
+    fake = types.SimpleNamespace(
+        _gemm_4bit_use_custom_fn = lambda idx, dtype, M, N, K: calls.append(M) or True,
+        _gemm_4bit_custom_max_m = 256,
+    )
+    mods = {
+        "bitsandbytes": types.ModuleType("bitsandbytes"),
+        "bitsandbytes.backends": types.ModuleType("bitsandbytes.backends"),
+        "bitsandbytes.backends.cuda": types.ModuleType("bitsandbytes.backends.cuda"),
+    }
+    mods["bitsandbytes.backends.cuda"].ops = fake
+    mods["bitsandbytes.backends.cuda.ops"] = fake
+    for k, v in mods.items():
+        monkeypatch.setitem(sys.modules, k, v)
+    q = _state(9728, 2560)
+    assert U._bnb_picks_fused(_X(256, 2560, torch.bfloat16), q, 256)
+    assert not U._bnb_picks_fused(_X(257, 2560, torch.bfloat16), q, 257)
+    assert calls == [256]

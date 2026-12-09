@@ -240,18 +240,15 @@ def test_auto_keeps_the_plan_otherwise(monkeypatch, env, plan):
     assert seen == []
 
 
-def test_auto_is_krea2_only(monkeypatch):
+def test_auto_skips_a_dit_tp_does_not_verify(monkeypatch):
     seen = []
     _two_cards(monkeypatch, seen)
 
-    class QwenImage21Transformer2DModel(torch.nn.Module):
+    class FluxTransformer2DModel(torch.nn.Module):
         pass
 
     plan = _Plan()
-    assert (
-        tp2.engage_for_plan(SimpleNamespace(transformer = QwenImage21Transformer2DModel()), plan)
-        is plan
-    )
+    assert tp2.engage_for_plan(SimpleNamespace(transformer = FluxTransformer2DModel()), plan) is plan
     assert seen == []
 
 

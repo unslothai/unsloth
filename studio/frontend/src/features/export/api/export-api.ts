@@ -47,6 +47,8 @@ export interface ModelCheckpoints {
   base_model?: string | null;
   peft_type?: string | null;
   lora_rank?: number | null;
+  adapter_params?: number | null;
+  adapter_bytes?: number | null;
   is_quantized?: boolean;
   adapter_features?: {
     dora?: boolean | null;

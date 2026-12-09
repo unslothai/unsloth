@@ -8,8 +8,8 @@ import {
   buildLocalTokenCountExtras,
   buildLocalTokenCountHistory,
   buildLocalTokenCountReasoning,
-  findLatestUserVideoBase64,
   hasUncountableChatAudio,
+  hasUncountableChatVideo,
   messagesContainImage,
 } from "./chat-adapter";
 import { type ChatCountTokensResponse, countChatInputTokens } from "./chat-api";
@@ -79,7 +79,7 @@ function uncountable(
   if (hasUncountableChatAudio(branch, false)) {
     return "Cannot count tokens for messages containing audio.";
   }
-  if (findLatestUserVideoBase64(branch)) {
+  if (hasUncountableChatVideo(branch)) {
     return "Cannot count tokens for messages containing video.";
   }
   if (

@@ -151,11 +151,33 @@ class ScheduledTaskActivity(BaseModel):
     nextRunAt: Optional[int] = None
 
 
-def _response(task: dict) -> dict:
+def _live_chats(tasks: list[dict]) -> set[str]:
+    from storage import studio_db
+
+    thread_ids = list({task["threadId"] for task in tasks if task.get("threadId")})
+    if not thread_ids:
+        return set()
+    conn = studio_db.get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id FROM chat_threads WHERE COALESCE(pair_id, '') = '' AND id IN "
+            f"({', '.join('?' for _ in thread_ids)})",
+            thread_ids,
+        ).fetchall()
+    finally:
+        conn.close()
+    return {row["id"] for row in rows}
+
+
+def _response(task: dict, live_chats: Optional[set[str]] = None) -> dict:
     status = (
         "paused" if not task["enabled"] else "completed" if task["nextRunAt"] is None else "active"
     )
-    return {**task, "status": status}
+    if live_chats is None:
+        live_chats = _live_chats([task])
+    # Once its chat is deleted a task's runs open their own chats, as if it had none.
+    thread_id = task.get("threadId") if task.get("threadId") in live_chats else None
+    return {**task, "threadId": thread_id, "status": status}
 
 
 def _existing_project(project_id: Optional[str]) -> Optional[str]:
@@ -204,7 +226,9 @@ def _wake_scheduler(request: Request) -> None:
 
 @router.get("", response_model = ScheduledTaskList)
 def list_scheduled_tasks(current_subject: str = Depends(get_current_subject)):
-    return {"tasks": [_response(task) for task in db.list_tasks()], "now": db.now_ms()}
+    tasks = db.list_tasks()
+    live_chats = _live_chats(tasks)
+    return {"tasks": [_response(task, live_chats) for task in tasks], "now": db.now_ms()}
 
 
 @router.post("", status_code = 201, response_model = ScheduledTask)

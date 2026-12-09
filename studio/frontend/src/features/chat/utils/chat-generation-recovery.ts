@@ -29,10 +29,14 @@ const TERMINAL = new Set<StoredGenerationStatus>([
 
 export function generationChunkHasSubstantiveDelta(payload: unknown): boolean {
   const delta = (
-    payload as { choices?: Array<{ delta?: { content?: unknown } }> }
+    payload as {
+      choices?: Array<{ delta?: { content?: unknown; refusal?: unknown } }>;
+    }
   )?.choices?.[0]?.delta;
   return Boolean(
-    deltaReasoningText(delta) || extractDeltaText(delta?.content).text,
+    deltaReasoningText(delta) ||
+      extractDeltaText(delta?.content).text ||
+      (typeof delta?.refusal === "string" && delta.refusal),
   );
 }
 
@@ -49,8 +53,11 @@ export function appendRecoveredDelta(
   deltaRecord: unknown,
 ): RecoveredReply {
   let { raw, reasoningOpen, parseThink, splitReasoningSeen } = reply;
-  const content = (deltaRecord as { content?: unknown } | null | undefined)
-    ?.content;
+  const record = deltaRecord as
+    | { content?: unknown; refusal?: unknown }
+    | null
+    | undefined;
+  const content = record?.content || record?.refusal;
   const reasoning = deltaReasoningText(deltaRecord);
   const { text: delta, hasStructuredReasoning } = extractDeltaText(content);
   if (reasoning || hasStructuredReasoning) parseThink = true;

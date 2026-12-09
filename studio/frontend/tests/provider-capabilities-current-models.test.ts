@@ -64,6 +64,27 @@ test("Gemini 4 and 3.7/3.8 Flash omit presencePenalty and clamp reasoning to low
   assert.equal(getProviderCapabilities("gemini", undefined, "gemini-3.5-flash")?.presencePenalty, true);
 });
 
+test("Gemini 3.6 Flash and 3.x Flash Lite omit presencePenalty but keep minimal", () => {
+  for (const model of [
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+  ]) {
+    assert.equal(
+      getProviderCapabilities("gemini", undefined, model)?.presencePenalty,
+      false,
+      model,
+    );
+    const reasoning = getExternalReasoningCapabilities("gemini", model);
+    assert.deepEqual(
+      [...reasoning.reasoningEffortLevels],
+      ["minimal", "low", "medium", "high"],
+      model,
+    );
+  }
+});
+
 test("Gemini Nano Banana 2.1 supports Search grounding", () => {
   assert.equal(providerSupportsBuiltinWebSearch("gemini", "gemini-nano-banana-2.1"), true);
   assert.equal(providerSupportsBuiltinWebSearch("gemini", "gemini-2.5-flash-image"), false);
@@ -632,7 +653,7 @@ test("a fresh load starts at the model's own effort default when it is offered",
   assert.equal(reasoningEffortOnLoad("low", qwen4, "high", true), "high");
   // A reload of the same model keeps the user's level.
   assert.equal(reasoningEffortOnLoad("low", qwen4, "high", false), "low");
-  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "low");
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "high");
   // A default the model does not offer is ignored.
   assert.equal(reasoningEffortOnLoad("medium", ["low", "medium", "xhigh"], "high", true), "medium");
 });

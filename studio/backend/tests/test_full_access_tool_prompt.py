@@ -65,15 +65,20 @@ def test_full_access_descriptions_drop_the_isolation_claim(tool):
     assert "download link" in description
 
 
-def test_full_access_schemas_keep_name_and_parameters():
-    """Only descriptions may differ; a changed name or schema breaks dispatcher matching."""
-    for sandboxed, full in (
-        (PYTHON_TOOL, PYTHON_TOOL_FULL_ACCESS),
-        (TERMINAL_TOOL, TERMINAL_TOOL_FULL_ACCESS),
-    ):
-        assert full["type"] == sandboxed["type"]
-        assert full["function"]["name"] == sandboxed["function"]["name"]
-        assert full["function"]["parameters"] == sandboxed["function"]["parameters"]
+def test_full_access_keeps_python_schema_and_terminal_command_contract():
+    assert PYTHON_TOOL_FULL_ACCESS["type"] == PYTHON_TOOL["type"]
+    assert PYTHON_TOOL_FULL_ACCESS["function"]["name"] == PYTHON_TOOL["function"]["name"]
+    assert (
+        PYTHON_TOOL_FULL_ACCESS["function"]["parameters"] == PYTHON_TOOL["function"]["parameters"]
+    )
+    assert TERMINAL_TOOL_FULL_ACCESS["type"] == TERMINAL_TOOL["type"]
+    assert TERMINAL_TOOL_FULL_ACCESS["function"]["name"] == TERMINAL_TOOL["function"]["name"]
+    normal = TERMINAL_TOOL["function"]["parameters"]
+    full = TERMINAL_TOOL_FULL_ACCESS["function"]["parameters"]
+    assert full["required"] == normal["required"] == ["command"]
+    assert full["properties"]["command"] == normal["properties"]["command"]
+    assert "use_host_gh_config" not in normal["properties"]
+    assert full["properties"]["use_host_gh_config"]["type"] == "boolean"
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin", "win32"])

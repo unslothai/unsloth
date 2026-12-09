@@ -84,6 +84,14 @@ fn watchdog_may_still_act(
     current_generation == watched_generation && has_owned && !shutting_down
 }
 
+/// A load can stall the backend before any probe reports the busy marker (#22198).
+fn backend_model_load_in_flight(state: &BackendState) -> bool {
+    match state.lock() {
+        Ok(proc) => proc.model_loads_in_flight > 0,
+        Err(_) => false,
+    }
+}
+
 fn watchdog_failure_budget(inference_active: bool, probe_timed_out: bool) -> u32 {
     if inference_active && probe_timed_out {
         HEALTH_WATCHDOG_MAX_FAILURES_BUSY
@@ -804,6 +812,20 @@ fn backend_update_confirmed(
             return true;
         }
     }
+}
+
+/// Before stopping the attached server to update: the conflict check with `port` ignored, then, last,
+/// that `port` still serves this install's backend, since the stop sends it the desktop secret.
+#[tauri::command]
+pub async fn attached_update_blocker(port: u16) -> Option<String> {
+    if let Some(conflict) = crate::preflight::mutation_blocking_backend_ignoring(&[port]).await {
+        return Some(external_conflict_message(&conflict));
+    }
+    (!crate::preflight::attachable_backend_on(port).await).then(|| {
+        format!(
+            "Port {port} no longer serves the Unsloth server this app was connected to, so nothing was stopped. Quit and reopen the app, then try again."
+        )
+    })
 }
 
 #[tauri::command]
@@ -1544,6 +1566,34 @@ mod tests {
                 .unwrap(),
             false
         ));
+    }
+
+    #[test]
+    fn a_model_load_logged_on_stdout_widens_the_stall_budget() {
+        use crate::process::model_loads_in_flight_count as count;
+        let started = r#"[backend] {"timestamp": "2026-12-08T08:26:11.1Z", "level": "info", "event": "model_loads_in_flight", "count": 1}"#;
+        let finished = r#"[backend] {"timestamp": "2026-12-08T08:29:11.1Z", "level": "info", "event": "model_loads_in_flight", "count": 0}"#;
+        let other =
+            r#"[backend] {"event": "inference_load_progress", "phase": "mmap", "percent": 0}"#;
+        assert_eq!(count(started), Some(1));
+        assert_eq!(count(finished), Some(0));
+        assert_eq!(count(other), None);
+        assert_eq!(count(r#"{"event": "model_loads_in_flight"}"#), None);
+
+        let state: super::BackendState = Default::default();
+        assert!(!super::backend_model_load_in_flight(&state));
+        state.lock().unwrap().model_loads_in_flight = 1;
+        let loading = super::backend_model_load_in_flight(&state);
+        assert!(loading);
+        assert_eq!(
+            super::watchdog_failure_budget(false || loading, true),
+            super::HEALTH_WATCHDOG_MAX_FAILURES_BUSY
+        );
+        // A refused port keeps the plain budget even mid-load.
+        assert_eq!(
+            super::watchdog_failure_budget(false || loading, false),
+            super::HEALTH_WATCHDOG_MAX_FAILURES
+        );
     }
 
     #[test]
@@ -2671,17 +2721,22 @@ async fn health_watchdog(
                 port
             );
         } else {
-            let budget = watchdog_failure_budget(was_generating, liveness.probe_timed_out);
+            // Only a stall: a refused port is death whether or not a load was running.
+            let loading = liveness.probe_timed_out && backend_model_load_in_flight(&state);
+            let budget =
+                watchdog_failure_budget(was_generating || loading, liveness.probe_timed_out);
             consecutive_failures += 1;
             warn!(
                 "Health watchdog: failure {}/{} on port {}{}",
                 consecutive_failures,
                 budget,
                 port,
-                if budget > HEALTH_WATCHDOG_MAX_FAILURES {
-                    " (backend last seen generating, probe timed out)"
-                } else {
+                if budget <= HEALTH_WATCHDOG_MAX_FAILURES {
                     ""
+                } else if loading {
+                    " (model load in flight, probe timed out)"
+                } else {
+                    " (backend last seen generating, probe timed out)"
                 }
             );
             if watchdog_should_confirm_before_death(

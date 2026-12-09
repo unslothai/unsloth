@@ -612,6 +612,16 @@ def test_installer_does_not_inherit_base_python_or_secrets(monkeypatch):
     assert env["UV_LINK_MODE"] == "copy"
 
 
+def test_installer_keeps_the_windows_system_variables_installers_need(monkeypatch):
+    for key in ("PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PATHEXT"):
+        monkeypatch.setenv(key, key.lower())
+    env = install.install_environment()
+    assert all(
+        env[key] == key.lower()
+        for key in ("PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432", "PATHEXT")
+    )
+
+
 def test_only_driver_directories_survive_the_library_path(tmp_path):
     driver, runtime = tmp_path / "lib64-nvidia", tmp_path / "cuda" / "lib64"
     for folder, library in ((driver, "libcuda.so.1"), (runtime, "libcudart.so.13")):

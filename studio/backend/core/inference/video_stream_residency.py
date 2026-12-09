@@ -20,6 +20,9 @@ VIDEO_DIT_RESIDENT_MEASURED_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_MEASURED"
 VIDEO_DIT_RESIDENT_WARM_ONLY_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_WARM_ONLY"
 VIDEO_DIT_RESIDENT_OOM_RETRY_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_OOM_RETRY"
 VIDEO_DIT_DECODE_LEND_ENV = "UNSLOTH_VIDEO_DIT_DECODE_LEND"
+# "1": keep denoiser groups resident beside a live CFG-parallel replica too (measured slower: 2x RTX 4060 Ti 16 GB,
+# Wan2.2-TI2V-5B 1280x704x41, 2.69 s/step all streamed vs 2.90 with 9 groups and 3.95 with all 31 resident)
+VIDEO_DIT_RESIDENT_BESIDE_REPLICA_ENV = "UNSLOTH_VIDEO_DIT_RESIDENT_BESIDE_REPLICA"
 RESIDENT_POLICIES = ("group", "streaming")
 # Single-DiT families measured under the fit (MiniMax-H3 has its own controller, video_minimax_h3_residency).
 RESIDENT_FAMILY_PREFIXES = ("wan", "hunyuanvideo-1.5")
@@ -707,6 +710,25 @@ def record_request_peak(pipe: Any, *, logger: Any = None) -> Optional[int]:
         return None
 
 
+def _live_cfg_replica(pipe: Any, module: Any) -> bool:
+    """A CFG-parallel router that still runs the second guidance branch on its replica card."""
+    if (os.environ.get(VIDEO_DIT_RESIDENT_BESIDE_REPLICA_ENV) or "").strip().lower() in (
+        "1",
+        "on",
+        "true",
+        "yes",
+    ):
+        return False
+    router = getattr(module, "__dict__", {}).get("_unsloth_cfg_router")
+    if router is None:
+        try:
+            from .diffusion_multigpu import _CFG_ROUTERS
+            router = _CFG_ROUTERS.get(pipe)
+        except Exception:  # noqa: BLE001 - unweakrefable pipe or no multi-GPU module: no router
+            router = None
+    return router is not None and getattr(router, "disabled_reason", None) is None
+
+
 def fit_for_request(
     pipe: Any,
     *,
@@ -716,9 +738,11 @@ def fit_for_request(
     height: int,
     frames: int,
     logger: Any = None,
+    paired: bool = True,
 ) -> Optional[int]:
     """Re-fit ``pipe.transformer``'s resident set for one request; returns resident MiB or None. Never raises: a
-    failure streams every group again (plain group offload)."""
+    failure streams every group again (plain group offload). ``paired`` = the request can run work on a CFG replica
+    (two guidance branches or a batch split); False keeps the measured fit beside an idle replica."""
     module = getattr(pipe, "transformer", None)
     if module is None or floor_mib is None:
         return None
@@ -772,6 +796,20 @@ def fit_for_request(
                 _COUNTS["measured_fits"] += 1
         reserve = _user_budget_reserve_mib(int(total) >> 20)
         room = max(0, room - reserve)
+        beside_replica = bool(paired) and _live_cfg_replica(pipe, module)
+        if beside_replica:
+            # resident groups beside a live CFG replica leave both cards idle part of every step: stream them all
+            room = 0
+            if logger is not None and not getattr(module, "_unsloth_video_replica_logged", False):
+                try:
+                    module._unsloth_video_replica_logged = True
+                except AttributeError:
+                    pass
+                logger.info(
+                    "video.dit_resident: a CFG-parallel replica runs the second guidance branch; the denoiser streams "
+                    "every group (%s=1 keeps groups resident beside it)",
+                    VIDEO_DIT_RESIDENT_BESIDE_REPLICA_ENV,
+                )
         top = None
         if not blocks_enabled():
             top = _top_group_mib(module)
@@ -780,7 +818,11 @@ def fit_for_request(
         decode_room = None
         module._unsloth_video_decode_room = None
         pre = pre_decode_extra_mib(module, work) if decode_lend_enabled() else None
-        if pre is not None and not tuple(getattr(pipe, "_unsloth_cuda_graphs", ()) or ()):
+        if (
+            pre is not None
+            and not beside_replica
+            and not tuple(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+        ):
             lend = max(
                 0,
                 lend_room_mib(
@@ -799,7 +841,11 @@ def fit_for_request(
         over = resident_bytes(module) - (room << 20)
         if over > 0:
             restore = release_resident_groups(
-                pipe, -(-over // (1 << 20)), logger, denoisers_only = True, reason = "a larger request"
+                pipe,
+                -(-over // (1 << 20)),
+                logger,
+                denoisers_only = True,
+                reason = "a live CFG-parallel replica" if beside_replica else "a larger request",
             )
             if restore is not None:
                 released = max(0, current - resident_mib(module))

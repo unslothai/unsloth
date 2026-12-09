@@ -106,8 +106,12 @@ class _RowShardedLookup(torch.autograd.Function):
         local = every - lo
         owned = (every >= 0) & (local >= 0) & (local < rows)
         index = torch.where(owned, local, 0)
-        partial = F.embedding(index, weight).to(out_dtype)
-        partial.masked_fill_(~owned.unsqueeze(-1), 0)
+        if rows == 0:
+            # An empty shard (vocab below the world size) owns no ids, but still joins the collectives.
+            partial = weight.new_zeros((every.shape[0], weight.shape[-1]), dtype = out_dtype)
+        else:
+            partial = F.embedding(index, weight).to(out_dtype)
+            partial.masked_fill_(~owned.unsqueeze(-1), 0)
         mine = _reduce_scatter(partial, group, world)[:n]
         ctx.save_for_backward(index, owned)
         ctx.group, ctx.world, ctx.n, ctx.longest = group, world, n, longest
@@ -120,16 +124,18 @@ class _RowShardedLookup(torch.autograd.Function):
         index, owned = ctx.saved_tensors
         world, longest = ctx.world, ctx.longest
         padded = grad.new_zeros((longest, grad.shape[-1]))
-        padded[: ctx.n] = grad.reshape(ctx.n, -1)
+        # An empty batch (n = 0) still joins the all-gather; reshape(0, -1) would be ambiguous.
+        padded[: ctx.n] = grad.reshape(ctx.n, grad.shape[-1])
         every = _all_gather(padded, ctx.group, world)
         keep = owned
         if ctx.padding_idx is not None:
             keep = keep & (index != ctx.padding_idx - ctx.lo)
         out = torch.zeros((ctx.rows, every.shape[-1]), dtype = ctx.weight_dtype, device = every.device)
-        rows = torch.where(keep, index, 0)
-        out.index_add_(
-            0, rows, every.to(ctx.weight_dtype) * keep.unsqueeze(-1).to(ctx.weight_dtype)
-        )
+        if ctx.rows > 0:
+            rows = torch.where(keep, index, 0)
+            out.index_add_(
+                0, rows, every.to(ctx.weight_dtype) * keep.unsqueeze(-1).to(ctx.weight_dtype)
+            )
         out.div_(world)  # FSDP2 averages the reduce-scattered gradient over the shard group
         ROW_SHARDED_CALLS["backward"] += 1
         return out, None, None, None, None, None, None

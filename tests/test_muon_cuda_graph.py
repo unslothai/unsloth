@@ -393,7 +393,8 @@ def test_autocast_steps_match_eager(monkeypatch):
 
 @pytest.mark.gpu
 @pytest.mark.skipif(
-    torch.cuda.device_count() < 2 or torch.version.hip is not None, reason = "two NVIDIA GPUs"
+    not has_real_cuda() or torch.cuda.device_count() < 2 or torch.version.hip is not None,
+    reason = "two NVIDIA GPUs",
 )
 def test_step_inside_a_capture_on_another_device(monkeypatch):
     g = torch.Generator().manual_seed(5)

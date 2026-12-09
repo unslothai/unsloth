@@ -126,6 +126,13 @@ WINDOWS_ROCM_FAMILY_GFX_LABELS = frozenset({"gfx103x", "gfx110x", "gfx120x"})
 # gfx1152 / gfx1153 (Krackan Point): no ROCm bundle; a gfx1150 one under HSA_OVERRIDE gave wrong output.
 VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1153"})
 
+# Linux discrete RDNA 4: Vulkan (RADV) decodes faster than ROCm on a 32 GB R9700. The VRAM floor
+# exists because 16 GB cards spill MoE experts to RAM, where ROCm won and the MoE expert cache is
+# CUDA / ROCm only. Windows unmeasured. UNSLOTH_RDNA4_VULKAN=0 keeps ROCm, =1 skips the floor.
+LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS = frozenset({"gfx1200", "gfx1201"})
+RDNA4_VULKAN_MIN_VRAM_BYTES = 24 * 1024**3
+_KFD_TOPOLOGY_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
+
 # No ROCm torch wheel and no linux-rocm bundle covers these, so a HIP source build has no
 # rocBLAS kernels for them. Mirrors install_python_stack._LINUX_UNCOVERED_AMD_GFX.
 LINUX_NO_ROCM_GFX_TARGETS = frozenset({"gfx1010", "gfx1011", "gfx1012", "gfx803", "gfx90c"})
@@ -3051,19 +3058,35 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
         # WSL2 ROCDXG: rocminfo needs HSA_ENABLE_DXG_DETECTION=1 and may live only in /opt/rocm/bin.
         _dxg_probe_env = {**os.environ}
         _dxg_probe_env.setdefault("HSA_ENABLE_DXG_DETECTION", "1")
+
+        def _resolve_rocm_exe(name: str) -> str | None:
+            """PATH, then HIP_PATH / ROCM_PATH / /opt/rocm bin (user-local ROCm is off PATH)."""
+            _found = shutil.which(name)
+            if _found:
+                return _found
+            for _root in (os.environ.get("HIP_PATH"), os.environ.get("ROCM_PATH"), "/opt/rocm"):
+                _cand = os.path.join(_root, "bin", name) if _root else None
+                if _cand and os.access(_cand, os.X_OK):
+                    return _cand
+            return None
+
+        _rocm_seen = False
         for _cmd, _check in (
             # gfx000 is the CPU agent; generic ISA lines like "gfx11-generic" are not real GPUs.
             (
                 ["rocminfo"],
                 lambda out: bool(re.search(r"gfx[1-9][0-9a-z]{2,3}", out.lower())),
             ),
+            # `amd-smi list` names no arch; `static --asic` has TARGET_GRAPHICS_VERSION.
             (["amd-smi", "list"], _amd_smi_has_gpu),
+            (
+                ["amd-smi", "static", "--asic"],
+                lambda out: bool(
+                    re.search(r"(?im)^\s*TARGET_GRAPHICS_VERSION:\s*gfx[1-9][0-9a-z]{2,3}", out)
+                ),
+            ),
         ):
-            _exe = shutil.which(_cmd[0])
-            if not _exe and _cmd[0] == "rocminfo":
-                _opt_rocminfo = "/opt/rocm/bin/rocminfo"
-                if os.access(_opt_rocminfo, os.X_OK):
-                    _exe = _opt_rocminfo
+            _exe = _resolve_rocm_exe(_cmd[0])
             if not _exe:
                 continue
             try:
@@ -3074,14 +3097,48 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
                 )
             except Exception:
                 continue
-            if _result.returncode == 0 and _result.stdout.strip():
-                if _check(_result.stdout):
-                    has_rocm = True
-                    rocm_gfx_targets = _list_rocm_gfx_targets(_result.stdout)
-                    rocm_gfx_target = _pick_rocm_gfx_target(
-                        _result.stdout, rocr_filtered = _cmd[0] == "rocminfo"
+            if _result.returncode != 0 or not _result.stdout.strip():
+                continue
+            if not _check(_result.stdout):
+                continue
+            _rocm_seen = True
+            _targets = _list_rocm_gfx_targets(_result.stdout)
+            if not _targets:
+                continue
+            _target = _pick_rocm_gfx_target(_result.stdout, rocr_filtered = _cmd[0] == "rocminfo")
+            # amd-smi ignores ROCr/HIP masks and has its own order: keep its arch only when the
+            # pick cannot depend on that order and no mask hides every GPU. HIP reads
+            # CUDA_VISIBLE_DEVICES only when HIP_VISIBLE_DEVICES is unset. It also reports the
+            # physical arch, not the ISA an HSA_OVERRIDE_GFX_VERSION[_N] makes the runtime use.
+            if _cmd[0] == "amd-smi":
+                _hip_var = (
+                    "HIP_VISIBLE_DEVICES"
+                    if "HIP_VISIBLE_DEVICES" in os.environ
+                    else "CUDA_VISIBLE_DEVICES"
+                )
+                _masks = [
+                    os.environ[_v].strip()
+                    for _v in ("ROCR_VISIBLE_DEVICES", _hip_var)
+                    if _v in os.environ
+                ]
+                _discrete = {_t for _t in _targets if _t not in SHADOWING_INTEGRATED_GFX}
+                _order_free = len(set(_targets)) == 1 or (
+                    not _masks and len(_discrete) == 1 and _discrete != {"gfx906"}
+                )
+                if (
+                    not _order_free
+                    or any(_m in ("", "-1") for _m in _masks)
+                    or any(
+                        _k.startswith("HSA_OVERRIDE_GFX_VERSION") and _v.strip()
+                        for _k, _v in os.environ.items()
                     )
-                    break
+                ):
+                    _target = None
+            rocm_gfx_targets = _targets
+            rocm_gfx_target = _target
+            break
+        # Present without an arch stays ROCm (source build), as before.
+        has_rocm = _rocm_seen
     elif is_windows and (probe_rocm_with_nvidia or not has_usable_nvidia):
         # The HIP SDK sets HIP_PATH / ROCM_PATH but may not add its bin dir to PATH.
         def _resolve_exe(name: str) -> str | None:
@@ -5084,7 +5141,156 @@ def move_install_dir_aside(
         remove_tree(src)
 
 
+# A volume mounted AT the install dir cannot be renamed (EBUSY), so its contents are swapped instead,
+# as docker/unsloth_llama_update.sh does. "1" / "0" overrides the detection.
+IN_PLACE_SWAP_ENV = "UNSLOTH_LLAMA_UPDATE_IN_PLACE"
+IN_PLACE_BACKUP_PREFIX = ".unsloth-old-"
+IN_PLACE_NEW_PREFIX = ".unsloth-new-"
+STUDIO_OWNED_MARKER = ".unsloth-studio-owned"
+MOUNTINFO_PATH = Path("/proc/self/mountinfo")
+_MOUNTINFO_ESCAPE_RE = re.compile(r"\\([0-7]{3})")
+
+
+def _listed_in_mountinfo(path: Path) -> bool:
+    """Whether Linux lists ``path`` as a mount point, as mountpoint(1) checks; catches a
+    same-filesystem bind mount, which ``os.path.ismount`` and ``st_dev`` both miss."""
+    try:
+        text = MOUNTINFO_PATH.read_text(encoding = "utf-8", errors = "surrogateescape")
+    except OSError:
+        return False
+    target = os.path.realpath(path)
+    for line in text.splitlines():
+        fields = line.split(" ")
+        if len(fields) > 4 and target == _MOUNTINFO_ESCAPE_RE.sub(
+            lambda m: chr(int(m.group(1), 8)), fields[4]
+        ):
+            return True
+    return False
+
+
+def install_dir_needs_in_place_swap(install_dir: Path) -> bool:
+    """Whether ``install_dir`` is a mount point (or crosses a filesystem boundary), so renaming it fails."""
+    if _is_link_or_junction(install_dir) or not install_dir.is_dir():
+        return False
+    override = os.environ.get(IN_PLACE_SWAP_ENV, "").strip()
+    if override in ("0", "1"):
+        return override == "1"
+    if os.name == "nt":
+        return False
+    try:
+        if os.path.ismount(install_dir) or _listed_in_mountinfo(install_dir):
+            return True
+        return install_dir.stat().st_dev != install_dir.parent.stat().st_dev
+    except OSError:
+        return False
+
+
+def _in_place_swap_entries(install_dir: Path) -> list[str]:
+    """Entries the swap moves: everything except its own work and backup dirs."""
+    return sorted(
+        name
+        for name in os.listdir(install_dir)
+        if not name.startswith((IN_PLACE_BACKUP_PREFIX, IN_PLACE_NEW_PREFIX))
+    )
+
+
+def _restore_in_place_backup(install_dir: Path, backup_dir: Path, *, drained: bool) -> None:
+    """Put the old entries back; raises if any could not be restored (the backup then stays)."""
+    if drained:
+        # Every old entry is in the backup, so whatever sits in the install dir is new.
+        for name in _in_place_swap_entries(install_dir):
+            path = install_dir / name
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+    for name in sorted(os.listdir(backup_dir)):
+        target = install_dir / name
+        if target.is_symlink() or target.exists():
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+        os.replace(backup_dir / name, target)
+    backup_dir.rmdir()
+
+
+def activate_install_tree_in_place(staging_dir: Path, install_dir: Path, host: HostInfo) -> None:
+    """``activate_install_tree`` for a mount point: swap the CONTENTS, keeping the old ones until confirmed."""
+    tag = f"{time.strftime('%Y%m%d%H%M%S', time.gmtime())}-{os.getpid()}"
+    backup_dir = install_dir / f"{IN_PLACE_BACKUP_PREFIX}{tag}"
+    new_dir = install_dir / f"{IN_PLACE_NEW_PREFIX}{tag}"
+    log(f"{install_dir} is a mount point; swapping its contents in place")
+    drain_started = False
+    drained = False
+    try:
+        try:
+            # Staging sits beside the mount, usually on another filesystem: bring it inside
+            # first so every later step is a same-filesystem rename.
+            activate_staged_dir(staging_dir, new_dir)
+            if (install_dir / STUDIO_OWNED_MARKER).exists() and not (
+                new_dir / STUDIO_OWNED_MARKER
+            ).exists():
+                (new_dir / STUDIO_OWNED_MARKER).touch()
+            backup_dir.mkdir()
+            drain_started = True
+            log(f"moving existing install entries to {backup_dir.name}")
+            for name in _in_place_swap_entries(install_dir):
+                os.replace(install_dir / name, backup_dir / name)
+            drained = True
+            log(f"activating staged install {new_dir.name} -> {install_dir}")
+            for name in sorted(os.listdir(new_dir)):
+                os.replace(new_dir / name, install_dir / name)
+            log(f"confirming activated install tree at {install_dir}")
+            confirm_install_tree(install_dir, host)
+            log(f"activated install tree confirmed at {install_dir}")
+        except Exception as exc:
+            log(f"in-place activation failed: {exc}")
+            details = textwrap.shorten(str(exc), width = 200, placeholder = "...")
+            if not drain_started:
+                raise PrebuiltFallback(
+                    "staged prebuilt validation passed but the staged tree could not be moved "
+                    f"into the mounted install; previous install left in place ({details})"
+                ) from exc
+            try:
+                _restore_in_place_backup(install_dir, backup_dir, drained = drained)
+            except Exception as restore_exc:
+                log(f"restoring the previous install entries also failed: {restore_exc}")
+                raise PrebuiltFallback(
+                    "staged prebuilt validation passed but activation and rollback failed; "
+                    f"previous install kept at {backup_dir} ({details})"
+                ) from exc
+            log("restored previous install entries")
+            if is_busy_lock_error(exc):
+                raise BusyInstallConflict(
+                    "staged prebuilt validation passed but the existing install could not be replaced "
+                    "because llama.cpp appears to still be in use; restored previous install "
+                    f"({details})"
+                ) from exc
+            raise PrebuiltFallback(
+                "staged prebuilt validation passed but activation failed; restored previous install "
+                f"({details})"
+            ) from exc
+        # Confirmed: the backup and anything an interrupted earlier swap left are no longer needed.
+        for name in os.listdir(install_dir):
+            if name.startswith((IN_PLACE_BACKUP_PREFIX, IN_PLACE_NEW_PREFIX)):
+                try:
+                    remove_tree_logged(install_dir / name, "in-place swap leftover")
+                except Exception as cleanup_exc:
+                    log(f"non-fatal: in-place swap cleanup failed: {cleanup_exc}")
+        stale = prune_stale_install_side_paths(install_dir)
+        if stale:
+            log(f"removed {stale} install tree(s) left behind by earlier failed updates")
+    finally:
+        remove_tree(new_dir)
+        remove_tree(staging_dir)
+        prune_install_staging_root(install_dir)
+
+
 def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) -> None:
+    if install_dir_needs_in_place_swap(install_dir):
+        activate_install_tree_in_place(staging_dir, install_dir, host)
+        return
     rollback_dir: Path | None = None
     failed_dir: Path | None = None
     had_existing = False
@@ -9264,10 +9470,21 @@ def _listed_gpu_device_check(
     return "CUDA", _LISTED_CUDA_DEVICE_RE
 
 
+def _venv_cuda_runtime_dirs() -> list[str]:
+    """This env's pip CUDA dirs, globbed like the Linux launcher in llama_cpp.py."""
+    site_packages = os.path.join(glob.escape(sys.prefix), "lib", "python*", "site-packages")
+    patterns = [
+        os.path.join(site_packages, "nvidia", sub, "lib") for sub in ("cu*", "cudnn", "nvjitlink")
+    ]
+    patterns.append(os.path.join(site_packages, "torch", "lib"))
+    return dedupe_existing_dirs([path for pattern in patterns for path in glob.glob(pattern)])
+
+
 def _list_devices_env(
     server_path: Path, install_dir: Path, host: HostInfo, runtime_line: str | None
 ) -> dict[str, str]:
-    """binary_env plus, on Linux, the runtime-line's CUDA dirs: ldd never asks for the dlopened backend's libcudart."""
+    """ldd never sees the dlopened backend's libcudart, so order the CUDA dirs like the launcher
+    (pip before system CUDA, except on Jetson) to load the same copy llama-server will."""
     env = binary_env(server_path, install_dir, host, runtime_line = runtime_line)
     match = re.fullmatch(r"cuda(\d+)", runtime_line or "")
     if host.is_linux and match is not None:
@@ -9275,9 +9492,45 @@ def _list_devices_env(
         extra = linux_runtime_dirs_for_required_libraries(
             [f"libcudart.so.{major}", f"libcublas.so.{major}", f"libcublasLt.so.{major}"]
         )
+        bundle = dedupe_existing_dirs([str(server_path.parent), str(install_dir)])
         existing = [part for part in env.get("LD_LIBRARY_PATH", "").split(os.pathsep) if part]
-        env["LD_LIBRARY_PATH"] = os.pathsep.join(dict.fromkeys([*existing, *extra]))
+        venv = _venv_cuda_runtime_dirs()
+        rest = [*existing, *extra, *venv] if _is_tegra() else [*venv, *existing, *extra]
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(dict.fromkeys([*bundle, *rest]))
     return env
+
+
+_CUDA_BACKEND_LOAD_PROBE = """
+import ctypes, sys
+try:
+    ctypes.CDLL(sys.argv[1])
+except OSError as exc:
+    print(exc)
+    sys.exit(1)
+"""
+
+
+def cuda_backend_load_error(server_path: Path, env: dict[str, str]) -> str | None:
+    """Release ggml drops a backend that fails dlopen silently, so ask the loader for the reason."""
+    libraries = sorted(server_path.parent.glob("libggml-cuda.so*"))
+    if not libraries:
+        return None
+    try:
+        result = subprocess.run(
+            [sys.executable, "-I", "-S", "-c", _CUDA_BACKEND_LOAD_PROBE, str(libraries[0])],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 60,
+            env = env,
+        )
+    except Exception:
+        return None
+    if result.returncode != 1:
+        return None
+    lines = (result.stdout or "").strip().splitlines()
+    return lines[-1].strip() if lines else None
 
 
 def bundle_lists_vulkan_device(
@@ -9386,9 +9639,15 @@ def validate_prebuilt_choice(
     if _gpu_listing is not None and not bundle_lists_vulkan_device(
         server_path, install_dir, host, _gpu_listing[1], runtime_line = choice.runtime_line
     ):
+        reason = None
+        if host.is_linux:
+            reason = cuda_backend_load_error(
+                server_path,
+                _list_devices_env(server_path, install_dir, host, choice.runtime_line),
+            )
         raise PrebuiltFallback(
             f"{choice.name} lists no {_gpu_listing[0]} GPU on this host "
-            "(its GPU backend did not load); trying the next bundle"
+            f"(its GPU backend did not load{': ' + reason if reason else ''}); trying the next bundle"
         )
     write_prebuilt_metadata(
         install_dir,
@@ -10271,6 +10530,94 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
     return _amd_vulkan_icd_present()
 
 
+def _rdna4_vulkan_setting() -> bool | None:
+    """UNSLOTH_RDNA4_VULKAN: False keeps ROCm, True skips the VRAM floor, None (unset) decides."""
+    raw = (os.environ.get("UNSLOTH_RDNA4_VULKAN") or "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    return None
+
+
+def _kfd_rdna4_min_vram_bytes() -> int | None:
+    """Smallest VRAM of the RDNA 4 GPUs in the amdkfd topology, None when unreadable.
+
+    A node's gfx_target_version is major*10000 + minor*100 + stepping (gfx1201 = 120001);
+    its VRAM is the sum of its framebuffer banks (heap_type 1 public, 2 private).
+    """
+    sizes: list[int] = []
+    try:
+        nodes = sorted(_KFD_TOPOLOGY_NODES.iterdir())
+    except OSError:
+        return None
+    for node in nodes:
+        try:
+            props = dict(
+                line.split(None, 1)
+                for line in (node / "properties").read_text(encoding = "utf-8").splitlines()
+                if len(line.split(None, 1)) == 2
+            )
+            version = int(props.get("gfx_target_version", "0"))
+            if f"gfx{version // 10000}{(version // 100) % 100}{version % 100:x}" not in (
+                LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS
+            ):
+                continue
+            vram = 0
+            for bank in (node / "mem_banks").iterdir():
+                bank_props = dict(
+                    line.split(None, 1)
+                    for line in (bank / "properties").read_text(encoding = "utf-8").splitlines()
+                    if len(line.split(None, 1)) == 2
+                )
+                if bank_props.get("heap_type", "").strip() in {"1", "2"}:
+                    vram += int(bank_props.get("size_in_bytes", "0"))
+        except (OSError, ValueError):
+            return None
+        sizes.append(vram)
+    return min(sizes) if sizes else None
+
+
+def _should_prefer_vulkan_for_amd_rdna4_linux(host: HostInfo) -> bool:
+    """Linux, HIP on discrete RDNA 4, every other AMD GPU RDNA 4 or integrated (ggml Vulkan skips
+    iGPUs beside a dGPU; another discrete arch stays on ROCm, as Vulkan ignores HIP masks)."""
+    setting = _rdna4_vulkan_setting()
+    if not host.is_linux or setting is False:
+        return False
+    active = _active_rocm_gfx_target(host)
+    if active not in LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS:
+        return False
+    if not (host.has_rocm and not host.has_physical_nvidia):
+        return False
+    # Following ROCm torch clears has_physical_nvidia, but Vulkan would still reach that card.
+    if host.nvidia_smi or host.physical_compute_caps or host.compute_caps:
+        return False
+    if _hip_visible_device_mask_set() or _vulkan_visible_device_mask_set():
+        return False
+    if os.environ.get("HSA_OVERRIDE_GFX_VERSION"):
+        return False
+    allowed = (
+        LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS
+        | VULKAN_PREFERRED_GFX_TARGETS
+        | SHADOWING_INTEGRATED_GFX
+    )
+    targets = list(dict.fromkeys([*_host_rocm_gfx_targets(host), active]))
+    if not all(target in allowed for target in targets):
+        return False
+    if setting is None:
+        vram = _kfd_rdna4_min_vram_bytes()
+        if vram is None or vram < RDNA4_VULKAN_MIN_VRAM_BYTES:
+            return False
+    return _amd_vulkan_icd_present()
+
+
+def _should_prefer_vulkan_for_amd(host: HostInfo) -> bool:
+    """A working HIP prebuilt exists, but Vulkan is the faster default on this AMD host."""
+    return _should_prefer_vulkan_for_amd_igpu(host) or _should_prefer_vulkan_for_amd_rdna4_linux(
+        host
+    )
+
+
 def _should_auto_vulkan_for_amd_linux(host: HostInfo) -> bool:
     """Linux counterpart of _should_auto_vulkan_for_amd_windows: ROCm userspace is installed
     but no AMD GPU here has ROCm kernels (RDNA 1, Polaris, gfx90c), so HIP would source-build
@@ -10368,9 +10715,11 @@ def _route_to_vulkan_prebuilt(
         host, published_repo
     ) or _should_auto_vulkan_for_amd_linux(host)
     amd_igpu_host = _should_prefer_vulkan_for_amd_igpu(host)
+    amd_rdna4_host = not amd_igpu_host and _should_prefer_vulkan_for_amd_rdna4_linux(host)
     detecting = explicit_backend in (None, "auto")
     auto_no_hip = detecting and amd_no_hip_host
     auto_igpu = detecting and amd_igpu_host
+    auto_rdna4 = detecting and amd_rdna4_host
     # No PHYSICAL NVIDIA, not merely no usable one: Vulkan ignores CUDA_VISIBLE_DEVICES, so
     # auto-routing a host that hides its NVIDIA card would let it grab the reserved GPU.
     # Not Windows arm64: a stale Intel adapter entry there names no GPU; the probe below decides.
@@ -10384,7 +10733,7 @@ def _route_to_vulkan_prebuilt(
     # Probe last so only hosts otherwise headed for the CPU bundle pay for it; CPU stays the fallback.
     auto_device = (
         detecting
-        and not (forced or force_cpu or auto_intel or auto_no_hip or auto_igpu)
+        and not (forced or force_cpu or auto_intel or auto_no_hip or auto_igpu or auto_rdna4)
         and not host.is_macos
         and not host.has_physical_nvidia
         and not host.has_rocm
@@ -10392,7 +10741,9 @@ def _route_to_vulkan_prebuilt(
         and not _vulkan_visible_device_mask_set()
         and bool(_vulkan_auto_gpu_devices())
     )
-    if force_cpu or not (forced or auto_intel or auto_no_hip or auto_igpu or auto_device):
+    if force_cpu or not (
+        forced or auto_intel or auto_no_hip or auto_igpu or auto_rdna4 or auto_device
+    ):
         return host, published_repo, published_release_tag, None
     if host.is_macos:
         if forced:
@@ -10421,6 +10772,15 @@ def _route_to_vulkan_prebuilt(
             "AMD integrated GPU detected "
             f"({_active_rocm_gfx_target(host) or 'unknown'}); installing the Vulkan "
             "llama.cpp prebuilt, which is faster on these parts than ROCm"
+        )
+        host = _vulkan_only_host(host)
+        persist_backend = "auto"
+    elif auto_rdna4:
+        log(
+            "AMD RDNA 4 GPU detected "
+            f"({_active_rocm_gfx_target(host) or 'unknown'}); installing the Vulkan "
+            "llama.cpp prebuilt, which decodes faster on these cards than ROCm "
+            "(UNSLOTH_RDNA4_VULKAN=0 keeps ROCm)"
         )
         host = _vulkan_only_host(host)
         persist_backend = "auto"
@@ -10761,7 +11121,7 @@ def route_backend_request(
             if (
                 resolved_host.has_rocm
                 and not routed_host.has_rocm
-                and _should_prefer_vulkan_for_amd_igpu(resolved_host)
+                and _should_prefer_vulkan_for_amd(resolved_host)
                 and not _should_auto_vulkan_for_amd_windows(resolved_host, published_repo)
             )
             else None

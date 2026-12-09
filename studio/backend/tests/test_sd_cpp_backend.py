@@ -1780,6 +1780,7 @@ def _on_physical_mac(monkeypatch):
 
     monkeypatch.delenv("UNSLOTH_DIFFUSION_SD_CPP_METAL_TE_GPU", raising = False)
     monkeypatch.setattr(sd_cpp_args, "metal_is_paravirtual", lambda: False)
+    monkeypatch.setattr(sd_cpp_args, "apple_silicon_machine", lambda: True)
     monkeypatch.setattr(sd_cpp_args, "_metal_te_cpu_latched", False, raising = False)
     monkeypatch.setattr("sys.platform", "darwin")
     # The fake server takes no Metal VAE kwarg; that default is not what these tests check.
@@ -1808,6 +1809,20 @@ def test_a_mac_abort_first_moves_only_the_text_encoder_to_the_cpu(monkeypatch):
     assert len(servers) == 3
     assert servers[2].started["extra_args"] == ["--backend", "cpu"]
     assert b._cpu_backend_forced is True
+
+
+@pytest.mark.parametrize("device, runs, latched", [("mps", 2, True), ("cpu", 1, False)])
+def test_a_oneshot_abort_moves_the_encoder_only_off_metal(monkeypatch, device, runs, latched):
+    import dataclasses
+
+    eng = _FakeEngine(fail = RuntimeError(_GGML_ABORT))
+    b = _loaded_backend(engine = eng)
+    b._state = dataclasses.replace(b._state, device = device)
+    sd_cpp_args = _on_physical_mac(monkeypatch)
+    with pytest.raises(RuntimeError, match = "unsupported op"):
+        b.generate(prompt = "x", steps = 4, seed = 1)
+    assert len(eng.calls) == runs
+    assert sd_cpp_args._metal_te_cpu_latched is latched
 
 
 def test_the_text_encoder_restart_keeps_a_vram_budget_the_load_already_needed(monkeypatch):
