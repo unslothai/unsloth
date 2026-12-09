@@ -427,7 +427,10 @@ def _renew_interval_seconds() -> float:
     return min(30.0, max(0.25, lease / 4.0))
 
 
-def _embedded_media_slots(request_payload: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str]]:
+def _embedded_media_slots(
+    request_payload: dict[str, Any],
+) -> Iterator[tuple[dict[str, Any], str, bool]]:
+    """Yields (slot, key, inline); a video admits bare base64 and any data: casing, so only remote clips stay."""
     for message in request_payload.get("messages", []):
         content = message.get("content")
         if not isinstance(content, list):
@@ -435,19 +438,24 @@ def _embedded_media_slots(request_payload: dict[str, Any]) -> Iterator[tuple[dic
         for part in content:
             kind = part.get("type")
             if kind in ("image_url", "video_url") and isinstance(part.get(kind), dict):
-                url = part[kind]
-                if isinstance(url.get("url"), str):
-                    yield url, "url"
+                url = part[kind].get("url")
+                if isinstance(url, str):
+                    inline = (
+                        not url[:8].lower().startswith(("http://", "https://"))
+                        if kind == "video_url"
+                        else url.startswith("data:")
+                    )
+                    yield part[kind], "url", inline
             elif part.get("type") == "input_audio" and part.get("studio_replay") is True:
-                yield part["input_audio"], "data"
+                yield part["input_audio"], "data", True
 
 
 def detach_embedded_media(request_payload: dict[str, Any]) -> dict[str, str]:
     media: dict[str, str] = {}
-    for slot, key in _embedded_media_slots(request_payload):
-        value = slot[key]
-        if key == "url" and not value.startswith("data:"):
+    for slot, key, inline in _embedded_media_slots(request_payload):
+        if not inline:
             continue
+        value = slot[key]
         digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
         media[digest] = value
         slot[key] = digest
@@ -455,7 +463,7 @@ def detach_embedded_media(request_payload: dict[str, Any]) -> dict[str, str]:
 
 
 def _attach_embedded_media(request_payload: dict[str, Any], media: dict[str, str]) -> None:
-    for slot, key in _embedded_media_slots(request_payload):
+    for slot, key, _inline in _embedded_media_slots(request_payload):
         slot[key] = media.get(slot[key], slot[key])
 
 

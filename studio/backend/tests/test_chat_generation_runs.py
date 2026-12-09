@@ -996,10 +996,17 @@ def test_a_recording_on_an_earlier_turn_is_rehydrated_in_place():
     )
 
 
-def test_a_clip_on_an_earlier_turn_is_admitted_without_storing_it():
+@pytest.mark.parametrize(
+    "clip",
+    [
+        "data:video/mp4;base64,AAAAIGZ0eXBpc29t",
+        "DATA:video/mp4;base64,AAAAIGZ0eXBpc29t",
+        "AAAAIGZ0eXBpc29t",
+    ],
+)
+def test_a_clip_on_an_earlier_turn_is_admitted_without_storing_it(clip):
     from core.inference.chat_generation_runs import _attach_embedded_media, detach_embedded_media
 
-    clip = "data:video/mp4;base64,AAAAIGZ0eXBpc29t"
     messages = [
         {
             "role": "user",
