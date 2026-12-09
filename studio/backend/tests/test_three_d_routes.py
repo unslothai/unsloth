@@ -197,3 +197,85 @@ def test_build_colored_glb_roundtrip() -> None:
     assert reloaded.vertices.shape[0] == 4
     assert reloaded.faces.shape[0] == 4
     assert reloaded.visual.vertex_colors is not None
+
+def _fake_transformers(monkeypatch, *, with_pruning: bool, with_head_mask: bool):
+    """Installs a minimal transformers stand-in so the shims run without the real package."""
+    import sys
+    import types
+
+    pytorch_utils = types.ModuleType("transformers.pytorch_utils")
+    if with_pruning:
+        pytorch_utils.find_pruneable_heads_and_indices = lambda *a, **k: "original"
+
+    class PreTrainedModel:
+        pass
+
+    if with_head_mask:
+        PreTrainedModel.get_head_mask = lambda self, *a, **k: "original"
+
+    package = types.ModuleType("transformers")
+    package.pytorch_utils = pytorch_utils
+    package.PreTrainedModel = PreTrainedModel
+    monkeypatch.setitem(sys.modules, "transformers", package)
+    monkeypatch.setitem(sys.modules, "transformers.pytorch_utils", pytorch_utils)
+    return pytorch_utils, PreTrainedModel
+
+
+def test_pruning_shim_adds_missing_helper(monkeypatch) -> None:
+    pytorch_utils, _ = _fake_transformers(monkeypatch, with_pruning = False, with_head_mask = True)
+    three_d._shim_transformers_pruning_helper()
+    helper = pytorch_utils.find_pruneable_heads_and_indices
+    with pytest.raises(three_d.ThreeDSetupError):
+        helper({0}, 4, 8, set())
+
+
+def test_pruning_shim_keeps_existing_helper(monkeypatch) -> None:
+    pytorch_utils, _ = _fake_transformers(monkeypatch, with_pruning = True, with_head_mask = True)
+    three_d._shim_transformers_pruning_helper()
+    assert pytorch_utils.find_pruneable_heads_and_indices() == "original"
+
+
+def test_head_mask_shim_returns_one_none_per_layer(monkeypatch) -> None:
+    _, model_class = _fake_transformers(monkeypatch, with_pruning = True, with_head_mask = False)
+    three_d._shim_transformers_head_mask()
+    assert model_class().get_head_mask(None, 3) == [None, None, None]
+    with pytest.raises(three_d.ThreeDSetupError):
+        model_class().get_head_mask(object(), 3)
+
+
+def test_head_mask_shim_keeps_existing_method(monkeypatch) -> None:
+    _, model_class = _fake_transformers(monkeypatch, with_pruning = True, with_head_mask = True)
+    three_d._shim_transformers_head_mask()
+    assert model_class().get_head_mask(None, 3) == "original"
+
+
+def test_rembg_session_is_a_method_not_shadowed_by_an_attribute() -> None:
+    # A same-named instance attribute once hid the method and made every opaque image fail.
+    engine = three_d.StableFast3DEngine()
+    assert callable(engine._rembg_session)
+
+
+def test_generate_glb_wraps_unexpected_errors(monkeypatch) -> None:
+    engine = three_d.StableFast3DEngine()
+
+    def boom(image, hf_token = None):
+        raise AttributeError("no attribute 'x'")
+
+    monkeypatch.setattr(engine, "_generate_glb", boom)
+    with pytest.raises(three_d.ThreeDGenerationError) as caught:
+        engine.generate_glb(object())
+    assert "AttributeError" in caught.value.detail
+    assert "no attribute 'x'" in caught.value.detail
+
+
+def test_generate_glb_passes_three_d_errors_through(monkeypatch) -> None:
+    engine = three_d.StableFast3DEngine()
+    original = three_d.ThreeDSetupError("setup failed")
+
+    def fail(image, hf_token = None):
+        raise original
+
+    monkeypatch.setattr(engine, "_generate_glb", fail)
+    with pytest.raises(three_d.ThreeDSetupError) as caught:
+        engine.generate_glb(object())
+    assert caught.value is original

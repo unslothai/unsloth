@@ -41,8 +41,12 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
+from loggers import get_logger
+
 if TYPE_CHECKING:
     from PIL import Image
+
+logger = get_logger(__name__)
 
 SF3D_REPOSITORY = "stabilityai/stable-fast-3d"
 SF3D_REVISION = "ff21fc491b4dc5314bf6734c7c0dabd86b5f5bb2"
@@ -216,6 +220,50 @@ def _patch_marching_tets(system_module: Any, runtime: Path) -> None:
     system_module.MarchingTetrahedraHelper = _CachedTetsHelper
 
 
+def _shim_transformers_pruning_helper() -> None:
+    """Restores a helper that transformers 5.x dropped but sf3d still imports at load time.
+
+    Only attention-head pruning calls it; the inference path never does.
+    """
+    import transformers.pytorch_utils as pytorch_utils
+
+    if hasattr(pytorch_utils, "find_pruneable_heads_and_indices"):
+        return
+
+    def find_pruneable_heads_and_indices(*args: Any, **kwargs: Any) -> Any:
+        raise ThreeDSetupError(
+            "Attention-head pruning is not supported by this transformers version."
+        )
+
+    pytorch_utils.find_pruneable_heads_and_indices = find_pruneable_heads_and_indices
+
+
+def _shim_transformers_head_mask() -> None:
+    """Restores PreTrainedModel.get_head_mask, which transformers 5.x dropped.
+
+    sf3d's vendored DINOv2 tokenizer calls it with head_mask=None, which upstream turns into
+    one None per layer. A real mask is never passed on the inference path.
+    """
+    from transformers import PreTrainedModel
+
+    if hasattr(PreTrainedModel, "get_head_mask"):
+        return
+
+    def get_head_mask(
+        self: Any,
+        head_mask: Any,
+        num_hidden_layers: int,
+        is_attention_chunked: bool = False,
+    ) -> Any:
+        if head_mask is not None:
+            raise ThreeDSetupError(
+                "Attention head masks are not supported by this transformers version."
+            )
+        return [None] * num_hidden_layers
+
+    PreTrainedModel.get_head_mask = get_head_mask
+
+
 def _stub_missing_compiled_extensions() -> None:
     """Stands in for the compiled texture_baker and uv_unwrapper extensions when absent.
 
@@ -296,7 +344,7 @@ class StableFast3DEngine:
         self._lock = threading.Lock()
         self._model: Any = None
         self._runtime: Optional[Path] = None
-        self._rembg_session: Any = None
+        self._rembg_model: Any = None
         self._device: Optional[str] = None
 
     @property
@@ -338,6 +386,8 @@ class StableFast3DEngine:
 
             runtime = ensure_stable_fast_3d_source()
             _stub_missing_compiled_extensions()
+            _shim_transformers_pruning_helper()
+            _shim_transformers_head_mask()
             system = import_sf3d_module("sf3d.system", runtime)
             _patch_marching_tets(system, runtime)
             self._runtime = runtime
@@ -368,16 +418,16 @@ class StableFast3DEngine:
             return self._model
 
     def _rembg_session(self) -> Any:
-        if self._rembg_session is None:
+        if self._rembg_model is None:
             import rembg
 
             try:
-                self._rembg_session = rembg.new_session()
+                self._rembg_model = rembg.new_session()
             except Exception as error:  # noqa: BLE001 - session download can fail offline
                 raise ThreeDSetupError(
                     f"Could not start the background-removal model: {type(error).__name__}: {error}"
                 ) from error
-        return self._rembg_session
+        return self._rembg_model
 
     def _prepare_image(self, image: Image.Image, hf_token: Optional[str]) -> Any:
         """Upstream's prep: strip the background, then crop the foreground to 85% of the frame.
@@ -397,7 +447,22 @@ class StableFast3DEngine:
         return utils_module.resize_foreground(foreground, SF3D_FOREGROUND_RATIO)
 
     def generate_glb(self, image: Image.Image, hf_token: Optional[str] = None) -> bytes:
-        """One image in, one GLB out. Raises ThreeDError subclasses with user-facing detail."""
+        """One image in, one GLB out. Raises ThreeDError subclasses with user-facing detail.
+
+        Anything the pinned sf3d code raises that is not already a ThreeDError becomes a
+        ThreeDGenerationError, so the route answers 422 with the real message and not a bare 500.
+        """
+        try:
+            return self._generate_glb(image, hf_token)
+        except ThreeDError:
+            raise
+        except Exception as error:  # noqa: BLE001 - upstream model code can raise anything
+            logger.exception("Stable Fast 3D generation failed")
+            raise ThreeDGenerationError(
+                f"Stable Fast 3D failed while generating the mesh: {type(error).__name__}: {error}"
+            ) from error
+
+    def _generate_glb(self, image: Image.Image, hf_token: Optional[str] = None) -> bytes:
         import torch
         from contextlib import nullcontext
 
