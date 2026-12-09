@@ -1654,7 +1654,6 @@ def install_packed_mask_position_ids(model) -> int:
         fn = _forward_function(type(module))
         try:
             params = list(inspect.signature(fn).parameters)
-            # Bound call: drop self.
             index = params.index("position_ids") - 1 if params and params[0] == "self" else None
         except (TypeError, ValueError):
             index = None
