@@ -43625,7 +43625,6 @@ class LlamaCppBackend:
             previous.stop()
         self._idle_clock_monitor = None
         self._idle_clock_warning = None
-        # Platform check first, so other platforms skip listing backend libraries.
         if not sys.platform.startswith("win"):
             return
         try:

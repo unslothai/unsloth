@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Detect a multi-GPU llama-server split idling in P8 while decoding (#22281); read-only, never elevates."""
-
 from __future__ import annotations
 
 import os
@@ -16,11 +14,8 @@ from loggers import get_logger
 logger = get_logger(__name__)
 
 IDLE_CLOCK_CHECK_ENV = "UNSLOTH_GPU_IDLE_CLOCK_CHECK"
-# nvmlClocksEventReasonGpuIdle.
 _GPU_IDLE_REASON_BIT = 0x1
-# P5 and deeper states never serve a busy decode.
 _MIN_IDLE_PSTATE = 5
-# Decode is bandwidth bound, so a memory clock under half of max is the cost.
 _MAX_IDLE_MEM_CLOCK_SHARE = 0.5
 _CHECK_INTERVAL_S = 5.0
 _MAX_CLEAN_CHECKS = 3
@@ -63,7 +58,6 @@ def should_watch(
 
 
 def child_gpu_ids(mask: Optional[str], fallback: Sequence[int]) -> list[int]:
-    """GPUs the child sees: its CUDA_VISIBLE_DEVICES, else ``fallback``; [] for -1 or a UUID / MIG mask."""
     if mask is None:
         return sorted({int(i) for i in fallback or ()})
     ids = set()
@@ -95,7 +89,6 @@ def _flag_values(argv: Sequence[str], names: Iterable[str]) -> list[str]:
 
 
 def argv_splits_layers_on_gpus(argv: Sequence[str]) -> bool:
-    """False when the final argv runs on CPU (``--device none``, 0 GPU layers) or on one GPU (split mode none)."""
     argv = list(argv or ())
     if any(v.strip().lower() == "none" for v in _flag_values(argv, ("--device", "-dev"))):
         return False
@@ -223,7 +216,7 @@ def decoded_tokens(slots: Any) -> Optional[int]:
 
 
 class IdleClockMonitor:
-    """Warns once. Judges a sample only if decoded tokens grew across its query; idle P8 is correct."""
+    """Judges a sample only if decoded tokens grew across its query; idle P8 is correct."""
 
     def __init__(
         self,
@@ -263,7 +256,6 @@ class IdleClockMonitor:
             return None
 
     def step(self) -> Optional[bool]:
-        """One check: True warned, False decode ran at normal clocks, None nothing to judge."""
         before = decoded_tokens(self._read_slots_or_none())
         if before is None:
             return None

@@ -38,7 +38,6 @@ def test_parse_reads_issue_values_and_na():
     [
         (_P8_IDLE, True),
         (_P2_BUSY, False),
-        # P8 but not the driver's Idle reason (power or thermal cap): not this bug.
         ("{i}, P8, 405, 10501, 0x0000000000000004", False),
         ("{i}, P0, 3996, 3996, 0x0000000000000001", False),
         ("{i}, P5, 9000, 10501, 0x1", False),
@@ -91,7 +90,6 @@ def test_should_watch(kwargs, watch):
 def test_decoded_tokens_reads_slots_shapes():
     assert gic.decoded_tokens(None) is None
     assert gic.decoded_tokens([{"is_processing": False, "next_token": [{"n_decoded": 9}]}]) is None
-    # Prefill: processing but nothing decoded yet.
     assert gic.decoded_tokens([{"is_processing": True, "next_token": [{"n_decoded": 0}]}]) is None
     assert gic.decoded_tokens([{"is_processing": True, "next_token": [{"n_decoded": 7}]}]) == 7
     assert gic.decoded_tokens([{"is_processing": True, "next_token": {"n_decoded": 3}}]) == 3
@@ -173,7 +171,6 @@ def test_query_is_read_only_nvidia_smi(monkeypatch):
     def fake_run(argv, **kwargs):
         seen.append(list(argv))
         out = "0, P8, 405, 10501, 0x0000000000000001\n1, P8, 405, 10501, 0x0000000000000001\n"
-        # First field name unknown on an old driver: the alias must be tried.
         if "clocks_event_reasons.active" in argv[1]:
             return subprocess.CompletedProcess(argv, 2, "", "Field not valid")
         return subprocess.CompletedProcess(argv, 0, out, "")
@@ -221,7 +218,6 @@ def test_load_starts_watch_on_windows_layer_split(tmp_path, monkeypatch):
 
 
 def test_auto_watches_only_the_cards_it_picked(tmp_path, monkeypatch):
-    # Unused cards idle in P8 correctly; watching them would warn about a split that does not exist.
     _backend, started = _watched_on_windows(tmp_path, monkeypatch, [1, 2], n_gpus = 4)
     assert started == [[1, 2]]
     _backend, started = _watched_on_windows(tmp_path, monkeypatch, [0], n_gpus = 4)
