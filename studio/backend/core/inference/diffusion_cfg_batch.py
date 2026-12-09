@@ -1657,7 +1657,10 @@ def hold_plain_for_render(
     for r in routers:
         if r.disabled is None and r.request_plain is None:
             r.request_plain = reason
-            r.kept = None
+            # a held router never reaches _new_step again this render: drop a failed attempt's step tensors now
+            r._reset_step()
+            r.prev_latent = None
+            r.template = None
             held = True
     if held and logger is not None:
         logger.info("diffusion.cfg_batch: plain for this render (%s)", reason)

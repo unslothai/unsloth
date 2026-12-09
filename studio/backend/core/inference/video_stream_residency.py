@@ -992,8 +992,9 @@ def lean_retry_after_oom(
     steps_started: int,
     logger: Any = None,
 ) -> bool:
-    """Retry once after an OOM before the first denoise step finished: CFG branches one call each, streamed denoisers
-    one group ahead. True = retry; False when off, a step finished, or neither lever is left."""
+    """Retry once after an OOM before the first denoise step finished, with streamed denoisers one group ahead (and
+    the CFG branches one call each for the retried render). True = retry; False when off, a step finished, or every
+    prefetcher is already one group ahead. The CFG hold alone never justifies a retry: the router runs step 1 plain."""
     if not lean_retry_enabled() or int(steps_started or 0) > 0 or pipe is None:
         return False
     try:
@@ -1004,20 +1005,28 @@ def lean_retry_after_oom(
         from .diffusion_cfg_batch import hold_plain_for_render
         from .diffusion_offload_prefetch import module_prefetchers, set_request_prefetch_depth
 
-        levers = []
-        if hold_plain_for_render(pipe, "out of memory before the first step finished", logger):
-            levers.append("CFG branches one call each")
         prefetchers: list = []
         for name in _DENOISER_ATTRS:
             prefetchers.extend(module_prefetchers(getattr(pipe, name, None)))
         deeper = [pf for pf in prefetchers if int(getattr(pf, "depth", 1) or 1) > 1]
-        if deeper and set_request_prefetch_depth(deeper, 1):
-            levers.append("one group prefetched ahead")
-        if not levers:
+        if not deeper or not set_request_prefetch_depth(deeper, 1):
             return False
+        levers = ["one group prefetched ahead"]
+        if hold_plain_for_render(pipe, "out of memory before the first step finished", logger):
+            levers.append("CFG branches one call each")
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+        # the retry's peak, not the failed attempt's, is what record_request_peak stores
+        for name in _DENOISER_ATTRS:
+            module = getattr(pipe, name, None)
+            pending = (
+                getattr(module, "_unsloth_video_pending", None) if module is not None else None
+            )
+            if pending is not None:
+                work, _start, dev = pending
+                torch.cuda.reset_peak_memory_stats(dev)
+                module._unsloth_video_pending = (work, int(torch.cuda.memory_allocated(dev)), dev)
         _COUNTS["lean_retries"] += 1
         if logger is not None:
             logger.warning(

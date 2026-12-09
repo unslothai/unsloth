@@ -155,13 +155,37 @@ def test_oom_in_step_zero_retries_with_branches_one_call_each_and_one_group_ahea
     assert router.request_plain is None
 
 
-def test_oom_retry_takes_whichever_lever_is_left(monkeypatch):
+def test_oom_retry_needs_a_deeper_prefetch_to_give_up(monkeypatch):
     monkeypatch.delenv(vsr.VIDEO_OOM_LEAN_RETRY_ENV, raising = False)
     pipe, _, pf = _streamed_pipe(monkeypatch, armed = False)
     assert vsr.lean_retry_after_oom(pipe, steps_started = 0) is True and pf.depth == 1
+    # step 1 always runs plain, so holding the branches alone would re-render into the same OOM
     pipe, router, pf = _streamed_pipe(monkeypatch, depth = 1)
+    assert vsr.lean_retry_after_oom(pipe, steps_started = 0) is False
+    assert router.request_plain is None and pf.depth == 1
+
+
+def test_oom_retry_measures_the_retry_peak_not_the_failed_attempt(monkeypatch):
+    monkeypatch.delenv(vsr.VIDEO_OOM_LEAN_RETRY_ENV, raising = False)
+    pipe, _, _ = _streamed_pipe(monkeypatch)
+    calls = []
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda dev: calls.append(dev))
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda dev: 1234)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    pipe.transformer._unsloth_video_pending = ("work", 99, "cuda:0")
     assert vsr.lean_retry_after_oom(pipe, steps_started = 0) is True
-    assert router.request_plain is not None and pf.depth == 1
+    assert calls == ["cuda:0"] and pipe.transformer._unsloth_video_pending == (
+        "work",
+        1234,
+        "cuda:0",
+    )
+
+
+def test_plain_hold_drops_a_failed_attempts_step_tensors(monkeypatch):
+    pipe, router, _ = _streamed_pipe(monkeypatch)
+    router.prev_latent, router.template, router.b0 = object(), object(), ((), {})
+    assert cb.hold_plain_for_render(pipe, "oom") is True
+    assert router.prev_latent is None and router.template is None and router.b0 is None
 
 
 def test_no_retry_when_nothing_is_left_to_give_or_a_step_finished(monkeypatch):
