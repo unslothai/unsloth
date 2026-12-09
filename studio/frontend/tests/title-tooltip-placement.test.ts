@@ -9,7 +9,7 @@ import { placeTitleTooltip, resolveTitleTarget, titleStandIn } from "../src/lib/
 const viewport = { width: 1000, height: 800 };
 const size = { width: 100, height: 30 };
 
-test("a pointed tooltip prefers the top, shifts in at the edge and flips below near the top", () => {
+test("a top tooltip shifts in at the edge and flips below near the top", () => {
   const anchor = { left: 20, top: 100, bottom: 136, width: 36 };
   assert.deepEqual(placeTitleTooltip(anchor, size, viewport, "top"), { left: 8, top: 64 });
   assert.deepEqual(placeTitleTooltip({ ...anchor, top: 8, bottom: 44 }, size, viewport, "top"),

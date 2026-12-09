@@ -60,7 +60,7 @@ function hasOwnHoverLabel(el: Element): boolean {
  *  the OS one, and restored on leave. */
 export function TitleTooltipLayer() {
   const [shown, setShown] = useState<Shown | null>(null);
-  const [pos, setPos] = useState<{ left: number; top: number; pointerX?: number; above?: boolean } | null>(null);
+  const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const tipRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -165,31 +165,26 @@ export function TitleTooltipLayer() {
     };
   }, []);
 
-  const pointed = shown?.trigger.hasAttribute("data-tooltip-pointer");
+  const preferTop = shown?.trigger.dataset.tooltipSide === "top";
   useLayoutEffect(() => {
     const tip = tipRef.current;
     if (!shown || !tip) return;
     const place = () => {
       const anchor = shown.trigger.getBoundingClientRect();
       roundIfSingleLine(tip);
-      const position = placeTitleTooltip(
+      setPos(placeTitleTooltip(
         anchor,
         tip.getBoundingClientRect(),
         { width: window.innerWidth, height: window.innerHeight },
-        pointed ? "top" : "bottom",
-      );
-      setPos({
-        ...position,
-        pointerX: pointed ? anchor.left + anchor.width / 2 - position.left : undefined,
-        above: position.top < anchor.top,
-      });
+        preferTop ? "top" : "bottom",
+      ));
     };
     place();
-    if (pointed) {
+    if (preferTop) {
       window.addEventListener("resize", place);
       return () => window.removeEventListener("resize", place);
     }
-  }, [shown, pointed]);
+  }, [shown, preferTop]);
 
   if (!shown) return null;
   return createPortal(
@@ -197,7 +192,7 @@ export function TitleTooltipLayer() {
       ref={tipRef}
       role="tooltip"
       data-title-tooltip=""
-      className={`tooltip-compact pointer-events-none fixed w-fit max-w-xs ${pointed ? "whitespace-nowrap" : "line-clamp-[12] break-words whitespace-pre-line"}`}
+      className={`tooltip-compact pointer-events-none fixed w-fit max-w-xs ${preferTop ? "whitespace-nowrap" : "line-clamp-[12] break-words whitespace-pre-line"}`}
       style={{
         left: pos?.left ?? 0,
         top: pos?.top ?? 0,
@@ -206,14 +201,6 @@ export function TitleTooltipLayer() {
       }}
     >
       <span>{shown.text}</span>
-      {pointed && pos?.pointerX !== undefined && (
-        <i
-          aria-hidden="true"
-          className="title-tooltip-pointer"
-          data-above={pos.above}
-          style={{ left: pos.pointerX }}
-        />
-      )}
     </div>,
     document.body,
   );
