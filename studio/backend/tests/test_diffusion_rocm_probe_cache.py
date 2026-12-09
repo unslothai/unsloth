@@ -338,5 +338,28 @@ def test_nvidia_fingerprint_has_no_rocm_packages(monkeypatch):
     monkeypatch.setattr(pc, "_DRIVER", [])
     monkeypatch.setattr(pc, "_nvidia_driver", lambda: "nvrm580.95.05")
     monkeypatch.setattr(pc, "_rocm_distributions", lambda: pytest.fail("NVIDIA read ROCm packages"))
+    monkeypatch.setenv(
+        "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1"
+    )  # Studio sets it on every platform
     fp = pc.fingerprint("cuda:0")
     assert fp is not None and "rocm_packages" not in fp
+    assert "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL" not in fp["env"]
+
+
+def test_rocm_distributions_skip_a_broken_dist(monkeypatch):
+    import importlib.metadata as md
+
+    def dist(name, version):
+        return types.SimpleNamespace(
+            metadata = None if name is None else {"Name": name}, version = version
+        )
+
+    fakes = [
+        dist("numpy", "2.0"),
+        dist(None, "?"),
+        dist("amd-torch-device-gfx1151", "7.2"),
+        dist("rocm-sdk-core", "7.2"),
+    ]
+    monkeypatch.setattr(md, "distributions", lambda: iter(fakes))
+    monkeypatch.setattr(pc, "_ROCM_DISTS", [])
+    assert pc._rocm_distributions() == ["amd-torch-device-gfx1151==7.2", "rocm-sdk-core==7.2"]

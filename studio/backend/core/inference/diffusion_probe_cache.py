@@ -27,8 +27,10 @@ _ENV_PREFIXES = (
     "UNSLOTH_NATIVE_INT8",
     "TORCHAO",
     "TORCHINDUCTOR_",
-    # ROCm switches that change which kernels a probe sees: the gfx target torch reports, AOTriton's experimental
-    # SDPA kernels and Studio's fused-SDPA opt-in.
+)
+# ROCm switches that change which kernels a probe sees: the gfx target torch reports, AOTriton's experimental SDPA
+# kernels and Studio's fused-SDPA opt-in. ROCm fingerprints only: Studio sets the AOTriton one on every platform.
+_ROCM_ENV_PREFIXES = (
     "HSA_OVERRIDE_GFX_VERSION",
     "TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL",
     "UNSLOTH_ALLOW_ROCM_",
@@ -214,12 +216,17 @@ def _rocm_distributions() -> list[str]:
         found: set = set()
         try:
             from importlib.metadata import distributions
-            for dist in distributions():
-                name = str(dist.metadata.get("Name") or "").strip().lower()
+            dists = list(distributions())
+        except Exception:  # noqa: BLE001 - unreadable metadata keys as an empty set
+            dists = []
+        for dist in dists:
+            try:  # one broken .dist-info must not truncate the list
+                meta = dist.metadata
+                name = str((meta.get("Name") if meta is not None else None) or "").strip().lower()
                 if name.startswith(_ROCM_DIST_PREFIXES):
                     found.add(f"{name}=={dist.version}")
-        except Exception:  # noqa: BLE001 - unreadable metadata keys as an empty set
-            pass
+            except Exception:  # noqa: BLE001
+                continue
         _ROCM_DISTS.append(sorted(found))
     return _ROCM_DISTS[0]
 
@@ -312,11 +319,12 @@ def mps_label(identity: Optional[dict[str, Any]] = None) -> Optional[str]:
     return f"{found['chip']}, {int(found['gpu_cores'])}-core GPU, {gib} GB"
 
 
-def _env_switches() -> dict[str, str]:
+def _env_switches(rocm: bool = False) -> dict[str, str]:
+    prefixes = _ENV_PREFIXES + _ROCM_ENV_PREFIXES if rocm else _ENV_PREFIXES
     return {
         k: v
         for k, v in sorted(os.environ.items())
-        if k.startswith(_ENV_PREFIXES) and k not in _ENV_IGNORED
+        if k.startswith(prefixes) and k not in _ENV_IGNORED
     }
 
 
@@ -379,7 +387,7 @@ def fingerprint(card: str) -> Optional[dict[str, Any]]:
         driver = _driver_identity(rocm)
         if driver is None:  # a driver change could not be seen: never persisted
             return None
-        env = _env_switches()
+        env = _env_switches(rocm)
         fp = {
             "format": _FORMAT,
             "torch": str(torch.__version__),
