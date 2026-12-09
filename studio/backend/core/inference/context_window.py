@@ -784,8 +784,9 @@ def compact_newest_tool_arguments(
     fits: Callable[[list[dict]], bool],
     protect_last: int = 0,
 ) -> tuple[list[dict], int]:
-    """Fewest newest calls that `fits` accepts, starting from the character estimate; every call when
-    none does. No headroom: it moved the change back past the checkpoints a hybrid model resumes from."""
+    """Fewest newest calls that `fits` accepts, from the character estimate up; every call when none
+    does or no larger count was verified before a recount raised. No headroom: it moved the change
+    back past the checkpoints a hybrid model resumes from."""
     calls = _compactable_calls(messages, protect_last)
     if not calls:
         return messages, 0
@@ -793,22 +794,26 @@ def compact_newest_tool_arguments(
     def newest(count: int) -> tuple[list[dict], int]:
         return _with_receipts(messages, calls[len(calls) - count :])
 
-    def accepted(count: int) -> bool:
+    def accepted(count: int) -> Optional[bool]:
+        """None when the recount raised: a failing tokenizer would fail every probe after it, slowly."""
         try:
             return bool(fits(newest(count)[0]))
         except Exception:
-            return False
+            return None
 
     estimate = _newest_freeing(calls, max(1, int(tokens_to_free)) * _ARG_CHARS_PER_TOKEN)
-    if estimate < len(calls) and accepted(estimate):
+    verdict = accepted(estimate) if estimate < len(calls) else False
+    if verdict:
         return newest(estimate)
     # The estimate fell short: bisect the counts above it instead of jumping to every call.
+    # `enough` is always a verified count or every call, so a raising recount stops on it.
     short, enough = estimate, len(calls)
-    while enough - short > 1:
+    while verdict is not None and enough - short > 1:
         middle = (short + enough) // 2
-        if accepted(middle):
+        verdict = accepted(middle)
+        if verdict:
             enough = middle
-        else:
+        elif verdict is not None:
             short = middle
     return newest(enough)
 

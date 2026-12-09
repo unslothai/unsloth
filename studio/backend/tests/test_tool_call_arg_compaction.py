@@ -918,9 +918,9 @@ def test_ordinary_arguments_are_not_taken_for_a_receipt(arguments):
     assert compaction_receipt_field(arguments) is None
 
 
-def _three_completed_calls(body_chars = 6000):
+def _three_completed_calls(body_chars = 6000, count = 3):
     messages = [{"role": "user", "content": "Build the site"}]
-    for index in range(3):
+    for index in range(count):
         call_id = f"c{index}"
         messages.append(
             {
@@ -995,12 +995,38 @@ def test_every_call_is_compacted_when_the_newest_are_not_enough():
 
 def test_a_failed_recount_falls_back_to_every_call():
     messages = _three_completed_calls()
+    tried = []
 
     def fits(_fitted):
+        tried.append(1)
         raise RuntimeError("llama-server is not loaded")
 
     _, compacted = compact_newest_tool_arguments(messages, tokens_to_free = 10, fits = fits)
-    assert compacted == 3
+    assert compacted == 3 and len(tried) == 1, "a failing tokenizer was asked again"
+
+
+def _compacted_calls(fitted):
+    return sum(
+        "chars of arguments" in call["function"]["arguments"]
+        for message in fitted
+        for call in message.get("tool_calls") or []
+    )
+
+
+def test_a_recount_that_raises_mid_bisection_keeps_the_smallest_verified_count():
+    messages = _three_completed_calls(count = 9)
+    tried = []
+
+    def fits(fitted):
+        compacted = _compacted_calls(fitted)
+        tried.append(compacted)
+        if compacted == 3:
+            raise TimeoutError("tokenize timed out")
+        return compacted >= 2
+
+    _, compacted = compact_newest_tool_arguments(messages, tokens_to_free = 10, fits = fits)
+    assert tried == [1, 5, 3], "a failing tokenizer was asked again"
+    assert compacted == 5
 
 
 def test_no_recount_when_every_call_is_needed_anyway():
@@ -1049,11 +1075,7 @@ def test_a_short_estimate_bisects_up_to_the_fewest_newest_calls_that_fit():
     tried = []
 
     def fits(fitted):
-        compacted = sum(
-            "chars of arguments" in call["function"]["arguments"]
-            for message in fitted
-            for call in message.get("tool_calls") or []
-        )
+        compacted = _compacted_calls(fitted)
         tried.append(compacted)
         return compacted >= 2
 
