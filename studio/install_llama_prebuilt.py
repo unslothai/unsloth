@@ -3109,7 +3109,7 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
             # amd-smi ignores ROCr/HIP masks and has its own order: keep its arch only when the
             # pick cannot depend on that order and no mask hides every GPU. HIP reads
             # CUDA_VISIBLE_DEVICES only when HIP_VISIBLE_DEVICES is unset. It also reports the
-            # physical arch, not the ISA an HSA_OVERRIDE_GFX_VERSION makes the runtime use.
+            # physical arch, not the ISA an HSA_OVERRIDE_GFX_VERSION[_N] makes the runtime use.
             if _cmd[0] == "amd-smi":
                 _hip_var = (
                     "HIP_VISIBLE_DEVICES"
@@ -3128,7 +3128,10 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
                 if (
                     not _order_free
                     or any(_m in ("", "-1") for _m in _masks)
-                    or os.environ.get("HSA_OVERRIDE_GFX_VERSION", "").strip()
+                    or any(
+                        _k.startswith("HSA_OVERRIDE_GFX_VERSION") and _v.strip()
+                        for _k, _v in os.environ.items()
+                    )
                 ):
                     _target = None
             rocm_gfx_targets = _targets

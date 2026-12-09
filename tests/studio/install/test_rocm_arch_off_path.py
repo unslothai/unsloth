@@ -74,7 +74,7 @@ def _detect(
     clean_env = {k: v for k, v in prebuilt_mod.os.environ.items() if k not in _MASKS}
     clean_env.pop("HIP_PATH", None)
     clean_env.pop("ROCM_PATH", None)
-    clean_env.pop("HSA_OVERRIDE_GFX_VERSION", None)
+    clean_env = {k: v for k, v in clean_env.items() if not k.startswith("HSA_OVERRIDE_GFX_VERSION")}
     clean_env.update(env or {})
     with (
         patch.object(prebuilt_mod.platform, "system", return_value = system),
@@ -290,11 +290,12 @@ def test_every_linux_amd_probe_is_time_bounded():
     assert all(t is not None and 0 < t <= 10 for _, t in amd)
 
 
-def test_an_hsa_override_keeps_amd_smi_from_naming_the_physical_arch():
+@pytest.mark.parametrize("var", ["HSA_OVERRIDE_GFX_VERSION", "HSA_OVERRIDE_GFX_VERSION_0"])
+def test_an_hsa_override_keeps_amd_smi_from_naming_the_physical_arch(var):
     host = _detect(
         which = {"amd-smi": "/usr/bin/amd-smi"},
         routes = {"amd-smi list": AMD_SMI_LIST, "amd-smi static --asic": AMD_SMI_STATIC_ONE},
-        env = {"HSA_OVERRIDE_GFX_VERSION": "11.0.0"},
+        env = {var: "11.0.0"},
     )
     assert host.has_rocm is True
     assert host.rocm_gfx_target is None
