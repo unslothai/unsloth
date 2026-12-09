@@ -88,6 +88,17 @@ def _qdq_2d_or_3d(w, quantizer):
                 return out
         w = w.contiguous()
         q = to_nvfp4_fused(w, scale) if to_nvfp4_fused is not None else None
+        if q is None and w.dim() == 3:
+            # Per expert with its scalar scale: torchao < 0.18 cannot take a 3-D stack with an (E, 1, 1) scale,
+            # and on 0.18 this is bitwise equal to the stacked call.
+            return torch.stack(
+                [
+                    NVFP4Tensor.to_nvfp4(
+                        w[e], per_tensor_scale = None if scale is None else scale[e].reshape(())
+                    ).dequantize(w.dtype)
+                    for e in range(w.shape[0])
+                ]
+            )
         if q is None:
             q = NVFP4Tensor.to_nvfp4(w, per_tensor_scale = scale)
         return q.dequantize(w.dtype)
