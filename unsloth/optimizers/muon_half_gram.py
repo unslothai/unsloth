@@ -220,8 +220,8 @@ def gram_newton_schulz_sym(
     the half-Gram tiles) and touches the m x n stack only twice (R = Y Y^T, then Y <- Q Y). Takes the stack (B, m, n),
     m <= n, out of box and returns it in its dtype. `inner` float16: 3 more mantissa bits than bfloat16 keep R's
     roundoff from growing ~a^2 per step; each block restarts from the new Y. The input stays intact until both kernel
-    specializations compiled and tuned (first Gram and first epilogue); a failure there hands it back, as does running
-    out of memory anywhere in the first block."""
+    specializations compiled and tuned (first Gram and first epilogue); a failure there hands it back, as does any
+    failure (out of memory, a later specialization failing to compile) anywhere in the first block."""
     a, b, c = ns_coefficients
     X = box.pop()
     dtype = X.dtype
@@ -270,10 +270,11 @@ def gram_newton_schulz_sym(
             Y = torch.baddbmm(Y, Q, Y, beta = 0, alpha = 1 / _GRAM_SQ_SCALE)
             Q = None
             first = False
-    except torch.cuda.OutOfMemoryError as exc:
+    except Exception as exc:
+        # Out of memory, or a later specialization (the two-operand product) failing to compile or launch.
         if not first:
             raise
-        oom = repr(exc)
+        failure = (isinstance(exc, torch.cuda.OutOfMemoryError), repr(exc))
     else:
         return Y.to(dtype).mul_(1.0 / _GRAM_SCALE)
     # Out of the handler, so its traceback no longer holds the failed products' operands. The first block has not
@@ -283,4 +284,5 @@ def gram_newton_schulz_sym(
     _drop_tuner_args()
     box.append(Y.to(dtype).mul_(1.0 / _GRAM_SCALE))
     del Y
-    raise torch.cuda.OutOfMemoryError(oom)
+    oom, message = failure
+    raise torch.cuda.OutOfMemoryError(message) if oom else RuntimeError(message)

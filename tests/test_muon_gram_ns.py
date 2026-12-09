@@ -538,3 +538,26 @@ def test_full_float16_accumulation_takes_the_direct_path(monkeypatch):
         torch.backends.cuda, "matmul", types.SimpleNamespace(allow_fp16_accumulation = True)
     )
     assert not M._use_gram_gpu(wide, torch.bfloat16, 5, CO)
+
+
+def test_first_block_kernel_failure_hands_the_input_back(monkeypatch):
+    """The two-operand specialization first compiles inside the first block, after the input was released."""
+    M = _load()
+    kernel = _kernel_module()
+    X = torch.randn(16, 40, dtype = torch.bfloat16, generator = torch.Generator().manual_seed(5))
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "0")
+    monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "0")
+    with torch.no_grad():
+        expected = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+
+    def gram(*args, **kwargs):
+        if kwargs.get("W") is not None:
+            raise RuntimeError("injected compile failure")
+        return _torch_sym_gram(*args, **kwargs)
+
+    _on_cpu(monkeypatch, M, kernel, gram)
+    monkeypatch.setattr(M, "_half_gram_ns", lambda box, *a: None)  # the direct fallback: cuBLAS
+    with torch.no_grad():
+        out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
+    assert torch.equal(out, expected)
+    assert M._HALF_GRAM_BROKEN
