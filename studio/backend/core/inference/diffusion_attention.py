@@ -724,19 +724,12 @@ ROCM_CONTIGUOUS_KV_ENV = "UNSLOTH_DIFFUSION_ROCM_CONTIGUOUS_KV"
 ROCM_CONTIGUOUS_KV_ARCHES = ("gfx1151",)
 ROCM_CONTIGUOUS_KV_ATTR = "_unsloth_rocm_contiguous_kv"
 _ROCM_CONTIGUOUS_KV_L2: dict[int, int] = {}  # device index -> L2 bytes, gfx1151 cards only
-# Discrete RDNA (video), gfx1201: AOTriton slows down on strided k/v there too, but only when the token stride is a
-# power of two of at least 8 KiB (32 or 64 heads of 128 in bf16): on an R9700 that layout ran 1.7x-4x slower from
-# 144 MiB of k + v (no change at 128 MiB), while 16 / 20 / 24 / 28 / 40 / 48 heads never gained and the copy cost
-# 1-3%. So the copy needs both floors; the L2 rule would copy small k/v too. Bit-identical output. Other discrete
-# archs stay unchanged until measured on Studio's torch.
-ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[
-    str, tuple[int, int]
-] = {  # arch -> (k + v byte floor, power-of-two stride floor)
-    "gfx1201": (136 * 1024**2, 8 * 1024),
-}
+# gfx1201 (R9700): strided k/v is slower only at a power-of-two token stride >= 8 KiB (32 / 64 heads of 128 bf16),
+# 1.7x-4x from 144 MiB of k + v, none at 128 MiB; other head counts never gain, so the L2 rule would only cost.
+ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {"gfx1201": (136 * 1024**2, 8 * 1024)}
 _ROCM_CONTIGUOUS_KV_BYTES: dict[
     int, tuple[int, int]
-] = {}  # device index -> floors, discrete RDNA cards only
+] = {}  # device index -> (k + v byte floor, stride floor)
 
 
 def _rocm_contiguous_kv_wanted(key: Any, value: Any) -> bool:
