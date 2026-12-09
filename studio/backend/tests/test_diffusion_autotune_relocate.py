@@ -6,6 +6,7 @@ process's inductor cache dir, not the dir of the process that compiled it."""
 
 from __future__ import annotations
 
+import ast
 import os
 import pickle
 from pathlib import Path
@@ -20,6 +21,8 @@ cache_dir_utils = pytest.importorskip("torch._inductor.runtime.cache_dir_utils")
 from core.inference import diffusion_aot_cache as aot  # noqa: E402
 
 AutotuneCache = autotune_cache.AutotuneCache
+# Torch that rebases unpickled paths itself (pytorch/pytorch#208677): the patch stands down, the behaviour holds.
+PATCHED = not aot._torch_relocates(autotune_cache)
 META = {
     "autotune_local_cache": True,
     "autotune_remote_cache": False,
@@ -83,7 +86,7 @@ def test_unpickled_autotune_cache_saves_under_this_cache_dir(monkeypatch, tmp_pa
     _lock(holder)
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(new))
 
-    assert aot.relocate_pickled_autotune_paths() is True
+    assert aot.relocate_pickled_autotune_paths() is PATCHED
     restored = pickle.loads(blob)
     restored.save(_Config(), time_taken_ns = 1_000_000)
 
@@ -96,7 +99,7 @@ def test_unpickled_autotune_cache_saves_under_this_cache_dir(monkeypatch, tmp_pa
 def test_unpickled_autotune_cache_keeps_its_path_when_the_dir_is_unchanged(monkeypatch, tmp_path):
     monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(tmp_path / "same"))
     cache = AutotuneCache.create(META, str(tmp_path / "same" / "ab" / "ckernel.py"), "h")
-    assert aot.relocate_pickled_autotune_paths() is True
+    assert aot.relocate_pickled_autotune_paths() is PATCHED
     assert pickle.loads(pickle.dumps(cache)).local_cache[1] == cache.local_cache[1]
 
 
@@ -104,8 +107,9 @@ def test_restored_kernel_hits_the_relocated_best_config(monkeypatch, tmp_path):
     heuristics = _heuristics()
     if heuristics is None:
         pytest.skip("no triton")
-    import triton
-    import triton.language as tl
+    # triton_heuristics imports without triton (triton_compat stubs).
+    triton = pytest.importorskip("triton")
+    tl = pytest.importorskip("triton.language")
     from torch._inductor.runtime.hints import DeviceProperties, HeuristicType
 
     @triton.jit
@@ -144,7 +148,7 @@ def test_restored_kernel_hits_the_relocated_best_config(monkeypatch, tmp_path):
     filename = str(new / "ab" / "ckernel.py")
     AutotuneCache.create(META, filename, heuristics.hash_configs(configs)).save(configs[1], 1000)
 
-    assert aot.relocate_pickled_autotune_paths() is True
+    assert aot.relocate_pickled_autotune_paths() is PATCHED
     restored = pickle.loads(blob)
     restored.restore_after_unpickle(old_values = None)
     results = [MagicMock(config = cfg) for cfg in configs]
@@ -186,6 +190,7 @@ def test_skipped_when_unpickling_already_relocates(monkeypatch, tmp_path):
     assert AutotuneCache.__dict__["__setstate__"] is fixed
 
 
+@pytest.mark.skipif(not PATCHED, reason = "torch rebases unpickled paths itself")
 def test_env_off_and_idempotent(monkeypatch):
     stock = AutotuneCache.__dict__["__setstate__"]
     monkeypatch.setenv(aot._RELOCATE_ENV, "0")
@@ -196,3 +201,24 @@ def test_env_off_and_idempotent(monkeypatch):
     patched = AutotuneCache.__dict__["__setstate__"]
     assert aot.relocate_pickled_autotune_paths() is True
     assert AutotuneCache.__dict__["__setstate__"] is patched
+
+
+def _calls(path: Path, func: str) -> set:
+    for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
+        if isinstance(node, ast.FunctionDef) and node.name == func:
+            return {
+                getattr(c.func, "attr", getattr(c.func, "id", None))
+                for c in ast.walk(node)
+                if isinstance(c, ast.Call)
+            }
+    raise AssertionError(func)
+
+
+def test_wired_into_both_compile_entry_points():
+    inference = Path(aot.__file__).parent
+    assert "relocate_pickled_autotune_paths" in _calls(
+        inference / "diffusion_speed.py", "_compile_repeated_blocks"
+    )
+    assert "relocate_pickled_autotune_paths" in _calls(
+        inference / "diffusion_compile_cache.py", "begin"
+    )
