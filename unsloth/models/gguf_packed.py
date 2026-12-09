@@ -3945,24 +3945,39 @@ def _gguf_local_paths(model_name, gguf_file, hub_kwargs):
     return gguf_split_paths(first)
 
 
+_READER_TYPES_LOCK = threading.Lock()
+_READER_TYPES_STATE = {"depth": 0, "saved": None}
+
+
 @contextlib.contextmanager
 def _gguf_reader_types():
-    """transformers' header reader knows every ggml type the packed load does (as `gguf_packed_load` sets up)."""
+    """transformers' header reader knows every ggml type the packed load does. Reference counted, so overlapping
+    readers (a device map plan beside a packed load) restore the registries only when the last one exits."""
     import transformers.integrations.gguf.dequant as dequant_module
 
-    saved_block = dict(dequant_module.GGML_BLOCK)
-    saved_name = dict(dequant_module.GGML_NAME)
+    with _READER_TYPES_LOCK:
+        if _READER_TYPES_STATE["depth"] == 0:
+            _READER_TYPES_STATE["saved"] = (
+                dict(dequant_module.GGML_BLOCK),
+                dict(dequant_module.GGML_NAME),
+            )
+            for ggml_type, block in _ref.GGML_BLOCK.items():
+                if ggml_type not in _UNPACKED_TYPES:
+                    dequant_module.GGML_BLOCK.setdefault(ggml_type, block)
+                    dequant_module.GGML_NAME.setdefault(ggml_type, _ref.GGML_TYPE_NAMES[ggml_type])
+        _READER_TYPES_STATE["depth"] += 1
     try:
-        for ggml_type, block in _ref.GGML_BLOCK.items():
-            if ggml_type not in _UNPACKED_TYPES:
-                dequant_module.GGML_BLOCK.setdefault(ggml_type, block)
-                dequant_module.GGML_NAME.setdefault(ggml_type, _ref.GGML_TYPE_NAMES[ggml_type])
         yield
     finally:
-        dequant_module.GGML_BLOCK.clear()
-        dequant_module.GGML_BLOCK.update(saved_block)
-        dequant_module.GGML_NAME.clear()
-        dequant_module.GGML_NAME.update(saved_name)
+        with _READER_TYPES_LOCK:
+            _READER_TYPES_STATE["depth"] -= 1
+            if _READER_TYPES_STATE["depth"] == 0:
+                saved_block, saved_name = _READER_TYPES_STATE["saved"]
+                _READER_TYPES_STATE["saved"] = None
+                dequant_module.GGML_BLOCK.clear()
+                dequant_module.GGML_BLOCK.update(saved_block)
+                dequant_module.GGML_NAME.clear()
+                dequant_module.GGML_NAME.update(saved_name)
 
 
 def _dequantized_tensor_names(header, config):
@@ -4151,10 +4166,11 @@ _DECODE_CHUNK_ELEMS = 1 << 26
 def gguf_packed_embedding_bytes(path, config = None):
     """Packed bytes of quantized non-layer 2-D tensors: "output.weight" (the head) and a list of
     (parameter name or None, numel, bytes) for the input tables. The packed source stays on the card while the load
-    decodes its dense table."""
+    decodes its dense table. A scaled table is decoded to float32 and multiplied (two float32 tables): counted here."""
     with _gguf_reader_types():
         header, _ = _merged_header(path)
     params = _gguf_param_names(header, config)
+    scaled = _weight_scale_tensors(header)
     out = {"inputs": []}
     for info in header.tensors:
         if (
@@ -4163,10 +4179,12 @@ def gguf_packed_embedding_bytes(path, config = None):
             or int(info.ggml_type) in _UNPACKED_TYPES
         ):
             continue
+        numel = math.prod(info.shape)
+        nbytes = int(info.nbytes) + (8 * numel if info.name in scaled else 0)
         if info.name == "output.weight":
-            out["output.weight"] = int(info.nbytes)
+            out["output.weight"] = nbytes
         else:
-            out["inputs"].append((params.get(info.name), math.prod(info.shape), int(info.nbytes)))
+            out["inputs"].append((params.get(info.name), numel, nbytes))
     return out
 
 
@@ -4278,6 +4296,9 @@ def gguf_packed_auto_offload_plan(model_name, gguf_file, config, dtype, **hub_kw
         )
 
 
+_PLANNER_DTYPE_LOCK = threading.Lock()
+
+
 def gguf_packed_planner_inputs(
     model_name,
     gguf_file,
@@ -4291,14 +4312,16 @@ def gguf_packed_planner_inputs(
     from unsloth_zoo.device_map_planner import build_meta_model, drop_no_placement_modules
 
     paths = _gguf_local_paths(model_name, gguf_file, dict(hub_kwargs or {}))
-    previous = torch.get_default_dtype()
-    try:
-        # Meta model in the load dtype, so non-layer tensors (norms, embeddings) size as loaded.
-        if dtype is not None and dtype.is_floating_point:
-            torch.set_default_dtype(dtype)
-        model, _, _ = build_meta_model(model_name, config = config)
-    finally:
-        torch.set_default_dtype(previous)
+    # Meta model in the load dtype, so non-layer tensors (norms, embeddings) size as loaded. The default dtype is
+    # process wide: overlapping plans take turns.
+    with _PLANNER_DTYPE_LOCK:
+        previous = torch.get_default_dtype()
+        try:
+            if dtype is not None and dtype.is_floating_point:
+                torch.set_default_dtype(dtype)
+            model, _, _ = build_meta_model(model_name, config = config)
+        finally:
+            torch.set_default_dtype(previous)
     layer_bytes = gguf_layer_bytes(
         paths[0], config, dtype or torch.bfloat16, model if for_device_map else None
     )
@@ -4619,15 +4642,12 @@ def gguf_packed_load(gguf_path = None):
 @_shared_patches
 @contextlib.contextmanager
 def _gguf_packed_patches():
-    import transformers.integrations.gguf.dequant as dequant_module
     import transformers.integrations.gguf.gguf_conversion_mapping as mapping_module
     import transformers.integrations.gguf.kernels as kernels_module
     import transformers.quantizers.quantizer_gguf as quantizer_module
 
     from .gguf_packed_archs import EXTRA_GGUF_ARCHS
 
-    saved_block = dict(dequant_module.GGML_BLOCK)
-    saved_name = dict(dequant_module.GGML_NAME)
     saved_archs = dict(mapping_module.GGUF_ARCHS)
     quantizer_cls = quantizer_module.GgufHfQuantizer
     saved_read_header = quantizer_cls.read_header
@@ -4642,11 +4662,9 @@ def _gguf_packed_patches():
     saved_update_conversions = quantizer_cls.__dict__.get("update_weight_conversions")
     config_archs = _extra_gguf_config_archs()
     config_archs.__enter__()
+    reader_types = _gguf_reader_types()
+    reader_types.__enter__()
     try:
-        for ggml_type, block in _ref.GGML_BLOCK.items():
-            if ggml_type not in _UNPACKED_TYPES:
-                dequant_module.GGML_BLOCK.setdefault(ggml_type, block)
-                dequant_module.GGML_NAME.setdefault(ggml_type, _ref.GGML_TYPE_NAMES[ggml_type])
         for arch, builder in EXTRA_GGUF_ARCHS.items():
             mapping_module.GGUF_ARCHS.setdefault(arch, builder)
 
@@ -4773,10 +4791,7 @@ def _gguf_packed_patches():
         kernels_module.dequantize = _dequantize_blocks_compat
         yield
     finally:
-        dequant_module.GGML_BLOCK.clear()
-        dequant_module.GGML_BLOCK.update(saved_block)
-        dequant_module.GGML_NAME.clear()
-        dequant_module.GGML_NAME.update(saved_name)
+        reader_types.__exit__(None, None, None)
         mapping_module.GGUF_ARCHS.clear()
         mapping_module.GGUF_ARCHS.update(saved_archs)
         quantizer_cls.read_header = saved_read_header

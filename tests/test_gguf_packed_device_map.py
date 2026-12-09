@@ -250,3 +250,27 @@ def test_same_sized_input_tables_keep_their_own_packed_source():
     )
     # Unresolved names: the larger source, never the smaller.
     assert gp._input_table_source_bytes([(None, 8, 5), (None, 8, 7)], "model.embed", 8) == 7
+
+
+def test_scaled_head_reserves_both_float32_tables(tmp_path, monkeypatch):
+    """A scaled head decodes to float32 and is multiplied by its scale: two float32 tables during the load."""
+    _needs_packed_loading()
+    _write_llama_gguf(tmp_path / "tiny.gguf")
+    path = str(tmp_path / "tiny.gguf")
+    plain = gp.gguf_packed_embedding_bytes(path)["output.weight"]
+    monkeypatch.setattr(gp, "_weight_scale_tensors", lambda header: {"output.weight": None})
+    assert gp.gguf_packed_embedding_bytes(path)["output.weight"] - plain == 8 * _VOCAB * _HIDDEN
+
+
+def test_reader_types_restore_after_the_last_overlapping_reader():
+    import transformers.integrations.gguf.dequant as dequant_module
+
+    before = dict(dequant_module.GGML_BLOCK)
+    outer = gp._gguf_reader_types()
+    outer.__enter__()
+    with gp._gguf_reader_types():
+        pass
+    # The inner exit left the registry patched for the outer reader.
+    assert set(gp._ref.GGML_BLOCK) - gp._UNPACKED_TYPES <= set(dequant_module.GGML_BLOCK)
+    outer.__exit__(None, None, None)
+    assert dict(dequant_module.GGML_BLOCK) == before
