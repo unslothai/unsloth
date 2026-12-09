@@ -1088,7 +1088,6 @@ export const en = {
       tasks: "Scheduled",
       translate: "Translate",
       // Hover text while the row spins, before this machine's capability is measured.
-      // Hover text on the expanded sidebar and in More: what each page is for.
       imagesDescription: "Generate images",
       videoDescription: "Generate videos",
       audioDescription: "Generate audio",

@@ -1000,7 +1000,6 @@ const MORE_DOTS_ICON: IconSvgElement = [
 ];
 const MORE_DOTS_NOTICE_ICON = withNoticeDot(MORE_DOTS_ICON);
 
-/** A More entry's page purpose; skipped while a disabled or checking hint holds the title. */
 function MoreItemDescription({
   description,
   hint,
@@ -6304,7 +6303,6 @@ export function AppSidebar() {
                         : row.active
                     }
                     disabled={rowState.disabled}
-                    // The collapsed rail keeps its label tooltip and flyouts.
                     tooltip={
                       rowState.tooltip ??
                       (sidebarRowsLabelled ? row.description : undefined)
