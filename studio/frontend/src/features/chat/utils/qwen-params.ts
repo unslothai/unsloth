@@ -40,10 +40,16 @@ export function applyQwenThinkingParams(thinkingOn: boolean, applyMode?: () => v
 export function withComparePaneQwenSampling<
   T extends Pick<
     ReturnType<typeof useChatRuntimeStore.getState>,
-    "params" | "reasoningEnabled" | "reasoningAlwaysOn" | "activePresetSource" | "presetEditedKeys"
+    | "params"
+    | "supportsReasoning"
+    | "reasoningEnabled"
+    | "reasoningAlwaysOn"
+    | "activePresetSource"
+    | "presetEditedKeys"
   >,
 >(runtime: T, pane: unknown): T {
-  if (!isComparePaneKey(pane)) {
+  // A Qwen3 model with no thinking mode (Qwen3-Coder) keeps its own sampling, as on load.
+  if (!(isComparePaneKey(pane) && (runtime.supportsReasoning || runtime.reasoningAlwaysOn))) {
     return runtime;
   }
   const model = runtime.params.checkpoint?.toLowerCase() ?? "";

@@ -246,6 +246,7 @@ test("a compare pane's request runs Qwen's sampling for its own thinking mode", 
   const model = "unsloth/Qwen3.5-27B-GGUF";
   const base = {
     params: { checkpoint: model, temperature: 1, topP: 1, topK: 1 },
+    supportsReasoning: true,
     reasoningAlwaysOn: false,
     activePresetSource: "builtin-default",
     presetEditedKeys: [],
@@ -266,4 +267,12 @@ test("a compare pane's request runs Qwen's sampling for its own thinking mode", 
   // Single chat and a held custom preset are left alone.
   assert.deepEqual(sampled(true, undefined), { temperature: 1, topP: 1, topK: 1 });
   assert.deepEqual(sampled(true, "model1", { activePresetSource: "custom" }), { temperature: 1, topP: 1, topK: 1 });
+  // A Qwen3 model without a thinking mode keeps its configured sampling.
+  assert.deepEqual(
+    sampled(true, "model1", {
+      supportsReasoning: false,
+      params: { checkpoint: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", temperature: 0.7, topP: 0.8, topK: 20 },
+    }),
+    { temperature: 0.7, topP: 0.8, topK: 20 },
+  );
 });
