@@ -453,3 +453,19 @@ def test_forced_output_dtype_survives_cast_round_trip(monkeypatch):
     model.float()
     model.half()
     assert emb(torch.tensor([[1, 2]])).dtype == torch.float32
+
+
+def test_replacing_the_table_does_not_decode_it(monkeypatch):
+    for how in ("data", "param"):
+        model = Toy()
+        _convert(model, monkeypatch)
+        emb = model.per_layer
+        monkeypatch.setattr(type(emb), "dequantize_weight", lambda self, device = None: 1 / 0)
+        new = torch.randn(4100, 512, dtype = torch.bfloat16)
+        if how == "data":
+            emb.weight.data = new
+        else:
+            emb.weight = nn.Parameter(new, requires_grad = False)
+        monkeypatch.undo()
+        assert not nf4.is_nf4_embedding(emb) and not hasattr(emb, "nf4_packed")
+        assert emb.weight.data_ptr() == new.data_ptr()

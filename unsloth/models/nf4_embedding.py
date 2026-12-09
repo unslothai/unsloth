@@ -145,8 +145,7 @@ class _NF4EmbeddingWeight(torch.Tensor):
         if func == _DATA_SET:
             # `weight.data = new` (resize_token_embeddings, merges): become a plain table, then assign.
             owner = args[0]._nf4_owner()
-            _restore_plain(owner)
-            owner.weight.data = unwrap(args[1])
+            _restore_plain(owner, unwrap(args[1]))  # replaced rows: never decode the old table
             return None
         name = getattr(func, "__name__", "")
         target_key = next((k for k in ("tensor", "input", "self") if k in kwargs), None)
@@ -208,7 +207,7 @@ def _nf4_weight_get(self):
 
 def _nf4_setattr(self, name, value):
     if name == "weight":
-        _restore_plain(self)
+        _restore_plain(self, value if isinstance(value, torch.Tensor) else None)
     nn.Module.__setattr__(self, name, value)
 
 
@@ -369,10 +368,12 @@ def _quantize_module(module):
     )
 
 
-def _restore_plain(module):
+def _restore_plain(module, weight = None):
     if not is_nf4_embedding(module) or "weight" in module._parameters:
         return
-    weight = module.dequantize_weight()
+    if weight is None:
+        weight = module.dequantize_weight()
+    weight = weight.detach()
     module.__class__ = type(module)._unsloth_nf4_base_class
     del module._buffers["nf4_packed"]
     del module._buffers["nf4_absmax"]
