@@ -540,7 +540,8 @@ def _chat_query_holds_credential(query: str) -> bool:
         or any(
             _CREDENTIAL_SHAPE.match(value.strip("\"'"))
             for value in _CLI_SECRET_OPTION.findall(query)
-            if not value.strip("\"'").startswith(("$", "%"))
+            # A single-quoted "$..." is literal in a shell, not a variable reference.
+            if value.startswith("'") or not value.strip('"').startswith(("$", "%"))
         )
         or any(
             # Authorization values are judged by the header pass, which keeps a bare scheme.
@@ -575,9 +576,15 @@ def _chat_query_holds_credential(query: str) -> bool:
 def _sanitize_public_query(query: str, *, credentials_only: bool = False) -> str:
     if credentials_only:
         # Chat never sends a rewritten query: any detected credential refuses the whole search.
-        # JSON escapes are decoded too, so {"pass\u0077ord": ...} reads as a password key.
+        # JSON escapes are decoded and Markdown backticks dropped too, so {"pass\u0077ord": ...}
+        # and `api_key`=`...` read as password and key labels.
         decoded = _JSON_ESCAPE.sub(lambda match: chr(int(match[1], 16)), query)
-        if any(map(_chat_query_holds_credential, dict.fromkeys((query, decoded)))):
+        if any(
+            map(
+                _chat_query_holds_credential,
+                dict.fromkeys((query, decoded, decoded.replace("`", ""))),
+            )
+        ):
             raise ValueError("Query held a credential")
         return query
     # Keep only tokens the plain passes also keep, so this can never remove less than they do.
