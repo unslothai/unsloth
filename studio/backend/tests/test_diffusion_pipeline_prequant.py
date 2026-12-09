@@ -2088,6 +2088,7 @@ def _matching_stub(real, answer):
         bound.apply_defaults()
         return answer(*args, **kwargs)
 
+    stub.__signature__ = signature
     return stub
 
 
