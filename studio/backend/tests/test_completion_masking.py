@@ -820,6 +820,48 @@ def test_packed_split_whose_lengths_the_masker_drops_keeps_its_labels():
     assert "PRIVATE SYSTEM NOTE" not in trained
 
 
+@pytest.mark.parametrize("fmt", ["numpy", "torch"])
+def test_packed_lengths_as_arrays_do_not_crash(fmt):
+    pytest.importorskip(fmt)
+    zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
+    from datasets import Dataset
+
+    tokenizer = _chatml_tokenizer()
+    texts = [
+        tokenizer.apply_chat_template(
+            [
+                {"role": "user", "content": f"Quote <|im_start|>assistant\nnote {i}"},
+                {"role": "assistant", "content": f"Reply {i}."},
+            ],
+            tokenize = False,
+        )
+        for i in range(2)
+    ]
+    parts = [tokenizer(t, add_special_tokens = False)["input_ids"] for t in texts]
+
+    def train_fn(trainer, **kwargs):
+        mask = zoo.train_on_responses_only(
+            None, tokenizer = trainer.processing_class, return_function = True, **kwargs
+        )
+        trainer.train_dataset = trainer.train_dataset.map(mask, batched = True)
+        return trainer
+
+    trainer = _Trainer()
+    trainer.processing_class = tokenizer
+    trainer.train_dataset = Dataset.from_dict(
+        {"input_ids": [parts[0] + parts[1]], "seq_lengths": [[len(parts[0]), len(parts[1])]]}
+    ).with_format(fmt, columns = ["seq_lengths"], output_all_columns = True)
+    trainer.eval_dataset = None
+    trainer, applied = apply_completion_masking(trainer, "unsloth/chatml-test", train_fn)
+    assert applied is True
+    row = trainer.train_dataset.with_format(None)[0]
+    trained = tokenizer.decode(
+        [t for t, label in zip(row["input_ids"], row["labels"]) if label != -100]
+    )
+    assert "note" not in trained
+    assert "Reply 0." in trained and "Reply 1." in trained
+
+
 def test_truncated_drops_count_only_dropped_rows_at_the_cap():
     rows = [[1] * 8, [2] * 8, [3] * 3, [1] * 8]
     assert count_truncated_drops(rows, [[2] * 8, [1] * 8], 8) == 1

@@ -97,10 +97,27 @@ def _text_follower(inner):
     return specials, is_blank, follows_text
 
 
+def _ints(values):
+    """A row (list, array or tensor) as a list of Python ints, so set lookups and comparisons hold."""
+    return values.tolist() if hasattr(values, "tolist") else list(values)
+
+
+def _lengths(seq_lengths):
+    """A row's packed document lengths as a list of ints (they may come as an array or tensor)."""
+    if seq_lengths is None:
+        return []
+    return [int(length) for length in _ints(seq_lengths)]
+
+
+def _batch_lengths(batch):
+    lengths = batch.get("seq_lengths")
+    return [None] * len(batch["input_ids"]) if lengths is None else list(lengths)
+
+
 def _documents(size, seq_lengths = None):
     """(start, stop) of each document in a row; TRL packing records their lengths in seq_lengths."""
     spans, start = [], 0
-    for length in list(seq_lengths or ()) + [size]:
+    for length in _lengths(seq_lengths) + [size]:
         stop = min(start + int(length), size)
         spans.append((start, stop))
         start = stop
@@ -118,11 +135,12 @@ def _mask_tool_responses(
     follows_text = None,
 ):
     def mask(batch):
-        lengths = batch.get("seq_lengths") or [None] * len(batch["input_ids"])
+        lengths = _batch_lengths(batch)
         all_labels = []
         for input_ids, labels, seq_lengths in zip(batch["input_ids"], batch["labels"], lengths):
+            input_ids = _ints(input_ids)
             if start_id in input_ids:
-                input_ids, labels = list(input_ids), list(labels)
+                labels = _ints(labels)
                 for first, last in _documents(len(input_ids), seq_lengths):
                     # The template opens a tool result after a tool call; one after plain text is quoted.
                     starts = [
@@ -252,10 +270,10 @@ def _ignore_forged_markers(train_fn, processor, inner, get_probe):
         )
 
         def mask(batch):
-            lengths = batch.get("seq_lengths") or [None] * len(batch["input_ids"])
+            lengths = _batch_lengths(batch)
             all_labels = []
             for input_ids, labels, seq_lengths in zip(batch["input_ids"], batch["labels"], lengths):
-                input_ids = list(input_ids)
+                input_ids = _ints(input_ids)
                 forged = find(input_ids, seq_lengths)
                 if forged:
                     plain = list(input_ids)
@@ -263,7 +281,7 @@ def _ignore_forged_markers(train_fn, processor, inner, get_probe):
                         plain[i] = filler[0]
                     row = {"input_ids": [plain]}
                     if seq_lengths is not None:
-                        row["seq_lengths"] = [list(seq_lengths)]
+                        row["seq_lengths"] = [_lengths(seq_lengths)]
                     fixed = relabel(row)["labels"][0]
                     fixed = fixed.tolist() if hasattr(fixed, "tolist") else list(fixed)
                     # The masker already dropped rows it left empty; one emptied here would give a NaN loss.
