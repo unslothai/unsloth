@@ -1032,7 +1032,7 @@
       "sink": "import_module",
       "digest": "59e72c01edb14c86",
       "count": 1,
-      "reason": "Vocab-parallel RL install: imports unsloth_zoo.fused_losses.* modules named in a fixed, hard-coded (module, attribute, wrapper) table in the same function; no caller-controlled module name."
+      "reason": "Vocab-parallel RL install: imports only unsloth_zoo modules (rl_replacements, score_centering, fused_losses.*) named in a fixed, hard-coded (module, attribute, wrapper) table in the same function; no caller-controlled module name."
     },
     {
       "file": "unsloth/optimizers/auto_fit.py",
