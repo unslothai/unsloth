@@ -982,8 +982,10 @@ export const sv = {
     compactUnsupported: "Komprimering kräver en GGUF- eller MLX-modell med verktygsstöd",
   },
   chatFiles: {
+    search: "Sök i filnamn eller uppmaningar",
+    otherFiles: "Övriga filer",
+    preview: "Förhandsgranska {name}",
     title: "Filer i den här chatten",
-    code: "Kodavsnitt",
     showInChat: "Visa i chatten",
     download: "Ladda ned {name}",
     saveFailed: "Det gick inte att spara {name}.",
@@ -2498,12 +2500,19 @@ export const sv = {
         timeFormatDescription: "Visa tider i 12- eller 24-timmarsformat.",
         timeFormatSystem: "Systemstandard",
         timeFormat12: "12-timmars",
-        timeFormat24: "24-timmars",
+        timeFormat24: "24-timmarsformat",
+        timeZone: "Tidszon",
+        timeZoneDescription: "Visa tider i den tidszon du väljer.",
+        time: "Tid",
+        timeDescription: "Klockformat och tidszon för alla tider som visas i Unsloth.",
+        timeZoneSystem: "Systemstandard",
+        timeZoneSearch: "Sök tidszoner",
+        timeZoneNoResults: "Inga matchande tidszoner",
       },
       notifications: {
         sectionTitle: "Aviseringar",
-        showLoadedModels: "Kort för inlästa modeller",
-        showLoadedModelsDescription: "Ett hörnkort med varje inläst modell, mata ut med ett klick.",
+        showLoadedModels: "Visa kort med inlästa modeller",
+        showLoadedModelsDescription: "Ett litet kort i hörnet listar modellerna i minnet, så att du kan ta bort vilken som helst med ett klick.",
         updateReminders: "Uppdateringspåminnelser",
         updateRemindersDescription: "Hur ofta en ny version erbjuds när den är klar.",
         llamaHint: "Chatt- och GGUF-modeller",
@@ -2537,6 +2546,12 @@ export const sv = {
           "Det gick inte att läsa in inställningen för start vid inloggning.",
         saveError:
           "Det gick inte att uppdatera inställningen för start vid inloggning.",
+      },
+      desktopApp: {
+        sectionTitle: "Skrivbordsapp",
+      },
+      transfers: {
+        sectionTitle: "Nedladdningar och uppladdningar",
       },
       power: {
         sectionTitle: "Energi",
@@ -4135,6 +4150,10 @@ export const sv = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Rapportera tokenanvändning",
+        description: "Ber slutpunkten om exakta tokenantal så att kontextfältet visar verklig användning. Stäng av om slutpunkten avvisar förfrågningar.",
+      },
       title: "API",
       description: "Anslut till Unsloth via det OpenAI-kompatibla API:et.",
       readDocs: "Läs API-dokumentationen",
@@ -4335,7 +4354,7 @@ export const sv = {
         "Dokumentation, versionsnyheter, återkoppling och bygginformation.",
       studioVersion: "Unsloth-version",
       packageVersion: "Paketversion",
-      desktopAppVersion: "Skrivbordsappens version",
+      backendVersion: "Backendversion",
       desktopAppVersionUnavailable: "Inte tillgänglig",
       llamaCppVersion: "llama.cpp-version",
       audioCppVersion: "audio.cpp-version",
@@ -4424,7 +4443,7 @@ export const sv = {
         desktopAvailableDescription:
           "Uppdatera nu så startar skrivbordsappen om när den är klar.",
         desktopExternalServer:
-          "Ansluten till en Unsloth-server på port {port} som den här appen inte har startat, till exempel `unsloth studio` i en terminal. Stoppa den där den startades, avsluta sedan appen och öppna den igen för att uppdatera.",
+          "Ansluten till en Unsloth-server på port {port} som den här appen inte har startat, till exempel `unsloth studio` i en terminal. Uppdateringen stoppar först den servern.",
         desktopManualInstall:
           "Öppna utgåvesidan för att installera det senaste Linux-paketet.",
         desktopCheckFailed: "Det gick inte att kontrollera uppdateringar",
@@ -4438,6 +4457,7 @@ export const sv = {
         retryCheck: "Försök igen",
         checking: "Kontrollerar ...",
         updateNow: "Uppdatera nu",
+        stopServerAndUpdate: "Stoppa servern och uppdatera",
         openReleasePage: "Öppna utgåvesida",
         unknownInstall:
           "Det gick inte att identifiera hur Unsloth installerades. För installationer via installationsprogram eller PyPI använder du kommandona ovan.",
@@ -5079,6 +5099,8 @@ export const sv = {
       offloadPanelDepth: "förhämtningsdjup",
       offloadPanelPinned: "låst",
       offloadPanelSweepNote: "Det rörliga fönstret visar i vilken ordning lagren hämtas, saktat ner för att synas; siffrorna är uppmätta på det senaste steget.",
+      offloadPanelRunning: "Körs",
+      offloadPanelLayer: "Lager {index}",
       gradCheckpoint: "Gradientkontrollpunkt",
       gradCheckpointTooltip:
         "Byt beräkningskraft mot minne genom att beräkna aktiveringar igen.",
@@ -5920,6 +5942,7 @@ export const sv = {
       filter: "Filtrera",
       source: "Källa",
       fileType: "Filtyp",
+      unfiledOnly: "Endast objekt utan mapp",
       clearFilters: "Rensa filter",
       workflow: "Skapad med",
       uploaded: "Uppladdade",
@@ -6254,6 +6277,14 @@ export const sv = {
     },
   },
   projectsPage: {
+    newFolder: "Ny mapp",
+    newSubfolder: "Ny undermapp",
+    renameFolder: "Byt namn på mapp",
+    deleteFolder: "Ta bort mapp",
+    folderName: "Mappnamn",
+    folderOptions: "Mappalternativ",
+    moveToFolder: "Flytta till mapp",
+    removeFromFolder: "Ta bort från mapp",
     title: "Projekt",
     search: "Sök projekt",
     importExport: "Importera / exportera projekt",
@@ -6504,6 +6535,7 @@ export const sv = {
   },
   desktopUpdate: {
     updatingBackend: "Uppdaterar bakänden...",
+    updatingUnslothAndBackend: "Uppdaterar Unsloth och bakänden...",
     downloadingApp: "Laddar ned appuppdatering...",
     installing: "Installerar uppdatering...",
     failed: "Uppdateringen misslyckades",

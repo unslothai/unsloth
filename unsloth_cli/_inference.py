@@ -360,6 +360,31 @@ def quiet_if_nonzero_mlx_rank():
             os.close(saved_stderr_fd)
 
 
+class _Reply(str):
+    # Carries the answer apart from reasoning, so literal tags in it are not taken for reasoning.
+    def __new__(
+        cls,
+        text: str,
+        answer: Optional[str] = None,
+    ):
+        reply = super().__new__(cls, text)
+        reply.answer = text if answer is None else answer
+        return reply
+
+
+def _answer_outside_thoughts(text: str, provenance: dict) -> str:
+    spans = [{"at": 0, **wrap} for wrap in provenance.get("wraps", ())]
+    spans += provenance.get("later", ())
+    answer, pos = "", 0
+    for span in spans:
+        answer += text[pos : span["at"]]
+        end = span["at"] + len(_THINK_OPEN) + span["len"]
+        if not text.startswith("</think>", end):
+            return answer
+        pos = end + len("</think>")
+    return answer + text[pos:]
+
+
 def visible_text(
     text: str,
     show_thinking: bool,
@@ -367,6 +392,8 @@ def visible_text(
 ) -> str:
     if show_thinking:
         return text
+    if isinstance(text, _Reply):
+        return _Reply(text.answer)
     text = _THINK_BLOCK.sub("", text)
     # Hold back an unclosed trailing <think> so reasoning never leaks mid-stream.
     open_idx = text.find(_THINK_OPEN)
@@ -412,14 +439,37 @@ class _LatestMarkdown:
         self._built = None
 
     def __rich_console__(self, console, options):
-        from rich.markdown import Markdown
         from rich.text import Text
 
         state = self.state
         if self._built is None or self._built[0] is not state:
             text = visible_text(state[0], self._show_thinking, final = state[1])
-            self._built = (state, Markdown(text) if text.strip() else Text(""))
+            self._built = (state, _literal_html_markdown(text) if text.strip() else Text(""))
         yield self._built[1]
+
+
+def _literal_html_markdown(text):
+    from rich.markdown import Markdown
+
+    markdown = Markdown("")
+    # Rich < 13.2 uses CommonMark, which produces a tree instead of tokens.
+    if not isinstance(markdown.parsed, list):
+        return Markdown(text)
+
+    from markdown_it import MarkdownIt
+
+    parser = MarkdownIt().enable("strikethrough").disable("html_block")
+    # Rich added Markdown tables in 13.4.
+    if "table_open" in markdown.elements:
+        parser.enable("table")
+    tokens = parser.parse(text)
+    for token in tokens:
+        for child in token.children or ():
+            if child.type == "html_inline":
+                child.type = "text"
+    markdown.markup = text
+    markdown.parsed = tokens
+    return markdown
 
 
 def stream_markdown(stream, show_thinking: bool, *, console) -> str:
@@ -468,11 +518,12 @@ def render_columns(
     from rich import box
     from rich.console import Console
     from rich.table import Table
+    from rich.text import Text
 
     table = Table(box = box.MINIMAL, expand = True, padding = (0, 1), pad_edge = False)
     table.add_column(left_label, header_style = "bold yellow", ratio = 1, overflow = "fold")
     table.add_column(right_label, header_style = "bold magenta", ratio = 1, overflow = "fold")
-    table.add_row(left_text or "", right_text or "")
+    table.add_row(Text(left_text or ""), Text(right_text or ""))
     (console or Console()).print(table)
 
 
@@ -663,13 +714,21 @@ class ChatBackend:
             msgs = list(messages)
             if system_prompt:
                 msgs = [{"role": "system", "content": system_prompt}, *msgs]
+            provenance: dict = {}
+            # A template override hides the reasoning flags, not the model's inline <think>.
+            parse_inline = bool(thinking) or (
+                thinking is None and getattr(self._backend, "supports_reasoning", False)
+            )
             return self._watch_metadata(
                 self._backend.generate_chat_completion(
                     messages = msgs,
                     max_tokens = max_new_tokens,
                     enable_thinking = enable_thinking,
+                    reasoning_provenance = provenance,
                     **sampling,
-                )
+                ),
+                provenance,
+                parse_inline = parse_inline,
             )
         holder: dict = {}
         several = bool(
@@ -694,11 +753,14 @@ class ChatBackend:
             stream = self._backend.generate_chat_response(**gen_kwargs)
         return self._watch_stats(stream, holder)
 
-    def _watch_metadata(self, stream):
+    def _watch_metadata(self, stream, provenance: dict, parse_inline: bool):
         """llama-server closes a turn with a metadata event carrying the finish reason."""
         for chunk in stream:
             if isinstance(chunk, dict) and chunk.get("type") == "metadata":
                 self.reply_hit_token_limit = chunk.get("finish_reason") == "length"
+            # A thinking turn the server split nothing out of may still carry inline <think> reasoning.
+            if isinstance(chunk, str) and (provenance or not parse_inline):
+                chunk = _Reply(chunk, _answer_outside_thoughts(chunk, provenance))
             yield chunk
 
     def _watch_stats(self, stream, holder: dict):
@@ -1434,9 +1496,16 @@ class HttpChatBackend:
 
         self.reply_hit_token_limit = False
 
+        def whole(text):
+            # An emoji can arrive as lone surrogate halves across deltas.
+            if text and "\ud800" <= text[-1] <= "\udbff":
+                text = text[:-1]
+            return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
         def cumulative():
             # Accumulate SSE deltas into the full-text-so-far form; re-wrap delta.reasoning_content in think tags for visible_text.
             text = ""
+            answer = ""
             thinking = False
             saw_finish = False
             with resp:
@@ -1500,11 +1569,8 @@ class HttpChatBackend:
                     if not (reasoning or delta):
                         continue
                     text += delta or ""
-                    # An emoji can arrive as lone surrogate halves across deltas.
-                    visible = text
-                    if "\ud800" <= visible[-1] <= "\udbff":
-                        visible = visible[:-1]
-                    yield visible.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+                    answer += delta or ""
+                    yield _Reply(whole(text), whole(answer))
             if not saw_finish:
                 raise RuntimeError("Stream ended before the reply completed.")
 

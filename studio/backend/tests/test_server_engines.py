@@ -793,6 +793,9 @@ def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
     if system == "Windows":
         assert any(str(x).endswith("python.exe") for x in argv)
         assert command.env["LOCALAPPDATA"] == str(launch.workdir)
+        assert command.env["APPDATA"] == str(launch.env_path / "config")
+    else:
+        assert "APPDATA" not in command.env
     assert all(
         str(launch.env_path) in command.env[name]
         for name in command.env

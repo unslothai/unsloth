@@ -2257,12 +2257,19 @@ export const it = {
         timeFormatDescription: "Mostra gli orari nel formato a 12 o 24 ore.",
         timeFormatSystem: "Predefinito di sistema",
         timeFormat12: "12 ore",
-        timeFormat24: "24 ore",
+        timeFormat24: "Formato 24 ore",
+        timeZone: "Fuso orario",
+        timeZoneDescription: "Mostra gli orari nel fuso orario che scegli.",
+        time: "Ora",
+        timeDescription: "Formato dell'orologio e fuso orario per tutti gli orari mostrati in Unsloth.",
+        timeZoneSystem: "Predefinito di sistema",
+        timeZoneSearch: "Cerca fusi orari",
+        timeZoneNoResults: "Nessun fuso orario corrispondente",
       },
       notifications: {
         sectionTitle: "Notifiche",
-        showLoadedModels: "Scheda dei modelli caricati",
-        showLoadedModelsDescription: "Una scheda nell'angolo con ogni modello caricato, da scaricare con un clic.",
+        showLoadedModels: "Mostra la scheda dei modelli caricati",
+        showLoadedModelsDescription: "Una piccola scheda nell'angolo elenca i modelli in memoria, così puoi scaricarne uno con un clic.",
         updateReminders: "Promemoria di aggiornamento",
         updateRemindersDescription: "Ogni quanto proporre una nuova versione quando è pronta.",
         llamaHint: "Modelli di chat e GGUF",
@@ -2296,6 +2303,12 @@ export const it = {
         loadError: "Impossibile caricare l'impostazione di avvio all'accesso.",
         saveError:
           "Impossibile aggiornare l'impostazione di avvio all'accesso.",
+      },
+      desktopApp: {
+        sectionTitle: "App desktop",
+      },
+      transfers: {
+        sectionTitle: "Download e caricamenti",
       },
       power: {
         sectionTitle: "Alimentazione",
@@ -3846,6 +3859,10 @@ export const it = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Segnala l'uso dei token",
+        description: "Chiede all'endpoint il conteggio esatto dei token, così la barra del contesto mostra l'uso reale. Disattivalo se l'endpoint rifiuta le richieste.",
+      },
       title: "API",
       description: "Accedi a Unsloth tramite le API compatibili con OpenAI.",
       readDocs: "Leggi la documentazione delle API",
@@ -4039,7 +4056,7 @@ export const it = {
       description:
         "Documentazione, note di rilascio, feedback e dettagli della build.",
       studioVersion: "Versione di Unsloth",
-      desktopAppVersion: "Versione dell'app desktop",
+      backendVersion: "Versione del backend",
       desktopAppVersionUnavailable: "Non disponibile",
       packageVersion: "Versione del pacchetto",
       llamaCppVersion: "Versione di llama.cpp",
@@ -4132,7 +4149,7 @@ export const it = {
         desktopAvailableDescription:
           "Aggiorna ora: al termine, l'app desktop verrà riavviata.",
         desktopExternalServer:
-          "Connessa a un server Unsloth sulla porta {port} che questa app non ha avviato, come `unsloth studio` in un terminale. Arrestalo dove è stato avviato, poi chiudi e riapri l’app per aggiornare.",
+          "Connessa a un server Unsloth sulla porta {port} che questa app non ha avviato, come `unsloth studio` in un terminale. L’aggiornamento arresta prima quel server.",
         desktopManualInstall:
           "Apri la pagina della release per installare il pacchetto Linux più recente.",
         desktopCheckFailed:
@@ -4146,6 +4163,7 @@ export const it = {
         retryCheck: "Riprova",
         checking: "Verifica in corso...",
         updateNow: "Aggiorna ora",
+        stopServerAndUpdate: "Arresta il server e aggiorna",
         openReleasePage: "Apri la pagina della release",
         unknownInstall:
           "Impossibile rilevare come è stato installato Unsloth. Per installazioni tramite installer o PyPI, usa i comandi sopra.",
@@ -4242,8 +4260,10 @@ export const it = {
     compactUnsupported: "La compattazione richiede un modello GGUF o MLX con supporto per gli strumenti",
   },
   chatFiles: {
+    search: "Cerca nei nomi dei file o nei prompt",
+    otherFiles: "Altri file",
+    preview: "Mostra l’anteprima di {name}",
     title: "File in questa chat",
-    code: "Frammenti di codice",
     showInChat: "Mostra nella chat",
     download: "Scarica {name}",
     saveFailed: "Impossibile salvare {name}.",
@@ -4941,6 +4961,8 @@ export const it = {
       offloadPanelDepth: "profondità di prefetch",
       offloadPanelPinned: "bloccata",
       offloadPanelSweepNote: "La finestra mobile mostra l'ordine in cui i livelli vengono caricati, rallentato per essere visibile; i numeri sono misurati sull'ultimo passo.",
+      offloadPanelRunning: "In esecuzione",
+      offloadPanelLayer: "Livello {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Scheda sconosciuta",
       gradCheckpoint: "Checkpoint del gradiente",
@@ -5759,6 +5781,7 @@ export const it = {
       filter: "Filtra",
       source: "Origine",
       fileType: "Tipo di file",
+      unfiledOnly: "Solo elementi senza cartella",
       clearFilters: "Rimuovi filtri",
       workflow: "Creato con",
       uploaded: "Caricati",
@@ -6081,6 +6104,14 @@ export const it = {
     },
   },
   projectsPage: {
+    newFolder: "Nuova cartella",
+    newSubfolder: "Nuova sottocartella",
+    renameFolder: "Rinomina cartella",
+    deleteFolder: "Elimina cartella",
+    folderName: "Nome cartella",
+    folderOptions: "Opzioni cartella",
+    moveToFolder: "Sposta nella cartella",
+    removeFromFolder: "Rimuovi dalla cartella",
     title: "Progetti",
     search: "Cerca progetti",
     importExport: "Importa / esporta progetti",
@@ -6331,6 +6362,7 @@ export const it = {
   },
   desktopUpdate: {
     updatingBackend: "Aggiornamento del backend...",
+    updatingUnslothAndBackend: "Aggiornamento di Unsloth e del backend...",
     downloadingApp: "Download dell’aggiornamento dell’app...",
     installing: "Installazione dell’aggiornamento...",
     failed: "Aggiornamento non riuscito",

@@ -931,8 +931,10 @@ export const fr = {
     compactUnsupported: "Le compactage nécessite un modèle GGUF ou MLX prenant en charge les outils",
   },
   chatFiles: {
-    title: "Fichiers de cette discussion",
-    code: "Extraits de code",
+    search: "Rechercher des fichiers ou des messages",
+    otherFiles: "Autres fichiers",
+    preview: "Afficher un aperçu de {name}",
+    title: "Fichiers de la discussion",
     showInChat: "Afficher dans la discussion",
     download: "Télécharger {name}",
     saveFailed: "Impossible d’enregistrer {name}.",
@@ -2391,12 +2393,19 @@ export const fr = {
         timeFormatDescription: "Afficher l'heure au format 12 heures ou 24 heures.",
         timeFormatSystem: "Valeur par défaut du système",
         timeFormat12: "12 heures",
-        timeFormat24: "24 heures",
+        timeFormat24: "Format 24 heures",
+        timeZone: "Fuseau horaire",
+        timeZoneDescription: "Afficher l'heure dans le fuseau horaire de votre choix.",
+        time: "Heure",
+        timeDescription: "Format d'horloge et fuseau horaire de toutes les heures affichées dans Unsloth.",
+        timeZoneSystem: "Valeur par défaut du système",
+        timeZoneSearch: "Rechercher un fuseau horaire",
+        timeZoneNoResults: "Aucun fuseau horaire correspondant",
       },
       notifications: {
         sectionTitle: "Notifications",
-        showLoadedModels: "Carte des modèles chargés",
-        showLoadedModelsDescription: "Une carte dans le coin avec chaque modèle chargé, à décharger en un clic.",
+        showLoadedModels: "Afficher la carte des modèles chargés",
+        showLoadedModelsDescription: "Une petite carte dans le coin liste les modèles en mémoire, pour décharger n'importe lequel en un clic.",
         updateReminders: "Rappels de mise à jour",
         updateRemindersDescription: "À quelle fréquence proposer une nouvelle version quand elle est prête.",
         llamaHint: "Modèles de chat et GGUF",
@@ -2431,6 +2440,12 @@ export const fr = {
           "Impossible de charger le réglage de lancement à la connexion.",
         saveError:
           "Impossible de mettre à jour le réglage de lancement à la connexion.",
+      },
+      desktopApp: {
+        sectionTitle: "Application de bureau",
+      },
+      transfers: {
+        sectionTitle: "Téléchargements et envois",
       },
       power: {
         sectionTitle: "Alimentation",
@@ -4007,6 +4022,10 @@ export const fr = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "Signaler l’utilisation des jetons",
+        description: "Demande au point de terminaison le nombre exact de jetons pour que la barre de contexte affiche l’utilisation réelle. Désactivez-le si le point de terminaison rejette les requêtes.",
+      },
       title: "API",
       description: "Accédez à Unsloth via l'API compatible OpenAI.",
       readDocs: "Lire la documentation de l'API",
@@ -4201,7 +4220,7 @@ export const fr = {
         "Documentation, notes de version, retours et informations de compilation.",
       studioVersion: "Version d'Unsloth",
       packageVersion: "Version du paquet",
-      desktopAppVersion: "Version de l’application de bureau",
+      backendVersion: "Version du backend",
       desktopAppVersionUnavailable: "Indisponible",
       llamaCppVersion: "Version de llama.cpp",
       audioCppVersion: "Version d'audio.cpp",
@@ -4292,7 +4311,7 @@ export const fr = {
         desktopAvailableDescription:
           "Effectuez la mise à jour maintenant. L’application de bureau redémarrera une fois l’opération terminée.",
         desktopExternalServer:
-          "Connectée à un serveur Unsloth sur le port {port} que cette application n’a pas démarré, comme `unsloth studio` dans un terminal. Arrêtez-le là où il a été démarré, puis quittez et rouvrez l’application pour effectuer la mise à jour.",
+          "Connectée à un serveur Unsloth sur le port {port} que cette application n’a pas démarré, comme `unsloth studio` dans un terminal. La mise à jour arrête d’abord ce serveur.",
         desktopManualInstall:
           "Ouvrez la page des versions pour installer le dernier paquet Linux.",
         desktopCheckFailed: "Impossible de rechercher les mises à jour",
@@ -4306,6 +4325,7 @@ export const fr = {
         retryCheck: "Réessayer",
         checking: "Vérification...",
         updateNow: "Mettre à jour maintenant",
+        stopServerAndUpdate: "Arrêter le serveur et mettre à jour",
         openReleasePage: "Ouvrir la page des versions",
         unknownInstall:
           "Impossible de détecter le mode d'installation d'Unsloth. Pour les installations via installateur ou PyPI, utilisez les commandes ci-dessus.",
@@ -4958,6 +4978,8 @@ export const fr = {
       offloadPanelDepth: "profondeur de préchargement",
       offloadPanelPinned: "épinglée",
       offloadPanelSweepNote: "La fenêtre mobile montre l'ordre de chargement des couches, ralenti pour être visible ; les chiffres sont mesurés sur la dernière étape.",
+      offloadPanelRunning: "En cours",
+      offloadPanelLayer: "Couche {index}",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Carte inconnue",
       gradCheckpoint: "Checkpoint de gradient",
@@ -5778,6 +5800,7 @@ export const fr = {
       filter: "Filtrer",
       source: "Source",
       fileType: "Type de fichier",
+      unfiledOnly: "Uniquement les éléments sans dossier",
       clearFilters: "Effacer les filtres",
       workflow: "Créé avec",
       uploaded: "Importés",
@@ -6100,6 +6123,14 @@ export const fr = {
     },
   },
   projectsPage: {
+    newFolder: "Nouveau dossier",
+    newSubfolder: "Nouveau sous-dossier",
+    renameFolder: "Renommer le dossier",
+    deleteFolder: "Supprimer le dossier",
+    folderName: "Nom du dossier",
+    folderOptions: "Options du dossier",
+    moveToFolder: "Déplacer vers un dossier",
+    removeFromFolder: "Retirer du dossier",
     title: "Projets",
     search: "Rechercher des projets",
     importExport: "Importer / exporter des projets",
@@ -6350,6 +6381,7 @@ export const fr = {
   },
   desktopUpdate: {
     updatingBackend: "Mise à jour du backend...",
+    updatingUnslothAndBackend: "Mise à jour d'Unsloth et du backend...",
     downloadingApp: "Téléchargement de la mise à jour de l'application...",
     installing: "Installation de la mise à jour...",
     failed: "Échec de la mise à jour",

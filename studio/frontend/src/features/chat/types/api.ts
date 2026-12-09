@@ -247,6 +247,7 @@ export interface LoadModelResponse {
   is_vision: boolean;
   is_lora: boolean;
   is_gguf?: boolean;
+  gguf_variant?: string | null;
   is_local_model?: boolean;
   /** Unknown-typed so an older backend cannot render "undefined GB"; see parseCarveoutAdvice. */
   carveout_advice?: unknown;
@@ -288,6 +289,7 @@ export interface LoadModelResponse {
   reasoning_effort_default?: string | null;
   supports_tools?: boolean;
   cache_type_kv?: string | null;
+  effective_cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
   mlx_kv_quant_requested?: string | null;
   mlx_kv_quant_eligibility?: string | null;
@@ -424,6 +426,8 @@ export interface InferenceStatusResponse {
   serving_quants?: (string | null)[];
   resident_mib?: number | null;
   resident_on_gpu?: boolean | null;
+  /** A Vulkan llama.cpp's buffers, MiB by Vulkan ordinal. */
+  resident_vulkan_mib?: Record<string, number> | null;
   /** Keep multiple models loaded, as saved on the server. Absent from older servers. */
   multi_model_mode?: "off" | "fit" | "always";
   inference?: {
@@ -454,6 +458,7 @@ export interface InferenceStatusResponse {
   context_length_enforced?: boolean | null;
   context_unbounded_when_batched?: boolean;
   cache_type_kv?: string | null;
+  effective_cache_type_kv?: string | null;
   mlx_kv_quant?: string | null;
   mlx_kv_quant_requested?: string | null;
   mlx_kv_quant_eligibility?: string | null;
@@ -749,6 +754,7 @@ export interface OpenAIChatCompletionsRequest {
   provider_base_url?: string | null;
   provider_api_type?: "chat_completions" | "responses";
   provider_reasoning_config?: CustomReasoningConfig;
+  provider_request_usage?: boolean;
   /** Boolean toggle for OpenAI/Anthropic ephemeral cache_control. For Gemini the backend also accepts
    *  a cached-content resource name, forwarded as `generationConfig.cachedContent`. */
   enable_prompt_caching?: boolean | string | null;

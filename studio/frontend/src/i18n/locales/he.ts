@@ -965,8 +965,10 @@ export const he = {
     compactUnsupported: "כיווץ שיחה דורש מודל GGUF או MLX עם תמיכה בכלים",
   },
   chatFiles: {
+    search: "חיפוש בשמות קבצים או בפרומפטים",
+    otherFiles: "קבצים אחרים",
+    preview: "תצוגה מקדימה של {name}",
     title: "קבצים בצ׳אט הזה",
-    code: "קטעי קוד",
     showInChat: "הצג בצ׳אט",
     download: "הורדת {name}",
     saveFailed: "לא ניתן היה לשמור את {name}.",
@@ -2429,12 +2431,19 @@ export const he = {
         timeFormatDescription: "הצגת שעות בתבנית של 12 או 24 שעות.",
         timeFormatSystem: "ברירת המחדל של המערכת",
         timeFormat12: "12 שעות",
-        timeFormat24: "24 שעות",
+        timeFormat24: "תצוגת 24 שעות",
+        timeZone: "אזור זמן",
+        timeZoneDescription: "הצגת שעות באזור הזמן שתבחרו.",
+        time: "שעה",
+        timeDescription: "תבנית השעון ואזור הזמן לכל הזמנים המוצגים ב-Unsloth.",
+        timeZoneSystem: "ברירת המחדל של המערכת",
+        timeZoneSearch: "חיפוש אזורי זמן",
+        timeZoneNoResults: "לא נמצאו אזורי זמן תואמים",
       },
       notifications: {
         sectionTitle: "התראות",
-        showLoadedModels: "כרטיס מודלים טעונים",
-        showLoadedModelsDescription: "כרטיס בפינה עם כל מודל טעון, לפריקה בלחיצה.",
+        showLoadedModels: "הצגת כרטיס מודלים טעונים",
+        showLoadedModelsDescription: "כרטיס קטן בפינה שמציג את המודלים בזיכרון, כדי לפרוק כל אחד מהם בלחיצה אחת.",
         updateReminders: "תזכורות עדכון",
         updateRemindersDescription: "באיזו תדירות להציע גרסה חדשה כשהיא מוכנה.",
         llamaHint: "מודלי צ'אט ו-GGUF",
@@ -2464,6 +2473,12 @@ export const he = {
         menuBarIconSaveError: "עדכון הגדרת סמל שורת התפריטים נכשל.",
         loadError: "טעינת הגדרת ההפעלה בכניסה למערכת נכשלה.",
         saveError: "עדכון הגדרת ההפעלה בכניסה למערכת נכשל.",
+      },
+      desktopApp: {
+        sectionTitle: "אפליקציית שולחן העבודה",
+      },
+      transfers: {
+        sectionTitle: "הורדות והעלאות",
       },
       power: {
         sectionTitle: "חשמל",
@@ -4029,6 +4044,10 @@ export const he = {
       },
     },
     apiKeys: {
+      requestUsage: {
+        label: "דיווח על שימוש בטוקנים",
+        description: "מבקש מנקודת הקצה ספירת טוקנים מדויקת כדי שסרגל ההקשר יציג את השימוש האמיתי. כבו אם נקודת הקצה דוחה בקשות.",
+      },
       title: "API",
       description: "גישה ל-Unsloth באמצעות ה-API התואם ל-OpenAI.",
       readDocs: "קרא את תיעוד ה-API",
@@ -4225,7 +4244,7 @@ export const he = {
       description: "תיעוד, הערות גרסה, משוב ופרטי Build.",
       studioVersion: "גרסת Unsloth",
       packageVersion: "גרסת חבילה",
-      desktopAppVersion: "גרסת אפליקציית Desktop",
+      backendVersion: "גרסת השרת",
       desktopAppVersionUnavailable: "לא זמין",
       llamaCppVersion: "גרסת llama.cpp",
       audioCppVersion: "גרסת audio.cpp",
@@ -4313,7 +4332,7 @@ export const he = {
         desktopAvailableDescription:
           "עדכן כעת ואפליקציית שולחן העבודה תופעל מחדש בסיום.",
         desktopExternalServer:
-          "מחובר לשרת Unsloth בפורט {port} שהאפליקציה הזו לא הפעילה, כמו `unsloth studio` בטרמינל. עצור אותו במקום שבו הופעל, ואז צא מהאפליקציה ופתח אותה מחדש כדי לעדכן.",
+          "מחובר לשרת Unsloth בפורט {port} שהאפליקציה הזו לא הפעילה, כמו `unsloth studio` בטרמינל. העדכון יעצור קודם את השרת הזה.",
         desktopManualInstall:
           "פתח את דף השחרור כדי להתקין את חבילת ה-Linux העדכנית ביותר.",
         desktopCheckFailed: "לא ניתן לבדוק עדכונים",
@@ -4325,6 +4344,7 @@ export const he = {
         retryCheck: "נסה שוב",
         checking: "בודק...",
         updateNow: "עדכן כעת",
+        stopServerAndUpdate: "עצור את השרת ועדכן",
         openReleasePage: "פתח את דף הגרסה",
         unknownInstall:
           "לא ניתן לזהות כיצד Unsloth הותקן. עבור התקנות באמצעות Installer או PyPI, השתמש בפקודות למעלה.",
@@ -4949,6 +4969,8 @@ export const he = {
       offloadPanelDepth: "עומק טעינה מוקדמת",
       offloadPanelPinned: "נעול בזיכרון",
       offloadPanelSweepNote: "החלון הנע מראה את הסדר שבו השכבות נטענות, מואט כדי שיהיה אפשר לראותו; המספרים נמדדו בצעד האחרון.",
+      offloadPanelRunning: "פועלת",
+      offloadPanelLayer: "שכבה {index}",
       gradCheckpoint: "נקודות ביקורת לגרדיאנט",
       gradCheckpointTooltip:
         "פשרה בין זמן חישוב לזיכרון על ידי חישוב מחדש של אקטיבציות.",
@@ -5770,6 +5792,7 @@ export const he = {
       filter: "סינון",
       source: "מקור",
       fileType: "סוג קובץ",
+      unfiledOnly: "רק פריטים שאינם בתיקייה",
       clearFilters: "נקה מסננים",
       workflow: "נוצר באמצעות",
       uploaded: "הועלו",
@@ -6100,6 +6123,14 @@ export const he = {
     },
   },
   projectsPage: {
+    newFolder: "תיקייה חדשה",
+    newSubfolder: "תת-תיקייה חדשה",
+    renameFolder: "שינוי שם התיקייה",
+    deleteFolder: "מחיקת התיקייה",
+    folderName: "שם התיקייה",
+    folderOptions: "אפשרויות תיקייה",
+    moveToFolder: "העברה לתיקייה",
+    removeFromFolder: "הסרה מהתיקייה",
     title: "פרויקטים",
     search: "חיפוש פרויקטים",
     importExport: "ייבוא / ייצוא פרויקטים",
@@ -6350,6 +6381,7 @@ export const he = {
   },
   desktopUpdate: {
     updatingBackend: "מעדכן את ה-backend...",
+    updatingUnslothAndBackend: "מעדכן את Unsloth ואת ה-backend...",
     downloadingApp: "מוריד את עדכון האפליקציה...",
     installing: "מתקין את העדכון...",
     failed: "העדכון נכשל",

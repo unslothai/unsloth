@@ -44,7 +44,7 @@ import {
   type UpdateInstallSource,
   UpdateStudioInstructions,
 } from "../components/update-studio-instructions";
-import { loadDesktopAppVersion } from "../desktop-app-version";
+import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 
 type ApiObject = Record<string, unknown>;
@@ -168,7 +168,7 @@ export function AboutTab() {
   const [dockerInstall, setDockerInstall] = useState<DockerInstall | null>(
     null,
   );
-  const [desktopAppVersion, setDesktopAppVersion] = useState<string | null>();
+  const desktopAppVersion = useDesktopAppVersion();
   const [studioVersions, setStudioVersions] = useState<StudioVersions>({
     packageVersion: null,
     studioVersion: null,
@@ -190,13 +190,6 @@ export function AboutTab() {
         setDockerInstall(next.docker);
       }
     });
-    if (isTauri) {
-      loadDesktopAppVersion().then((version) => {
-        if (!canceled) {
-          setDesktopAppVersion(version);
-        }
-      });
-    }
 
     return () => {
       canceled = true;
@@ -281,6 +274,7 @@ export function AboutTab() {
       <StudioVersionSection
         desktopAppVersion={desktopAppVersion}
         versions={studioVersions}
+        showBackendVersion
       />
 
       <EngineVersionsSection onStatusChange={setLlamaStatus} />

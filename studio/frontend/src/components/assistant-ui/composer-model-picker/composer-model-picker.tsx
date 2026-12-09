@@ -74,7 +74,13 @@ import {
   useHubModelSearch,
   servedCheckpoint,
   useOnlineStatus,
+  UpdateConfirmDialog,
 } from "@/features/hub";
+import { selectActiveJob } from "@/features/hub/download-manager";
+import {
+  getGgufVariantsCacheVersion,
+  subscribeGgufVariantsCache,
+} from "@/features/hub/inventory/gguf-variants-cache-events";
 import { useAvatarImageUrl } from "@/features/hub/catalog/owner-avatar";
 import {
   checkpointQuantFormat,
@@ -86,6 +92,7 @@ import {
   hfCacheRepoId,
   isStandaloneGgufPath,
 } from "@/features/hub/lib/model-identity";
+import { isHuggingFaceOffline } from "@/features/hub/lib/network";
 import {
   AUDIO_CATALOG,
   ConnectedModelInfoDialog,
@@ -206,6 +213,8 @@ import {
   type CSSProperties,
   Fragment,
   type InputHTMLAttributes,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   type Ref,
   memo,
@@ -216,7 +225,13 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
+import {
+  applyPickerUpdates,
+  createPickerUpdates,
+  pickerRowUpdates,
+} from "./picker-updates";
 import { useAnimatedListHeight } from "./animated-height";
 import { useComposerModelPickerSource } from "./context";
 import { useCustomFolders } from "./custom-folders";
@@ -334,6 +349,17 @@ function writeExpanded(expanded: boolean): void {
     // Storage blocked.
   }
 }
+
+const BACKGROUND_SCAN_START_MS = 4000;
+const pickerUpdates = createPickerUpdates();
+// Cache invalidations can precede the picker's lazy import.
+for (const key of pickerUpdates.getSnapshot().answers.keys()) {
+  const repoId = key.slice("gguf:".length);
+  if (getGgufVariantsCacheVersion(repoId) !== "0:0") {
+    pickerUpdates.invalidate(repoId);
+  }
+}
+subscribeGgufVariantsCache(pickerUpdates.invalidate);
 
 const QUANTS_OPEN_KEY = "unsloth_composer_picker_quants_open";
 const QUANTS_OPEN_MAX = 200;
@@ -571,6 +597,45 @@ async function rowQuants(
     hasVision:
       typeof res?.has_vision === "boolean" ? res.has_vision : undefined,
   };
+}
+
+async function scanRowUpdates(
+  row: Row,
+  live: () => boolean,
+  {
+    background,
+    onReadStart,
+  }: { background?: boolean; onReadStart?: () => void } = {},
+): Promise<void> {
+  const target = quantTarget(row);
+  const canRead = () =>
+    live() && !isHuggingFaceOffline() && !modelDownloading(row.id);
+  if (!target || !canRead()) {
+    return;
+  }
+  await pickerUpdates.readSerial(
+    () => {
+      if (!canRead()) {
+        return;
+      }
+      const finish = pickerUpdates.beginScan(row.id);
+      if (!finish) {
+        return;
+      }
+      onReadStart?.();
+      return rowQuants({ ...target, remote: true, everyQuant: true }).then(
+        ({ quants }) => finish(quants),
+        () => finish(),
+      );
+    },
+    background,
+  );
+}
+
+function modelDownloading(repoId: string): boolean {
+  return Boolean(
+    selectActiveJob(useDownloadManagerStore.getState(), "model", repoId),
+  );
 }
 
 function hubParts(
@@ -1060,10 +1125,42 @@ const JUMP_LABEL: Partial<Record<ListSection, string>> = {
   custom: "Go to custom folders",
 };
 
-function AmberTag({ label, hint }: { label: string; hint: string }) {
+function tagPress(onPress: () => void) {
+  return {
+    role: "button" as const,
+    tabIndex: 0,
+    onClick: (event: ReactMouseEvent) => {
+      event.stopPropagation();
+      onPress();
+    },
+    onKeyDown: (event: ReactKeyboardEvent) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        event.stopPropagation();
+        onPress();
+      }
+    },
+  };
+}
+
+function AmberTag({
+  label,
+  hint,
+  onPress,
+}: {
+  label: string;
+  hint: string;
+  onPress?: () => void;
+}) {
   return (
     <Hint label={hint}>
-      <span className="shrink-0 text-ui-11 font-medium text-amber-700 dark:text-amber-300">
+      <span
+        className={cn(
+          "shrink-0 text-ui-11 font-medium text-amber-700 dark:text-amber-300",
+          onPress && "cursor-pointer underline-offset-2 hover:underline",
+        )}
+        {...(onPress ? tagPress(onPress) : {})}
+      >
         {label}
       </span>
     </Hint>
@@ -1085,18 +1182,22 @@ function StatusTag({
   label,
   hint,
   lead,
+  onPress,
 }: {
   tone: keyof typeof STATUS_TONE;
   label: string;
   hint?: string;
   lead?: ReactNode;
+  onPress?: () => void;
 }) {
   const tag = (
     <span
       className={cn(
         "inline-flex h-[calc(16px*var(--ui-space-scale,1))] shrink-0 items-center gap-1 rounded-full px-[calc(7px*var(--ui-space-scale,1))] font-sans text-ui-10 font-medium leading-none",
         STATUS_TONE[tone],
+        onPress && "cursor-pointer hover:brightness-125",
       )}
+      {...(onPress ? tagPress(onPress) : {})}
     >
       {lead}
       {label}
@@ -1110,12 +1211,14 @@ function QuantStatus({
   loaded,
   recommended,
   onDevice,
+  onUpdate,
 }: {
   variant: GgufVariantDetail;
   loaded: boolean;
   recommended: boolean;
   /** Off Discover every quant is on disk, and a dot marks the loaded one. */
   onDevice: boolean;
+  onUpdate?: () => void;
 }) {
   const tags: ReactNode[] = [];
   if (onDevice && loaded) {
@@ -1157,7 +1260,13 @@ function QuantStatus({
   }
   if ((loaded || variant.downloaded) && variant.update_available) {
     tags.push(
-      <StatusTag key="update" tone="amber" label="Update" hint={UPDATE_HINT} />,
+      <StatusTag
+        key="update"
+        tone="amber"
+        label="Update"
+        hint={onUpdate ? UPDATE_PRESS_HINT : UPDATE_HINT}
+        onPress={onUpdate}
+      />,
     );
   }
   return tags.length > 0 ? <>{tags}</> : null;
@@ -1170,6 +1279,7 @@ const PARTIAL_HINT = {
 };
 const UPDATE_HINT =
   "A newer upload is on Hugging Face. Update it from the menu.";
+const UPDATE_PRESS_HINT = "A newer upload is on Hugging Face. Click to update.";
 
 function Hint({
   label,
@@ -1640,8 +1750,10 @@ export function ComposerModelPicker({
     [rawSource],
   );
   const navigate = useNavigate();
-  const reasoning = useComposerReasoning();
   const pane = source?.selection;
+  const reasoning = useComposerReasoning(
+    pane?.reasoningPane ? { key: pane.reasoningPane, id: pane.id } : null,
+  );
   const browseOnly = source?.browseOnly === true;
   const hiddenIds = source?.hiddenIds;
   const runtimeCheckpoint = useChatRuntimeStore((s) => s.params.checkpoint);
@@ -1745,9 +1857,22 @@ export function ComposerModelPicker({
     setHighlightState(next);
   }, []);
   const [resolving, setResolving] = useState<string | null>(null);
-  const [deviceQuants, setDeviceQuants] = useState<
+  const [diskQuants, setDiskQuants] = useState<
     ReadonlyMap<string, GgufVariantDetail[]>
   >(() => new Map());
+  const { answers, scanVersion } = useSyncExternalStore(
+    pickerUpdates.subscribe,
+    pickerUpdates.getSnapshot,
+  );
+  const deviceQuants = useMemo(() => {
+    const next = new Map(diskQuants);
+    for (const [key, list] of diskQuants) {
+      if (key.startsWith("gguf:")) {
+        next.set(key, applyPickerUpdates(list, answers.get(key.toLowerCase())));
+      }
+    }
+    return next;
+  }, [diskQuants, answers]);
   const [devicePartials, setDevicePartials] = useState<
     ReadonlyMap<string, GgufVariantDetail[]>
   >(() => new Map());
@@ -2511,6 +2636,52 @@ export function ComposerModelPicker({
     [open, inventory.cachedGguf, loraModels],
   );
   const quantsReadAt = useRef(new Map<string, object>());
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cache invalidation restarts the scan.
+  useEffect(() => {
+    if (!online) {
+      return;
+    }
+    const due = rows.filter(
+      (row) =>
+        row.kind === "gguf" &&
+        row.gguf &&
+        !row.partial &&
+        pickerUpdates.canScan(row.id),
+    );
+    if (due.length === 0) {
+      return;
+    }
+    let live = true;
+    const wait = (ms: number) =>
+      new Promise<void>((resolve) => setTimeout(resolve, ms));
+    const idle = () =>
+      new Promise<void>((resolve) => {
+        const ric = window.requestIdleCallback;
+        if (typeof ric === "function") {
+          ric(() => resolve(), { timeout: 5000 });
+        } else {
+          setTimeout(resolve, 250);
+        }
+      });
+    void (async () => {
+      await wait(BACKGROUND_SCAN_START_MS);
+      for (const row of due) {
+        if (!live || document.hidden) {
+          return;
+        }
+        await idle();
+        if (!live || document.hidden) {
+          return;
+        }
+        await scanRowUpdates(row, () => live && !document.hidden, {
+          background: true,
+        });
+      }
+    })();
+    return () => {
+      live = false;
+    };
+  }, [online, rows, scanVersion]);
   const quantsEpochRef = useRef(quantsEpoch);
   quantsEpochRef.current = quantsEpoch;
   useEffect(() => {
@@ -2556,7 +2727,7 @@ export function ComposerModelPicker({
       for (const [key] of found) {
         quantsReadAt.current.set(key, epoch);
       }
-      setDeviceQuants((prev) => {
+      setDiskQuants((prev) => {
         const next = new Map(prev);
         for (const [key, list] of found) {
           if (list) {
@@ -3299,6 +3470,14 @@ export function ComposerModelPicker({
       return;
     }
     const abort = new AbortController();
+    const updateGeneration = pickerUpdates.generation(row.id);
+    const recordOfferUpdates =
+      row.kind === "gguf" &&
+      target.remote &&
+      target.everyQuant &&
+      online &&
+      !isHuggingFaceOffline() &&
+      !modelDownloading(row.id);
     offerAbort.current = abort;
     setOffer({
       key: row.key,
@@ -3336,6 +3515,9 @@ export function ComposerModelPicker({
       }
       if (!mlx && list.length > 0) {
         noteListedFit(row.id, list);
+      }
+      if (recordOfferUpdates) {
+        pickerUpdates.record(row.id, list, updateGeneration);
       }
       if (mlxRepo && !(mlx && list.length > 0)) {
         pickWhole();
@@ -3481,91 +3663,53 @@ export function ComposerModelPicker({
 
   // The disk read cannot see newer uploads: an open quant list asks the Hub once, as the header picker did.
   const updatesReadAt = useRef(new Map<string, object>());
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the open rows are the trigger; variantCount reads deviceQuants.
+  const updateEpoch = useMemo(
+    () => ({ quantsEpoch, scanVersion }),
+    [quantsEpoch, scanVersion],
+  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: raw quant lists and expansion state trigger the read.
   useEffect(() => {
-    if (!open) {
+    if (!open || !online) {
       return;
     }
     const queue = shownRows.filter(
       (row) =>
         row.kind === "gguf" &&
         !row.favoriteQuant &&
-        variantCount(row) > 1 &&
+        (diskQuants.get(row.key)?.length ?? 0) + partialsOf(row).length > 1 &&
         quantsOpenFor(row.key) &&
-        updatesReadAt.current.get(row.key) !== quantsEpoch,
+        pickerUpdates.canScan(row.id) &&
+        updatesReadAt.current.get(row.key) !== updateEpoch,
     );
     if (queue.length === 0) {
       return;
     }
     let live = true;
-    const epoch = quantsEpoch;
-    for (const row of queue) {
-      updatesReadAt.current.set(row.key, epoch);
-    }
     void readBounded(
       queue,
       QUANT_READ_WORKERS,
       async (row) => {
-        const target = quantTarget(row);
-        if (!target) {
-          return null;
-        }
-        try {
-          const { quants } = await rowQuants({
-            ...target,
-            remote: true,
-            everyQuant: true,
-          });
-          return [row.key, quants] as const;
-        } catch {
-          return null;
-        }
-      },
-      (found) => {
-        if (!found || quantsEpochRef.current !== epoch) {
-          return;
-        }
-        const [key, listed] = found;
-        const updated = new Set(
-          listed
-            .filter((v) => v.update_available)
-            .map((v) => v.quant.toLowerCase()),
-        );
-        if (updated.size === 0) {
-          return;
-        }
-        setDeviceQuants((prev) => {
-          const onDisk = prev.get(key);
-          if (!onDisk) {
-            return prev;
-          }
-          const next = new Map(prev);
-          next.set(
-            key,
-            onDisk.map((v) =>
-              updated.has(v.quant.toLowerCase())
-                ? { ...v, update_available: true }
-                : v,
-            ),
-          );
-          return next;
+        await scanRowUpdates(row, () => live, {
+          onReadStart: () => {
+            updatesReadAt.current.set(row.key, updateEpoch);
+          },
         });
       },
+      () => undefined,
       () => live,
     );
     return () => {
       live = false;
-      for (const row of queue) {
-        updatesReadAt.current.delete(row.key);
-      }
     };
   }, [
     open,
     shownRows,
-    deviceQuants,
+    diskQuants,
+    devicePartials,
     expandQuantizations,
     quantsOpenByRow,
-    quantsEpoch,
+    online,
+    updateEpoch,
   ]);
 
   const downloadUnloadableMlx = (row: Row) => {
@@ -3953,12 +4097,14 @@ export function ComposerModelPicker({
     requestAnimationFrame(() => searchRef.current?.focus());
   };
 
-  const showEffort = !pane && reasoning.isEffort && reasoning.levels.length > 1;
+  const ownsReasoning = !pane || pane.reasoningPane !== undefined;
+  const showEffort =
+    ownsReasoning && reasoning.isEffort && reasoning.levels.length > 1;
   const showThinkingSwitch =
-    !pane && reasoning.supportsReasoning && !showEffort;
+    ownsReasoning && reasoning.supportsReasoning && !showEffort;
   const showFastSwitch = !pane && reasoning.supportsFast && !showEffort;
   const showPreserve = !pane && reasoning.supportsPreserve;
-  const reasoningChip = pane ? null : reasoning.chipLabel;
+  const reasoningChip = ownsReasoning ? reasoning.chipLabel : null;
   const hasFoot =
     showThinkingSwitch || showPreserve || showEffort || showFastSwitch;
 
@@ -4234,7 +4380,9 @@ export function ComposerModelPicker({
       variant: variant.quant,
       expectedBytes: quantBytes(variant),
     });
-    if (outcome === "conflict") {
+    if (outcome === "started") {
+      pickerUpdates.forget(repoId, variant.quant);
+    } else if (outcome === "conflict") {
       setUpdateConflictKey(jobKeyOf("model", repoId, variant.quant));
     } else if (outcome === "busy") {
       toast.info("A download for this model is already in progress", {
@@ -4267,6 +4415,28 @@ export function ComposerModelPicker({
           },
         }
       : undefined;
+
+  const [tagUpdate, setTagUpdate] = useState<{
+    row: Row;
+    variant: GgufVariantDetail;
+  } | null>(null);
+  const pressUpdateFor = (row: Row, variant: GgufVariantDetail) => {
+    const update = updateFor(row, variant);
+    return update && !update.disabled
+      ? () => setTagUpdate({ row, variant })
+      : undefined;
+  };
+  const tagUpdateAvailable = tagUpdate && answers
+    .get(`gguf:${tagUpdate.row.id.toLowerCase()}`)
+    ?.quants.has(tagUpdate.variant.quant.toLowerCase());
+  useEffect(() => {
+    if (!open || !tagUpdateAvailable) {
+      setTagUpdate(null);
+    }
+  }, [open, tagUpdateAvailable]);
+  const tagUpdateInfo = tagUpdate && tagUpdateAvailable
+    ? updateFor(tagUpdate.row, tagUpdate.variant)
+    : undefined;
 
   const deleteQuantFor = (row: Row, variant: GgufVariantDetail) => {
     const inMemory =
@@ -4525,6 +4695,13 @@ export function ComposerModelPicker({
           : onDisk.length === 1
             ? onDisk[0]
             : undefined;
+    const headerUpdates = pickerRowUpdates(
+      onDisk,
+      row.favoriteQuant ? (savedVariant ?? null) : undefined,
+    );
+    const pressHeaderUpdate = headerUpdates.length === 1
+      ? pressUpdateFor(row, headerUpdates[0])
+      : undefined;
     // Known without a quant listing, for Reset run settings and the gear's saved state.
     const savedMeta = savedVariant
       ? ggufMeta(row, savedVariant, true, true, row.gguf?.has_vision)
@@ -4674,8 +4851,12 @@ export function ComposerModelPicker({
                   row.resumable ? PARTIAL_HINT.resumable : PARTIAL_HINT.restart
                 }
               />
-            ) : onDisk.some((v) => v.update_available) ? (
-              <AmberTag label="Update" hint={UPDATE_HINT} />
+            ) : headerUpdates.length > 0 ? (
+              <AmberTag
+                label="Update"
+                hint={pressHeaderUpdate ? UPDATE_PRESS_HINT : UPDATE_HINT}
+                onPress={pressHeaderUpdate}
+              />
             ) : null}
             {soleQuant ? (
               <QuantPill quant={soleQuant} gguf={row.format === "gguf"} />
@@ -4764,7 +4945,7 @@ export function ComposerModelPicker({
                         />
                       ) : undefined
                     }
-                    update={wholeQuant ? updateFor(row, onDisk[0]) : undefined}
+                    update={updateFor(row, savedVariant)}
                     pin={
                       canStar
                         ? {
@@ -5131,12 +5312,14 @@ export function ComposerModelPicker({
       onPick,
       actions,
       onDevice = false,
+      onUpdate,
     }: {
       loaded: boolean;
       recommended: boolean;
       onPick: () => void;
       actions: ReactNode;
       onDevice?: boolean;
+      onUpdate?: () => void;
     },
   ) => {
     const fit = classifyVariantFitOnCard(quantBudget.fitOf, variant, 0);
@@ -5178,6 +5361,7 @@ export function ComposerModelPicker({
               loaded={loaded}
               recommended={recommended}
               onDevice={onDevice}
+              onUpdate={onUpdate}
             />
           </span>
           <span className="flex shrink-0 items-center gap-1.5">
@@ -5233,6 +5417,7 @@ export function ComposerModelPicker({
             },
             actions: renderQuantActions(row, variant, true),
             onDevice: true,
+            onUpdate: pressUpdateFor(row, variant),
           }),
         )}
       </div>
@@ -5272,7 +5457,9 @@ export function ComposerModelPicker({
       );
     }
     const { ordered, recommended } = pickerOrderedGgufVariants(
-      offer.quants,
+      row.kind === "gguf"
+        ? applyPickerUpdates(offer.quants, answers.get(row.key.toLowerCase()))
+        : offer.quants,
       offer.defaultVariant,
       quantBudget,
     );
@@ -5292,6 +5479,7 @@ export function ComposerModelPicker({
               !offer.mlx,
               offer.hasVision ?? row.gguf?.has_vision,
             ),
+            onUpdate: pressUpdateFor(row, variant),
           }),
         )}
       </div>
@@ -6286,6 +6474,29 @@ export function ComposerModelPicker({
               </div>
             ) : null}
           </div>
+        ) : null}
+        {open && tagUpdateInfo && !tagUpdateInfo.disabled ? (
+          <UpdateConfirmDialog
+            open={true}
+            onOpenChange={(next) => {
+              if (!next) {
+                setTagUpdate(null);
+              }
+            }}
+            title={tagUpdateInfo.title}
+            description={tagUpdateInfo.description}
+            updating={false}
+            onConfirm={() => {
+              setTagUpdate(null);
+              void Promise.resolve()
+                .then(tagUpdateInfo.onConfirm)
+                .catch((err) => {
+                  toast.error(
+                    err instanceof Error ? err.message : "Failed to start update",
+                  );
+                });
+            }}
+          />
         ) : null}
       </PopoverContent>
       {connectedSettings && pageActive

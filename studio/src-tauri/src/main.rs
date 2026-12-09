@@ -2638,6 +2638,7 @@ fn main() {
             commands::get_server_logs,
             commands::open_logs_dir,
             commands::open_models_dir,
+            commands::attached_update_blocker,
             commands::confirm_backend_update,
             commands::start_backend_update,
             commands::start_managed_repair,

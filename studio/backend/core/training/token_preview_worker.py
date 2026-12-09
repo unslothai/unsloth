@@ -37,14 +37,21 @@ def _load_tokenizer(config: dict):
     try:
         return AutoTokenizer.from_pretrained(source, token = token, trust_remote_code = False)
     except Exception as root_error:
-        # Spark-TTS keeps its tokenizer under LLM/, as _spark_tts_tokenizer_kwargs reads it for training. No
-        # adapter base fallback: that repo comes from the adapter's own config, which the route never authorized.
+        # Spark-TTS keeps its tokenizer under LLM/. Skip the adapter base because the route never authorized it.
         try:
             return AutoTokenizer.from_pretrained(
                 source, token = token, trust_remote_code = False, subfolder = "LLM"
             )
         except Exception:
-            raise root_error from None
+            pass
+        if isinstance(root_error, ValueError) and "`trust_remote_code=True`" in str(root_error):
+            try:
+                return AutoTokenizer.from_pretrained(
+                    source, token = token, trust_remote_code = False, subfolder = "tokenizer-compat"
+                )
+            except Exception:
+                pass
+        raise root_error from None
 
 
 def _byte_level_decoder() -> dict:

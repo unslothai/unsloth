@@ -1020,8 +1020,10 @@ export const tr = {
       "Sıkıştırma için araç desteği olan bir GGUF veya MLX modeli gerekir",
   },
   chatFiles: {
+    search: "Dosya adlarında veya istemlerde ara",
+    otherFiles: "Diğer dosyalar",
+    preview: "{name} için önizlemeyi göster",
     title: "Bu sohbetteki dosyalar",
-    code: "Kod parçacıkları",
     showInChat: "Sohbette göster",
     download: "{name} dosyasını indir",
     saveFailed: "{name} kaydedilemedi.",
@@ -2556,13 +2558,19 @@ export const tr = {
         timeFormatDescription: "Saatleri 12 veya 24 saat biçiminde göster.",
         timeFormatSystem: "Sistem varsayılanı",
         timeFormat12: "12 saat",
-        timeFormat24: "24 saat",
+        timeFormat24: "24 saat biçimi",
+        timeZone: "Saat dilimi",
+        timeZoneDescription: "Saatleri seçtiğiniz saat diliminde göster.",
+        time: "Saat",
+        timeDescription: "Unsloth'ta gösterilen tüm saatler için saat biçimi ve saat dilimi.",
+        timeZoneSystem: "Sistem varsayılanı",
+        timeZoneSearch: "Saat dilimlerinde ara",
+        timeZoneNoResults: "Eşleşen saat dilimi yok",
       },
       notifications: {
         sectionTitle: "Bildirimler",
-        showLoadedModels: "Yüklü modeller kartı",
-        showLoadedModelsDescription:
-          "Yüklü tüm modelleri gösteren, tek tıklamayla bellekten kaldırmanızı sağlayan bir köşe kartı.",
+        showLoadedModels: "Yüklü modeller kartını göster",
+        showLoadedModelsDescription: "Köşedeki küçük bir kart bellekteki modelleri listeler; herhangi birini tek tıkla kaldırabilirsiniz.",
         updateReminders: "Güncelleme anımsatıcıları",
         updateRemindersDescription:
           "Yeni bir sürüm hazır olduğunda ne sıklıkla önerileceği.",
@@ -2592,6 +2600,12 @@ export const tr = {
         menuBarIconSaveError: "Menü çubuğu simgesi ayarı güncellenemedi.",
         loadError: "Oturum açıldığında başlatma ayarı yüklenemedi.",
         saveError: "Oturum açıldığında başlatma ayarı güncellenemedi.",
+      },
+      desktopApp: {
+        sectionTitle: "Masaüstü uygulaması",
+      },
+      transfers: {
+        sectionTitle: "İndirmeler ve yüklemeler",
       },
       power: {
         sectionTitle: "Güç",
@@ -4145,6 +4159,10 @@ export const tr = {
         "Bu Unsloth'a diğer cihazlarınızdan yerel ağınız veya geçici bir herkese açık URL üzerinden erişin.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Token kullanımını bildir",
+        description: "Bağlam çubuğunun gerçek kullanımı göstermesi için uç noktadan kesin token sayılarını ister. Uç nokta istekleri reddederse kapatın.",
+      },
       title: "API",
       description: "Unsloth'a OpenAI ve Anthropic uyumlu API üzerinden erişin.",
       readDocs: "API belgelerini okuyun",
@@ -4442,7 +4460,7 @@ export const tr = {
         "Belgeler, sürüm notları, geri bildirim ve derleme bilgileri.",
       studioVersion: "Unsloth Sürümü",
       packageVersion: "Paket Sürümü",
-      desktopAppVersion: "Masaüstü Uygulaması Sürümü",
+      backendVersion: "Arka uç sürümü",
       desktopAppVersionUnavailable: "Kullanılamıyor",
       llamaCppVersion: "llama.cpp Sürümü",
       audioCppVersion: "audio.cpp Sürümü",
@@ -4532,7 +4550,7 @@ export const tr = {
         desktopAvailableDescription:
           "Şimdi güncelleyin; işlem bittiğinde masaüstü uygulaması yeniden başlar.",
         desktopExternalServer:
-          "Bu uygulamanın başlatmadığı, {port} numaralı bağlantı noktasındaki bir Unsloth sunucusuna bağlı; örneğin bir terminaldeki `unsloth studio`. Güncellemek için sunucuyu başlatıldığı yerden durdurun, ardından uygulamadan çıkıp yeniden açın.",
+          "Bu uygulamanın başlatmadığı, {port} numaralı bağlantı noktasındaki bir Unsloth sunucusuna bağlı; örneğin bir terminaldeki `unsloth studio`. Güncelleme önce bu sunucuyu durdurur.",
         desktopManualInstall:
           "En son Linux paketini kurmak için sürüm sayfasını açın.",
         desktopCheckFailed: "Güncellemeler denetlenemedi",
@@ -4546,6 +4564,7 @@ export const tr = {
         retryCheck: "Yeniden dene",
         checking: "Denetleniyor...",
         updateNow: "Şimdi güncelle",
+        stopServerAndUpdate: "Sunucuyu durdur ve güncelle",
         openReleasePage: "Sürüm sayfasını aç",
         unknownInstall:
           "Unsloth'un nasıl kurulduğu algılanamadı. Yükleyici veya PyPI kurulumları için yukarıdaki komutları kullanın.",
@@ -5199,10 +5218,12 @@ export const tr = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "ön getirme derinliği",
       offloadPanelPinned: "sabitlenmiş",
-      offloadPanelSweepNote:
-        "Hareketli pencere, katmanların getirilme sırasını görünür olması için yavaşlatılmış olarak gösterir; sayılar son adımda ölçülmüştür.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Bilinmeyen kart",
+      offloadPanelSweepNote:
+        "Hareketli pencere, katmanların getirilme sırasını görünür olması için yavaşlatılmış olarak gösterir; sayılar son adımda ölçülmüştür.",
+      offloadPanelRunning: "Çalışıyor",
+      offloadPanelLayer: "Katman {index}",
       gradCheckpoint: "Gradyan Kontrol Noktası Oluşturma",
       gradCheckpointTooltip:
         "Aktivasyonları yeniden hesaplayarak bellekten tasarruf için hesaplama gücünden ödün verir.",
@@ -6061,6 +6082,7 @@ export const tr = {
       filter: "Filtrele",
       source: "Kaynak",
       fileType: "Dosya türü",
+      unfiledOnly: "Yalnızca klasör dışındaki öğeler",
       clearFilters: "Filtreleri temizle",
       workflow: "Oluşturma aracı",
       uploaded: "Yüklenenler",
@@ -6402,6 +6424,14 @@ export const tr = {
     },
   },
   projectsPage: {
+    newFolder: "Yeni klasör",
+    newSubfolder: "Yeni alt klasör",
+    renameFolder: "Klasörü yeniden adlandır",
+    deleteFolder: "Klasörü sil",
+    folderName: "Klasör adı",
+    folderOptions: "Klasör seçenekleri",
+    moveToFolder: "Klasöre taşı",
+    removeFromFolder: "Klasörden çıkar",
     title: "Projeler",
     search: "Projelerde ara",
     importExport: "Projeleri içe / dışa aktar",
@@ -6659,6 +6689,7 @@ export const tr = {
   },
   desktopUpdate: {
     updatingBackend: "Arka uç güncelleniyor...",
+    updatingUnslothAndBackend: "Unsloth ve arka uç güncelleniyor...",
     downloadingApp: "Uygulama güncellemesi indiriliyor...",
     installing: "Güncelleme yükleniyor...",
     failed: "Güncelleme başarısız oldu",

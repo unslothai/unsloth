@@ -1036,8 +1036,10 @@ export const nl = {
       "Comprimeren vereist een GGUF- of MLX-model met toolondersteuning",
   },
   chatFiles: {
+    search: "Zoeken in bestandsnamen of prompts",
+    otherFiles: "Overige bestanden",
+    preview: "Voorbeeld van {name} bekijken",
     title: "Bestanden in deze chat",
-    code: "Codefragmenten",
     showInChat: "Tonen in chat",
     download: "{name} downloaden",
     saveFailed: "Kan {name} niet opslaan.",
@@ -2595,13 +2597,19 @@ export const nl = {
         timeFormatDescription: "Toon tijden in 12-uurs- of 24-uursnotatie.",
         timeFormatSystem: "Systeemstandaard",
         timeFormat12: "12-uurs",
-        timeFormat24: "24-uurs",
+        timeFormat24: "24-uursnotatie",
+        timeZone: "Tijdzone",
+        timeZoneDescription: "Toon tijden in de tijdzone die je kiest.",
+        time: "Tijd",
+        timeDescription: "Klokweergave en tijdzone voor alle tijden in Unsloth.",
+        timeZoneSystem: "Systeemstandaard",
+        timeZoneSearch: "Tijdzones zoeken",
+        timeZoneNoResults: "Geen overeenkomende tijdzones",
       },
       notifications: {
         sectionTitle: "Meldingen",
-        showLoadedModels: "Kaart met geladen modellen",
-        showLoadedModelsDescription:
-          "Een kaart in de hoek met alle geladen modellen, om er met één klik een te ontladen.",
+        showLoadedModels: "Kaart met geladen modellen tonen",
+        showLoadedModelsDescription: "Een klein kaartje in de hoek met de modellen in het geheugen, zodat je er elk met één klik kunt ontladen.",
         updateReminders: "Updateherinneringen",
         updateRemindersDescription:
           "Hoe vaak een nieuwe versie wordt aangeboden wanneer die klaarstaat.",
@@ -2634,6 +2642,12 @@ export const nl = {
         loadError: "Kan de instelling voor starten bij inloggen niet laden.",
         saveError:
           "Kan de instelling voor starten bij inloggen niet bijwerken.",
+      },
+      desktopApp: {
+        sectionTitle: "Desktop-app",
+      },
+      transfers: {
+        sectionTitle: "Downloads en uploads",
       },
       power: {
         sectionTitle: "Energie",
@@ -4189,6 +4203,10 @@ export const nl = {
         "Bereik deze Unsloth vanaf je andere apparaten, via je lokale netwerk of een tijdelijke openbare URL.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Tokengebruik rapporteren",
+        description: "Vraagt het endpoint om exacte tokenaantallen, zodat de contextbalk het echte gebruik toont. Zet dit uit als het endpoint verzoeken weigert.",
+      },
       title: "API",
       description:
         "Toegang tot Unsloth via de met OpenAI en Anthropic compatibele API.",
@@ -4488,7 +4506,7 @@ export const nl = {
         "Documentatie, releaseopmerkingen, feedback en buildinformatie.",
       studioVersion: "Unsloth-versie",
       packageVersion: "Pakketversie",
-      desktopAppVersion: "Versie van desktop-app",
+      backendVersion: "Backendversie",
       desktopAppVersionUnavailable: "Niet beschikbaar",
       llamaCppVersion: "llama.cpp-versie",
       audioCppVersion: "audio.cpp-versie",
@@ -4580,7 +4598,7 @@ export const nl = {
         desktopAvailableDescription:
           "Werk nu bij; de desktop-app start opnieuw wanneer dit klaar is.",
         desktopExternalServer:
-          "Verbonden met een Unsloth-server op poort {port} die deze app niet heeft gestart, zoals `unsloth studio` in een terminal. Stop hem waar hij is gestart, sluit dan de app af en open hem opnieuw om bij te werken.",
+          "Verbonden met een Unsloth-server op poort {port} die deze app niet heeft gestart, zoals `unsloth studio` in een terminal. Bijwerken stopt eerst die server.",
         desktopManualInstall:
           "Open de releasepagina om het nieuwste Linux-pakket te installeren.",
         desktopCheckFailed: "Kan niet controleren op updates",
@@ -4593,6 +4611,7 @@ export const nl = {
         retryCheck: "Opnieuw proberen",
         checking: "Controleren...",
         updateNow: "Nu bijwerken",
+        stopServerAndUpdate: "Server stoppen en bijwerken",
         openReleasePage: "Releasepagina openen",
         unknownInstall:
           "Kan niet detecteren hoe Unsloth is geïnstalleerd. Gebruik voor installaties via het installatieprogramma of PyPI de opdrachten hierboven.",
@@ -5246,10 +5265,12 @@ export const nl = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "prefetch-diepte",
       offloadPanelPinned: "vastgezet",
-      offloadPanelSweepNote:
-        "Het bewegende venster toont de volgorde waarin lagen worden opgehaald, vertraagd zodat het zichtbaar is; de getallen zijn gemeten bij de laatste stap.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Onbekende kaart",
+      offloadPanelSweepNote:
+        "Het bewegende venster toont de volgorde waarin lagen worden opgehaald, vertraagd zodat het zichtbaar is; de getallen zijn gemeten bij de laatste stap.",
+      offloadPanelRunning: "Actief",
+      offloadPanelLayer: "Laag {index}",
       gradCheckpoint: "Gradient checkpointing",
       gradCheckpointTooltip:
         "Ruil rekenkracht in voor geheugen door activaties opnieuw te berekenen.",
@@ -6113,6 +6134,7 @@ export const nl = {
       filter: "Filter",
       source: "Bron",
       fileType: "Bestandstype",
+      unfiledOnly: "Alleen items zonder map",
       clearFilters: "Filters wissen",
       workflow: "Gemaakt met",
       uploaded: "Geüpload",
@@ -6459,6 +6481,14 @@ export const nl = {
     },
   },
   projectsPage: {
+    newFolder: "Nieuwe map",
+    newSubfolder: "Nieuwe submap",
+    renameFolder: "Map hernoemen",
+    deleteFolder: "Map verwijderen",
+    folderName: "Mapnaam",
+    folderOptions: "Mapopties",
+    moveToFolder: "Naar map verplaatsen",
+    removeFromFolder: "Uit map verwijderen",
     title: "Projecten",
     search: "Projecten zoeken",
     importExport: "Projecten importeren / exporteren",
@@ -6719,6 +6749,7 @@ export const nl = {
   },
   desktopUpdate: {
     updatingBackend: "Backend bijwerken...",
+    updatingUnslothAndBackend: "Unsloth en backend bijwerken...",
     downloadingApp: "App-update downloaden...",
     installing: "Update installeren...",
     failed: "Update mislukt",

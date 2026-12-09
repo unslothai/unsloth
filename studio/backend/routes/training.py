@@ -1097,7 +1097,7 @@ def _gguf_training_preflight(
         )
     from utils.transformers_version import gguf_training_transformers_ready
 
-    ready, detail = gguf_training_transformers_ready()
+    ready, detail = gguf_training_transformers_ready(gguf_file)
     if not ready:
         raise _training_start_error(409, "training_gguf_needs_transformers", detail)
     logger.info(
@@ -1498,6 +1498,8 @@ def _validate_low_precision_platform(request: TrainingStartRequest, training_kwa
         hardware.DEVICE != hardware.DeviceType.CUDA or hardware.IS_ROCM
     ):
         reason = "runs on NVIDIA GPUs only (the int8 kernels are CUDA Triton)"
+    elif precision == "fp8_lora" and (refusal := _core_lora_precision_refusal("fp8_lora")):
+        reason = f"cannot run on this GPU: {refusal}"
     elif training_kwargs.get("gguf_file"):
         reason = "cannot train a GGUF file, whose packed blocks are already the frozen base"
     elif (training_kwargs.get("parallel") or {}).get("launcher") == "multi_process":
@@ -1507,6 +1509,37 @@ def _validate_low_precision_platform(request: TrainingStartRequest, training_kwa
         )
     if reason:
         raise HTTPException(status_code = 400, detail = f"{chosen} {reason}.")
+
+
+def _core_lora_precision_refusal(choice: str) -> Optional[str]:
+    """Core's refusal text on this GPU, else None (also while Core has not answered)."""
+    from core.training.low_precision import lora_precision_support
+    from utils.hardware import hardware
+
+    if hardware.DEVICE != hardware.DeviceType.CUDA:
+        return None
+
+    entry = (lora_precision_support() or {}).get(choice) or {}
+    if entry.get("supported", True):
+        return None
+    return (entry.get("reason") or "refused by Unsloth").rstrip(".")
+
+
+def _validate_gguf_int8_base(request: TrainingStartRequest, training_kwargs: dict) -> None:
+    """An explicit 'on' must not silently train in 16 bit where Core cannot run the int8 kernels."""
+    if request.gguf_int8_base != "on" or not training_kwargs.get("gguf_file"):
+        return
+    from utils.hardware import hardware
+
+    if hardware.DEVICE != hardware.DeviceType.CUDA:
+        refusal = "the int8 kernels need a CUDA or ROCm GPU"
+    else:
+        refusal = _core_lora_precision_refusal("gguf_int8_base")
+    if refusal:
+        raise HTTPException(
+            status_code = 400,
+            detail = f"gguf_int8_base 'on' cannot run on this GPU: {refusal}. Pick 'auto' or 'off'.",
+        )
 
 
 # A plain folder name: no separators, globs, drive letters or dot segments.
@@ -2630,6 +2663,7 @@ async def _admit_training_request(
     if request.parallel_mode is not None or request.parallel_spec:
         await _plan_parallel_training(request, training_kwargs, hf_token)
     _validate_low_precision_platform(request, training_kwargs)
+    _validate_gguf_int8_base(request, training_kwargs)
     refusal = _async_checkpoint_refusal(training_kwargs) if request.async_checkpoint else None
     if refusal is not None:
         raise HTTPException(status_code = 400, detail = refusal)

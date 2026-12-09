@@ -1026,8 +1026,10 @@ export const id = {
       "Pemadatan memerlukan model GGUF atau MLX yang mendukung alat",
   },
   chatFiles: {
+    search: "Cari nama file atau prompt",
+    otherFiles: "File lainnya",
+    preview: "Pratinjau {name}",
     title: "File di obrolan ini",
-    code: "Cuplikan kode",
     showInChat: "Tampilkan di obrolan",
     download: "Unduh {name}",
     saveFailed: "Tidak dapat menyimpan {name}.",
@@ -2560,13 +2562,19 @@ export const id = {
         timeFormatDescription: "Tampilkan waktu dalam format 12 jam atau 24 jam.",
         timeFormatSystem: "Default sistem",
         timeFormat12: "12 jam",
-        timeFormat24: "24 jam",
+        timeFormat24: "Format 24 jam",
+        timeZone: "Zona waktu",
+        timeZoneDescription: "Tampilkan waktu dalam zona waktu yang Anda pilih.",
+        time: "Waktu",
+        timeDescription: "Format jam dan zona waktu untuk semua waktu yang ditampilkan di Unsloth.",
+        timeZoneSystem: "Default sistem",
+        timeZoneSearch: "Cari zona waktu",
+        timeZoneNoResults: "Tidak ada zona waktu yang cocok",
       },
       notifications: {
         sectionTitle: "Notifikasi",
-        showLoadedModels: "Kartu model yang dimuat",
-        showLoadedModelsDescription:
-          "Kartu di sudut yang berisi setiap model yang dimuat, untuk melepasnya dengan sekali klik.",
+        showLoadedModels: "Tampilkan kartu model yang dimuat",
+        showLoadedModelsDescription: "Kartu kecil di sudut yang menampilkan model di memori, agar Anda bisa membongkar salah satunya dengan sekali klik.",
         updateReminders: "Pengingat pembaruan",
         updateRemindersDescription:
           "Seberapa sering menawarkan versi baru saat tersedia.",
@@ -2597,6 +2605,12 @@ export const id = {
         menuBarIconSaveError: "Gagal memperbarui pengaturan ikon bilah menu.",
         loadError: "Gagal memuat pengaturan jalankan saat masuk.",
         saveError: "Gagal memperbarui pengaturan jalankan saat masuk.",
+      },
+      desktopApp: {
+        sectionTitle: "Aplikasi desktop",
+      },
+      transfers: {
+        sectionTitle: "Unduhan dan unggahan",
       },
       power: {
         sectionTitle: "Daya",
@@ -4145,6 +4159,10 @@ export const id = {
         "Akses Unsloth ini dari perangkat Anda yang lain, melalui jaringan lokal atau URL publik sementara.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "Laporkan penggunaan token",
+        description: "Meminta jumlah token yang tepat dari endpoint agar bilah konteks menampilkan penggunaan sebenarnya. Matikan jika endpoint menolak permintaan.",
+      },
       title: "API",
       description:
         "Akses Unsloth melalui API yang kompatibel dengan OpenAI dan Anthropic.",
@@ -4443,7 +4461,7 @@ export const id = {
       description: "Dokumentasi, catatan rilis, masukan, dan info build.",
       studioVersion: "Versi Unsloth",
       packageVersion: "Versi Paket",
-      desktopAppVersion: "Versi Aplikasi Desktop",
+      backendVersion: "Versi backend",
       desktopAppVersionUnavailable: "Tidak tersedia",
       llamaCppVersion: "Versi llama.cpp",
       audioCppVersion: "Versi audio.cpp",
@@ -4533,7 +4551,7 @@ export const id = {
         desktopAvailableDescription:
           "Perbarui sekarang dan aplikasi desktop akan dimulai ulang setelah selesai.",
         desktopExternalServer:
-          "Terhubung ke server Unsloth di port {port} yang tidak dijalankan oleh aplikasi ini, seperti `unsloth studio` di terminal. Hentikan server itu di tempat ia dijalankan, lalu tutup dan buka kembali aplikasi untuk memperbarui.",
+          "Terhubung ke server Unsloth di port {port} yang tidak dijalankan oleh aplikasi ini, seperti `unsloth studio` di terminal. Pembaruan akan menghentikan server itu terlebih dahulu.",
         desktopManualInstall:
           "Buka halaman rilis untuk menginstal paket Linux terbaru.",
         desktopCheckFailed: "Tidak dapat memeriksa pembaruan",
@@ -4546,6 +4564,7 @@ export const id = {
         retryCheck: "Coba lagi",
         checking: "Memeriksa...",
         updateNow: "Perbarui sekarang",
+        stopServerAndUpdate: "Hentikan server dan perbarui",
         openReleasePage: "Buka halaman rilis",
         unknownInstall:
           "Tidak dapat mendeteksi cara Unsloth diinstal. Untuk instalasi melalui penginstal atau PyPI, gunakan perintah di atas.",
@@ -5197,10 +5216,12 @@ export const id = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "kedalaman prefetch",
       offloadPanelPinned: "disematkan",
-      offloadPanelSweepNote:
-        "Jendela bergerak menunjukkan urutan pengambilan lapisan, diperlambat agar terlihat; angka diukur pada langkah terakhir.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "Kartu tidak dikenal",
+      offloadPanelSweepNote:
+        "Jendela bergerak menunjukkan urutan pengambilan lapisan, diperlambat agar terlihat; angka diukur pada langkah terakhir.",
+      offloadPanelRunning: "Berjalan",
+      offloadPanelLayer: "Lapisan {index}",
       gradCheckpoint: "Gradient Checkpointing",
       gradCheckpointTooltip:
         "Tukar komputasi dengan memori dengan menghitung ulang aktivasi.",
@@ -6062,6 +6083,7 @@ export const id = {
       filter: "Filter",
       source: "Sumber",
       fileType: "Jenis file",
+      unfiledOnly: "Hanya item di luar folder",
       clearFilters: "Hapus filter",
       workflow: "Dibuat dengan",
       uploaded: "Diunggah",
@@ -6407,6 +6429,14 @@ export const id = {
     },
   },
   projectsPage: {
+    newFolder: "Folder baru",
+    newSubfolder: "Subfolder baru",
+    renameFolder: "Ganti nama folder",
+    deleteFolder: "Hapus folder",
+    folderName: "Nama folder",
+    folderOptions: "Opsi folder",
+    moveToFolder: "Pindahkan ke folder",
+    removeFromFolder: "Keluarkan dari folder",
     title: "Proyek",
     search: "Cari proyek",
     importExport: "Impor / Ekspor proyek",
@@ -6664,6 +6694,7 @@ export const id = {
   },
   desktopUpdate: {
     updatingBackend: "Memperbarui backend...",
+    updatingUnslothAndBackend: "Memperbarui Unsloth dan backend...",
     downloadingApp: "Mengunduh pembaruan aplikasi...",
     installing: "Menginstal pembaruan...",
     failed: "Pembaruan gagal",

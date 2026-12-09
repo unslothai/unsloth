@@ -563,16 +563,40 @@ function getTauriWindowMode(
 
 function TauriUpdateLayer({
   externalServerPort,
+  stopAttachedServerAndUpdate,
+  takeUpdateIntent,
   children,
   appContent,
   onUpdateScreenChange,
 }: {
   externalServerPort: number | null;
+  stopAttachedServerAndUpdate: () => Promise<void>;
+  takeUpdateIntent: () => boolean;
   children?: ReactNode;
   appContent: ReactNode;
   onUpdateScreenChange: (shown: boolean) => void;
 }) {
-  const update = useTauriUpdate(externalServerPort);
+  const hookUpdate = useTauriUpdate(externalServerPort);
+  // Attached: Update stops that server first; a manual Linux package only opens the release page.
+  const takesOver =
+    externalServerPort !== null &&
+    hookUpdate.updatePolicyMode !== "manual_linux_package";
+  const update = {
+    ...hookUpdate,
+    installUpdate: takesOver
+      ? stopAttachedServerAndUpdate
+      : hookUpdate.installUpdate,
+  };
+  // On our own server, the first settled check continues the update the user asked for, or drops it.
+  const { hasChecked, status: updateStatus, installUpdate } = hookUpdate;
+  useEffect(() => {
+    if (externalServerPort !== null || !hasChecked || updateStatus === "checking") {
+      return;
+    }
+    if (takeUpdateIntent() && updateStatus === "available") {
+      installUpdate().catch(console.error);
+    }
+  }, [externalServerPort, hasChecked, updateStatus, installUpdate, takeUpdateIntent]);
   const isUpdating =
     update.status === "updating-backend" ||
     update.status === "downloading" ||
@@ -601,6 +625,7 @@ function TauriUpdateLayer({
       status={update.status}
       logs={update.logs}
       progress={update.progress}
+      withEngines={update.withEngines}
       error={update.error}
       onRetry={update.retryUpdate}
       onSkipRestart={update.skipAndRestart}
@@ -792,6 +817,8 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     approveElevation,
     copyDiagnostics,
     startRepair,
+    stopAttachedServerAndUpdate,
+    takeUpdateIntent,
   } = useTauriBackend();
 
   // Manual repair reruns the installer so a CPU-only venv is rebuilt; via ref since startRepair churns.
@@ -1073,6 +1100,8 @@ function TauriWrapper({ children }: { children: ReactNode }) {
           <AppReadinessBoundary onReady={setAppShellReady} revealed={showApp}>
             <TauriUpdateLayer
               externalServerPort={externalServerPort}
+              stopAttachedServerAndUpdate={stopAttachedServerAndUpdate}
+              takeUpdateIntent={takeUpdateIntent}
               onUpdateScreenChange={setUpdateScreenShown}
               appContent={
                 <>

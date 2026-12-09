@@ -232,7 +232,9 @@ def coordinate_mode(model: Any, encoder: Optional[str] = None) -> str:
 
 def host_problem() -> Optional[str]:
     from auth.policy import full_access_permitted
-    from state.tool_policy import get_tool_policy
+
+    # The operator's flag alone: a tunnel's tool-call pause is explained by the reachability message below.
+    from state.tool_policy import get_cli_tool_policy
     from utils.account_context import via_api_key_context
     from utils.host_policy import serves_this_machine_only
 
@@ -240,7 +242,7 @@ def host_problem() -> Optional[str]:
         return "Only the installation owner can use computer use."
     if via_api_key_context():
         return "Computer use works only from the Unsloth app, not through an API key."
-    if get_tool_policy() is False:
+    if get_cli_tool_policy() is False:
         return "Tools are disabled on this server, so computer use is off."
     if not serves_this_machine_only():
         return (

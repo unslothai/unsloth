@@ -497,6 +497,14 @@ def _hidden_state_route(model):
         # A sharded head is never read directly; teacher_model = "base" holds no modules, so check its student.
         # Pure expert parallel shards only routed experts; the head stays a replicated Linear.
         modes = _native_parallel_modes(_unwrap(model.__dict__.get("_unsloth_student", model)))
+        # FSDP2 reshards the head after the forward: score it from the forward's logits instead.
+        vocab_route = (
+            _vocab_parallel_route(model)
+            if "tensor parallel" in modes and "FSDP2" not in modes
+            else None
+        )
+        if vocab_route is not None:
+            return vocab_route
         if modes and modes != ["expert parallel"]:
             return None
         head, transforms, _ = fused_head(model)
@@ -507,6 +515,47 @@ def _hidden_state_route(model):
         return None
     if head is None or transforms is None or kernel is None:
         return None
+    return head, transforms, kernel
+
+
+def _vocab_parallel_route(model):
+    from .dpo import _global_module_hooks
+    from .rl_replacements import _unsloth_pref_logit_transforms
+    from .tp_native import (
+        _vocab_logprobs_enabled,
+        vocab_parallel_active,
+        vocab_parallel_masked_logprobs,
+    )
+
+    if not _vocab_logprobs_enabled():
+        return None
+    # teacher_model="base" holds no modules: its head is the student's.
+    unwrapped = _unwrap(model.__dict__.get("_unsloth_student", model))
+    get_head = getattr(unwrapped, "get_output_embeddings", None)
+    head = get_head() if get_head is not None else None
+    if not isinstance(head, torch.nn.Module) or not vocab_parallel_active(head):
+        return None
+    if (
+        _global_module_hooks()
+        or head._forward_hooks
+        or head._forward_pre_hooks
+        or head._backward_hooks
+        or getattr(head, "_backward_pre_hooks", None)
+    ):
+        return None
+    transforms = _unsloth_pref_logit_transforms(unwrapped)
+    if transforms is None:
+        return None
+
+    student = model.__dict__.get("_unsloth_student")
+    adapter_off = student is not None and getattr(model, "_unsloth_adapter_off_teacher", False)
+
+    def kernel(hidden, weight, targets, **kwargs):
+        # the base teacher runs with the adapter off, and so must its head projection.
+        with _adapter_off(student) if adapter_off else contextlib.nullcontext():
+            return vocab_parallel_masked_logprobs(hidden, weight, targets, head = head, **kwargs)
+
+    kernel._unsloth_vocab_parallel = True
     return head, transforms, kernel
 
 
@@ -539,7 +588,7 @@ def _hidden_state_logps(route, hidden, targets, mask, temperature):
         targets.to(head.weight.device),
         bias = head.bias,
         mask = mask.to(head.weight.device),
-        temperature = float(temperature),
+        temperature = 1.0 if temperature is None else float(temperature),
         logit_scale_multiply = multiply,
         logit_scale_divide = divide,
         logit_softcapping = softcap,
@@ -637,7 +686,10 @@ def score_completion_logps(
     # that ignores the flag returns real logits, which are scored as before; with no route the forward is asked for
     # real logits, since UNSLOTH_RETURN_HIDDEN_STATES would otherwise skip the scaling and softcapping.
     route = _hidden_state_route(model) if vocab is not None else None
-    gather_gap = os.environ.get("UNSLOTH_OPD_TERMINAL_GATHER", "1") != "0"
+    # a vocab-sharded head cannot gather terminal columns: per-terminal-id log-probs instead.
+    gather_gap = os.environ.get("UNSLOTH_OPD_TERMINAL_GATHER", "1") != "0" and not (
+        route is not None and getattr(route[2], "_unsloth_vocab_parallel", False)
+    )
     prior_hidden_states = os.environ.get("UNSLOTH_RETURN_HIDDEN_STATES")
     os.environ["UNSLOTH_RETURN_HIDDEN_STATES"] = "1" if route is not None else "0"
     try:

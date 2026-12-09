@@ -13,8 +13,7 @@ AdaLN curve form is installed by the same ``h3_image_prepare_prequant_model``.
 
 Only gfx1151 is measured (``ROCM_IMAGE_HOSTED_INT8_ARCHS``), bf16 only, resident placements only. Kill switches:
 ``UNSLOTH_H3_IMAGE_RDNA_W8A8=0`` (this route), ``UNSLOTH_NATIVE_INT8_ACT=0``, ``UNSLOTH_NATIVE_INT8_RDNA_TRITON=0``,
-``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``, ``UNSLOTH_DIFFUSION_INT8_CONVROT=0``. Auto keeps its fit-based bf16 pick unless
-``UNSLOTH_H3_IMAGE_RDNA_AUTO=1``. Torch-free at import."""
+``UNSLOTH_ROCM_IMAGE_HOSTED_INT8=0``, ``UNSLOTH_DIFFUSION_INT8_CONVROT=0``. Torch-free at import."""
 
 from __future__ import annotations
 
@@ -28,12 +27,11 @@ H3_IMAGE_RDNA_AUTO_ENV = "UNSLOTH_H3_IMAGE_RDNA_AUTO"
 
 RDNA_H3_IMAGE_W8A8_REASON = "int8 W8A8 on the RDNA Triton kernels, read from the hosted INT8-ConvRot DiT (measured on gfx1151)"
 RDNA_H3_IMAGE_AUTO_REASON = (
-    f"auto: int8 W8A8 on the RDNA Triton kernels ({H3_IMAGE_RDNA_AUTO_ENV}=1)"
+    "auto: int8 W8A8 on the RDNA Triton kernels (faster than the bf16 DiT on gfx1151)"
 )
-# Whether Auto takes the route by default. Off: on gfx1151 Linux it is 1.24x faster than the bf16 DiT, but over 8
-# prompts its LPIPS against bf16 reaches 0.28 on one prompt (main's torchao int8 0.32), so Auto keeps the bf16 default;
-# UNSLOTH_H3_IMAGE_RDNA_AUTO=1 opts in.
-RDNA_H3_IMAGE_AUTO_MEASURED = False
+# Auto takes the route by default: on gfx1151 at 2048x2048 the bf16 DiT runs 8.3 s/step vs 6.6 on this route.
+# Its LPIPS vs bf16 matches the NVIDIA int8 Auto. UNSLOTH_H3_IMAGE_RDNA_AUTO=0 opts out.
+RDNA_H3_IMAGE_AUTO_MEASURED = True
 
 _QDATA = "._weight_qdata"
 _SCALE = "._weight_scale"

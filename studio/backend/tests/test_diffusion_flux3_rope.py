@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused FLUX.3 RoPE: gating, kill switch, clean restore, bit-identical to stock (CUDA tests)."""
+"""Fused FLUX.3 RoPE: gating, kill switch, clean restore, bit-identical to stock (CUDA / ROCm tests)."""
 
 from __future__ import annotations
 
@@ -22,10 +22,8 @@ from diffusers.models.embeddings import apply_rotary_emb as stock_rope  # noqa: 
 _CUDA_TORCH_VERSION = TorchVersion(str(torch.__version__).split("+")[0] + "+cu130")
 
 needs_cuda = pytest.mark.skipif(
-    not torch.cuda.is_available()
-    or bool(getattr(torch.version, "hip", None))
-    or fr._kernel() is None,
-    reason = "needs CUDA (not ROCm) and Triton",
+    not torch.cuda.is_available() or fr._kernel() is None,
+    reason = "needs a CUDA or ROCm GPU and Triton",
 )
 
 
@@ -70,8 +68,29 @@ def test_non_cuda_devices_keep_stock(fake_kernel, device):
     assert fmod.apply_rotary_emb is stock_rope
 
 
-def test_rocm_keeps_stock(fake_kernel, monkeypatch):
+def test_rocm_installs(fake_kernel, monkeypatch):
     monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    assert fr.install_for_pipe(_Flux3Like(), "cuda")
+    assert fmod.apply_rotary_emb is fr._fused_apply_rotary_emb
+
+
+@pytest.mark.parametrize("value", ["0", "off"])
+def test_rocm_shared_rope_switch_keeps_stock(fake_kernel, monkeypatch, value):
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FUSED_ROPE", value)
+    assert not fr.install_for_pipe(_Flux3Like(), "cuda")
+    assert fmod.apply_rotary_emb is stock_rope
+
+
+def test_shared_rope_switch_is_rocm_only(fake_kernel, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_FUSED_ROPE", "0")
+    assert fr.install_for_pipe(_Flux3Like(), "cuda")
+
+
+@pytest.mark.parametrize("value", ["0", "off"])
+def test_rocm_kill_switch(fake_kernel, monkeypatch, value):
+    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
+    monkeypatch.setenv(fr.FLUX3_FUSED_ROPE_ENV, value)
     assert not fr.install_for_pipe(_Flux3Like(), "cuda")
 
 

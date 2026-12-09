@@ -1022,8 +1022,10 @@ export const fa = {
       "فشرده‌سازی به یک مدل GGUF یا MLX با پشتیبانی از ابزار نیاز دارد",
   },
   chatFiles: {
+    search: "جستجو در نام فایل‌ها یا پرامپت‌ها",
+    otherFiles: "سایر فایل‌ها",
+    preview: "پیش‌نمایش {name}",
     title: "فایل‌های این گفتگو",
-    code: "قطعه‌کدها",
     showInChat: "نمایش در گفتگو",
     download: "دانلود {name}",
     saveFailed: "ذخیرهٔ {name} ممکن نشد.",
@@ -2547,13 +2549,19 @@ export const fa = {
         timeFormatDescription: "نمایش زمان به صورت ۱۲ ساعته یا ۲۴ ساعته.",
         timeFormatSystem: "پیش‌فرض سیستم",
         timeFormat12: "۱۲ ساعته",
-        timeFormat24: "۲۴ ساعته",
+        timeFormat24: "ساعت ۲۴ ساعته",
+        timeZone: "منطقه زمانی",
+        timeZoneDescription: "نمایش زمان در منطقه زمانی انتخابی شما.",
+        time: "زمان",
+        timeDescription: "قالب ساعت و منطقه زمانی برای همه زمان‌های نمایش‌داده‌شده در Unsloth.",
+        timeZoneSystem: "پیش‌فرض سیستم",
+        timeZoneSearch: "جستجوی منطقه‌های زمانی",
+        timeZoneNoResults: "هیچ منطقه زمانی منطبقی وجود ندارد",
       },
       notifications: {
         sectionTitle: "اعلان‌ها",
-        showLoadedModels: "کارت مدل‌های بارگذاری‌شده",
-        showLoadedModelsDescription:
-          "یک کارت گوشه‌ای با همهٔ مدل‌های بارگذاری‌شده، برای تخلیهٔ هر کدام با یک کلیک.",
+        showLoadedModels: "نمایش کارت مدل‌های بارگذاری‌شده",
+        showLoadedModelsDescription: "یک کارت کوچک در گوشه که مدل‌های موجود در حافظه را نشان می‌دهد تا هر کدام را با یک کلیک تخلیه کنید.",
         updateReminders: "یادآوری‌های به‌روزرسانی",
         updateRemindersDescription:
           "هر چند وقت یک بار نسخهٔ جدید، وقتی آماده است، پیشنهاد شود.",
@@ -2584,6 +2592,12 @@ export const fa = {
         menuBarIconSaveError: "به‌روزرسانی تنظیم نماد نوار منو ناموفق بود.",
         loadError: "بارگذاری تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
         saveError: "به‌روزرسانی تنظیم «اجرا هنگام ورود به سیستم» ناموفق بود.",
+      },
+      desktopApp: {
+        sectionTitle: "برنامه دسکتاپ",
+      },
+      transfers: {
+        sectionTitle: "دانلودها و بارگذاری‌ها",
       },
       power: {
         sectionTitle: "انرژی",
@@ -4131,6 +4145,10 @@ export const fa = {
         "از دستگاه‌های دیگر خود، از طریق شبکهٔ محلی یا یک URL عمومی موقت، به این Unsloth دسترسی داشته باشید.",
     },
     apiKeys: {
+      requestUsage: {
+        label: "گزارش مصرف توکن",
+        description: "تعداد دقیق توکن‌ها را از نقطهٔ پایانی می‌خواهد تا نوار زمینه مصرف واقعی را نشان دهد. اگر نقطهٔ پایانی درخواست‌ها را رد کرد، آن را خاموش کنید.",
+      },
       title: "API",
       description:
         "از طریق API سازگار با OpenAI و Anthropic به Unsloth دسترسی داشته باشید.",
@@ -4428,7 +4446,7 @@ export const fa = {
       description: "مستندات، یادداشت‌های انتشار، بازخورد و اطلاعات ساخت.",
       studioVersion: "نسخهٔ Unsloth",
       packageVersion: "نسخهٔ بسته",
-      desktopAppVersion: "نسخهٔ برنامهٔ دسکتاپ",
+      backendVersion: "نسخهٔ بک‌اند",
       desktopAppVersionUnavailable: "در دسترس نیست",
       llamaCppVersion: "نسخهٔ llama.cpp",
       audioCppVersion: "نسخهٔ audio.cpp",
@@ -4519,7 +4537,7 @@ export const fa = {
         desktopAvailableDescription:
           "اکنون به‌روزرسانی کنید؛ برنامهٔ دسکتاپ پس از پایان کار دوباره راه‌اندازی می‌شود.",
         desktopExternalServer:
-          "به سرور Unsloth روی پورت {port} متصل است که این برنامه آن را اجرا نکرده است، مانند `unsloth studio` در ترمینال. آن را از همان جایی که اجرا شده متوقف کنید، سپس برای به‌روزرسانی، برنامه را ببندید و دوباره باز کنید.",
+          "به سرور Unsloth روی پورت {port} متصل است که این برنامه آن را اجرا نکرده است، مانند `unsloth studio` در ترمینال. به‌روزرسانی ابتدا این سرور را متوقف می‌کند.",
         desktopManualInstall:
           "برای نصب آخرین بستهٔ Linux، صفحهٔ انتشار را باز کنید.",
         desktopCheckFailed: "بررسی به‌روزرسانی‌ها ممکن نشد",
@@ -4532,6 +4550,7 @@ export const fa = {
         retryCheck: "تلاش دوباره",
         checking: "در حال بررسی...",
         updateNow: "اکنون به‌روزرسانی شود",
+        stopServerAndUpdate: "توقف سرور و به‌روزرسانی",
         openReleasePage: "باز کردن صفحهٔ انتشار",
         unknownInstall:
           "نحوهٔ نصب Unsloth شناسایی نشد. برای نصب‌های انجام‌شده با نصب‌کننده یا PyPI، از دستورهای بالا استفاده کنید.",
@@ -5176,10 +5195,12 @@ export const fa = {
       offloadPanelVram: "VRAM",
       offloadPanelDepth: "عمق پیش‌واکشی",
       offloadPanelPinned: "سنجاق‌شده",
-      offloadPanelSweepNote:
-        "پنجرهٔ متحرک ترتیب واکشی لایه‌ها را نشان می‌دهد و برای دیده شدن کُند شده است؛ اعداد در آخرین گام اندازه‌گیری شده‌اند.",
       offloadPanelCard: "GPU {index}",
       offloadPanelCardUnknown: "کارت ناشناخته",
+      offloadPanelSweepNote:
+        "پنجرهٔ متحرک ترتیب واکشی لایه‌ها را نشان می‌دهد و برای دیده شدن کُند شده است؛ اعداد در آخرین گام اندازه‌گیری شده‌اند.",
+      offloadPanelRunning: "در حال اجرا",
+      offloadPanelLayer: "لایه {index}",
       gradCheckpoint: "Gradient Checkpointing",
       gradCheckpointTooltip:
         "با محاسبهٔ دوبارهٔ فعال‌سازی‌ها، محاسبهٔ بیشتر را با حافظهٔ کمتر معاوضه می‌کند.",
@@ -6037,6 +6058,7 @@ export const fa = {
       filter: "فیلتر",
       source: "منبع",
       fileType: "نوع فایل",
+      unfiledOnly: "فقط موارد خارج از پوشه‌ها",
       clearFilters: "پاک کردن فیلترها",
       workflow: "ساخته‌شده با",
       uploaded: "آپلودشده",
@@ -6377,6 +6399,14 @@ export const fa = {
     },
   },
   projectsPage: {
+    newFolder: "پوشه جدید",
+    newSubfolder: "زیرپوشه جدید",
+    renameFolder: "تغییر نام پوشه",
+    deleteFolder: "حذف پوشه",
+    folderName: "نام پوشه",
+    folderOptions: "گزینه‌های پوشه",
+    moveToFolder: "انتقال به پوشه",
+    removeFromFolder: "حذف از پوشه",
     title: "پروژه‌ها",
     search: "جستجوی پروژه‌ها",
     importExport: "وارد کردن / خروجی گرفتن پروژه‌ها",
@@ -6634,6 +6664,7 @@ export const fa = {
   },
   desktopUpdate: {
     updatingBackend: "در حال به‌روزرسانی بک‌اند...",
+    updatingUnslothAndBackend: "در حال به‌روزرسانی Unsloth و بک‌اند...",
     downloadingApp: "در حال دانلود به‌روزرسانی برنامه...",
     installing: "در حال نصب به‌روزرسانی...",
     failed: "به‌روزرسانی ناموفق بود",
