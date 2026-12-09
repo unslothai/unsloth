@@ -121,7 +121,7 @@ from utils.paths import (
 )
 from trl import SFTTrainer, SFTConfig
 
-from .resume import session_eta_seconds
+from .resume import SessionEta
 from .training import (
     TrainingProgress,
     apply_save_strategy,
@@ -698,6 +698,7 @@ class UnslothTrainer:
 
         self.training_start_time: Optional[float] = None
         self.session_start_step: int = 0
+        self._session_eta = SessionEta()
         self.batch_size: Optional[int] = None
         self.max_seq_length: Optional[int] = None
         self.gradient_accumulation_steps: Optional[int] = None
@@ -1227,6 +1228,7 @@ class UnslothTrainer:
 
             def on_train_begin(self, args, state, control, **kwargs):
                 trainer_ref.session_start_step = state.global_step
+                trainer_ref._session_eta.reset()
                 if state.global_step > 0:
                     trainer_ref.training_start_time = time.time()
                 if trainer_ref.should_stop:
@@ -1311,7 +1313,7 @@ class UnslothTrainer:
                 if trainer_ref.training_start_time is not None:
                     elapsed_seconds = time.time() - trainer_ref.training_start_time
 
-                eta_seconds = session_eta_seconds(
+                eta_seconds = trainer_ref._session_eta(
                     elapsed_seconds,
                     current_step,
                     trainer_ref.session_start_step,
