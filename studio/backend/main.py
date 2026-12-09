@@ -2323,6 +2323,10 @@ from utils.keyless_api_access import KeylessToolPolicyMiddleware  # noqa: E402
 
 app.add_middleware(KeylessToolPolicyMiddleware)
 
+from state.tool_policy import DirectLocalToolsMiddleware  # noqa: E402
+
+app.add_middleware(DirectLocalToolsMiddleware)
+
 from utils.remote_access_settings import RemoteAccessStopResponseMiddleware  # noqa: E402
 
 app.add_middleware(RemoteAccessStopResponseMiddleware)

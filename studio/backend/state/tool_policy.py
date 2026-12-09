@@ -17,6 +17,10 @@ _tool_policy_default: Optional[bool] = None
 _force_disabled: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "tool_policy_force_disabled", default = False
 )
+# Direct loopback request (the desktop app, a browser on this machine): it never came over the tunnel.
+_direct_local: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tool_policy_direct_local", default = False
+)
 
 
 def require_tool_access(
@@ -227,10 +231,10 @@ def account_tool_stream(stream):
 
 
 def _tunnel_blocks_tools() -> bool:
-    """A public tunnel runs no tool calls until the owner allows them (Remote & LAN / API screen)."""
+    """A public tunnel pauses tool calls until the owner allows them; this machine's own requests keep theirs."""
     from utils.host_policy import tunnel_connector_active
 
-    if not tunnel_connector_active():
+    if _direct_local.get() or not tunnel_connector_active():
         return False
     from utils.remote_access_settings import remote_access_allows_tools
 
@@ -275,6 +279,26 @@ def tools_force_disabled() -> Iterator[None]:
         yield
     finally:
         _force_disabled.reset(token)
+
+
+class DirectLocalToolsMiddleware:
+    """Marks each request made directly from this machine, so a live tunnel's tool-call pause skips it."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") not in ("http", "websocket"):
+            await self.app(scope, receive, send)
+            return
+        from starlette.requests import HTTPConnection
+        from utils.client_ip import is_direct_local_request
+
+        token = _direct_local.set(is_direct_local_request(HTTPConnection(scope)))
+        try:
+            await self.app(scope, receive, send)
+        finally:
+            _direct_local.reset(token)
 
 
 def set_tool_policy(value: Optional[bool]) -> None:
