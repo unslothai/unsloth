@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
+import shlex
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,12 +38,30 @@ _HELP = (
 )
 
 
+def _names_a_file(path: str) -> bool:
+    # os.path.exists, not Path.exists: it returns False for a name the OS refuses (e.g. over
+    # 255 bytes) instead of raising, which would end the chat.
+    return os.path.exists(os.path.expanduser(path))
+
+
 def _image_path(argument: str) -> str:
     # A path dragged into a terminal arrives quoted when it has spaces.
     argument = argument.strip()
-    if len(argument) >= 2 and argument[0] == argument[-1] and argument[0] in "\"'":
-        argument = argument[1:-1]
-    return argument
+    path = argument
+    if len(path) >= 2 and path[0] == path[-1] and path[0] in "\"'":
+        path = path[1:-1]
+    if _names_a_file(path):
+        return path
+    # Terminal.app and iTerm2 escape spaces with backslashes instead, and GNOME Terminal writes
+    # an apostrophe inside its quotes as '\''. input() leaves that shell quoting in place, so
+    # undo it, but only when the text as typed names no file.
+    try:
+        words = shlex.split(argument)
+    except ValueError:
+        return path
+    if len(words) == 1 and _names_a_file(words[0]):
+        return words[0]
+    return path
 
 
 def _you_prompt(colors: bool) -> str:
