@@ -373,13 +373,6 @@ def _pinned_flm_version() -> Optional[str]:
         return None
 
 
-def _flm_user_managed(root: Path) -> bool:
-    try:
-        return bool(_installer_module().flm_user_managed(root))
-    except Exception:  # noqa: BLE001 -- unreadable reads as pinned
-        return False
-
-
 def _npu_root() -> Path:
     from utils.paths.storage_roots import studio_root
     return studio_root() / "lemonade"
@@ -870,12 +863,7 @@ class LemonadeNpuBackend:
                 else:
                     # lemond can keep the old FastFlowLM when an update download fails.
                     expected, actual = _pinned_flm_version(), self._flm_version()
-                    if (
-                        expected
-                        and actual
-                        and actual != expected
-                        and not _flm_user_managed(self.root)
-                    ):
+                    if expected and actual and actual != expected:
                         raise NpuError(
                             f"Updating FastFlowLM to v{expected} failed; v{actual} is still installed. "
                             "Check the internet connection, then try again."
