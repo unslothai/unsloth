@@ -71,6 +71,38 @@
 }
 
 @layer components {
+	.context-row-label {
+		position: relative;
+		display: block;
+		padding-inline-start: calc(4 * var(--spacing));
+	}
+	summary.context-row-label {
+		list-style: none;
+	}
+	summary.context-row-label::-webkit-details-marker {
+		display: none;
+	}
+	.context-row-marker,
+	summary.context-row-label::before {
+		position: absolute;
+		inset-inline-start: 0;
+		inset-block-start: 0.5lh;
+		width: calc(2 * var(--spacing));
+		height: calc(2 * var(--spacing));
+		translate: 0 -50%;
+	}
+	summary.context-row-label::before {
+		content: "";
+		background-color: var(--muted-foreground);
+		clip-path: polygon(0 0, 100% 50%, 0 100%);
+	}
+	summary.context-row-label:dir(rtl)::before {
+		scale: -1 1;
+	}
+	details[open] > summary.context-row-label::before {
+		clip-path: polygon(0 0, 100% 0, 50% 100%);
+	}
+
 	/* kbd defaults to monospace; layered !important beats the code-font-size rule. */
 	.shortcut-kbd {
 		display: inline-flex;
@@ -2369,6 +2401,11 @@ html[data-chat-font] .aui-root {
 		border-radius: 2px;
 	}
 
+	/* Edge/WebView2 draws its own reveal eye; hide it only where the app renders a toggle. */
+	input[type="password"][data-own-reveal]::-ms-reveal {
+		display: none;
+	}
+
 	input[type="number"] {
 		appearance: textfield;
 		-moz-appearance: textfield;
@@ -2794,6 +2831,15 @@ html[data-chat-font] .aui-root {
 	/* Queue hints must not block menu actions. */
 	[data-radix-popper-content-wrapper]:has(> .prompt-queue-option-tooltip) {
 		pointer-events: none;
+	}
+
+	/* Keep the Files list under the pointer when its side preview opens or closes. */
+	[data-radix-popper-content-wrapper]:has(> .chat-files-popover) {
+		@variant sm {
+			--chat-files-expanded-width: min(calc(45rem * var(--ui-space-scale, 1)), calc(100vw - 2rem));
+			width: var(--chat-files-expanded-width);
+			pointer-events: none;
+		}
 	}
 
 	.dialog-soft-surface {
@@ -4868,7 +4914,8 @@ html[data-chat-font] .aui-root {
 		max-width: calc(100% + 1.25rem * var(--ui-space-scale, 1));
 	}
 
-	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-streamdown="code-block"] {
+	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-streamdown="code-block"],
+	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-chat-snippet] > [data-streamdown="code-block"] {
 		margin-left: 0;
 		margin-right: calc(-1.25rem * var(--ui-space-scale, 1));
 	}
@@ -8756,3 +8803,31 @@ html.dark[data-glass="liquid-3d"][data-glass-cpu] :is(.unsloth-composer-surface,
   --glass-glow: linear-gradient(rgb(255 255 255 / .06), rgb(255 255 255 / .016) 12px, transparent 26px), linear-gradient(to top, rgb(255 255 255 / .032), transparent 24px);
 }
 
+
+@keyframes prompt-enhance-breathe {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.45;
+	}
+}
+.unsloth-composer-input[data-enhancing] {
+	animation: prompt-enhance-breathe 1.4s ease-in-out infinite;
+	cursor: progress;
+}
+@media (prefers-reduced-motion: reduce) {
+	.unsloth-composer-input[data-enhancing] {
+		animation: none;
+		opacity: 0.6;
+	}
+}
+
+/* ListScrollbar draws the thumb; !important beats the global `* { scrollbar-width: thin }`. */
+.prompt-enhance-scroll {
+	scrollbar-width: none !important;
+}
+.prompt-enhance-scroll::-webkit-scrollbar {
+	display: none !important;
+}

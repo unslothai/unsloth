@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { useNavigate } from "@tanstack/react-router";
 import { ApiIcon, ArrowUpRight01Icon } from "@hugeicons/core-free-icons";
 import { ArrowRightIcon } from "lucide-react";
@@ -24,6 +25,7 @@ import {
   type ApiKeyAccess,
   createApiKey,
   fetchApiKeys,
+  renameApiKey,
   revokeApiKey,
   updateApiKeyAccess,
 } from "../api/api-keys";
@@ -40,6 +42,7 @@ import { KeylessApiAccessLink } from "../components/keyless-api-access-link";
 import { ModelAliasesSection } from "../components/model-aliases-section";
 import { ModelAutoSwitchSection } from "../components/model-auto-switch-section";
 import { ModelMemorySection } from "../components/model-memory-section";
+import { RemoteAccessSection } from "../components/remote-access-section";
 import { MonitorLink } from "../components/monitor-link";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsSection } from "../components/settings-section";
@@ -68,6 +71,10 @@ export function ApiKeysTab() {
   const [revokeTarget, setRevokeTarget] = useState<ApiKey | null>(null);
   const [revoking, setRevoking] = useState(false);
   const [regenerate, setRegenerate] = useState(false);
+  const [renameTarget, setRenameTarget] = useState<ApiKey | null>(null);
+  const [renameName, setRenameName] = useState("");
+  const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
   const [revealed, setRevealed] = useState<string | null>(null);
   const [revealedKey, setRevealedKey] = useState<ApiKey | null>(null);
   // The examples read the store, not `revealed`: that dies with this tab and on Done.
@@ -281,6 +288,11 @@ export function ApiKeysTab() {
                   <ApiKeyRow
                     key={k.id}
                     apiKey={k}
+                    onRename={(key) => {
+                      setRenameName(key.name);
+                      setRenameError(null);
+                      setRenameTarget(key);
+                    }}
                     onRevoke={(key) => {
                       setRegenerate(false);
                       setRevokeTarget(key);
@@ -316,6 +328,8 @@ export function ApiKeysTab() {
 
       {isOwner ? (
         <>
+          <RemoteAccessSection title="Cloudflare HTTPS" inline={true} />
+
           <ModelMemorySection variant="api" />
 
           <ModelAutoSwitchSection />
@@ -323,6 +337,76 @@ export function ApiKeysTab() {
           <ModelAliasesSection />
         </>
       ) : null}
+
+      <Dialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => !open && !renaming && setRenameTarget(null)}
+      >
+        <DialogContent
+          className="max-w-md"
+          showCloseButton={!renaming}
+          aria-describedby={undefined}
+        >
+          <form
+            onSubmit={async (event) => {
+              event.preventDefault();
+              const name = renameName.trim();
+              if (!renameTarget || renaming || !name || name === renameTarget.name) return;
+              setRenaming(true);
+              setRenameError(null);
+              try {
+                const updated = await renameApiKey(renameTarget.id, name);
+                setKeys((current) =>
+                  current.map((key) => key.id === updated.id ? updated : key),
+                );
+                setRevealedKey((key) => key?.id === updated.id ? updated : key);
+                setRenameTarget(null);
+              } catch (cause) {
+                setRenameError(apiKeyActionMessage(t("common.error"), cause));
+              } finally {
+                setRenaming(false);
+              }
+            }}
+          >
+            <DialogHeader>
+              <DialogTitle>{t("common.rename")}</DialogTitle>
+            </DialogHeader>
+            <Input
+              className="my-4"
+              value={renameName}
+              onChange={(event) => setRenameName(event.target.value)}
+              onFocus={(event) => event.currentTarget.select()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && event.nativeEvent.isComposing) event.preventDefault();
+              }}
+              aria-label={t("settings.apiKeys.columnName")}
+              maxLength={128}
+              disabled={renaming}
+              autoFocus
+            />
+            {renameError ? (
+              <p className="mb-4 text-sm text-destructive" role="alert">{renameError}</p>
+            ) : null}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={renaming}
+                onClick={() => setRenameTarget(null)}
+              >
+                {t("common.cancel")}
+              </Button>
+              <Button
+                type="submit"
+                variant="dark"
+                disabled={renaming || !renameName.trim() || renameName.trim() === renameTarget?.name}
+              >
+                {t(renaming ? "common.saving" : "common.save")}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={revokeTarget !== null}

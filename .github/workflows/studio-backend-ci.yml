@@ -342,6 +342,31 @@ jobs:
             tests/test_drafter_effective_labels.py \
             tests/test_training_offload_optimizer_async_checkpoint.py::test_progress_callback_overrides_on_save_only_for_gguf
 
+      - name: Backend tests that need unsloth_zoo
+        # The suite above runs before unsloth_zoo is installed, so their unsloth_zoo cases (completion
+        # masking, marker checks, token preview, training pricing) skipped there. The step above installed it.
+        if: matrix.scope == 'full' && matrix.shard == 'a-f'
+        working-directory: studio/backend
+        env:
+          # unsloth is not installed; the drafter capability probe imports it in a child process.
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -rs --tb=short -n 4 --dist loadgroup --max-worker-restart=0 --timeout=330 --timeout-method=thread -o faulthandler_timeout=300 \
+            tests/test_completion_masking.py \
+            tests/test_audio_vlm_completion_masking.py \
+            tests/test_completion_marker_check.py \
+            tests/test_response_template_markers.py \
+            tests/test_chat_eos_template_refresh.py \
+            tests/test_dataset_preview_role_aliases.py \
+            tests/test_token_preview.py \
+            tests/test_inkling2_studio_training.py \
+            tests/test_gguf_training_pricing.py \
+            tests/test_hf_xet_fallback.py \
+            tests/test_diffusion_lm_studio.py \
+            tests/test_drafter_training.py \
+            tests/test_training_fp8_lora_gemm_stats.py \
+            tests/test_load_download_repos_mapper.py
+
       - name: Studio vs Core parity on tiny models
         # bitsandbytes enables the 4-bit CPU case; torchao uses Studio's installer pin (peft's pin can't load the newest).
         if: matrix.scope == 'full' && matrix.shard == 'a-f'
@@ -429,27 +454,28 @@ jobs:
               --ignore-glob=tests/test_fsdp2*.py
               --ignore-glob=tests/test_[!f]*gloo*.py
               --ignore-glob=tests/test_f[!s]*gloo*.py
-          # Split from rest at its 2100 s cap; no gloo or fsdp2 file may match (tests/test_ci_repo_cpu_shards.py).
+          # Split from rest at its 2100 s cap.
           - shard: rest-3
             selection: >-
+              tests/diffusion
+              tests/kaggle
               tests/test_cpu*.py
               tests/test_gc_skip_auto_dist_c*.py
               tests/test_ge*.py
               tests/test_gra*.py
+              tests/test_m[!u]*.py
               tests/test_to*.py
               tests/test_w*.py
               tests/test_y*.py
-          # rest-2 takes diffusion, kaggle, security and top-level test_d/i/m/s/u files as the
-          # catch-all neared its cap; no gloo or fsdp2 file starts with d, i, m, s or u, so the glob
-          # cannot take a file another shard names (tests/test_ci_repo_cpu_shards.py checks it).
-          - shard: rest-2
-            selection: >-
-              tests/diffusion
-              tests/kaggle
-              tests/security
-              tests/test_[dimsu]*.py
               --deselect tests/test_model_registry.py::test_model_registration
               --deselect tests/test_model_registry.py::test_all_model_registration
+          # Gloo files starting with d, i, m, s or u run here or in rest-3, not in distributed-cpu-ci.yml;
+          # tests/test_ci_repo_cpu_shards.py checks each file has exactly one shard.
+          - shard: rest-2
+            selection: >-
+              tests/security
+              tests/test_[disu]*.py
+              tests/test_mu*.py
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:

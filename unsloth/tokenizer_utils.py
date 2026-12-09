@@ -181,7 +181,11 @@ def zero_pad_embedding_rows(model, tokenizer):
         eos_ids |= _as_id_set(getattr(config, "eos_token_id", None))
     if pad_token_id in eos_ids or pad_token_id in _special_ids_added_on_encode(tokenizer):
         return
-    lm_head_weight = getattr(getattr(model, "lm_head", None), "weight", None)
+    lm_head = getattr(model, "lm_head", None)
+    # A packed head is untied by construction, and reading its `weight` decodes the whole matrix on the GPU.
+    if getattr(lm_head, "_unsloth_packed_lm_head", False):
+        lm_head = None
+    lm_head_weight = getattr(lm_head, "weight", None)
     with torch.no_grad():
         for module in model.modules():
             if (

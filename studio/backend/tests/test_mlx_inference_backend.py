@@ -5,6 +5,7 @@ import asyncio
 import importlib
 import builtins
 import contextlib
+import contextvars
 import copy
 import json
 import os
@@ -147,6 +148,9 @@ PLAIN_HELPERS = {
     # zoo's speculative.py tree-width filter (unsloth_zoo #2729); zoo's default when
     # UNSLOTH_MLX_FAST_VERIFY_LOW_ROWS is unset.
     "_LANE_LOW_ROWS": 4,
+    # zoo's generate.py and ane.py read the int8 prefill check list; None (zoo's default) means no
+    # prefill is collecting checks.
+    "_INT8_PREFILL_CHECKS": contextvars.ContextVar("int8_prefill_checks", default = None),
 }
 
 
@@ -178,6 +182,21 @@ NEUTRAL_PLAIN_HELPERS = {
     "_verify_with_lazy_replay": _no_replay,
     # unsloth_zoo #3040: materializes the GDN replays a tree round deferred.
     "_materialize_all_deferred": _no_replay,
+    # Imported by zoo's speculative.py, generate.py, ane.py and nax.py (int8 NAX kernels, sparse lm_head
+    # shortlist, tree verify): the stub has no NAX GPU, no int8 result to check, no repacked head and no
+    # row-invariant attention.
+    "_verify_nax_gpu": lambda *_args, **_kwargs: False,
+    "_checked_int8_result": _no_replay,
+    "_int8_checks_pass": lambda *_args, **_kwargs: True,
+    "_sparse_head_shape": _no_replay,
+    "_sparse_head_candidates": _no_replay,
+    "_tree_rows_exact": lambda *_args, **_kwargs: False,
+    # zoo's SpeculativePrefill reads the recorded layer taps and assigns a non-None answer to
+    # output.hidden_states: the generic scope would hand it a nullcontext. No taps are recorded here.
+    "request_layer_taps": _no_replay,
+    "release_layer_taps": _no_replay,
+    "recorded_layer_taps": _no_replay,
+    "layer_taps_served": lambda *_args, **_kwargs: False,
 }
 
 # Private context managers zoo imports (unsloth_zoo #3040 `with _defer_gdn_replay(store)`).
@@ -9383,13 +9402,31 @@ def test_the_mlx_mcp_snapshot_is_taken_under_the_same_guard_the_gguf_count_uses(
     """The MCP handlers hold this guard across the row change and the schema-cache
     invalidation, so a snapshot outside it can pair a new row with a stale schema."""
     from routes import inference as route
+    import ast
     import inspect
 
-    body = inspect.getsource(route._mlx_count_chat_tokens)
-    assert "mcp_server_snapshot_guard" in body, "the MLX snapshot is unguarded"
-    guard = body.index("async with mcp_server_snapshot_guard():")
-    snapshot = body.index("asyncio.to_thread(cached_mcp_tools)")
-    assert guard < snapshot, "the guard must be held across the snapshot, not after it"
+    for fn in (route._mlx_count_chat_tokens, route.chat_count_tokens):
+        tree = ast.parse(inspect.getsource(fn))
+        (guard,) = (
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncWith)
+            and any(
+                ast.unparse(item.context_expr) == "mcp_server_snapshot_guard()"
+                for item in node.items
+            )
+        )
+        (snapshot,) = (
+            call
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call)
+            and ast.unparse(call.func) == "asyncio.to_thread"
+            and call.args
+            and ast.unparse(call.args[0]) == "cached_mcp_tools"
+        )
+        assert snapshot in ast.walk(
+            guard
+        ), "read scoped rows and the cached catalog under the same guard"
 
 
 @pytest.fixture(autouse = True)

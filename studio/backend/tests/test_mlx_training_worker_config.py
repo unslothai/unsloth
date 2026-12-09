@@ -158,6 +158,11 @@ def test_mlx_studio_rejects_unknown_optimizer():
         _normalize_mlx_studio_optimizer("adamw_typo")
 
 
+@pytest.mark.parametrize("name", ["linear", "cosine", "constant", "constant_with_warmup"])
+def test_mlx_studio_accepts_every_ui_scheduler(name):
+    assert _normalize_mlx_studio_scheduler(name) == name
+
+
 def test_mlx_studio_rejects_unknown_scheduler():
     with pytest.raises(ValueError, match = "Unsupported LR scheduler for MLX training"):
         _normalize_mlx_studio_scheduler("linear_typo")

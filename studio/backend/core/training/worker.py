@@ -2817,7 +2817,7 @@ def _require_mlx_video_collation(*splits):
         raise ValueError(_MLX_ZOO_VIDEO_TOO_OLD)
 
 
-_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant"}
+_MLX_STUDIO_LR_SCHEDULERS = {"linear", "cosine", "constant", "constant_with_warmup"}
 
 
 # Fallback mirroring unsloth_zoo._normalize_mlx_optimizer_name when mlx isn't importable.
@@ -4685,15 +4685,15 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     try:
         if config.get("gguf_file"):
             from utils.transformers_version import (
-                TRANSFORMERS_GGUF_VERSION,
                 activate_transformers_for_gguf_training,
+                gguf_training_transformers_version,
             )
             _send_status(
                 event_queue,
-                f"Preparing transformers {TRANSFORMERS_GGUF_VERSION} for GGUF training "
-                "(installed once, on the first GGUF run)...",
+                f"Preparing transformers {gguf_training_transformers_version(config['gguf_file'])} "
+                "for GGUF training (installed once, on the first GGUF run)...",
             )
-            activate_transformers_for_gguf_training()
+            activate_transformers_for_gguf_training(config["gguf_file"])
         else:
             _activate_transformers_version(
                 model_load_target,
@@ -6782,6 +6782,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
         training_args_kwargs["eval_steps"] = float(config["eval_steps"])
         training_args_kwargs["per_device_eval_batch_size"] = batch_size
 
+    from utils.models.training_defaults import muon_optim_args
+
+    optim_args = muon_optim_args(training_args_kwargs["optim"], adapter = use_lora)
+    if optim_args:
+        training_args_kwargs["optim_args"] = optim_args
     args = build_training_args(SentenceTransformerTrainingArguments, **training_args_kwargs)
 
     if max_steps_val and max_steps_val > 0:
@@ -6789,7 +6794,11 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     else:
         effective_epochs = num_epochs if num_epochs > 0 else 2
         len_dataloader = math.ceil(len(dataset) / batch_size)
-        steps_per_epoch = max(len_dataloader // gradient_accumulation_steps, 1)
+        steps_per_epoch = max(
+            len_dataloader // gradient_accumulation_steps
+            + int(len_dataloader % gradient_accumulation_steps > 0),
+            1,
+        )
         total_steps = steps_per_epoch * effective_epochs
 
     progress_callback = _create_embedding_progress_callback(

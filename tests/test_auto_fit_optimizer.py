@@ -1737,7 +1737,14 @@ def test_planned_state_bytes_match_the_real_optimizer(af, optim):
     elif optim == "adamw_4bit_unsloth":
         A = _load("_test_auto_fit_adamw_4bit", "unsloth/optimizers/adamw_4bit.py")
         args = {"optim": "adamw_torch", "optim_args": "unsloth_adamw_4bit=1"}
-        make = lambda m: A.AdamW4bit(m.parameters(), lr = 1e-3)
+
+        def make(m):
+            # The Trainer's optim name path: embeddings matched by element count keep 8-bit state.
+            A.AdamW4bitFromTrainer._embedding_numels = (m.get_input_embeddings().weight.numel(),)
+            try:
+                return A.AdamW4bitFromTrainer([{"params": list(m.parameters())}], lr = 1e-3)
+            finally:
+                A.AdamW4bitFromTrainer._embedding_numels = ()
     else:
         torchao_optim = pytest.importorskip("torchao.optim")
         cls = torchao_optim.AdamW8bit if optim == "adamw_torch_8bit" else torchao_optim.AdamW4bit
@@ -1830,12 +1837,18 @@ def test_qwen3_4b_custom_torchao_state_matches_its_layout(af, name, layout):
     )
 
 
+@pytest.mark.parametrize(
+    "embedding", ["embedding_32bit=true", "embedding_bits=8", "embedding_bits=4", ""]
+)
 @pytest.mark.parametrize("min_4bit_numel", [4096, 65537])
-def test_planned_adamw_4bit_state_honours_optim_args(af, min_4bit_numel):
-    """embedding_32bit / min_4bit_numel keep those weights' moments in float32; the plan must charge them so."""
+def test_planned_adamw_4bit_state_honours_optim_args(af, min_4bit_numel, embedding):
+    """embedding_32bit / min_4bit_numel keep those weights' moments in float32, embeddings default to 8-bit state;
+    the plan must charge them so."""
     A = _load("_test_auto_fit_adamw_4bit_args", "unsloth/optimizers/adamw_4bit.py")
     model = _PricedModel()
-    optim_args = f"unsloth_adamw_4bit=1,embedding_32bit=true,min_4bit_numel={min_4bit_numel}"
+    optim_args = ",".join(
+        x for x in ("unsloth_adamw_4bit=1", embedding, f"min_4bit_numel={min_4bit_numel}") if x
+    )
     hf = dict(learning_rate = 1e-3, adam_beta1 = 0.9, adam_beta2 = 0.999, adam_epsilon = 1e-8)
     cls, kwargs = A.get_adamw_4bit_cls_and_kwargs(
         _Args(optim = "adamw_torch", optim_args = optim_args, **hf)

@@ -194,9 +194,23 @@ REPROMPT_MAX_CHARS = 2000
 NUDGE_TOOL_CALLS_STATUS = "Nudging tool calls"
 
 
-def is_short_intent_without_action(text: str) -> bool:
+# A "?" closed by a quote, backtick or bracket is a query, not a question to the user.
+_ENDS_WITH_QUESTION = re.compile(r"[?？](?:[^\w?？.!。！\"'`”’)\]}]|_)*\Z")
+_SENTENCE_END = re.compile(r"[.!?。！？\n]")
+_LOOKUP_VERB = re.compile(r"(?i)\b(?:search|look(?:ing)?\s+up|google|query|browse|check)\b")
+
+
+def is_short_intent_without_action(text: str, *, shown: bool = True) -> bool:
     stripped = text.strip()
-    return 0 < len(stripped) < REPROMPT_MAX_CHARS and INTENT_SIGNAL.search(stripped) is not None
+    if not 0 < len(stripped) < REPROMPT_MAX_CHARS:
+        return False
+    # A nudge would answer a question shown to the user as yes (#21660); one left only in reasoning is still nudged.
+    question = _ENDS_WITH_QUESTION.search(stripped) if shown else None
+    if question is not None:
+        last = _SENTENCE_END.split(stripped[: question.start()])[-1]
+        if not (INTENT_SIGNAL.search(last) and _LOOKUP_VERB.search(last)):
+            return False
+    return INTENT_SIGNAL.search(stripped) is not None
 
 
 # Leading marks are kept unless quotes/brackets, so ".NET", "C++" and "C#" stay distinct.

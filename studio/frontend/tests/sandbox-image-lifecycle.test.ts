@@ -5,10 +5,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import ts from "@typescript/typescript6";
+import { readLimitedBlob } from "../src/lib/read-limited-blob.ts";
 
 import { readSrc } from "./helpers/kit.ts";
 
-type Load = { status: string; url?: string; blob?: unknown };
+type Load = { status: string; url?: string; blob?: Blob; tooLarge?: boolean };
 
 function imageHook() {
   const source = readSrc("components/assistant-ui/use-sandbox-image.ts");
@@ -29,8 +30,15 @@ function imageHook() {
   let cursor = 0;
   let serial = 0;
   const context = {
-    exports: {} as { useSandboxImage: (url: string | null) => { state: Load } },
+    exports: {} as {
+      useSandboxImage: (
+        url: string | null,
+        type?: string,
+        maxBytes?: number,
+      ) => { state: Load };
+    },
     AbortController,
+    readLimitedBlob,
     URL: {
       createObjectURL: () => {
         const url = `blob:${++serial}`;
@@ -77,9 +85,9 @@ function imageHook() {
   return {
     live,
     requests,
-    render(url: string | null) {
+    render(url: string | null, maxBytes?: number) {
       cursor = 0;
-      return context.exports.useSandboxImage(url).state;
+      return context.exports.useSandboxImage(url, undefined, maxBytes).state;
     },
     commit() {
       while (pending.length) pending.shift()!();
@@ -95,6 +103,72 @@ const flush = async () => {
 };
 const imageBlob = { type: "image/png" };
 const response = { ok: true, blob: async () => imageBlob };
+
+for (const declared of [100, 1, null]) {
+  test(`a preview cancels an oversized response with Content-Length ${declared}`, async () => {
+    const hook = imageHook();
+    hook.render("A", 4);
+    hook.commit();
+    let reads = 0;
+    let cancelled = false;
+    const stream = new ReadableStream(
+      {
+        pull(controller) {
+          reads++;
+          controller.enqueue(new Uint8Array(3));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    hook.requests[0].resolve(
+      new Response(stream, {
+        headers:
+          declared === null ? {} : { "Content-Length": String(declared) },
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(hook.render("A", 4).tooLarge, true);
+    assert.equal(reads, declared === 100 ? 0 : 2);
+    assert.equal(cancelled, true);
+    assert.equal(stream.locked, false);
+    assert.equal(hook.live.size, 0);
+    hook.unmount();
+  });
+}
+
+test("leaving a preview during a read aborts the request; a smaller next image still loads", async () => {
+  const hook = imageHook();
+  hook.render("A", 4);
+  hook.commit();
+  const { signal } = hook.requests[0];
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new Uint8Array(2));
+      signal.addEventListener("abort", () => controller.error(signal.reason));
+    },
+  });
+  hook.requests[0].resolve(new Response(stream));
+  await flush();
+  assert.equal(stream.locked, true);
+  hook.render("B", 4);
+  hook.commit();
+  assert.equal(signal.aborted, true);
+  hook.requests[1].resolve(
+    new Response("okay", { headers: { "Content-Type": "image/png" } }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const current = hook.render("B", 4);
+  assert.equal(stream.locked, false);
+  assert.equal(current.status, "loaded");
+  assert.equal(current.blob?.type, "image/png");
+  assert.equal(await current.blob?.text(), "okay");
+  assert.equal(hook.live.size, 1);
+  hook.unmount();
+  assert.equal(hook.live.size, 0);
+});
 
 for (const previous of ["loaded", "failed"] as const) {
   test(`A to B to A does not reuse a cancelled ${previous} result`, async () => {
