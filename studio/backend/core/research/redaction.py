@@ -8,6 +8,7 @@ from __future__ import annotations
 import difflib
 import ipaddress
 import re
+from collections import Counter
 from urllib.parse import quote, quote_plus
 
 
@@ -109,10 +110,11 @@ _COALESCED_MEMBER = re.compile(
 )
 _TOKEN_PUNCTUATION = "\"'`,;:()[]{}<>“”‘’"
 _QUERY_CREDENTIAL = re.compile(
-    r"""(?ix)(?<![A-Za-z0-9])(?:api[\s_-]?key|access[\s_-]?(?:key|token)
+    r"""(?ix)(?<![A-Za-z0-9])(?P<label>api[\s_-]?key|access[\s_-]?(?:key|token)
     |auth[\s_-]?token|bearer[\s_-]?token|client[\s_-]?secret|private[\s_-]?key
-    |refresh[\s_-]?token|session[\s_-]?token|authorization|password|secret|token)\s*[:=]\s*
-    (?:"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|[^\s,;]+)"""
+    |refresh[\s_-]?token|session[\s_-]?token|authorization|password|secret
+    |(?<!design[\s_-])(?<!cancellation[\s_-])token)\s*[:=]\s*
+    (?P<value>"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|[^\s,;]+)"""
 )
 _QUERY_NAMED_ASSIGNMENT = re.compile(
     r"""(?x)(?<![A-Za-z0-9])(?P<label>[A-Za-z][A-Za-z0-9_-]{0,100})\s*[:=]\s*
@@ -134,8 +136,32 @@ _QUERY_CREDENTIAL_SUFFIXES = (
     "token",
 )
 _QUERY_PUBLIC_ASSIGNMENT_SUFFIXES = ("designtoken", "cancellationtoken")
-# Bearer tokens carry no key=value label; the length floor keeps ordinary prose ("bearer of bad news") from matching.
-_QUERY_BEARER = re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}")
+# Bearer tokens carry no key=value label; short words and prose ("bearer authentication") are kept.
+_QUERY_BEARER = re.compile(r"(?i)\bbearer\s+((?:[A-Za-z0-9._~+/=-]|\\/){8,})")
+_BEARER_PROSE_WORD = (
+    r"(?:auth(?:entication|enticated?|ori[sz]ation|ori[sz]ed)|credentials?|securit(?:y|ies)"
+    r"|instruments?|certificates?|documents?|middleware|mechanisms?|strateg(?:y|ies))"
+)
+_BEARER_PROSE = re.compile(rf"(?i){_BEARER_PROSE_WORD}(?:\\?/{_BEARER_PROSE_WORD})*\.*")
+# Chat search rewrites only plain "scheme://user:password@host" userinfo; any other userinfo shape,
+# and any credential near quotes, escapes or brackets, makes the whole query too risky to send.
+_QUERY_URL_PASSWORD = re.compile(
+    r"(?<=://)([\w.~%!$*+-]*):[\w.~%!$*+=:-]*@(?=[^\s/?#@]*(?:[\s/?#]|$))"
+)
+_QUERY_URL_USERINFO = re.compile(r"(?::|%3A)(?:/|\\/|%2F){2}[^\s/?#:]*:[^\s/?#]*@", re.IGNORECASE)
+_QUERY_URL_SPACED_USERINFO = re.compile(
+    r"(?::|%3A)(?:/|\\/|%2F){2}[^\s/?#:]*:[^/?#@]*\s[^/?#@]*@", re.I
+)
+_QUERY_LABEL = re.compile(r"""(?<![A-Za-z0-9])([A-Za-z][A-Za-z0-9_-]{0,100})\\?["'”’]?\s*[:=]""")
+_QUERY_SPACED_LABEL = re.compile(
+    r"""(?i)(?<![a-z0-9])(?:api|access|private|client|secret|refresh|session|auth|bearer)\s+"""
+    r"""(?:key|token|secret)\\?["'”’]?\s*[:=]"""
+)
+_SCHEME_ONLY_VALUE = re.compile(
+    rf"""(?i)\s*(?:\\?["'“‘])?(?:{_SCHEME_ALTERNATION})"""
+    r"""(?:\\?["'”’](?![^\s,;}\])])|(?=\s*(?:$|[,;}\])])))"""
+)
+_QUERY_AMBIGUOUS = re.compile(r"""["'`“”‘’\\{}\[\]()|]|[,;&](?=\S)""")
 _QUERY_EMAIL = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 _QUERY_PRIVATE_ID = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _QUERY_OPAQUE_TOKEN = re.compile(
@@ -285,11 +311,68 @@ def _array_values(match: re.Match) -> list[str]:
     return values
 
 
-def _sanitize_public_query(query: str) -> str:
+def _credential_label(label: str) -> bool:
+    # Public labels must be whole components: pad_token is tokenizer config, SPLUNK_TOKEN is not.
+    lowered = label.lower()
+    public = any(
+        re.search(rf"(?:^|[^a-z0-9]){suffix[:-5]}[\s_-]?token$", lowered)
+        for suffix in _QUERY_PUBLIC_ASSIGNMENT_SUFFIXES
+    )
+    return re.sub(r"[^a-z0-9]", "", lowered).endswith(_QUERY_CREDENTIAL_SUFFIXES) and not public
+
+
+def _scheme_only(label: str, value: str) -> bool:
+    # "Authorization: Basic" names a scheme; real headers are left to the Authorization pass.
+    return (
+        re.sub(r"[^a-z0-9]", "", label.lower()).endswith("authorization")
+        and value.strip("\"'“”‘’").lower() in _REGISTERED_AUTH_SCHEMES
+    )
+
+
+def _has_credential_label(text: str) -> bool:
+    for match in _QUERY_LABEL.finditer(text):
+        label = match[1].lower()
+        if label.endswith("authorization"):
+            if not _SCHEME_ONLY_VALUE.match(text, match.end()):
+                return True
+        elif _credential_label(label) or label.endswith("secret"):
+            return True
+    return bool(_QUERY_SPACED_LABEL.search(text))
+
+
+def _risky_chat_query(query: str, redacted: str) -> bool:
+    # Rewriting is trusted only for plain text: a credential near quotes, escapes or brackets, a
+    # userinfo shape the URL rule does not cover, or a label that survived redaction all refuse.
+    if len(_QUERY_URL_USERINFO.findall(query)) > len(_QUERY_URL_PASSWORD.findall(query)):
+        return True
+    if _has_credential_label(redacted):
+        return True
+    found = (
+        redacted.split() != query.split()
+        or _has_credential_label(query)
+        or bool(_QUERY_URL_SPACED_USERINFO.search(query))
+    )
+    return found and bool(_QUERY_AMBIGUOUS.search(query))
+
+
+def _keep_common(tokens: list[str], other: list[str]) -> list[str]:
+    available = Counter(other)
+    kept = []
+    for token in tokens:
+        if available[token]:
+            available[token] -= 1
+            kept.append(token)
+    return kept
+
+
+def _sanitize_public_query(query: str, *, credentials_only: bool = False) -> str:
+    original = query
     # Keep only tokens the plain passes also keep, so this can never remove less than they do.
     query = _REVERSED_HAR_HEADER.sub(r"\g<name>\g<sep>\g<value>", query)
-    plain = _redact_public_query(query, authorization = False)
-    with_authorization = _redact_public_query(query, authorization = True)
+    plain = _redact_public_query(query, authorization = False, credentials_only = credentials_only)
+    with_authorization = _redact_public_query(
+        query, authorization = True, credentials_only = credentials_only
+    )
     credentials, exact = set(), set()
     found = [
         value
@@ -316,7 +399,9 @@ def _sanitize_public_query(query: str) -> str:
     exact.discard("")
     plain = [token for token in plain if not any(piece in token for piece in credentials)]
     tokens = plain
-    if with_authorization != plain:
+    if with_authorization != plain and credentials_only:
+        tokens = _keep_common(plain, with_authorization)
+    elif with_authorization != plain:
         # 600 tokens cover the 500-character output; the matcher is quadratic past that.
         plain, with_authorization = plain[:600], with_authorization[:600]
         matcher = difflib.SequenceMatcher(None, plain, with_authorization, autojunk = False)
@@ -330,21 +415,32 @@ def _sanitize_public_query(query: str) -> str:
         query = re.sub(
             rf"(?:(?<![\w.~+-])|(?<=%[0-9A-Fa-f]{{2}}))(?:{echo})(?![\w~+-])", " ", query
         )
-    query = " ".join(query.split()).strip(" ,;:-")[:500]
+    if credentials_only:
+        if _risky_chat_query(original, query):
+            raise ValueError("Query held a credential that cannot be removed safely")
+        if query.split() == original.split():
+            return original
+    query = " ".join(query.split())
+    if not credentials_only:
+        query = query.strip(" ,;:-")[:500]
     if not any(character.isalnum() for character in query):
         raise ValueError("Research query contained only private or credential-like data")
     return query
 
 
-def _redact_public_query(query: str, *, authorization: bool) -> list[str]:
+def _redact_public_query(
+    query: str,
+    *,
+    authorization: bool,
+    credentials_only: bool = False,
+) -> list[str]:
     def redact_named_assignment(match: re.Match) -> str:
-        label = re.sub(r"[^a-z0-9]", "", match.group("label").lower())
-        if label.endswith(_QUERY_CREDENTIAL_SUFFIXES) and not label.endswith(
-            _QUERY_PUBLIC_ASSIGNMENT_SUFFIXES
-        ):
+        if _credential_label(match["label"]) and not _scheme_only(match["label"], match["value"]):
             return " "
         return match.group(0)
 
+    if credentials_only:
+        query = _QUERY_URL_PASSWORD.sub(r"\1@", query)
     if authorization:
         query = _QUERY_AUTHORIZATION_ARRAY.sub(
             lambda match: " " if _array_values(match) else match[0], query
@@ -352,9 +448,15 @@ def _redact_public_query(query: str, *, authorization: bool) -> list[str]:
         query = _QUERY_AUTHORIZATION.sub(
             lambda match: " " if _authorization_values(match) else match[0], query
         )
-    query = _QUERY_CREDENTIAL.sub(" ", query)
+    query = _QUERY_CREDENTIAL.sub(
+        lambda match: match[0] if _scheme_only(match["label"], match["value"]) else " ", query
+    )
     query = _QUERY_NAMED_ASSIGNMENT.sub(redact_named_assignment, query)
-    query = _QUERY_BEARER.sub(" ", query)
+    query = _QUERY_BEARER.sub(
+        lambda match: match[0] if _BEARER_PROSE.fullmatch(match[1]) else " ", query
+    )
+    if credentials_only:
+        return _QUERY_OPAQUE_TOKEN.sub(" ", query).split()
     query = _QUERY_EMAIL.sub(" ", query)
     query = _QUERY_PRIVATE_ID.sub(" ", query)
     query = _QUERY_OPAQUE_TOKEN.sub(" ", query)

@@ -1,0 +1,191 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import json
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from core.inference import search_images, tools
+
+KEY = "sk-proj-AbCdEf0123456789XyZabcdEFGH"
+TOKEN = "ghp_FAKEaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+PASSWORD = "Hunter2!x"
+
+
+@pytest.fixture
+def engines(monkeypatch, tmp_path):
+    sent = SimpleNamespace(text = [], images = [], wikipedia = [], text_results = True)
+
+    class DDGS:
+        def __init__(self, timeout = None):
+            pass
+
+        def text(self, query, **kwargs):
+            sent.text.append(query)
+            if not sent.text_results:
+                return []
+            return [{"title": "Result", "href": "https://example.com/a", "body": "Snippet"}]
+
+        def images(self, query, **kwargs):
+            sent.images.append(query)
+            return [
+                {
+                    "title": "Photo",
+                    "thumbnail": "https://cdn.example.com/p.jpg",
+                    "url": "https://example.com/p",
+                }
+            ]
+
+    def fetch(url, **kwargs):
+        sent.wikipedia.append(url)
+        return None, json.dumps({"query": {"search": []}}), "application/json"
+
+    monkeypatch.setitem(sys.modules, "ddgs", SimpleNamespace(DDGS = DDGS))
+    monkeypatch.setitem(
+        sys.modules, "ddgs.engines", SimpleNamespace(ENGINES = {"text": {"duckduckgo": object()}})
+    )
+    monkeypatch.setattr(tools, "_fetch_url_raw", fetch)
+    monkeypatch.setattr(search_images, "_registry", {})
+    monkeypatch.setattr(search_images, "_inflight", {})
+    monkeypatch.setattr(search_images, "_cache_dir", lambda: tmp_path)
+    return sent
+
+
+def _outgoing(sent) -> str:
+    return " ".join(sent.text + sent.images + sent.wikipedia)
+
+
+@pytest.mark.parametrize(
+    "query, kept",
+    [
+        (f"openai 401 invalid api key api_key={KEY}", "openai 401 invalid api key"),
+        (f"curl 403 Authorization: Bearer {TOKEN} github", "curl 403 github"),
+        (f"error connecting password={PASSWORD} postgres", "error connecting postgres"),
+        (
+            f"psycopg2 auth failed postgresql://admin:{PASSWORD}@db.example.com/prod",
+            "psycopg2 auth failed postgresql://admin@db.example.com/prod",
+        ),
+        (f"-site:pinterest.com cats api_key={KEY}", "-site:pinterest.com cats"),
+        (f"curl 401 bearer {TOKEN} github", "curl 401 github"),
+        ("debug bearer kzvqmtprxwjyhfn 401", "debug 401"),
+        ("splunk SPLUNK_TOKEN=01234567-89ab-cdef-0123-456789abcdef hec", "splunk hec"),
+    ],
+)
+def test_web_search_never_sends_credentials_to_search_engines(engines, query, kept):
+    result = tools.execute_tool("web_search", {"query": query})
+    assert "Title: Result" in result
+    assert engines.text == [kept]
+    for secret in (KEY, TOKEN, PASSWORD):
+        assert secret not in _outgoing(engines)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        'redis url="redis://u:p@cache",password="Other@Hunter2a Hunter2b"',
+        "redis url=redis://cache.example.com:6379,password=Other@Hunter2a/Hunter2b",
+        "debug url=redis://cache.example.com,password:Other@Hunter2b 401",
+        "debug url=redis://cache.example.com&password:Other@Hunter2b 401",
+        "debug {url:redis://cache,options:{password:Other@Hunter2b}} 401",
+        "psycopg2 postgresql://admin:Hunter2a!token=tail@db.example.com/prod",
+        "psycopg2 postgresql://admin:Hunter2a@Hunter2b@db.example.com/prod",
+        "psycopg2 postgresql://o'brien:Hunter2b@db.example.com/prod",
+        "psycopg2 postgresql://first&last:Hunter2b@db.example.com/prod",
+        "redis://admin:Hunter2a,part:Hunter2b@cache:6379/0",
+        'debug {"url":"redis:\\/\\/u:Hunter2b@cache/0"} 401',
+        'debug password="Hunter2a Hunter2b redis://:p=1@cache:6379" 401',
+        "PASSWORD='Hunter2a Hunter2b redis://u:p'X@cache curl 401",
+        'psycopg2 {"password": "Hunter2a Hunter2b"} fails',
+        'psycopg2 {\\"password\\":\\"Hunter2a Hunter2b\\"} fails',
+        'debug {"error": "oauthAccessToken=ya29.Hunter2b"} 401',
+        "debug error: oauthAccessToken=ya29.Hunter2b 401",
+        "debug dbPassword=\"Hunter2a Hunter2b 'token':Hunter2c\". 401",
+        'debug dbPassword="Hunter2a token=Tail\\" Hunter2b" 401',
+        'debug password="Hunter2a\\\nHunter2b" 401',
+        "PASSWORD='Hunter2a Hunter2b\\' curl 401",
+        "password='Hunter2a\\' token='Hunter2b Hunter2c' curl 401",
+        "PASSWORD=Hunter2a\\'\\)Hunter2b curl 401",
+        "debug password=\\)Hunter2b 401",
+        'debug Authorization: Custom token="redis://u:p\\"ss@cache/Hunter2b" 401',
+        'debug {"error":"bearer authentication\\/Hunter2b"} 401',
+        "system design secret=Hunter2b failure",
+        'debug url=redis://u:p@ss@cache|password="Hunter2a Hunter2b" 401',
+        "postgresql://o':Hunter2b@db.example.com/prod",
+        'debug {"secret":"Hunter2a Hunter2b"} 401',
+        "password=Hunter2a'Hunter2b Hunter2c'Hunter2d curl 401",
+        "what's wrong with api_key=Hunter2b here",
+        "redis url=redis://cache:6379|password=Other@Hunter2a/Hunter2b",
+        "PASSWORD=Hunter2a,Hunter2b curl 401",
+        "postgresql://user@example.com:Hunter2b@db.example.com/prod",
+        'debug {"Authorization":"Bearer\\u0020Hunter2b"} 401',
+        'debug {"api key":"Hunter2b"} 401',
+        'debug {"Authorization":"Bearer \\u0043Hunter2b"} 401',
+        'DATABASE_URL="postgresql://admin:Hunter2a Hunter2b@db.example.com/prod"',
+    ],
+)
+def test_credentials_in_ambiguous_text_never_reach_search_engines(engines, query):
+    result = tools.execute_tool("web_search", {"query": query}, search_images = True)
+    assert "Hunter2" not in _outgoing(engines)
+    assert result == tools.PRIVATE_SEARCH_QUERY or "Title: Result" in result
+
+
+def test_long_queries_keep_every_public_term(engines):
+    words = " ".join(f"word{i}" for i in range(650))
+    tools.execute_tool("web_search", {"query": f"{words} Authorization: Basic YTpi final_terms"})
+    assert engines.text == [f"{words} final_terms"]
+
+
+def test_wikipedia_fallback_never_receives_credentials(engines):
+    engines.text_results = False
+    tools.execute_tool("web_search", {"query": f"openai 401 api_key={KEY}"})
+    assert engines.wikipedia
+    assert KEY not in _outgoing(engines)
+    assert "sk-proj" not in _outgoing(engines)
+
+
+def test_image_queries_never_send_credentials(engines):
+    tools.execute_tool(
+        "web_search",
+        {"query": "top dog breeds", "image_queries": ["Pug", f"Beagle token={TOKEN}"]},
+        search_images = True,
+    )
+    tools.execute_tool("web_search", {"image_queries": [f"Corgi {KEY}"]}, search_images = True)
+    tools.execute_tool("web_search", {"query": f"dogs {KEY}"}, search_images = True)
+    assert sorted(engines.images) == ["Beagle", "Corgi", "Pug", "dogs"]
+    assert KEY not in _outgoing(engines) and TOKEN not in _outgoing(engines)
+
+
+def test_query_of_only_credentials_is_not_sent(engines):
+    result = tools.execute_tool("web_search", {"query": f"Authorization: Bearer {TOKEN}"})
+    assert result == tools.PRIVATE_SEARCH_QUERY
+    assert _outgoing(engines) == ""
+
+
+def test_ordinary_queries_reach_the_engines_unchanged(engines):
+    queries = [
+        "site:github.com unsloth qwen3",
+        '"exact phrase" lyrics',
+        "how to set OPENAI_API_KEY env var",
+        "python requests timeout=30 example",
+        "192.168.1.1 router login",
+        "contact support@openai.com refund",
+        "call 415-555-1234 opening hours",
+        "-site:pinterest.com  cats",
+        "bearer authentication",
+        "how does bearer authentication work",
+        "Bearer Authentication vs Basic",
+        "Authorization: Basic",
+        '"Authorization: Bearer" header syntax',
+        'figma {"design_token":"color.primary"} example',
+        '{"Authorization": "Negotiate"} example',
+        'debug {"Authorization":"Bearer"} 401',
+        "what's new in python 3.14",
+        "mongodb://h1,h2/db timeout",
+    ]
+    for query in queries:
+        tools.execute_tool("web_search", {"query": query})
+    tools.execute_tool("web_search", {"image_queries": ["192.168.1.1 router"]}, search_images = True)
+    assert engines.text == queries
+    assert engines.images == ["192.168.1.1 router"]

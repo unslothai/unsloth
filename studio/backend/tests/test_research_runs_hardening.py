@@ -186,6 +186,22 @@ def test_sanitize_query_redacts_bearer_token():
     assert token not in cleaned
     assert "summarize" in cleaned
     assert "bearer of bad news" in _sanitize_public_query("write about the bearer of bad news")
+    for prose in ("how does bearer authentication work", "Bearer Authentication vs Basic"):
+        assert _sanitize_public_query(prose) == prose
+    for value in ("kzvqmtprxwjyhfn", "authentication.Ab9", "authentication\\/Ab9"):
+        assert _sanitize_public_query(f"debug bearer {value} 401") == "debug 401"
+
+
+def test_sanitize_query_keeps_public_token_labels():
+    assert _sanitize_public_query("splunk SPLUNK_TOKEN=0123abcd-89ab hec") == "splunk hec"
+    for query in (
+        'figma {"design_token":"color.primary"} example',
+        "css design_token=blue",
+        "dotnet cancellation-token: ct",
+        "Authorization: Basic",
+        '"Authorization: Bearer" header syntax',
+    ):
+        assert _sanitize_public_query(query) == query
 
 
 def test_sanitize_query_redacts_scheme_and_credential_in_authorization_header():
