@@ -94,20 +94,11 @@ def _tool_block_rules(inner):
     openers = {a for a, _ in pairs}
     closers = {b for _, b in pairs}
     bos = getattr(inner, "bos_token_id", None)
-    headers = []
-    for a, _ in _TURN_PAIRS:
-        if a in vocab:
-            try:
-                headers.append(list(inner(a + "model\n", add_special_tokens = False)["input_ids"]))
-            except Exception:
-                pass
 
     def opens_block(ids, i):
         if not follows_text(ids, i)[0]:
             return True
-        # A tool result with no call before it sits right after the model header.
-        if not any(h and ids[max(i - len(h), 0) : i] == h for h in headers):
-            return False
+        # A tool result with no call before it may follow the model header or earlier reply text.
         try:
             return inner.decode(ids[i + 1 : i + 17]).lstrip().startswith("response:")
         except Exception:
