@@ -515,3 +515,123 @@ def test_login_issues_tokens_off_the_event_loop(tmp_path, monkeypatch):
     assert response.status_code == 200, response.text
     assert response.json()["refresh_token"]
     assert saved_on == ["worker"]
+
+
+def _create_owner(storage):
+    import secrets as _secrets
+    storage.create_initial_user(
+        username = storage.DEFAULT_ADMIN_USERNAME,
+        password = "human-password-123",
+        jwt_secret = _secrets.token_urlsafe(64),
+        must_change_password = False,
+    )
+
+
+def test_auth_lookups_reuse_a_connection_and_see_every_write(auth_db, monkeypatch):
+    """Every authenticated request reads its user row; it must not open (and, as root, fchown) a new -wal each time."""
+    from storage import sqlite_gate
+
+    storage, _statements = auth_db
+    _create_owner(storage)
+    opened = []
+    real_connect = sqlite_gate.connect
+
+    def counting_connect(*args, **kwargs):
+        opened.append(args[0] if args else kwargs.get("database"))
+        return real_connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite_gate, "connect", counting_connect)
+    storage.close_auth_readers()
+    try:
+        first = storage.get_user_record(storage.DEFAULT_ADMIN_USERNAME)
+        for _ in range(10):
+            assert storage.get_user_record(storage.DEFAULT_ADMIN_USERNAME) == first
+        assert len(opened) == 1, f"{len(opened)} connections for 11 lookups"
+        # Not a cache: a committed change is visible to the very next lookup.
+        conn = storage.get_connection()
+        conn.execute(
+            "UPDATE auth_user SET must_change_password = 1 WHERE username = ?",
+            (storage.DEFAULT_ADMIN_USERNAME,),
+        )
+        conn.commit()
+        conn.close()
+        assert storage.get_user_record(storage.DEFAULT_ADMIN_USERNAME)["must_change_password"] == 1
+        conn = storage.get_connection()
+        conn.execute("DELETE FROM auth_user WHERE username = ?", (storage.DEFAULT_ADMIN_USERNAME,))
+        conn.commit()
+        conn.close()
+        assert storage.get_user_record(storage.DEFAULT_ADMIN_USERNAME) is None
+    finally:
+        storage.close_auth_readers()
+
+
+def test_auth_reader_follows_a_replaced_database(auth_db):
+    storage, _statements = auth_db
+    _create_owner(storage)
+    try:
+        assert storage.get_user_record(storage.DEFAULT_ADMIN_USERNAME) is not None
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                os.remove(str(storage.DB_PATH) + suffix)
+            except FileNotFoundError:
+                pass
+        storage.get_connection().close()  # a fresh, empty auth.db at the same path
+        assert storage.get_user_record(storage.DEFAULT_ADMIN_USERNAME) is None
+    finally:
+        storage.close_auth_readers()
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX modes")
+def test_auth_reader_still_narrows_a_widened_mode(auth_db):
+    storage, _statements = auth_db
+    _create_owner(storage)
+    try:
+        storage.get_user_record(storage.DEFAULT_ADMIN_USERNAME)
+        os.chmod(storage.DB_PATH, 0o644)
+        os.chmod(storage.DB_PATH.parent, 0o755)
+        storage.get_user_record(storage.DEFAULT_ADMIN_USERNAME)
+        assert stat.S_IMODE(storage.DB_PATH.stat().st_mode) == 0o600
+        assert stat.S_IMODE(storage.DB_PATH.parent.stat().st_mode) == 0o700
+    finally:
+        storage.close_auth_readers()
+
+
+def test_auth_reader_kill_switch_opens_per_lookup(auth_db, monkeypatch):
+    from storage import sqlite_gate
+
+    storage, _statements = auth_db
+    _create_owner(storage)
+    storage.close_auth_readers()
+    monkeypatch.setenv("UNSLOTH_STUDIO_SQLITE_SETUP_EVERY_CONNECT", "1")
+    opened = []
+    real_connect = sqlite_gate.connect
+    monkeypatch.setattr(
+        sqlite_gate, "connect", lambda *a, **k: opened.append(1) or real_connect(*a, **k)
+    )
+    for _ in range(3):
+        storage.get_user_record(storage.DEFAULT_ADMIN_USERNAME)
+    assert len(opened) == 3
+
+
+def test_auth_reader_concurrent_lookups(auth_db):
+    storage, _statements = auth_db
+    _create_owner(storage)
+    errors = []
+
+    def worker():
+        try:
+            for _ in range(50):
+                assert storage.get_user_record(storage.DEFAULT_ADMIN_USERNAME) is not None
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target = worker) for _ in range(8)]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        assert errors == []
+        assert len(storage._auth_readers) <= storage._AUTH_READERS_MAX
+    finally:
+        storage.close_auth_readers()
