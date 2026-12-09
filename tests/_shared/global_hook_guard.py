@@ -72,6 +72,25 @@ def _orphan_module(hook) -> str | None:
     return None if _importable(name) else name
 
 
+def _drop_companion_state(module_name: str, attr: str, key, registry) -> None:
+    """torch keeps per hook flags beside the registry; leave none behind for the removed key."""
+    module = sys.modules.get(module_name)
+    if attr == "_global_forward_hooks":
+        for companion in (
+            "_global_forward_hooks_always_called",
+            "_global_forward_hooks_with_kwargs",
+        ):
+            extra = getattr(module, companion, None)
+            if isinstance(extra, dict):
+                extra.pop(key, None)
+    elif (
+        attr == "_global_backward_hooks"
+        and not registry
+        and hasattr(module, "_global_is_full_backward_hook")
+    ):
+        module._global_is_full_backward_hook = None
+
+
 def remove_orphan_hooks() -> list[str]:
     """Drop each registered global hook whose module is not in sys.modules; their descriptions, for the report."""
     found = []
@@ -87,4 +106,5 @@ def remove_orphan_hooks() -> list[str]:
             where = f"{fn.__code__.co_filename}:{fn.__code__.co_firstlineno}"
             found.append(f"{attr}: {fn.__qualname__} from module {orphan!r} ({where})")
             registry.pop(key, None)
+            _drop_companion_state(module_name, attr, key, registry)
     return found

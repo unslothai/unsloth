@@ -107,7 +107,11 @@ def pytest_runtest_teardown_orphaned_global_torch_hooks(item, nextitem):
     under a private name) errors at its own teardown, and the hook is removed: a later compiled optimizer step in the
     worker would inline it and fail to import it. After the fixtures, so a monkeypatched sys.modules is restored.
     See tests/_shared/global_hook_guard.py."""
-    result = yield
+    try:
+        result = yield
+    except BaseException:
+        _remove_orphaned_global_torch_hooks()
+        raise
     leaked = _remove_orphaned_global_torch_hooks()
     if leaked:
         pytest.fail(
