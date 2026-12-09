@@ -5483,14 +5483,12 @@ def test_the_cache_computes_decode_misses_on_the_cpu(
 
     assert _has_moe_cache(cmd), cmd
     assert _cpu_share(cmd) == want, cmd
-    # The share rides with the cache: a retry that drops the cache drops it too; a user's own share is not ours.
     ours = [] if extra or not want else ["--moe-cache-cpu-share", want[0]]
     assert backend._moe_cache_flags == _MOE_CACHE + ours
 
 
 @pytest.mark.parametrize("kind", ["rocm", "vulkan", "metal", "unified", "sycl"])
 def test_no_cpu_share_off_discrete_cuda(tmp_path, _moe_cache_host, monkeypatch, kind):
-    """Measured on discrete NVIDIA CUDA only: other backends keep uploading every cache miss."""
     monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
     monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, binary = None: kind)
     backend, cmd = _cache_launch(
