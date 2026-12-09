@@ -13,6 +13,7 @@ export const {
   isRunConfigModelInput,
   isRunConfigVariantUnresolved,
   resolveRunConfigTarget,
+  runConfigFormatError,
 } = loadWithStubs<typeof Target>(
   new URL("../../src/features/model-picker/sharing/target.ts", import.meta.url),
   {

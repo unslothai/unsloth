@@ -31,9 +31,10 @@ type ResolutionOptions = {
 };
 type CachedVariantsResponse = Pick<
   GgufVariantsResponse,
-  "variants" | "default_variant" | "dependencies_resolved"
+  "variants" | "default_variant" | "dependencies_resolved" | "variant_format"
 > & {
   resolved_locally?: boolean;
+  loadable?: boolean;
 };
 
 export class RunConfigResolutionError extends Error {}
@@ -76,7 +77,9 @@ function readVariantsResponse(value: unknown): CachedVariantsResponse {
     variants: response.variants,
     default_variant: response.default_variant ?? null,
     resolved_locally: response.resolved_locally === true,
+    loadable: response.loadable === true,
     dependencies_resolved: response.dependencies_resolved === true,
+    variant_format: response.variant_format,
   };
 }
 
@@ -158,6 +161,9 @@ export async function resolveCachedRunConfigTarget(
   if (target.meta.isDownloaded) {
     return target;
   }
+  if (!target.meta.isGguf) {
+    return resolveMlxRunConfigTarget(target, options);
+  }
   if (target.meta.source !== "hub") {
     if (isStandaloneGgufPath(target.id) || isOllamaModelId(target.id)) {
       return target;
@@ -181,6 +187,109 @@ export async function resolveCachedRunConfigTarget(
     }
   }
   return resolveHubRunConfigTarget(target, options);
+}
+
+function refuseGgufListing(listing: CachedVariantsResponse | null): void {
+  if (
+    listing?.variant_format !== "mlx" &&
+    listing?.variants.some((entry) =>
+      entry.filename.toLowerCase().endsWith(".gguf"),
+    )
+  ) {
+    throw new RunConfigResolutionError(
+      "These run settings are for an MLX model. Reopen the link and choose an MLX model.",
+    );
+  }
+}
+
+async function resolveMlxRunConfigTarget(
+  target: RunConfigTarget,
+  options: ResolutionOptions,
+): Promise<RunConfigTarget> {
+  const hub = target.meta.source === "hub";
+  if (!hub || options.checkLocalPath) {
+    // A refused probe is not fatal: Hub IDs still get the listing below.
+    const local = await listCachedVariants(target.id, target.id, options).catch(
+      () => null,
+    );
+    options.signal.throwIfAborted();
+    if (local?.resolved_locally) {
+      // A GGUF export in a subfolder still leaves the folder itself MLX.
+      if (local.loadable) {
+        refuseGgufListing(local);
+      }
+      if (hub) {
+        const meta = { ...target.meta, source: "local" as const };
+        target = { ...target, id: `./${target.id}`, meta };
+      }
+    }
+  }
+  if (target.meta.source !== "hub") {
+    // Precision folders are chosen only for Hub IDs; a local folder loads as given.
+    return { ...target, meta: { ...target.meta, ggufVariant: undefined } };
+  }
+  let listing: CachedVariantsResponse | null = null;
+  try {
+    listing = readVariantsResponse(
+      await listGgufVariants(target.id, options.hfToken, {
+        signal: options.signal,
+      }),
+    );
+  } catch {
+    options.signal.throwIfAborted();
+  }
+  options.signal.throwIfAborted();
+  refuseGgufListing(listing);
+  const folder = target.meta.ggufVariant;
+  if (folder) {
+    if (!listing) {
+      return target;
+    }
+    const variant = listing.variants.find((entry) =>
+      ggufVariantsMatch(folder, entry.quant),
+    );
+    if (!variant) {
+      if (!listing.dependencies_resolved) {
+        return target;
+      }
+      throw new RunConfigResolutionError(
+        "The shared MLX precision folder is unavailable for this model. Ask the sender for an updated link.",
+      );
+    }
+    return withVariant(target, variant, {
+      isDownloaded: variant.downloaded === true && !variant.partial,
+    });
+  }
+  const current = useDeviceInventoryStore.getState().cachedModels;
+  const cached = await withAbort(
+    fetchInventorySource("cachedModels", {
+      ...options,
+      force:
+        current.ready &&
+        !current.loading &&
+        !isInventoryStampFresh(
+          current.refreshedAt,
+          Date.now(),
+          INVENTORY_FRESHNESS_WINDOW_MS,
+        ),
+    }).catch(() => []),
+    options.signal,
+  );
+  options.signal.throwIfAborted();
+  const row = cached.find(
+    (entry) =>
+      !entry.partial && residentModelIdMatches(target.id, entry.repo_id),
+  );
+  return row
+    ? {
+        ...target,
+        meta: {
+          ...target.meta,
+          isDownloaded: true,
+          loadId: row.load_id || row.repo_id,
+        },
+      }
+    : target;
 }
 
 async function resolveHubRunConfigTarget(

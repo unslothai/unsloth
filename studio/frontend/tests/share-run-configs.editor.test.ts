@@ -179,9 +179,9 @@ test("links keep null, false, zero and empty values and drop native-only setting
     const merged = mergeSharedRunConfig(defaults, parsed.value.config);
     assert.deepEqual(merged, { ...defaults, ...patch });
   }
-  const native = { maxSeqLength: 8192, mlxKvQuant: "4" as const };
+  const native = { maxSeqLength: 8192, mlxInt8Prefill: true };
   const link = createRunConfigLink({ config: { nParallel: 2, ...native } });
-  assert.ok(!/maxSeqLength|mlxKv/.test(link));
+  assert.ok(!/maxSeqLength|mlxInt8/.test(link));
   const omitted = { nParallel: undefined, ...native };
   assert.deepEqual(mergeSharedRunConfig(defaults, omitted), defaults);
   const patch = { llamaExtraArgs: ["--metrics"] };
@@ -360,6 +360,9 @@ test("local sharing keeps the recipient's quant unless the sender includes it", 
   const shareable = shareDialog(D)();
   assert.equal(shareable.choice("variant")?.props.checked, true);
   assert.equal(shareable.value.ggufVariant, "Q4_K_M");
+  const legacy = { ...D, maxSeqLength: 8192, mlxKvQuant: "8" as const };
+  const { link } = shareDialog(legacy, { ...hubTarget, isGguf: false })();
+  assert.match(link, /format=mlx&customContextLength=8192&.*mlxKvQuant=8/);
 });
 
 test("share dialog defaults to Web only on loopback addresses", () => {

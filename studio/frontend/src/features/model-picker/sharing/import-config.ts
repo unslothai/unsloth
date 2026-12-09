@@ -66,7 +66,8 @@ export function scheduleRunConfigImport({
     if (!patch) {
       return;
     }
-    const merged = mergeSharedRunConfig(draft.config, patch);
+    const { format } = pending.value;
+    const merged = mergeSharedRunConfig(draft.config, patch, format);
     const changes = Object.fromEntries(
       SHARED_CONFIG_KEYS.filter(
         (field) =>
@@ -78,7 +79,7 @@ export function scheduleRunConfigImport({
     }
     markModelConfigDraftEdited(key);
     patchModelConfigDraft(key, (current) =>
-      mergeSharedRunConfig(current, patch),
+      mergeSharedRunConfig(current, patch, format),
     );
     onImport({ changes, model: pending.value.model, ggufVariant });
     toast.success("Settings imported from link", {

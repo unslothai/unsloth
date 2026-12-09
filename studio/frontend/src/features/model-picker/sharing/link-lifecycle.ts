@@ -2,19 +2,21 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { type ChatSearch, useChatRuntimeStore } from "@/features/chat";
+import { usePlatformStore } from "@/config/env";
 import { toast } from "@/lib/toast";
 import { modelConfigDraftKey } from "../model-config/model-config-draft";
 import {
   clearModelConfigHandoff,
   requestModelConfigHandoff,
 } from "../model-config/model-config-handoff";
+import { isServedByMlx } from "../model-config/per-model-config";
 import {
   RunConfigResolutionError,
   resolveCachedRunConfigTarget,
 } from "./cached-target";
 import { type RunConfigRequest, runConfigInbox } from "./inbox";
 import { cancelEditedRunConfigImport } from "./receive-link";
-import { resolveRunConfigTarget } from "./target";
+import { resolveRunConfigTarget, runConfigFormatError } from "./target";
 
 export type RunConfigNavigation = {
   id: string;
@@ -159,11 +161,21 @@ export function openRunConfigTarget(
   if (!target) {
     return;
   }
-  if (!target.meta.isGguf) {
+  const platform = usePlatformStore.getState();
+  const formatError = runConfigFormatError(
+    pending.value,
+    target,
+    runtime,
+    isServedByMlx(
+      false,
+      platform.deviceType,
+      platform.chatOnlyReason,
+      platform.mlxInference,
+    ),
+  );
+  if (formatError) {
     runConfigInbox.clear(pending.id);
-    toast.error(
-      "Shared run settings apply only to GGUF models. Reopen the link and choose a GGUF model.",
-    );
+    toast.error(formatError);
     return;
   }
   const controller = new AbortController();

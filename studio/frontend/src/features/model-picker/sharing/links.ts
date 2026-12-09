@@ -5,9 +5,9 @@ import { isValidRepoId as isShareableModelId } from "@/features/deep-links";
 import type { PerModelConfig } from "../model-config/per-model-config";
 import {
   SHARED_CONFIG_FIELDS,
-  SHARED_CONFIG_KEYS,
   type SharedConfigKey,
   isSharedConfigKey,
+  sharedConfigKeys,
 } from "./fields";
 import {
   MAX_RUN_CONFIG_URL_LENGTH,
@@ -19,6 +19,8 @@ export const DESKTOP_RUN_CONFIG_URL_WARNING_LENGTH = 2_083;
 export type SharedRunConfig = {
   model?: string;
   ggufVariant?: string;
+  /** Absent for GGUF, so GGUF links read the same in older Unsloth builds. */
+  format?: "mlx";
   config: Partial<PerModelConfig>;
 };
 export type RunConfigLinkResult =
@@ -96,6 +98,13 @@ function readParameter(
       throw new Error("The GGUF variant is invalid.");
     }
     result.ggufVariant = value;
+  } else if (key === "format") {
+    if (value !== "mlx") {
+      throw new Error(
+        "This run configuration link names an unsupported model format.",
+      );
+    }
+    result.format = value;
   } else if (isSharedConfigKey(key)) {
     const { valid } = SHARED_CONFIG_FIELDS[key];
     let decoded: unknown = value;
@@ -129,6 +138,16 @@ function parseParameters(query: string): SharedRunConfig {
   }
   if (!seen.has("v")) {
     throw new Error("This run configuration link is missing its version.");
+  }
+  const allowed = sharedConfigKeys(result.format ?? "gguf");
+  if (
+    Object.keys(result.config).some(
+      (key) => !allowed.includes(key as SharedConfigKey),
+    )
+  ) {
+    throw new Error(
+      "This run configuration link contains an unsupported setting.",
+    );
   }
   return result;
 }
@@ -180,7 +199,10 @@ function encodeParameters(value: SharedRunConfig): URLSearchParams {
   if (value.ggufVariant !== undefined) {
     params.set("ggufVariant", value.ggufVariant);
   }
-  for (const key of SHARED_CONFIG_KEYS) {
+  if (value.format !== undefined) {
+    params.set("format", value.format);
+  }
+  for (const key of sharedConfigKeys(value.format ?? "gguf")) {
     const field = value.config[key];
     if (field !== undefined) {
       if (!SHARED_CONFIG_FIELDS[key].valid(field)) {

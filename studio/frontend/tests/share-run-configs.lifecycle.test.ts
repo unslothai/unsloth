@@ -19,13 +19,15 @@ const drafts = await import(
 );
 const { modelConfigDraftKey } = drafts;
 const fields = await import("../src/features/model-picker/sharing/fields.ts");
-const { DEFAULT_PER_MODEL_CONFIG } = await import(
+const perModelConfig = await import(
   "../src/features/model-picker/model-config/per-model-config.ts"
 );
+const { DEFAULT_PER_MODEL_CONFIG } = perModelConfig;
 const { modelConfigHandoffForDestination } = await import(
   "../src/features/model-picker/model-config/model-config-handoff.ts"
 );
-const { resolveRunConfigTarget } = await import("./helpers/sharing-target.ts");
+const sharingTarget = await import("./helpers/sharing-target.ts");
+const { resolveRunConfigTarget } = sharingTarget;
 const links = await import("./helpers/sharing-links.ts");
 const { receiverHarness, settle } = await import(
   "./helpers/sharing-receiver.ts"
@@ -82,6 +84,7 @@ function harness(loadParser?: () => typeof links | Promise<typeof links>) {
   const { inbox, receiver } = session.loadDocument();
   const { errors, notices, cleared } = session;
   const loading = new Map<number, string>();
+  const platform = { deviceType: "linux", mlxInference: true };
   let toastId = 0;
   const lookups: {
     target: Target;
@@ -154,8 +157,10 @@ function harness(loadParser?: () => typeof links | Promise<typeof links>) {
         },
       },
       "./inbox": { runConfigInbox: inbox },
-      "./target": { resolveRunConfigTarget },
+      "./target": sharingTarget,
       "./receive-link": receiver,
+      "@/config/env": { usePlatformStore: { getState: () => platform } },
+      "../model-config/per-model-config": perModelConfig,
     },
   );
   const context = {
@@ -188,7 +193,7 @@ function harness(loadParser?: () => typeof links | Promise<typeof links>) {
     lifecycle.openRunConfigTarget({ ...open, ...context, ...extra });
   return {
     ...lifecycle,
-    ...{ runtime, notices, cleared, receiver, inbox, calls, errors },
+    ...{ runtime, notices, cleared, receiver, inbox, calls, errors, platform },
     ...{ loading, lookups, navigationResult, nav, open, resolve },
     lookupFromHub,
     openCurrent: (extra = {}) =>
@@ -368,7 +373,7 @@ test("failed lookups cancel the import with safe feedback", async () => {
   }
 });
 
-test("a chosen model known to be safetensors is refused before any lookup", () => {
+test("a known safetensors model is refused for GGUF links and needs an MLX machine for MLX links", () => {
   const app = harness();
   app.runtime.models = [{ id: "owner/native", isGguf: false, isLora: false }];
   app.inbox.submit({
@@ -384,6 +389,14 @@ test("a chosen model known to be safetensors is refused before any lookup", () =
   assert.deepEqual(app.errors, [
     "Shared run settings apply only to GGUF models. Reopen the link and choose a GGUF model.",
   ]);
+  for (const deviceType of ["linux", "mac"]) {
+    app.platform.deviceType = deviceType;
+    const value = { format: "mlx" as const, config: { nParallel: 3 } };
+    app.inbox.submit({ id: deviceType, value, selectedModel: "owner/native" });
+    app.lookupFromHub({ pending: app.inbox.getSnapshot() });
+  }
+  assert.match(app.errors[1], /needs a Mac that runs MLX/);
+  assert.equal(app.lookups.length, 1);
 });
 
 for (const failure of [false, true]) {

@@ -74,6 +74,16 @@ export function isKnownNonGgufModel(
   );
 }
 
+export function isKnownGgufModel(
+  id: string,
+  selection: ModelSelection,
+): boolean {
+  return (
+    id !== "" &&
+    (isStandaloneGgufPath(id) || knownModel(id, selection).isGguf === true)
+  );
+}
+
 export function resolveRunConfigTarget(
   value: SharedRunConfig,
   selection: ModelSelection,
@@ -90,13 +100,17 @@ export function resolveRunConfigTarget(
     isGguf: knownFormat,
   } = knownModel(id, selection);
   const ollamaMlx = isOllamaMlxModelId(id);
+  const mlxLink = value.format === "mlx";
   const singleFile =
-    isStandaloneGgufPath(id) ||
-    (Boolean(selectedModel) && isOllamaModelId(id) && !ollamaMlx);
+    !mlxLink &&
+    (isStandaloneGgufPath(id) ||
+      (Boolean(selectedModel) && isOllamaModelId(id) && !ollamaMlx));
   const isGguf =
-    singleFile || (!ollamaMlx && (Boolean(value.model) || knownFormat !== false));
+    singleFile ||
+    (!mlxLink && !ollamaMlx && (Boolean(value.model) || knownFormat !== false));
+  // An MLX variant is a precision folder of the repo.
   const ggufVariant =
-    isGguf && !singleFile
+    (isGguf || mlxLink) && !singleFile
       ? (value.ggufVariant ??
         (sameModel ? selection.activeGgufVariant : null) ??
         undefined)
@@ -124,6 +138,26 @@ export function resolveRunConfigTarget(
         : {}),
     },
   };
+}
+
+/** Why this machine or the chosen model cannot take the link's settings, else null. */
+export function runConfigFormatError(
+  value: SharedRunConfig,
+  target: Pick<ModelConfigHandoffRequest, "id" | "meta">,
+  selection: ModelSelection,
+  servesMlx: boolean,
+): string | null {
+  if (value.format !== "mlx") {
+    return target.meta.isGguf
+      ? null
+      : "Shared run settings apply only to GGUF models. Reopen the link and choose a GGUF model.";
+  }
+  if (!servesMlx) {
+    return "These run settings are for an MLX model, which needs a Mac that runs MLX.";
+  }
+  return isKnownGgufModel(target.id, selection)
+    ? "These run settings are for an MLX model. Reopen the link and choose an MLX model."
+    : null;
 }
 
 export function isRunConfigVariantUnresolved(target: ModelPickTarget): boolean {

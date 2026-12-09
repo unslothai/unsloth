@@ -11,6 +11,7 @@ import {
   CTX_CHECKPOINTS_MIN,
   KV_CACHE_DTYPES,
   LOAD_MODES,
+  MLX_KV_QUANTS,
   N_BATCH_MAX,
   N_BATCH_MIN,
   N_PARALLEL_MAX,
@@ -35,6 +36,14 @@ const choice = (value: unknown, values: readonly unknown[]): boolean =>
 const boolean: Validator = (value) => typeof value === "boolean";
 
 const gpuId: Validator = (value) => integer(value, 0, 255);
+const mlxOffload = nullable(
+  (value) =>
+    value === "off" ||
+    (typeof value === "number" &&
+      Number.isFinite(value) &&
+      value > 0 &&
+      value <= 1),
+);
 // Mirrors LoadRequest.engram_precision.
 const ENGRAM_PRECISION = /^[A-Za-z0-9_]{1,32}$/;
 const cacheType = nullable(
@@ -47,13 +56,11 @@ export type SharedConfigKey = Exclude<
   | "chatTemplateOverride"
   | "tensorSplit"
   | "maxSeqLength"
-  | "mlxKvQuant"
+  // Each asks for consent or depends on the machine; Preserve dtype is for local checkpoints.
   | "mlxInt8Prefill"
   | "mlxAnePrefill"
   | "mlxFastVerify"
   | "mlxPreserveDtype"
-  | "mlxPleOffload"
-  | "mlxExpertOffload"
   | "npuPowerMode"
   | "npuPrefillChunkLen"
   | "npuImgPreResize"
@@ -170,11 +177,48 @@ export const SHARED_CONFIG_FIELDS: Record<SharedConfigKey, Field> = {
         value === "physical" || value === "vulkan" || value === "cuda_device",
     ),
   },
+  mlxKvQuant: {
+    label: "KV cache quantization",
+    valid: nullable((value) => choice(value, MLX_KV_QUANTS)),
+  },
+  mlxPleOffload: { label: "PLE on disk", valid: mlxOffload },
+  mlxExpertOffload: { label: "Experts on disk", valid: mlxOffload },
 };
 
 export const SHARED_CONFIG_KEYS = Object.keys(
   SHARED_CONFIG_FIELDS,
 ) as SharedConfigKey[];
+
+export type SharedRunFormat = "gguf" | "mlx";
+
+// What each runtime's load reads; a link for one never carries the other's settings.
+const MLX_ONLY_KEYS: readonly SharedConfigKey[] = [
+  "mlxKvQuant",
+  "mlxPleOffload",
+  "mlxExpertOffload",
+];
+const FORMAT_KEYS: Record<SharedRunFormat, readonly SharedConfigKey[]> = {
+  gguf: SHARED_CONFIG_KEYS.filter((key) => !MLX_ONLY_KEYS.includes(key)),
+  mlx: [
+    "customContextLength",
+    "speculativeType",
+    "specDraftNMax",
+    "nParallel",
+    "reasoningBudget",
+    "reasoningBudgetMessage",
+    "nBatch",
+    "nUbatch",
+    "cacheRam",
+    "disableVision",
+    ...MLX_ONLY_KEYS,
+  ],
+};
+
+export function sharedConfigKeys(
+  format: SharedRunFormat,
+): readonly SharedConfigKey[] {
+  return FORMAT_KEYS[format];
+}
 
 export function isSharedConfigKey(key: string): key is SharedConfigKey {
   return Object.hasOwn(SHARED_CONFIG_FIELDS, key);
@@ -198,6 +242,7 @@ export function formatSharedConfigValue(
 export function mergeSharedRunConfig(
   defaults: PerModelConfig,
   patch: Partial<PerModelConfig>,
+  format?: "mlx",
 ): PerModelConfig {
   const provided = Object.fromEntries(
     SHARED_CONFIG_KEYS.filter((key) => Object.hasOwn(patch, key))
@@ -219,6 +264,10 @@ export function mergeSharedRunConfig(
     provided.gpuLayers === -1
   ) {
     provided.tensorSplit = null;
+  }
+  // An MLX pin lives in customContextLength alone; older records kept it in maxSeqLength.
+  if (format === "mlx" && Object.hasOwn(provided, "customContextLength")) {
+    provided.maxSeqLength = null;
   }
   return { ...defaults, ...provided };
 }
