@@ -41,6 +41,7 @@ import {
   previewRewards,
   readRewardHead,
   rowWithReference,
+  withAddedRewards,
   summarizeRule,
   useRlWorkspaceStore,
   useTrainingConfigStore,
@@ -533,7 +534,7 @@ export function RewardsSection(): ReactElement {
         <Select
           value=""
           onValueChange={(name) =>
-            setRewards([...rewards, { name, weight: 1 }].slice(0, MAX_GRPO_REWARDS))
+            setRewards(withAddedRewards(rewards, [name], MAX_GRPO_REWARDS))
           }
           disabled={addable.length === 0 || atLimit}
         >
@@ -626,14 +627,9 @@ export function RewardsSection(): ReactElement {
           refreshLibrary();
           // Read now, not at submit: edits made while the import was pending must survive.
           const current = useTrainingConfigStore.getState().grpoRewards;
-          if (!current.some((r) => r.name === record.name)) {
-            setRewards(
-              [...current, { name: record.name, weight: 1 }].slice(
-                0,
-                MAX_GRPO_REWARDS,
-              ),
-            );
-          }
+          setRewards(
+            withAddedRewards(current, [record.name], MAX_GRPO_REWARDS),
+          );
         }}
       />
     </div>
