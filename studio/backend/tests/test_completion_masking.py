@@ -720,6 +720,34 @@ def test_gemma4_tool_masking_stays_inside_each_packed_document():
     assert "REPLY PREFIX" in trained
 
 
+def test_gemma4_unbalanced_quote_in_tool_output_stops_at_the_turn_end():
+    second_call = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {
+                "id": "c2",
+                "type": "function",
+                "function": {"name": "get_weather", "arguments": {"city": "<tool_response|>"}},
+            }
+        ],
+    }
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            _WEATHER_CALL,
+            {"role": "tool", "tool_call_id": "c1", "content": 'Show <|"|> in syntax.'},
+            {"role": "assistant", "content": "First reply."},
+            {"role": "user", "content": "Again?"},
+            second_call,
+            {"role": "tool", "tool_call_id": "c2", "content": "18C"},
+            {"role": "assistant", "content": "Second reply."},
+        ]
+    )
+    assert "First reply." in trained and "Second reply." in trained
+    assert "Again?" not in trained
+
+
 def _chatml_tokenizer():
     tokenizers = pytest.importorskip("tokenizers")
     from transformers import PreTrainedTokenizerFast
