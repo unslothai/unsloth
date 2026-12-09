@@ -2035,8 +2035,10 @@ def _spec_flags(backend, **kwargs):
 
 
 def test_auto_launches_dflash_when_a_sidecar_is_present(monkeypatch):
-    """Unlike DSpark, DFlash is launched with no opt-in when its sidecar is present."""
+    """Unlike DSpark, DFlash is launched with no opt-in when its sidecar is present, at the DFlash depth
+    (3 on discrete CUDA, test_dflash_draft_n_max.py), not the MTP one."""
     backend = _spec_backend(monkeypatch)
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: "cuda")
     flags = _spec_flags(backend, speculative_type = "auto", dflash_draft_path = "/m/dflash-kquant.gguf")
 
     assert flags == [
@@ -2045,7 +2047,7 @@ def test_auto_launches_dflash_when_a_sidecar_is_present(monkeypatch):
         "--spec-type",
         "draft-dflash",
         "--spec-draft-n-max",
-        "2",
+        "3",
     ]
     assert backend._speculative_type == "draft-dflash"
     assert backend._spec_drafter_kind == "dflash"
