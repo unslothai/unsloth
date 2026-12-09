@@ -43,10 +43,10 @@ def is_busy_error(exc: sqlite3.OperationalError) -> bool:
     return "locked" in message or "busy" in message
 
 
-# DB files whose WAL mode this process has confirmed, keyed by file_identity(). WAL is persistent in the
-# file, so later connections skip the journal_mode probe: every authenticated poll opens a connection,
-# and each probe is disk work that stalls behind a saturated disk. A replaced file has a new identity.
-_setup_done: set[tuple[str, tuple]] = set()
+# (step, path) -> the file_identity() this process last confirmed. WAL persists in the file, so later
+# connections skip the journal_mode probe (disk work that stalls behind a saturated disk). One entry per
+# path: a checkpoint moves ctime, and a set of every identity seen would grow for the process lifetime.
+_setup_done: dict[tuple[str, str], tuple] = {}
 _setup_lock = threading.Lock()
 
 
@@ -66,14 +66,14 @@ def file_identity(path: str | os.PathLike[str], st: os.stat_result | None = None
 
 
 def is_set_up(key: tuple | None, step: str) -> bool:
-    return key is not None and setup_once_enabled() and (step, key) in _setup_done
+    return key is not None and setup_once_enabled() and _setup_done.get((step, key[0])) == key
 
 
 def mark_set_up(key: tuple | None, step: str) -> None:
     if key is None:
         return
     with _setup_lock:
-        _setup_done.add((step, key))
+        _setup_done[(step, key[0])] = key
 
 
 def forget_setup_state() -> None:
