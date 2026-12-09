@@ -950,7 +950,6 @@ async def self_hosted_template_controls(
 ) -> dict[str, Any]:
     effort = (reasoning_effort or "").strip().lower()
     if provider_type == "llama_cpp" and effort in _REASONING_EFFORT_LEVELS:
-        # The template llama-server reports says which levels it takes (Qwen4: xhigh | high | low).
         effort = llama_server_effort(effort, await client.served_chat_template(model), model)
     elif effort in _LOCAL_SERVER_EFFORT_ALIASES:
         if provider_type != "vllm":
