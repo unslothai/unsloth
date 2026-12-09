@@ -11338,9 +11338,10 @@ def test_a_gbnf_grammar_constrains_the_reply_after_any_reasoning(tiny_tokenizer,
     assert first <= legal and brace not in legal
 
 
-def _constraint_accepts(response_format, text):
-    tokenizer = _char_tokenizer(extra_chars = "&$#/TZ\u010a")  # \u010a: the byte-level newline
+def _constraint_accepts(response_format, text, partial):
+    tokenizer = _char_tokenizer("<t>", extra_chars = "&$#/<>TZ\\\u010a")  # \u010a: newline
     constraint = build_constraint(response_format, tokenizer, "chat\n")
+    constraint.resume(partial)
     width = len(tokenizer)
     for token_id in tokenizer.encode(text, add_special_tokens = False):
         if token_id not in _allowed(constraint, width):
@@ -11361,7 +11362,7 @@ def _constraint_accepts(response_format, text):
 )
 def test_a_gbnf_grammar_matches_what_llama_cpp_matches(grammar, text, accepted):
     gbnf = {"type": gc.GRAMMAR_FORMAT_TYPE, "grammar": grammar}
-    assert _constraint_accepts(gbnf, text) == accepted
+    assert _constraint_accepts(gbnf, text, "") == accepted
 
 
 _OBJECT_N = {"type": "object", "properties": {"n": {"type": "integer"}}, "required": ["n"]}
@@ -11452,7 +11453,28 @@ _INTO_A = {"$defs": {"A": {"$ref": "#/$defs/B", "properties": {"b": {}}}, "B": {
 )
 def test_a_json_schema_takes_the_llama_cpp_shape_without_loosening(schema, text, accepted):
     response_format = {"type": "json_schema", "json_schema": {"schema": schema}}
-    assert _constraint_accepts(response_format, text) == accepted
+    assert _constraint_accepts(response_format, text, "") == accepted
+
+
+def test_a_continued_reply_resumes_the_document_its_partial_began():
+    response_format = {"type": "json_schema", "json_schema": {"schema": _OBJECT_N}}
+    assert _constraint_accepts(response_format, "1}", '\n{"n":')
+    assert not _constraint_accepts(response_format, '{"n":1}', '{"n":')
+    with pytest.raises(gc.ResponseFormatError):
+        _constraint_accepts(response_format, '{"n":1}', "the answer is ")
+    assert _constraint_accepts({"type": "grammar", "grammar": 'root ::= "ab"'}, "ab", "a")
+    string = {"type": "json_schema", "json_schema": {"schema": {"type": "string"}}}
+    assert _constraint_accepts(string, '"', '"<t>')
+    assert _constraint_accepts(string, '"', '"\\u0054')
+    assert _constraint_accepts(string, '"', '"\\u0054\\u0022')
+
+
+def test_a_document_only_reply_matches_its_stops_in_any_text_it_spells():
+    from core.inference.mlx_inference import _mlx_guided_thought as thought
+
+    assert thought(SimpleNamespace(allows_reasoning = False), "<think>") is None
+    assert thought(SimpleNamespace(allows_reasoning = True), "<think>")[2]
+    assert thought(None, "<think>")[2]
 
 
 def test_reasoning_cannot_spell_the_closer_as_text_and_forge_the_document_boundary():

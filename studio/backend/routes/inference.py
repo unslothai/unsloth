@@ -37732,12 +37732,19 @@ async def produce_openai_chat_completions(
                     "call: guided decoding admits only the document, so no tool would be "
                     "called. Use tool_choice 'auto' or 'none'.",
                 )
-            if _continue_final_message(payload, thought = True):
+            # MLX continues a document from partial content, but not from inside a resumed thought.
+            if _continue_final_message(payload, thought = True) and (
+                _engine_grammar or not _continue_final_message(payload)
+            ):
                 _raise_unsupported_openai_parameter(
                     _guided_param,
                     f"{_guided_param} cannot resume a partial assistant message: guided "
-                    "decoding starts a new document rather than continuing the text before "
-                    "it. Send the turn without continue_final_message.",
+                    + (
+                        "decoding starts a new document rather than continuing the text before it."
+                        if _engine_grammar
+                        else "decoding would write the document inside the resumed reasoning."
+                    )
+                    + " Send the turn without continue_final_message.",
                 )
             if not _engine_grammar:
                 await asyncio.get_running_loop().run_in_executor(
@@ -40927,14 +40934,16 @@ async def produce_openai_chat_completions(
             logger.info("MLX thought cut by the context window; the thread's next request compacts")
 
     def _new_sf_reasoning_extractor(think_provenance = None):
-        prefilled = _sf_reasoning_prefilled
+        prefilled, parse = _sf_reasoning_prefilled, _sf_parse_think
         if _sf_continued_turn[0]:
             _sf_continued_turn[0] = False
             prefilled = _sf_resumes_thought
+            # A guided continuation resumes its document, so a leading <think> there is document text.
+            parse = parse and not _sf_single_block
         return _TallyingReasoningExtractor(
             _sf_text_tally,
             reply = _sf_reply,
-            parse_think_markers = _sf_parse_think,
+            parse_think_markers = parse,
             reasoning_prefilled = prefilled,
             single_block = _sf_single_block,
             think_provenance = think_provenance,
@@ -42422,7 +42431,7 @@ async def produce_openai_chat_completions(
                 # Heal only visible text so tool markup inside reasoning is never promoted.
                 _reasoning_text, _visible_text = _extract_responses_reasoning(
                     full_text,
-                    parse_think_markers = _sf_parse_think,
+                    parse_think_markers = _sf_parse_think and not (_sf_continue and _sf_single_block),
                     reasoning_prefilled = (
                         _sf_resumes_thought if _sf_continue else _sf_reasoning_prefilled
                     ),

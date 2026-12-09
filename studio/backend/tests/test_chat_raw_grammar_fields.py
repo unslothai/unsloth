@@ -262,6 +262,19 @@ def test_mlx_backend_refuses_what_it_cannot_express(monkeypatch, fields, param):
     assert (caught.value.status_code, caught.value.detail["error"]["param"]) == (400, param)
 
 
+def test_a_guided_continuation_keeps_a_leading_think_in_its_document(monkeypatch):
+    from .test_sf_client_tools_passthrough import _ScriptedBackend, _call, _fixed, _json_body
+
+    backend = _ScriptedBackend(_fixed('<think>a</think>"}'))
+    backend.models["sf-model"]["is_mlx"] = True
+    turn = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": '{"v":"'}]
+    payload = ChatCompletionRequest(
+        model = "m", messages = turn, json_schema = {}, continue_final_message = True
+    )
+    reply = _json_body(_call(payload, monkeypatch, backend, supports_reasoning = True))
+    assert reply["choices"][0]["message"]["content"] == '<think>a</think>"}'
+
+
 def test_npu_refuses_the_constraint():
     with pytest.raises(HTTPException) as caught:
         inference_route._refuse_npu_chat_request(

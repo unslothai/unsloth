@@ -87,6 +87,7 @@ class ConstraintSpec:
             tokenizer,
             allows_reasoning = in_reasoning,
             strips_special_tokens = strips_special_tokens,
+            json_document = self.gbnf is None,
         )
 
 
@@ -355,8 +356,10 @@ class GrammarConstraint:
         *,
         allows_reasoning: bool = False,
         strips_special_tokens: bool = False,
+        json_document: bool = False,
     ):
         self._grammar = grammar
+        self._json_document = json_document
         self._tokenizer = tokenizer
         self._matcher = None
         self._bitmask = None
@@ -368,6 +371,7 @@ class GrammarConstraint:
         self._settled = None
         self._drafted = []
         self._deferred = {}
+        self._resumed = None
         self.allows_reasoning = allows_reasoning
 
     def _bind(self, n_vocab: int) -> None:
@@ -386,6 +390,18 @@ class GrammarConstraint:
         error = matcher.get_error()
         if error:
             raise ResponseFormatError(f"response_format grammar rejected: {error}")
+        if self._resumed:
+            # Greedy keeps <think> as text; llama-server refuses a partial that begins no document.
+            resumed = self._resumed.lstrip()
+            for text in dict.fromkeys((resumed, _unescaped(resumed))):
+                continued = matcher.deep_copy()
+                if continued.consume_tokens(ll_tokenizer.greedy_tokenize(text)):
+                    matcher = continued
+                    break
+            else:
+                raise ResponseFormatError(
+                    "response_format cannot continue the partial assistant message as a document"
+                )
         self._matcher = matcher
         self._bitmask = _llg_mlx.allocate_token_bitmask(1, n_vocab)
 
@@ -399,6 +415,11 @@ class GrammarConstraint:
         self._forbid_stripped_ids()
         masked = _llg_mlx.apply_token_bitmask(logits.reshape(1, -1), self._bitmask)
         return masked.reshape(logits.shape)
+
+    def resume(self, text: str) -> None:
+        # llama-server resumes a partial JSON document; a raw grammar applies to new tokens only.
+        if self._json_document:
+            self._resumed = text
 
     def stops_on(self, ids) -> None:
         """The ids the decode loop really ends on, when the tokenizer alone cannot say."""
@@ -686,6 +707,22 @@ def _plain(node: dict) -> bool:
         or (parts and (len(parts) > 1 or _INTERSECTED & node.keys()))
         or ("prefixItems" in node and (items is True or isinstance(items, dict)))
     )
+
+
+def _unescaped(text: str) -> str:
+    # llguidance writes only control characters as \uXXXX, and a quote or backslash as \" or \\.
+    def literal(match):
+        try:
+            char = json.loads(f'"{match.group(0)}"')
+        except ValueError:
+            return match.group(0)
+        if char in '"\\':
+            return "\\" + char
+        plain = " " <= char != "\x7f" and not "\ud800" <= char <= "\udfff"
+        return char if plain else match.group(0)
+
+    pair = r"u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+    return re.sub(rf"\\(?:{pair}|u[0-9a-fA-F]{{4}}|.)", literal, text)
 
 
 def _hoist_references(schema: dict) -> None:
