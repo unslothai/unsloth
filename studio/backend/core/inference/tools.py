@@ -24756,10 +24756,24 @@ def _volume_timestamps_finely(workdir: str) -> bool:
     return True
 
 
+# Openings of a background handoff notice (tool_tasks._handoff_statuses), which the card parses.
+_HANDOFF_OPENINGS = (
+    "[Still running after ",
+    "[Started in the background as task ",
+    "[In the background as task ",
+)
+
+
 def _defuse_sentinels(text: str) -> str:
-    """Adds a space before printed __FILES__ and __IMAGES__ lines, so the program cannot fake them."""
+    """Adds a space before printed __FILES__, __IMAGES__ and handoff lines, so the program cannot fake them."""
     for marker in ("\n__FILES__:", "\n__IMAGES__:"):
         text = text.replace(marker, "\n " + marker[1:])
+    if "[" in text:
+        for opening in _HANDOFF_OPENINGS:
+            if opening in text:
+                text = text.replace("\n" + opening, "\n " + opening)
+                if text.startswith(opening):
+                    text = " " + text
     return text
 
 

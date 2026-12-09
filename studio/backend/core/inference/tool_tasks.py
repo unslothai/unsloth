@@ -579,10 +579,15 @@ def _handoff_statuses(task: ToolTask, label: str) -> list[str]:
 
 def handoff_text(task: ToolTask) -> str:
     """The largest notice that fits, then as much of the newest output as still fits before it."""
-    from .tools import _model_text_fits
+    from .tools import _model_text_fits, _tool_result_char_budget
+
+    cap = _tool_result_char_budget()
+
+    def fits(text: str) -> bool:
+        return len(text) <= cap and _model_text_fits(text)
 
     statuses = _handoff_statuses(task, task.label)
-    status = next((text for text in statuses if _model_text_fits(text)), statuses[-1])
+    status = next((text for text in statuses if fits(text)), statuses[-1])
     rows, total = task.tail(_HANDOFF_LINES, _HANDOFF_CHARS)
     while rows:
         heading = (
@@ -591,12 +596,12 @@ def handoff_text(task: ToolTask) -> str:
             else "Output so far:"
         )
         text = f"{heading}\n{_defuse(chr(10).join(rows))}\n{status}"
-        if _model_text_fits(text):
+        if fits(text):
             return text
         rows = rows[len(rows) // 2 :] if len(rows) > 1 else []
     if total == 0:
         no_output = f"No output yet.\n{status}"
-        if _model_text_fits(no_output):
+        if fits(no_output):
             return no_output
     return status
 

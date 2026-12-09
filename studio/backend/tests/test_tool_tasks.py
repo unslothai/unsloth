@@ -777,3 +777,24 @@ def test_tail_reads_only_the_newest_chunks_with_the_same_rows(monkeypatch):
         for lines in (0, 1, 3, 40):
             for max_chars in (5, 12000):
                 assert task.tail(lines, max_chars)[0] == _tail_of_whole_ring(task, lines, max_chars)
+
+
+@posix_only
+def test_a_printed_handoff_notice_is_defused(thread_id):
+    notice = "[Started in the background as task bg-zzzzzzzz, and it keeps running. Do not start it again."
+    script = f"printf '%s\\n' 'log:' '{notice}' && printf '%s' '{notice}'"
+    result, _ = _run("terminal", {"command": script}, thread_id, timeout = 5)
+    assert notice in result
+    assert "\n[Started in the background" not in result and not result.startswith("[")
+
+
+@posix_only
+def test_the_handoff_keeps_to_the_tool_output_limit(thread_id, monkeypatch):
+    from core.inference import tools
+
+    monkeypatch.setattr(tools, "_tool_result_char_budget", lambda: 900)
+    command = "for i in $(seq 1 40); do printf 'row %03d %s\\n' $i $(printf 'x%.0s' $(seq 1 90)); done; sleep 3"
+    result, _ = _run("terminal", {"command": command}, thread_id, timeout = 1)
+    label = _label(result)
+    assert len(result) <= 900, len(result)
+    assert "Output so far" in result and label in result
