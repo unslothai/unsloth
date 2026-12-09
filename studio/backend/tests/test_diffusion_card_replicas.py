@@ -387,6 +387,8 @@ def _backend_stub(
         _load_token = token,
         _loading = None,
         _state = types.SimpleNamespace(pipe = object()),
+        _generation_cancel_lock = threading.Lock(),
+        _replica_generate_cancels = {},
     )
     for name in (
         "_live_card_replica_pool",
@@ -398,6 +400,7 @@ def _backend_stub(
         "_plan_card_replicas",
         "_free_card_for_replica",
         "_open_card_replica_measure",
+        "_track_replica_cancel",
     ):
         setattr(b, name, types.MethodType(getattr(DiffusionBackend, name), b))
     return b
@@ -734,3 +737,53 @@ def test_teardown_also_stops_a_retired_replica_still_stopping():
     release.set()
     t.join(5)
     assert owner.stopping() == []
+
+
+def test_stop_reaches_a_render_on_a_replica_of_the_same_account():
+    from core.inference.diffusion import DiffusionBackend
+    from utils.account_context import AccountContext, run_as
+
+    b = types.SimpleNamespace(
+        _generation_cancel_lock = threading.Lock(),
+        _replica_generate_cancels = {},
+        _active_generate_cancel = None,
+        _active_generate_account = None,
+        _generation_owns_slot = False,
+        _teardown_waiters = 0,
+        _transition_owns_slot = False,
+        _unload_waiters = 0,
+        _stop_waiting_locked = lambda account: False,
+    )
+    b._track_replica_cancel = types.MethodType(DiffusionBackend._track_replica_cancel, b)
+    cancel_generate = types.MethodType(DiffusionBackend.cancel_generate, b)
+    alice = threading.Event()
+    untrack = run_as(AccountContext("acct-a", "alice"), b._track_replica_cancel, alice)
+    assert not cancel_generate("acct-b") and not alice.is_set()
+    assert cancel_generate("acct-a") and alice.is_set()
+    untrack()
+    assert b._replica_generate_cancels == {}
+
+
+def test_a_replica_refuses_a_request_pinned_to_another_checkpoint():
+    import pytest
+
+    from core.inference.diffusion_families import DiffusionModelReplacedError, pin_checkpoint
+
+    cr = _cr()
+    pool = object.__new__(cr.ImageReplicaPool)
+    pool.state = types.SimpleNamespace(
+        repo_id = "unsloth/X-GGUF",
+        base_repo = "org/X",
+        family = types.SimpleNamespace(name = "flux.3-klein"),
+        gguf_filename = "x-Q4_K_M.gguf",
+    )
+    sent: list = []
+    server = types.SimpleNamespace(ordinal = 1, call = lambda kw, cancel, closed: sent.append(kw) or {})
+    lane = cr.ReplicaLaneBackend(server, lambda: False, pool.check_dispatch)
+    with pin_checkpoint("x-Q8_0.gguf"):
+        with pytest.raises(DiffusionModelReplacedError):
+            lane._generate_impl(prompt = "a")
+    assert sent == []
+    with pin_checkpoint("x-Q4_K_M.gguf"):
+        lane._generate_impl(prompt = "a")
+    assert len(sent) == 1

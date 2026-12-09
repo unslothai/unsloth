@@ -5821,6 +5821,8 @@ class DiffusionBackend:
         self._card_replicas_lock = threading.Lock()
         self._card_replicas_next: Any = None
         self._card_replica_pool: Any = None
+        # Cancel event -> account of each render running on a replica: Stop reaches them like the primary's.
+        self._replica_generate_cancels: dict[threading.Event, Optional[str]] = {}
         # Waiting generations in arrival order: only the head competes for _generate_lock.
         self._slot_turns: collections.deque = collections.deque()
         self._slot_turn_changed = threading.Condition(threading.Lock())
@@ -7664,12 +7666,25 @@ class DiffusionBackend:
                     record.child_kwargs,
                     record.token,
                     free_card = functools.partial(self._free_card_for_replica, state = state),
+                    track_cancel = self._track_replica_cancel,
                 )
                 self._card_replica_pool = pool
         if stale is not None:
             from .diffusion_card_replicas import stop_pool
             stop_pool(stale)
         return pool
+
+    def _track_replica_cancel(self, cancel: threading.Event) -> Callable[[], None]:
+        from utils.account_context import current_account_id
+
+        with self._generation_cancel_lock:
+            self._replica_generate_cancels[cancel] = current_account_id()
+
+        def untrack() -> None:
+            with self._generation_cancel_lock:
+                self._replica_generate_cancels.pop(cancel, None)
+
+        return untrack
 
     def _free_card_for_replica(
         self,
@@ -20873,6 +20888,10 @@ class DiffusionBackend:
             ):
                 active.set()
                 hit = True
+            for cancel, account in list(getattr(self, "_replica_generate_cancels", {}).items()):
+                if expected_account is None or account in (None, expected_account):
+                    cancel.set()
+                    hit = True
             if self._stop_waiting_locked(expected_account):
                 hit = True
             if hit:

@@ -564,19 +564,32 @@ class ReplicaProcess:
 
 
 class ReplicaLaneBackend:
-    def __init__(self, server: ReplicaProcess, closed: Callable[[], bool]) -> None:
+    def __init__(
+        self,
+        server: ReplicaProcess,
+        closed: Callable[[], bool],
+        check: Optional[Callable[[Mapping[str, Any]], None]] = None,
+        track_cancel: Optional[Callable[[threading.Event], Callable[[], None]]] = None,
+    ) -> None:
         self.server = server
         self._closed = closed
+        # check: refuses a request the replica's load does not match (expected_load, checkpoint pin).
+        # track_cancel: registers the render with the parent's Stop; returns the unregister.
+        self._check = check
+        self._track_cancel = track_cancel
         self._generate_lock = threading.Lock()
         self._active_generate_cancel: Optional[threading.Event] = None
         self.renders = 0
 
     def _generate_impl(self, **kwargs: Any) -> Any:
         from core.inference.generation_ticket import bind_generation_cancel
+        if self._check is not None:
+            self._check(kwargs)
         with self._generate_lock:
             cancel = threading.Event()
             bind_generation_cancel(cancel)
             self._active_generate_cancel = cancel
+            untrack = self._track_cancel(cancel) if self._track_cancel is not None else None
             try:
                 call = {**kwargs, "live_preview": False}
                 result = self.server.call(call, cancel, self._closed)
@@ -586,6 +599,8 @@ class ReplicaLaneBackend:
                 return result
             finally:
                 self._active_generate_cancel = None
+                if untrack is not None:
+                    untrack()
 
 
 class _PrimaryOwner:
@@ -594,10 +609,12 @@ class _PrimaryOwner:
         primary: Callable[..., Any],
         load_kwargs: Mapping[str, Any],
         free_card: Optional[Callable[[int], list[str]]] = None,
+        track_cancel: Optional[Callable[[threading.Event], Callable[[], None]]] = None,
     ) -> None:
         self._primary = primary
         self._load_kwargs = dict(load_kwargs)
         self._free_card = free_card
+        self._track_cancel = track_cancel
         # Retired servers still stopping: teardown waits for them too, so their card is free before the next load.
         self._stopping_lock = threading.Lock()
         self._stopping: list[Any] = []
@@ -632,7 +649,9 @@ class _PrimaryOwner:
         started = time.monotonic()
         info = server.start(self._load_kwargs, lambda: pool.closed)
         pool.note_started(lane.ordinal, time.monotonic() - started, info)
-        return ReplicaLaneBackend(server, lambda: pool.closed)
+        return ReplicaLaneBackend(
+            server, lambda: pool.closed, pool.check_dispatch, self._track_cancel
+        )
 
     def _stop_server(self, server: Any) -> None:
         server.stop()
@@ -665,10 +684,29 @@ class ImageReplicaPool(ReplicaPool):
         load_kwargs: Mapping[str, Any],
         token: int,
         free_card: Optional[Callable[[int], list[str]]] = None,
+        track_cancel: Optional[Callable[[threading.Event], Callable[[], None]]] = None,
     ) -> None:
-        super().__init__(_PrimaryOwner(primary, load_kwargs, free_card), state, plan, token)
+        super().__init__(
+            _PrimaryOwner(primary, load_kwargs, free_card, track_cancel), state, plan, token
+        )
         self.started: dict[int, dict[str, Any]] = {}
         self.collapsed: dict[int, list[str]] = {}
+
+    def check_dispatch(self, kwargs: Mapping[str, Any]) -> None:
+        """The primary's generate checks: the request's expected load and the queue's checkpoint pin hold for this
+        pool's load (the child sees neither the pin nor a parent reload)."""
+        from .diffusion_families import (
+            DiffusionModelReplacedError,
+            load_identity,
+            require_pinned_checkpoint,
+        )
+
+        state = self.state
+        loaded_id = load_identity(state.repo_id, state.base_repo, state.family.name)
+        expected = kwargs.get("expected_load")
+        if expected is not None and expected != loaded_id:
+            raise DiffusionModelReplacedError(expected, loaded_id)
+        require_pinned_checkpoint(loaded_id, getattr(state, "gguf_filename", None))
 
     def note_collapsed(self, ordinal: int, names: Sequence[str]) -> None:
         with self._cond:
