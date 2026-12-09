@@ -43633,15 +43633,18 @@ class LlamaCppBackend:
             # Only the cards the child sees: Auto pins its pick, a CPU child gets none.
             child_ids = getattr(self, "_child_gpu_physical_ids", None)
             if child_ids is not None:
-                gpu_ids = sorted({int(i) for i in child_ids})
+                gpu_ids = list(dict.fromkeys(int(i) for i in child_ids))
             else:
                 gpu_ids = gpu_idle_clocks.child_gpu_ids(
                     (child_env or {}).get("CUDA_VISIBLE_DEVICES"),
                     self._gpu_ids or [int(i) for i, _free in detected_gpus or ()],
                 )
             argv = getattr(self, "_launched_argv", None)
-            if argv and not gpu_idle_clocks.argv_splits_layers_on_gpus(argv):
-                return
+            if argv:
+                if not gpu_idle_clocks.argv_splits_layers_on_gpus(argv):
+                    return
+                # A --device / --tensor-split leaving visible cards unused: those idle correctly.
+                gpu_ids = gpu_idle_clocks.participating_gpu_ids(argv, gpu_ids)
             if not gpu_idle_clocks.should_watch(
                 platform = sys.platform,
                 backends = self._installed_ggml_backends(binary),

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import threading
 from dataclasses import dataclass
@@ -59,8 +60,8 @@ def should_watch(
 
 def child_gpu_ids(mask: Optional[str], fallback: Sequence[int]) -> list[int]:
     if mask is None:
-        return sorted({int(i) for i in fallback or ()})
-    ids = set()
+        return list(dict.fromkeys(int(i) for i in fallback or ()))
+    ids = []
     for part in mask.split(","):
         try:
             idx = int(part.strip())
@@ -70,8 +71,9 @@ def child_gpu_ids(mask: Optional[str], fallback: Sequence[int]) -> list[int]:
             continue
         if idx < 0:
             return []
-        ids.add(idx)
-    return sorted(ids)
+        if idx not in ids:
+            ids.append(idx)
+    return ids
 
 
 def _flag_values(argv: Sequence[str], names: Iterable[str]) -> list[str]:
@@ -90,13 +92,32 @@ def _flag_values(argv: Sequence[str], names: Iterable[str]) -> list[str]:
 
 def argv_splits_layers_on_gpus(argv: Sequence[str]) -> bool:
     argv = list(argv or ())
-    if any(v.strip().lower() == "none" for v in _flag_values(argv, ("--device", "-dev"))):
-        return False
     if any(
         v.strip() == "0" for v in _flag_values(argv, ("--gpu-layers", "-ngl", "--n-gpu-layers"))
     ):
         return False
     return not any(v.strip().lower() == "none" for v in _flag_values(argv, ("--split-mode", "-sm")))
+
+
+def participating_gpu_ids(argv: Sequence[str], visible: Sequence[int]) -> list[int]:
+    """Visible ids (CUDA ordinal order) the final ``--device`` / ``--tensor-split`` give layers to; [] if unresolvable."""
+    argv = list(argv or ())
+    visible = [int(i) for i in visible]
+    devices = _flag_values(argv, ("--device", "-dev"))
+    picked = list(visible)
+    if devices:
+        picked = []
+        for token in devices[-1].split(","):
+            match = re.fullmatch(r"cuda(\d+)", token.strip().lower())
+            if match is None or int(match.group(1)) >= len(visible):
+                return []
+            picked.append(visible[int(match.group(1))])
+    splits = _flag_values(argv, ("--tensor-split", "-ts"))
+    if splits:
+        weights = [_number(w) for w in splits[-1].replace("/", ",").split(",")]
+        if len(weights) == len(picked) and all(w is not None for w in weights):
+            picked = [idx for idx, w in zip(picked, weights) if w > 0]
+    return sorted(set(picked))
 
 
 def _number(raw: str) -> Optional[float]:

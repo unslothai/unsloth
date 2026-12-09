@@ -240,8 +240,8 @@ def test_no_watch_when_the_child_runs_off_the_split(tmp_path, monkeypatch, load_
 @pytest.mark.parametrize(
     "mask, fallback, expected",
     [
-        (None, [3, 1, 1], [1, 3]),
-        ("2,0", [0, 1, 2, 3], [0, 2]),
+        (None, [3, 1, 1], [3, 1]),
+        ("2,0", [0, 1, 2, 3], [2, 0]),
         ("-1", [0, 1], []),
         ("", [0, 1], []),
         ("GPU-1234,GPU-5678", [0, 1], []),
@@ -255,7 +255,6 @@ def test_child_gpu_ids(mask, fallback, expected):
     "argv, split",
     [
         (["llama-server", "-m", "x.gguf", "--gpu-layers", "99"], True),
-        (["llama-server", "--device=none"], False),
         (["llama-server", "-ngl", "0"], False),
         (["llama-server", "-sm", "none"], False),
         (["llama-server", "--split-mode", "row"], True),
@@ -263,6 +262,24 @@ def test_child_gpu_ids(mask, fallback, expected):
 )
 def test_argv_splits_layers_on_gpus(argv, split):
     assert gic.argv_splits_layers_on_gpus(argv) is split
+
+
+@pytest.mark.parametrize(
+    "argv, expected",
+    [
+        (["llama-server"], [1, 3, 5]),
+        # Ordinals index the child's mask, not physical ids.
+        (["llama-server", "--device", "CUDA0"], [3]),
+        (["llama-server", "-dev", "CUDA0,CUDA2"], [1, 3]),
+        (["llama-server", "--device=none"], []),
+        (["llama-server", "--device", "Vulkan0,Vulkan1"], []),
+        (["llama-server", "--device", "CUDA7"], []),
+        (["llama-server", "--tensor-split", "1,0,1"], [1, 3]),
+        (["llama-server", "-ts", "1,1"], [1, 3, 5]),
+    ],
+)
+def test_participating_gpu_ids(argv, expected):
+    assert gic.participating_gpu_ids(argv, [3, 5, 1]) == expected
 
 
 def test_slot_read_errors_do_not_use_the_failure_budget():
