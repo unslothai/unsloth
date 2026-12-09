@@ -187,7 +187,12 @@ _CURL_USER = re.compile(
     r"|--oauth2-bearer(?:\s+|=)['\"]?[\w.~+/=-]{8,})"
 )
 # A subscript assignment names its credential in brackets: headers["X-API-Key"] = "...".
-_SUBSCRIPT_LABEL = re.compile(r"""\[\s*\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*\]\s*(?::|=(?!=))""")
+_SUBSCRIPT_LABEL = re.compile(
+    r"""\[\s*\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*\]\s*(?::|=(?!=))"""
+    # ... and so does a header setter call: headers.set("X-API-Key", "...").
+    r"""|\.(?:set|append|add|put|header|setRequestHeader|setHeader|addHeader)\(\s*"""
+    r"""\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*,"""
+)
 # Any HAR object naming Authorization, whatever members sit between its name and value.
 _HAR_AUTHORIZATION = re.compile(
     r'(?i)\{[^{}]*?\\?"name\\?"\s*:\s*\\?"[\w-]*authorization\\?"[^{}]*\}'
@@ -228,7 +233,7 @@ _QUERY_EMAIL = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 _QUERY_PRIVATE_ID = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _QUERY_OPAQUE_TOKEN = re.compile(
     r"\b(?:eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
-    r"|sk-[A-Za-z0-9_-]{16,}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}"
+    r"|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{35}|[sr]k_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9_]{20,}"
     r"|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{16,}"
     r"|hf_(?:oauth_[A-Za-z0-9._~+/=-]{20,}|[A-Za-z0-9]{20,})|glpat-[A-Za-z0-9_-]{20,}"
     r"|AKIA[A-Z0-9]{16})\b"
@@ -521,12 +526,13 @@ def _chat_query_holds_credential(query: str) -> bool:
             for name in _HAR_HEADER_NAME.findall(query)
         )
         or any(
-            (_credential_label(match[1]) or match[1].lower().endswith("secret"))
+            (_credential_label(name) or name.lower().endswith("secret"))
             and not (
-                match[1].lower().endswith("authorization")
+                name.lower().endswith("authorization")
                 and _SCHEME_ONLY_VALUE.match(query, match.end())
             )
             for match in _SUBSCRIPT_LABEL.finditer(query)
+            for name in [match[1] or match[2]]
         )
     ):
         return True
