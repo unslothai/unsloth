@@ -19601,7 +19601,7 @@ class DiffusionBackend:
                                 cuda_graph.reset_all(state.cuda_graphs)
                             from .diffusion_batched import oom_split_blocked
 
-                            if _retry_single_after_graph_oom(
+                            if not cancel.is_set() and _retry_single_after_graph_oom(
                                 oom,
                                 len(chunk),
                                 graphs_held = graphs_held,

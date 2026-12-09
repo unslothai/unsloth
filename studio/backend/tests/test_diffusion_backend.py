@@ -8106,6 +8106,38 @@ def test_generate_single_image_oom_with_graphs_retries_once_eager(fake_runtime, 
     assert handle.bypass[-1] is False
 
 
+def test_generate_cancelled_single_image_oom_is_not_retried(fake_runtime, tmp_path):
+    """Stop was pressed: an OOM on the way out raises, no fresh eager retry from step 0."""
+    backend = _load_zimage_backend(tmp_path)
+
+    class _CancelThenOomPipe(_OomOncePipe):
+        def __call__(
+            self,
+            *,
+            prompt = None,
+            **kwargs,
+        ):
+            backend.cancel_generate()
+            return super().__call__(prompt = prompt, **kwargs)
+
+    pipe = _CancelThenOomPipe()
+    object.__setattr__(backend._state, "pipe", pipe)
+
+    class _Handle:
+        cache = {"k": object()}
+
+        def reset(self):
+            return self
+
+        def set_bypass(self, on):
+            return self
+
+    object.__setattr__(backend._state, "cuda_graphs", (_Handle(),))
+    with pytest.raises(RuntimeError):
+        backend.generate(prompt = "p", seed = 1)
+    assert len(pipe.batch_attempts) == 1
+
+
 def test_generate_non_oom_error_leaves_the_graphs_alone(fake_runtime, tmp_path):
     """Only an OOM justifies throwing away working graphs; a shape mismatch does not."""
     backend = _load_zimage_backend(tmp_path)
