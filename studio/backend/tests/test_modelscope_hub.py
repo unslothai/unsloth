@@ -113,6 +113,38 @@ def test_search_answers_in_hub_shape_with_absolute_paging(hub):
     assert hub.get("/api/models", params = {"pipeline_tag": "image-classification"}).json() == []
 
 
+def test_newest_first_re_sorts_a_last_modified_window_by_creation(hub, monkeypatch):
+    # A re-upload of an old repo leads last_modified; created_at puts the new repo first.
+    pages = {
+        1: [
+            {"id": "unsloth/Old-GGUF", "created_at": "2025-01-01T00:00:00Z", "last_modified": "2026-12-08T00:00:00Z"},
+            {"id": "unsloth/Mid-GGUF", "created_at": "2026-11-01T00:00:00Z", "last_modified": "2026-12-07T00:00:00Z"},
+        ],
+        2: [{"id": "unsloth/New-GGUF", "created_at": "2026-12-06T00:00:00Z", "last_modified": "2026-12-06T00:00:00Z"}],
+        3: [{"id": "unsloth/A-GGUF", "created_at": "2024-03-01T00:00:00Z", "last_modified": "2026-12-05T00:00:00Z"}],
+        4: [{"id": "unsloth/B-GGUF", "created_at": "2024-02-01T00:00:00Z", "last_modified": "2026-12-04T00:00:00Z"}],
+        6: [{"id": "unsloth/Tail-GGUF", "created_at": "2024-01-01T00:00:00Z", "last_modified": "2024-01-01T00:00:00Z"}],
+    }
+    calls = []
+
+    async def search(kind, query, author, sort, page):
+        calls.append((sort, page))
+        return pages.get(page, []), 50 * 6
+
+    monkeypatch.setattr(upstream, "search", search)
+    response = hub.get("/api/models", params = {"author": "unsloth", "sort": "createdAt"})
+    assert [e["id"] for e in response.json()] == [
+        "unsloth/New-GGUF", "unsloth/Mid-GGUF", "unsloth/Old-GGUF", "unsloth/A-GGUF", "unsloth/B-GGUF"
+    ]
+    assert calls == [("last_modified", page) for page in (1, 2, 3, 4)]
+    assert "p=5" in response.headers["link"]
+    calls.clear()
+    assert [e["id"] for e in hub.get("/api/models", params = {"sort": "createdAt", "p": "6"}).json()] == [
+        "unsloth/Tail-GGUF"
+    ]
+    assert calls == [("last_modified", 6)]
+
+
 def test_info_names_the_commit_and_files(hub):
     body = hub.get("/api/models/Qwen/Tiny").json()
     assert body["sha"] == SHA

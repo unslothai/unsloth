@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { getHubSource } from "../../../lib/hf-endpoint.ts";
 import { isGgufLike } from "./model-identifiers.ts";
 
 export type FormatFilterModelFormat =
@@ -227,6 +228,14 @@ export function matchesRecommendedDiffusion(
 // Unsloth's own non-GGUF uploads only; other publishers' are already ranked by trending.
 export const MIN_UNSLOTH_CHECKPOINT_LIKES = 10;
 
+// The same repo has 14-93x fewer likes on ModelScope (Qwen3.8-27B-GGUF 447 vs 6190, Ornith-1.5 6 vs 120),
+// so Recommended's like thresholds weigh them up to admit what they admit on Hugging Face.
+const MODELSCOPE_LIKES_WEIGHT = 8;
+
+export function recommendedLikes(likes: number | undefined): number {
+  return (likes ?? 0) * (getHubSource() === "modelscope" ? MODELSCOPE_LIKES_WEIGHT : 1);
+}
+
 export function hasRecommendedCheckpointLikes(result: {
   id: string;
   isGguf: boolean;
@@ -241,7 +250,7 @@ export function hasRecommendedCheckpointLikes(result: {
   return (
     isGgufRepo ||
     !result.id.toLowerCase().startsWith("unsloth/") ||
-    (result.likes ?? 0) >= MIN_UNSLOTH_CHECKPOINT_LIKES
+    recommendedLikes(result.likes) >= MIN_UNSLOTH_CHECKPOINT_LIKES
   );
 }
 

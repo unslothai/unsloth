@@ -388,3 +388,21 @@ test("the picker's MLX filter lists MLX where it cannot run, and picking one dow
     /const downloads =\s*\(row\.kind === "hub" && !row\.onDevice\) \|\|\s*\(row\.kind === "cached" && row\.partial === true\);\s*if \(!downloads\) \{\s*toast\.info/,
   );
 });
+
+test("Recommended's like thresholds weigh ModelScope's lower counts up to Hugging Face's", async () => {
+  const { setHfEndpoints, resetHfEndpoints } = await import("../src/lib/hf-endpoint.ts");
+  const { recommendedLikes } = await import("../src/features/hub/lib/format-filters.ts");
+  // An Unsloth FP8 checkpoint with Ornith-1.5's ModelScope likes (6; 120 on Hugging Face).
+  const checkpoint = { id: "unsloth/Qwen3.6-27B-FP8", isGguf: false, likes: 6 };
+  try {
+    assert.equal(recommendedLikes(6), 6);
+    assert.equal(hasRecommendedCheckpointLikes(checkpoint), false);
+    setHfEndpoints("http://127.0.0.1:1/api/hub/modelscope", null, "modelscope");
+    assert.equal(recommendedLikes(6), 48);
+    assert.equal(recommendedLikes(undefined), 0);
+    assert.equal(hasRecommendedCheckpointLikes(checkpoint), true);
+    assert.equal(hasRecommendedCheckpointLikes({ ...checkpoint, likes: 1 }), false);
+  } finally {
+    resetHfEndpoints();
+  }
+});

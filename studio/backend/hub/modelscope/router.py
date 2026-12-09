@@ -28,6 +28,7 @@ BROWSER_PREFIX = "/api/hub/modelscope"
 _KINDS = {"models": "model", "datasets": "dataset"}
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _FILTER_SCAN_PAGES = 4
+_NEWEST_WINDOW_PAGES = 4
 # The browser cannot follow a redirect to ModelScope (no CORS), so small files are relayed.
 _RELAY_LIMIT = 16 * 1024 * 1024
 _UPLOAD_REFUSAL = (
@@ -103,10 +104,14 @@ def build_router(*, browser: bool) -> APIRouter:
             page = max(1, int(query.get("p") or 1))
         except ValueError:
             page = 1
+        # ModelScope cannot sort by creation, but a repo created after the window's oldest edit is
+        # inside the window, so its first page re-sorted by created_at is the newest-first head.
+        newest = query.get("sort") == "createdAt" and page == 1
 
         async def run() -> Response:
             found, current, more = [], page, False
-            for _ in range(_FILTER_SCAN_PAGES if filters or pipeline_tag else 1):
+            scan = _NEWEST_WINDOW_PAGES if newest else _FILTER_SCAN_PAGES if filters or pipeline_tag else 1
+            for _ in range(scan):
                 items, total = await ms.search(
                     kind, query.get("search") or "", query.get("author") or "", sort, current
                 )
@@ -114,8 +119,10 @@ def build_router(*, browser: bool) -> APIRouter:
                 found.extend(entry for entry in entries if ms.matches(entry, filters, pipeline_tag))
                 more = bool(items) and current * ms.PAGE_SIZE < total
                 current += 1
-                if not more or found:
+                if not more or (found and not newest):
                     break
+            if newest:
+                found.sort(key = lambda entry: entry["createdAt"], reverse = True)
             response = JSONResponse(found)
             if more:
                 pairs = [(k, v) for k, v in query.multi_items() if k != "p"] + [("p", str(current))]
