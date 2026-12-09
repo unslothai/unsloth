@@ -2113,10 +2113,8 @@ def retired_copy_loads_from_disk(source: Optional[str], *, companion: bool = Fal
         else:
             from utils.hf_cache_settings import active_hf_hub_cache
 
-            copy_id = next(c for c in _RETIRED_FULL_COPIES if c == key.lower())
-            # A load by id resolves refs/main (offline too): a commit-pinned snapshot with no main ref is not found.
-            repo = Path(active_hf_hub_cache()) / f"models--{copy_id.replace('/', '--')}"
-            commit = (repo / "refs" / "main").read_text(encoding = "utf-8").strip()
+            repo = Path(active_hf_hub_cache()) / f"models--{key.replace('/', '--')}"
+            commit = (repo / "refs" / "main").read_text(encoding = "utf-8")
             root = repo / "snapshots" / commit if commit else None
         if root is None or not root.is_dir():
             return False
@@ -2128,7 +2126,7 @@ def retired_copy_loads_from_disk(source: Optional[str], *, companion: bool = Fal
             excluded_components = ("transformer",) if companion else (),
             fixed_component_folders = FLUX3_COMPONENT_FOLDERS,
         )
-    except (OSError, UnicodeDecodeError, StopIteration):
+    except (OSError, UnicodeDecodeError):
         return False
 
 
