@@ -228,7 +228,7 @@ def test_a_natural_finish_stays_end_turn(monkeypatch, path, stream, stop_sequenc
 
 
 @pytest.mark.parametrize("stream", [False, True], ids = ["json", "sse"])
-@pytest.mark.parametrize("path", ["plain"])
+@pytest.mark.parametrize("path", ["plain", "server-tools"])
 def test_an_mlx_reply_reports_its_stop_sequence(monkeypatch, path, stream):
     matched = _ask(monkeypatch, path, stream, ["5", "zz"], True)
     natural = _ask(monkeypatch, path, stream, ["zz"], True)

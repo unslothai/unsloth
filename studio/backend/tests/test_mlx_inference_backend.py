@@ -5483,6 +5483,9 @@ def test_mlx_generate_audio_input_deltas_and_reject(monkeypatch):
     assert calls["kwargs"]["audio"] == [audio] and calls["kwargs"]["temperature"] == 0.7
     assert calls["audios"] == 1 and backend.last_generation_stats is not None
     assert "prefill_step_size" not in calls["kwargs"] and "logits_processors" not in calls["kwargs"]
+    assert "".join(backend.generate_audio_input_response(**args, stop = ["x", "el"])) == "H"
+    stopped = backend.last_generation_stats
+    assert (stopped["finish_reason"], stopped["stop_sequence"]) == ("stop", "el")
     backend._prefill_step = 8192
     list(backend.generate_audio_input_response(**args))
     assert calls["kwargs"]["prefill_step_size"] == 8192
