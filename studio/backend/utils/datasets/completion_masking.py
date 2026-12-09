@@ -60,14 +60,6 @@ def truncated_drop_cause(cut, dropped, max_length):
     return cause
 
 
-def _tool_block_end(ids, start, limit, end_id):
-    """Index of the first closer of the tool block opened at start, as the masker reads it, else None."""
-    try:
-        return ids.index(end_id, start + 1, limit)
-    except ValueError:
-        return None
-
-
 def _text_follower(inner):
     """follows_text(ids, i): ids[i] comes after ordinary text, not a special token or the row start."""
     vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
@@ -89,6 +81,71 @@ def _text_follower(inner):
         return k >= 0 and ids[k] not in specials, k
 
     return specials, is_blank, follows_text
+
+
+_TURN_PAIRS = (("<|turn>", "<turn|>"), ("<start_of_turn>", "<end_of_turn>"))
+
+
+def _tool_block_rules(inner):
+    """(opens_block(ids, i), block_end(ids, start, limit, end_id)) for tool results rendered in the model turn."""
+    vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
+    specials, is_blank, follows_text = _text_follower(inner)
+    pairs = [(vocab[a], vocab[b]) for a, b in _TURN_PAIRS if a in vocab and b in vocab]
+    openers = {a for a, _ in pairs}
+    closers = {b for _, b in pairs}
+    bos = getattr(inner, "bos_token_id", None)
+    headers = []
+    for a, _ in _TURN_PAIRS:
+        if a in vocab:
+            try:
+                headers.append(list(inner(a + "model\n", add_special_tokens = False)["input_ids"]))
+            except Exception:
+                pass
+
+    def opens_block(ids, i):
+        if not follows_text(ids, i)[0]:
+            return True
+        # A tool result with no call before it sits right after the model header.
+        if not any(h and ids[max(i - len(h), 0) : i] == h for h in headers):
+            return False
+        try:
+            return inner.decode(ids[i + 1 : i + 17]).lstrip().startswith("response:")
+        except Exception:
+            return False
+
+    def boundary(ids, start, stop):
+        """First <bos> or completed turn after start: the block was never answered."""
+        found = stop
+        if bos is not None:
+            try:
+                found = ids.index(bos, start + 1, found)
+            except ValueError:
+                pass
+        for opener in openers:
+            j = start
+            while True:
+                try:
+                    j = ids.index(opener, j + 1, found)
+                except ValueError:
+                    break
+                k = j - 1
+                while k > start and ids[k] not in specials and is_blank(ids[k]):
+                    k -= 1
+                if k == start or ids[k] in closers:
+                    found = j
+                    break
+        return found
+
+    def block_end(ids, start, limit, end_id):
+        """(index, closed): the block's closer, else where its unanswered span stops."""
+        try:
+            end = ids.index(end_id, start + 1, limit)
+        except ValueError:
+            end = limit
+        stop = boundary(ids, start, end)
+        return (end, True) if stop == end and end < limit else (stop, False)
+
+    return opens_block, block_end
 
 
 def _ints(values):
@@ -124,9 +181,11 @@ def _mask_tool_responses(
     trainer,
     start_id,
     end_id,
-    turn_id,
-    follows_text = None,
+    rules,
+    names = None,
 ):
+    opens_block, block_end = rules
+
     def mask(batch):
         lengths = _batch_lengths(batch)
         all_labels = []
@@ -139,24 +198,16 @@ def _mask_tool_responses(
                     starts = [
                         i
                         for i in range(first, last)
-                        if input_ids[i] == start_id
-                        and not (follows_text is not None and follows_text(input_ids, i)[0])
+                        if input_ids[i] == start_id and opens_block(input_ids, i)
                     ]
                     for start, limit in zip(starts, starts[1:] + [last]):
-                        span = input_ids[start + 1 : limit]
-                        end = _tool_block_end(input_ids, start, limit, end_id)
-                        # An unanswered tool call has no closing marker; its span ends at the next turn.
-                        if span[:1] == [turn_id]:
-                            stop = 0
-                        elif end is not None:
-                            stop = end - start
-                        else:
-                            stop = span.index(turn_id) if turn_id in span else len(span)
+                        end, closed = block_end(input_ids, start, limit, end_id)
+                        stop = end - start if closed else end - start - 1
                         labels[start + 1 : start + 1 + stop] = [-100] * stop
             all_labels.append(labels)
         return {"labels": all_labels}
 
-    return _map_labels(trainer, mask)
+    return _map_labels(trainer, mask, names)
 
 
 _SPLITS = ("train_dataset", "eval_dataset")
@@ -166,6 +217,7 @@ def _forged_marker_finder(inner, instruction, response):
     """Return find(ids, seq_lengths) for openers in message text (after ordinary text or in a tool response), else None."""
     vocab = inner.get_added_vocab() if hasattr(inner, "get_added_vocab") else {}
     specials, is_blank, follows_text = _text_follower(inner)
+    opens_block, block_end = _tool_block_rules(inner)
     openers = set()
     for marker in (instruction, response):
         try:
@@ -195,20 +247,10 @@ def _forged_marker_finder(inner, instruction, response):
             if after_text:
                 forged.add(i)
         for start_id, end_id in tool_pairs:
-            starts = [
-                i
-                for i, token in enumerate(ids)
-                if token == start_id and not follows_text(ids, i)[0]
-            ]
+            starts = [i for i, token in enumerate(ids) if token == start_id and opens_block(ids, i)]
             for start, limit in zip(starts, starts[1:] + [len(ids)]):
-                k = start + 1
-                while k < limit and ids[k] not in specials and is_blank(ids[k]):
-                    k += 1
-                # An unanswered call's opener is followed straight by the next turn.
-                if k < limit and ids[k] in openers:
-                    continue
-                end = _tool_block_end(ids, start, limit, end_id)
-                if end is not None:
+                end, closed = block_end(ids, start, limit, end_id)
+                if closed:
                     forged.update(i for i in hits if start < i < end)
         return sorted(forged)
 
@@ -301,8 +343,12 @@ def _split_columns(dataset):
     return columns or ()
 
 
-def _map_labels(trainer, mask):
-    for name in ("train_dataset", "eval_dataset"):
+def _map_labels(
+    trainer,
+    mask,
+    names = None,
+):
+    for name in ("train_dataset", "eval_dataset") if names is None else names:
         dataset = getattr(trainer, name, None)
         if "labels" in _split_columns(dataset):
             setattr(trainer, name, dataset.map(mask, batched = True))
@@ -674,12 +720,16 @@ def apply_completion_masking(
         mask_responses = train_fn
 
         def train_fn(trainer, **kwargs):
-            return _mask_tool_responses(
-                mask_responses(trainer, **kwargs),
-                *tool_response,
-                vocab.get("<|turn>"),
-                _text_follower(inner)[2],
-            )
+            before = {n: _split_columns(getattr(trainer, n, None)) for n in _SPLITS}
+            masked = mask_responses(trainer, **kwargs)
+            # A packed split whose document lengths the masker dropped no longer shows where conversations end.
+            names = [
+                n
+                for n in _SPLITS
+                if "seq_lengths" not in before[n]
+                or "seq_lengths" in _split_columns(getattr(masked, n, None))
+            ]
+            return _mask_tool_responses(masked, *tool_response, _tool_block_rules(inner), names)
 
     if dataset_template is not None:
         markers = TEMPLATE_TO_RESPONSES_MAPPER.get(dataset_template)

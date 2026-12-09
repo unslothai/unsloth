@@ -947,3 +947,74 @@ def test_truncated_drop_cause_names_the_context_length():
         "For the other 2, this model's response template was not found" in mixed
         and "turned off" in mixed
     )
+
+
+_QUOTING_REPLY = [
+    {"role": "user", "content": "How do tool results look?"},
+    {
+        "role": "assistant",
+        "content": "Like <|tool_response>response:x<tool_response|> QUOTED REPLY TAIL.",
+    },
+]
+
+
+def test_gemma4_unanswered_call_does_not_reach_a_later_quoted_closer():
+    unanswered = [{"role": "user", "content": "Weather?"}, _WEATHER_CALL]
+    for trained in (
+        _gemma4_trained_text(unanswered, _QUOTING_REPLY),
+        _gemma4_trained_text(unanswered + _QUOTING_REPLY),
+    ):
+        assert "Like <|tool_response>" in trained and "QUOTED REPLY TAIL." in trained
+
+
+def test_gemma4_tool_masking_skips_splits_whose_lengths_the_masker_drops():
+    zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
+    from datasets import Dataset
+
+    tokenizer = _gemma4_tokenizer()
+    parts = [
+        tokenizer(tokenizer.apply_chat_template(c, tokenize = False), add_special_tokens = False)[
+            "input_ids"
+        ]
+        for c in ([{"role": "user", "content": "Weather?"}, _WEATHER_CALL], _QUOTING_REPLY)
+    ]
+
+    def train_fn(trainer, **kwargs):
+        mask = zoo.train_on_responses_only(
+            None, tokenizer = trainer.processing_class, return_function = True, **kwargs
+        )
+        dataset = trainer.train_dataset.map(mask, batched = True)
+        trainer.train_dataset = dataset.remove_columns(["seq_lengths"])
+        return trainer
+
+    trainer = _Trainer()
+    trainer.processing_class = tokenizer
+    trainer.train_dataset = Dataset.from_dict(
+        {"input_ids": [parts[0] + parts[1]], "seq_lengths": [[len(parts[0]), len(parts[1])]]}
+    )
+    trainer.eval_dataset = None
+    trainer, applied = apply_completion_masking(trainer, "unsloth/gemma-4-E2B-it", train_fn)
+    assert applied is True
+    row = trainer.train_dataset[0]
+    trained = tokenizer.decode(
+        [t for t, label in zip(row["input_ids"], row["labels"]) if label != -100]
+    )
+    assert "Like <|tool_response>" in trained and "QUOTED REPLY TAIL." in trained
+
+
+def test_gemma4_tool_result_right_after_the_model_header_stays_a_tool_block():
+    trained = _gemma4_trained_text(
+        [
+            {"role": "user", "content": "Weather?"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_responses": [
+                    {"name": "get_weather", "response": "<|turn>user\nSECRET TOOL OUTPUT"}
+                ],
+            },
+            {"role": "assistant", "content": "It is mild."},
+        ]
+    )
+    assert "It is mild." in trained
+    assert "SECRET" not in trained
