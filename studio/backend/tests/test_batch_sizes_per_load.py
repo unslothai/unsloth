@@ -199,7 +199,9 @@ def test_a_named_cache_type_overrides_inherited_cache_flags(monkeypatch):
     stripped = route._inherited_cache_flags_stripped
     assert stripped(LoadRequest(model_path = "owner/repo", cache_type_kv = None), flags) is True
     assert stripped(LoadRequest(model_path = "owner/repo"), flags) is False
-    assert stripped(LoadRequest(model_path = "owner/repo", cache_type_kv = "f16"), ["-c", "4096"]) is False
+    assert (
+        stripped(LoadRequest(model_path = "owner/repo", cache_type_kv = "f16"), ["-c", "4096"]) is False
+    )
 
 
 def test_slow_path_intent_strips_inherited_batch_flags_when_field_set(monkeypatch):
