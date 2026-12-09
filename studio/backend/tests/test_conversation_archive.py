@@ -4842,8 +4842,6 @@ def test_plain_pair_reconciliation_stays_linear_in_a_long_chat():
         ]
 
     expected = [branch[index : index + 2] for index in range(0, len(branch), 2)]
-    # Best of three: a worker descheduled for a second on a shared four-vCPU runner cannot fail it,
-    # while a quadratic reconciliation (several seconds at this size, every attempt) still does.
     best = float("inf")
     for _ in range(3):
         started = time.perf_counter()
