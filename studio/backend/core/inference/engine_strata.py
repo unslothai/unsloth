@@ -115,6 +115,10 @@ class Strata(ServerEngine):
         env = _homes(launch.env_path)
         cli = [launch.env_path / "bin" / "strata"]
         if windows:
+            from utils.child_stdio import utf8_child_env
+
+            # The CLI inherits redirected stdout and prints Unicode, even in plain launch mode.
+            env = utf8_child_env(env)
             current = Path(env["STRATA_DATA_DIR"]) / "terminal" / "current"
             pointer = current / "current.txt"
             if pointer.is_file():

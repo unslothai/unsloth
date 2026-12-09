@@ -794,13 +794,35 @@ def test_strata_keeps_its_state_inside_the_install_and_reads_the_key_from_env(
         assert any(str(x).endswith("python.exe") for x in argv)
         assert command.env["LOCALAPPDATA"] == str(launch.workdir)
         assert command.env["APPDATA"] == str(launch.env_path / "config")
+        assert command.env["PYTHONIOENCODING"] == "utf-8"
     else:
         assert "APPDATA" not in command.env
+        assert "PYTHONIOENCODING" not in command.env
     assert all(
         str(launch.env_path) in command.env[name]
         for name in command.env
-        if name != "STRATA_API_KEY" and not command.env[name].startswith(str(launch.workdir))
+        if name not in {"STRATA_API_KEY", "PYTHONIOENCODING"}
+        and not command.env[name].startswith(str(launch.workdir))
     )
+
+
+def test_windows_strata_child_can_print_a_masked_key_on_a_cp932_host(tmp_path, monkeypatch):
+    from core.inference import engine_strata
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Windows")
+    launch = _launch(tmp_path, model_path = str(tmp_path / "m.gguf"))
+    command = engine_specs.SERVER_ENGINES["strata"].command(launch)
+    # The non-isolated Strata CLI inherits the supervisor's environment and redirected stdout.
+    env = {**os.environ, "PYTHONIOENCODING": "cp932", **command.env}
+    result = subprocess.run(
+        [sys.executable, "-c", "print('API key: ' + chr(0x2022) * 8)"],
+        env = env,
+        capture_output = True,
+        timeout = 10,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.decode("utf-8").strip() == "API key: " + chr(0x2022) * 8
 
 
 def test_tool_call_arguments_reach_an_engine_as_a_json_string():
