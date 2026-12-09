@@ -4144,12 +4144,18 @@ def gguf_packed_head_bytes(path, config):
     return int(info.nbytes)
 
 
-def gguf_packed_embedding_bytes(path):
-    """Packed bytes of quantized non-layer 2-D tensors, keyed by numel (input embeddings) and "output.weight" (the
-    head): the packed source stays on the card while the load decodes its dense table."""
+# Elements `_dequantize_gguf_rows` decodes at once; one chunk (float32 at most) is live beside the dense table.
+_DECODE_CHUNK_ELEMS = 1 << 26
+
+
+def gguf_packed_embedding_bytes(path, config = None):
+    """Packed bytes of quantized non-layer 2-D tensors: "output.weight" (the head) and a list of
+    (parameter name or None, numel, bytes) for the input tables. The packed source stays on the card while the load
+    decodes its dense table."""
     with _gguf_reader_types():
         header, _ = _merged_header(path)
-    out = {}
+    params = _gguf_param_names(header, config)
+    out = {"inputs": []}
     for info in header.tensors:
         if (
             len(info.shape) != 2
@@ -4157,10 +4163,25 @@ def gguf_packed_embedding_bytes(path):
             or int(info.ggml_type) in _UNPACKED_TYPES
         ):
             continue
-        out["output.weight" if info.name == "output.weight" else math.prod(info.shape)] = int(
-            info.nbytes
-        )
+        if info.name == "output.weight":
+            out["output.weight"] = int(info.nbytes)
+        else:
+            out["inputs"].append((params.get(info.name), math.prod(info.shape), int(info.nbytes)))
     return out
+
+
+def _input_table_source_bytes(inputs, module_name, numel):
+    """Packed bytes of the GGUF table decoded into `module_name`: by parameter name, else by size."""
+    leaf = f"{module_name.rpartition('.')[2]}.weight"
+    named = [
+        n
+        for p, _, n in inputs
+        if p is not None and p.rpartition(".")[0].rpartition(".")[2] + ".weight" == leaf
+    ]
+    if len(named) == 1:
+        return named[0]
+    # Unmatched names: the largest same-sized source, so a collision never undercounts.
+    return max((n for _, size, n in inputs if size == numel), default = None)
 
 
 class GgufPackedPlannerSizes:
@@ -4209,17 +4230,23 @@ class GgufPackedPlannerSizes:
         elif name is not None and head_source and weight is not input_weight:
             # A decoded head: its dense table plus the packed source, both on the card during the load.
             self.embedding_per_element[f"{name}.weight"] = (
-                self._dtype_size + head_source / weight.numel()
+                self._dtype_size
+                + (head_source + 4 * min(weight.numel(), _DECODE_CHUNK_ELEMS)) / weight.numel()
             )
         # Likewise each quantized input embedding.
         for name, module in model.named_modules():
             weight = getattr(module, "weight", None)
             if not isinstance(module, torch.nn.Embedding) or weight is None:
                 continue
-            packed = (embedding_bytes or {}).get(weight.numel())
-            if packed and not self._layer_re.match(name + "."):
+            if self._layer_re.match(name + ".") or not weight.numel():
+                continue
+            packed = _input_table_source_bytes(
+                (embedding_bytes or {}).get("inputs", ()), name, weight.numel()
+            )
+            if packed:
                 self.embedding_per_element[f"{name}.weight"] = (
-                    self._dtype_size + packed / weight.numel()
+                    self._dtype_size
+                    + (packed + 4 * min(weight.numel(), _DECODE_CHUNK_ELEMS)) / weight.numel()
                 )
 
     def param_element_size(self, model, param_name, param):
@@ -4283,7 +4310,7 @@ def gguf_packed_planner_inputs(
         layer_bytes,
         dtype or torch.bfloat16,
         gguf_packed_head_bytes(paths[0], config),
-        gguf_packed_embedding_bytes(paths[0]) if for_device_map else None,
+        gguf_packed_embedding_bytes(paths[0], config) if for_device_map else None,
     )
     if sizes.sized_layers == 0:
         raise ValueError(f"no decoder layer of the model matches a blk.<i> tensor of {gguf_file}")

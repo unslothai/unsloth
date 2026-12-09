@@ -99,7 +99,7 @@ def test_packed_gguf_plans_at_its_gguf_bytes(tmp_path, two_cards):
     assert (
         packed_layers
         <= plan.total_weight_bytes
-        <= packed_layers + 3 * _VOCAB * _HIDDEN * 2 + 64 * 1024
+        <= packed_layers + 5 * _VOCAB * _HIDDEN * 2 + 64 * 1024
     )
 
 
@@ -183,7 +183,7 @@ def test_quantized_input_embedding_reserves_its_packed_source(tmp_path):
     weight = model.get_input_embeddings().weight
     assert sizes.param_element_size(
         model, "model.embed_tokens.weight", weight
-    ) * weight.numel() == (pytest.approx(_VOCAB * _HIDDEN * 2 + packed))
+    ) * weight.numel() == (pytest.approx(_VOCAB * _HIDDEN * 2 + packed + 4 * _VOCAB * _HIDDEN))
 
 
 def _meta_llama(folder, config):
@@ -232,5 +232,21 @@ def test_decoded_head_reserves_its_packed_source(tmp_path, monkeypatch):
     model, sizes, _ = gp.gguf_packed_planner_inputs(folder, "tiny.gguf", config, torch.bfloat16)
     weight = model.get_output_embeddings().weight
     assert sizes.param_element_size(model, "lm_head.weight", weight) * weight.numel() == (
-        pytest.approx(_VOCAB * _HIDDEN * 2 + packed)
+        pytest.approx(_VOCAB * _HIDDEN * 2 + packed + 4 * _VOCAB * _HIDDEN)
     )
+
+
+def test_same_sized_input_tables_keep_their_own_packed_source():
+    inputs = [
+        ("model.embed_tokens.weight", 131072, 139264),
+        ("model.embed_tokens_per_layer.weight", 131072, 90112),
+    ]
+    assert (
+        gp._input_table_source_bytes(inputs, "model.language_model.embed_tokens", 131072) == 139264
+    )
+    assert (
+        gp._input_table_source_bytes(inputs, "model.language_model.embed_tokens_per_layer", 131072)
+        == 90112
+    )
+    # Unresolved names: the larger source, never the smaller.
+    assert gp._input_table_source_bytes([(None, 8, 5), (None, 8, 7)], "model.embed", 8) == 7
