@@ -810,7 +810,9 @@ async def generate_answer(
         _chat_completion_from_connection_stream,
         _loaded_slot_ident,
         _relay_split_thinking,
+        _responses_should_parse_think_markers,
         allow_model_switch_for_request,
+        get_llama_cpp_backend,
         load_alongside_for_request,
         produce_openai_chat_completions,
         require_for_model_switch,
@@ -956,9 +958,19 @@ async def generate_answer(
                         reply.body_iterator = _relay_split_thinking(
                             reply.body_iterator,
                             payload.stop,
-                            parse_thinking = payload.enable_thinking is not False,
+                            parse_thinking = (
+                                payload.enable_thinking is not False
+                                if provider is not None
+                                # The route's own rule: a model without reasoning keeps literal tags.
+                                else _responses_should_parse_think_markers(
+                                    payload, get_llama_cpp_backend()
+                                )
+                            ),
                         )
+                        cancelled = cancel_event.is_set()
                         reply = await _chat_completion_from_connection_stream(reply, payload.model)
+                        # The route sets the cancel event when an in-band error ends the stream.
+                        serving["failed"] = not cancelled and int(reply.status_code) >= 400
                     if provider is None:
                         serving.update(_serving_checkpoint())
                     # Checked before the request ends, while nobody else can have loaded a model yet.
@@ -1030,7 +1042,7 @@ async def generate_answer(
             ):
                 # This load failed and left the carried model in place: that swap still has to be put back.
                 holder.pending = carried
-    if cancel_event.is_set():
+    if cancel_event.is_set() and not serving.get("failed"):
         raise RunFailed("cancelled")
     body = getattr(response, "body", None)
     if body is None:

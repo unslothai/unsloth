@@ -2675,7 +2675,22 @@ def test_a_local_run_that_keeps_making_progress_outlasts_the_limit(monkeypatch):
     assert answer.model == "Qwen4-35B-A3B-GGUF"
 
 
+def _serving_llama(monkeypatch, reasoning):
+    monkeypatch.setattr(
+        inference_routes,
+        "get_llama_cpp_backend",
+        lambda: SimpleNamespace(
+            is_loaded = True,
+            supports_reasoning = reasoning,
+            reasoning_always_on = reasoning,
+            model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+            hf_variant = None,
+        ),
+    )
+
+
 def test_a_local_run_saves_streamed_thinking_apart_from_the_answer(monkeypatch):
+    _serving_llama(monkeypatch, reasoning = True)
     stream = _local_stream(
         _delta("<think>Check the server.</think>"),
         _delta("All good."),
@@ -2685,6 +2700,15 @@ def test_a_local_run_saves_streamed_thinking_apart_from_the_answer(monkeypatch):
     answer = generate(monkeypatch, FakeProducer(stream))
 
     assert (answer.content, answer.reasoning) == ("All good.", "Check the server.")
+
+
+def test_a_local_model_without_reasoning_keeps_a_literal_think_block(monkeypatch):
+    _serving_llama(monkeypatch, reasoning = False)
+    stream = _local_stream(_delta("<think>A tag.</think>"), _delta(" Done."), "data: [DONE]\n\n")
+
+    answer = generate(monkeypatch, FakeProducer(stream))
+
+    assert (answer.content, answer.reasoning) == ("<think>A tag.</think> Done.", "")
 
 
 def test_a_local_run_with_only_keep_alives_is_stopped_as_stalled(monkeypatch):
@@ -2742,6 +2766,26 @@ def test_the_progress_markers_are_the_ones_the_routes_send():
     }
     assert {marker.decode() + "\n\n" for marker in scheduler_module._PROGRESS_MARKERS} == sent
     assert not scheduler_module._shows_progress(inference_routes._OPENAI_PASSTHROUGH_SSE_KEEPALIVE)
+
+
+def test_a_local_stream_error_is_reported_not_taken_for_a_cancel(monkeypatch):
+    from fastapi.responses import StreamingResponse
+
+    cancel_event = threading.Event()
+    error = {"error": {"message": "The prompt is too long for this model.", "code": 400}}
+
+    async def fails():
+        try:
+            yield f"data: {json.dumps(error)}\n\ndata: [DONE]\n\n".encode()
+        finally:
+            # As the route does once an in-band error ends its stream.
+            cancel_event.set()
+
+    producer = FakeProducer(StreamingResponse(fails(), media_type = "text/event-stream"))
+    with pytest.raises(RunFailed) as failure:
+        generate(monkeypatch, producer, cancel_event = cancel_event)
+    assert failure.value.code is None
+    assert "too long" in str(failure.value)
 
 
 def test_a_run_admitted_late_gets_the_full_limit_to_answer(monkeypatch):
