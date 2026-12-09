@@ -196,10 +196,17 @@ const numOrNull = (v: unknown): number | null | undefined =>
   v === null ? null : isNum(v) ? v : undefined;
 
 /** Objective and RL settings from a saved YAML (no rl section = SFT; mistyped fields dropped). */
-export function parseYamlRlSettings(text: string): YamlRlSettings {
+/** `currentContext` stands in for a file that leaves the context out, which keeps the store's. */
+export function parseYamlRlSettings(
+  text: string,
+  currentContext?: number,
+): YamlRlSettings {
   const parsed = yaml.load(text) as Record<string, unknown> | null;
   const training = parsed?.training as Record<string, unknown> | undefined;
-  return parseRlSection(parsed?.rl, training?.max_seq_length);
+  return parseRlSection(
+    parsed?.rl,
+    training?.max_seq_length ?? currentContext,
+  );
 }
 
 /** A saved run's objective, `rl_settings` and `reward_specs`. */
@@ -276,11 +283,13 @@ function parseRlSection(rl: unknown, context?: unknown): YamlRlSettings {
     // The backend's range: anything else would only fail at Start.
     intInRange(r.format_warmup_steps, 0, 1000) ?? undefined,
   );
-  // An omitted count gets the backend's default, not the store's 0; a written 0 stays.
+  // An omitted count gets the backend's default, not the store's 0, when the context is known
+  // to fit it; a written 0 stays.
   if (
     out.grpoReasoningFormat === true &&
     out.grpoFormatWarmupSteps === undefined &&
-    !(isNum(context) && context < GRPO_FORMAT_WARMUP_MIN_CONTEXT)
+    isNum(context) &&
+    context >= GRPO_FORMAT_WARMUP_MIN_CONTEXT
   ) {
     out.grpoFormatWarmupSteps = GRPO_FORMAT_WARMUP_STEPS;
   }

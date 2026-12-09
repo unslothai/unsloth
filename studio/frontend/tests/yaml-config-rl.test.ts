@@ -162,6 +162,19 @@ test("a YAML that names the reasoning format but not its prompt or rewards gets 
   assert.equal(none.grpoRewards, undefined);
 });
 
+test("a reasoning-format YAML with no context takes the warm-up default from the store's", () => {
+  const text = "rl:\n  objective: grpo\n  reasoning_format: true\n";
+  assert.equal(parseYamlRlSettings(text, 1024).grpoFormatWarmupSteps, undefined);
+  assert.equal(parseYamlRlSettings(text, 4096).grpoFormatWarmupSteps, 100);
+  assert.equal(parseYamlRlSettings(text).grpoFormatWarmupSteps, undefined);
+  // The file's own context wins over the store's.
+  assert.equal(
+    parseYamlRlSettings(`training:\n  max_seq_length: 2048\n${text}`, 1024)
+      .grpoFormatWarmupSteps,
+    100,
+  );
+});
+
 test("an imported warm-up count outside the backend's range is dropped", () => {
   const yaml = (steps: string) =>
     `training:\n  max_seq_length: 2048\nrl:\n  objective: grpo\n  reasoning_format: true\n  format_warmup_steps: ${steps}\n`;
