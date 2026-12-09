@@ -164,6 +164,22 @@ export function rowWithReference(
   return { ...row, ...Object.fromEntries(cells.map((c) => [c, reference])) };
 }
 
+/** Adds rewards to a run's selection up to ``max``. Existing entries are never dropped, even
+ * past the limit (an imported YAML can carry more; Start reports that). */
+export function withAddedRewards<T extends { name: string; weight: number }>(
+  current: readonly T[],
+  names: readonly string[],
+  max: number,
+): (T | { name: string; weight: number })[] {
+  const taken = new Set(current.map((r) => r.name));
+  const room = Math.max(0, max - current.length);
+  const added = [...new Set(names)]
+    .filter((name) => !taken.has(name))
+    .slice(0, room)
+    .map((name) => ({ name, weight: 1 }));
+  return [...current, ...added];
+}
+
 export function isRlRole(name: string): name is RlRole {
   return Object.hasOwn(RL_ROLE_ALIASES, name);
 }
