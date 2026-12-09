@@ -962,7 +962,6 @@ export function SharedComposer({
     selectedExternalProvider?.providerType,
     externalSelection?.modelId,
   );
-  // Each Kimi pane's own thinking follows Search the same way.
   const syncKimiPaneThinking = (searchOn: boolean) => {
     for (const [pane, sel] of [
       ["model1", model1],

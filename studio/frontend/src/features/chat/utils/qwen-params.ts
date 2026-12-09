@@ -36,7 +36,6 @@ export function applyQwenThinkingParams(thinkingOn: boolean, applyMode?: () => v
   if (!deferWhileThreadSettingsLoad(apply)) apply();
 }
 
-/** A compare pane's request runs Qwen's sampling for its own thinking mode, under the same preset holds. */
 export function withComparePaneQwenSampling<
   T extends Pick<
     ReturnType<typeof useChatRuntimeStore.getState>,
@@ -48,7 +47,7 @@ export function withComparePaneQwenSampling<
     | "presetEditedKeys"
   >,
 >(runtime: T, pane: unknown): T {
-  // A Qwen3 model with no thinking mode (Qwen3-Coder) keeps its own sampling, as on load.
+  // Qwen3-Coder has no thinking mode: it keeps its own sampling, as on load.
   if (!(isComparePaneKey(pane) && (runtime.supportsReasoning || runtime.reasoningAlwaysOn))) {
     return runtime;
   }

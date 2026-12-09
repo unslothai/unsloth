@@ -218,7 +218,6 @@ test("a compare pane Qwen model gets the sampling for the active thinking mode",
   compareLoad(QWEN35);
   assert.deepEqual(sampling(), { temperature: 0.7, topP: 0.8, topK: 20 });
 
-  // The pane's own thinking choice wins over the global one.
   compareLoad(GEMMA);
   useChatRuntimeStore.setState({ paramsByModel: {} });
   useCompareReasoningStore.getState().setChoice("model1", { enabled: true });
@@ -261,13 +260,10 @@ test("a compare pane's request runs Qwen's sampling for its own thinking mode", 
   const on = resolveQwenThinkingParams(model.toLowerCase(), true);
   const off = resolveQwenThinkingParams(model.toLowerCase(), false);
   assert.notDeepEqual(on, off);
-  // Same loaded model, one pane thinking and one not: each gets its own mode's sampling.
   assert.deepEqual(sampled(true, "model1"), { temperature: on?.temperature, topP: on?.topP, topK: on?.topK });
   assert.deepEqual(sampled(false, "lora"), { temperature: off?.temperature, topP: off?.topP, topK: off?.topK });
-  // Single chat and a held custom preset are left alone.
   assert.deepEqual(sampled(true, undefined), { temperature: 1, topP: 1, topK: 1 });
   assert.deepEqual(sampled(true, "model1", { activePresetSource: "custom" }), { temperature: 1, topP: 1, topK: 1 });
-  // A Qwen3 model without a thinking mode keeps its configured sampling.
   assert.deepEqual(
     sampled(true, "model1", {
       supportsReasoning: false,

@@ -64,7 +64,6 @@ test("every Thinking control resolves reasoning for the id the adapter sends, no
     modelArguments("components/assistant-ui/composer-model-picker/use-composer-reasoning.ts"),
     ["externalSelection.modelId"],
   );
-  // Compare's composer has no Thinking control; its panes use the hook above.
   assert.doesNotMatch(readSrc("features/chat/shared-composer.tsx"), /getExternalReasoningCapabilities\(/);
   assert.equal(getExternalReasoningCapabilities("openrouter", "openrouter/free").reasoningStyle, "enable_thinking");
 });

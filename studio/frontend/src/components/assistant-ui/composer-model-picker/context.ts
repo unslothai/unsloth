@@ -42,7 +42,7 @@ export interface ComposerModelPickerSource {
   hiddenIds?: ReadonlySet<string>;
   /** False where only local models run (the API page): no Connected or provider tabs. */
   connections?: boolean;
-  /** A choice owned outside Chat (Compare, API page): Eject only while `loaded`; reasoning controls only with `reasoningPane`. */
+  /** A choice owned outside Chat (Compare, API page): Eject only while `loaded`; reasoning only with `reasoningPane`. */
   selection?: {
     id: string;
     reasoningPane?: ComparePaneKey;

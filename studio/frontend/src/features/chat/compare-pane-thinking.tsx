@@ -16,7 +16,6 @@ import type { ComparePaneKey } from "./stores/compare-reasoning-store";
 
 const ON = "on";
 
-/** LoRA compare's panes have no model picker: their header carries the pane's thinking. */
 export function ComparePaneThinking({
   pane,
   modelId,

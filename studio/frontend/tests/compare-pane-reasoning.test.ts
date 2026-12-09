@@ -30,7 +30,6 @@ test("each compare pane sends its own thinking; an unset pane follows the global
   for (const modelType of [undefined, "base", "lora"]) {
     assert.equal(withComparePaneReasoning(runtime, modelType), runtime);
   }
-  // LoRA compare's panes keep their own choices too.
   setChoice("lora", { enabled: false });
   assert.equal(withComparePaneReasoning(runtime, "lora").reasoningEnabled, false);
   assert.equal(withComparePaneReasoning(runtime, "base"), runtime);

@@ -6,7 +6,6 @@ import type { ReasoningEffort, ReasoningStyle } from "./chat-runtime-store";
 
 export type ComparePaneKey = "model1" | "model2" | "base" | "lora";
 
-/** Known only once the pane's local model has been loaded. */
 export interface ComparePaneReasoningCaps {
   forId: string;
   supportsReasoning: boolean;
