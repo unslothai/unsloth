@@ -13,6 +13,7 @@ const {
   missingRlRoles,
   resolveRlMapping,
   rowWithReference,
+  withAddedRewards,
   syncRlMapping,
 } = await import("../src/features/training/lib/rl-roles.ts");
 
@@ -196,4 +197,15 @@ test("Try it's edited reference replaces each raw compare_to cell", () => {
     solution: "42",
     gold: "9",
   });
+});
+
+test("adding rewards stops at the limit and never drops what is already selected", () => {
+  const sel = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `r${i}`, weight: 2 }));
+  assert.deepEqual(withAddedRewards(sel(1), ["a", "r0", "a"], 16), [
+    ...sel(1),
+    { name: "a", weight: 1 },
+  ]);
+  assert.deepEqual(withAddedRewards(sel(15), ["a", "b"], 16), [...sel(15), { name: "a", weight: 1 }]);
+  // Over the limit from a YAML: nothing is added and all 18 stay.
+  assert.deepEqual(withAddedRewards(sel(18), ["a"], 16), sel(18));
 });

@@ -185,3 +185,12 @@ test("a preview result is only returned for the inputs it was scored with", () =
   assert.match(hook, /setState\(\{ key, result, error: null \}\)/);
   assert.match(hook, /empty \|\| state\.key !== key/);
 });
+
+test("saving or importing into the run never drops rewards already selected", () => {
+  const section = readFileSync(
+    new URL("../src/features/studio/sections/rl/rewards-section.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(section, /setRewards\(withAddedRewards\(current, names, MAX_GRPO_REWARDS\)\)/);
+  assert.doesNotMatch(section, /\.slice\(0, MAX_GRPO_REWARDS\)/);
+});
