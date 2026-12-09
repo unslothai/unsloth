@@ -980,9 +980,15 @@ class AdamW4bit(torch.optim.Optimizer):
         id_set = set(ids)
         saved, dense = {}, {}
         saved_eps = {i: g.get("eps", 1e-8) for g in state_dict["param_groups"] for i in g["params"]}
-        bits = {
-            i: self._bits(_local(p), group, p.numel()) for i, (p, group) in zip(ids, self._slots())
-        }
+        bits = {}
+        for saved_group, group in zip(state_dict["param_groups"], self.param_groups):
+            if "optim_bits" not in group and "optim_bits" in saved_group:
+                group = {
+                    **group,
+                    "optim_bits": saved_group["optim_bits"],
+                }  # what the load below keeps
+            for i, p in zip(saved_group["params"], group["params"]):
+                bits[i] = self._bits(_local(p), group, p.numel())
         light = dict(state_dict)
         light["state"] = {}
         for key, st in state_dict["state"].items():
@@ -1137,9 +1143,12 @@ class AdamW4bitFromTrainer(AdamW4bit):
         params,
         embedding_32bit = False,
         embedding_bits = None,
+        embedding_numels = None,
         **kwargs,
     ):
         params = list(params)
+        if embedding_numels is not None:
+            self._embedding_numels = tuple(embedding_numels)
         bits = resolve_embedding_bits(embedding_32bit, embedding_bits)
         self.embedding_bits = bits
         # 8-bit embedding state is routed per weight, so the Trainer's groups (and checkpoints, schedulers) keep
@@ -1179,8 +1188,9 @@ def _patch_trainer_get_optimizer_cls_and_kwargs():
     def get_optimizer_cls_and_kwargs(args, *other, **kwargs):
         if is_adamw_4bit_marked(args):
             model = other[0] if other else kwargs.get("model", None)
-            AdamW4bitFromTrainer._embedding_numels = embedding_numels(model)
-            return get_adamw_4bit_cls_and_kwargs(args)
+            cls, found = get_adamw_4bit_cls_and_kwargs(args)
+            # per call, not on the class: another Trainer's lookup must not change this optimizer's routing
+            return cls, {**found, "embedding_numels": embedding_numels(model)}
         if _has_marker(args):
             import copy
             args = copy.copy(args)

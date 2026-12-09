@@ -140,10 +140,12 @@ def _adamw_4bit_options(
         )
     except ValueError:
         bits = 32  # the optimizer raises on it when it is built
-    if kwargs_built and not explicit:
+    if kwargs_built and not explicit and settings.get("embedding_numels") is None:
         bits = 4
     embeddings = set()
-    if bits != 4 and model is not None:
+    if bits != 4 and settings.get("embedding_numels") is not None:
+        embeddings = set(settings["embedding_numels"])
+    elif bits != 4 and model is not None:
         # AdamW4bitFromTrainer matches input / output embeddings by element count.
         embeddings = set(module.embedding_numels(model))
     if bits == 8 and not explicit and embeddings and not torch.cuda.is_available():

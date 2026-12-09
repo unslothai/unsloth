@@ -611,3 +611,40 @@ def test_planner_prices_cpu_embeddings_at_4bit_without_cuda(monkeypatch):
     model.get_input_embeddings = lambda: model.emb
     assert _adamw_4bit_options(None, model, None)[2] == 4
     assert _adamw_4bit_options(None, model, {"embedding_bits": 8})[2] == 8
+
+
+def test_trainer_lookup_routes_per_call_not_per_class(monkeypatch):
+    """Two models looked up before either optimizer is built: each keeps its own embedding routing."""
+    from transformers import Trainer
+    from unsloth.trainer import UnslothTrainingArguments
+
+    monkeypatch.setattr(A, "cpu_keeps_4bit", lambda params: False)
+    args = UnslothTrainingArguments(
+        output_dir = "unused", optim = "adamw_4bit_unsloth", report_to = "none"
+    )
+    first, second = torch.nn.Embedding(96, 256), torch.nn.Embedding(64, 256)
+    for m in (first, second):
+        m.get_input_embeddings = (lambda m: lambda: m)(m)
+    cls1, kw1 = Trainer.get_optimizer_cls_and_kwargs(args, first)
+    cls2, kw2 = Trainer.get_optimizer_cls_and_kwargs(args, second)
+    assert A.AdamW4bitFromTrainer._embedding_numels == ()
+    opt1 = cls1([{"params": list(first.parameters())}], **kw1)
+    assert opt1._bits(first.weight, opt1.param_groups[0]) == 8
+    direct = A.AdamW4bitFromTrainer(
+        [{"params": list(second.parameters())}], lr = 1e-3, embedding_bits = 8
+    )
+    assert direct._bits(second.weight, direct.param_groups[0]) == 4  # no lookup: no embedding known
+
+
+def test_load_keeps_unchanged_saved_8bit_group_bitwise():
+    torch.manual_seed(6)
+    p = torch.nn.Parameter(torch.randn(32, 256))
+    opt = A.AdamW4bit([{"params": [p], "optim_bits": 8}], lr = 1e-3)
+    opt._use_triton = False
+    p.grad = -torch.rand_like(p)
+    opt.step()
+    q = torch.nn.Parameter(p.detach().clone())
+    opt2 = A.AdamW4bit([{"params": [q]}], lr = 1e-3)
+    opt2.load_state_dict(copy.deepcopy(opt.state_dict()))
+    for k in ("state1", "state2", "absmax1", "absmax2"):
+        assert torch.equal(opt2.state[q][k], opt.state[p][k]), k
