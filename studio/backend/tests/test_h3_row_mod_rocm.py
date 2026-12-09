@@ -118,3 +118,109 @@ def test_rocm_kernel_form_is_bit_exact_in_the_interpreter(rocm, monkeypatch, fre
         assert torch.equal(
             R._launch_gated(x, s2, out, idx), R.reference_gated_residual(x, s2, out, idx)
         )
+
+
+def test_a_triton_stub_without_jit_is_not_installed(rocm, monkeypatch):
+    """Some Windows ROCm installs ship a ``triton`` module with no ``jit``: no install, no failing probe."""
+    import types
+
+    monkeypatch.setitem(sys.modules, "triton", types.ModuleType("triton"))
+    assert R.install(_model()) == 0
+
+
+@pytest.mark.parametrize(
+    "env, value",
+    [
+        ("UNSLOTH_H3_ROW_MOD_ROCM", "0"),
+        ("UNSLOTH_H3_ROW_MOD_ROCM", "off"),
+        ("UNSLOTH_H3_ROW_MOD", "0"),
+    ],
+)
+def test_switching_off_after_install_runs_the_stock_math(rocm, monkeypatch, env, value):
+    """The switch is read per call: an installed block falls back to the eager chain once it is off."""
+    x, (s0, s1, s2, *_r), idx, out = R._probe("cpu", torch.bfloat16, 64, 5, rows = 9)
+    monkeypatch.setattr(x.__class__, "is_cuda", property(lambda self: True))
+    monkeypatch.setattr(R, "verdict", lambda t: {"exact": True, "use": True})
+    assert R._use(x, idx, s1, s0)
+    monkeypatch.setenv(env, value)
+    assert not R._use(x, idx, s1, s0)
+    before = R.STATS["stock"]
+    assert torch.equal(R.modulate(x, s1, s0, idx), R.reference_modulate(x, s1, s0, idx))
+    assert torch.equal(
+        R.gated_residual(x, s2, out, idx), R.reference_gated_residual(x, s2, out, idx)
+    )
+    assert R.STATS["stock"] == before + 2
+
+
+def test_the_batched_race_verdict_is_keyed_on_the_row_mod_switch(rocm, monkeypatch):
+    from core.inference import diffusion_batch_race
+    from core.inference import diffusion_minimax_h3_image_batch_race as h3_race
+
+    monkeypatch.setattr(diffusion_batch_race, "load_key", lambda state: "load")
+    on = h3_race.verdict_key(None, 1024, 1024, 6, 4)
+    monkeypatch.setenv("UNSLOTH_H3_ROW_MOD_ROCM", "0")
+    off = h3_race.verdict_key(None, 1024, 1024, 6, 4)
+    assert off == on + "#rmstock"
+
+
+def _hip_compile(kernel, sig, const):
+    triton = pytest.importorskip("triton")
+    try:
+        from triton.backends.compiler import GPUTarget
+        from triton.compiler import ASTSource
+    except Exception:  # noqa: BLE001
+        pytest.skip(reason = "this Triton has no cross-compile API")
+    if "amd" not in getattr(triton.backends, "backends", {}):
+        pytest.skip(reason = "this Triton ships no AMD backend to cross-compile for gfx1151")
+    try:
+        return triton.compile(
+            ASTSource(kernel, sig, const),
+            target = GPUTarget("hip", "gfx1151", 32),
+            options = {"num_warps": 4, "enable_fp_fusion": False},
+        )
+    except Exception as exc:  # noqa: BLE001
+        if "AttributeError" in type(exc).__name__ or "has no attribute" in str(exc):
+            raise
+        pytest.skip(f"no HIP toolchain here: {type(exc).__name__}")
+
+
+@pytest.mark.parametrize("dt", ["bf16", "fp16"])
+@pytest.mark.parametrize("which", [0, 1])
+def test_the_hip_build_has_no_ptx_and_no_contraction(dt, which):
+    import re
+
+    kernel = R._kernels()[which]
+    if which == 0:
+        names = [
+            "x_ptr",
+            "scale_ptr",
+            "shift_ptr",
+            "idx_ptr",
+            "y_ptr",
+            "n_cols",
+            "x_stride",
+            "t_stride",
+        ]
+        ptrs = {"x_ptr", "scale_ptr", "shift_ptr", "y_ptr"}
+    else:
+        names = [
+            "r_ptr",
+            "gate_ptr",
+            "o_ptr",
+            "idx_ptr",
+            "y_ptr",
+            "n_cols",
+            "r_stride",
+            "o_stride",
+            "t_stride",
+        ]
+        ptrs = {"r_ptr", "gate_ptr", "o_ptr", "y_ptr"}
+    sig = {n: (f"*{dt}" if n in ptrs else "*i64" if n == "idx_ptr" else "i32") for n in names}
+    const = {"BLOCK": R._BLOCK, "HIP": True}
+    sig.update(dict.fromkeys(const, "constexpr"))
+    compiled = _hip_compile(kernel, sig, const)
+    llir = compiled.asm.get("llir", "")
+    amdgcn = compiled.asm.get("amdgcn", "")
+    assert "asm" not in llir.replace("asm.", "")  # no inline assembly reached the HIP build
+    assert "llvm.fma" not in llir and "fmuladd" not in llir and not re.search(r"\bcontract\b", llir)
+    assert not re.search(r"\bv_(?:dual_)?(?:fma|fmac|mad|mac|pk_fma)_f32", amdgcn)

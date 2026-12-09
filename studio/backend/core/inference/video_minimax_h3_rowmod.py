@@ -517,8 +517,11 @@ def install(transformer: Any, logger: Any = None) -> int:
         import torch
         if rocm_refused(torch) or not torch.cuda.is_available():
             return 0
-        import triton  # noqa: F401
+        import triton
     except Exception:  # noqa: BLE001
+        return 0
+    # a ``triton`` stub without ``jit`` (e.g. some Windows ROCm installs) is not Triton
+    if not callable(getattr(triton, "jit", None)):
         return 0
     n = 0
     for block in getattr(transformer, "transformer_blocks", ()) or ():
