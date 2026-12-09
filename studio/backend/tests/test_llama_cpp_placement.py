@@ -654,6 +654,9 @@ def test_auto_classifies_placement_on_the_device_flags_the_child_gets(tmp_path):
     assert backend.spec_fallback_reason == "mtp_partial_offload"
 
 
+_DFLASH_CUDA_DEPTH = llama_cpp_module._DFLASH_DRAFT_N_MAX_RESIDENT["cuda"]
+
+
 def _hybrid_reserve_backend(tmp_path: Path, *, caps = None):
     """Hybrid Mamba on a 24 GB card, with only target rollback state affecting MTP cost."""
     gb = 1024**3
@@ -744,6 +747,9 @@ def _recorded_mtp_reserve_and_callbacks(backend, gguf, **load_kwargs):
 def test_a_cpu_pinned_drafter_still_pays_the_hybrid_target_rollback(tmp_path):
     # -ngld 0 offloads only the drafter; rollback snapshots and verify rows stay on the GPU.
     backend, gguf, sidecar = _hybrid_reserve_backend(tmp_path)
+    # DFlash prices its own default depth on discrete CUDA (test_dflash_draft_n_max.py).
+    backend._mtp_draft_gpu_backend = lambda binary = None: "cuda"
+    depth = _DFLASH_CUDA_DEPTH
 
     charged = _recorded_mtp_reserve_std(
         backend,
@@ -753,14 +759,16 @@ def test_a_cpu_pinned_drafter_still_pays_the_hybrid_target_rollback(tmp_path):
         extra_args = ["--spec-draft-ngl", "0"],
     )
 
-    rollback = backend._mamba_recurrent_state_bytes(n_parallel = 4) * 2
+    rollback = backend._mamba_recurrent_state_bytes(n_parallel = 4) * depth
     assert rollback > 0
-    assert set(charged) == {rollback + backend._spec_verify_rows_bytes(4, 2)}
+    assert set(charged) == {rollback + backend._spec_verify_rows_bytes(4, depth)}
 
 
 def test_the_cpu_drafter_reserve_still_reprices_per_slot_candidate(tmp_path):
     # A callback without _np / _n_ubatch raises TypeError, silently swallowed into --fit on.
     backend, gguf, sidecar = _hybrid_reserve_backend(tmp_path)
+    backend._mtp_draft_gpu_backend = lambda binary = None: "cuda"
+    depth = _DFLASH_CUDA_DEPTH
 
     _charged, callbacks = _recorded_mtp_reserve_and_callbacks(
         backend,
@@ -776,8 +784,8 @@ def test_the_cpu_drafter_reserve_still_reprices_per_slot_candidate(tmp_path):
     assert fn is not None
     for slots in (1, 2, 4):
         assert fn(8192, _np = slots, _n_ubatch = 512) == (
-            backend._mamba_recurrent_state_bytes(n_parallel = slots) * 2
-            + backend._spec_verify_rows_bytes(slots, 2)
+            backend._mamba_recurrent_state_bytes(n_parallel = slots) * depth
+            + backend._spec_verify_rows_bytes(slots, depth)
         )
     assert fn(2048, _np = 4, _n_ubatch = 512) == fn(131072, _np = 4, _n_ubatch = 512)
 

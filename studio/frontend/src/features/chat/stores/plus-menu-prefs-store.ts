@@ -15,6 +15,7 @@ export type PlusMenuItemId =
   | "mcp"
   | "skills"
   | "memory"
+  | "enhancePrompt"
   | "savedPrompts"
   | "compareChat"
   | "exportChat"
@@ -29,6 +30,7 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "mcp",
   "skills",
   "memory",
+  "enhancePrompt",
   "savedPrompts",
   "compareChat",
   "exportChat",
@@ -44,6 +46,7 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   skills: true,
   memory: false,
   projects: false,
+  enhancePrompt: false,
   savedPrompts: false,
   compareChat: false,
   exportChat: false,

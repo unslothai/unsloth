@@ -25,9 +25,12 @@ class PrecisionRefused(ValueError):
 
 
 def gpu_class(cc: Optional[Tuple[int, int]], hip: bool = False) -> Optional[str]:
-    """Compute capability -> the gate table's GPU class (None when unknown / not CUDA)."""
+    """Compute capability -> the gate table's GPU class (None when unknown / not CUDA). hip: an AMD GPU, whose
+    class is 'rocm', except RDNA4 (gfx12, which ROCm reports as capability 12.x): 'rocm_gfx12', which falls back
+    to the 'rocm' gate where a recipe has none of its own."""
     if hip:
-        return "rocm"
+        # RDNA4 (gfx1200 / gfx1201) reports 12.0; gfx1250 (Instinct, 12.5) stays 'rocm'.
+        return "rocm_gfx12" if cc is not None and (int(cc[0]), int(cc[1])) == (12, 0) else "rocm"
     if cc is None:
         return None
     major, minor = int(cc[0]), int(cc[1])
@@ -49,9 +52,12 @@ def current_gpu_class(device = None) -> Optional[str]:
     try:
         if not torch.cuda.is_available():
             return None
-        if torch.version.hip is not None:
-            return "rocm"
-        return gpu_class(torch.cuda.get_device_capability(device))
+        # AMD SDK wheels (2.9.0+rocmsdk...) leave torch.version.hip unset; the version tag still names ROCm.
+        hip = (
+            torch.version.hip is not None
+            or "rocm" in str(getattr(torch, "__version__", "")).lower()
+        )
+        return gpu_class(torch.cuda.get_device_capability(device), hip = hip)
     except Exception:
         return None
 

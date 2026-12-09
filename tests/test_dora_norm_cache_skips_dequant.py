@@ -25,6 +25,15 @@ _GA = 4
 
 @pytest.fixture
 def dora_mod(monkeypatch):
+    from torch.optim import optimizer
+
+    # Reloaded copies install global hooks and replace the custom op's implementation.
+    # Keep both local to the test so later compiled optimizers cannot inherit them.
+    monkeypatch.setattr(
+        optimizer, "_global_optimizer_post_hooks", optimizer._global_optimizer_post_hooks.copy()
+    )
+    ops = torch.ops.unsloth.__dict__
+    monkeypatch.setitem(ops, "_dora_norm_impl", ops.get("_dora_norm_impl"))
     original = peft_dora.DoraLinearLayer.forward
     original = getattr(original, "_unsloth_original", original)
     monkeypatch.setattr(peft_dora.DoraLinearLayer, "forward", original)
@@ -32,7 +41,7 @@ def dora_mod(monkeypatch):
     monkeypatch.delenv("UNSLOTH_DORA_PEEK_NORM_CACHE", raising = False)
     spec = importlib.util.spec_from_file_location("_unsloth_kernels_dora_peek", _PATH)
     mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
+    monkeypatch.setitem(sys.modules, spec.name, mod)
     spec.loader.exec_module(mod)
     assert mod.patch_peft_dora_factored_norm()
     calls = [0]
@@ -145,6 +154,7 @@ def test_kill_switch(dora_mod, monkeypatch):
     monkeypatch.setenv("UNSLOTH_DORA_PEEK_NORM_CACHE", "0")
     spec = importlib.util.spec_from_file_location("_unsloth_kernels_dora_peek_off", _PATH)
     off = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, off)
     spec.loader.exec_module(off)
     assert off._PEEK_BEFORE_DEQUANT is False
 
