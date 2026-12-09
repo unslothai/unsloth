@@ -391,3 +391,39 @@ def test_gemm_launch_reads_the_operand_cards_arch_once(shipped_gemm_tiles, monke
     assert rdna._card_arch(torch.device("cuda", 0)) == "gfx1201"
     assert rdna._card_arch(torch.device("cuda", 1)) == "gfx1151"
     assert asked == [0, 1]
+
+
+def test_shared_gemm_tiles_are_the_shipped_ones():
+    if rdna._OVERRIDES:
+        pytest.skip(f"{rdna.RDNA_TILES_ENV} set at import")
+    for name, tile in _SHARED_GEMM_TILES.items():
+        assert rdna._CFG[name] == tile, name
+
+
+def test_card_arch_is_empty_off_cuda_without_asking(shipped_gemm_tiles, monkeypatch):
+    from core.inference import rocm_bf16
+
+    asked = []
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda _t, i: asked.append(i) or "gfx1201")
+    assert rdna._card_arch(torch.device("cpu")) == ""
+    assert rdna._card_arch(None) == ""
+    assert asked == [] and rdna._ARCH_BY_CARD == {}
+    # an unindexed CUDA device is the current card, cached under its index
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    assert rdna._card_arch(torch.device("cuda")) == "gfx1201"
+    assert asked == [1] and rdna._ARCH_BY_CARD == {1: "gfx1201"}
+
+
+def test_launch_mm_launches_the_operand_cards_tile(shipped_gemm_tiles, monkeypatch):
+    from core.inference import diffusion_rdna_int8_tile_race as race
+
+    seen = []
+    monkeypatch.setattr(rdna, "_launch_tile", lambda cfg, *a: seen.append(tuple(cfg)))
+    monkeypatch.setattr(race, "pick", lambda *a, **k: None)
+    arch = {}
+    monkeypatch.setattr(rdna, "_card_arch", lambda device: arch["now"])
+    xq = torch.zeros(4160, 4096, dtype = torch.int8)
+    out = torch.empty(4160, 64, dtype = torch.bfloat16)
+    for arch["now"] in ("gfx1201", "gfx1151"):
+        rdna._launch_mm(xq, None, None, None, None, out, 4160, 64, 4096)
+    assert seen == [(128, 128, 128, 8, 4, 1), _SHARED_GEMM_TILES["mm_large_short_k"]]

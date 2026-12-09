@@ -883,6 +883,8 @@ def _install(
         floors: dict = {}
         impl = None
         for card in cards:
+            if rocm and not forced and family.get(id(m)) not in rocm_auto_dits(card):
+                continue  # each card of a mixed ROCm load keeps its own measured Auto table
             impl_here = I8.implementation(card, head_dim)
             if impl_here is None or (id(m) in cuda_only and impl_here != "cuda"):
                 continue

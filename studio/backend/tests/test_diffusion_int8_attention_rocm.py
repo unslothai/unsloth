@@ -472,7 +472,10 @@ def test_op_engages_on_the_card_and_kill_switch(monkeypatch):
     monkeypatch.setenv(I.INT8_ATTENTION_ENV, "0")
     assert I.install_int8_attention(dit, device = str(dev), dtype = torch.bfloat16, force = True) == 0
     monkeypatch.setenv(I.INT8_ATTENTION_ENV, "1")
-    assert I.install_int8_attention(dit, device = str(dev), dtype = torch.bfloat16) == 3
+    # gfx1151 configures head dims 128 and 64, gfx1201 only 128; 96 has no config anywhere
+    expected = sum(_rocm_config(d) is not None for d in (128, 128, 64, 96))
+    assert expected >= 2
+    assert I.install_int8_attention(dit, device = str(dev), dtype = torch.bfloat16) == expected
 
 
 def test_long_sequences_take_the_long_config():

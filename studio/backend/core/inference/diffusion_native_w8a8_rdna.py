@@ -407,18 +407,20 @@ def _mm_cfg(
 
 
 def _card_arch(device: Any) -> str:
-    """gfx arch of the operand's card, read once per card ("" when unreadable)."""
-    index = getattr(device, "index", None)
-    arch = _ARCH_BY_CARD.get(index)
-    if arch is None:
-        try:
-            import torch
+    """gfx arch of the operand's card, read once per card ("" when unreadable or not a CUDA / HIP device)."""
+    if getattr(device, "type", None) != "cuda":
+        return ""
+    try:
+        import torch
 
+        index = getattr(device, "index", None)
+        index = int(torch.cuda.current_device() if index is None else index)
+        arch = _ARCH_BY_CARD.get(index)
+        if arch is None:
             from .rocm_bf16 import _device_gfx_arch
-            arch = _device_gfx_arch(torch, index)
-        except Exception:  # noqa: BLE001
-            arch = ""
-        _ARCH_BY_CARD[index] = arch
+            arch = _ARCH_BY_CARD[index] = _device_gfx_arch(torch, index)
+    except Exception:  # noqa: BLE001
+        return ""
     return arch
 
 
