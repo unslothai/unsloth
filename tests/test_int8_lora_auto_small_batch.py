@@ -68,6 +68,23 @@ def test_floor_follows_the_measured_crossovers():
     assert f8t.int8_lora_auto_min_tokens(None) == f8t.int8_lora_auto_min_tokens(2048)
 
 
+@pytest.mark.parametrize(
+    "sms, hidden, wins, loses",
+    [
+        # RTX 5090 (170 SMs) / RTX 4090 (128): 1.7B 1 x 512 0.94x / 0.89x, 1 x 1024 1.25x / 1.17x.
+        (170, 2048, 1024, 512),
+        (128, 2048, 1024, 512),
+        # RTX 4090 8B: 1 x 256 0.86x, 1 x 512 1.10x.
+        (128, 4096, 512, 256),
+        # L4 (58 SMs, slower GEMMs amortize the fixed cost sooner): 1.7B 1 x 256 0.96x, 1 x 512 1.05x.
+        (58, 2048, 512, 256),
+    ],
+)
+def test_floor_scales_with_the_cards_sm_count(sms, hidden, wins, loses):
+    floor = f8t.int8_lora_auto_min_tokens(hidden, sms)
+    assert loses < floor <= wins
+
+
 def test_floor_env_override(monkeypatch):
     monkeypatch.setenv("UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS", "0")
     assert f8t.int8_lora_auto_min_tokens(2048) == 0

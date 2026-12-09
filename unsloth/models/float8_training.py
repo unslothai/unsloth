@@ -845,17 +845,28 @@ def int8_lora_auto_reason(
 
 
 # Each int8 call pays a fixed 55-95 us (activation quantization + launches) that its GEMM only wins back above
-# a row count falling with the projection size: per projection 700-800 rows at hidden 2048 (Qwen3-1.7B) and
-# 200-350 at hidden 4096 (Qwen3-8B) on RTX 5090 / 4090. End to end, the automatic int8 base measured 0.89-0.94x
-# bfloat16 at 1.7B 1 x 512 tokens and 0.86x at 8B 1 x 256, but 1.17-1.25x at 1.7B 1 x 1024 and 1.10x at
-# 8B 1 x 512. Under this many tokens per micro-batch the automatic pick goes back to bfloat16 at the first step.
+# a row count falling with the projection size and rising with the card's GEMM throughput (SM count). End to
+# end, the automatic int8 base measured 0.94x / 0.89x bfloat16 at Qwen3-1.7B 1 x 512 tokens on RTX 5090 / 4090
+# (1.25x / 1.17x at 1 x 1024) and 0.86x at Qwen3-8B 1 x 256 on the 4090 (1.10x at 1 x 512); on the 58-SM L4
+# it already wins at 1.7B 1 x 512 (1.05x) and loses at 1 x 256 (0.96x). Under this many tokens per micro-batch
+# the automatic pick goes back to bfloat16 at the first step.
 _INT8_LORA_AUTO_MIN_TOKENS_AT_2048 = 1024
 _INT8_LORA_AUTO_MIN_TOKENS_EXPONENT = 1.3
+_INT8_LORA_AUTO_REFERENCE_SMS = (
+    128  # RTX 4090; wider cards keep the 4090 floor (5090 measured the same)
+)
 
 
-def int8_lora_auto_min_tokens(hidden):
-    """Tokens per micro-batch below which the automatic int8 base is slower than bfloat16 (hidden size based;
-    UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS overrides, 0 keeps int8 at any batch)."""
+def _multiprocessor_count(device):
+    try:
+        return int(torch.cuda.get_device_properties(device).multi_processor_count)
+    except Exception:
+        return None
+
+
+def int8_lora_auto_min_tokens(hidden, sms = None):
+    """Tokens per micro-batch below which the automatic int8 base is slower than bfloat16, from the hidden size
+    and the GPU's SM count (UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS overrides, 0 keeps int8 at any batch)."""
     import os
 
     override = os.environ.get("UNSLOTH_INT8_LORA_AUTO_MIN_TOKENS", "").strip()
@@ -865,10 +876,13 @@ def int8_lora_auto_min_tokens(hidden):
         except ValueError:
             pass
     if not isinstance(hidden, int) or hidden <= 0:
-        return _INT8_LORA_AUTO_MIN_TOKENS_AT_2048
-    return int(
+        hidden = 2048
+    floor = (
         _INT8_LORA_AUTO_MIN_TOKENS_AT_2048 * (2048 / hidden) ** _INT8_LORA_AUTO_MIN_TOKENS_EXPONENT
     )
+    if isinstance(sms, int) and sms > 0:
+        floor *= min(1.0, sms / _INT8_LORA_AUTO_REFERENCE_SMS)
+    return int(floor)
 
 
 def _micro_batch_tokens(inputs):
@@ -899,7 +913,17 @@ def settle_int8_lora_auto(model, inputs):
     if tokens is None:
         return None
     hidden = _model_hidden_size(model)
-    floor = int8_lora_auto_min_tokens(hidden)
+    device = getattr(
+        owner.__dict__["_unsloth_fp8_lora_bases"][0].__dict__.get("_unsloth_fp8_lora"),
+        "device",
+        None,
+    )
+    sms = (
+        _multiprocessor_count(device)
+        if isinstance(device, torch.device) and device.type == "cuda"
+        else None
+    )
+    floor = int8_lora_auto_min_tokens(hidden, sms)
     if tokens >= floor:
         return "int8"
     restore_fp8_lora_for_inference(model)
