@@ -86,8 +86,15 @@ def _fake_pretrained_model(error):
                 vars(self.norm).pop("forward", None)
                 self.norm._old_forward = "kernel"
                 self._kernels_device = "cuda"
-                if error is not None:
-                    raise error
+                failure = vars(self).get("fail", error)
+                if failure is not None:
+                    raise failure
+
+        def train(self, mode = True):
+            """transformers' train(): a kernelized model re-kernelizes for the new mode (kernels_mode setter)."""
+            if self._use_kernels:
+                self.set_use_kernels(True, mode = "training" if mode else "inference")
+            return self
 
         def reset_kernels(self):
             vars(self.norm).pop("forward", None)
@@ -319,3 +326,33 @@ def test_closed_stdout_stream_still_returns_the_model(patched, monkeypatch):
     monkeypatch.setattr(sys, "stdout", stream)
     model = patched(ValueError(_MISS)).from_pretrained("repo", local_files_only = True)
     assert model.resets == 1
+
+
+def test_mode_switch_lookup_failure_after_a_default_load_keeps_the_model(patched, capsys):
+    # The load's kernelize resolved; a trainer's later train(False) re-resolves the kernel for the inference mode
+    # and that lookup fails (Windows RTX 5090: rate limited, then publisher trust unverifiable).
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    assert model._use_kernels and model.resets == 0
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    assert model.train(False) is model
+    assert model.resets == 1 and not model._use_kernels
+    assert "continuing without Hub kernels" in capsys.readouterr().out
+    model.train(True)  # kernels are off now: no further lookup
+    assert model.resets == 1
+
+
+def test_mode_switch_after_an_explicit_use_kernels_load_propagates(patched):
+    cls = patched(None)
+    model = cls.from_pretrained("repo", use_kernels = True)
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        model.train(False)
+
+
+def test_mode_switch_error_outside_kernels_propagates(patched):
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    model.fail = RuntimeError("CUDA error: an illegal memory access was encountered")
+    with pytest.raises(RuntimeError, match = "illegal memory access"):
+        model.train(False)

@@ -1322,7 +1322,14 @@ def _set_use_kernels_or_skip(original, model, args, kwargs):
     the model to its torch forwards instead of failing the load: the weights are already in, so nothing is reloaded.
     An explicit use_kernels, kernel_config or kernels_mode is the caller's and is never overridden."""
     use_kernels = args[0] if args else kwargs.get("use_kernels")
-    if not (use_kernels and _DEFAULT_HUB_KERNELS.get()):
+    # model.train() / eval() re-kernelize a default-kernelized model for the new mode (transformers' kernels_mode
+    # setter calls set_use_kernels(True, mode = ...)) long after the load, e.g. when a trainer switches modes.
+    mode_switch = (
+        len(args) == 1
+        and set(kwargs) == {"mode"}
+        and getattr(model, "_unsloth_default_hub_kernels", False)
+    )
+    if not (use_kernels and (_DEFAULT_HUB_KERNELS.get() or mode_switch)):
         return original(model, *args, **kwargs)
     handling = sys.exc_info()[1]
     # kernelize, and the reset after a failed one, drop instance-level forwards (and the one behind an accelerate
@@ -1389,9 +1396,16 @@ def _patch_from_pretrained_offline_kernels():
         )
         token = _DEFAULT_HUB_KERNELS.set(default)
         try:
-            return original(cls, *args, **kwargs)
+            output = original(cls, *args, **kwargs)
         finally:
             _DEFAULT_HUB_KERNELS.reset(token)
+        if default:
+            loaded = output[0] if isinstance(output, tuple) else output
+            try:
+                loaded._unsloth_default_hub_kernels = True
+            except Exception:
+                pass
+        return output
 
     wrapped._unsloth_offline_kernels = True
     PreTrainedModel.set_use_kernels = set_use_kernels_or_skip
