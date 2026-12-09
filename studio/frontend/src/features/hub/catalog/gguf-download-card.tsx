@@ -1085,7 +1085,7 @@ export function GgufDownloadCard({
     cancelling ||
     downloadAction.starting);
   const pleTable = isStrataPleTable(selected?.filename);
-  const showRunAction = !hubPlan &&
+  const showRunAction = !pleTable && !hubPlan &&
     Boolean(onRun) &&
     selected?.downloaded === true &&
     selected.partial !== true &&
@@ -1411,7 +1411,6 @@ export function GgufDownloadCard({
         {hubPlan && <span className="px-3 text-ui-12 text-muted-foreground">Downloading…</span>}
         {showRunAction && onRun && selected && (
           <ModelRunActionButton
-            disabledReason={pleTable ? STRATA_PLE_DESCRIPTION : undefined}
             label={`Configure and run ${repoId} ${selectedLabel ?? selected.quant}`}
             loading={runPending}
             onClick={() =>

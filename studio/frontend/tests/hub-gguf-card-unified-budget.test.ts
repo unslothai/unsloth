@@ -255,7 +255,7 @@ test("starting a download pins the recommended quant so a moving Metal budget ke
   );
 });
 
-test("the Hub offers a Strata table for download and disables Run once cached", () => {
+test("the Hub offers a Strata table for download and hides Run once cached", () => {
   const filename = "Qwen4-35B-A3B-PLE-Q8_0.gguf";
   function card(file: string, downloaded: boolean) {
     return elements(loadCard(undefined, [{ ...VARIANTS[1], filename: file, downloaded }])
@@ -269,8 +269,9 @@ test("the Hub offers a Strata table for download and disables Run once cached", 
   assert.ok(download);
   assert.ok(!download.props.disabled);
   for (const [file, companion] of [[filename, true], [VARIANTS[1].filename, false]] as const) {
-    const action = card(file, true).find(node => "disabledReason" in node.props);
-    assert.ok(action);
-    assert.equal(Boolean(action.props.disabledReason), companion);
+    const hasRun = card(file, true).some(node =>
+      String(node.props.label ?? "").startsWith("Configure and run "),
+    );
+    assert.equal(hasRun, !companion);
   }
 });

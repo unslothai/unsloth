@@ -5064,27 +5064,29 @@ export function ModelConfigPage({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="dark"
-            type="button"
-            size="sm"
-            className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
-            title={pleTable ? STRATA_PLE_DESCRIPTION : undefined}
-            disabled={
-              sharedVariantUnresolved ||
-              pleTable ||
-              ((config.engine ?? "auto") !== "auto" && !engineReady) ||
-              stagedMetadataPending ||
-              budgetSettling ||
-              (!extraArgsLoadable && !sharedExtraArgsCleared) ||
-              sharedExtraArgsRefused ||
-              extraArgsHydrating ||
-              (isActiveModel && atBaseline && !budgetReloadRequired)
-            }
-            onClick={handleRun}
-          >
-            {primaryActionLabel}
-          </Button>
+          {pleTable ? (
+            <p className="text-xs text-muted-foreground">{STRATA_PLE_DESCRIPTION}</p>
+          ) : (
+            <Button
+              variant="dark"
+              type="button"
+              size="sm"
+              className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+              disabled={
+                sharedVariantUnresolved ||
+                ((config.engine ?? "auto") !== "auto" && !engineReady) ||
+                stagedMetadataPending ||
+                budgetSettling ||
+                (!extraArgsLoadable && !sharedExtraArgsCleared) ||
+                sharedExtraArgsRefused ||
+                extraArgsHydrating ||
+                (isActiveModel && atBaseline && !budgetReloadRequired)
+              }
+              onClick={handleRun}
+            >
+              {primaryActionLabel}
+            </Button>
+          )}
           {/* Saves without loading; an edited Default becomes its custom setting. */}
           <Button
             type="button"

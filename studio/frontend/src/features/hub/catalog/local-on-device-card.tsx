@@ -500,7 +500,7 @@ export function LocalOnDeviceCard({
     (selectedVariant?.downloaded === true && selectedVariant.partial !== true);
   const pleTable = isStrataPleTable(selectedVariant?.filename ?? localGgufPath);
   const showRunAction =
-    Boolean(onRun) && selectedVariantReady && !updateJobActive && !isLoading;
+    !pleTable && Boolean(onRun) && selectedVariantReady && !updateJobActive && !isLoading;
 
   return (
     <div className="flex w-full flex-col gap-2">
@@ -787,7 +787,6 @@ export function LocalOnDeviceCard({
           </div>
           {showRunAction && onRun && (
             <ModelRunActionButton
-              disabledReason={pleTable ? STRATA_PLE_DESCRIPTION : undefined}
               label={`Configure and run ${displayName.trim() || "this model"}`}
               loading={runPending}
               onClick={() =>
