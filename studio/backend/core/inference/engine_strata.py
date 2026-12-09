@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import platform
 import sys
 from pathlib import Path
@@ -42,14 +44,156 @@ def _homes(env_path: Path) -> dict:
     return homes
 
 
+# Pins and canonical names from Strata 0.2.28's qwen4_family.gguf_files.
+_QWEN4_SHARDS = {
+    "UD-Q4_K_XL": (
+        24_719_106_144,
+        "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
+    ),
+    "UD-IQ4_XS": (
+        20_516_282_464,
+        "513d029c8c267ee07c9d6742dd9958629bb73d4046604524ce3a6734b813120c",
+    ),
+    "UD-IQ3_XXS": (
+        17_214_963_808,
+        "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb",
+    ),
+}
+_TABLE = (
+    "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+    11_520_258_240,
+    "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+)
+_READER = (
+    "mmproj-BF16.gguf",
+    902_822_144,
+    "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
+)
+_FAMILY = "qwen4-35b-a3b"
+STRATA_CACHE_DIR = ".unsloth-strata"
+
+
 def qwen4_catalog_build(model, gguf_file):
     """Only the official Hub selection may be resolved through Strata's signed catalog."""
     if model != "unsloth/Qwen4-35B-A3B-GGUF":
         return None
-    for build in ("UD-Q4_K_XL", "UD-IQ4_XS", "UD-IQ3_XXS"):
+    for build in _QWEN4_SHARDS:
         if gguf_file == f"{build}/Qwen4-35B-A3B-{build}-00001-of-00002.gguf":
             return build
     return None
+
+
+def _saved_data_dir(env_path: Path) -> Path | None:
+    # Strata saves the last --data-dir (APPDATA points at config on Windows too).
+    settings = env_path / "config" / "strata" / "settings.json"
+    try:
+        saved = json.loads(settings.read_text(encoding = "utf-8")).get("data_dir")
+        if isinstance(saved, str) and Path(saved).is_absolute():
+            return Path(saved)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return None
+
+
+def _original_data_dir(env_path: Path, windows: bool) -> Path:
+    return env_path / "models" if windows else env_path / "share" / "strata"
+
+
+def _prepared_in(data: Path, env_path: Path, build: str) -> bool:
+    # A prepared profile can outlive its download.
+    profile = env_path / "share/strata/install" / f"strata-{_FAMILY}-{build.lower()}.json"
+    try:
+        args = json.loads(profile.read_text(encoding = "utf-8")).get("args")
+        native = Path(args[args.index("--native") + 1])
+        return native.is_absolute() and native.is_relative_to(data) and native.is_file()
+    except (AttributeError, IndexError, OSError, TypeError, ValueError):
+        return False
+
+
+def _has_legacy_model(
+    data: Path,
+    build: str | None,
+    env_path: Path,
+    shared = False,
+) -> bool:
+    models = data / "models"
+    try:
+        if build:
+            # shared: another build's files count too, the table and reader serve every build.
+            builds = list(_QWEN4_SHARDS) if shared else [build]
+            names = [f"Qwen4-35B-A3B-{b}-00001-of-00002.gguf" for b in builds]
+            names += [_TABLE[0], _READER[0]] if shared else []
+            folder = models / _FAMILY
+            if any((folder / (n + s)).is_file() for n in names for s in ("", ".part")):
+                return True
+            return any(_prepared_in(data, env_path, b) for b in builds)
+        return models.is_dir() and next(models.iterdir(), None) is not None
+    except OSError:
+        return False
+
+
+def _link_catalog_file(source: Path, dest: Path, size: int, digest: str, cancelled) -> None:
+    try:
+        if dest.exists() or dest.with_name(dest.name + ".part").exists():
+            return
+        if not source.is_file() or source.stat().st_size != size:
+            return
+        source = source.resolve(strict = True)
+        # Fail before hashing tens of GB where hard links cannot work (exFAT, across drives).
+        probe = dest.with_name(dest.name + ".unsloth-link")
+        dest.parent.mkdir(parents = True, exist_ok = True)
+        probe.unlink(missing_ok = True)
+        os.link(source, probe)
+        probe.unlink()
+        with source.open("rb") as f:
+            sha = hashlib.sha256()
+            for chunk in iter(lambda: f.read(4 * 1024 * 1024), b""):
+                if cancelled is not None and cancelled():
+                    raise RuntimeError("Model load cancelled")
+                sha.update(chunk)
+        if sha.hexdigest() == digest:
+            os.link(source, dest)  # never overwrites
+    except FileExistsError:
+        pass
+    except OSError as exc:
+        logging.getLogger(__name__).warning(
+            "Unable to reuse cached Strata file %s (%s). Catalog setup may download it.",
+            dest.name,
+            type(exc).__name__,
+        )
+
+
+def _reuse_catalog_files(launch: Launch, gguf_file: str, build: str, data: Path) -> bool:
+    from hub.utils.gguf import iter_hf_cache_snapshots
+    from hub.utils.gguf_sources import cached_gguf_source_partial
+
+    folder = data / "models" / _FAMILY
+    model = launch.served_name
+    reused = False
+    for snapshot in iter_hf_cache_snapshots(model, root = launch.hub_cache):
+        first = snapshot / gguf_file
+        second = first.with_name(first.name.replace("-00001-of-", "-00002-of-"))
+        try:
+            if (
+                first.stat().st_size != _QWEN4_SHARDS[build][0]
+                or second.stat().st_size != _TABLE[1]
+                or cached_gguf_source_partial(model, build, snapshot)
+            ):
+                continue
+        except OSError:
+            continue
+        _link_catalog_file(first, folder / first.name, *_QWEN4_SHARDS[build], launch.cancelled)
+        _link_catalog_file(second, folder / _TABLE[0], *_TABLE[1:], launch.cancelled)
+        for parent in (snapshot, first.parent):
+            _link_catalog_file(
+                parent / _READER[0], folder / _READER[0], *_READER[1:], launch.cancelled
+            )
+        have_first = (folder / first.name).is_file()
+        have_table = (folder / _TABLE[0]).is_file()
+        if have_first and have_table and (folder / _READER[0]).is_file():
+            return True
+        reused = reused or have_first or have_table
+    return reused
 
 
 FULL_INSTALL_REQUIRED = (
@@ -126,12 +270,35 @@ class Strata(ServerEngine):
             from .strata_native_server import LISTENER_ENV
 
             env[LISTENER_ENV] = str(launch.workdir / _LISTENER_FILE)
-        build = qwen4_catalog_build(launch.served_name, launch.options.get("gguf_file"))
-        model_args = (
-            ["--family", "qwen4-35b-a3b", "--model", build]
-            if build and not launch.model_path
-            else ["--model-path", launch.model_path]
+        gguf_file = launch.options.get("gguf_file")
+        build = qwen4_catalog_build(launch.served_name, gguf_file)
+        saved = _saved_data_dir(launch.env_path)
+        original = _original_data_dir(launch.env_path, windows)
+        # Older Linux launches passed no --data-dir, so Strata used its saved setting.
+        legacy = original if windows else saved or original
+        catalog = build and not launch.model_path
+        # Links must live on the cache's volume; they outlive the HF snapshot they came from.
+        linked = launch.hub_cache / STRATA_CACHE_DIR if catalog and launch.hub_cache else None
+        roots = (legacy, saved, original, linked) if catalog else (legacy,)
+        roots = [d for d in dict.fromkeys(roots) if d]
+        keep = next(
+            (
+                d
+                for shared in (False, True)
+                for d in roots
+                if _has_legacy_model(d, build, launch.env_path, shared)
+            ),
+            None,
         )
+        data = keep or launch.model_data_dir or legacy
+        if catalog:
+            model_args = ["--family", _FAMILY, "--model", build]
+            if linked is not None and _reuse_catalog_files(
+                launch, gguf_file, build, keep or linked
+            ):
+                data = keep or linked
+        else:
+            model_args = ["--model-path", launch.model_path]
         return Command(
             [
                 sys.executable,
@@ -140,7 +307,8 @@ class Strata(ServerEngine):
                     "strata_native_server.py" if windows else "strata_server.py"
                 ),
                 *cli,
-                *(["--", "--data-dir", launch.env_path / "models"] if windows else []),
+                *(["--"] if windows else []),
+                *(["--data-dir", data] if windows or data != legacy else []),
                 "--feed",
                 f"{_RELEASES}/v{self.version}/strata-feed.json",
                 *model_args,
@@ -159,7 +327,7 @@ class Strata(ServerEngine):
                 "--yes",
                 "--no-tui",
             ],
-            env = {**env, "STRATA_API_KEY": launch.key},
+            env = {**env, "STRATA_API_KEY": launch.key, "PYTHONIOENCODING": "utf-8"},
         )
 
     def owns_listener(self, workdir, port) -> bool:

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A DFlash sidecar drafts its own default depth when nothing names one: 3 on discrete CUDA (resident or with
-the routed experts spilled to host RAM), 5 on an integrated CUDA SoC ("unified"), 3 elsewhere, not the MTP depth
-rule (2 for Qwen4). A user depth still wins, and MTP loads keep the MTP rule."""
+"""A DFlash sidecar drafts its own default depth when nothing names one: 5 on resident discrete CUDA, 3 with the
+routed experts spilled to host RAM or the model split across GPUs, 5 on an integrated CUDA SoC ("unified"), 3
+elsewhere, not the MTP depth rule (2 for Qwen4). UNSLOTH_DFLASH_DRAFT_N_MAX replaces the default, a user depth
+beats both, and MTP loads keep the MTP rule."""
 
 from __future__ import annotations
 
@@ -43,12 +44,14 @@ def _dflash_flags(
     *,
     backend_kind,
     spilled = False,
+    split = False,
     spec_draft_n_max = None,
     block_size = 8,
     amd_apu = False,
 ):
     backend = _flags_backend(monkeypatch)
     backend._architecture = "qwen4exp"
+    backend._model_identifier = "org/qwen4-test-gguf"
     monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: backend_kind)
     monkeypatch.setattr(backend, "_amd_apu_wants_unified_memory", lambda gpu_indices = None: amd_apu)
     drafter = _dflash_gguf(tmp_path / "dflash-Qwen4-test-Q8_0.gguf", block_size)
@@ -62,20 +65,24 @@ def _dflash_flags(
         binary = "/fake/llama-server",
         dflash_draft_path = drafter,
         spilled = spilled,
+        split_across_gpus = split,
     )
     return backend, flags
 
 
 def test_the_measured_depths():
+    assert lc._DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 == {"cuda": 5, "unified": 5, "apu": 3}
+    # Other DFlash targets keep the earlier table: only Qwen4 was measured at 5.
     assert lc._DFLASH_DRAFT_N_MAX_RESIDENT == {"cuda": 3, "unified": 5, "apu": 3}
     assert lc._DFLASH_DRAFT_N_MAX_SPILLED == 3
+    assert lc._DFLASH_DRAFT_N_MAX_SPLIT == 3
     assert lc._DFLASH_DRAFT_N_MAX_FALLBACK == 3
 
 
 @pytest.mark.parametrize(
     "backend_kind, amd_apu, spilled, expected",
     [
-        ("cuda", False, False, 3),
+        ("cuda", False, False, 5),
         ("cuda", False, True, 3),
         ("unified", False, False, 5),
         ("unified", True, False, 3),
@@ -102,7 +109,10 @@ def test_the_launch_drafts_the_class_depth(
 @pytest.mark.parametrize("block_size, expected", [(4, 3), (2, 1), (8, 5), (16, 5), (None, 5)])
 def test_the_depth_is_clamped_to_the_block(tmp_path, block_size, expected):
     drafter = _dflash_gguf(tmp_path / "dflash-x-Q8_0.gguf", block_size)
-    assert lc._dflash_default_draft_n_max(drafter, backend = "unified", spilled = False) == expected
+    assert (
+        lc._dflash_default_draft_n_max(drafter, backend = "unified", spilled = False, qwen4 = True)
+        == expected
+    )
 
 
 def test_the_clamp_reaches_the_launch(monkeypatch, tmp_path):
@@ -114,8 +124,74 @@ def test_an_unreadable_drafter_keeps_the_class_depth(tmp_path):
     bad = tmp_path / "dflash-x-Q8_0.gguf"
     bad.write_bytes(b"not a gguf")
     assert lc._dflash_block_size(str(bad)) is None
-    assert lc._dflash_default_draft_n_max(str(bad), backend = "cuda", spilled = False) == 3
-    assert lc._dflash_default_draft_n_max(None, backend = "unified", spilled = False) == 5
+    assert lc._dflash_default_draft_n_max(str(bad), backend = "cuda", spilled = False, qwen4 = True) == 5
+    assert lc._dflash_default_draft_n_max(str(bad), backend = "rocm", spilled = False, qwen4 = True) == 3
+    assert lc._dflash_default_draft_n_max(None, backend = "unified", spilled = False, qwen4 = True) == 5
+
+
+@pytest.mark.parametrize(
+    "backend_kind, spilled, split, expected",
+    [
+        ("cuda", False, False, 5),
+        ("cuda", True, False, 3),
+        ("cuda", False, True, 3),
+        ("cuda", True, True, 3),
+        ("unified", False, True, 3),
+        ("rocm", False, False, 3),
+    ],
+)
+def test_resident_cuda_drafts_5_but_spills_and_splits_keep_3(
+    monkeypatch, tmp_path, backend_kind, spilled, split, expected
+):
+    monkeypatch.delenv(lc._DFLASH_DRAFT_N_MAX_ENV, raising = False)
+    _backend, flags = _dflash_flags(
+        monkeypatch, tmp_path, backend_kind = backend_kind, spilled = spilled, split = split
+    )
+    assert _depth(flags) == expected
+
+
+@pytest.mark.parametrize("spilled", [False, True])
+def test_the_env_replaces_the_class_depth(monkeypatch, tmp_path, spilled):
+    monkeypatch.setenv(lc._DFLASH_DRAFT_N_MAX_ENV, "4")
+    _backend, flags = _dflash_flags(monkeypatch, tmp_path, backend_kind = "cuda", spilled = spilled)
+    assert _depth(flags) == 4
+
+
+@pytest.mark.parametrize("raw", ["", "0", "-2", "five", "  "])
+def test_a_bad_env_keeps_the_class_depth(monkeypatch, tmp_path, raw):
+    monkeypatch.setenv(lc._DFLASH_DRAFT_N_MAX_ENV, raw)
+    _backend, flags = _dflash_flags(monkeypatch, tmp_path, backend_kind = "cuda")
+    assert _depth(flags) == 5
+
+
+def test_a_user_depth_beats_the_env(monkeypatch, tmp_path):
+    monkeypatch.setenv(lc._DFLASH_DRAFT_N_MAX_ENV, "4")
+    _backend, flags = _dflash_flags(monkeypatch, tmp_path, backend_kind = "cuda", spec_draft_n_max = 2)
+    assert _depth(flags) == 2
+
+
+def test_an_extras_depth_is_the_last_word_at_launch(monkeypatch, tmp_path):
+    """llama.cpp takes the last --spec-draft-n-max: an extras depth lands after the resident default."""
+    import _sidecar_fit_helpers as h  # noqa: PLC0415
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio_home"))
+    monkeypatch.delenv(lc._DFLASH_DRAFT_N_MAX_ENV, raising = False)
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
+    backend, gguf = h.cuda_backend(tmp_path, draft_key = "dflash")
+    backend._architecture = "qwen4exp"
+    monkeypatch.setattr(backend, "_mtp_draft_gpu_backend", lambda binary = None: "cuda")
+    monkeypatch.setattr(backend, "_amd_apu_wants_unified_memory", lambda gpu_indices = None: False)
+    backend._estimate_mtp_overhead_bytes = lambda n_ctx, spec_draft_n_max = None, **kw: 1024
+    cmd = h.placement._launch(
+        backend,
+        gguf,
+        speculative_type = "dflash",
+        dflash_draft_path = _dflash_gguf(tmp_path / "dflash-Qwen4-test-Q8_0.gguf"),
+        model_identifier = "org/qwen4-test-gguf",
+        extra_args = ["--spec-draft-n-max", "2"],
+    )["cmd"]
+    depths = [cmd[i + 1] for i, f in enumerate(cmd) if f == "--spec-draft-n-max"]
+    assert depths and depths[-1] == "2"
 
 
 def test_the_block_size_is_read_from_the_header(tmp_path):
@@ -210,7 +286,7 @@ def test_cpu_only_keeps_the_mtp_rule(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize(
     "backend_kind, amd_apu, expected",
-    [("cuda", False, 3), ("unified", False, 5), ("unified", True, 3)],
+    [("cuda", False, 5), ("unified", False, 5), ("unified", True, 3)],
 )
 def test_the_fit_prices_the_dflash_depth(monkeypatch, tmp_path, backend_kind, amd_apu, expected):
     """load_model reserves the drafter at the depth the child drafts, not the MTP rule's 2."""
@@ -243,3 +319,44 @@ def test_the_fit_prices_the_dflash_depth(monkeypatch, tmp_path, backend_kind, am
     assert "draft-dflash" in cmd
     assert priced and set(priced) == {expected}
     assert _depth(cmd) == expected
+
+
+@pytest.mark.parametrize(
+    "backend, spilled, split, expected",
+    [
+        ("cuda", False, False, 3),
+        ("cuda", True, False, 3),
+        ("cuda", False, True, 3),
+        ("unified", False, False, 5),
+        ("rocm", False, False, 3),
+        ("apu", False, False, 3),
+    ],
+)
+def test_other_dflash_targets_keep_the_earlier_depths(
+    monkeypatch, backend, spilled, split, expected
+):
+    """Only Qwen4 was measured at 5: Flash-Next, Gemma and other DFlash drafters keep the pre-change table."""
+    monkeypatch.delenv(lc._DFLASH_DRAFT_N_MAX_ENV, raising = False)
+    assert (
+        lc._dflash_default_draft_n_max(None, backend = backend, spilled = spilled, split = split)
+        == expected
+    )
+
+
+def test_the_env_override_is_qwen4_only(monkeypatch):
+    monkeypatch.setenv(lc._DFLASH_DRAFT_N_MAX_ENV, "6")
+    assert lc._dflash_default_draft_n_max(None, backend = "cuda", spilled = False, qwen4 = True) == 6
+    assert lc._dflash_default_draft_n_max(None, backend = "cuda", spilled = False) == 3
+
+
+def test_a_non_qwen4_launch_drafts_3_on_resident_cuda(monkeypatch, tmp_path):
+    monkeypatch.setattr(lc.LlamaCppBackend, "_is_qwen4_model", lambda self, model_path = None: False)
+    _backend, flags = _dflash_flags(monkeypatch, tmp_path, backend_kind = "cuda", spilled = False)
+    assert _depth(flags) == 3
+
+
+def test_the_env_depth_is_clamped_to_the_block(monkeypatch, tmp_path):
+    """The env replaces the class default, so it gets the same block clamp (block 8 drafts at most 7)."""
+    monkeypatch.setenv(lc._DFLASH_DRAFT_N_MAX_ENV, "12")
+    drafter = _dflash_gguf(tmp_path / "dflash-x-Q8_0.gguf", 8)
+    assert lc._dflash_default_draft_n_max(drafter, backend = "cuda", spilled = False, qwen4 = True) == 7

@@ -80,6 +80,15 @@ def test_editable_checkout_without_image_provenance_stays_local(docker_studio):
     assert "docker_image" not in status
 
 
+def test_undecodable_image_file_is_treated_as_absent(docker_studio):
+    path = docker_studio / "etc/unsloth-studio-image"
+    path.parent.mkdir(parents = True, exist_ok = True)
+    path.write_bytes(b"\x80\xff\n")
+    status = update_status.get_studio_install_source_status("2026.12.1")
+    assert status["install_source"] == "editable"
+    assert "docker_image" not in status
+
+
 def test_pypi_install_without_image_provenance_stays_pypi(tmp_path, monkeypatch):
     site = tmp_path / "site-packages"
     dist_info = site / "unsloth-2026.12.1.dist-info"

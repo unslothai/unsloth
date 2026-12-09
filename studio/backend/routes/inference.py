@@ -14383,13 +14383,15 @@ def _remote_gguf_companion_bytes(
     dspark_first: bool = False,
     weight_bytes: int = 0,
     local_mmproj_bytes: int = 0,
+    weight_name: Optional[str] = None,
 ) -> int:
     """Charges one drafter in promotion order (DSpark, DFlash, MTP): the loader launches only one."""
     try:
         from core.inference.llama_cpp import (
             _gguf_extra_shards,
+            _is_dflash_sidecar_path,
             _is_dspark_drafter_path,
-            _is_root_dflash_drafter_path,
+            _is_qwen4_family,
         )
         from huggingface_hub import model_info
         from utils.models.drafters import dflash_budget_bytes, split_listing_is_complete
@@ -14401,6 +14403,8 @@ def _remote_gguf_companion_bytes(
         mtp_bytes = 0
         dspark_candidates: list[tuple[str, int]] = []
         dflash_sizes: dict[str, int] = {}
+        # MTP/ DFlash sidecars count only for a Qwen4 target, decided as _download_dflash does (repo id + weight name).
+        _qwen4 = _is_qwen4_family([repo, weight_name])
         from hub.utils.gguf import drop_shadowed_appledouble_siblings
 
         # Same listing the downloader uses, so a sidecar cannot outrank the real drafter.
@@ -14418,8 +14422,8 @@ def _remote_gguf_companion_bytes(
                 listed_mmproj_bytes += size
             if include_dspark and _is_dspark_drafter_path(name):
                 dspark_candidates.append((name, size))
-            # Root level only, matching _download_dflash's picker.
-            if include_dflash and _is_root_dflash_drafter_path(name):
+            # Root, or MTP/ for a Qwen4 repo, matching _download_dflash's picker.
+            if include_dflash and _is_dflash_sidecar_path(name, _qwen4):
                 dflash_sizes[name] = size
         # Price whole shard sets (llama-server maps every shard); drop incomplete sets.
         _dspark_sizes = dict(dspark_candidates)
@@ -15500,6 +15504,7 @@ def _estimate_gguf_required_gb(
                 local_mmproj_bytes = _local_mmproj_bytes,
                 # Auto launches one drafter in a fixed order, so the listing settles which to charge.
                 dspark_first = _auto_dspark,
+                weight_name = getattr(selected, "filename", None),
             )
             # Plus caller --model-draft / --spec-draft-hf, which the repo listing cannot see but stays resident.
             total_gb = (main_bytes + companions + _mmproj_override_bytes + _extras_bytes) / (

@@ -3815,7 +3815,7 @@ def _cached_strata_for_load(
 
             _, _, siblings = _hub_list_variants(repo_id, hf_token = hf_token)
             if siblings:
-                remote_plan = resolve_variant_plan(siblings, variant)
+                remote_plan = resolve_variant_plan(siblings, variant, repo_id)
         except Exception:
             remote_plan = None
 

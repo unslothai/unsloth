@@ -2468,6 +2468,13 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
     except Exception:
         return
     if blocker is None:
+        if packing_on:
+            # Probe with the mask packed forwards use (OPT / AFMoE / XGLM / BioGPT need the position_ids hook).
+            try:
+                from unsloth.utils.packing import _install_packed_mask_position_ids
+                _install_packed_mask_position_ids(unwrapped)
+            except Exception:
+                pass
         leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
         if (not mixers and leaks is not True) or (
             leaks is False and all(_hybrid_varlen_dispatched(m) for m, _ in mixers)
@@ -3216,6 +3223,36 @@ def grpo_trainer__prepare_inputs(function_name, function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__prepare_inputs)
+
+
+_RESUME_GENERATION_STEP_ANCHOR = re.compile(
+    r"\n([ \t]+)generate_every = self\.args\.steps_per_generation \* self\.num_iterations\n"
+)
+
+
+def grpo_trainer__prepare_inputs_resume_step(function_name, function):
+    """Resume restarts self._step at 0 while the Trainer skips trained batches: realign it (newer TRL does this)."""
+    if function_name != "_prepare_inputs":
+        return function
+    if "self._buffered_inputs is None" not in function:
+        return function
+    if "self._step = self.state.global_step" in function:
+        return function
+    match = _RESUME_GENERATION_STEP_ANCHOR.search(function)
+    if match is None:
+        return function
+    spacing = match.group(1)
+    return function.replace(
+        match.group(0),
+        match.group(0)
+        + f"{spacing}if self._buffered_inputs is None and not self.args.ignore_data_skip:\n"
+        + f"{spacing}    self._step = self.state.global_step * self.args.gradient_accumulation_steps\n",
+        1,
+    )
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__prepare_inputs_resume_step)
+RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__prepare_inputs_resume_step)
 
 
 # Guard reload_weights and sync_weights: skip when fast inference LoRA shares weights with vLLM (huggingface/trl commit 7856d3b).

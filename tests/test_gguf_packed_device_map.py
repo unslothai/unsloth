@@ -158,7 +158,7 @@ def test_unreadable_gguf_falls_back_instead_of_planning_dense(tmp_path, two_card
 @pytest.mark.parametrize("module", ["vision.py", "llama.py"])
 def test_loaders_hand_the_planner_the_packed_sizes(module):
     """Both loaders that call the planner pass the packed GGUF view; a load without it plans dense."""
-    source = (pathlib.Path(gp.__file__).parent / module).read_text()
+    source = (pathlib.Path(gp.__file__).parent / module).read_text(encoding = "utf-8")
     calls = [
         node
         for node in ast.walk(ast.parse(source))

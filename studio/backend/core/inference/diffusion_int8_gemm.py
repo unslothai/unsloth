@@ -4152,12 +4152,10 @@ def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
             return None
     from . import diffusion_native_w8a8_rdna as rdna
 
-    xq, xs = rdna.rotq(x.reshape(-1, k), d0.rot_group)
-    lead = x.shape[:-1]
+    # [..., K] in, [..., N] out: no reshape around the ops (a compiled reshape fed them an unbound size symbol)
+    xq, xs = rdna.rotq(x, d0.rot_group)
     return [
-        rdna.w8a8_mm(
-            xq, xs, m.weight_q, m.weight_scale.view(torch.float32), m.bias, x.dtype
-        ).reshape(*lead, m.out_features)
+        rdna.w8a8_mm(xq, xs, m.weight_q, m.weight_scale.view(torch.float32), m.bias, x.dtype)
         for m in linears
     ]
 

@@ -6943,6 +6943,7 @@ _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
 
 def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
+    import contextlib
     import json
     from safetensors.torch import save_file
     from peft.utils import load_peft_weights
@@ -7067,15 +7068,34 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
                     scale_name = owner[: -len("experts")] + fused_scale
                     holder, _, attribute = scale_name.rpartition(".")
                     try:
-                        scale = getattr(model.get_submodule(holder), attribute, None)
+                        holder_module = model.get_submodule(holder)
                     except AttributeError:
-                        scale = None
+                        holder_module = None
+                    scale = None
+                    if holder_module is not None:
+                        # Offloaded layers hold an empty placeholder scale until fetched back.
+                        resident = contextlib.nullcontext()
+                        try:
+                            from unsloth_zoo.block_swap import (
+                                offload_active,
+                                swapped_weights_resident,
+                            )
+                            if offload_active():
+                                resident = swapped_weights_resident(holder_module)
+                        except Exception:
+                            pass
+                        with resident:
+                            scale = getattr(holder_module, attribute, None)
+                            if isinstance(scale, torch.Tensor):
+                                scale = scale.detach().to(
+                                    device = "cpu", dtype = torch.float32, copy = True
+                                )
                     if not isinstance(scale, torch.Tensor) or scale.numel() != A.shape[0]:
                         raise NotImplementedError(
                             f"Unsloth: LoRA GGUF export: no {A.shape[0]}-expert {scale_name} for the expert LoRA "
                             f"of {owner}. Export the merged model as GGUF instead."
                         )
-                    scale = scale.detach().to(device = "cpu", dtype = torch.float32).reshape(-1, 1, 1)
+                    scale = scale.reshape(-1, 1, 1)
                     B = (B.float() * scale).to(B.dtype)
                 # (E, r, in) / (E, out, r): the converter yields ggml (in, r, E) / (r, out, E), what mul_mat_id reads.
                 out[f"{owner}.{parameter}.lora_A.weight"] = A.clone(

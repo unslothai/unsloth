@@ -3780,6 +3780,54 @@ def _is_root_dflash_drafter_path(path: str) -> bool:
     return "/" not in normalized and _is_dflash_drafter_path(normalized)
 
 
+def _is_dflash_sidecar_path(path: str, qwen4: bool = False) -> bool:
+    """Root dflash- GGUF, or with qwen4 one directly under MTP/ (Qwen4 ships it beside mtp-*); any other nested dflash- file is a weight."""
+    return _gguf_names.is_dflash_sidecar_path(path, qwen4 = qwen4)
+
+
+def _pick_dflash_sidecar(
+    candidates: list[str],
+    weight_name: Optional[str] = None,
+    model_names: Iterable[Optional[str]] = (),
+) -> Optional[str]:
+    """Root before MTP/ (MTP/ only for a Qwen4 target, by weight_name / model_names), then Q8_0-first pairing, among complete sets: the launch pick without its size bound or header retries."""
+    from utils.models.drafters import dflash_repo_preference_key, split_listing_is_complete
+
+    qwen4 = _is_qwen4_family([*model_names, weight_name])
+
+    others = [
+        Path(name).name
+        for name in candidates
+        if name.lower().endswith(".gguf") and not _is_dflash_sidecar_path(name, qwen4)
+    ]
+    files = sorted(
+        (
+            name
+            for name in candidates
+            if _is_dflash_sidecar_path(name, qwen4) and split_listing_is_complete(candidates, name)
+        ),
+        key = lambda name: (
+            _dflash_sidecar_depth(name, qwen4),
+            *dflash_repo_preference_key(Path(name).name, weight_name, others),
+        ),
+    )
+    return files[0] if files else None
+
+
+def _dflash_rejection_key(path: str) -> str:
+    """Repo-relative name of a candidate or a resolved snapshot path, so a rejected root file does not shadow its MTP/ namesake."""
+    parts = path.replace("\\", "/").rsplit("/", 2)
+    if len(parts) >= 2 and parts[-2].lower() == _gguf_names.DFLASH_SIDECAR_DIR:
+        return f"{parts[-2].lower()}/{parts[-1]}"
+    return parts[-1]
+
+
+def _dflash_sidecar_depth(path: str, qwen4: bool = False) -> int:
+    """Sort key putting a root sidecar ahead of an MTP/ copy."""
+    depth = _gguf_names.dflash_sidecar_depth(path, qwen4 = qwen4)
+    return 2 if depth is None else depth
+
+
 _BIG_ENDIAN_GGUF_FILENAME_RE = re.compile(r"(^|[-_])be(?:[._-]|$)", re.IGNORECASE)
 _GGUF_KNOWN_QUANT_RE = _gguf_names.GGUF_QUANT_RE
 _DSPARK_BEFORE_QUANT_RE = _gguf_names.DSPARK_BEFORE_QUANT_RE
@@ -6851,14 +6899,21 @@ _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
 _QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
-# DFlash2 sidecar draft depth when nothing names one. Measured 12-08 through Studio on Qwen4-35B-A3B UD-Q4_K_XL + the
-# RadixArk DFlash2 drafter (decode geomean over d0 / 16K / chat / copy vs MTP n2): discrete CUDA peaks at 3 both resident
-# (5090 1.07, L40S 1.04; 5 is 1.08 on the 5090 but 1.00 on the L40S) and with routed experts spilled to host RAM
+# DFlash2 sidecar draft depth when nothing names one, for Qwen4-35B-A3B + the RadixArk DFlash2 drafter (Q8_0), decode
+# geomean over chat / code / reasoning / copy / 16K vs depth 3 through Studio's own resident launch (12-09):
+# 5 on every resident discrete CUDA card measured: RTX PRO 6000 Blackwell +12%, 4090 +8%, A6000 +5%, 3090 +1%;
+# 7 trails 5 on each. With the routed experts spilled to host RAM, 5+ lost 3-20% on every card (12-08), so 3.
 # The integrated RTX Spark ("unified") peaks at 5; an AMD APU (Strix Halo, "apu" or "vulkan") peaks at 3.
-# Backends not measured yet take 3. Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
+# Backends not measured resident (ROCm, Vulkan, Metal, SYCL) and splits across GPUs take 3.
+# Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
+# Only Qwen4 was measured at 5: every other DFlash target keeps the earlier table (resident CUDA 3).
+_DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 = {"cuda": 5, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
+_DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
+# Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
+_DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
 
 
 def _dflash_block_size(path: Optional[str]) -> Optional[int]:
@@ -6873,12 +6928,30 @@ def _dflash_block_size(path: Optional[str]) -> Optional[int]:
         return None
 
 
-def _dflash_default_draft_n_max(path: Optional[str], *, backend: str, spilled: bool) -> int:
-    n = (
-        _DFLASH_DRAFT_N_MAX_SPILLED
-        if spilled
-        else _DFLASH_DRAFT_N_MAX_RESIDENT.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
-    )
+def _dflash_default_draft_n_max(
+    path: Optional[str],
+    *,
+    backend: str,
+    spilled: bool,
+    split: bool = False,
+    qwen4: bool = False,
+) -> int:
+    override = 0
+    if qwen4:
+        raw = str(os.environ.get(_DFLASH_DRAFT_N_MAX_ENV) or "").strip()
+        try:
+            override = int(raw)
+        except ValueError:
+            override = 0
+    if override > 0:
+        n = override
+    elif spilled:
+        n = _DFLASH_DRAFT_N_MAX_SPILLED
+    elif split and qwen4:
+        n = _DFLASH_DRAFT_N_MAX_SPLIT
+    else:
+        table = _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 if qwen4 else _DFLASH_DRAFT_N_MAX_RESIDENT
+        n = table.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
     block = _dflash_block_size(path)
     return max(1, min(n, block - 1)) if block and block > 1 else n
 
@@ -9173,6 +9246,11 @@ _MOE_CACHE_WITH_DRAFTER = True
 _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 # "on" = ungated v0.1.906, "off" = v0.1.905 (no cache / no raise), else auto.
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
+_MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
+_MOE_CACHE_CPU_SHARE_DEFAULT = "1"
+# Default share only on links up to 16 GB/s (PCIe 3 x16 / 4 x8); a B200 on PCIe 5 x16 decoded 35% slower at share 1.
+_MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS = 16.0
+_PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
@@ -9374,6 +9452,49 @@ def _moe_cache_share_admits(
         resident_share is not None
         and _MOE_CACHE_MIN_RESIDENT_SHARE <= resident_share <= _MOE_CACHE_MAX_RESIDENT_SHARE
     )
+
+
+def _moe_cache_cpu_share_tokens(
+    cmd: Sequence[str],
+    caps: Optional[Mapping[str, Any]],
+    env: Optional[Mapping[str, str]] = None,
+    link_gbps: Optional[float] = None,
+) -> list[str]:
+    if not (caps or {}).get("supports_moe_cache_cpu_share"):
+        return []
+    if any(
+        a == "--moe-cache-cpu-share" or str(a).startswith("--moe-cache-cpu-share=") for a in cmd
+    ):
+        return []
+    source_env = os.environ if env is None else env
+    # An argv value would override the user's own env share.
+    if str(source_env.get("LLAMA_ARG_MOE_CACHE_CPU_SHARE") or "").strip():
+        return []
+    raw = (source_env.get(_MOE_CACHE_CPU_SHARE_ENV) or "").strip().lower()
+    if raw in _MOE_SWITCH_OFF:
+        return []
+    if raw in ("", "auto"):
+        if link_gbps is None or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS:
+            return []
+        raw = _MOE_CACHE_CPU_SHARE_DEFAULT
+    elif raw in _MOE_SWITCH_ON:
+        raw = _MOE_CACHE_CPU_SHARE_DEFAULT
+    try:
+        share = float(raw)
+        if math.isnan(share):
+            raise ValueError(raw)
+    except ValueError:
+        logger.warning(
+            "%s=%r is not a number in [0, 1]; using %s.",
+            _MOE_CACHE_CPU_SHARE_ENV,
+            raw,
+            _MOE_CACHE_CPU_SHARE_DEFAULT,
+        )
+        share = float(_MOE_CACHE_CPU_SHARE_DEFAULT)
+    share = min(max(share, 0.0), 1.0)
+    if share <= 0.0:
+        return []
+    return ["--moe-cache-cpu-share", f"{share:g}"]
 
 
 def _spill_mtp_below_floor(resident_share: Optional[float], *, cached: bool = False) -> bool:
@@ -13349,6 +13470,7 @@ class LlamaCppBackend:
                 "supports_load_mode_auto": False,
                 "supports_moe_cache": False,
                 "supports_moe_cache_auto": False,
+                "supports_moe_cache_cpu_share": False,
                 "supports_lazy_mode": False,
                 "supports_ple": False,
                 "lazy_mode_flag": None,
@@ -13424,6 +13546,7 @@ class LlamaCppBackend:
         supports_load_mode_auto = False
         supports_moe_cache = False
         supports_moe_cache_auto = False
+        supports_moe_cache_cpu_share = False
         supports_cache_ram_auto = False
         supports_lazy_mode = False
         supports_ple = False
@@ -13669,6 +13792,9 @@ class LlamaCppBackend:
                     (blocks.get("--moe-cache-mib") or "").lower(),
                 )
             )
+            supports_moe_cache_cpu_share = bool(
+                supports_moe_cache and _is_real("--moe-cache-cpu-share")
+            )
             if probe_ok:
                 lazy_mode_flag = next(
                     (f for f in ("--lazy-mode", "--tensor-read-lazy") if _is_real(f)), None
@@ -13780,6 +13906,7 @@ class LlamaCppBackend:
             "supports_load_mode_auto": supports_load_mode_auto,
             "supports_moe_cache": supports_moe_cache,
             "supports_moe_cache_auto": supports_moe_cache_auto,
+            "supports_moe_cache_cpu_share": supports_moe_cache_cpu_share,
             "supports_lazy_mode": supports_lazy_mode,
             "supports_ple": supports_ple,
             "lazy_mode_flag": lazy_mode_flag,
@@ -14106,6 +14233,40 @@ class LlamaCppBackend:
         if "hip" in self._installed_ggml_backends(binary) or self._host_torch_is_rocm():
             return "rocm"
         return "cuda"
+
+    @staticmethod
+    def _nvidia_max_link_gbps() -> Optional[float]:
+        """Fastest NVIDIA host link in GB/s from max gen/width (current gen downshifts at idle); None on failure."""
+        try:
+            from utils.hardware import gpu_query
+            result = gpu_query.run_nvidia_smi(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max",
+                    "--format=csv,noheader,nounits",
+                ],
+                capture_output = True,
+                text = True,
+                encoding = "utf-8",
+                errors = "replace",
+                timeout = 10,
+                env = child_env_without_native_path_secret(),
+                **_windows_hidden_subprocess_kwargs(),
+            )
+        except Exception as e:
+            logger.debug("PCIe link query failed: %s", e)
+            return None
+        if result.returncode != 0:
+            return None
+        best: Optional[float] = None
+        for line in (result.stdout or "").strip().splitlines():
+            parts = [p.strip() for p in line.split(",")]
+            try:
+                gbps = _PCIE_LANE_GBPS[int(parts[0])] * int(parts[1])
+            except (IndexError, KeyError, ValueError):
+                return None
+            best = gbps if best is None else max(best, gbps)
+        return best
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
         kind = self._mtp_draft_gpu_backend(binary)
@@ -26255,17 +26416,26 @@ class LlamaCppBackend:
                 else _iter_hf_cache_snapshots(hf_repo, cache_dir)
             )
             weight_name = Path(near_path).name if near_path else None
-            ranked: list[tuple[tuple[int, int, int, str], Path]] = []
+            # MTP/ only for a Qwen4 target; every other repo keeps the root-only rule.
+            qwen4 = _is_qwen4_family([hf_repo, near_path])
+            ranked: list[tuple[tuple, Path]] = []
             for snap in snapshots:
                 names = _gguf_snapshot_files(snap)
-                # Every non-sidecar GGUF here, nested dflash-*.gguf included, is a weight a sidecar could name.
+                # Every non-sidecar GGUF here, nested dflash-*.gguf outside MTP/ included, is a weight a sidecar could name.
                 others = [
-                    Path(name).name for name in names if not _is_root_dflash_drafter_path(name)
+                    Path(name).name for name in names if not _is_dflash_sidecar_path(name, qwen4)
                 ]
+                # Root before MTP/, then the usual ranking.
                 ranked.extend(
-                    (dflash_repo_preference_key(name, weight_name, others), snap / name)
+                    (
+                        (
+                            _dflash_sidecar_depth(name, qwen4),
+                            *dflash_repo_preference_key(Path(name).name, weight_name, others),
+                        ),
+                        snap / name,
+                    )
                     for name in names
-                    if _is_root_dflash_drafter_path(name)
+                    if _is_dflash_sidecar_path(name, qwen4)
                 )
             for _, candidate in sorted(ranked, key = lambda entry: entry[0]):
                 if not candidate.is_file():
@@ -26304,13 +26474,15 @@ class LlamaCppBackend:
         if cancel_event.is_set():
             return None
         weight_name = Path(near_path).name if near_path else None
+        # MTP/ only for a Qwen4 target; every other repo keeps the root-only rule.
+        qwen4 = _is_qwen4_family([hf_repo, near_path])
         # Whatever a previous load concluded, this one is asking again.
         self._dflash_retry_needed = False
 
         def _mark_retry_needed() -> None:
             self._dflash_retry_needed = True
 
-        # Header-rejected basenames, so the search moves past an impostor to the real sidecar.
+        # Header-rejected names (MTP/ kept), so the search moves past an impostor to the real sidecar.
         rejected: set[str] = set()
         # Once per call; an empty answer (also a failed model_info) is asked again, as before.
         remote_sizes: dict[str, int] = {}
@@ -26328,7 +26500,7 @@ class LlamaCppBackend:
             if snap is None:
                 return sizes
             for name in candidates:
-                if "/" in name:
+                if "/" in name.replace("\\", "/") and not _is_dflash_sidecar_path(name, qwen4):
                     continue
                 try:
                     sizes[name] = (snap / name).stat().st_size
@@ -26343,17 +26515,17 @@ class LlamaCppBackend:
                 split_listing_is_complete,
             )
 
-            # Root level only, as the local scan: a nested dflash-*.gguf is an ordinary weight, and offering it spends a whole download before the header check.
+            # Root or MTP/ only, as the local scan: any other nested dflash-*.gguf is an ordinary weight, and offering it spends a whole download before the header check.
             others = [
                 Path(name).name
                 for name in candidates
-                if name.lower().endswith(".gguf") and not _is_root_dflash_drafter_path(name)
+                if name.lower().endswith(".gguf") and not _is_dflash_sidecar_path(name, qwen4)
             ]
             eligible = [
                 name
                 for name in candidates
-                if _is_root_dflash_drafter_path(name)
-                and Path(name).name not in rejected
+                if _is_dflash_sidecar_path(name, qwen4)
+                and _dflash_rejection_key(name) not in rejected
                 # Before ranking, as dflash_plan_files: the fetch refuses a half-listed set, and returning one would end the loop.
                 and split_listing_is_complete(candidates, name)
             ]
@@ -26370,17 +26542,20 @@ class LlamaCppBackend:
                     name
                     for name in eligible
                     # Whole set, not the picked shard: each half of a split weight can sit under the target while the set does not.
-                    if not (
-                        target_bytes and _drafter_set_bytes(sizes, Path(name).name) >= target_bytes
-                    )
+                    if not (target_bytes and _drafter_set_bytes(sizes, name) >= target_bytes)
                 ]
 
             # On-disk sizes settle it only when they keep every candidate, as an unanswered model_info does; else ask the Hub.
             kept = _under_bound(_local_sizes(candidates)) if local else None
             if kept is None or len(kept) != len(eligible):
                 kept = _under_bound(_remote_sizes())
+            # Root wins over an MTP/ copy.
             files = sorted(
-                kept, key = lambda name: dflash_repo_preference_key(name, weight_name, others)
+                kept,
+                key = lambda name: (
+                    _dflash_sidecar_depth(name, qwen4),
+                    *dflash_repo_preference_key(Path(name).name, weight_name, others),
+                ),
             )
             return files[0] if files else None
 
@@ -26392,7 +26567,7 @@ class LlamaCppBackend:
                 return None
             if is_dflash_architecture(path):
                 return path
-            rejected.add(Path(path).name)
+            rejected.add(_dflash_rejection_key(path))
             logger.warning("Ignoring DFlash candidate %s: general.architecture is not dflash", path)
             return None
 
@@ -26459,14 +26634,15 @@ class LlamaCppBackend:
 
     @staticmethod
     def _remote_root_gguf_sizes(hf_repo: str, hf_token: Optional[str] = None) -> dict[str, int]:
-        """Sizes come from model_info (list_repo_files has names only); empty means no size bound."""
+        """Sizes come from model_info (list_repo_files has names only); empty means no size bound. Root files plus every MTP/ DFlash sidecar: a lookup only, so it must not decide the family (a Qwen4 weight in a neutrally named repo would lose its bound); the caller's pick does."""
         try:
             from huggingface_hub import model_info
             info = call_hub_with_anonymous_retry(model_info, hf_token, hf_repo, files_metadata = True)
             return {
                 name: int(getattr(sibling, "size", 0) or 0)
                 for sibling in (getattr(info, "siblings", None) or [])
-                if isinstance(name := getattr(sibling, "rfilename", None), str) and "/" not in name
+                if isinstance(name := getattr(sibling, "rfilename", None), str)
+                and ("/" not in name or _is_dflash_sidecar_path(name, qwen4 = True))
             }
         except Exception as exc:
             logger.debug("Could not size the DFlash candidates for %s: %s", hf_repo, exc)
@@ -31562,6 +31738,7 @@ class LlamaCppBackend:
                                 mtp_draft_path,
                                 backend = self._dflash_draft_gpu_backend(binary),
                                 spilled = False,
+                                qwen4 = self._is_qwen4_model(model_path),
                             )
                             if _mtp_effective == "dflash" and _detected_gpus
                             else _mtp_default_draft_n_max(
@@ -38911,6 +39088,15 @@ class LlamaCppBackend:
                             _moe_host_expert_bytes / (1024**3),
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
+                    # Measured on NVIDIA CUDA only.
+                    _cpu_share = (
+                        _moe_cache_cpu_share_tokens(
+                            cmd, server_caps, link_gbps = self._nvidia_max_link_gbps()
+                        )
+                        if self._mtp_draft_gpu_backend(binary) == "cuda"
+                        else []
+                    )
+                    self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
                         # Priced now, at the final plan, for a retry that drops the cache.
@@ -42818,6 +43004,8 @@ class LlamaCppBackend:
                     dflash_draft_path,
                     backend = self._dflash_draft_gpu_backend(binary),
                     spilled = spilled,
+                    split = split_across_gpus,
+                    qwen4 = self._is_qwen4_model(model_path),
                 )
             if (
                 split_across_gpus
