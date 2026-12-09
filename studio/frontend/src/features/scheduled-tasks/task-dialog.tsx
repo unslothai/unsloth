@@ -115,7 +115,8 @@ function Row({
   children,
 }: { id?: string; label: string; hint?: string; children: ReactNode }) {
   return (
-    <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-2">
+    // A control that wraps under its label stays on the value edge, like the ones that fit beside it.
+    <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-2 [&>:last-child]:ms-auto">
       <span className="flex items-center gap-1.5">
         <label htmlFor={id} className="text-ui-15 text-foreground">
           {label}
@@ -257,7 +258,7 @@ function DateField({
           disabled={disabled}
           className={cn(BARE_SELECT, "flex cursor-pointer items-center disabled:cursor-not-allowed", className)}
         >
-          {text}
+          <bdi>{text}</bdi>
           <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
         </button>
       </PopoverTrigger>
@@ -457,6 +458,8 @@ export function TaskDialog({
   const efforts = effortChoices(connection, loadedReasoning);
   const effort = chosenEffort !== null && efforts.includes(chosenEffort) ? chosenEffort : null;
   const { scrolled, moreBelow, attach: attachBody, onScroll: onBodyScroll } = useScrollFades();
+  // Fades the prompt's cut edge, so text past it shows there is more.
+  const { attach: attachPrompt, onScroll: onPromptScroll, className: promptFade } = useScrollFades();
   const [advanced, setAdvanced] = useState(() =>
     task === null
       ? initialProjectId !== null
@@ -601,12 +604,18 @@ export function TaskDialog({
               maxLength={120}
               disabled={busy}
               placeholder={t("scheduledTasks.form.namePlaceholder")}
+              dir="auto"
               className="h-12 rounded-none border-none bg-transparent px-5 text-ui-15 font-medium shadow-none focus-visible:ring-0 dark:bg-transparent dark:focus-visible:bg-transparent"
             />
           </div>
           <div className={CARD}>
             <Textarea
-              ref={promptRef}
+              ref={(node) => {
+                promptRef.current = node;
+                attachPrompt(node);
+              }}
+              onScroll={onPromptScroll}
+              dir="auto"
               id={`${ids}-prompt`}
               aria-label={t("scheduledTasks.form.instructions")}
               aria-describedby={`${ids}-prompt-hint`}
@@ -616,7 +625,7 @@ export function TaskDialog({
               rows={5}
               disabled={busy}
               placeholder={t("scheduledTasks.form.instructionsPlaceholder")}
-              className="max-h-60 min-h-32 resize-none rounded-none border-none bg-transparent px-5 py-3.5 text-ui-15 shadow-none focus-visible:ring-0 dark:bg-transparent dark:focus-visible:bg-transparent"
+              className={cn(promptFade, "panel-scroll-fade max-h-60 min-h-32 resize-none rounded-none border-none bg-transparent px-5 py-3.5 text-ui-15 shadow-none focus-visible:ring-0 dark:bg-transparent dark:focus-visible:bg-transparent")}
             />
           </div>
         </div>
@@ -625,7 +634,7 @@ export function TaskDialog({
         </p>
         <div className={CARD}>
           <Row id={`${ids}-model`} label={t("scheduledTasks.form.model")}>
-            <div className="flex min-w-0 max-w-[60%] items-center justify-end gap-1">
+            <div className="flex min-w-0 max-w-full items-center justify-end gap-1 [&>button:first-child]:min-w-0">
               <TaskModelPicker value={model} onChange={setModel} disabled={busy} />
               {model !== null && (
                 <Tooltip>
@@ -906,7 +915,7 @@ export function TaskDialog({
               )}
               {form.repeat !== "once" && (
                 <Row id={`${ids}-ends`} label={t("scheduledTasks.form.ends")}>
-                  <span className="flex items-center">
+                  <span className="flex flex-wrap items-center justify-end">
                     {form.until !== "" && (
                       <DateField
                         label={t("scheduledTasks.form.endsOn")}
@@ -979,14 +988,14 @@ export function TaskDialog({
                   onValueChange={(value) => setProjectId(value === NO_PROJECT ? null : value)}
                   disabled={busy}
                 >
-                  <SelectTrigger id={`${ids}-project`} className={cn(BARE_SELECT, "max-w-[60%]")}>
+                  <SelectTrigger id={`${ids}-project`} className={cn(BARE_SELECT, "max-w-[60%] [&_[data-slot=select-value]>span]:truncate")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent align="end" className={cn(LONG_LIST, "max-w-72")}>
                     {openProjects.map((project) => (
                       <SelectItem key={project.id} value={project.id}>
                         <HugeiconsIcon icon={Folder01Icon} strokeWidth={1.75} className="size-icon" />
-                        {project.name}
+                        <span dir="auto" className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">{project.name}</span>
                       </SelectItem>
                     ))}
                     <SelectItem value={NO_PROJECT}>{t("scheduledTasks.form.projectNone")}</SelectItem>
