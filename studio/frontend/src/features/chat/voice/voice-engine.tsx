@@ -80,7 +80,7 @@ import {
   registerVoiceToggle,
   registerVoiceTypedSubmit,
   registerVoiceTypedSend,
-  setVoiceMode as setLoopVoiceMode,
+  setLoopMode,
   voiceRunToStop,
 } from "@/features/chat/voice/voice-loop-bridge";
 import {
@@ -109,7 +109,8 @@ import { type OrbDwell, createOrbDwell } from "./orb-dwell";
 import { ORB_WIDGET_LONG_PRESS_MS, pendingApproval } from "./orb-widget";
 import { isRevealPrefix, isTypedVoiceSubmit } from "./typed-send";
 
-let _prevRunning = false;
+// Module scope: the first send remounts this component mid-run, and the run's end must still be seen.
+let prevRunningAcrossMounts = false;
 // Module-level: New Chat remounts VoiceEngine, and the reset after it must still find the run to stop.
 let _voicedThreadId: string | null = null;
 
@@ -172,6 +173,7 @@ export const VoiceEngine: FC = () => {
     // Dictation can lag clearing after a session ends; clicking Dictate while it is set would toggle it OFF.
     const MAX_ATTEMPTS = 5;
     const RETRY_MS = 50;
+    const MAX_RUN_WAITS = 64;
 
     const clickDictate = () => {
       const fresh = auiRef.current.composer();
@@ -186,12 +188,15 @@ export const VoiceEngine: FC = () => {
 
     const seq = ++rearmSeqRef.current;
 
-    const attempt = (n: number) => {
+    const attempt = (n: number, waits = 0) => {
       if (voiceModeRef.current !== "active") return;
       if (!hasChatModelRef.current) return;
       if (rearmSeqRef.current !== seq) return;
       if (auiRef.current.thread().getState().isRunning && !isSpeakingRef.current) {
-        setTimeout(() => attempt(n), RETRY_MS);
+        // The run's end re-arms on its own: back off to 1 s and give up after about a minute.
+        if (waits < MAX_RUN_WAITS) {
+          setTimeout(() => attempt(n, waits + 1), Math.min(1000, RETRY_MS << Math.min(waits, 5)));
+        }
         return;
       }
       const hasDictation = Boolean(
@@ -941,7 +946,7 @@ export const VoiceEngine: FC = () => {
 
   const activateLoop = useCallback(() => {
     if (voiceModeRef.current !== "active") clearHeldTurn();
-    setLoopVoiceMode("active");
+    setLoopMode("active");
     voiceModeRef.current = "active";
     setVoiceModeState("active");
     // A read-aloud already playing would talk over the mic, and barge-in cannot see it.
@@ -997,7 +1002,7 @@ export const VoiceEngine: FC = () => {
 
   useEffect(() => {
     if (isThreadRunning) {
-      _prevRunning = true;
+      prevRunningAcrossMounts = true;
       endHeldEdit();
       earlyInterjectRef.current?.reset();
       const msgs = auiRef.current.thread().getState().messages;
@@ -1097,8 +1102,8 @@ export const VoiceEngine: FC = () => {
       }
       return;
     }
-    if (!_prevRunning) return;
-    _prevRunning = false;
+    if (!prevRunningAcrossMounts) return;
+    prevRunningAcrossMounts = false;
     if (_voicedThreadId && !useChatRuntimeStore.getState().runningByThreadId[_voicedThreadId]) {
       _voicedThreadId = null;
     }
@@ -1186,13 +1191,11 @@ export const VoiceEngine: FC = () => {
     };
   }, [isSpeaking, streamSeq]);
 
-  // No session-end watcher: the adapter raises requestVoiceSubmit itself.
-
   const turnOff = useCallback(() => {
     // Dismissing the setup panel leaves a typed reply running: only an active voice owns the run.
     const wasActive = voiceModeRef.current === "active";
     _voicedThreadId = null;
-    setLoopVoiceMode("off");
+    setLoopMode("off");
     voiceModeRef.current = "off";
     setVoiceModeState("off");
     useChatRuntimeStore.getState().setVoiceMode("off");
@@ -1234,7 +1237,7 @@ export const VoiceEngine: FC = () => {
       turnOff();
       return;
     }
-    setLoopVoiceMode("configuring");
+    setLoopMode("configuring");
     voiceModeRef.current = "configuring";
     setVoiceModeState("configuring");
     useChatRuntimeStore.getState().setVoiceMode("configuring");

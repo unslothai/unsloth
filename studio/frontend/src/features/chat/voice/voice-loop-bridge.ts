@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-
 import type { DictationAdapter } from "@assistant-ui/react";
 import { useSyncExternalStore } from "react";
 
@@ -63,10 +62,6 @@ export function voiceLoopSupported(): boolean {
   );
 }
 
-export function useVoiceAvailable(): boolean {
-  return voiceLoopSupported();
-}
-
 export function getVoiceMode(): VoiceMode {
   return voiceMode;
 }
@@ -78,7 +73,7 @@ export function voiceOffEpoch(): number {
   return offEpoch;
 }
 
-export function setVoiceMode(next: VoiceMode): void {
+export function setLoopMode(next: VoiceMode): void {
   if (next === "off" && voiceMode !== "off") offEpoch++;
   voiceMode = next;
 }
@@ -91,7 +86,7 @@ export function registerVoiceSessionEnd(fn: (() => void) | null): void {
 // Chat only unmounts on sign-out: the open recording stops now and voice is off for the next login.
 export function endVoiceOnSignOut(): void {
   voiceSessionEnd?.();
-  setVoiceMode("off");
+  setLoopMode("off");
 }
 
 export function registerVoiceToggle(fn: (() => void) | null): void {

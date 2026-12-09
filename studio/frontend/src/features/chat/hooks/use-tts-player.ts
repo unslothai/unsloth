@@ -25,8 +25,6 @@ const MAX_QUEUED_CLIPS = 2;
 const MAX_QUEUED_CLIPS_HELD = 8;
 const ENVELOPE_BUCKET_S = 1 / 60;
 
-const getPlayCtx = getVoicePlayContext;
-
 function wavBytesFromDataUrl(url: string): ArrayBuffer {
   const binary = atob(url.slice(url.indexOf(",") + 1));
   const bytes = new Uint8Array(binary.length);
@@ -114,7 +112,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   onEndRef.current = onPlaybackEnd;
   // isPlaying follows the ledger alone, so a clip that never sounds cannot hold it on.
   const [ledger] = useState<ClipLedger>(() => createClipLedger({
-    ctx: getPlayCtx,
+    ctx: getVoicePlayContext,
     frozen: () => pausedRef.current || heldRef.current,
     onBusy: () => setIsPlaying(true),
     onIdle: () => {
@@ -129,11 +127,11 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   }));
 
   const primeAudio = useCallback(() => {
-    void getPlayCtx()?.resume().catch(() => {});
+    void getVoicePlayContext()?.resume().catch(() => {});
   }, []);
 
   const meter = useCallback(() => {
-    const ctx = getPlayCtx();
+    const ctx = getVoicePlayContext();
     rafRef.current = null;
     if (!ctx || ledger.size === 0) {
       voiceOutputLevel.current = 0;
@@ -153,7 +151,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     reqRef.current += 1;
     if (pausedRef.current) {
       pausedRef.current = false;
-      if (!heldRef.current) void getPlayCtx()?.resume().catch(() => {});
+      if (!heldRef.current) void getVoicePlayContext()?.resume().catch(() => {});
     }
     abortRef.current?.abort();
     abortRef.current = null;
@@ -169,7 +167,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
 
   const synthesize = useCallback(
     async (sentence: string, reqId: number): Promise<AudioBuffer | null> => {
-      const ctx = getPlayCtx();
+      const ctx = getVoicePlayContext();
       if (!ctx) return null;
       const request = () => {
         const { selectedVoiceModelId, selectedVoiceId, selectedVoiceSpeaker } =
@@ -180,24 +178,17 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
           speaker: voiceSpeakerFor(selectedVoiceModelId, selectedVoiceSpeaker),
         });
       };
-      // A named generation lets "switch model by request" swap the chat model out for the voice: own the slot first.
-      // A pick changed while it loaded resolves the old load: ask again until the slot holds the current pick.
-      // Per sentence even when the flag says loaded: a voice ejected from Loaded models keeps the flag set.
-      const check = useChatRuntimeStore.getState().ensureVoiceSlotLoaded;
-      if (check && (slotFailedReqRef.current === reqId || !(await check()))) {
-        slotFailedReqRef.current = reqId;
-        return null;
-      }
-      if (reqRef.current !== reqId) return null;
-      for (let tries = 0; !useChatRuntimeStore.getState().voiceSlotLoaded; tries++) {
+      // Owned per sentence so "switch model by request" can't swap the chat for it; retried while a new pick loads.
+      for (let tries = 0; ; tries++) {
         const ensure = useChatRuntimeStore.getState().ensureVoiceSlotLoaded;
         if (!ensure) break;
         if (slotFailedReqRef.current === reqId) return null;
-        if (tries >= 3 || !(await ensure())) {
+        if (tries >= 4 || !(await ensure())) {
           slotFailedReqRef.current = reqId;
           return null;
         }
         if (reqRef.current !== reqId) return null;
+        if (useChatRuntimeStore.getState().voiceSlotLoaded) break;
       }
       let url: string;
       try {
@@ -240,7 +231,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
 
   const schedule = useCallback(
     (buffer: AudioBuffer, text: string) => {
-      const ctx = getPlayCtx();
+      const ctx = getVoicePlayContext();
       if (!ctx) return;
       // WebKit parks the context when another surface takes the audio session; start() on it is silent.
       if (ctx.state !== "running" && !pausedRef.current && !heldRef.current)
@@ -322,7 +313,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
           await sleep(40);
         }
       }
-      const ctx = getPlayCtx();
+      const ctx = getVoicePlayContext();
       while (live() && ledger.size > 0) {
         if (ctx && ctx.currentTime > playHeadRef.current + 0.5) break;
         await sleep(50);
@@ -471,21 +462,21 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     voiceTrace("tts.pause", { paused: pausedRef.current, stream: Boolean(streamRef.current), clips: ledger.size });
     if (pausedRef.current || !streamRef.current) return;
     pausedRef.current = true;
-    void getPlayCtx()?.suspend().catch(() => {});
+    void getVoicePlayContext()?.suspend().catch(() => {});
   }, [ledger]);
 
   const resumePlayback = useCallback(() => {
-    voiceTrace("tts.resume", { paused: pausedRef.current, stream: Boolean(streamRef.current), clips: ledger.size, ctx: getPlayCtx()?.state });
+    voiceTrace("tts.resume", { paused: pausedRef.current, stream: Boolean(streamRef.current), clips: ledger.size, ctx: getVoicePlayContext()?.state });
     if (!pausedRef.current) return;
     pausedRef.current = false;
-    if (!heldRef.current) void getPlayCtx()?.resume().catch(() => {});
+    if (!heldRef.current) void getVoicePlayContext()?.resume().catch(() => {});
   }, [ledger]);
 
   const holdPlayback = useCallback((held: boolean) => {
     voiceTrace("tts.hold", { held, stream: Boolean(streamRef.current), clips: ledger.size });
     if (heldRef.current === held) return;
     heldRef.current = held;
-    const ctx = getPlayCtx();
+    const ctx = getVoicePlayContext();
     if (!ctx) return;
     if (held) void ctx.suspend().catch(() => {});
     else if (!pausedRef.current) void ctx.resume().catch(() => {});
@@ -494,7 +485,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
   useEffect(() => stop, [stop]);
 
   useEffect(() => {
-    const ctx = getPlayCtx();
+    const ctx = getVoicePlayContext();
     if (!ctx) return;
     const wake = () => {
       if (pausedRef.current || heldRef.current) return;

@@ -113,25 +113,6 @@ def segments_from_result(payload: dict, fallback_rate: int) -> dict:
     return {"segments": segments, "speech_ms": round(speech_ms, 1), "sample_rate": rate}
 
 
-def _debug_dump(wav_bytes: bytes, payload: dict, result: dict) -> None:
-    import os
-    import time
-
-    folder = os.environ.get("UNSLOTH_VAD_DEBUG_DIR")
-    if not folder:
-        return
-    try:
-        root = Path(folder)
-        root.mkdir(parents = True, exist_ok = True)
-        stem = root / f"clip-{time.strftime('%H%M%S')}-{int(time.time() * 1000) % 1000:03d}"
-        stem.with_suffix(".wav").write_bytes(wav_bytes)
-        stem.with_suffix(".json").write_text(
-            json.dumps({"raw": payload, "result": result}, indent = 1), encoding = "utf-8"
-        )
-    except OSError:
-        pass
-
-
 class AudioCppVadSidecar:
     def __init__(self) -> None:
         self._lock = threading.RLock()
@@ -141,21 +122,20 @@ class AudioCppVadSidecar:
 
     @property
     def loaded_model(self) -> Optional[str]:
-        with self._lock:
-            return self._model.id if self._model and self._server_alive() else None
+        # Lock-free, like the STT sidecars: a detect holds the lock for a whole clip.
+        model, server = self._model, self._server
+        return model.id if model and server is not None and server.process.poll() is None else None
 
-    @property
     def is_loading(self) -> bool:
         return self._loading is not None
 
     def status(self) -> dict:
-        with self._lock:
-            return {
-                "available": find_audio_cpp_server_binary() is not None,
-                "loaded_model": self.loaded_model,
-                "loading": self._loading,
-                "default_model": DEFAULT_VAD_MODEL,
-            }
+        return {
+            "available": find_audio_cpp_server_binary() is not None,
+            "loaded_model": self.loaded_model,
+            "loading": self._loading,
+            "default_model": DEFAULT_VAD_MODEL,
+        }
 
     def _server_alive(self) -> bool:
         server = self._server
@@ -179,25 +159,21 @@ class AudioCppVadSidecar:
             self._release_locked()
             return had
 
-    def load(
-        self,
-        model: Optional[str],
-        hf_token: Optional[str] = None,
-    ) -> str:
+    def load(self, model: Optional[str]) -> str:
         entry = resolve_vad_model(model, network = False)
         with self._lock:
             if self._model is not None and self._model.id == entry.id and self._server_alive():
                 return entry.id
-            try:
-                path = audio_cpp_files.materialize(entry)
-            except FileNotFoundError:
-                raise VadModelNotDownloadedError(
-                    f"VAD model '{entry.display_name}' is not downloaded yet."
-                ) from None
-            except AudioCppUnavailableError as exc:
-                raise VadUnavailableError(str(exc)) from exc
             self._loading = entry.id
             try:
+                try:
+                    path = audio_cpp_files.materialize(entry)
+                except FileNotFoundError:
+                    raise VadModelNotDownloadedError(
+                        f"VAD model '{entry.display_name}' is not downloaded yet."
+                    ) from None
+                except AudioCppUnavailableError as exc:
+                    raise VadUnavailableError(str(exc)) from exc
                 self._release_locked()
                 try:
                     # A tiny model: on the CPU it never holds GPU memory chat or training needs.
@@ -247,7 +223,6 @@ class AudioCppVadSidecar:
                 payload = json.loads(data.decode("utf-8"))
                 result = segments_from_result(payload, _wav_rate(path))
         result["model"] = model_id
-        _debug_dump(wav_bytes, payload, result)
         return result
 
 

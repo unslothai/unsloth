@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { VoiceOrbState } from "./orb-state";
+
 // Theme tokens, not fixed greys: a flat mid-grey reads as disabled chrome on light and a hole on dark.
 export const ORB_IDLE_GRADIENT =
   "radial-gradient(circle at 40% 35%, var(--voice-orb-idle-from), var(--voice-orb-idle-to))";
@@ -67,11 +69,9 @@ export const orbConfig = {
     duration: "6s",
     shadow: ORB_IDLE_SHADOW,
   },
-} as const;
+} as const satisfies Record<VoiceOrbState, unknown>;
 
-export type OrbStateName = keyof typeof orbConfig;
-
-export const SPECTRUM_SIDE: Partial<Record<OrbStateName, "input" | "output">> =
+export const SPECTRUM_SIDE: Partial<Record<VoiceOrbState, "input" | "output">> =
   {
     listening: "input",
     hearing: "input",

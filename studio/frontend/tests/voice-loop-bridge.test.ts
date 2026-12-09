@@ -11,7 +11,9 @@ import {
   registerVoiceToggle,
   requestVoiceThreadReset,
   requestVoiceToggle,
+  setLoopMode,
   subscribeVoiceRequested,
+  voiceOffEpoch,
   voiceRunToStop,
 } from "../src/features/chat/voice/voice-loop-bridge.ts";
 
@@ -51,6 +53,16 @@ test("a click with the loop registered toggles at once and is not replayed later
   registerVoiceToggle(() => toggled++);
   assert.equal(toggled, 1);
   registerVoiceToggle(null);
+});
+
+test("each switch to off starts a new epoch, so a recording that crossed it stays dropped", () => {
+  setLoopMode("active");
+  const before = voiceOffEpoch();
+  setLoopMode("off");
+  assert.equal(voiceOffEpoch(), before + 1);
+  setLoopMode("off");
+  setLoopMode("configuring");
+  assert.equal(voiceOffEpoch(), before + 1);
 });
 
 test("the voice chunk is rendered only once Voice is requested", () => {

@@ -39,7 +39,6 @@ import {
   loadVoiceMode,
   requestVoiceThreadReset,
 } from "@/features/chat/voice/voice-loop-bridge";
-import { isAudioCppFolderId } from "@/features/audio/audio-cpp-catalog";
 import { clearHeldTurn } from "@/features/chat/adapters/studio-voice-loop-adapter";
 import {
   type ComposerModelPickerSource,
@@ -3026,12 +3025,12 @@ const ContextPanel = lazy(() =>
   })),
 );
 
-// `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 function releaseVoiceDetector(): void {
   void unloadVadModel();
   useChatRuntimeStore.getState().setVadSlotLoaded(false);
 }
 
+// `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
 export function ChatPage({
   search,
   active,

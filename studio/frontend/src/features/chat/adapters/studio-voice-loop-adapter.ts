@@ -33,6 +33,8 @@ import {
   VadUnavailableError,
   detectSpeech,
   loadVadModel,
+  markVadUnavailable,
+  vadUnavailable,
 } from "@/features/chat/voice/vad-client";
 import {
   publishSttDecision,
@@ -96,14 +98,6 @@ const BARGE_CONFIRMED_MS = 250;
 const VAD_MIN_SPEECH_MS = 300;
 // The probe clip holds only ~BARGE_CONFIRMED_MS of voice: the full bar always failed it.
 const BARGE_VAD_MIN_SPEECH_MS = 200;
-
-// Scoped to the detector pick that failed: choosing another one asks again.
-let vadDisabled = false;
-let vadDisabledFor: string | null = null;
-function disableVad(failedPick: string): void {
-  vadDisabled = true;
-  vadDisabledFor = failedPick;
-}
 // STT hallucinates on long leading/trailing silence, so the clip is trimmed to the voiced span plus this.
 const SILENCE_PAD_MS = 200;
 const REVEAL_CHAR_MS = 12;
@@ -119,6 +113,10 @@ export function rushVoiceReveal(): void {
 }
 
 type AudioContextCtor = typeof AudioContext;
+
+const vadModel = () => useChatRuntimeStore.getState().selectedVadModelId;
+const vadDisabled = () => vadUnavailable(vadModel(), voiceOffEpoch());
+const disableVad = (model: string) => markVadUnavailable(model, voiceOffEpoch());
 
 const getAudioContextCtor = (): AudioContextCtor | undefined => {
   if (typeof window === "undefined") return undefined;
@@ -335,9 +333,6 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     const switchedOff = () => getVoiceMode() === "off" || voiceOffEpoch() !== offAtOpen;
     // Taken as the session opens: a clear while it still records drops what it hears.
     const epoch = heldEpoch;
-    if (vadDisabled && useChatRuntimeStore.getState().selectedVadModelId !== vadDisabledFor) {
-      vadDisabled = false;
-    }
     let noiseFloor = 0;
     let noiseFrames = 0;
     // A thread switch or Stop queued behind finish() resets the turn: the old words never submit into it.
@@ -352,7 +347,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       }, 0);
     let prerollVoicedMs = 0;
     const bargeGate = createBargeGate(
-      vadDisabled ? BARGE_UNCONFIRMED_MS : BARGE_CONFIRMED_MS,
+      vadDisabled() ? BARGE_UNCONFIRMED_MS : BARGE_CONFIRMED_MS,
     );
     let vadReady = false;
     let bargeConfirming = false;
@@ -535,13 +530,13 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       blob: Blob,
       minSpeechMs: number,
     ): Promise<{ kept: boolean; speech_ms: number } | null> => {
-      if (!vadReady || vadDisabled) return null;
-      const vadPick = useChatRuntimeStore.getState().selectedVadModelId;
+      if (!vadReady || vadDisabled()) return null;
+      const model = vadModel();
       try {
-        const { speech_ms } = await detectSpeech(blob, vadPick);
+        const { speech_ms } = await detectSpeech(blob, model);
         return { kept: speech_ms >= minSpeechMs, speech_ms };
       } catch (error) {
-        if (error instanceof VadUnavailableError) disableVad(vadPick);
+        if (error instanceof VadUnavailableError) disableVad(model);
         return null;
       }
     };
@@ -566,7 +561,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     };
     const clipKey = (span: { start: number; end: number }) => {
       const rt = useChatRuntimeStore.getState();
-      const vad = vadReady && !vadDisabled ? rt.selectedVadModelId : "off";
+      const vad = vadReady && !vadDisabled() ? rt.selectedVadModelId : "off";
       return `${span.start}:${span.end}:${rt.selectedSttModelId ?? ""}:${vad}`;
     };
     const analyseClip = (span: { start: number; end: number }): ClipAnalysis => {
@@ -624,7 +619,6 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       }
     };
     const finalizeHeard = async () => {
-
       // A barge-in already passed its own bar: a quick "stop" is shorter than a turn.
       const minMs = bargedIn ? BARGE_CONFIRMED_MS : MIN_SPEECH_MS;
       if (!heardSpeech || chunks.length === 0 || voicedMs < minMs) {
@@ -896,19 +890,25 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           handle.reacquire("silent");
         }, 250);
 
-        void loadSttModel(
+        const sttModel =
           useChatRuntimeStore.getState().selectedSttModelId ??
-            useVoiceSettingsStore.getState().sttModel,
-        ).catch(() => {});
-        if (!vadDisabled) {
-          const vadPick = useChatRuntimeStore.getState().selectedVadModelId;
-          void loadVadModel(vadPick)
+          useVoiceSettingsStore.getState().sttModel;
+        const setSttLoaded = (loaded: boolean) => {
+          const store = useChatRuntimeStore.getState();
+          if (store.selectedSttModelId === sttModel) store.setSttSlotLoaded(loaded);
+        };
+        void loadSttModel(sttModel)
+          .then(() => setSttLoaded(true))
+          .catch(() => setSttLoaded(false));
+        if (!vadDisabled()) {
+          const model = vadModel();
+          void loadVadModel(model)
             .then(() => {
               vadReady = true;
               useChatRuntimeStore.getState().setVadSlotLoaded(true);
             })
             .catch((error: unknown) => {
-              if (error instanceof VadUnavailableError) disableVad(vadPick);
+              if (error instanceof VadUnavailableError) disableVad(model);
               useChatRuntimeStore.getState().setVadSlotLoaded(false);
             });
         }
@@ -989,7 +989,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
               useChatRuntimeStore.getState().setVoiceHearing(true);
               for (const cb of speechStartCallbacks) cb();
             };
-            if (!vadReady || vadDisabled) {
+            if (!vadReady || vadDisabled()) {
               if (bargeGate.loudMs < BARGE_UNCONFIRMED_MS) return;
               commitBarge();
               return;

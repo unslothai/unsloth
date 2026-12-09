@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import threading
 import time
 from types import SimpleNamespace
 
@@ -105,7 +106,6 @@ def test_a_detect_keeps_the_server_it_loaded_until_the_run_ends(monkeypatch):
         return "pulsevad"
 
     monkeypatch.setattr(sidecar, "load", load)
-    monkeypatch.setattr(vad, "_debug_dump", lambda *a: None)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
@@ -173,3 +173,25 @@ def test_the_detector_starts_on_the_cpu(monkeypatch):
     )
     assert vad.AudioCppVadSidecar().load(None) == entry.id
     assert calls == [{"force_cpu": True}]
+
+
+def test_status_reports_a_load_in_progress_without_waiting_on_it(monkeypatch):
+    entry = SimpleNamespace(id = "audio-cpp/audio.cpp-gguf/PulseVAD-GGUF", display_name = "PulseVAD")
+    sidecar = vad.AudioCppVadSidecar()
+    seen = []
+
+    def start(cls, *a, **k):
+        # Another thread, so a status() that took the sidecar lock would block here.
+        worker = threading.Thread(target = lambda: seen.append(sidecar.status()["loading"]))
+        worker.start()
+        worker.join(timeout = 5)
+        seen.append(sidecar.is_loading())
+        return SimpleNamespace(process = SimpleNamespace(poll = lambda: None))
+
+    monkeypatch.setattr(vad, "resolve_vad_model", lambda *a, **k: entry)
+    monkeypatch.setattr(vad.audio_cpp_files, "materialize", lambda e: "/models/pulsevad")
+    monkeypatch.setattr(vad, "find_audio_cpp_server_binary", lambda: None)
+    monkeypatch.setattr(vad.AudioCppServer, "start", classmethod(start))
+    assert sidecar.load(None) == entry.id
+    assert seen == [entry.id, True]
+    assert not sidecar.is_loading() and sidecar.status()["loaded_model"] == entry.id

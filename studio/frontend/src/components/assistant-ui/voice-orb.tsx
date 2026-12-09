@@ -8,7 +8,6 @@ import { BLOB_AMP_PX, blobBezierPath, createBlobControls, foldControls } from "@
 import {
   ORB_IDLE_GRADIENT,
   ORB_IDLE_SHADOW,
-  type OrbStateName,
   SPECTRUM_SIDE,
   type SpectrumReader,
   orbConfig,
@@ -24,6 +23,7 @@ import { pendingApproval } from "@/features/chat/voice/orb-widget";
 import { type VoiceDecisions, useVoiceDecisions } from "@/features/chat/voice/voice-decisions";
 import { describeToolCall } from "@/features/chat/voice/voice-loop-bridge";
 import { SPECTRUM_BANDS, readSpectrum } from "@/features/chat/voice/voice-spectrum";
+import type { VoiceOrbState } from "@/features/chat";
 import { useVoiceSettingsStore } from "@/features/settings";
 import { type TranslationKey, useT } from "@/i18n";
 import { ReadAloudIcon } from "@/lib/action-bar-icons";
@@ -38,9 +38,9 @@ import { AnimatePresence, motion } from "motion/react";
 import { Component, type FC, createRef, useEffect, useRef, useState } from "react";
 import { OrbApprovalCard } from "./orb-approval-card";
 
-export type { OrbStateName, SpectrumReader };
+export type { SpectrumReader, VoiceOrbState };
 
-const orbMeta: Record<OrbStateName, { label: TranslationKey; icon: IconKind }> = {
+const orbMeta: Record<VoiceOrbState, { label: TranslationKey; icon: IconKind }> = {
   waiting: { label: "voiceOrb.states.waiting", icon: "mic-off" },
   listening: { label: "voiceOrb.states.listening", icon: "mic" },
   hearing: { label: "voiceOrb.states.hearing", icon: "wave" },
@@ -611,40 +611,13 @@ const VoiceDecisionCaption: FC = () => {
   );
 };
 
-const ORB_KEYFRAMES = `
-        @keyframes voice-orb-breathe {
-          0%, 100% { transform: scale(1);    }
-          50%       { transform: scale(1.05); }
-        }
-        @keyframes voice-orb-pulse {
-          0%, 100% { transform: scale(1);    }
-          50%       { transform: scale(1.06); }
-        }
-        @keyframes voice-orb-speak {
-          0%, 100% { transform: scale(1);    }
-          50%       { transform: scale(1.1);  }
-        }
-        @keyframes voice-orb-dot {
-          0%, 100% { transform: translateY(0);    }
-          50%       { transform: translateY(-9px); }
-        }
-        @keyframes voice-orb-fade-in {
-          from { opacity: 0; }
-          to   { opacity: 1; }
-        }
-        @keyframes voice-vad-ripple {
-          0%   { transform: scale(1);    opacity: 0.9; }
-          100% { transform: scale(1.14); opacity: 0;   }
-        }
-`;
-
 const scalePx = (shadow: string, k: number) =>
   shadow.replace(/(\d+(?:\.\d+)?)px/g, (_, n: string) => `${Number(n) * k}px`);
 
 // The ball itself, shared by the in-chat orb and the floating widget. `live` false stops its pulse,
 // edge and icon: minimized, the sphere kept repainting under an invisible layer and the swap back stuttered.
 const OrbSphere: FC<{
-  orbState: OrbStateName | null;
+  orbState: VoiceOrbState | null;
   icon: IconKind | null;
   size?: number;
   live?: boolean;
@@ -716,7 +689,7 @@ const OrbSphere: FC<{
 };
 
 export const OrbBall: FC<{
-  orbState: OrbStateName | null;
+  orbState: VoiceOrbState | null;
   muted: boolean;
   size: number;
   read?: SpectrumReader;
@@ -727,12 +700,7 @@ export const OrbBall: FC<{
       : orbState
         ? orbMeta[orbState].icon
         : null;
-  return (
-    <>
-      <style>{ORB_KEYFRAMES}</style>
-      <OrbSphere orbState={orbState} icon={icon} size={size} read={read} />
-    </>
-  );
+  return <OrbSphere orbState={orbState} icon={icon} size={size} read={read} />;
 };
 
 const COMPOSER_CLEARANCE = 24;
@@ -856,8 +824,6 @@ export const VoiceOrb: FC = () => {
 
   return (
     <>
-      <style>{ORB_KEYFRAMES}</style>
-
       <div
         className={cn(
           "absolute inset-0 z-30 flex flex-col items-center justify-center gap-8 bg-background",

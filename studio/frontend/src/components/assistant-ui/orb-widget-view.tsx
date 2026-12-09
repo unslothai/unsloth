@@ -21,7 +21,7 @@ import {
 
 import {
   OrbBall,
-  type OrbStateName,
+  type VoiceOrbState,
   type SpectrumReader,
 } from "@/components/assistant-ui/voice-orb";
 import { Button } from "@/components/ui/button";
@@ -404,7 +404,7 @@ export const OrbWidgetView: FC = () => {
   const offset = place?.pad ?? 0;
   const dragHandlers = useWindowDrag(pad);
   const paused = state?.paused ?? false;
-  const orbState = (state?.orbState ?? null) as OrbStateName | null;
+  const orbState = (state?.orbState ?? null) as VoiceOrbState | null;
   return (
     <div className="relative h-full w-full select-none">
       {approval && place ? (
