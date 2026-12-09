@@ -685,3 +685,33 @@ def test_imported_8bit_zero_v_code_under_live_m_is_floored(monkeypatch, route):
     p.grad = torch.zeros_like(p)
     opt.step()
     assert p.abs().max() < 1e-2, p.abs().max()
+
+
+def test_floor_skips_blocks_whose_first_moment_scale_is_zero():
+    maps = A._maps_8bit("cpu")
+    zero_code = int((maps[0] == 0).nonzero()[0, 0])
+    st = {
+        "state1": torch.full((256,), zero_code + 5, dtype = torch.uint8),
+        "state2": torch.zeros(256, dtype = torch.uint8),
+        "absmax1": torch.zeros(1),
+        "absmax2": torch.ones(1),
+        "qmap1": maps[0].clone(),
+        "qmap2": maps[1].clone(),
+    }
+    A._floor_8bit_v(st)
+    assert (st["state2"] == 0).all()  # m decodes to 0 there: no variance is invented
+
+
+@pytest.mark.skipif(not has_real_cuda(), reason = "needs a CUDA GPU")
+def test_8bit_triton_negative_zero_gradient_keeps_zero_momentum():
+    p = torch.nn.Parameter(torch.zeros(256, device = "cuda", dtype = torch.float16))
+    opt = _make(p, (p.numel(),))
+    g = torch.zeros(256, device = "cuda", dtype = torch.float16)
+    g[0], g[1] = 1.0, -0.0
+    p.grad = g
+    opt.step()
+    assert opt.kernel_8bit_calls == 1
+    before = p.detach().clone()
+    p.grad = torch.zeros_like(p)
+    opt.step()
+    assert p[1].item() == before[1].item() == 0.0

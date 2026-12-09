@@ -534,7 +534,12 @@ def _adam8bit_multi_kernel(
     q1 = _quantize(Q1, _div(s1, new1[:, None], EXACT), True, EXACT)
     code_neg = tl.load(Q1 + q1).to(tl.int32, bitcast = True) < 0
     s1_neg = s1.to(tl.int32, bitcast = True) < 0
-    q1 = tl.where(code_neg != s1_neg, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
+    flip = code_neg != s1_neg
+    if OWN:
+        flip = flip & (
+            s1 != 0.0
+        )  # a -0.0 moment keeps the zero code (a negative code is momentum with v = 0)
+    q1 = tl.where(flip, tl.where(s1 > 0.0, q1 + 1, q1 - 1), q1)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
     if OWN:
         q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)

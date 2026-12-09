@@ -175,8 +175,12 @@ def _floor_8bit_v(st):
     update m / eps, so it takes the smallest positive code, as this optimizer's own step stores it."""
     s1, s2 = st["state1"].view(-1), st["state2"].view(-1)
     zero_m = (st["qmap1"].to(s1.device) == 0).nonzero().view(-1)
+    absmax1 = st["absmax1"].reshape(-1).to(s1.device)
     for e0, e1 in _chunks_8bit(s1.numel()):
-        live_m = ~torch.isin(s1[e0:e1], zero_m.to(s1.dtype))
+        scale = absmax1[e0 // BLOCK_8BIT : -(e1 // -BLOCK_8BIT)].repeat_interleave(BLOCK_8BIT)[
+            : e1 - e0
+        ]
+        live_m = ~torch.isin(s1[e0:e1], zero_m.to(s1.dtype)) & (scale != 0)
         s2[e0:e1].masked_fill_((s2[e0:e1] == 0) & live_m, 1)
 
 
