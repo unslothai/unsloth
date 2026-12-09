@@ -1325,6 +1325,24 @@ def _h3_hosted_fp8_native(fam: Any, target: Any, scheme: Optional[str]) -> bool:
     return h3_hosted_fp8_native(target)
 
 
+def _h3_video_rdna_int8_reason(
+    fam: Any,
+    target: Any,
+    scheme: Optional[str],
+    *,
+    probe: bool = False,
+) -> Optional[str]:
+    """An explicit int8 H3 denoiser on a ROCm RDNA card: the hosted INT8-ConvRot file read as native W8A8 Linears
+    (``video_minimax_h3_rdna``), else None. ``probe=False`` (preflight) never touches the card. Never raises."""
+    if getattr(fam, "name", None) != "minimax-h3" or scheme != TQ_INT8:
+        return None
+    try:
+        from .video_minimax_h3_rdna import rdna_h3_video_w8a8_reason
+        return rdna_h3_video_w8a8_reason(fam, target, scheme, probe = probe)
+    except Exception:  # noqa: BLE001 -- unanswerable keeps today's answer
+        return None
+
+
 def h3_fp16_host_shortfall(
     fam: Any,
     target: Any,
@@ -1579,6 +1597,14 @@ def _assert_video_precision_for_target(
                 reason = explain_unusable_scheme(getattr(fam, "name", None), pinned)
         elif pinned == TQ_INT8 and _video_fp16_card_hosted_int8(fam, target):
             # fp16-only card: the hosted int8 pair is read as float16 native W8A8 Linears, no torchao quant.
+            reason = None
+        elif (
+            pinned == TQ_INT8
+            and getattr(fam, "modular_workflow", None)
+            and not dense_transformer_supported(target)
+            and _h3_video_rdna_int8_reason(fam, target, pinned) is not None
+        ):
+            # ROCm RDNA: the hosted INT8-ConvRot denoiser is read as native W8A8 Linears, no torchao quant.
             reason = None
         elif not dense_transformer_supported(target):
             reason = dense_transformer_unsupported_reason(target)
@@ -5041,6 +5067,24 @@ def _video_native_hosted_reads_without_torchao(fam: Any, transformer_quant: Opti
         from safetensors import safe_open  # noqa: F401
 
         return True
+    except Exception:  # noqa: BLE001 - unanswerable keeps the torchao-gated check
+        return False
+
+
+def _h3_video_rdna_reads_without_torchao(fam: Any, transformer_quant: Optional[str]) -> bool:
+    """An explicit int8 MiniMax-H3 load the RDNA route takes on this card reads the hosted ConvRot safetensors file with
+    plain safetensors (``video_minimax_h3_rdna``), so it needs no torchao (the Windows ROCm stub). Never raises."""
+    try:
+        if getattr(fam, "name", None) != "minimax-h3":
+            return False
+        return (
+            _h3_video_rdna_int8_reason(
+                fam,
+                resolve_diffusion_device_target(),
+                normalize_transformer_quant(transformer_quant),
+            )
+            is not None
+        )
     except Exception:  # noqa: BLE001 - unanswerable keeps the torchao-gated check
         return False
 
@@ -9793,7 +9837,7 @@ class VideoBackend:
         if not restricted_prequant_load_supported(transformer_quant):
             if not (
                 native_hosted and _video_native_hosted_reads_without_torchao(fam, transformer_quant)
-            ):
+            ) and not _h3_video_rdna_reads_without_torchao(fam, transformer_quant):
                 # This decision commits (drops 66 GB) and also runs for explicit requests.
                 logger.info(
                     "video.denoiser_prequant: this install cannot deserialize a pre-quantized "
@@ -14999,10 +15043,48 @@ class VideoBackend:
             from .video_minimax_h3_adaln import h3_prepare_prequant_model
 
             source = resolve_prequant_source(fam, scheme, base_repo = base, task = workflow)
+            # Explicit int8 on a ROCm RDNA card: the hosted file read as native W8A8, never the torchao build.
+            rdna_reason = (
+                _h3_video_rdna_int8_reason(fam, umem_target, scheme, probe = True)
+                if auto_fallback_scheme is None and source is not None
+                else None
+            )
             if source is None:
                 transformer_quant_reason = (
                     f"no hosted pre-quantized {scheme} checkpoint for {fam.name}"
                 )
+            elif rdna_reason is not None:
+                from .video_minimax_h3_rdna import load_h3_video_rdna_transformer
+                transformer = load_h3_video_rdna_transformer(
+                    getattr(diffusers, fam.transformer_class),
+                    base,
+                    source,
+                    config_source = fetch_base,
+                    subfolder = denoiser_component,
+                    # As the torchao seed: built on the host, so the placement below (resident, pinned or
+                    # streamed block by block) moves it once; the RDNA kernels follow the operand's card.
+                    device = "cpu",
+                    hf_token = hf_token,
+                    cache_dir = hub_cache_dir(),
+                    local_files_only = local_files_only,
+                    logger = logger,
+                )
+                if transformer is None:
+                    transformer_quant_reason = (
+                        f"the hosted {scheme} denoiser could not be read for the RDNA int8 kernels; loaded "
+                        "the released bfloat16 denoiser instead"
+                    )
+                else:
+                    transformer.requires_grad_(False)
+                    # Seeded before load_components, which skips set attributes (avoids the 66.3 GB fetch).
+                    pipe.update_components(**{denoiser_component: transformer})
+                    transformer_quant_engaged = scheme
+                    transformer_quant_reason = f"hosted pre-quantized {scheme} denoiser checkpoint ({source.location}); {rdna_reason}"
+                    logger.info(
+                        "video.transformer_quant: %s denoiser seeded for %s as native W8A8 (RDNA)",
+                        scheme,
+                        fam.name,
+                    )
             else:
                 transformer = load_prequantized_transformer(
                     getattr(diffusers, fam.transformer_class),
