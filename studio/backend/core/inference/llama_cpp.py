@@ -6851,14 +6851,21 @@ _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
 _QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
-# DFlash2 sidecar draft depth when nothing names one. Measured 12-08 through Studio on Qwen4-35B-A3B UD-Q4_K_XL + the
-# RadixArk DFlash2 drafter (decode geomean over d0 / 16K / chat / copy vs MTP n2): discrete CUDA peaks at 3 both resident
-# (5090 1.07, L40S 1.04; 5 is 1.08 on the 5090 but 1.00 on the L40S) and with routed experts spilled to host RAM
+# DFlash2 sidecar draft depth when nothing names one, for Qwen4-35B-A3B + the RadixArk DFlash2 drafter (Q8_0), decode
+# geomean over chat / code / reasoning / copy / 16K vs depth 3 through Studio's own resident launch (12-09):
+# 5 on every resident discrete CUDA card measured: RTX PRO 6000 Blackwell +12%, 4090 +8%, A6000 +5%, 3090 +1%;
+# 7 trails 5 on each. With the routed experts spilled to host RAM, 5+ lost 3-20% on every card (12-08), so 3.
 # The integrated RTX Spark ("unified") peaks at 5; an AMD APU (Strix Halo, "apu" or "vulkan") peaks at 3.
-# Backends not measured yet take 3. Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
+# Backends not measured resident (ROCm, Vulkan, Metal, SYCL) and splits across GPUs take 3.
+# Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
+# Only Qwen4 was measured at 5: every other DFlash target keeps the earlier table (resident CUDA 3).
+_DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 = {"cuda": 5, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
+_DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
+# Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
+_DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
 
 
 def _dflash_block_size(path: Optional[str]) -> Optional[int]:
@@ -6873,12 +6880,30 @@ def _dflash_block_size(path: Optional[str]) -> Optional[int]:
         return None
 
 
-def _dflash_default_draft_n_max(path: Optional[str], *, backend: str, spilled: bool) -> int:
-    n = (
-        _DFLASH_DRAFT_N_MAX_SPILLED
-        if spilled
-        else _DFLASH_DRAFT_N_MAX_RESIDENT.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
-    )
+def _dflash_default_draft_n_max(
+    path: Optional[str],
+    *,
+    backend: str,
+    spilled: bool,
+    split: bool = False,
+    qwen4: bool = False,
+) -> int:
+    override = 0
+    if qwen4:
+        raw = str(os.environ.get(_DFLASH_DRAFT_N_MAX_ENV) or "").strip()
+        try:
+            override = int(raw)
+        except ValueError:
+            override = 0
+    if override > 0:
+        n = override
+    elif spilled:
+        n = _DFLASH_DRAFT_N_MAX_SPILLED
+    elif split and qwen4:
+        n = _DFLASH_DRAFT_N_MAX_SPLIT
+    else:
+        table = _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 if qwen4 else _DFLASH_DRAFT_N_MAX_RESIDENT
+        n = table.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
     block = _dflash_block_size(path)
     return max(1, min(n, block - 1)) if block and block > 1 else n
 
@@ -31562,6 +31587,7 @@ class LlamaCppBackend:
                                 mtp_draft_path,
                                 backend = self._dflash_draft_gpu_backend(binary),
                                 spilled = False,
+                                qwen4 = self._is_qwen4_model(model_path),
                             )
                             if _mtp_effective == "dflash" and _detected_gpus
                             else _mtp_default_draft_n_max(
@@ -42818,6 +42844,8 @@ class LlamaCppBackend:
                     dflash_draft_path,
                     backend = self._dflash_draft_gpu_backend(binary),
                     spilled = spilled,
+                    split = split_across_gpus,
+                    qwen4 = self._is_qwen4_model(model_path),
                 )
             if (
                 split_across_gpus
