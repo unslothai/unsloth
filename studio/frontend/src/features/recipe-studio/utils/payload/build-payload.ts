@@ -103,9 +103,20 @@ function validateLocalImageOptions(
   const params = built.inference_parameters as
     { extra_body?: Record<string, unknown> } | undefined;
   const { size, steps, guidance } = params?.extra_body ?? {};
-  if (typeof size === "string" && /^\d+x\d+$/.test(size)) {
-    const sides = size.split("x").map(Number);
-    if (sides.some((side) => side < 256 || side > 2048 || side % 16 !== 0)) {
+  if (size !== undefined && size !== "auto") {
+    const shape = `Model ${name}: image size must look like 1024x1024.`;
+    const sides =
+      typeof size === "string" && /^\d+x\d+$/.test(size)
+        ? size.split("x").map(Number)
+        : null;
+    if (!sides) {
+      // The size field reports its own shape error; this catches one set in extra_body.
+      if (!errors.includes(shape)) {
+        errors.push(shape);
+      }
+    } else if (
+      sides.some((side) => side < 256 || side > 2048 || side % 16 !== 0)
+    ) {
       errors.push(
         `Model ${name}: image size must be 256 to 2048 on each side, in steps of 16.`,
       );

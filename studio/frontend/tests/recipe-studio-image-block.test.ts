@@ -252,3 +252,30 @@ test("a local image preset outside the image endpoint's bounds is reported befor
     ],
   );
 });
+
+test("a malformed size in a local image preset's extra_body is reported once", () => {
+  const imported = importRecipePayload(PRODUCT_PHOTOS);
+  assert.ok(imported.snapshot);
+  const { configs, nodes, edges, processors, layoutDirection } =
+    imported.snapshot;
+  const preset = Object.values(configs).find(
+    (config) => config.kind === "model_config",
+  );
+  assert.ok(preset?.kind === "model_config");
+  const withSize = {
+    ...configs,
+    [preset.id]: { ...preset, inference_extra_body: '{"size": "square"}' },
+  };
+
+  const built = buildRecipePayload(
+    withSize,
+    nodes,
+    edges,
+    processors,
+    layoutDirection,
+  );
+  assert.deepEqual(
+    built.errors.filter((error: string) => error.includes("image size")),
+    ["Model image_model: image size must look like 1024x1024."],
+  );
+});
