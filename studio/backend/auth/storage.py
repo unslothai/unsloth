@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import sqlite3
+import stat
 import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
@@ -260,22 +261,30 @@ _BUSY_TIMEOUT_MS = 5000
 def get_connection(*, check_same_thread: bool = True) -> sqlite3.Connection:
     ensure_dir(DB_PATH.parent)
     conn = sqlite_gate.connect(DB_PATH, check_same_thread = check_same_thread)
+    file_stat = DB_PATH.stat()
     # sqlite3.connect would create the DB 0644 under a 022 umask, exposing identity secrets and password hashes.
+    # Checked on every connection, but chmod only on a wrong mode: chmod is a journaled metadata write even
+    # when nothing changes, and every authenticated poll lands here.
     for _path, _mode in ((DB_PATH.parent, 0o700), (DB_PATH, 0o600)):
         try:
+            if sqlite_gate.setup_once_enabled() and os.name != "nt":
+                _st = file_stat if _path == DB_PATH else os.stat(_path)
+                if stat.S_IMODE(_st.st_mode) == _mode:
+                    continue
             os.chmod(_path, _mode)
         except OSError:
             pass
+    file_key = sqlite_gate.file_identity(DB_PATH, file_stat)
     conn.row_factory = sqlite3.Row
     # busy_timeout before journal_mode=WAL, else the mode switch raises SQLITE_BUSY.
     try:
         conn.execute(f"PRAGMA busy_timeout={int(_BUSY_TIMEOUT_MS)}")
-        conn.execute("PRAGMA journal_mode=WAL")
+        if not sqlite_gate.is_set_up(file_key, "wal"):
+            conn.execute("PRAGMA journal_mode=WAL")
     except sqlite3.Error:
         pass
     # Per connection, so before the schema-cache return below.
-    sqlite_gate.apply_wal_synchronous(conn)
-    file_stat = DB_PATH.stat()
+    sqlite_gate.apply_wal_synchronous(conn, file_key)
     schema_key = (
         str(DB_PATH),
         file_stat.st_dev,

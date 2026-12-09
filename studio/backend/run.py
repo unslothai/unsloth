@@ -1440,6 +1440,8 @@ def _run_console_shutdown(shutdown) -> None:
         shutdown()
     except Exception as error:
         logger.warning("Console-close cleanup failed: %s", error)
+    # Windows kills the process soon after this returns; land the session log tail now.
+    _drain_session_log(timeout = 2.0)
 
 
 def _install_windows_console_handler(shutdown) -> bool:
@@ -1604,6 +1606,7 @@ def _flush_standard_streams() -> None:
             stream.flush()
         except Exception:
             pass
+    _drain_session_log()
 
 
 def _wait_for_server_shutdown(timeout: Optional[float] = _SERVER_SHUTDOWN_JOIN_TIMEOUT) -> None:
@@ -1635,6 +1638,8 @@ def _exit_without_finalizing() -> NoReturn:
         except Exception:
             # CPython's own exit status when it cannot flush a standard stream.
             status = 120
+    # os._exit skips the writer thread; land the session log tail first.
+    _close_session_log()
     # Windows ROCm: os._exit hangs on unsynchronized GPU work.
     try:
         from utils.gpu_exit_drain import drain_gpu_before_exit
@@ -1745,6 +1750,183 @@ def _missing_frontend_is_fatal(*, tunnel_only: bool) -> bool:
     return not tunnel_only
 
 
+class _AsyncLogFile:
+    """Session-log file writes on one daemon thread, so a saturated disk cannot stall the event loop.
+
+    Every route, /api/health included, used to block on the event loop thread inside write() while a
+    model download saturated the disk. Callers now append to a bounded in-memory queue and return; the
+    writer thread drains it in order and flushes after each batch. A full queue drops the newest data
+    and counts it (the writer logs the count once it catches up) instead of blocking the caller.
+    drain() waits, bounded, for the queue to empty; close() drains, stops the thread, and switches to
+    direct writes so late shutdown output still lands. UNSLOTH_STUDIO_SYNC_FILE_LOG=1 opts out."""
+
+    _MAX_QUEUED_CHARS = 16 * 1024 * 1024
+
+    def __init__(
+        self,
+        fh,
+        max_queued_chars = None,
+    ):
+        import collections
+        import threading
+
+        self._fh = fh
+        self._max_chars = max_queued_chars or self._MAX_QUEUED_CHARS
+        self._queue = collections.deque()
+        self._queued_chars = 0
+        self._busy = False
+        self._closed = False
+        self._dropped = 0
+        self._dropped_total = 0
+        self._cond = threading.Condition(threading.Lock())
+        self._thread = threading.Thread(target = self._run, name = "studio-session-log", daemon = True)
+        self._thread.start()
+        if hasattr(os, "register_at_fork"):
+            import weakref
+
+            ref = weakref.ref(self)
+
+            def _after_fork_in_child():
+                writer = ref()
+                if writer is not None:
+                    writer._reset_after_fork()
+
+            os.register_at_fork(after_in_child = _after_fork_in_child)
+
+    def _reset_after_fork(self):
+        # The writer thread does not survive a fork; the parent still writes its own queue.
+        import threading
+
+        self._cond = threading.Condition(threading.Lock())
+        self._queue.clear()
+        self._queued_chars = 0
+        self._busy = False
+        self._dropped = 0
+        self._closed = True
+
+    @property
+    def dropped(self):
+        """Writes dropped on a full queue over this writer's lifetime."""
+        return self._dropped_total
+
+    def fileno(self):
+        return self._fh.fileno()
+
+    def write(self, data):
+        if not data:
+            return 0
+        with self._cond:
+            if not self._closed:
+                if self._queued_chars + len(data) > self._max_chars:
+                    self._dropped += 1
+                    self._dropped_total += 1
+                    return len(data)
+                self._queue.append(data)
+                self._queued_chars += len(data)
+                self._cond.notify()
+                return len(data)
+            # Closed: write directly, under the lock so order still holds against a final drain.
+            try:
+                self._fh.write(data)
+            except Exception:
+                pass
+            return len(data)
+
+    def flush(self):
+        # Non-blocking by design: logging calls flush() after every record, often on the event loop.
+        with self._cond:
+            closed = self._closed
+        if closed:
+            try:
+                self._fh.flush()
+            except Exception:
+                pass
+
+    def _run(self):
+        while True:
+            with self._cond:
+                while not self._queue and not self._closed:
+                    self._cond.wait()
+                if not self._queue:
+                    return
+                batch = "".join(self._queue)
+                self._queue.clear()
+                self._queued_chars = 0
+                dropped, self._dropped = self._dropped, 0
+                self._busy = True
+            try:
+                if dropped:
+                    self._fh.write(
+                        f"[studio log: {dropped} write(s) dropped while the disk was too slow]\n"
+                    )
+                self._fh.write(batch)
+                self._fh.flush()
+            except Exception:
+                pass
+            finally:
+                with self._cond:
+                    self._busy = False
+                    self._cond.notify_all()
+
+    def drain(self, timeout = 10.0):
+        """Wait until everything queued so far is on the file. Returns False on timeout."""
+        import threading
+
+        if threading.current_thread() is self._thread:
+            return False
+        with self._cond:
+            if self._closed or not self._thread.is_alive():
+                return not self._queue
+            return self._cond.wait_for(lambda: not self._queue and not self._busy, timeout)
+
+    def close(self, timeout = 10.0):
+        """Drain, stop the writer, and fall back to direct writes. Safe to call more than once."""
+        import threading
+
+        drained = self.drain(timeout)
+        with self._cond:
+            if self._closed:
+                return drained
+            if not drained:
+                # The writer is stuck on the disk; leave it to finish this batch, keep the rest ordered.
+                self._closed = True
+                self._cond.notify_all()
+                return False
+            self._closed = True
+            self._cond.notify_all()
+        if threading.current_thread() is not self._thread:
+            self._thread.join(timeout)
+        try:
+            self._fh.flush()
+        except Exception:
+            pass
+        return True
+
+
+# The session log's writer, set by _setup_server_disk_logging; drained on every shutdown path.
+_session_log_writer = None
+
+
+def _drain_session_log(timeout = 10.0) -> None:
+    writer = _session_log_writer
+    if writer is None:
+        return
+    try:
+        writer.drain(timeout)
+    except Exception:
+        pass
+
+
+def _close_session_log(timeout = 10.0) -> None:
+    writer = _session_log_writer
+    if writer is None:
+        return
+    try:
+        writer.close(timeout)
+    except Exception:
+        pass
+
+
 class _TeeStream:
     """Mirror writes to the original stream and a session log file. Console behavior is unchanged, and
     the file copy is best-effort: a full disk or a closed handle must never break the console.
@@ -1833,6 +2015,9 @@ class _TeeStream:
                 self._log_fh.write(self._pending_frame + "\n")
                 self._pending_frame = ""
             self._log_fh.flush()
+            drain = getattr(self._log_fh, "drain", None)
+            if drain is not None:
+                drain()
         except Exception:
             pass
         if self._stream is None:
@@ -1927,6 +2112,23 @@ def _setup_server_disk_logging():
     except Exception:
         return None
 
+    global _session_log_writer
+    tee_target = log_fh
+    if os.environ.get("UNSLOTH_STUDIO_SYNC_FILE_LOG") != "1":
+        try:
+            # A slow disk must not stall the caller, and the caller is often the event loop.
+            tee_target = _AsyncLogFile(log_fh)
+            previous = _session_log_writer
+            _session_log_writer = tee_target
+            if previous is not None:
+                previous.close(timeout = 2.0)
+            import atexit
+
+            # Registered early, so (atexit being LIFO) it runs after the shutdown handlers that log.
+            atexit.register(_close_session_log)
+        except Exception:
+            tee_target = log_fh
+
     import faulthandler
 
     try:
@@ -1941,8 +2143,8 @@ def _setup_server_disk_logging():
     _harden_console_close(sys.stderr)
 
     # Streams are never None (normalized at import); the tee's None guards are defence-in-depth.
-    sys.stdout = _TeeStream(sys.stdout, log_fh)
-    sys.stderr = _TeeStream(sys.stderr, log_fh)
+    sys.stdout = _TeeStream(sys.stdout, tee_target)
+    sys.stderr = _TeeStream(sys.stderr, tee_target)
 
     # Keep the newest 20; `protect` because same-second starts may not sort newest.
     try:
