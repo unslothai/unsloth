@@ -1153,6 +1153,26 @@ _BLOCK_SWAP_PLANNER_KEYS = (
 )
 
 
+# What the last resolve_auto_block_swap planned that the loaded model must carry to get_peft_model.
+_LAST_AUTO_PLAN = {"expert_lora_note": None}
+
+
+def expert_lora_shortfall_note(plan):
+    """The planner's note when LoRA on every expert stack fit no layer count, so it planned for adapters on the
+    attention / dense linears only; None when the plan covers expert-stack adapters (or this zoo has no such note)."""
+    if "on the dense linears" not in str(getattr(plan, "reserve_basis", "") or ""):
+        return None
+    for note in getattr(plan, "notes", None) or ():
+        if "expert stack" in note and "would need" in note:
+            return note
+    return None
+
+
+def auto_plan_expert_lora_note():
+    """The expert-stack note of the last resolve_auto_block_swap, or None."""
+    return _LAST_AUTO_PLAN["expert_lora_note"]
+
+
 def resolve_auto_block_swap(
     device_map,
     model_name,
@@ -1174,6 +1194,8 @@ def resolve_auto_block_swap(
     def _none(reason):
         print(f"Unsloth: offload_layers = 'auto' loads every layer onto the GPU: {reason}.")
         return 0, device_map, None
+
+    _LAST_AUTO_PLAN["expert_lora_note"] = None
 
     if skip_reason is not None:
         return _none(skip_reason)
@@ -1265,6 +1287,10 @@ def resolve_auto_block_swap(
         "Unsloth: "
         + plan.describe().splitlines()[0].replace("block swap:", "offload_layers = 'auto':")
     )
+    note = expert_lora_shortfall_note(plan)
+    if note is not None:
+        _LAST_AUTO_PLAN["expert_lora_note"] = note
+        print(f"Unsloth: offload_layers = 'auto': {note}")
     embedding = bool(getattr(plan, "offload_embedding", False))
     if distributed:
         # No collective: a loader only some ranks run would hang. Plans may differ per rank.
