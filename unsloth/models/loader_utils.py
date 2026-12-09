@@ -2686,7 +2686,12 @@ def _keep_fp8_checkpoint_for_int8(
     if block is None or block.lower() != lower:
         return False
     try:
-        from .float8_training import INT8_LORA_RECIPE, int8_lora_auto_expected
+        from .float8_training import (
+            INT8_LORA_RECIPE,
+            _is_geforce,
+            int8_lora_auto_expected,
+            int8_lora_requested,
+        )
 
         # Another float8_training recipe takes no FP8Linear base.
         if fp8_lora is not None and fp8_lora != INT8_LORA_RECIPE:
@@ -2698,6 +2703,10 @@ def _keep_fp8_checkpoint_for_int8(
             return False
         index = _int8_target_cuda_index(device_map)
         if index is None:
+            return False
+        # Off GeForce, only UNSLOTH_LORA_BASE_INT8=1 keeps the FP8 checkpoint, as before automatic data-center int8:
+        # that converts the 16-bit copy (an FP8 checkpoint measured slower on L4: 1.09x vs 1.29x).
+        if not int8_lora_requested() and not _is_geforce(index):
             return False
         if not int8_lora_auto_expected(
             full_finetuning = full_finetuning,

@@ -792,7 +792,14 @@ _add(
             ),
             "sm80": Gate(
                 "explicit",
-                evidence = "A100 40GB, Unsloth LoRA r=16 on all linears, bs x 2048 tokens, 25 steps, fresh process "
+                evidence = "Automatic on A100 for dense models with hidden size 2560+ (UNSLOTH_LORA_BASE_INT8=0 opts "
+                "out). torch 2.14.1, Triton 3.8, Unsloth LoRA r=16 on all linears, bs 4 x 2048, 30 steps, 3 "
+                "interleaved runs per arm: A100-SXM4-40GB Qwen3-8B 1.244x bf16 step time (bf16 A/A 0.15%), peak "
+                "32.0 -> 30.8 GB, eval loss +0.11% (+0.03% on the exact base), 0 16-bit fallbacks; the same from a "
+                "dequantized Qwen3-8B Q4_K_M GGUF 1.244x (A/A 0.08%). A100 80GB PCIe: Qwen3-1.7B 1.058x (A/A 2.3%, "
+                "under A/A + 5%), Qwen3-4B 1.104x (A/A 0.27%), Qwen3-14B 1.277x (A/A 0.15%), eval loss within "
+                "+0.12%. An 8-layer Qwen3-30B-A3B-shape MoE converts only its attention (experts stay bf16): "
+                "0.99x. Earlier: A100 40GB, Unsloth LoRA r=16 on all linears, bs x 2048 tokens, 25 steps, fresh process "
                 "per run, interleaved: 1.045x / 1.109x / 1.156x bf16 step time at Qwen3-1.7B (bs 4) / 4B (bs 3) "
                 "/ 8B (bs 2), bf16 A/A 0.1-0.2% over 3 runs (1.7B is faster but under A/A + 5%); peak memory 8-21% lower. GEMMs alone (geomean): 1.5x "
                 "bf16 forward, 1.09x input gradient once Triton 3.8's prefetch split is skipped (forward 0.2x "
@@ -806,7 +813,11 @@ _add(
             ),
             "sm89": Gate(
                 "explicit",
-                evidence = "L4, same setup: 1.19x bf16 step time at Qwen3-1.7B (bs 4, bf16 A/A 4.9%) and 1.19x "
+                evidence = "Automatic on L4 for dense models (UNSLOTH_LORA_BASE_INT8=0 opts out): torch 2.14.1, "
+                "Triton 3.8, Qwen3-4B bs 2 x 2048, 30 steps, 3 interleaved runs per arm: 1.291x bf16 step time "
+                "(bf16 A/A 1.9%), peak 17.8 -> 16.9 GB, eval loss +0.20% (+0.02% on the exact base), 0 16-bit "
+                "fallbacks; fp8_lora_tensorwise 1.125x and an FP8 checkpoint 1.088x on the same runs. Earlier: "
+                "L4, same setup: 1.19x bf16 step time at Qwen3-1.7B (bs 4, bf16 A/A 4.9%) and 1.19x "
                 "at Qwen3-4B (bs 1, A/A 0.3%); an earlier VM gave 1.25x / 1.22x; Qwen3-8B does not fit 16-bit LoRA on "
                 "24 GB. GEMMs alone (geomean): 1.7x bf16 forward, 1.5x input gradient once Triton 3.8's "
                 "prefetch split is skipped (forward 0.3x before). Numerics are bit-identical to the A100 / sm120 kernels. "

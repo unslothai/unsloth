@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import types
 from typing import Optional
 from functools import lru_cache
@@ -671,6 +672,13 @@ def int8_lora_disabled() -> bool:
 INT8_LORA_AUTO_CAPABILITIES = {(12, 0): "RTX 5090", (8, 9): "RTX 4090", (8, 6): "RTX 3090"}
 INT8_LORA_AUTO_CLASSES = ("sm120", "sm89", "sm80")
 _INT8_LORA_AUTO_MEASURED = "RTX 5090 1.44-1.71x, RTX 4090 1.60-1.65x, RTX 3090 1.57x"
+# Measured data-center cards (int8 still 2x the bf16 peak): capability -> (card name token, smallest hidden size
+# faster than A/A + 5%). Other cards of the class (A30, L40S, RTX 6000 Ada) stay opt-in. Dense only: MoE experts stay
+# bf16 grouped GEMMs (Qwen3-30B-A3B shape on A100: 0.99x).
+INT8_LORA_AUTO_DATACENTER = {(8, 0): ("A100", 2560), (8, 9): ("L4", 2048)}
+# Measured families only: Gemma-4 activations round worse in int8 (L4 KLD 0.023-0.027 vs Qwen3-4B 0.0036).
+INT8_LORA_AUTO_DATACENTER_FAMILIES = ("qwen3",)
+_INT8_LORA_AUTO_DATACENTER_MEASURED = "A100 1.24x at Qwen3-8B, L4 1.29x at Qwen3-4B"
 _INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
 _INT8_LORA_AUTO_VRAM_MARGIN = 256 << 20
 
@@ -681,6 +689,21 @@ def _is_geforce(index) -> bool:
     except Exception:
         return False
     return "GEFORCE" in name
+
+
+def _datacenter_entry(index, capability):
+    """(card, min_hidden) when this device is the measured data-center card of its capability, else None."""
+    entry = INT8_LORA_AUTO_DATACENTER.get(capability)
+    if entry is None:
+        return None
+    try:
+        name = torch.cuda.get_device_name(index).upper()
+    except Exception:
+        return None
+    # Word match: "L4" must not match "L40S"; a MIG slice has a fraction of the measured card's compute.
+    if " MIG " in f" {name} " or not re.search(rf"\b{entry[0]}\b", name):
+        return None
+    return entry
 
 
 def _single_cuda_device(model):
@@ -719,10 +742,10 @@ def _host_ram_available():
 
 
 def _cuda_free_bytes(index):
-    free, _ = torch.cuda.mem_get_info(index)
-    return int(free) + max(
-        0, torch.cuda.memory_reserved(index) - torch.cuda.memory_allocated(index)
-    )
+    from ._utils import usable_cuda_bytes
+
+    # Honours torch.cuda.set_per_process_memory_fraction, not just card-wide free memory.
+    return usable_cuda_bytes(index)
 
 
 def _int8_attach_peak_bytes(model, from_fp8 = False):
@@ -808,11 +831,15 @@ def int8_lora_auto_reason(
     gpu = _precision.gpu_class(capability)
     if gpu not in INT8_LORA_AUTO_CLASSES:
         return f"{gpu} is not measured for the automatic int8 base"
+    geforce = _is_geforce(index)
     # sm_121 (GB10) is in the sm120 class but unmeasured: offload frees nothing there.
-    if capability not in INT8_LORA_AUTO_CAPABILITIES:
+    if geforce and capability not in INT8_LORA_AUTO_CAPABILITIES:
         return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
-    if not _is_geforce(index):
-        return "not a GeForce card (no half-rate fp32 accumulation)"
+    datacenter = None if geforce else _datacenter_entry(index, capability)
+    if not geforce and datacenter is None:
+        if capability not in INT8_LORA_AUTO_CAPABILITIES:
+            return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
+        return "not a GeForce card and not a measured data-center card"
     if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
         return f"the int8 LoRA base is not measured on {gpu}"
     why = int8_lora_unavailable(gpu, device = torch.device("cuda", index))
@@ -823,6 +850,12 @@ def int8_lora_auto_reason(
     hidden = _model_hidden_size(model)
     if hidden is None or hidden < int8_lora.MIN_HIDDEN:
         return f"hidden size {hidden} is below {int8_lora.MIN_HIDDEN}"
+    if datacenter is not None:
+        if from_fp8:
+            return f"an FP8 checkpoint keeps its loaded precision on {datacenter[0]} (measured on 16-bit bases)"
+        why = int8_lora_auto_datacenter_refusal(getattr(model, "config", None), index)
+        if why is not None:
+            return why
     fp8_kernels = _load_fp8_lora_kernels()
     if fp8_kernels is None or not fp8_kernels.offload_supported():
         return "the 16-bit masters cannot move to host RAM (the int8 codes would add GPU memory)"
@@ -842,6 +875,40 @@ def int8_lora_auto_reason(
     if free_vram < need:
         return f"{free_vram / 2**20:.0f} MiB free GPU memory, converting a layer needs {need / 2**20:.0f} MiB"
     return None
+
+
+def int8_lora_auto_datacenter_refusal(config, index):
+    """Why the automatic int8 base stays off for a model with this config on a measured data-center card (hidden
+    size under the card's cutoff, or a mixture of experts), else None; GeForce cards and other GPUs return None."""
+    try:
+        capability = tuple(torch.cuda.get_device_capability(index))
+        if _is_geforce(index):
+            return None
+    except Exception:
+        return None
+    entry = _datacenter_entry(index, capability)
+    if entry is None:
+        return None
+    card, min_hidden = entry
+    text = getattr(config, "text_config", None) or config
+    hidden = getattr(text, "hidden_size", None)
+    if not isinstance(hidden, int) or hidden < min_hidden:
+        return f"hidden size {hidden} is below {min_hidden}, where the int8 base was not measured faster on {card}"
+    if _precision.num_experts_of(config):
+        return (
+            f"a mixture-of-experts model (its experts stay 16 bit; not measured faster on {card})"
+        )
+    family = _int8_auto_family(config)
+    if family not in INT8_LORA_AUTO_DATACENTER_FAMILIES:
+        return f"model family {family} is not measured for the automatic int8 base on {card}"
+    return None
+
+
+def _int8_auto_family(config):
+    family = getattr(config, "model_type", None) or getattr(
+        getattr(config, "text_config", None), "model_type", None
+    )
+    return family if isinstance(family, str) else None
 
 
 def int8_lora_auto_expected(
@@ -874,9 +941,12 @@ def int8_lora_auto_expected(
             return False
         capability = tuple(torch.cuda.get_device_capability(index))
         gpu = _precision.gpu_class(capability)
-        if gpu not in INT8_LORA_AUTO_CLASSES or capability not in INT8_LORA_AUTO_CAPABILITIES:
+        if gpu not in INT8_LORA_AUTO_CLASSES:
             return False
-        if not _is_geforce(index):
+        if _is_geforce(index):
+            if capability not in INT8_LORA_AUTO_CAPABILITIES:
+                return False
+        elif _datacenter_entry(index, capability) is None:
             return False
         if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
             return False
@@ -1178,10 +1248,10 @@ def int8_lora_from_env(
         try:
             name = torch.cuda.get_device_name(_single_cuda_device(model))
         except Exception:
-            name = "this GeForce card"
+            name = "this GPU"
         print(
             f"Unsloth: {name}: LoRA's frozen 16-bit base runs in int8 (rotated, int32 accumulation), measured "
-            f"faster training than bfloat16 on GeForce RTX 50 / 40 / 30 cards ({_INT8_LORA_AUTO_MEASURED}). "
+            f"faster training than bfloat16 ({_INT8_LORA_AUTO_MEASURED}, {_INT8_LORA_AUTO_DATACENTER_MEASURED}). "
             "UNSLOTH_LORA_BASE_INT8=0 keeps bfloat16."
         )
         try:
@@ -2055,7 +2125,13 @@ def enable_fp8_lora(
     if offloaded:
         detail["master_offloaded"] = offloaded
     _record_engagement(model, recipe, len(converted), detail = detail or None)
-    if not _require_engagement(recipe, len(converted), "no frozen 16-bit LoRA base Linear layers"):
+    # An automatic pick is not a request: converting nothing (DoRA, offload refusals) is not a strict-engage error.
+    engaged = (
+        bool(converted)
+        if auto
+        else _require_engagement(recipe, len(converted), "no frozen 16-bit LoRA base Linear layers")
+    )
+    if not engaged:
         print(
             ("Unsloth: the int8 LoRA base" if int8 else "Unsloth: float8_training with LoRA")
             + " found no eligible base layers"
