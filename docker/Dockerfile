@@ -80,7 +80,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Isolated prefix; never touch the system Python (PEP 668 externally-managed).
 # The venv bootstraps pip via ensurepip and gets uv a few lines below.
 ENV VENV=/opt/unsloth-venv
-RUN python -m venv ${VENV} && ${VENV}/bin/pip install -U pip wheel setuptools
+RUN python -m venv ${VENV} && ${VENV}/bin/pip install -U "pip>=26.2.2" wheel setuptools "certifi>=2026.10.19"
 
 # Unified install: torch + triton + bitsandbytes + unsloth + unsloth_zoo in a
 # SINGLE uv pass. Mandatory -- splitting it lets bnb's transitive `cuda-toolkit`
@@ -109,7 +109,7 @@ RUN set -eux \
         *)     echo "ERROR: unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
     esac \
  && echo ">> TARGETARCH=${TARGETARCH:-amd64}, unsloth extra=[${UNSLOTH_EXTRA}], xformers=[${XFORMERS_PIN}]" \
- && ${VENV}/bin/pip install uv \
+ && ${VENV}/bin/pip install "uv>=0.13.4" \
  && ${VENV}/bin/uv pip install \
         --python ${VENV}/bin/python \
         --index-strategy unsafe-best-match \
@@ -222,7 +222,7 @@ RUN set -eux \
 # rebuilds. The resolve must NOT move torch/numpy/numba (asserted below).
 RUN ${VENV}/bin/uv pip install \
         --python ${VENV}/bin/python \
-        "jupyterlab==4.6.0" "notebook==7.6.0" "ipywidgets==8.1.8" "matplotlib==3.11.0" \
+        "jupyterlab==4.6.4" "notebook==7.6.3" "ipywidgets==8.1.8" "matplotlib==3.11.0" \
         "soundfile==0.14.0" "evaluate==0.4.6" "jiwer==4.0.0" "tensorboard==2.20.0" \
         "langid==1.1.6" "easydict==1.13" "protobuf==6.33.6" \
         "omegaconf==2.3.1" "einx==0.4.3" "librosa==0.11.0" "ftfy==6.3.1" \
@@ -339,6 +339,9 @@ RUN set -eux \
     fi \
  && find ${VENV} -name '*.a' -delete \
  && rm -f "$SP"/nvidia/nvshmem/lib/libnvshmem_device.bc \
+    # Cap workers because Python 3.12 sizes the default pool from host CPUs.
+ && { ${VENV}/bin/python -m compileall -q -j 4 --invalidation-mode checked-hash -x '/tests/' ${VENV} \
+      || echo ">> compileall: bytecode precompilation was incomplete"; } \
  && echo "venv size after prune:" && du -sh ${VENV}
 
 # Build-time verification.
@@ -419,6 +422,10 @@ ENV DEBIAN_FRONTEND=noninteractive \
     # Keep the arch list at runtime so an in-container source build gets the same
     # SASS coverage as the builder (10.3 omitted; cu12.8 can't emit it).
     TORCH_CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0;10.0;12.0+PTX"
+
+# The base's cuda>=12.8 makes `--gpus` refuse GeForce / RTX hosts below driver 570; entrypoint.sh select_cuda_driver
+# runs them on the host driver. Floor 12.4: llama.cpp's compressed fatbins fail below it (#12842). Base 470/535 clauses kept.
+ENV NVIDIA_REQUIRE_CUDA="cuda>=12.4 brand=unknown,driver>=470,driver<471 brand=grid,driver>=470,driver<471 brand=tesla,driver>=470,driver<471 brand=nvidia,driver>=470,driver<471 brand=quadro,driver>=470,driver<471 brand=quadrortx,driver>=470,driver<471 brand=nvidiartx,driver>=470,driver<471 brand=vapps,driver>=470,driver<471 brand=vpc,driver>=470,driver<471 brand=vcs,driver>=470,driver<471 brand=vws,driver>=470,driver<471 brand=cloudgaming,driver>=470,driver<471 brand=unknown,driver>=535,driver<536 brand=grid,driver>=535,driver<536 brand=tesla,driver>=535,driver<536 brand=nvidia,driver>=535,driver<536 brand=quadro,driver>=535,driver<536 brand=quadrortx,driver>=535,driver<536 brand=nvidiartx,driver>=535,driver<536 brand=vapps,driver>=535,driver<536 brand=vpc,driver>=535,driver<536 brand=vcs,driver>=535,driver<536 brand=vws,driver>=535,driver<536 brand=cloudgaming,driver>=535,driver<536"
 
 # System packages needed by the notebooks:
 #   zstd    Ollama installer (`curl ollama.com/install.sh | sh`) extracts a zstd tarball
@@ -578,15 +585,16 @@ RUN mkdir -p ${HF_HOME} ${TRITON_CACHE_DIR} \
 #     same shim so in-process installs can't bypass PATH.
 #   * IPython startup hook: activates the right sidecar before the first model cell.
 #   * unsloth-run: headless `unsloth-run <notebook|url>`, the robust driven path.
-COPY unsloth_nb_compat.py unsloth_pip_shim.py unsloth_nb_pip_magic.py unsloth_ipython_startup.py unsloth_run.py unsloth_sync_notebooks.sh unsloth_nb_content_sig.py unsloth_nb_view.py unsloth_nb_strip_colab.py unsloth_colab_compat.py /opt/unsloth-nb/
+COPY unsloth_nb_compat.py unsloth_pip_shim.py unsloth_root_shim.py unsloth_nb_pip_magic.py unsloth_ipython_startup.py unsloth_run.py unsloth_sync_notebooks.sh unsloth_nb_content_sig.py unsloth_nb_view.py unsloth_nb_strip_colab.py unsloth_colab_compat.py /opt/unsloth-nb/
 RUN set -eux \
  && SP=/opt/unsloth-venv/lib/python${PYTHON_VERSION}/site-packages \
  && cp /opt/unsloth-nb/unsloth_nb_compat.py "$SP/unsloth_nb_compat.py" \
  && cp /opt/unsloth-nb/unsloth_nb_pip_magic.py "$SP/unsloth_nb_pip_magic.py" \
  && cp /opt/unsloth-nb/unsloth_colab_compat.py "$SP/unsloth_colab_compat.py" \
- && chmod +x /opt/unsloth-nb/unsloth_pip_shim.py /opt/unsloth-nb/unsloth_run.py /opt/unsloth-nb/unsloth_sync_notebooks.sh /opt/unsloth-nb/unsloth_nb_content_sig.py /opt/unsloth-nb/unsloth_nb_view.py /opt/unsloth-nb/unsloth_nb_strip_colab.py \
+ && chmod +x /opt/unsloth-nb/unsloth_pip_shim.py /opt/unsloth-nb/unsloth_root_shim.py /opt/unsloth-nb/unsloth_run.py /opt/unsloth-nb/unsloth_sync_notebooks.sh /opt/unsloth-nb/unsloth_nb_content_sig.py /opt/unsloth-nb/unsloth_nb_view.py /opt/unsloth-nb/unsloth_nb_strip_colab.py \
  && mkdir -p /opt/unsloth-nb/bin \
  && for t in pip pip3 uv; do ln -sf /opt/unsloth-nb/unsloth_pip_shim.py /opt/unsloth-nb/bin/$t; done \
+ && for t in apt apt-get dpkg sudo; do ln -sf /opt/unsloth-nb/unsloth_root_shim.py /opt/unsloth-nb/bin/$t; done \
  && ln -sf /opt/unsloth-nb/unsloth_run.py /usr/local/bin/unsloth-run \
  && ln -sf /opt/unsloth-nb/unsloth_sync_notebooks.sh /usr/local/bin/unsloth-sync-notebooks \
  && ln -sf /opt/unsloth-nb/unsloth_nb_content_sig.py /usr/local/bin/unsloth-nb-content-sig \

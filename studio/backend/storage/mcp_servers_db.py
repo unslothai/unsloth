@@ -7,6 +7,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Optional
 
+from storage.studio_db import connect_studio_db
 from utils.paths import studio_db_path, ensure_dir
 
 _schema_lock = threading.Lock()
@@ -33,9 +34,23 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(mcp_servers)").fetchall()}
     if "use_oauth" not in cols:
         conn.execute("ALTER TABLE mcp_servers ADD COLUMN use_oauth INTEGER NOT NULL DEFAULT 0")
-    for column in ("builtin_id", "builtin_config_json"):
+    for column in (
+        "builtin_id",
+        "builtin_config_json",
+        "image_input_mappings_json",
+        "oauth_client_id",
+        "oauth_client_secret",
+        "oauth_callback_host",
+    ):
         if column not in cols:
             conn.execute(f"ALTER TABLE mcp_servers ADD COLUMN {column} TEXT")
+    # OAuth rows from before the host was a choice used localhost.
+    conn.execute(
+        "UPDATE mcp_servers SET oauth_callback_host = 'localhost'"
+        " WHERE use_oauth = 1 AND oauth_callback_host IS NULL"
+    )
+    # DML, unlike the DDL above: a read-only first connection would roll it back on close.
+    conn.commit()
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS mcp_servers_builtin_id ON mcp_servers(builtin_id)"
     )
@@ -49,7 +64,7 @@ def reset_schema_state_for_tests() -> None:
 def get_connection() -> sqlite3.Connection:
     db_path = studio_db_path()
     ensure_dir(db_path.parent)
-    conn = sqlite3.connect(str(db_path))
+    conn = connect_studio_db(db_path)
     conn.row_factory = sqlite3.Row
     if db_path not in _schema_ready:
         with _schema_lock:
@@ -73,10 +88,16 @@ def create_server(
     use_oauth: bool = False,
     builtin_id: Optional[str] = None,
     builtin_config_json: Optional[str] = None,
+    image_input_mappings_json: Optional[str] = None,
+    oauth_client_id: Optional[str] = None,
+    oauth_client_secret: Optional[str] = None,
+    oauth_callback_host: Optional[str] = None,
 ) -> None:
-    from core.inference.mcp_client import validate_mcp_address
+    from core.inference.mcp_client import DEFAULT_OAUTH_CALLBACK_HOST, validate_mcp_address
 
     validate_mcp_address(url)
+    if use_oauth and not oauth_callback_host:
+        oauth_callback_host = DEFAULT_OAUTH_CALLBACK_HOST
     now = datetime.now(timezone.utc).isoformat()
     conn = get_connection()
     try:
@@ -84,8 +105,10 @@ def create_server(
             """
             INSERT INTO mcp_servers
                 (id, display_name, url, headers_json,
-                 is_enabled, use_oauth, created_at, updated_at, builtin_id, builtin_config_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 is_enabled, use_oauth, created_at, updated_at, builtin_id, builtin_config_json,
+                 image_input_mappings_json, oauth_client_id, oauth_client_secret,
+                 oauth_callback_host)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 id,
@@ -98,6 +121,10 @@ def create_server(
                 now,
                 builtin_id,
                 builtin_config_json,
+                image_input_mappings_json,
+                oauth_client_id,
+                oauth_client_secret,
+                oauth_callback_host,
             ),
         )
         conn.commit()
@@ -160,14 +187,21 @@ def list_servers() -> list[dict]:
         conn.close()
 
 
+# Managed rows name their tools mcp__<builtin_id>__; other rows use their random hex id.
+MANAGED_MCP_IDS = frozenset({"blender", "unity", "unreal", "godot", "figma", "roblox"})
+
+
 def get_server_for_tool(key: str) -> Optional[dict]:
-    if key == "blender":
+    if key in MANAGED_MCP_IDS:
         return next((row for row in list_servers() if row.get("builtin_id") == key), None)
     return get_server(key)
 
 
 def _effective_row(row: dict) -> dict:
-    if row.get("builtin_id"):
+    if row.get("builtin_id") == "blender":
         from integrations.blender.service import resolve_server
+        return resolve_server(row)
+    if row.get("builtin_id"):
+        from integrations.editors import resolve_server
         return resolve_server(row)
     return row

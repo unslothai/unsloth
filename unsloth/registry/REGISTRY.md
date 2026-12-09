@@ -70,8 +70,8 @@ Once a model is registered, registry.registry.MODEL_REGISTRY is updated with the
 The `tests/test_model_registry.py` file contains tests for the model registry.
 
 Also, each model registration file is an executable module that checks that all registered models are available on `huggingface_hub`.
-```python
-python unsloth.registry._llama.py
+```bash
+python -m unsloth.registry._llama
 ```
 
 Prints the following (abridged) output:
@@ -99,7 +99,7 @@ Prints the following (abridged) output:
     - [x] MistralSmall
     - [x] Qwen2.5
     - [x] Qwen2.5-VL
-    - [ ] Qwen2.5 Coder
+    - [x] Qwen2.5 Coder
     - [x] QwenQwQ-32B
     - [x] Deepseek v3
     - [x] Deepseek R1

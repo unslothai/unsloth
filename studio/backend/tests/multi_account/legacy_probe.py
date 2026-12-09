@@ -68,15 +68,17 @@ def main() -> None:
         assert login.json()["access_token"]
     finally:
         client.close()
-    # auth.db and studio.db gain columns when a current build opens them, so both are compared by what
-    # the old build wrote rather than byte for byte. Everything else must be untouched.
+    # auth.db and studio.db gain columns when opened by a current build, so compare content.
     for name, payload in original.items():
         if name not in ("auth/auth.db", "studio.db"):
             assert (home / name).read_bytes() == payload, f"Owner read changed {name}"
     assert old_auth_row(home / "auth" / "auth.db") == auth_row
-    assert (
-        legacy_studio_rows(home / "studio.db") == studio_rows
-    ), "Owner read changed legacy studio.db rows"
+    # Derived cache: its bookkeeping row moves by design.
+    derived = "chat_attachment_inventory_state"
+    after = legacy_studio_rows(home / "studio.db")
+    assert {t: r for t, r in after.items() if t != derived} == {
+        t: r for t, r in studio_rows.items() if t != derived
+    }, "Owner read changed legacy studio.db rows"
     assert not (home / "accounts").exists()
     print(json.dumps({"preserved_files": len(original), "owner_login": True}))
 

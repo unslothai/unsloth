@@ -1,27 +1,39 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import threading
 from pathlib import Path
 from typing import Literal, Optional, List
 
-import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+
+def _lower_str(value):
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+def split_target_modules(value) -> list:
+    return [m.strip() for m in str(value or "").split(",") if m.strip()]
 
 
 class DataConfig(BaseModel):
-    model_config = ConfigDict(extra = "forbid")
+    model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
     dataset: Optional[str] = None
     local_dataset: Optional[List[str]] = None
-    format_type: Literal["auto", "alpaca", "chatml", "sharegpt"] = "auto"
+    # raw and conversational are handled by format_and_template_dataset (raw = continued pretraining).
+    format_type: Literal["auto", "alpaca", "chatml", "sharegpt", "conversational", "raw"] = "auto"
+
+    _normalize_format_type = field_validator("format_type", mode = "before")(_lower_str)
 
 
 class TrainingConfig(BaseModel):
-    model_config = ConfigDict(extra = "forbid")
+    model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
     training_type: Literal["lora", "full"] = "lora"
     max_seq_length: int = 2048
     load_in_4bit: bool = True
+    trust_remote_code: bool = False
     output_dir: Path = Path("./outputs")
     num_epochs: int = 3
     learning_rate: float = 2e-4
@@ -36,9 +48,26 @@ class TrainingConfig(BaseModel):
     train_on_completions: bool = False
     gradient_checkpointing: Literal["unsloth", "true", "none"] = "unsloth"
 
+    _normalize_training_type = field_validator("training_type", mode = "before")(_lower_str)
+
+    @field_validator("gradient_checkpointing", mode = "before")
+    @classmethod
+    def _normalize_gradient_checkpointing(cls, value):
+        # Same spellings the trainer's normalize_gradient_checkpointing accepts, incl. YAML booleans.
+        if isinstance(value, bool):
+            return "true" if value else "none"
+        text = _lower_str(value)
+        if text == "":
+            return "unsloth"
+        if text in ("1", "yes"):
+            return "true"
+        if text in ("false", "0", "no", "off"):
+            return "none"
+        return text
+
 
 class LoraConfig(BaseModel):
-    model_config = ConfigDict(extra = "forbid")
+    model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
     lora_r: int = 64
     lora_alpha: int = 16
@@ -55,7 +84,7 @@ class LoraConfig(BaseModel):
 
 
 class LoggingConfig(BaseModel):
-    model_config = ConfigDict(extra = "forbid")
+    model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
     enable_wandb: bool = False
     wandb_project: str = "unsloth-training"
@@ -66,7 +95,7 @@ class LoggingConfig(BaseModel):
 
 
 class Config(BaseModel):
-    model_config = ConfigDict(extra = "forbid")
+    model_config = ConfigDict(extra = "forbid", validate_assignment = True, defer_build = True)
 
     model: Optional[str] = None
     data: DataConfig = Field(default_factory = DataConfig)
@@ -76,27 +105,49 @@ class Config(BaseModel):
 
     def apply_overrides(self, **kwargs):
         """Apply CLI overrides by matching arg names to config fields."""
+        errors = []
         for key, value in kwargs.items():
             if value is None:
                 continue
-            if hasattr(self, key):
-                setattr(self, key, value)
-            else:
-                for section in (self.data, self.training, self.lora, self.logging):
-                    if hasattr(section, key):
-                        setattr(section, key, value)
-                        break
+            try:
+                if hasattr(self, key):
+                    setattr(self, key, value)
+                else:
+                    for section in (self.data, self.training, self.lora, self.logging):
+                        if hasattr(section, key):
+                            setattr(section, key, value)
+                            break
+            except ValidationError as error:
+                flag = "--" + key.replace("_", "-")
+                for err in error.errors():
+                    errors.append(f"  - {flag}: {err.get('msg', 'invalid value')}")
+        if errors:
+            raise ConfigError("\n".join(["Invalid command line options:", *errors]))
+        # --target-modules beats the config's vision_all_linear unless --vision-all-linear is passed.
+        if (
+            split_target_modules(kwargs.get("target_modules"))
+            and kwargs.get("vision_all_linear") is None
+        ):
+            self.lora.vision_all_linear = False
+
+    def ignored_target_modules(self, use_lora: bool, is_vision: bool) -> list:
+        """The non-default target_modules that vision_all_linear overrides on this run."""
+        if not (use_lora and is_vision and self.lora.vision_all_linear):
+            return []
+        listed = split_target_modules(self.lora.target_modules)
+        default = split_target_modules(LoraConfig.model_fields["target_modules"].default)
+        return [] if listed == default else listed
 
     def model_kwargs(self, use_lora: bool, is_vision: bool) -> dict:
         """Return kwargs for trainer.prepare_model_for_training()."""
-        if use_lora and is_vision:
-            # Vision models expect a string (e.g. "all-linear"); None uses trainer defaults
+        if (
+            use_lora
+            and is_vision
+            and (self.lora.vision_all_linear or "target_modules" not in self.lora.model_fields_set)
+        ):
             target_modules = "all-linear" if self.lora.vision_all_linear else None
         else:
-            parsed = [
-                m.strip() for m in str(self.lora.target_modules).split(",") if m and m.strip()
-            ]
-            target_modules = parsed or None
+            target_modules = split_target_modules(self.lora.target_modules) or None
 
         return {
             "use_lora": use_lora,
@@ -112,6 +163,7 @@ class Config(BaseModel):
             "use_rslora": self.lora.use_rslora,
             "use_loftq": self.lora.use_loftq,
             "use_dora": self.lora.use_dora,
+            "random_state": self.training.random_seed,
         }
 
     def training_kwargs(self) -> dict:
@@ -125,6 +177,8 @@ class Config(BaseModel):
             "warmup_steps": self.training.warmup_steps,
             "max_steps": self.training.max_steps,
             "save_steps": self.training.save_steps,
+            # Preserve the CLI's existing unlimited retention.
+            "save_total_limit": 0,
             "weight_decay": self.training.weight_decay,
             "random_seed": self.training.random_seed,
             "packing": self.training.packing,
@@ -188,8 +242,25 @@ def _config_error_message(path: Path, error: ValidationError) -> str:
     return "\n".join(lines)
 
 
+_SCHEMA_LOCK = threading.Lock()
+_schemas_built = False
+
+
+def _build_schemas() -> None:
+    """Build the deferred validators once under a lock: concurrent first builds can corrupt them."""
+    global _schemas_built
+    if _schemas_built:
+        return
+    with _SCHEMA_LOCK:
+        if not _schemas_built:
+            for model in (DataConfig, TrainingConfig, LoraConfig, LoggingConfig, Config):
+                model.model_rebuild()
+            _schemas_built = True
+
+
 def load_config(path: Optional[Path]) -> Config:
     """Load config from YAML/JSON file, or return defaults if no path given."""
+    _build_schemas()
     if not path:
         return Config()
 
@@ -210,6 +281,7 @@ def load_config(path: Optional[Path]) -> Config:
         raise ConfigError(f"Could not read config file: {path}\n  - {error}") from None
 
     if path.suffix.lower() in {".yaml", ".yml"}:
+        import yaml
         try:
             data = yaml.safe_load(text)
         except yaml.YAMLError as error:

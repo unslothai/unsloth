@@ -5,6 +5,7 @@ import asyncio
 import os
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import chain
 from pathlib import Path
 from typing import List, Optional
 
@@ -26,6 +27,7 @@ class ModelEntry:
     name: str
     detail: str
     model: str
+    file_variant: Optional[str] = None
 
 
 def _run_title(run: dict) -> str:
@@ -127,7 +129,7 @@ def trained_entries() -> List[ModelEntry]:
     return entries
 
 
-def exported_entries() -> List[ModelEntry]:
+def exported_entries(gguf_variant: Optional[str] = None) -> List[ModelEntry]:
     from utils.models import scan_exported_models
 
     entries = []
@@ -137,17 +139,21 @@ def exported_entries() -> List[ModelEntry]:
         if export_type == "gguf" and _gguf_export_task(path, name, base) in NON_CHAT_TASKS:
             continue
         if export_type == "gguf":
-            # No complete quant means every candidate is zero-byte or short a shard, which survives
-            # resolve_model_config() and fails only at load time. Drop it only when positively unloadable: a
-            # falsy result also means "could not tell".
+            if gguf_variant:
+                # The export scanner represents the whole export by its first GGUF file.
+                folder = Path(path)
+                entry = _gguf_variant_entry(
+                    folder.parent if folder.is_file() else folder, gguf_variant, "Fine-tunes", name
+                )
+                if entry is not None:
+                    entries.append(entry)
+                continue
             load_id = _preferred_complete_gguf(path)
             if not load_id and not _local_dir_holds_a_payload(Path(path)):
                 continue
         else:
             load_id = None
-            # Positively loadable, not merely "not torn". scan_exported_models types a checkpoint as "lora" on
-            # adapter_config.json alone, so an interrupted export leaves a config and no weights and the
-            # picker offered a directory load_peft_weights raises ValueError on.
+            # scan_exported_models calls a dir "lora" on adapter_config.json alone; require weights.
             if not _local_dir_holds_a_payload(Path(path)):
                 continue
         entries.append(ModelEntry("Fine-tunes", name, export_type, load_id or path))
@@ -155,11 +161,7 @@ def exported_entries() -> List[ModelEntry]:
 
 
 def _pinned_snapshot(repo_path: Path, load_id: Optional[str]) -> Optional[Path]:
-    """The snapshot a pinned row will open, when ``load_id`` names one inside this repo.
-
-    A pin beats ``refs/main``, because the inventory pins exactly when the ref would resolve
-    somewhere worse, so the ref names a revision this row never loads.
-    """
+    """Pinned snapshot for load_id; a pin beats refs/main, a revision this row never loads."""
     if not load_id:
         return None
     try:
@@ -174,13 +176,8 @@ def _pinned_snapshot(repo_path: Path, load_id: Optional[str]) -> Optional[Path]:
 
 
 def _reachable_snapshots(repo_path: Path, load_id: Optional[str] = None) -> List[Path]:
-    """The snapshots a load through this row could actually open.
-
-    The pinned one when the row carries a pin, else ``refs/main`` alone when it names one,
-    since that is what a bare repo id resolves to and another revision's quants are files the
-    selection cannot reach. A commit- or tag-pinned fetch leaves no ``refs/main``, and those
-    rows are pinned rather than dropped, so they describe every snapshot instead.
-    """
+    """Snapshots this row can open: the pin if pinned, else refs/main since other revisions' quants
+    are unreachable; commit- or tag-pinned rows with no refs/main describe every snapshot."""
     snapshots = repo_path / "snapshots"
     try:
         available = sorted(path for path in snapshots.iterdir() if path.is_dir())
@@ -188,13 +185,10 @@ def _reachable_snapshots(repo_path: Path, load_id: Optional[str] = None) -> List
         return []
     pinned = _pinned_snapshot(repo_path, load_id)
     if pinned is not None:
-        # Returned as validated, not re-checked against `available`: inventory_scan resolves the snapshot
-        # it pins while cache_path keeps the configured spelling, so under a symlinked cache root the two
-        # name one directory and fail lexical equality, and the membership test would drop a good pin.
+        # Not re-checked against `available`: under a symlinked cache root the two spellings differ.
         return [pinned]
     try:
-        # ValueError too: an undecodable ref raises UnicodeDecodeError, which is not an OSError, and
-        # uncaught it leaves _safe hiding every Downloaded row over one repo.
+        # ValueError too: an undecodable ref raises UnicodeDecodeError, not OSError.
         ref = (repo_path / "refs" / "main").read_text(encoding = "utf-8").strip()
     except (OSError, ValueError):
         ref = ""
@@ -216,8 +210,7 @@ def _complete_quants(snapshot: Path) -> Optional[set]:
         complete = complete_snapshot_variants(str(snapshot))
     except Exception:
         return None
-    # Empty here means the check could not tell, not that nothing loads: a genuinely incomplete repo
-    # arrives partial and never reaches the picker.
+    # Empty means the check could not tell, not that nothing loads.
     return set(complete) or None
 
 
@@ -350,12 +343,8 @@ def _is_loose_gguf_companion(path: str) -> bool:
 
 
 def _gguf_file_as_the_loader_opens_it(path: str) -> str:
-    """*path*, collapsed to shard 1 when the LOADER reads it as a complete split family.
-
-    Asked of _local_gguf_load_path, not restated: the scan's _GGUF_SPLIT_RE takes three or more
-    digits and the loader's _GGUF_SPLIT_FILE_RE exactly five, so a local rule would rewrite
-    model-002-of-003.gguf onto a sibling detect_gguf_model still opens as its own model.
-    """
+    """Shard 1 as the loader reads it: _GGUF_SPLIT_FILE_RE takes exactly five digits, _GGUF_SPLIT_RE
+    three or more; a local rule would rewrite model-002-of-003.gguf onto a sibling."""
     try:
         from utils.models.model_config import _local_gguf_load_path
     except ImportError:
@@ -368,15 +357,8 @@ def _gguf_file_as_the_loader_opens_it(path: str) -> str:
 
 
 def _gguf_load_target(target: str) -> str:
-    """The GGUF a picker row should load.
-
-    A row naming a .gguf loads that file: resolving it through the folder returned the best quant
-    across every unrelated GGUF beside it (#10352). Shards are the exception, collapsed to the
-    one the loader opens anyway so _dedup_key offers a split family once.
-
-    A FOLDER still resolves: detect_gguf_model takes the largest complete file, commonly the F16,
-    where cached and exported rows take a Q4-class quant. An OOM by source alone, not a taste.
-    """
+    """A .gguf row loads its own file, not a folder's best quant (issue 10352); shards collapse to
+    the file the loader opens; a folder takes the largest, often an F16 that risks OOM."""
     if _is_gguf_file(target):
         return _gguf_file_as_the_loader_opens_it(target)
     return _preferred_complete_gguf(target) or target
@@ -403,15 +385,7 @@ def _preferred_complete_gguf(path: str) -> Optional[str]:
 
 
 def _cached_gguf_load_id(row: dict) -> str:
-    """A concrete local GGUF for a cached row, falling back to the identifier it came with.
-
-    An inactive-cache row already carries a snapshot path, so this resolves the quant inside it.
-    An ACTIVE-cache row carries the bare repo id, which is right for the inventory and wrong
-    for a picker: from_identifier() sends a non-path through detect_gguf_model_remote(), whose
-    GatedRepoError branch is permanent and returns None without the offline local-cache
-    fallback, so a fully downloaded gated GGUF reads as non-GGUF and hits the Transformers
-    loader. Resolving the on-disk file keeps the pick on the weights the row was listed for.
-    """
+    """Local GGUF if cached, else the id; a bare id's GatedRepoError skips local fallback."""
     load_id = row.get("load_id") or row["repo_id"]
     resolved = _preferred_complete_gguf(load_id)
     if resolved:
@@ -456,7 +430,67 @@ def _cached_catalog_rows() -> tuple[list[dict], list[dict]]:
     return newest_first(gguf_rows), newest_first(model_rows)
 
 
-def cached_entries() -> List[ModelEntry]:
+def _gguf_variant_entry(
+    source: Path,
+    variant: str,
+    group: str,
+    name: str,
+    *,
+    cached_repo: Optional[str] = None,
+) -> Optional[ModelEntry]:
+    from utils.models.model_config import _direct_gguf_for_variant, _find_local_gguf_by_variant
+
+    source = source.absolute()
+    if source.is_dir():
+        target = _find_local_gguf_by_variant(str(source), variant)
+        if target is not None and not Path(target).is_relative_to(source):
+            return None
+    else:
+        target = _direct_gguf_for_variant(str(source), variant)
+    if target is None:
+        return None
+    file = Path(target)
+    if not file.is_file() or not _gguf_file_is_loadable(file):
+        return None
+    if cached_repo:
+        from hub.utils.gguf import gguf_variant_key
+        from hub.utils.gguf_sources import cached_gguf_manifest_complete, cached_gguf_source_partial
+
+        quant = gguf_variant_key(file.relative_to(source).as_posix())
+        if not cached_gguf_manifest_complete(
+            cached_repo, quant, source
+        ) or cached_gguf_source_partial(cached_repo, quant, source):
+            return None
+    file_variant = variant if _direct_gguf_for_variant(target, variant) is not None else file.name
+    return ModelEntry(group, name, variant, target, file_variant)
+
+
+def _cached_variant_entry(row: dict, variant: str) -> Optional[ModelEntry]:
+    from hub.services.models.catalog_classification import _gguf_path_task
+    from hub.utils.gguf_sources import CHAT_GGUF_TASKS, gguf_cache_snapshots
+
+    repo_id = row["repo_id"]
+    load_id = row.get("load_id")
+    repo_dir = Path(row["cache_path"])
+    preferred = _reachable_snapshots(repo_dir, load_id)
+    snapshots = preferred
+    if load_id == repo_id:
+        # A repo ID can resolve in any chat snapshot. Try the inventory's chosen revision first.
+        other_snapshots = (
+            snapshot
+            for snapshot in gguf_cache_snapshots(repo_id)
+            if snapshot not in preferred
+            and _gguf_path_task(snapshot, (repo_id,)) in CHAT_GGUF_TASKS
+        )
+        snapshots = chain(preferred, other_snapshots)
+    for snapshot in snapshots:
+        entry = _gguf_variant_entry(snapshot, variant, "Downloaded", repo_id, cached_repo = repo_id)
+        if entry is not None:
+            return entry
+    return None
+
+
+def cached_entries(gguf_variant: Optional[str] = None) -> List[ModelEntry]:
     gguf_rows, model_rows = _cached_catalog_rows()
     entries = []
     for row in gguf_rows:
@@ -465,6 +499,11 @@ def cached_entries() -> List[ModelEntry]:
             or row.get("task") in NON_CHAT_TASKS
             or row.get("capabilities", {}).get("can_chat") is False
         ):
+            continue
+        if gguf_variant:
+            entry = _cached_variant_entry(row, gguf_variant)
+            if entry is not None:
+                entries.append(entry)
             continue
         entries.append(
             ModelEntry(
@@ -480,8 +519,7 @@ def cached_entries() -> List[ModelEntry]:
         # A cached embedding/CLIP repo has task None like any chat repo; can_chat is the gate.
         if row.get("capabilities", {}).get("can_chat") is False:
             continue
-        # A diffusion repo also carries no task, and its pipeline root has no config for can_chat to read,
-        # so neither gate above catches it.
+        # A diffusion repo carries no task and no root config, so neither gate catches it.
         if row.get("diffusers"):
             continue
         entries.append(ModelEntry("Downloaded", row["repo_id"], "", _cached_model_load_id(row)))
@@ -539,15 +577,12 @@ def _local_dir_holds_a_payload(path: Path) -> bool:
     )
     from utils.paths.path_utils import is_appledouble_metadata
 
-    # A pipeline keeps its weights in component subdirs, so the torn test below reads an empty root
-    # and would call every pipeline unserviceable.
+    # A pipeline keeps its weights in component subdirs; the torn test would reject every one.
     if _is_diffusers_pipeline_dir(path):
         return True
     if _local_payload_is_torn(path):
         return False
-    # iterdir, not glob("*.gguf"): the glob is case-sensitive on Linux and macOS while
-    # _is_main_gguf_filename lowercases first, so a folder holding Model.GGUF was classified as a
-    # GGUF model and then dropped by this gate.
+    # iterdir, not glob("*.gguf"): the glob is case-sensitive on Linux and macOS.
     try:
         children = list(path.iterdir())
     except OSError:
@@ -558,12 +593,8 @@ def _local_dir_holds_a_payload(path: Path) -> bool:
 
 
 def _local_is_a_diffusers_pipeline(model) -> bool:
-    """Whether a local row is a diffusers pipeline, which never answers a chat turn.
-
-    An unrecognised pipeline gets no task and no root config for can_chat to read, so both
-    gates pass it while the payload check accepts its pipeline index. The cached path says
-    this with the row's ``diffusers`` flag; this is the local twin.
-    """
+    """Diffusers pipelines never answer chat; an unrecognised one passes both can_chat gates with no
+    task or root config, so the local check mirrors the cached diffusers flag."""
     from hub.services.models.catalog_classification import _local_is_diffusers
     return bool(_local_is_diffusers(model))
 
@@ -619,16 +650,20 @@ def _registered_custom_hf_cache(model) -> bool:
         return False
 
 
-def local_folder_entries() -> List[ModelEntry]:
+def local_folder_entries(gguf_variant: Optional[str] = None) -> List[ModelEntry]:
     entries = []
     for model in _local_catalog_rows():
+        ollama_tag = model.source == "ollama" and model.model_format == "gguf"
         if (
-            model.source not in LOCAL_SOURCES and not _registered_custom_hf_cache(model)
+            model.source not in LOCAL_SOURCES
+            and not ollama_tag
+            and not _registered_custom_hf_cache(model)
         ) or model.partial:
             continue
+        if ollama_tag and (gguf_variant or _ollama_tag_embeds(model)):
+            continue
         is_gguf = model.model_format == "gguf" or model.path.lower().endswith(".gguf")
-        # No format gate: _dir_model_format reports only "gguf" or None, so a safetensors checkpoint
-        # arrives as None and a "safetensors" literal dropped every non-GGUF model.
+        # No format gate: _dir_model_format yields only gguf or None, so a safetensors literal would drop every non-GGUF model.
         if _local_model_task(model) in NON_CHAT_TASKS:
             continue
         # No format gate, so embedding and CLIP exports get through; only this stops them.
@@ -642,6 +677,13 @@ def local_folder_entries() -> List[ModelEntry]:
             continue
         target = model.load_id or model.id
         if is_gguf:
+            if gguf_variant and (Path(target).is_dir() or _is_gguf_file(target)):
+                entry = _gguf_variant_entry(
+                    Path(target), gguf_variant, "Downloaded", model.display_name
+                )
+                if entry is not None:
+                    entries.append(entry)
+                continue
             target = _gguf_load_target(target)
         entries.append(
             ModelEntry(
@@ -654,7 +696,55 @@ def local_folder_entries() -> List[ModelEntry]:
     return entries
 
 
-def _safe(fn) -> List[ModelEntry]:
+def _ollama_tag_embeds(model) -> bool:
+    from utils.models.gguf_metadata import is_gguf_embedding_model
+    try:
+        return is_gguf_embedding_model(model.path, model.model_id)
+    except Exception:
+        return False
+
+
+def _installed_ollama_ref(model_id: str) -> Optional[str]:
+    if ":" not in model_id.rsplit("/", 1)[-1]:
+        model_id += ":latest"
+    for row in _local_catalog_rows():
+        if row.source == "ollama" and row.model_format == "gguf" and row.model_id == model_id:
+            return row.load_id
+    return None
+
+
+def ollama_load_target(model: str) -> str:
+    if not model.startswith(("ollama/", "ollama-manifest:")):
+        return model
+    from unsloth_cli._inference import ensure_studio_backend_path
+
+    ensure_studio_backend_path(seed_cache_env = False)
+    from hub.services.models.ollama import is_ollama_manifest_ref, materialize_ollama_model_ref
+
+    ref = model if is_ollama_manifest_ref(model) else _installed_ollama_ref(model)
+    if ref is None:
+        return model
+    try:
+        return materialize_ollama_model_ref(ref)
+    except (OSError, ValueError) as error:
+        import typer
+        typer.echo(f"Could not open the Ollama model {model}: {error}", err = True)
+        raise typer.Exit(code = 1)
+
+
+def ollama_system_prompt(path: str) -> str:
+    from hub.services.models.ollama import (
+        ollama_manifest_ref_for_path,
+        ollama_model_ref_system_prompt,
+    )
+    try:
+        ref = ollama_manifest_ref_for_path(path)
+        return ollama_model_ref_system_prompt(ref) if ref else ""
+    except (OSError, ValueError):
+        return ""
+
+
+def _safe(fn, **kwargs) -> List[ModelEntry]:
     """Run one source, and never let it take the other three down with it.
 
     Fails open, since a picker missing one group beats a traceback where a model list should
@@ -662,13 +752,12 @@ def _safe(fn) -> List[ModelEntry]:
     the reason turns "my HF cache is unreadable" into an empty list. UNSLOTH_DEBUG re-raises.
     """
     try:
-        return fn()
+        return fn(**kwargs)
     except Exception as error:
         # Same truthy set the rest of the tree uses (utils.utils, utils.transformers_version).
         if os.environ.get("UNSLOTH_DEBUG", "").strip().lower() in ("1", "true", "yes", "on"):
             raise
-        # Not at module scope: this module must pull in nothing beyond the inventory layer
-        # (test_catalog_inventory_works_without_fastapi_or_routes).
+        # Not at module scope: this module must pull in nothing beyond the inventory layer (test_catalog_inventory_works_without_fastapi_or_routes).
         import typer
 
         typer.echo(
@@ -680,8 +769,7 @@ def _safe(fn) -> List[ModelEntry]:
 
 
 def _shorten_names(entries: List[ModelEntry]) -> None:
-    # Counted over EVERY visible label, not just the prefixed ones: a fine-tune already named
-    # Qwen3-0.6B is what an unsloth/Qwen3-0.6B row would collide with once shortened.
+    # Count every visible label: an unprefixed fine-tune can collide once prefixes are shortened.
     counts = {}
     for entry in entries:
         short = entry.name.split("/")[-1].lower()
@@ -718,10 +806,14 @@ def _dedup_key(model: str):
         return os.path.normcase(model) if os.path.isabs(model) else model.lower()
 
 
-def list_chat_models() -> List[ModelEntry]:
-    entries = []
-    for fn in (trained_entries, exported_entries, cached_entries, local_folder_entries):
-        entries.extend(_safe(fn))
+def list_chat_models(*, gguf_variant: Optional[str] = None) -> List[ModelEntry]:
+    options = {"gguf_variant": gguf_variant} if gguf_variant else {}
+    entries = [
+        *_safe(trained_entries),
+        *_safe(exported_entries, **options),
+        *_safe(cached_entries, **options),
+        *_safe(local_folder_entries, **options),
+    ]
     seen = set()
     unique = []
     for entry in entries:

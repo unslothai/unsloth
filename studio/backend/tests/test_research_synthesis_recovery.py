@@ -16,8 +16,7 @@ from storage import studio_db
 
 FIRST_DRAFT = "## Findings\n\n" + ("The evidence says a great deal. " * 120).strip()
 SHORTER_DRAFT = "## Findings\n\nToo little."
-# One gathered source: a run that gathers nothing fails before synthesis, which is not what
-# these tests are about.
+# One gathered source: a run that gathers nothing fails before synthesis.
 SEARCH_RESULT = (
     "Title: What happened\nURL: https://example.test/what-happened\n"
     "Snippet: It happened on a Tuesday."
@@ -104,7 +103,6 @@ def _run_synthesis(monkeypatch, *, synthesis, recovery) -> dict:
             return synthesis
         if phase == "synthesis_recovery":
             return recovery
-        # Unparseable, so the step falls back to the plan's one seed action.
         return "not json", "", "stop", None
 
     monkeypatch.setattr(supervisor, "_stream_completion", fake_stream_completion)
@@ -185,9 +183,7 @@ def test_attempts_emptied_by_validation_still_fail_the_run(research_home, monkey
 
 
 def test_a_complete_recovery_beats_a_longer_truncated_first_draft(research_home, monkeypatch):
-    """`length` is the one finish reason that means the text is unfinished, so size is
-    the wrong tiebreak: picking the longer draft delivered a truncated report, and
-    labelled it incomplete, while a finished one was in hand."""
+    """A length finish is unfinished text, so a complete recovery beats a longer truncated draft."""
     complete = "## Findings\n\nDemand outran supply.\n\n## Conclusion\n\nDone."
 
     finished = _run_synthesis(
@@ -250,16 +246,143 @@ def test_a_recovery_padded_with_a_source_list_does_not_win_on_length(research_ho
     assert FIRST_DRAFT in finished["report"]
 
 
+OVERVIEW = "## Overview\n\nDemand rose 4% in 2025."
+RECOMMENDATIONS = "## Recommendations\n\nAdd four hours of overnight battery storage by 2030."
+ENERGY_SOURCES = (
+    "## Sources\n\nSolar and wind now supply 38% of generation; gas covers the evening peak."
+)
+BIBLIOGRAPHY = (
+    "## References\n\n- [Grid report](https://example.test/grid)\n"
+    "- https://example.test/what-happened"
+)
+QUOTED_BIBLIOGRAPHY = "**Source List**\n\n> [Grid report](https://example.test/grid)"
+GROUPED_BIBLIOGRAPHY = (
+    "## Works Cited\n\n"
+    "### Grid operator\n\n1. [Grid report](https://example.test/grid)\n\n"
+    "### Regulator\n\n1. [Winter outlook](https://example.test/winter)"
+)
+CONCLUSION_WITH_SOURCE_LEAD_IN = (
+    "## Conclusion\n\nSources:\n\n"
+    "- Solar and wind cover daytime demand.\n- Gas covers the evening peak."
+)
+
+
+@pytest.mark.parametrize(
+    "draft, expected",
+    [
+        (
+            f"{OVERVIEW}\n\n{ENERGY_SOURCES}\n\n{RECOMMENDATIONS}",
+            f"{OVERVIEW}\n\n{ENERGY_SOURCES}\n\n{RECOMMENDATIONS}",
+        ),
+        (
+            f"{OVERVIEW}\n\n{BIBLIOGRAPHY}\n\n{RECOMMENDATIONS}",
+            f"{OVERVIEW}\n\n{RECOMMENDATIONS}",
+        ),
+        (f"{OVERVIEW}\n\n{RECOMMENDATIONS}\n\n{BIBLIOGRAPHY}", f"{OVERVIEW}\n\n{RECOMMENDATIONS}"),
+        (
+            f"{OVERVIEW}\n\n**Bibliography**\n\n1. Smith, J. (2024). Grid reliability. Energy Journal.",
+            OVERVIEW,
+        ),
+        (
+            f"{OVERVIEW}\n\n{CONCLUSION_WITH_SOURCE_LEAD_IN}",
+            f"{OVERVIEW}\n\n{CONCLUSION_WITH_SOURCE_LEAD_IN}",
+        ),
+        (
+            f"{OVERVIEW}\n\n{GROUPED_BIBLIOGRAPHY}\n\n{RECOMMENDATIONS}",
+            f"{OVERVIEW}\n\n{RECOMMENDATIONS}",
+        ),
+        (
+            f"{OVERVIEW}\n\n## Sources\n\n{RECOMMENDATIONS}",
+            f"{OVERVIEW}\n\n## Sources\n\n{RECOMMENDATIONS}",
+        ),
+        (f"{QUOTED_BIBLIOGRAPHY}\n\n{BIBLIOGRAPHY}\n\n{RECOMMENDATIONS}", RECOMMENDATIONS),
+    ],
+    ids = [
+        "substantive-sources",
+        "middle-bibliography",
+        "terminal-bibliography",
+        "terminal-plain-text-bibliography",
+        "terminal-colon-lead-in",
+        "grouped-middle-bibliography",
+        "empty-middle-section",
+        "consecutive-bibliographies-at-start",
+    ],
+)
+def test_source_sections_in_the_saved_report(research_home, monkeypatch, draft, expected):
+    finished = _run_synthesis(
+        monkeypatch,
+        synthesis = (draft, "", "stop", None),
+        recovery = ("", "", "stop", None),
+    )
+
+    assert finished["status"] == "completed"
+    assert finished["report"] == expected
+
+
+@pytest.mark.parametrize(
+    "section, claims",
+    [
+        (
+            "## Sources\n\n### Generation mix",
+            "- Solar and wind supply 38% of annual generation.\n- Gas covers the evening peak.",
+        ),
+        ("**Sources**", "- Rooftop solar supplied most of the added daytime capacity."),
+    ],
+    ids = ["nested-atx", "bold"],
+)
+def test_keeps_substantive_source_sections_with_cited_bullets(
+    research_home, monkeypatch, section, claims
+):
+    report = (
+        f"{OVERVIEW}\n\n{section}\n\n{claims}\n"
+        "- [Grid operator](https://example.test/what-happened)\n\n"
+        f"{RECOMMENDATIONS}"
+    )
+
+    finished = _run_synthesis(
+        monkeypatch,
+        synthesis = (report, "", "stop", None),
+        recovery = ("", "", "stop", None),
+    )
+
+    assert finished["report"] == report.replace("[Grid operator]", "[What happened]")
+
+
+def test_retained_sections_still_validate_their_links(research_home, monkeypatch):
+    code = "```markdown\n## Sources\n- https://literal.example.test/file\n```"
+    opening = f"{OVERVIEW}\n\n{code}"
+    references = "  ## References ##\n\n- [Grid report](https://example.test/what-happened)"
+    closing = (
+        "**Recommendations**\n\n"
+        "Confirm with [the operator](https://example.test/what-happened) "
+        "before using [the draft schedule](https://invented.test/schedule)."
+    )
+    report = f"{opening}\n\n{references}\n\n{closing}\n\n{BIBLIOGRAPHY}".replace("\n", "\r\n")
+
+    finished = _run_synthesis(
+        monkeypatch,
+        synthesis = (report, "", "stop", None),
+        recovery = ("", "", "stop", None),
+    )
+
+    expected = (
+        f"{opening}\n\n**Recommendations**\n\n"
+        "Confirm with [What happened](https://example.test/what-happened) "
+        "before using the draft schedule."
+    )
+    assert finished["report"] == expected.replace("\n", "\r\n")
+
+
 @pytest.mark.parametrize(
     "tail",
     [
-        "```python\nctx = 32768,\nrope_scaling =",  # unterminated top-level fence
-        "  ```python\n  ctx = 32768,",  # indented, still top level
-        "> ```python\n> ctx = 32768,",  # fence inside a quote
-        "- step one\n\n  ```python\n  ctx = 32768,",  # fence inside a list
-        "```python `example`\n\nand then",  # backticks in the info string
-        "| model | ctx |\n|---|---|\n| gemma |",  # cut off mid-table
-        "Demand outran supply because the",  # cut off mid-sentence
+        "```python\nctx = 32768,\nrope_scaling =",
+        "  ```python\n  ctx = 32768,",
+        "> ```python\n> ctx = 32768,",
+        "- step one\n\n  ```python\n  ctx = 32768,",
+        "```python `example`\n\nand then",
+        "| model | ctx |\n|---|---|\n| gemma |",
+        "Demand outran supply because the",
     ],
     ids = [
         "fence",
@@ -300,7 +423,6 @@ def test_a_recovery_padded_with_invented_citations_does_not_win_on_length(
         recovery = (SHORTER_DRAFT + "\n\n" + invented, "", "length", {"completion_tokens": 16384}),
     )
 
-    # The padded recovery would win a raw-length tiebreak, which is the point.
     assert len(SHORTER_DRAFT + "\n\n" + invented) > len(FIRST_DRAFT)
     assert finished["status"] == "completed"
     assert FIRST_DRAFT in finished["report"]

@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { ModelType } from "@/types/training";
+import type {
+  FullFinetuningPrecision,
+  GgufInt8Base,
+  LoraBasePrecision,
+  ModelType,
+  QatScheme,
+} from "@/types/training";
 import type { PipelineType } from "@huggingface/hub";
 export const CONTEXT_LENGTHS = [
   512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
@@ -17,10 +23,8 @@ export const TARGET_MODULES = [
   "down_proj",
 ];
 
-/** CPT trains embeddings via modules_to_save; keep them visible in the UI. */
 export const CPT_EMBEDDING_MODULES = ["embed_tokens", "lm_head"] as const;
 
-/** CPT requires embed_tokens and lm_head in addition to standard LoRA modules. */
 export const CPT_TARGET_MODULES = [...TARGET_MODULES, ...CPT_EMBEDDING_MODULES];
 
 const CPT_UI_TARGET_MODULES = ["all-linear", ...CPT_TARGET_MODULES] as const;
@@ -39,7 +43,6 @@ export function isCptAllLinearTargetModules(
   );
 }
 
-/** Preserve all-linear model defaults for CPT. */
 export function resolveCptTargetModules(
   currentTargetModules: readonly string[],
 ): string[] {
@@ -51,6 +54,13 @@ export function resolveCptTargetModules(
 
 export function getCptUiTargetModules(): readonly string[] {
   return CPT_UI_TARGET_MODULES;
+}
+
+/** all-linear is a chip outside CPT too: model defaults (Qwen3-VL, Qwen3.5, LFM2, ...) ship it. */
+const UI_TARGET_MODULES = ["all-linear", ...TARGET_MODULES] as const;
+
+export function getUiTargetModules(isCpt: boolean): readonly string[] {
+  return isCpt ? CPT_UI_TARGET_MODULES : UI_TARGET_MODULES;
 }
 
 export function isCptTargetModuleActive(
@@ -99,14 +109,22 @@ export const OPTIMIZER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "adamw_8bit", label: "AdamW 8-bit" },
   { value: "paged_adamw_8bit", label: "Paged AdamW 8-bit" },
-  { value: "adamw_bnb_8bit", label: "AdamW BNB 8-bit" },
+  // Same optimizer as adamw_8bit (Unsloth's 8-bit kernels, with or without bitsandbytes).
+  { value: "adamw_bnb_8bit", label: "AdamW 8-bit (adamw_bnb_8bit)" },
   { value: "paged_adamw_32bit", label: "Paged AdamW 32-bit" },
   { value: "adamw_torch", label: "AdamW (PyTorch)" },
   { value: "adamw_torch_fused", label: "AdamW (PyTorch Fused)" },
+  { value: "adamw_torch_8bit", label: "AdamW 8-bit (torchao)" },
+  { value: "adamw_4bit_unsloth", label: "AdamW 4-bit (Unsloth)" },
+  { value: "lion_8bit", label: "Lion 8-bit" },
+  { value: "paged_lion_8bit", label: "Paged Lion 8-bit" },
+  { value: "ademamix_8bit", label: "AdEMAMix 8-bit" },
+  { value: "paged_ademamix_8bit", label: "Paged AdEMAMix 8-bit" },
+  { value: "muon", label: "Muon" },
+  { value: "muon_8bit", label: "Muon 8-bit" },
 ];
 
-// MLX trainer optimizers (Apple Silicon); must match SUPPORTED_MLX_OPTIMIZERS in unsloth-zoo's
-// mlx/trainer.py. The CUDA/torch names above are remapped to AdamW on MLX.
+// Must match SUPPORTED_MLX_OPTIMIZERS in unsloth-zoo's mlx/trainer.py.
 export const MLX_OPTIMIZER_OPTIONS: ReadonlyArray<{
   value: string;
   label: string;
@@ -125,13 +143,15 @@ export const LR_SCHEDULER_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "linear", label: "Linear" },
   { value: "cosine", label: "Cosine" },
+  { value: "constant_with_warmup", label: "Constant + warmup" },
+  { value: "constant", label: "Constant" },
 ];
 
-/** Method-aware learning rate defaults; the backend mirrors these in
- * studio/backend/assets/configs/. */
+/** Method-aware LR defaults; mirrored in studio/backend/assets/configs/. */
 export const LR_DEFAULT_LORA = 2e-4;
 export const LR_DEFAULT_FULL = 2e-5;
 export const LR_DEFAULT_CPT = 5e-5;
+export const LR_DEFAULT_DECISION_FULL = 2.5e-5;
 
 // Also the advanced-settings summary's "unchanged" reference while CPT is selected.
 export const CPT_LORA_HYPERPARAMS = {
@@ -159,10 +179,30 @@ export const DEFAULT_HYPERPARAMS = {
   warmupSteps: 5,
   maxSteps: 60,
   saveSteps: 0,
+  saveTotalLimit: 2,
   evalSteps: 0.0,
-  packing: false,
-  trainOnCompletions: false,
+  earlyStoppingPatience: 0,
+  drafterEnabled: false,
+  drafterStrategy: "auto" as const,
+  drafterDataSource: "dataset" as const,
+  drafterMaxExamples: 2000,
+  drafterEpochs: 1,
+  drafterLearningRate: null as number | null,
+  drafterDraftSteps: 3,
+  packing: true,
+  trainOnCompletions: true,
   gradientCheckpointing: "unsloth" as const,
+  ggufInt8Base: "auto" as GgufInt8Base,
+  loraBasePrecision: "default" as LoraBasePrecision,
+  qatScheme: "none" as QatScheme,
+  fullFinetuningPrecision: "default" as FullFinetuningPrecision,
+  offloadOptimizerState: false,
+  asyncCheckpoint: false,
+  // Auto swaps nothing when the model fits; off lets Windows silently spill an oversized run into RAM.
+  offloadLayers: "auto" as number | "auto",
+  offloadVramGb: null as number | null,
+  offloadVramGbPerDevice: {} as Record<string, number | null>,
+  prefetchDepth: 2 as number | "auto",
   randomSeed: 3407,
   enableWandb: false,
   wandbToken: "",
@@ -198,6 +238,7 @@ export const MODEL_TYPE_TO_HF_TASKS: Record<
     "text-to-audio",
   ],
   embeddings: ["feature-extraction"],
+  decision: ["text-classification"],
 };
 
 export const PRIORITY_TRAINING_MODELS: readonly string[] = [
@@ -212,15 +253,35 @@ export const PRIORITY_TRAINING_MODELS: readonly string[] = [
   "unsloth/Qwen3-0.6B",
   "unsloth/gemma-3-4b-it",
   "unsloth/embeddinggemma-300m",
+  "convaiinnovations/laya",
   "unsloth/orpheus-3b-0.1-ft",
   "unsloth/Llama-3.1-8B-Instruct",
   "unsloth/Llama-3.2-3B-Instruct",
 ];
 
+const LAYA_TRAINING_MODEL = "convaiinnovations/laya";
+const CLEF_OMNI_MLX_TRAINING_MODEL = "mlx-community/clef-omni-8bit";
+
+/** The pinned models for a device: Clef Omni trains only through MLX, so only a Mac lists it. */
+export function priorityTrainingModels(
+  deviceType?: string | null,
+): readonly string[] {
+  return deviceType === "mac"
+    ? PRIORITY_TRAINING_MODELS.flatMap((id) =>
+        id === LAYA_TRAINING_MODEL ? [id, CLEF_OMNI_MLX_TRAINING_MODEL] : [id],
+      )
+    : PRIORITY_TRAINING_MODELS;
+}
+
 /** Pin priority models to the top of a list of model IDs, preserving their defined order. */
-export function applyPriorityOrdering(ids: string[]): string[] {
+export function applyPriorityOrdering(
+  ids: string[],
+  deviceType?: string | null,
+): string[] {
   const idSet = new Set(ids);
-  const pinned = PRIORITY_TRAINING_MODELS.filter((id) => idSet.has(id));
+  const pinned = priorityTrainingModels(deviceType).filter((id) =>
+    idSet.has(id),
+  );
   const pinnedSet = new Set(pinned);
   const rest = ids.filter((id) => !pinnedSet.has(id));
   return [...pinned, ...rest];

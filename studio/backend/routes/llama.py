@@ -1,20 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama.cpp prebuilt update endpoints -- the single main update item.
-
-GET  /api/llama/update-status  -> is a newer prebuilt available + job state
-GET  /api/llama/update-changelog -> new carried changes since the installed build
-POST /api/llama/update         -> download + atomically swap to the latest
-
-Detection reuses utils.llama_cpp_freshness; the swap reuses install_llama_prebuilt.py via
-utils.llama_cpp_update. Both fail open so the UI never blocks on a missing marker / offline GitHub.
-
-whisper.cpp updates piggyback here: the status payload carries a whisper sub-status (update_available is the
-llama OR whisper union) and the apply job chains a whisper phase after the llama phase when whisper is behind,
-with a per-phase breakdown in job.phases. All pre-existing top-level fields keep their shape, so older clients
-keep working unchanged.
-"""
+"""llama.cpp prebuilt update routes: GET /api/llama/update-status, GET /api/llama/update-changelog,
+POST /api/llama/update; fail open; old top-level fields keep shape so older clients work; whisper
+and audio.cpp chain as phases."""
 
 from __future__ import annotations
 
@@ -32,6 +21,7 @@ from utils.llama_cpp_update import (
     get_backend_status,
     get_update_changelog,
     get_update_status,
+    set_reload_loop,
     start_backend_switch,
     start_update,
 )
@@ -79,6 +69,10 @@ class WhisperSubStatus(BaseModel):
     )
 
 
+class AudioCppSubStatus(WhisperSubStatus):
+    """The audio.cpp phase inside the llama update item; latest_tag is the release this Studio pins."""
+
+
 class LlamaUpdateStatusResponse(BaseModel):
     supported: bool = Field(
         False,
@@ -88,13 +82,13 @@ class LlamaUpdateStatusResponse(BaseModel):
         False,
         description = (
             "True when an update would do something: llama.cpp is behind OR the "
-            "whisper piggyback is behind."
+            "whisper piggyback is behind OR audio.cpp is not the pinned release."
         ),
     )
     llama_update_available: bool = Field(
         False, description = "True when the latest llama.cpp release is newer than the install."
     )
-    update_component: Optional[Literal["llama", "whisper"]] = Field(
+    update_component: Optional[Literal["llama", "whisper", "audio"]] = Field(
         None,
         description = "Component whose versions the combined update banner should display.",
     )
@@ -128,6 +122,9 @@ class LlamaUpdateStatusResponse(BaseModel):
     )
     whisper: Optional[WhisperSubStatus] = Field(
         None, description = "Whisper piggyback sub-status; None when the probe is unavailable."
+    )
+    audio: Optional[AudioCppSubStatus] = Field(
+        None, description = "audio.cpp phase sub-status; None when the probe is unavailable."
     )
     job: LlamaUpdateJob = Field(default_factory = LlamaUpdateJob)
 
@@ -168,8 +165,7 @@ _last_llama_update_step = -1
 
 
 def _log_llama_update_progress(job: LlamaUpdateJob) -> None:
-    """One llama_update_progress line per 10% step so a prebuilt update reports
-    progress without a line per poll. Resyncs when a new update starts."""
+    """Log one llama_update_progress line per 10% step, not per poll; resets when a new update starts."""
     global _last_llama_update_step
     if job.state != "running" or job.progress is None:
         return
@@ -207,6 +203,7 @@ async def llama_update_status(
 async def llama_update(
     current_subject: str = Depends(get_current_subject),
 ) -> LlamaUpdateActionResponse:
+    set_reload_loop(asyncio.get_running_loop())
     action = await asyncio.to_thread(start_update)
     return LlamaUpdateActionResponse(**action)
 
@@ -242,7 +239,25 @@ class LlamaBackendOption(BaseModel):
         False, description = "True when a prebuilt for this backend installs on this host."
     )
     unavailable_reason: Optional[str] = Field(
-        None, description = "unavailable | no_prebuilt | error, when available is false."
+        None,
+        description = (
+            "unavailable | no_prebuilt | other_release | error | rocm_not_installed | "
+            "rocm_no_access, "
+            "when available is false."
+        ),
+    )
+    unavailable_detail: Optional[str] = Field(
+        None, description = "The resolver's own message for an unavailable backend."
+    )
+    unavailable_hint: Optional[str] = Field(
+        None, description = "What to do so this backend can install, when known."
+    )
+    applies_to_host: bool = Field(
+        True,
+        description = (
+            "False when this host has no GPU the backend runs on (ROCm with no AMD card), "
+            "so the picker leaves it out instead of greying it."
+        ),
     )
     resolved_backend: Optional[str] = Field(
         None, description = "For 'auto', the backend hardware detection picks right now."
@@ -300,10 +315,17 @@ async def llama_backend_status(
     force_refresh: bool = Query(
         False, description = "Bypass the 24h resolver cache for an explicit re-check."
     ),
+    max_age_seconds: Optional[float] = Query(
+        None,
+        ge = 0,
+        description = "With force_refresh, accept a resolve at most this many seconds old (capped server-side).",
+    ),
     current_subject: str = Depends(get_current_subject),
 ) -> LlamaBackendStatusResponse:
     # Off the event loop: resolving the options runs the installer's probe.
-    status = await asyncio.to_thread(get_backend_status, force_refresh = force_refresh)
+    status = await asyncio.to_thread(
+        get_backend_status, force_refresh = force_refresh, max_age = max_age_seconds
+    )
     return LlamaBackendStatusResponse(**status)
 
 
@@ -322,5 +344,6 @@ async def llama_backend_switch(
     progress exactly as they do for an update.
     """
     logger.info("llama_backend_switch_requested", backend = request.backend)
+    set_reload_loop(asyncio.get_running_loop())
     action = await asyncio.to_thread(start_backend_switch, request.backend)
     return LlamaUpdateActionResponse(**action)

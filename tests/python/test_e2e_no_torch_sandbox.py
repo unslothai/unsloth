@@ -382,16 +382,14 @@ class TestDataclassInstantiation:
         assert result.returncode == 0, f"Failed:\n{result.stderr.decode()}"
 
     def test_deepseek_ocr_collator_instantiate(self, no_torch_venv):
-        """DeepSeekOCRDataCollator has correct default field values."""
         code = textwrap.dedent(f"""\
             import sys, types
             loggers = types.ModuleType('loggers')
             loggers.get_logger = lambda n: None
             sys.modules['loggers'] = loggers
             exec(open({str(DATA_COLLATORS)!r}, encoding = "utf-8").read())
-            obj = DeepSeekOCRDataCollator(processor=None)
-            assert obj.processor is None
-            assert obj.max_length == 2048
+            obj = DeepSeekOCRDataCollator(tokenizer=None, model=None)
+            assert obj.image_size == 640 and obj.base_size == 1024 and obj.crop_mode is True
             assert obj.ignore_index == -100
             print("OK")
         """)
@@ -730,8 +728,7 @@ class TestInstallShLogic:
         assert b"ERROR" in r.stderr
 
     def test_python_version_resolution(self):
-        """Python version defaults to 3.12 on Intel Mac, 3.13 elsewhere.
-        --python overrides both."""
+        """The Python version defaults to 3.12 on Intel Mac and 3.13 elsewhere; --python overrides both."""
         script = textwrap.dedent("""\
             MAC_INTEL="$1"
             _USER_PYTHON="$2"
@@ -884,7 +881,6 @@ class TestInstallPythonStackFiltering:
         ):
             assert ips._infer_no_torch() is False
 
-        # Unset on Intel Mac -> True (platform fallback).
         env = os.environ.copy()
         env.pop("UNSLOTH_NO_TORCH", None)
         with (
@@ -925,8 +921,7 @@ def _server_port() -> int:
 
 server = pytest.mark.server
 
-# from_name as well as discover: only 3.11+ routes named lookups through discover, and
-# Distribution.name is absent on 3.9.
+# Patch from_name too: only 3.11+ routes it through discover; Distribution.name absent on 3.9.
 _HIDE_TORCH_SITECUSTOMIZE = textwrap.dedent(
     """
     import importlib.metadata as _metadata
@@ -979,14 +974,12 @@ class TestLiveServerStartup:
         port = _server_port()
         backend_dir = BACKEND_DIR
 
-        # Preserve packages in the user's Studio venv.
         hide_dir = tmp_path_factory.mktemp("hide_torch")
         (hide_dir / "sitecustomize.py").write_text(_HIDE_TORCH_SITECUSTOMIZE, encoding = "utf-8")
 
         env = os.environ.copy()
         env["PYTHONPATH"] = os.pathsep.join([str(hide_dir), str(backend_dir)])
 
-        # A sitecustomize that never loaded otherwise reads as a puzzling chat_only failure.
         hidden = subprocess.run(
             [
                 str(py),
@@ -1095,7 +1088,7 @@ class TestLiveServerStartup:
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{port}{ep}", timeout = 5)
             except urllib.error.HTTPError:
-                pass  # 4xx/5xx fine -- server didn't crash
+                pass
             except urllib.error.URLError:
                 pytest.fail(f"Server stopped responding at {ep}")
 

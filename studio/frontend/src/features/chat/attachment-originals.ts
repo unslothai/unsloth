@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import type { CompleteAttachment, PendingAttachment } from "@assistant-ui/react";
+import { fileToBase64 } from "@/lib/audio-utils";
+import { decodeBase64Bytes } from "@/lib/base64-bytes";
+import { fetchChatAttachmentBlob, uploadChatAttachmentOriginal } from "./api/chat-api";
+
+export interface ChatAttachmentOriginal {
+  sha256: string;
+  sizeBytes: number;
+}
+
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const ORIGINAL_EXTENSIONS = /\.(pdf|docx|xlsx|xlsm|pptx)$/i;
+const ORIGINAL_TYPES: Record<string, string> = {
+  "application/pdf": "pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "application/vnd.ms-excel.sheet.macroenabled.12": "xlsm",
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
+};
+
+function originalUpload(file: File): File | null {
+  if (ORIGINAL_EXTENSIONS.test(file.name)) return file;
+  const type = file.type.split(";", 1)[0]!.trim().toLowerCase();
+  const extension = Object.hasOwn(ORIGINAL_TYPES, type) ? ORIGINAL_TYPES[type] : undefined;
+  return extension ? new File([file], `${file.name || "document"}.${extension}`, { type: file.type }) : null;
+}
+
+export function attachmentOriginal(attachment: unknown): ChatAttachmentOriginal | null {
+  const original = (attachment as { original?: unknown } | null)?.original;
+  if (!original || typeof original !== "object") return null;
+  const { sha256, sizeBytes } = original as Partial<ChatAttachmentOriginal>;
+  return typeof sha256 === "string" && typeof sizeBytes === "number" ? { sha256, sizeBytes } : null;
+}
+
+export async function withAttachmentOriginal(
+  pending: Pick<PendingAttachment, "file">,
+  complete: CompleteAttachment,
+  temporary: boolean,
+  epoch: number,
+  forPythonTool: boolean,
+): Promise<CompleteAttachment> {
+  // Other documents are uploaded only for the python tool's sandbox.
+  const upload =
+    complete.type === "document" && !attachmentOriginal(complete)
+      ? (originalUpload(pending.file) ?? (forPythonTool ? pending.file : null))
+      : null;
+  if (!upload) return complete;
+  // A temporary chat keeps its files in memory, python tool or not: it promises nothing is saved.
+  if (temporary) return { ...complete, file: pending.file } as CompleteAttachment;
+  try {
+    const original: ChatAttachmentOriginal = await uploadChatAttachmentOriginal(upload, epoch);
+    return { ...complete, original } as CompleteAttachment;
+  } catch {
+    return complete;
+  }
+}
+
+export async function persistAttachmentOriginals(
+  attachments: readonly CompleteAttachment[] | undefined,
+  epoch: number,
+): Promise<CompleteAttachment[]> {
+  return Promise.all(
+    (attachments ?? []).map(async (attachment) => {
+      const { file, ...rest } = attachment as CompleteAttachment & { file?: unknown };
+      if (file === undefined) return attachment;
+      // A file was kept only because a send wanted it stored (a python turn keeps any document).
+      const upload =
+        file instanceof File && !attachmentOriginal(rest) ? (originalUpload(file) ?? file) : null;
+      if (!upload) return rest as CompleteAttachment;
+      try {
+        const original: ChatAttachmentOriginal = await uploadChatAttachmentOriginal(upload, epoch);
+        return { ...rest, original } as CompleteAttachment;
+      } catch {
+        return rest as CompleteAttachment;
+      }
+    }),
+  );
+}
+
+function backupAttachments(messages: readonly unknown[]) {
+  return messages.flatMap((message) => {
+    const { id: messageId, attachments } = (message ?? {}) as { id?: unknown; attachments?: unknown };
+    if (typeof messageId !== "string" || !Array.isArray(attachments)) return [];
+    return attachments.flatMap((attachment: { id?: unknown; name?: unknown }) => {
+      const original = attachmentOriginal(attachment);
+      return original && SHA256_RE.test(original.sha256) && typeof attachment.id === "string"
+        ? [{ messageId, attachmentId: attachment.id, name: String(attachment.name ?? ""), original }]
+        : [];
+    });
+  });
+}
+
+const BACKUP_ORIGINALS_MAX_BYTES = 256 * 1024 * 1024;
+
+export async function backupAttachmentOriginals(
+  messages: readonly unknown[],
+): Promise<Record<string, string>> {
+  const originals: Record<string, string> = {};
+  let remaining = BACKUP_ORIGINALS_MAX_BYTES;
+  for (const { messageId, attachmentId, name, original } of backupAttachments(messages)) {
+    if (Object.hasOwn(originals, original.sha256)) continue;
+    const entryBytes = 4 * Math.ceil(original.sizeBytes / 3) + original.sha256.length + ',"":""'.length;
+    if (entryBytes > remaining) continue;
+    const blob = await fetchChatAttachmentBlob(messageId, attachmentId, true);
+    if (blob?.type === "application/octet-stream" && blob.size === original.sizeBytes) {
+      originals[original.sha256] = await fileToBase64(new File([blob], name));
+      remaining -= entryBytes;
+    }
+  }
+  return originals;
+}
+
+export async function restoreAttachmentOriginals(backup: Record<string, unknown>): Promise<void> {
+  const originals = backup.attachmentOriginals as Record<string, unknown> | undefined;
+  if (!originals || typeof originals !== "object" || !Array.isArray(backup.messages)) return;
+  const restored = new Set<string>();
+  for (const { name, original } of backupAttachments(backup.messages)) {
+    const data = originals[original.sha256];
+    if (typeof data !== "string" || restored.has(original.sha256)) continue;
+    await uploadChatAttachmentOriginal(new File([decodeBase64Bytes(data)], name));
+    restored.add(original.sha256);
+  }
+}
+
+// Unreferenced originals are swept after an hour; re-upload at half that to restart the clock.
+const STAGED_UPLOAD_MAX_AGE_MS = 30 * 60 * 1000;
+
+export function reuseStagedUpload(stagedAt: number | undefined, now = Date.now()): boolean {
+  return stagedAt !== undefined && now - stagedAt < STAGED_UPLOAD_MAX_AGE_MS;
+}

@@ -494,12 +494,25 @@ Function un.ConfirmShow ; Add add a `Delete app data` check box
   IntOp $7 $7 / 96
   System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
   Pop $DeleteAppDataCheckbox
+  ; Unticked by default, so downloaded models are kept. No box when the cache path is not
+  ; absolute, since nothing would be safe to delete.
+  !insertmacro UNSLOTH_RESOLVE_HF_CACHE
+  ${If} $UnslothHfHub != ""
+    IntOp $5 125 * $2
+    IntOp $5 $5 / 96
+    System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteHfCache)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
+    Pop $DeleteHfCacheCheckbox
+  ${EndIf}
   SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
   SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
+  ${If} $DeleteHfCacheCheckbox != ""
+    SendMessage $DeleteHfCacheCheckbox ${WM_SETFONT} $1 1
+  ${EndIf}
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 Function un.ConfirmLeave
   SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
+  SendMessage $DeleteHfCacheCheckbox ${BM_GETCHECK} 0 0 $DeleteHfCacheCheckboxState
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -515,6 +528,7 @@ FunctionEnd
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
+LangString deleteHfCache ${LANG_ENGLISH} "Delete downloaded models (Hugging Face cache)"
 
 Function .onInit
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -531,6 +545,26 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $UpdateMode 1
   ${EndIf}
+
+  ; The native downloads also run directly, outside the universal installer.
+  !if "${ARCH}" == "arm64"
+    !define UNSLOTH_WRONG_HOST `${IsNativeAMD64}`
+  !else if "${ARCH}" == "x64"
+    !define UNSLOTH_WRONG_HOST `${IsNativeARM64}`
+  !endif
+  !ifdef UNSLOTH_WRONG_HOST
+    ${If} ${UNSLOTH_WRONG_HOST}
+    !if "${ARCH}" == "x64"
+      ; Existing emulated x64 installations receive an x64 in-app update.
+      ${AndIf} $UpdateMode != 1
+    !endif
+      ${If} $PassiveMode != 1
+        MessageBox MB_OK|MB_ICONINFORMATION 'This installer is for a different processor. To install Unsloth on this PC, download Unsloth-Desktop-Windows.exe.$\r$\n$\r$\nhttps://unsloth.ai/download/windows' /SD IDOK
+      ${EndIf}
+      SetErrorLevel 1633 ; ERROR_INSTALL_PLATFORM_UNSUPPORTED
+      Quit
+    ${EndIf}
+  !endif
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
@@ -790,6 +824,15 @@ Function .onInstSuccess
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
       ${GetOptions} $CMDLINE "/ARGS" $R0
+      ${If} $UpdateMode = 1
+        ; The previous session may have started with --hidden at login.
+        ; Consecutive updates can already carry this flag as their first argument.
+        StrLen $R1 "--show-after-update "
+        StrCpy $R1 "$R0 " $R1
+        ${If} $R1 != "--show-after-update "
+          StrCpy $R0 "--show-after-update $R0"
+        ${EndIf}
+      ${EndIf}
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
     ${EndIf}
   ${EndIf}

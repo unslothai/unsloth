@@ -2,13 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  Archive03Icon,
+  ArchiveIcon,
   ArchiveRestoreIcon,
-  Delete02Icon,
   Download01Icon,
-  Folder01Icon,
-  FolderAddIcon,
-  FolderExportIcon,
   MoreVerticalIcon,
   PinIcon,
   PinOffIcon,
@@ -22,29 +18,22 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { NewProjectDialog, useChatProjects } from "@/features/chat";
-import { toast } from "@/lib/toast";
+import { useT } from "@/i18n";
+import { StarPointedIcon, TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
+import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 
-/**
- * Actions for one gallery item, shared by the Images, Video and Audio pages. Matches a chat row's menu.
- *
- * "toolbar" sits in the glass toolbar over the preview; "overlay" is the badge that appears on a
- * filmstrip tile on hover; "row" is the quiet trigger at the end of a list row. A tile is itself a
- * <button>, so the menu must be rendered as its SIBLING, never a child -- nested buttons are invalid
- * and break keyboard activation.
- */
+/** A tile is itself a <button>, so the menu must be its SIBLING, never a child. */
 export type GalleryItemMenuVariant = "toolbar" | "overlay" | "row";
 
 export function GalleryItemMenu({
   pinned,
   archived,
+  favorite,
+  onToggleFavorite,
   onTogglePin,
   onToggleArchive,
   onDelete,
@@ -54,49 +43,45 @@ export function GalleryItemMenu({
   variant = "toolbar",
   noun,
   active = true,
+  open: openProp,
+  onOpenChange,
   className,
 }: {
   pinned: boolean;
   archived: boolean;
+  favorite?: boolean;
+  onToggleFavorite?: () => void;
   onTogglePin: () => void;
   onToggleArchive: () => void;
   onDelete: () => void;
-  /** One-click download of the original file. */
   onDownload?: () => void;
-  /** Copies the item into a project's folder. */
   onAddToProject?: (projectId: string) => Promise<{ already: boolean }>;
-  /** Page-specific items shown first, above a separator. */
   leadingItems?: ReactNode;
   variant?: GalleryItemMenuVariant;
-  /** Used in the aria-label and messages, e.g. "image" or "video". */
-  noun: string;
+  noun: MediaNoun;
   /** False while the page is off-tab; forces the menu shut so a portalled popup cannot outlive it. */
   active?: boolean;
+  /** Opens the menu from outside, e.g. a right-click on the tile it sits on. Uncontrolled when omitted. */
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
   className?: string;
 }) {
-  // Controlled like RecipePopover: DropdownMenuContent portals to body, so the inert page wrapper
-  // cannot contain it when the tab goes away.
-  const [open, setOpen] = useState(false);
-  const [creatingProject, setCreatingProject] = useState(false);
+  // Controlled: the menu portals to body, so the inert page wrapper cannot contain it.
+  const t = useT();
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = openProp ?? ownOpen;
+  const setOpen = (next: boolean) => {
+    setOwnOpen(next);
+    onOpenChange?.(next);
+  };
+  const project = useProjectSubmenu({ noun, onAddToProject });
+  const closeProject = project.close;
   useEffect(() => {
     if (!active) {
-      setOpen(false);
-      setCreatingProject(false);
+      setOwnOpen(false);
+      closeProject();
     }
-  }, [active]);
-  const { projects } = useChatProjects();
-
-  async function addToProject(projectId: string, projectName: string) {
-    if (!onAddToProject) return;
-    try {
-      const { already } = await onAddToProject(projectId);
-      toast.success(already ? `Already in ${projectName}` : `Added to ${projectName}`);
-    } catch (err) {
-      toast.error(`Failed to add ${noun} to project`, {
-        description: err instanceof Error ? err.message : undefined,
-      });
-    }
-  }
+  }, [active, closeProject]);
 
   const overlay = variant === "overlay";
   const row = variant === "row";
@@ -106,13 +91,13 @@ export function GalleryItemMenu({
         <Button
           size={overlay || row ? "icon-xs" : "icon-sm"}
           variant="ghost"
+          title="More"
           aria-label={`More actions for this ${noun}`}
           className={cn(
             // Circular hover, no border: focus returning on close would draw one. Keyboard focus tints instead.
             "rounded-full border-0 focus-visible:bg-muted dark:focus-visible:bg-muted/50",
-            // Reads over any thumbnail, whatever its colours.
             overlay &&
-              "bg-background/80 text-foreground shadow-sm backdrop-blur hover:bg-background focus-visible:bg-background dark:focus-visible:bg-background",
+              "bg-background/80 text-foreground shadow-sm backdrop-blur hover:bg-background focus-visible:bg-background aria-expanded:bg-background dark:focus-visible:bg-background",
             row && "text-muted-foreground hover:text-foreground",
             className,
           )}
@@ -123,7 +108,6 @@ export function GalleryItemMenu({
           />
         </Button>
       </DropdownMenuTrigger>
-      {/* Same styling as a chat row's menu. */}
       <DropdownMenuContent
         align="end"
         className="unsloth-plus-menu sidebar-row-menu menu-flat-destructive w-52"
@@ -138,68 +122,37 @@ export function GalleryItemMenu({
           <HugeiconsIcon icon={pinned ? PinOffIcon : PinIcon} strokeWidth={1.75} className="size-icon" />
           {pinned ? "Unpin" : "Pin"}
         </DropdownMenuItem>
+        {onToggleFavorite && (
+          <DropdownMenuItem onClick={onToggleFavorite}>
+            <HugeiconsIcon
+              icon={StarPointedIcon}
+              strokeWidth={1.75}
+              className={cn("size-icon", favorite && "[&_path]:fill-current")}
+            />
+            {t(favorite ? "library.menu.removeFromFavorites" : "library.menu.addToFavorites")}
+          </DropdownMenuItem>
+        )}
         {onDownload ? (
           <DropdownMenuItem onClick={onDownload}>
             <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-icon" />
             Download
           </DropdownMenuItem>
         ) : null}
-        {onAddToProject ? (
-          <DropdownMenuSub>
-            <DropdownMenuSubTrigger>
-              <HugeiconsIcon icon={FolderExportIcon} strokeWidth={1.75} className="size-icon" />
-              <span>Project</span>
-            </DropdownMenuSubTrigger>
-            <DropdownMenuSubContent
-              sideOffset={0}
-              alignOffset={-4}
-              className="unsloth-plus-menu sidebar-row-menu w-48"
-            >
-              {/* Actions above the rule, destinations below, as in a chat's Project menu. */}
-              <DropdownMenuItem onClick={() => setCreatingProject(true)}>
-                <HugeiconsIcon icon={FolderAddIcon} strokeWidth={1.75} className="size-icon" />
-                <span>New project</span>
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              {projects.length === 0 ? (
-                <DropdownMenuItem disabled={true}>No projects yet</DropdownMenuItem>
-              ) : (
-                projects.map((project) => (
-                  <DropdownMenuItem
-                    key={project.id}
-                    onClick={() => void addToProject(project.id, project.name)}
-                  >
-                    <HugeiconsIcon icon={Folder01Icon} strokeWidth={1.75} className="size-icon" />
-                    <span className="truncate">{project.name}</span>
-                  </DropdownMenuItem>
-                ))
-              )}
-            </DropdownMenuSubContent>
-          </DropdownMenuSub>
-        ) : null}
+        {project.submenu}
         <DropdownMenuItem onClick={onToggleArchive}>
-          <HugeiconsIcon icon={archived ? ArchiveRestoreIcon : Archive03Icon} strokeWidth={1.75} className="size-icon" />
+          <HugeiconsIcon icon={archived ? ArchiveRestoreIcon : ArchiveIcon} strokeWidth={1.75} className="size-icon" />
           {archived ? "Restore from archive" : "Archive"}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem variant="destructive" onClick={onDelete}>
-          <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} className="size-icon" />
+          <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-icon" />
           Delete
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   );
 
-  // Mounted only while open, since the overlay renders once per tile.
-  const newProjectDialog = creatingProject ? (
-    <NewProjectDialog
-      open={true}
-      onOpenChange={setCreatingProject}
-      title={`Add ${noun} to new project`}
-      submitLabel="Create and add"
-      onCreated={(project) => addToProject(project.id, project.name)}
-    />
-  ) : null;
+  const newProjectDialog = project.dialog;
 
   if (!overlay && !row) {
     return (
@@ -224,7 +177,6 @@ export function GalleryItemMenu({
   );
 }
 
-/** A pinned tile's marker, which unpins on click. Shows the unpin icon on hover or focus. */
 export function GalleryPinBadge({
   noun,
   onUnpin,
@@ -239,10 +191,11 @@ export function GalleryPinBadge({
       <TooltipTrigger asChild={true}>
         <button
           type="button"
+          title="Unpin"
           aria-label={`Unpin this ${noun}`}
           onClick={onUnpin}
           className={cn(
-            "group/pin absolute flex items-center justify-center rounded-full bg-background/80 p-0.5 text-foreground shadow-sm ring-1 ring-border backdrop-blur outline-none transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring",
+            "group/pin absolute flex items-center justify-center rounded-full bg-background/80 p-0.5 text-foreground shadow-sm backdrop-blur outline-none transition-colors hover:bg-background focus-visible:ring-2 focus-visible:ring-ring",
             className,
           )}
         >

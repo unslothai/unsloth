@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Training progress callbacks must report an active status once training starts.
-
-Both training paths used to leave the parent on the pre-train "Starting ..." status
-for the whole run, so /api/train/status and the progress card read "Starting
-training..." while the loss was already moving: the callbacks report an empty status
-on every log and the parent only overwrites a non-empty one. These tests drive the
-real callbacks, worker emit rule and parent handler. Fakes only; no GPU, no model.
-"""
+"""Callbacks distinguish loop startup from measured training; the parent preserves non-empty statuses."""
 
 from __future__ import annotations
 
@@ -21,13 +14,13 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import torch
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
     sys.path.insert(0, _BACKEND_DIR)
 
-# core/training/trainer.py imports unsloth and trl at module level (heavy, GPU init). Stub
-# whichever are missing just long enough to import it, then restore.
+# trainer.py imports unsloth and trl at module level; stub missing ones only for the import.
 _STUBS = {
     "unsloth": ("FastLanguageModel", "FastVisionModel", "is_bfloat16_supported"),
     "unsloth.chat_templates": ("get_chat_template",),
@@ -72,12 +65,12 @@ from core.training.worker import (  # noqa: E402
 if not _TRAINER_PRE_IMPORTED:
     for _name in _STUBBED:
         sys.modules.pop(_name, None)
-    # Drop the stub-bound module and its parent package so a later test re-imports it against the
-    # real packages; the UnslothTrainer class held above stays usable.
+    # Drop the stub-bound module so later tests re-import against the real packages.
     sys.modules.pop("core.training.trainer", None)
     sys.modules.pop("core.training", None)
 
 ACTIVE = "Training in progress..."
+STARTING = "Starting training loop..."
 
 
 class _FakeQueue:
@@ -117,30 +110,24 @@ def _drive(
     return state, control
 
 
-# --- LLM/VLM/audio path: UnslothTrainer._create_progress_callback ->
-# worker._create_trainer_progress_callback ---
-
-
 def _make_owner():
-    # __new__ dispatches to the MLX adapter on Apple hardware, which has no
-    # _create_progress_callback; go straight to the class under test.
+    # __new__ dispatches to the MLX adapter on Apple hardware.
     owner = object.__new__(UnslothTrainer)
     UnslothTrainer.__init__(owner)
     owner._update_progress(is_training = True, total_steps = 4, status_message = "Starting training...")
     return owner
 
 
-def test_train_begin_reports_active_status():
+def test_train_begin_reports_loop_entry_before_any_loss():
     owner = _make_owner()
     callback = owner._create_progress_callback()
 
     callback.on_train_begin(None, _state(), SimpleNamespace())
 
-    assert owner.training_progress.status_message == ACTIVE
+    assert owner.training_progress.status_message == STARTING
 
 
 def test_logging_reports_an_empty_status_so_the_active_one_is_sent_once():
-    # The parent keeps the last non-empty status, so a run costs one status event.
     owner = _make_owner()
     reported: list[str] = []
     owner.add_progress_callback(lambda progress: reported.append(progress.status_message))
@@ -148,7 +135,7 @@ def test_logging_reports_an_empty_status_so_the_active_one_is_sent_once():
     _drive(owner._create_progress_callback(), steps = 3)
 
     assert owner.training_progress.status_message == ""
-    assert [status for status in reported if status] == [ACTIVE]
+    assert [status for status in reported if status] == [STARTING, ACTIVE]
     assert owner.training_progress.step == 3
     assert owner.training_progress.loss == pytest.approx(1 / 3)
     assert owner.training_progress.num_tokens == 384
@@ -179,7 +166,6 @@ def test_parent_status_advances_over_the_whole_chain():
     backend = TrainingBackend()
     event_queue = _FakeQueue()
     owner.add_progress_callback(_create_trainer_progress_callback(event_queue))
-    # The worker sends this right before trainer.train().
     event_queue.put({"type": "status", "message": "Starting training...", "ts": 0.0})
 
     _drive(owner._create_progress_callback(), steps = 3)
@@ -247,6 +233,7 @@ def test_stop_status_is_never_replaced_by_the_active_one(stop_status):
         backend._handle_event(event)
 
     assert [e["message"] for e in event_queue.events if e["type"] == "status"] == [
+        STARTING,
         ACTIVE,
         stop_status,
     ]
@@ -311,11 +298,6 @@ def test_mlx_adapter_keeps_the_session_start_step():
     assert adapter.training_progress.session_start_step == 900
 
 
-# ---------------------------------------------------------------------------
-# Embedding path: worker._create_embedding_progress_callback
-# ---------------------------------------------------------------------------
-
-
 def _make_embedding_callback(event_queue, should_stop = lambda: False):
     return _create_embedding_progress_callback(
         event_queue,
@@ -328,7 +310,6 @@ def _make_embedding_callback(event_queue, should_stop = lambda: False):
 def test_embedding_parent_status_advances_over_the_whole_chain():
     event_queue = _FakeQueue()
     backend = TrainingBackend()
-    # The worker sends this right before trainer.train().
     event_queue.put({"type": "status", "message": "Starting embedding training...", "ts": 0.0})
 
     _drive(_make_embedding_callback(event_queue), steps = 3)
@@ -337,7 +318,7 @@ def test_embedding_parent_status_advances_over_the_whole_chain():
 
     assert [e["message"] for e in event_queue.events if e["type"] == "status"] == [
         "Starting embedding training...",
-        ACTIVE,
+        STARTING,
     ]
     assert backend._progress.status_message == ACTIVE
     assert backend._progress.step == 3
@@ -386,3 +367,73 @@ def test_embedding_resumed_run_eta_uses_the_steps_done_in_this_session():
     assert backend._progress.eta_seconds == pytest.approx(540, rel = 0.02)
     assert backend._progress.session_start_step == 900
     assert backend._progress.elapsed_seconds == 60
+
+
+@pytest.mark.parametrize("kind", ["sft", "decision_embedding"])
+def test_first_step_reports_accumulation_then_waits_for_the_first_loss(kind):
+    event_queue = _FakeQueue()
+    if kind == "sft":
+        owner = _make_owner()
+        owner.add_progress_callback(_create_trainer_progress_callback(event_queue))
+        callback = owner._create_progress_callback()
+    else:
+        callback = _make_embedding_callback(event_queue)
+    args = SimpleNamespace(gradient_accumulation_steps = 4)
+    state, control = _state(), SimpleNamespace(should_training_stop = False)
+    callback.on_train_begin(args, state, control)
+    callback.on_step_begin(args, state, control)
+    for _ in range(3):
+        callback.on_substep_end(args, state, control)
+    assert not [e for e in event_queue.events if e.get("loss") is not None]
+    state.global_step = 1
+    callback.on_step_end(args, state, control)
+    statuses = [e["message"] for e in event_queue.events if e["type"] == "status"]
+    assert statuses[0] == STARTING
+    assert [f"batch {i} of up to 4" in statuses[i] for i in range(1, 5)] == [True] * 4
+    assert "Waiting for the first loss measurement" in statuses[-1]
+    callback.on_log(args, state, control, logs = {"loss": 0.0})
+    progress = [e for e in event_queue.events if e["type"] == "progress"][-1]
+    assert progress["loss"] == 0.0
+    assert progress["status_message"] == ACTIVE
+
+
+def test_first_loss_status_names_the_layers_core_keeps():
+    owner = _make_owner()
+    model = torch.nn.Module()
+    model.config = SimpleNamespace(num_hidden_layers = 4)
+    model.layers = torch.nn.ModuleList(torch.nn.Linear(2, 2) for _ in range(4))
+    for i in (1, 3):
+        model.layers[i].__dict__["_unsloth_skip_checkpoint"] = True
+    owner.model = model
+    reported: list[str] = []
+    owner.add_progress_callback(lambda progress: reported.append(progress.status_message))
+
+    _drive(owner._create_progress_callback(), steps = 2)
+
+    active = [status for status in reported if status][-1]
+    assert active.startswith(ACTIVE + " Gradient checkpointing keeps 2 of 4 decoder layers'")
+
+
+def test_status_follows_a_keep_decision_core_makes_after_the_first_loss():
+    owner = _make_owner()
+    model = torch.nn.Module()
+    model.config = SimpleNamespace(num_hidden_layers = 4)
+    model.layers = torch.nn.ModuleList(torch.nn.Linear(2, 2) for _ in range(4))
+    owner.model = model
+    reported: list[str] = []
+    owner.add_progress_callback(lambda progress: reported.append(progress.status_message))
+
+    def plan(step):
+        if step == 1:
+            for layer in model.layers:
+                layer.__dict__["_unsloth_skip_checkpoint"] = True
+
+    _drive(owner._create_progress_callback(), steps = 3, on_step = plan)
+
+    assert [status for status in reported if status] == [
+        STARTING,
+        ACTIVE,
+        ACTIVE
+        + " Gradient checkpointing keeps 4 of 4 decoder layers' activations in spare VRAM instead of "
+        "recomputing them (faster steps).",
+    ]

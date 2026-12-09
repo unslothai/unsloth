@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { usePlatformStore } from "@/config/env";
+import { isAccountOwner } from "@/features/auth";
 import { prepareHfTokenForUse } from "@/features/hf-auth";
 import { getHfToken, useHfTokenStore } from "@/features/hub";
 import { confirmRemoteCodeIfNeeded } from "@/features/security";
@@ -9,7 +10,12 @@ import { translate } from "@/i18n";
 import { primeNativeNotificationPermission } from "@/lib/native-notifications";
 import { toast } from "@/lib/toast";
 import { DatasetFormatError, checkDatasetFormat } from "../api/datasets-api";
+import { getCachedSystemInfo } from "@/hooks/use-system";
 import { buildTrainingStartPayload } from "../api/mappers";
+import {
+  currentParallelRequestFields,
+  useTrainingParallelStore,
+} from "../stores/training-parallel-store";
 import {
   TrainingStartError,
   isTrainingStartOutcomeUnknownError,
@@ -24,10 +30,12 @@ import { useTrainingRuntimeStore } from "../stores/training-runtime-store";
 import type { TrainingConfigState, TrainingConfigStore } from "../types/config";
 import type { CheckFormatResponse } from "../types/datasets";
 import { cacheLocalPathMatchesSelection } from "./cache-reference";
+import { offloadForLayout } from "./parallel-plan";
 import {
   createDatasetCacheUsabilityIdentity,
   trainingDatasetCacheRejections,
 } from "./dataset-cache-rejection";
+import { checkDecisionDatasetColumns } from "./decision-dataset";
 import { shouldUseVisionDatasetCheck } from "./fresh-dataset-check";
 import { isMissingLocalDatasetCacheError } from "./local-cache-errors";
 import { isRawTextDatasetFormat } from "./training-methods";
@@ -57,10 +65,15 @@ const ROLE_REMAP: Record<string, Record<string, string>> = {
 type AttemptPhase = "preflight" | "transport" | "finished";
 
 function captureTrainingStartInputs(config: TrainingConfigState) {
-  return createTrainingStartInputIdentity(
-    buildTrainingStartPayload(config, null),
-    config,
-  );
+  // No hardware info: /api/system answering mid-start is not a user edit.
+  return {
+    ...createTrainingStartInputIdentity(
+      buildTrainingStartPayload(config, null),
+      config,
+    ),
+    // The user's GPU choice, not capabilities: a capabilities refresh is not an edit.
+    parallelOverride: useTrainingParallelStore.getState().override,
+  };
 }
 
 type TrainingStartInputs = ReturnType<typeof captureTrainingStartInputs>;
@@ -260,6 +273,7 @@ export async function startFreshTrainingRun(): Promise<boolean> {
   const validation = validateTrainingConfig(
     attempt.config,
     usePlatformStore.getState().deviceType,
+    isAccountOwner(),
   );
   if (!validation.ok) {
     return attempt.cancel(translate(validation.errorKey));
@@ -278,11 +292,8 @@ export async function startFreshTrainingRun(): Promise<boolean> {
     if (useTrainingRuntimeStore.getState().stopRequested) {
       return attempt.cancel();
     }
-    // Upgrade consent first, then the custom-code gate: the same order chat loads use,
-    // because installing a newer transformers changes what the load would even run.
-    // The upgrade check already read this model's config, so carry its custom-code
-    // verdict into the next gate rather than let that gate's fallback re-derive it from
-    // the stored flag, which a fresh run leaves false.
+    // Upgrade consent first, as in chat, since a newer transformers changes what loads. Carry its
+    // custom-code verdict forward; the gate's fallback reads a flag a fresh run leaves false.
     const upgradeVerdict = { requiresTrustRemoteCode: false };
     if (
       !(await confirmSelectedModelTransformersUpgrade(
@@ -359,6 +370,21 @@ async function prepareSelectedDataset(
   }
 
   const isVlm = shouldUseVisionDatasetCheck(attempt.config);
+  if (attempt.config.modelType === "decision") {
+    const missing = await checkDecisionDatasetColumns(
+      () => checkSelectedDataset(attempt, datasetName, hfToken, isVlm),
+      attempt.config.datasetSource === "upload" ? datasetName : null,
+    );
+    return (
+      missing !== null &&
+      (missing.length === 0 ||
+        attempt.cancel(
+          translate("studio.training.validation.decisionColumnsMissing", {
+            columns: missing.join(", "),
+          }),
+        ))
+    );
+  }
   const check = await checkSelectedDataset(
     attempt,
     datasetName,
@@ -462,9 +488,7 @@ async function confirmSelectedModelTransformersUpgrade(
   const outcome = await confirmTrainingTransformersUpgrade({
     modelName,
     hfToken,
-    // Same pin the custom-code gate resolves, so both read one config.json: a cached
-    // model loads from its pinned snapshot, whose architecture can differ from the one
-    // the repo publishes today.
+    // Same pin as the custom-code gate: a cached snapshot's architecture can differ from the repo's.
     modelCachePin: freshModelCachePin(attempt),
   });
   verdict.requiresTrustRemoteCode = outcome.requiresTrustRemoteCode;
@@ -474,7 +498,6 @@ async function confirmSelectedModelTransformersUpgrade(
   return outcome.proceed || attempt.cancel(outcome.error);
 }
 
-/** The copy of the model this start loads, for every gate that has to inspect it. */
 function freshModelCachePin(attempt: FreshTrainingStartAttempt): {
   preferLocalCache: boolean;
   modelLocalPath: string | null;
@@ -523,12 +546,31 @@ async function submitFreshTrainingRun(
   const validation = validateTrainingConfig(
     attempt.config,
     usePlatformStore.getState().deviceType,
+    isAccountOwner(),
   );
   if (!validation.ok) {
     return attempt.cancel(translate(validation.errorKey));
   }
 
-  const payload = buildTrainingStartPayload(attempt.config, hfToken);
+  const built = buildTrainingStartPayload(
+    attempt.config,
+    hfToken,
+    getCachedSystemInfo(),
+    usePlatformStore.getState().isCpuTrainingHost(),
+  );
+  const parallelFields = currentParallelRequestFields();
+  const offloadLayers = offloadForLayout(built.offload_layers, parallelFields);
+  const payload = {
+    ...built,
+    ...parallelFields,
+    ...(offloadLayers === built.offload_layers
+      ? {}
+      : {
+          offload_layers: offloadLayers,
+          offload_vram_gb: null,
+          offload_vram_gb_per_device: null,
+        }),
+  };
   if (!attempt.enterTransport()) {
     return false;
   }

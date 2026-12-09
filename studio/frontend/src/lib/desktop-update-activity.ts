@@ -1,18 +1,28 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// The desktop update stops the backend on purpose while the app stays mounted under the update screen.
+// The update stops the backend while the app stays mounted under the update screen.
 let backendDownForUpdate = false;
 
 export function isBackendDownForDesktopUpdate(): boolean {
   return backendDownForUpdate;
 }
 
-/**
- * Tracks the update screen and returns the effect cleanup. Leaving it holds the flag until `resync`
- * settles: Skip & Restart and the shell-failure recovery spawn a fresh backend without waiting for it
- * to answer.
- */
+// Hooks that are installing an engine (llama.cpp, whisper.cpp, audio.cpp) right now, by owner.
+const enginesUpdating = new Set<string>();
+
+/** Marks `owner` as installing (or no longer installing) an engine update. */
+export function trackEngineUpdate(owner: string, active: boolean): void {
+  if (active) enginesUpdating.add(owner);
+  else enginesUpdating.delete(owner);
+}
+
+/** Whether an engine update the user started is still installing, read when the app update starts. */
+export function engineUpdateInFlight(): boolean {
+  return enginesUpdating.size > 0;
+}
+
+/** Holds the flag until `resync` settles, since recovery spawns a backend without waiting. */
 export function followDesktopUpdateScreen(
   isUpdating: boolean,
   wasUpdating: boolean,
@@ -32,10 +42,7 @@ export function followDesktopUpdateScreen(
   };
 }
 
-/**
- * Whether a failed read never reached a backend the update stopped. `downWhenIssued` is latched when
- * the request is issued: its rejection can land ~20s later, after the update screen has gone.
- */
+/** Whether a failed read never reached a backend the update stopped; the flag is latched at issue. */
 export function isSilencedDesktopUpdateFailure(
   error: unknown,
   downWhenIssued: boolean,

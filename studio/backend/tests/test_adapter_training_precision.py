@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Studio adapter must load on the base precision it was trained on.
-
-A 16-bit Continued Pretraining run is tagged "CPT", which the resolvers treated as
-neither lora nor qlora, so Chat's load_in_4bit=True loaded the base in 4-bit.
-"""
+"""A 16-bit CPT-tagged adapter matched neither lora nor qlora, so Chat loaded its base in 4-bit."""
 
 import ast
 import json
@@ -21,16 +17,41 @@ from core.inference.worker import _resolve_lora_4bit
 _TRAINER = Path(__file__).resolve().parents[1] / "core/training/trainer.py"
 
 
-def _patch_adapter_config(bnb_usable = True):
+def _trainer_methods():
     tree = ast.parse(_TRAINER.read_text(encoding = "utf-8"))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "UnslothTrainer")
-    fn = next(
-        n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_patch_adapter_config"
-    )
+    return {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
+
+
+def _self_attrs(fn, ctx):
+    return {
+        n.attr
+        for n in ast.walk(fn)
+        if isinstance(n, ast.Attribute)
+        and isinstance(n.value, ast.Name)
+        and n.value.id == "self"
+        and isinstance(n.ctx, ctx)
+    }
+
+
+def _trainer(is_cpt, load_in_4bit):
+    """A trainer as UnslothTrainer.__init__ leaves it, for the attributes _patch_adapter_config reads."""
+    return SimpleNamespace(is_cpt = is_cpt, load_in_4bit = load_in_4bit, gguf_file = None)
+
+
+class _RaisingLogger(logging.Logger):
+    # _patch_adapter_config turns its own errors into a warning: raise it, so a fake trainer missing
+    # an attribute fails with that error instead of a KeyError on keys that were never written.
+    def warning(self, msg, *args, **kwargs):
+        raise AssertionError(msg % args if args else msg)
+
+
+def _patch_adapter_config(bnb_usable = True):
+    fn = _trainer_methods()["_patch_adapter_config"]
     namespace = {
         "os": os,
         "json": json,
-        "logger": logging.getLogger(__name__),
+        "logger": _RaisingLogger(__name__),
         "_bitsandbytes_allows_4bit": lambda: bnb_usable,
     }
     exec(compile(ast.Module(body = [fn], type_ignores = []), str(_TRAINER), "exec"), namespace)
@@ -48,7 +69,7 @@ def _adapter(tmp_path, payload, base_model):
 )
 def test_trainer_records_training_precision(tmp_path, is_cpt, load_in_4bit, method):
     (tmp_path / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}))
-    trainer = SimpleNamespace(is_cpt = is_cpt, load_in_4bit = load_in_4bit)
+    trainer = _trainer(is_cpt, load_in_4bit)
     _patch_adapter_config()(trainer, str(tmp_path))
     cfg = json.loads((tmp_path / "adapter_config.json").read_text())
     assert cfg["unsloth_training_method"] == method
@@ -57,7 +78,7 @@ def test_trainer_records_training_precision(tmp_path, is_cpt, load_in_4bit, meth
 
 def test_trainer_records_16bit_when_bitsandbytes_unusable(tmp_path):
     (tmp_path / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}))
-    trainer = SimpleNamespace(is_cpt = True, load_in_4bit = True)
+    trainer = _trainer(True, True)
     _patch_adapter_config(bnb_usable = False)(trainer, str(tmp_path))
     cfg = json.loads((tmp_path / "adapter_config.json").read_text())
     assert cfg["unsloth_load_in_4bit"] is False
@@ -65,7 +86,6 @@ def test_trainer_records_16bit_when_bitsandbytes_unusable(tmp_path):
 
 @pytest.mark.parametrize("requested", [True, False])
 def test_worker_legacy_cpt_keeps_request(tmp_path, requested):
-    # A pre-flag CPT adapter may have been quantized on the fly from a non-bnb repo.
     mc = _adapter(tmp_path, {"unsloth_training_method": "CPT"}, "unsloth/Qwen3-4B")
     assert _resolve_lora_4bit(mc, requested) is requested
 
@@ -93,13 +113,9 @@ def test_worker_lora_qlora_unchanged(tmp_path, method, requested, expected):
 
 
 def test_method_and_precision_never_disagree(tmp_path):
-    # bitsandbytes unusable (Mac, Intel, CPU, some AMD): the run trained on a 16-bit base, so
-    # it is a "lora". Tagging it "qlora" next to unsloth_load_in_4bit=false left the two keys
-    # contradicting each other, and the method is what the Hub card shows.
+    # No bitsandbytes: trained on a 16-bit base, so it is a lora, not qlora.
     (tmp_path / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}))
-    _patch_adapter_config(bnb_usable = False)(
-        SimpleNamespace(is_cpt = False, load_in_4bit = True), str(tmp_path)
-    )
+    _patch_adapter_config(bnb_usable = False)(_trainer(False, True), str(tmp_path))
     cfg = json.loads((tmp_path / "adapter_config.json").read_text())
     assert cfg["unsloth_training_method"] == "lora"
     assert cfg["unsloth_load_in_4bit"] is False
@@ -114,7 +130,6 @@ def _forced_16bit_branches_in_load_model():
     )
     forced = set()
     for node in ast.walk(load_model):
-        # `self._audio_type == "<name>"` guarding a from_pretrained(..., load_in_4bit = False)
         if not (isinstance(node, ast.If) and isinstance(node.test, ast.Compare)):
             continue
         left, ops, comparators = node.test.left, node.test.ops, node.test.comparators
@@ -145,17 +160,12 @@ def _forced_16bit_branches_in_load_model():
 
 
 def _declared_forced_16bit_audio_types():
-    """_FORCED_16BIT_AUDIO_TYPES read out of the source.
-
-    Read rather than imported: importing core.training.trainer pulls in torch and unsloth,
-    and a runner without them turns this assertion into a skip instead of a failure.
-    """
+    """Read _FORCED_16BIT_AUDIO_TYPES from source: importing the trainer needs torch and unsloth."""
     for node in ast.parse(_TRAINER.read_text(encoding = "utf-8")).body:
         if isinstance(node, ast.Assign) and any(
             getattr(t, "id", None) == "_FORCED_16BIT_AUDIO_TYPES" for t in node.targets
         ):
             value = node.value
-            # frozenset({...}) / set({...}) today, a bare literal if that is ever simplified
             if isinstance(value, ast.Call) and value.args:
                 value = value.args[0]
             return set(ast.literal_eval(value))
@@ -163,18 +173,14 @@ def _declared_forced_16bit_audio_types():
 
 
 def test_forced_16bit_audio_types_match_the_loader():
-    # The constant is what _patch_adapter_config records for these runs; if a new audio type
-    # hardcodes a 16-bit load and is not listed, its adapter claims a 4-bit base it never used
-    # and Chat reloads it in 4-bit. Read the branches rather than trusting the list.
+    # Read the branches, not the list: an unlisted forced-16-bit type would record 4-bit.
     declared = _declared_forced_16bit_audio_types()
     assert declared == _forced_16bit_branches_in_load_model()
-    # snac passes the request straight through, so it must NOT be in the set.
     assert "snac" not in declared
 
 
 def test_load_model_records_the_forced_16bit_precision():
-    # _patch_adapter_config only ever sees self.load_in_4bit, so load_model has to correct it
-    # before the forced-16-bit branches run. Without this, the request is what gets recorded.
+    # load_model must correct load_in_4bit before the forced-16-bit branches run.
     tree = ast.parse(_TRAINER.read_text(encoding = "utf-8"))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "UnslothTrainer")
     load_model = next(
@@ -197,7 +203,6 @@ def test_load_model_records_the_forced_16bit_precision():
         )
     ]
     assert len(fixups) == 1, "load_model must set self.load_in_4bit = False for the forced types"
-    # It has to land before the branch chain it describes, or it records the wrong thing.
     csm = next(
         node
         for node in ast.walk(load_model)
@@ -212,12 +217,31 @@ def test_load_model_records_the_forced_16bit_precision():
 
 
 def test_forced_16bit_audio_run_reloads_in_16bit(tmp_path):
-    # A csm/whisper/bicodec/dac run requested 4-bit, but the loader forced 16-bit. Recording the
-    # request would make Chat download a bnb-4bit base the run never trained on.
     (tmp_path / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}))
-    trainer = SimpleNamespace(is_cpt = False, load_in_4bit = False)  # after the load_model fixup
+    trainer = _trainer(False, False)
     _patch_adapter_config()(trainer, str(tmp_path))
     cfg = json.loads((tmp_path / "adapter_config.json").read_text())
     assert cfg["unsloth_load_in_4bit"] is False
     mc = SimpleNamespace(is_lora = True, path = str(tmp_path), base_model = "unsloth/csm-1b")
     assert _resolve_lora_4bit(mc, True) is False
+
+
+def test_fake_trainer_carries_every_attribute_the_patch_reads():
+    methods = _trainer_methods()
+    read = _self_attrs(methods["_patch_adapter_config"], ast.Load)
+    missing = read - set(vars(_trainer(False, False)))
+    assert not missing, f"add {sorted(missing)} to _trainer(): _patch_adapter_config reads them"
+    # Each is set by UnslothTrainer.__init__, so a real trainer always has it.
+    unset = read - _self_attrs(methods["__init__"], ast.Store)
+    assert not unset, unset
+
+
+def test_gguf_run_records_its_base_file(tmp_path):
+    (tmp_path / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA"}))
+    gguf = tmp_path / "base" / "model-Q4_K_M.gguf"
+    trainer = _trainer(False, False)
+    trainer.gguf_file = str(gguf)
+    _patch_adapter_config()(trainer, str(tmp_path))
+    cfg = json.loads((tmp_path / "adapter_config.json").read_text())
+    assert cfg["unsloth_gguf_file"] == os.path.abspath(gguf)
+    assert cfg["unsloth_training_method"] == "lora"

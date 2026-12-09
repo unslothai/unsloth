@@ -5,23 +5,25 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  createMinimumSizeApplier,
+  finalizeAppWindowLayout,
+  measureWindowLayout,
+  observeDevicePixelRatio,
+  prepareSetupWindow,
+  shouldFinishWindowLayoutWait,
+} from "../src/app/window-layout-lifecycle.ts";
+import {
   DEFAULT_APP_WINDOW_SIZE_BOUNDS,
   MINIMUM_APP_WINDOW_SIZE,
   PREFERRED_SETUP_WINDOW_SIZE,
   calculateCenteredPosition,
   calculateFirstAppWindowSize,
+  calculateOnScreenRect,
   calculateWindowSizeBounds,
   constrainWindowSize,
   fitWindowSize,
 } from "../src/app/window-layout.ts";
-import {
-  finalizeAppWindowLayout,
-  shouldFinishWindowLayoutWait,
-  measureWindowLayout,
-  observeDevicePixelRatio,
-} from "../src/app/window-layout-lifecycle.ts";
 
-// A work area is the panel minus the taskbar, in logical pixels.
 function workArea(
   width: number,
   height: number,
@@ -34,6 +36,50 @@ function workArea(
   };
 }
 
+test("repair setup unmaximizes before sizing or locking the window", async () => {
+  const events: string[] = [];
+  const done = Promise.resolve();
+  let maximized = true;
+  const completed = await prepareSetupWindow({
+    resetLayout: () => {
+      events.push("reset");
+      return done;
+    },
+    unmaximize: () => {
+      maximized = false;
+      events.push("unmaximize");
+      return done;
+    },
+    clearConstraints: () => {
+      events.push("clear");
+      return done;
+    },
+    enableResize: () => {
+      events.push("unlocked");
+      return done;
+    },
+    resizeForSetup: () => {
+      events.push("sized");
+      return Promise.resolve(true);
+    },
+    disableResize: () => {
+      events.push("fixed");
+      return done;
+    },
+    isCurrent: () => true,
+  });
+  assert.equal(completed, true);
+  assert.equal(maximized, false);
+  assert.deepEqual(events, [
+    "reset",
+    "unmaximize",
+    "clear",
+    "unlocked",
+    "sized",
+    "fixed",
+  ]);
+});
+
 test("waits for the first native restore event before settling", () => {
   assert.equal(shouldFinishWindowLayoutWait(false), false);
   assert.equal(shouldFinishWindowLayoutWait(true), true);
@@ -41,7 +87,6 @@ test("waits for the first native restore event before settling", () => {
 test("keeps the nominal minimum and preferred size on a roomy work area", () => {
   const bounds = calculateWindowSizeBounds({ width: 1920, height: 1040 });
 
-  // The resize floor is a companion width, not the size a first launch opens.
   assert.deepEqual(bounds.minimum, MINIMUM_APP_WINDOW_SIZE);
   assert.deepEqual(calculateFirstAppWindowSize(bounds), {
     width: 1440,
@@ -53,7 +98,6 @@ test("lets a window stay squeezed to a companion width", () => {
   const bounds = calculateWindowSizeBounds({ width: 1920, height: 1040 });
   const squeezed = { width: 480, height: 700 };
 
-  // Nothing widens it back to a desktop size once the user has narrowed it.
   assert.deepEqual(
     constrainWindowSize(squeezed, bounds.minimum, bounds),
     squeezed,
@@ -94,8 +138,7 @@ test("rearms the resolution query on every pixel ratio change", () => {
     changes += 1;
   });
 
-  // The query that reports a change is the one that stopped matching, so the
-  // next change has to come off a query for the ratio now in force.
+  // The query that reports a change stopped matching, so re-query for the new ratio.
   change(1.5);
   assert.equal(changes, 1);
   change(2);
@@ -111,12 +154,10 @@ test("rearms the resolution query on every pixel ratio change", () => {
 });
 
 test("never opens a first window below the resize floor", () => {
-  // Small enough that the nominal size relaxes: 85% of it is under the floor.
   const bounds = calculateWindowSizeBounds({ width: 700, height: 500 });
   const first = calculateFirstAppWindowSize(bounds);
 
-  // Opening under the floor leaves the size constraints to grow the window
-  // afterwards, away from the centre it was just placed on.
+  // Opening under the floor lets the size constraints grow the window off-centre.
   assert.ok(first.width >= bounds.minimum.width, `width ${first.width}`);
   assert.ok(first.height >= bounds.minimum.height, `height ${first.height}`);
   assert.deepEqual(first, { width: 595, height: 480 });
@@ -125,14 +166,12 @@ test("never opens a first window below the resize floor", () => {
 test("keeps the resize floor a CSS-pixel floor under webview zoom", () => {
   const workAreaSize = { width: 1920, height: 1040 };
 
-  // Windows text scaling: the window measures in logical pixels but lays out
-  // in fewer CSS pixels, so the floor has to grow by the same ratio.
+  // Windows text scaling: logical pixels lay out in fewer CSS pixels, so the floor grows.
   const zoomed = calculateWindowSizeBounds(workAreaSize, 1.5);
   assert.deepEqual(zoomed.minimum, {
     width: MINIMUM_APP_WINDOW_SIZE.width * 1.5,
     height: MINIMUM_APP_WINDOW_SIZE.height * 1.5,
   });
-  // No zoom, no change: every platform without text scaling.
   assert.deepEqual(
     calculateWindowSizeBounds(workAreaSize, 1).minimum,
     MINIMUM_APP_WINDOW_SIZE,
@@ -145,7 +184,6 @@ test("fits a 1366x768 panel at 125% scaling above the taskbar", () => {
   assert.deepEqual(bounds.maximum, { width: 1092, height: 582 });
   const size = calculateFirstAppWindowSize(bounds);
   assert.deepEqual(size, { width: 900, height: 556 });
-  // The window clears the taskbar.
   assert.ok(size.height <= (768 - 40) / 1.25);
 });
 
@@ -199,7 +237,6 @@ test("relaxes a minimum that does not fit, keeping room to resize", () => {
       minimum.height <= maximum.height,
       `minimum ${minimum.height} exceeds work area ${maximum.height}`,
     );
-    // Keep a vertical resize range.
     assert.ok(
       minimum.height < maximum.height,
       `minimum ${minimum.height} leaves no vertical resize range`,
@@ -214,7 +251,6 @@ test("fits the non-resizable setup window to the available area", () => {
     width: 760,
     height: 485,
   });
-  // Roomy panels retain the preferred size.
   assert.deepEqual(
     fitWindowSize(
       PREFERRED_SETUP_WINDOW_SIZE,
@@ -292,11 +328,139 @@ test("centers against the work area of the monitor it is on", () => {
     calculateCenteredPosition(secondary, { width: 1125, height: 728 }),
     { x: 2040, y: 40 },
   );
-  // Oversized windows pin to the work-area origin.
   assert.deepEqual(
     calculateCenteredPosition(secondary, { width: 1500, height: 800 }),
     { x: 1920, y: 40 },
   );
+});
+
+function rect(x: number, y: number, width: number, height: number) {
+  return { position: { x, y }, size: { width, height } };
+}
+
+test("pulls a window saved at a larger resolution back on screen", () => {
+  const screen = rect(0, 0, 1920, 1080);
+  const workAreaRect = rect(0, 0, 1920, 1040);
+
+  // Saved near the bottom right of a 2560x1440 desktop: its top-left corner still lands on screen.
+  assert.deepEqual(
+    calculateOnScreenRect(rect(1500, 800, 1000, 600), [screen], workAreaRect),
+    rect(920, 440, 1000, 600),
+  );
+  assert.deepEqual(
+    calculateOnScreenRect(rect(100, 60, 2400, 1350), [screen], workAreaRect),
+    rect(0, 0, 1920, 1040),
+  );
+  assert.deepEqual(
+    calculateOnScreenRect(rect(2600, 1200, 900, 600), [screen], workAreaRect),
+    rect(1020, 440, 900, 600),
+  );
+});
+
+test("leaves on-screen and multi-monitor windows where they are", () => {
+  const primary = rect(0, 0, 1920, 1080);
+  const secondary = rect(1920, 0, 1366, 768);
+
+  assert.equal(
+    calculateOnScreenRect(
+      rect(200, 100, 1200, 800),
+      [primary],
+      rect(0, 0, 1920, 1040),
+    ),
+    null,
+  );
+  // A snapped window's invisible resize borders reach a few pixels past the edge.
+  assert.equal(
+    calculateOnScreenRect(
+      rect(-7, 0, 974, 1047),
+      [primary],
+      rect(0, 0, 1920, 1040),
+    ),
+    null,
+  );
+  // At 250% scaling the borders are wider than the 100% tolerance.
+  assert.equal(
+    calculateOnScreenRect(
+      rect(-19, 0, 1958, 2059),
+      [rect(0, 0, 3840, 2160)],
+      rect(0, 0, 3840, 2040),
+      2.5,
+    ),
+    null,
+  );
+  assert.equal(
+    calculateOnScreenRect(
+      rect(1500, 100, 1000, 600),
+      [primary, secondary],
+      rect(0, 0, 1920, 1040),
+    ),
+    null,
+  );
+  assert.deepEqual(
+    calculateOnScreenRect(
+      rect(2000, 400, 1000, 600),
+      [primary, secondary],
+      rect(1920, 0, 1366, 728),
+    ),
+    rect(2000, 128, 1000, 600),
+  );
+  // Mirrored monitors overlap; the title bar above both is still off screen.
+  assert.deepEqual(
+    calculateOnScreenRect(
+      rect(200, -200, 1000, 600),
+      [primary, rect(0, 0, 1920, 1080)],
+      rect(0, 0, 1920, 1040),
+    ),
+    rect(200, 0, 1000, 600),
+  );
+});
+
+test("a restored window is kept on screen only after it is shown and remeasured", async () => {
+  const events: string[] = [];
+  const measured = {
+    bounds: { minimum: { width: 460, height: 480 } },
+    monitor: null,
+    frameSize: { width: 0, height: 0 },
+  };
+  const finalize = (restored: boolean, shown = true) =>
+    finalizeAppWindowLayout({
+      restored,
+      measured,
+      show: async () => {
+        events.push("show");
+        return shown;
+      },
+      measure: async () => {
+        events.push("measure");
+        return measured;
+      },
+      setMinimumConstraints: async () => {
+        events.push("constraints");
+      },
+      enforceBounds: async () => {
+        events.push("enforce");
+      },
+      keepOnScreen: async (current) => {
+        assert.equal(current, measured);
+        events.push("on-screen");
+      },
+      isCurrent: () => true,
+    });
+
+  await finalize(true);
+  assert.deepEqual(events, [
+    "show",
+    "measure",
+    "constraints",
+    "enforce",
+    "on-screen",
+  ]);
+
+  // A first layout is already centered on its monitor; a hidden autostart waits for the tray.
+  events.length = 0;
+  await finalize(false);
+  await finalize(true, false);
+  assert.deepEqual(events, ["show", "constraints", "enforce", "show"]);
 });
 
 test("falls back to the nominal size when no monitor can be read", () => {
@@ -385,11 +549,10 @@ test("remeasures a restored window after show on its compact secondary", async (
   ]);
   assert.deepEqual(constrainedMinimum, MINIMUM_APP_WINDOW_SIZE);
   assert.deepEqual(enforcementBounds, { minimum: MINIMUM_APP_WINDOW_SIZE });
-  // The restored size survives: the floor no longer inflates a saved window.
   assert.deepEqual(savedSize, { width: 900, height: 556 });
 });
 
-test("waits for restored geometry before enforcing its minimum", async () => {
+test("restored geometry settles before the window becomes visible", async () => {
   const events: string[] = [];
   let currentSize = { width: 760, height: 560 };
   const measured = {
@@ -406,6 +569,7 @@ test("waits for restored geometry before enforcing its minimum", async () => {
     measured,
     show: async () => {
       events.push("show");
+      assert.deepEqual(currentSize, { width: 1200, height: 800 });
       return true;
     },
     waitForSettled: async () => {
@@ -427,13 +591,57 @@ test("waits for restored geometry before enforcing its minimum", async () => {
   });
 
   assert.deepEqual(events, [
+    "settled",
+    "show",
+    "measure",
+    "constraints",
+    "enforce",
+  ]);
+  assert.deepEqual(currentSize, { width: 1200, height: 800 });
+});
+
+test("a natively restored window is shown without waiting, then settles", async () => {
+  const events: string[] = [];
+  const measured = {
+    bounds: {
+      minimum: { width: 900, height: 600 },
+      maximum: { width: 1920, height: 1040 },
+    },
+    monitor: null,
+    frameSize: { width: 0, height: 0 },
+  };
+
+  await finalizeAppWindowLayout({
+    restored: true,
+    nativeRestored: true,
+    measured,
+    show: async () => {
+      events.push("show");
+      return true;
+    },
+    waitForSettled: async () => {
+      events.push("settled");
+    },
+    measure: async () => {
+      events.push("measure");
+      return measured;
+    },
+    setMinimumConstraints: async () => {
+      events.push("constraints");
+    },
+    enforceBounds: async () => {
+      events.push("enforce");
+    },
+    isCurrent: () => true,
+  });
+
+  assert.deepEqual(events, [
     "show",
     "settled",
     "measure",
     "constraints",
     "enforce",
   ]);
-  assert.deepEqual(currentSize, { width: 1200, height: 800 });
 });
 
 test("preserves restored geometry while an autostart window stays hidden", async () => {
@@ -453,9 +661,6 @@ test("preserves restored geometry while an autostart window stays hidden", async
     show: async () => {
       events.push("show");
       return false;
-    },
-    waitForSettled: async () => {
-      events.push("settled");
     },
     measure: async () => {
       events.push("measure");
@@ -501,4 +706,84 @@ test("stale layouts do not show the window", async () => {
   });
 
   assert.equal(shown, false);
+});
+
+function fakeMinimumSizeWindow(restored: boolean) {
+  const state = {
+    restored,
+    applied: [] as { width: number; height: number }[],
+    handlers: [] as (() => void)[],
+    unlistened: 0,
+  };
+  const applier = createMinimumSizeApplier({
+    isRestored: async () => state.restored,
+    onResized: async (handler) => {
+      state.handlers.push(handler);
+      return () => {
+        state.unlistened += 1;
+      };
+    },
+    applyFloor: async (minimum) => {
+      state.applied.push(minimum);
+    },
+  });
+  const resize = async (nextRestored: boolean) => {
+    state.restored = nextRestored;
+    for (const handler of state.handlers) handler();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  return { state, applier, resize };
+}
+
+test("a restored window gets its floor at once", async () => {
+  const { state, applier } = fakeMinimumSizeWindow(true);
+  await applier.apply({ width: 900, height: 600 });
+  assert.deepEqual(state.applied, [{ width: 900, height: 600 }]);
+  assert.equal(state.handlers.length, 0);
+});
+
+test("a maximized window keeps maximized until it is restored", async () => {
+  const { state, applier, resize } = fakeMinimumSizeWindow(false);
+  await applier.apply({ width: 900, height: 600 });
+  await applier.apply({ width: 960, height: 640 });
+  assert.deepEqual(state.applied, []);
+  assert.equal(state.handlers.length, 1);
+
+  await resize(false);
+  assert.deepEqual(state.applied, []);
+
+  await resize(true);
+  assert.deepEqual(state.applied, [{ width: 960, height: 640 }]);
+  assert.equal(state.unlistened, 1);
+
+  await resize(true);
+  assert.equal(state.applied.length, 1);
+});
+
+test("a restore during listener setup still applies the floor", async () => {
+  const applied: { width: number; height: number }[] = [];
+  let restored = false;
+  const applier = createMinimumSizeApplier({
+    isRestored: async () => restored,
+    onResized: async () => {
+      restored = true;
+      return () => undefined;
+    },
+    applyFloor: async (minimum) => {
+      applied.push(minimum);
+    },
+  });
+  await applier.apply({ width: 900, height: 600 });
+  assert.deepEqual(applied, [{ width: 900, height: 600 }]);
+});
+
+test("setup cancels a floor still waiting for the restore", async () => {
+  const { state, applier, resize } = fakeMinimumSizeWindow(false);
+  await applier.apply({ width: 900, height: 600 });
+  applier.cancel();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(state.unlistened, 1);
+
+  await resize(true);
+  assert.deepEqual(state.applied, []);
 });

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -13,6 +14,7 @@ from typing import Optional
 import structlog
 
 from utils.prebuilt import freshness_flow as _flow
+from utils.prebuilt import single_flight
 
 logger = structlog.get_logger(__name__)
 
@@ -47,10 +49,6 @@ def read_install_marker(binary_path: Optional[str]) -> Optional[dict]:
     )
 
 
-def _load_disk_cache(repo: str) -> Optional[tuple[float, Optional[str]]]:
-    return _flow.load_disk_cache(repo, _cache_dir())
-
-
 def _save_disk_cache(repo: str, latest_tag: Optional[str]) -> None:
     _flow.save_disk_cache(
         repo, latest_tag, _cache_dir(), log_message = "freshness cache write failed"
@@ -58,8 +56,16 @@ def _save_disk_cache(repo: str, latest_tag: Optional[str]) -> None:
 
 
 def _fetch_latest_release_tag(repo: str, timeout: float = 5.0) -> Optional[str]:
-    """Newest published release tag for `repo`, by publish time (see freshness_flow for why this is not GitHub's /releases/latest pointer)."""
-    return _flow.fetch_latest_release_tag(repo, timeout, log_message = "freshness fetch failed")
+    """Newest release tag for `repo` by publish time (not /releases/latest, see freshness_flow); also caches its asset sizes so the picker needs no second GitHub read."""
+    gen = single_flight.generation(_assets_memo)
+    newest = _flow._newest_published_release_in_pass(
+        repo, timeout, log_message = "freshness fetch failed"
+    )
+    if newest is None:
+        return None
+    if single_flight.generation(_assets_memo) == gen:
+        _assets_memo[repo] = (time.time(), _flow.release_asset_sizes(newest))
+    return newest["tag_name"]
 
 
 def latest_published_release(repo: str, *, force_refresh: bool = False) -> Optional[str]:
@@ -82,13 +88,19 @@ def _fetch_latest_release_assets(repo: str, timeout: float = 5.0) -> Optional[di
     )
 
 
-def latest_release_assets(repo: str, *, force_refresh: bool = False) -> Optional[dict[str, int]]:
-    """Newest-release asset sizes for `repo`, memoized (24h TTL). None when offline and never fetched. In-memory only, so a restart simply re-fetches."""
+def latest_release_assets(
+    repo: str,
+    *,
+    force_refresh: bool = False,
+    max_age: Optional[float] = None,
+) -> Optional[dict[str, int]]:
+    """Memoized newest-release asset sizes; see freshness_flow.latest_release_assets."""
     return _flow.latest_release_assets(
         repo,
         force_refresh = force_refresh,
         memo = _assets_memo,
         fetch = lambda r: _fetch_latest_release_assets(r),
+        max_age = max_age,
     )
 
 
@@ -129,10 +141,6 @@ def update_download_size_bytes(
     return None
 
 
-def _parse_installed_at(value: object) -> Optional[datetime]:
-    return _flow.parse_installed_at(value)
-
-
 def parse_base_build(tag: object) -> Optional[int]:
     """Numeric base build from a release tag. Handles both a plain ``bNNNN`` and a mix-build tag like ``b9596-mix-<sha>`` (anchored at the start, so the mix suffix does not defeat it). None for anything not starting with ``bNNNN``."""
     if not isinstance(tag, str):
@@ -164,7 +172,7 @@ def check_prebuilt_freshness(
     now: Optional[datetime] = None,
 ) -> dict:
     """Returns {has_marker, stale, behind, installed_tag, latest_tag, installed_at_utc, age_days, published_repo, threshold_days}. behind = installed genuinely older than latest (see is_behind), stale = behind AND age >= threshold. Fails open on missing data (behind/stale stay False)."""
-    # Display prefers the normalized base tag, comparison uses the FULL identity, since /releases/latest returns the full tag_name and comparing the two produced a permanent "downgrade" banner. The marker records a normalized base tag ("tag", e.g. b9596) and the full "release_tag" (b9596-mix-<sha>), with deliberately opposite fallbacks.
+    # Display uses the base tag, comparison the full release_tag, else a false downgrade shows.
     return _flow.check_freshness(
         binary_path,
         threshold_days = threshold_days,
