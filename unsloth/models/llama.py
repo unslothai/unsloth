@@ -21,7 +21,7 @@ from typing import Optional, Tuple, List, Union
 from ._utils import *
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
-from ._utils import _ignore_block_swap_params_for_ddp
+from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
@@ -3455,9 +3455,9 @@ def unsloth_fast_generate(self, *args, **kwargs):
                 del module.paged_attention_K, module.paged_attention_V, module.paged_attention
         # A user StaticCache triggers CUDA-graph auto-compile, which overwrites the decode buffers.
         if hasattr(getattr(self, "generation_config", None), "disable_compile"):
-            kwargs.setdefault("disable_compile", True)
+            _set_generate_param(kwargs, "disable_compile", kwargs.get("disable_compile", True))
     else:
-        kwargs["cache_implementation"] = "dynamic"
+        _set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
     # transformers 4.50 renamed num_logits_to_keep to logits_to_keep; re-emit the spelling forward() accepts.
     _provided_num = kwargs.pop("num_logits_to_keep", None)
     _provided_logits = kwargs.pop("logits_to_keep", None)
@@ -3481,7 +3481,9 @@ def unsloth_fast_generate(self, *args, **kwargs):
     if model_eos_token_id is not None and hasattr(model_eos_token_id, "__iter__"):
         model_eos_token_id = model_eos_token_id[0]
 
-    kwargs["pad_token_id"] = kwargs.pop("pad_token_id", model_eos_token_id)
+    _set_generate_param(
+        kwargs, "pad_token_id", kwargs.get("pad_token_id", model_eos_token_id), overwrite = False
+    )
 
     # Decided once per call so the prefill and every decode step agree.
     with _decode_graphs.generate_scope():

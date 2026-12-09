@@ -19,12 +19,16 @@ VISION_PATH = Path(__file__).parents[1] / "unsloth" / "models" / "vision.py"
 TRANSFORMERS_VERSION = installed_version("transformers")
 
 
-def _load_function(name, namespace):
-    tree = ast.parse(VISION_PATH.read_text(encoding = "utf-8"))
+def _load_function(
+    name,
+    namespace,
+    path = VISION_PATH,
+):
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
     function = next(
         node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name
     )
-    exec(compile(ast.Module(body = [function], type_ignores = []), str(VISION_PATH), "exec"), namespace)
+    exec(compile(ast.Module(body = [function], type_ignores = []), str(path), "exec"), namespace)
     return namespace[name]
 
 
@@ -42,7 +46,9 @@ uses_flash_attention = _load_function(
     },
 )
 clear_generation_caches = _load_function("_clear_generation_caches", {})
-set_generate_param = _load_function("_set_generate_param", {"copy": copy})
+set_generate_param = _load_function(
+    "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
+)
 
 
 def test_top_level_flash_attention_is_detected():

@@ -285,6 +285,7 @@ from ._utils import (
     set_module_gradient_checkpointing,
     switch_training_mode,
     _is_seq2seq_lm_config,
+    _set_generate_param,
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
@@ -905,32 +906,6 @@ def _attach_bnb_multidevice_hooks(
 
 global NUM_LOGITS_TO_KEEP
 NUM_LOGITS_TO_KEEP = dict()
-
-
-def _set_generate_param(
-    kwargs,
-    name,
-    value,
-    overwrite = True,
-    force = False,
-):
-    # A GenerationConfig field passed both as a raw kwarg and on an explicit
-    # generation_config (TRL rollouts) makes transformers warn, so set it on the config.
-    # overwrite=False keeps a value the caller's config already has.
-    caller_generation_config = kwargs.get("generation_config")
-    if caller_generation_config is not None:
-        # Edit a copy: TRL reuses one config for every rollout, so changes would leak into later calls.
-        caller_generation_config = copy.copy(caller_generation_config)
-        kwargs["generation_config"] = caller_generation_config
-        # The raw kwarg used to win the merge, so carry it onto the config unless this call forces its own.
-        if name in kwargs:
-            caller_value = kwargs.pop(name)
-            if not force:
-                value, overwrite = caller_value, True
-        if overwrite or getattr(caller_generation_config, name, None) is None:
-            setattr(caller_generation_config, name, value)
-    else:
-        kwargs[name] = value
 
 
 def _unsloth_generate_accepts_kwarg(model, key):
@@ -2652,7 +2627,6 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             config_pad_token_id = decoder_pad_token_id
     if (is_dia or _is_text_seq2seq_config(self.config)) and config_pad_token_id is not None:
         default_pad_token_id = config_pad_token_id
-
     _set_generate_param(
         kwargs, "pad_token_id", kwargs.get("pad_token_id", default_pad_token_id), overwrite = False
     )

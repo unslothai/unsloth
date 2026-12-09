@@ -11,15 +11,15 @@ from pathlib import Path
 from types import SimpleNamespace
 
 
-VISION_PATH = Path(__file__).parents[1] / "unsloth" / "models" / "vision.py"
+UTILS_PATH = Path(__file__).parents[1] / "unsloth" / "models" / "_utils.py"
 
 
 def _load_function(name, namespace):
-    tree = ast.parse(VISION_PATH.read_text(encoding = "utf-8"))
+    tree = ast.parse(UTILS_PATH.read_text(encoding = "utf-8"))
     function = next(
         node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name
     )
-    exec(compile(ast.Module(body = [function], type_ignores = []), str(VISION_PATH), "exec"), namespace)
+    exec(compile(ast.Module(body = [function], type_ignores = []), str(UTILS_PATH), "exec"), namespace)
     return namespace[name]
 
 
