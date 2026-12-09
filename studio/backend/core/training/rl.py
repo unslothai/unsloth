@@ -945,6 +945,28 @@ def rl_lengths(objective: str, max_seq_length: int, settings: dict) -> tuple[int
     return prompt, max(16, min(completion, max_seq_length - prompt))
 
 
+def start_reward_worker(reward_specs, settings: Optional[dict] = None, worker_cls = None):
+    """Start the sandboxed worker for the run's Python rewards, or None when it has none.
+    Started before the format warm-up, so a reward that can't load costs no SFT steps."""
+    from core.inference.os_sandbox import SandboxUnavailableError
+    from core.training.python_rewards import PythonRewardError, RewardWorker, sandbox_refusal
+
+    python = [s for s in reward_specs or [] if s.get("kind") == "python"]
+    if not python:
+        return None
+    settings = settings or {}
+    mode = "auto" if settings.get("python_reward_isolation") == "auto" else "required"
+    try:
+        worker = (worker_cls or RewardWorker)(python, mode = mode).start()
+    except SandboxUnavailableError as exc:
+        raise PythonRewardError(sandbox_refusal(str(exc), exc.remediation)) from exc
+    if worker.isolation.get("os_isolation"):
+        logger.info("Python rewards run with %s", worker.isolation)
+    else:
+        logger.warning("Python rewards run WITHOUT OS isolation (%s)", worker.isolation)
+    return worker
+
+
 def _reward_funcs(
     reward_specs,
     worker_cls,
@@ -953,24 +975,19 @@ def _reward_funcs(
     *,
     mode = "required",
     isolation = None,
+    worker = None,
 ) -> list:
     """In ``reward_specs`` order, since TRL pairs ``reward_weights`` with them by position.
     ``mode`` is the os_sandbox mode: ``required`` refuses a host without OS isolation, ``auto``
-    is the user's opt-in to software safeguards. The worker's isolation is copied into ``isolation``."""
-    from core.inference.os_sandbox import SandboxUnavailableError
-    from core.training.python_rewards import PythonRewardError, sandbox_refusal
-
+    is the user's opt-in to software safeguards. ``worker`` is one already started for these
+    rewards. The worker's isolation is copied into ``isolation``."""
     python = [s for s in reward_specs if s.get("kind") == "python"]
     python_funcs = {}
     if python:
-        try:
-            worker = worker_cls(python, mode = mode).start()
-        except SandboxUnavailableError as exc:
-            raise PythonRewardError(sandbox_refusal(str(exc), exc.remediation)) from exc
-        if worker.isolation.get("os_isolation"):
-            logger.info("Python rewards run with %s", worker.isolation)
-        else:
-            logger.warning("Python rewards run WITHOUT OS isolation (%s)", worker.isolation)
+        if worker is None:
+            worker = start_reward_worker(
+                python, {"python_reward_isolation": mode}, worker_cls = worker_cls
+            )
         if isolation is not None:
             isolation.update(worker.isolation)
         python_funcs = dict(zip((s["name"] for s in python), make_python(python, worker)))
@@ -1000,9 +1017,11 @@ def build_rl_trainer(
     sample_sink: Optional[Callable[[dict], None]] = None,
     on_warning: Optional[Callable[[str], None]] = None,
     continues_adapter: bool = False,
+    reward_worker = None,
 ):
     """Build the TRL trainer for a non-SFT objective (PatchFastRL already swapped the classes).
-    ``sample_sink`` receives GRPO sample answers."""
+    ``sample_sink`` receives GRPO sample answers. ``reward_worker`` is the run's Python reward
+    worker, when the caller started it already."""
     import trl
 
     max_seq_length = int(config_args.get("max_seq_length") or 2048)
@@ -1202,6 +1221,7 @@ def build_rl_trainer(
                     if settings.get("python_reward_isolation") == "auto"
                     else "required",
                     isolation = reward_isolation,
+                    worker = reward_worker,
                 ),
                 reward_specs,
                 sample_sink,

@@ -329,3 +329,42 @@ def test_the_reasoning_format_refuses_eval_rows_it_would_drop_turns_from(monkeyp
             settings = {"reasoning_format": True},
             reward_specs = [{"name": "r", "kind": "rule", "rule": {"type": "length", "max": 10}}],
         )
+
+
+def test_the_python_reward_worker_starts_before_the_warmup_and_is_handed_on():
+    # A Python reward that can't load fails the run before any SFT step, not after the warm-up.
+    import inspect
+
+    from core.training import trainer
+
+    src = inspect.getsource(trainer)
+    start = src.index("reward_worker = start_reward_worker(")
+    run = src.index("run_format_warmup(\n")
+    build = src.index("self.trainer = build_rl_trainer(")
+    assert start < run < build
+    assert "reward_worker = reward_worker," in src[build:]
+
+
+def test_start_reward_worker_skips_rule_only_runs_and_uses_the_one_handed_in():
+    from core.training import rl
+
+    assert rl.start_reward_worker([{"name": "a", "kind": "rule"}], {}) is None
+
+    class Worker:
+        isolation = {"os_isolation": True}
+        started = 0
+
+        def __init__(self, specs, mode):
+            self.mode = mode
+
+        def start(self):
+            Worker.started += 1
+            return self
+
+    py = [{"name": "p", "kind": "python"}]
+    worker = rl.start_reward_worker(py, {"python_reward_isolation": "auto"}, worker_cls = Worker)
+    assert worker.mode == "auto" and Worker.started == 1
+    funcs = rl._reward_funcs(
+        py, Worker, lambda specs, w: [w], lambda s: None, worker = worker
+    )
+    assert funcs == [worker] and Worker.started == 1
