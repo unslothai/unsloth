@@ -3716,7 +3716,11 @@ async def get_rl_samples(
     job_id = getattr(backend, "current_job_id", "") or ""
     if expected_job_id is not None and expected_job_id != job_id:
         raise HTTPException(status_code = 409, detail = "Training job was superseded")
-    samples = [s for s in list(getattr(backend, "rl_samples", [])) if s["seq"] > after]
+    samples = [
+        {k: v for k, v in s.items() if k != "job_id"}
+        for s in list(getattr(backend, "rl_samples", []))
+        if s["seq"] > after and s.get("job_id", job_id) == job_id
+    ]
     return RlSamplesResponse(job_id = job_id, samples = samples)
 
 

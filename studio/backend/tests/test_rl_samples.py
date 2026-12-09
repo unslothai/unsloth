@@ -192,3 +192,24 @@ def test_eval_batches_are_not_shown_as_training_samples():
     training["on"] = True
     _run(funcs, trainer_state = SimpleNamespace(global_step = 3))
     assert len(sent) == 1
+
+
+def test_a_new_run_never_shows_the_last_runs_samples(client):
+    # A new run publishes its job id before the old samples are cleared.
+    from routes import training as training_routes
+
+    backend = training_routes.get_training_backend()
+    backend.current_job_id = "job-2"
+    body = client.get("/api/train/rl-samples", params = {"after": 0}).json()
+    assert body == {"job_id": "job-2", "samples": []}
+
+
+def test_the_worker_registers_samples_only_on_trainers_that_take_them():
+    # The MLX adapter has no add_sample_callback; registering it unguarded failed every MLX job.
+    import inspect
+
+    from core.training import training, worker
+
+    assert not hasattr(training._MLXTrainerAdapter, "add_sample_callback")
+    src = inspect.getsource(worker)
+    assert 'if hasattr(trainer, "add_sample_callback"):\n' in src
