@@ -200,8 +200,12 @@ def test_sanitize_query_keeps_public_token_labels():
         "dotnet cancellation-token: ct",
         "Authorization: Basic",
         '"Authorization: Bearer" header syntax',
+        "tokenizer.pad_token = tokenizer.eos_token",
+        "unk_token=<unk> cls-token: [CLS]",
     ):
         assert _sanitize_public_query(query) == query
+    cleaned = _sanitize_public_query("pad_token=x api_token=Hunter2b")
+    assert "pad_token=x" in cleaned and "Hunter2b" not in cleaned
 
 
 def test_sanitize_query_redacts_scheme_and_credential_in_authorization_header():

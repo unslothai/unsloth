@@ -113,7 +113,7 @@ _QUERY_CREDENTIAL = re.compile(
     r"""(?ix)(?<![A-Za-z0-9])(?P<label>api[\s_-]?key|access[\s_-]?(?:key|token)
     |auth[\s_-]?token|bearer[\s_-]?token|client[\s_-]?secret|private[\s_-]?key
     |refresh[\s_-]?token|session[\s_-]?token|authorization|password|secret
-    |(?<!design[\s_-])(?<!cancellation[\s_-])token)\s*[:=]\s*
+    |(?<!design[\s_-])(?<!cancellation[\s_-])(?<!(?:pad|eos|bos|unk|sep|cls)[\s_-])(?<!mask[\s_-])token)\s*[:=]\s*
     (?P<value>"[^"]*"|'[^']*'|“[^”]*”|‘[^’]*’|[^\s,;]+)"""
 )
 _QUERY_NAMED_ASSIGNMENT = re.compile(
@@ -135,7 +135,18 @@ _QUERY_CREDENTIAL_SUFFIXES = (
     "password",
     "token",
 )
-_QUERY_PUBLIC_ASSIGNMENT_SUFFIXES = ("designtoken", "cancellationtoken")
+# Tokenizer special tokens ("pad_token = eos_token") are config, not credentials.
+_QUERY_PUBLIC_ASSIGNMENT_SUFFIXES = (
+    "designtoken",
+    "cancellationtoken",
+    "padtoken",
+    "eostoken",
+    "bostoken",
+    "unktoken",
+    "septoken",
+    "clstoken",
+    "masktoken",
+)
 # Bearer tokens carry no key=value label; short words and prose ("bearer authentication") are kept.
 _QUERY_BEARER = re.compile(r"(?i)\bbearer\s+((?:[A-Za-z0-9._~+/=-]|\\/){8,})")
 _BEARER_PROSE_WORD = (

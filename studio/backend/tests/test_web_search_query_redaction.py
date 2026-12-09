@@ -176,6 +176,8 @@ def test_ordinary_queries_reach_the_engines_unchanged(engines):
         "bearer authentication",
         "how does bearer authentication work",
         "Bearer Authentication vs Basic",
+        "tokenizer.pad_token = tokenizer.eos_token warning",
+        "transformers mask_token=<mask> bos_token: <s>",
         "Authorization: Basic",
         '"Authorization: Bearer" header syntax',
         'figma {"design_token":"color.primary"} example',
