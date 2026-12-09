@@ -27,6 +27,9 @@ local status = Instance.new("TextLabel")
 status.Text = "Disconnected"
 status.Size = UDim2.new(1, 0, 0, 26)
 status.Parent = dock
+-- One exchange carries both the frame and camera input. Leave room in Studio's
+-- 2,000-request/minute budget for other plugins.
+local framePeriod = 1 / 24
 local generation = 0
 local connected = false
 
@@ -156,7 +159,8 @@ local function connect()
                 if sent and (response.StatusCode == 401 or response.StatusCode == 409) then
                     disconnect("Start a new preview in Studio.")
                     return
-                elseif sent and response.StatusCode == 429 then
+                elseif (sent and response.StatusCode == 429)
+                    or (not sent and tostring(response):lower():find("limit", 1, true)) then
                     streaming = false
                     status.Text = "Roblox is limiting preview requests"
                     nextInput = started + 2
@@ -182,7 +186,7 @@ local function connect()
                 hasFrame = false
                 newestFrame = nil
             end
-            local deadline = if streaming then started + 1 / 60 else nextInput
+            local deadline = if streaming then started + framePeriod else nextInput
             task.wait(math.max(0, deadline - os.clock()))
         end
     end)

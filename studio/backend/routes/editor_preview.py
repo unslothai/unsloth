@@ -47,7 +47,9 @@ SOCKET_TICKET_SECONDS = 15
 SOCKET_SECONDS = 300
 RAW_BLENDER_TYPE = "application/x-unsloth-rgba"
 BLENDER_FRAME_SIZE = (1536, 1024)
-BLENDER_EXCHANGE_PATH = re.compile(r"/api/editor-preview/adapter/blender/([\w-]+)/exchange")
+FRAME_UPLOAD_PATH = re.compile(
+    r"/api/editor-preview/adapter/(blender|godot|unity|unreal|roblox)/([\w-]+)/(frame|exchange)"
+)
 NO_FRAME = bytes(4)
 SESSION_HEADERS = {"Cache-Control": "no-store"}
 
@@ -221,19 +223,23 @@ def adapter_token_matches(request: HTTPConnection, preview: Preview) -> bool:
     )
 
 
-def hosted_blender_upload_allowed(request: HTTPConnection, session_id: str) -> bool:
-    if (
-        not hosted_previews_enabled()
-        or request.headers.get("content-type") != RAW_BLENDER_TYPE
-        or not direct_editor_request(request)
-    ):
+def adapter_upload_allowed(request: HTTPConnection, editor: str, session_id: str, action: str) -> bool:
+    if not direct_editor_request(request):
+        return False
+    content_type = request.headers.get("content-type")
+    if action == "exchange" and editor == "blender":
+        if content_type != RAW_BLENDER_TYPE:
+            return False
+    elif action == "exchange" and editor != "roblox":
+        return False
+    elif content_type not in ("image/png", "image/jpeg"):
         return False
     preview = sessions(request).get(session_id)
     return (
         preview is not None
-        and preview.hosted
         and not preview.closed
-        and preview.editor == "blender"
+        and preview.editor == editor
+        and (hosted_previews_enabled() if preview.hosted else not remote_connector_active())
         and preview.instance is not None
         and request.headers.get("x-unsloth-preview-instance") == preview.instance
         and adapter_token_matches(request, preview)
@@ -562,7 +568,7 @@ def queue_input(preview: Preview, data: Gesture):
 async def get_input(request: Request, editor: Editor, session_id: str):
     preview = paired(request, editor, session_id)
     response = take_input(preview)
-    if preview.hosted and editor == "blender":
+    if editor == "blender" and direct_editor_request(request):
         response.headers["X-Unsloth-Frame-Format"] = "rgba-exchange"
     return response
 
@@ -596,8 +602,10 @@ async def exchange(request: Request, session_id: str):
 async def blender_exchange(request: Request, session_id: str):
     # Raw pixels travel over the authenticated loopback adapter connection.
     preview = paired(request, "blender", session_id)
-    if not preview.hosted or request.headers.get("content-type") != RAW_BLENDER_TYPE:
-        raise HTTPException(415, "Raw frames require a hosted Blender session.")
+    if not direct_editor_request(request):
+        raise HTTPException(403, "Send raw frames directly from the Studio host.")
+    if request.headers.get("content-type") != RAW_BLENDER_TYPE:
+        raise HTTPException(415, "Send a raw Blender viewport frame.")
     await store_frame(request, preview, raw_blender = True)
     return take_input(preview)
 
@@ -631,9 +639,8 @@ async def store_frame(
             chunks.append(chunk)
     frame = b"".join(chunks)
     encoded = (
-        await asyncio.to_thread(prepare_frame, frame, hosted = True, raw_blender = raw_blender)
-        if preview.hosted
-        and (raw_blender or not frame.startswith(b"\xff\xd8") or size > 256 * 1024)
+        await asyncio.to_thread(prepare_frame, frame, hosted = preview.hosted, raw_blender = raw_blender)
+        if raw_blender or (preview.hosted and (not frame.startswith(b"\xff\xd8") or size > 256 * 1024))
         else prepare_frame(frame, hosted = preview.hosted)
     )
     newest = (
