@@ -650,13 +650,16 @@ def test_load_keeps_unchanged_saved_8bit_group_bitwise():
         assert torch.equal(opt2.state[q][k], opt.state[p][k]), k
 
 
-def test_imported_8bit_zero_v_code_under_live_m_is_floored():
-    """bitsandbytes rounds a tiny v to the zero code beside a live m: the next zero-gradient step must not jump."""
-    p = torch.nn.Parameter(torch.zeros(1, 256))
+@pytest.mark.parametrize("route", ["codes", "dense"])
+def test_imported_8bit_zero_v_code_under_live_m_is_floored(monkeypatch, route):
+    """bitsandbytes rounds a tiny v to the zero code beside a live m: the next zero-gradient step must not jump,
+    whether the codes load as they are or portable resume decodes them to float32 first."""
+    monkeypatch.setattr(A, "_CHUNK_8BIT", A.BLOCK_8BIT)  # the floor runs chunk by chunk
+    p = torch.nn.Parameter(torch.zeros(2, 256))
     opt = _make(p, (p.numel(),))
     opt._use_triton = False
-    g = torch.full((256,), 1e-5)
-    g[0] = 0.1
+    g = torch.full((512,), 1e-5)
+    g[0] = g[300] = 0.1
     m, v = 0.1 * g, 0.001 * g * g  # one AdamW step
     sd = opt.state_dict()
     entry = {"step": torch.tensor(1.0)}
@@ -664,11 +667,19 @@ def test_imported_8bit_zero_v_code_under_live_m_is_floored():
     for key, x, code in (("1", m, maps[0]), ("2", v, maps[1])):
         codes, absmax = A._quantize_8bit(x, code)  # bitsandbytes' rounding: no floor
         entry["state" + key], entry["absmax" + key], entry["qmap" + key] = (
-            codes.view(1, 256),
+            codes.view(2, 256),
             absmax,
             code.clone(),
         )
-    assert (entry["state2"].view(-1)[1:] == 0).all()
+    assert (entry["state2"].view(-1)[1:300] == 0).all()
+    if route == "dense":
+        entry = {
+            "step": entry["step"],
+            "exp_avg": A._dequantize_8bit(entry["state1"], entry["absmax1"], maps[0]).view(2, 256),
+            "exp_avg_sq": A._dequantize_8bit(entry["state2"], entry["absmax2"], maps[1]).view(
+                2, 256
+            ),
+        }
     sd["state"] = {0: entry}
     opt.load_state_dict(sd)
     p.grad = torch.zeros_like(p)

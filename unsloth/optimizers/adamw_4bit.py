@@ -174,8 +174,10 @@ def _floor_8bit_v(st):
     """Imported 8-bit state (bitsandbytes rounds v to the zero code): a zero v code under a live m makes the
     update m / eps, so it takes the smallest positive code, as this optimizer's own step stores it."""
     s1, s2 = st["state1"].view(-1), st["state2"].view(-1)
-    live_m = st["qmap1"].float().to(s1.device)[s1.long()] != 0
-    s2.masked_fill_((s2 == 0) & live_m, 1)
+    zero_m = (st["qmap1"].to(s1.device) == 0).nonzero().view(-1)
+    for e0, e1 in _chunks_8bit(s1.numel()):
+        live_m = ~torch.isin(s1[e0:e1], zero_m.to(s1.dtype))
+        s2[e0:e1].masked_fill_((s2[e0:e1] == 0) & live_m, 1)
 
 
 def _saved_bits(st):
@@ -959,6 +961,7 @@ class AdamW4bit(torch.optim.Optimizer):
                 for e0, e1 in _chunks_8bit(local.numel()):
                     chunk = value[e0:e1].to(local.device, torch.float32)
                     _store_8bit(st, key, chunk, e0, e1, st["qmap" + key].float())
+            _floor_8bit_v(st)
             return st
         if bits == 32:
             return {
