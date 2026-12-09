@@ -55,12 +55,16 @@ def _detect(
     routes = None,
     access_ok = (),
     env = None,
+    system = "Linux",
+    calls = None,
 ):
     which = which or {}
     routes = routes or {}
+    calls = [] if calls is None else calls
 
     def fake_run_capture(cmd, *args, **kwargs):
-        key = " ".join(str(part) for part in cmd)
+        key = " ".join(str(part) for part in cmd).replace("\\", "/")
+        calls.append((key, kwargs.get("timeout")))
         for needle, stdout in sorted(routes.items(), key = lambda kv: -len(kv[0])):
             if key.endswith(needle):
                 return MagicMock(returncode = 0, stdout = stdout, stderr = "")
@@ -72,7 +76,10 @@ def _detect(
     clean_env.pop("ROCM_PATH", None)
     clean_env.update(env or {})
     with (
-        patch.object(prebuilt_mod.platform, "system", return_value = "Linux"),
+        patch.object(prebuilt_mod.platform, "system", return_value = system),
+        patch.object(prebuilt_mod, "nvidia_library_inventory", return_value = None),
+        patch.object(prebuilt_mod, "windows_amd_gpu_in_registry", return_value = False),
+        patch.object(prebuilt_mod, "windows_intel_gpu_in_registry", return_value = False),
         patch.object(prebuilt_mod.platform, "machine", return_value = "x86_64"),
         patch.object(prebuilt_mod.platform, "mac_ver", return_value = ("", ("", "", ""), "")),
         patch.object(prebuilt_mod.shutil, "which", side_effect = lambda n: which.get(n)),
@@ -191,3 +198,92 @@ def test_unlike_discrete_amd_smi_adapters_leave_the_arch_unset(other):
     assert host.has_rocm is True
     assert host.rocm_gfx_target is None
     assert host.rocm_gfx_targets == ["gfx1201", other]
+
+
+ROCMINFO_APU = """
+*******
+Agent 2
+*******
+  Name:                    gfx1036
+*******
+Agent 3
+*******
+  Name:                    gfx1100
+"""
+HIPINFO_8060S = "device# 0\nName: AMD Radeon(TM) 8060S\ngcnArchName: gfx1151\n"
+
+
+# Hosts that resolved before this change must keep the same arch: these hold on the merge base too.
+@pytest.mark.parametrize(
+    "kwargs, has_rocm, target",
+    [
+        (
+            {"which": {"rocminfo": "/usr/bin/rocminfo"}, "routes": {"rocminfo": ROCMINFO_OUT}},
+            True,
+            "gfx1201",
+        ),
+        (
+            {"which": {"rocminfo": "/usr/bin/rocminfo"}, "routes": {"rocminfo": ROCMINFO_APU}},
+            True,
+            "gfx1100",
+        ),
+        (
+            {
+                "which": {"rocminfo": "/usr/bin/rocminfo", "amd-smi": "/usr/bin/amd-smi"},
+                "routes": {"rocminfo": ROCMINFO_OUT, "amd-smi static --asic": AMD_SMI_STATIC_ASIC},
+                "env": {"HIP_VISIBLE_DEVICES": "0"},
+            },
+            True,
+            "gfx1201",
+        ),
+        # WSL2 ROCDXG: rocminfo only in /opt/rocm/bin.
+        (
+            {"routes": {"rocminfo": ROCMINFO_OUT}, "access_ok": {"/opt/rocm/bin/rocminfo"}},
+            True,
+            "gfx1201",
+        ),
+    ],
+)
+def test_existing_rocminfo_hosts_keep_their_arch(kwargs, has_rocm, target):
+    calls = []
+    host = _detect(calls = calls, **kwargs)
+    assert (host.has_rocm, host.rocm_gfx_target) == (has_rocm, target)
+    assert not any("amd-smi" in cmd for cmd, _ in calls)
+
+
+@pytest.mark.parametrize("system", ["Windows", "Darwin"])
+def test_amd_smi_and_rocminfo_never_run_off_linux(system):
+    calls = []
+    host = _detect(
+        system = system,
+        which = {
+            "amd-smi": "C:/amd/amd-smi.exe",
+            "rocminfo": "C:/amd/rocminfo.exe",
+            "hipinfo": "C:/hip/bin/hipinfo.exe",
+        },
+        routes = {
+            "amd-smi list": AMD_SMI_LIST,
+            "amd-smi static --asic": AMD_SMI_STATIC_ONE,
+            "rocminfo.exe": ROCMINFO_OUT,
+            "hipinfo.exe": HIPINFO_8060S,
+        },
+        env = {"HIP_PATH": "C:/hip", "ROCM_PATH": "C:/hip"},
+    )
+    assert not any("amd-smi" in cmd or "rocminfo" in cmd for cmd, _ in calls)
+    if system == "Windows":
+        assert (host.has_rocm, host.rocm_gfx_target) == (True, "gfx1151")
+    else:
+        assert host.has_rocm is False
+
+
+def test_every_linux_amd_probe_is_time_bounded():
+    calls = []
+    _detect(
+        calls = calls,
+        which = {"amd-smi": "/usr/bin/amd-smi"},
+        routes = {"amd-smi list": AMD_SMI_LIST, "amd-smi static --asic": AMD_SMI_STATIC_ASIC},
+        access_ok = {"/opt/rocm/bin/rocminfo"},
+    )
+    amd = [(cmd, t) for cmd, t in calls if "amd-smi" in cmd or "rocminfo" in cmd]
+    assert len(amd) == 3
+    assert all(t is not None and 0 < t <= 10 for _, t in amd)
