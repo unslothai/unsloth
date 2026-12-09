@@ -8204,6 +8204,83 @@ def _pi_user_agent_dir(tmp_path, monkeypatch) -> Path:
     return agent_dir
 
 
+def test_omp_launch_isolates_provider_and_cleans_up(fake_studio, tmp_path, monkeypatch):
+    user_dir = tmp_path / "user-agent"
+    user_dir.mkdir()
+    sentinel = user_dir / "models.json"
+    sentinel.write_text("user config")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(user_dir))
+    monkeypatch.setenv("PI_PROFILE", "personal")
+    monkeypatch.setenv("OMP_PROFILE", "work")
+    monkeypatch.setenv("UNSLOTH_API_KEY", "original-test-key")
+    monkeypatch.setattr(start.shutil, "which", lambda name: "/usr/local/bin/omp")
+    seen = []
+
+    def run(command, *, env):
+        agent_dir = Path(env["PI_CODING_AGENT_DIR"])
+        seen.append(agent_dir)
+        assert command == [
+            "/usr/local/bin/omp",
+            "--no-session",
+            "--no-extensions",
+            "--model",
+            f"unsloth-studio/{MODEL['id']}",
+        ]
+        assert agent_dir != user_dir
+        assert "PI_PROFILE" not in env
+        assert "OMP_PROFILE" not in env
+        assert "UNSLOTH_API_KEY" not in env
+        assert env["UNSLOTH_OMP_API_KEY"] == "fixture-key"
+        raw = (agent_dir / "models.json").read_text()
+        assert "fixture-key" not in raw
+        provider = json.loads(raw)["providers"]["unsloth-studio"]
+        assert provider["baseUrl"] == f"{BASE}/v1"
+        assert provider["api"] == "openai-completions"
+        assert provider["apiKey"] == "UNSLOTH_OMP_API_KEY"
+        assert provider["models"] == [
+            {
+                "id": MODEL["id"],
+                "name": MODEL["id"],
+                "contextWindow": MODEL["context_length"],
+                "maxTokens": 512,
+            }
+        ]
+        return SimpleNamespace(returncode = 7)
+
+    monkeypatch.setattr(start.subprocess, "run", run)
+    result = CliRunner().invoke(
+        start.start_app, ["omp", "--api-key", "fixture-key", "--max-tokens", "512", MODEL["id"]]
+    )
+    assert result.exit_code == 7, result.output
+    assert "fixture-key" not in result.output
+    assert len(seen) == 1 and not seen[0].exists()
+    assert sentinel.read_text() == "user config"
+    assert os.environ["OMP_PROFILE"] == "work"
+
+
+def test_omp_missing_binary_does_not_install_or_connect(fake_studio, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Missing optional binary must not start networking or installation")
+
+    monkeypatch.setattr(start, "_install_agent", unexpected)
+    monkeypatch.setattr(start, "_connect", unexpected)
+    result = CliRunner().invoke(start.start_app, ["omp"])
+    assert result.exit_code == 1, result.output
+    assert "`omp` not found" in result.output
+
+
+def test_omp_rejects_passthrough_before_connect(fake_studio, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Unknown options must fail before starting Studio")
+
+    monkeypatch.setattr(start, "_connect", unexpected)
+    result = CliRunner().invoke(
+        start.start_app, ["omp", "--model", MODEL["id"], "--provider", "other"]
+    )
+    assert result.exit_code == 1, result.output
+    assert "does not accept passthrough arguments" in result.output
+
+
 def test_connect_pi_no_launch(fake_studio, tmp_path, monkeypatch):
     user_agent_dir = _pi_user_agent_dir(tmp_path, monkeypatch)
     (user_agent_dir / "extensions").mkdir()

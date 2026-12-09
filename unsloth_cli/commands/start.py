@@ -102,6 +102,8 @@ _CLAUDE_LEAN_PROMPT_TOKENS = 4_500
 _OPENCODE_PROMPT_TOKENS = 7_500
 _OPENCODE_V2_PROMPT_TOKENS = 5_500
 _PI_PROVIDER = "unsloth"
+_OMP_PROVIDER = "unsloth-studio"
+_OMP_KEY_ENV = "UNSLOTH_OMP_API_KEY"
 _SUBAGENT_NAME = "unsloth"
 _SUBAGENT_DESCRIPTION = (
     "Local coding subagent powered by Unsloth for debugging, implementation, and codebase "
@@ -5217,7 +5219,7 @@ def _install_agent(
     return executable
 
 
-def _resolve_or_install_agent(name: str, install_hint: str, resolver) -> str:
+def _resolve_or_install_agent(name: str, install_hint: Optional[str], resolver) -> str:
     executable = resolver(name)
     invalid_executable = None
     if executable is not None:
@@ -5227,6 +5229,9 @@ def _resolve_or_install_agent(name: str, install_hint: str, resolver) -> str:
         executable = _which_deepseek_harness_with_install_dirs()
         if executable is not None:
             return executable
+
+    if install_hint is None:
+        _fail(f"`{name}` not found on PATH. Install it separately before launching.")
 
     executable = _install_agent(name, install_hint)
     if executable is not None:
@@ -5433,7 +5438,7 @@ def _resolved_launch_command(
 def _launch(
     command: list,
     env: dict,
-    install_hint: str,
+    install_hint: Optional[str],
     unset_env: tuple = (),
     cwd_env: tuple = (),
 ) -> int:
@@ -5890,7 +5895,7 @@ def _run(
     command: list,
     *,
     launch: bool,
-    install_hint: str,
+    install_hint: Optional[str],
     unset_env: tuple = (),
     clear_screen: bool = False,
     cwd_env: tuple = (),
@@ -6277,7 +6282,7 @@ def _studio_embedding_model(base: str, key: str) -> Optional[str]:
     return name.strip()
 
 
-def _openclaw_provider(
+def _openai_compatible_provider(
     base: str,
     key: str,
     model: dict,
@@ -6292,7 +6297,7 @@ def _openclaw_provider(
     if window:
         window = int(window)
         provider_model["contextWindow"] = window
-        # Unset, OpenClaw caps every reply at 8192 (DEFAULT_MODEL_MAX_TOKENS) whatever the window.
+        # Pin the output cap so clients do not apply a default unrelated to the model window.
         provider_model["maxTokens"] = _agent_output_limit(window, max_tokens)
     elif max_tokens:
         provider_model["maxTokens"] = max_tokens
@@ -6340,7 +6345,7 @@ def write_openclaw_config(
     before = json.dumps(config, sort_keys = True)
     models = _subdict(config, "models")
     models.setdefault("mode", "merge")
-    _subdict(models, "providers")["unsloth"] = _openclaw_provider(
+    _subdict(models, "providers")["unsloth"] = _openai_compatible_provider(
         base, key, model, max_tokens, vision
     )
     # Memory search is on by default and defaults to openai, so a local session reaches OpenAI unless this block is written.
@@ -8151,7 +8156,9 @@ def _openclaw_app_updates(
     defaults = agents.get("defaults") if isinstance(agents, dict) else None
     defaults = defaults if isinstance(defaults, dict) else {}
     ref = f"unsloth/{entry['id']}"
-    provider = _openclaw_provider(base, key, entry, max_tokens, _accepts_images(base, key, entry))
+    provider = _openai_compatible_provider(
+        base, key, entry, max_tokens, _accepts_images(base, key, entry)
+    )
     changes = [(("models", "providers", "unsloth"), provider)]
     # The picker only offers allowlisted models once an allowlist exists; never create one.
     policy = defaults.get("modelPolicy")
@@ -9529,6 +9536,50 @@ def pi(
             command,
             launch = launch,
             install_hint = install_hint,
+            clear_screen = True,
+        )
+
+
+@start_app.command("omp", cls = _PassthroughCommand, context_settings = _PASSTHROUGH)
+def omp(
+    ctx: typer.Context,
+    model: Optional[str] = _MODEL_OPTION,
+    api_key: Optional[str] = _KEY_OPTION,
+    gguf_variant: Optional[str] = _GGUF_VARIANT_OPTION,
+    max_seq_length: int = _CONTEXT_OPTION,
+    max_tokens: Optional[int] = _MAX_TOKENS_OPTION,
+    load_in_4bit: bool = _LOAD_4BIT_OPTION,
+    tensor_parallel: bool = _TENSOR_PARALLEL_OPTION,
+    gpu_memory_mode: Optional[Literal["auto", "manual"]] = _GPU_MEMORY_MODE_OPTION,
+    serve: bool = _SERVE_OPTION,
+):
+    """Launch an installed Oh My Pi in a temporary Unsloth session."""
+    model, extra = _consume_positional_model(model, ctx.args)
+    if extra:
+        _fail("Oh My Pi does not accept passthrough arguments in this launcher.")
+    _resolve_or_install_agent("omp", None, _which_with_install_dirs)
+    base, key, entry = _connect(
+        api_key,
+        model,
+        _load_options(
+            ctx, gguf_variant, max_seq_length, load_in_4bit, tensor_parallel, gpu_memory_mode
+        ),
+        serve = serve,
+    )
+    with _session_config("omp", launch = True) as home:
+        agent_dir = home / "agent"
+        # OMP accepts Pi's models.json format. Refer to the child env, not the credential.
+        provider = _openai_compatible_provider(base, _OMP_KEY_ENV, entry, max_tokens = max_tokens)
+        _write_private_json(agent_dir / "models.json", {"providers": {_OMP_PROVIDER: provider}})
+        _run(
+            base,
+            entry,
+            {"PI_CODING_AGENT_DIR": str(agent_dir), _OMP_KEY_ENV: key},
+            ["omp", "--no-session", "--no-extensions", "--model", f"{_OMP_PROVIDER}/{entry['id']}"],
+            launch = True,
+            install_hint = None,
+            # Named OMP profiles take precedence over PI_CODING_AGENT_DIR.
+            unset_env = ("OMP_PROFILE", "PI_PROFILE", "UNSLOTH_API_KEY"),
             clear_screen = True,
         )
 
