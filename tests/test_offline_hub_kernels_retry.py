@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import types
+import weakref
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ LOADER = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "loader.py
 _NAMES = {
     "_OFFLINE_KERNEL_MISS",
     "_DEFAULT_HUB_KERNELS",
+    "_HUB_KERNEL_FORWARDS",
     "_raised_in_kernels",
     "_offline_kernel_miss",
     "_set_use_kernels_or_skip",
@@ -93,6 +95,8 @@ def _fake_pretrained_model(error):
 
         def train(self, mode = True):
             """transformers' train(): a kernelized model re-kernelizes for the new mode (kernels_mode setter)."""
+            if "child" in vars(self):
+                self.child.train(mode)
             if self._use_kernels:
                 self.set_use_kernels(True, mode = "training" if mode else "inference")
             return self
@@ -133,6 +137,7 @@ def patched(monkeypatch):
             "re": re,
             "contextvars": contextvars,
             "functools": functools,
+            "weakref": weakref,
         }
         exec(compile(ast.Module(body = nodes, type_ignores = []), str(LOADER), "exec"), ns)
         ns["_patch_from_pretrained_offline_kernels"]()
@@ -380,3 +385,31 @@ def test_mode_switch_fallback_keeps_a_forward_bound_after_the_load(patched):
     model.fail = _raised_in_kernels_package(ValueError(_TRUST))
     model.train(False)
     assert model.resets == 1 and model.norm._old_forward is patched_forward
+
+
+def test_explicit_reenable_after_a_fallen_back_load_propagates(patched):
+    # The load fell back; the caller's own later use_kernels = True is theirs, so train()'s lookup error raises.
+    cls = patched(ValueError(_MISS))
+    model = cls.from_pretrained("repo", local_files_only = True)
+    model.fail = None
+    model.set_use_kernels(True)
+    model.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        model.train(False)
+
+
+def test_mode_switch_fallback_is_scoped_to_the_model_switching(patched):
+    # A child loaded with use_kernels = True keeps its error inside a default-loaded parent's train().
+    cls = patched(None)
+    parent = cls.from_pretrained("repo")
+    child = cls.from_pretrained("repo", use_kernels = True)
+    child.fail = _raised_in_kernels_package(ValueError(_TRUST))
+    parent.child = child
+    with pytest.raises(ValueError, match = "could not verify publisher trust"):
+        parent.train(False)
+
+
+def test_hub_forwards_are_not_pickled_with_the_model(patched):
+    cls = patched(None)
+    model = cls.from_pretrained("repo")
+    assert not any("hub_kernel" in key for key in vars(model))
