@@ -11,6 +11,8 @@ import os
 
 import torch
 
+from .per_layer_config import config_value, per_layer_values
+
 __all__ = [
     "maybe_activate_flash_attention_impl",
     "deactivate_flash_attention_impl",
@@ -224,7 +226,15 @@ def model_facts(model):
                 dropout = True
         heads = getattr(cfg, "num_attention_heads", None)
         hidden = getattr(cfg, "hidden_size", None)
-        head_dim = getattr(cfg, "head_dim", None)
+        layer_dims = ()
+        try:
+            head_dim = getattr(cfg, "head_dim", None)
+        except Exception:
+            # Heterogeneous config (Gemma 4 on transformers >= 5.15): every layer's head size must pass the gate.
+            layer_dims = sorted(
+                {d for d in per_layer_values(cfg, "head_dim") if isinstance(d, int) and d > 0}
+            )
+            head_dim = layer_dims[0] if layer_dims else None
         if (
             not isinstance(head_dim, int)
             and isinstance(heads, int)
@@ -238,13 +248,18 @@ def model_facts(model):
             dims.append((qk[0] + qk[1], v_dim))
         elif isinstance(head_dim, int) and head_dim > 0:
             dims.append((head_dim, head_dim))
+        if layer_dims:
+            dims.extend((d, d) for d in layer_dims[1:])
         for key in ("global_head_dim", "local_head_dim"):
             value = getattr(cfg, key, None)
             if isinstance(value, int) and value > 0:
                 dims.append((value, value))
         if n_heads is None and isinstance(heads, int):
             n_heads = heads
-            kv = getattr(cfg, "num_key_value_heads", None)
+            try:
+                kv = getattr(cfg, "num_key_value_heads", None)
+            except Exception:
+                kv = config_value(cfg, "num_key_value_heads")
             n_kv = kv if isinstance(kv, int) and kv > 0 else heads
             sliding = getattr(cfg, "sliding_window", None)
             layer_types = getattr(cfg, "layer_types", None) or ()

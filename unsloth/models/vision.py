@@ -246,6 +246,7 @@ from ..kernels import (
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rope_embedding import register_split_model
 from ._cache_kwarg import get_cache_kwarg
+from ..utils.per_layer_config import kv_heads_and_head_dim
 from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
 from ._lora_scale_warning import warn_low_rank_lora_alpha
 from ._utils import (
@@ -2362,8 +2363,8 @@ def _static_cache_bytes(
             if type(getattr(layer, "max_cache_len", None)) is int
         )
     n_heads = text_config.num_attention_heads
-    kv_heads = getattr(text_config, "num_key_value_heads", None) or n_heads
-    head_dim = getattr(text_config, "head_dim", None) or text_config.hidden_size // n_heads
+    # Heterogeneous configs (Gemma 4 on transformers >= 5.15) raise on a global head_dim: take the widest layer.
+    kv_heads, head_dim = kv_heads_and_head_dim(text_config, n_heads, text_config.hidden_size)
     # MLA (DeepSeek) caches keys of nope + rope dims and values of v_head_dim.
     nope = getattr(text_config, "qk_nope_head_dim", None)
     rope = getattr(text_config, "qk_rope_head_dim", None)
