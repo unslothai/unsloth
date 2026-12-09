@@ -1163,10 +1163,11 @@ def _register_ops():
         beta2: float,
         eps: float,
         weight_decay: float,
+        v_floor: bool = False,
     ) -> None:
         adam_8bit_blockwise_step(
             p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, step, lr, beta1, beta2, eps,
-            weight_decay,
+            weight_decay, v_floor = v_floor,
         )  # fmt: skip
 
     @_adam8bit_op.register_fake
@@ -1185,6 +1186,7 @@ def _register_ops():
         beta2,
         eps,
         weight_decay,
+        v_floor = False,
     ):
         return None
 
@@ -1220,13 +1222,12 @@ except Exception:  # an older torch without custom_op support: compiled callers 
 
 def compiled_safe_8bit_step(*args, v_floor = False):
     """adam_8bit_blockwise_step through the opaque op when traced (scalar step / lr only)."""
-    if v_floor:
-        return adam_8bit_blockwise_step(*args, v_floor = True)
+    v_floor = bool(v_floor)
     if torch.compiler.is_compiling() and not (torch.is_tensor(args[8]) or torch.is_tensor(args[9])):
         ops = getattr(torch.ops, _OPS_NS, None)
         if ops is not None and hasattr(ops, "adam8bit_blockwise_step"):
-            return ops.adam8bit_blockwise_step(*args)
-    return adam_8bit_blockwise_step(*args)
+            return ops.adam8bit_blockwise_step(*args, v_floor = v_floor)
+    return adam_8bit_blockwise_step(*args, v_floor = v_floor)
 
 
 def compiled_safe_32bit_step(*args):
