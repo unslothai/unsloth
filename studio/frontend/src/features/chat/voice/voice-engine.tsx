@@ -34,6 +34,7 @@ import {
 } from "@/features/chat/adapters/studio-voice-loop-adapter";
 import { getActiveChatGenerationRuns } from "@/features/chat/api/chat-generation-api";
 import { splitStreaming, useTtsPlayer } from "@/features/chat/hooks/use-tts-player";
+import { useChatActive } from "@/features/chat/runtime-provider";
 import { codeToolsOn, useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { stopChatThread
 } from "@/features/chat/utils/stop-chat-thread";
@@ -855,7 +856,7 @@ export const VoiceEngine: FC = () => {
     const prevReply = latestAssistantText();
     const prevAskedQuestion = prevReply.endsWith("?");
     const applyFiller = (decision: FillerDecision) => {
-      setPendingFiller(decision);
+      setPendingFiller(decision, useChatRuntimeStore.getState().activeThreadId);
       clearFiller();
       if (decision.say) {
         fillerRef.current = {
@@ -887,7 +888,7 @@ export const VoiceEngine: FC = () => {
     const thread = auiRef.current.thread();
     if (early?.restarted) {
       voiceTrace("engine.earlyRestart", { text, kind: early.kind });
-      setPendingReplace(early.kind === "replace");
+      setPendingReplace(early.kind === "replace", useChatRuntimeStore.getState().activeThreadId);
       commitUtterance(text);
       return;
     }
@@ -943,7 +944,7 @@ export const VoiceEngine: FC = () => {
           resumeListen();
           return;
         }
-        setPendingReplace(answer?.kind === "replace");
+        setPendingReplace(answer?.kind === "replace", fromThread);
         commitUtterance(text);
       });
       return;
@@ -1534,6 +1535,12 @@ export const VoiceEngine: FC = () => {
     primeVoiceCapture();
   }, [turnOff, primeAudio]);
 
+
+  // Chat stays mounted (inert) on other routes: leaving it ends voice so speech can't auto-send there.
+  const chatActive = useChatActive();
+  useEffect(() => {
+    if (!chatActive && voiceModeRef.current !== "off") toggle();
+  }, [chatActive, toggle]);
 
   const threadReset = useCallback((prevThreadId: string | null) => {
     if (voiceModeRef.current === "off") return;
