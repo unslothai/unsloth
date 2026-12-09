@@ -167,3 +167,12 @@ test("the compare_to field keeps what is typed, and with no row every column sho
   );
   assert.match(section, /column === "answer" \|\| referenceEdit !== null \|\| !previewRow/);
 });
+
+test("a dirty draft hides the editor's corner close button, like the Escape and outside-click guards", () => {
+  const dialog = readFileSync(
+    new URL("../src/features/studio/sections/rl/reward-editor-dialog.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(dialog, /showCloseButton=\{!dirty\}/);
+  assert.match(dialog, /onEscapeKeyDown=\{guard\}/);
+});
