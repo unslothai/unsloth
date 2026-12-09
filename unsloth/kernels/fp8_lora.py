@@ -257,7 +257,18 @@ def _launch(
 _MULTI_GPU = torch.cuda.is_available() and torch.cuda.device_count() > 1
 
 
-if triton is not None:
+if triton is not None and _ROCM:
+
+    @triton.jit
+    def _cast_fp8_rn(x, IS_E5M2: tl.constexpr):  # fp8 format, per recipe
+        # AMD: no PTX. The callers clamp to the format's max first, so round-to-nearest-even is all that is left
+        # (OCP e4m3fn / e5m2, which gfx12 converts natively).
+        if IS_E5M2:
+            return x.to(tl.float8e5, fp_downcast_rounding = "rtne")
+        else:
+            return x.to(tl.float8e4nv, fp_downcast_rounding = "rtne")
+
+elif triton is not None:
 
     @triton.jit
     def _cast_fp8_rn(x, IS_E5M2: tl.constexpr):  # fp8 format, per recipe
@@ -282,6 +293,9 @@ if triton is not None:
                 pack = 1,
             )
             return packed.to(tl.uint8).to(tl.float8e4nv, bitcast = True)
+
+
+if triton is not None:
 
     @triton.jit
     def _fp8_tensorwise_cast_kernel(

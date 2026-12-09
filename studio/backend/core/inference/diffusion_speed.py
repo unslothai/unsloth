@@ -1438,8 +1438,11 @@ def _compile_repeated_blocks(
     # A block whose attention runs inside sdpa_kernel would otherwise bypass AOTAutogradCache on every start.
     try:
         from . import diffusion_aot_cache
+
         diffusion_aot_cache.install(logger)
         diffusion_aot_cache.pin_autotune_key(logger)
+        # Local FX graph cache hits restore the same pickled paths, with or without a compile-cache bundle.
+        diffusion_aot_cache.relocate_pickled_autotune_paths(logger)
     except Exception as exc:  # noqa: BLE001 - optimisation only
         _warn(logger, "sdpa aot cache", exc)
     if unet is not None:
