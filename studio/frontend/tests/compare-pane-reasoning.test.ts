@@ -106,3 +106,15 @@ test("single chat, which also runs as base, never takes a LoRA compare pane's ch
   assert.equal(withComparePaneReasoning(runtime, undefined), runtime);
   useCompareReasoningStore.setState({ byPane: {} });
 });
+
+test("a pane's old Off choice never turns off a model that always thinks", () => {
+  useCompareReasoningStore.setState({ byPane: {} });
+  useCompareReasoningStore.getState().setChoice("model1", { enabled: false, effort: "high" });
+  const gptOss = { ...runtime, supportsReasoning: true, reasoningAlwaysOn: false, supportsReasoningOff: false };
+  const sent = withComparePaneReasoning(gptOss, "model1");
+  assert.equal(sent.reasoningEnabled, true);
+  assert.equal(sent.reasoningEffort, "high");
+  const toggleable = { ...gptOss, supportsReasoningOff: true };
+  assert.equal(withComparePaneReasoning(toggleable, "model1").reasoningEnabled, false);
+  useCompareReasoningStore.setState({ byPane: {} });
+});

@@ -58,7 +58,13 @@ export function isComparePaneKey(value: unknown): value is ComparePaneKey {
 }
 
 export function withComparePaneReasoning<
-  T extends { reasoningEnabled: boolean; reasoningEffort: ReasoningEffort },
+  T extends {
+    reasoningEnabled: boolean;
+    reasoningEffort: ReasoningEffort;
+    supportsReasoning?: boolean;
+    reasoningAlwaysOn?: boolean;
+    supportsReasoningOff?: boolean;
+  },
 >(runtime: T, pane: unknown): T {
   if (!isComparePaneKey(pane)) {
     return runtime;
@@ -70,9 +76,14 @@ export function withComparePaneReasoning<
   ) {
     return runtime;
   }
+  // A model that cannot turn thinking off (GPT-OSS) runs it whatever the pane last chose.
+  const lockedOn =
+    runtime.supportsReasoning === true &&
+    (runtime.reasoningAlwaysOn === true ||
+      runtime.supportsReasoningOff === false);
   return {
     ...runtime,
-    reasoningEnabled: choice.enabled ?? runtime.reasoningEnabled,
+    reasoningEnabled: lockedOn || (choice.enabled ?? runtime.reasoningEnabled),
     reasoningEffort: choice.effort ?? runtime.reasoningEffort,
   };
 }
