@@ -27664,7 +27664,6 @@ class LlamaCppBackend:
             kind = "pre-tokenizer" if tokenizer_match.group(1) else "tokenizer"
             build = LlamaCppBackend._installed_release_tag(binary)
             installed = f"llama.cpp ({_short(build)})" if build else "llama.cpp"
-            # The updater refuses a custom folder or pinned binary, so it cannot fix those.
             remedy = (
                 "Update llama.cpp from Settings > About > Engines (Check for updates, then "
                 "Update), or run `unsloth studio update`"
