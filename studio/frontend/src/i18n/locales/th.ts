@@ -679,6 +679,7 @@ export const th = {
   askUser: {
     label: "คำถาม",
     typeOwn: "หรือพิมพ์คำตอบของคุณเอง",
+    decide: "คุณตัดสินใจเลย",
   },
   computerUse: {
     label: "การใช้คอมพิวเตอร์",

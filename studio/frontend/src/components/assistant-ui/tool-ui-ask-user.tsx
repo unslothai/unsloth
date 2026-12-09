@@ -127,17 +127,27 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
         })}
       </div>
       {answerable ? (
-        <button
-          type="button"
-          className="mt-2 text-xs text-muted-foreground hover:text-foreground"
-          onClick={() =>
-            document
-              .querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)
-              ?.focus()
-          }
-        >
-          {t("askUser.typeOwn")}
-        </button>
+        <div className="mt-2 flex items-center justify-between gap-3 text-xs text-muted-foreground">
+          <button
+            type="button"
+            className="hover:text-foreground"
+            onClick={() =>
+              document
+                .querySelector<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR)
+                ?.focus()
+            }
+          >
+            {t("askUser.typeOwn")}
+          </button>
+          <button
+            type="button"
+            className="hover:text-foreground"
+            data-slot="ask-user-skip"
+            onClick={() => choose(t("askUser.decide"))}
+          >
+            {t("askUser.decide")}
+          </button>
+        </div>
       ) : null}
     </div>
   );

@@ -643,6 +643,7 @@ export const hi = {
   askUser: {
     label: "प्रश्न",
     typeOwn: "या अपना उत्तर लिखें",
+    decide: "आप तय करें",
   },
   computerUse: {
     label: "कंप्यूटर उपयोग",

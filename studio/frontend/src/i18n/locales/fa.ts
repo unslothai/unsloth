@@ -704,6 +704,7 @@ export const fa = {
   askUser: {
     label: "پرسش",
     typeOwn: "یا پاسخ خودتان را بنویسید",
+    decide: "خودت تصمیم بگیر",
   },
   computerUse: {
     label: "استفاده از رایانه",

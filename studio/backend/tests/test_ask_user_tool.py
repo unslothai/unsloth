@@ -301,3 +301,13 @@ def test_two_questions_in_a_row_withdraw_the_tool():
     assert not offered(two)
     assert _ask_user_streak(ChatCompletionRequest(model = "m", messages = answered).messages) == 0
     assert offered(answered)
+
+
+@pytest.mark.parametrize(
+    "question", ["1. Capital of France?\n2. Capital of Japan?", "Why " + "really " * 40 + "?"]
+)
+def test_a_long_or_multi_part_question_is_not_shown(question):
+    from core.inference.tool_loop_controller import is_tool_error
+
+    result = tools_mod._ask_user_result({"question": question, "options": ["A", "B"]})
+    assert is_tool_error(result)

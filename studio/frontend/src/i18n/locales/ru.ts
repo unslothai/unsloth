@@ -643,6 +643,7 @@ export const ru = {
   askUser: {
     label: "Вопрос",
     typeOwn: "Или введите свой ответ",
+    decide: "Реши сам",
   },
   computerUse: {
     label: "Работа с компьютером",

@@ -669,6 +669,7 @@ export const sv = {
   askUser: {
     label: "Fråga",
     typeOwn: "Eller skriv ditt eget svar",
+    decide: "Bestäm du",
   },
   computerUse: {
     label: "Datoranvändning",

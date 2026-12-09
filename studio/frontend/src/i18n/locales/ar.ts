@@ -643,6 +643,7 @@ export const ar = {
   askUser: {
     label: "سؤال",
     typeOwn: "أو اكتب إجابتك الخاصة",
+    decide: "قرّر أنت",
   },
   computerUse: {
     label: "استخدام الحاسوب",

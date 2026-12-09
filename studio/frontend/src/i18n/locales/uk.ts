@@ -706,6 +706,7 @@ export const uk = {
   askUser: {
     label: "Питання",
     typeOwn: "Або введіть власну відповідь",
+    decide: "Виріши сам",
   },
   computerUse: {
     label: "Використання комп'ютера",

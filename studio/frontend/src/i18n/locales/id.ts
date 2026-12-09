@@ -705,6 +705,7 @@ export const id = {
   askUser: {
     label: "Pertanyaan",
     typeOwn: "Atau ketik jawaban Anda sendiri",
+    decide: "Kamu yang putuskan",
   },
   computerUse: {
     label: "Penggunaan komputer",

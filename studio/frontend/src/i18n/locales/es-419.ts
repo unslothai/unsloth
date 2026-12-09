@@ -709,6 +709,7 @@ export const es419 = {
   askUser: {
     label: "Pregunta",
     typeOwn: "O escribe tu propia respuesta",
+    decide: "Decide tú",
   },
   computerUse: {
     label: "Uso de la computadora",

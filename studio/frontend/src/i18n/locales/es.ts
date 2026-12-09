@@ -643,6 +643,7 @@ export const es = {
   askUser: {
     label: "Pregunta",
     typeOwn: "O escribe tu propia respuesta",
+    decide: "Decide tú",
   },
   computerUse: {
     label: "Uso del ordenador",

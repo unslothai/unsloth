@@ -705,6 +705,7 @@ export const tr = {
   askUser: {
     label: "Soru",
     typeOwn: "Ya da kendi yanıtınızı yazın",
+    decide: "Sen karar ver",
   },
   computerUse: {
     label: "Bilgisayar kullanımı",

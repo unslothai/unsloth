@@ -643,6 +643,7 @@ export const ko = {
   askUser: {
     label: "질문",
     typeOwn: "또는 직접 답변 입력",
+    decide: "알아서 정해 줘",
   },
   computerUse: {
     label: "컴퓨터 사용",

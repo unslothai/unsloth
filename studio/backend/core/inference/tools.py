@@ -14512,7 +14512,7 @@ DEEP_RESEARCH_TOOL = {
 
 ASK_USER_MAX_OPTIONS = 4
 _ASK_USER_OPTION_CHARS = 120
-_ASK_USER_QUESTION_CHARS = 300
+_ASK_USER_QUESTION_CHARS = 200
 
 # Never in ALL_TOOLS: only the Studio chat can show the card, so the route offers it by name.
 ASK_USER_TOOL = {
@@ -14520,13 +14520,16 @@ ASK_USER_TOOL = {
     "function": {
         "name": "ask_user",
         "description": (
-            "The way to ask the user a question: one question with 2 to 4 options. Whenever "
-            "you need the user to choose or clarify something before you can do the task well, "
-            "call this instead of writing the question or a list of options in your reply. The user sees the "
-            "options as buttons and can also type their own answer. Your response ends after "
-            "this call; their answer arrives as their next message. Ask only the most "
-            "important question, once per response. Do not ask when the request is already "
-            "clear or you can decide or look it up yourself."
+            "Ask the user one multiple-choice question and wait for the answer. Use it when "
+            "the request leaves out a key choice that changes what you would do, such as "
+            "which kind, what budget or what goal, and you would otherwise have to guess or "
+            "write a list of questions. Ask only the single most important question, with 2 "
+            "to 4 short options; the user can also type their own answer. Your response ends "
+            "after this call and the answer arrives as the user's next message. Do not use "
+            "it when the request is clear or has a sensible default, when the user told you "
+            "to decide, when the user has just answered your question, for greetings, or to "
+            "offer follow-ups after you have answered. To ask for text or a file the user "
+            "has to paste, ask in a plain reply instead."
         ),
         "parameters": {
             "type": "object",
@@ -14579,6 +14582,11 @@ def _ask_user_result(arguments: dict) -> str:
     options = ask_user_options(arguments.get("options"))
     if not question:
         return "Error: ask_user needs a short question for the user."
+    if len(question) > _ASK_USER_QUESTION_CHARS or "\n" in str(arguments.get("question")).strip():
+        return (
+            "Error: ask_user takes one short single-line question, and this one was not "
+            "shown. Ask only the most important question, or answer without asking."
+        )
     if len(options) < 2:
         return (
             f"Error: ask_user needs 2 to {ASK_USER_MAX_OPTIONS} distinct short options for the "
@@ -14586,7 +14594,7 @@ def _ask_user_result(arguments: dict) -> str:
         )
     listed = "; ".join(options)
     return (
-        f"Asked the user: {question[:_ASK_USER_QUESTION_CHARS]} Options: {listed}. Your "
+        f"Asked the user: {question} Options: {listed}. Your "
         "response ended here; the user's answer is their next message. Continue from it."
     )
 

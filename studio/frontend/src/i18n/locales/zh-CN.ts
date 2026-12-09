@@ -643,6 +643,7 @@ export const zhCN = {
   askUser: {
     label: "问题",
     typeOwn: "或输入你自己的回答",
+    decide: "你来决定",
   },
   computerUse: {
     label: "电脑操作",
