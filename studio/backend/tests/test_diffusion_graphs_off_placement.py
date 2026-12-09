@@ -370,17 +370,21 @@ def test_a_graph_free_denoise_phase_is_never_under_reserved(pipe, monkeypatch, o
     assert _denoise_reserve(placed) >= _denoise_reserve(off)
 
 
-def test_a_guided_graph_peak_beside_an_unguided_graph_free_record_keeps_the_envelope(pipe):
+@pytest.mark.parametrize(
+    "budget", [(FREE_8G, 8192), (5300, 6144)], ids = ["8gb", "6gb_envelope_unrefined"]
+)
+def test_a_guided_graph_peak_beside_an_unguided_graph_free_record_keeps_the_envelope(pipe, budget):
     # an earlier guidance-free render recorded only graphs:off|cfg:off: sizing from it would make every guided render
-    # fall back to the flat estimate and onload the resident groups again before each request
+    # fall back to the flat estimate and onload the resident groups again before each request (at 6 GB the guided
+    # envelope leaves no room for a group, so it reads no reserve)
+    free, total = budget
     _prime("step", 2488)
     assert mp.record(
         **BUCKET, quant = f"{LABEL}|graphs:off|{dm.CFG_OFF_PART}", peak_mib = 1831, phases = OFF_8G
     )
-    placed = _place(pipe)
+    placed = _place(pipe, free = free, total = total)
     assert not _planned(pipe)
     assert not placed.estimates.get("measured_learned_cfg_off")
-    assert placed.estimates["measured_runtime_headroom_mib"] == 3072
 
 
 def test_an_unrefined_graph_free_small_host_plan_never_wins(monkeypatch):

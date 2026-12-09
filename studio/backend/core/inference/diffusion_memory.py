@@ -4948,7 +4948,8 @@ def refine_plan_from_loaded_weights(
                             _resident_dit_mib(off) > _resident_dit_mib(on)
                             and not (_cfg_off_only(off) and not _cfg_off_only(on))
                         )
-                        or _headroom_mib(off) > _headroom_mib(on)
+                        # an unrefined graph envelope read no reserve (0 is not a 0 MiB reserve): residency decides
+                        or (_headroom_mib(on) > 0 and _headroom_mib(off) > _headroom_mib(on))
                         or (
                             _learned_peak(on)
                             and _denoise_headroom_mib(off) > _denoise_headroom_mib(on)
