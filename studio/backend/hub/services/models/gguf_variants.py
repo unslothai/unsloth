@@ -30,6 +30,7 @@ from core.inference.engram_tables import (
     cached_table_path,
     engram_table_precision,
     engram_tables,
+    external_table_precision,
     remember_listing,
     remembered_listing,
 )
@@ -286,7 +287,12 @@ def _with_remembered_engram(
             variants.append(v)
             continue
         ready = [p for p, hit in cached.items() if hit and p != own] if v.downloaded else []
-        if v.downloaded and _all_shards_cached(repo_id, v.filename, pinned_to):
+        # A quant with no table shard has its own table as a standalone file.
+        if v.downloaded and (
+            cached.get(own)
+            if external_table_precision(repo_id, v.quant)
+            else _all_shards_cached(repo_id, v.filename, pinned_to)
+        ):
             ready.insert(0, own)
         variants.append(v.model_copy(update = {"engram_precision": own, "engram_ready": ready}))
     return response.model_copy(
@@ -3112,6 +3118,11 @@ async def get_gguf_variants_answer(
                 repo_id,
                 repo_tables,
                 {q: r.engram_precision for q, r in requirements_by_quant.items() if r},
+                external = [
+                    q
+                    for q, r in requirements_by_quant.items()
+                    if r and r.engram_shard and engram_table_precision(r.engram_shard.path)
+                ],
             )
         return GgufVariantsResponse(
             repo_id = repo_id,
