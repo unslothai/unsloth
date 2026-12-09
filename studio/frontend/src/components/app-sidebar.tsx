@@ -4166,7 +4166,10 @@ export function AppSidebar() {
       const threadIds = getSidebarItemThreadIds(target.item);
       ids = threadIds.length > 0 ? threadIds : [target.item.id];
     } else {
-      ids = target.items.flatMap((item) => getSidebarItemThreadIds(item));
+      ids = target.items.flatMap((item) => {
+        const threadIds = getSidebarItemThreadIds(item);
+        return threadIds.length > 0 ? threadIds : [item.id];
+      });
     }
     void chatHasSandboxFiles(ids)
       .then((hasFiles) => {
@@ -4197,8 +4200,7 @@ export function AppSidebar() {
       (target.kind === "chat" ||
         target.kind === "chats" ||
         target.kind === "clearAll") &&
-      deleteFilesOnDelete &&
-      deleteTargetHasFiles(target);
+      deleteFilesOnDelete;
     if (target.kind === "clearAll") {
       // Stay modal until done: the backend clear is unfiltered, so a chat sent meanwhile would go too.
       setClearingAll(true);

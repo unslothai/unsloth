@@ -2925,8 +2925,7 @@ function ProjectLanding({
               variant="destructive"
               onClick={() => {
                 const target = confirmingDelete;
-                const deleteFiles =
-                  deleteHasFiles !== false && deleteFilesOnDelete;
+                const deleteFiles = deleteFilesOnDelete;
                 setConfirmingDelete(null);
                 if (target) void runDelete(target, deleteFiles);
               }}
