@@ -504,13 +504,19 @@ def test_local_strata_config_propagates_vision_from_sibling_sidecar(tmp_path):
 def test_mixed_gguf_and_strata_repo_resolves_selected_strata_variant(monkeypatch):
     siblings = [
         SimpleNamespace(rfilename = "Qwen4-35B-A3B-Q4_K_M.gguf", size = 20_000, lfs = {"sha256": "g1"}),
-        SimpleNamespace(rfilename = "Qwen4-35B-A3B-Balanced.strata", size = 22_000, lfs = {"sha256": "s1"}),
+        SimpleNamespace(
+            rfilename = "Qwen4-35B-A3B-Balanced.strata", size = 22_000, lfs = {"sha256": "s1"}
+        ),
         SimpleNamespace(rfilename = "Qwen4-35B-A3B-PLE-Q4.gguf", size = 11_000, lfs = {"sha256": "p1"}),
     ]
     fake_info = SimpleNamespace(siblings = siblings)
-    monkeypatch.setattr(model_config, "_hub_model_info", lambda repo_id, hf_token, timeout = None: fake_info)
     monkeypatch.setattr(
-        model_config, "_hub_model_info_slow_link", lambda repo_id, hf_token, files_metadata = True: fake_info
+        model_config, "_hub_model_info", lambda repo_id, hf_token, timeout = None: fake_info
+    )
+    monkeypatch.setattr(
+        model_config,
+        "_hub_model_info_slow_link",
+        lambda repo_id, hf_token, files_metadata = True: fake_info,
     )
     monkeypatch.setattr(model_config, "_cached_strata_for_load", lambda *a, **k: None)
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
@@ -538,7 +544,9 @@ def test_mixed_gguf_and_strata_repo_resolves_selected_strata_variant(monkeypatch
     assert cfg.gguf_variant == "Balanced"
 
 
-def test_offline_cached_strata_requires_ple_table_and_online_rejects_unverified_cache(monkeypatch, tmp_path):
+def test_offline_cached_strata_requires_ple_table_and_online_rejects_unverified_cache(
+    monkeypatch, tmp_path
+):
     snap = tmp_path / "models--strata-engine--Qwen4-35B-A3B-Strata" / "snapshots" / "rev1"
     snap.mkdir(parents = True)
     balanced = snap / "Qwen4-35B-A3B-Balanced.strata"
@@ -548,14 +556,16 @@ def test_offline_cached_strata_requires_ple_table_and_online_rejects_unverified_
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: True)
 
     # Missing required PLE table for Qwen4 pack -> refused offline without manifest
-    assert model_config._cached_strata_for_load("strata-engine/Qwen4-35B-A3B-Strata", "Balanced") is None
+    assert (
+        model_config._cached_strata_for_load("strata-engine/Qwen4-35B-A3B-Strata", "Balanced")
+        is None
+    )
 
     # Adding non-empty matching PLE table satisfies offline companion check
     (snap / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"GGUF" * 8)
-    assert (
-        model_config._cached_strata_for_load("strata-engine/Qwen4-35B-A3B-Strata", "Balanced")
-        == str(balanced)
-    )
+    assert model_config._cached_strata_for_load(
+        "strata-engine/Qwen4-35B-A3B-Strata", "Balanced"
+    ) == str(balanced)
 
     # Online verify_sizes=True with unavailable remote listing and no manifest -> refused
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
