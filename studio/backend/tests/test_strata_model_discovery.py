@@ -730,3 +730,87 @@ def test_lmstudio_and_omlx_scan_discovers_loose_and_publisher_strata_packs(tmp_p
     rows = local_inventory._scan_lmstudio_dir(tmp_path)
     discovered = {Path(r.path) for r in rows}
     assert discovered == {loose, pub_pack}
+
+
+def test_mixed_repo_gguf_selection_stays_gguf_and_ignores_strata_vision(monkeypatch):
+    siblings = [
+        SimpleNamespace(rfilename = "Model-Q4_K_M.gguf", size = 10_000, lfs = {"sha256": "g1"}),
+        SimpleNamespace(rfilename = "Model-Q4_K_M.strata", size = 12_000, lfs = {"sha256": "s1"}),
+        SimpleNamespace(rfilename = "Model-Vision.strata", size = 800, lfs = {"sha256": "v1"}),
+    ]
+    fake_info = SimpleNamespace(siblings = siblings)
+    monkeypatch.setattr(
+        model_config, "_hub_model_info", lambda repo_id, hf_token, timeout = None: fake_info
+    )
+    monkeypatch.setattr(
+        model_config,
+        "_hub_model_info_slow_link",
+        lambda repo_id, hf_token, files_metadata = True: fake_info,
+    )
+    monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
+    monkeypatch.setattr(
+        model_config, "_from_audio_cpp_identifier", lambda *a, **k: None, raising = False
+    )
+
+    import huggingface_hub
+    from core.inference import llama_cpp
+
+    monkeypatch.setattr(llama_cpp, "cached_gguf_for_load", lambda *a, **k: None)
+    monkeypatch.setattr(
+        huggingface_hub,
+        "list_repo_files",
+        lambda repo_id, token = None: [s.rfilename for s in siblings],
+    )
+
+    # Selecting the advertised GGUF key Q4_K_M must stay GGUF and not inherit *-Vision.strata
+    cfg_gguf = model_config.ModelConfig.from_identifier(
+        "org/Mixed-SameQuant", gguf_variant = "Q4_K_M", require_llama_server = False
+    )
+    assert cfg_gguf is not None
+    assert cfg_gguf.is_strata is False
+    assert cfg_gguf.is_vision is False
+
+    # Selecting the qualified Strata key routes as Strata with vision
+    monkeypatch.setattr(model_config, "_cached_strata_for_load", lambda *a, **k: None)
+    cfg_strata = model_config.ModelConfig.from_identifier(
+        "org/Mixed-SameQuant", gguf_variant = "Model-Q4_K_M.strata", require_llama_server = False
+    )
+    assert cfg_strata is not None
+    assert cfg_strata.is_strata is True
+    assert cfg_strata.is_vision is True
+
+
+def test_strata_auto_selection_preserves_qualified_family_key(monkeypatch):
+    siblings = [
+        SimpleNamespace(rfilename = "FamilyA-Balanced.strata", size = 20_000, lfs = {"sha256": "a1"}),
+        SimpleNamespace(rfilename = "FamilyB-Balanced.strata", size = 18_000, lfs = {"sha256": "b1"}),
+    ]
+    fake_info = SimpleNamespace(siblings = siblings)
+    monkeypatch.setattr(
+        model_config, "_hub_model_info", lambda repo_id, hf_token, timeout = None: fake_info
+    )
+    monkeypatch.setattr(
+        model_config,
+        "_hub_model_info_slow_link",
+        lambda repo_id, hf_token, files_metadata = True: fake_info,
+    )
+    monkeypatch.setattr(model_config, "_cached_strata_for_load", lambda *a, **k: None)
+    monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
+
+    cfg = model_config.ModelConfig.from_identifier(
+        "org/MultiFamily-Strata", gguf_variant = None, require_llama_server = False
+    )
+    assert cfg is not None
+    assert cfg.is_strata is True
+    assert cfg.gguf_variant == "FamilyA-Balanced"
+
+
+def test_nested_local_qwen4_strata_pack_finds_repo_root_ple(tmp_path):
+    (tmp_path / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"GGUF" * 8)
+    sub = tmp_path / "Balanced"
+    sub.mkdir()
+    pack = sub / "Qwen4-35B-A3B-Balanced.strata"
+    pack.write_bytes(b"STRATA" * 16)
+
+    assert model_config.detect_gguf_model(str(pack)) == str(pack)
+    assert model_config._find_local_gguf_by_variant(str(tmp_path), "Balanced/Qwen4-35B-A3B-Balanced") == str(pack)
