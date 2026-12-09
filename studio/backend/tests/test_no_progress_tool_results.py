@@ -334,7 +334,7 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
     monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "contents")
 
     rescued: list[int] = []
-    real_compact = llama_cpp_module.compact_newest_tool_arguments
+    real_compact = llama_cpp_module.compact_completed_tool_arguments
 
     def spy_compact(messages, *args, **kwargs):
         fitted, n = real_compact(messages, *args, **kwargs)
@@ -342,7 +342,7 @@ def test_the_budget_rescue_recounts_with_the_stand_in_reply_too(monkeypatch):
             rescued.append(n)
         return fitted, n
 
-    monkeypatch.setattr(llama_cpp_module, "compact_newest_tool_arguments", spy_compact)
+    monkeypatch.setattr(llama_cpp_module, "compact_completed_tool_arguments", spy_compact)
 
     # Two calls: the rescue protects the newest, so one call leaves nothing to compact.
     _thread = _thread_with_a_big_completed_call()
@@ -407,14 +407,25 @@ def _thread_with_completed_calls(count: int, body_chars: int = 12000) -> list[di
     return thread
 
 
-def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(monkeypatch):
+def _starved_run(
+    monkeypatch,
+    thread,
+    result,
+    limit = None,
+):
+    """One call whose result budget starts under _MIN_USEFUL_RESULT_TOKENS; returns the budget the
+    tool got and, per completed call, whether the next request still sent its arguments unchanged.
+    Without `limit` the line sits 40 tokens over the first prompt priced, so the call is starved."""
+
     def fake_count(messages, *_args, **_kwargs):
         return len(json.dumps(messages)) // 4
 
-    limit = 12_000
+    line = [limit]
 
     def fake_budget(_context_length, _max_tokens, prompt_tokens, **_kwargs):
-        return max(0, limit - int(prompt_tokens or 0))
+        if line[0] is None:
+            line[0] = int(prompt_tokens) + 40
+        return max(0, line[0] - int(prompt_tokens or 0))
 
     payloads: list[dict] = []
     backend = _make_backend(
@@ -429,12 +440,9 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
 
     def _record(*_args, **kwargs):
         received.append(kwargs.get("result_budget_tokens"))
-        return "the page"
+        return result
 
     monkeypatch.setattr("core.inference.tools.execute_tool", _record)
-    thread = _thread_with_completed_calls(4)
-    assert fake_count(thread) > limit, "the fixture no longer starves the result"
-
     list(
         backend.generate_chat_completion_with_tools(
             messages = thread,
@@ -443,19 +451,94 @@ def test_the_budget_rescue_compacts_the_newest_calls_and_keeps_the_cached_ones(m
             context_overflow = "truncate_oldest",
         )
     )
-
-    assert received and received[0] >= _lc._MIN_USEFUL_RESULT_TOKENS, received
     sent = {
         call["id"]: call["function"]["arguments"]
         for message in payloads[-1]["messages"]
         for call in message.get("tool_calls") or []
     }
-    originals = {
-        call["id"]: call["function"]["arguments"]
-        for message in thread
-        for call in message.get("tool_calls") or []
-    }
-    assert [sent[f"c{i}"] == originals[f"c{i}"] for i in range(4)] == [True, True, True, False]
+    originals = [call for message in thread for call in message.get("tool_calls") or []]
+    return received, [sent[call["id"]] == call["function"]["arguments"] for call in originals]
+
+
+def test_a_rescued_result_gets_the_room_compaction_frees_but_only_the_newest_call_is_compacted(
+    monkeypatch,
+):
+    thread = _thread_with_completed_calls(4)
+    received, kept = _starved_run(monkeypatch, thread, "the page", limit = 12_000)
+
+    assert len(json.dumps(thread)) // 4 > 12_000, "the fixture no longer starves the result"
+    # Priced as if all four were compacted, as before #21527, not the 64-token floor it later used.
+    assert received and received[0] > 10_000, received
+    assert kept == [True, True, True, False]
+
+
+def test_a_large_rescued_result_compacts_as_many_newest_calls_as_it_needs(monkeypatch):
+    received, kept = _starved_run(
+        monkeypatch, _thread_with_completed_calls(4), "z" * 30_000, limit = 12_000
+    )
+
+    assert received and received[0] > 10_000, received
+    assert kept == [True, False, False, False]
+
+
+def test_a_rescued_result_that_fits_compacts_nothing(monkeypatch):
+    """Starved on the empty stand-in, yet the real two-character result fits: the cache is kept whole."""
+    received, kept = _starved_run(monkeypatch, _thread_with_completed_calls(4), "ok")
+
+    assert received and received[0] > _lc._MIN_USEFUL_RESULT_TOKENS, received
+    assert kept == [True, True, True, True]
+
+
+def test_compacting_for_a_result_keeps_the_rest_of_its_batch(monkeypatch):
+    """Compacting an earlier call of the same batch rebuilds the assistant message; the calls after it
+    must still be added to the live one, or the next request sends their results without the calls."""
+
+    def fake_count(messages, *_args, **_kwargs):
+        return len(json.dumps(messages)) // 4
+
+    def fake_budget(_context_length, _max_tokens, prompt_tokens, **_kwargs):
+        return max(0, 3_000 - int(prompt_tokens or 0))
+
+    batch = _sse(
+        {
+            "tool_calls": [
+                {
+                    "index": index,
+                    "id": f"call_{index}",
+                    "function": {"name": "web_search", "arguments": json.dumps({"query": query})},
+                }
+                for index, query in enumerate(["q" * 6_000, "second", "third"])
+            ]
+        }
+    )
+    payloads: list[dict] = []
+    backend = _make_backend(
+        monkeypatch,
+        [[batch, _done()], [_sse({"content": "Done."}), _done()]],
+        payloads,
+    )
+    backend._effective_context_length = 65536
+    monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
+    monkeypatch.setattr(_lc, "tool_result_budget", fake_budget)
+    monkeypatch.setattr("core.inference.tools.execute_tool", lambda *_a, **_k: "r" * 5_600)
+
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = [{"role": "user", "content": "Search three things"}],
+            tools = [_WEB_SEARCH_TOOL],
+            max_tool_iterations = 4,
+            context_overflow = "truncate_oldest",
+        )
+    )
+
+    final = payloads[-1]["messages"]
+    calls = [call for message in final for call in message.get("tool_calls") or []]
+    answered = [message["tool_call_id"] for message in final if message.get("role") == "tool"]
+    assert [call["id"] for call in calls] == ["call_0", "call_1", "call_2"], calls
+    assert answered == ["call_0", "call_1", "call_2"]
+    assert (
+        json.loads(calls[0]["function"]["arguments"])["query"] != "q" * 6_000
+    ), "the first call was never compacted, so this asserts nothing"
 
 
 def test_the_compaction_log_names_where_the_prompt_first_changes():

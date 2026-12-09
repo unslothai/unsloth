@@ -74,6 +74,7 @@ from core.inference.context_window import (
     _COMPACTION_HEADROOM_RATIO,
     clamp_compaction_headroom_ratio,
     prompt_budget,
+    compact_completed_tool_arguments,
     compact_executed_call_arguments,
     compact_newest_tool_arguments,
     compact_refused_tool_arguments,
@@ -49996,6 +49997,8 @@ class LlamaCppBackend:
                     _compact_after_execution = False
                     # Exact count of the prompt compaction WILL produce, so the result budget below is priced against it.
                     _compacted_turn_tokens: Optional[int] = None
+                    # Prompt ceiling the rescue priced this result against; set inside the worker-thread closure.
+                    _rescue_ceiling: list = [None]
                     if self._effective_context_length:
                         # This iteration's cap, like every other sizing decision in it.
                         _room_target = prompt_budget(
@@ -50371,87 +50374,55 @@ class LlamaCppBackend:
                                         _result_max_tokens,
                                         _spent + _pending_args,
                                     ) // (len(_pending) + 1)
-                                    # A near-zero budget yields only a truncation notice; compact first.
+                                    # A near-zero budget yields only a truncation notice. Price the result as if every completed call
+                                    # were compacted; the loop compacts once it returns, newest first, only as far as it needs (#21522).
                                     if (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         and self._effective_context_length
                                     ):
-                                        _wanted = _MIN_USEFUL_RESULT_TOKENS * (len(_pending) + 1)
-                                        _roomier, _n_roomier = compact_newest_tool_arguments(
-                                            conversation,
-                                            protect_last = 1,
-                                            # Unclamped: the budget above stops at zero however far over the prompt is.
-                                            tokens_to_free = _wanted
-                                            + _spent
-                                            + _pending_args
-                                            - tool_result_budget(
-                                                self._effective_context_length,
-                                                _result_max_tokens,
-                                                0,
-                                            ),
-                                            fits = lambda fitted: tool_result_budget(
-                                                self._effective_context_length,
-                                                _result_max_tokens,
-                                                _fit_count_tokens(
-                                                    [*fitted, _size_probe],
-                                                    safe_tools,
-                                                    _reasoning_kw,
-                                                )
-                                                + _pending_args,
-                                            )
-                                            >= _wanted,
+                                        _every, _n_every = compact_completed_tool_arguments(
+                                            conversation, protect_last = 1
                                         )
-                                        if _n_roomier:
-                                            _where = _compaction_change_note(
-                                                conversation,
-                                                _roomier,
-                                                lambda prefix: _fit_count_tokens(
-                                                    prefix, safe_tools, _reasoning_kw
-                                                ),
-                                            )
-                                            conversation[:] = _roomier
+                                        _spent_every = None
+                                        if _n_every:
                                             try:
                                                 # Same stand-in reply as initial sizing; else reply-gated templates drop this call's args from count.
-                                                _spent_after = self.count_chat_tokens(
-                                                    neutralize_control_markup_in_messages(
-                                                        self._countable_messages(
-                                                            [*conversation, _size_probe]
-                                                        ),
-                                                        _markup_cache,
-                                                        self.markup_profile,
-                                                    ),
-                                                    None,
+                                                _spent_every = _fit_count_tokens(
+                                                    [*_every, _size_probe],
                                                     safe_tools,
-                                                    strict = True,
-                                                    chat_template_kwargs = _reasoning_kw,
+                                                    _reasoning_kw,
                                                 )
                                             except Exception:
                                                 logger.debug(
                                                     "result budget rescue: count failed",
                                                     exc_info = True,
                                                 )
-                                                _spent_after = None
-                                            if _spent_after is not None:
-                                                _rescued = tool_result_budget(
-                                                    self._effective_context_length,
-                                                    # Same cap as the first pricing, else the rescue
-                                                    # measures a different request.
-                                                    _result_max_tokens,
-                                                    _spent_after + _pending_args,
-                                                ) // (len(_pending) + 1)
+                                        if _spent_every is not None:
+                                            _rescued = tool_result_budget(
+                                                self._effective_context_length,
+                                                # Same cap as the first pricing, else the rescue
+                                                # measures a different request.
+                                                _result_max_tokens,
+                                                _spent_every + _pending_args,
+                                            ) // (len(_pending) + 1)
+                                            if _rescued > _result_budget:
                                                 logger.info(
-                                                    "Result budget for %s was %d; compacted "
-                                                    "%d completed call(s) and it is now %d; "
-                                                    "prompt %d -> %d tokens%s",
+                                                    "Result budget for %s was %d; it is %d against "
+                                                    "the prompt with %d completed call(s) compacted "
+                                                    "(%d -> %d tokens)",
                                                     decision.tool_name,
                                                     _result_budget,
-                                                    _n_roomier,
                                                     _rescued,
+                                                    _n_every,
                                                     _spent,
-                                                    _spent_after,
-                                                    _where,
+                                                    _spent_every,
                                                 )
-                                                _result_budget = max(_result_budget, _rescued)
+                                                _result_budget = _rescued
+                                                _rescue_ceiling[0] = tool_result_budget(
+                                                    self._effective_context_length,
+                                                    _result_max_tokens,
+                                                    _pending_args,
+                                                )
                                     if (
                                         _read_host is not None
                                         and _preflight_succeeded
@@ -50653,7 +50624,47 @@ class LlamaCppBackend:
                     _forced_choice_resolved = True
                     _tool_end = completion.tool_end_event()
                     yield _tool_end
-                    conversation.append(completion.tool_message())
+                    _tool_message = completion.tool_message()
+                    _rebuilt_turn = False
+                    _result_ceiling = _rescue_ceiling[0]
+                    # The rescue priced this result against room only compaction frees: free what it took.
+                    if _result_ceiling is not None:
+
+                        def _with_result(fitted, _message = _tool_message):
+                            return _fit_count_tokens([*fitted, _message], safe_tools, _reasoning_kw)
+
+                        try:
+                            _with_result_tokens = _with_result(conversation)
+                        except Exception:
+                            logger.debug("rescued result: prompt count failed", exc_info = True)
+                            _with_result_tokens = 0
+                        if _with_result_tokens > _result_ceiling:
+                            _fitted, _n_fitted = compact_newest_tool_arguments(
+                                conversation,
+                                protect_last = 1,
+                                tokens_to_free = _with_result_tokens - _result_ceiling,
+                                fits = lambda fitted: _with_result(fitted) <= _result_ceiling,
+                            )
+                            if _n_fitted:
+                                _where = _compaction_change_note(
+                                    conversation,
+                                    _fitted,
+                                    lambda prefix: _fit_count_tokens(
+                                        prefix, safe_tools, _reasoning_kw
+                                    ),
+                                )
+                                conversation[:] = _fitted
+                                _rebuilt_turn = True
+                                logger.info(
+                                    "Compacted %d completed tool call(s) for the %s result: "
+                                    "prompt was %d tokens against a %d-token ceiling%s",
+                                    _n_fitted,
+                                    decision.tool_name,
+                                    _with_result_tokens,
+                                    _result_ceiling,
+                                    _where,
+                                )
+                    conversation.append(_tool_message)
                     if _tool_end.get("tool_call_id"):
                         _tool_card_by_message[id(conversation[-1])] = _tool_end["tool_call_id"]
                     # Parse images only for a model shown them; the marker test runs first.
@@ -50665,7 +50676,6 @@ class LlamaCppBackend:
                     if _completion_images:
                         batch_mcp_images.append(_completion_images)
                     if _compact_after_execution and decision.tool_call_id:
-                        # Compaction rebuilds the messages, so rebind to the live message carrying this call; scan backwards because ids restart at call_0 every turn.
                         _before_len = len(json.dumps(conversation, default = str))
                         conversation[:] = compact_executed_call_arguments(
                             conversation, decision.tool_call_id
@@ -50676,6 +50686,9 @@ class LlamaCppBackend:
                             _before_len,
                             len(json.dumps(conversation, default = str)),
                         )
+                        _rebuilt_turn = True
+                    if _rebuilt_turn and decision.tool_call_id:
+                        # Compaction rebuilds the messages, so rebind to the live message carrying this call; scan backwards because ids restart at call_0 every turn.
                         # The loop also ends on the outer iteration range that no-op and continuation turns consume; missing it causes a retry and a no-tools user turn.
                         for _msg in reversed(conversation):
                             if _msg.get("role") != "assistant":
