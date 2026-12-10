@@ -19044,7 +19044,6 @@ def _guard_chat_load_against_training(
     ):
         vulkan_gpu_memory = LlamaCppBackend._get_gpu_memory(binary)
         if not requested_gpu_ids:
-            # Price the same device pool the GGUF loader will pin.
             auto_model = (
                 getattr(config, "gguf_file", None)
                 if diffusion_kind is False

@@ -8757,7 +8757,6 @@ _VULKAN_BUFFER_NAME_RE = re.compile(r"Vulkan\d", re.IGNORECASE)
 
 
 def _vulkan_args_pin_a_gpu(extra_args: Optional[Iterable[str]], env: Mapping[str, str]) -> bool:
-    """A drafter, projector or tensor override pinned to a GPU (Vulkan<i> included) keeps that card in use."""
     for flags in _COMPANION_DEVICE_FLAG_GROUPS:
         value = _extra_args_device(extra_args or (), flags) or ""
         if any(t.strip().lower() not in ("", "cpu", "none") for t in value.split(",")):
@@ -18843,8 +18842,6 @@ class LlamaCppBackend:
         if weights - host_bytes <= discrete_bytes:
             return discrete
 
-        # Gate iGPUs by name: desktop ones share host RAM but run slower than discrete + CPU spill.
-        # Pick one iGPU by its host-backed budget; the planner prices KV and scratch after this.
         names = {row["index"]: row.get("name") or "" for row in self._run_vulkan_probe(binary)}
         candidates = [
             gpu
@@ -37618,7 +37615,6 @@ class LlamaCppBackend:
                     gpu_indices, tp_tensor_split = self._picker_ordered_gpu_indices(
                         gpu_ids, gpu_indices, tp_tensor_split
                     )
-                # Pin Auto's Vulkan pool so llama.cpp fits on the same devices we priced.
                 elif (
                     is_vulkan_backend
                     and gpu_memory_mode != "manual"
