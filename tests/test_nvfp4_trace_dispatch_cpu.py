@@ -194,7 +194,7 @@ def test_real_cpu_trace_and_backward_match_eager(N):
         lambda x: N.nvfp4_linear(x, packed, scale, global_scale, bias), tracing_mode = "real"
     )(X)
     outs = [eager, gm(X)]
-    if hasattr(torch.jit, "trace"):  # removed in torch 2.16
+    if hasattr(torch.jit, "trace"):
         traced = torch.jit.trace(
             lambda x: N.nvfp4_linear(x, packed, scale, global_scale, bias), (X,), check_trace = False
         )

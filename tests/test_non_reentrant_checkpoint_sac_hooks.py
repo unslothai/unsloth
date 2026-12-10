@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Unsloth's non-reentrant checkpoint with offload hooks around a selective checkpoint (context_fn), on CPU.
-
-From torch 2.16 checkpoint(..., context_fn = SAC) raises inside an active saved_tensors_hooks context unless
-respect_saved_tensors_hooks is passed (2.15 warns). The wrapper enters the offload hooks around the call, so
-it picks the 2.15 default (False) when torch takes the argument and the caller did not choose."""
-
 import functools
 import importlib.util
 import inspect
@@ -76,7 +70,6 @@ def test_selective_checkpoint_inside_offload_hooks_runs_and_matches_eager():
     hooks = _Hooks()
     wrapper = _module().non_reentrant_checkpoint(PRISTINE, hooks)
     with warnings.catch_warnings():
-        # 2.15 warns when the argument is left unset: the wrapper must set it.
         warnings.simplefilter("error", FutureWarning)
         got = _grads(lambda f, *a: wrapper(f, *a, context_fn = _sac()))
     want = _grads(lambda f, *a: f(*a))
@@ -93,7 +86,6 @@ def test_a_caller_choice_wins():
         wrapper = _module().non_reentrant_checkpoint(PRISTINE, hooks)
         _grads(lambda f, *a: wrapper(f, *a, context_fn = _sac(), respect_saved_tensors_hooks = respect))
         counts[respect] = hooks.packed
-    # True routes the SAC-saved mm output through the hooks as well.
     assert counts[True] > counts[False]
     hooks = _Hooks()
     wrapper = _module().non_reentrant_checkpoint(PRISTINE, hooks)

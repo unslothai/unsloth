@@ -202,7 +202,7 @@ def test_linear_fallback_counts_its_input_gradient_once():
     assert xi.is_inference() and xi.requires_grad
     lin(xi).float().sum().backward()
     assert xi.grad is not None
-    if hasattr(torch.jit, "trace"):  # removed in torch 2.16
+    if hasattr(torch.jit, "trace"):
         torch.jit.trace(lin, x.detach().requires_grad_())
 
 

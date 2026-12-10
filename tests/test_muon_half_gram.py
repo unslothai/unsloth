@@ -405,7 +405,7 @@ def test_dispatch_declines_under_transforms(monkeypatch):
             seen[key] = M._use_half_gram(Y, torch.bfloat16)
             return t + 1
 
-        if hasattr(torch.jit, "trace"):  # removed in torch 2.16
+        if hasattr(torch.jit, "trace"):
             torch.jit.trace(lambda t: record(t, "jit_trace"), torch.ones(2), check_trace = False)
         torch.func.vmap(lambda t: record(t, "vmap"))(torch.ones(2, 2))
         _set_cuda_autocast(True)

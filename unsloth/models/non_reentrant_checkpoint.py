@@ -35,9 +35,7 @@ def non_reentrant_checkpoint(original, offload_hooks = None):
         if offload_hooks is None or torch.compiler.is_compiling():
             return original(function, *args, **kwargs)
         if takes_respect_hooks and kwargs.get("context_fn") is not None:
-            # A selective checkpoint (context_fn) inside the offload hooks: torch 2.16 raises unless the caller
-            # picks whether SAC-saved tensors go through the hooks (2.15 warns). Keep the behavior 2.15 has by
-            # default (SAC-saved tensors bypass the hooks); a value the caller passed wins.
+            # torch 2.16 needs respect_saved_tensors_hooks set for SAC in offload hooks; default to 2.15's False.
             kwargs.setdefault("respect_saved_tensors_hooks", False)
         with offload_hooks(function):
             return original(function, *args, **kwargs)
