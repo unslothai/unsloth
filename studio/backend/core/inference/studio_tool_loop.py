@@ -116,12 +116,10 @@ from core.inference.tools import (
     never_needs_approval,
 )
 from state.tool_approvals import (
-    DECISION_EXPIRED,
-    TOOL_APPROVAL_EXPIRED_MESSAGE,
-    TOOL_REJECTED_MESSAGE,
     abort_tool_decision,
     begin_tool_decision,
     decision_reason,
+    denied_tool_message,
     new_approval_id,
     note_host_access,
     sandbox_paths_for_card,
@@ -2163,11 +2161,7 @@ async def _stream_with_studio_tools(
 
             if denied:
                 # An unanswered approval is not a user decision; do not say the user declined.
-                denied_text = (
-                    TOOL_APPROVAL_EXPIRED_MESSAGE
-                    if denied_reason == DECISION_EXPIRED
-                    else TOOL_REJECTED_MESSAGE
-                )
+                denied_text = denied_tool_message(denied_reason)
                 yield _sse(
                     {
                         "type": "tool_end",

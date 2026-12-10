@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useTimeFormat } from "@/lib/time-format";
-import { Cancel01Icon, InformationCircleIcon } from "@hugeicons/core-free-icons";
+import { Cancel01Icon, InformationCircleIcon, MinusSignIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
@@ -36,12 +36,15 @@ import {
   externalReasoningTakesEffort,
   getExternalReasoningCapabilities,
   listMcpServers,
+  listSkills,
   type McpServerConfig,
   useChatProjects,
   useModelDisplayNamesVersion,
   useChatRuntimeStore,
   useExternalProvidersStore,
+  useSkillsCatalog,
 } from "@/features/chat";
+import { useTextareaSkillMentions } from "@/components/assistant-ui/skill-mentions";
 import { type TranslationKey, useLocale, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
@@ -57,9 +60,11 @@ import {
   REPEAT_KINDS,
   type RepeatKind,
   type ScheduleForm,
+  type TaskToolForm,
   browserTimeZone,
   clockFace,
   defaultScheduleForm,
+  defaultTaskToolForm,
   formatDay,
   formFromSchedule,
   formUsesStart,
@@ -72,6 +77,8 @@ import {
   sameSchedule,
   scheduleFormComplete,
   scheduleFromForm,
+  taskToolFormFromTask,
+  taskToolPatch,
   titleFromPrompt,
   weekdayName,
 } from "./schedule";
@@ -97,6 +104,10 @@ const NOTIFY_LABELS: Record<TaskNotify, TranslationKey> = {
 const NOTIFY_CHOICES: readonly TaskNotify[] = ["all", "failures", "none"];
 const DAYS_OF_MONTH = Array.from({ length: 31 }, (_, index) => index + 1);
 
+function scrollBehavior(): ScrollBehavior {
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+}
+
 /** Ask for notification permission from the save click: browsers prompt only during a user gesture. */
 function askToNotify(): void {
   if (isTauri) {
@@ -112,22 +123,38 @@ function Row({
   id,
   label,
   hint,
+  description,
+  descriptionId,
   children,
-}: { id?: string; label: string; hint?: string; children: ReactNode }) {
-  return (
+}: {
+  id?: string;
+  label: string;
+  hint?: string;
+  /** A line under the row, for what the value means or why it can't change. */
+  description?: ReactNode;
+  descriptionId?: string;
+  children: ReactNode;
+}) {
+  const line = (
     // A control that wraps under its label stays on the value edge, like the ones that fit beside it.
-    <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-2 [&>:last-child]:ms-auto">
+    <div className={cn("flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-2 [&>:last-child]:ms-auto", description && "min-h-12 pb-0")}>
       <span className="flex items-center gap-1.5">
-        <label htmlFor={id} className="text-ui-15 text-foreground">
-          {label}
-        </label>
+        {/* A row whose control names itself (a group, or a button with its own label) gets plain text, not a label tied to nothing. */}
+        {id ? (
+          <label htmlFor={id} className="text-ui-15 text-foreground">
+            {label}
+          </label>
+        ) : (
+          <span className="text-ui-15 text-foreground">{label}</span>
+        )}
         {hint && (
           <Tooltip>
             <TooltipTrigger asChild={true}>
               <button
                 type="button"
                 aria-label={hint}
-                className="inline-flex rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                // The hit area reaches 24px around the small icon without moving it.
+                className="relative inline-flex rounded text-muted-foreground transition-colors after:absolute after:-inset-1.5 after:content-[''] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
                 <HugeiconsIcon icon={InformationCircleIcon} className="size-[var(--ui-icon-size-hint)]" />
               </button>
@@ -141,7 +168,21 @@ function Row({
       {children}
     </div>
   );
+  if (!description) return line;
+  return (
+    <div>
+      {line}
+      <p id={descriptionId} role="note" className="px-5 pb-3 text-ui-13 leading-snug text-muted-foreground"><bdi>{description}</bdi>
+      </p>
+    </div>
+  );
 }
+
+// Small error text: the shared destructive red is under 4.5:1 on the card at this size, in both themes.
+const ERROR_TEXT = "text-[#c23b30] dark:text-[#f28b84]";
+
+// Past this many skills, the picked list gets a filter field.
+const SKILL_FILTER_FROM = 10;
 
 // Dark mode separates by fill, not outline: a white wash on the card surface, no borders or dividers.
 const CARD =
@@ -151,6 +192,68 @@ const BARE_SELECT =
 // Keeps the input's own field shape, so it reads as editable among the bare selects, and leaves
 // room on the right for the stepper that shows on hover and focus.
 const NUMBER_FIELD = "w-15 pl-3 pr-7 text-center text-ui-15 tabular-nums shadow-none dark:[color-scheme:dark]";
+// A count with its own − and + buttons. The buttons sit inside the pill, inset evenly so their
+// circles follow its curve; the field steps with the arrow keys, so they stay out of the tab order.
+const STEPPER =
+  "flex h-7 shrink-0 items-center rounded-full border border-border bg-background p-0.5 transition-colors has-[input:focus-visible]:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:has-[input:focus-visible]:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]";
+// The ::after reaches above and below the 24px circle, for a taller touch target that doesn't overlap the field.
+const STEP_BUTTON =
+  "relative after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] flex aspect-square h-full cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] hover:text-foreground active:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] disabled:cursor-default disabled:bg-transparent disabled:opacity-35 dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:active:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))] [-webkit-tap-highlight-color:transparent]";
+
+function CountStepper({
+  id,
+  value,
+  min,
+  max,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  value: number;
+  min: number;
+  max: number;
+  disabled?: boolean;
+  onChange: (value: number) => void;
+}) {
+  const step = (direction: 1 | -1) => {
+    const from = Number.isNaN(value) ? min - direction : value;
+    onChange(Math.min(max, Math.max(min, Math.round(from) + direction)));
+  };
+  const button = (direction: 1 | -1) => (
+    <button
+      type="button"
+      tabIndex={-1}
+      aria-hidden={true}
+      disabled={disabled || (direction === -1 ? value <= min : value >= max)}
+      // Keeps focus in the field (or wherever it was) instead of on a button that is not in the tab order.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => step(direction)}
+      className={STEP_BUTTON}
+    >
+      <HugeiconsIcon icon={direction === 1 ? PlusSignIcon : MinusSignIcon} strokeWidth={2} className="size-3" />
+    </button>
+  );
+  return (
+    <span className={cn(STEPPER, disabled && "opacity-50")}>
+      {button(-1)}
+      <input
+        id={id}
+        type="number"
+        inputMode="numeric"
+        min={min}
+        max={max}
+        step={1}
+        autoComplete="off"
+        value={Number.isNaN(value) ? "" : value}
+        onChange={(event) => onChange(event.target.valueAsNumber)}
+        disabled={disabled}
+        className="h-full w-6 min-w-0 bg-transparent text-center text-ui-14 text-foreground tabular-nums outline-none disabled:cursor-not-allowed dark:[color-scheme:dark]"
+      />
+      {button(1)}
+    </span>
+  );
+}
+
 // Its scroll buttons paint the base popover colour, which shows as bands on the lifted dark menu.
 const LONG_LIST =
   "max-h-[min(--spacing(72),var(--radix-select-content-available-height))] [&_[data-slot^=select-scroll]]:bg-transparent";
@@ -179,7 +282,7 @@ function ClockPicker({
   const hourItems = face.twelve ? HOURS.slice(0, 12).map((h) => h + (pm ? 12 : 0)) : HOURS;
   const period = face.twelve && (
     <Select value={pm ? "pm" : "am"} onValueChange={(next) => set((hour % 12) + (next === "pm" ? 12 : 0), minute)} disabled={disabled}>
-      <SelectTrigger aria-label={label} className={cn(SEGMENT, face.periodFirst ? "mr-1" : "ml-1")} iconClassName={NO_ICON}>
+      <SelectTrigger aria-label={`${label}, ${face.periods[0]}/${face.periods[1]}`} className={cn(SEGMENT, face.periodFirst ? "mr-1" : "ml-1")} iconClassName={NO_ICON}>
         <SelectValue />
       </SelectTrigger>
       <SelectContent align="end">
@@ -419,7 +522,66 @@ export function TaskDialog({
   const [allowLoad, setAllowLoad] = useState(task?.allowModelLoad ?? false);
   const [archiveSuccessful, setArchiveSuccessful] = useState(task?.archiveSuccessful ?? false);
   const newChatPerRun = task ? !task.threadId : !chat;
-  const [webSearch, setWebSearch] = useState(task?.webSearch ?? false);
+  const [tools, setTools] = useState<TaskToolForm>(() =>
+    task ? taskToolFormFromTask(task) : defaultTaskToolForm(),
+  );
+  const patchTools = (patch: Partial<TaskToolForm>) => setTools((current) => ({ ...current, ...patch }));
+  // Undefined until the task list loads: no reason yet, so the switch stays usable and the server decides.
+  const computerUnavailable = useScheduledTasksStore((state) => state.computerUseUnavailable) ?? null;
+  const computerUnavailableCode = useScheduledTasksStore((state) => state.computerUseUnavailableCode);
+  // The two scheduled-only reasons are worded here; any other comes from the server, after a lead-in.
+  const computerUnavailableText =
+    computerUnavailable === null
+      ? undefined
+      : computerUnavailableCode === "off"
+        ? t("scheduledTasks.form.computerUseOff")
+        : computerUnavailableCode === "no_idle_time"
+          ? t("scheduledTasks.form.computerUseNoIdleTime")
+          : `${t("scheduledTasks.form.computerUseUnavailableHere")} ${computerUnavailable}`;
+  // The Access that computer use replaced with Full access, restored when computer use is turned off again.
+  const accessBeforeComputer = useRef<TaskToolForm["access"] | null>(null);
+  const chosenBeforeAll = useRef<string[]>([]);
+  // The computer-use reason may be stale (Settings changed since the list loaded, or opened from a chat).
+  const refreshTasks = useScheduledTasksStore((state) => state.refresh);
+  useEffect(() => {
+    void refreshTasks();
+  }, [refreshTasks]);
+  const { skills: skillCatalog, initialized: skillsListed, error: skillsError } = useSkillsCatalog();
+  const chosenSkills = tools.skills === "*" ? [] : tools.skills;
+  const [skillFilter, setSkillFilter] = useState("");
+  const skillOptions = skillCatalog
+    .filter((skill) => skill.valid && skill.enabled && !skill.shadowed)
+    .map((skill) => ({ name: skill.name, label: skill.name }));
+  // Only a loaded catalog can say a picked skill is gone; while loading, or after a failed load, it keeps its plain name.
+  const skillCatalogKnown = skillsListed && !skillsError;
+  for (const name of chosenSkills) {
+    if (!skillOptions.some((skill) => skill.name === name)) {
+      skillOptions.push({ name, label: skillCatalogKnown ? t("scheduledTasks.form.skillUnavailable", { name }) : name });
+    }
+  }
+  const filterWord = skillFilter.trim().toLocaleLowerCase();
+  // Picked skills stay in view, so a filter never hides what the task will get.
+  const shownSkillOptions = filterWord
+    ? skillOptions.filter((skill) => chosenSkills.includes(skill.name) || skill.label.toLocaleLowerCase().includes(filterWord))
+    : skillOptions;
+  function toggleSkill(name: string, checked: boolean): void {
+    setTools((current) => {
+      const saved = current.skills === "*" ? [] : current.skills;
+      return { ...current, skills: checked ? [...saved, name] : saved.filter((entry) => entry !== name) };
+    });
+  }
+  const runsCode = tools.code || tools.computer;
+  const composingRef = useRef(false);
+  const mentions = useTextareaSkillMentions({
+    text: prompt,
+    setText: setPrompt,
+    inputRef: promptRef,
+    composingRef,
+    enabled: tools.skillsOn,
+    only: tools.skills === "*" ? null : tools.skills,
+    placement: "below",
+  });
+  const mentionsSkills = /(^|\s)@[a-z0-9]/.test(prompt);
   const [mcpServerIds, setMcpServerIds] = useState(task?.mcpServerIds ?? []);
   const [mcpServers, setMcpServers] = useState<McpServerConfig[] | "error" | null>(null);
   const mcpOptions = Array.isArray(mcpServers)
@@ -466,24 +628,46 @@ export function TaskDialog({
       : task.notify !== "all" ||
         (newChatPerRun && task.archiveSuccessful) ||
         task.projectId !== null ||
-        task.webSearch === true ||
-        Boolean(task.mcpServerIds?.length) ||
+        tools.maxToolCalls !== defaultTaskToolForm().maxToolCalls ||
+        tools.maxRunMinutes !== defaultTaskToolForm().maxRunMinutes ||
         task.timezone !== browserTimeZone() ||
-        form.until !== "" ||
-        form.windowed,
+        form.until !== "",
   );
   useEffect(() => {
-    if (!advanced) return;
     let active = true;
     void listMcpServers().then(
       (servers) => { if (active) setMcpServers(servers); },
       () => { if (active) setMcpServers("error"); },
     );
     return () => { active = false; };
-  }, [advanced]);
+  }, []);
   const [busy, setBusy] = useState(false);
   const [timezone, setTimezone] = useState(() => task?.timezone ?? browserTimeZone());
-  const valid = prompt.trim() !== "" && scheduleFormComplete(form);
+  const inLimit = (value: number, max: number) => Number.isInteger(value) && value >= 1 && value <= max;
+  const toolCallsValid = inLimit(tools.maxToolCalls, 200);
+  const minutesValid = inLimit(tools.maxRunMinutes, 360);
+  // An out-of-range limit keeps Advanced open, so the field saying why Create is off stays in view.
+  const advancedLocked = !toolCallsValid || !minutesValid;
+  const advancedOpen = advanced || advancedLocked;
+  // A limit says it's out of range once its field is left, or at once when the saved task already is.
+  const [limitsLeft, setLimitsLeft] = useState(() => ({ calls: !toolCallsValid, minutes: !minutesValid }));
+  // Read out what shows up after focus has moved on: a limit's error, or Access switching to Full access.
+  const [announcement, setAnnouncement] = useState("");
+  const announce = (text: string) => {
+    // Cleared first, so the same text is read again.
+    setAnnouncement("");
+    requestAnimationFrame(() => setAnnouncement(text));
+  };
+  const limitError = (label: TranslationKey, error: TranslationKey) => `${t(label)}: ${t(error)}`;
+  // A fixed limit takes its error out of the live region, so it isn't found later.
+  const clearLimitError = (label: TranslationKey, error: TranslationKey) =>
+    setAnnouncement((current) => (current === limitError(label, error) ? "" : current));
+  const showCallsError = !toolCallsValid && limitsLeft.calls;
+  const showMinutesError = !minutesValid && limitsLeft.minutes;
+  const valid =
+    prompt.trim() !== "" && scheduleFormComplete(form) && toolCallsValid && minutesValid &&
+    !(tools.computer && tools.access !== "full") &&
+    !(tools.skillsOn && tools.skills !== "*" && tools.skills.length === 0);
   const named = title.trim() !== "";
   const finalTitle = named ? title.trim() : titleFromPrompt(prompt);
 
@@ -522,7 +706,7 @@ export function TaskDialog({
         if (allowLoad !== task.allowModelLoad) patch.allowModelLoad = allowLoad;
         if (archiveSuccessful !== task.archiveSuccessful) patch.archiveSuccessful = archiveSuccessful;
         if (projectId !== task.projectId) patch.projectId = projectId;
-        if (webSearch !== (task.webSearch ?? false)) patch.webSearch = webSearch;
+        Object.assign(patch, taskToolPatch(task, tools));
         if (mcpServerIds !== task.mcpServerIds && (mcpServerIds.length || task.mcpServerIds?.length)) {
           patch.mcpServerIds = mcpServerIds;
         }
@@ -540,8 +724,8 @@ export function TaskDialog({
           allowModelLoad: allowLoad,
           archiveSuccessful,
           projectId,
-          // Only when on: an older server refuses fields it does not know.
-          ...(webSearch ? { webSearch } : {}),
+          // Only what differs from the server's defaults (a task with no tool fields).
+          ...taskToolPatch({} as ScheduledTask, tools),
           ...(mcpServerIds.length ? { mcpServerIds } : {}),
           ...(chat ? { threadId: chat.id } : {}),
         });
@@ -571,6 +755,12 @@ export function TaskDialog({
           field?.focus();
           field?.setSelectionRange(field.value.length, field.value.length);
         }}
+        onEscapeKeyDown={(event) => {
+          if (mentions.inputProps["aria-expanded"]) {
+            event.preventDefault();
+            mentions.close();
+          }
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
@@ -598,6 +788,8 @@ export function TaskDialog({
           <div className={cn(CARD, "rounded-full")}>
             <Input
               id={`${ids}-name`}
+              name="title"
+              autoComplete="off"
               aria-label={t("scheduledTasks.form.name")}
               value={title}
               onChange={(event) => setTitle(event.target.value)}
@@ -608,8 +800,10 @@ export function TaskDialog({
               className="h-12 rounded-none border-none bg-transparent px-5 text-ui-15 font-medium shadow-none focus-visible:ring-0 dark:bg-transparent dark:focus-visible:bg-transparent"
             />
           </div>
+          <div className="relative">
           <div className={CARD}>
             <Textarea
+              {...mentions.inputProps}
               ref={(node) => {
                 promptRef.current = node;
                 attachPrompt(node);
@@ -620,7 +814,30 @@ export function TaskDialog({
               aria-label={t("scheduledTasks.form.instructions")}
               aria-describedby={`${ids}-prompt-hint`}
               value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
+              onChange={(event) => {
+                setPrompt(event.target.value);
+                mentions.update(event.target.value, event.target.selectionStart ?? event.target.value.length);
+              }}
+              onSelect={(event) =>
+                mentions.update(
+                  event.currentTarget.value,
+                  event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+                )
+              }
+              onKeyDown={(event) => {
+                // The picker takes Enter, Tab, the arrows and Escape while it is open.
+                if (mentions.onKeyDown(event)) event.stopPropagation();
+              }}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              onBlur={() => {
+                composingRef.current = false;
+                mentions.close();
+              }}
               maxLength={20_000}
               rows={5}
               disabled={busy}
@@ -628,10 +845,16 @@ export function TaskDialog({
               className={cn(promptFade, "panel-scroll-fade max-h-60 min-h-32 resize-none rounded-none border-none bg-transparent px-5 py-3.5 text-ui-15 shadow-none focus-visible:ring-0 dark:bg-transparent dark:focus-visible:bg-transparent")}
             />
           </div>
+          {mentions.popover}
+          </div>
+          {!tools.skillsOn && mentionsSkills && (
+            <p className="px-1 text-ui-13 text-muted-foreground"><bdi>{t("scheduledTasks.form.mentionsNeedSkills")}</bdi></p>
+          )}
         </div>
         <p id={`${ids}-prompt-hint`} className="sr-only">
           {t("scheduledTasks.form.instructionsHint")}
         </p>
+        <p role="status" className="sr-only">{announcement}</p>
         <div className={CARD}>
           <Row id={`${ids}-model`} label={t("scheduledTasks.form.model")}>
             <div className="flex min-w-0 max-w-full items-center justify-end gap-1 [&>button:first-child]:min-w-0">
@@ -731,24 +954,22 @@ export function TaskDialog({
           </Row>
           {form.repeat === "custom" && (
             <Row id={`${ids}-every`} label={t("scheduledTasks.form.every")}>
-              <span className="flex items-center">
-                <Input
+              {/* On a very narrow row the unit drops under the count instead of shrinking to an ellipsis. */}
+              <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-0.5 gap-y-1">
+                <CountStepper
                   id={`${ids}-every`}
-                  type="number"
+                  value={form.every}
                   min={1}
                   max={MAX_EVERY}
-                  step={1}
-                  value={Number.isNaN(form.every) ? "" : form.every}
-                  onChange={(event) => patchForm({ every: event.target.valueAsNumber })}
                   disabled={busy}
-                  className={NUMBER_FIELD}
+                  onChange={(every) => patchForm({ every })}
                 />
                 <Select
                   value={form.unit}
                   onValueChange={(value) => patchForm({ unit: value as IntervalUnit })}
                   disabled={busy}
                 >
-                  <SelectTrigger aria-label={t("scheduledTasks.form.every")} className={BARE_SELECT}>
+                  <SelectTrigger aria-label={t("scheduledTasks.form.every")} className={cn(BARE_SELECT, "min-w-0 ps-2.5 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent align="end">
@@ -764,17 +985,48 @@ export function TaskDialog({
           )}
           {form.repeat === "hourly" && (
             <Row id={`${ids}-hours`} label={t("scheduledTasks.form.intervalHours")}>
-              <Input
+              <CountStepper
                 id={`${ids}-hours`}
-                type="number"
+                value={form.hours}
                 min={1}
                 max={24}
-                step={1}
-                value={Number.isNaN(form.hours) ? "" : form.hours}
-                onChange={(event) => patchForm({ hours: event.target.valueAsNumber })}
                 disabled={busy}
-                className={NUMBER_FIELD}
+                onChange={(hours) => patchForm({ hours })}
               />
+            </Row>
+          )}
+          {form.repeat === "hourly" && (
+            <Row id={`${ids}-between`} label={t("scheduledTasks.form.between")}>
+              <span className="flex items-center gap-2">
+                {form.windowed && (
+                  <span className="flex items-center">
+                    <ClockPicker
+                      label={`${t("scheduledTasks.form.between")}, ${t("scheduledTasks.form.windowFrom")}`}
+                      value={form.windowFrom}
+                      onChange={(windowFrom) => patchForm({ windowFrom })}
+                      disabled={busy}
+                    />
+                    <span aria-hidden={true} className="px-1.5 text-ui-15 text-muted-foreground">–</span>
+                    <ClockPicker
+                      label={`${t("scheduledTasks.form.between")}, ${t("scheduledTasks.form.windowTo")}`}
+                      value={form.windowTo}
+                      onChange={(windowTo) => patchForm({ windowTo })}
+                      disabled={busy}
+                    />
+                  </span>
+                )}
+                <Switch
+                  id={`${ids}-between`}
+                  checked={form.windowed}
+                  onCheckedChange={(windowed) => patchForm({ windowed })}
+                  disabled={busy}
+                />
+              </span>
+            </Row>
+          )}
+          {hourWindow && (
+            <Row label={t("scheduledTasks.form.days")}>
+              <WeekdayToggles selected={form.hourDays} onToggle={(day) => toggleDay("hourDays", day)} disabled={busy} />
             </Row>
           )}
           {form.repeat === "once" && (
@@ -847,64 +1099,293 @@ export function TaskDialog({
             {t("scheduledTasks.form.lastDayNote")}
           </p>
         )}
+        <div className={CARD}>
+          <Row id={`${ids}-web-search`} label={t("scheduledTasks.form.webSearch")}>
+            <Switch
+              id={`${ids}-web-search`}
+              checked={tools.webSearch}
+              onCheckedChange={(webSearch) => patchTools({ webSearch })}
+              disabled={busy}
+              className="mr-2"
+            />
+          </Row>
+          <Row id={`${ids}-code`} label={t("scheduledTasks.form.code")} hint={t("scheduledTasks.form.codeHint")}>
+            <Switch
+              id={`${ids}-code`}
+              checked={tools.code}
+              onCheckedChange={(code) => patchTools({ code })}
+              disabled={busy}
+              className="mr-2"
+            />
+          </Row>
+          <Row
+            id={`${ids}-computer`}
+            label={t("scheduledTasks.form.computerUse")}
+            hint={t("scheduledTasks.form.computerUseHint")}
+            description={computerUnavailableText}
+            descriptionId={`${ids}-computer-note`}
+          >
+            <Switch
+              id={`${ids}-computer`}
+              checked={tools.computer}
+              // Computer use runs only with Full access, so turning it on sets that too.
+              onCheckedChange={(computer) => {
+                if (computer) {
+                  accessBeforeComputer.current = tools.access === "full" ? null : tools.access;
+                  patchTools({ computer, access: "full" });
+                } else {
+                  const previous = accessBeforeComputer.current;
+                  accessBeforeComputer.current = null;
+                  patchTools(previous ? { computer, access: previous } : { computer });
+                }
+                // It also switched Access to Full access; say so, and bring the warning into view.
+                if (computer && tools.access !== "full") {
+                  announce(`${t("scheduledTasks.form.computerUseNeedsFull")} ${t("scheduledTasks.form.fullAccessWarning")}`);
+                }
+                if (computer) requestAnimationFrame(() => document.getElementById(`${ids}-access-note`)?.scrollIntoView({ behavior: scrollBehavior(), block: "nearest" }));
+              }}
+              // A task that already has it can still turn it off.
+              disabled={busy || (computerUnavailable !== null && !tools.computer)}
+              aria-describedby={
+                [computerUnavailable !== null && `${ids}-computer-note`, tools.computer && `${ids}-access-note`]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
+              className="mr-2"
+            />
+          </Row>
+          {runsCode && (
+            <Row
+              id={`${ids}-access`}
+              label={t("scheduledTasks.form.access")}
+              descriptionId={`${ids}-access-note`}
+              // Next to the value it explains, so turning on computer use can't switch it out of sight.
+              description={tools.access === "full" ? (
+                <>
+                  <span className={ERROR_TEXT}>{t("scheduledTasks.form.fullAccessWarning")}</span>
+                  {tools.computer && <><br />{t("scheduledTasks.form.computerUseNeedsFull")}</>}
+                </>
+              ) : undefined}
+            >
+              <Select
+                value={tools.access}
+                onValueChange={(value) => patchTools({ access: value as TaskToolForm["access"] })}
+                disabled={busy}
+              >
+                <SelectTrigger
+                  id={`${ids}-access`}
+                  aria-describedby={tools.access === "full" ? `${ids}-access-note` : undefined}
+                  className={BARE_SELECT}
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  <SelectItem value="sandboxed" disabled={tools.computer}>
+                    {t("scheduledTasks.form.accessSandboxed")}
+                  </SelectItem>
+                  <SelectItem value="full">{t("scheduledTasks.form.accessFull")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </Row>
+          )}
+          {tools.code && tools.access === "sandboxed" && (
+            <Row id={`${ids}-sandbox`} label={t("scheduledTasks.form.sandbox")} hint={t("scheduledTasks.form.sandboxHint")}>
+              <Select
+                value={tools.sandboxLevel}
+                onValueChange={(value) => patchTools({ sandboxLevel: value as TaskToolForm["sandboxLevel"] })}
+                disabled={busy}
+              >
+                <SelectTrigger id={`${ids}-sandbox`} className={BARE_SELECT}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  <SelectItem value="high">{t("scheduledTasks.form.sandboxHigh")}</SelectItem>
+                  <SelectItem value="low">{t("scheduledTasks.form.sandboxLow")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </Row>
+          )}
+          <Row id={`${ids}-skills`} label={t("scheduledTasks.form.skills")} hint={t("scheduledTasks.form.skillsHint")}>
+            <Switch
+              id={`${ids}-skills`}
+              checked={tools.skillsOn}
+              onCheckedChange={(skillsOn) => patchTools({ skillsOn })}
+              disabled={busy}
+              className="mr-2"
+            />
+          </Row>
+          {tools.skillsOn && (
+            <Row id={`${ids}-skills-which`} label={t("scheduledTasks.form.skillsWhich")}>
+              <Select
+                value={tools.skills === "*" ? "all" : "chosen"}
+                onValueChange={(value) => {
+                  // The picks come back when Only skills you pick is chosen again.
+                  if (value === "all") {
+                    if (tools.skills !== "*") chosenBeforeAll.current = tools.skills;
+                    patchTools({ skills: "*" });
+                  } else if (tools.skills === "*") {
+                    patchTools({ skills: chosenBeforeAll.current });
+                  }
+                }}
+                disabled={busy}
+              >
+                <SelectTrigger id={`${ids}-skills-which`} className={BARE_SELECT}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  <SelectItem value="all">{t("scheduledTasks.form.skillsAll")}</SelectItem>
+                  <SelectItem value="chosen">{t("scheduledTasks.form.skillsChosen")}</SelectItem>
+                </SelectContent>
+              </Select>
+            </Row>
+          )}
+          {tools.skillsOn && tools.skills !== "*" && (
+            <div
+              role="group"
+              aria-label={t("scheduledTasks.form.skillsChosen")}
+              aria-describedby={!chosenSkills.length && skillOptions.length ? `${ids}-skills-note` : undefined}
+              className="space-y-2 px-5 py-3 dark:border-t dark:border-border/60"
+            >
+              {skillOptions.length > SKILL_FILTER_FROM && (
+                <search>
+                  <Input
+                    type="search"
+                    value={skillFilter}
+                    onChange={(event) => setSkillFilter(event.target.value)}
+                    placeholder={t("scheduledTasks.form.skillsFilter")}
+                    aria-label={t("scheduledTasks.form.skillsFilter")}
+                    autoCorrect="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    disabled={busy}
+                    className="h-9 text-base md:text-ui-14"
+                  />
+                </search>
+              )}
+              {/* Seven and a half rows, so the cut row shows the list scrolls: in spacing units, so the cut holds at every UI scale; the inline padding keeps focus rings unclipped. */}
+              <div className="-mx-1 max-h-74 space-y-2 overflow-y-auto overscroll-contain px-1">
+              {shownSkillOptions.map((skill) => (
+                <div key={skill.name} className="flex min-h-8 items-center">
+                  <Checkbox
+                    id={`${ids}-skill-${skill.name}`}
+                    checked={chosenSkills.includes(skill.name)}
+                    onCheckedChange={(checked) => toggleSkill(skill.name, checked === true)}
+                    disabled={busy}
+                  />
+                  <label
+                    htmlFor={`${ids}-skill-${skill.name}`}
+                    // Padding, not a gap: the space beside the box toggles it too.
+                    className="min-w-0 flex-1 break-words py-1 ps-3 text-ui-15 text-foreground peer-enabled:cursor-pointer"
+                  >
+                    {skill.label}
+                  </label>
+                </div>
+              ))}
+              </div>
+              {/* The picked skills stay listed, so say when none of the list matched. */}
+              {filterWord && !skillOptions.some((skill) => skill.label.toLocaleLowerCase().includes(filterWord)) && (
+                <p className="text-ui-13 text-muted-foreground"><bdi>{t("skills.noMatch", { query: skillFilter.trim() })}</bdi></p>
+              )}
+              {skillsError && !skillCatalog.length ? (
+                <p className="text-ui-13 text-muted-foreground">
+                  {t("scheduledTasks.form.skillsLoadError")}{" "}
+                  <button
+                    type="button"
+                    onClick={() => void listSkills(true).catch(() => undefined)}
+                    disabled={busy}
+                    className="rounded text-foreground underline underline-offset-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    {t("scheduledTasks.retry")}
+                  </button>
+                </p>
+              ) : skillCatalogKnown && !skillOptions.length ? (
+                <p className="text-ui-13 text-muted-foreground">{t("scheduledTasks.form.skillsEmpty")}</p>
+              ) : null}
+              {/* Says why Create is off, in the neutral voice of a hint; only when there is something to pick. */}
+              {!chosenSkills.length && skillOptions.length > 0 && (
+                <p id={`${ids}-skills-note`} className="pt-2 text-ui-13 leading-snug text-muted-foreground"><bdi>{t("scheduledTasks.form.skillsPickOne")}</bdi></p>
+              )}
+            </div>
+          )}
+          {/* With no server to pick, a plain row still says MCP tools exist and where to turn them on, like an unavailable computer use. */}
+          {mcpOptions.length > 0 ? (
+            <div
+              role="group"
+              aria-labelledby={`${ids}-mcp-heading`}
+              aria-describedby={`${ids}-mcp-hint`}
+              className="space-y-2 px-5 py-3 dark:border-t dark:border-border/60"
+            >
+              <p id={`${ids}-mcp-heading`} className="text-ui-15 text-foreground">
+                {t("scheduledTasks.form.mcpServers")}
+              </p>
+              {mcpOptions.map((server) => (
+                <div key={server.id} className="flex min-h-8 items-center">
+                  <Checkbox
+                    id={`${ids}-mcp-${server.id}`}
+                    checked={mcpServerIds.includes(server.id)}
+                    onCheckedChange={(checked) => toggleMcpServer(server.id, checked === true)}
+                    disabled={busy}
+                  />
+                  <label
+                    htmlFor={`${ids}-mcp-${server.id}`}
+                    className="min-w-0 flex-1 break-words py-1 ps-3 text-ui-15 text-foreground peer-enabled:cursor-pointer"
+                  >
+                    {server.label}
+                  </label>
+                </div>
+              ))}
+              {mcpServers === "error" && (
+                <p className="text-ui-13 text-muted-foreground">{t("scheduledTasks.form.mcpServersLoadError")}</p>
+              )}
+              <p id={`${ids}-mcp-hint`} className="text-ui-13 leading-snug text-muted-foreground">
+                {t("scheduledTasks.form.mcpServersHint")}
+              </p>
+            </div>
+          ) : mcpServers !== null && (
+            <Row
+              id={`${ids}-mcp`}
+              label={t("scheduledTasks.form.mcpServers")}
+              description={t(mcpServers === "error" ? "scheduledTasks.form.mcpServersLoadError" : "scheduledTasks.form.mcpServersEmpty")}
+              descriptionId={`${ids}-mcp-note`}
+            >
+              <Switch
+                id={`${ids}-mcp`}
+                checked={false}
+                disabled={true}
+                aria-describedby={`${ids}-mcp-note`}
+                className="mr-2"
+              />
+            </Row>
+          )}
+        </div>
         <div className="pb-5">
           <button
             type="button"
-            aria-expanded={advanced}
-            aria-controls={advanced ? `${ids}-advanced` : undefined}
+            aria-expanded={advancedOpen}
+            aria-controls={advancedOpen ? `${ids}-advanced` : undefined}
+            // An out-of-range limit holds the section open, so the toggle can't seem to do nothing.
+            aria-disabled={advancedLocked || undefined}
             onClick={() => {
-              setAdvanced((open) => !open);
-              if (!advanced) requestAnimationFrame(() => document.getElementById(`${ids}-advanced`)?.scrollIntoView({ behavior: "smooth", block: "nearest" }));
+              if (advancedLocked) return;
+              setAdvanced(!advancedOpen);
+              if (!advancedOpen) requestAnimationFrame(() => document.getElementById(`${ids}-advanced`)?.scrollIntoView({ behavior: scrollBehavior(), block: "nearest" }));
             }}
-            className="flex cursor-pointer items-center gap-1 rounded-md px-1 text-ui-14 text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex cursor-pointer items-center gap-1 rounded-md px-1 text-ui-14 text-muted-foreground transition-colors hover:text-foreground aria-disabled:cursor-default aria-disabled:hover:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t("scheduledTasks.form.advanced")}
             <HugeiconsIcon
               icon={ChevronDownStandardIcon}
               strokeWidth={2}
-              className={cn("size-4 transition-transform", advanced && "rotate-180")}
+              className={cn("size-4 transition-transform motion-reduce:transition-none", advancedOpen && "rotate-180")}
             />
           </button>
-          {advanced && (
+          {advancedOpen && (
             <div id={`${ids}-advanced`} className="mt-3 flex flex-col gap-3">
             <div className={CARD}>
-              {form.repeat === "hourly" && (
-                <Row id={`${ids}-between`} label={t("scheduledTasks.form.between")}>
-                  <span className="flex items-center gap-2">
-                    {form.windowed && (
-                      <span className="flex items-center">
-                        <ClockPicker
-                          label={`${t("scheduledTasks.form.between")} 1`}
-                          value={form.windowFrom}
-                          onChange={(windowFrom) => patchForm({ windowFrom })}
-                          disabled={busy}
-                        />
-                        <span aria-hidden={true} className="px-1.5 text-ui-15 text-muted-foreground">–</span>
-                        <ClockPicker
-                          label={`${t("scheduledTasks.form.between")} 2`}
-                          value={form.windowTo}
-                          onChange={(windowTo) => patchForm({ windowTo })}
-                          disabled={busy}
-                        />
-                      </span>
-                    )}
-                    <Switch
-                      id={`${ids}-between`}
-                      checked={form.windowed}
-                      onCheckedChange={(windowed) => patchForm({ windowed })}
-                      disabled={busy}
-                    />
-                  </span>
-                </Row>
-              )}
-              {hourWindow && (
-                <Row label={t("scheduledTasks.form.days")}>
-                  <WeekdayToggles selected={form.hourDays} onToggle={(day) => toggleDay("hourDays", day)} disabled={busy} />
-                </Row>
-              )}
               {zoned && (
-                <Row label={t("scheduledTasks.form.timeZone")}>
+                <Row id={`${ids}-zone`} label={t("scheduledTasks.form.timeZone")}>
                   <ZonePicker
+                    id={`${ids}-zone`}
                     value={timezone}
                     onChange={(zone) => {
                       if (!task) setForm((current) => rezoneForm(current, now, timezone, zone));
@@ -973,15 +1454,6 @@ export function TaskDialog({
                   />
                 </Row>
               )}
-              <Row id={`${ids}-web-search`} label={t("scheduledTasks.form.webSearch")}>
-                <Switch
-                  id={`${ids}-web-search`}
-                  checked={webSearch}
-                  onCheckedChange={setWebSearch}
-                  disabled={busy}
-                  className="mr-2"
-                />
-              </Row>
               <Row id={`${ids}-project`} label={t("scheduledTasks.form.project")}>
                 <Select
                   value={projectId ?? NO_PROJECT}
@@ -1002,42 +1474,70 @@ export function TaskDialog({
                   </SelectContent>
                 </Select>
               </Row>
-              <div
-                role="group"
-                aria-labelledby={`${ids}-mcp-heading`}
-                aria-describedby={mcpOptions.length ? `${ids}-mcp-hint` : undefined}
-                className="space-y-2 px-5 py-3 dark:border-t dark:border-border/60"
+            </div>
+            <div className={CARD}>
+              <Row
+                id={`${ids}-max-tool-calls`}
+                label={t("scheduledTasks.form.maxToolCalls")}
+                descriptionId={`${ids}-max-tool-calls-error`}
+                description={showCallsError ? <span className={ERROR_TEXT}>{t("scheduledTasks.form.toolCallsRange")}</span> : undefined}
               >
-                <p id={`${ids}-mcp-heading`} className="text-ui-15 font-medium text-foreground">
-                  {t("scheduledTasks.form.mcpServers")}
-                </p>
-                {mcpOptions.map((server) => (
-                  <div key={server.id} className="flex min-h-8 items-center gap-3">
-                    <Checkbox
-                      id={`${ids}-mcp-${server.id}`}
-                      checked={mcpServerIds.includes(server.id)}
-                      onCheckedChange={(checked) => toggleMcpServer(server.id, checked === true)}
-                      disabled={busy}
-                    />
-                    <label
-                      htmlFor={`${ids}-mcp-${server.id}`}
-                      className="min-w-0 flex-1 break-words py-1 text-ui-15 text-foreground peer-enabled:cursor-pointer"
-                    >
-                      {server.label}
-                    </label>
-                  </div>
-                ))}
-                {mcpServers === "error" ? (
-                  <p className="text-ui-12 text-muted-foreground">{t("scheduledTasks.form.mcpServersLoadError")}</p>
-                ) : mcpServers && !mcpOptions.length ? (
-                  <p className="text-ui-12 text-muted-foreground">{t("scheduledTasks.form.mcpServersEmpty")}</p>
-                ) : null}
-                {mcpOptions.length > 0 && (
-                  <p id={`${ids}-mcp-hint`} className="text-ui-12 leading-snug text-muted-foreground">
-                    {t("scheduledTasks.form.mcpServersHint")}
-                  </p>
-                )}
-              </div>
+                <Input
+                  id={`${ids}-max-tool-calls`}
+                  name="maxToolCalls"
+                  autoComplete="off"
+                  aria-invalid={showCallsError}
+                  aria-describedby={showCallsError ? `${ids}-max-tool-calls-error` : undefined}
+                  type="number"
+                  min={1}
+                  max={200}
+                  step={1}
+                  value={Number.isNaN(tools.maxToolCalls) ? "" : tools.maxToolCalls}
+                  inputMode="numeric"
+                  onChange={(event) => {
+                    const maxToolCalls = event.target.valueAsNumber;
+                    patchTools({ maxToolCalls });
+                    if (inLimit(maxToolCalls, 200)) clearLimitError("scheduledTasks.form.maxToolCalls", "scheduledTasks.form.toolCallsRange");
+                  }}
+                  onBlur={() => {
+                    if (!toolCallsValid && !showCallsError) announce(limitError("scheduledTasks.form.maxToolCalls", "scheduledTasks.form.toolCallsRange"));
+                    setLimitsLeft((left) => ({ ...left, calls: true }));
+                  }}
+                  disabled={busy}
+                  className={cn(NUMBER_FIELD, "w-18")}
+                />
+              </Row>
+              <Row
+                id={`${ids}-time-limit`}
+                label={t("scheduledTasks.form.timeLimit")}
+                descriptionId={`${ids}-time-limit-error`}
+                description={showMinutesError ? <span className={ERROR_TEXT}>{t("scheduledTasks.form.timeLimitRange")}</span> : undefined}
+              >
+                <Input
+                  id={`${ids}-time-limit`}
+                  name="maxRunMinutes"
+                  autoComplete="off"
+                  aria-invalid={showMinutesError}
+                  aria-describedby={showMinutesError ? `${ids}-time-limit-error` : undefined}
+                  type="number"
+                  min={1}
+                  max={360}
+                  step={1}
+                  value={Number.isNaN(tools.maxRunMinutes) ? "" : tools.maxRunMinutes}
+                  inputMode="numeric"
+                  onChange={(event) => {
+                    const maxRunMinutes = event.target.valueAsNumber;
+                    patchTools({ maxRunMinutes });
+                    if (inLimit(maxRunMinutes, 360)) clearLimitError("scheduledTasks.form.timeLimit", "scheduledTasks.form.timeLimitRange");
+                  }}
+                  onBlur={() => {
+                    if (!minutesValid && !showMinutesError) announce(limitError("scheduledTasks.form.timeLimit", "scheduledTasks.form.timeLimitRange"));
+                    setLimitsLeft((left) => ({ ...left, minutes: true }));
+                  }}
+                  disabled={busy}
+                  className={cn(NUMBER_FIELD, "w-18")}
+                />
+              </Row>
             </div>
             </div>
           )}

@@ -1,6 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type {
+  ScheduledTask,
+  ScheduledTaskInput,
+  TaskAccess,
+  TaskSandboxLevel,
+  TaskSkills,
+  TaskTool,
+} from "./api";
 import { withTimeFormat } from "../../lib/time-format.ts";
 
 /** Mirrors core/scheduled_tasks/schedule.py: hourly intervals use elapsed time; calendar schedules use the task's zone. */
@@ -538,4 +546,100 @@ export function titleFromPrompt(prompt: string): string {
   const cut = chars.slice(0, AUTO_TITLE_LENGTH).join("");
   const space = cut.lastIndexOf(" ");
   return `${(space > AUTO_TITLE_LENGTH / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/** A task's tools, skills, sandbox and limits as the dialog edits them. */
+export interface TaskToolForm {
+  webSearch: boolean;
+  code: boolean;
+  computer: boolean;
+  skillsOn: boolean;
+  /** Kept while skills are off, so turning them back on keeps the list. */
+  skills: "*" | string[];
+  access: TaskAccess;
+  sandboxLevel: TaskSandboxLevel;
+  maxToolCalls: number;
+  maxRunMinutes: number;
+}
+
+export type TaskToolPatch = Pick<
+  ScheduledTaskInput,
+  "tools" | "skills" | "access" | "sandboxLevel" | "maxToolCalls" | "maxRunMinutes"
+>;
+
+/** A new task: every tool and skills off, sandboxed at the default level and limits. */
+export function defaultTaskToolForm(): TaskToolForm {
+  return {
+    webSearch: false,
+    code: false,
+    computer: false,
+    skillsOn: false,
+    skills: "*",
+    access: "sandboxed",
+    sandboxLevel: "high",
+    maxToolCalls: 50,
+    maxRunMinutes: 30,
+  };
+}
+
+export function taskToolFormFromTask(task: ScheduledTask): TaskToolForm {
+  const defaults = defaultTaskToolForm();
+  const tools = task.tools ?? [];
+  const skills = task.skills ?? null;
+  return {
+    webSearch: tools.includes("web_search"),
+    code: tools.includes("code"),
+    computer: tools.includes("computer"),
+    skillsOn: skills !== null,
+    skills: skills ?? defaults.skills,
+    access: task.access ?? defaults.access,
+    sandboxLevel: task.sandboxLevel ?? defaults.sandboxLevel,
+    maxToolCalls: task.maxToolCalls ?? defaults.maxToolCalls,
+    maxRunMinutes: task.maxRunMinutes ?? defaults.maxRunMinutes,
+  };
+}
+
+/** Web search, Code and computer use, in the order a task sends them. */
+function formTools(form: TaskToolForm): TaskTool[] {
+  const tools: TaskTool[] = [];
+  if (form.webSearch) tools.push("web_search");
+  if (form.code) tools.push("code");
+  if (form.computer) tools.push("computer");
+  return tools;
+}
+
+function formSkills(form: TaskToolForm): TaskSkills | null {
+  if (!form.skillsOn) return null;
+  return form.skills === "*" ? "*" : [...form.skills];
+}
+
+function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
+  const left = new Set(a);
+  const right = new Set(b);
+  return left.size === right.size && [...left].every((item) => right.has(item));
+}
+
+function sameSkills(a: TaskSkills | null, b: TaskSkills | null): boolean {
+  if (a === null || b === null || a === "*" || b === "*") return a === b;
+  return sameItems(a, b);
+}
+
+/** Only the fields the form changes from the saved task; an unchanged task gives {}. */
+export function taskToolPatch(task: ScheduledTask, form: TaskToolForm): TaskToolPatch {
+  const saved = taskToolFormFromTask(task);
+  const patch: TaskToolPatch = {};
+  if (!sameItems(formTools(saved), formTools(form))) patch.tools = formTools(form);
+  const skills = formSkills(form);
+  if (!sameSkills(formSkills(saved), skills)) patch.skills = skills;
+  // Access applies only to Code and computer use; with both off its row is hidden, so Full access is not kept.
+  const effective = (tools: TaskToolForm) => (tools.code || tools.computer ? tools.access : "sandboxed");
+  const access = effective(form);
+  if (access !== effective(saved)) patch.access = access;
+  // Full access has no sandbox, so its level is never sent.
+  if (access === "sandboxed" && form.sandboxLevel !== saved.sandboxLevel) {
+    patch.sandboxLevel = form.sandboxLevel;
+  }
+  if (form.maxToolCalls !== saved.maxToolCalls) patch.maxToolCalls = form.maxToolCalls;
+  if (form.maxRunMinutes !== saved.maxRunMinutes) patch.maxRunMinutes = form.maxRunMinutes;
+  return patch;
 }

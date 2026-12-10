@@ -51,11 +51,18 @@ TOOL_APPROVAL_EXPIRED_MESSAGE = (
     "This tool call was not run: nobody answered the approval request in time."
 )
 
+TOOL_UNATTENDED_MESSAGE = (
+    "This call needs approval, and scheduled tasks can't ask. "
+    "Only Full access, which the installation owner can give a task, allows calls like this."
+)
+
 # On the slot, not the return value: tests patch wait_tool_decision with fakes returning bare
 # "allow"/"deny".
 DECISION_ANSWERED = "answered"
 DECISION_CANCELLED = "cancelled"
 DECISION_EXPIRED = "expired"
+# A scheduled run: nobody can answer, so the call is denied without waiting.
+DECISION_UNATTENDED = "unattended"
 
 
 def decision_reason(slot) -> Optional[str]:
@@ -63,6 +70,22 @@ def decision_reason(slot) -> Optional[str]:
     if not isinstance(slot, dict):
         return None
     return slot.get("reason")
+
+
+def denied_tool_message(reason) -> str:
+    """The tool result for a denied call: a user's refusal reads differently from nobody being there."""
+    if reason == DECISION_EXPIRED:
+        return TOOL_APPROVAL_EXPIRED_MESSAGE
+    if reason == DECISION_UNATTENDED:
+        return TOOL_UNATTENDED_MESSAGE
+    return TOOL_REJECTED_MESSAGE
+
+
+def _is_unattended() -> bool:
+    # Lazy: keeps state/ free of an import-time dependency on core.inference.
+    from core.inference.llama_keepwarm import is_unattended
+
+    return is_unattended()
 
 
 _lock = threading.Lock()
@@ -171,7 +194,7 @@ def wait_tool_decision(
     cancel_event = None,
     timeout = _DECISION_TIMEOUT,
 ):
-    """Blocks until the user decides, recording why in slot reason; unattended parks expire at UNSLOTH_STUDIO_TOOL_APPROVAL_TIMEOUT_S; Stop denies at once."""
+    """Blocks until the user decides, recording why in slot reason; parks nobody answers expire at UNSLOTH_STUDIO_TOOL_APPROVAL_TIMEOUT_S; a scheduled run and Stop deny at once."""
     park = bool(getattr(cancel_event, "durable", False))
     run_id = getattr(cancel_event, "durable_run_id", "") or ""
     # Run ids are account-local, so ask attendance under the same account, or one tenant follower answers for another tenant run.
@@ -189,6 +212,8 @@ def wait_tool_decision(
         return verdict
 
     try:
+        if _is_unattended():
+            return _settle("deny", DECISION_UNATTENDED)
         # `waited` resets when a follower is seen; `total` never does. Both bound a park.
         waited = 0.0
         total = 0.0

@@ -553,13 +553,11 @@ from core.inference.tool_loop_controller import (
     tool_call_limit_nudge,
 )
 from state.tool_approvals import (
-    DECISION_EXPIRED,
-    TOOL_APPROVAL_EXPIRED_MESSAGE,
-    TOOL_REJECTED_MESSAGE,
     abort_tool_decision,
     begin_tool_decision,
     new_approval_id,
     decision_reason,
+    denied_tool_message,
     note_host_access,
     sandbox_paths_for_card,
     wait_tool_decision,
@@ -50690,11 +50688,7 @@ class LlamaCppBackend:
                             _forced_choice_resolved = True
                             resolved_provisional_tool_call_ids.add(decision.tool_call_id)
                             # Unanswered approval is not a user decision; this text is the call's only account once buttons go.
-                            _denied_text = (
-                                TOOL_APPROVAL_EXPIRED_MESSAGE
-                                if _decision_reason == DECISION_EXPIRED
-                                else TOOL_REJECTED_MESSAGE
-                            )
+                            _denied_text = denied_tool_message(_decision_reason)
                             yield {
                                 "type": "tool_end",
                                 "tool_name": decision.tool_name,

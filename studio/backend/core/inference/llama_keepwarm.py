@@ -239,6 +239,11 @@ def inference_in_flight() -> bool:
         return _inflight > 0 or _pending > 0
 
 
+def is_unattended() -> bool:
+    """True inside unattended_activity(): a scheduled run, with nobody there to answer an approval."""
+    return _unattended.get()
+
+
 @contextlib.contextmanager
 def unattended_activity():
     """Mark inference and loads inside as Unsloth's own for idle_for(); follows into to_thread() and child tasks."""

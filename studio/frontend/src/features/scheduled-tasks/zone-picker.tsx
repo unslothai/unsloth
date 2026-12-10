@@ -13,12 +13,13 @@ import { useState } from "react";
 import { browserTimeZone, zoneLabel } from "./schedule";
 
 export function ZonePicker({
+  id,
   value,
   onChange,
   disabled,
   now,
   className,
-}: { value: string; onChange: (zone: string) => void; disabled: boolean; now: number; className: string }) {
+}: { id?: string; value: string; onChange: (zone: string) => void; disabled: boolean; now: number; className: string }) {
   const t = useT();
   const locale = useLocale();
   const [open, setOpen] = useState(false);
@@ -26,6 +27,7 @@ export function ZonePicker({
   const [zones, setZones] = useState<TimeZoneChoice[]>([]);
   const needle = searchTerms(query);
   const city = value.split("/").pop()?.replaceAll("_", " ") ?? value;
+  const shown = `${city} (${zoneLabel(value, locale, now)})`;
   return (
     <Popover
       open={open}
@@ -39,13 +41,14 @@ export function ZonePicker({
     >
       <PopoverTrigger asChild={true}>
         <button
+          id={id}
           type="button"
           disabled={disabled}
-          aria-label={t("scheduledTasks.form.timeZone")}
+          aria-label={`${t("scheduledTasks.form.timeZone")}, ${shown}`}
           title={value}
           className={cn(className, "flex max-w-64 cursor-pointer items-center disabled:cursor-not-allowed")}
         >
-          <span className="min-w-0 truncate">{`${city} (${zoneLabel(value, locale, now)})`}</span>
+          <span className="min-w-0 truncate">{shown}</span>
           <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={2} className="size-4 shrink-0 text-muted-foreground" />
         </button>
       </PopoverTrigger>
@@ -70,7 +73,8 @@ export function ZonePicker({
                     setQuery("");
                     onChange(id);
                   }}
-                  className="cursor-pointer"
+                  // About 400 rows: the browser skips laying out the ones off screen.
+                  className="cursor-pointer [contain-intrinsic-size:auto_2rem] [content-visibility:auto]"
                 >
                   <span className="min-w-0 truncate">{label}</span>
                   <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{offset}</span>

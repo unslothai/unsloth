@@ -33,7 +33,10 @@ class InvalidSchedule(ValueError):
 
 
 def _check_clock(value: str) -> str:
-    if not _CLOCK.match(value):
+    # Stripped, not refused: "09:00\n" passes `$`, so older rows may hold one, and the clock
+    # parse behind this refuses the line break.
+    value = value.strip()
+    if not _CLOCK.fullmatch(value):
         raise ValueError("time must be HH:MM on a 24-hour clock")
     return value
 

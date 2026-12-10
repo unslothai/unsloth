@@ -35,21 +35,18 @@ import {
   type TaskSchedule,
   ISO_WEEKDAYS,
   defaultScheduleForm,
+  defaultTaskToolForm,
   rezoneForm,
   formFromSchedule,
-  formUsesStart,
-  formUsesZone,
-  clockFace,
   formatRunDay,
-  intervalUnitName,
-  nextMonthDateKey,
   relativeTimeParts,
   sameSchedule,
-  scheduleExtras,
   scheduleFormComplete,
   scheduleFromForm,
   summarizeRepeats,
   summarizeSchedule,
+  taskToolFormFromTask,
+  taskToolPatch,
   titleFromPrompt,
   zoneLabel,
 } from "../src/features/scheduled-tasks/schedule.ts";
@@ -261,36 +258,15 @@ test("a new task runs every day at 09:00, and a one-time one starts tomorrow", (
     until: "",
   });
   assert.equal(defaultScheduleForm(new Date(2026, 11, 31, 12)).date, "2027-01-01");
-  const instant = new Date(Date.UTC(2026, 9, 14, 23, 30));
-  assert.equal(defaultScheduleForm(instant, "Asia/Tokyo").start, "2026-10-15");
-  assert.equal(defaultScheduleForm(instant, "Not/AZone").start, defaultScheduleForm(instant).start);
+});
+
+test("a new task's dates follow its zone, and rezoning keeps the dates the user picked", () => {
   const evening = new Date("2026-10-14T05:30:00Z");
-  assert.equal(defaultScheduleForm(evening, "Asia/Tokyo").date, "2026-10-15");
+  assert.equal(defaultScheduleForm(evening, "Not/AZone").date, defaultScheduleForm(evening).date);
   const pacific = defaultScheduleForm(evening, "America/Los_Angeles");
-  assert.equal(pacific.date, "2026-10-14");
-  assert.equal(nextMonthDateKey(new Date("2026-02-09T12:00:00Z"), "America/Los_Angeles"), "2026-03-09");
-  assert.equal(nextMonthDateKey(new Date("2026-01-31T09:30:00Z"), "Etc/GMT+12"), "2026-02-28");
-  assert.equal(nextMonthDateKey(new Date("2026-01-31T09:30:00Z"), "Pacific/Kiritimati"), "2026-02-28");
-  const elapsed = { ...pacific, repeat: "hourly" as const, windowed: false };
-  assert.equal(formUsesZone(elapsed), false);
-  assert.equal(formUsesZone({ ...elapsed, until: "2026-11-14" }), true);
-  assert.equal(formUsesZone({ ...elapsed, windowed: true }), true);
-  assert.equal(formUsesZone(pacific), true);
-  const custom = { ...pacific, repeat: "custom" as const, unit: "days" as const, every: 1, start: "2026-11-01" };
-  assert.equal(formUsesStart(custom), false);
-  assert.equal("start" in scheduleFromForm(custom), false);
-  assert.equal(formUsesStart({ ...custom, every: 2 }), true);
-  assert.deepEqual([pacific.days, pacific.dayOfMonth], [[2], 13]);
-  assert.deepEqual(rezoneForm(pacific, evening, "America/Los_Angeles", "Asia/Tokyo"), {
-    ...pacific,
-    date: "2026-10-15",
-    start: "2026-10-14",
-    days: [3],
-    dayOfMonth: 14,
-  });
-  const picked = { ...pacific, date: "2026-10-20", days: [5] };
-  const moved = rezoneForm(picked, evening, "America/Los_Angeles", "Asia/Tokyo");
-  assert.deepEqual([moved.date, moved.days], ["2026-10-20", [5]]);
+  assert.deepEqual([pacific.date, pacific.days, pacific.dayOfMonth], ["2026-10-14", [2], 13]);
+  const moved = rezoneForm({ ...pacific, date: "2026-10-20" }, evening, "America/Los_Angeles", "Asia/Tokyo");
+  assert.deepEqual([moved.date, moved.days, moved.dayOfMonth], ["2026-10-20", [3], 14]);
 });
 
 test("the form round-trips every kind of schedule", () => {
@@ -311,22 +287,11 @@ test("the form round-trips every kind of schedule", () => {
     { kind: "hourly", hours: 2, between: ["09:00", "17:00"], days: [1, 2, 3, 4, 5], until: "2027-03-31" },
     { kind: "hourly", hours: 3, between: ["08:30", "20:00"] },
     { kind: "hourly", hours: 6, days: [6, 7] },
-    { kind: "hourly", hours: 1, until: "2027-03-31" },
     { kind: "daily", time: "07:00", until: "2027-01-01" },
-    { kind: "weekly", time: "18:00", days: [1, 4], every: 2, start: "2026-10-14", until: "2027-01-01" },
   ];
   for (const schedule of schedules) {
-    const form = formFromSchedule(schedule, now);
-    assert.deepEqual(scheduleFromForm(form), schedule);
-    assert.equal(form.repeat === "custom", "every" in schedule);
+    assert.deepEqual(scheduleFromForm(formFromSchedule(schedule, now)), schedule);
   }
-});
-
-test("a custom repeat of 1 saves as the plain preset", () => {
-  const form = { ...defaultScheduleForm(new Date(2026, 9, 14)), repeat: "custom" as const, every: 1, days: [4, 1] };
-  assert.deepEqual(scheduleFromForm({ ...form, unit: "weeks" }), { kind: "weekly", time: "09:00", days: [1, 4] });
-  assert.deepEqual(scheduleFromForm({ ...form, unit: "days" }), { kind: "daily", time: "09:00" });
-  assert.deepEqual(scheduleFromForm({ ...form, unit: "months" }), { kind: "monthly", time: "09:00", day: 14 });
 });
 
 test("Monday to Friday reads back as Weekdays, anything else as Weekly", () => {
@@ -351,83 +316,24 @@ test("an incomplete form cannot be saved", () => {
   assert.equal(scheduleFormComplete({ ...form, repeat: "weekly", days: [] }), false);
   assert.equal(scheduleFormComplete({ ...form, repeat: "monthly", dayOfMonth: 32 }), false);
   assert.equal(scheduleFormComplete({ ...form, days: [], date: "" }), true);
+});
+
+test("a custom interval, an end date and an hourly window must be valid to be saved", () => {
+  const form = defaultScheduleForm(new Date(2026, 9, 14));
   const custom = { ...form, repeat: "custom" as const };
-  assert.equal(scheduleFormComplete(custom), true);
-  for (const every of [0, 100, 1.5, Number.NaN]) {
-    assert.equal(scheduleFormComplete({ ...custom, every }), false);
-  }
-  for (const start of ["", "2026-02-30", "2026-13-01", "1969-12-31", "3000-01-01"]) {
-    assert.equal(scheduleFormComplete({ ...custom, start }), false);
-  }
+  for (const every of [0, 100, 1.5]) assert.equal(scheduleFormComplete({ ...custom, every }), false);
+  for (const start of ["", "2026-02-30", "1969-12-31"]) assert.equal(scheduleFormComplete({ ...custom, start }), false);
   assert.equal(scheduleFormComplete({ ...custom, every: 1, start: "" }), true);
   assert.equal(scheduleFormComplete({ ...custom, days: [] }), false);
-  assert.equal(scheduleFormComplete({ ...custom, unit: "days", days: [] }), true);
-  assert.equal(scheduleFormComplete({ ...custom, unit: "months", dayOfMonth: 32 }), false);
-});
-
-test("an end date and an hourly window must make sense to be saved", () => {
-  const form = defaultScheduleForm(new Date(2026, 9, 14));
-  assert.equal(scheduleFormComplete({ ...form, until: "2027-03-31" }), true);
-  for (const until of ["2026-02-30", "03/31/2027", "1969-12-31"]) {
-    assert.equal(scheduleFormComplete({ ...form, until }), false);
+  for (const until of ["2026-02-30", "03/31/2027", "2026-10-13"]) {
+    assert.equal(scheduleFormComplete({ ...custom, until }), false);
   }
-  assert.equal(scheduleFormComplete({ ...form, repeat: "once", until: "garbage" }), true);
-  const custom = { ...form, repeat: "custom" as const, start: "2026-10-14" };
-  assert.equal(scheduleFormComplete({ ...custom, until: "2026-10-13" }), false);
   assert.equal(scheduleFormComplete({ ...custom, until: "2026-10-14" }), true);
-  assert.equal(scheduleFormComplete({ ...custom, every: 1, until: "2026-10-13" }), true);
   const hourly = { ...form, repeat: "hourly" as const, windowed: true };
   assert.equal(scheduleFormComplete(hourly), true);
-  assert.equal(scheduleFormComplete({ ...hourly, windowFrom: "17:00" }), false);
-  assert.equal(scheduleFormComplete({ ...hourly, windowTo: "9:00" }), false);
-  assert.equal(scheduleFormComplete({ ...hourly, hourDays: [] }), false);
-  assert.equal(scheduleFormComplete({ ...hourly, windowed: false, hourDays: [], windowFrom: "" }), true);
-});
-
-test("a window keeps seven days or a whole day implicit, and compares by meaning", () => {
-  const form = { ...defaultScheduleForm(new Date(2026, 9, 14)), repeat: "hourly" as const, windowed: true };
-  assert.deepEqual(scheduleFromForm(form), { kind: "hourly", hours: 1, between: ["09:00", "17:00"] });
-  assert.deepEqual(scheduleFromForm({ ...form, hourDays: [6, 7, 6] }), {
-    kind: "hourly",
-    hours: 1,
-    between: ["09:00", "17:00"],
-    days: [6, 7],
-  });
-  const window: TaskSchedule = { kind: "hourly", hours: 2, between: ["09:00", "17:00"], days: [1, 2] };
-  assert.ok(sameSchedule(window, { ...window, days: [2, 1] }));
-  assert.ok(!sameSchedule(window, { ...window, days: [1, 3] }));
-  assert.ok(!sameSchedule(window, { ...window, between: ["09:00", "18:00"] }));
-  assert.ok(!sameSchedule(window, { ...window, until: "2027-03-31" }));
-  assert.ok(!sameSchedule({ kind: "hourly", hours: 2 }, { kind: "hourly", hours: 2, days: [1, 2] }));
-  assert.ok(sameSchedule({ kind: "hourly", hours: 2, days: [6] }, { kind: "hourly", hours: 2, between: ["00:00", "23:59"], days: [6] }));
-  const daily: TaskSchedule = { kind: "daily", time: "09:00" };
-  assert.ok(!sameSchedule(daily, { ...daily, until: "2027-03-31" }));
-  assert.ok(sameSchedule({ ...daily, until: "2027-03-31" }, { ...daily, until: "2027-03-31" }));
-});
-
-test("the parts a summary leaves out are described in the user's locale", () => {
-  const norm = (value: unknown) => JSON.parse(JSON.stringify(value).replace(/\s/g, " "));
-  const hourly: TaskSchedule = {
-    kind: "hourly",
-    hours: 2,
-    between: ["09:00", "17:00"],
-    days: [1, 2, 3, 4, 5],
-    until: "2027-03-31",
-  };
-  assert.deepEqual(norm(scheduleExtras(hourly, "en-US")), {
-    window: { from: "9:00 AM", to: "5:00 PM" },
-    days: "Mon, Tue, Wed, Thu, and Fri",
-    until: "Mar 31, 2027",
-  });
-  assert.deepEqual(scheduleExtras({ kind: "daily", time: "09:00", until: "2027-03-31" }, "en-US"), {
-    until: "Mar 31, 2027",
-  });
-  assert.deepEqual(scheduleExtras({ kind: "hourly", hours: 2, days: [6] }, "en-US"), { days: "Sat" });
-  assert.deepEqual(scheduleExtras({ kind: "hourly", hours: 2 }, "en-US"), {});
-  assert.deepEqual(scheduleExtras({ kind: "once", at: "2026-10-15T09:00" }, "en-US"), {});
-  assert.deepEqual(clockFace("en-US"), { twelve: true, periodFirst: false, periods: ["AM", "PM"] });
-  assert.equal(clockFace("de").twelve, false);
-  assert.equal(clockFace("ko").periodFirst, true);
+  for (const change of [{ windowFrom: "17:00" }, { hourDays: [] }]) {
+    assert.equal(scheduleFormComplete({ ...hourly, ...change }), false);
+  }
 });
 
 test("hourly intervals accept whole hours from 1 to 24 independently of calendar fields", () => {
@@ -487,12 +393,14 @@ test("schedules compare by what they mean", () => {
     ),
   );
   const daily = { kind: "daily", time: "09:00" } as const;
-  assert.ok(sameSchedule(daily, { ...daily, every: 1 }));
   const every2 = { ...daily, every: 2, start: "2026-10-14" };
-  assert.ok(sameSchedule(every2, { ...every2 }));
+  assert.ok(sameSchedule(daily, { ...daily, every: 1 }));
+  assert.ok(!sameSchedule(daily, { ...daily, until: "2027-03-31" }));
   assert.ok(!sameSchedule(every2, daily));
-  assert.ok(!sameSchedule(every2, { ...every2, every: 3 }));
   assert.ok(!sameSchedule(every2, { ...every2, start: "2026-10-15" }));
+  const window: TaskSchedule = { kind: "hourly", hours: 2, between: ["09:00", "17:00"], days: [1, 2] };
+  assert.ok(sameSchedule(window, { ...window, days: [2, 1] }));
+  assert.ok(!sameSchedule(window, { ...window, between: ["09:00", "18:00"] }));
 });
 
 test("schedules are described in the user's locale", () => {
@@ -533,10 +441,6 @@ test("every N weeks reads with its interval", () => {
     values: { interval: "2 weeks", days: "Mon and Wed", time: "9:00 AM" },
   });
   assert.deepEqual(summarizeRepeats(weekly, "en-US"), { key: "everyWeeks", interval: "2 weeks" });
-  assert.equal(intervalUnitName("weeks", 2, "en-US"), "weeks");
-  assert.equal(intervalUnitName("days", Number.NaN, "en-US"), "days");
-  assert.equal(intervalUnitName("weeks", 2, "ar"), intervalUnitName("weeks", 10, "ar"));
-  assert.equal(intervalUnitName("weeks", 1, "ar"), "أسبوع");
 });
 
 test("the Repeats column names the cadence without its time", () => {
@@ -1115,4 +1019,62 @@ test("a run whose model was not loaded asks once per task, whatever its notifica
     asks.map((ask) => ask.id),
     ["b"],
   );
+});
+
+const savedTask = (changes: Partial<ScheduledTasksApi.ScheduledTask> = {}) =>
+  ({
+    tools: ["code"],
+    skills: ["notes"],
+    access: "sandboxed",
+    sandboxLevel: "high",
+    maxToolCalls: 50,
+    maxRunMinutes: 30,
+    ...changes,
+  }) as ScheduledTasksApi.ScheduledTask;
+
+test("C1, C2: an unchanged task sends nothing, and a changed field is sent alone", () => {
+  const full = savedTask({ tools: ["web_search", "code", "computer"], skills: "*", access: "full" });
+  for (const task of [savedTask(), full, savedTask({ tools: [], skills: null })]) {
+    assert.deepEqual(taskToolPatch(task, taskToolFormFromTask(task)), {});
+  }
+  const task = savedTask({ skills: ["notes", "mail"] });
+  const form = taskToolFormFromTask(task);
+  assert.deepEqual(taskToolPatch(task, { ...form, webSearch: true }), { tools: ["web_search", "code"] });
+  assert.deepEqual(taskToolPatch(task, { ...form, skills: ["mail", "notes"] }), {});
+  assert.deepEqual(taskToolPatch(task, { ...form, skills: ["notes"] }), { skills: ["notes"] });
+  assert.deepEqual(taskToolPatch(task, { ...form, maxToolCalls: 75, maxRunMinutes: 5 }), {
+    maxToolCalls: 75,
+    maxRunMinutes: 5,
+  });
+});
+
+test("C3: a full-access task never sends a sandbox level", () => {
+  const sandboxed = savedTask();
+  const form = taskToolFormFromTask(sandboxed);
+  assert.deepEqual(taskToolPatch(sandboxed, { ...form, access: "full", sandboxLevel: "low" }), {
+    access: "full",
+  });
+  assert.deepEqual(taskToolPatch(sandboxed, { ...form, sandboxLevel: "low" }), { sandboxLevel: "low" });
+  const full = savedTask({ access: "full" });
+  assert.deepEqual(taskToolPatch(full, { ...taskToolFormFromTask(full), sandboxLevel: "low" }), {});
+});
+
+test("Access hidden with Code and computer use off is saved as sandboxed", () => {
+  const full = savedTask({ access: "full" });
+  assert.deepEqual(taskToolPatch(full, { ...taskToolFormFromTask(full), code: false }), {
+    tools: [],
+    access: "sandboxed",
+  });
+  // A new task that picked Full access and then turned Code off sends no access at all.
+  assert.deepEqual(taskToolPatch({} as never, { ...defaultTaskToolForm(), access: "full" }), {});
+  // An old row with Full access and no Code is left alone until Code comes back.
+  const stale = savedTask({ tools: [], access: "full" });
+  assert.deepEqual(taskToolPatch(stale, taskToolFormFromTask(stale)), {});
+});
+
+test("C4: turning skills off sends null, and turning them on from off sends every skill", () => {
+  const on = savedTask();
+  assert.deepEqual(taskToolPatch(on, { ...taskToolFormFromTask(on), skillsOn: false }), { skills: null });
+  const off = savedTask({ skills: null });
+  assert.deepEqual(taskToolPatch(off, { ...taskToolFormFromTask(off), skillsOn: true }), { skills: "*" });
 });

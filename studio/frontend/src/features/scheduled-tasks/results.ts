@@ -206,12 +206,20 @@ const ERROR_KEYS: Record<string, TranslationKey> = {
   cancelled: "scheduledTasks.errors.cancelled",
   interrupted: "scheduledTasks.errors.interrupted",
   empty: "scheduledTasks.errors.empty",
+  time_limit: "scheduledTasks.errors.timeLimit",
+  tools_disabled: "scheduledTasks.errors.toolsDisabled",
+  computer_busy: "scheduledTasks.errors.computerBusy",
+  computer_unavailable: "scheduledTasks.errors.computerUnavailable",
+  computer_off: "scheduledTasks.form.computerUseOff",
+  computer_no_idle_time: "scheduledTasks.form.computerUseNoIdleTime",
 };
 
 export function runErrorText(
   run: { errorCode: string | null; error: string | null },
   t: Translate,
 ): string {
+  // Any other reason computer use was unavailable: only the server's text says which.
+  if (run.errorCode === "computer_unavailable" && run.error?.trim()) return run.error.trim();
   const key = run.errorCode ? ERROR_KEYS[run.errorCode] : undefined;
   if (key) return t(key);
   return run.error?.trim() || t("scheduledTasks.errors.unknown");

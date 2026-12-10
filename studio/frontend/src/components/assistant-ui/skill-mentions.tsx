@@ -8,6 +8,7 @@ import {
   useSkillsCatalog,
 } from "@/features/chat";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import type {
   Unstable_DirectiveFormatter,
   Unstable_DirectiveSegment,
@@ -300,29 +301,35 @@ export function useTextareaSkillMentions({
   inputRef,
   composingRef,
   enabled: mentionsEnabled,
+  only = null,
+  placement = "above",
 }: {
   text: string;
   setText: (text: string) => void;
   inputRef: RefObject<HTMLTextAreaElement | null>;
   composingRef: MutableRefObject<boolean>;
   enabled: boolean;
+  /** Offer only these skills, for a caller that limits which ones a mention can load. */
+  only?: readonly string[] | null;
+  /** Below suits a field near the top of a scrolling dialog, where "above" would be cut off. */
+  placement?: "above" | "below";
 }) {
   const t = useT();
   const { skills } = useSkillsCatalog();
   const [range, setRange] = useState<MentionRange>(null);
   const listboxId = useId();
   const [highlighted, setHighlighted] = useState(0);
-  const results = useMemo(
-    () =>
-      range && mentionsEnabled
-        ? rankMentionSkills(
-            mentionableSkills(skills),
-            range.query,
-            MAX_MENTION_RESULTS,
-          )
-        : [],
-    [mentionsEnabled, range, skills],
-  );
+  // A joined key, so a new array with the same names doesn't re-rank on every render.
+  const onlyKey = only ? only.join("\n") : null;
+  const results = useMemo(() => {
+    if (!range || !mentionsEnabled) return [];
+    const allowed = onlyKey === null ? null : new Set(onlyKey.split("\n"));
+    return rankMentionSkills(
+      mentionableSkills(skills).filter((skill) => !allowed || allowed.has(skill.name)),
+      range.query,
+      MAX_MENTION_RESULTS,
+    );
+  }, [mentionsEnabled, onlyKey, range, skills]);
 
   const open = range !== null && results.length > 0;
   const activeOptionId = open
@@ -409,7 +416,7 @@ export function useTextareaSkillMentions({
   );
 
   const popover = open ? (
-    <div className="dropdown-surface animate-in fade-in-0 zoom-in-95 absolute bottom-[calc(100%+8px)] left-3 z-40 w-[min(360px,calc(100%-24px))] overflow-hidden rounded-lg border border-border/60 bg-popover p-1 text-popover-foreground shadow-border duration-100">
+    <div className={cn("dropdown-surface animate-in fade-in-0 zoom-in-95 absolute left-3 z-40", placement === "above" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)] origin-top-left", "w-[min(360px,calc(100%-24px))] overflow-hidden rounded-lg border border-border/60 bg-popover p-1 text-popover-foreground shadow-border duration-100")}>
       <div className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
         {t("skills.mentions")}
       </div>
