@@ -130,3 +130,48 @@ def test_idle_unload_lists_every_model_it_frees(monkeypatch, rows):
         "org/A-GGUF:Q4_K_M": "bob",
         "org/B-GGUF:Q8_0": "alice",
     }
+
+
+def _replacing(primary, after):
+    async def load(request):
+        await inf._guard_primary_replacement(request, (request.model_path,))
+        after(primary)
+
+    return inf._records_replaced_unloads(load)
+
+
+def test_a_quant_swap_lists_the_quant_it_replaced(backends, rows):
+    primary, _ = backends
+    load = _replacing(primary, lambda llama: setattr(llama, "hf_variant", "Q8_0"))
+    asyncio.run(load(LoadRequest(model_path = "org/A-GGUF", gguf_variant = "Q8_0")))
+    assert rows == [{"event": "unload", "model": "org/A-GGUF:Q4_K_M", "reason": "replaced"}]
+
+
+def test_reloading_the_same_quant_lists_no_unload(backends, rows):
+    primary, _ = backends
+    load = _replacing(primary, lambda llama: None)
+    asyncio.run(load(LoadRequest(model_path = "org/A-GGUF", gguf_variant = "Q4_K_M")))
+    assert rows == []
+
+
+def test_a_failed_load_still_lists_the_model_it_tore_down(backends, rows):
+    primary, _ = backends
+
+    def fail(llama):
+        llama.unload_model()
+        raise RuntimeError("load failed")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(_replacing(primary, fail)(LoadRequest(model_path = "org/C-GGUF")))
+    assert rows == [{"event": "unload", "model": "org/A-GGUF:Q4_K_M", "reason": "replaced"}]
+
+
+def test_a_failed_load_that_kept_the_model_lists_no_unload(backends, rows):
+    primary, _ = backends
+
+    def fail(llama):
+        raise RuntimeError("load failed")
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(_replacing(primary, fail)(LoadRequest(model_path = "org/C-GGUF")))
+    assert rows == []
