@@ -114,6 +114,7 @@ import {
   chatGgufFit,
   curatedAudioInventoryTask,
   describeVariantListingError,
+  exportVariantLabels,
   ggufVariantPickerLabel,
   isMediaCatalogRepo,
   isOverBudget,
@@ -304,6 +305,11 @@ interface Row extends PickerRow {
   resumable?: boolean;
   favoriteQuant?: string;
   inventoryKey?: string;
+  variant?: string;
+}
+
+function rowName(row: Row): string {
+  return row.variant ? `${row.label} · ${row.variant}` : row.label;
 }
 
 function cachedMeta(row: Row): ModelSelectorChangeMeta {
@@ -2414,6 +2420,7 @@ export function ComposerModelPicker({
         resumable: repo.partial_resumable === true,
       });
     }
+    const exportVariants = exportVariantLabels(loraModels ?? []);
     for (const lora of loraModels ?? []) {
       // Trained native-audio checkpoints load only as merged exports; on-disk full ones always load.
       if (
@@ -2442,6 +2449,7 @@ export function ComposerModelPicker({
         key: `local:${lora.id}`,
         id: lora.id,
         label: loraOptionLabel(lora),
+        variant: exportVariants.get(lora.id),
         detail: loraDetail(lora),
         tab: DEVICE_TAB,
         kind: loraNeedsQuant(lora) ? "localGguf" : "local",
@@ -4241,6 +4249,7 @@ export function ComposerModelPicker({
   };
 
   const chipLabel = chosenName ?? pane?.placeholder ?? "Select model";
+  const chosenVariant = browseOnly ? undefined : shown?.variant;
   const loadedIsMlx = useChatRuntimeStore((s) => s.loadedIsMlx);
   const formatDetail =
     activeVariant && chosenLoaded && !pending
@@ -4268,7 +4277,9 @@ export function ComposerModelPicker({
       </span>
     ) : null;
   const chipDetail =
-    [formatDetail, loadedDetail, attachedLoraDetail].filter(Boolean).join(" · ") ||
+    [chosenVariant, formatDetail, loadedDetail, attachedLoraDetail]
+      .filter(Boolean)
+      .join(" · ") ||
     undefined;
   const [chipTipOpen, setChipTipOpen] = useState(false);
   const modelPickerShortcut = useShortcutLabel("openModelPicker");
@@ -4390,7 +4401,7 @@ export function ComposerModelPicker({
       handOff(row);
       return;
     }
-    openConfig(modelConfigTarget(row.id, meta, row.label));
+    openConfig(modelConfigTarget(row.id, meta, rowName(row)));
   };
 
   const cachedGgufById = useMemo(
@@ -4492,12 +4503,12 @@ export function ComposerModelPicker({
           <>
             This will remove{" "}
             <span className="font-medium text-foreground">
-              {row.label} ({variant.quant})
+              {rowName(row)} ({variant.quant})
             </span>{" "}
             from disk. This cannot be undone.
           </>
         ),
-        successMessage: `Deleted ${row.label} ${variant.quant}`,
+        successMessage: `Deleted ${rowName(row)} ${variant.quant}`,
         disabled: inMemory || source?.deleteDisabled,
         onConfirm: async () => {
           await deleteFineTunedModel({
@@ -4602,11 +4613,13 @@ export function ComposerModelPicker({
         description: (
           <>
             This will remove{" "}
-            <span className="font-medium text-foreground">{row.label}</span>{" "}
+            <span className="font-medium text-foreground">
+              {rowName(row)}
+            </span>{" "}
             from disk. This cannot be undone.
           </>
         ),
-        successMessage: `Deleted ${row.label}`,
+        successMessage: `Deleted ${rowName(row)}`,
         disabled: row.loaded || source?.deleteDisabled,
         onConfirm: async () => {
           await deleteFineTunedModel({
@@ -4758,7 +4771,7 @@ export function ComposerModelPicker({
           ? loraMeta(row.lora)
           : null;
     const savedTarget = savedMeta
-      ? modelConfigTarget(row.id, savedMeta, row.label)
+      ? modelConfigTarget(row.id, savedMeta, rowName(row))
       : undefined;
     const quantsOpen =
       !row.favoriteQuant && manyQuants && quantsOpenFor(row.key);
@@ -4885,6 +4898,11 @@ export function ComposerModelPicker({
                 </Hint>
               ) : null}
             </span>
+            {row.variant ? (
+              <span className="max-w-[45%] shrink-0 truncate text-ui-12 text-muted-foreground">
+                {row.variant}
+              </span>
+            ) : null}
             {row.media ? (
               <StatusTag
                 tone="accent"
@@ -5894,7 +5912,7 @@ export function ComposerModelPicker({
               data-pill-label={chipLabel}
               data-pill-detail={chipDetail}
               data-tour={pane ? undefined : "chat-model-selector"}
-              aria-label={`Model: ${chipLabel}${reasoningChip ? `, ${reasoningChip}` : ""}`}
+              aria-label={`Model: ${chipLabel}${chosenVariant ? ` · ${chosenVariant}` : ""}${reasoningChip ? `, ${reasoningChip}` : ""}`}
             >
               {modelLoading || pending ? (
                 <Spinner className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0" />
@@ -5941,6 +5959,11 @@ export function ComposerModelPicker({
               <span className="unsloth-thinking-label composer-model-chip-name truncate">
                 {chipLabel}
               </span>
+              {chosenVariant ? (
+                <span className="unsloth-thinking-label composer-model-chip-detail max-w-[45%] shrink-0 truncate">
+                  {chosenVariant}
+                </span>
+              ) : null}
               {(chosenName || modelLoading || pending) && !pane ? null : (
                 <HugeiconsIcon
                   icon={ChevronDownStandardIcon}
@@ -6435,6 +6458,11 @@ export function ComposerModelPicker({
                 <RowMark row={chosenMark} />
               )}
               <span className="truncate">{chosenName}</span>
+              {chosenVariant ? (
+                <span className="max-w-[45%] shrink-0 truncate text-ui-12 text-muted-foreground">
+                  {chosenVariant}
+                </span>
+              ) : null}
               {!pending && chosenLoaded ? (
                 <Hint label="Loaded">
                   <span className="size-[calc(6px*var(--ui-space-scale,1))] shrink-0 rounded-full bg-status-success" />
