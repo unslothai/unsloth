@@ -1293,7 +1293,7 @@ class MemoryPlan:
 
     def as_public_dict(self) -> dict[str, Any]:
         return {
-            "requested_mode": self.requested_mode,
+            "requested_mode": plan_memory_mode(self),
             "offload_policy": self.offload_policy,
             "vae_tiling": self.vae_tiling,
             "vae_slicing": self.vae_slicing,
@@ -3163,7 +3163,59 @@ _UNPRICED_REFERENCE_RESIDENT_REASON = (
 )
 
 
+FAST_FELL_BACK_TO_AUTO = "fast_fell_back_to_auto"
+
+
 def plan_diffusion_memory(
+    *,
+    target: Any,
+    device_memory: DeviceMemory,
+    requested_mode: Optional[str] = None,
+    **kwargs: Any,
+) -> MemoryPlan:
+    """A ``fast`` that cannot stay resident on one card takes ``auto``'s plan (marked), so it is never placed slower
+    than ``auto``: the auto-only post-load refinement applies to it too."""
+    plan = _plan_diffusion_memory_one(
+        target = target, device_memory = device_memory, requested_mode = requested_mode, **kwargs
+    )
+    if plan.requested_mode != MEMORY_MODE_FAST:
+        return plan
+    single = plan.fallback_plan if plan.offload_policy == OFFLOAD_NONE else plan
+    if single is None or single.offload_policy == OFFLOAD_NONE:
+        return plan
+    auto = _plan_diffusion_memory_one(
+        target = target, device_memory = device_memory, requested_mode = MEMORY_MODE_AUTO, **kwargs
+    )
+    fast_reasons = tuple(
+        r.replace("; offloading", "") for r in single.reasons if r.startswith("fast requested")
+    )
+
+    def _as_fast(auto_plan: MemoryPlan) -> MemoryPlan:
+        return replace(
+            auto_plan,
+            estimates = {**auto_plan.estimates, FAST_FELL_BACK_TO_AUTO: 1},
+            reasons = fast_reasons
+            + ("fast falls back to the automatic placement",)
+            + auto_plan.reasons,
+            fallback_plan = None
+            if auto_plan.fallback_plan is None
+            else _as_fast(auto_plan.fallback_plan),
+        )
+
+    auto_single = auto.fallback_plan if auto.fallback_plan is not None else auto
+    if plan.offload_policy == OFFLOAD_NONE:
+        return replace(plan, fallback_plan = _as_fast(auto_single))
+    return _as_fast(auto)
+
+
+def plan_memory_mode(plan: Any) -> Optional[str]:
+    """The memory mode the user chose for ``plan``."""
+    if bool((getattr(plan, "estimates", None) or {}).get(FAST_FELL_BACK_TO_AUTO)):
+        return MEMORY_MODE_FAST
+    return getattr(plan, "requested_mode", None)
+
+
+def _plan_diffusion_memory_one(
     *,
     target: Any,
     device_memory: DeviceMemory,
