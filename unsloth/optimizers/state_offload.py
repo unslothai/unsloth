@@ -196,10 +196,15 @@ def _bnb_tileable(optimizer):
         return False
     if (getattr(args, "max_unorm", 0.0) or 0.0) > 0.0:
         return False
-    if (getattr(args, "percentile_clipping", 100) or 100) < 100:
+    # percentile_clipping 0 clips at the history's minimum: only None / 100 mean off
+    if _clipping_on(getattr(args, "percentile_clipping", 100)):
         return False
     # AdEMAMix keeps a double-sized state1, not weight-shaped.
     return "ademamix" not in type(optimizer).__name__.lower() and not _pages_state(optimizer)
+
+
+def _clipping_on(percentile):
+    return percentile is not None and percentile < 100
 
 
 def _bnb_32bit_keys(optimizer, param, config):
@@ -207,7 +212,7 @@ def _bnb_32bit_keys(optimizer, param, config):
     # Per-weight overrides can turn on whole-weight norms the optimizer-wide check did not see.
     if (config.get("max_unorm", 0.0) or 0.0) > 0.0:
         return None
-    if (config.get("percentile_clipping", 100) or 100) < 100:
+    if _clipping_on(config.get("percentile_clipping", 100)):
         return None
     if config.get("optim_bits") != 32 and param.numel() >= config.get("min_8bit_size", 4096):
         return None

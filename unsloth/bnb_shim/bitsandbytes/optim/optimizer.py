@@ -1234,7 +1234,10 @@ def _unsupported(
     """skip_zeros always; max_unorm / percentile_clipping except on non-capturable Adam."""
     if config.get("skip_zeros", False):
         return True
-    if config.get("max_unorm", 0.0) > 0.0 or config.get("percentile_clipping", 100) < 100:
+    clipping = config.get("percentile_clipping", 100)
+    if type(clipping) is not int or not 0 <= clipping <= 100:
+        return True  # refused by _refuse_unsupported; the step's preflight sees it before any weight moves
+    if config.get("max_unorm", 0.0) > 0.0 or clipping < 100:
         if optimizer is not None:
             name = getattr(optimizer, "optimizer_name", None)
             capturable = getattr(optimizer, "capturable", False)
@@ -1268,46 +1271,50 @@ def _refuse_unsupported(
 
 
 def _clipping_scales(p, grad, state, config, step, beta1, beta2, eps):
-    """bitsandbytes' gradient and update scales for Adam, as Optimizer2State.update_step computes them.
-    percentile_clipping < 100 (bitsandbytes < 0.50): the squared norm of this weight's gradient goes to
-    gnorm_vec[step % 100] (all 100 slots on step 1), the clip value is the square root of the given
-    percentile (sorted index) of that history, and the gradient scales by clip / norm when above it.
-    max_unorm > 0 (32-bit state only; bitsandbytes' 8-bit blockwise kernel never applies it): the
-    norm of the bias-corrected Adam update is capped at max_unorm times the weight's norm before
-    the step. bitsandbytes' 32-bit kernel stores the scaled gradient back in the weight dtype, so a float16
-    gradient is scaled and rounded once here. Returns (gnorm_scale float, update_scale 0-d float32 tensor or
-    None, gradient to step with)."""
-    gnorm_scale = 1.0
+    """bitsandbytes' gradient and update scales for Adam, as Optimizer2State.update_step computes them, kept
+    on the device (no host read). percentile_clipping < 100 (bitsandbytes < 0.50): the squared norm of this
+    weight's gradient goes to gnorm_vec[step % 100], the clip value is the square root of the given
+    percentile (sorted index, 0 = the minimum) of that history, and the gradient scales by clip / norm when
+    above it. Step 1 fills every slot, as bitsandbytes does; so does the first clipped step of a weight
+    whose state has no history yet (a checkpoint saved with clipping off), which would otherwise clip
+    against 99 zeros. max_unorm > 0 (32-bit state only; bitsandbytes' 8-bit blockwise kernel never applies
+    it): the norm of the bias-corrected Adam update is capped at max_unorm times the weight's norm before
+    the step. Returns (gnorm_scale, update_scale): 0-d float32 tensors, None when the option is off."""
+    gnorm_scale = None
     percentile = config.get("percentile_clipping", 100)
     if percentile < 100:
         gnorm_vec = state.get("gnorm_vec")
-        if gnorm_vec is None:
+        seed = gnorm_vec is None
+        if seed:
             gnorm_vec = state["gnorm_vec"] = torch.zeros(
                 (100,), dtype = torch.float32, device = p.device
             )
         norm2 = torch.linalg.vector_norm(grad, dtype = torch.float32).square()
+        slot = step % 100
         if step == 1:
+            gnorm_vec[slot] = 0.0
             gnorm_vec.add_(norm2)
+        elif seed:
+            gnorm_vec.copy_(norm2.expand(100))
         else:
-            gnorm_vec[step % 100] = norm2
-        current = torch.sqrt(gnorm_vec[step % 100])
+            gnorm_vec[slot] = norm2
+        current = torch.sqrt(gnorm_vec[slot])
         clip = torch.sqrt(torch.sort(gnorm_vec).values[percentile])
-        gnorm_scale = float(torch.where(current > clip, clip / current, 1.0))
-    eight = state["state1"].dtype == torch.uint8
-    if gnorm_scale != 1.0 and not eight and grad.dtype == torch.float16:
-        grad, gnorm_scale = (grad.float() * gnorm_scale).half(), 1.0
+        gnorm_scale = torch.where(current > clip, clip / current, 1.0)
     max_unorm = config["max_unorm"]
-    if max_unorm <= 0.0 or eight:
-        return gnorm_scale, None, grad
+    if max_unorm <= 0.0 or state["state1"].dtype == torch.uint8:
+        return gnorm_scale, None
     unorm_vec = state.get("unorm_vec")
     if unorm_vec is None:
         unorm_vec = state["unorm_vec"] = torch.zeros((1,), dtype = torch.float32, device = p.device)
     param_norm = torch.linalg.vector_norm(p, dtype = torch.float32)
     # float32 scalars, as the CUDA kernel's (a float64 beta2 moves the norm by ~1e-5)
-    beta1, beta2, eps, gs = (_f32(x) for x in (beta1, beta2, eps, gnorm_scale))
+    beta1, beta2, eps = (_f32(x) for x in (beta1, beta2, eps))
     s1 = grad.float() if grad.dtype != torch.float32 else grad.clone()
-    if gs != 1.0:
-        s1.mul_(gs)
+    if gnorm_scale is not None:
+        s1.mul_(gnorm_scale)
+        if grad.dtype != torch.float32:  # the kernel's scaled gradient, stored back in its dtype
+            s1 = s1.to(grad.dtype).float()
     s2 = torch.mul(s1, s1).mul_(_f32(1.0 - beta2)).add_(state["state2"], alpha = beta2)
     s1.mul_(_f32(1.0 - beta1)).add_(state["state1"], alpha = beta1)
     s1.mul_(_f32(1.0 / _f32(1.0 - _f32(beta1**step))))
@@ -1316,7 +1323,7 @@ def _clipping_scales(p, grad, state, config, step, beta1, beta2, eps):
     del s1, s2
     current = torch.sqrt(unorm_vec[0])
     limit = max_unorm * param_norm
-    return gnorm_scale, torch.where(current > limit, limit / current, 1.0), grad
+    return gnorm_scale, torch.where(current > limit, limit / current, 1.0)
 
 
 def _f32(x):
@@ -1324,40 +1331,50 @@ def _f32(x):
 
 
 def _clipped_adam_step(p, grad, state, config, step, lr, eight, kernels):
-    """Adam with percentile_clipping / max_unorm (eager, non-capturable): the scales from
-    _clipping_scales, then the Triton kernel with gnorm_scale (torch ops for the update scale)."""
+    """Adam with percentile_clipping / max_unorm (eager, non-capturable): the scales from _clipping_scales stay
+    on the device and the Triton kernel reads them (torch ops without Triton). percentile_clipping exists only
+    in bitsandbytes < 0.50, whose kernels decay the weight after the step: that order, whatever the default."""
     beta1, beta2 = config["betas"][0], config["betas"][1]
     eps, weight_decay = config["eps"], config["weight_decay"]
-    gnorm_scale, update_scale, grad = _clipping_scales(
-        p, grad, state, config, step, beta1, beta2, eps
-    )
+    gnorm_scale, update_scale = _clipping_scales(p, grad, state, config, step, beta1, beta2, eps)
+    decay_before = False if config.get("percentile_clipping", 100) < 100 else None
     if eight:
         args = (p, grad, state["state1"], state["state2"], state["qmap1"], state["qmap2"],
                 state["absmax1"], state["absmax2"], step, lr, beta1, beta2, eps, weight_decay)  # fmt: skip
+        scale = 1.0 if gnorm_scale is None else gnorm_scale
         if kernels is not None:
             try:
-                kernels.adam_8bit_blockwise_step(*args, gnorm_scale, v_floor = _v_floor_of(p))
+                kernels.adam_8bit_blockwise_step(
+                    *args, scale, v_floor = _v_floor_of(p), decay_before = decay_before
+                )
                 return
             except Exception as error:
                 if type(error).__name__ != "Adam8bitUnsupported" and not _triton_failed(error):
                     raise
-        adam_8bit_blockwise_torch(*args, gnorm_scale, v_floor = _v_floor_of(p))
+        adam_8bit_blockwise_torch(*args, scale, v_floor = _v_floor_of(p), decay_before = decay_before)
         return
     args = (p, grad, state["state1"], state["state2"], step, lr, beta1, beta2, eps, weight_decay)
-    if update_scale is not None and kernels is not None:
-        # the kernel's step size is lr * correction: scale lr and undo it on the weight decay
-        scale = float(update_scale)
-        if scale > 0.0:
-            args = (*args[:5], lr * scale, beta1, beta2, eps, weight_decay / scale)
-            update_scale = None
-    if update_scale is None and kernels is not None:
+    if kernels is not None:
+        one = torch.ones((), dtype = torch.float32, device = p.device)
+        scales = torch.stack(
+            [
+                one if gnorm_scale is None else gnorm_scale,
+                one if update_scale is None else update_scale,
+            ]
+        )
         try:
-            kernels.adam_32bit_step(*args, gnorm_scale)
+            kernels.adam_32bit_step(*args, scales, decay_before = decay_before)
             return
         except Exception as error:
             if type(error).__name__ != "Adam8bitUnsupported" and not _triton_failed(error):
                 raise
-    adam_32bit_torch(*args, gnorm_scale, update_scale = update_scale)
+    adam_32bit_torch(
+        *args,
+        1.0 if gnorm_scale is None else gnorm_scale,
+        update_scale = update_scale,
+        round_g = gnorm_scale is not None,
+        decay_before = decay_before,
+    )
 
 
 _NOTICED = set()
