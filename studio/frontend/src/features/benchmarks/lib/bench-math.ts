@@ -574,6 +574,9 @@ const SPEC_DEPTH_FLAGS = ["--draft-max", "--draft-min", "--spec-draft-n-max", "-
 // The loader treats --spec-type / --spec-default as owning the mode and skips the row's own.
 const SPEC_MODE_VALUE_FLAGS = ["--spec-type"];
 const SPEC_MODE_BOOL_FLAGS = ["--spec-default"];
+// A draft model left in place makes llama.cpp infer a spec type from its GGUF when none is sent.
+const DRAFT_SOURCE_FLAGS = ["--spec-draft-model", "-md", "--model-draft", "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft"];
+const NO_MODEL_DRAFTER: ReadonlySet<Family> = new Set(["off", "ngram"]);
 const CONTEXT_FLAGS = ["-c", "--ctx-size"];
 const PARALLEL_FLAGS = ["-np", "--parallel"];
 const KV_CACHE_FLAGS = ["-ctk", "--cache-type-k", "-ctv", "--cache-type-v"];
@@ -620,7 +623,15 @@ export function variantLoad<T extends LoadPayload>(
   if (load.gpu_memory_mode !== undefined)
     baseArgs = stripFlags(baseArgs, OFFLOAD_VALUE_FLAGS, OFFLOAD_BOOL_FLAGS);
   if (load.speculative_type !== undefined)
-    baseArgs = stripFlags(baseArgs, [...SPEC_MODE_VALUE_FLAGS, ...SPEC_DEPTH_FLAGS], SPEC_MODE_BOOL_FLAGS);
+    baseArgs = stripFlags(
+      baseArgs,
+      [
+        ...SPEC_MODE_VALUE_FLAGS,
+        ...SPEC_DEPTH_FLAGS,
+        ...(NO_MODEL_DRAFTER.has(familyOf(load)) ? DRAFT_SOURCE_FLAGS : []),
+      ],
+      SPEC_MODE_BOOL_FLAGS,
+    );
   if (load.max_seq_length !== undefined) baseArgs = stripFlags(baseArgs, CONTEXT_FLAGS);
   if (load.n_parallel !== undefined) baseArgs = stripFlags(baseArgs, PARALLEL_FLAGS);
   if (load.cache_type_kv !== undefined) baseArgs = stripFlags(baseArgs, KV_CACHE_FLAGS);

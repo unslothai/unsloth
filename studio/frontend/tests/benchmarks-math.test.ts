@@ -1057,3 +1057,14 @@ test("the markdown export carries the tie, the combined-row note and the idle no
   assert.match(md, /this row measures MTP plus the ngram lookup cost/);
   assert.match(md, /ngram drafted nothing in this sweep/);
 });
+
+test("off and ngram rows drop chat's draft model, so llama.cpp can't infer a drafter from it", () => {
+  const chatArgs = ["--model-draft", "/m/draft.gguf", "-hfd=org/drafter", "--jinja"];
+  const sent = (v: Variant) =>
+    variantLoad({ model_path: "m.gguf", llama_extra_args: chatArgs }, v).llama_extra_args;
+  assert.deepEqual(sent(OFF), ["--jinja"]);
+  assert.deepEqual(sent(NGRAM), ["--jinja"]);
+  // Rows that draft with a model keep it: it may be the drafter they measure.
+  assert.deepEqual(sent(MTP2), chatArgs);
+  assert.deepEqual(sent(PAIR2), chatArgs);
+});
