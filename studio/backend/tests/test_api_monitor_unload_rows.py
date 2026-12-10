@@ -12,6 +12,7 @@ import routes.inference as inf
 from core.inference import gpu_arbiter
 from core.inference import llama_keepwarm as kw
 from core.inference.api_monitor import api_monitor
+from hub.services.models import account_access
 from models.inference import LoadRequest, LoadResponse
 from utils import multi_model_settings
 from utils import openai_auto_switch_settings as settings
@@ -92,7 +93,6 @@ def test_two_quants_of_one_repo_are_two_unload_rows(backends, monkeypatch, rows)
 
 
 def test_a_managed_account_never_sees_another_accounts_unloaded_model(backends, monkeypatch, rows):
-    from hub.services.models import account_access
     from utils import account_context
 
     model_slots.slots[0].account = "other"
@@ -116,8 +116,9 @@ def test_idle_unload_lists_every_model_it_frees(monkeypatch, rows):
     monkeypatch.setattr(inf, "release_chat_gpu_claim", lambda: None)
     _reset_keepwarm()
     primary = FakeLlama("org/A-GGUF", "Q4_K_M")
-    kept = model_slots.ExtraSlot(FakeLlama("org/B-GGUF", "Q8_0"), FakeOrchestrator(), "owner")
+    kept = model_slots.ExtraSlot(FakeLlama("org/B-GGUF", "Q8_0"), FakeOrchestrator(), "alice")
     monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: primary)
+    monkeypatch.setattr(account_access, "_resident_loader", lambda modality: "bob")
     monkeypatch.setattr(model_slots, "slots", [kept])
     monkeypatch.setattr(model_slots, "stuck", [])
 
@@ -125,3 +126,7 @@ def test_idle_unload_lists_every_model_it_frees(monkeypatch, rows):
     assert not primary.is_loaded and model_slots.slots == []
     assert sorted(row["model"] for row in rows) == ["org/A-GGUF:Q4_K_M", "org/B-GGUF:Q8_0"]
     assert {row["reason"] for row in rows} == {"idle"}
+    assert {row["model"]: row["account_id"] for row in rows} == {
+        "org/A-GGUF:Q4_K_M": "bob",
+        "org/B-GGUF:Q8_0": "alice",
+    }

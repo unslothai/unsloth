@@ -919,7 +919,7 @@ def stash_for_reload(identity, launch = None) -> None:
     _set_last_unloaded(identity, intent = launch)
 
 
-def _note_idle_unload_event(freed, reason: str = "idle") -> None:
+def _note_idle_unload_event(freed, reason: str = "idle", account: Optional[str] = None) -> None:
     """Best-effort monitor row for idle unload/swap; shows advertised repo id, not the path."""
     try:
         from core.inference.api_monitor import api_monitor
@@ -929,7 +929,9 @@ def _note_idle_unload_event(freed, reason: str = "idle") -> None:
         label = public_model_id(advertised or identifier) or "model"
         if variant and ":" not in label:
             label = f"{label}:{variant}"
-        api_monitor.record_lifecycle(event = "unload", model = label, reason = reason)
+        api_monitor.record_lifecycle(
+            event = "unload", model = label, reason = reason, account_id = account
+        )
     except Exception as exc:
         logger.debug("idle unload monitor event failed: %s", exc)
 
@@ -972,14 +974,17 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
             async with _unload_gate():
                 if _is_idle(ttl):
                     kept = {
-                        slot: _loaded_identity(slot.llama) or _mlx_identity(slot.orchestrator)
+                        slot: (
+                            _loaded_identity(slot.llama) or _mlx_identity(slot.orchestrator),
+                            slot.account,
+                        )
                         for slot in list(model_slots.slots)
                     }
                     if await asyncio.to_thread(model_slots.unload_extra_models, _user_pinned, True):
                         await asyncio.to_thread(release_chat_gpu_claim)
-                        for slot, identity in kept.items():
+                        for slot, (identity, account) in kept.items():
                             if slot not in model_slots.slots and slot not in model_slots.stuck:
-                                _note_idle_unload_event(identity)
+                                _note_idle_unload_event(identity, account = account)
                 mlx = None if backend.is_loaded else _resident_mlx(_peek_inference_backend())
                 resident = backend if backend.is_loaded else mlx
                 # Purging the stash mid-reload would race the restore.
@@ -1024,6 +1029,9 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                             _delete_resume_files(manifest)
                         continue
                     launch = launch_to_replay(backend) if mlx is None else None
+                    from hub.services.models.account_access import _resident_loader
+
+                    loader = _resident_loader("chat")
                     try:
                         if mlx is None:
                             await asyncio.to_thread(backend.unload_model)
@@ -1056,7 +1064,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                         ttl,
                     )
                     # An idle unload stashes for reload and skips note_model_unloaded.
-                    _note_idle_unload_event(freed)
+                    _note_idle_unload_event(freed, account = loader)
                     seen_model = None
         except Exception as exc:
             logger.debug("idle_unload_loop iteration failed: %s", exc)
