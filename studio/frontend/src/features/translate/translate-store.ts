@@ -693,6 +693,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       // Local only, like the languages: opening an entry must not switch the model on other devices.
       // A model read already in flight must not undo it either.
       if (modelId && modelId !== prefs.modelId) modelPicks += 1;
+      picked ??= sharedModel(prefs);
       const next = fitLanguages({
         ...prefs,
         mode: saved.mode,

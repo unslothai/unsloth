@@ -85,7 +85,7 @@ type Store = {
   getState: () => Record<string, any>;
   setState: (state: Record<string, unknown>) => void;
 };
-const { useTranslateStore, AUTO_SOURCE, translationIsStale } = loadWithStubs<{
+const loadStore = () => loadWithStubs<{
   useTranslateStore: Store;
   AUTO_SOURCE: string;
   translationIsStale: (state: Record<string, any>) => boolean;
@@ -102,6 +102,7 @@ const { useTranslateStore, AUTO_SOURCE, translationIsStale } = loadWithStubs<{
     runTranslation: (options: RunOptions) => runner(options),
   },
 });
+const { useTranslateStore, AUTO_SOURCE, translationIsStale } = loadStore();
 
 const state = () => useTranslateStore.getState();
 
@@ -567,6 +568,20 @@ test("an opened entry's model never reaches the account through a pick saved lat
   } finally {
     await resetModel();
   }
+});
+
+test("an account with no saved model is not seeded with an opened entry's model", async () => {
+  await resetModel();
+  const fresh = loadStore().useTranslateStore.getState;
+  fresh().restore({
+    id: "seed", at: 1, source: "Seed text", output: "FR:Seed text", target: "fr", from: "en", model: "Hy-MT3 7B",
+    settings: JSON.stringify(["hy-mt3-7b", "automatic", "default", false, null]),
+  });
+  assert.equal(fresh().prefs.modelId, "hy-mt3-7b");
+  await fresh().syncModel();
+  assert.deepEqual(shared.saves, []);
+  assert.equal(fresh().prefs.modelId, "hy-mt3-7b");
+  await resetModel();
 });
 
 test("a model read in flight when an entry opens does not undo the entry's model", async () => {
