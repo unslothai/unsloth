@@ -21014,7 +21014,6 @@ def _kept_slot_reports(slot) -> list[dict]:
 
 def _record_unloads(reports, reason: str) -> None:
     from core.inference.gpu_arbiter import public_slots
-
     labels = dict.fromkeys(
         _lifecycle_model_label(shown["model"], report.get("variant"))
         for report, shown in zip(reports, public_slots(reports))
