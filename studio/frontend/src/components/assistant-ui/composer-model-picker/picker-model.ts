@@ -681,7 +681,7 @@ export function canUpdateGgufVariant(
   if (variant?.update_available !== true) {
     return false;
   }
-  if (row.kind === "cached" && row.format === "mlx") {
+  if ((row.kind === "cached" || row.kind === "hub") && row.format === "mlx") {
     return true;
   }
   return (

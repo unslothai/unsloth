@@ -91,3 +91,20 @@ test("a whole checkpoint's answer survives a reload and clears once its update s
   store.forget(repo, WHOLE_CHECKPOINT);
   assert.deepEqual(storedUpdates(store.getSnapshot().answers.get(key)), []);
 });
+
+test("a folder listing leaves the root weights' verdict, age and failed check to the root check", () => {
+  let clock = 1e9;
+  const store = createPickerUpdates({ getItem: () => null, setItem: () => undefined }, () => clock);
+  const [root, folder] = [WHOLE_CHECKPOINT, "4-bit"].map((quant) => ({ quant, downloaded: true, update_available: true }));
+  const quants = () => [...(store.getSnapshot().answers.get(key)?.quants ?? [])].sort();
+  const list = () => store.record(repo, [folder], store.generation(repo), true);
+  store.record(repo, [root], store.generation(repo));
+  clock += 7 * 60 * 60 * 1000;
+  list();
+  assert.deepEqual([quants(), store.canScan(repo)], [[WHOLE_CHECKPOINT, "4-bit"], true]);
+  (store.beginScan(repo) ?? assert.fail("due"))([folder], true); // root check failed: no retry this session
+  list();
+  assert.deepEqual([quants(), store.canScan(repo)], [[WHOLE_CHECKPOINT, "4-bit"], false]);
+  store.record(repo, [folder, { ...root, update_available: false }], store.generation(repo));
+  assert.deepEqual(quants(), ["4-bit"]);
+});

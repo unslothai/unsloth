@@ -188,6 +188,7 @@ import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
 import { classifyVariantFitOnCard } from "@/lib/gguf-fit";
 import { extractParamLabel } from "@/lib/model-size";
+import { RefreshGlyph } from "@/lib/refresh-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -610,7 +611,13 @@ async function scanRowUpdates(
   {
     background,
     onReadStart,
-  }: { background?: boolean; onReadStart?: () => void } = {},
+    cached,
+  }: {
+    background?: boolean;
+    onReadStart?: () => void;
+    /** The row's cached copy, which a Discover row does not carry: the root check judges it. */
+    cached?: CachedModelRepo;
+  } = {},
 ): Promise<void> {
   const target = quantTarget(row);
   const canRead = () =>
@@ -630,11 +637,18 @@ async function scanRowUpdates(
       onReadStart?.();
       return rowQuants({ ...target, remote: true, everyQuant: true }).then(
         async ({ quants, mlx }) => {
-          if (!wholeMlxCheckpoint(row, mlx, quants)) {
+          // Root weights are judged beside any downloaded folders; a folder-only copy has none.
+          if (!onDeviceMlx(row) || cached?.capabilities?.requires_variant) {
             return finish(quants);
           }
-          const whole = await wholeCheckpointUpdate(row);
-          return whole ? finish([whole]) : finish();
+          const folders = mlx ? quants : [];
+          const whole = await wholeCheckpointUpdate(row.id, cached?.load_id ?? undefined);
+          if (whole) {
+            return finish([...folders, whole]);
+          }
+          return folders.some((v) => v.downloaded)
+            ? finish(folders, true)
+            : finish();
         },
         () => finish(),
       );
@@ -648,21 +662,20 @@ function isCachedMlx(row: Row): boolean {
   return row.kind === "cached" && row.format === "mlx";
 }
 
-/** Updated as one checkpoint: no listed precision folder is downloaded. */
-function wholeMlxCheckpoint(
-  row: Row,
-  mlx: boolean,
-  list: readonly { downloaded?: boolean }[],
-): boolean {
-  return isCachedMlx(row) && !(mlx && list.some((v) => v.downloaded));
+/** A downloaded MLX repo, as its cached row or as an on-device Discover or search row. */
+function onDeviceMlx(row: Row): boolean {
+  return (
+    isCachedMlx(row) ||
+    (row.kind === "hub" && row.onDevice === true && row.format === "mlx")
+  );
 }
 
 /** Null when the check fails, so a failure is not stored as "no update". */
-async function wholeCheckpointUpdate(row: Row) {
+async function wholeCheckpointUpdate(repoId: string, loadId?: string) {
   const update_available = await checkCheckpointUpdate(
-    row.id,
+    repoId,
     useHfTokenStore.getState().token || undefined,
-    row.cached?.load_id,
+    loadId,
   ).catch(() => null);
   return update_available === null
     ? null
@@ -2007,6 +2020,17 @@ export function ComposerModelPicker({
   }, [tabStrip]);
 
   const inventory = useChatPickerInventory({ enabled: open });
+  // An on-device Discover row has no cached row of its own; its checks and updates use that copy.
+  const cachedModelById = useMemo(
+    () =>
+      new Map(
+        inventory.cachedModels.map((repo) => [
+          repo.repo_id.toLowerCase(),
+          repo,
+        ]),
+      ),
+    [inventory.cachedModels],
+  );
   // Latched: an empty inventory's revalidation reads as unready and flipped the open panel's tab.
   const [inventorySeenReady, setInventorySeenReady] = useState(false);
   if (inventory.cachedReady && !inventorySeenReady) {
@@ -2700,7 +2724,7 @@ export function ComposerModelPicker({
     }
     const due = rows.filter(
       (row) =>
-        ((row.kind === "gguf" && row.gguf) || isCachedMlx(row)) &&
+        ((row.kind === "gguf" && row.gguf) || onDeviceMlx(row)) &&
         !row.partial &&
         pickerUpdates.canScan(row.id),
     );
@@ -2731,13 +2755,14 @@ export function ComposerModelPicker({
         }
         await scanRowUpdates(row, () => live && !document.hidden, {
           background: true,
+          cached: row.cached ?? cachedModelById.get(row.id.toLowerCase()),
         });
       }
     })();
     return () => {
       live = false;
     };
-  }, [online, rows, scanVersion]);
+  }, [online, rows, scanVersion, cachedModelById]);
   const quantsEpochRef = useRef(quantsEpoch);
   quantsEpochRef.current = quantsEpoch;
   useEffect(() => {
@@ -3529,7 +3554,7 @@ export function ComposerModelPicker({
     const updateGeneration = pickerUpdates.generation(row.id);
     const recordOfferUpdates =
       (row.kind === "gguf" ||
-        isCachedMlx(row) ||
+        onDeviceMlx(row) ||
         (row.kind === "hub" && row.onDevice === true && row.hub?.isGguf)) &&
       target.remote &&
       target.everyQuant &&
@@ -3574,9 +3599,9 @@ export function ComposerModelPicker({
       if (!mlx && list.length > 0) {
         noteListedFit(row.id, list);
       }
-      // A whole checkpoint's listing must not erase its own answer.
-      if (recordOfferUpdates && !wholeMlxCheckpoint(row, mlx, list)) {
-        pickerUpdates.record(row.id, list, updateGeneration);
+      // A folder listing leaves an MLX repo's root weights unchecked.
+      if (recordOfferUpdates) {
+        pickerUpdates.record(row.id, list, updateGeneration, onDeviceMlx(row));
       }
       if (mlxRepo && !(mlx && list.length > 0)) {
         pickWhole();
@@ -4486,7 +4511,12 @@ export function ComposerModelPicker({
           repoId: row.id,
           variant: variant.quant,
           disabled: source?.deleteDisabled,
-          onConfirm: () => startUpdate(row.id, variant, row.cached),
+          onConfirm: () =>
+            startUpdate(
+              row.id,
+              variant,
+              row.cached ?? cachedModelById.get(row.id.toLowerCase()),
+            ),
           onUpdated: () => {
             void inventory.refreshInventory();
           },
@@ -4764,7 +4794,7 @@ export function ComposerModelPicker({
         : undefined;
     const updateCandidates = hubCached
       ? (deviceQuants.get(`gguf:${hubCached.repo_id}`) ?? NO_QUANTS)
-      : isCachedMlx(row)
+      : onDeviceMlx(row)
         ? storedUpdates(
             answers.get(`gguf:${row.id}`.toLowerCase()),
             row.sizeBytes,
@@ -4784,7 +4814,7 @@ export function ComposerModelPicker({
           : onDisk.length === 1
             ? onDisk[0]
             : undefined;
-    const favoriteFolder = isCachedMlx(row)
+    const favoriteFolder = onDeviceMlx(row)
       ? updateCandidates.find(
           (v) => v.quant === row.favoriteQuant?.toLowerCase(),
         )
@@ -5075,6 +5105,24 @@ export function ComposerModelPicker({
                               destructive: true,
                             },
                           ]
+                        : []),
+                      // One update has the menu's own entry; several each get theirs.
+                      ...(headerUpdates.length > 1
+                        ? headerUpdates.flatMap((variant) => {
+                            const press = pressUpdateFor(row, variant);
+                            return press
+                              ? [
+                                  {
+                                    key: `update:${variant.quant}`,
+                                    label: variant.quant
+                                      ? `Update ${variant.quant}`
+                                      : "Update root weights",
+                                    icon: <RefreshGlyph className="size-icon" />,
+                                    onSelect: press,
+                                  },
+                                ]
+                              : [];
+                          })
                         : []),
                       {
                         key: "run-settings",
@@ -5579,7 +5627,7 @@ export function ComposerModelPicker({
     );
     const tracksUpdates =
       row.kind === "gguf" ||
-      isCachedMlx(row) ||
+      onDeviceMlx(row) ||
       (row.kind === "hub" && row.onDevice === true && row.hub?.isGguf === true);
     const { ordered, recommended } = pickerOrderedGgufVariants(
       tracksUpdates
@@ -5610,7 +5658,7 @@ export function ComposerModelPicker({
             ),
             // The tag's confirm reads the store, so a Discover row without an answer keeps the menu only.
             onUpdate:
-              (offer.mlx && !isCachedMlx(row)) ||
+              (offer.mlx && !onDeviceMlx(row)) ||
               (row.kind === "hub" && !offerAnswer)
                 ? undefined
                 : pressUpdateFor(row, variant),

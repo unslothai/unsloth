@@ -76,6 +76,7 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
     library_name: row.libraryName,
     // Single-file checkpoints fail as pipelines; undefined would read as "full pipeline".
     single_file: row.singleFile ?? false,
+    capabilities: { requires_variant: row.capabilities.requiresVariant },
   };
 }
 

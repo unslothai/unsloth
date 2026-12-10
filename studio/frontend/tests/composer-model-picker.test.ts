@@ -2015,17 +2015,17 @@ test("hovering the Effort slider shows the chip's Select effort hint", () => {
   assert.match(slider, /onPointerEnter=\{\(\) => setHintOpen\(false\)\}/);
 });
 
-test("Update is offered on cached and Discover GGUF rows only", () => {
+test("Update is offered on cached GGUF and on-device Discover rows only", () => {
   const stale = { update_available: true };
   const yes = [
     { kind: "gguf", format: "gguf" },
     { kind: "hub", format: "gguf" },
+    { kind: "hub", format: "mlx" },
   ] as const;
   for (const row of yes) {
     assert.equal(canUpdateGgufVariant(row, stale), true);
   }
   const no = [
-    { kind: "hub", format: "mlx" },
     { kind: "hub", format: "checkpoint" },
     { kind: "localGguf", format: "gguf" },
     { kind: "local", format: "gguf" },
@@ -2050,7 +2050,7 @@ test("Update is offered on cached and Discover GGUF rows only", () => {
   );
 });
 
-test("a downloaded MLX repo updates as one checkpoint unless a folder is downloaded", () => {
+test("a downloaded MLX repo checks its root weights beside its folders", () => {
   const can = (format: "mlx" | "checkpoint") =>
     canUpdateGgufVariant(
       { kind: "cached", format },
@@ -2063,14 +2063,25 @@ test("a downloaded MLX repo updates as one checkpoint unless a folder is downloa
   );
   assert.match(
     picker,
-    /if \(recordOfferUpdates && !wholeMlxCheckpoint\(row, mlx, list\)\)/,
-  );
-  assert.match(picker, /!\(mlx && list\.some\(\(v\) => v\.downloaded\)\)/);
-  assert.match(
-    picker,
     /\.catch\(\(\) => null\);\s*return update_available === null\s*\? null/,
   );
-  assert.match(picker, /return whole \? finish\(\[whole\]\) : finish\(\);/);
+  for (const pin of [
+    /!onDeviceMlx\(row\) \|\| cached\?\.capabilities\?\.requires_variant[\s\S]{0,200}wholeCheckpointUpdate\(row\.id, cached\?\.load_id[\s\S]{0,120}finish\(\[\.\.\.folders, whole\]\);\s*\}\s*return folders\.some\(\(v\) => v\.downloaded\)\s*\? finish\(folders, true\)/,
+    /headerUpdates\.length > 1\s*\? headerUpdates\.flatMap[\s\S]{0,400}label: variant\.quant\s*\? `Update \$\{variant\.quant\}`\s*: "Update root weights"/,
+    /isCachedMlx\(row\) \|\|\s*\(row\.kind === "hub" && row\.onDevice === true && row\.format === "mlx"\)/,
+    /\(\(row\.kind === "gguf" && row\.gguf\) \|\| onDeviceMlx\(row\)\) &&/,
+    /background: true,\s*cached: row\.cached \?\? cachedModelById/,
+    /recordOfferUpdates =\s*\(row\.kind === "gguf" \|\|\s*onDeviceMlx\(row\) \|\|/,
+    /record\(row\.id, list, updateGeneration, onDeviceMlx\(row\)\)/,
+    /: onDeviceMlx\(row\)\s*\? storedUpdates\(/,
+    /favoriteFolder = onDeviceMlx\(row\)/,
+    /tracksUpdates =\s*row\.kind === "gguf" \|\|\s*onDeviceMlx\(row\) \|\|/,
+    /startUpdate\(\s*row\.id,\s*variant,\s*row\.cached \?\? cachedModelById/,
+  ]) {
+    assert.match(picker, pin);
+  }
+  const inventory = readSrc("features/model-picker/inventory/use-chat-picker-inventory.ts");
+  assert.match(inventory, /capabilities: \{ requires_variant: row\.capabilities\.requiresVariant \}/);
   assert.match(picker, /favoriteQuant \? \(savedVariant \?\? favoriteFolder \?\? null\)/);
 });
 
@@ -2125,7 +2136,7 @@ test("Discover GGUF rows can run the Update their tag offers", () => {
   );
   assert.match(
     picker,
-    /\(offer\.mlx && !isCachedMlx\(row\)\) \|\|\s*\(row\.kind === "hub" && !offerAnswer\)\s*\? undefined\s*: pressUpdateFor\(row, variant\)/,
+    /\(offer\.mlx && !onDeviceMlx\(row\)\) \|\|\s*\(row\.kind === "hub" && !offerAnswer\)\s*\? undefined\s*: pressUpdateFor\(row, variant\)/,
   );
   assert.match(picker, /onDisk,\s*updateCandidates,\s*resolving === row\.key/);
   assert.match(
