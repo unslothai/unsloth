@@ -407,21 +407,6 @@ def test_status_reports_requested_context_length():
     assert "requested_context_length = llama_backend.requested_n_ctx" in route_src
 
 
-def test_manual_offload_emits_tensor_split():
-    # llama-server aborts on a split/GPU-count mismatch, so stale ratios must not emit.
-    src = _load_model_source()
-    assert "if tensor_split and _split_gpus > 1:" in src
-    assert "_sanitized_split = self._sanitize_tensor_split(tensor_split)" in src
-    assert "if len(_sanitized_split) == _split_gpus and _split_total > 0:" in src
-    assert '"--tensor-split"' in src
-    gate = src.find('if gpu_memory_mode == "manual" and gpu_layers >= 0:')
-    nxt = src.find("elif use_fit:", gate)
-    assert '","' in src[gate:nxt] and "tensor_split" in src[gate:nxt]
-    assert "elif tensor_split:" in src[gate:nxt]
-    drop = src.find("elif tensor_split:", gate, nxt)
-    assert "self._tensor_split = None" in src[drop : drop + 250]
-
-
 def test_sanitize_tensor_split_clamps_negative_and_non_finite():
     # inf passes a > 0 total gate and poisons llama.cpp's running-total shares; clamp to 0.
     sanitize = LlamaCppBackend._sanitize_tensor_split
@@ -1597,6 +1582,50 @@ def test_manual_explicit_layers_emits_the_promoted_ratio_once(tmp_path):
     assert cmd.count("--tensor-split") == 1
     assert cmd[cmd.index("--tensor-split") + 1] == "2.2,1"
     assert backend.tensor_split == [2.2, 1.0]
+
+
+@pytest.mark.parametrize(
+    ("visible_ids", "gpu_ids", "extra_args", "expected"),
+    [
+        ([0, 1], None, [], "57,43"),
+        ([1], None, [], None),
+        ([], None, [], None),
+        ([0, 1, 2], None, [], None),
+        ([0, 1], [1], [], None),
+        ([0, 1], None, ["--device", "CUDA1"], None),
+    ],
+)
+def test_manual_split_without_torch(
+    tmp_path, monkeypatch, visible_ids, gpu_ids, extra_args, expected
+):
+    from test_llama_cpp_placement import _backend, _launch
+    from unittest.mock import patch
+
+    monkeypatch.setitem(sys.modules, "torch", None)
+    backend, gguf = _backend(
+        tmp_path, vulkan = False, memory = [(i, 16_000, 16_384) for i in visible_ids]
+    )
+    with patch.object(
+        llama_cpp_module.logger, "warning", wraps = llama_cpp_module.logger.warning
+    ) as warn:
+        cmd = _launch(
+            backend,
+            gguf,
+            gpu_memory_mode = "manual",
+            gpu_layers = 42,
+            gpu_ids = gpu_ids,
+            n_ctx = 4096,
+            tensor_split = [57, 43],
+            extra_args = extra_args,
+        )["cmd"]
+    if expected:
+        assert cmd.count("--tensor-split") == 1
+        assert cmd[cmd.index("--tensor-split") + 1] == expected
+        assert backend.tensor_split == [57, 43]
+    else:
+        assert "--tensor-split" not in cmd
+        assert backend.tensor_split is None
+        assert any("Dropping manual --tensor-split" in call.args[0] for call in warn.call_args_list)
 
 
 def test_manual_auto_layers_does_not_judge_a_rewrite_that_never_happens():
