@@ -185,7 +185,8 @@ function setup(
   localeResult: "superseded" | "cancelled" | "stalled",
   options: {
     localCustomization?: Record<string, unknown>;
-    remote?: ReturnType<typeof remotePersonalization> & {
+    remote?: Omit<ReturnType<typeof remotePersonalization>, "saved"> & {
+      saved: boolean;
       chatWidthSaved?: boolean;
       sentAttachmentsSaved?: boolean;
       greetingCustomSaved?: boolean;
@@ -193,6 +194,7 @@ function setup(
     localProfile?: Partial<Profile>;
     // Holds the personalization GET open until it resolves.
     remoteGate?: Promise<void>;
+    saveGate?: () => Promise<void>;
   } = {},
 ) {
   const runTimers = installWindow();
@@ -238,7 +240,8 @@ function setup(
   // The hook imports these from the settings store, theme store and personalization API modules.
   const settings = {
     isDefaultCustomization: (value: unknown) =>
-      Object.keys(value as object).length === 0,
+      JSON.stringify(sanitizeCustomization(value)) ===
+      JSON.stringify(sanitizeCustomization({})),
     isPalette: (value: unknown) => typeof value === "string",
     loadPersonalization: async () => {
       await options.remoteGate;
@@ -249,7 +252,7 @@ function setup(
     sanitizeCustomization,
     savePersonalization: (data: SavedPayload) => {
       saves.push(data);
-      return Promise.resolve();
+      return options.saveGate?.() ?? Promise.resolve();
     },
     setPalette: () => undefined,
     setTheme: () => undefined,
@@ -622,5 +625,71 @@ test("an appearance edit uploads only that change, keeping newer values from oth
     version: 6,
     appearance: { customization: { uiFont: "Arial" } },
   });
+  app.host.unmount();
+});
+
+test("an edit queued behind a pending save is diffed against what that save stored", async () => {
+  const remote = remotePersonalization("auto");
+  let releaseSave!: () => void;
+  let gated = true;
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6 },
+    saveGate: () =>
+      gated
+        ? new Promise<void>((resolve) => {
+            gated = false;
+            releaseSave = resolve;
+          })
+        : Promise.resolve(),
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.edit({ uiFont: "Arial" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  app.edit({ uiFont: null, codeLineNumbers: true });
+  app.render();
+  app.runTimers();
+  await settle();
+  assert.equal(app.saves.length, 1);
+
+  releaseSave();
+  await settle();
+  await settle();
+
+  assert.equal(app.saves.length, 2);
+  assert.deepEqual(app.saves[1], {
+    version: 6,
+    appearance: { customization: { uiFont: null, codeLineNumbers: true } },
+  });
+  app.host.unmount();
+});
+
+test("the first save of a never-saved record uploads every field", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, saved: false },
+  });
+  app.render();
+  await settle();
+  app.render();
+  assert.equal(app.saves.length, 0);
+
+  app.rename("Ada");
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.equal(app.saves[0].profile.displayName, "Ada");
+  assert.equal(
+    app.saves[0].profile.greetingStyle,
+    greeting.DEFAULT_GREETING.greetingStyle,
+  );
+  assert.ok(app.saves[0].appearance.customization);
   app.host.unmount();
 });

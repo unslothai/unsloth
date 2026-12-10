@@ -89,7 +89,7 @@ type PersonalizationWrite = Pick<
   "version" | "profile" | "appearance"
 >;
 type QueuedSave = {
-  data: PersonalizationUpdate;
+  data: PersonalizationWrite;
   generation: number;
   serialized: string;
 };
@@ -124,16 +124,24 @@ function drainQueuedSave(
   queuedSaveRef: RefValue<QueuedSave | null>,
   authGenerationRef: RefValue<number>,
   lastSavedRef: RefValue<string>,
+  baselineSavedRef: RefValue<boolean>,
 ): void {
   if (saveInFlightRef.current) return;
   const next = queuedSaveRef.current;
   if (!next) return;
   queuedSaveRef.current = null;
+  if (next.serialized === lastSavedRef.current) return;
   saveInFlightRef.current = true;
-  void savePersonalization(next.data)
+  void savePersonalization(
+    changedPayload(
+      next.data,
+      baselineSavedRef.current ? lastSavedRef.current : "",
+    ),
+  )
     .then(() => {
       if (authGenerationRef.current === next.generation) {
         lastSavedRef.current = next.serialized;
+        baselineSavedRef.current = true;
       }
     })
     .catch(() => {
@@ -150,6 +158,7 @@ function drainQueuedSave(
           queuedSaveRef,
           authGenerationRef,
           lastSavedRef,
+          baselineSavedRef,
         );
       }
     });
@@ -282,6 +291,7 @@ export function usePersonalizationSync(enabled: boolean): void {
   const latestCustomizationRef = useRef(customization);
   const latestLanguageRef = useRef(language);
   const lastSavedRef = useRef("");
+  const baselineSavedRef = useRef(true);
   const saveInFlightRef = useRef(false);
   const queuedSaveRef = useRef<QueuedSave | null>(null);
 
@@ -291,6 +301,7 @@ export function usePersonalizationSync(enabled: boolean): void {
       queuedSaveRef,
       authGenerationRef,
       lastSavedRef,
+      baselineSavedRef,
     );
   }, []);
 
@@ -314,6 +325,7 @@ export function usePersonalizationSync(enabled: boolean): void {
     authGenerationRef.current += 1;
     const generation = authGenerationRef.current;
     lastSavedRef.current = "";
+    baselineSavedRef.current = true;
     queuedSaveRef.current = null;
     if (!enabled) {
       return;
@@ -489,6 +501,7 @@ export function usePersonalizationSync(enabled: boolean): void {
             }
           } else {
             lastSavedRef.current = nextSerialized;
+            baselineSavedRef.current = false;
           }
         }
         if (!cancelled && authGenerationRef.current === generation) {
@@ -530,7 +543,7 @@ export function usePersonalizationSync(enabled: boolean): void {
     if (currentSerialized === lastSavedRef.current) return;
     const id = window.setTimeout(() => {
       queuedSaveRef.current = {
-        data: changedPayload(current, lastSavedRef.current),
+        data: current,
         generation: authGenerationRef.current,
         serialized: currentSerialized,
       };
