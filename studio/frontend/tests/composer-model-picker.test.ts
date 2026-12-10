@@ -11,6 +11,7 @@ import {
   OFF_LEVEL,
   type PickerRow,
   RECOMMENDED_TAB,
+  canUpdateGgufVariant,
   chooseQuant,
   dedupeRows,
   downloadedQuants,
@@ -28,6 +29,7 @@ import {
   pickerSide,
   pickerWidth,
   pickerZoomOut,
+  quantUpdateCachePath,
   repoSection,
   sectionsHaveRows,
   sliderLevels,
@@ -194,7 +196,7 @@ test("thinking without effort levels is a switch, as Preserve thinking is", () =
   );
   assert.match(
     picker,
-    /const showThinkingSwitch =\s*!pane && reasoning\.supportsReasoning && !showEffort;/,
+    /const showThinkingSwitch =\s*ownsReasoning && reasoning\.supportsReasoning && !showEffort;/,
   );
   assert.match(picker, /<SwitchRow\s+label="Thinking"/);
   assert.match(picker, /<SwitchRow\s+label="Preserve thinking"/);
@@ -899,7 +901,7 @@ test("a per-quant delete reconciles quant favorites and settings keep the vision
   assert.match(picker, /ggufMeta\(row, variant, onDisk, isGguf, hasVision\)/);
   assert.match(
     picker,
-    /!offer\.mlx,\s*offer\.hasVision \?\? row\.gguf\?\.has_vision,\s*\)/,
+    /!offer\.mlx,\s*offer\.hasVision \?\? row\.gguf\?\.has_vision,\s*(reserveMenu,\s*)?\)/,
   );
   assert.match(picker, /!mlx,\s*hasVision \?\? row\.gguf\?\.has_vision,\s*\)/);
 });
@@ -923,7 +925,7 @@ test("the search ignores IME confirmation keys, and Chat keeps an adopted handof
   );
 });
 
-test("Compare panes pick through the composer picker, with no reasoning or eject", () => {
+test("Compare panes pick through the composer picker, each with its own thinking and no eject", () => {
   const page = readSrc("features/chat/chat-page.tsx");
   const header = page.slice(
     page.indexOf("function GeneralCompareHeader"),
@@ -935,7 +937,7 @@ test("Compare panes pick through the composer picker, with no reasoning or eject
   );
   assert.match(
     header,
-    /selection: \{\s*id: value,\s*ggufVariant: selectedGgufVariant \?\? null,\s*config: selectedConfig \?\? null,\s*\}/,
+    /selection: \{\s*id: value,\s*ggufVariant: selectedGgufVariant \?\? null,\s*config: selectedConfig \?\? null,[^}]*reasoningPane: side === "left" \? "model1" : "model2",\s*\}/,
   );
   assert.doesNotMatch(header, /<ModelSelector/);
   const picker = readSrc(
@@ -947,7 +949,7 @@ test("Compare panes pick through the composer picker, with no reasoning or eject
   );
   assert.match(
     picker,
-    /const reasoningChip = pane \? null : reasoning\.chipLabel;/,
+    /const ownsReasoning = !pane \|\| pane\.reasoningPane !== undefined;[\s\S]*const reasoningChip = ownsReasoning \? reasoning\.chipLabel : null;/,
   );
   assert.match(picker, /const chosenLoaded = pane\s*\? pane\.loaded === true/);
   // Reopened Run settings start from the pane's own config, not the saved one.
@@ -2011,4 +2013,99 @@ test("hovering the Effort slider shows the chip's Select effort hint", () => {
     "components/assistant-ui/composer-model-picker/effort-slider.tsx",
   );
   assert.match(slider, /onPointerEnter=\{\(\) => setHintOpen\(false\)\}/);
+});
+
+test("Update is offered on cached and Discover GGUF rows only", () => {
+  const stale = { update_available: true };
+  const yes = [
+    { kind: "gguf", format: "gguf" },
+    { kind: "hub", format: "gguf" },
+  ] as const;
+  for (const row of yes) {
+    assert.equal(canUpdateGgufVariant(row, stale), true);
+  }
+  const no = [
+    { kind: "hub", format: "mlx" },
+    { kind: "hub", format: "checkpoint" },
+    { kind: "localGguf", format: "gguf" },
+    { kind: "local", format: "gguf" },
+  ] as const;
+  for (const row of no) {
+    assert.equal(canUpdateGgufVariant(row, stale), false);
+  }
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, stale, false),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant(
+      { kind: "gguf", format: "gguf" },
+      { update_available: false },
+    ),
+    false,
+  );
+  assert.equal(
+    canUpdateGgufVariant({ kind: "hub", format: "gguf" }, undefined),
+    false,
+  );
+});
+
+test("an update writes to the copy it updates, not the Download to folder", () => {
+  const repo = { cache_path: "/cache/a/models--o--r" };
+  assert.equal(
+    quantUpdateCachePath(
+      { cache_ref: "ref:1", cache_path: "/cache/b/models--o--r" },
+      repo,
+    ),
+    "ref:1",
+  );
+  assert.equal(
+    quantUpdateCachePath({ cache_path: "/cache/b/models--o--r" }, repo),
+    "/cache/b/models--o--r",
+  );
+  assert.equal(quantUpdateCachePath({}, repo), "/cache/a/models--o--r");
+  assert.equal(quantUpdateCachePath({}, { cache_path: "" }), undefined);
+
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  const start = picker.slice(
+    picker.indexOf("const startUpdate = async"),
+    picker.indexOf("const updateFor ="),
+  );
+  assert.match(
+    start,
+    /\.\.\.\(updateCachePath \? \{ updateCachePath \} : \{ downloadDir: null \}\)/,
+  );
+});
+
+test("Discover GGUF rows can run the Update their tag offers", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(
+    picker,
+    /variant && canUpdateGgufVariant\(row, variant, isGguf\)/,
+  );
+  assert.match(
+    picker,
+    /\(onDisk && canUpdateGgufVariant\(row, variant, isGguf\)\)/,
+  );
+  assert.match(
+    picker,
+    /row\.kind === "hub" && row\.onDevice === true && row\.hub\?\.isGguf/,
+  );
+  assert.match(
+    picker,
+    /const headerUpdates = pickerRowUpdates\(\s*updateCandidates,/,
+  );
+  assert.match(
+    picker,
+    /offer\.mlx \|\| \(row\.kind === "hub" && !offerAnswer\)\s*\? undefined\s*: pressUpdateFor\(row, variant\)/,
+  );
+  assert.match(picker, /onDisk,\s*updateCandidates,\s*resolving === row\.key/);
+  assert.match(
+    picker,
+    /tracksUpdates\s*\?\s*applyPickerUpdates\(offer\.quants, offerAnswer\)/,
+  );
 });

@@ -102,6 +102,11 @@ def embed_image_tokens(use_gpu: bool) -> int:
 
 # Caps prevent an accidentally broad linked folder from becoming an unbounded ingestion queue.
 FOLDER_SYNC_INTERVAL_S = float(os.environ.get("RAG_FOLDER_SYNC_INTERVAL_S", "30"))
+# Longest hold of a timer rescan on a saturated disk (its cold page faults stall the whole server); 0 = off.
+FOLDER_SYNC_MAX_DEFER_S = float(os.environ.get("RAG_FOLDER_SYNC_MAX_DEFER_S", "600"))
+# Saturated: PSI io "some avg10" percent, or average writeback MiB/s since the last check.
+FOLDER_SYNC_DEFER_IO_PSI = float(os.environ.get("RAG_FOLDER_SYNC_DEFER_IO_PSI", "20"))
+FOLDER_SYNC_DEFER_WRITE_MIB_S = float(os.environ.get("RAG_FOLDER_SYNC_DEFER_WRITE_MIB_S", "32"))
 FOLDER_MAX_FILES = int(os.environ.get("RAG_FOLDER_MAX_FILES", "10000"))
 # Linked-folder plain-text files above this are logs/data dumps, not documents; 0 disables.
 FOLDER_MAX_TEXT_BYTES = int(os.environ.get("RAG_FOLDER_MAX_TEXT_BYTES", str(20 * 1024 * 1024)))
@@ -281,6 +286,20 @@ def effective_gguf_repo_for_embedding_model(model: str) -> str:
 # F16 over Q8_0: faster (no per-block dequant at this size) and exact, for ~30MB more on disk.
 EMBED_GGUF_REPO = os.environ.get("RAG_EMBED_GGUF_REPO", "unsloth/bge-small-en-v1.5-GGUF")
 EMBED_GGUF_VARIANT = os.environ.get("RAG_EMBED_GGUF_VARIANT", "F16")
+# Lowercase substrings: EmbeddingGemma overflows float16 to NaN, so its GGUF defaults to Q8_0.
+FLOAT16_UNSAFE_MODELS = ("embeddinggemma",)
+
+
+def embed_gguf_variant(repo: str | None = None) -> str:
+    if (
+        "RAG_EMBED_GGUF_VARIANT" not in os.environ
+        and repo
+        and any(m in repo.lower() for m in FLOAT16_UNSAFE_MODELS)
+    ):
+        return "Q8_0"
+    return EMBED_GGUF_VARIANT
+
+
 # "auto": llama-server offloads in its subprocess; sentence-transformers stays on CPU (CUDA ctx cost).
 EMBED_DEVICE = os.environ.get("RAG_EMBED_DEVICE", "auto")
 

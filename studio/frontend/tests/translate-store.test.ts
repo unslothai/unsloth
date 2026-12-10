@@ -85,7 +85,7 @@ type Store = {
   getState: () => Record<string, any>;
   setState: (state: Record<string, unknown>) => void;
 };
-const { useTranslateStore, AUTO_SOURCE, translationIsStale } = loadWithStubs<{
+const loadStore = () => loadWithStubs<{
   useTranslateStore: Store;
   AUTO_SOURCE: string;
   translationIsStale: (state: Record<string, any>) => boolean;
@@ -102,6 +102,7 @@ const { useTranslateStore, AUTO_SOURCE, translationIsStale } = loadWithStubs<{
     runTranslation: (options: RunOptions) => runner(options),
   },
 });
+const { useTranslateStore, AUTO_SOURCE, translationIsStale } = loadStore();
 
 const state = () => useTranslateStore.getState();
 
@@ -469,6 +470,145 @@ test("restoring a history entry during a run shows that entry, not the stopped t
   assert.equal(state().output, "Vieux");
 });
 
+test("opening a history entry brings back the model, style, tone and names it was made with", async () => {
+  const stale = () => translationIsStale({ result: state().result, source: state().source, prefs: state().prefs });
+  try {
+    state().setPrefs({ modelId: "custom", customModel: gemma, mode: "literal", tone: "formal", keepNames: true });
+    state().setSource("Please send the report.");
+    await state().translate();
+    state().setPrefs({ modelId: "hy-mt3-1.8b", mode: "automatic", tone: "casual", keepNames: false });
+    await state().translate();
+    assert.equal(state().history.length, 2);
+    state().restore(state().history[1]);
+    assert.equal(state().prefs.modelId, "custom");
+    assert.equal(state().prefs.mode, "literal");
+    assert.equal(state().prefs.tone, "formal");
+    assert.equal(state().prefs.keepNames, true);
+    assert.equal(stale(), false);
+    state().setPrefs({ tone: "casual" });
+    assert.equal(stale(), true);
+
+    state().restore(state().history[0]);
+    assert.equal(state().prefs.modelId, "hy-mt3-1.8b");
+    assert.equal(state().prefs.mode, "automatic");
+    assert.equal(state().prefs.keepNames, false);
+    assert.equal(stale(), false);
+
+    state().setPrefs({ customModel: null });
+    state().restore(state().history[1]);
+    assert.equal(state().prefs.modelId, "hy-mt3-1.8b", "a custom model no longer picked is not brought back");
+    assert.equal(state().prefs.tone, "formal");
+    assert.equal(stale(), false);
+  } finally {
+    state().setPrefs({ modelId: "hy-mt3-1.8b", customModel: null, mode: "automatic", tone: "default", keepNames: false });
+  }
+});
+
+test("opening a history entry never reads as changed for a setting it cannot bring back", async () => {
+  const stale = () => translationIsStale({ result: state().result, source: state().source, prefs: state().prefs });
+  try {
+    state().setPrefs({ modelId: "chat" });
+    state().setSource("Chat model text");
+    await state().translate();
+    state().setPrefs({ modelId: "hy-mt3-1.8b", customPrompts: { dedicated: "Keep it short." } });
+    state().setSource("Custom prompt text");
+    await state().translate();
+    state().setPrefs({ customPrompts: {} });
+    state().restore(state().history[1]);
+    assert.equal(state().prefs.modelId, "hy-mt3-1.8b");
+    assert.equal(stale(), false);
+    state().restore(state().history[0]);
+    assert.deepEqual(state().prefs.customPrompts, {});
+    assert.equal(stale(), false);
+  } finally {
+    state().setPrefs({ modelId: "hy-mt3-1.8b", customPrompts: {} });
+  }
+});
+
+test("opening a history entry changes the model on this device only", async () => {
+  await resetModel();
+  try {
+    state().setPrefs({ modelId: "custom", customModel: gemma });
+    state().setSource("Device text");
+    await state().translate();
+    state().setPrefs({ modelId: "hy-mt3-1.8b" });
+    await settle();
+    shared.saves = [];
+    state().restore(state().history[0]);
+    await settle();
+    assert.equal(state().prefs.modelId, "custom");
+    assert.deepEqual(shared.saves, []);
+    await state().syncModel();
+    assert.equal(state().prefs.modelId, "custom", "coming back to the window keeps the opened entry's model");
+    shared.translate = { modelId: "hy-mt3-7b", customModel: gemma };
+    await state().syncModel();
+    assert.equal(state().prefs.modelId, "hy-mt3-7b", "a pick made on another device still arrives");
+  } finally {
+    await resetModel();
+  }
+});
+
+test("an opened entry's model never reaches the account through a pick saved later", async () => {
+  await resetModel();
+  try {
+    state().setPrefs({ modelId: "custom", customModel: gemma });
+    state().setSource("Retry text");
+    await state().translate();
+    await settle();
+    shared.translate = { modelId: "hy-mt3-1.8b", customModel: gemma };
+    shared.failSave = true;
+    state().setPrefs({ modelId: "hy-mt3-7b" });
+    await settle();
+    shared.failSave = false;
+    state().restore(state().history[0]);
+    assert.equal(state().prefs.modelId, "custom");
+    await state().syncModel();
+    assert.deepEqual(shared.translate, { modelId: "hy-mt3-7b", customModel: gemma });
+    assert.equal(state().prefs.modelId, "custom");
+  } finally {
+    await resetModel();
+  }
+});
+
+test("an account with no saved model is not seeded with an opened entry's model", async () => {
+  await resetModel();
+  const fresh = loadStore().useTranslateStore.getState;
+  fresh().restore({
+    id: "seed", at: 1, source: "Seed text", output: "FR:Seed text", target: "fr", from: "en", model: "Hy-MT3 7B",
+    settings: JSON.stringify(["hy-mt3-7b", "automatic", "default", false, null]),
+  });
+  assert.equal(fresh().prefs.modelId, "hy-mt3-7b");
+  await fresh().syncModel();
+  assert.deepEqual(shared.saves, []);
+  assert.equal(fresh().prefs.modelId, "hy-mt3-7b");
+  await resetModel();
+});
+
+test("a model read in flight when an entry opens does not undo the entry's model", async () => {
+  await resetModel();
+  try {
+    state().setPrefs({ modelId: "custom", customModel: gemma });
+    state().setSource("Focus text");
+    await state().translate();
+    state().setPrefs({ modelId: "hy-mt3-1.8b" });
+    await settle();
+    shared.translate = { modelId: "hy-mt3-7b", customModel: gemma };
+    let release = () => {};
+    shared.hook = () => new Promise<void>((resolve) => (release = resolve));
+    const sync = state().syncModel();
+    await settle();
+    state().restore(state().history[0]);
+    shared.hook = null;
+    release();
+    await sync;
+    assert.equal(state().prefs.modelId, "custom");
+    await state().syncModel();
+    assert.equal(state().prefs.modelId, "hy-mt3-7b", "the other device's pick still arrives on the next sync");
+  } finally {
+    await resetModel();
+  }
+});
+
 test("a long typed draft replaces its shorter draft in the history", async () => {
   const first = `${"word ".repeat(1500)}end`;
   state().setSource(first);
@@ -516,7 +656,7 @@ test("Hy-MT2 never keeps a chat-only language; a chat model offers it again", as
     await state().translate();
     const entry = state().history[0];
     assert.equal(entry.target, "hmn");
-    state().setPrefs({ modelId: "hy-mt3-1.8b" });
+    state().setPrefs({ modelId: "hy-mt3-1.8b", customModel: null });
     state().restore(entry);
     assert.notEqual(state().prefs.target, "hmn");
     // The saved Hmong output is still labelled Hmong, so it reads aloud and moves on as Hmong.

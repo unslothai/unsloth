@@ -22,6 +22,9 @@ WAN_FUSED_ROPE_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ROPE"
 WAN_FUSED_ANY_LENGTH_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ANY_LENGTH"
 # bf16 loads only (fp16 stays on): UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0
 WAN_FUSED_BF16_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_BF16"
+WAN_LEAN_TEMB_ENV = "UNSLOTH_DIFFUSION_WAN_LEAN_TEMB"
+# Self-check tokens (the full stock reference at 1280x704x121 needs ~4 GiB of float32 modulation); a multiple of 16.
+_VERIFY_TOKENS = 4096
 _MODULE = "diffusers.models.transformers.transformer_wan"
 _CLASS = "WanTransformerBlock"
 # ``_digest(WanTransformerBlock.forward)``: identical in diffusers 0.36.0, 0.37.0, 0.40.0 and main (80c7ed26).
@@ -38,6 +41,7 @@ _VERIFY_OOM: set = set()
 _VERIFY_OOM_NUMEL: dict = {}
 # fused block calls since install (engagement evidence for tests and the A/B harness)
 _COUNTS = {"fused": 0, "stock": 0}
+_LEAN_COUNTS = {"lean": 0}
 
 
 def disabled() -> bool:
@@ -537,16 +541,106 @@ class _Fallback(Exception):
     """A sub-module returned a layout the kernels do not take; recompute the block on the stock path."""
 
 
+def lean_temb_enabled() -> bool:
+    return (os.environ.get(WAN_LEAN_TEMB_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _lean_ok(block: Any, temb: Any) -> bool:
+    import torch
+
+    if (
+        not lean_temb_enabled()
+        or not torch.is_tensor(temb)
+        or temb.dim() != 4
+        or temb.shape[2] != 6
+    ):
+        return False
+    table = getattr(block, "scale_shift_table", None)
+    return (
+        torch.is_tensor(table)
+        and table.dim() == 3
+        and tuple(table.shape[:2]) == (1, 6)
+        and table.shape[-1] == temb.shape[-1]
+    )
+
+
+def _modulation(table: Any, temb: Any, k: int) -> Any:
+    return table[:, k].unsqueeze(1) + temb[:, :, k].float()
+
+
+def _lean_block(
+    block: Any, hidden_states: Any, encoder_hidden_states: Any, temb: Any, rotary_emb: Any
+) -> Any:
+    _LEAN_COUNTS["lean"] += 1
+    table = block.scale_shift_table
+    x = hidden_states
+    scale, shift = _modulation(table, temb, 1), _modulation(table, temb, 0)
+    n = (block.norm1(x.float()) * (1 + scale) + shift).type_as(x)
+    del scale, shift
+    attn = block.attn1(n, None, None, rotary_emb)
+    del n
+    gate = _modulation(table, temb, 2)
+    x = (x.float() + attn * gate).type_as(x)
+    del attn, gate
+    n = block.norm2(x.float()).type_as(x)
+    attn = block.attn2(n, encoder_hidden_states, None, None)
+    del n
+    x = x + attn
+    del attn
+    scale, shift = _modulation(table, temb, 4), _modulation(table, temb, 3)
+    n = (block.norm3(x.float()) * (1 + scale) + shift).type_as(x)
+    del scale, shift
+    ff = block.ffn(n)
+    del n
+    gate = _modulation(table, temb, 5)
+    return (x.float() + ff.float() * gate).type_as(x)
+
+
+def _stock_call(stock: Callable, block: Any, *args: Any) -> Any:
+    if _lean_ok(block, args[2]):
+        return _lean_block(block, *args)
+    return stock(block, *args)
+
+
+def _verify_slice(args: tuple) -> tuple:
+    import torch
+
+    x, enc, temb, rotary = args
+    L = int(x.shape[1]) if torch.is_tensor(x) and x.dim() == 3 else 0
+    if L <= _VERIFY_TOKENS:
+        return args
+    n = _VERIFY_TOKENS
+    if isinstance(rotary, (tuple, list)):
+        if len(rotary) != 2 or not all(
+            torch.is_tensor(f) and f.dim() == 4 and f.shape[0] == 1 and f.shape[1] == L
+            for f in rotary
+        ):
+            return args
+        rotary = tuple(f[:, :n].contiguous() for f in rotary)
+    elif rotary is not None:
+        return args
+    if torch.is_tensor(temb) and temb.dim() == 4:
+        if temb.shape[1] != L:
+            return args
+        temb = temb[:, :n].contiguous()
+    return x[:, :n].contiguous(), enc, temb, rotary
+
+
 def _verify(block: Any, args: tuple, stock: Callable) -> Optional[bool]:
-    """Run the fused and stock block once on the same inputs; trust the fused path only on a bit-for-bit match.
-    None when the check itself ran out of memory (retried once on the next call)."""
+    """Fused vs stock on the same inputs, trusted only on a bit-for-bit match; None on OOM (retried next call)."""
     import torch
     try:
         # a streamed group's onload can still be in flight on the copy stream: a half-copied reference fails the check
         torch.cuda.synchronize(args[0].device)
+        sliced = _verify_slice(args)
         with torch.no_grad():
-            ref = stock(block, *args)
-            got = _fused_forward(block, *args)
+            ref = stock(block, *sliced)
+            got = _fused_forward(block, *sliced)
         return bool(torch.equal(ref, got))
     except torch.OutOfMemoryError:
         return None
@@ -563,7 +657,7 @@ def _make_forward(stock: Callable) -> Callable:
             return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         if _kernels() is None or not _eligible(self, hidden_states, encoder_hidden_states, temb):
             _COUNTS["stock"] += 1
-            return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
+            return _stock_call(stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         key = (
             hidden_states.device.index,
             hidden_states.dtype,
@@ -577,14 +671,18 @@ def _make_forward(stock: Callable) -> Callable:
             limit = _VERIFY_OOM_NUMEL.get(key)
             if limit is not None and numel >= limit:
                 _COUNTS["stock"] += 1
-                return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
+                return _stock_call(
+                    stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb
+                )
             ok = _verify(self, (hidden_states, encoder_hidden_states, temb, rotary_emb), stock)
             if ok is None:
                 if key in _VERIFY_OOM:
                     _VERIFY_OOM_NUMEL[key] = numel
                 _VERIFY_OOM.add(key)
                 _COUNTS["stock"] += 1
-                return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
+                return _stock_call(
+                    stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb
+                )
             ok = bool(ok)
             _VERIFIED[key] = ok
             logger = _STATE.get("logger")
@@ -604,12 +702,12 @@ def _make_forward(stock: Callable) -> Callable:
                     pass
         if not ok:
             _COUNTS["stock"] += 1
-            return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
+            return _stock_call(stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         try:
             out = _fused_forward(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         except _Fallback:
             _COUNTS["stock"] += 1
-            return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
+            return _stock_call(stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         except torch.OutOfMemoryError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -622,7 +720,7 @@ def _make_forward(stock: Callable) -> Callable:
                 except Exception:  # noqa: BLE001
                     pass
             _COUNTS["stock"] += 1
-            return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
+            return _stock_call(stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         _COUNTS["fused"] += 1
         return out
 
@@ -697,7 +795,7 @@ def install(
         _VERIFIED.clear()
         _VERIFY_OOM.clear()
         _VERIFY_OOM_NUMEL.clear()
-        _COUNTS["fused"] = _COUNTS["stock"] = 0
+        _COUNTS["fused"] = _COUNTS["stock"] = _LEAN_COUNTS["lean"] = 0
         cls.forward = _make_forward(stock)
     if logger is not None:
         try:
@@ -745,3 +843,7 @@ def is_installed() -> bool:
 
 def counts() -> dict:
     return dict(_COUNTS)
+
+
+def lean_count() -> int:
+    return int(_LEAN_COUNTS["lean"])

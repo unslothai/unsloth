@@ -1568,3 +1568,41 @@ def test_the_idle_race_queues_no_cutlass_row_race(monkeypatch, racing):
     finally:
         idle_race._RACING.reset(token)
     assert seen == ([] if racing else ["defer", "later"])
+
+
+def test_every_race_render_blocks_the_engines_oom_retry(monkeypatch):
+    """A one-image OOM in the serial arm must reach the capacity rule, not retry inside that arm's clock."""
+    from core.inference.diffusion_batched import oom_split_blocked
+
+    monkeypatch.setattr(race, "record", lambda *a, **k: True)
+    seen = []
+
+    def generate(
+        prompt = None,
+        prompts = None,
+        seeds = None,
+        seed = None,
+        **kwargs,
+    ):
+        rows = list(prompts) if prompts else [prompt]
+        seen.append((len(rows), oom_split_blocked()))
+        return {"images": [_Image(hash((p, s))) for p, s in zip(rows, list(seeds or [seed]))]}
+
+    t = {"t": 0.0}
+
+    def clock():
+        t["t"] += 1.0
+        return t["t"]
+
+    race.run_race(
+        generate,
+        types.SimpleNamespace(cuda_graphs = ()),
+        idle = lambda: True,
+        width = 512,
+        height = 512,
+        sizes = (2,),
+        repeats = 2,
+        clock = clock,
+    )
+    assert any(n == 1 for n, _ in seen) and any(n == 2 for n, _ in seen)
+    assert all(blocked for _, blocked in seen), seen

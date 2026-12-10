@@ -123,7 +123,8 @@ _STREAM=$(mktemp)
     for _f in _is_verbose tauri_stream_log tauri_clear_install_error _redact_install_output \
               _uv_download_markers run_install_cmd _ric_tee _ric_run _run_install_cmd_once _mirror_retry_install _mirror_failed_host \
               _macos_has_selected_install_name_tool \
-              _run_uv_venv _python_skip_applies _python_request _uv_venv_requested; do
+              _run_uv_venv _run_uv_venv_once _uv_python_dir_fallback _uv_python_dir_is_writable _uv_cache_root_is_writable \
+              _python_skip_applies _python_request _uv_venv_requested; do
         sed -n "/^$_f()/,/^}/p" "$INSTALL_SH"
     done
 } > "$_STREAM"

@@ -600,3 +600,19 @@ def test_state_size_prices_small_matrices_full(monkeypatch):
     fn = size.state_bytes_fn("muon", options = {"momentum_8bit": True})
     assert fn(small) == small.numel() * 4
     assert fn(large) == large.numel() + 4 * (large.numel() // 256)
+
+
+@pytest.mark.parametrize("sr", [False, True])
+def test_torch_fallback_row_absmax_matches_one_row(sr):
+    # Rows of whole blocks keep one absmax row per weight row; the fallback must step them as one row would.
+    g = torch.Generator().manual_seed(0)
+    grad, m = torch.randn(64, 512, generator = g), torch.randn(64, 512, generator = g)
+    codes, absmax = Q8.q8_state(grad)
+    assert absmax.shape == (64, 2)
+    Q8.q8_quantize_(codes, absmax, m)
+    codes1, absmax1 = codes.clone(), absmax.reshape(1, -1).clone()
+    gen = lambda: Q8._generator(grad.device, 7) if sr else None
+    out = Q8._torch_update(grad, codes, absmax, 0.95, True, gen(), torch.empty_like(grad))
+    out1 = Q8._torch_update(grad, codes1, absmax1, 0.95, True, gen(), torch.empty_like(grad))
+    assert torch.equal(out, out1) and torch.equal(codes, codes1)
+    assert torch.equal(absmax.flatten(), absmax1.flatten())

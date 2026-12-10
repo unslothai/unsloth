@@ -210,7 +210,7 @@ def test_no_studio_check_reads_the_process_wide_flag():
         for i, line in enumerate(p.read_text(encoding = "utf-8").splitlines(), 1)
         if pat.search(line)
         and "is_dynamo_compiling" not in line
-        and "hasattr(" not in line
+        and ("hasattr(" not in line or ".is_compiling()" in line)
         and "# per-thread below" not in line
     ]
     assert bad == []
