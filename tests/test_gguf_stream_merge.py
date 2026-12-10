@@ -614,10 +614,7 @@ def test_source_rewritten_after_planning_falls_back(tmp_path):
 
 def test_row_chunks_do_not_change_the_bytes(tmp_path, monkeypatch):
     model = _packed_lora(tmp_path)
-    # A float32 `B @ A` over 3 rows and over all rows may take different BLAS kernels and sum the
-    # rank in a different order (MKL's AVX2 path does), and one ulp can move a quantized byte.
-    # On multiples of 2**-8 every product and every rank-4 sum is exact in float32, so any order
-    # gives the same bits and a byte that differs can only be a row the chunking misplaced.
+    # Multiples of 2**-8 keep float32 sums exact in any order, so any byte that differs is a misplaced row.
     with torch.no_grad():
         for name, parameter in model.named_parameters():
             if "lora_A" in name or "lora_B" in name:
