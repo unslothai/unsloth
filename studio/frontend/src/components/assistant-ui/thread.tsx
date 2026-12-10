@@ -2576,6 +2576,10 @@ export const Thread: FC<{
               <ThreadScrollToBottom />
             </ThreadPrimitive.ViewportFooter>
           </AuiIf>
+
+          {/* Last child: the autoscroll stabilizer's height (index.css), kept out of the
+          viewport's padding so sticky children such as the turn rail hold still. */}
+          <div className="aui-scroll-stabilizer" aria-hidden={true} />
               </>,
               viewportEl,
             )}
