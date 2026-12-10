@@ -185,6 +185,9 @@ def test_a_chinese_japanese_korean_or_russian_text_file_is_read_in_its_own_encod
         ("cp1254", "Sipariş çarşamba günü gönderildi. Teslim aldığınızı onaylayın.\n"),
         ("cp1257", "Užsakymas buvo išsiųstas trečiadienį. Prašome patvirtinti gavimą.\n"),
         ("cp1257", "Pasūtījums tika nosūtīts trešdien. Lūdzu, apstipriniet saņemšanu.\n"),
+        # cp1252 leaves "ť" (0x9D) and "Ź" (0x8F) undefined, so neither file can be Western.
+        ("cp1250", "Chcel by som to vedieť skôr.\n"),
+        ("cp1250", "Źródło: Wikipedia.\n"),
     ],
 )
 def test_an_ansi_file_on_a_central_european_turkish_or_baltic_windows_is_read_in_its_code_page(
@@ -204,6 +207,8 @@ def test_an_ansi_file_on_a_central_european_turkish_or_baltic_windows_is_read_in
         "L'ordine è stato spedito mercoledì.\n",
         "Beställningen skickades på onsdagen.\n",
         "La pièce a été expédiée à Lyon.\n",
+        # cp1257 leaves "œ" (0x9C) undefined; without it, "ö" alone would pass for Estonian.
+        "This is Björk's œuvre.\n",
     ],
 )
 def test_a_western_ansi_file_still_reads_as_windows_1252_on_a_central_european_windows(

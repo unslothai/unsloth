@@ -1922,6 +1922,11 @@ def _latin_letter(byte: int, code_page: str) -> str | None:
 
 def _spells_one_language(high: set[int], code_page: str) -> bool:
     """Whether the accented letters, read in this code page, all belong to one of its languages."""
+    # No editor saves a byte its code page leaves undefined (cp1257 has no 0x9C, cp1252's "œ").
+    try:
+        bytes(high).decode(code_page)
+    except UnicodeDecodeError:
+        return False
     letters = {ch for byte in high if (ch := _latin_letter(byte, code_page))}
     return any(letters <= alphabet for alphabet in _LATIN_ALPHABETS[code_page])
 
