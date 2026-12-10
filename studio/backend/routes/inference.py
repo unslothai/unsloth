@@ -6265,6 +6265,17 @@ _TOOL_RESEARCH_TIP = (
     "vague to research well, ask one short clarifying question first."
 )
 
+_TOOL_ASK_USER_TIP = (
+    "If a request leaves out a key choice you need, such as which kind, what budget or "
+    "what goal, do not write a list of questions in your reply: call ask_user with the "
+    "single most important question and 2 to 4 short options, and write nothing else. "
+    "For example, for 'recommend me a laptop' call ask_user with the question 'What "
+    "will you mainly use it for?' and options such as 'Work', 'Gaming' and 'Study'. Do "
+    "not ask when the request is clear or has a sensible default, when the user told "
+    "you to decide or has just answered your question, or after you have already "
+    "answered."
+)
+
 _TOOL_ARTIFACT_TIP = (
     "For HTML, CSS, or JavaScript canvas requests, call render_html once when "
     "it is available with one complete self-contained HTML document in the code "
@@ -6375,8 +6386,9 @@ def _build_tool_action_nudge(
     has_research = "deep_research" in tool_names
     has_skills = bool({"read_skill", "create_skill"} & tool_names)
     memory_tip = _TOOL_MEMORY_TIP if "update_memory" in tool_names else ""
+    ask_tip = _TOOL_ASK_USER_TIP if "ask_user" in tool_names else ""
     if not (has_web or has_code or has_artifact or has_research or has_skills):
-        return memory_tip
+        return " ".join(tip for tip in (memory_tip, ask_tip) if tip)
     model_size_b = _extract_model_size_b(model_name)
     # Small models get the shorter web tip and the smaller skill catalog.
     compact = model_size_b is not None and model_size_b < 9
@@ -6403,6 +6415,7 @@ def _build_tool_action_nudge(
             tips.append(_TOOL_RESEARCH_TIP)
         if has_skills:
             tips.append(skill_tip)
+        tips.append(ask_tip)
         return " ".join(tip for tip in tips if tip)
 
     compact_web_tip = compact
@@ -6423,6 +6436,8 @@ def _build_tool_action_nudge(
         tool_tip_parts.append(_TOOL_RESEARCH_TIP)
     if has_skills:
         tool_tip_parts.append(skill_tip)
+    if ask_tip:
+        tool_tip_parts.append(ask_tip)
     if memory_tip:
         tool_tip_parts.append(memory_tip)
     # the date rides on the system prompt instead, so a tool-less chat is not left date-blind.
@@ -6738,6 +6753,41 @@ def _computer_use_tool(
     return computer_tool(mode)
 
 
+# Questions in a row before the model must go ahead on what it has.
+_ASK_USER_STREAK_LIMIT = 2
+
+
+def _message_text(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    return "".join(str(getattr(part, "text", None) or "") for part in content or []).strip()
+
+
+def _ask_user_streak(messages) -> int:
+    """How many of the latest assistant turns, back to back, ended by asking the user."""
+    streak = 0
+    asked = seen_reply = answered = False
+    for message in reversed(messages or []):
+        role = getattr(message, "role", None)
+        if role == "user":
+            if seen_reply:
+                if not asked:
+                    return streak
+                streak += 1
+                asked = seen_reply = answered = False
+            continue
+        if role not in ("assistant", "tool"):
+            continue
+        seen_reply = True
+        text = _message_text(getattr(message, "content", None))
+        # Only a question the card showed, with no answer written after it, ends the turn.
+        if role == "tool":
+            asked = asked or (not answered and text.startswith("Asked the user:"))
+        elif text and not asked:
+            answered = True
+    return streak + (1 if seen_reply and asked else 0)
+
+
 async def _select_request_tools(
     payload: ChatCompletionRequest,
     *,
@@ -6886,6 +6936,18 @@ async def _select_request_tools(
         from state.tool_policy import get_tool_policy
         if get_tool_policy() is not False:
             tools = tools + [DEEP_RESEARCH_TOOL]
+    # Asked for by name, and only where the question card can be answered.
+    if (
+        ui_events
+        and payload.enabled_tools is not None
+        and "ask_user" in payload.enabled_tools
+        and (tools_on or getattr(payload, "deep_research_armed", None))
+        and _ask_user_streak(payload.messages) < _ASK_USER_STREAK_LIMIT
+    ):
+        from core.inference.tools import ASK_USER_TOOL
+        from state.tool_policy import get_tool_policy
+        if get_tool_policy() is not False:
+            tools = tools + [ASK_USER_TOOL]
     delegated = _delegated_tool_names.get()
     if delegated is not None:
         tools = [tool for tool in tools if tool["function"]["name"] in delegated]

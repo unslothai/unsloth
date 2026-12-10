@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ASK_USER_TOOL_NAME } from "../utils/ask-user";
+import { useChatPreferencesStore } from "../stores/chat-preferences-store";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 
@@ -530,6 +532,13 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
+
+/** Off in Settings > Chat, and in Compare, whose shared composer cannot send the answer. */
+function askUserTool(pairId?: string): string[] {
+  return !pairId && useChatPreferencesStore.getState().followUpQuestions
+    ? [ASK_USER_TOOL_NAME]
+    : [];
+}
 
 /** Say what an automatic chat load unloaded to make room, e.g. the speech model read aloud uses. */
 function reportEvicted(loadResp: unknown): void {
@@ -2555,6 +2564,7 @@ export async function buildLocalTokenCountExtras(
       ...browserTools,
       ...computerTools,
       ...localMediaTools,
+      ...askUserTool(),
     ],
     mcp_enabled: mcpEnabledForChat,
     ...(sessionId ? { session_id: sessionId } : {}),
@@ -7323,6 +7333,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
+                      ...askUserTool(options.pairId),
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     permission_mode: permissionMode,
@@ -7563,6 +7574,7 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
+                    ...askUserTool(options.pairId),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...(ragEnabled || projectRagEnabled

@@ -666,6 +666,12 @@ export const sv = {
     readOnly: "{path} (skrivskyddad)",
     writable: "{path} (skrivbar)",
   },
+  askUser: {
+    label: "Fråga",
+    typeOwn: "Eller skriv ditt eget svar",
+    skip: "Hoppa över",
+    skipMessage: "Hoppa över, bestäm du",
+  },
   computerUse: {
     label: "Datoranvändning",
     pill: "Dator",
@@ -3796,6 +3802,9 @@ export const sv = {
         visibility: "Verktygsanrop",
         visibilityDescription:
           "Hur verktygsaktivitet öppnas. Du kan fortfarande fälla ut eller ihop valfritt anrop själv.",
+        followUpQuestions: "Följdfrågor",
+        followUpQuestionsDescription:
+          "Låt modellen ställa en kort flervalsfråga när en förfrågan är otydlig.",
         foldIntoThinking: "Gruppera verktygsanrop under Resonemang",
         foldIntoThinkingDescription:
           "Visa en turs verktygsanrop i dess Resonemang-block i stället för på egna rader.",

@@ -119,6 +119,7 @@ test("Thinking and tools groups the visibility rows out of Display", () => {
       "settings.chat.thinking.visibility",
       "settings.chat.tools.visibility",
       "settings.chat.tools.foldIntoThinking",
+      "settings.chat.tools.followUpQuestions",
       "settings.chat.webSearch.images",
     ],
   );

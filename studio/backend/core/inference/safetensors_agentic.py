@@ -1907,6 +1907,8 @@ def run_safetensors_tool_loop(
                 caller_images = trim_image_turns(conversation, images_sink, keep = caller_images)
 
         yield {"type": "status", "text": ""}
+        if tool_controller.asked_user:
+            return
         forced_resolved = forced_resolved or tool_denied
 
         if tool_controller.force_final_answer:

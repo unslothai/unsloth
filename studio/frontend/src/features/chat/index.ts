@@ -742,3 +742,10 @@ export { chatLocalModelOptions } from "./local-model-options";
 export { readLastLocalModelLoad } from "./utils/last-local-model-load";
 export { decideAutoRead } from "./utils/auto-read-aloud";
 export { wantsDownloadManagerStaging } from "./utils/model-download-staging";
+export {
+  askUserChosen,
+  askUserOptions,
+  askUserShown,
+  markAskUserLiteralReply,
+  takeAskUserLiteralReply,
+} from "./utils/ask-user";

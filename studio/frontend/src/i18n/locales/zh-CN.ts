@@ -640,6 +640,12 @@ export const zhCN = {
     readOnly: "{path}（只读）",
     writable: "{path}（可写）",
   },
+  askUser: {
+    label: "问题",
+    typeOwn: "或输入你自己的回答",
+    skip: "跳过",
+    skipMessage: "跳过，你来决定",
+  },
   computerUse: {
     label: "电脑操作",
     pill: "电脑",
@@ -3573,6 +3579,9 @@ export const zhCN = {
         visibility: "工具调用",
         visibilityDescription:
           "工具活动如何展开。你仍可自行展开或折叠任意调用。",
+        followUpQuestions: "追问",
+        followUpQuestionsDescription:
+          "当请求不明确时，允许模型提出一个简短的选择题。",
         foldIntoThinking: "将工具调用归入思考过程",
         foldIntoThinkingDescription:
           "把该轮的工具调用显示在思考区块内，而不是各自独立成行。",

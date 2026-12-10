@@ -641,6 +641,12 @@ export const ja = {
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
   },
+  askUser: {
+    label: "質問",
+    typeOwn: "または自分で回答を入力",
+    skip: "スキップ",
+    skipMessage: "スキップ、おまかせします",
+  },
   computerUse: {
     label: "コンピュータ操作",
     pill: "コンピュータ",
@@ -3602,6 +3608,9 @@ export const ja = {
         visibility: "ツール呼び出し",
         visibilityDescription:
           "ツールの動作の開き方。個々の呼び出しは手動で展開・折りたたみできます。",
+        followUpQuestions: "確認の質問",
+        followUpQuestionsDescription:
+          "依頼があいまいなとき、モデルが選択式の短い質問をできるようにします。",
         foldIntoThinking: "ツール呼び出しを思考にまとめる",
         foldIntoThinkingDescription:
           "そのターンのツール呼び出しを独立した行ではなく思考ブロック内に表示します。",

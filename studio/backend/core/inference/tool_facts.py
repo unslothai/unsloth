@@ -27,6 +27,9 @@ _mcp_polls: set[str] = set()
 _mcp_reads: set[str] = set()
 
 
+# Studio's own question card: a successful call ends the turn and the answer arrives as the next user message.
+ASK_USER_TOOL_NAME = "ask_user"
+
 # Results blocked until the user acts: telling the user what to do is the answer, not a stall.
 AWAITS_USER = ("[needs_user_load",)
 # Blocked on the user only when the hint says so: an agent with load_model or unload_model can act on it itself.

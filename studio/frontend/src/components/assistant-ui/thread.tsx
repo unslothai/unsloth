@@ -101,6 +101,7 @@ import { plusMenuHintVisible } from "@/features/chat/plus-menu-hint-state";
 import { useOnboardingStore } from "@/features/onboarding/store";
 import { withToolConfirmation } from "@/components/assistant-ui/tool-confirmation-controls";
 import { ToolFallback } from "@/components/assistant-ui/tool-fallback";
+import { AskUserToolUI } from "@/components/assistant-ui/tool-ui-ask-user";
 import { ToolGroup } from "@/components/assistant-ui/tool-group";
 import { CodeExecutionToolUI } from "@/components/assistant-ui/tool-ui-code-execution";
 import {
@@ -116,6 +117,7 @@ import {
   isContextCommand,
   isRewindCommand,
   isSkillsCommand,
+  takeAskUserLiteralReply,
   useContextReportStore,
   useRewindDialogStore,
 } from "@/features/chat";
@@ -5990,6 +5992,8 @@ const Composer: FC<{
       preventDefault: () => void;
       stopPropagation?: () => void;
     }) => {
+      // An ask_user choice is a reply, even when it reads like a command.
+      const command = !takeAskUserLiteralReply();
       const behavior = composerFollowUpBehavior(
         useChatPreferencesStore.getState().followUpBehavior,
         submitIntentRef.current,
@@ -6007,7 +6011,12 @@ const Composer: FC<{
         return;
       }
       // A command, not a prompt: ahead of the model and queue gates, so it works with no model loaded.
-      if (!overlay && !hasAttachments && isRewindCommand(composerText)) {
+      if (
+        command &&
+        !overlay &&
+        !hasAttachments &&
+        isRewindCommand(composerText)
+      ) {
         event.preventDefault();
         if (threadIsRunning || aui.thread().getState().isRunning) {
           toast.error(translate("rewind.waitForResponse"));
@@ -6020,7 +6029,12 @@ const Composer: FC<{
         });
         return;
       }
-      if (!overlay && !hasAttachments && isContextCommand(composerText)) {
+      if (
+        command &&
+        !overlay &&
+        !hasAttachments &&
+        isContextCommand(composerText)
+      ) {
         event.preventDefault();
         const runtime = useChatRuntimeStore.getState();
         // The count endpoint refuses while anything generates.
@@ -6052,6 +6066,7 @@ const Composer: FC<{
         return;
       }
       if (
+        command &&
         !overlay &&
         !hasAttachments &&
         !hasPendingAudio &&
@@ -6065,6 +6080,7 @@ const Composer: FC<{
         return;
       }
       if (
+        command &&
         !overlay &&
         !hasAttachments &&
         !hasPendingAudio &&
@@ -8642,6 +8658,7 @@ const ASSISTANT_PART_COMPONENTS = {
       generate_image: ImageGenerationToolUIConfirmable,
       generate_video: VideoGenerationToolUIConfirmable,
       render_html: RenderHtmlToolUIConfirmable,
+      ask_user: AskUserToolUI,
     },
     Fallback: ToolFallbackConfirmable,
   },

@@ -706,6 +706,12 @@ export const es419 = {
     readOnly: "{path} (solo lectura)",
     writable: "{path} (con escritura)",
   },
+  askUser: {
+    label: "Pregunta",
+    typeOwn: "O escribe tu propia respuesta",
+    skip: "Omitir",
+    skipMessage: "Omitir, decide tú",
+  },
   computerUse: {
     label: "Uso de la computadora",
     pill: "Computadora",
@@ -3936,6 +3942,9 @@ export const es419 = {
         visibility: "Llamadas a herramientas",
         visibilityDescription:
           "Cómo se abre la actividad de las herramientas. Puedes expandir o contraer cualquier llamada por tu cuenta.",
+        followUpQuestions: "Preguntas de seguimiento",
+        followUpQuestionsDescription:
+          "Permite que el modelo haga una pregunta rápida de opción múltiple cuando una solicitud no es clara.",
         foldIntoThinking: "Agrupar las llamadas a herramientas en Razonamiento",
         foldIntoThinkingDescription:
           "Muestra las llamadas a herramientas de un turno dentro de su bloque de Razonamiento en lugar de en filas propias.",

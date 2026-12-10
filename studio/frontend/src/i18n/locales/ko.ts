@@ -640,6 +640,12 @@ export const ko = {
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
   },
+  askUser: {
+    label: "질문",
+    typeOwn: "또는 직접 답변 입력",
+    skip: "건너뛰기",
+    skipMessage: "건너뛰고 알아서 정해 줘",
+  },
   computerUse: {
     label: "컴퓨터 사용",
     pill: "컴퓨터",
@@ -3610,6 +3616,9 @@ export const ko = {
         visibility: "도구 호출",
         visibilityDescription:
           "도구 활동이 열리는 방식. 각 호출은 직접 펼치거나 접을 수 있습니다.",
+        followUpQuestions: "후속 질문",
+        followUpQuestionsDescription:
+          "요청이 불분명할 때 모델이 간단한 객관식 질문을 할 수 있게 합니다.",
         foldIntoThinking: "도구 호출을 사고 과정으로 묶기",
         foldIntoThinkingDescription:
           "해당 턴의 도구 호출을 별도 행 대신 사고 과정 블록 안에 표시합니다.",

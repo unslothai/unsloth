@@ -640,6 +640,12 @@ export const ptBR = {
     readOnly: "{path} (somente leitura)",
     writable: "{path} (gravável)",
   },
+  askUser: {
+    label: "Pergunta",
+    typeOwn: "Ou digite sua própria resposta",
+    skip: "Pular",
+    skipMessage: "Pular, você decide",
+  },
   computerUse: {
     label: "Uso do computador",
     pill: "Computador",
@@ -3646,6 +3652,9 @@ export const ptBR = {
         visibility: "Chamadas de ferramentas",
         visibilityDescription:
           "Como a atividade de ferramentas abre. Você ainda pode expandir ou recolher qualquer chamada.",
+        followUpQuestions: "Perguntas de acompanhamento",
+        followUpQuestionsDescription:
+          "Permite que o modelo faça uma pergunta rápida de múltipla escolha quando um pedido não estiver claro.",
         foldIntoThinking: "Agrupar chamadas de ferramentas no Raciocínio",
         foldIntoThinkingDescription:
           "Mostra as chamadas de ferramentas de um turno dentro do bloco de Raciocínio em vez de em linhas próprias.",

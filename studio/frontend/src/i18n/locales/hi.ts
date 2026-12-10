@@ -640,6 +640,12 @@ export const hi = {
     readOnly: "{path} (केवल पढ़ने के लिए)",
     writable: "{path} (लिखने योग्य)",
   },
+  askUser: {
+    label: "प्रश्न",
+    typeOwn: "या अपना उत्तर लिखें",
+    skip: "छोड़ें",
+    skipMessage: "छोड़ें, आप तय करें",
+  },
   computerUse: {
     label: "कंप्यूटर उपयोग",
     pill: "कंप्यूटर",
@@ -3639,6 +3645,9 @@ export const hi = {
         visibility: "टूल कॉल",
         visibilityDescription:
           "टूल गतिविधि कैसे खुलती है। आप किसी भी कॉल को खुद विस्तृत या संक्षिप्त कर सकते हैं।",
+        followUpQuestions: "अनुवर्ती प्रश्न",
+        followUpQuestionsDescription:
+          "अनुरोध अस्पष्ट होने पर मॉडल को एक छोटा बहुविकल्पीय प्रश्न पूछने दें।",
         foldIntoThinking: "टूल कॉल को थिंकिंग के अंतर्गत समूहित करें",
         foldIntoThinkingDescription:
           "किसी टर्न के टूल कॉल अलग पंक्तियों के बजाय उसके थिंकिंग ब्लॉक के भीतर दिखाएँ।",

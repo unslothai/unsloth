@@ -640,6 +640,12 @@ export const fr = {
     readOnly: "{path} (lecture seule)",
     writable: "{path} (modifiable)",
   },
+  askUser: {
+    label: "Question",
+    typeOwn: "Ou saisissez votre propre réponse",
+    skip: "Passer",
+    skipMessage: "Passer, à toi de décider",
+  },
   computerUse: {
     label: "Utilisation de l'ordinateur",
     pill: "Ordinateur",
@@ -3674,6 +3680,9 @@ export const fr = {
         visibility: "Appels d’outils",
         visibilityDescription:
           "Comment l’activité des outils s’ouvre. Vous pouvez toujours déplier ou replier un appel vous-même.",
+        followUpQuestions: "Questions de suivi",
+        followUpQuestionsDescription:
+          "Autoriser le modèle à poser une courte question à choix multiples lorsqu'une demande n'est pas claire.",
         foldIntoThinking: "Regrouper les appels d’outils dans la Réflexion",
         foldIntoThinkingDescription:
           "Affiche les appels d’outils d’un tour dans son bloc de Réflexion plutôt que sur leurs propres lignes.",

@@ -701,6 +701,12 @@ export const fa = {
     readOnly: "{path} (فقط خواندنی)",
     writable: "{path} (قابل نوشتن)",
   },
+  askUser: {
+    label: "پرسش",
+    typeOwn: "یا پاسخ خودتان را بنویسید",
+    skip: "رد کردن",
+    skipMessage: "رد کن، خودت تصمیم بگیر",
+  },
   computerUse: {
     label: "استفاده از رایانه",
     pill: "رایانه",
@@ -3870,6 +3876,9 @@ export const fa = {
         visibility: "فراخوانی‌های ابزار",
         visibilityDescription:
           "نحوهٔ باز شدن فعالیت ابزار. همچنان می‌توانید هر فراخوانی را خودتان باز یا جمع کنید.",
+        followUpQuestions: "پرسش‌های تکمیلی",
+        followUpQuestionsDescription:
+          "به مدل اجازه دهید وقتی درخواست روشن نیست یک پرسش چندگزینه‌ای کوتاه بپرسد.",
         foldIntoThinking: "گروه‌بندی فراخوانی‌های ابزار زیر «تفکر»",
         foldIntoThinkingDescription:
           "فراخوانی‌های ابزار هر نوبت داخل بلوک «تفکر» همان نوبت نمایش داده شوند، نه در ردیف‌های جداگانه.",

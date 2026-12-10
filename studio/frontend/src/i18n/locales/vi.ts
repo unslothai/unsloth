@@ -703,6 +703,12 @@ export const vi = {
     readOnly: "{path} (chỉ đọc)",
     writable: "{path} (ghi được)",
   },
+  askUser: {
+    label: "Câu hỏi",
+    typeOwn: "Hoặc nhập câu trả lời của bạn",
+    skip: "Bỏ qua",
+    skipMessage: "Bỏ qua, bạn quyết định",
+  },
   computerUse: {
     label: "Sử dụng máy tính",
     pill: "Máy tính",
@@ -3884,6 +3890,9 @@ export const vi = {
         visibility: "Lệnh gọi công cụ",
         visibilityDescription:
           "Cách mở hoạt động của công cụ. Bạn vẫn có thể tự mở rộng hoặc thu gọn bất kỳ lệnh gọi nào.",
+        followUpQuestions: "Câu hỏi làm rõ",
+        followUpQuestionsDescription:
+          "Cho phép mô hình hỏi nhanh một câu trắc nghiệm khi yêu cầu chưa rõ ràng.",
         foldIntoThinking: "Nhóm lệnh gọi công cụ vào Suy nghĩ",
         foldIntoThinkingDescription:
           "Hiển thị các lệnh gọi công cụ của một lượt bên trong khối Suy nghĩ của lượt đó thay vì trên các hàng riêng.",

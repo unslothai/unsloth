@@ -637,6 +637,12 @@ export const en = {
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
   },
+  askUser: {
+    label: "Question",
+    typeOwn: "Or type your own answer",
+    skip: "Skip",
+    skipMessage: "Skip, you decide",
+  },
   computerUse: {
     label: "Computer use",
     pill: "Computer",
@@ -3650,6 +3656,9 @@ export const en = {
         visibility: "Tool calls",
         visibilityDescription:
           "How tool activity opens. You can still expand or collapse any call yourself.",
+        followUpQuestions: "Follow-up questions",
+        followUpQuestionsDescription:
+          "Let the model ask a quick multiple-choice question when a request is unclear.",
         foldIntoThinking: "Group tool calls under Thinking",
         foldIntoThinkingDescription:
           "Show a turn's tool calls inside its Thinking block instead of on their own rows.",
