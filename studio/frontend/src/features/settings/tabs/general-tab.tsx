@@ -95,6 +95,7 @@ import { MlWarmupSection } from "../components/ml-warmup-section";
 import { NotificationFrequencySelect } from "../components/notification-frequency-select";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
+import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { StudioVersionSection } from "../components/studio-version-section";
 import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
@@ -246,6 +247,7 @@ async function resetAllPrefs() {
 }
 
 export function GeneralTab() {
+  const desktopAppVersion = useDesktopAppVersion();
   const isOwner = useIsAccountOwner();
   const t = useT();
   const hfToken = useChatRuntimeStore((s) => s.hfToken);
@@ -550,7 +552,7 @@ export function GeneralTab() {
         </p>
       </header>
 
-      <StudioVersionSection>
+      <StudioVersionSection desktopAppVersion={desktopAppVersion}>
         {isTauri ? (
           <div data-settings-label={t("settings.about.updates")}>
             <DesktopUpdateControl />

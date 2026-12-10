@@ -246,6 +246,7 @@ from ..kernels import (
 from ..kernels.bnb_override import install_bnb_nf4_override as _install_bnb_nf4_override
 from ..kernels.rope_embedding import register_split_model
 from ._cache_kwarg import get_cache_kwarg
+from ..utils.per_layer_config import kv_heads_and_head_dim
 from .nf4_embedding import quantize_frozen_embeddings_nf4, is_nf4_embedding
 from ._lora_scale_warning import warn_low_rank_lora_alpha
 from ._utils import (
@@ -284,6 +285,7 @@ from ._utils import (
     set_module_gradient_checkpointing,
     switch_training_mode,
     _is_seq2seq_lm_config,
+    _set_generate_param,
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
@@ -309,7 +311,9 @@ from .gguf_packed import (
     _remember_gguf_load,
     gguf_input_embedding_on_host,
     gguf_packed_auto_offload_plan,
-    gguf_packed_no_disk_spill,
+    gguf_packed_planner_inputs,
+    gguf_packed_offload_disk,
+    gguf_offload_placement_message,
 )
 from ._utils import EXPERT_LORA_NOTE_ATTR, raise_if_expert_lora_shortfall
 from .loader_utils import (
@@ -2361,8 +2365,8 @@ def _static_cache_bytes(
             if type(getattr(layer, "max_cache_len", None)) is int
         )
     n_heads = text_config.num_attention_heads
-    kv_heads = getattr(text_config, "num_key_value_heads", None) or n_heads
-    head_dim = getattr(text_config, "head_dim", None) or text_config.hidden_size // n_heads
+    # Heterogeneous configs (Gemma 4, transformers >= 5.15) raise on a global head_dim: take the widest K / V row.
+    kv_heads, head_dim = kv_heads_and_head_dim(text_config, n_heads, text_config.hidden_size)
     # MLA (DeepSeek) caches keys of nope + rope dims and values of v_head_dim.
     nope = getattr(text_config, "qk_nope_head_dim", None)
     rope = getattr(text_config, "qk_rope_head_dim", None)
@@ -2623,7 +2627,9 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             config_pad_token_id = decoder_pad_token_id
     if (is_dia or _is_text_seq2seq_config(self.config)) and config_pad_token_id is not None:
         default_pad_token_id = config_pad_token_id
-    kwargs["pad_token_id"] = kwargs.pop("pad_token_id", default_pad_token_id)
+    _set_generate_param(
+        kwargs, "pad_token_id", kwargs.get("pad_token_id", default_pad_token_id), overwrite = False
+    )
 
     try:
         kwargs["pixel_values"] = kwargs["pixel_values"].to(dtype)
@@ -2664,9 +2670,9 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         isinstance(unsupported_fields, dict) and "cache_implementation" in unsupported_fields
     )
     if _uses_flash_attention_for_generation(self.config):
-        # Pin the literal "dynamic": None is merged back to the model default, and a static cache still arrives via kwargs or the caller's generation_config (TRL). The kwarg wins, since update runs last; skip it when the caller passed a cache.
+        # Pin the literal "dynamic": None is merged back to the model default, and a static cache still arrives via kwargs or the caller's generation_config (TRL); skip it when the caller passed a cache.
         if _caller_cache is None and not rejects_cache_fields:
-            kwargs["cache_implementation"] = "dynamic"
+            _set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
         try:
             with (
                 _get_inference_mode_context_manager(self),
@@ -2765,21 +2771,14 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     compile_config = _decode_compile_config if compile_decode else _compile_config
     if _is_decode_compile_model(self):
         _match_compiled_call(self, compile_decode)
-    if "generation_config" in kwargs:
-        kwargs["generation_config"].cache_implementation = (
-            dynamic_implementation if force_dynamic_cache else cache_implementation
-        )
-        # kwargs are applied after the config merge, so an explicit value survives.
-        if force_dynamic_cache:
-            kwargs["cache_implementation"] = dynamic_implementation
-        if cache_implementation is not None:
-            kwargs["generation_config"].compile_config = compile_config
-    else:
-        kwargs["cache_implementation"] = (
-            dynamic_implementation if force_dynamic_cache else cache_implementation
-        )
-        if cache_implementation is not None:
-            kwargs["compile_config"] = compile_config
+    _set_generate_param(
+        kwargs,
+        "cache_implementation",
+        dynamic_implementation if force_dynamic_cache else cache_implementation,
+        force = force_dynamic_cache,
+    )
+    if cache_implementation is not None:
+        _set_generate_param(kwargs, "compile_config", compile_config)
 
     decode_scope = _CompileDecodeOnRepeat(self) if compile_decode else contextlib.nullcontext()
 
@@ -5297,6 +5296,13 @@ class FastBaseModel:
                 "a caller-supplied config may not describe the repo the planner rebuilds"
             )
 
+        _gguf_hub_kwargs = dict(
+            subfolder = kwargs.get("subfolder"),
+            revision = _revision,
+            token = token,
+            cache_dir = kwargs.get("cache_dir"),
+            local_files_only = local_files_only or None,
+        )
         # A no-op unless the caller asked for "unsloth" (or set UNSLOTH_AUTO_DEVICE_MAP); an already-planned map comes back unchanged.
         device_map = resolve_unsloth_device_map(
             requested_device_map(device_map),
@@ -5307,6 +5313,18 @@ class FastBaseModel:
             skip_reason = _planner_skip_reason,
             planner_config = _planner_config,
             planner_config_reason = _planner_config_reason,
+            # Packed GGUF layers stay GGUF blocks; a model rebuilt from the config would size them dense.
+            planner_inputs = (
+                lambda: gguf_packed_planner_inputs(
+                    model_name,
+                    kwargs.get("gguf_file"),
+                    auto_config,
+                    torch_dtype if isinstance(torch_dtype, torch.dtype) else None,
+                    _gguf_hub_kwargs,
+                )
+            )
+            if _gguf_packed_load
+            else None,
             **planner_config_overrides(kwargs),
             token = token,
             trust_remote_code = trust_remote_code,
@@ -5352,11 +5370,7 @@ class FastBaseModel:
                     kwargs.get("gguf_file"),
                     auto_config,
                     torch_dtype,
-                    subfolder = kwargs.get("subfolder"),
-                    revision = _revision,
-                    token = token,
-                    cache_dir = kwargs.get("cache_dir"),
-                    local_files_only = local_files_only or None,
+                    **_gguf_hub_kwargs,
                 )
                 if _gguf_packed_load
                 else ({}, None)
@@ -5687,7 +5701,7 @@ class FastBaseModel:
                 ):
                     try:
                         with (
-                            gguf_packed_no_disk_spill(_gguf_packed_offload),
+                            gguf_packed_offload_disk(_gguf_packed_offload),
                             gguf_input_embedding_on_host(
                                 bool(_offload_embedding_mode) and not is_distributed()
                             ),
@@ -6494,6 +6508,9 @@ class FastBaseModel:
         if _gguf_packed_offload:
             # The swap's disk tier reads packed blocks in place from the GGUF this record names.
             _remember_gguf_load(model, kwargs.get("gguf_file"), kwargs.get("subfolder"))
+            _placement = gguf_offload_placement_message(_block_swap_state)
+            if _placement is not None:
+                print(_placement)
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
             model,
@@ -6504,6 +6521,16 @@ class FastBaseModel:
         mark_auto_offload_for_ddp(model, _ddp_auto_swap)
         if _expert_lora_note:
             setattr(model, EXPERT_LORA_NOTE_ATTR, _expert_lora_note)
+        if (
+            _offload_layers_auto
+            and _embedding_needed is not None
+            and not _ddp_auto_swap
+            and not is_distributed()
+            and getattr(model, "_unsloth_block_swap", None) is None
+            and use_gradient_checkpointing
+        ):
+            # "auto" planned no layer; the trainer still re-plans for its real batch.
+            model._unsloth_offload_layers_auto = planned_prefetch_depth(device_map_planner_kwargs)
 
         # Run last: patch_model_and_tokenizer drops embedding _hf_hook; split models hit cross-device lookups
         _base = model.get_base_model() if hasattr(model, "get_base_model") else model
@@ -6991,6 +7018,9 @@ class FastBaseModel:
             layers_to_transform = layers_pattern = None
 
         validate_init_target_parameters(init_lora_weights, target_parameters)
+        from ._moe_lora_dropout import lora_config_dropout
+
+        lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
 
         local_variables = {
             **locals(),

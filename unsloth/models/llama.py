@@ -21,7 +21,7 @@ from typing import Optional, Tuple, List, Union
 from ._utils import *
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
-from ._utils import _ignore_block_swap_params_for_ddp
+from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
@@ -190,6 +190,7 @@ from .vision import (
     restore_input_embedding,
     settle_gguf_host_embedding,
 )
+from .gguf_packed import gguf_packed_planner_inputs as _gguf_packed_planner_inputs
 from .loader_utils import is_distributed as _is_distributed
 
 from transformers.models.llama.modeling_llama import (
@@ -1909,6 +1910,15 @@ def LlamaModel_fast_forward(
         if output_attentions:
             all_self_attns += (layer_outputs[1],)
 
+    # The fused norms skip the norm's accelerate hook, so a split map's last layer and norm can sit on different cards.
+    _final_norm = self.final_layernorm if IS_FALCON_H1 else self.norm
+    _final_norm_weight = getattr(_final_norm, "weight", None)
+    if (
+        isinstance(_final_norm_weight, torch.Tensor)
+        and _final_norm_weight.device != hidden_states.device
+        and _final_norm_weight.device.type != "meta"
+    ):
+        hidden_states = hidden_states.to(_final_norm_weight.device)
     # The inference norms write in place, which breaks a later backward (#895).
     if use_cache and not hidden_states.requires_grad:
         if IS_FALCON_H1:
@@ -2075,6 +2085,10 @@ def _LlamaModel_fast_forward_inference(
                 block_swap.leave(idx)
 
             next_decoder_cache.append(present_key_value)
+        # A split map can put the final norm on another card than the last layer.
+        _norm_weight = getattr(self.model.norm, "weight", None)
+        if isinstance(_norm_weight, torch.Tensor) and _norm_weight.device.type != "meta":
+            X, residual = move_to_device(_norm_weight.device, X, residual)
         X = add_rms_layernorm_inference(
             self.model.norm,
             X,
@@ -3441,9 +3455,9 @@ def unsloth_fast_generate(self, *args, **kwargs):
                 del module.paged_attention_K, module.paged_attention_V, module.paged_attention
         # A user StaticCache triggers CUDA-graph auto-compile, which overwrites the decode buffers.
         if hasattr(getattr(self, "generation_config", None), "disable_compile"):
-            kwargs.setdefault("disable_compile", True)
+            _set_generate_param(kwargs, "disable_compile", kwargs.get("disable_compile", True))
     else:
-        kwargs["cache_implementation"] = "dynamic"
+        _set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
     # transformers 4.50 renamed num_logits_to_keep to logits_to_keep; re-emit the spelling forward() accepts.
     _provided_num = kwargs.pop("num_logits_to_keep", None)
     _provided_logits = kwargs.pop("logits_to_keep", None)
@@ -3467,7 +3481,9 @@ def unsloth_fast_generate(self, *args, **kwargs):
     if model_eos_token_id is not None and hasattr(model_eos_token_id, "__iter__"):
         model_eos_token_id = model_eos_token_id[0]
 
-    kwargs["pad_token_id"] = kwargs.pop("pad_token_id", model_eos_token_id)
+    _set_generate_param(
+        kwargs, "pad_token_id", kwargs.get("pad_token_id", model_eos_token_id), overwrite = False
+    )
 
     # Decided once per call so the prefill and every decode step agree.
     with _decode_graphs.generate_scope():
@@ -4620,6 +4636,24 @@ class FastLlamaModel:
             # Re-quantized packed checkpoint: config.json would size it as compressed-tensors and refuse bnb flags.
             planner_config = compressed_tensors_prepared_config(model_config),
             planner_config_reason = "this unsloth_zoo cannot plan from the prepared config of a re-quantized checkpoint",
+            # Packed GGUF layers stay GGUF blocks; a model rebuilt from the config would size them dense.
+            planner_inputs = (
+                lambda: _gguf_packed_planner_inputs(
+                    model_name,
+                    kwargs.get("gguf_file"),
+                    model_config,
+                    dtype if isinstance(dtype, torch.dtype) else None,
+                    dict(
+                        subfolder = kwargs.get("subfolder"),
+                        revision = revision,
+                        token = token,
+                        cache_dir = kwargs.get("cache_dir"),
+                        local_files_only = kwargs.get("local_files_only") or None,
+                    ),
+                )
+            )
+            if kwargs.get("gguf_file") and kwargs.get("gguf_packed")
+            else None,
             **planner_config_overrides(kwargs),
             token = token,
             trust_remote_code = trust_remote_code,
@@ -5411,6 +5445,12 @@ class FastLlamaModel:
                     layers_to_transform = list(range(_total_layers - _n, _total_layers))
 
             peft_config = model.peft_config["default"].to_dict()
+            # Expert LoRA (target_parameters) was built with lora_dropout = 0; the same request matches it.
+            from ._moe_lora_dropout import lora_config_dropout
+
+            lora_dropout = lora_config_dropout(
+                lora_dropout, peft_config.get("target_parameters"), notice = False
+            )
             # A scalar-made adapter keeps the int in to_dict(); compare as a list.
             _stored_layers = peft_config.get("layers_to_transform")
             if isinstance(_stored_layers, int) and not isinstance(_stored_layers, bool):
@@ -5791,6 +5831,9 @@ class FastLlamaModel:
             layers_to_transform = layers_pattern = None
 
         validate_init_target_parameters(init_lora_weights, target_parameters)
+        from ._moe_lora_dropout import lora_config_dropout
+
+        lora_dropout = lora_config_dropout(lora_dropout, target_parameters)
 
         arguments = dict(
             r = r,

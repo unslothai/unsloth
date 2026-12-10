@@ -90,8 +90,10 @@ def adam_8bit_blockwise_torch(
     weight_decay,
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
+    v_floor = False,
 ):
-    """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place."""
+    """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. v_floor: a positive second
+    moment keeps a nonzero code, as the Triton kernels' V_FLOOR (8-bit embedding state)."""
     n = p.numel()
     if n == 0:
         return
@@ -144,8 +146,12 @@ def adam_8bit_blockwise_torch(
         q1 = quantize_2d_torch(code1, s1 / new1[:, None], True)
         # Keep the first moment's sign: one code step towards it.
         flip = torch.signbit(code1[q1]) != torch.signbit(s1)
+        if v_floor:
+            flip = flip & (s1 != 0)
         q1 = torch.where(flip, torch.where(s1 > 0, q1 + 1, q1 - 1), q1) & 255
         q2 = quantize_2d_torch(code2, s2 / new2[:, None], False)
+        if v_floor:
+            q2 = torch.where((s2 > 0) & (q2 == 0), 1, q2)
         flat_1[lo:hi] = q1.reshape(-1)[:valid].to(torch.uint8)
         flat_2[lo:hi] = q2.reshape(-1)[:valid].to(torch.uint8)
 

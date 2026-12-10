@@ -59,14 +59,12 @@ def _inputs(
     return h, t, w_logp, w_ent
 
 
-def _ref_logits(
-    head,
-    h,
+def _transform(
+    z,
     temperature = TEMPERATURE,
     scale = SCALE,
     softcap = SOFTCAP,
 ):
-    z = head(h).double()
     if scale:
         z = z * scale
     if softcap:
@@ -82,6 +80,64 @@ def _head_grads(model):
     }
 
 
+# float32 unit roundoff and the probabilistic rounding-error constant (Higham and Mary 2019: a length-K float32
+# dot product errs by about lambda * sqrt(K) * u * sum |terms|, lambda a few units with high probability).
+_U32, _LAMBDA = 2.0**-24, 8.0
+
+
+def _vocab_reduction_slack(head, grad_logits, h):
+    """Rounding the float32 gradients' reductions over the vocab may add, per element, from the float64 run.
+
+    The hidden gradient sums grad_logits[v] * W[v] (and, through LoRA, grad_logits[v] * lora_B[v]) over every
+    vocab id. Its float32 rounding scales with sum |terms|, not with the result: on a token whose terms cancel
+    (LoRA: 20x to 70x here) the error relative to the gradient grows, and how much depends on the BLAS kernel's
+    summation order (MKL_CBWR=COMPATIBLE or MKL_ENABLE_INSTRUCTIONS=SSE4_2 make it 40x worse than AVX-512).
+    A wrong slice, scale or missing LoRA term is a relative error of the gradient itself, far above this.
+    """
+    g = grad_logits.detach().abs().reshape(-1, grad_logits.shape[-1])
+    x = h.detach().double().abs().reshape(-1, h.shape[-1])
+    lora = "lora_A" in head._modules
+    weight = head.base_layer.weight if lora else head.weight
+    hidden = g @ weight.detach().double().abs()
+    slack = {}
+    if lora:
+        A, B = head.lora_A["default"].weight, head.lora_B["default"].weight
+        s = head.scaling["default"]
+        gb = g @ B.detach().double().abs()
+        hidden = hidden + s * gb @ A.detach().double().abs()
+        # lora_A.grad = scaling * (grad_logits @ lora_B)^T @ h: the same vocab-long reduction.
+        slack["lora_A.default.weight"] = s * gb.T @ x
+    slack["hidden_grad"] = hidden.reshape(h.shape)
+    factor = _LAMBDA * _U32 * grad_logits.shape[-1] ** 0.5
+    return {name: factor * value for name, value in slack.items()}
+
+
+def _scorer_slack(head, h, t, w_logp, w_ent):
+    """Rounding slack for the scorers' gradients, from a float64 upper bound on |d loss / d logits|.
+
+    The scorers weight log p by w_logp and entropy (or mean logits) by w_ent, with or without the logit
+    transforms; the sum of the terms' absolute gradients bounds every case. Both sides there are float32.
+    """
+    y0 = head(h).detach().double()
+    slack = {}
+    for transform in ((TEMPERATURE, SCALE, SOFTCAP), (1.0, 0.0, 0.0)):
+        y = y0.clone().requires_grad_(True)
+        z = _transform(y, *transform)
+        logp_all = torch.log_softmax(z, -1)
+        terms = (
+            logp_all.gather(-1, t.unsqueeze(-1)).squeeze(-1),
+            -(logp_all.exp() * logp_all).sum(-1),
+            z.mean(-1),
+        )
+        grads = [torch.autograd.grad(term.sum(), y, retain_graph = True)[0].abs() for term in terms]
+        bound = w_logp.abs().unsqueeze(-1) * grads[0] + w_ent.abs().unsqueeze(-1) * (
+            grads[1] + grads[2]
+        )
+        for name, value in _vocab_reduction_slack(head, bound, h).items():
+            slack[name] = 2 * value if name not in slack else torch.maximum(slack[name], 2 * value)
+    return slack
+
+
 def _case_parity(rank, world, tmp, head):
     from torch.distributed.device_mesh import init_device_mesh
 
@@ -94,7 +150,9 @@ def _case_parity(rank, world, tmp, head):
     out = {}
 
     hr = h.double().requires_grad_(True)
-    z = _ref_logits(_head(ref), hr)
+    y = _head(ref)(hr).double()
+    y.retain_grad()
+    z = _transform(y)
     logp_all = torch.log_softmax(z, -1)
     logp = logp_all.gather(-1, t.unsqueeze(-1)).squeeze(-1)
     ent = -(logp_all.exp() * logp_all).sum(-1)
@@ -107,6 +165,7 @@ def _case_parity(rank, world, tmp, head):
         "mean": z.detach().mean(-1),
         "lssp": torch.logsumexp(2 * logp_all.detach(), -1),
         "top1": z.detach().argmax(-1) == t,
+        "slack": _vocab_reduction_slack(_head(ref), y.grad, h),
     }
 
     gathers = tpn.VOCAB_PARALLEL_CALLS["gather"]
@@ -172,7 +231,7 @@ def _case_scorers(rank, world, tmp, head):
     h, t, w_logp, w_ent = _inputs(model)
     mask = torch.ones_like(t, dtype = torch.bool)
     mask[1, 3:] = False
-    out = {"tp": {}, "ref": {}}
+    out = {"tp": {}, "ref": {}, "slack": _scorer_slack(ref_head, h, t, w_logp, w_ent)}
     start = dict(tpn.VOCAB_PARALLEL_CALLS)
 
     def run(name, fn, m, lm_weight):
@@ -530,10 +589,37 @@ def _close(
     expected,
     name,
     rtol = 2e-5,
+    slack = None,
 ):
     actual, expected = actual.double(), expected.double()
     atol = max(1e-6, rtol * float(expected.abs().max()))
-    torch.testing.assert_close(actual, expected, rtol = rtol, atol = atol, msg = lambda m: f"{name}: {m}")
+    if slack is None:
+        torch.testing.assert_close(
+            actual, expected, rtol = rtol, atol = atol, msg = lambda m: f"{name}: {m}"
+        )
+        return
+    # per element: the usual tolerance plus the float32 rounding the element's vocab reduction may carry.
+    assert actual.shape == expected.shape == slack.shape, (
+        name,
+        actual.shape,
+        expected.shape,
+        slack.shape,
+    )
+    slack = slack.double()
+    diff = (actual - expected).abs()
+    allowed = atol + rtol * expected.abs() + slack
+    # NaN compares False against every bound: reject non-finite values explicitly.
+    bad = (
+        ~(diff <= allowed)
+        | ~torch.isfinite(actual)
+        | ~torch.isfinite(expected)
+        | ~torch.isfinite(slack)
+    )
+    assert not bad.any(), (
+        f"{name}: {int(bad.sum())} / {diff.numel()} elements off; greatest difference "
+        f"{float(diff.max()):.3g}, greatest difference / allowed {float((diff / allowed).max()):.3g}, "
+        f"rounding slack up to {float(slack.max()):.3g}"
+    )
 
 
 @pytest.mark.parametrize("head", ["frozen", "lora", "full"])
@@ -541,14 +627,15 @@ def test_vocab_parallel_log_probs_match_float64(head):
     for rank, res in enumerate(_spawn("parity", 2, head = head)):
         assert res["gathers"] == 0
         tp, ref = res["tp"], res["ref"]
+        slack = ref["slack"]
         for name in ("logp", "entropy", "hidden_grad", "mean", "lssp"):
-            _close(tp[name], ref[name], f"rank {rank} {name}")
+            _close(tp[name], ref[name], f"rank {rank} {name}", slack = slack.get(name))
         assert torch.equal(tp["top1"], ref["top1"])
         assert set(tp["head_grads"]) == set(ref["head_grads"])
         if head != "frozen":
             assert tp["head_grads"], "the trainable head / LoRA got no gradient"
         for name, grad in ref["head_grads"].items():
-            _close(tp["head_grads"][name], grad, f"rank {rank} {name}.grad")
+            _close(tp["head_grads"][name], grad, f"rank {rank} {name}.grad", slack = slack.get(name))
         ref_grad, tp_grad = res["confident"]
         if tp_grad is not None:
             assert ref_grad > 0 and abs(tp_grad - ref_grad) <= 1e-3 * ref_grad, (tp_grad, ref_grad)
@@ -572,13 +659,25 @@ def test_rl_scorers_route_a_vocab_parallel_head(head):
                 else:
                     _close(a, b, f"rank {rank} {name}[{i}]", rtol = 1e-4)
             if ref_hidden_grad is not None:
-                _close(hidden_grad, ref_hidden_grad, f"rank {rank} {name} hidden grad", rtol = 1e-4)
+                _close(
+                    hidden_grad,
+                    ref_hidden_grad,
+                    f"rank {rank} {name} hidden grad",
+                    rtol = 1e-4,
+                    slack = res["slack"]["hidden_grad"],
+                )
             if head == "lora":
                 lora = {n: g for n, g in grads.items() if "lora_" in n}
                 assert lora, f"{name}: no LoRA gradient on the head"
                 ref_lora = {n: g for n, g in ref_grads.items() if "lora_" in n}
                 for n in lora:
-                    _close(lora[n], ref_lora[n], f"rank {rank} {name} {n}.grad", rtol = 1e-4)
+                    _close(
+                        lora[n],
+                        ref_lora[n],
+                        f"rank {rank} {name} {n}.grad",
+                        rtol = 1e-4,
+                        slack = res["slack"].get(n),
+                    )
         assert res["dpo_admitted"] and res["opd_route"]
         assert res["dpo_opd_gathers"] == 0
         lp, mean, lssp, stats_lp = res["dpo_v1"]

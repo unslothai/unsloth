@@ -1428,7 +1428,9 @@ class HttpChatBackend:
             same = True
         elif os.path.exists(model):
             # Mirrors the server's _same_loaded_identifier.
-            same = os.path.normcase(model) == os.path.normcase(loaded)
+            same = os.path.normcase(model) == os.path.normcase(loaded) or _ollama_link_names(
+                model, status.get("model_identifier")
+            )
         else:
             # The server loads an ownerless id as unsloth/<id> (ModelConfig.from_identifier).
             requested = model if "/" in model else f"unsloth/{model}"
@@ -1588,6 +1590,16 @@ def server_load_opts(ctx, load_opts: dict) -> dict:
         if source is None or source.name != "COMMANDLINE":
             opts[name] = None
     return opts
+
+
+def _ollama_link_names(path: str, identifier) -> bool:
+    if not str(identifier or "").startswith("ollama-manifest:"):
+        return False
+    try:
+        from hub.services.models.ollama import ollama_manifest_ref_for_path
+        return ollama_manifest_ref_for_path(path) == identifier
+    except (ImportError, OSError, ValueError):
+        return False
 
 
 def connect_studio_server(

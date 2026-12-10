@@ -3203,6 +3203,9 @@ class ChatCompletionRequest(BaseModel):
     # Scheduled runs restrict the MCP catalog to the servers selected on the task.
     _scheduled_mcp_server_ids: Optional[frozenset[str]] = PrivateAttr(default = None)
     _scheduled_reasoning_effort: Optional[str] = PrivateAttr(default = None)
+    _scheduled_seed: Optional[int] = PrivateAttr(default = None)
+    _scheduled_memory: Optional[dict] = PrivateAttr(default = None)
+    _scheduled_memory_limit: Optional[int] = PrivateAttr(default = None)
 
     model: str = Field(
         "default",
@@ -3553,6 +3556,14 @@ class ChatCompletionRequest(BaseModel):
         300,
         ge = 1,
         description = "[x-unsloth] Timeout in seconds for each tool call execution (9999 = no limit).",
+    )
+    background_tool_calls: Optional[bool] = Field(
+        None,
+        description = (
+            "[x-unsloth] With thread_id: a python or terminal call still running at "
+            "tool_call_timeout keeps running in the background instead of being stopped, and the "
+            "model gets a background_task tool to check on, wait for or stop it."
+        ),
     )
     run_tools_locally: Optional[bool] = Field(
         None,

@@ -1041,14 +1041,21 @@ def single_head_attention(q: Any, k: Any, v: Any) -> Any:
     kt = k.transpose(1, 2)
     out = torch.empty((b, length, v.shape[-1]), dtype = v.dtype, device = v.device)
     kern = _kernels()
-    for i in range(0, length, rows):
-        scores = torch.bmm(q[:, i : i + rows], kt, out_dtype = torch.float32)
-        r = scores.shape[1]
-        probs = torch.empty((b, r, s_pad), dtype = v.dtype, device = v.device)
-        with _on_card(scores):
-            kern.softmax_rows[(b * r,)](scores, probs, s_len, s_pad, scale, BLOCK = 2048, num_warps = 8)
-        del scores
-        torch.bmm(probs, v, out = out[:, i : i + rows])
+    from .diffusion_speed import fp32_out_gemm_scope
+
+    # fp16 accumulation (a consumer-card denoiser speedup) is held off here: cuBLAS refuses the fp32-output QK^T
+    # under it, and the PV GEMM keeps fp32 accumulation over the full key length.
+    with fp32_out_gemm_scope(q.dtype):
+        for i in range(0, length, rows):
+            scores = torch.bmm(q[:, i : i + rows], kt, out_dtype = torch.float32)
+            r = scores.shape[1]
+            probs = torch.empty((b, r, s_pad), dtype = v.dtype, device = v.device)
+            with _on_card(scores):
+                kern.softmax_rows[(b * r,)](
+                    scores, probs, s_len, s_pad, scale, BLOCK = 2048, num_warps = 8
+                )
+            del scores
+            torch.bmm(probs, v, out = out[:, i : i + rows])
     return out
 
 

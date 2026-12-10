@@ -121,3 +121,13 @@ test("a pane's old Off choice never turns off a model that always thinks", () =>
   assert.equal(withComparePaneReasoning(toggleable, "model1").reasoningEnabled, false);
   useCompareReasoningStore.setState({ byPane: {} });
 });
+
+// An unloaded pane shows its own model's default (Qwen4 high), the level its re-run sends.
+test("an unloaded compare pane clamps with its cached model default", () => {
+  const hook = readSrc("components/assistant-ui/composer-model-picker/use-composer-reasoning.ts");
+  assert.match(hook, /reasoningEffortLevels,\s*reasoningEffortDefault,\s*\}\);/);
+  assert.match(
+    hook,
+    /caps \? null : localCaps \? \(localCaps\.reasoningEffortDefault \?\? null\) : reasoningEffortDefault/,
+  );
+});

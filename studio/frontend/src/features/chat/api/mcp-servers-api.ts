@@ -57,6 +57,7 @@ export interface McpBuiltinConfig {
   min_blender_version: string | null;
   project_path?: string;
   installed?: boolean | null;
+  hosted?: boolean;
 }
 
 export interface BlenderMcpSettings {

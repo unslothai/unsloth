@@ -1005,6 +1005,7 @@ def test_catalog_local_folder_entries_keep_safetensors_and_use_id(monkeypatch):
     assert [(e.group, e.name, e.detail, e.model) for e in entries] == [
         ("Downloaded", "Qwen3-0.6B", "", "/models/Qwen3-0.6B"),
         ("Downloaded", "Tiny", "gguf", "/m/Tiny.gguf"),
+        ("Downloaded", "Ollama Qwen", "gguf", "ollama-manifest:%2Fmodels%2Fmanifests%2Fqwen"),
     ]
 
 

@@ -359,6 +359,7 @@ jobs:
             tests/test_chat_eos_template_refresh.py \
             tests/test_dataset_preview_role_aliases.py \
             tests/test_token_preview.py \
+            tests/test_token_preview_gguf.py \
             tests/test_inkling2_studio_training.py \
             tests/test_gguf_training_pricing.py \
             tests/test_hf_xet_fallback.py \

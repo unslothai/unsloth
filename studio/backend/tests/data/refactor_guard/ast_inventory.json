@@ -1158,7 +1158,6 @@
       "_TC_FUNC_CLOSE_RE": "'\\\\s*</function>\\\\s*$' flags=32",
       "_TC_FUNC_START_RE": "'<function(?:=([\\\\w\\\\.\\\\-]+)|\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\")>\\\\s*' flags=32",
       "_TC_JSON_START_RE": "'<tool_call>\\\\s*\\\\{' flags=32",
-      "_TC_PARAM_CLOSE_RE": "'\\\\s*</(?:parameter|param)>\\\\s*$' flags=32",
       "_TC_PARAM_START_RE": "'<(?:parameter|param)(?:=([\\\\w\\\\.\\\\-]+)|\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\")>[^\\\\S\\\\n]*' flags=32",
       "_TOOL_ALL_PATS[0]": "'<tool_call>.*?</tool_call>' flags=48",
       "_TOOL_ALL_PATS[10]": "'<\\\\|tool_call>(?=\\\\s*call\\\\s*:|\\\\s*$).*$' flags=48",
@@ -1241,7 +1240,6 @@
       "re.compile('\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*')": 1,
       "re.compile('\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*\\\\.\\\\s*call\\\\s*\\\\(')": 1,
       "re.compile('\\\\s*;\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*\\\\.\\\\s*call\\\\s*\\\\(')": 1,
-      "re.compile('\\\\s*</(?:parameter|param)>\\\\s*$')": 1,
       "re.compile('\\\\w+')": 1,
       "re.compile('\\ue000+')": 1,
       "re.compile('^(?:functions\\\\.)?([\\\\w\\\\.\\\\-]+)(?::(\\\\d+))?$')": 1,
@@ -1710,6 +1708,9 @@
       "_OUTER_ENVELOPE_OPEN_RE": {
         "kind": "assign"
       },
+      "_PARAM_CLOSE_TAGS": {
+        "kind": "assign"
+      },
       "_REPEAT_LEAD_PUNCT": {
         "kind": "assign"
       },
@@ -1741,9 +1742,6 @@
         "kind": "assign"
       },
       "_TC_JSON_START_RE": {
-        "kind": "assign"
-      },
-      "_TC_PARAM_CLOSE_RE": {
         "kind": "assign"
       },
       "_TC_PARAM_START_RE": {
@@ -2216,6 +2214,9 @@
         "kind": "def",
         "signature": "content: str"
       },
+      "_strip_param_close": {
+        "kind": "assign"
+      },
       "_top_level_args_values": {
         "decorators": [],
         "kind": "def",
@@ -2398,7 +2399,6 @@
       "_TC_GEMMA_START_RE": "'<\\\\|tool_call>\\\\s*call\\\\s*:\\\\s*([\\\\w.\\\\-]+)\\\\s*\\\\{' flags=32",
       "_TC_JSON_CLOSED_PAT": "'<tool_call>.*?</tool_call>' flags=48",
       "_TC_JSON_START_RE": "'(?:<tool_call>|<\\\\|content_invoke_tool_json\\\\|>)\\\\s*\\\\{' flags=32",
-      "_TC_PARAM_CLOSE_RE": "'\\\\s*</parameter>\\\\s*$' flags=32",
       "_TC_PARAM_START_RE": "'<parameter=([\\\\w-]+)>[^\\\\S\\\\n]*' flags=32",
       "_THINK_CLOSE_RE": "'</think>|\\\\[/THINK\\\\]' flags=32",
       "_THINK_OPEN_RE": "'<think>|\\\\[THINK\\\\]' flags=32",
@@ -2462,7 +2462,6 @@
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*([\\\\w-]+)(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*(?=\\\\{)')": 1,
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*[\\\\w-]+(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*' + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL)": 1,
       "re.compile('\\\\s*</function>\\\\s*$')": 1,
-      "re.compile('\\\\s*</parameter>\\\\s*$')": 1,
       "re.compile('\\\\s*</tool_call>')": 1,
       "re.compile('\\\\s*[A-Za-z_][\\\\w.\\\\-]*\\\\s*:')": 1,
       "re.compile('^[ \\\\t]*(?:>[ \\\\t]*)*(?:(?P<bt>```+)[^`\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=bt)`*[ \\\\t\\\\r]*$|\\\\Z)|(?P<tl>~~~+)[^\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=tl)~*[ \\\\t\\\\r]*$|\\\\Z))|``(?:[^`]|`(?!`))*?``|`[^`\\\\n]*`', re.DOTALL | re.MULTILINE)": 1,
@@ -2582,9 +2581,6 @@
         "kind": "assign"
       },
       "_TC_JSON_START_RE": {
-        "kind": "assign"
-      },
-      "_TC_PARAM_CLOSE_RE": {
         "kind": "assign"
       },
       "_TC_PARAM_START_RE": {
@@ -2782,6 +2778,11 @@
         "decorators": [],
         "kind": "def",
         "signature": "text: str, *, final: bool, enabled_tool_names=None"
+      },
+      "_strip_param_close": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "val: str, tags: tuple[str, ...]=(_PARAM_CLOSE_TAG,)"
       },
       "_think_spans_outside_tool_markup": {
         "decorators": [],

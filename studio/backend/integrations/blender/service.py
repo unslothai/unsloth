@@ -22,12 +22,17 @@ from integrations.blender import (
     launch_command,
     runtime_ready,
 )
+from integrations.blender import hosted
 from integrations.blender.runtime import ensure_runtime
 from integrations.installed import is_installed, note_connected
 from models.mcp_servers import BlenderSettings, McpBuiltinResponse, McpServerProbeResult
 
 
 def unavailable_reason():
+    if hosted.configured():
+        if not hosted.authorized():
+            return "Hosted Blender MCP requires the signed-in Studio owner and enabled tools."
+        return None
     if sys.version_info < MIN_PYTHON_VERSION:
         return "Blender MCP requires Python 3.10 or newer."
     if not stdio_mcp_enabled():
@@ -35,10 +40,20 @@ def unavailable_reason():
     return None
 
 
+def config_for(row):
+    return json.loads(row.get("builtin_config_json") or "{}") if row else {}
+
+
 def settings_for(row):
-    config = json.loads(row.get("builtin_config_json") or "{}") if row else {}
+    config = config_for(row)
     return BlenderSettings(
         port = config.get("port", 9876), blender_path = config.get("blender_path", "")
+    )
+
+
+def enabled_for_mode(row):
+    return bool(
+        row and row.get("is_enabled") and bool(config_for(row).get("hosted")) == hosted.configured()
     )
 
 
@@ -46,6 +61,14 @@ def resolve_server(row: dict) -> dict:
     if row.get("builtin_id") != "blender":
         raise ValueError("Unknown managed MCP integration")
     settings = settings_for(row)
+    if hosted.configured():
+        return {
+            **row,
+            "url": hosted.ADDRESS,
+            "headers_json": None,
+            "use_oauth": False,
+            "is_enabled": enabled_for_mode(row),
+        }
     env = {
         "BLENDER_MCP_HOST": "127.0.0.1",
         "BLENDER_MCP_PORT": str(settings.port),
@@ -56,6 +79,7 @@ def resolve_server(row: dict) -> dict:
         "url": join_stdio_command(launch_command()),
         "headers_json": json.dumps(env),
         "use_oauth": False,
+        "is_enabled": enabled_for_mode(row),
     }
 
 
@@ -63,17 +87,19 @@ def catalog_item(row = None, detect: bool = True):
     reason = unavailable_reason()
     available = reason is None
     settings = settings_for(row)
-    is_enabled = bool(row and row["is_enabled"])
+    is_enabled = enabled_for_mode(row)
     if available and is_enabled and not runtime_ready():
         reason = "The Blender MCP runtime is not downloaded, so Blender tools are off. Chat retries the download within a minute, or use Test connection; the backend needs internet access."
     return McpBuiltinResponse(
-        **settings.model_dump(),
+        port = hosted.BRIDGE_PORT if hosted.configured() else settings.port,
+        blender_path = settings.blender_path,
         installed = is_installed("blender", settings.blender_path) if detect else None,
         server_id = row["id"] if row else None,
         is_enabled = is_enabled,
         available = available,
         unavailable_reason = reason,
         min_blender_version = MIN_BLENDER_VERSION,
+        hosted = hosted.configured(),
     )
 
 
@@ -178,27 +204,39 @@ async def probe(
     row = resolve_server(
         {"builtin_id": "blender", "builtin_config_json": settings.model_dump_json()}
     )
-    env = json.loads(row["headers_json"])
+    env = json.loads(row["headers_json"] or "{}")
     try:
-        tools = await list_tools_async(row["url"], headers = env, timeout = 15)
+        tools = (
+            hosted.tools()
+            if hosted.configured()
+            else await list_tools_async(row["url"], headers = env, timeout = 15)
+        )
     except Exception:
         return McpServerProbeResult(
             ok = False,
             error = "Could not connect to Blender MCP. Check the Unsloth backend installation and retry.",
         )
     result = McpServerProbeResult(ok = True, tool_count = len(tools))
-    if check_bridge:
+    if check_bridge or hosted.configured():
+        port = hosted.BRIDGE_PORT if hosted.configured() else settings.port
         try:
-            binary = await asyncio.wait_for(_bridge_version(settings.port), timeout = 5)
+            binary = await asyncio.wait_for(_bridge_version(port), timeout = 5)
             result.blender_ready = True
             note_connected("blender")
             # An unpacked Linux tarball is not on PATH: report the running Blender for the CLI tools.
             own = _own_blender(binary)
-            if not settings.blender_path and not shutil.which("blender") and own:
+            if (
+                not hosted.configured()
+                and not settings.blender_path
+                and not shutil.which("blender")
+                and own
+            ):
                 result.blender_path = own
         except Exception:
             result.blender_ready = False
-            result.blender_error = f"Blender is not connected on port {settings.port}. Enable its MCP add-on, then retry."
+            result.blender_error = (
+                f"Blender is not connected on port {port}. Enable its MCP add-on, then retry."
+            )
     if on_tools is not None:
         on_tools(tools)
     return result

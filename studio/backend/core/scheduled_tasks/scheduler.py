@@ -33,7 +33,15 @@ _POLL_SECONDS = 60.0
 _MIN_SLEEP_SECONDS = 1.0
 _HEARTBEAT_SECONDS = 30.0
 _STALE_RUN_MS = 2 * 60 * 1000
+# Without progress, as Chat's background runs; total time is not capped.
 _RUN_TIMEOUT_SECONDS = 20 * 60
+# Not `: keep-alive`: the routes also send it while generation is stalled.
+_PROGRESS_MARKERS = (
+    b": tool-heartbeat",
+    b": prefill-progress",
+    b": admission-wait",
+    b": admission-done",
+)
 _CANCEL_GRACE_SECONDS = 10.0
 _STOP_GRACE_SECONDS = 5.0
 _SETTLE_ATTEMPTS = 3
@@ -189,7 +197,11 @@ def _resolve_prompt_variables(prompt: str, variables_raw: Any, task: dict, now_m
     return _PROMPT_VARIABLE.sub(replace, prompt)
 
 
-def _run_instructions(task: dict, now_ms: int) -> str:
+def _run_instructions(
+    task: dict,
+    now_ms: int,
+    chat_settings: Optional[dict] = None,
+) -> str:
     from core.agents_md import agents_md_text
     from storage import studio_db
     from utils.device_sync_settings import get_client_preferences
@@ -197,9 +209,7 @@ def _run_instructions(task: dict, now_ms: int) -> str:
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
     instructions = project["instructions"].strip() if project and not project["archived"] else ""
-    chat_settings = (_target_chat(task) or {}).get("settings")
-    # Read as Chat does: a snapshot or prompt of the wrong type is absent.
-    chat_settings = chat_settings if isinstance(chat_settings, dict) else {}
+    chat_settings = chat_settings or {}
     chat_prompt = chat_settings.get("systemPrompt")
     global_prompt = get_client_preferences().get("globalSystemPrompt")
     global_prompt = global_prompt if isinstance(global_prompt, dict) else {}
@@ -222,6 +232,109 @@ def _run_instructions(task: dict, now_ms: int) -> str:
         system_prompt(task, now_ms),
     ]
     return "\n\n".join(part for part in parts if part)
+
+
+def _run_memory(task: dict) -> Optional[dict]:
+    from core import chat_memory
+
+    target = _target_chat(task)
+    if target is not None:
+        return chat_memory.thread_context(target["id"])
+    if not chat_memory.enabled():
+        return None
+    return {"projectId": _project_or_none(task.get("projectId"))}
+
+
+def _connection_memory_limit(config: dict, model: str) -> Optional[int]:
+    # The budget Chat's apiCompactionRequestFields gives remembered facts.
+    from routes.providers import cached_catalog_chat_context
+    from storage import studio_db
+
+    if studio_db.list_chat_settings().get("autoCompactEnabled") is False:
+        return None
+    window = cached_catalog_chat_context(config["provider_type"], model)
+    percent = (config.get("auto_compact_percent_by_model") or {}).get(
+        model, config.get("auto_compact_percent")
+    )
+    tokens = config.get("auto_compact_tokens")
+    if percent is not None:
+        threshold = max(1, window * percent // 100) if window else None
+    elif tokens is not None:
+        threshold = min(tokens, window) if window else tokens
+    else:
+        threshold = min(2_000_000, int(window * 0.75)) if window else None
+    requested = threshold or window
+    return min(requested, window) if window and requested else requested
+
+
+_CHAT_SAMPLING_FIELDS = {
+    "temperature": "temperature",
+    "topP": "top_p",
+    "topK": "top_k",
+    "minP": "min_p",
+    "repetitionPenalty": "repetition_penalty",
+    "presencePenalty": "presence_penalty",
+    "seed": "seed",
+}
+
+
+def _chat_setting_readable(key: str, value: Any) -> bool:
+    if key in ("systemPrompt", "systemVariables"):
+        return isinstance(value, str)
+    if key not in _CHAT_SAMPLING_FIELDS:
+        return False
+    if key == "seed":
+        return value is None or (isinstance(value, int) and not isinstance(value, bool))
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+_PATH_WITH_QUANT = re.compile(r"^(.*[\\/].*):([\w.-]+)$")
+
+
+def _remembered_model_entry(by_model: Any, model: Optional[str]) -> Any:
+    from core.inference.model_identity import is_local, split_variant
+
+    if not isinstance(by_model, dict) or not model:
+        return None
+    if model in by_model:
+        return by_model[model]
+    if is_local(model):
+        match = _PATH_WITH_QUANT.match(model)
+        base = match.group(1) if match else model
+    else:
+        base = split_variant(model)[0]
+    return by_model.get(base)
+
+
+def _chat_settings(task: dict, model: Optional[str]) -> dict:
+    from storage import studio_db
+
+    thread = _target_chat(task)
+    if thread is None:
+        return {}
+    saved = studio_db.list_chat_settings()
+    defaults = saved.get("inferenceParams")
+    sources = [defaults if isinstance(defaults, dict) else {}]
+    if saved.get("rememberParamsPerModel") is not False:
+        # Per model, unedited sampling follows each model's recommendation, so only the prompt is shared.
+        sources[0] = {key: sources[0].get(key) for key in ("systemPrompt", "systemVariables")}
+        entry = _remembered_model_entry(saved.get("inferenceParamsByModel"), model)
+        sources.append(entry if isinstance(entry, dict) else {})
+    sources.append(thread.get("settings") if isinstance(thread.get("settings"), dict) else {})
+    settings: dict = {}
+    for source in sources:
+        settings.update(
+            (key, value) for key, value in source.items() if _chat_setting_readable(key, value)
+        )
+    return settings
+
+
+def _chat_sampling(settings: dict) -> dict:
+    return {
+        field: settings[key]
+        for key, field in _CHAT_SAMPLING_FIELDS.items()
+        if key != "seed" and settings.get(key) is not None
+    }
 
 
 _HISTORY_TURNS = 40
@@ -475,6 +588,35 @@ def _sole_kept_model() -> Optional[str]:
     return names[0] if len(names) == 1 else None
 
 
+def _chat_checkpoint(kept: Optional[str]) -> Optional[str]:
+    from core.inference import model_slots
+    from core.inference.llama_keepwarm import get_last_unloaded_model
+    from routes.inference import (
+        _llama_status_checkpoint_id,
+        _loaded_slot_ident,
+        get_llama_cpp_backend,
+    )
+    from utils.native_path_leases import display_label_for_native_path
+
+    name = kept
+    if name:
+        llama = next(
+            (slot.llama for slot in model_slots.visible() if _slot_model(slot) == name), None
+        )
+    else:
+        name, llama = _loaded_slot_ident(), get_llama_cpp_backend()
+    if (
+        name
+        and getattr(llama, "is_loaded", False)
+        and getattr(llama, "model_identifier", None) == name
+    ):
+        return _llama_status_checkpoint_id(llama)
+    if name:
+        return name
+    stash = get_last_unloaded_model()
+    return display_label_for_native_path(str(stash[0])) if stash and stash[0] else None
+
+
 def _primary_serves(model: str) -> bool:
     from routes.inference import _loaded_identity_satisfies, _loaded_satisfies
     return _loaded_satisfies(model) or _loaded_identity_satisfies(model)
@@ -712,12 +854,16 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
 
 def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
     """Use only tools explicitly enabled on the task, with no interactive approval."""
-    from state.tool_policy import get_tool_policy
+    from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, get_tool_policy, tool_calls_paused
 
     # --disable-tools also covers a connection's hosted search, which the local loop's veto would not reach.
     if get_tool_policy() is False:
         if mcp_enabled:
-            raise RunFailed(message = "MCP tools are disabled in Unsloth.")
+            raise RunFailed(
+                message = TOOL_CALLS_PAUSED_MESSAGE
+                if tool_calls_paused()
+                else "MCP tools are disabled in Unsloth."
+            )
         web_search = False
     if not web_search and not mcp_enabled:
         # Both opt-outs: --enable-tools overrides enable_tools, and an omitted enabled_tools
@@ -732,6 +878,46 @@ def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
         "run_tools_locally": True,
         "nudge_tool_calls": False,
     }
+
+
+def _shows_progress(chunk: Any) -> bool:
+    raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
+    for line in raw.splitlines():
+        line = line.strip()
+        if line and (not line.startswith(b":") or line.startswith(_PROGRESS_MARKERS)):
+            return True
+    return False
+
+
+def _streamed_model(chunk: Any) -> Optional[str]:
+    raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
+    for line in raw.splitlines():
+        if line.startswith(b"data:"):
+            try:
+                model = json.loads(line[len(b"data:") :]).get("model")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(model, str) and model:
+                return model
+    return None
+
+
+async def _stamping_progress(
+    chunks: Any,
+    stamp: Any,
+    seen: Optional[dict] = None,
+):
+    try:
+        async for chunk in chunks:
+            if _shows_progress(chunk):
+                stamp()
+                if seen is not None and "model" not in seen and (model := _streamed_model(chunk)):
+                    seen["model"] = model
+            yield chunk
+    finally:
+        aclose = getattr(chunks, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
 
 def _pins_local_model(model: Optional[str]) -> bool:
@@ -762,7 +948,9 @@ async def generate_answer(
         _chat_completion_from_connection_stream,
         _loaded_slot_ident,
         _relay_split_thinking,
+        _responses_should_parse_think_markers,
         allow_model_switch_for_request,
+        get_llama_cpp_backend,
         load_alongside_for_request,
         produce_openai_chat_completions,
         require_for_model_switch,
@@ -781,7 +969,15 @@ async def generate_answer(
     if holder is not None:
         holder.pending = swap or carried
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + _RUN_TIMEOUT_SECONDS
+    progressed_at = loop.time()
+
+    def stamp_progress() -> None:
+        nonlocal progressed_at
+        progressed_at = loop.time()
+
+    def time_left() -> float:
+        return max(0.0, progressed_at + _RUN_TIMEOUT_SECONDS - loop.time())
+
     request = _producer_request(
         app, run["id"], cancel_event, task["timezone"], loaded_only = not task.get("model")
     )
@@ -813,6 +1009,7 @@ async def generate_answer(
                 await asyncio.wait_for(activity.start(cancel_event), timeout = _RUN_TIMEOUT_SECONDS)
             except TimeoutError:
                 raise RunFailed("timeout") from None
+            stamp_progress()
             if cancel_event.is_set():
                 raise RunFailed("cancelled")
             if away_swap is not None:
@@ -823,13 +1020,27 @@ async def generate_answer(
                 model_fields = {"model": kept}
             elif not task.get("model") and _translation_only(_loaded_slot_ident()):
                 raise RunFailed("no_model")
+            settings_model = task.get("model") or _chat_checkpoint(model_fields.get("model"))
             # A project folder on a stalled mount must not keep the scheduler from every other task.
             try:
-                instructions, (history, chat_parent_id) = await asyncio.wait_for(
+                (
+                    chat_settings,
+                    instructions,
+                    (history, chat_parent_id),
+                    memory,
+                    memory_limit,
+                ) = await asyncio.wait_for(
                     asyncio.to_thread(
-                        lambda: (_run_instructions(task, db.now_ms()), _chat_history(task))
+                        lambda: (
+                            settings := _chat_settings(task, settings_model),
+                            _run_instructions(task, db.now_ms(), settings),
+                            _chat_history(task),
+                            _run_memory(task),
+                            provider
+                            and _connection_memory_limit(provider, model_fields["external_model"]),
+                        )
                     ),
-                    timeout = max(0.0, deadline - loop.time()),
+                    timeout = time_left(),
                 )
             except TimeoutError:
                 raise RunFailed("timeout") from None
@@ -850,7 +1061,8 @@ async def generate_answer(
                         *history,
                         {"role": "user", "content": task["prompt"]},
                     ],
-                    "stream": False,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
                     "cancel_id": run["id"],
                     # History is budgeted in characters, so a small window must drop turns, not fail.
                     **(
@@ -860,6 +1072,7 @@ async def generate_answer(
                     ),
                     **tool_fields,
                     **model_fields,
+                    **(_chat_sampling(chat_settings) if provider is None else {}),
                     **(
                         _reasoning_fields(task.get("reasoningEffort"), True)
                         if provider is not None
@@ -867,9 +1080,12 @@ async def generate_answer(
                     ),
                 }
             )
+            payload._scheduled_memory = memory
+            payload._scheduled_memory_limit = memory_limit
             if provider is None:
                 # Resolved by the chat route against the model that serves the run, once loaded or routed.
                 payload._scheduled_reasoning_effort = task.get("reasoningEffort")
+                payload._scheduled_seed = chat_settings.get("seed")
 
             if mcp_server_ids:
                 payload._scheduled_mcp_server_ids = mcp_server_ids
@@ -888,14 +1104,30 @@ async def generate_answer(
                         task["ownerSubject"],
                         cancel_on_disconnect = False,
                     )
-                    if provider is not None and isinstance(reply, StreamingResponse):
+                    if isinstance(reply, StreamingResponse):
+                        reply.body_iterator = _stamping_progress(
+                            reply.body_iterator,
+                            stamp_progress,
+                            # A connection run keeps its connection's name.
+                            serving if provider is None else None,
+                        )
                         reply.body_iterator = _relay_split_thinking(
                             reply.body_iterator,
                             payload.stop,
-                            parse_thinking = payload.enable_thinking is not False,
+                            parse_thinking = (
+                                payload.enable_thinking is not False
+                                if provider is not None
+                                # The route's own rule: a model without reasoning keeps literal tags.
+                                else _responses_should_parse_think_markers(
+                                    payload, get_llama_cpp_backend()
+                                )
+                            ),
                         )
+                        cancelled = cancel_event.is_set()
                         reply = await _chat_completion_from_connection_stream(reply, payload.model)
-                    elif provider is None:
+                        # The route sets the cancel event when an in-band error ends the stream.
+                        serving["failed"] = not cancelled and int(reply.status_code) >= 400
+                    if provider is None:
                         serving.update(_serving_checkpoint())
                     # Checked before the request ends, while nobody else can have loaded a model yet.
                     if allow_switch and int(getattr(reply, "status_code", 200)) < 400:
@@ -909,9 +1141,9 @@ async def generate_answer(
                     )
 
             producer = asyncio.ensure_future(produce())
-            done, _ = await asyncio.wait({producer}, timeout = max(0.0, deadline - loop.time()))
-            if not done:
-                raise RunFailed("timeout")
+            while not (await asyncio.wait({producer}, timeout = time_left()))[0]:
+                if not time_left():
+                    raise RunFailed("timeout")
             try:
                 response = producer.result()
             except HTTPException as exc:
@@ -966,7 +1198,7 @@ async def generate_answer(
             ):
                 # This load failed and left the carried model in place: that swap still has to be put back.
                 holder.pending = carried
-    if cancel_event.is_set():
+    if cancel_event.is_set() and not serving.get("failed"):
         raise RunFailed("cancelled")
     body = getattr(response, "body", None)
     if body is None:
@@ -982,7 +1214,7 @@ async def generate_answer(
     return Answer(
         content = content,
         reasoning = message.get("reasoning_content") or "",
-        model = data.get("model") or None,
+        model = serving.get("model") or data.get("model") or None,
         checkpoint = serving.get("checkpoint"),
         gguf_variant = serving.get("gguf_variant"),
         provider = provider,

@@ -119,6 +119,10 @@ def validate_load(engine: str, request) -> list[int]:
     gpu_ids = list(request.gpu_ids or [])
     if len(set(gpu_ids)) != len(gpu_ids) or any(gpu_id < 0 for gpu_id in gpu_ids):
         raise ValueError("Select distinct, non-negative GPU indices.")
+    if engine == "strata":
+        reason = support_reason(engine)
+        if reason:
+            raise ValueError(reason)
     # The engine's CUDA_VISIBLE_DEVICES replaces Studio's, so an omitted selection is the first GPU Studio sees.
     gpu_ids = resolve_requested_gpu_ids(gpu_ids) if gpu_ids else resolve_requested_gpu_ids(None)[:1]
     if not gpu_ids:
@@ -1180,15 +1184,23 @@ class ManagedEngine:
         child_env["PYTHONNOUSERSITE"] = "1"
         _point_tls_at_studio_ca_bundle(child_env)
         local = model_path
-        if not local:
-            from .engine_strata import qwen4_catalog_build
+        hub_cache = None
+        model_data_dir = None
+        if self.engine == "strata":
+            from .engine_strata import STRATA_CACHE_DIR, qwen4_catalog_build
+            from utils.hf_cache_settings import get_hf_cache_paths
 
-            # Strata setup prepares its GGUF trunk and PLE table and verifies the signed
-            # catalog weights. Fetching a second HF snapshot here wastes tens of GB.
-            if self.engine != "strata" or not qwen4_catalog_build(
-                model, (options or {}).get("gguf_file")
-            ):
+            paths = get_hf_cache_paths()
+            hub_cache = Path(env.get("HF_HUB_CACHE") or paths.hub_cache)
+            if paths.source != "default" or hub_cache != paths.hub_cache:
+                # Only weights and prepared files follow the selected Models location.
+                model_data_dir = hub_cache / STRATA_CACHE_DIR
+            gguf_file = (options or {}).get("gguf_file")
+            build = qwen4_catalog_build(model, gguf_file)
+            if not local and not build:
                 local = self._local_snapshot(model, env, options)
+        elif not local:
+            local = self._local_snapshot(model, env, options)
         if self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set()):
             raise RuntimeError("Model load cancelled")
         runs = engine_root() / self.engine / "run"
@@ -1206,6 +1218,10 @@ class ManagedEngine:
                 gpu_ids = list(range(len(gpu_ids or [0]))),
                 workdir = self._workdir,
                 options = dict(options or {}),
+                hub_cache = hub_cache,
+                model_data_dir = model_data_dir,
+                cancelled = lambda: self._cancel.is_set()
+                or bool(cancel_event and cancel_event.is_set()),
             )
         )
         child_env.update(command.env)

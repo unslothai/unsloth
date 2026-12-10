@@ -4234,8 +4234,44 @@ _macos_has_selected_install_name_tool() {
     return 1
 }
 
-# Without a real install_name_tool, shim a failing one for uv only, so uv keeps its warning path.
+# uv writes a downloaded Python through <dir>, <dir>/.temp and <dir>/.lock; probe the nearest
+# existing ancestor so a missing <dir> is not created here.
+_uv_python_dir_is_writable() {
+    _uvp_probe=$1
+    while [ ! -e "$_uvp_probe" ] && [ "$_uvp_probe" != / ]; do
+        _uvp_probe=$(dirname "$_uvp_probe")
+    done
+    [ -d "$_uvp_probe" ] && _uv_cache_root_is_writable "$_uvp_probe" || return 1
+    if [ -d "$1/.temp" ]; then _uv_cache_root_is_writable "$1/.temp" || return 1; fi
+    if [ -e "$1/.lock" ]; then [ -w "$1/.lock" ] || return 1; fi
+    return 0
+}
+
+# A sudo run (macOS sudo keeps HOME) can leave uv's Python directory root-owned, failing every
+# download with os error 13 (#22156). Only after uv failed, and only for an unwritable default,
+# download into this install instead; a Python already there keeps working as before.
+_uv_python_dir_fallback() {
+    case "${UV_PYTHON_INSTALL_DIR-}" in *[![:space:]]*) return 1 ;; esac
+    _uvp_dir=$(uv python dir 2>/dev/null | tail -n 1)
+    case "$_uvp_dir" in /*) ;; *) return 1 ;; esac
+    _uv_python_dir_is_writable "$_uvp_dir" && return 1
+    UV_PYTHON_INSTALL_DIR="$STUDIO_HOME/python"
+    # Created even before a download: Studio reads it as this choice at runtime.
+    mkdir -p "$UV_PYTHON_INSTALL_DIR" 2>/dev/null || { unset UV_PYTHON_INSTALL_DIR; return 1; }
+    export UV_PYTHON_INSTALL_DIR
+    step "uv python" "$_uvp_dir is not writable (owned by another user?); using $UV_PYTHON_INSTALL_DIR" "$C_WARN"
+    return 0
+}
+
 _run_uv_venv() {  # label, uv-venv args...
+    _run_uv_venv_once "$@" && return 0
+    _uvv_rc=$?
+    _uv_python_dir_fallback || return "$_uvv_rc"
+    _run_uv_venv_once "$@"
+}
+
+# Without a real install_name_tool, shim a failing one for uv only, so uv keeps its warning path.
+_run_uv_venv_once() {  # label, uv-venv args...
     _uvv_label="$1"
     shift
     if [ "$OS" != "macos" ] || _macos_has_selected_install_name_tool; then

@@ -4152,12 +4152,10 @@ def _rdna_shared(x: Any, linears: tuple) -> Optional[list]:
             return None
     from . import diffusion_native_w8a8_rdna as rdna
 
-    xq, xs = rdna.rotq(x.reshape(-1, k), d0.rot_group)
-    lead = x.shape[:-1]
+    # [..., K] in, [..., N] out: no reshape around the ops (a compiled reshape fed them an unbound size symbol)
+    xq, xs = rdna.rotq(x, d0.rot_group)
     return [
-        rdna.w8a8_mm(
-            xq, xs, m.weight_q, m.weight_scale.view(torch.float32), m.bias, x.dtype
-        ).reshape(*lead, m.out_features)
+        rdna.w8a8_mm(xq, xs, m.weight_q, m.weight_scale.view(torch.float32), m.bias, x.dtype)
         for m in linears
     ]
 
@@ -4976,19 +4974,23 @@ def start_early_probe_prewarm(
     try:
         from .diffusion_convrot_quant import probe_prewarm_enabled
 
-        if int8_gemm_mode() == "off" or not probe_prewarm_enabled():
+        if not probe_prewarm_enabled():
+            return False
+        import torch
+
+        if is_rocm_torch(torch):
+            return torch.cuda.is_available() and _start_rdna_parity_prewarm(index)
+        if int8_gemm_mode() == "off":
             return False
         from .diffusion_convrot_quant import verdict_file_present
 
         if verdict_file_present():
             # Pending checks are unreliable this early (verdict keys not settled yet); the swap loads them.
             return False
-        import torch
-
         # Imported here, not first on the worker: the load may start early, beside the pipeline's own imports.
         from . import diffusion_cuda_graph, diffusion_probe_cache  # noqa: F401
 
-        if not torch.cuda.is_available() or is_rocm_torch(torch):
+        if not torch.cuda.is_available():
             return False
         with _EARLY_LOCK:
             if index in _EARLY_PREWARM or index in _EARLY_DONE:
@@ -5001,6 +5003,45 @@ def start_early_probe_prewarm(
             )
             # Start before releasing the lock: a joiner that sees the entry must find a started thread
             # (``join()`` on an unstarted one raises and would return before the warm-up ran).
+            try:
+                thread.start()
+            except Exception:  # noqa: BLE001
+                return False
+            _EARLY_PREWARM[index] = thread
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _rdna_parity_run(index: int) -> None:
+    try:
+        import torch
+
+        from .diffusion_native_w8a8_rdna import prepare
+
+        prepare(torch.device("cuda", int(index)))
+        _EARLY_DONE[index] = ("rdna_parity",)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _start_rdna_parity_prewarm(index: int) -> bool:
+    """ROCm RDNA: ``diffusion_native_w8a8_rdna.prepare`` (cold Triton compiles) beside the load's reads; its lock
+    makes the load's own call wait for it. Never raises."""
+    try:
+        from .diffusion_native_w8a8_rdna import rdna_triton_disabled
+
+        if rdna_triton_disabled():
+            return False
+        with _EARLY_LOCK:
+            if index in _EARLY_PREWARM or index in _EARLY_DONE:
+                return False
+            thread = threading.Thread(
+                target = _rdna_parity_run,
+                args = (index,),
+                name = "unsloth-rdna-parity-early",
+                daemon = True,
+            )
             try:
                 thread.start()
             except Exception:  # noqa: BLE001

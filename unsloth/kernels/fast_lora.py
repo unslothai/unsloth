@@ -33,6 +33,7 @@ from .utils import (
 from . import rms_layernorm as _rms_layernorm
 from . import dequant_cache as _dq
 from .fp8_lora import has_fp8_dgrad
+from ..rocm_build import is_rocm_torch
 
 _is_compiling = torch.compiler.is_compiling
 
@@ -431,7 +432,7 @@ _KTAIL_OFF = _KTAIL_MODE in ("0", "false", "no", "off")
 
 def _ktail_device_indices():
     """Visible ROCm gfx12 device indices, read once at import: a lazy fill in the traced backward is a graph break."""
-    if _KTAIL_OFF or torch.version.hip is None:
+    if _KTAIL_OFF or not is_rocm_torch(torch):
         return frozenset()
     try:
         count = torch.cuda.device_count()
