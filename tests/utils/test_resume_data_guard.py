@@ -19,6 +19,7 @@ import torch
 
 from unsloth.models._utils import (
     _DATA_PROGRESS_NAME,
+    _batch_layout,
     _resume_data_skip_mismatch,
     _unsloth_resume_data_guard,
 )
@@ -78,6 +79,13 @@ def _global_steps(
     return out
 
 
+def _layout(world, per_device, ga):
+    args = SimpleNamespace(
+        train_batch_size = per_device, gradient_accumulation_steps = ga, world_size = world
+    )
+    return _batch_layout(args)
+
+
 def _digest(rows):
     return hashlib.sha256(repr(rows).encode()).hexdigest()
 
@@ -90,24 +98,18 @@ def test_streaming_pack_resume_across_dp_sizes():
     # Same samples per step (DP=2 at half the per-device batch): every resumed step is bit-identical.
     resumed = _global_steps(2, 2, 2, STEPS - SAVE_AT, skip_steps = SAVE_AT)
     assert [_digest(s) for s in resumed] == [_digest(s) for s in control[SAVE_AT:]]
-    saved = {
-        "rows_per_step": 8,
-        "world_size": 1,
-        "per_device_train_batch_size": 4,
-        "gradient_accumulation_steps": 2,
-    }
-    same = SimpleNamespace(train_batch_size = 2, gradient_accumulation_steps = 2, world_size = 2)
-    assert _resume_data_skip_mismatch(saved, same, SAVE_AT) is None
+    saved = _layout(1, 4, 2)
+    assert _resume_data_skip_mismatch(saved, _layout(2, 2, 2), SAVE_AT) is None
 
     # Same per-device batch on twice the processes: the skip overshoots and samples are dropped.
     resumed = _global_steps(2, 4, 2, 1, skip_steps = SAVE_AT)
     dropped = flat.index(resumed[0][0]) - consumed
     assert dropped == consumed
-    wider = SimpleNamespace(train_batch_size = 4, gradient_accumulation_steps = 2, world_size = 2)
+    wider = _layout(2, 4, 2)
     message = _resume_data_skip_mismatch(saved, wider, SAVE_AT)
     assert message is not None and f"skips {dropped} samples" in message
 
-    narrower = SimpleNamespace(train_batch_size = 4, gradient_accumulation_steps = 1, world_size = 1)
+    narrower = _layout(1, 4, 1)
     assert "replays 20 samples" in _resume_data_skip_mismatch(saved, narrower, SAVE_AT)
     # Checkpoints from before the guard carry no layout: nothing to compare.
     assert _resume_data_skip_mismatch(None, wider, SAVE_AT) is None
@@ -132,6 +134,7 @@ def _trainer(
     tmp_path,
     per_device,
     ignore_data_skip = False,
+    ga = 2,
 ):
     from datasets import Dataset
     from transformers import Trainer, TrainingArguments
@@ -140,7 +143,7 @@ def _trainer(
     args = TrainingArguments(
         output_dir = str(tmp_path),
         per_device_train_batch_size = per_device,
-        gradient_accumulation_steps = 2,
+        gradient_accumulation_steps = ga,
         max_steps = 6,
         save_steps = 3,
         report_to = [],
@@ -151,28 +154,73 @@ def _trainer(
     return Trainer(model = _Tiny(), args = args, train_dataset = data)
 
 
+def _guarded(trainer):
+    cb = _unsloth_resume_data_guard(trainer)
+    assert _unsloth_resume_data_guard(trainer) is cb
+    return trainer, cb
+
+
+def _live(trainer):
+    # restore_callback_states_from_checkpoint swaps in a rebuilt instance.
+    return next(
+        cb for cb in trainer.callback_handler.callbacks if type(cb).__name__ == _DATA_PROGRESS_NAME
+    )
+
+
 def test_checkpoint_records_layout_and_resume_warns(tmp_path):
     pytest.importorskip("datasets")
-    trainer = _trainer(tmp_path, 2)
-    assert _unsloth_resume_data_guard(trainer, None) is None
-    assert _unsloth_resume_data_guard(trainer, None) is None
+    trainer, _ = _guarded(_trainer(tmp_path, 2))
     names = [type(cb).__name__ for cb in trainer.callback_handler.callbacks]
     assert names.count(_DATA_PROGRESS_NAME) == 1
     trainer.train()
     checkpoint = Path(tmp_path) / "checkpoint-3"
     state = json.loads((checkpoint / "trainer_state.json").read_text())
-    attributes = state["stateful_callbacks"][_DATA_PROGRESS_NAME]["attributes"]
-    assert attributes["rows_per_step"] == 4 and attributes["world_size"] == 1
+    layout = state["stateful_callbacks"][_DATA_PROGRESS_NAME]["attributes"]["layout"]
+    assert layout["rows_per_step"] == 4 and layout["data_parallel_size"] == 1
 
-    assert _unsloth_resume_data_guard(_trainer(tmp_path / "same", 2), str(checkpoint)) is None
-    message = _unsloth_resume_data_guard(_trainer(tmp_path / "wide", 4), str(checkpoint))
+    def resume(name, per_device, **kwargs):
+        trainer, _ = _guarded(_trainer(tmp_path / name, per_device, **kwargs))
+        trainer.train(resume_from_checkpoint = str(checkpoint))
+        return trainer, _live(trainer).last_warning
+
+    assert resume("same", 2)[1] is None
+    message = resume("more_ga", 2, ga = 4)[1]
     assert message is not None and "skips 12 samples of the 12" in message
-    assert (
-        _unsloth_resume_data_guard(
-            _trainer(tmp_path / "off", 4, ignore_data_skip = True), str(checkpoint)
-        )
-        is None
-    )
+    assert "accumulation 4" in message and "accumulation 2" in message
+    assert resume("off", 2, ga = 4, ignore_data_skip = True)[1] is None
+    # transformers 4.x resumes with the checkpoint's per-device batch whatever args say, so only
+    # the batch the Trainer really ran with may decide (5.x keeps args unless auto_find_batch_size).
+    trainer, message = resume("wide", 4)
+    if trainer._train_batch_size == 2:
+        assert message is None
+    else:
+        assert message is not None and "skips 12 samples of the 12" in message
+
+
+def test_resume_from_checkpoint_without_layout(tmp_path):
+    # A checkpoint saved before the callback existed: resuming must still save, and starts recording.
+    pytest.importorskip("datasets")
+    _trainer(tmp_path / "old", 2).train()
+    checkpoint = Path(tmp_path) / "old" / "checkpoint-3"
+    state = json.loads((checkpoint / "trainer_state.json").read_text())
+    assert _DATA_PROGRESS_NAME not in state["stateful_callbacks"]
+    trainer, _ = _guarded(_trainer(tmp_path / "new", 2, ga = 4))
+    trainer.train(resume_from_checkpoint = str(checkpoint))
+    assert _live(trainer).last_warning is None
+    state = json.loads((Path(tmp_path) / "new" / "checkpoint-6" / "trainer_state.json").read_text())
+    layout = state["stateful_callbacks"][_DATA_PROGRESS_NAME]["attributes"]["layout"]
+    assert layout["rows_per_step"] == 8 and layout["gradient_accumulation_steps"] == 4
+
+
+def test_layout_uses_effective_batch_and_data_parallel_ranks():
+    args = SimpleNamespace(train_batch_size = 8, gradient_accumulation_steps = 2, world_size = 2)
+    # auto_find_batch_size lowered the batch the Trainer actually uses.
+    shrunk = SimpleNamespace(_train_batch_size = 4)
+    assert _batch_layout(args, shrunk)["rows_per_step"] == 16
+    # Context-parallel peers share a batch: the Trainer's total counts data-parallel ranks only.
+    cp = SimpleNamespace(_train_batch_size = 8, get_total_train_batch_size = lambda args: 8 * 2 * 1)
+    layout = _batch_layout(args, cp)
+    assert layout["rows_per_step"] == 16 and layout["data_parallel_size"] == 1
 
 
 def test_inner_training_loop_runs_the_guard():
