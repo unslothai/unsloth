@@ -65,7 +65,10 @@ import {
 } from "./api/chat-api";
 import { forgetThreadReads } from "./api/thread-read-cache";
 import { compactionDividerCount } from "@/components/assistant-ui/message-derived";
-import { selectCodeToolNames } from "./api/code-tool-placement";
+import {
+  selectCodeToolNames,
+  selectedToolsRunInStudio as selectToolsRunInStudio,
+} from "./api/code-tool-placement";
 import { getResearchThreadState } from "./api/research-api";
 import {
   cancelChatGenerationRun,
@@ -1246,6 +1249,53 @@ export function pythonToolRunsInStudio(
       provider.apiType,
     ),
   }).local.includes("python");
+}
+
+export function selectedToolsRunInStudio(
+  state: Parameters<typeof codeToolsOn>[0] &
+    Pick<
+      ReturnType<typeof useChatRuntimeStore.getState>,
+      "toolsEnabled" | "deepResearchEnabled"
+    > = useChatRuntimeStore.getState(),
+): boolean {
+  const external = parseExternalModelId(state.params.checkpoint);
+  const provider = external
+    ? (loadConnectionsEnabled() ? loadExternalProviders() : []).find(
+        (p) => p.id === external.providerId,
+      )
+    : undefined;
+  return selectToolsRunInStudio({
+    toolsEnabled: state.toolsEnabled,
+    codeToolsEnabled: codeToolsOn(state),
+    deepResearchEnabled: state.deepResearchEnabled,
+    external: Boolean(external),
+    supportsStudioTools: Boolean(
+      external &&
+        provider &&
+        providerModelSupportsStudioTools(
+          provider.providerType,
+          external.modelId,
+        ) === true,
+    ),
+    hostedCodeExecutionForThisTurn: Boolean(
+      external &&
+        provider &&
+        providerSupportsBuiltinCodeExecution(
+          provider.providerType,
+          external.modelId,
+          provider.baseUrl,
+          provider.apiType,
+        ),
+    ),
+    providerHostsCodeExecution: Boolean(
+      provider &&
+        providerHostsCodeExecution(
+          provider.providerType,
+          provider.baseUrl,
+          provider.apiType,
+        ),
+    ),
+  });
 }
 
 function pythonToolOpensAttachments(): boolean {

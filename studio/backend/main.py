@@ -2723,7 +2723,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "cloudflare_url": getattr(request.app.state, "cloudflare_url", None),
         "server_url": getattr(request.app.state, "server_url", None),
         "secure": bool(getattr(request.app.state, "secure", False)),
-        "tool_calls_paused": tool_calls_paused(),
+        "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
     }
     if snapshot is not None:
         # Why chat_only is set; fingerprints the host, so keep it authed. One snapshot for all three.

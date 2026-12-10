@@ -6,12 +6,13 @@ import type { ReactElement } from "react";
 import { usePlatformStore } from "@/config/env";
 import { useIsAccountOwner } from "@/features/auth";
 import { useSettingsDialogStore } from "@/features/settings";
+import { selectedToolsRunInStudio } from "./runtime-provider";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 
 export function ToolCallsPausedNotice(): ReactElement | null {
   const paused = usePlatformStore((s) => s.toolCallsPaused);
   const toolsOn = useChatRuntimeStore(
-    (s) => s.toolsEnabled || s.codeToolsEnabled || s.deepResearchEnabled,
+    (s) => paused && selectedToolsRunInStudio(s),
   );
   const isOwner = useIsAccountOwner();
   if (!(paused && toolsOn)) {

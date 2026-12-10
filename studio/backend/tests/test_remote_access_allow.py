@@ -311,3 +311,30 @@ def test_local_command_mcp_does_not_depend_on_the_tool_call_permission(store, st
     host_policy.set_remote_connector_active(True)
     ras.set_remote_access_allowed(mcp = True, tools = False)
     assert mcp_client.stdio_mcp_enabled() is True
+
+
+def test_health_reads_the_pause_off_the_event_loop(store, monkeypatch):
+    import threading
+
+    import main
+
+    host_policy.set_remote_connector_active(True)
+    loop_thread = threading.get_ident()
+    seen = []
+    real = tool_policy.tool_calls_paused
+
+    def spy():
+        seen.append(threading.get_ident())
+        return real()
+
+    monkeypatch.setattr(tool_policy, "tool_calls_paused", spy)
+    request = main.Request({"type": "http", "app": main.app, "headers": [], "query_string": b""})
+
+
+    async def subject(_request):
+        return "alice"
+
+    monkeypatch.setattr(main, "_health_subject", subject)
+    body = asyncio.run(main.health_check(request))
+    assert body["tool_calls_paused"] is True
+    assert seen and loop_thread not in seen
