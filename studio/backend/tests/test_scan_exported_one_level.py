@@ -230,3 +230,36 @@ def test_delete_allows_plain_export_and_merged_with_eagle3_drafter(delete):
         response = delete(target, kind)
         assert response.status_code == 200, response.text
         assert not target.exists()
+
+
+def test_stray_or_hidden_subfolder_does_not_hide_the_export(delete):
+    exports = run_as(OWNER, storage_roots.exports_root)
+    stray = _make_merged(exports / "with-stray")
+    (stray / "extra").mkdir()
+    (stray / "extra" / "foo.bin").write_bytes(b"x")
+    hidden = _make_merged(exports / "with-hidden")
+    _make_merged(hidden / ".cache")
+
+    names = sorted(name for name, *_ in run_as(OWNER, model_config.scan_exported_models))
+    assert names == ["with-hidden", "with-stray"]
+    # Removing the row would still take the stray weights: delete stays conservative.
+    assert delete(stray).status_code == 409
+
+
+def test_eagle3_folder_before_its_manifest_is_written():
+    # package_merged copies eagle3/ before it writes drafter.json.
+    exports = run_as(OWNER, storage_roots.exports_root)
+    merged = _make_merged(exports / "eagle-copying")
+    _make_merged(merged / "eagle3")
+    exported = run_as(OWNER, model_config.scan_exported_models)
+    assert [(name, kind) for name, _path, kind, _base in exported] == [("eagle-copying", "merged")]
+
+
+def test_unresolvable_export_name_does_not_blank_the_list():
+    exports = run_as(OWNER, storage_roots.exports_root)
+    odd = exports / "~no-such-user-22426"
+    odd.mkdir(parents = True)
+    (odd / "adapter_config.json").write_text("{}", encoding = "utf-8")
+    _make_lora(exports / "support-adapter")
+    names = sorted(name for name, *_ in run_as(OWNER, model_config.scan_exported_models))
+    assert names == ["support-adapter", "~no-such-user-22426"]

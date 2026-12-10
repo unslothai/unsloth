@@ -4042,7 +4042,6 @@ def _primary_export_gguf(gguf_files):
 
 
 _HUB_UPLOAD_STAGING_PREFIX = "unsloth-hub-upload-"
-_DRAFTER_MANIFEST = "drafter.json"
 _EAGLE3_DIRNAME = "eagle3"
 _WEIGHT_SHARD_RE = re.compile(r".+-\d{5}-of-\d{5}\.(safetensors|bin)$")
 
@@ -4086,14 +4085,9 @@ def _has_complete_merged_weights(directory: Path) -> bool:
     return bool(weights) and not any(_WEIGHT_SHARD_RE.fullmatch(f.name) for f in weights)
 
 
-def _is_eagle3_drafter_child(
-    parent_dir: Path, child_dir: Path, parent_export_type: Optional[str]
-) -> bool:
-    return (
-        parent_export_type == "merged"
-        and child_dir.name == _EAGLE3_DIRNAME
-        and own_entry(parent_dir / _DRAFTER_MANIFEST)
-    )
+def _is_eagle3_drafter_child(child_dir: Path, parent_export_type: Optional[str]) -> bool:
+    # By name alone: package_merged copies eagle3/ before it writes drafter.json.
+    return parent_export_type == "merged" and child_dir.name == _EAGLE3_DIRNAME
 
 
 def _classify_export_dir(
@@ -4148,23 +4142,28 @@ def _holds_model_files(directory: Path) -> bool:
     return bool(_export_weight_files(directory)) or any(True for _ in _iter_gguf_files(directory))
 
 
-def has_nested_export(directory: Path) -> bool:
+def has_nested_export(directory: Path, *, listable: bool = False) -> bool:
     """A subfolder holds a model of its own (an EAGLE-3 drafter of a merged export does not count),
-    so removing ``directory`` would take it too."""
+    so removing ``directory`` would take it too. ``listable``: only a subfolder the scan lists."""
     parent_type = _classify_export_dir(directory)[0]
     try:
         children = [c for c in directory.iterdir() if c.is_dir() and within_account(c)]
     except OSError:
         return False
-    return any(
-        not _is_eagle3_drafter_child(directory, child, parent_type) and _holds_model_files(child)
-        for child in children
-    )
+    for child in children:
+        if _is_eagle3_drafter_child(child, parent_type):
+            continue
+        if listable:
+            if not child.name.startswith(".") and _classify_export_dir(child)[0] is not None:
+                return True
+        elif _holds_model_files(child):
+            return True
+    return False
 
 
 def _fallback_export_base_model(run_name: str) -> Optional[str]:
-    outputs_adapter_cfg = resolve_output_dir(run_name) / "adapter_config.json"
     try:
+        outputs_adapter_cfg = resolve_output_dir(run_name) / "adapter_config.json"
         if own_entry(outputs_adapter_cfg):
             cfg = json.loads(outputs_adapter_cfg.read_text(encoding = "utf-8-sig"))
             return cfg.get("base_model_name_or_path")
@@ -4223,7 +4222,9 @@ def scan_exported_models(
                 run_export_type, base_model, _ = _classify_export_dir(
                     run_dir, require_complete_merged = True
                 )
-                if run_export_type in ("lora", "merged") and not has_nested_export(run_dir):
+                if run_export_type in ("lora", "merged") and not has_nested_export(
+                    run_dir, listable = True
+                ):
                     results.append(
                         (
                             run_dir.name,
@@ -4238,7 +4239,7 @@ def scan_exported_models(
             for checkpoint_dir in run_dir.iterdir():
                 if not checkpoint_dir.is_dir() or not within_account(checkpoint_dir):
                     continue
-                if _is_eagle3_drafter_child(run_dir, checkpoint_dir, run_export_type):
+                if _is_eagle3_drafter_child(checkpoint_dir, run_export_type):
                     continue
 
                 export_type, base_model, gguf_list = _classify_export_dir(checkpoint_dir)
