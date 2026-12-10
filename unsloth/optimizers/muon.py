@@ -1653,7 +1653,11 @@ class UnslothMuon(torch.optim.Optimizer):
         compiling = _compiling()
         if compiling and eight and any(_is_dtensor(p) for p in members):
             # Sharded 8-bit momentum steps only through the row-shard path, which tracing skips: run it eagerly.
-            return _muon_params_eager(self, group, members, eight)
+            # With no gradients the traced body only joins the empty layout gather, so fullgraph=True still captures
+            # it. Under dynamic=True a sharded gradient read before the eager fallback breaks Dynamo's graph cleanup
+            # (torch 2.14 / 2.15), so those steps always fall back.
+            if not _static_shapes_traced() or any(p.grad is not None for p in members):
+                return _muon_params_eager(self, group, members, eight)
         overlap = not compiling and _overlap_local_on() and self.batched and not self.distributed_ns
         deferred = _Deferred() if overlap else None
         self._muon_params_body(group, members, eight, deferred)
@@ -2978,6 +2982,11 @@ def _q8_update(
     from .muon_8bit import q8_update
     codes, absmax, seed, offset = buf
     return q8_update(grad, codes, absmax, momentum, nesterov, seed, out = out, block_offset = offset)
+
+
+def _static_shapes_traced():
+    config = getattr(getattr(torch, "_dynamo", None), "config", None)
+    return bool(getattr(config, "assume_static_by_default", True))
 
 
 def _compiling():

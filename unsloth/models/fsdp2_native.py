@@ -5142,6 +5142,47 @@ def _mixed_device_optimizer_state(root, optimizer):
     return local if len(_tensor_devices(values)) > 1 else None
 
 
+def _q8_full_momentum_for_targets(root, inner, state):
+    """Muon 8-bit momentum saved whole (one process) for a weight that steps full momentum here (a shard whose rows
+    are not whole 256-value blocks, or 8-bit momentum off): decode it before resharding. torch's full-state load has
+    no local slots for the codes but still copies their step counter, and its unflatten then misses the key."""
+    if not hasattr(inner, "momentum_8bit"):
+        return state
+    from ..optimizers import muon as _muon
+    from ..optimizers.muon_8bit import q8_dequantize
+
+    eight = bool(inner.__dict__.get("momentum_8bit", False))
+    floor = _muon._muon_8bit_min_numel()
+    sr = inner.__dict__.get("_unsloth_sr_muon")
+    params = _model_tensors_by_fqn(root)
+    changed = {}
+    for fqn, entry in (state.get("state") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        codes, absmax, param = (
+            entry.get("momentum_q"),
+            entry.get("momentum_absmax"),
+            params.get(fqn),
+        )
+        if type(codes) is not torch.Tensor or type(absmax) is not torch.Tensor or param is None:
+            continue
+        if tuple(codes.shape) != tuple(param.shape):
+            continue
+        if eight and _muon._q8_eligible(param, floor, sr):
+            continue
+        entry = {
+            k: v
+            for k, v in entry.items()
+            if k
+            not in ("momentum_q", "momentum_absmax", "momentum_8bit_step", "momentum_8bit_index")
+        }
+        entry["momentum_buffer"] = q8_dequantize(codes, absmax, param.dtype)
+        changed[fqn] = entry
+    if not changed:
+        return state
+    return {**state, "state": {**state["state"], **changed}}
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -5169,6 +5210,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
 
         # Muon 8-bit momentum saved before row-blocked absmax: the shards need one absmax row per weight row.
         state = q8_row_absmax_state(state)
+        state = _q8_full_momentum_for_targets(root, _inner_optimizer(optimizer), state)
     # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.
