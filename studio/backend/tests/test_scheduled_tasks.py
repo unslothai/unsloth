@@ -1343,7 +1343,12 @@ def test_each_round_keeps_its_provider_reasoning_items_by_saved_call(key, ledger
                 ]
             },
             {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_0"},
-            {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "call_0", "result": "r"},
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "r",
+            },
         ]
 
     final = [{"type": "reasoning", "id": "rs_final"}]
