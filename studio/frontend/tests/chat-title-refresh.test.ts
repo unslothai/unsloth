@@ -20,7 +20,7 @@ const {
   buildTitleRefreshRequest,
   buildTitleRequest,
   heuristicChatTitle,
-  refreshTitleCheckpoint,
+  refreshTitleSource,
   requestTitle,
   titleCheckpoint,
   titleRefreshExcerpt,
@@ -150,7 +150,8 @@ test("a refresh follows the connection that answered, and asks a local model onl
     source.indexOf("/** The sandbox"),
   );
   assert.match(body, /const selected = !modelLoading \? params\.checkpoint : "";/);
-  assert.match(body, /const checkpoint = refreshTitleCheckpoint\(branch, thread\?\.modelId, selected\);/);
+  assert.match(body, /const \{ checkpoint, turns \} = refreshTitleSource\(branch, thread\?\.modelId, selected\); const excerpt = titleRefreshExcerpt\(turns\);/);
+  assert.match(body, /const serving = checkpoint && excerpt \? await titleModelServing\(checkpoint\) : false;/);
   // A model that was asked and gave nothing fails and keeps the title; only no model picks from the messages.
   assert.match(
     body,
@@ -184,22 +185,41 @@ test("a locally answered chat is never sent to a selected external provider", ()
 
 test("a refresh reads the saved answer's stamp, past a trailing user turn or failed reply (#22391)", () => {
   const external = buildExternalModelId("prov-1", "qwen-think");
+  const source = (branch: MessageRecord[], chatModel: string | undefined, active: string) => {
+    const { checkpoint, turns } = refreshTitleSource(branch, chatModel, active);
+    return { checkpoint, turns: turns.map((m) => m.id) };
+  };
   // Saved records keep the runtime's custom metadata as metadata itself.
   const answered = (index: number, modelId: string) =>
     ({ ...message(index, "assistant", text("Paris")), metadata: { responseDetails: { modelId } } }) as MessageRecord;
   const question = message(0, "user", text("capital of France"));
-  assert.equal(refreshTitleCheckpoint([question, answered(1, external)], undefined, external), external);
-  assert.equal(refreshTitleCheckpoint([question, answered(1, external)], undefined, LOCAL), external);
+  const ids = (...branch: MessageRecord[]) => branch.map((m) => m.id);
+  assert.deepEqual(source([question, answered(1, external)], undefined, external), {
+    checkpoint: external,
+    turns: ids(question, answered(1, external)),
+  });
+  assert.equal(source([question, answered(1, external)], undefined, LOCAL).checkpoint, external);
+  // Turns after the external answer never reached it, so they stay out of its excerpt.
   const followUp = message(2, "user", text("and Spain"));
-  assert.equal(refreshTitleCheckpoint([question, answered(1, external), followUp], undefined, external), external);
   const failed = message(3, "assistant", []);
-  assert.equal(refreshTitleCheckpoint([question, answered(1, external), followUp, failed], undefined, external), external);
-  // Nothing stamped: the chat's model, then the selection.
-  assert.equal(refreshTitleCheckpoint([question, failed], external, LOCAL), external);
-  assert.equal(refreshTitleCheckpoint([question, failed], undefined, external), external);
+  for (const active of [external, LOCAL]) {
+    assert.deepEqual(source([question, answered(1, external), followUp, failed], undefined, active), {
+      checkpoint: external,
+      turns: ids(question, answered(1, external)),
+    });
+  }
+  // A local answer keeps the whole branch on the local model.
+  assert.deepEqual(source([question, answered(1, LOCAL), followUp], undefined, LOCAL), {
+    checkpoint: LOCAL,
+    turns: ids(question, answered(1, LOCAL), followUp),
+  });
+  // Nothing stamped: the chat's model, never an external selection alone.
+  assert.equal(source([question, failed], external, LOCAL).checkpoint, external);
+  assert.equal(source([question, failed], undefined, external).checkpoint, "");
+  assert.equal(source([question, failed], undefined, LOCAL).checkpoint, LOCAL);
   // A locally answered chat still never reaches a selected external provider.
-  assert.equal(refreshTitleCheckpoint([question, answered(1, LOCAL)], undefined, external), "");
-  assert.equal(refreshTitleCheckpoint([question, failed], LOCAL, external), "");
+  assert.equal(source([question, answered(1, LOCAL)], undefined, external).checkpoint, "");
+  assert.equal(source([question, failed], LOCAL, external).checkpoint, "");
 });
 
 type Chunk = import("../src/features/chat/types/api.ts").OpenAIChatChunk;

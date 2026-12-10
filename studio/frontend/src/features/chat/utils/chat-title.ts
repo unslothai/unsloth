@@ -327,18 +327,22 @@ export function titleCheckpoint(
     : "";
 }
 
-/** The newest stamped answer on the branch, else the chat's model, else the selection; a locally
- *  answered chat still never goes to a selected external provider. */
-export function refreshTitleCheckpoint(
+/** The newest stamped answer on the branch, else the chat's model; an external one only sees the
+ *  turns up to the answer it gave, and a selected external provider alone is never asked. */
+export function refreshTitleSource(
   branch: readonly MessageRecord[],
   chatModel: string | null | undefined,
   activeCheckpoint: string,
-): string {
-  let answeredWith = "";
-  for (let i = branch.length - 1; i >= 0 && !answeredWith; i--) {
-    if (branch[i].role === "assistant") answeredWith = answeringCheckpoint(branch[i].metadata);
+): { checkpoint: string; turns: readonly MessageRecord[] } {
+  for (let i = branch.length - 1; i >= 0; i--) {
+    if (branch[i].role !== "assistant") continue;
+    const answeredWith = answeringCheckpoint(branch[i].metadata);
+    if (!answeredWith) continue;
+    const checkpoint = titleCheckpoint(answeredWith, activeCheckpoint);
+    const external = parseExternalModelId(checkpoint) !== null;
+    return { checkpoint, turns: external ? branch.slice(0, i + 1) : branch };
   }
-  return titleCheckpoint(answeredWith || chatModel || activeCheckpoint, activeCheckpoint);
+  return { checkpoint: titleCheckpoint(chatModel || "", activeCheckpoint), turns: branch };
 }
 
 const VERBATIM_EFFORT_PROVIDER_TYPES = new Set(["openai", "openai_codex"]);
