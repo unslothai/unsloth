@@ -3590,6 +3590,7 @@ def _interpolated_literals(
     reaching_line = max(
         [before_line, at_line] if at_line is not None else [before_line] + call_lines
     )
+
     # A call reaches a helper's global write only when the call itself can run: at module
     # level, or inside a helper some reachable call invokes. A call parked in a helper
     # nothing calls never executes, so it invalidates nothing.
