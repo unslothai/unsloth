@@ -41,6 +41,11 @@ NAMES = (
     "_trainer_optim_options",
     "_optimizer_outgrows_load_plan",
     "_optimizer_state_bytes",
+    "_load_plan_left_out_expert_lora",
+    "_host_first_picks",
+    "_layer_offload_home_bytes",
+    "_move_layers_to_host",
+    "_move_layers_back",
 )
 N_LAYERS = 8
 LOAD_SWAPPED = 6
@@ -185,6 +190,7 @@ def _harness(layer_bytes, free_after_load):
         "inspect": __import__("inspect"),
         "os": os,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
+        "EXPERT_LORA_NOTE_ATTR": "_unsloth_auto_offload_expert_lora_note",
         "_PAIRED_FORWARD_TRAINERS": ("DPOTrainer", "ORPOTrainer", "CPOTrainer"),
         "_MULTI_FORWARD_TRAINERS": ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDPOTrainer"),
         "torch": types.SimpleNamespace(
