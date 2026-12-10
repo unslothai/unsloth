@@ -58,7 +58,6 @@ def _load(
     lanes,
     max_rows = None,
 ):
-    """Exec _multirow_settings (+ _hip_wavefront, _hip_multirow_max_rows) against a fake torch."""
     calls = []
 
     def wavefront(index):

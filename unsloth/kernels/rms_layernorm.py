@@ -624,10 +624,7 @@ def _hip_wavefront(index):
     return lanes if lanes in (32, 64) else None
 
 
-# gfx1152 (Radeon 840M / 860M): at head_dim 128 (Qwen3 q_norm / k_norm) the 32-rows-per-program kernel
-# returns wrong rows (always rows 10 and 11 of a program, only while many programs run at once): wrong q / k
-# norms and sometimes NaN. 16 rows are bit-identical to the one-row kernel and as fast as 32. Keyed by
-# (arch, BLOCK_SIZE); every other arch and width keeps its rows per program.
+# gfx1152 at head_dim 128: 32 rows/program gives wrong rows; 16 is bit-exact and as fast as 32.
 _HIP_MULTIROW_MAX_ROWS = {("gfx1152", 128): 16}
 
 
