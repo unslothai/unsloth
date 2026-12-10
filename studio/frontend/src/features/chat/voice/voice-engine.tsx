@@ -19,6 +19,7 @@ import {
 import { useTtsPlayer } from "@/features/chat/hooks/use-tts-player";
 import { useChatActive } from "@/features/chat/runtime-provider";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { armDictationWhenFree } from "@/features/chat/voice/arm-dictation";
 import { deriveOrbState } from "@/features/chat/voice/orb-state";
 import {
   getVoiceMode,
@@ -80,7 +81,6 @@ export const VoiceEngine: FC = () => {
   const rearmSeqRef = useRef(0);
   const resumeListen = useCallback(() => {
     if (useChatRuntimeStore.getState().voiceSlotLoading) return;
-    const MAX_ATTEMPTS = 5;
     const RETRY_MS = 50;
     const MAX_RUN_WAITS = 64;
 
@@ -96,32 +96,29 @@ export const VoiceEngine: FC = () => {
 
     const seq = ++rearmSeqRef.current;
 
-    const attempt = (n: number, waits = 0) => {
-      if (voiceModeRef.current !== "active") return;
-      if (!hasChatModelRef.current) return;
-      if (rearmSeqRef.current !== seq) return;
+    const wanted = () =>
+      voiceModeRef.current === "active" &&
+      hasChatModelRef.current &&
+      rearmSeqRef.current === seq;
+
+    const attempt = (waits = 0) => {
+      if (!wanted()) return;
       if (auiRef.current.thread().getState().isRunning && !isSpeakingRef.current) {
         // The run's end re-arms on its own: back off to 1 s and give up after about a minute.
         if (waits < MAX_RUN_WAITS) {
-          setTimeout(() => attempt(n, waits + 1), Math.min(1000, RETRY_MS << Math.min(waits, 5)));
+          setTimeout(() => attempt(waits + 1), Math.min(1000, RETRY_MS << Math.min(waits, 5)));
         }
         return;
       }
-      const hasDictation = Boolean(
-        auiRef.current.composer().getState().dictation,
-      );
-      if (!hasDictation) {
-        clickDictate();
-        return;
-      }
-      if (n < MAX_ATTEMPTS) {
-        setTimeout(() => attempt(n + 1), RETRY_MS);
-        return;
-      }
-      clickDictate();
+      armDictationWhenFree({
+        busy: () => Boolean(auiRef.current.composer().getState().dictation),
+        wanted,
+        start: clickDictate,
+        subscribe: (listener) => auiRef.current.subscribe(listener),
+      });
     };
 
-    attempt(1);
+    attempt();
   }, []);
 
   const {
@@ -460,20 +457,13 @@ export const VoiceEngine: FC = () => {
 
   useEffect(() => {
     if (!isSpeaking) return;
-    let cancelled = false;
-    const arm = (n: number) => {
-      if (cancelled || voiceModeRef.current !== "active") return;
-      const composer = auiRef.current.composer();
-      if (composer.getState().dictation) {
-        if (n < 8) setTimeout(() => arm(n + 1), 60);
-        return;
-      }
-      composer.startDictation();
-    };
-    arm(0);
-    return () => {
-      cancelled = true;
-    };
+    // The last session may still be in STT when the reply starts: arm when it ends, or barge-in is off for this reply.
+    return armDictationWhenFree({
+      busy: () => Boolean(auiRef.current.composer().getState().dictation),
+      wanted: () => voiceModeRef.current === "active",
+      start: () => auiRef.current.composer().startDictation(),
+      subscribe: (listener) => auiRef.current.subscribe(listener),
+    });
   }, [isSpeaking, streamSeq]);
 
   const toggle = useCallback(() => {

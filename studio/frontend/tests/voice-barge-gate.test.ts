@@ -48,3 +48,40 @@ test("a shorter hold applies when a detector confirms the burst afterwards", () 
   for (let i = 0; i < 3; i++) fired = stepBargeGate(gate, 0.2, 93);
   assert.equal(fired, true);
 });
+
+test("speech with an inter-word dip every third frame cuts in", () => {
+  for (const hold of [250, 450]) {
+    const gate = createBargeGate(hold);
+    feed(gate, 0.005, 20);
+    let fired = false;
+    for (let i = 0; i < 12 && !fired; i++) {
+      fired = stepBargeGate(gate, i % 3 === 2 ? 0.01 : 0.2, FRAME_MS);
+    }
+    assert.equal(fired, true, `hold ${hold}`);
+  }
+});
+
+test("sparse echo spikes with quiet between them never add up to a cut", () => {
+  const gate = createBargeGate(250);
+  feed(gate, 0.005, 20);
+  let fired = false;
+  for (let i = 0; i < 60; i++) fired = stepBargeGate(gate, i % 3 === 0 ? 0.2 : 0.005, FRAME_MS) || fired;
+  assert.equal(fired, false);
+});
+
+test("a gap longer than a word break starts the run over", () => {
+  const gate = createBargeGate(450);
+  feed(gate, 0.005, 20);
+  assert.equal(feed(gate, 0.2, 4), false);
+  assert.equal(feed(gate, 0.005, 5), false);
+  assert.equal(feed(gate, 0.2, 2), false);
+});
+
+test("speech held just under the bar does not lift the echo floor", () => {
+  const gate = createBargeGate(450);
+  feed(gate, 0.02, 40);
+  const bar = gate.bleed * 3;
+  assert.equal(feed(gate, bar * 0.92, 60), false);
+  assert.ok(gate.bleed < 0.022, `floor ran to ${gate.bleed}`);
+  assert.equal(feed(gate, bar * 1.15, 6), true);
+});

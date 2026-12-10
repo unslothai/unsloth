@@ -54,7 +54,7 @@ test("a barge-in that ends before the detector answers keeps its voiced length",
 });
 
 test("the barge-in probe is judged on the shorter bar its clip can meet", () => {
-  assert.match(loop, /BARGE_VAD_MIN_SPEECH_MS,\s*\)\.then\(\(voiced\) => \{/);
+  assert.match(loop, /BARGE_VAD_MIN_SPEECH_MS,\s*\)\.then\(answer\);/);
 });
 
 test("the delayed composer cleanup clears only the refilled transcript", () => {
