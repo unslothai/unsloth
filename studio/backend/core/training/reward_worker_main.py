@@ -352,9 +352,16 @@ def _orphaned(workdir, log):
     os._exit(0)
 
 
+# POSIX reparents a worker whose host died, and no reward can fake that, unlike `alive`, which
+# a reward can keep fresh. Windows doesn't reparent; there the host's job holds the worker.
+_HOST_PID = None
+
+
 def _host_quiet(alive_path):
     # lstat and a regular file only: a link the reward put there could point at a file it keeps
     # fresh itself.
+    if _HOST_PID is not None and os.getppid() != _HOST_PID:
+        return None
     try:
         st = os.lstat(alive_path)
     except OSError:
@@ -376,6 +383,9 @@ def _watch_host(workdir, log):
 
 
 def main(watch_host = False):
+    global _HOST_PID
+    if os.name != "nt":
+        _HOST_PID = os.getppid()
     workdir = os.getcwd()
     # Notebook rewards print a lot; a pipe nobody drains would block them.
     log = _BoundedLog(os.path.join(workdir, "worker.log"), LOG_LIMIT_CHARS)
