@@ -374,9 +374,13 @@ def _prequant_transformer_bytes(
     repos = dict(getattr(fam, "prequant_repos", ()) or ())
     if quant not in ("auto", "int8", "fp8") or not repos or getattr(request, "loras", None):
         return None
-    # The loader declines an automatic seed at speed=off and reads the dense base transformer
-    # instead, so a root-only cache must stay unpriced for that request.
-    if quant == "auto" and str(getattr(request, "speed_mode", "") or "").strip().lower() == "off":
+    # The loader declines an automatic seed at speed=off, and rejects an uncompiled quantised
+    # transformer at speed=eager; both read the dense base transformer instead, so a root-only
+    # cache must stay unpriced for those requests.
+    if quant == "auto" and str(getattr(request, "speed_mode", "") or "").strip().lower() in (
+        "off",
+        "eager",
+    ):
         return None
     if quant == "auto":
         # ROCm seeds only an explicit int8 pick (the hosted-int8 route); an automatic pick
