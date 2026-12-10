@@ -17,6 +17,7 @@ export type TranslateHistoryEntry = {
   /** Language code the user set; null when the model detected it. */
   from: string | null;
   model: string | null;
+  settings?: string;
 };
 
 export const TRANSLATE_HISTORY_MAX_ENTRIES = 100;
@@ -29,7 +30,8 @@ export function capHistory(
   let chars = 0;
   let keep = 0;
   for (const entry of history.slice(0, TRANSLATE_HISTORY_MAX_ENTRIES)) {
-    chars += entry.source.length + entry.output.length;
+    chars +=
+      entry.source.length + entry.output.length + (entry.settings?.length ?? 0);
     if (chars > TRANSLATE_HISTORY_TOTAL_CHARS && keep > 0) break;
     keep += 1;
   }
@@ -59,29 +61,45 @@ export function parseHistory(value: unknown): TranslateHistoryEntry[] {
       target: entry.target,
       from: typeof entry.from === "string" ? entry.from : null,
       model: typeof entry.model === "string" ? entry.model : null,
+      ...(typeof entry.settings === "string"
+        ? { settings: entry.settings }
+        : {}),
     });
   }
   return capHistory(entries);
 }
 
-/** Newest first; translating the same text into the same language again replaces the older entry. */
-export function addHistoryEntry(
+export function addHistoryEntryUncapped(
   history: readonly TranslateHistoryEntry[],
   entry: Omit<TranslateHistoryEntry, "id" | "at">,
   now: number = Date.now(),
 ): TranslateHistoryEntry[] {
   if (entry.output.trim() === "") return [...history];
   const rest = history.filter(
-    (item) => !(item.source === entry.source && item.target === entry.target),
+    (item) =>
+      item.source !== entry.source ||
+      item.target !== entry.target ||
+      item.from !== entry.from ||
+      item.model !== entry.model ||
+      item.settings !== entry.settings,
   );
-  return capHistory([
+  return [
     {
       ...entry,
       id: `${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       at: now,
     },
     ...rest,
-  ]);
+  ];
+}
+
+export function addHistoryEntry(
+  history: readonly TranslateHistoryEntry[],
+  entry: Omit<TranslateHistoryEntry, "id" | "at">,
+  now: number = Date.now(),
+): TranslateHistoryEntry[] {
+  if (entry.output.trim() === "") return [...history];
+  return capHistory(addHistoryEntryUncapped(history, entry, now));
 }
 
 const historyHaystack = createHaystackCache<TranslateHistoryEntry>((entry) => [

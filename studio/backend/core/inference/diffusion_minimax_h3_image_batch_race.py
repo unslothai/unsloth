@@ -46,7 +46,10 @@ def _store() -> Any:
                     "diffusion_minimax_h3_image_batch.py",
                     "diffusion_minimax_h3_image.py",
                     "diffusion_minimax_h3_image_speed.py",
+                    "diffusion_fp8_row_quant.py",
                     "video_minimax_h3_rowmod.py",
+                    "video_minimax_h3_attn.py",
+                    "video_minimax_h3_qknorm.py",
                 ),
             )
         )
@@ -76,7 +79,27 @@ def shape_key(width: Any, height: Any, steps: Any) -> str:
 
 def verdict_key(state: Any, width: Any, height: Any, steps: Any, size: int) -> str:
     from .diffusion_batch_race import load_key
-    return f"{load_key(state)}#{shape_key(width, height, steps)}#k{int(size)}"
+    from .video_minimax_h3_qknorm import qk_rope_batched_enabled, qk_rope_enabled, rocm_refused
+
+    # another q/k norm + RoPE arm, its own verdict: per row (UNSLOTH_H3_QK_ROPE_BATCHED=0) or the stock math
+    # (UNSLOTH_H3_QK_ROPE=0, or UNSLOTH_H3_QK_ROPE_ROCM=0 on ROCm)
+    rows = "" if qk_rope_batched_enabled() else "#qkrows"
+    try:
+        import torch
+        stock = not qk_rope_enabled() or rocm_refused(torch)
+    except Exception:  # noqa: BLE001
+        stock = not qk_rope_enabled()
+    qk = "#qkstock" if stock else ""
+    # the per-row AdaLN kernels switched off (UNSLOTH_H3_ROW_MOD=0, or UNSLOTH_H3_ROW_MOD_ROCM=0 on ROCm): own verdict
+    from .video_minimax_h3_rowmod import rocm_refused as row_mod_rocm_refused, row_mod_enabled
+
+    try:
+        import torch
+        rm_stock = not row_mod_enabled() or row_mod_rocm_refused(torch)
+    except Exception:  # noqa: BLE001
+        rm_stock = not row_mod_enabled()
+    rm = "#rmstock" if rm_stock else ""
+    return f"{load_key(state)}#{shape_key(width, height, steps)}#k{int(size)}{rows}{qk}{rm}"
 
 
 def lookup(state: Any, width: Any, height: Any, steps: Any, size: int) -> Optional[dict]:

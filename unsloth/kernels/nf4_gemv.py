@@ -343,7 +343,7 @@ def triton_gemv_eager(device = None):
     env = os.environ.get("UNSLOTH_TRITON_GEMV_EAGER")
     if env in ("0", "1"):
         return env == "1"
-    return torch.version.hip is None or _TRITON_VERSION >= _HIP_EAGER_MIN_TRITON
+    return not is_rocm_torch(torch) or _TRITON_VERSION >= _HIP_EAGER_MIN_TRITON
 
 
 def _word_aligned(W):

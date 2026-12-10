@@ -41,7 +41,7 @@ globalThis.fetch = (async (_url: string, init?: { headers?: Record<string, strin
   return res;
 }) as unknown as typeof fetch;
 
-const { fetchDeviceType, forgetMeasuredVerdict, usePlatformStore } = await import(
+const { fetchDeviceType, forgetMeasuredVerdict, refreshToolCallsPaused, usePlatformStore } = await import(
   "../src/config/env.ts"
 );
 const { resetApiBase, setApiBase } = await import("../src/lib/api-base.ts");
@@ -149,4 +149,22 @@ test("a failed read gives every joined caller the local fallback", async () => {
   fallback = UNAUTHED;
   await fetchDeviceType();
   assert.equal(calls.length <= 2, true);
+});
+
+test("a settled platform still re-reads whether tool calls are paused", async () => {
+  reset("tok");
+  fallback = { ...AUTHED, tool_calls_paused: false };
+  await fetchDeviceType();
+  assert.equal(usePlatformStore.getState().fetched, true);
+  fallback = { ...AUTHED, tool_calls_paused: true };
+  await fetchDeviceType();
+  assert.equal(usePlatformStore.getState().toolCallsPaused, false);
+  await refreshToolCallsPaused();
+  assert.equal(usePlatformStore.getState().toolCallsPaused, true);
+  fallback = UNAUTHED;
+  await refreshToolCallsPaused();
+  assert.equal(usePlatformStore.getState().toolCallsPaused, true);
+  fallback = { ...AUTHED, tool_calls_paused: false };
+  await refreshToolCallsPaused();
+  assert.equal(usePlatformStore.getState().toolCallsPaused, false);
 });

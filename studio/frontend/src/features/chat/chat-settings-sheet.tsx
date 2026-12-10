@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+// eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
+import { useIsCharacterChat } from "@/features/characters/chat/use-thread-scene";
+// eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
+import { consumeCastReveal, useCastReveal } from "@/features/characters/chat/cast-reveal";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -74,6 +78,7 @@ import {
 import { OpenAICodeExecSection } from "./components/openai-code-exec-section";
 import {
   SystemPromptEditorDialog,
+  type SystemPromptEditorDraft,
   type SystemPromptEditorValue,
 } from "./components/system-prompt-editor-dialog";
 import { PermissionModeDropdown } from "./permission-mode-select";
@@ -119,6 +124,8 @@ import {
   subscribeModelCatalog,
 } from "./provider-capabilities";
 import {
+  clearInheritedSystemPrompt,
+  inheritedSystemPrompt,
   isLocalModelPath,
   UNLIMITED_TOOL_CALLS,
   useChatRuntimeStore,
@@ -133,6 +140,11 @@ import {
 import { effectiveMinPMode, isMinPMode } from "./lib/min-p-policy";
 import { mlxSpecFallbackMessage } from "./lib/mlx-spec-fallback";
 import { resolveQwenThinkingParams } from "./utils/qwen-sampling-table";
+
+// Only character chats show it, so ordinary chats do not load it.
+const CharacterChatPanel = lazy(() =>
+  import("@/features/characters/chat/character-chat-panel").then((m) => ({ default: m.CharacterChatPanel })),
+);
 
 const SamplingFooter = lazy(() => import("./components/sampling-footer"));
 const CHAT_SETTINGS_TOP =
@@ -295,6 +307,8 @@ function CollapsibleSection({
   children,
   defaultOpen = false,
   first = false,
+  reveal = false,
+  onRevealed,
 }: {
   label: string;
   /** Makes the label an external link; link and chevron are siblings, not <a> in <button>. */
@@ -304,11 +318,21 @@ function CollapsibleSection({
   children?: ReactNode;
   defaultOpen?: boolean;
   first?: boolean;
+  /** Opens the section and scrolls it into view, whatever was saved; onRevealed then clears it. */
+  reveal?: boolean;
+  onRevealed?: () => void;
 }) {
   const [open, setOpen] = useState(() => {
     const saved = loadCollapsibleState();
     return Object.hasOwn(saved, label) ? saved[label] : defaultOpen;
   });
+  if (reveal && !open) setOpen(true);
+  const sectionRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!reveal) return;
+    sectionRef.current?.scrollIntoView({ block: "nearest" });
+    onRevealed?.();
+  }, [reveal, onRevealed]);
 
   const toggle = () => {
     const next = !open;
@@ -324,6 +348,7 @@ function CollapsibleSection({
 
   return (
     <div
+      ref={sectionRef}
       className={cn(
         !first && "border-t border-[rgb(0_0_0_/_calc(0.13*var(--contrast-edge-gain,1)))] dark:border-[rgb(255_255_255_/_calc(0.09*var(--contrast-edge-gain,1)))]",
       )}
@@ -428,6 +453,8 @@ function specFallbackMessage({
     case "drafter_no_vram":
       // Only the drafter is off: the backend substitutes zero-VRAM ngram-mod where available.
       return `This model fits in VRAM but its ${drafter} drafter does not, so Auto kept your context window and turned ${drafter} off for this load. Choose ${drafter} in Settings to force it, at a smaller context.`;
+    case "drafter_moe_spill":
+      return `Part of this model's experts already run from system RAM, and the ${drafter} drafter's VRAM would move more of them there, which makes decoding slower than without it. Auto turned ${drafter} off for this load. Choose ${drafter} in Settings to force it.`;
     case "runtime_error":
       return `${drafter} could not start for this model, so it is running without speculative decoding. Lowering the context length or Parallel Slots can give it room.`;
     case "drafter_unloadable":
@@ -469,6 +496,9 @@ export function ChatSettingsPanel({
   const t = useT();
   const params = useChatRuntimeStore((s) => s.params);
   const setParams = useChatRuntimeStore((s) => s.setParams);
+  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
+  const characterChat = useIsCharacterChat(activeThreadId);
+  const castReveal = useCastReveal((state) => state.pending);
   const {
     width: settingsWidth,
     max: settingsMax,
@@ -625,7 +655,9 @@ export function ChatSettingsPanel({
     const result = await applyLlamaUpdate();
     if (result.ok) {
       const reloadHint = result.reloadRequired
-        ? ` Reload your model to enable ${speculativeDrafterLabel}.`
+        ? /reloaded/i.test(result.message ?? "")
+          ? " Your model was reloaded."
+          : ` Reload your model to enable ${speculativeDrafterLabel}.`
         : "";
       toast.success(
         `llama.cpp updated to ${result.tag ?? "the latest build"}.${reloadHint}`,
@@ -669,13 +701,22 @@ export function ChatSettingsPanel({
   const activePreset = useChatRuntimeStore((s) => s.activePreset);
   const setActivePreset = useChatRuntimeStore((s) => s.setActivePreset);
   const settingsHydrated = useChatRuntimeStore((s) => s.settingsHydrated);
+  const threadScopedSettingsPending = useChatRuntimeStore(
+    (s) => s.threadScopedSettingsPending,
+  );
 
   const baseContext = loadedContextLength;
   const [presetNameInput, setPresetNameInput] = useState(activePreset);
   const [systemPromptEditorOpen, setSystemPromptEditorOpen] = useState(false);
+  const systemPromptInherited = useChatRuntimeStore(
+    (s) =>
+      systemPromptEditorOpen &&
+      !s.threadScopedSettingsPending &&
+      inheritedSystemPrompt() !== undefined,
+  );
   // Held here, not in the dialog: the Sheet/aside switch at the compact breakpoint remounts it.
   const [systemPromptEditorDraft, setSystemPromptEditorDraft] =
-    useState<SystemPromptEditorValue | null>(null);
+    useState<SystemPromptEditorDraft | null>(null);
   // Raw draft until blur: clamping mid-entry would rewrite the box.
   const [seedDraft, setSeedDraft] = useState<string | null>(null);
   // Save's mousedown blurs before React re-renders, so onClick needs this pre-blur commit value.
@@ -868,7 +909,6 @@ export function ChatSettingsPanel({
       activeExternalProvider.providerType,
       externalSelection?.modelId,
     );
-  const activeThreadId = useChatRuntimeStore((s) => s.activeThreadId);
   const openAiApiKeyForSection =
     activeExternalProvider && !activeExternalProvider.hasApiKey
       ? getExternalProviderApiKey(activeExternalProvider.id) || null
@@ -1022,13 +1062,34 @@ export function ChatSettingsPanel({
     }
   }
 
+  const editorContext = useRef({ epoch: 0, checkpoint: "", prompt: "" });
+
   function openSystemPromptEditor() {
     setSystemPromptEditorDraft(null);
+    const state = useChatRuntimeStore.getState();
+    editorContext.current = {
+      epoch: state.activeThreadEpoch,
+      checkpoint: state.params.checkpoint,
+      prompt: currentSystemPrompt,
+    };
     setSystemPromptEditorOpen(true);
   }
 
-  function saveSystemPromptEditor(value: SystemPromptEditorValue) {
-    const nextParams = { ...params, ...value };
+  async function saveSystemPromptEditor(value: SystemPromptEditorValue, clearDefault = false) {
+    const context = editorContext.current;
+    function currentParams() {
+      const state = useChatRuntimeStore.getState();
+      if (state.activeThreadEpoch !== context.epoch || state.params.checkpoint !== context.checkpoint ||
+          (state.params.systemPrompt ?? "") !== context.prompt) {
+        throw new Error("The chat or prompt changed. Reopen the editor before saving.");
+      }
+      return state.params;
+    }
+    if (clearDefault) {
+      currentParams();
+      await clearInheritedSystemPrompt(context.prompt);
+    }
+    const nextParams = { ...currentParams(), ...value };
     const nextSource = isSamePresetConfig(activePresetBaseline, nextParams)
       ? getPresetSource(activePreset)
       : "modified";
@@ -1148,8 +1209,15 @@ export function ChatSettingsPanel({
         )}
       >
       <div className="px-[calc(18px*var(--ui-space-scale,1))] pt-3">
+        {characterChat && activeThreadId ? (
+          <CollapsibleSection label={t("characters.panel.title")} defaultOpen={true} first={true} reveal={castReveal} onRevealed={consumeCastReveal}>
+            <Suspense fallback={null}>
+              <CharacterChatPanel key={activeThreadId} threadId={activeThreadId} />
+            </Suspense>
+          </CollapsibleSection>
+        ) : null}
         {(hasModelContent || modelConfig) && (
-              <CollapsibleSection label="Model" defaultOpen={true} first={true}>
+              <CollapsibleSection label="Model" defaultOpen={true} first={!characterChat}>
             <div className="flex flex-col gap-5">
               {modelConfig}
               {showSpecFallback && (
@@ -1727,11 +1795,14 @@ export function ChatSettingsPanel({
         systemPrompt={currentSystemPrompt}
         systemVariables={currentSystemVariables}
         onSave={saveSystemPromptEditor}
+        clearLabel="Clear"
+        canClearDefault={systemPromptInherited}
+        saveDisabled={!settingsHydrated || threadScopedSettingsPending}
         draft={systemPromptEditorDraft}
         onDraftChange={setSystemPromptEditorDraft}
         title="Edit System Prompt"
         description="This prompt is part of the current configuration and saves with the preset."
-        helperText="Use this for longer edits. Save writes back to the active configuration only. Insert variables with {{ env }}."
+        helperText="Changes take effect when you save. Insert variables with {{ env }}."
       />
     </>
   );
@@ -1851,7 +1922,7 @@ function ToolCallTimeoutSlider() {
         v >= 31 ? "Max" : v === 1 ? "1 minute" : `${v} minutes`
       }
       valueSize={10}
-      info="Per-call wall-clock limit. Long-running tool executions are terminated when this elapses; the model continues with what completed."
+      info="Per-call wall-clock limit. Python and Terminal calls still running when it elapses move to the background and keep running, and the model can check on or stop them. Other tools are stopped. Max waits for every call to finish."
     />
   );
 }

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Collapses string or OpenAI list content to text, dropping non-text parts; no heavy imports."""
+"""Helpers over stored chat message content; no heavy imports."""
 
 from __future__ import annotations
 
@@ -68,3 +68,27 @@ def message_text_with_pastes(message: Any) -> str:
             if body:
                 parts.append(body)
     return "\n\n".join(part for part in parts if part)
+
+
+def with_attachments(message: dict) -> Any:
+    """Content plus the attachment text and image parts Chat sends with it (`collectTextParts`, `collectImageParts`)."""
+    content = message.get("content")
+    attachments = message.get("attachments")
+    if not isinstance(attachments, list) or str(message.get("role") or "") == "assistant":
+        return content
+    attached = [
+        part
+        for attachment in attachments
+        if isinstance(attachment, dict)
+        and attachment.get("mcpToolOnly") is not True
+        and isinstance(attachment.get("content"), list)
+        for part in attachment["content"]
+        if isinstance(part, dict) and part.get("type") in ("text", "image")
+    ]
+    if not attached:
+        return content
+    if isinstance(content, list):
+        return [*content, *attached]
+    if isinstance(content, str) and content:
+        return [{"type": "text", "text": content}, *attached]
+    return attached

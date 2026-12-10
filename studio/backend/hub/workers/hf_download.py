@@ -1064,7 +1064,7 @@ def _gguf_variant_target_plan(
             f"Metadata unavailable while resolving GGUF variant '{variant}' " f"for {repo_id}"
         ) from e
     # plan_for_variant (inside resolve_variant_plan), not .get: a repo filing every variant under one shared container qualifies every key, so a stored pin or an explicit repo:Q4_K_M missed the map and the worker exited with "No GGUF shards matching variant".
-    return resolve_variant_plan(info.siblings, variant)
+    return resolve_variant_plan(info.siblings, variant, repo_id)
 
 
 def _download_gguf_variant(
@@ -1212,6 +1212,7 @@ def _download_gguf_variant(
                 protected_revisions = frozenset(
                     [state.published_commit, *(sha for _, sha in state.attempts)]
                 ),
+                published_revision = state.published_commit,
             )
         except Exception as e:
             print(
@@ -1475,6 +1476,11 @@ def _progress_class(heartbeat: str | None) -> type | None:
                 writer.add(int(n))
             return super().update(n)
 
+        def update_transfer(self, n):
+            # Parallel Range chunks arrive before they are written; keep the stall watchdog armed meanwhile.
+            if n and n > 0:
+                writer.add(int(n))
+
     return _Heartbeat
 
 
@@ -1512,6 +1518,9 @@ def main() -> None:
     hf_token = os.environ.get("HF_TOKEN") or None
     _lift_http_ceiling_on_modelscope()
     _install_speed_limit()
+    if args.transport == "http":
+        from hub.utils import parallel_http
+        parallel_http.install()
 
     if args.transport == "xet" and os.environ.get("UNSLOTH_HF_XET_FORCE_STALL") == "1":
         _force_stall_for_tests(args.repo_id, "dataset" if args.dataset else "model")

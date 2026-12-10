@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import torch
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -394,3 +395,134 @@ def test_first_step_reports_accumulation_then_waits_for_the_first_loss(kind):
     progress = [e for e in event_queue.events if e["type"] == "progress"][-1]
     assert progress["loss"] == 0.0
     assert progress["status_message"] == ACTIVE
+
+
+def test_first_loss_status_names_the_layers_core_keeps():
+    owner = _make_owner()
+    model = torch.nn.Module()
+    model.config = SimpleNamespace(num_hidden_layers = 4)
+    model.layers = torch.nn.ModuleList(torch.nn.Linear(2, 2) for _ in range(4))
+    for i in (1, 3):
+        model.layers[i].__dict__["_unsloth_skip_checkpoint"] = True
+    owner.model = model
+    reported: list[str] = []
+    owner.add_progress_callback(lambda progress: reported.append(progress.status_message))
+
+    _drive(owner._create_progress_callback(), steps = 2)
+
+    active = [status for status in reported if status][-1]
+    assert active.startswith(ACTIVE + " Gradient checkpointing keeps 2 of 4 decoder layers'")
+
+
+def test_status_follows_a_keep_decision_core_makes_after_the_first_loss():
+    owner = _make_owner()
+    model = torch.nn.Module()
+    model.config = SimpleNamespace(num_hidden_layers = 4)
+    model.layers = torch.nn.ModuleList(torch.nn.Linear(2, 2) for _ in range(4))
+    owner.model = model
+    reported: list[str] = []
+    owner.add_progress_callback(lambda progress: reported.append(progress.status_message))
+
+    def plan(step):
+        if step == 1:
+            for layer in model.layers:
+                layer.__dict__["_unsloth_skip_checkpoint"] = True
+
+    _drive(owner._create_progress_callback(), steps = 3, on_step = plan)
+
+    assert [status for status in reported if status] == [
+        STARTING,
+        ACTIVE,
+        ACTIVE
+        + " Gradient checkpointing keeps 4 of 4 decoder layers' activations in spare VRAM instead of "
+        "recomputing them (faster steps).",
+    ]
+
+
+def _drive_warmup(callback):
+    """First step ends at 400 s (compile + autotune), then one step every 30 s."""
+    state = SimpleNamespace(global_step = 0, epoch = 0.0, num_input_tokens_seen = 0)
+    control = SimpleNamespace(should_training_stop = False)
+    with patch("time.time", return_value = 0):
+        callback.on_train_begin(None, state, control)
+    for step, now in ((1, 400), (2, 430), (5, 520)):
+        state.global_step = step
+        with patch("time.time", return_value = now):
+            callback.on_log(None, state, control, logs = {"loss": 0.5, "learning_rate": 1e-4})
+
+
+def test_eta_leaves_out_the_first_step_warmup():
+    owner = _make_owner()
+    owner._update_progress(total_steps = 60)
+    owner.training_start_time = 0
+
+    _drive_warmup(owner._create_progress_callback())
+
+    assert owner.training_progress.eta_seconds == pytest.approx(30 * 55)
+
+
+def test_embedding_eta_leaves_out_the_first_step_warmup():
+    event_queue = _FakeQueue()
+    callback = _create_embedding_progress_callback(
+        event_queue,
+        total_steps = 60,
+        training_start_time = 0,
+        should_stop = lambda: False,
+    )
+
+    _drive_warmup(callback)
+
+    assert event_queue.events[-1]["eta_seconds"] == pytest.approx(30 * 55)
+
+
+def _substep_hook_is_trainer_default(callback):
+    # The test Core's layer-major windows apply to every callback (unsloth/models/_layer_major_ga.py, _window_blocker):
+    # the on_substep_end Transformers dispatches must be TrainerCallback's own no-op.
+    from transformers import TrainerCallback
+    fn = getattr(callback, "on_substep_end")
+    return getattr(fn, "__func__", fn) is TrainerCallback.on_substep_end
+
+
+@pytest.mark.parametrize("kind", ["sft", "sft_gguf", "embedding"])
+def test_substep_hook_retires_after_the_first_step_and_returns_on_the_next_train(kind):
+    event_queue = _FakeQueue()
+    if kind == "embedding":
+        callback = _make_embedding_callback(event_queue)
+    else:
+        owner = _make_owner()
+        if kind == "sft_gguf":
+            owner.gguf_file = "/models/base.Q4_K_M.gguf"
+        owner.add_progress_callback(_create_trainer_progress_callback(event_queue))
+        callback = owner._create_progress_callback()
+    args = SimpleNamespace(gradient_accumulation_steps = 4)
+    control = SimpleNamespace(should_training_stop = False)
+    for run in range(2):
+        state = _state()
+        callback.on_train_begin(args, state, control)
+        # The first step reports each micro-batch, so its hook is the callback's own.
+        assert not _substep_hook_is_trainer_default(callback)
+        callback.on_step_begin(args, state, control)
+        before = len(event_queue.events)
+        callback.on_substep_end(args, state, control)
+        assert len(event_queue.events) == before + 1
+        state.global_step = 1
+        callback.on_step_end(args, state, control)
+        # From the second step on it has nothing to report, and layer-major windows may run.
+        assert _substep_hook_is_trainer_default(callback)
+        before = len(event_queue.events)
+        callback.on_substep_end(args, state, control)
+        assert len(event_queue.events) == before
+        state.global_step = 2
+        callback.on_step_end(args, state, control)
+        assert _substep_hook_is_trainer_default(callback)
+
+
+def test_substep_hook_stays_until_the_first_step_ends():
+    owner = _make_owner()
+    callback = owner._create_progress_callback()
+    args = SimpleNamespace(gradient_accumulation_steps = 2)
+    state, control = _state(), SimpleNamespace(should_training_stop = False)
+    callback.on_train_begin(args, state, control)
+    # A step_end before any optimizer step (a resumed run's first callback) leaves the first-step reports on.
+    callback.on_step_end(args, state, control)
+    assert not _substep_hook_is_trainer_default(callback)

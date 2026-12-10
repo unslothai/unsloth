@@ -50,6 +50,8 @@ _ERROR_BODY_BYTES = 64 * 1024
 # CUDA graph replay wedges these transducers mid-request (server spins, never answers); graphs off fixes it.
 _NO_CUDA_GRAPH_FAMILIES = frozenset({"nemotron_asr", "parakeet_tdt"})
 _GPU_HOST_THREADS = 8
+# audiocpp_server defaults to 1 compute thread (#21973); past ~16 ggml's barriers cost more than they add.
+_CPU_MAX_THREADS = 16
 
 
 class AudioCppUnavailableError(RuntimeError):
@@ -355,6 +357,69 @@ def compiled_backends(binary: str) -> Optional[frozenset[str]]:
     return found
 
 
+# `--list-devices` rows; the index is what the server config's "device" selects (default 0).
+_VULKAN_DEVICE_ROW = re.compile(r'^Vulkan:(\d+)\s+"([^"]*)"\s+\[(\w+)\]', re.MULTILINE)
+_AMD_DEVICE_NAME = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
+# Datacenter and older driver names drop the vendor ("Tesla T4", "Quadro RTX 8000").
+_NVIDIA_DEVICE_NAME = re.compile(r"\b(?:nvidia|geforce|quadro|tesla|titan|rtx)\b", re.IGNORECASE)
+_vulkan_rows_cache: dict[tuple[str, float], list[tuple[int, str, str]]] = {}
+
+
+def _vulkan_device_rows(binary: str) -> list[tuple[int, str, str]]:
+    """(index, name, type) per Vulkan device the binary sees; empty when it cannot say."""
+    try:
+        key = (str(Path(binary).resolve()), os.path.getmtime(binary))
+    except OSError:
+        return []
+    if key in _vulkan_rows_cache:
+        return _vulkan_rows_cache[key]
+    try:
+        out = subprocess.run(
+            [binary, "--list-devices"],
+            capture_output = True,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 30,
+            env = child_env(binary),
+            check = False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    rows = [(int(i), name, kind.upper()) for i, name, kind in _VULKAN_DEVICE_ROW.findall(out or "")]
+    _vulkan_rows_cache[key] = rows
+    return rows
+
+
+def vulkan_amd_device(binary: str) -> Optional[int]:
+    """On a host with NVIDIA and AMD cards, the Vulkan index of the AMD card, so a Vulkan build
+    never lands on the NVIDIA one; None (device 0, as before) anywhere else."""
+    if (os.environ.get("GGML_VK_VISIBLE_DEVICES") or "").strip():
+        return None
+    try:
+        from utils.llama_cpp_path_settings import host_gpu_vendors
+
+        # Masks hide a card from CUDA or HIP, not from Vulkan; Windows only answers reachable.
+        vendors = host_gpu_vendors(reachable = False)
+        if vendors is None:
+            vendors = host_gpu_vendors()
+    except Exception:  # noqa: BLE001 - unknown host: the device list decides
+        vendors = None
+    if vendors is not None and not {"nvidia", "amd"} <= vendors:
+        return None
+    rows = _vulkan_device_rows(binary)
+    # Discrete only: a Ryzen iGPU makes a Ryzen + NVIDIA box read as mixed, and must not take voice.
+    amd = [i for i, name, kind in rows if kind == "GPU" and _AMD_DEVICE_NAME.search(name)]
+    nvidia = [i for i, name, kind in rows if _NVIDIA_DEVICE_NAME.search(name)]
+    if not amd or not nvidia:
+        if vendors is not None and nvidia:
+            logger.warning(
+                "audio.cpp Vulkan lists no discrete AMD GPU on this NVIDIA + AMD host; using device 0"
+            )
+        return None
+    return amd[0]
+
+
 def runtime_runs_on_cpu() -> bool:
     """Whether an Auto-placed audio.cpp model launches on the CPU anyway (a CPU-only bundle or override)."""
     binary = find_audio_cpp_server_binary()
@@ -421,6 +486,16 @@ def _cpu_threads() -> Optional[int]:
     except ValueError:
         return None
     return value if value > 0 else None
+
+
+def _cpu_backend_threads() -> int:
+    """sd.cpp's CPU count (physical or macOS performance cores, within affinity and cgroup quota), capped."""
+    try:
+        from core.inference.sd_cpp_backend import _default_threads
+        threads = _default_threads()
+    except Exception:  # noqa: BLE001 - topology unreadable: half the logical CPUs
+        threads = (os.cpu_count() or 2) // 2
+    return max(1, min(threads, _CPU_MAX_THREADS))
 
 
 # The port is reserved, released, then bound by the server; another process can bind it in between.
@@ -506,10 +581,11 @@ class AudioCppServer:
             "mode": "offline",
         }
         entry.update(model.model_options)
+        device = vulkan_amd_device(binary) if backend == "vulkan" else None
         for attempt in range(1, _START_ATTEMPTS + 1):
             try:
                 return cls._start_once(
-                    model, model_id, backend, binary, entry, cancel_event, on_process
+                    model, model_id, backend, binary, entry, cancel_event, on_process, device
                 )
             except _LostPortError as lost:
                 if (
@@ -534,6 +610,7 @@ class AudioCppServer:
         entry: dict[str, Any],
         cancel_event: Optional[threading.Event],
         on_process: Optional[Any],
+        device: Optional[int] = None,
     ) -> "AudioCppServer":
         """One launch on a fresh port and config dir; ``_LostPortError`` if another process took the port."""
         config_dir = Path(tempfile.mkdtemp(prefix = "unsloth-audiocpp-"))
@@ -548,20 +625,23 @@ class AudioCppServer:
             "busy_timeout_ms": 0,
             "models": [entry],
         }
+        if device is not None:
+            config["device"] = device
         config_path = config_dir / "server.json"
         config_path.write_text(json.dumps(config), encoding = "utf-8")
         log_path = config_dir / "server.log"
         command = [binary, "--config", str(config_path), "--no-ui"]
         threads = _cpu_threads()
-        if threads is None and backend != "cpu":
-            # The runtime default (every core) thrashes on many-core hosts.
+        if threads is None and backend == "cpu":
+            threads = _cpu_backend_threads()
+        elif threads is None:
             threads = min(os.cpu_count() or 1, _GPU_HOST_THREADS)
         if threads:
             command += ["--threads", str(threads)]
         logger.info(
             "Starting audiocpp_server (%s, %s) for %s on 127.0.0.1:%s",
             model.family,
-            backend,
+            backend if device is None else f"{backend}{device}",
             model.id,
             port,
         )

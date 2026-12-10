@@ -930,7 +930,13 @@ def _case_train(
         "stage": None if stage is None else int(stage.stage_index),
         "pp_schedules": None
         if stage is None
-        else sorted({type(s).__name__ for s in getattr(stage, "_shapes", {}).values()}),
+        # A schedule dropped from the built cache (pp_native._DroppedSchedule) keeps the name of the one that ran.
+        else sorted(
+            {
+                getattr(s, "schedule_name", type(s).__name__)
+                for s in getattr(stage, "_shapes", {}).values()
+            }
+        ),
         "carried_aux_steps": None
         if stage is None
         else int(getattr(stage, "carried_router_aux_steps", 0)),

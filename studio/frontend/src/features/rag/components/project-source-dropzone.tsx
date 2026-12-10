@@ -23,10 +23,10 @@ import {
 } from "../api/rag-api";
 import { watchIngestion } from "../api/save-markdown-source";
 import {
-  RAG_SOURCE_UPLOAD_ACCEPT,
-  SUPPORTED_SOURCES_HINT,
-  isSupportedSourceName,
-  partitionSupported,
+  RAG_LIBRARY_UPLOAD_ACCEPT,
+  SUPPORTED_LIBRARY_SOURCES_HINT,
+  isSupportedLibrarySourceName,
+  partitionLibrarySupported,
 } from "./source-drop-policy";
 import {
   addStagedSources,
@@ -224,7 +224,7 @@ export function ProjectSourceDropzone({
           unsupported.length === 1
             ? `Can't add ${unsupported[0]}`
             : `Can't add ${unsupported.length} files`,
-          { description: SUPPORTED_SOURCES_HINT },
+          { description: SUPPORTED_LIBRARY_SOURCES_HINT },
         );
       }
       // Name, size and mtime can match for two different files, so never drop one silently.
@@ -241,7 +241,7 @@ export function ProjectSourceDropzone({
 
   const addFiles = useCallback(
     (files: FileList | File[]) => {
-      const { supported, unsupported } = partitionSupported(
+      const { supported, unsupported } = partitionLibrarySupported(
         Array.from(files),
         (file) => file.name,
       );
@@ -253,7 +253,7 @@ export function ProjectSourceDropzone({
   const addNativePaths = useCallback(
     async (paths: string[]) => {
       const claimed = generation.current;
-      const { supported, unsupported } = partitionSupported(
+      const { supported, unsupported } = partitionLibrarySupported(
         paths,
         nativeFileName,
       );
@@ -323,13 +323,13 @@ export function ProjectSourceDropzone({
           endDrag();
           const claimed = generation.current;
           addPending(1);
-          void filesFromDrop(e.dataTransfer, isSupportedSourceName)
+          void filesFromDrop(e.dataTransfer, isSupportedLibrarySourceName)
             .then(
               ({ files, truncated, hadFolder }) => {
                 if (!mounted.current || claimed !== generation.current) return;
                 if (hadFolder && files.length === 0) {
                   toast.info("No supported files in that folder", {
-                    description: SUPPORTED_SOURCES_HINT,
+                    description: SUPPORTED_LIBRARY_SOURCES_HINT,
                   });
                   return;
                 }
@@ -356,7 +356,7 @@ export function ProjectSourceDropzone({
           ref={inputRef}
           type="file"
           multiple={true}
-          accept={RAG_SOURCE_UPLOAD_ACCEPT}
+          accept={RAG_LIBRARY_UPLOAD_ACCEPT}
           className="hidden"
           onChange={(e) => {
             const files = Array.from(e.target.files ?? []);

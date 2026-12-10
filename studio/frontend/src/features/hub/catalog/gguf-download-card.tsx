@@ -1050,15 +1050,20 @@ export function GgufDownloadCard({
       updateTargetVariant?.size_bytes ??
       0;
     const presentation = pendingDrafterPresentation(updateTargetVariant);
+    const updateCachePath =
+      updateTargetVariant?.cache_ref ??
+      updateTargetVariant?.cache_path ??
+      cachePath;
     setUpdateTarget(null);
     void downloadManager.requestStart({
       kind: "model",
       repoId,
       variant,
       expectedBytes,
+      ...(updateCachePath ? { updateCachePath } : { downloadDir: null }),
       ...(presentation ? { presentation } : {}),
     });
-  }, [updateTarget, updateTargetVariant, repoId]);
+  }, [updateTarget, updateTargetVariant, repoId, cachePath]);
   const hubPlan = useHubDownloadPlan(repoId, selected?.filename);
   const variantListUnavailable = !sortedVariants || sortedVariants.length === 0;
   const showVariantLoadingState = loading && variantListUnavailable;

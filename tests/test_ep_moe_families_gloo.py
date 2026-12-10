@@ -211,9 +211,12 @@ def _family(family):
 
 def _local_config(tmp, rank, config):
     from transformers import AutoConfig
+    from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
     path = os.path.join(tmp, f"config_{rank}")
     config = dict(config)
+    if config["model_type"] not in CONFIG_MAPPING:
+        raise _Skip(f"{config['model_type']} is not in this transformers")
     AutoConfig.for_model(config.pop("model_type"), **config).save_pretrained(path)
     return path
 
@@ -262,6 +265,19 @@ def _build(
         for name, p in model.named_parameters():
             if "lora_B" in name:
                 p.copy_(torch.randn(p.shape, generator = g) * 0.02)
+    return model
+
+
+class _Skip(Exception):
+    """Raised on every rank before any collective, or the other ranks hang."""
+
+
+def _fused_only(tpn, model):
+    blocks = tpn.moe_blocks_with_experts(model)
+    if _transformers_major() < 5 and any(
+        type(b._modules.get("experts")) is torch.nn.ModuleList for b in blocks
+    ):
+        raise _Skip("per-expert ModuleList experts here (test_ep_expert_lists_gloo covers them)")
     return model
 
 
@@ -348,7 +364,7 @@ def _case_family(
         mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
     else:  # replica groups of ep ranks, ep innermost
         mesh = init_device_mesh("cpu", (world // ep, ep), mesh_dim_names = ("ep_rep", "ep"))
-    ref = _build(build, repo, overrides, experts, model_class, exclude_modules)
+    ref = _fused_only(tpn, _build(build, repo, overrides, experts, model_class, exclude_modules))
     vocab = tpn._text_config(ref).vocab_size
     rows = [_rows(vocab, r) for r in range(world)]
     n = sum(int((lab[:, 1:] != -100).sum()) for _, lab in rows)
@@ -408,7 +424,7 @@ def _case_bypass(rank, world, tmp, repo):
 
     build, tpn, epn = _modules()
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("ep",))["ep"]
-    model = _build(build, repo)
+    model = _fused_only(tpn, _build(build, repo))
     epn.apply_expert_parallel(model, mesh)
     block = tpn.moe_blocks_with_experts(model)[0]
     ids = torch.randint(0, 50, (1, 4), generator = torch.Generator().manual_seed(0))
@@ -669,6 +685,7 @@ def _case_save(
         "swapped": swapped,
         "refused": refused,
         "calls": calls,
+        "listed": bool(epn._lists().list_blocks(model)),
     }
 
 
@@ -686,7 +703,7 @@ def _case_lora_b_flip(rank, world, tmp, repo):
         tpn._lora_b_layout = lambda wrapper = None, adapter = None: layout
         os.environ["UNSLOTH_MOE_LORA_B_LAYOUT"] = layout
         try:
-            return epn.apply_expert_parallel(_build(build, repo), mesh)
+            return epn.apply_expert_parallel(_fused_only(tpn, _build(build, repo)), mesh)
         finally:
             tpn._lora_b_layout = real
             os.environ.pop("UNSLOTH_MOE_LORA_B_LAYOUT", None)
@@ -735,6 +752,8 @@ def _worker(rank, world, tmp, case, kwargs):
     )
     try:
         res = globals()[case](rank, world, tmp, **kwargs)
+    except _Skip as exc:
+        res = {"skip": str(exc)}
     except BaseException as exc:  # pytest's Skipped / exit too: a rank must report, not vanish
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
@@ -765,6 +784,10 @@ def _spawn(
         for r in range(world):
             path = os.path.join(tmp, f"result_{r}.pt")
             out.append(torch.load(path, weights_only = False) if os.path.exists(path) else None)
+        skips = [r["skip"] for r in out if r is not None and "skip" in r]
+        if skips:
+            assert len(skips) == world, out
+            pytest.skip(skips[0])
         return out
 
 
@@ -800,7 +823,7 @@ def _check_family(
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
         assert r["ep"] == ep and r["blocks"] >= 1, r
-        assert r["per_rank"] == max(2, -(-r["experts"] // ep)), r
+        assert r["per_rank"] == -(-r["experts"] // ep), r
         got, want = r["loss"]
         assert got == pytest.approx(want, rel = 1e-6), r["loss"]
         got, want = r["norm"]
@@ -897,7 +920,9 @@ def test_ep_adapter_save_gathers_only_lora_factors_onto_rank0():
         assert r["worst"] == 0 and r["expert_keys"] > 0, r
     # No base expert stack is gathered anywhere, and only the writing rank receives anything.
     assert rank1["received"] == 0, rank1
-    assert rank0["received"] == rank0["lora"] < rank0["smallest_base"], rank0
+    assert rank0["received"] == rank0["lora"], rank0
+    if not rank0["listed"]:
+        assert rank0["lora"] < rank0["smallest_base"], rank0
 
 
 def test_ep_exports_refused_without_a_trainer():

@@ -500,6 +500,22 @@ def test_h3_every_input_that_changes_the_tensors_misses(monkeypatch, tmp_path, c
         assert fakes.clip_encodes == before[1] + 1
 
 
+def test_h3_clips_cached_before_default_track_decode_miss(monkeypatch, tmp_path):
+    from core.training import diffusion_h3_trainer as h3
+
+    current = h3._H3_CLIP_CACHE_VERSION
+    fakes = _H3Fakes(monkeypatch, _num_audio())
+    paths = _h3_clips(tmp_path, n = 1)
+    cfg = _h3_cfg(cond_cache_dir = str(tmp_path / "cc"))
+    monkeypatch.setattr(extras, "source_revision", lambda *_a: "rev-1")
+    monkeypatch.setattr(h3, "_H3_CLIP_CACHE_VERSION", "1")
+    _h3_prepare(cfg, paths, ["a"])
+    monkeypatch.setattr(h3, "_H3_CLIP_CACHE_VERSION", current)
+    before = fakes.clip_encodes
+    _h3_prepare(cfg, paths, ["a"])
+    assert fakes.clip_encodes == before + 1
+
+
 def test_h3_an_unresolved_first_run_is_found_by_the_resolved_second_run(monkeypatch, tmp_path):
     fakes = _H3Fakes(monkeypatch, _num_audio())
     paths = _h3_clips(tmp_path, n = 1)

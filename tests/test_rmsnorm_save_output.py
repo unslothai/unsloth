@@ -29,11 +29,38 @@ def test_guard_rejects_weights_y_cannot_be_divided_by():
     assert not ok(w5, False, torch.float32)
 
 
-def test_guard_cache_follows_in_place_updates():
+def test_guard_cache_follows_explicit_invalidation():
     w = torch.full((8,), 0.5)
     assert rms_layernorm._save_output_ok(w, False, torch.bfloat16)
     w.zero_()
+    rms_layernorm.invalidate_save_output_cache()
     assert not rms_layernorm._save_output_ok(w, False, torch.bfloat16)
+
+
+def test_guard_cache_follows_load_state_dict():
+    norm = torch.nn.Module()
+    norm.weight = torch.nn.Parameter(torch.full((8,), 0.5), requires_grad = False)
+    getattr(rms_layernorm, "_watch_loads", lambda module: None)(norm)
+    assert rms_layernorm._save_output_ok(norm.weight, False, torch.bfloat16)
+    parent = torch.nn.Module()
+    parent.norm = norm
+    parent.load_state_dict({"norm.weight": torch.zeros(8)})
+    assert not rms_layernorm._save_output_ok(norm.weight, False, torch.bfloat16)
+
+
+def test_guard_is_decided_once_per_step_not_per_version_or_pointer(monkeypatch):
+    checks = []
+    finfo = torch.finfo
+    monkeypatch.setattr(torch, "finfo", lambda dtype: checks.append(dtype) or finfo(dtype))
+    w = torch.full((8,), 0.5)
+    assert rms_layernorm._save_output_ok(w, False, torch.bfloat16)
+    w.mul_(1.0)
+    w.set_(w.detach().clone())
+    assert rms_layernorm._save_output_ok(w, False, torch.bfloat16)
+    assert len(checks) == 1
+    torch.optim.SGD([torch.nn.Parameter(torch.zeros(1))], lr = 0.0).step()
+    assert rms_layernorm._save_output_ok(w, False, torch.bfloat16)
+    assert len(checks) == 2
 
 
 def test_guard_cache_follows_optimizer_steps_that_skip_the_version_bump():

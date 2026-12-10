@@ -207,14 +207,72 @@ def test_a_user_stop_keeps_the_current_weights(tmp_path):
     assert trainer.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 2))
 
 
-def test_too_large_to_copy_still_stops_with_the_final_weights(tmp_path, monkeypatch):
+def test_large_best_weights_are_saved_to_disk_and_restored(tmp_path, monkeypatch):
+    from transformers import TrainerCallback
+
     monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+    seen = {}
+
+    class ObserveSnapshots(TrainerCallback):
+        def on_evaluate(self, args, state, control, **kwargs):
+            seen[state.global_step] = list(tmp_path.glob(".studio-early-stopping-*"))
+
+    # eval_target 0.1 lets w improve across steps 1 -> 2, then worsen at steps 3 and 4.
+    trainer = _trainer(tmp_path, eval_target = 0.1)
+    callback = attach_early_stopping(trainer, 2)
+    trainer.add_callback(ObserveSnapshots())
+    trainer.train()
+
+    assert trainer.state.global_step == 4 and callback.stopped_at == 4 and callback.best_step == 2
+    assert callback.restored
+    assert len(seen[1]) == 1 and len(seen[2]) == 1 and seen[2][0] != seen[1][0]
+    assert trainer.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 2))
+    assert trainer.model.w.item() != pytest.approx(_w_after_steps(tmp_path, 1))
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
+
+
+def test_non_zero_ddp_rank_skips_disk_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+    args = SimpleNamespace(output_dir = str(tmp_path), process_index = 1, world_size = 2)
+    state = SimpleNamespace(global_step = 1, max_steps = 3, is_world_process_zero = False)
+    model = _Line()
+    callback = es.create_early_stopping_callback(2)
+    callback.on_evaluate(args, state, None, metrics = {"eval_loss": 1.0}, model = model)
+    assert callback._best_weights is None
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
+
+    with torch.no_grad():
+        model.w.fill_(5.0)
+    state.global_step = 3
+    callback.on_train_end(args, state, None, model = model)
+    assert not callback.restored and not callback.restore_failed and model.w.item() == 5.0
+
+
+def test_mapped_best_weights_are_released_before_the_snapshot_is_deleted(tmp_path, monkeypatch):
+    # Windows cannot delete a file while a tensor still maps it.
+    import weakref
+
+    monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+    mapped = []
+    load, close = es._DiskBestWeights.load, es._DiskBestWeights.close
+
+    def tracked_load(self):
+        weights = load(self)
+        mapped.extend(weakref.ref(value) for value in weights.values())
+        return weights
+
+    def checked_close(self):
+        assert all(ref() is None for ref in mapped)
+        close(self)
+
+    monkeypatch.setattr(es._DiskBestWeights, "load", tracked_load)
+    monkeypatch.setattr(es._DiskBestWeights, "close", checked_close)
     trainer = _trainer(tmp_path)
     callback = attach_early_stopping(trainer, 2)
     trainer.train()
 
-    assert trainer.state.global_step == 3 and callback.stopped_at == 3 and not callback.restored
-    assert trainer.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 3))
+    assert mapped and callback.restored and not callback.restore_failed
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
 
 
 def test_request_model_accepts_and_validates_patience():
@@ -285,13 +343,19 @@ def test_status_reports_an_early_stop_even_without_a_restore(tmp_path, monkeypat
     from core.training.trainer import UnslothTrainer
 
     monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
+
+    def disk_full(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(torch, "save", disk_full)
     trainer = _trainer(tmp_path)
     callback = attach_early_stopping(trainer, 2)
     trainer.train()
     summary = UnslothTrainer._early_stopping_summary(
         types.SimpleNamespace(_early_stopping = callback)
     )
-    assert summary == "Stopped early at step 3. "
+    assert summary == "Stopped early at step 3. Could not restore the best weights from step 1. "
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
     assert callback._best_weights is None
 
 
@@ -352,12 +416,14 @@ def test_mlx_early_stop_is_named_in_the_final_status():
     )
 
 
-@pytest.mark.parametrize("legacy_sidecar", [False, True])
+@pytest.mark.parametrize(("legacy_sidecar", "disk"), [(False, False), (True, False), (False, True)])
 def test_manual_checkpoint_resume_keeps_patience_and_restores_best_weights(
-    tmp_path, legacy_sidecar
+    tmp_path, monkeypatch, legacy_sidecar, disk
 ):
     from transformers import TrainerCallback
 
+    if disk:
+        monkeypatch.setattr(es, "MAX_BEST_WEIGHTS_BYTES", 0)
     stopped = False
 
     class StopAfterSecondSave(TrainerCallback):
@@ -374,6 +440,8 @@ def test_manual_checkpoint_resume_keeps_patience_and_restores_best_weights(
     assert original.state.global_step == 2
     original._save_checkpoint(original.model, trial = None)
     callback.save_checkpoint(original.args, original.state)
+    callback.release_best_weights()
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
     checkpoint = tmp_path / "checkpoint-2"
     assert [path.name for path in checkpoint.glob("*.safetensors")] == ["model.safetensors"]
     if legacy_sidecar:

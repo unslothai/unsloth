@@ -68,6 +68,7 @@ import { useHubSourceNotice } from "@/features/settings/hooks/use-hub-source-not
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { reconcileSttDevicePreference } from "@/features/settings/api/stt-device";
 import { useLowDiskNotice } from "@/features/settings/hooks/use-low-disk-notice";
+import { useTrainingTaskbarProgress } from "@/features/training/hooks/use-training-taskbar-progress";
 import { useTrainingUnloadGuard } from "@/features/training/hooks/use-training-unload-guard";
 import { TransformersUpgradeDialog } from "@/features/transformers-upgrade";
 import { LlmCompressorConsentDialog } from "@/features/export/components/llm-compressor-consent-dialog";
@@ -103,6 +104,7 @@ import {
 import { FIND_SCOPE_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { AppProvider } from "../provider";
 import { useDesktopShellReady } from "../desktop-shell-ready";
+import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
 import { type HelpAction, helpActionAvailable, runHelpAction } from "@/components/help-actions";
 import type { SettingsMenuAction } from "../app-menu-chords";
 import { hasAppMenus, useAppMenuActions } from "../use-app-menu-actions";
@@ -394,6 +396,8 @@ function isChatOnlyAllowed(pathname: string, trainAvailable: boolean): boolean {
     return true;
   if (pathname === "/data-recipes" || pathname.startsWith("/data-recipes/"))
     return true;
+  // Characters only need a chat model, which a chat-only host runs.
+  if (pathname === "/characters" || pathname.startsWith("/characters/")) return true;
   if (pathname === "/images" || pathname.startsWith("/images/")) return true;
   if (pathname === "/audio" || pathname.startsWith("/audio/")) return true;
   if (pathname === "/video" || pathname.startsWith("/video/")) return true;
@@ -471,14 +475,16 @@ function RootLayout() {
   const rawNew = typeof rawSearch?.new === "string" ? rawSearch.new : undefined;
   const rawProject =
     typeof rawSearch?.project === "string" ? rawSearch.project : undefined;
+  const rawLive = rawSearch?.live === true ? true : undefined;
   const liveChatSearch = useMemo<ChatSearch>(
     () => ({
       thread: rawThread,
       compare: rawCompare,
       new: rawNew,
       project: rawProject,
+      live: rawLive,
     }),
-    [rawThread, rawCompare, rawNew, rawProject],
+    [rawThread, rawCompare, rawNew, rawProject, rawLive],
   );
   // Seed search only on /chat; another route's ?project= must not create a phantom chat.
   const [frozenChatSearch, setFrozenChatSearch] = useState<ChatSearch>({});
@@ -520,6 +526,7 @@ function RootLayout() {
     : "pt-[calc(var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))-var(--studio-non-chat-scroller-top,0px))] [--studio-titlebar-height:var(--studio-non-chat-content-top-inset,var(--studio-content-top-inset,0px))]";
 
   useTrainingUnloadGuard();
+  useTrainingTaskbarProgress();
   useTypeToActivate();
   useExportRuntimeLifecycle();
 
@@ -868,6 +875,7 @@ function RootLayout() {
       {/* These side-effect-only mounts stay last so they cannot shift existing React useId paths. */}
       {!isAuthFlowRoute && <HubSourceNoticeMount />}
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
+      {!isAuthFlowRoute && <BlockedOriginPrompt />}
     </>
   );
 

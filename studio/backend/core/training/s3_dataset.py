@@ -20,6 +20,7 @@ import os
 import shutil
 import tempfile
 import unicodedata
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from importlib.util import find_spec
 from typing import Callable, Optional
 from utils.datasets.format_detection import _AUDIO_EXTENSIONS
@@ -38,6 +39,8 @@ _IGNORED_METADATA_FILENAMES = {
     "state.json",
 }
 _REWRITABLE_MANIFEST_EXTENSIONS = (".json", ".jsonl", ".csv", ".parquet")
+# Must stay below botocore's default pool of 10 connections per client.
+_AUDIO_DOWNLOAD_WORKERS = 8
 
 
 class S3DownloadCancelled(RuntimeError):
@@ -182,8 +185,17 @@ def _raise_if_cancelled(cancel_callback: Optional[Callable[[], bool]]) -> None:
         raise S3DownloadCancelled("S3 dataset download cancelled")
 
 
-def _download_one(client, bucket, key, local_path, cancel_callback) -> None:
+def _download_one(
+    client,
+    bucket,
+    key,
+    local_path,
+    cancel_callback,
+    transfer_config = None,
+) -> None:
     download_kwargs = {}
+    if transfer_config is not None:
+        download_kwargs["Config"] = transfer_config
     if cancel_callback is not None:
         download_kwargs["Callback"] = lambda _bytes: _raise_if_cancelled(cancel_callback)
     client.download_file(bucket, key, local_path, **download_kwargs)
@@ -218,11 +230,56 @@ def _structured_local_paths(
     return local_by_key
 
 
-def _download_structured(client, bucket: str, local_by_key: dict[str, str], cancel_callback):
-    for key, local_path in local_by_key.items():
-        _raise_if_cancelled(cancel_callback)
-        os.makedirs(os.path.dirname(local_path), exist_ok = True)
-        _download_one(client, bucket, key, local_path, cancel_callback)
+def _download_structured(
+    client,
+    bucket: str,
+    local_by_key: dict[str, str],
+    cancel_callback,
+    max_workers: int = 1,
+):
+    if max_workers <= 1 or len(local_by_key) <= 1:
+        for key, local_path in local_by_key.items():
+            _raise_if_cancelled(cancel_callback)
+            os.makedirs(os.path.dirname(local_path), exist_ok = True)
+            _download_one(client, bucket, key, local_path, cancel_callback)
+        return
+    workers = min(max_workers, len(local_by_key))
+    # CRT ignores use_threads, which bounds ranged GETs to one per worker.
+    try:
+        from boto3.s3.transfer import TransferConfig
+        transfer_config = TransferConfig(use_threads = False, preferred_transfer_client = "classic")
+    except ImportError:
+        transfer_config = None
+    items = enumerate(local_by_key.items())
+    errors: list[tuple[int, Exception]] = []
+    in_flight: dict = {}
+    with ThreadPoolExecutor(max_workers = workers) as pool:
+        while True:
+            while not errors and len(in_flight) < workers:
+                item = next(items, None)
+                if item is None:
+                    break
+                position, (key, local_path) = item
+                try:
+                    _raise_if_cancelled(cancel_callback)
+                    os.makedirs(os.path.dirname(local_path), exist_ok = True)
+                except Exception as exc:
+                    errors.append((position, exc))
+                    break
+                future = pool.submit(
+                    _download_one, client, bucket, key, local_path, cancel_callback, transfer_config
+                )
+                in_flight[future] = position
+            if not in_flight:
+                break
+            done, _ = wait(in_flight, return_when = FIRST_COMPLETED)
+            for future in done:
+                position = in_flight.pop(future)
+                error = future.exception()
+                if error is not None:
+                    errors.append((position, error))
+    if errors:
+        raise min(errors, key = lambda error: error[0])[1]
 
 
 def _rewrite_audio_references(
@@ -476,7 +533,9 @@ def prepare_s3_dataset_download(
             _download_structured(client, bucket, manifest_local_by_key, cancel_callback)
             # Rewrite before the audio download so a bad manifest fails without fetching it.
             _rewrite_audio_references(manifest_local_by_key, audio_local_by_key, bucket, prefix)
-            _download_structured(client, bucket, audio_local_by_key, cancel_callback)
+            _download_structured(
+                client, bucket, audio_local_by_key, cancel_callback, _AUDIO_DOWNLOAD_WORKERS
+            )
             local_files = list(manifest_local_by_key.values())
         else:
             used_paths: set[str] = set()

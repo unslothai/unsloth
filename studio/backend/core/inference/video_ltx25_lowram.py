@@ -21,6 +21,7 @@ _CONNECTORS_GB = 6.34
 # on a Colab T4 High-RAM host at 42.8 GiB peak for 768x512x121, priced here at 42.7 GiB.
 _RUNTIME_GB = 10.5
 _FALLBACK_INT8_DIT_GB = 25.11
+_TE_EMBED_BF16_GB = 262144 * 3840 * 2 / 1e9
 # Turing: the floor of the fp16-card int8 path (diffusion_transformer_quant._FP16_CARD_INT8_CAPS).
 _MIN_CAPABILITY = (7, 5)
 
@@ -67,6 +68,17 @@ def lowram_ineligible(fam: Any, target: Any, *, model_kind: str) -> Optional[str
         return f"probe failed: {type(exc).__name__}"
 
 
+def _te_embed_stays_mapped() -> bool:
+    """Whether the float32 encoder keeps the bf16 input embedding mapped: Linux with the gather on (card assumed discrete)
+    and the tied lm_head truncated away (a head still reading the table widens it)."""
+    import sys
+
+    from .diffusion_te_embed_host import enabled
+    from .diffusion_te_truncate import truncate_enabled
+
+    return sys.platform.startswith("linux") and enabled() and truncate_enabled()
+
+
 def _int8_dit_gb(fam: Any) -> float:
     for scheme, gb in getattr(fam, "prequant_resident_gb_by_scheme", None) or ():
         if scheme == "int8":
@@ -96,6 +108,9 @@ def lowram_need_gb(
         # hosted int8 encoder: codes stay mapped, the dense tensors widen to float32
         dense = max(0.0, 2.0 * LTX25_TE_INT8_GB - LTX25_TE_BF16_GB)
         te_mapped, te_anon = LTX25_TE_INT8_GB - dense, dense * 2.0
+        if _te_embed_stays_mapped():
+            # the bf16 input embedding stays file-mapped, so its float32 copy (2x bf16 bytes) is not counted
+            te_anon = max(0.0, te_anon - 2.0 * _TE_EMBED_BF16_GB)
     else:
         te_mapped, te_anon = 0.0, te_gb
     anon = _WIDENED_COMPANIONS_GB * 2.0 + te_anon + _RUNTIME_GB

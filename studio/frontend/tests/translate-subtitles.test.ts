@@ -267,7 +267,7 @@ test("only text that parses as subtitles takes the cue path; other text is chunk
   const runner = readSrc("features/translate/translate-runner.ts");
   assert.match(
     runner,
-    /const subtitles = parseSubtitles\(text\);\s*let output = "";\s*if \(subtitles\) \{\s*output = await translateSubtitles\(subtitles, complete,/,
+    /const subtitles = parseSubtitles\(text\);[\s\S]*?let output = "";\s*if \(subtitles\) \{\s*output = await translateSubtitles\(\s*subtitles,/,
   );
   assert.match(
     runner,

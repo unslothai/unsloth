@@ -22,7 +22,9 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.appearance.language.label",
     "settings.appearance.language.spellCheck",
     "settings.general.display.title",
+    "settings.general.display.time",
     "settings.general.display.timeFormat",
+    "settings.general.display.timeZone",
     "settings.general.notifications.sectionTitle",
     "settings.general.notifications.showLoadedModels",
     "settings.general.notifications.updateReminders",
@@ -39,6 +41,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.mlWarmup.quantizationLabel",
     "settings.general.helperLlm.sectionTitle",
     "settings.general.helperLlm.preloadOnStartup",
+    "settings.general.transfers.sectionTitle",
     "settings.general.hub.sectionTitle",
     "settings.general.hub.source",
     "settings.general.hub.endpoint",
@@ -127,9 +130,13 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.general.modelAutoSwitch.mediaIdleUnload",
     "settings.resources.storage.title",
     "settings.resources.storage.modelsFolder",
+    "settings.resources.storage.projectsFolder.label",
     "settings.resources.storage.futureDownloads",
     "settings.resources.storage.systemDisk",
     "settings.resources.storage.caches.label",
+    "settings.resources.llamaBackend.title",
+    "settings.resources.llamaBackend.label",
+    "settings.resources.llamaBackend.customPath.label",
     "settings.resources.environment.title",
     "settings.resources.environment.backend",
     "settings.resources.environment.python",
@@ -266,10 +273,15 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.data.archivedAudio",
     "settings.data.uploadedFiles",
     "settings.library.dataStorage",
-    "settings.chat.exportHistory",
-    "settings.chat.exportConversations",
-    "settings.chat.importChats",
     "settings.chat.clearAllChats",
+  ],
+  "import-export": [
+    "settings.importExport.title",
+    "settings.importExport.keepInSync",
+    "settings.chat.importChats",
+    "settings.chat.exportHistory",
+    "settings.importExport.exportChoose",
+    "settings.data.fineTuneExport",
   ],
   knowledge: [],
   "api-keys": [
@@ -438,6 +450,7 @@ export function createSettingsSearchIndex({
     general: [
       ...SETTINGS_SEARCH_INDEX.general,
       "settings.about.updates",
+      "settings.general.desktopApp.sectionTitle",
       "settings.general.startup.sectionTitle",
       "settings.general.startup.launchAtLogin",
       ...(closeToTray ? (["settings.general.startup.closeToTray"] as const) : []),
@@ -474,6 +487,7 @@ const FULL_INSTALL_ENTRY: TranslationKey = "settings.general.fullInstall.label";
 
 // owner-only rows on tabs visible to every account.
 const OWNER_ONLY_ENTRIES: ReadonlySet<TranslationKey> = new Set([
+  "settings.resources.storage.projectsFolder.label",
   "settings.general.mlWarmup.sectionTitle",
   "settings.general.mlWarmup.hardwareLabel",
   "settings.general.mlWarmup.textLabel",
@@ -511,6 +525,8 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
 > = {
   "settings.resources.storage.modelsFolder":
     "settings.resources.storage.modelsFolderKeywords",
+  "settings.resources.storage.projectsFolder.label":
+    "settings.resources.storage.projectsFolder.keywords",
   "settings.sandbox.toolsSection": "settings.sandbox.setupKeywords",
   // A Chat only user searches for what is missing ("train", "pytorch", "video"), not "Install type".
   "settings.general.fullInstall.label": "settings.general.fullInstall.keywords",
@@ -548,6 +564,11 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.autoScroll": "settings.chat.autoScrollKeywords",
   "settings.chat.replyNotification": "settings.chat.replyNotificationKeywords",
   "settings.chat.showLinkPreviews": "settings.chat.showLinkPreviewsDescription",
+  // "llama", "llama.cpp" and "gguf" are only in the descriptions of the engine rows.
+  "settings.resources.llamaBackend.title": "settings.resources.llamaBackend.description",
+  "settings.resources.llamaBackend.label": "settings.resources.llamaBackend.description",
+  "settings.resources.llamaBackend.customPath.label":
+    "settings.resources.llamaBackend.customPath.hint",
   "settings.chat.showReplyTimes": "settings.chat.showReplyTimesKeywords",
   "settings.chat.showGenerationDetails": "settings.chat.showGenerationDetailsKeywords",
   "settings.chat.generationStatsUpdates": "settings.chat.generationStatsUpdatesKeywords",

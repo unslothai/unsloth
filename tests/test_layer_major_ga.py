@@ -75,7 +75,7 @@ def _needs_router_losses(engine):
 class _Swap:
     """Stand-in for unsloth_zoo's BlockSwap: two of four layers swapped, holds recorded, optional stall totals."""
 
-    def __init__(self, stall = None):
+    def __init__(self, stall=None):
         self.indices, self.total, self.log = [1, 2], 4, []
         self._tot = {"stall_ms": 0.0, "compute_ms": 0.0}
         self.stall = stall
@@ -95,55 +95,55 @@ class _Swap:
 # Mixture-of-experts families: the router load-balancing loss on (TRL's SFTTrainer default), the router trained.
 _MOE = {
     "Qwen3Moe": dict(
-        moe_intermediate_size = 32,
-        num_experts = 4,
-        num_experts_per_tok = 2,
-        decoder_sparse_step = 1,
-        mlp_only_layers = [],
-        head_dim = 16,
+        moe_intermediate_size=32,
+        num_experts=4,
+        num_experts_per_tok=2,
+        decoder_sparse_step=1,
+        mlp_only_layers=[],
+        head_dim=16,
     ),
-    "Mixtral": dict(num_local_experts = 4, num_experts_per_tok = 2),
+    "Mixtral": dict(num_local_experts=4, num_experts_per_tok=2),
     "GptOss": dict(
-        num_local_experts = 4,
-        num_experts_per_tok = 2,
-        head_dim = 16,
-        sliding_window = 8,
-        layer_types = ["sliding_attention", "full_attention"] * 2,
+        num_local_experts=4,
+        num_experts_per_tok=2,
+        head_dim=16,
+        sliding_window=8,
+        layer_types=["sliding_attention", "full_attention"] * 2,
     ),
 }
 
 
 def _model(
-    dropout = 0.0,
-    arch = "Llama",
-    reentrant = True,
+    dropout=0.0,
+    arch="Llama",
+    reentrant=True,
 ):
     torch.manual_seed(0)
     if not hasattr(transformers, f"{arch}ForCausalLM"):
         pytest.skip(f"transformers {transformers.__version__} has no {arch}ForCausalLM")
     moe = _MOE.get(arch)
     cfg = getattr(transformers, f"{arch}Config")(
-        hidden_size = 64,
-        intermediate_size = 128,
-        num_hidden_layers = 4,
-        num_attention_heads = 4,
-        num_key_value_heads = 2,
-        vocab_size = 256,
-        max_position_embeddings = 256,
-        **(dict(moe, output_router_logits = True, router_aux_loss_coef = 0.5) if moe else {}),
+        hidden_size=64,
+        intermediate_size=128,
+        num_hidden_layers=4,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        vocab_size=256,
+        max_position_embeddings=256,
+        **(dict(moe, output_router_logits=True, router_aux_loss_coef=0.5) if moe else {}),
     )
     cfg._attn_implementation = "eager"
     model = getattr(transformers, f"{arch}ForCausalLM")(cfg)
     model.config.use_cache = False
-    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": reentrant})
     model = peft.get_peft_model(
         model,
         peft.LoraConfig(
-            r = 4,
-            lora_alpha = 8,
-            lora_dropout = dropout,
-            init_lora_weights = False,
-            target_modules = [
+            r=4,
+            lora_alpha=8,
+            lora_dropout=dropout,
+            init_lora_weights=False,
+            target_modules=[
                 "q_proj",
                 "k_proj",
                 "v_proj",
@@ -161,10 +161,10 @@ def _model(
 
 
 class _Data(torch.utils.data.Dataset):
-    def __init__(self, n = 24):
+    def __init__(self, n=24):
         g = torch.Generator().manual_seed(1)
         self.rows = [
-            torch.randint(0, 256, (8 + int(torch.randint(0, 12, (1,), generator = g)),), generator = g)
+            torch.randint(0, 256, (8 + int(torch.randint(0, 12, (1,), generator=g)),), generator=g)
             for _ in range(n)
         ]
 
@@ -178,8 +178,8 @@ class _Data(torch.utils.data.Dataset):
 def _collate(rows):
     rows = [{"input_ids": torch.as_tensor(r["input_ids"])} for r in rows]
     n = max(len(r["input_ids"]) for r in rows)
-    ids = torch.zeros(len(rows), n, dtype = torch.long)
-    mask = torch.zeros(len(rows), n, dtype = torch.long)
+    ids = torch.zeros(len(rows), n, dtype=torch.long)
+    mask = torch.zeros(len(rows), n, dtype=torch.long)
     for k, r in enumerate(rows):
         ids[k, : len(r["input_ids"])] = r["input_ids"]
         mask[k, : len(r["input_ids"])] = 1
@@ -191,19 +191,19 @@ def _train(
     tmp_path,
     monkeypatch,
     mode,
-    swap = True,
-    steps = 2,
-    dropout = 0.0,
-    stall = None,
-    trainer_base = None,
-    arch = "Llama",
-    collate = None,
-    model_hook = None,
-    reentrant = True,
+    swap=True,
+    steps=2,
+    dropout=0.0,
+    stall=None,
+    trainer_base=None,
+    arch="Llama",
+    collate=None,
+    model_hook=None,
+    reentrant=True,
     **extra_args,
 ):
     if mode is None:
-        monkeypatch.delenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", raising = False)
+        monkeypatch.delenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", raising=False)
     else:
         monkeypatch.setenv("UNSLOTH_OFFLOAD_LAYER_MAJOR", mode)
     base = trainer_base or transformers.Trainer
@@ -215,27 +215,27 @@ def _train(
     if swap:
         model.get_base_model().model.layers._unsloth_block_swap = sw
     args = transformers.TrainingArguments(
-        output_dir = str(tmp_path / str(mode)),
-        per_device_train_batch_size = 2,
-        gradient_accumulation_steps = 3,
-        max_steps = steps,
-        learning_rate = 1e-2,
-        logging_steps = 1,
-        report_to = [],
-        save_strategy = "no",
-        use_cpu = True,
-        seed = 0,
-        dataloader_num_workers = 0,
-        optim = "adamw_torch",
-        lr_scheduler_type = "constant",
-        disable_tqdm = True,
+        output_dir=str(tmp_path / str(mode)),
+        per_device_train_batch_size=2,
+        gradient_accumulation_steps=3,
+        max_steps=steps,
+        learning_rate=1e-2,
+        logging_steps=1,
+        report_to=[],
+        save_strategy="no",
+        use_cpu=True,
+        seed=0,
+        dataloader_num_workers=0,
+        optim="adamw_torch",
+        lr_scheduler_type="constant",
+        disable_tqdm=True,
         **{k: v for k, v in extra_args.items() if k not in ("trainer_kwargs",)},
     )
     trainer = T(
-        model = model,
-        args = args,
-        train_dataset = _Data(),
-        data_collator = collate or _collate,
+        model=model,
+        args=args,
+        train_dataset=_Data(),
+        data_collator=collate or _collate,
         **extra_args.get("trainer_kwargs", {}),
     )
     _LAST[:] = [trainer]
@@ -254,7 +254,7 @@ def _windows(engine):
 
 def test_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch):
     mod, engine = ga
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0")
     assert _windows(engine) == 0
     w1, l1, sw = _train(mod, tmp_path, monkeypatch, "1")
@@ -286,7 +286,7 @@ def test_instance_level_training_step_wrappers_see_each_micro_batch_once(ga, tmp
         self.training_step = counting
 
     monkeypatch.setattr(transformers.Trainer, "__init__", init)
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     _train(mod, tmp_path, monkeypatch, "1")
     assert _windows(engine) == 2
     first = list(seen)
@@ -307,7 +307,7 @@ def test_token_budget_is_ineligible(ga, tmp_path, monkeypatch, capsys):
         self._unsloth_token_budget_splits = 0
 
     monkeypatch.setattr(transformers.Trainer, "__init__", init)
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     _train(mod, tmp_path, monkeypatch, "1")
     assert _windows(engine) == 0
     assert "UNSLOTH_TOKEN_BUDGET" in capsys.readouterr().out
@@ -323,7 +323,7 @@ def test_token_balance_keeps_windows(ga, tmp_path, monkeypatch):
     budget = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(budget)
     monkeypatch.setenv("UNSLOTH_TOKEN_BALANCE", "exact")
-    monkeypatch.delenv("UNSLOTH_TOKEN_BUDGET", raising = False)
+    monkeypatch.delenv("UNSLOTH_TOKEN_BUDGET", raising=False)
     real_init = transformers.Trainer.__init__
 
     def init(self, *args, **kwargs):
@@ -332,7 +332,7 @@ def test_token_balance_keeps_windows(ga, tmp_path, monkeypatch):
         assert "get_train_dataloader" in self.__dict__
 
     monkeypatch.setattr(transformers.Trainer, "__init__", init)
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0")
     w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1")
     assert _windows(engine) == 2
@@ -362,23 +362,23 @@ def test_rewritten_inputs_after_a_window_raise_instead_of_counting_twice(ga, tmp
         self.training_step = rewriting
 
     monkeypatch.setattr(transformers.Trainer, "__init__", init)
-    with pytest.raises(RuntimeError, match = "already ran micro-batch 1"):
+    with pytest.raises(RuntimeError, match="already ran micro-batch 1"):
         _train(mod, tmp_path, monkeypatch, "1")
 
 
 def test_no_block_swap_means_no_window(ga, tmp_path, monkeypatch):
     mod, engine = ga
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, "1", swap = False)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, "1", swap=False)
     assert _windows(engine) == 0
 
 
-def _fixed_collate(rows, length = 20):
+def _fixed_collate(rows, length=20):
     """Every micro-batch padded to one length: one micro-batch signature, so its random draws are learned once."""
     out = _collate(rows)
     pad = length - out["input_ids"].shape[1]
     return {
-        k: torch.nn.functional.pad(v, (0, pad), value = -100 if k == "labels" else 0)
+        k: torch.nn.functional.pad(v, (0, pad), value=-100 if k == "labels" else 0)
         for k, v in out.items()
     }
 
@@ -401,7 +401,7 @@ def _attention_dropout(p):
     return hook
 
 
-def _head_dropout(kind, p = 0.3):
+def _head_dropout(kind, p=0.3):
     def hook(model):
         base = model.get_base_model().model
         base.norm = torch.nn.Sequential(
@@ -439,7 +439,7 @@ def test_random_draws_match_standard_accumulation_bitwise(ga, tmp_path, monkeypa
         if not hasattr(torch.nn, case):
             pytest.skip(case)
         kw["model_hook"] = _head_dropout(case)
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", **kw)
     assert _windows(engine) == 0
     w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", **kw)
@@ -452,10 +452,10 @@ def test_random_draws_match_standard_accumulation_bitwise(ga, tmp_path, monkeypa
 def test_trl_sft_trainer_with_lora_dropout_matches_standard_bitwise(ga, tmp_path, monkeypatch):
     mod, engine = ga
     _needs_rng_plans(mod)
-    engine.layer_major_stats(reset = True)
-    a = _sft(mod, tmp_path, monkeypatch, "0", dropout = 0.1, steps = 3, collate = _fixed_collate)
+    engine.layer_major_stats(reset=True)
+    a = _sft(mod, tmp_path, monkeypatch, "0", dropout=0.1, steps=3, collate=_fixed_collate)
     assert _windows(engine) == 0
-    b = _sft(mod, tmp_path, monkeypatch, "1", dropout = 0.1, steps = 3, collate = _fixed_collate)
+    b = _sft(mod, tmp_path, monkeypatch, "1", dropout=0.1, steps=3, collate=_fixed_collate)
     assert _windows(engine) == 2
     _assert_bitwise(a, b)
 
@@ -465,9 +465,9 @@ def test_new_micro_batch_shapes_with_dropout_are_learned_first(ga, tmp_path, mon
     learned); every step stays bitwise."""
     mod, engine = ga
     _needs_rng_plans(mod)
-    engine.layer_major_stats(reset = True)
-    w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", dropout = 0.1, steps = 4)
-    w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", dropout = 0.1, steps = 4)
+    engine.layer_major_stats(reset=True)
+    w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", dropout=0.1, steps=4)
+    w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", dropout=0.1, steps=4)
     assert engine.layer_major_stats()["rng_mismatches"] == 0
     assert _windows(engine) < 4
     _assert_bitwise((w0, l0), (w1, l1))
@@ -490,9 +490,9 @@ def test_a_wrong_learned_count_rolls_back_and_is_relearned(ga, tmp_path, monkeyp
                     ledger[k] = (count + 1, cuda)
 
     w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", **kw)
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     w1, l1, _ = _train(
-        mod, tmp_path, monkeypatch, "1", trainer_kwargs = {"callbacks": [Corrupt()]}, **kw
+        mod, tmp_path, monkeypatch, "1", trainer_kwargs={"callbacks": [Corrupt()]}, **kw
     )
     st = engine.layer_major_stats()
     assert st["rng_mismatches"] == 1 and st["windows"] == 2
@@ -504,8 +504,8 @@ def test_dropout_with_an_engine_without_draw_plans_stays_standard(
 ):
     mod, engine = ga
     monkeypatch.setattr(mod, "_engine_rng", lambda: False)
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, "1", dropout = 0.1)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, "1", dropout=0.1)
     assert _windows(engine) == 0
     assert "too old to keep random draws" in capsys.readouterr().out
 
@@ -517,8 +517,8 @@ def test_trainer_overriding_compute_loss_is_ineligible(ga, tmp_path, monkeypatch
         def compute_loss(self, *args, **kwargs):
             return super().compute_loss(*args, **kwargs)
 
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, "1", trainer_base = Custom)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, "1", trainer_base=Custom)
     assert _windows(engine) == 0
 
 
@@ -526,18 +526,18 @@ def test_trainer_overriding_compute_loss_is_ineligible(ga, tmp_path, monkeypatch
 def test_auto_turns_on_only_after_measured_stalls(ga, tmp_path, monkeypatch, stall, want):
     """auto: steps 1-2 standard (probe), from step 3 on only if step 2's copies stalled > 5%."""
     mod, engine = ga
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, "auto", steps = 4, stall = stall)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, "auto", steps=4, stall=stall)
     assert _windows(engine) == want
 
 
 def _tokenizer():
     tokenizers = pytest.importorskip("tokenizers")
     vocab = {f"t{i}": i for i in range(256)}
-    tok = tokenizers.Tokenizer(tokenizers.models.WordLevel(vocab, unk_token = "t0"))
+    tok = tokenizers.Tokenizer(tokenizers.models.WordLevel(vocab, unk_token="t0"))
     tok.pre_tokenizer = tokenizers.pre_tokenizers.Whitespace()
     return transformers.PreTrainedTokenizerFast(
-        tokenizer_object = tok, pad_token = "t0", eos_token = "t1", unk_token = "t0"
+        tokenizer_object=tok, pad_token="t0", eos_token="t1", unk_token="t0"
     )
 
 
@@ -546,13 +546,13 @@ def _sft(
     tmp_path,
     monkeypatch,
     mode,
-    trainer_cls = None,
-    abort_once = False,
-    dropout = 0.0,
-    steps = 2,
-    collate = None,
-    arch = "Llama",
-    reentrant = True,
+    trainer_cls=None,
+    abort_once=False,
+    dropout=0.0,
+    steps=2,
+    collate=None,
+    arch="Llama",
+    reentrant=True,
     **extra_args,
 ):
     trl = pytest.importorskip("trl")
@@ -561,7 +561,7 @@ def _sft(
     T = (
         trainer_cls or trl.SFTTrainer
     )  # the real SFTTrainer chain over the patched transformers.Trainer
-    model = _model(dropout, arch = arch, reentrant = reentrant)
+    model = _model(dropout, arch=arch, reentrant=reentrant)
     model.get_base_model().model.layers._unsloth_block_swap = _Swap()
     data = _Data()
     try:
@@ -570,30 +570,30 @@ def _sft(
         pytest.skip("datasets")
     ds = datasets.Dataset.from_dict({"input_ids": [r.tolist() for r in data.rows]})
     args = trl.SFTConfig(
-        output_dir = str(tmp_path / f"sft{mode}"),
-        per_device_train_batch_size = 2,
-        gradient_accumulation_steps = 3,
-        max_steps = steps,
-        learning_rate = 1e-2,
-        logging_steps = 1,
-        report_to = [],
-        save_strategy = "no",
-        use_cpu = True,
-        seed = 0,
-        dataloader_num_workers = 0,
-        optim = "adamw_torch",
-        lr_scheduler_type = "constant",
-        disable_tqdm = True,
-        dataset_kwargs = {"skip_prepare_dataset": True},
-        remove_unused_columns = False,
+        output_dir=str(tmp_path / f"sft{mode}"),
+        per_device_train_batch_size=2,
+        gradient_accumulation_steps=3,
+        max_steps=steps,
+        learning_rate=1e-2,
+        logging_steps=1,
+        report_to=[],
+        save_strategy="no",
+        use_cpu=True,
+        seed=0,
+        dataloader_num_workers=0,
+        optim="adamw_torch",
+        lr_scheduler_type="constant",
+        disable_tqdm=True,
+        dataset_kwargs={"skip_prepare_dataset": True},
+        remove_unused_columns=False,
         **extra_args,
     )
     trainer = T(
-        model = model,
-        args = args,
-        train_dataset = ds,
-        data_collator = collate or _collate,
-        processing_class = _tokenizer(),
+        model=model,
+        args=args,
+        train_dataset=ds,
+        data_collator=collate or _collate,
+        processing_class=_tokenizer(),
     )
     if abort_once:
         # One out-of-memory error in the window's decoder backward (after the loss parts ran): the step is
@@ -630,7 +630,7 @@ def _sft(
 
 def test_trl_sft_trainer_matches_standard_accumulation_bitwise(ga, tmp_path, monkeypatch):
     mod, engine = ga
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     w0, l0 = _sft(mod, tmp_path, monkeypatch, "0")
     assert _windows(engine) == 0
     w1, l1 = _sft(mod, tmp_path, monkeypatch, "1")
@@ -645,8 +645,8 @@ def test_sft_abort_restores_metrics_and_token_counts(ga, tmp_path, monkeypatch):
     the retry logs what standard accumulation logs."""
     mod, engine = ga
     w0, l0 = _sft(mod, tmp_path, monkeypatch, "0")
-    engine.layer_major_stats(reset = True)
-    w1, l1 = _sft(mod, tmp_path, monkeypatch, "1", abort_once = True)
+    engine.layer_major_stats(reset=True)
+    w1, l1 = _sft(mod, tmp_path, monkeypatch, "1", abort_once=True)
     assert engine.layer_major_stats()["aborts"] == 1
     assert l0 == l1 and len(l0) == 2
     for k in w0:
@@ -661,8 +661,8 @@ def test_custom_sft_subclass_override_is_ineligible(ga, tmp_path, monkeypatch):
             return super().training_step(*args, **kwargs)
 
     mod, engine = ga
-    engine.layer_major_stats(reset = True)
-    _sft(mod, tmp_path, monkeypatch, "1", trainer_cls = CustomSFTTrainer)
+    engine.layer_major_stats(reset=True)
+    _sft(mod, tmp_path, monkeypatch, "1", trainer_cls=CustomSFTTrainer)
     assert _windows(engine) == 0
 
 
@@ -684,7 +684,7 @@ def test_unmarked_instance_wrappers_are_ineligible(ga, tmp_path, monkeypatch):
 
     monkeypatch.setattr(transformers.Trainer, "__init__", init)
     w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0")
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1")
     assert _windows(engine) == 0
     assert l0 == l1
@@ -702,7 +702,7 @@ def test_substep_callbacks_are_ineligible(ga, tmp_path, monkeypatch):
             args,
             state,
             control,
-            model = None,
+            model=None,
             **kwargs,
         ):
             grads.append(
@@ -718,7 +718,7 @@ def test_substep_callbacks_are_ineligible(ga, tmp_path, monkeypatch):
     monkeypatch.setattr(transformers.Trainer, "__init__", init)
     _train(mod, tmp_path, monkeypatch, "0")
     base, grads[:] = list(grads), []
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     _train(mod, tmp_path, monkeypatch, "1")
     assert _windows(engine) == 0
     assert grads == base
@@ -731,7 +731,7 @@ def test_optimizers_that_step_inside_backward_are_ineligible(ga):
     model = _model()
     layers = model.get_base_model().model.layers
     stub = types.SimpleNamespace(
-        args = types.SimpleNamespace(optim = "adalomo", n_gpu = 1), accelerator = None
+        args=types.SimpleNamespace(optim="adalomo", n_gpu=1), accelerator=None
     )
     assert "every backward" in mod.layer_major_ineligible(stub, model, layers, _Swap())
     stub.args.optim = "adamw_torch"
@@ -746,7 +746,7 @@ def test_vram_budget_uses_the_capped_allocator_budget(ga, monkeypatch):
     mod, engine = ga
     model = _model()
     layers = model.get_base_model().model.layers
-    samples = [{"input_ids": torch.zeros(2, 2048, dtype = torch.long)} for _ in range(3)]
+    samples = [{"input_ids": torch.zeros(2, 2048, dtype=torch.long)} for _ in range(3)]
     need = engine.boundary_bytes([2 * 2048] * 3, 64, len(layers), 4)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
@@ -772,7 +772,7 @@ def test_prefetched_batches_are_not_kept(ga, tmp_path, monkeypatch):
     import gc
 
     for mode, swap in (("0", True), ("1", False), ("1", True)):
-        _train(mod, tmp_path, monkeypatch, mode, swap = swap)
+        _train(mod, tmp_path, monkeypatch, mode, swap=swap)
         gc.collect()
         # The trainer is still alive (_LAST): it must not hold the last step's micro-batches.
         assert _LAST and refs and all(r() is None for r in refs), (mode, swap)
@@ -801,41 +801,41 @@ def test_compiled_models_are_ineligible(ga):
     import types
 
     mod, engine = ga
-    stub = types.SimpleNamespace(args = types.SimpleNamespace(optim = "adamw_torch", n_gpu = 1))
+    stub = types.SimpleNamespace(args=types.SimpleNamespace(optim="adamw_torch", n_gpu=1))
     for how in ("compile", "optimized", "forward"):
         model = _model()
         base = model.get_base_model()
         layers = base.model.layers
         assert mod._window_blocker(stub, model, layers) is None
         if how == "compile":
-            base.compile(backend = "eager")
+            base.compile(backend="eager")
         elif how == "optimized":
-            model = torch.compile(model, backend = "eager")
+            model = torch.compile(model, backend="eager")
         else:
-            base.model.forward = torch.compile(base.model.forward, backend = "eager")
+            base.model.forward = torch.compile(base.model.forward, backend="eager")
         assert "torch.compile" in mod._window_blocker(stub, model, layers), how
     # Compiled decoder layers or modules inside them: refused too (only Unsloth's block compile is proven).
     for how in ("layer", "submodule"):
         model = _model()
         layers = model.get_base_model().model.layers
         if how == "layer":
-            layers[1].compile(backend = "eager")
+            layers[1].compile(backend="eager")
         else:
             attn = layers[2].self_attn
-            attn.forward = torch.compile(attn.forward, backend = "eager")
+            attn.forward = torch.compile(attn.forward, backend="eager")
         assert "decoder layer" in mod._window_blocker(stub, model, layers), how
 
 
 def test_compiled_model_trains_the_standard_way(ga, tmp_path, monkeypatch):
     mod, engine = ga
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     _train(
         mod,
         tmp_path,
         monkeypatch,
         "1",
-        steps = 1,
-        model_hook = lambda m: m.get_base_model().compile(backend = "eager"),
+        steps=1,
+        model_hook=lambda m: m.get_base_model().compile(backend="eager"),
     )
     assert _windows(engine) == 0
 
@@ -852,15 +852,15 @@ def test_custom_compute_loss_func_keeps_standard_accumulation(ga, tmp_path, monk
         def loss_func(
             outputs,
             labels,
-            num_items_in_batch = None,
+            num_items_in_batch=None,
         ):
             logits = outputs.logits[..., :-1, :].float()
             loss = (
                 torch.nn.functional.cross_entropy(
                     logits.reshape(-1, logits.shape[-1]),
                     labels[..., 1:].reshape(-1),
-                    ignore_index = -100,
-                    reduction = "sum",
+                    ignore_index=-100,
+                    reduction="sum",
                 )
                 / num_items_in_batch
             )
@@ -877,9 +877,9 @@ def test_custom_compute_loss_func_keeps_standard_accumulation(ga, tmp_path, monk
         ref, fn = make()
         _with_init(monkeypatch, lambda self: ref.append(self))
         seen.clear()
-        engine.layer_major_stats(reset = True)
+        engine.layer_major_stats(reset=True)
         runs.append(
-            _train(mod, tmp_path, monkeypatch, mode, trainer_kwargs = {"compute_loss_func": fn})
+            _train(mod, tmp_path, monkeypatch, mode, trainer_kwargs={"compute_loss_func": fn})
         )
         runs[-1] = runs[-1] + (list(seen), _windows(engine))
     (w0, l0, s0, seen0, n0), (w1, l1, s1, seen1, n1) = runs
@@ -898,7 +898,7 @@ def test_backward_hooks_installed_after_the_auto_probe_are_ineligible(ga, tmp_pa
             args,
             state,
             control,
-            model = None,
+            model=None,
             **kwargs,
         ):
             if state.global_step == 2:
@@ -906,8 +906,8 @@ def test_backward_hooks_installed_after_the_auto_probe_are_ineligible(ga, tmp_pa
                 p.register_post_accumulate_grad_hook(lambda t: None)
 
     _with_init(monkeypatch, lambda self: self.add_callback(Install()))
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, "auto", steps = 4, stall = 50.0)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, "auto", steps=4, stall=50.0)
     assert _windows(engine) == 0
 
 
@@ -919,7 +919,7 @@ def test_instance_assigned_substep_callbacks_are_ineligible(ga, tmp_path, monkey
         args,
         state,
         control,
-        model = None,
+        model=None,
         **kwargs,
     ):
         grads.append(
@@ -934,7 +934,7 @@ def test_instance_assigned_substep_callbacks_are_ineligible(ga, tmp_path, monkey
     _with_init(monkeypatch, add)
     _train(mod, tmp_path, monkeypatch, "0")
     base, grads[:] = list(grads), []
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     _train(mod, tmp_path, monkeypatch, "1")
     assert _windows(engine) == 0
     assert grads == base and len(base) == 4
@@ -943,14 +943,14 @@ def test_instance_assigned_substep_callbacks_are_ineligible(ga, tmp_path, monkey
 def test_first_window_after_evaluation_runs(ga, tmp_path, monkeypatch):
     mod, engine = ga
     eval_args = dict(
-        eval_strategy = "steps",
-        eval_steps = 1,
-        per_device_eval_batch_size = 2,
-        trainer_kwargs = {"eval_dataset": _Data(4)},
+        eval_strategy="steps",
+        eval_steps=1,
+        per_device_eval_batch_size=2,
+        trainer_kwargs={"eval_dataset": _Data(4)},
     )
-    a = _train(mod, tmp_path, monkeypatch, "0", steps = 3, **eval_args)
-    engine.layer_major_stats(reset = True)
-    b = _train(mod, tmp_path, monkeypatch, "1", steps = 3, **eval_args)
+    a = _train(mod, tmp_path, monkeypatch, "0", steps=3, **eval_args)
+    engine.layer_major_stats(reset=True)
+    b = _train(mod, tmp_path, monkeypatch, "1", steps=3, **eval_args)
     assert _windows(engine) == 3
     _same(a, b)
 
@@ -961,9 +961,9 @@ def test_tokenizer_batch_encodings_are_accepted(ga, tmp_path, monkeypatch):
     def collate(rows):
         return transformers.BatchEncoding(_collate(rows))
 
-    a = _train(mod, tmp_path, monkeypatch, "0", collate = collate)
-    engine.layer_major_stats(reset = True)
-    b = _train(mod, tmp_path, monkeypatch, "1", collate = collate)
+    a = _train(mod, tmp_path, monkeypatch, "0", collate=collate)
+    engine.layer_major_stats(reset=True)
+    b = _train(mod, tmp_path, monkeypatch, "1", collate=collate)
     assert _windows(engine) == 2
     _same(a, b)
 
@@ -990,14 +990,14 @@ def test_standalone_training_steps_keep_no_prefetched_batch(ga, tmp_path, monkey
             self,
             model,
             inputs,
-            num_items_in_batch = None,
+            num_items_in_batch=None,
         ):
             model.train()
             loss = model(**inputs).loss / self.args.gradient_accumulation_steps
             loss.backward()
             return loss.detach()
 
-    _train(mod, tmp_path, monkeypatch, "1", trainer_base = Standalone)
+    _train(mod, tmp_path, monkeypatch, "1", trainer_base=Standalone)
     gc.collect()
     assert _LAST and refs and all(r() is None for r in refs)
     assert "_unsloth_layer_major_batch" not in _LAST[0].__dict__
@@ -1015,10 +1015,10 @@ def test_decoders_outside_the_old_auto_list_engage_by_structure(
         pytest.skip("no Olmo in this transformers")
     if mode == "auto":
         _needs_rng_plans(mod)  # older engines keep auto to the proven decoders
-    base = _train(mod, tmp_path, monkeypatch, "0", arch = "Olmo", steps = 4)
+    base = _train(mod, tmp_path, monkeypatch, "0", arch="Olmo", steps=4)
     capsys.readouterr()
-    engine.layer_major_stats(reset = True)
-    run = _train(mod, tmp_path, monkeypatch, mode, arch = "Olmo", steps = 4, stall = 50.0)
+    engine.layer_major_stats(reset=True)
+    run = _train(mod, tmp_path, monkeypatch, mode, arch="Olmo", steps=4, stall=50.0)
     out = capsys.readouterr().out
     assert _windows(engine) == (2 if mode == "auto" else 4)
     assert "opt-in" not in out
@@ -1031,7 +1031,7 @@ def test_dense_families_pass_the_structural_checks(ga):
     for arch in ("Llama", "Qwen2", "Mistral", "Olmo"):
         if not hasattr(transformers, f"{arch}ForCausalLM"):
             continue
-        model = _model(arch = arch)
+        model = _model(arch=arch)
         assert mod._structural_blocker(model, model.get_base_model().model.layers) is None, arch
 
 
@@ -1048,8 +1048,8 @@ def test_wrapped_training_step_overrides_are_ineligible(ga, tmp_path, monkeypatc
             inputs["input_ids"] = (inputs["input_ids"] + 1) % 256  # the same dict, rewritten
             return super().training_step(model, inputs, *args, **kwargs)
 
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, "1", trainer_base = Wrapped)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, "1", trainer_base=Wrapped)
     assert _windows(engine) == 0
 
 
@@ -1060,8 +1060,8 @@ def test_gradient_hooks_on_trainable_parameters_are_ineligible(ga, tmp_path, mon
         p = next(p for p in model.parameters() if p.requires_grad)
         p.register_hook(lambda g: g * 1.5)
 
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, "1", model_hook = hook)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, "1", model_hook=hook)
     assert _windows(engine) == 0
 
 
@@ -1071,8 +1071,8 @@ def test_module_backward_hooks_are_ineligible(ga, tmp_path, monkeypatch):
     def hook(model):
         model.get_base_model().lm_head.register_full_backward_hook(lambda m, gi, go: None)
 
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, "1", model_hook = hook)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, "1", model_hook=hook)
     assert _windows(engine) == 0
 
 
@@ -1080,14 +1080,14 @@ def test_class_level_compiled_forward_is_ineligible(ga):
     import types
 
     mod, engine = ga
-    stub = types.SimpleNamespace(args = types.SimpleNamespace(optim = "adamw_torch", n_gpu = 1))
+    stub = types.SimpleNamespace(args=types.SimpleNamespace(optim="adamw_torch", n_gpu=1))
     model = _model()
     inner = model.get_base_model().model
     layers = inner.layers
     assert mod._window_blocker(stub, model, layers) is None
     cls = type(inner)
     inner.__class__ = type(
-        cls.__name__, (cls,), {"forward": torch.compile(cls.forward, backend = "eager")}
+        cls.__name__, (cls,), {"forward": torch.compile(cls.forward, backend="eager")}
     )
     assert "torch.compile" in mod._window_blocker(stub, model, layers)
 
@@ -1104,7 +1104,7 @@ def test_an_abort_does_not_outlive_its_train_call(ga, tmp_path, monkeypatch):
         return real(*args, **kwargs)
 
     monkeypatch.setattr(mod, "run_layer_major", once)
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     _train(mod, tmp_path, monkeypatch, "1")
     assert _windows(engine) == 0 and len(calls) == 1
     trainer = _LAST[0]
@@ -1131,10 +1131,10 @@ def test_prepare_inputs_overrides_are_ineligible(ga, tmp_path, monkeypatch):
                 inputs["labels"][:, :2] = -100
             return inputs
 
-    a = _train(mod, tmp_path, monkeypatch, "0", trainer_base = Prep)
+    a = _train(mod, tmp_path, monkeypatch, "0", trainer_base=Prep)
     first, seen[:] = list(seen), []
-    engine.layer_major_stats(reset = True)
-    b = _train(mod, tmp_path, monkeypatch, "1", trainer_base = Prep)
+    engine.layer_major_stats(reset=True)
+    b = _train(mod, tmp_path, monkeypatch, "1", trainer_base=Prep)
     assert _windows(engine) == 0 and seen == first == [False, False, True] * 2
     _same(a, b)
 
@@ -1148,8 +1148,8 @@ def test_trainer_classes_are_matched_by_identity_not_name(ga, tmp_path, monkeypa
 
     Lookalike = type("UnslothTrainer", (transformers.Trainer,), {"training_step": training_step})
     Lookalike.__module__ = "unsloth_finetune"
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, "1", trainer_base = Lookalike)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, "1", trainer_base=Lookalike)
     assert _windows(engine) == 0
 
 
@@ -1165,8 +1165,8 @@ def test_caller_side_modes_are_ineligible(ga, tmp_path, monkeypatch, kind):
             self,
             func,
             types,
-            args = (),
-            kwargs = None,
+            args=(),
+            kwargs=None,
         ):
             return func(*args, **(kwargs or {}))
 
@@ -1175,8 +1175,8 @@ def test_caller_side_modes_are_ineligible(ga, tmp_path, monkeypatch, kind):
             self,
             func,
             types,
-            args = (),
-            kwargs = None,
+            args=(),
+            kwargs=None,
         ):
             return func(*args, **(kwargs or {}))
 
@@ -1189,7 +1189,7 @@ def test_caller_side_modes_are_ineligible(ga, tmp_path, monkeypatch, kind):
             elif kind == "dispatch_mode":
                 self.ctx = Passthrough()
             else:
-                self.ctx = torch.autocast("cpu", dtype = torch.bfloat16, enabled = True)
+                self.ctx = torch.autocast("cpu", dtype=torch.bfloat16, enabled=True)
             self.ctx.__enter__()
 
         def on_step_end(self, args, state, control, **kwargs):
@@ -1201,9 +1201,9 @@ def test_caller_side_modes_are_ineligible(ga, tmp_path, monkeypatch, kind):
     if kind == "function_mode":
         # Dynamo tracing the compiled mask builders under a user mode is not under test here.
         monkeypatch.setattr(torch._dynamo.config, "disable", True)
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     try:
-        _train(mod, tmp_path, monkeypatch, "1", steps = 1)
+        _train(mod, tmp_path, monkeypatch, "1", steps=1)
     finally:
         # A step that raised never reached on_step_end: a mode left on the stack would decline every later test.
         if cb.ctx is not None:
@@ -1222,11 +1222,11 @@ def test_default_is_auto_and_zero_stays_off(ga, tmp_path, monkeypatch, stall, wa
         assert mod._mode() == mode, value
     monkeypatch.delenv("UNSLOTH_OFFLOAD_LAYER_MAJOR")
     assert mod._mode() == "auto"
-    engine.layer_major_stats(reset = True)
-    off = _train(mod, tmp_path, monkeypatch, "0", steps = 4, stall = 50.0)
+    engine.layer_major_stats(reset=True)
+    off = _train(mod, tmp_path, monkeypatch, "0", steps=4, stall=50.0)
     assert _windows(engine) == 0
-    engine.layer_major_stats(reset = True)
-    run = _train(mod, tmp_path, monkeypatch, None, steps = 4, stall = stall)
+    engine.layer_major_stats(reset=True)
+    run = _train(mod, tmp_path, monkeypatch, None, steps=4, stall=stall)
     assert _windows(engine) == want
     _same(off, run)
 
@@ -1246,8 +1246,8 @@ def test_auto_measures_the_standard_step_peak_in_its_probe_step(ga, tmp_path, mo
     monkeypatch.setattr(
         mod, "_fits", lambda *a: seen.append(a[3] if len(a) > 3 else None) or fits(*a)
     )
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, None, steps = 4, stall = 50.0)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, None, steps=4, stall=50.0)
     assert calls == ["start", ("end", {"card": 1})]
     assert seen == [{"card": 7}, {"card": 7}] and _windows(engine) == 2
 
@@ -1256,11 +1256,11 @@ def test_auto_without_stall_stats_runs_after_the_measured_probe(ga, tmp_path, mo
     """UNSLOTH_OFFLOAD_STATS = 0 removes the stall measurement: auto still runs its two standard steps (the second
     measures the step's peak for _fits), then windows."""
     mod, engine = ga
-    monkeypatch.setattr(sys.modules[_Swap.__module__], "_TIMING", False, raising = False)
-    engine.layer_major_stats(reset = True)
-    off = _train(mod, tmp_path, monkeypatch, "0", steps = 4)
-    engine.layer_major_stats(reset = True)
-    run = _train(mod, tmp_path, monkeypatch, None, steps = 4)
+    monkeypatch.setattr(sys.modules[_Swap.__module__], "_TIMING", False, raising=False)
+    engine.layer_major_stats(reset=True)
+    off = _train(mod, tmp_path, monkeypatch, "0", steps=4)
+    engine.layer_major_stats(reset=True)
+    run = _train(mod, tmp_path, monkeypatch, None, steps=4)
     assert _windows(engine) == 2
     _same(off, run)
 
@@ -1272,8 +1272,8 @@ def test_peak_probe_leaves_the_process_peak_counters_alone(ga, monkeypatch):
     card = torch.device("cuda", 0)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(mod, "_cuda_devices", lambda model: [card])
-    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: 100)
-    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device = None: 350)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device=None: 100)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device=None: 350)
 
     def reset(*a, **k):
         raise AssertionError("peak counters reset")
@@ -1290,7 +1290,7 @@ def test_auto_declines_when_the_inputs_do_not_fit_beside_the_step_peak(ga, monke
     mod, engine = ga
     model = _model()
     layers = model.get_base_model().model.layers
-    samples = [{"input_ids": torch.zeros(2, 2048, dtype = torch.long)} for _ in range(3)]
+    samples = [{"input_ids": torch.zeros(2, 2048, dtype=torch.long)} for _ in range(3)]
     need = engine.boundary_bytes([2 * 2048] * 3, 64, len(layers), 4)
     card = torch.device("cuda", 0)
     usable = int(need / 0.6) * 2  # the 60% rule alone accepts
@@ -1331,9 +1331,9 @@ def test_a_stop_request_keeps_the_step_standard(ga, tmp_path, monkeypatch):
 
     _with_init(monkeypatch, lambda self: self.add_callback(Stop()))
     # 4 steps per epoch; max_steps 6 runs into the second epoch after the stop.
-    a = _train(mod, tmp_path, monkeypatch, "0", steps = 6)
-    engine.layer_major_stats(reset = True)
-    b = _train(mod, tmp_path, monkeypatch, "1", steps = 6)
+    a = _train(mod, tmp_path, monkeypatch, "0", steps=6)
+    engine.layer_major_stats(reset=True)
+    b = _train(mod, tmp_path, monkeypatch, "1", steps=6)
     assert _windows(engine) >= 1  # the steps before the stop
     _same(a, b)
 
@@ -1351,16 +1351,16 @@ def test_optimizers_with_a_train_hook_are_ineligible(ga, tmp_path, monkeypatch):
         tmp_path,
         monkeypatch,
         "0",
-        trainer_kwargs = {"optimizer_cls_and_kwargs": (Hooked, {"lr": 1e-2})},
+        trainer_kwargs={"optimizer_cls_and_kwargs": (Hooked, {"lr": 1e-2})},
     )
     first, seen[:] = list(seen), []
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     b = _train(
         mod,
         tmp_path,
         monkeypatch,
         "1",
-        trainer_kwargs = {"optimizer_cls_and_kwargs": (Hooked, {"lr": 1e-2})},
+        trainer_kwargs={"optimizer_cls_and_kwargs": (Hooked, {"lr": 1e-2})},
     )
     assert _windows(engine) == 0 and seen == first
     _same(a, b)
@@ -1373,12 +1373,12 @@ def test_untrusted_forward_hooks_are_ineligible(ga, tmp_path, monkeypatch, capsy
         emb = model.get_base_model().model.embed_tokens
         emb.register_forward_hook(lambda module, args, out: out * (1 + 0.01 * torch.rand(())))
 
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, "1", model_hook = hook)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, "1", model_hook=hook)
     assert _windows(engine) == 0
     assert "forward hook on" in capsys.readouterr().out
     # The hooks transformers / PEFT install (input-grad hook) are trusted: windows still run.
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     _train(mod, tmp_path, monkeypatch, "1")
     assert _windows(engine) == 2
 
@@ -1403,7 +1403,7 @@ def test_instance_training_step_overrides_keep_no_prefetched_batch(ga, tmp_path,
         self,
         model,
         inputs,
-        num_items_in_batch = None,
+        num_items_in_batch=None,
     ):
         model.train()
         loss = model(**inputs).loss / self.args.gradient_accumulation_steps
@@ -1437,7 +1437,7 @@ def test_windows_wait_until_torch_compile_has_settled(ga, tmp_path, monkeypatch,
     mod, engine = ga
     if getattr(mod, "compile_epoch", None) is None:
         pytest.skip("unsloth_zoo without compile watching")
-    w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", steps = 4)
+    w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", steps=4)
 
     def epoch():
         trainer = _LAST[0] if _LAST else None
@@ -1446,8 +1446,8 @@ def test_windows_wait_until_torch_compile_has_settled(ga, tmp_path, monkeypatch,
 
     monkeypatch.setattr(mod, "compile_epoch", epoch)
     monkeypatch.setattr(mod, "_compiled_code", lambda layers: True)
-    engine.layer_major_stats(reset = True)
-    w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", steps = 4)
+    engine.layer_major_stats(reset=True)
+    w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", steps=4)
     assert _windows(engine) == 2
     assert "while torch.compile is still building graphs" in capsys.readouterr().out
     assert l0 == l1
@@ -1495,13 +1495,13 @@ def test_moe_trainer_matches_standard_accumulation_bitwise(
     recorded router logits, reentrant does not, in both)."""
     mod, engine = ga
     _needs_router_losses(engine)
-    engine.layer_major_stats(reset = True)
-    w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", arch = arch, reentrant = reentrant)
+    engine.layer_major_stats(reset=True)
+    w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", arch=arch, reentrant=reentrant)
     assert _windows(engine) == 0
     # The standard run above built the compiled code's graphs (transformers 5.x experts, the vision tower), so
     # the first-step compile hold (test_windows_wait_until_torch_compile_has_settled) does not apply here.
     monkeypatch.setattr(mod, "_compiled_code", lambda layers: False)
-    w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", arch = arch, reentrant = reentrant)
+    w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", arch=arch, reentrant=reentrant)
     assert _windows(engine) == 2 and engine.layer_major_stats()["aborts"] == 0
     assert l0 == l1 and len(l0) == 2
     assert w0.keys() == w1.keys() and any(
@@ -1516,13 +1516,13 @@ def test_moe_trl_sft_trainer_matches_standard_accumulation_bitwise(ga, tmp_path,
     """TRL's SFTTrainer on a mixture-of-experts decoder (its aux_loss metric included), non-reentrant checkpointing."""
     mod, engine = ga
     _needs_router_losses(engine)
-    engine.layer_major_stats(reset = True)
-    w0, l0 = _sft(mod, tmp_path, monkeypatch, "0", arch = arch, reentrant = False)
+    engine.layer_major_stats(reset=True)
+    w0, l0 = _sft(mod, tmp_path, monkeypatch, "0", arch=arch, reentrant=False)
     assert _windows(engine) == 0
     # The standard run above built the compiled code's graphs (transformers 5.x experts, the vision tower), so
     # the first-step compile hold (test_windows_wait_until_torch_compile_has_settled) does not apply here.
     monkeypatch.setattr(mod, "_compiled_code", lambda layers: False)
-    w1, l1 = _sft(mod, tmp_path, monkeypatch, "1", arch = arch, reentrant = False)
+    w1, l1 = _sft(mod, tmp_path, monkeypatch, "1", arch=arch, reentrant=False)
     assert _windows(engine) == 2
     assert l0 == l1 and len(l0) == 2
     for k in w0:
@@ -1536,13 +1536,13 @@ def test_router_logits_requested_per_call_are_counted_in_the_memory_check(ga, so
     from types import SimpleNamespace
 
     mod, _ = ga
-    model = _model(arch = "Qwen3Moe")
+    model = _model(arch="Qwen3Moe")
     config = model.config.get_text_config()
     config.output_router_logits = False
     layers = model.get_base_model().model.layers
-    samples = [{"input_ids": torch.zeros(2, 20, dtype = torch.long)} for _ in range(3)]
+    samples = [{"input_ids": torch.zeros(2, 20, dtype=torch.long)} for _ in range(3)]
     _, base = mod._fits(model, layers, samples)
-    trainer = SimpleNamespace(aux_loss_enabled = source == "trainer")
+    trainer = SimpleNamespace(aux_loss_enabled=source == "trainer")
     if source == "batch":
         samples[0]["output_router_logits"] = True
     _, need = mod._fits(model, layers, samples, None, mod._requests_router_logits(trainer, samples))
@@ -1562,7 +1562,7 @@ def test_a_private_generator_in_the_model_keeps_the_step_standard(
             self.gen = torch.Generator().manual_seed(1234)
 
         def forward(self, x):
-            mask = (torch.rand(x.shape, generator = self.gen) > 0.1).to(x.dtype)
+            mask = (torch.rand(x.shape, generator=self.gen) > 0.1).to(x.dtype)
             return x * mask / 0.9
 
     def hook(model):
@@ -1570,11 +1570,11 @@ def test_a_private_generator_in_the_model_keeps_the_step_standard(
             layer.mlp.act_fn = torch.nn.Sequential(layer.mlp.act_fn, PrivateNoise())
 
     w0, l0, _ = _train(
-        mod, tmp_path, monkeypatch, "0", model_hook = hook, steps = 3, collate = _fixed_collate
+        mod, tmp_path, monkeypatch, "0", model_hook=hook, steps=3, collate=_fixed_collate
     )
-    engine.layer_major_stats(reset = True)
+    engine.layer_major_stats(reset=True)
     w1, l1, _ = _train(
-        mod, tmp_path, monkeypatch, "1", model_hook = hook, steps = 3, collate = _fixed_collate
+        mod, tmp_path, monkeypatch, "1", model_hook=hook, steps=3, collate=_fixed_collate
     )
     assert _windows(engine) == 0
     assert "private torch.Generator" in capsys.readouterr().out
@@ -1590,11 +1590,11 @@ def test_an_engine_without_draw_plans_keeps_auto_to_the_proven_decoders(
     would be reordered: auto keeps windows to the decoders proven before (Olmo is not one) and says so."""
     mod, engine = ga
     monkeypatch.setattr(mod, "_engine_rng", lambda: False)
-    engine.layer_major_stats(reset = True)
-    _train(mod, tmp_path, monkeypatch, "auto", arch = "Olmo", steps = 4, stall = 50.0)
+    engine.layer_major_stats(reset=True)
+    _train(mod, tmp_path, monkeypatch, "auto", arch="Olmo", steps=4, stall=50.0)
     assert _windows(engine) == 0
     assert "need a newer unsloth_zoo" in capsys.readouterr().out
-    _train(mod, tmp_path, monkeypatch, "auto", arch = "Llama", steps = 4, stall = 50.0)
+    _train(mod, tmp_path, monkeypatch, "auto", arch="Llama", steps=4, stall=50.0)
     assert _windows(engine) == 2
 
 
@@ -1607,10 +1607,34 @@ def test_cached_visual_features_count_as_images_for_deepstack(ga):
             return args[0]
 
     model = torch.nn.Sequential(Deepstack())
-    text = {"input_ids": torch.zeros(1, 4, dtype = torch.long)}
-    cached = dict(text, mm_encoder_outputs = {"image": torch.zeros(1, 2, 8), "video": None})
+    text = {"input_ids": torch.zeros(1, 4, dtype=torch.long)}
+    cached = dict(text, mm_encoder_outputs={"image": torch.zeros(1, 2, 8), "video": None})
     assert mod._between_layers_blocker(model, [text, text]) is None
     assert "deepstack" in mod._between_layers_blocker(model, [text, cached])
+
+
+def test_windows_that_always_need_a_new_graph_stop_after_a_pause(ga, tmp_path, monkeypatch, capsys):
+    mod, engine = ga
+    if getattr(mod, "compile_epoch", None) is None:
+        pytest.skip("unsloth_zoo without compile watching")
+    w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", steps=8)
+    calls = []
+
+    def always_compiles(layers, fns, **kwargs):
+        calls.append(len(fns))
+        return None, f"{mod.COMPILED_IN_WINDOW} (decoder backward: cache miss in forward)"
+
+    monkeypatch.setattr(mod, "run_layer_major", always_compiles)
+    monkeypatch.setattr(mod, "_compile_settled", lambda trainer, layers: True)
+    monkeypatch.setattr(mod, "_COMPILE_RETRY_STEPS", 2)
+    w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", steps=8)
+    # Steps 1 and 2 roll back, 3 and 4 wait, step 5 retries and rolls back, then no more windows.
+    assert len(calls) == 3, calls
+    out = capsys.readouterr().out
+    assert "windows get one more try" in out and "again after a pause" in out
+    assert l0 == l1
+    for k in w0:
+        assert torch.equal(w0[k], w1[k]), k
 
 
 @pytest.mark.parametrize(
@@ -1625,16 +1649,16 @@ def test_cached_visual_features_count_as_images_for_deepstack(ga):
     ],
 )
 def test_collective_device_follows_the_backend(ga, monkeypatch, backend, cuda, accel, expected):
-    monkeypatch.setattr(torch.distributed, "get_backend", lambda group = None: backend)
+    monkeypatch.setattr(torch.distributed, "get_backend", lambda group=None: backend)
     monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
     fake_accel = types.SimpleNamespace(
-        is_available = lambda: accel is not None,
-        current_accelerator = lambda: None if accel is None else torch.device(accel),
+        is_available=lambda: accel is not None,
+        current_accelerator=lambda: None if accel is None else torch.device(accel),
     )
     monkeypatch.setattr(torch, "accelerator", fake_accel)
     monkeypatch.setattr(
-        torch, "get_device_module", lambda t: types.SimpleNamespace(current_device = lambda: 2)
+        torch, "get_device_module", lambda t: types.SimpleNamespace(current_device=lambda: 2)
     )
     mod, _ = ga
     assert mod._collective_device(None) == expected

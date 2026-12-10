@@ -763,6 +763,37 @@ class TestChatLoadGuardRoute(unittest.TestCase):
             )
         self.assertEqual(captured[0]["vulkan_free_vram_gb"], {1: 2.0})
 
+    def test_auto_vulkan_budgets_the_large_igpu_selected_for_chat(self):
+        captured = []
+        backend = self.route.LlamaCppBackend
+        config = SimpleNamespace(is_gguf = True, gguf_file = "large.gguf")
+        with (
+            patch.object(self.route, "_classify_diffusion_gguf", return_value = False),
+            patch.object(self.route, "_estimate_gguf_required_gb", return_value = 40.0),
+            patch.object(backend, "_find_llama_server_binary", return_value = "/tmp/llama-server"),
+            patch.object(backend, "_is_vulkan_backend", return_value = True),
+            patch.object(
+                backend,
+                "_get_gpu_memory",
+                return_value = [(0, 23 * 1024, 24 * 1024), (1, 99 * 1024, 0)],
+            ),
+            patch.object(backend, "_gguf_read_bytes", return_value = 34 * 1024**3),
+            patch.object(backend, "_gguf_tensor_scan", return_value = None),
+            patch.object(backend, "_igpu_backed_usable_mib", return_value = 80 * 1024),
+            patch.object(
+                backend,
+                "_run_vulkan_probe",
+                return_value = [{"index": 1, "name": "AMD Radeon(TM) 8060S Graphics"}],
+            ),
+        ):
+            self._guard(
+                config = config,
+                captured = captured,
+                training_active = True,
+                decision = (True, {"mode": "gguf_vulkan"}),
+            )
+        self.assertEqual(captured[0]["vulkan_free_vram_gb"], {1: 80.0})
+
     def test_unclassified_gguf_budget_depends_on_the_pin(self):
         # An unclassifiable remote GGUF may be the CUDA-only diffusion runner.
         cases = (
@@ -1890,6 +1921,70 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(auto_mrope, 12000 / (1024**3), places = 9)
         self.assertAlmostEqual(auto_neox_vision_off, 5000 / (1024**3), places = 9)
         self.assertAlmostEqual(forced_neox, 12000 / (1024**3), places = 9)
+
+    def test_auto_drops_the_qwen4_dflash_charge_on_a_build_without_the_tap_fix(self):
+        import os
+        import struct
+        import tempfile
+
+        import core.inference.llama_cpp as llama_cpp_module
+
+        def _header(path, arch, kv, size):
+            entries = [("general.architecture", arch), *kv.items()]
+            out = [struct.pack("<IIQQ", 0x46554747, 3, 0, len(entries))]
+            for key, val in entries:
+                out.append(struct.pack("<Q", len(key)) + key.encode())
+                out.append(struct.pack("<IQ", 8, len(val)) + val.encode())
+            blob = b"".join(out)
+            path.write_bytes(blob + b"\0" * (size - len(blob)))
+            return str(path)
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            qwen4 = _header(
+                p / "Qwen4-35B-A3B-Q4_K_M.gguf", "qwen4exp", {"general.name": "Qwen4-35B-A3B"}, 2000
+            )
+            flash_next = _header(
+                p / "Qwen3.8-Flash-Next-Q4_K_M.gguf",
+                "qwen4exp",
+                {"general.name": "Qwen3.8-Flash-Next"},
+                2000,
+            )
+            dflash = _header(p / "dflash-Qwen4-35B-A3B-Q8_0.gguf", "dflash", {}, 3000)
+
+            from core.inference.llama_cpp import LlamaCppBackend
+
+            def _estimate(target, fixed, **kw):
+                cfg = _gguf_cfg(
+                    gguf_file = target, gguf_dflash_file = dflash, gguf_hf_repo = None, gguf_variant = None
+                )
+                with (
+                    patch.object(self.route, "_estimate_gguf_kv_gb", return_value = 0.0),
+                    patch.object(self.route, "_remote_gguf_compute_reserve_gb", return_value = 0.0),
+                    patch.object(
+                        LlamaCppBackend,
+                        "probe_server_capabilities",
+                        classmethod(lambda cls, binary = None: {"supports_dflash": True}),
+                    ),
+                    patch.object(
+                        LlamaCppBackend, "_find_llama_server_binary", lambda **_k: "/x/llama-server"
+                    ),
+                    patch.object(
+                        llama_cpp_module, "_llama_build_has_dflash2_tap_fix", lambda _b: fixed
+                    ),
+                    patch.dict("os.environ", {}, clear = False),
+                ):
+                    os.environ.pop("LLAMA_DFLASH2_HC_MEAN", None)
+                    return self.route._estimate_gguf_required_gb(cfg, **kw)
+
+            old_auto = _estimate(qwen4, False, speculative_type = "auto")
+            fixed_auto = _estimate(qwen4, True, speculative_type = "auto")
+            old_forced = _estimate(qwen4, False, speculative_type = "dflash")
+            old_flash_next = _estimate(flash_next, False, speculative_type = "auto")
+        self.assertAlmostEqual(old_auto, 2000 / (1024**3), places = 9)
+        self.assertAlmostEqual(fixed_auto, 5000 / (1024**3), places = 9)
+        self.assertAlmostEqual(old_forced, 5000 / (1024**3), places = 9)
+        self.assertAlmostEqual(old_flash_next, 5000 / (1024**3), places = 9)
 
     def test_extra_args_drafter_is_charged_once_when_it_is_the_local_sidecar(self):
         """A --model-draft naming the discovered sidecar is charged once, by resolved path."""

@@ -92,6 +92,7 @@ jobs:
             tests/studio/test_ui_shard_engines.py \
             tests/studio/test_zoo_suite_parallel_isolation.py \
             tests/studio/test_zoo_inductor_cache_is_cpu_keyed.py \
+            tests/studio/test_core_zoo_shards.py \
             tests/studio/test_long_chat_ab_measures_against_the_merge_base_tip.py \
             tests/studio/test_core_floor_gate_runs_once.py \
             tests/studio/test_core_setup_zoo_revision_notice.py \
@@ -107,6 +108,7 @@ jobs:
             tests/studio/test_en_catalog.py \
             tests/studio/test_frontend_dep_removal.py \
             tests/studio/test_frontend_dist_cache.py \
+            tests/studio/test_diffusion_mini_verdict_on_cancel.py \
             tests/studio/test_heavy_suites_skip_draft_prs.py \
             tests/studio/test_gguf_smoke_phases_stay_independent.py \
             tests/studio/test_indicator_browsers_run_in_parallel.py \
@@ -115,6 +117,7 @@ jobs:
             tests/studio/test_install_phase_timing.py \
             tests/studio/test_installer_av_shapes.py \
             tests/studio/test_installers_npm_ci.py \
+            tests/studio/test_load_orchestrator_lane_pins.py \
             tests/studio/test_mac_bundled_job_phases.py \
             tests/studio/test_mac_host_offload_optin.py \
             tests/studio/test_settings_smoke_covers_every_tab.py \

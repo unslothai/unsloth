@@ -197,6 +197,21 @@ def sse_line_is_context_overflow(line: str) -> bool:
     return is_context_overflow_error(text, status)
 
 
+def sse_line_refuses_tools(line: str) -> bool:
+    """A server that cannot take function tools (Ollama, vLLM without a tool parser, llama-server
+    without --jinja) answers with an error naming them."""
+    payload = _sse_json(line)
+    error = payload.get("error") if payload else None
+    if error is None or sse_line_is_context_overflow(line):
+        return False
+    text = (
+        " ".join(str(error.get(key)) for key in ("message", "type") if error.get(key) is not None)
+        if isinstance(error, dict)
+        else str(error)
+    )
+    return "tool" in text.lower()
+
+
 def _sse_line_has_output(line: str) -> bool:
     """Anything a client would render: once seen, a resend would duplicate it."""
     payload = _sse_json(line)
@@ -210,6 +225,7 @@ def _sse_line_has_output(line: str) -> bool:
 async def stream_with_overflow_retry(
     start: Callable[[], AsyncIterator[str]],
     recover: Callable[[], Awaitable[Optional[Callable[[], AsyncIterator[str]]]]],
+    refused: Callable[[str], bool] = sse_line_is_context_overflow,
 ) -> AsyncIterator[str]:
     """Relay ``start()``; if the provider refuses the prompt as too long before any output,
     ``recover()`` compacts and returns the stream to send instead. That one is relayed as is,
@@ -219,7 +235,7 @@ async def stream_with_overflow_retry(
     try:
         started = False
         async for line in upstream:
-            if not started and sse_line_is_context_overflow(line):
+            if not started and refused(line):
                 retry = await recover()
                 if retry is None:
                     yield line
@@ -467,7 +483,7 @@ async def collect_summary(
     parts: list[str] = []
     finish_reason = None
 
-    async def _read(on_line: Callable[[bool], None] = lambda data: None) -> None:
+    async def _read(on_line: Callable[[bool], None]) -> None:
         nonlocal finish_reason
         async for line in stream:
             payload = _sse_json(line)
@@ -504,7 +520,35 @@ async def collect_summary(
                 ) as scope:
                     await _read(_on_line)
             else:  # Python < 3.11
-                await asyncio.wait_for(_read(), timeout = first_line_timeout)
+                # gather, not wait_for: 3.10's wait_for can drop a cancel (python/cpython#86296).
+                loop = asyncio.get_running_loop()
+                deadline: Optional[float] = None
+                expired = False
+
+                def _expire() -> None:
+                    nonlocal expired
+                    expired = True
+                    reader.cancel()
+
+                def _on_line(data: bool) -> None:
+                    nonlocal deadline, timer
+                    if data and deadline is None:
+                        deadline = loop.time() + total_timeout
+                    limit = loop.time() + SUMMARY_IDLE_TIMEOUT_S
+                    timer.cancel()
+                    timer = loop.call_at(
+                        limit if deadline is None else min(limit, deadline), _expire
+                    )
+
+                reader = asyncio.ensure_future(_read(_on_line))
+                timer = loop.call_later(first_line_timeout, _expire)
+                try:
+                    await asyncio.gather(reader, return_exceptions = True)
+                finally:
+                    timer.cancel()
+                if expired and reader.cancelled():
+                    raise asyncio.TimeoutError
+                reader.result()
         finally:
             aclose = getattr(stream, "aclose", None)
             if aclose is not None:
