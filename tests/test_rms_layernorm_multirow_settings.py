@@ -124,6 +124,10 @@ def test_hip_capped_arch_runs_fewer_rows_per_program():
 
 
 def _max_rows_for(arch, block):
+    return _max_rows_fn(arch)(0, block)
+
+
+def _max_rows_fn(arch):
     ns = {"functools": functools}
     table = [
         n
@@ -132,14 +136,18 @@ def _max_rows_for(arch, block):
         and getattr(n.targets[0], "id", None) == "_HIP_MULTIROW_MAX_ROWS"
     ]
     exec(
-        compile(ast.Module(table + [FUNCS["_hip_multirow_max_rows"]], []), str(SOURCE), "exec"),
+        compile(
+            ast.Module(table + [FUNCS["_hip_multirow_caps"], FUNCS["_hip_multirow_max_rows"]], []),
+            str(SOURCE),
+            "exec",
+        ),
         ns,
     )
     props = types.SimpleNamespace(gcnArchName = arch)
     ns["torch"] = types.SimpleNamespace(
         cuda = types.SimpleNamespace(get_device_properties = lambda i: props)
     )
-    return ns["_hip_multirow_max_rows"](0, block)
+    return ns["_hip_multirow_max_rows"]
 
 
 @pytest.mark.parametrize(
@@ -160,9 +168,26 @@ def test_only_gfx1152_head_dim_128_is_capped(arch, block, max_rows):
     assert _max_rows_for(arch, block) == max_rows
 
 
+class _Unhashable(int):
+    # Stands in for a SymInt block size under dynamic tracing.
+    __hash__ = None
+
+
+@pytest.mark.parametrize("arch, max_rows", [("gfx1151", None), ("gfx1201", None), ("gfx1152", 16)])
+def test_symbolic_block_size_is_not_hashed(arch, max_rows):
+    assert _max_rows_fn(arch)(0, _Unhashable(128)) == max_rows
+
+
 def test_unreadable_device_is_not_capped():
     ns = {"functools": functools, "_HIP_MULTIROW_MAX_ROWS": {("gfx1152", 128): 16}}
-    exec(compile(ast.Module([FUNCS["_hip_multirow_max_rows"]], []), str(SOURCE), "exec"), ns)
+    exec(
+        compile(
+            ast.Module([FUNCS["_hip_multirow_caps"], FUNCS["_hip_multirow_max_rows"]], []),
+            str(SOURCE),
+            "exec",
+        ),
+        ns,
+    )
 
     def boom(index):
         raise RuntimeError("no device")

@@ -629,12 +629,19 @@ _HIP_MULTIROW_MAX_ROWS = {("gfx1152", 128): 16}
 
 
 @functools.lru_cache(maxsize = None)
-def _hip_multirow_max_rows(index, block_size):
+def _hip_multirow_caps(index):
     try:
         arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", ""))
     except Exception:
-        return None
-    return _HIP_MULTIROW_MAX_ROWS.get((arch.split(":")[0].lower(), block_size))
+        return {}
+    arch = arch.split(":")[0].lower()
+    return {block: rows for (name, block), rows in _HIP_MULTIROW_MAX_ROWS.items() if name == arch}
+
+
+def _hip_multirow_max_rows(index, block_size):
+    # block_size is a SymInt under dynamic tracing (unhashable): only a capped arch reads it.
+    caps = _hip_multirow_caps(index)
+    return caps.get(int(block_size)) if caps else None
 
 
 def _multirow_settings(n_cols, device = None):
