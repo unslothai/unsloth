@@ -3,7 +3,6 @@
 
 """Partial text-encoder residency places a Qwen-VL vision tower last on every tier (CPU group offloading)."""
 
-import inspect
 import types
 
 import pytest
@@ -94,8 +93,22 @@ def test_kill_switch_restores_registration_order(monkeypatch):
     assert _resident(te, te.model.visual) == [True] * 3
 
 
-def test_group_tier_passes_the_vision_predicate():
-    """The group tier's encoder residency uses the same predicate as the streaming tier."""
-    for fn in (dm._apply_group_offload, dm._apply_streaming_offload):
-        src = inspect.getsource(fn)
-        assert "last = _vision_group_test(module)" in src, fn.__name__
+def test_group_tier_keeps_the_text_layers_resident(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_TE_VISION_LAST", raising = False)
+    te = _qwen_vl_like()
+    dit = torch.nn.Sequential(torch.nn.Linear(8, 8))
+    pipe = types.SimpleNamespace(
+        transformer = dit,
+        text_encoder = te,
+        components = {"transformer": dit, "text_encoder": te},
+    )
+    assert dm._apply_group_offload(
+        pipe,
+        "cpu",
+        None,
+        stream_text_encoders = True,
+        stream_transformer = False,
+        resident_text_encoder_mib = 4,
+    )
+    assert _resident(te, te.model.language_model) == [True] * 4
+    assert _resident(te, te.model.visual) == [False] * 3
