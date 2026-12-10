@@ -5,6 +5,7 @@ import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import {
   engineDisplayName,
   engineForModel,
+  ggufOnManagedEngine,
   templateOverrideForEngine,
 } from "@/lib/managed-engine";
 import {
@@ -1886,19 +1887,20 @@ export function SharedComposer({
           resolvedIsDiffusion
             ? 0
             : (ownConfig.nCpuMoe ?? compareLoadKnobs.nCpuMoe);
+        const llamaGguf = targetIsGguf && !ggufOnManagedEngine(true, ownConfig.engine);
         const effectiveSelectedGpuIds =
           ownConfig.selectedGpuIds !== undefined
             ? reconcilePersistedGpuIds(
                 ownConfig.selectedGpuIds,
                 ownConfig.selectedGpuIndexKind,
                 resolvedIsDiffusion === true,
-                targetIsGguf,
+                llamaGguf,
               )
             : reconcilePersistedGpuIds(
                 compareLoadKnobs.selectedGpuIds,
                 compareLoadKnobs.selectedGpuIndexKind,
                 resolvedIsDiffusion === true,
-                targetIsGguf,
+                llamaGguf,
               );
         // Own config only: inheriting the shared snapshot would be treated as a pin.
         const effectiveCustomContextLength = ownConfig.customContextLength;

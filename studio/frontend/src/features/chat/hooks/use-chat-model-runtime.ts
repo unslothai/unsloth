@@ -5,6 +5,7 @@ import { modelErrorToast } from "@/lib/model-error-toast";
 import {
   engineDisplayName,
   engineForModel,
+  ggufOnManagedEngine,
   templateOverrideForEngine,
 } from "@/lib/managed-engine";
 import {
@@ -1660,7 +1661,7 @@ export function useChatModelRuntime() {
                 ids,
                 savedIndexKind,
                 status.is_diffusion ?? false,
-                status.is_gguf === true,
+                status.is_gguf === true && !ggufOnManagedEngine(true, status.engine),
               ),
             defaultEngineGpuIds: defaultEngineGpuIds(),
             normalizeSpeculative: normalizeSpeculativeType,
@@ -1714,7 +1715,8 @@ export function useChatModelRuntime() {
                 pendingConfig.selectedGpuIds,
                 pendingConfig.selectedGpuIndexKind,
                 confirmedStatus.is_diffusion ?? false,
-                confirmedStatus.is_gguf === true,
+                confirmedStatus.is_gguf === true &&
+                  !ggufOnManagedEngine(true, confirmedStatus.engine),
               );
               const hydrated = useChatRuntimeStore.getState();
               if (!sameGpuSelection(hydrated.selectedGpuIds, picked)) {
@@ -2199,13 +2201,16 @@ export function useChatModelRuntime() {
           ) {
             await ensureGpuDeviceCache();
           }
+          // Strata brings its own binary, so llama.cpp coverage only gates Studio's own GGUF loads.
+          const llamaGguf =
+            isGguf && !ggufOnManagedEngine(true, stateBeforeUnload.params.engine);
           const stagedGpuIds =
             pendingLoadConfig?.selectedGpuIds !== undefined
               ? reconcilePersistedGpuIds(
                   pendingLoadConfig.selectedGpuIds,
                   pendingLoadConfig.selectedGpuIndexKind,
                   targetIsDiffusion,
-                  isGguf,
+                  llamaGguf,
                 )
               : null;
           let loadSelectedGpuIds =
@@ -2215,7 +2220,7 @@ export function useChatModelRuntime() {
                   stateBeforeUnload.selectedGpuIds,
                   stateBeforeUnload.selectedGpuIndexKind,
                   targetIsDiffusion,
-                  isGguf,
+                  llamaGguf,
                 );
           loadSplitRatio = reconcileTensorSplit(
             loadSplitRatio,

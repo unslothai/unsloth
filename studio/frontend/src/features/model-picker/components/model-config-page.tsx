@@ -446,7 +446,12 @@ function reconcileConfigGpuSelection(
   gpuDevices?: SystemGpuDevice[],
   isGguf = false,
 ): PerModelConfig {
-  const context = cachedPinnableGpuContext(isDiffusion, gpuDevices, isGguf);
+  // A managed engine (Strata) brings its own binary, so llama.cpp coverage does not apply.
+  const context = cachedPinnableGpuContext(
+    isDiffusion,
+    gpuDevices,
+    isGguf && !ggufOnManagedEngine(true, config.engine),
+  );
   const supported = isDiffusion
     ? withoutUnsupportedDiffusionSettings(config, context.indexKind ?? null)
     : config;
@@ -786,7 +791,8 @@ function GpuMemorySettings({
   const showMoeSlider =
     isManual && moeCpuOffloadApplies(gpuLayers) && moeLayersMax > 0;
   const selectedGpuIds = config.selectedGpuIds ?? null;
-  const gpuContext = pinnableGpuContext(gpuDevices, isDiffusion, true);
+  const llamaGguf = !ggufOnManagedEngine(true, config.engine);
+  const gpuContext = pinnableGpuContext(gpuDevices, isDiffusion, llamaGguf);
   const pinnableDevices = gpuContext.devices ?? [];
   const gpuIndexKind = gpuContext.indexKind ?? null;
   const singleGpuInUse = (selectedGpuIds ?? gpuContext.ids ?? []).length <= 1;
@@ -2259,7 +2265,11 @@ function GgufAdvancedSettings({
   const ubatchExceedsBatch =
     config.nUbatch != null && config.nUbatch > effectiveBatch;
   const showGpuPicker =
-    (pinnableGpuContext(gpuDevices, isDiffusion, true).ids?.length ?? 0) > 1;
+    (pinnableGpuContext(
+      gpuDevices,
+      isDiffusion,
+      !ggufOnManagedEngine(true, config.engine),
+    ).ids?.length ?? 0) > 1;
   return (
     <>
       {(!isDiffusion || showGpuPicker) && (
