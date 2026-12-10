@@ -198,7 +198,7 @@ def test_trainer_optim_name():
     assert name(args(optim = "adamw_torch", optim_args = "unsloth_muon=True")) == "muon"
     assert (
         name(args(optim = "adamw_torch", optim_args = "unsloth_muon=True, momentum_8bit=True"))
-        == "muon_8bit"
+        == "muon"
     )
     assert (
         name(args(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit=True"))
@@ -231,3 +231,39 @@ def test_expert_note_with_room_to_spare_keeps_the_plan():
     )
     ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
     assert model._unsloth_block_swap is loaded and loaded.indices == [0, 1] and not state.removed
+
+
+def test_muon_8bit_prices_small_tensors_at_full_precision():
+    # 8-bit momentum needs 1M+ elements: LoRA-sized matrices keep fp32 momentum, so this is no adamw_8bit plan.
+    ns, _ = base._harness(1, 0)
+    ns["_state_size_module"] = _state_size
+    price = ns["_optimizer_state_bytes"]
+    args = types.SimpleNamespace(
+        optim = "adamw_torch", optim_args = "unsloth_muon=True,momentum_8bit=True"
+    )
+    lora = [torch.zeros(16, 4096, requires_grad = True)]
+    optim = ns["_trainer_optim_name"](types.SimpleNamespace(args = args))
+    assert price(lora, optim, args = args) >= 4 * 16 * 4096 > price(lora, "adamw_8bit")
+
+
+def test_optimizer_cls_and_kwargs_low_bit_classes_are_priced_per_tensor():
+    ns, _ = base._harness(1, 0)
+    ns["_state_size_module"] = _state_size
+    name, options = ns["_trainer_optim_name"], ns["_trainer_optim_options"]
+    unsloth_4bit = type("AdamW4bit", (), {"__module__": "unsloth.optimizers.adamw_4bit"})
+    torchao_fp8 = type("AdamWFp8", (), {"__module__": "torchao.optim.adam"})
+    muon = type(
+        "UnslothMuon", (), {"__module__": "unsloth.optimizers.muon", "_unsloth_muon_sr": True}
+    )
+    trainer = lambda cls, kw = None: types.SimpleNamespace(  # noqa: E731
+        args = types.SimpleNamespace(optim = "adamw_torch"), optimizer_cls_and_kwargs = (cls, kw or {})
+    )
+    assert name(trainer(unsloth_4bit)) == "adamw_4bit_unsloth"
+    assert name(trainer(torchao_fp8)) == "adamw_torch_fp8"
+    assert name(trainer(muon)) == "muon"
+    big = [torch.zeros(16, 4096, requires_grad = True)]
+    price = ns["_optimizer_state_bytes"]
+    # A min_4bit_numel above the tensor keeps fp32 moments: the kwargs reach the pricing.
+    kw = options(trainer(unsloth_4bit, {"min_4bit_numel": 10**6}))
+    assert price(big, "adamw_4bit_unsloth", options = kw) == 8 * 16 * 4096
+    assert price(big, "adamw_4bit_unsloth") < 2 * 16 * 4096

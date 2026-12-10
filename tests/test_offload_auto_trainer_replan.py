@@ -29,6 +29,7 @@ NAMES = (
     "_trainer_batch",
     "_promote_disk_layers_for_trainer",
     "_trainer_optim_name",
+    "_trainer_optim_options",
     "_optimizer_outgrows_load_plan",
     "_optimizer_state_bytes",
     "_load_plan_left_out_expert_lora",
