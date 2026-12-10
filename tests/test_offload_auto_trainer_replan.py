@@ -26,6 +26,8 @@ NAMES = (
     "_auto_offload_too_big_message",
     "AutoOffloadDoesNotFit",
     "_reserve_is_measured",
+    "_trainer_batch",
+    "_promote_disk_layers_for_trainer",
 )
 GIB = 2**30
 SRC = open(UTILS, encoding = "utf-8").read()

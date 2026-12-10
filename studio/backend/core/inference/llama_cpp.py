@@ -538,6 +538,7 @@ from core.inference.mcp_images import (
     mentions_images as mcp_images_mentioned_in,
 )
 from core.inference.tool_facts import STEPWISE, repeatable
+from core.inference.tool_tasks import offers_background_tasks
 from core.inference.tool_loop_controller import (
     TRUNCATED_TOOL_TURN_MESSAGE,
     ToolLoopController,
@@ -6907,7 +6908,10 @@ _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # Backends not measured resident (ROCm, Vulkan, Metal, SYCL) and splits across GPUs take 3.
 # Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
 # Only Qwen4 was measured at 5: every other DFlash target keeps the earlier table (resident CUDA 3).
+# Fixed 5 is 5-12% slower than 3 (12-09, 5090/4090).
 _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 = {"cuda": 5, "unified": 5, "apu": 3}
+_DFLASH_ADAPTIVE_BACKENDS = frozenset({"cuda"})
+_DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA = 3
 _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
 _DFLASH_DRAFT_N_MAX_SPLIT = 3
@@ -6935,6 +6939,7 @@ def _dflash_default_draft_n_max(
     spilled: bool,
     split: bool = False,
     qwen4: bool = False,
+    adaptive: bool = False,
 ) -> int:
     override = 0
     if qwen4:
@@ -6952,8 +6957,23 @@ def _dflash_default_draft_n_max(
     else:
         table = _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 if qwen4 else _DFLASH_DRAFT_N_MAX_RESIDENT
         n = table.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
+        if qwen4 and backend in _DFLASH_ADAPTIVE_BACKENDS and not adaptive:
+            n = _DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA
     block = _dflash_block_size(path)
     return max(1, min(n, block - 1)) if block and block > 1 else n
+
+
+def _dflash_wants_adaptive(
+    *, backend: str, spilled: bool, split: bool, qwen4: bool, adaptive: bool
+) -> bool:
+    if not (
+        adaptive and qwen4 and not spilled and not split and backend in _DFLASH_ADAPTIVE_BACKENDS
+    ):
+        return False
+    try:
+        return int(str(os.environ.get(_DFLASH_DRAFT_N_MAX_ENV) or "").strip()) <= 0
+    except ValueError:
+        return True
 
 
 # unslothai/llama.cpp#544 tap fix: its getenv kill switch is the only trace, in libllama or a static server.
@@ -7468,11 +7488,17 @@ def _extra_args_set_mmproj_offload(extra_args: Optional[Sequence[str]]) -> bool:
     return _extra_args_set_any_flag(extra_args, _MMPROJ_OFFLOAD_FLAGS)
 
 
+# "unknown pre-tokenizer type: 'qwen4'" (tokenizer.ggml.pre) or "unknown tokenizer: 'mmbert'" (tokenizer.ggml.model).
+_UNKNOWN_TOKENIZER_RE = re.compile(
+    r"unknown (pre-)?tokenizer(?: type)?:\s*'([^']+)'", re.IGNORECASE
+)
+
+
 def _spec_start_failure(output: str) -> tuple[str, str]:
     """(log reason, spec_fallback_reason) for a llama-server that died with a drafter attached."""
     lo = output.lower()
-    # Only an unknown arch proves the binary is outdated; a context that could not be created is usually memory.
-    if "unknown model architecture" in lo:
+    # Only an unknown arch or tokenizer proves the binary is outdated; a context that could not be created is usually memory.
+    if "unknown model architecture" in lo or _UNKNOWN_TOKENIZER_RE.search(output):
         return (
             "the prebuilt may predate it; retrying without speculative decoding -- run "
             "`unsloth studio update` for this drafter",
@@ -9248,8 +9274,9 @@ _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 _MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
 _MOE_CACHE_CPU_SHARE_DEFAULT = "1"
-# Default share only on links up to 16 GB/s (PCIe 3 x16 / 4 x8); a B200 on PCIe 5 x16 decoded 35% slower at share 1.
+# Gen cap as well as GB/s: PCIe 4 x8 (15.75 GB/s) lost decode at share 1 on every host measured.
 _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS = 16.0
+_MOE_CACHE_CPU_SHARE_MAX_LINK_GEN = 3
 _PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
@@ -9459,6 +9486,7 @@ def _moe_cache_cpu_share_tokens(
     caps: Optional[Mapping[str, Any]],
     env: Optional[Mapping[str, str]] = None,
     link_gbps: Optional[float] = None,
+    link_gen: Optional[int] = None,
 ) -> list[str]:
     if not (caps or {}).get("supports_moe_cache_cpu_share"):
         return []
@@ -9474,7 +9502,12 @@ def _moe_cache_cpu_share_tokens(
     if raw in _MOE_SWITCH_OFF:
         return []
     if raw in ("", "auto"):
-        if link_gbps is None or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS:
+        if (
+            link_gbps is None
+            or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS
+            or link_gen is None
+            or link_gen > _MOE_CACHE_CPU_SHARE_MAX_LINK_GEN
+        ):
             return []
         raw = _MOE_CACHE_CPU_SHARE_DEFAULT
     elif raw in _MOE_SWITCH_ON:
@@ -13439,6 +13472,7 @@ class LlamaCppBackend:
                 "supports_kv_unified": False,
                 "supports_split_mode_tensor": False,
                 "supports_spec_draft_sampling": False,
+                "supports_spec_draft_adaptive": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
                 "supports_no_context_shift": True,
                 "supports_jinja": True,
@@ -13519,6 +13553,7 @@ class LlamaCppBackend:
         supports_kv_unified = False
         supports_split_mode_tensor = False
         supports_spec_draft_sampling = False
+        supports_spec_draft_adaptive = False
         supports_trace_verbosity = False
         # See the fallback dict: these fail open.
         supports_no_context_shift = True
@@ -13726,6 +13761,7 @@ class LlamaCppBackend:
                     (blocks.get("--spec-draft-sampling") or "").lower(),
                 )
             )
+            supports_spec_draft_adaptive = bool(probe_ok and _is_real("--spec-draft-adaptive"))
             # Fails closed: an older build's level 4 may be per-token debug on the decode path.
             supports_trace_verbosity = bool(
                 probe_ok
@@ -13876,6 +13912,7 @@ class LlamaCppBackend:
             "supports_kv_unified": supports_kv_unified,
             "supports_split_mode_tensor": supports_split_mode_tensor,
             "supports_spec_draft_sampling": supports_spec_draft_sampling,
+            "supports_spec_draft_adaptive": supports_spec_draft_adaptive,
             "supports_no_context_shift": supports_no_context_shift,
             "supports_jinja": supports_jinja,
             "supports_api_key_file": supports_api_key_file,
@@ -14235,14 +14272,14 @@ class LlamaCppBackend:
         return "cuda"
 
     @staticmethod
-    def _nvidia_max_link_gbps() -> Optional[float]:
-        """Fastest NVIDIA host link in GB/s from max gen/width (current gen downshifts at idle); None on failure."""
+    def _nvidia_host_link() -> Optional[tuple[float, int]]:
+        """Fastest link (GB/s, PCIe gen): max gen (current drops at idle), current width (width.max reads x16 on x8)."""
         try:
             from utils.hardware import gpu_query
             result = gpu_query.run_nvidia_smi(
                 [
                     "nvidia-smi",
-                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max",
+                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current",
                     "--format=csv,noheader,nounits",
                 ],
                 capture_output = True,
@@ -14258,14 +14295,18 @@ class LlamaCppBackend:
             return None
         if result.returncode != 0:
             return None
-        best: Optional[float] = None
+        best: Optional[tuple[float, int]] = None
         for line in (result.stdout or "").strip().splitlines():
             parts = [p.strip() for p in line.split(",")]
             try:
-                gbps = _PCIE_LANE_GBPS[int(parts[0])] * int(parts[1])
+                lanes = int(parts[1])
+                if len(parts) > 2 and parts[2].isdigit() and 0 < int(parts[2]) < lanes:
+                    lanes = int(parts[2])
+                gen = int(parts[0])
+                gbps = _PCIE_LANE_GBPS[gen] * lanes
             except (IndexError, KeyError, ValueError):
                 return None
-            best = gbps if best is None else max(best, gbps)
+            best = (gbps, gen) if best is None else max(best, (gbps, gen))
         return best
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
@@ -27652,6 +27693,25 @@ class LlamaCppBackend:
                 "add support; a model requiring a custom runtime may still be incompatible."
             )
 
+        # #21397: b12858 refused Qwen4's 'qwen4' pre-tokenizer; only a newer llama.cpp loads it.
+        tokenizer_match = _UNKNOWN_TOKENIZER_RE.search(output or "")
+        if tokenizer_match and not is_ollama:
+            kind = "pre-tokenizer" if tokenizer_match.group(1) else "tokenizer"
+            build = LlamaCppBackend._installed_release_tag(binary)
+            installed = f"llama.cpp ({_short(build)})" if build else "llama.cpp"
+            remedy = (
+                "Update llama.cpp in Settings > About > Engines, or run `unsloth studio update`."
+                if LlamaCppBackend._is_unsloth_managed_binary(binary)
+                else "Update or rebuild that custom llama.cpp, or switch back to the bundled runtime."
+            )
+            # Usually a newer model, but a fork's converter can write a name upstream never adds.
+            return (
+                f"The installed {installed} does not recognise this GGUF's {kind} "
+                f"('{_short(tokenizer_match.group(2))}'), usually because the model is newer "
+                f"than this llama.cpp build. {remedy} If that does not help, check the model "
+                "card for its required runtime."
+            )
+
         # Other Ollama compat failures, only when the output shows a GGUF compat issue.
         if is_ollama:
             gguf_compat_hints = (
@@ -28299,10 +28359,23 @@ class LlamaCppBackend:
         )
 
     @staticmethod
+    def _installed_release_tag(binary: Optional[str]) -> Optional[str]:
+        """Install-marker release tag (e.g. 'b12858-mix-86f7dbf'); None for a source build or on error."""
+        if not binary:
+            return None
+        try:
+            from utils.llama_cpp_freshness import read_install_marker
+            marker = read_install_marker(binary) or {}
+            tag = marker.get("release_tag") or marker.get("tag")
+        except Exception:
+            return None
+        return tag.strip() if isinstance(tag, str) and tag.strip() else None
+
+    @staticmethod
     def _output_has_nonprojector_diagnostic(output: str) -> bool:
         """Output naming a real non-projector cause, like OOM, must surface instead of a text-only retry."""
         text = (output or "").lower()
-        return any(
+        return bool(_UNKNOWN_TOKENIZER_RE.search(text)) or any(
             m in text
             for m in (
                 "out of memory",
@@ -31739,6 +31812,11 @@ class LlamaCppBackend:
                                 backend = self._dflash_draft_gpu_backend(binary),
                                 spilled = False,
                                 qwen4 = self._is_qwen4_model(model_path),
+                                adaptive = bool(
+                                    (self.probe_server_capabilities(binary) or {}).get(
+                                        "supports_spec_draft_adaptive"
+                                    )
+                                ),
                             )
                             if _mtp_effective == "dflash" and _detected_gpus
                             else _mtp_default_draft_n_max(
@@ -39089,13 +39167,12 @@ class LlamaCppBackend:
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
                     # Measured on NVIDIA CUDA only.
-                    _cpu_share = (
-                        _moe_cache_cpu_share_tokens(
-                            cmd, server_caps, link_gbps = self._nvidia_max_link_gbps()
+                    _cpu_share = []
+                    if self._mtp_draft_gpu_backend(binary) == "cuda":
+                        _link_gbps, _link_gen = self._nvidia_host_link() or (None, None)
+                        _cpu_share = _moe_cache_cpu_share_tokens(
+                            cmd, server_caps, link_gbps = _link_gbps, link_gen = _link_gen
                         )
-                        if self._mtp_draft_gpu_backend(binary) == "cuda"
-                        else []
-                    )
                     self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
@@ -43006,6 +43083,7 @@ class LlamaCppBackend:
                     spilled = spilled,
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
+                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
                 )
             if (
                 split_across_gpus
@@ -43104,6 +43182,21 @@ class LlamaCppBackend:
                     str(draft_n_max),
                 ]
             )
+            if (
+                gpus
+                and spec_draft_n_max is None
+                and spill_draft_n_max is None
+                and _extra_args_spec_draft_n_max(extra_args) is None
+                and "--spec-draft-adaptive" not in (extra_args or [])
+                and _dflash_wants_adaptive(
+                    backend = self._dflash_draft_gpu_backend(binary),
+                    spilled = spilled,
+                    split = split_across_gpus,
+                    qwen4 = self._is_qwen4_model(model_path),
+                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
+                )
+            ):
+                flags.append("--spec-draft-adaptive")
             if draft_device:
                 # Check capability first, as DSpark does: a missing sidecar is usually the binary's fault.
                 flags.extend(["--spec-draft-device", draft_device])
@@ -51254,6 +51347,10 @@ class LlamaCppBackend:
                                 execute_tool, "python_analyses"
                             ):
                                 kwargs["python_analyses"] = _analyses
+                            if offers_background_tasks(tools) and accepts_kwarg(
+                                execute_tool, "background_tasks"
+                            ):
+                                kwargs["background_tasks"] = True
                             return execute_tool(
                                 _decision.tool_name,
                                 _decision.arguments,

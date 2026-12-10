@@ -31,6 +31,12 @@ NAMES = (
     "finish_block_swap_load",
     "_wrapper_chain",
     "_replan_load_auto_offload_for_adapters",
+    "_promote_disk_layers_to_spare_vram",
+    "_promote_disk_layers_for_trainer",
+    "_trainer_batch",
+    "_trainer_offload_replan_skip",
+    "replan_auto_offload_for_trainer",
+    "_replan_auto_offload_safely",
 )
 N_LAYERS = 8
 LOAD_SWAPPED = 6
@@ -94,7 +100,7 @@ def _harness(layer_bytes, free_after_load):
     }
     # Helpers this checkout lacks stay out, so a checkout without the re-plan fails on behaviour, not on a name.
     ns_names = [name for name in NAMES if name in nodes]
-    state = types.SimpleNamespace(free = free_after_load, swaps = [], removed = [])
+    state = types.SimpleNamespace(free = free_after_load, swaps = [], removed = [], promoted = [])
 
     def estimate(
         config,
@@ -137,6 +143,10 @@ def _harness(layer_bytes, free_after_load):
         def host_bytes(self):
             return len(self.indices) * layer_bytes
 
+        def promote_disk_to_vram(self, budgets):
+            state.promoted.append(dict(budgets))
+            return 0, 0
+
         def remove(self):
             state.removed.append(self)
             state.free -= self.host_bytes()
@@ -169,7 +179,10 @@ def _harness(layer_bytes, free_after_load):
         "_block_swap_swappable": None,
         "disk_tier_reason": None,
         "inspect": __import__("inspect"),
+        "os": os,
         "_AUTO_OFFLOAD_BATCH_SIZE": 2,
+        "_PAIRED_FORWARD_TRAINERS": ("DPOTrainer", "ORPOTrainer", "CPOTrainer"),
+        "_MULTI_FORWARD_TRAINERS": ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDPOTrainer"),
         "torch": types.SimpleNamespace(
             cuda = types.SimpleNamespace(is_available = lambda: True, current_device = lambda: 0),
             device = torch.device,
@@ -177,6 +190,7 @@ def _harness(layer_bytes, free_after_load):
     }
     for name in ns_names:
         exec(ast.get_source_segment(SRC, nodes[name]), ns)
+    ns["_REPLAN_FAILED_PRINTED"] = False
     return ns, state
 
 
@@ -260,3 +274,109 @@ def test_only_auto_loads_are_marked():
         state = types.SimpleNamespace(layers = _layers(model), indices = [0, 1])
         ns["finish_block_swap_load"](model, state, 2, auto = auto)
         assert (model.__dict__.get("_unsloth_offload_layers_load_auto") == 2) is auto
+
+
+GiB = 1024**3
+
+
+class SFTTrainer(types.SimpleNamespace):
+    pass
+
+
+class GRPOTrainer(types.SimpleNamespace):
+    pass
+
+
+def _trainer(
+    model,
+    batch_size = 2,
+    cls = SFTTrainer,
+    **kw,
+):
+    args = types.SimpleNamespace(
+        per_device_train_batch_size = batch_size,
+        per_device_eval_batch_size = kw.pop("eval_batch_size", 8),
+        eval_strategy = kw.pop("eval_strategy", "no"),
+        max_length = None,
+        world_size = 1,
+    )
+    return cls(model = model, args = args, optimizer = kw.pop("optimizer", None), **kw)
+
+
+def _too_big_for_the_card(monkeypatch, free):
+    monkeypatch.delenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM", raising = False)
+    ns, state = _harness(4 * GiB, 0)
+    model = _tiny_moe(targets_experts = False)
+    loaded = _load_time_plan(ns, model)
+    state.free = free
+    assert ns["install_block_swap"](model, None) is loaded and not state.removed
+    return ns, state, model
+
+
+def _reserve(ns, model, rows):
+    return ns["_training_reserve_bytes"](model, batch_size = rows)[0]
+
+
+def test_too_big_to_replan_gives_spare_vram_to_disk_layers(monkeypatch):
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    assert state.promoted == [] and model._unsloth_offload_disk_to_vram
+    ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 2))
+    assert state.promoted == [{"cuda:0": 10 * GiB - _reserve(ns, model, 2) - 2 * GiB}]
+    ns["_replan_auto_offload_safely"](_trainer(model, batch_size = 2))
+    assert len(state.promoted) == 1
+
+
+def test_spare_vram_follows_the_trainer_batch(monkeypatch):
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    ns["estimate_training_reserve_bytes"] = lambda config, seq_len, batch_size = 1, extra_bytes = 0: (
+        int(extra_bytes) + batch_size * GiB
+    )
+    ns["_promote_disk_layers_for_trainer"](_trainer(model, batch_size = 3))
+    assert _reserve(ns, model, 3) == _reserve(ns, model, 2) + GiB
+    assert state.promoted == [{"cuda:0": 10 * GiB - _reserve(ns, model, 3) - 2 * GiB}]
+    ns2, state2, model2 = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    ns2["estimate_training_reserve_bytes"] = ns["estimate_training_reserve_bytes"]
+    ns2["_promote_disk_layers_for_trainer"](_trainer(model2, batch_size = 1))
+    assert state2.promoted == [{"cuda:0": 10 * GiB - _reserve(ns2, model2, 2) - 2 * GiB}]
+    for eval_dataset, rows in ((None, 2), ([0], 4)):
+        ns3, state3, model3 = _too_big_for_the_card(monkeypatch, 10 * GiB)
+        ns3["estimate_training_reserve_bytes"] = ns["estimate_training_reserve_bytes"]
+        trainer = _trainer(
+            model3, eval_batch_size = 4, eval_strategy = "steps", eval_dataset = eval_dataset
+        )
+        ns3["_promote_disk_layers_for_trainer"](trainer)
+        assert state3.promoted == [{"cuda:0": 10 * GiB - _reserve(ns3, model3, rows) - 2 * GiB}]
+
+
+def test_spare_vram_kill_switch_no_room_and_generating_trainers(monkeypatch):
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    monkeypatch.setenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "0")
+    ns["_promote_disk_layers_for_trainer"](_trainer(model))
+    assert state.promoted == []
+    monkeypatch.delenv("UNSLOTH_OFFLOAD_DISK_TO_VRAM")
+    ns, state, model = _too_big_for_the_card(monkeypatch, 2 * GiB)
+    ns["_promote_disk_layers_for_trainer"](_trainer(model))
+    assert state.promoted == []
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    ns["_promote_disk_layers_for_trainer"](_trainer(model, cls = GRPOTrainer))
+    assert state.promoted == []
+    # Distributed keeps every rank's plan; a pre-built optimizer is fine (frozen weights only move).
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    trainer = _trainer(model)
+    trainer.args.world_size = 2
+    ns["_promote_disk_layers_for_trainer"](trainer)
+    assert state.promoted == []
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    ns["_promote_disk_layers_for_trainer"](_trainer(model, optimizer = object()))
+    assert len(state.promoted) == 1
+
+
+def test_replanned_load_does_not_promote():
+    layer_bytes, free_before_swap, _ = _sizes()
+    ns, state = _harness(layer_bytes, free_before_swap)
+    model = _tiny_moe(targets_experts = False)
+    _load_time_plan(ns, model)
+    ns["install_block_swap"](model, 0)
+    assert not getattr(model, "_unsloth_offload_disk_to_vram", False)
+    ns["_promote_disk_layers_for_trainer"](_trainer(model))
+    assert state.promoted == []
