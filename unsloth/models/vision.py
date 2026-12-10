@@ -5388,6 +5388,43 @@ class FastBaseModel:
                 "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=0 quantizes them too."
             )
 
+        def _nf4_hybrid_before_auto_plan():
+            # (the list wanted, the list the planner sizes): the old NF4 list unless forced.
+            check = bool(_nf4_hybrid_skip) and nf4_hybrid_experts_only_mode() != "force"
+            return _nf4_hybrid_skip, ([] if check else _nf4_hybrid_skip)
+
+        def _nf4_hybrid_after_auto_plan(wanted, layers, planned_map, embedding):
+            # The 16-bit modules join only when the plan of the old NF4 load offloads nothing and the safetensors
+            # headers fit them in the planner's own budgets: the offload plan and load time stay what they were.
+            nonlocal _nf4_hybrid_extra
+            if not wanted or _nf4_hybrid_skip:
+                if _nf4_hybrid_skip:
+                    _nf4_hybrid_kept()
+                return _nf4_hybrid_skip
+            keep, reason = nf4_hybrid_auto_offload_decision((layers, planned_map, embedding))
+            plan = auto_block_swap_last_plan()
+            if keep and plan is None:
+                # The planner declined (every layer loads onto the GPU): size it as a plain load.
+                keep, _nf4_hybrid_extra, reason = _nf4_hybrid_fits(wanted)
+            elif keep:
+                keep, _nf4_hybrid_extra, reason = nf4_hybrid_auto_resident_fits(
+                    model_name,
+                    SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
+                    wanted,
+                    getattr(plan, "budgets", None),
+                    getattr(plan, "reserve_bytes", 0),
+                    token = token,
+                    revision = _revision,
+                    subfolder = kwargs.get("subfolder"),
+                    cache_dir = kwargs.get("cache_dir"),
+                    local_files_only = local_files_only,
+                    variant = kwargs.get("variant"),
+                )
+            if not keep:
+                return _nf4_hybrid_not_kept(reason)
+            _nf4_hybrid_kept()
+            return wanted
+
         # offload_layers = "auto" decides from its own plan below.
         if _nf4_hybrid_skip and _offload_layers != "auto":
             _nf4_hybrid_keep, _nf4_hybrid_extra, _nf4_hybrid_reason = _nf4_hybrid_fits()
@@ -5480,94 +5517,49 @@ class FastBaseModel:
                 if _gguf_packed_load
                 else ({}, None)
             )
+            # A hybrid MoE NF4 load plans once, for the old NF4 list (_nf4_hybrid_after_auto_plan).
+            _nf4_hybrid_wanted, _nf4_hybrid_skip = _nf4_hybrid_before_auto_plan()
             _ddp_auto_swap = ddp_auto_block_swap_launch(requested_device_map(device_map))
-            _device_map_before_auto = device_map
-
-            def _plan_auto_block_swap():
-                # Reads _nf4_hybrid_skip when called: the hybrid MoE check may plan without it.
-                return resolve_auto_block_swap(
-                    requested_device_map(_device_map_before_auto),
-                    model_name,
-                    max_seq_length = max_seq_length,
-                    offload_embedding = bool(offload_embedding),
-                    planner_kwargs = planner_kwargs_with_max_memory(
-                        device_map_planner_kwargs, kwargs
+            _offload_layers, device_map, _embedding_needed = resolve_auto_block_swap(
+                requested_device_map(device_map),
+                model_name,
+                max_seq_length = max_seq_length,
+                offload_embedding = bool(offload_embedding),
+                planner_kwargs = planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
+                placement = "spread",
+                skip_reason = _gguf_plan_skip
+                or _planner_skip_reason
+                or (
+                    "the planner cannot rebuild this checkpoint's prepared config"
+                    if _planner_config is not None and not _gguf_plan_kwargs
+                    else None
+                ),
+                **planner_config_overrides(kwargs),
+                token = token,
+                trust_remote_code = trust_remote_code,
+                **planner_hub_kwargs(kwargs),
+                revision = _revision,
+                **add_dtype_kwargs(torch_dtype),
+                **planner_quantization_kwargs(
+                    **compressed_tensors_planner_quantization(
+                        auto_config, load_in_4bit, load_in_8bit, user_quantization_config
                     ),
-                    placement = "spread",
-                    skip_reason = _gguf_plan_skip
-                    or _planner_skip_reason
-                    or (
-                        "the planner cannot rebuild this checkpoint's prepared config"
-                        if _planner_config is not None and not _gguf_plan_kwargs
-                        else None
+                    rewritten_quantization_config = modelopt_planner_quantization_config(
+                        auto_config, dequantize = load_in_16bit
+                    )
+                    if _modelopt_rewritten
+                    else fp8_to_nf4_planner_quantization_config(
+                        auto_config,
+                        SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
                     ),
-                    **planner_config_overrides(kwargs),
-                    token = token,
-                    trust_remote_code = trust_remote_code,
-                    **planner_hub_kwargs(kwargs),
-                    revision = _revision,
-                    **add_dtype_kwargs(torch_dtype),
-                    **planner_quantization_kwargs(
-                        **compressed_tensors_planner_quantization(
-                            auto_config, load_in_4bit, load_in_8bit, user_quantization_config
-                        ),
-                        rewritten_quantization_config = modelopt_planner_quantization_config(
-                            auto_config, dequantize = load_in_16bit
-                        )
-                        if _modelopt_rewritten
-                        else fp8_to_nf4_planner_quantization_config(
-                            auto_config,
-                            SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
-                        ),
-                        extra_skip_modules = (
-                            _architecture_skip_modules(model_types) + _nf4_hybrid_skip
-                        )
-                        or None,
-                    ),
-                    **_gguf_plan_kwargs,
-                )
-
-            # A hybrid MoE NF4 load plans once, for the old NF4 list: the 16-bit modules are added only when that
-            # plan offloads nothing and the safetensors headers fit them in the planner's own budgets, so the
-            # offload plan and the load time stay what they were.
-            _nf4_hybrid_check = bool(_nf4_hybrid_skip) and nf4_hybrid_experts_only_mode() != "force"
-            _nf4_hybrid_wanted, _nf4_hybrid_skip = (
-                _nf4_hybrid_skip,
-                ([] if _nf4_hybrid_check else _nf4_hybrid_skip),
+                    extra_skip_modules = (_architecture_skip_modules(model_types) + _nf4_hybrid_skip)
+                    or None,
+                ),
+                **_gguf_plan_kwargs,
             )
-            _offload_layers, device_map, _embedding_needed = _plan_auto_block_swap()
-            if _nf4_hybrid_check:
-                _nf4_hybrid_keep, _nf4_hybrid_reason = nf4_hybrid_auto_offload_decision(
-                    (_offload_layers, device_map, _embedding_needed)
-                )
-                _plan = auto_block_swap_last_plan()
-                if _nf4_hybrid_keep and _plan is None:
-                    # The planner declined (every layer loads onto the GPU): size it as a plain load.
-                    _nf4_hybrid_keep, _nf4_hybrid_extra, _nf4_hybrid_reason = _nf4_hybrid_fits(
-                        _nf4_hybrid_wanted
-                    )
-                elif _nf4_hybrid_keep:
-                    _nf4_hybrid_keep, _nf4_hybrid_extra, _nf4_hybrid_reason = (
-                        nf4_hybrid_auto_resident_fits(
-                            model_name,
-                            SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
-                            _nf4_hybrid_wanted,
-                            getattr(_plan, "budgets", None),
-                            getattr(_plan, "reserve_bytes", 0),
-                            token = token,
-                            revision = _revision,
-                            subfolder = kwargs.get("subfolder"),
-                            cache_dir = kwargs.get("cache_dir"),
-                            local_files_only = local_files_only,
-                            variant = kwargs.get("variant"),
-                        )
-                    )
-                if _nf4_hybrid_keep:
-                    _nf4_hybrid_skip = _nf4_hybrid_wanted
-                else:
-                    _nf4_hybrid_not_kept(_nf4_hybrid_reason)
-            if _nf4_hybrid_skip:
-                _nf4_hybrid_kept()
+            _nf4_hybrid_skip = _nf4_hybrid_after_auto_plan(
+                _nf4_hybrid_wanted, _offload_layers, device_map, _embedding_needed
+            )
             _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
             if _auto_offload_multi_gpu and not _offload_layers:
                 # Nothing goes to host RAM: the map planner places the whole model.

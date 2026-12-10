@@ -468,9 +468,14 @@ def test_auto_path_plans_once():
     calls = [
         n
         for n in ast.walk(tree)
-        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_plan_auto_block_swap"
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "resolve_auto_block_swap"
     ]
     assert len(calls) == 1
+    # and plans the old NF4 list when the check is on: the 16-bit modules join only after the plan.
+    src = inspect.getsource(vision)
+    plan_at = src.index("_embedding_needed = resolve_auto_block_swap(")
+    assert src.rindex("_nf4_hybrid_before_auto_plan()", 0, plan_at) < plan_at
+    assert src.index("_nf4_hybrid_after_auto_plan(", plan_at) > plan_at
 
 
 def test_resident_decision_never_adds_offload_or_cards():
