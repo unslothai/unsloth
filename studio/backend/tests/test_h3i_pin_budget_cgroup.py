@@ -242,3 +242,60 @@ def test_release_only_where_the_host_cannot_hold_the_mapped_source(
 def test_release_can_be_forced_on_a_large_host(monkeypatch):
     monkeypatch.setenv(pf.PIN_RELEASE_MAPPED_ENV, "1")
     assert pf.pin_release_mapped_needed(int(1e9), 1 << 20) is True
+
+
+def _smaps_entry(lo: int, hi: int, perms: str, path: str, anon_kb: int, swap_kb: int) -> str:
+    return (
+        f"{lo:x}-{hi:x} {perms} 00000000 08:01 1234 {path}\n"
+        "Size: 8 kB\nRss: 8 kB\n"
+        f"Anonymous: {anon_kb} kB\nLazyFree: 0 kB\nAnonHugePages: 0 kB\n"
+        f"Swap: {swap_kb} kB\nSwapPss: {swap_kb} kB\nLocked: 0 kB\n"
+        "VmFlags: rd mr mw me\n"
+    )
+
+
+def test_clean_mappings_exclude_written_pages_even_when_swapped_out(tmp_path):
+    import core.inference.video_minimax_h3_te as te
+
+    smaps = tmp_path / "smaps"
+    smaps.write_text(
+        _smaps_entry(0x1000, 0x3000, "rw-p", "/m/clean.safetensors", 0, 0)
+        # a copy-on-write edit that was swapped out: Anonymous reads 0, the edit lives only in swap
+        + _smaps_entry(0x4000, 0x6000, "rw-p", "/m/edited_swapped.safetensors", 0, 8)
+        + _smaps_entry(0x7000, 0x9000, "rw-p", "/m/edited.safetensors", 4, 0)
+        # mprotect'ed read-only after an edit: still private anonymous pages
+        + _smaps_entry(0xA000, 0xC000, "r--p", "/m/edited_ro.safetensors", 4, 0)
+        + _smaps_entry(0xD000, 0xF000, "r--p", "/m/ro.safetensors", 0, 0)
+        + _smaps_entry(0x10000, 0x12000, "r--s", "/m/shared_ro.bin", 0, 0)
+        + _smaps_entry(0x13000, 0x15000, "rw-s", "/m/shared_rw.bin", 0, 0)
+    )
+    names = [m[3] for m in te._clean_file_mappings(str(smaps))]
+    assert names == ["/m/clean.safetensors", "/m/ro.safetensors", "/m/shared_ro.bin"]
+
+
+@linux_only
+def test_no_release_outlives_the_load_so_later_writes_survive(tmp_path):
+    """A LoRA merge or in-place edit after the load writes copy-on-write pages; no queued madvise may reach them."""
+    path, module, data = _mapped_module(tmp_path)
+    if _mapped_rss_kib(path) < 1024:
+        pytest.skip("this safetensors build does not map tensors")
+    release = pf.mapped_source_releaser()
+    assert release is not None
+    sources = pf._cpu_leaves(module)
+    for p in module.parameters():
+        p.data = p.data.clone()
+    release(module, sources)
+    release.finish()
+    assert release._pool is None and not release._futures
+    sources[0].fill_(5.0)  # written after the release: anonymous now
+    import time
+
+    time.sleep(0.2)
+    assert bool((sources[0] == 5.0).all())
+    # a second release over the same, now written, mapping leaves the edit alone
+    again = pf.mapped_source_releaser()
+    again(module, sources)
+    again.finish()
+    assert bool((sources[0] == 5.0).all())
+    # a dtype or device conversion of a released source reads the file's bytes back
+    assert torch.equal(sources[1].to(torch.float16).float(), data["w1"])
