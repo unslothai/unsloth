@@ -1936,6 +1936,19 @@ def _signs_in_words(code_page: str) -> tuple[frozenset[int], re.Pattern[bytes]] 
     )
 
 
+_MATH_FUNCTIONS = frozenset(
+    b"sin cos tan cot sec csc sinh cosh tanh coth arcsin arccos arctan log ln lg exp".split()
+)
+_WORD_END = re.compile(rb"[A-Za-z]+\Z")
+
+
+def _after_math_function(data: bytes, pos: int) -> bool:
+    """Whether the byte at pos is a power after a function name, as in "sin³x"."""
+    window = data[max(0, pos - 7) : pos]
+    word = _WORD_END.search(window)
+    return word is not None and len(word[0]) < 7 and word[0].lower() in _MATH_FUNCTIONS
+
+
 def _spells_one_language(high: set[int], code_page: str) -> bool:
     """Whether the accented letters, read in this code page, all belong to one of its languages."""
     # No editor saves a byte its code page leaves undefined (cp1257 has no 0x9C, cp1252's "œ").
@@ -1957,7 +1970,7 @@ def _in_machine_code_page(data: bytes, code_page: str) -> bool:
     # cp1252 putting signs inside words ("zosta³o") settles it, even beside a quoted "Müller".
     signs = _signs_in_words(code_page)
     if signs is not None and not high.isdisjoint(signs[0]):
-        found = signs[1].finditer(data)
+        found = (m for m in signs[1].finditer(data) if not _after_math_function(data, m.start()))
         if next(found, None) and next(found, None):
             return True
     return _spells_one_language(high, code_page) and not _spells_one_language(high, "cp1252")

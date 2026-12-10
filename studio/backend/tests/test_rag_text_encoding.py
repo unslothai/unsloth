@@ -213,6 +213,7 @@ def test_an_ansi_file_on_a_central_european_turkish_or_baltic_windows_is_read_in
         "This is Björk's œuvre.\n",
         # Exponents between one-letter names read as "xły" in cp1250, but they sit in no word.
         "# Factoring\nThe polynomial x³y + x³z factors to x³(y + z).\n",
+        "# Trig\nWe have sin³x + cos³x, and log³n grows slowly.\n",
     ],
 )
 def test_a_western_ansi_file_still_reads_as_windows_1252_on_a_central_european_windows(
