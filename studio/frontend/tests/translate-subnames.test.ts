@@ -66,9 +66,17 @@ test("a spelling left out of the guide still claims its mentions", () => {
 });
 
 // Asked alone, "Way" comes back as the common word for a path.
-const PROBES: Record<string, string> = { "Devin Way": "डेविन वे", Way: "मार्ग" };
+const PROBES: Record<string, string> = {
+  "Devin Way": "डेविन वे",
+  Way: "मार्ग",
+  Rose: "Роза",
+  "Peter Rose": "Питер Роуз",
+};
 
-async function guides(source: string): Promise<string[]> {
+async function translate(
+  source: string,
+  passage: (content: string) => string = () => "डेविन वे चले गए।",
+): Promise<{ guides: string[]; output: string }> {
   const sent: string[] = [];
   const runner = loadWithStubs<typeof Runner>(
     new URL("../src/features/translate/translate-runner.ts", import.meta.url),
@@ -80,7 +88,7 @@ async function guides(source: string): Promise<string[]> {
           const content = request.messages[0].content;
           sent.push(content);
           const asked = content.match(/<source>\n([^\n]*)\n<\/source>$/)?.[1];
-          const reply = PROBES[asked ?? ""] ?? "डेविन वे चले गए।";
+          const reply = PROBES[asked ?? ""] ?? passage(content);
           yield {
             choices: [{ delta: { content: reply }, finish_reason: "stop" }],
           };
@@ -122,7 +130,7 @@ async function guides(source: string): Promise<string[]> {
       "./translate-text": text,
     },
   );
-  await runner.runTranslation({
+  const { output } = await runner.runTranslation({
     text: source,
     prompt: {
       sourceName: null,
@@ -138,11 +146,14 @@ async function guides(source: string): Promise<string[]> {
     onPhase: () => {},
     onOutput: () => {},
   });
-  return sent.flatMap(
+  const guides = sent.flatMap(
     (content) =>
       content.match(/Write these names exactly like this: (.*)\.\n/)?.[1] ?? [],
   );
+  return { guides, output };
 }
+
+const guides = async (source: string) => (await translate(source)).guides;
 
 test("a surname spelled unlike its full name stays out of the guide", async () => {
   assert.deepEqual(
@@ -159,4 +170,23 @@ test("a surname alone in a later passage is checked against its full name", asyn
     ),
     ["Devin Way as डेविन वे"],
   );
+});
+
+test("a subtitle cue drops the label of a surname its batch left out", async () => {
+  const cue = (n: number, line: string) =>
+    `${n}\n00:00:0${n},000 --> 00:00:0${n},500\n${line}\n`;
+  const long = `I picked a flower for Rose, ${"and walked home slowly. ".repeat(42)}`;
+  const { output } = await translate(
+    [
+      cue(1, long),
+      cue(2, "Then Peter Rose waved."),
+      cue(3, "Later, Rose wilted."),
+    ].join("\n"),
+    (content) =>
+      content.includes("Peter Rose waved")
+        ? "1. Потом Питер Роуз помахал.\n2. Позже Роза завяла."
+        : "Я сорвал цветок для Розы.",
+  );
+  assert.match(output, /Позже Роза завяла\./);
+  assert.doesNotMatch(output, /\(Rose\)/);
 });
