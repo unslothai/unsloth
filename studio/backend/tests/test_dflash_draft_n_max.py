@@ -468,7 +468,6 @@ def _metal_launch(
     spilled = False,
     backend_kind = "metal",
 ):
-    """A real Mac: the CUDA / HIP probe finds nothing, so load_model passes gpus False."""
     monkeypatch.setattr(lc, "_metal_capable_host", lambda: True)
     backend = _flags_backend(monkeypatch)
     backend._architecture = "qwen4exp"
@@ -488,11 +487,10 @@ def _metal_launch(
 
 
 def test_metal_drafts_dflash_at_5_without_a_probed_gpu(monkeypatch, tmp_path):
-    # Before: gpus False on Metal fell through to the Qwen4 MTP rule and launched 2.
     flags = _metal_launch(monkeypatch, tmp_path)
     assert "draft-dflash" in flags
     assert _depth(flags) == 5
-    assert "--spec-draft-adaptive" not in flags  # adaptive stays CUDA only
+    assert "--spec-draft-adaptive" not in flags
 
 
 def test_a_spilled_metal_load_keeps_3(monkeypatch, tmp_path):
@@ -519,8 +517,7 @@ def test_metal_does_not_change_the_mtp_depth(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("qwen4, expected", [(True, 5), (False, 3)])
 def test_a_real_metal_load_launches_the_metal_dflash_depth(tmp_path, monkeypatch, qwen4, expected):
-    """The whole load_model path on Metal (no GPU enumerated): the DFlash depth comes from the
-    Metal row of the table, not the MTP rule's 2 that a gpus-empty launch fell through to."""
+    """Full load_model on Metal with no GPU enumerated."""
     import _sidecar_fit_helpers as h  # noqa: PLC0415
 
     drafter = _dflash_gguf(tmp_path / "dflash-Qwen4-test-Q8_0.gguf")

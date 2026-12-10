@@ -6934,8 +6934,7 @@ _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
 # Only Qwen4 was measured at 5: every other DFlash target keeps the earlier table (resident CUDA 3).
 # Fixed 5 is 5-12% slower than 3 (12-09, 5090/4090).
-# Apple Silicon (Metal) also peaks at 5 (M5 Max, 12-10): 7-prompt decode geomean +14% over MTP depth 3 and +8% over
-# DFlash 3, Studio's launch shape included; at 2 it was the slowest arm with Studio's own chat requests.
+# Metal also peaks at 5 (M5 Max, 12-10); 2 was the slowest arm.
 _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 = {"cuda": 5, "unified": 5, "apu": 3, "metal": 5}
 _DFLASH_ADAPTIVE_BACKENDS = frozenset({"cuda"})
 _DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA = 3
@@ -43241,7 +43240,7 @@ class LlamaCppBackend:
             if self._spec_drafter_kind == "dflash" and (gpus or _metal_capable_host()):
                 # The MTP depth rules below were tuned for MTP heads; DFlash2 drafts a whole block per pass.
                 # CPU only is unmeasured and _mtp_draft_gpu_backend would call it "cuda", so it keeps the MTP rule.
-                # Apple Silicon drafts on Metal although the CUDA / HIP probe leaves gpus empty.
+                # Metal: the CUDA / HIP probe leaves gpus empty.
                 return _dflash_default_draft_n_max(
                     dflash_draft_path,
                     backend = self._dflash_draft_gpu_backend(binary),
