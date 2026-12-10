@@ -1047,7 +1047,13 @@ def _download_snapshot(
         if manifest is not None and manifest.metadata_derived:
             commit = download_manifest.normalized_commit_hash(manifest.commit_hash)
 
-    purged = prepare_cache_for_transport("model", repo_id, mode)
+    # A paused download of one folder or quant keeps its partials once this job knows its own plan;
+    # without metadata it fetches whatever the ignore patterns let through, folders included.
+    own = {f.sha256 for f in expected_files if f.sha256}
+    others = _variant_blob_hashes(repo_id) - own if info is not None else frozenset()
+    purged = prepare_cache_for_transport(
+        "model", repo_id, mode, protected_blob_hashes = _protected_blob_hashes() | others
+    )
     if purged:
         print(
             f"Purged {purged} untrusted partial blob(s) for {repo_id} "
@@ -1084,6 +1090,7 @@ def _download_snapshot(
         verify = verify,
         # A repo with no root checkpoint fetches its precision folders whole.
         records_folders = True,
+        on_publish = _reclaim_replaced_mlx_root(repo_id),
         repo_id = repo_id,
         token = _hf_token_arg(hf_token),
         ignore_patterns = ignore_patterns,
@@ -1108,6 +1115,95 @@ def _gguf_variant_target_plan(
         ) from e
     # plan_for_variant (inside resolve_variant_plan), not .get: a repo filing every variant under one shared container qualifies every key, so a stored pin or an explicit repo:Q4_K_M missed the map and the worker exited with "No GGUF shards matching variant".
     return resolve_variant_plan(info.siblings, variant, repo_id)
+
+
+def _variant_reclaimer(repo_id: str, variant: str, plan, hf_token: str | None):
+    """A verified variant update's ``on_publish``: the superseded quant, or MLX precision folder."""
+    from hub.utils.mlx_variants import is_precision_folder
+
+    # BF16 or FP8 also names a GGUF quant; only a folder of non-GGUF files is a precision folder.
+    mlx_folder = is_precision_folder(variant) and not any(
+        name.lower().endswith(".gguf") for name in plan.target_filenames
+    )
+
+    def reclaim(state: _MainRefState) -> None:
+        try:
+            from hub.services.models.deletion import reclaim_replaced_gguf_variant
+            from hub.utils.snapshot_reuse import repo_cache_dir
+
+            if mlx_folder:
+                _reclaim_mlx_copies(repo_id, variant, state)
+                return
+            reclaim_replaced_gguf_variant(
+                repo_id,
+                variant,
+                plan.main_hashes,
+                hf_token,
+                hub_cache = repo_cache_dir("model", repo_id).parent,
+                protected_revisions = frozenset(
+                    [state.published_commit, *(sha for _, sha in state.attempts)]
+                ),
+                published_revision = state.published_commit,
+            )
+        except Exception as e:
+            print(
+                f"Verified update for {repo_id} [{variant}], but stale-cache "
+                f"reclaim failed ({type(e).__name__}: {e})",
+                file = sys.stderr,
+            )
+
+    return reclaim
+
+
+def _variant_blob_hashes(repo_id: str) -> frozenset[str]:
+    from hub.utils import download_manifest
+
+    hashes = set()
+    for variant, _path in download_manifest.iter_variant_manifests("model", repo_id):
+        manifest = download_manifest.read_manifest("model", repo_id, variant)
+        hashes.update(f.sha256 for f in (manifest.expected_files if manifest else ()) if f.sha256)
+    return frozenset(hashes)
+
+
+def _reclaim_replaced_mlx_root(repo_id: str):
+    """An MLX whole-repo update's ``on_publish``: the older root checkpoint, and the older copies of
+    each folder this publication verified, as a quant update's."""
+    from hub.utils.mlx_variants import looks_like_mlx_repo
+
+    if not looks_like_mlx_repo(repo_id):
+        return None
+
+    def reclaim(state: _MainRefState) -> None:
+        from hub.utils.precision_ledger import read_ledger
+        from hub.utils.snapshot_reuse import repo_cache_dir
+        try:
+            ledger = read_ledger(repo_cache_dir("model", repo_id))
+            # The folders this publication verified are superseded elsewhere too.
+            for folder in [
+                None,
+                *(f for f, e in ledger.items() if e["commit"] == state.published_commit),
+            ]:
+                _reclaim_mlx_copies(repo_id, folder, state)
+        except Exception as e:
+            print(
+                f"Verified update for {repo_id}, but stale-cache reclaim failed "
+                f"({type(e).__name__}: {e})",
+                file = sys.stderr,
+            )
+
+    return reclaim
+
+
+def _reclaim_mlx_copies(repo_id: str, folder: str | None, state: _MainRefState) -> None:
+    from hub.services.models.deletion import reclaim_replaced_mlx_copies
+    from hub.utils.snapshot_reuse import repo_cache_dir
+    reclaim_replaced_mlx_copies(
+        repo_id,
+        folder,
+        hub_cache = repo_cache_dir("model", repo_id).parent,
+        published_revision = state.published_commit,
+        protected_revisions = frozenset(sha for _, sha in state.attempts),
+    )
 
 
 def _download_gguf_variant(
@@ -1241,36 +1337,13 @@ def _download_gguf_variant(
         else _reuse_unchanged_files("model", repo_id, commit, expected_files, hf_token)
     )
     _preflight_disk_space("model", repo_id, to_download)
-
-    def reclaim(state: _MainRefState) -> None:
-        try:
-            from hub.services.models.deletion import reclaim_replaced_gguf_variant
-            from hub.utils.snapshot_reuse import repo_cache_dir
-            reclaim_replaced_gguf_variant(
-                repo_id,
-                variant,
-                plan.main_hashes,
-                hf_token,
-                hub_cache = repo_cache_dir("model", repo_id).parent,
-                protected_revisions = frozenset(
-                    [state.published_commit, *(sha for _, sha in state.attempts)]
-                ),
-                published_revision = state.published_commit,
-            )
-        except Exception as e:
-            print(
-                f"Verified GGUF update for {repo_id} [{variant}], but stale-cache "
-                f"reclaim failed ({type(e).__name__}: {e})",
-                file = sys.stderr,
-            )
-
     from hub.utils.mlx_variants import is_precision_folder
 
     snapshot_path = _pinned_snapshot_download(
         snapshot_download,
         commit,
         expected_files = expected_files,
-        on_publish = reclaim,
+        on_publish = _variant_reclaimer(repo_id, variant, plan, hf_token),
         records_folders = is_precision_folder(variant),
         repo_id = repo_id,
         token = _hf_token_arg(hf_token),

@@ -982,6 +982,96 @@ def test_a_sibling_folder_outlives_a_later_folder_download(monkeypatch, tmp_path
     assert cached_precision_folder(_REPO, "6-bit") is None
 
 
+def test_an_update_reclaims_only_the_copies_it_superseded(monkeypatch, tmp_path):
+    import hashlib
+
+    from huggingface_hub import constants
+
+    from hub.utils import download_manifest as dm
+    from hub.workers import hf_download as w
+
+    repo = _cached_repo(monkeypatch, tmp_path, _REPO, "").parents[1]
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(repo.parent))
+
+    def publish(commit, files, on_publish):
+        def transfer(**kwargs):
+            for name, data in files.items():
+                blob = repo / "blobs" / hashlib.sha256(data).hexdigest()
+                blob.parent.mkdir(exist_ok = True)
+                blob.write_bytes(data)
+                (repo / "snapshots" / commit / name).parent.mkdir(parents = True, exist_ok = True)
+                (repo / "snapshots" / commit / name).symlink_to(blob)
+            return str(repo / "snapshots" / commit)
+
+        expected = [
+            dm.ExpectedFile(n, len(d), hashlib.sha256(d).hexdigest()) for n, d in files.items()
+        ]
+        w._pinned_snapshot_download(
+            transfer,
+            commit,
+            repo_id = _REPO,
+            expected_files = expected,
+            records_folders = True,
+            on_publish = on_publish,
+        )
+
+    root = {"config.json": b"{}", "model.safetensors": b"r1"}
+    folder = lambda data: {
+        f"6-bit/{n}": d for n, d in {"config.json": b"{}", "model.safetensors": data}.items()
+    }
+    # Formats the root job skips, and a folder it no longer fetches; then a renamed shard, a sidecar.
+    skipped = ["m-Q8_0.gguf", "onnx/m.onnx", "model.onnx", "pytorch_model.bin", "lora/a"]
+    others = {name: c.encode() for name, c in zip(skipped, "qoxpl")}
+    old = {"model-00001-of-00002.safetensors": b"s1", "mtp/w.safetensors": b"m1"}
+    eight = {"8-bit/config.json": b"{}", "8-bit/model.safetensors": b"e"}
+    publish("a" * 40, {**root, **folder(b"f1"), **eight, **others, **old}, None)
+    f1 = repo / "blobs" / hashlib.sha256(b"f1").hexdigest()
+    (store := repo.parent / "store").write_bytes(f1.read_bytes())
+    f1.unlink()
+    f1.symlink_to(store)  # a shared-store blob, two hops from the snapshot
+    os.utime(repo / "snapshots" / ("a" * 40), (1, 1))
+    publish("b" * 40, folder(b"f2"), lambda state: w._reclaim_mlx_copies(_REPO, "6-bit", state))
+    blobs = lambda: {b.read_bytes() for b in (repo / "blobs").iterdir()}
+    assert not (repo / "snapshots" / ("a" * 40) / "6-bit").exists() and b"f1" not in blobs()
+    assert (repo / "snapshots" / ("a" * 40)).stat().st_mtime == 1  # still ranks as the older root
+    new = {"model.safetensors": b"r2", "mtp/w.safetensors": b"m2", "m-Q8_0.gguf": b"q2"}  # q2: torn
+    publish("c" * 40, {**root, **new}, w._reclaim_replaced_mlx_root(_REPO))
+    a = repo / "snapshots" / ("a" * 40)
+    # The older root went; every file the root job skips, and every precision folder, stayed.
+    assert not any((a / name).exists() for name in ("config.json", "model.safetensors", *old))
+    assert all((a / name).exists() for name in (*eight, *others))
+    assert blobs() == {b"{}", b"e", b"f2", b"r2", b"m2", b"q2", *others.values()}
+    # A repo not named as MLX keeps today's behaviour.
+    assert w._reclaim_replaced_mlx_root("o/plain-model") is None
+    # A whole-repo job publishing folders alone supersedes those folders, never the root.
+    publish(
+        "d" * 40,
+        {"8-bit/config.json": b"{}", "8-bit/model.safetensors": b"e2"},
+        w._reclaim_replaced_mlx_root(_REPO),
+    )
+    assert (repo / "snapshots" / ("c" * 40) / "model.safetensors").exists() and b"e" not in blobs()
+    sha = "9" * 64
+    dm.write_manifest(
+        "model", _REPO, "8-bit", [dm.ExpectedFile("8-bit/x", 1, sha)], hub_cache = repo.parent
+    )
+    assert sha in w._variant_blob_hashes(_REPO)  # a whole-repo job leaves this paused partial
+
+
+@pytest.mark.parametrize("target", ["BF16/m-BF16.gguf", "BF16/model.safetensors"])
+def test_a_variant_update_reclaims_by_what_it_downloaded(monkeypatch, target):
+    from hub.services.models import deletion
+    from hub.workers import hf_download as w
+
+    calls = []
+    monkeypatch.setattr(
+        deletion, "reclaim_replaced_gguf_variant", lambda *a, **k: calls.append("gguf")
+    )
+    monkeypatch.setattr(w, "_reclaim_mlx_copies", lambda *a: calls.append("mlx"))
+    plan = SimpleNamespace(target_filenames = (target,), main_hashes = frozenset({"h"}))
+    w._variant_reclaimer(_REPO, "BF16", plan, None)(w._MainRefState(published_commit = "c" * 40))
+    assert calls == ["gguf" if target.endswith(".gguf") else "mlx"]
+
+
 def test_the_latest_started_folder_job_owns_the_ledger_entry(tmp_path):
     from hub.utils.download_manifest import ExpectedFile
     from hub.utils.precision_ledger import read_ledger
