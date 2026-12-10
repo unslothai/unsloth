@@ -405,7 +405,8 @@ def test_dispatch_declines_under_transforms(monkeypatch):
             seen[key] = M._use_half_gram(Y, torch.bfloat16)
             return t + 1
 
-        torch.jit.trace(lambda t: record(t, "jit_trace"), torch.ones(2), check_trace = False)
+        if hasattr(torch.jit, "trace"):  # removed in torch 2.16
+            torch.jit.trace(lambda t: record(t, "jit_trace"), torch.ones(2), check_trace = False)
         torch.func.vmap(lambda t: record(t, "vmap"))(torch.ones(2, 2))
         _set_cuda_autocast(True)
         try:
@@ -413,7 +414,10 @@ def test_dispatch_declines_under_transforms(monkeypatch):
         finally:
             _set_cuda_autocast(False)
         assert M._use_half_gram(Y, torch.bfloat16)
-    assert seen == {"forward_ad": False, "jit_trace": False, "vmap": False, "autocast": False}
+    expected = {"forward_ad": False, "jit_trace": False, "vmap": False, "autocast": False}
+    if not hasattr(torch.jit, "trace"):
+        del expected["jit_trace"]
+    assert seen == expected
 
 
 def _set_cuda_autocast(enabled):
