@@ -11803,7 +11803,7 @@ def _loaded_satisfies(requested: str) -> bool:
         return (getattr(llama_backend, "hf_variant", None) or "").lower() == variant.lower()
     backend = get_inference_backend()
     active = getattr(backend, "active_model_name", None)
-    if not active:
+    if not active or not _managed_engine_alive(backend):
         return False
     matches = _matches_any(
         base, [active, public_model_id(active), getattr(backend, "_openai_advertised_id", None)]
@@ -11814,9 +11814,9 @@ def _loaded_satisfies(requested: str) -> bool:
         matches = trained is not None and _norm_path(trained) == _norm_path(active)
     if not matches:
         return False
-    # Only llama.cpp carries a quant identity, so this backend can only match on the repo.
     if looks_like_quant(variant):
-        return False
+        served = _managed_engine_gguf_variant(backend)
+        return bool(served) and served.lower() == variant.lower()
     if variant:
         from core.inference.local_model_resolver import (
             local_gguf_pinned_variant,
@@ -12713,6 +12713,7 @@ async def _maybe_auto_switch_model(
     serves_npu: bool = False,
     npu_request_check: Optional[Callable[[Any], None]] = None,
     gguf_target_check: Optional[Callable[[], None]] = None,
+    managed_engine_ok: bool = True,
 ) -> None:
     """Load a downloaded local model named by an OpenAI request when auto-switch is on.
 
@@ -12923,6 +12924,10 @@ async def _maybe_auto_switch_model(
         auto_switch_on
         and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
         and not _alias_reload_due(fastapi_request)
+        and not (
+            not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)
+            and _managed_engine_gguf_entry(_peek_inference_backend()) is not None
+        )
     ):
         await _refuse_foreign_resident()
         warm_index_soon()
@@ -13124,6 +13129,53 @@ async def _maybe_auto_switch_model(
             else True
         )
 
+        def _managed_engine_serves_target() -> bool:
+            if (
+                not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)
+                or ollama_target
+                or _alias_reload_due(fastapi_request)
+            ):
+                return False
+            orchestrator = _peek_inference_backend()
+            entry = _managed_engine_gguf_entry(orchestrator)
+            if entry is None:
+                return False
+            loaded_keys = [
+                orchestrator.active_model_name,
+                getattr(orchestrator, "_openai_advertised_id", None),
+                entry.get("gguf_hf_repo"),
+            ]
+            if not _matches_any(target_id, loaded_keys):
+                # A shared alias cannot vouch for a different path.
+                # A path-named request reloads, so the path is what the resident then answers to.
+                if _looks_like_local_path(target_id) and (
+                    _looks_like_local_path(orchestrator.active_model_name)
+                    or _looks_like_local_path(requested_model)
+                ):
+                    return False
+                if not _matches_any(override_id, loaded_keys):
+                    return False
+            # Validation afterwards reads these names (override_id becomes the advertised id).
+            requested_base = split_model_ref(requested_model)[0]
+            active = orchestrator.active_model_name
+            if not _matches_any(requested_base, [active, public_model_id(active), override_id]):
+                return False
+            if bare or not variant:
+                return True
+            # A pinned build alias (local/model:beta-F16) only matches a llama.cpp resident: load it.
+            if not looks_like_quant(_requested_variant):
+                return False
+            # The raw suffix too: validation compares it, not the canonical variant.
+            served = (entry.get("gguf_variant") or "").lower()
+            return served == variant.lower() == _requested_variant.lower()
+
+        def _serving_backend():
+            if target_is_gguf and not getattr(target_backend, "is_loaded", False):
+                orchestrator = _peek_inference_backend()
+                if _managed_engine_gguf_entry(orchestrator) is not None:
+                    return orchestrator
+            return target_backend
+
         def _already_serving() -> bool:
             # Match the load path and advertised repo id, so either load style counts as already serving.
             if not target_is_gguf:
@@ -13139,7 +13191,7 @@ async def _maybe_auto_switch_model(
                     return False
                 return _matches_any(override_id, loaded_keys)
             if not backend.is_loaded or not backend.model_identifier:
-                return False
+                return _managed_engine_serves_target()
             if _alias_reload_due(fastapi_request):
                 return False
             loaded_keys = {backend.model_identifier.lower()}
@@ -13173,8 +13225,9 @@ async def _maybe_auto_switch_model(
             # Record the alias as public id, resolver branch only (a stash override_id can be a bare path). Lock-free: the busy guard blocks concurrent swaps.
             if resolved is None or not override_id:
                 return
-            if getattr(target_backend, "_openai_advertised_id", None) != override_id:
-                target_backend._openai_advertised_id = override_id
+            serving = _serving_backend()
+            if getattr(serving, "_openai_advertised_id", None) != override_id:
+                serving._openai_advertised_id = override_id
 
         if _already_serving():
             # Claiming it stops a later preview swapping it out from under an active OpenAI caller.
@@ -13614,8 +13667,9 @@ async def _maybe_auto_switch_model(
                                 await _switch_load(load_request)
                             _switch_loaded_ok = True
                             # publish the completed load before a late cancellation is observed.
-                            target_backend._openai_advertised_id = override_id
-                            target_backend._loaded_by_user_action = False
+                            serving_backend = _serving_backend()
+                            serving_backend._openai_advertised_id = override_id
+                            serving_backend._loaded_by_user_action = False
                             _raise_if_generation_cancelled()
                         finally:
                             if not claim_resident:
@@ -13669,6 +13723,7 @@ async def _auto_switch_from_request_body(
     gguf_only_reason: Optional[str] = None,
     gguf_target_check: Optional[Callable[[], None]] = None,
     audio_cpp_ok: bool = True,
+    managed_engine_ok: bool = True,
 ):
     """A malformed body yields no model, so an unloaded backend still 503s rather than 500."""
     try:
@@ -13694,6 +13749,7 @@ async def _auto_switch_from_request_body(
         gguf_only_reason = gguf_only_reason,
         gguf_target_check = gguf_target_check,
         audio_cpp_ok = audio_cpp_ok,
+        managed_engine_ok = managed_engine_ok,
     )
     return body
 
@@ -42821,6 +42877,44 @@ def _active_mlx_backend():
     return None
 
 
+def _managed_engine_reuse_ok(managed_engine_ok: bool, fastapi_request) -> bool:
+    """A server engine resident answers only an endpoint that relays to it, and no alias whose
+    launch settings it was not started with."""
+    return managed_engine_ok and _request_alias(fastapi_request) is None
+
+
+def _managed_engine_alive(backend) -> bool:
+    engine = getattr(backend, "_managed_engine", None)
+    if engine is None:
+        return True
+    try:
+        return bool(engine.alive())
+    except Exception:
+        return False
+
+
+def _managed_engine_gguf_entry(backend) -> Optional[dict]:
+    name = getattr(backend, "active_model_name", None)
+    models = getattr(backend, "models", None)
+    if (
+        not name
+        or not isinstance(models, dict)
+        or getattr(backend, "_managed_engine", None) is None
+    ):
+        return None
+    entry = models.get(name) or {}
+    if not is_managed_engine(entry.get("engine")):
+        return None
+    if not (entry.get("gguf_variant") or entry.get("gguf_hf_repo")):
+        return None
+    return entry if _managed_engine_alive(backend) else None
+
+
+def _managed_engine_gguf_variant(backend) -> Optional[str]:
+    entry = _managed_engine_gguf_entry(backend)
+    return (entry or {}).get("gguf_variant") or None
+
+
 def _active_managed_engine_backend():
     backend = _peek_inference_backend()
     name = getattr(backend, "active_model_name", None)
@@ -44214,7 +44308,9 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
         default_body = await _default_embeddings_request_body(request)
         if default_body is not None and not await asyncio.to_thread(_stashed_gguf_embeds):
             return await _studio_embeddings(request, default_body, current_subject)
-    body = await _auto_switch_from_request_body(request, current_subject, gguf_only = True)
+    body = await _auto_switch_from_request_body(
+        request, current_subject, gguf_only = True, managed_engine_ok = False
+    )
     llama_backend = get_llama_cpp_backend()
     if not llama_backend.is_loaded:
         # With the slot empty, refuse a decisive repo:QUANT rather than answer from another space.
@@ -49377,6 +49473,8 @@ async def anthropic_count_tokens(
             _in_process_refusal is not None or await asyncio.to_thread(get_device) != DeviceType.MLX
         ),
         gguf_only_reason = _in_process_refusal,
+        # The Messages count refuses a server engine resident (_refuse_resident_count).
+        managed_engine_ok = False,
     )
 
     llama_backend = get_llama_cpp_backend()
@@ -50139,6 +50237,7 @@ async def anthropic_messages(
         claim_resident = False,
         gguf_only = _in_process_refusal is not None,
         gguf_only_reason = _in_process_refusal,
+        managed_engine_ok = _in_process_refusal is None,
         image_preflight = _anthropic_image_preflight,
     )
     llama_backend = get_llama_cpp_backend()
