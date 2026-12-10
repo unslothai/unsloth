@@ -7152,6 +7152,8 @@ def test_vulkan_auto_can_use_a_large_integrated_gpu(
         (False, 16, [], "AMD Radeon(TM) 8060S Graphics"),
         (False, 0, ["--n-cpu-moe", "12"], "AMD Radeon(TM) 8060S Graphics"),
         (False, 0, ["--device", "Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["--device-draft", "Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["--mmproj-device", "Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
         (False, 0, [], "AMD Radeon(TM) Graphics"),
         (False, 0, [], "Intel(R) UHD Graphics 770"),
     ],

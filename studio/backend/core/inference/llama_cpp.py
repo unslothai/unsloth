@@ -8753,6 +8753,15 @@ def _argv_places_by_device_position(cmd: Iterable[str], env: Mapping[str, str]) 
     )
 
 
+def _companion_pins_a_gpu(extra_args: Optional[Iterable[str]]) -> bool:
+    """A drafter or projector pinned to any GPU, Vulkan<i> included, keeps that card in use."""
+    for flags in _COMPANION_DEVICE_FLAG_GROUPS:
+        value = _extra_args_device(extra_args or (), flags) or ""
+        if any(t.strip().lower() not in ("", "cpu", "none") for t in value.split(",")):
+            return True
+    return False
+
+
 def _extra_args_draft_device_pin(extra_args: Optional[Iterable[str]]) -> Optional[str]:
     """Return a GPU draft-device override; cpu/none do not conflict with a pin."""
     last_dev = _extra_args_draft_device(extra_args)
@@ -18809,9 +18818,11 @@ class LlamaCppBackend:
         if not discrete or len(discrete) == len(gpus) or not model_path:
             return discrete or gpus
 
-        if _argv_places_by_device_position(
-            extra_args or (), os.environ
-        ) or _expert_spill_places_tensors_on_cpu(extra_args):
+        if (
+            _argv_places_by_device_position(extra_args or (), os.environ)
+            or _expert_spill_places_tensors_on_cpu(extra_args)
+            or _companion_pins_a_gpu(extra_args)
+        ):
             return discrete
 
         # Capacity, not free memory: evicting the resident model before load would flip the pool.
