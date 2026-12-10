@@ -1504,8 +1504,9 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertIn(1, seen)
 
     def test_an_auto_root_int8_is_not_priced_when_bf16_is_kept(self):
-        # AUTO keeps bf16 on an SM100-class target when the full-card plan fits, so the
-        # loader reads the dense denoiser there; the root checkpoint must not price it.
+        # AUTO keeps bf16 on an SM100-class target when the full-card plan fits and the
+        # released shards are cached to assemble, so the loader reads the dense denoiser
+        # there; the root checkpoint must not price it.
         patches = self._flux3_root_only_int8()
         patches.append(
             patch(
@@ -1513,10 +1514,43 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                 return_value = "bf16 fits",
             )
         )
+        patches.append(
+            patch(
+                "core.inference.diffusion.DiffusionBackend._released_transformer_cached",
+                return_value = True,
+            )
+        )
+        patches.append(
+            patch(
+                "core.inference.diffusion_memory.snapshot_device_memory",
+                return_value = SimpleNamespace(total_mib = 200000),
+            )
+        )
         for patcher in patches:
             patcher.start()
         self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
         self.assertIsNone(self._need(text_encoder_quant = "int8"))
+
+    def test_an_auto_root_int8_is_priced_when_no_released_shards_are_cached(self):
+        # Offline without the released bf16 shards, bf16 cannot assemble and the loader
+        # still seeds the cached INT8 checkpoint, so the root file prices the load.
+        patches = self._flux3_root_only_int8()
+        patches.append(
+            patch(
+                "core.inference.diffusion._auto_keeps_bf16_reason",
+                return_value = "bf16 fits",
+            )
+        )
+        patches.append(
+            patch(
+                "core.inference.diffusion_memory.snapshot_device_memory",
+                return_value = SimpleNamespace(total_mib = 200000),
+            )
+        )
+        for patcher in patches:
+            patcher.start()
+        self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
+        self.assertIsNotNone(self._need(text_encoder_quant = "int8"))
 
     def test_a_root_encoder_file_beside_the_base_is_not_the_hosted_artifact(self):
         # An explicit pick resolves the hosted FP8 repo's encoder, read from that repo's

@@ -505,10 +505,12 @@ def _prequant_transformer_bytes(
                     _smoke_cache_device_key,
                 )
 
-                # AUTO keeps bf16 where the full-card plan fits (the SM100 rule), and the
-                # loader then reads the dense denoiser; leave the root checkpoint unpriced
-                # rather than understate that load. Forced offload streams the bf16 plan,
-                # which never proves resident, so the seed stands there.
+                # AUTO keeps bf16 where the full-card plan fits (the SM100 rule) and the
+                # released shards are cached to assemble, and the loader then reads the
+                # dense denoiser; leave the root checkpoint unpriced rather than
+                # understate that load. Without the shards bf16 cannot assemble offline
+                # and the loader still seeds the cached checkpoint, so it prices here.
+                # Forced offload streams the bf16 plan, which never proves resident.
                 if _auto_keeps_bf16_reason(
                     fam,
                     base = base or getattr(request, "model_path", None),
@@ -517,7 +519,27 @@ def _prequant_transformer_bytes(
                     getattr(request, "memory_mode", None),
                     bool(getattr(request, "cpu_offload", False)),
                 ):
-                    return None
+                    from core.inference.diffusion_auto_policy import (
+                        family_bf16_components_gb,
+                    )
+                    from core.inference.diffusion_memory import snapshot_device_memory
+
+                    table = family_bf16_components_gb(
+                        fam, base or getattr(request, "model_path", None)
+                    )
+                    total_mib = getattr(snapshot_device_memory(target), "total_mib", None)
+                    released = (
+                        DB._released_transformer_cached(base)
+                        or DB._released_transformer_cached(getattr(request, "model_path", None))
+                        or any(_pipeline_complete(fam, d) for d in dirs)
+                    )
+                    if (
+                        table is not None
+                        and total_mib
+                        and sum(table) * (1000**3) / (1024 * 1024) <= total_mib
+                        and released
+                    ):
+                        return None
                 if _probed_unusable(scheme, _smoke_cache_device_key(str(device), gpu_ordinal)):
                     return None
     except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing
