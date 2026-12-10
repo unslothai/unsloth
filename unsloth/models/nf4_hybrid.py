@@ -9,9 +9,10 @@ of the bytes, so the rest costs little to keep in 16 bit. This is also what the 
 Unsloth's MoE-only bnb-4bit uploads of these models keep in 16 bit.
 
 Only Unsloth's own BitsAndBytesConfig gets the list: a caller's quantization_config or llm_int8_skip_modules is
-used as given, and UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=0 quantizes every linear again. When the extra 16-bit bytes
-would not fit where the old NF4 load did, the load falls back to the old list (UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1
-keeps the 16-bit modules regardless; offload_layers = "auto" sizes them in its plan instead).
+used as given, and UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=0 quantizes every linear again. The 16-bit modules are kept
+only when the load still fits fully resident on as many GPUs as the old NF4 load: if either load would offload
+anything (offload_layers = "auto" decides from its own plan) or the new one needs more cards, the old list is
+used and one line says why, so nothing gets slower. UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1 keeps them regardless.
 """
 
 import os
@@ -23,6 +24,8 @@ __all__ = [
     "nf4_hybrid_skip_modules",
     "nf4_hybrid_load_skip_modules",
     "nf4_hybrid_experts_only_fits",
+    "nf4_hybrid_resident_decision",
+    "nf4_hybrid_auto_offload_decision",
 ]
 
 NF4_HYBRID_EXPERTS_ONLY_ENV = "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"
@@ -151,6 +154,30 @@ def _placement_devices(device_map, device_count, current):
     return None
 
 
+def _cards_needed(weights, free):
+    """Fewest leading cards (primary first) that hold `weights` plus max(2 GiB, 20% of their free memory), the
+    share the device-map planner keeps for activations; None when even all of them do not."""
+    total = 0
+    for k, f in enumerate(free, 1):
+        total += f
+        if weights + max(2 * _GIB, int(0.2 * total)) <= total:
+            return k
+    return None
+
+
+def nf4_hybrid_resident_decision(old, new, free):
+    """(keep, reason): keep the 16-bit modules only when the new load fits fully resident on as many cards as the
+    old one, so nothing is offloaded or spread that was not before."""
+    old_cards, new_cards = _cards_needed(old, free), _cards_needed(new, free)
+    if new_cards is not None and new_cards == old_cards:
+        return True, None
+    if old_cards is None:
+        return False, "the NF4 load does not fit the free GPU memory either way"
+    if new_cards is None:
+        return False, "they would not fit the free GPU memory"
+    return False, f"they would need {new_cards} GPUs instead of {old_cards}"
+
+
 def nf4_hybrid_experts_only_fits(
     model_name,
     base_skip_modules,
@@ -163,24 +190,25 @@ def nf4_hybrid_experts_only_fits(
     local_files_only = False,
     variant = None,
 ):
-    """(keep, extra_bytes). keep is False only when the old NF4 load fits the primary card (or the cards) and
-    the 16-bit modules would not: weights plus max(2 GiB, 20% of free) of headroom, the share the device-map
-    planner keeps for activations. Anything it cannot size (no CUDA, no safetensors, a sharded multi-process
-    launch whose per-rank share it does not know) keeps the default."""
+    """(keep, extra_bytes, reason) for a load without offload_layers = "auto", sized from the checkpoint's
+    safetensors headers: keep only when the load with the 16-bit modules fits fully resident on as many cards
+    as the old NF4 load (nf4_hybrid_resident_decision). A load it cannot size falls back to the old list."""
     if nf4_hybrid_experts_only_mode() == "force":
-        return True, None
+        return True, None, None
     try:
-        if int(os.environ.get("WORLD_SIZE", "1") or 1) > 1:
-            return True, None
         import torch
 
         if not torch.cuda.is_available() or torch.cuda.device_count() == 0:
-            return True, None
-        devices = _placement_devices(
-            device_map, torch.cuda.device_count(), torch.cuda.current_device()
-        )
+            return True, None, None  # no GPU to fit: the CPU loader has its own list
+        current = torch.cuda.current_device()
+        if isinstance(device_map, dict) and any(v in ("cpu", "disk") for v in device_map.values()):
+            return False, None, "the device map already offloads part of the model"
+        if int(os.environ.get("WORLD_SIZE", "1") or 1) > 1:
+            devices = [current]  # each rank holds what it loads on its own card
+        else:
+            devices = _placement_devices(device_map, torch.cuda.device_count(), current)
         if not devices:
-            return True, None
+            return False, None, "the device map is not one this check can size"
         from ..parallel_auto import _checkpoint_tensors, checkpoint_estimate
 
         tensors = _checkpoint_tensors(
@@ -197,16 +225,30 @@ def nf4_hybrid_experts_only_fits(
         new, _ = checkpoint_estimate(
             tensors, load_in_4bit = True, skip_modules = base + list(hybrid_skip_modules)
         )
-        extra = max(0, new - old)
         free = [int(torch.cuda.mem_get_info(d)[0]) for d in devices]
-    except Exception:
-        return True, None
+    except Exception as error:
+        return False, None, f"their size could not be checked ({type(error).__name__})"
+    keep, reason = nf4_hybrid_resident_decision(old, new, free)
+    return keep, max(0, new - old), reason
 
-    def need(weights, budget):
-        return weights + max(2 * _GIB, int(0.2 * budget))
 
-    if need(old, free[0]) <= free[0]:
-        # The old load fit one card: keep it on one card.
-        return need(new, free[0]) <= free[0], extra
-    total = sum(free)
-    return need(new, total) <= total or need(old, total) > total, extra
+def nf4_hybrid_auto_offload_decision(new_plan, old_plan = None):
+    """(keep, reason) for offload_layers = "auto", from the block swap planner's own plans `(layers, device_map,
+    embedding)`: keep only when the plan with the 16-bit modules offloads nothing (no layer, not the embedding)
+    and, when the old plan is known, places the model on no more cards than it."""
+    layers, device_map, embedding = new_plan
+    if layers or embedding:
+        what = f"{layers} decoder layers" if layers else "the input embedding"
+        return False, f'offload_layers = "auto" would offload {what} to host RAM'
+    if old_plan is not None and _map_cards(device_map) > _map_cards(old_plan[1]):
+        return (
+            False,
+            f"they would need {_map_cards(device_map)} GPUs instead of {_map_cards(old_plan[1])}",
+        )
+    return True, None
+
+
+def _map_cards(device_map):
+    if isinstance(device_map, dict):
+        return len({v for v in device_map.values() if v not in ("cpu", "disk", "meta")}) or 1
+    return 1

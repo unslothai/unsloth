@@ -17,8 +17,10 @@ transformers = pytest.importorskip("transformers")
 from unsloth.models import nf4_hybrid  # noqa: E402
 from unsloth.models.nf4_hybrid import (  # noqa: E402
     NF4_HYBRID_EXPERTS_ONLY_ENV,
+    nf4_hybrid_auto_offload_decision,
     nf4_hybrid_experts_only_fits,
     nf4_hybrid_load_skip_modules,
+    nf4_hybrid_resident_decision,
     nf4_hybrid_skip_modules,
 )
 
@@ -313,17 +315,7 @@ class _Cuda:
         return self.free[index], 96 * GIB
 
 
-@pytest.mark.parametrize(
-    "free, old, new, keep",
-    [
-        ([40 * GIB], 20 * GIB, 22 * GIB, True),  # both fit one card
-        ([24 * GIB], 17 * GIB, 21 * GIB, False),  # the old load fit, the 16-bit modules would not
-        ([24 * GIB], 30 * GIB, 34 * GIB, True),  # neither fits: no fallback to change anything
-        ([24 * GIB, 24 * GIB], 30 * GIB, 34 * GIB, True),  # spread over two cards either way
-        ([24 * GIB, 24 * GIB], 17 * GIB, 21 * GIB, False),  # old fit one card: keep it on one card
-    ],
-)
-def test_fit_guard(env, monkeypatch, free, old, new, keep):
+def _mock_sizes(monkeypatch, free, old, new):
     import unsloth.parallel_auto as pa
 
     monkeypatch.setattr(torch, "cuda", _Cuda(free))
@@ -334,13 +326,109 @@ def test_fit_guard(env, monkeypatch, free, old, new, keep):
         "checkpoint_estimate",
         lambda tensors, load_in_4bit, skip_modules: (new if "q_proj" in skip_modules else old, 0),
     )
+
+
+# Not offload_layers = "auto": sized from the safetensors headers (weights + max(2 GiB, 20%) per card set).
+@pytest.mark.parametrize(
+    "free, old, new, keep, why",
+    [
+        ([40 * GIB], 20 * GIB, 22 * GIB, True, None),  # fits resident on one card either way
+        ([24 * GIB], 17 * GIB, 21 * GIB, False, "would not fit"),  # old fits, new does not
+        (
+            [24 * GIB],
+            30 * GIB,
+            34 * GIB,
+            False,
+            "either way",
+        ),  # neither fits: old list, no more offload
+        (
+            [24 * GIB, 24 * GIB],
+            17 * GIB,
+            21 * GIB,
+            False,
+            "2 GPUs instead of 1",
+        ),  # new needs 2 cards
+        (
+            [24 * GIB, 24 * GIB],
+            30 * GIB,
+            34 * GIB,
+            True,
+            None,
+        ),  # both need the same 2 cards, resident
+        (
+            [24 * GIB, 24 * GIB],
+            34 * GIB,
+            40 * GIB,
+            False,
+            "would not fit",
+        ),  # old fits 2 cards, new none
+    ],
+)
+def test_fit_guard_resident(env, monkeypatch, free, old, new, keep, why):
+    _mock_sizes(monkeypatch, free, old, new)
     hybrid = nf4_hybrid_skip_modules(["qwen4_moe"])
-    assert nf4_hybrid_experts_only_fits("m", ["lm_head"], hybrid, "unsloth") == (keep, new - old)
-    env("1")
-    assert nf4_hybrid_experts_only_fits("m", ["lm_head"], hybrid, "unsloth")[0] is True
-    env(None)
+    got_keep, extra, reason = nf4_hybrid_experts_only_fits("m", ["lm_head"], hybrid, "unsloth")
+    assert (got_keep, extra) == (keep, new - old)
+    assert (reason is None) if keep else (why in reason)
+    env("1")  # forced: no check
+    assert nf4_hybrid_experts_only_fits("m", ["lm_head"], hybrid, "unsloth") == (True, None, None)
+
+
+def test_fit_guard_unknowns_fall_back(env, monkeypatch):
+    _mock_sizes(monkeypatch, [40 * GIB], 20 * GIB, 22 * GIB)
+    hybrid = nf4_hybrid_skip_modules(["qwen4_moe"])
+    # A map that already offloads, a map it cannot size, a checkpoint it cannot read: the old list.
+    assert not nf4_hybrid_experts_only_fits("m", [], hybrid, {"a": 0, "b": "cpu"})[0]
+    assert not nf4_hybrid_experts_only_fits("m", [], hybrid, "mps")[0]
+    import unsloth.parallel_auto as pa
+
+    monkeypatch.setattr(pa, "_checkpoint_tensors", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    keep, _, reason = nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth")
+    assert not keep and "OSError" in reason
+    # A distributed rank sizes its own card.
+    _mock_sizes(monkeypatch, [40 * GIB, 8 * GIB], 20 * GIB, 22 * GIB)
     monkeypatch.setenv("WORLD_SIZE", "2")
-    assert nf4_hybrid_experts_only_fits("m", ["lm_head"], hybrid, "unsloth") == (True, None)
+    assert nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth")[0]
+
+
+# offload_layers = "auto": decided from the block swap planner's own plans (layers, device_map, embedding).
+@pytest.mark.parametrize(
+    "new_plan, old_plan, keep, why",
+    [
+        ((0, "unsloth", False), None, True, None),  # fits resident
+        (
+            (3, {"": 0}, False),
+            None,
+            False,
+            "3 decoder layers",
+        ),  # old resident, new offloads 3 layers
+        ((9, {"": 0}, False), (6, {"": 0}, False), False, "9 decoder layers"),  # neither fits
+        (
+            (0, {"": 0}, True),
+            None,
+            False,
+            "input embedding",
+        ),  # new would move the embedding to host RAM
+        ((0, {"a": 0, "b": 1}, False), (0, {"a": 0, "b": 0}, False), False, "2 GPUs instead of 1"),
+        ((0, {"a": 0, "b": 1}, False), (0, {"a": 0, "b": 1}, False), True, None),
+    ],
+)
+def test_auto_offload_decision(new_plan, old_plan, keep, why):
+    got, reason = nf4_hybrid_auto_offload_decision(new_plan, old_plan)
+    assert got == keep
+    assert (reason is None) if keep else (why in reason)
+
+
+def test_resident_decision_never_adds_offload_or_cards():
+    """Over a grid of sizes: whenever it keeps the 16-bit modules, the new load is resident on as many cards."""
+    from unsloth.models.nf4_hybrid import _cards_needed
+    for cards in ([24 * GIB], [16 * GIB, 16 * GIB], [80 * GIB]):
+        for old in range(4, 90, 3):
+            for extra in (1, 2, 4, 9):
+                old_b, new_b = old * GIB, (old + extra) * GIB
+                keep, _ = nf4_hybrid_resident_decision(old_b, new_b, cards)
+                if keep:
+                    assert _cards_needed(new_b, cards) == _cards_needed(old_b, cards) is not None
 
 
 def test_placement_devices():
