@@ -5332,6 +5332,7 @@ export const uk = {
       uploadConfigTooltip: "Завантажити збережену конфігурацію YAML",
       saveConfigTooltip: "Завантажити поточну конфігурацію як YAML",
       resetConfigTooltip: "Скинути до значень моделі за замовчуванням",
+      rlObjectiveDropped: "Навчання {objective} не застосовується до цієї моделі, тому файл завантажено як SFT зі швидкістю навчання SFT.",
       rlLoadedAsSft:
         "Навчання {objective} ще недоступне на Apple Silicon, тому його завантажено як SFT зі швидкістю навчання SFT.",
       configLoaded: "Конфігурацію завантажено",

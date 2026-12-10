@@ -4970,6 +4970,7 @@ export const ar = {
       uploadConfigTooltip: "تحميل تكوين YAML محفوظ",
       saveConfigTooltip: "تنزيل التكوين الحالي بصيغة YAML",
       resetConfigTooltip: "إعادة التعيين إلى إعدادات النموذج الافتراضية",
+      rlObjectiveDropped: "لا ينطبق تدريب {objective} على هذا النموذج، لذا تم تحميل الملف كـ SFT بمعدل تعلم SFT.",
       rlLoadedAsSft: "تدريب {objective} غير متاح بعد على Apple Silicon، لذلك تم تحميله كـ SFT بمعدل تعلّم SFT.",
       configLoaded: "تم تحميل التكوين",
       failedToLoadConfig: "فشل تحميل التكوين",

@@ -4999,6 +4999,7 @@ export const ru = {
       uploadConfigTooltip: "Загрузить сохранённую конфигурацию YAML",
       saveConfigTooltip: "Скачать текущую конфигурацию как YAML",
       resetConfigTooltip: "Сбросить к значениям модели по умолчанию",
+      rlObjectiveDropped: "Обучение {objective} неприменимо к этой модели, поэтому файл загружен как SFT со скоростью обучения SFT.",
       rlLoadedAsSft: "Обучение {objective} пока недоступно на Apple Silicon, поэтому загружено как SFT со скоростью обучения SFT.",
       configLoaded: "Конфигурация загружена",
       failedToLoadConfig: "Не удалось загрузить конфигурацию",
