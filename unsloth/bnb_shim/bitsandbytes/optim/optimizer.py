@@ -308,7 +308,6 @@ def _multi_tensor_step(
     if (
         not isinstance(optimizer, base2)
         or getattr(optimizer, "optimizer_name", None) != "adam"
-        or (getattr(optimizer, "is_paged", False) and base2 is not Optimizer2State)
         or any(k in vars(optimizer) for k in ("init_state", "get_config"))
         or ("update_step" in vars(optimizer) and _stochastic_seeds(optimizer) is None)
         or cls.update_step is not base2.update_step
@@ -347,6 +346,8 @@ def _multi_tensor_step(
             active.append((gindex, pindex, group, p))
     if not active:
         return False
+    if _paged_declined(optimizer, base2, device):
+        return False
     if any(p.dtype is torch.bfloat16 for _, _, _, p in active) and not _bf16_triton_ok(device):
         return False
     kernels = _triton_kernels(device)
@@ -377,6 +378,7 @@ def _multi_tensor_step(
         if len(optimizer.state[p]) == 0:
             optimizer.init_state(group, p, gindex, pindex)
     parts = {}
+    paged = []
     floored = _v_floor_check()
     for gindex, pindex, group, p in active:
         st = optimizer.state[p]
@@ -390,8 +392,12 @@ def _multi_tensor_step(
         )
         for k in keys:
             v = st.get(k)
-            if not torch.is_tensor(v) or v.device != device or not v.is_contiguous():
+            if not torch.is_tensor(v) or not v.is_contiguous():
                 return False
+            if v.device != device:
+                if not _paged_on(v, device):
+                    return False
+                paged.append(v)
         # 8-bit embedding state (own_8bit.embedding_state_8bit) launches apart with a floored second moment,
         # rounding the weight as the per-tensor V_FLOOR kernel does
         floor = eight and floored is not None and floored(p)
@@ -432,6 +438,10 @@ def _multi_tensor_step(
             plans[key] = plan
         launches.append((plan, members))
         key_of[id(plan)] = key[2]
+    if paged:
+        if not _paged_fits(paged, device):
+            return False
+        _prefetch(paged)
     seed_for = _stochastic_seeds(optimizer)
     rounded = False
     for plan, members in launches:
@@ -462,6 +472,103 @@ def _multi_tensor_step(
 
 
 _SR_STEPS = "_unsloth_sr_multi_tensor_steps"
+
+
+def _paged_on(t, device):
+    """Installed bitsandbytes' paged state: managed memory on a CPU-typed tensor, page_deviceid names the device."""
+    return (
+        getattr(t, "is_paged", False)
+        and t.device.type == "cpu"
+        and device.type == "cuda"
+        and getattr(t, "page_deviceid", None) == device.index
+    )
+
+
+_CONCURRENT_MANAGED = {}
+_CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS = 89
+
+
+def _query_concurrent_managed(index):
+    """CONCURRENT_MANAGED_ACCESS of torch's device index (CUDA_VISIBLE_DEVICES applies); None if unavailable."""
+    import ctypes
+    import sys
+
+    name = "nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1"
+    try:
+        lib = ctypes.WinDLL(name) if sys.platform == "win32" else ctypes.CDLL(name)
+        dev, value = ctypes.c_int(), ctypes.c_int()
+        if lib.cuInit(0) != 0 or lib.cuDeviceGet(ctypes.byref(dev), int(index)) != 0:
+            return None
+        attribute = _CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS
+        if lib.cuDeviceGetAttribute(ctypes.byref(value), attribute, dev) != 0:
+            return None
+        return bool(value.value)
+    except Exception:
+        return None
+
+
+def _wsl_or_windows():
+    import platform
+    import sys
+
+    try:
+        release = platform.uname().release.lower()
+    except Exception:
+        release = ""
+    return sys.platform == "win32" or "microsoft" in release
+
+
+def _concurrent_managed_access(device):
+    """concurrentManagedAccess: 0 on Windows and WSL2 (no host access to managed memory mid-kernel, no prefetch)."""
+    index = torch.cuda.current_device() if device.index is None else device.index
+    known = _CONCURRENT_MANAGED.get(index)
+    if known is None:
+        known = _query_concurrent_managed(index)
+        if known is None:
+            known = not _wsl_or_windows()
+        _CONCURRENT_MANAGED[index] = known
+    return known
+
+
+def _paged_declined(optimizer, base2, device):
+    """True when bitsandbytes' paged optimizer keeps its own step: no concurrent managed access on this device."""
+    return (
+        getattr(optimizer, "is_paged", False)
+        and base2 is not Optimizer2State
+        and not _concurrent_managed_access(device)
+    )
+
+
+_PAGED_HELD_FLOOR = {}
+
+
+def _paged_margin(total):
+    return max(1 << 30, total // 10)
+
+
+def _paged_fits(paged, device):
+    """Paged state must fit beside torch's reserved memory, else pages thrash (2.6-3.3x slower on a T4 at 50% spill)."""
+    need = sum(t.numel() * t.element_size() for t in paged)
+    try:
+        free, total = torch.cuda.mem_get_info(device)
+    except Exception:
+        return False
+    # held (context, other processes, resident pages): only the rise above its lowest reading so far is this state's
+    held = max(0, total - free - torch.cuda.memory_reserved(device))
+    index = torch.cuda.current_device() if device.index is None else device.index
+    floor = min(_PAGED_HELD_FLOOR.get(index, held), held)
+    _PAGED_HELD_FLOOR[index] = floor
+    return free + min(held - floor, need) >= need + _paged_margin(total)
+
+
+def _prefetch(paged):
+    import sys
+
+    prefetch = getattr(sys.modules.get("bitsandbytes.functional"), "prefetch_tensor", None)
+    if prefetch is None:
+        return
+    for t in paged:
+        prefetch(t)
 
 
 def _v_floor_of(p):
