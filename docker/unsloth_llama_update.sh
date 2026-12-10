@@ -106,8 +106,7 @@ if [ "$CHECK_ONLY" = "1" ]; then
     exit 0
 fi
 
-# --if-newer (what unsloth-studio-update runs) skips the download when the latest release
-# is already installed, and installs exactly the release it compared against.
+# --if-newer installs exactly the release it compared against
 if [ "$IF_NEWER" = "1" ]; then
     LATEST="$(resolve_latest)"
     if [ -z "$LATEST" ]; then
