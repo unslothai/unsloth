@@ -4709,6 +4709,20 @@ def gemm_lost_latency(index: int) -> bool:
     return math.isfinite(fused) and math.isfinite(stock) and fused > stock > 0
 
 
+def fused_gemm_state(module: Any) -> Optional[bool]:
+    """Over the int8 Linears this module swapped: True when any runs the fused GEMM (Triton or CUTLASS), False when
+    every one is rotation-only (fused act quant, then cuBLAS), None when none is swapped."""
+    seen = False
+    for m in module.modules() if hasattr(module, "modules") else ():
+        rec = getattr(m, "__dict__", {}).get(_REC)
+        if rec is None:
+            continue
+        seen = True
+        if len(rec) > 4 and rec[4]:
+            return True
+    return False if seen else None
+
+
 def _unlisted_rotated(index: int) -> bool:
     """Unlisted card: ``rotq_h16`` armed for it (probe + its own latency check). Takes no ``diffusion_int8_fused``
     lock: its SwiGLU fusion reaches this through ``rotated_ff`` while holding it."""
