@@ -5901,7 +5901,7 @@ export const zhCN = {
       python: "Python",
       viewCode: "查看代码",
       codeTitle: "{name}:Python 奖励",
-      codeDescription: "与 TRL 奖励函数一样,调用时传入提示、回答以及数据集的每一列。",
+      codeDescription: "与 TRL 奖励函数一样,调用时传入提示、回答以及数据集的每一列。每个回答返回一个分数;返回 None 表示该行不计分。",
       isolationOs: "Python 奖励在 OS 沙盒({backend})中运行",
       isolationSoftware: "此处没有 OS 沙盒:Python 奖励使用软件防护运行",
       scoreError: "错误",

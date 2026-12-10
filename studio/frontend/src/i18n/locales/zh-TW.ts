@@ -6083,7 +6083,7 @@ export const zhTW = {
       python: "Python",
       viewCode: "檢視程式碼",
       codeTitle: "{name}：Python 獎勵",
-      codeDescription: "呼叫時會帶入提示、回答，以及資料集的每一欄，就像 TRL 的獎勵函式一樣。",
+      codeDescription: "呼叫時會帶入提示、回答，以及資料集的每一欄，就像 TRL 的獎勵函式一樣。每個回答回傳一個分數；回傳 None 表示該列不計分。",
       isolationOs: "Python 獎勵在系統沙盒（{backend}）中執行",
       isolationSoftware: "此處沒有系統沙盒：Python 獎勵只以軟體防護機制執行",
       scoreError: "錯誤",

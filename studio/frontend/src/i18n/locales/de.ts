@@ -6098,7 +6098,7 @@ export const de = {
       python: "Python",
       viewCode: "Code ansehen",
       codeTitle: "{name}: Python-Belohnung",
-      codeDescription: "Wird mit Prompts, Antworten und jeder Datensatzspalte aufgerufen, wie eine TRL-Belohnungsfunktion.",
+      codeDescription: "Wird mit Prompts, Antworten und jeder Datensatzspalte aufgerufen, wie eine TRL-Belohnungsfunktion. Gib pro Antwort einen Wert zurück; None lässt diese Zeile unbewertet.",
       isolationOs: "Python-Belohnungen liefen in der OS-Sandbox ({backend})",
       isolationSoftware: "Keine OS-Sandbox hier: Python-Belohnungen liefen mit Software-Schutzmaßnahmen",
       scoreError: "Fehler",

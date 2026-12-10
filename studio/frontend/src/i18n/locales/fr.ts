@@ -6109,7 +6109,7 @@ export const fr = {
       python: "Python",
       viewCode: "Voir le code",
       codeTitle: "{name} : récompense Python",
-      codeDescription: "Appelée avec les prompts, les réponses et chaque colonne du jeu de données, comme une fonction de récompense TRL.",
+      codeDescription: "Appelée avec les prompts, les réponses et chaque colonne du jeu de données, comme une fonction de récompense TRL. Renvoyez un score par réponse ; None laisse cette ligne sans score.",
       isolationOs: "Les récompenses Python ont tourné dans le bac à sable du système ({backend})",
       isolationSoftware: "Pas de bac à sable système ici : les récompenses Python ont tourné avec des protections logicielles",
       scoreError: "erreur",

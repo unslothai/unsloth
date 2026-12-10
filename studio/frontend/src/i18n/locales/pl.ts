@@ -6458,7 +6458,7 @@ export const pl = {
       python: "Python",
       viewCode: "Zobacz kod",
       codeTitle: "{name}: nagroda w Pythonie",
-      codeDescription: "Wywoływana z poleceniami, dokończeniami i każdą kolumną zbioru danych, jak funkcja nagrody TRL.",
+      codeDescription: "Wywoływana z poleceniami, dokończeniami i każdą kolumną zbioru danych, jak funkcja nagrody TRL. Zwróć jeden wynik na każde dokończenie; None pozostawia ten wiersz bez wyniku.",
       isolationOs: "Nagrody Python działały w piaskownicy systemu ({backend})",
       isolationSoftware: "Tu nie ma piaskownicy systemu: nagrody Python działały tylko z programowymi zabezpieczeniami",
       scoreError: "błąd",

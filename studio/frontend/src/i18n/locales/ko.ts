@@ -5991,7 +5991,7 @@ export const ko = {
       python: "Python",
       viewCode: "코드 보기",
       codeTitle: "{name}: Python 보상",
-      codeDescription: "TRL 보상 함수처럼 프롬프트, 응답, 데이터셋의 모든 열을 받아 호출됩니다.",
+      codeDescription: "TRL 보상 함수처럼 프롬프트, 응답, 데이터셋의 모든 열을 받아 호출됩니다. 응답마다 점수 하나를 반환하세요. None을 반환하면 그 행은 점수 없이 남습니다.",
       isolationOs: "Python 보상이 OS 샌드박스({backend})에서 실행되었습니다",
       isolationSoftware: "OS 샌드박스가 없어 Python 보상이 소프트웨어 보호 장치와 함께 실행되었습니다",
       scoreError: "오류",
