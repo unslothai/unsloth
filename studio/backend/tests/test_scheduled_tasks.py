@@ -1271,6 +1271,30 @@ def test_a_run_whose_text_came_before_its_last_tool_call_is_still_saved(monkeypa
     assert search["toolName"] == "web_search" and search["result"]
 
 
+def test_each_round_keeps_its_own_reasoning_and_thought_signature():
+    signature = {"google": {"thought_signature": "sig-1"}}
+    steps = _relayed_steps(
+        [
+            {"choices": [{"delta": {"reasoning_content": "Search first."}}]},
+            {"choices": [{"delta": {"tool_calls": [
+                {"index": 0, "id": "call_a", "function": {"name": "web_search", "arguments": ""}},
+            ]}}]},
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "extra_content": signature}]}}]},
+            {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_a"},
+            {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "call_a", "result": "r"},
+            {"choices": [{"delta": {"reasoning_content": "Now answer."}}]},
+            {"choices": [{"delta": {"content": "Done."}}]},
+        ]
+    )
+    steps.flush_reasoning()
+
+    first, call, last = steps.parts
+    assert first == {"type": "reasoning", "text": "Search first."}
+    assert call["extra_content"] == signature
+    assert last == {"type": "reasoning", "text": "Now answer."}
+    assert len(steps.reasoning_durations) == 2 and steps.text == "Done."
+
+
 def test_an_mcp_app_result_keeps_its_widget_out_of_the_replayed_text():
     ui = {"resourceUri": "ui://docs/view", "_meta": {"secret": "app-only"}}
     images = '\n__MCP_IMAGES__:[{"data": "aGk=", "mimeType": "image/png"}]'

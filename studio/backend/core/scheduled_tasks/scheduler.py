@@ -10,6 +10,7 @@ import contextlib
 import json
 import re
 import threading
+import time
 import uuid
 import weakref
 from dataclasses import dataclass, field
@@ -80,6 +81,7 @@ class Answer:
     # The task chat's message the history ended on; the answer is saved under it.
     chat_parent_id: Optional[str] = None
     steps: list[dict] = field(default_factory = list)
+    reasoning_durations: list[int] = field(default_factory = list)
 
 
 @dataclass
@@ -821,7 +823,12 @@ class _ToolSteps:
     def __init__(self) -> None:
         self.parts: list[dict] = []
         self.text = ""
+        self.reasoning = ""
+        self.reasoning_durations: list[int] = []
+        self._thought: list[float] = []
         self._active: dict[Any, dict] = {}
+        self._extra: dict[Any, dict] = {}
+        self._indexed: dict[Any, Any] = {}
 
     async def relay(self, lines: Any):
         async for line in lines:
@@ -841,8 +848,36 @@ class _ToolSteps:
                 continue
             if isinstance(event, dict):
                 for choice in event.get("choices") or []:
-                    self.text += (choice.get("delta") or {}).get("content") or ""
+                    self._delta(choice.get("delta") or {})
             yield line
+
+    def _delta(self, delta: dict) -> None:
+        self.text += delta.get("content") or ""
+        if delta.get("reasoning_content"):
+            self.reasoning += delta["reasoning_content"]
+            self._thought = [*self._thought[:1], time.monotonic()]
+        for call in delta.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            # Gemini sends a call's thought signature only here; the follow-up must replay it.
+            call_id = call.get("id") or self._indexed.get(call.get("index"))
+            if call.get("id"):
+                self._indexed[call.get("index")] = call["id"]
+            extra = call.get("extra_content")
+            if not call_id or not isinstance(extra, dict):
+                continue
+            target = self._active.get(call_id)
+            if target is not None:
+                target["extra_content"] = {**target.get("extra_content", {}), **extra}
+            else:
+                self._extra[call_id] = {**self._extra.get(call_id, {}), **extra}
+
+    def flush_reasoning(self) -> None:
+        if self.reasoning.strip():
+            self.parts.append({"type": "reasoning", "text": self.reasoning})
+            self.reasoning_durations.append(max(0, round(self._thought[-1] - self._thought[0])))
+        self.reasoning = ""
+        self._thought = []
 
     def _start(self, event: dict) -> None:
         name = str(event.get("tool_name") or "tool")
@@ -859,6 +894,7 @@ class _ToolSteps:
             call.update(fields)
             _merge_provenance(call, event.get("provenance"))
             return
+        self.flush_reasoning()
         if self.text.strip():
             self.parts.append({"type": "text", "text": self.text})
         self.text = ""
@@ -869,6 +905,10 @@ class _ToolSteps:
             **fields,
         }
         _merge_provenance(call, event.get("provenance"))
+        extra = self._extra.pop(call_id, None) if call_id else None
+        if extra:
+            call["extra_content"] = extra
+        self._indexed.clear()
         if call_id:
             self._active[call_id] = call
         self.parts.append(call)
@@ -1243,17 +1283,21 @@ async def generate_answer(
     choices = data.get("choices") or [{}]
     message = choices[0].get("message") or {}
     content = steps.text if steps.parts else message.get("content") or ""
+    if steps.parts:
+        # Each round keeps its own thinking, so a follow-up replays it with the call it led to.
+        steps.flush_reasoning()
     if not content.strip() and not any(part["type"] == "text" for part in steps.parts):
         raise RunFailed("empty")
     return Answer(
         content = content,
-        reasoning = message.get("reasoning_content") or "",
+        reasoning = "" if steps.parts else message.get("reasoning_content") or "",
         model = serving.get("model") or data.get("model") or None,
         checkpoint = serving.get("checkpoint"),
         gguf_variant = serving.get("gguf_variant"),
         provider = provider,
         chat_parent_id = chat_parent_id,
         steps = steps.parts,
+        reasoning_durations = steps.reasoning_durations,
     )
 
 
@@ -1386,6 +1430,11 @@ def _answer_parts(
         parts.append({"type": "reasoning", "text": answer.reasoning})
         seconds = max(0, round((answered_at - started_at) / 1000))
         metadata.update(reasoningDuration = seconds, reasoningDurations = [seconds])
+    elif answer.reasoning_durations:
+        metadata.update(
+            reasoningDuration = sum(answer.reasoning_durations),
+            reasoningDurations = answer.reasoning_durations,
+        )
     parts.extend(answer.steps)
     if answer.content.strip() or not answer.steps:
         parts.append({"type": "text", "text": answer.content})
