@@ -2335,16 +2335,22 @@ def _install_cell_lower_bound(
             ):
                 best = None
             continue
+        # One invocation is one resolution, so its packages are aggregated before any of them
+        # replaces an earlier line: an unreadable argument beside an explicit target spec in the
+        # same command cannot supersede that spec, and a bounded range floors at its own lower
+        # bound when its cap excludes whatever an earlier line installed.
+        floors: list[str] = []
+        exacts: list[str] = []
+        caps: list[tuple[str, bool]] = []
+        unknown = False
         for raw in inv.packages:
             variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}", raw.strip())
             if variable is not None and _placeholder_is_quoted(inv.raw, variable.group(1)):
                 literals = _interpolated_literals(install_cell, variable.group(1), inv.line_no)
-                if literals is None:
-                    # The binding cannot be read, so this line installs the target as an
-                    # unknown spec and replaces whatever an earlier line installed.
-                    best = None
+                if literals is None or not literals:
+                    unknown = True  # installs an unknown spec, which may be the target
                     continue
-                if literals and not any(
+                if not any(
                     (sp := parse_spec(literal)) is not None and sp.name == target
                     for literal in literals
                 ):
@@ -2352,29 +2358,29 @@ def _install_cell_lower_bound(
                 floored = _literal_floor(literals, target, environment)
                 if floored is not None:
                     ver, exact = floored
-                    if exact:
-                        best = ver
-                    elif best is None or cmp_versions(ver, best) > 0:
-                        best = ver
-                    continue
+                    (exacts if exact else floors).append(ver)
                 cap = _literal_cap(literals, target, environment)
-                if cap is not None and best is not None and _cap_excludes(cap, best):
-                    best = None
-                elif not literals:
-                    best = None  # no binding reaches this install; it installs an unknown spec
+                if cap is not None:
+                    caps.append(cap)
                 continue
             ver = _spec_lower_bound(raw, target, environment)
             if ver is not None:
-                if _spec_is_exact_pin(raw, target, environment):
-                    # A later exact pin replaces whatever an earlier line installed, so it
-                    # floors the cell on its own instead of feeding the maximum so far.
-                    best = ver
-                elif best is None or cmp_versions(ver, best) > 0:
-                    best = ver
-                continue
+                (exacts if _spec_is_exact_pin(raw, target, environment) else floors).append(ver)
             cap = _spec_upper_bound(raw, target, environment)
-            if cap is not None and best is not None and _cap_excludes(cap, best):
-                best = None
+            if cap is not None:
+                caps.append(cap)
+        if exacts:
+            # An exact pin in this resolution replaces whatever an earlier line installed.
+            best = exacts[-1]
+        elif floors or caps:
+            if best is not None and any(_cap_excludes(cap, best) for cap in caps):
+                best = max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
+            elif floors:
+                ver = max(floors, key = functools.cmp_to_key(cmp_versions))
+                if best is None or cmp_versions(ver, best) > 0:
+                    best = ver
+        elif unknown:
+            best = None
     return best
 
 

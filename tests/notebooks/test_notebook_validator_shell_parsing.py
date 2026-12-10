@@ -4829,3 +4829,35 @@ def test_torchao_floor_reads_an_interpolated_literal():
         )
         == "0.16.0"
     )
+
+    # A bounded range floors at its own lower bound when its cap excludes the earlier floor,
+    # whether the range is literal or interpolated.
+    bounded = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '!pip install --no-deps --force-reinstall "torchao>=0.10.0,<=0.15.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(bounded, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(bounded, colab, "nb.ipynb", 0) != []
+    bounded_interp = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            '_torchao = "torchao>=0.10.0,<=0.15.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(bounded_interp, "torchao") == "0.10.0"
+
+    # One invocation is one resolution: an unreadable interpolated argument beside an explicit
+    # torchao spec in the same command cannot clear the floor that spec credits.
+    same_invocation = "\n".join(
+        [
+            'version = "1.0"',
+            '_other = f"tqdm=={version}"',
+            '!pip install --no-deps --upgrade "torchao>=0.16.0" "{_other}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(same_invocation, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(same_invocation, colab, "nb.ipynb", 0) == []
