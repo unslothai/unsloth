@@ -123,6 +123,7 @@ function world(
       },
       "@/features/chat/voice/barge-gate": {
         createBargeGate: () => ({ loudMs: 0 }),
+        resetBargeGate: () => {},
         stepBargeGate: () => false,
       },
       "@/features/chat/voice/clip-speculation": clipSpeculation,

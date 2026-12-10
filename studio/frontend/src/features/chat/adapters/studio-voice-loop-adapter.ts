@@ -6,6 +6,7 @@ import { encodeWav } from "@/features/chat/adapters/pcm-recorder";
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import {
   createBargeGate,
+  resetBargeGate,
   stepBargeGate,
 } from "@/features/chat/voice/barge-gate";
 import {
@@ -100,6 +101,8 @@ const BARGE_CONFIRMED_MS = 250;
 const VAD_MIN_SPEECH_MS = 300;
 // The probe clip holds only ~BARGE_CONFIRMED_MS of voice: the full bar always failed it.
 const BARGE_VAD_MIN_SPEECH_MS = 200;
+// The reply pauses before the detector answers; one slower than this counts as speech.
+const BARGE_VAD_WAIT_MS = 300;
 // STT hallucinates on long leading/trailing silence, so the clip is trimmed to the voiced span plus this.
 const SILENCE_PAD_MS = 200;
 const REVEAL_CHAR_MS = 12;
@@ -467,7 +470,9 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     );
     let vadReady = false;
     let bargeConfirming = false;
-    // The gate resets on the first quiet frame, so a word ending before the answer would otherwise count as none.
+    // Paused on the gate alone: a session ending before the detector said yes lets the reply go on.
+    let bargePaused = false;
+    // The longest loud run while the detector was asked: the gate can reset meanwhile.
     let bargePeakMs = 0;
     const preroll: Float32Array[] = [];
     let bargedIn = heldTurn !== null && heldFromBarge;
@@ -628,6 +633,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     ) => {
       if (ended) return;
       ended = true;
+      if (bargePaused && !bargedIn) requestVoiceBargeAbort();
       utteranceInFlight = false;
       if (liveSession === handle) liveSession = null;
       endZeroRun();
@@ -1025,11 +1031,21 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             });
         }
 
+        const framesGated = () => micMuted || inputsReadyKey !== inputsKey;
+        const dropBargePause = () => {
+          resetBargeGate(bargeGate);
+          bargePeakMs = 0;
+          if (!bargePaused || bargedIn) return;
+          bargePaused = false;
+          requestVoiceBargeAbort();
+        };
         let wasMuted = false;
         processor.onaudioprocess = (event) => {
           if (ended || finalizing) return;
-          if (micMuted || inputsReadyKey !== inputsKey || stream?.getAudioTracks()[0]?.muted) {
+          if (framesGated() || stream?.getAudioTracks()[0]?.muted) {
             wasMuted = true;
+            // A reply paused on the gate resumes: no barge-in is taken from a muted or still-loading mic.
+            dropBargePause();
             return;
           }
           if (wasMuted) {
@@ -1108,6 +1124,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             }
             if (bargeConfirming) return;
             bargeConfirming = true;
+            bargePaused = true;
+            requestVoiceBargeIn();
             bargePeakMs = bargeGate.loudMs;
             const total = preroll.reduce((n, c) => n + c.length, 0);
             const probe = new Float32Array(total);
@@ -1116,18 +1134,24 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
               probe.set(c, at);
               at += c.length;
             }
-            void clipHasSpeech(wavBlob(probe, sampleRate), BARGE_VAD_MIN_SPEECH_MS).then((voiced) => {
+            let answered = false;
+            const answer = (voiced: boolean | null) => {
+              if (answered) return;
+              answered = true;
+              clearTimeout(slow);
               bargeConfirming = false;
               if (ended || bargedIn) return;
-              if (voiced === false) {
-                bargeGate.loudMs = 0;
-                bargePeakMs = 0;
+              // Muted or gated while the detector was asked (the pause already dropped): not a barge-in.
+              if (voiced === false || framesGated() || !bargePaused) {
+                dropBargePause();
                 if (hearingHint.reject() === false)
                   useChatRuntimeStore.getState().setVoiceHearing(false);
                 return;
               }
               commitBarge();
-            });
+            };
+            const slow = setTimeout(() => answer(true), BARGE_VAD_WAIT_MS);
+            void clipHasSpeech(wavBlob(probe, sampleRate), BARGE_VAD_MIN_SPEECH_MS).then(answer);
             return;
           }
           // Playback ended before the barge-in gate fired: the preroll is this utterance's opening.

@@ -89,7 +89,7 @@ test("a turn queued behind a reply that already ended is sent, not parked", () =
 });
 
 test("the barge-in probe is judged on the shorter bar its clip can meet", () => {
-  assert.match(loop, /BARGE_VAD_MIN_SPEECH_MS,?\s*\)\.then\(\(voiced\) => \{/);
+  assert.match(loop, /BARGE_VAD_MIN_SPEECH_MS,?\s*\)\.then\(answer\);/);
 });
 
 test("a draft typed before speaking leads the spoken turn instead of being cleared", () => {
