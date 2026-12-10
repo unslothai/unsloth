@@ -4245,6 +4245,7 @@ class FastLlamaModel:
         # A download counter, to see whether environments are breaking or HF is down.
         get_statistics(kwargs.get("local_files_only", False))
 
+        dtype = _normalize_dtype(dtype)
         if dtype is None:
             dtype = torch.float16 if not SUPPORTS_BFLOAT16 else torch.bfloat16
         # XPU runs an explicit bf16 request (emulated if need be), as before the native-bf16 probe.
@@ -4263,8 +4264,6 @@ class FastLlamaModel:
                 "Unsloth: vLLM does not accept bfloat16 on this Intel GPU. Will change to float16."
             )
             dtype = torch.float16
-
-        assert dtype == torch.float16 or dtype == torch.bfloat16 or dtype == torch.float32
 
         # Pop a user config so HF does not receive it again via **kwargs beside our config= (duplicate kwarg).
         user_config = kwargs.pop("config", None)

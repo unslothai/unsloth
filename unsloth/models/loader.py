@@ -237,6 +237,7 @@ from ._utils import (
     unsloth_compile_transformers,
     fast_inference_setup,
     _requested_float32,
+    _normalize_dtype,
     _mark_requested_float32,
     _mark_forced_float32,
     _drop_float16_overflowing_attention_dropout,
@@ -1726,6 +1727,7 @@ class FastLanguageModel(FastLlamaModel):
         )
 
         _unsloth_load_begins()
+        dtype = _normalize_dtype(dtype)
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
         gguf_dense_load_goes_packed(
@@ -1878,15 +1880,6 @@ class FastLanguageModel(FastLlamaModel):
                 # FastBaseModel.get_peft_model would leave the tokenizer left padded.
                 delegated._unsloth_llama_train_padding = True
             return _mark_requested_float32(delegated, user_float32), tokenizer
-
-        if isinstance(dtype, str) and dtype in ["float16", "bfloat16", "float32"]:
-            dtype = getattr(torch, dtype)
-        assert (
-            dtype is None
-            or dtype == torch.float16
-            or dtype == torch.bfloat16
-            or dtype == torch.float32
-        )
 
         fast_inference_requested = fast_inference
         # Same fallback as FastModel, before requiring vLLM: it cannot run below compute capability 7.
@@ -2874,6 +2867,7 @@ class FastModel(FastBaseModel):
         )
 
         _unsloth_load_begins()
+        dtype = _normalize_dtype(dtype)
         require_gguf_package(kwargs.get("gguf_file"))
         rope_scaling = _fold_rope_parameters(rope_scaling, kwargs)
         gguf_dense_load_goes_packed(
@@ -2949,8 +2943,6 @@ class FastModel(FastBaseModel):
         check_tiling_available(unsloth_tiled_mlp)
         # Login to allow private models. Before normalization: dtype is also derived below from a 4bit config's compute dtype, which is not a request for the whole model.
         user_float32 = _requested_float32(dtype)
-        if isinstance(dtype, str) and dtype in ["float16", "bfloat16", "float32"]:
-            dtype = getattr(torch, dtype)
         token = hf_login(token)
         if whisper_language is not None:
             assert type(whisper_language) is str
@@ -2976,7 +2968,6 @@ class FastModel(FastBaseModel):
         elif dtype == torch.bfloat16 and not SUPPORTS_BFLOAT16 and not xpu_keeps_explicit_bf16():
             logger.warning_once("Device does not support bfloat16. Will change to float16.")
             dtype = torch.float16
-        assert dtype in (torch.float16, torch.bfloat16, torch.float32)
         assert load_in_fp8 in (True, False, "block")
         refuse_int8_training_in_float32(
             float8_training, supports_bfloat16 = SUPPORTS_BFLOAT16, user_float32 = user_float32

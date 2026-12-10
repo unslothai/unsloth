@@ -16,6 +16,7 @@ __all__ = [
     "config_return_dict",
     "is_bfloat16_supported",
     "_requested_float32",
+    "_normalize_dtype",
     "_mark_requested_float32",
     "_mark_forced_float32",
     "_mark_bfloat16_mixed_precision",
@@ -6069,6 +6070,22 @@ def is_bfloat16_supported():
         return _BF16_BY_DEVICE.get(torch.cuda.current_device(), SUPPORTS_BFLOAT16)
     except Exception:
         return SUPPORTS_BFLOAT16
+
+
+_DTYPE_ALIASES = {"auto": None, "bf16": "bfloat16", "fp16": "float16", "fp32": "float32"}
+
+
+def _normalize_dtype(dtype):
+    """dtype as a torch dtype, or None for the default. Accepts the HF "auto" and bf16 / fp16 / fp32 spellings."""
+    if isinstance(dtype, str):
+        name = _DTYPE_ALIASES.get(dtype, dtype)
+        dtype = None if name is None else getattr(torch, name, dtype)
+    if dtype is None or dtype in (torch.float16, torch.bfloat16, torch.float32):
+        return dtype
+    raise ValueError(
+        f"Unsloth: dtype = {dtype!r} is not supported. Use None, 'auto', torch.float16 ('float16', 'fp16'), "
+        "torch.bfloat16 ('bfloat16', 'bf16') or torch.float32 ('float32', 'fp32')."
+    )
 
 
 def _requested_float32(dtype):

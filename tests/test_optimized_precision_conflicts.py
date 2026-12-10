@@ -231,6 +231,7 @@ def loader():
             float16 = "float16", bfloat16 = "bfloat16", float32 = "float32", dtype = type(None)
         ),
         _requested_float32 = lambda dtype: False,
+        _normalize_dtype = _real_function(path.parent / "_utils.py", "_normalize_dtype"),
         hf_login = lambda token: token,
         requested_device_map = lambda device: device,
         deepspeed_zero3_device_map = lambda device: device,
@@ -278,6 +279,7 @@ def loader():
         # Only a packed Inkling 2 pick re-pins the map, and the resolver above never picks.
         inkling2_default_load_device_map = lambda device_map: device_map,
     )
+    env["_normalize_dtype"].__globals__["torch"] = env["torch"]
     # #19947: from_pretrained imports its GGUF checks from unsloth/_gguf_load.py. That module needs only the stdlib,
     # so the fixture loads all of it (helpers added there later included) instead of stubbing one name at a time.
     for name, value in vars(_gguf_load_module(path.parent.parent / "_gguf_load.py")).items():
@@ -364,6 +366,24 @@ def test_valid_precision_and_existing_overrides(loader, kwargs, allow_bnb, expec
     assert captured["dispatch"]["load_in_4bit"] is expected_4bit
     if "quantization_config" in kwargs:
         assert captured["dispatch"]["quantization_config"] == kwargs["quantization_config"]
+
+
+@pytest.mark.parametrize(
+    "dtype, expected",
+    [("auto", None), ("bf16", "bfloat16"), ("fp16", "float16"), ("float32", "float32")],
+)
+def test_dtype_aliases_are_normalized(loader, dtype, expected):
+    env, captured = loader
+    with pytest.raises(DispatchReached):
+        env["from_pretrained"](dtype = dtype)
+    assert captured["dispatch"]["dtype"] == expected
+
+
+def test_unsupported_dtype_raises_value_error(loader):
+    env, captured = loader
+    with pytest.raises(ValueError, match = "dtype = 'float8' is not supported"):
+        env["from_pretrained"](dtype = "float8")
+    assert "dispatch" not in captured
 
 
 @pytest.mark.parametrize("base_name, expected", [("owner/base-bf16", False), ("owner/base", None)])

@@ -5046,6 +5046,7 @@ class FastBaseModel:
 
         # The base plus tokenizer prefetch runs AFTER the load-mode validation below, so an invalid load_in_* combination fails without first downloading a snapshot.
 
+        dtype = _normalize_dtype(dtype)
         # Whether float32 was asked for rather than arrived at by upcasting: only an explicit request may suppress the V100/T4 float16 autocast (#4082).
         user_float32 = _requested_float32(dtype)
         if dtype is None:
@@ -5074,7 +5075,6 @@ class FastBaseModel:
                 "Unsloth: vLLM does not accept bfloat16 on this Intel GPU. Will change to float16."
             )
             dtype = torch.float16
-        assert dtype in (torch.float16, torch.bfloat16, torch.float32)
 
         bnb_compute_dtype = dtype
         do_forced_float32 = False
