@@ -267,3 +267,16 @@ def test_optimizer_cls_and_kwargs_low_bit_classes_are_priced_per_tensor():
     kw = options(trainer(unsloth_4bit, {"min_4bit_numel": 10**6}))
     assert price(big, "adamw_4bit_unsloth", options = kw) == 8 * 16 * 4096
     assert price(big, "adamw_4bit_unsloth") < 2 * 16 * 4096
+
+
+def test_4bit_marker_on_fused_adamw_follows_the_optimizer_hook():
+    # On CUDA the hook strips the marker under adamw_torch_fused and builds fused AdamW (fp32 moments).
+    ns, _ = base._harness(1, 0)
+    name = ns["_trainer_optim_name"]
+    args = lambda **kw: types.SimpleNamespace(args = types.SimpleNamespace(**kw))  # noqa: E731
+    marked = "unsloth_adamw_4bit=1"
+    assert name(args(optim = "adamw_torch_fused", optim_args = marked)) == "adamw_torch_fused"
+    assert name(args(optim = "adamw_torch_fused", optim_args = marked, use_cpu = True)) == (
+        "adamw_4bit_unsloth"
+    )
+    assert name(args(optim = "adamw_torch", optim_args = marked)) == "adamw_4bit_unsloth"

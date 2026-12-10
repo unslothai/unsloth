@@ -14676,7 +14676,10 @@ def _trainer_optim_name(trainer):
         if ",unsloth_muon=" in optim_args:
             # state_size reads momentum_8bit from optim_args and keeps small tensors' momentum full precision.
             return "muon"
-        if ",unsloth_adamw_4bit=" in optim_args:
+        # adamw_4bit.is_adamw_4bit_marked: the fused placeholder counts only on the CPU backend.
+        if ",unsloth_adamw_4bit=" in optim_args and (
+            name == "adamw_torch" or getattr(args, "use_cpu", False) is True
+        ):
             return "adamw_4bit_unsloth"
     return name
 
