@@ -1741,7 +1741,6 @@ class ManagedEngine:
         engine_timed = False
         for event in stream_chat_events(self.base_url, self.headers, payload, cancelled):
             if stats_holder is not None:
-                # Strata sends llama.cpp's timings on the finish chunk, apart from usage.
                 if isinstance(event.get("timings"), dict):
                     engine_timed = True
                     stats_holder.setdefault("stats", {})["timings"] = event["timings"]
@@ -1749,8 +1748,7 @@ class ManagedEngine:
                 if event.get("usage"):
                     stats = stats_holder.setdefault("stats", {})
                     stats["usage"] = event["usage"]
-                    # vLLM and SGLang report no timings: measure them as for an API provider,
-                    # again at each usage update so the last one covers the whole reply.
+                    # vLLM and SGLang report none; the last usage update covers the whole reply.
                     if not engine_timed:
                         measured = clock.timings(event["usage"])
                         if measured is not None:

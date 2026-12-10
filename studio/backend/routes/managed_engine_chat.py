@@ -75,7 +75,6 @@ class ManagedToolTransport:
         )
 
     def stream(self, *, messages, tools, tool_choice, cancel_event):
-        # vLLM and SGLang report no timings; Strata's own pass through untouched.
         return with_studio_timings(
             self._stream(
                 messages = messages, tools = tools, tool_choice = tool_choice, cancel_event = cancel_event

@@ -8803,7 +8803,6 @@ async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
     """Attach Studio-measured timings to usage chunks of a provider stream that sends none of its own."""
     clock = StudioTimingClock()
     upstream_timed = False
-    # The provider's latest own timings, for a usage chunk that arrives without them.
     native: Optional[dict[str, Any]] = None
     try:
         async for line in upstream:

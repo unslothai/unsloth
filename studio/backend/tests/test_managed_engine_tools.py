@@ -165,7 +165,6 @@ def native(monkeypatch):
                 },
             ]
         last = {"id": "native-id", "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}
-        # Strata puts llama.cpp's timings on the finish chunk and usage on the next one.
         if getattr(backend, "native_timings", None):
             last["timings"] = backend.native_timings
         chunks += [last, {"id": "native-id", "choices": [], "usage": usage}]
@@ -782,7 +781,6 @@ def test_reaping_a_crashed_engine_drops_its_claim_and_sharers(monkeypatch):
 
 
 def test_finish_chunk_timings_reach_usage_after_tools_are_turned_off(native):
-    # A follow-up in a chat that used web_search, with tools now off, is relayed unchanged.
     backend, _ = native
     backend.native_timings = {"predicted_n": 3, "predicted_ms": 33.3, "predicted_per_second": 90.0}
     history = [

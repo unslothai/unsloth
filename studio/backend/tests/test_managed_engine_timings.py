@@ -71,7 +71,6 @@ def test_plain_chat_keeps_timings_sent_on_the_finish_chunk(monkeypatch, ticks):
 
 
 def test_plain_chat_measures_timings_when_the_engine_sends_none(monkeypatch, ticks):
-    # vLLM and SGLang report usage only.
     events = [
         _delta("Hello"),
         _delta(" there"),
@@ -87,7 +86,6 @@ def test_plain_chat_measures_timings_when_the_engine_sends_none(monkeypatch, tic
 
 
 def test_plain_chat_measures_from_the_last_usage_update(monkeypatch, ticks):
-    # A server reporting usage as it goes: the reply's timing comes from the final count.
     events = [
         _delta("Hello"),
         {"choices": [], "usage": {"prompt_tokens": 28, "completion_tokens": 1, "total_tokens": 29}},
@@ -180,7 +178,6 @@ def test_tool_transport_carries_the_engine_timings_onto_usage(ticks):
         ]
     )
     assert chunks[1]["timings"] == _STRATA_TIMINGS
-    # The engine's own figures, not Studio's clock, on the usage chunk the UI reads.
     assert chunks[2]["timings"] == _STRATA_TIMINGS
 
 
