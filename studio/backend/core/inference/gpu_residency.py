@@ -545,24 +545,40 @@ def _prequant_transformer_bytes(
                         and released
                     ):
                         return None
-                device_key = _smoke_cache_device_key(str(device), gpu_ordinal)
-                if _probed_unusable(scheme, device_key):
-                    # AUTO walks past a failed INT8 smoke rung to FP8 only where its
-                    # ladder offers FP8 (sm_89 up; Ampere is INT8 only and then needs
-                    # the dense weights); an unreadable capability keeps the walk.
-                    if _target_capability(target) is not None:
-                        candidates = auto_scheme_candidates_cached(
+                if _target_capability(target) is not None:
+                    # Price the rung the loader selects first, in the target's own
+                    # ladder order: on a card whose ladder opens with FP8, only the
+                    # FP8 roots seed the load, so cached INT8 roots alone leave it
+                    # unpriced instead of priced at the INT8 size.
+                    candidates = [
+                        candidate
+                        for candidate in auto_scheme_candidates_cached(
                             target, family = getattr(fam, "name", None)
                         )
-                        if (
-                            "fp8" not in candidates
-                            or "fp8" not in repos
-                            or _probed_unusable("fp8", device_key)
-                        ):
-                            return None
-                    elif "fp8" not in repos or _probed_unusable("fp8", device_key):
+                        if candidate in repos
+                    ]
+                    device_key = _smoke_cache_device_key(str(device), gpu_ordinal)
+                    picked = next(
+                        (
+                            candidate
+                            for candidate in candidates
+                            if not _probed_unusable(candidate, device_key)
+                        ),
+                        None,
+                    )
+                    if picked is None:
                         return None
-                    scheme = "fp8"
+                    scheme = picked
+                else:
+                    device_key = _smoke_cache_device_key(str(device), gpu_ordinal)
+                    if _probed_unusable(scheme, device_key):
+                        # AUTO walks past a failed INT8 smoke rung to FP8 only where
+                        # its ladder offers FP8 (sm_89 up; Ampere is INT8 only and
+                        # then needs the dense weights); an unreadable capability
+                        # keeps the walk.
+                        if "fp8" not in repos or _probed_unusable("fp8", device_key):
+                            return None
+                        scheme = "fp8"
     except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing
         pass
     planned_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
@@ -760,7 +776,12 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                         getattr(request, "text_encoder_quant", None),
                         getattr(fam, "te_quant_auto", None),
                     )
-                    if _auto:
+                    # The dense fallback loads only from a complete snapshot, by
+                    # the loader's own check; stray shards from a partial download
+                    # must not widen the root checkpoint budget.
+                    if _auto and any(
+                        _pipeline_complete(fam, d, without_transformer = True) for d in dirs
+                    ):
                         encoder_bytes = max(te_root, dense_te)
                 except Exception:  # noqa: BLE001 - unresolved: price the root file as before
                     pass

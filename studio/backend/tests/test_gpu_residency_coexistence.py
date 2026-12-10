@@ -1689,6 +1689,98 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
             need = self._need(text_encoder_quant = "int8")
         self.assertIsNone(need)
 
+    def test_an_auto_pick_opening_with_fp8_is_not_priced_from_int8_roots(self):
+        # A ladder that opens with FP8 selects FP8 first, so cached INT8 roots
+        # alone cannot seed the load and it stays unpriced.
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
+        (root / "transformer" / "diffusion_pytorch_model.safetensors").unlink()
+        _sparse(root / "flux-3-image-klein-transformer-INT8.safetensors", 6000)
+        fam.prequant_repos = (("int8", str(root)), ("fp8", str(root)))
+        sources = {
+            "int8": SimpleNamespace(
+                kind = "repo",
+                location = str(root),
+                candidate_filenames = ("flux-3-image-klein-transformer-INT8.safetensors",),
+            ),
+            "fp8": SimpleNamespace(
+                kind = "repo",
+                location = str(root),
+                candidate_filenames = ("flux-3-image-klein-transformer-FP8.safetensors",),
+            ),
+        }
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = SimpleNamespace(device = "cuda", ordinal = 0),
+            ),
+            patch(
+                "core.inference.diffusion_transformer_quant.dense_transformer_supported",
+                return_value = True,
+            ),
+            patch("core.inference.diffusion_speed.compile_eligible", return_value = True),
+            patch(
+                "core.inference.diffusion_transformer_quant._capability",
+                return_value = (10, 3),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+            patch(
+                "core.inference.diffusion_prequant.resolve_prequant_source",
+                side_effect = lambda fam_, scheme_, base_repo = None: sources[scheme_],
+            ),
+        ):
+            need = self._need(text_encoder_quant = "int8")
+        self.assertIsNone(need)
+
+    def test_an_auto_encoder_pick_ignores_partial_dense_shards(self):
+        # The dense fallback loads only from a complete snapshot; one shard of a
+        # two-shard index beside the root checkpoint must not widen its budget.
+        import json
+
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
+        (root / "text_encoder" / "model.safetensors.index.json").write_text(
+            json.dumps(
+                {
+                    "weight_map": {
+                        "a": "model-00001-of-00002.safetensors",
+                        "b": "model-00002-of-00002.safetensors",
+                    }
+                }
+            )
+        )
+        _sparse(root / "text_encoder" / "model-00001-of-00002.safetensors", 8000)
+        fam.te_quant_auto = "int8"
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+        ):
+            need = self._need()
+        self.assertIsNotNone(need)
+        self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 4000)
+        self.assertLess(need.weights_mib, 6000 + 100 + 8000, need.weights_mib)
+
     def test_a_root_checkpoint_the_loader_header_refuses_is_unpriced(self):
         # A cached checkpoint baked under a finer linear filter than the runtime one
         # seeds nothing at load, so its bytes must not price the load here either.
