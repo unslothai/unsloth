@@ -3044,6 +3044,11 @@ _SHARD_FULL_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _SHARD_RE = re.compile(r"^(.*)-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 
 
+_VULKAN_LARGE_APU_NAME_RE = re.compile(
+    r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|gfx1151", re.IGNORECASE
+)
+
+
 def _gguf_set_bytes(path: Path) -> int:
     """Size of a GGUF plus, when it is a split one, its sibling shards: llama-server opens the whole set."""
     total = 0
@@ -8763,6 +8768,23 @@ def _argv_places_by_device_position(cmd: Iterable[str], env: Mapping[str, str]) 
             "MTMD_BACKEND_DEVICE",
         )
     )
+
+
+_VULKAN_BUFFER_NAME_RE = re.compile(r"Vulkan\d", re.IGNORECASE)
+
+
+def _vulkan_args_pin_a_gpu(extra_args: Optional[Iterable[str]], env: Mapping[str, str]) -> bool:
+    for flags in _COMPANION_DEVICE_FLAG_GROUPS:
+        value = _extra_args_device(extra_args or (), flags) or ""
+        if any(t.strip().lower() not in ("", "cpu", "none") for t in value.split(",")):
+            return True
+    args = [str(a) for a in extra_args or ()]
+    values = [str(env.get("LLAMA_ARG_OVERRIDE_TENSOR", ""))]
+    for i, raw in enumerate(args):
+        if _flag_name(raw) in _OVERRIDE_TENSOR_FLAGS:
+            _, eq, inline = raw.partition("=")
+            values.append(inline if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    return any(_VULKAN_BUFFER_NAME_RE.search(v) for v in values)
 
 
 def _extra_args_draft_device_pin(extra_args: Optional[Iterable[str]]) -> Optional[str]:
@@ -18824,11 +18846,47 @@ class LlamaCppBackend:
                 _hip_inventory_cache.pop(binary, None)
         return rows
 
-    @staticmethod
-    def _vulkan_auto_gpu_memory(gpus: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
-        """Prefer discrete devices for automatic Vulkan placement."""
+    def _vulkan_auto_gpu_memory(
+        self,
+        gpus: list[tuple[int, int, int]],
+        model_path: Optional[str],
+        extra_args: Optional[list[str]],
+        binary: Optional[str] = None,
+    ) -> list[tuple[int, int, int]]:
         discrete = [gpu for gpu in gpus if gpu[2] > 0]
-        return discrete or gpus
+        if not discrete or len(discrete) == len(gpus) or not model_path:
+            return discrete or gpus
+
+        if (
+            _argv_places_by_device_position(extra_args or (), os.environ)
+            or _expert_spill_places_tensors_on_cpu(extra_args)
+            or _vulkan_args_pin_a_gpu(extra_args, os.environ)
+        ):
+            return discrete
+
+        # Capacity, not free memory: evicting the resident model before load would flip the pool.
+        discrete_bytes = sum(total for _, _, total in discrete) * 1024**2
+        weights = self._gguf_read_bytes(model_path, lenient = True)
+        if weights <= discrete_bytes:
+            return discrete
+        host_bytes = _host_pinned_input_bytes(self._gguf_tensor_scan(model_path), lazy_mode = "on")
+        if weights - host_bytes <= discrete_bytes:
+            return discrete
+
+        # Name-gated: a desktop iGPU shares host RAM too but runs slower than discrete + CPU spill.
+        names = {row["index"]: row.get("name") or "" for row in self._run_vulkan_probe(binary)}
+        candidates = [
+            gpu
+            for gpu in gpus
+            if gpu[2] <= 0 and _VULKAN_LARGE_APU_NAME_RE.search(names.get(gpu[0], ""))
+        ]
+        if not candidates:
+            return discrete
+        integrated = max(candidates, key = lambda gpu: gpu[1])
+        backed = self._igpu_backed_usable_mib(integrated[1])
+        if weights <= _vram_usable_mib(backed, 0, _active_vram_fraction()) * 1024**2:
+            return [(integrated[0], backed, 0)]
+        return discrete
 
     @staticmethod
     def _run_vulkan_probe(binary: Optional[str] = None) -> list[dict]:
@@ -31248,7 +31306,12 @@ class LlamaCppBackend:
                         else frozenset()
                     )
                     if is_vulkan_backend and not gpu_ids and gpu_memory_mode != "manual":
-                        _gpu_mem = self._vulkan_auto_gpu_memory(_gpu_mem)
+                        _gpu_mem = self._vulkan_auto_gpu_memory(
+                            _gpu_mem,
+                            None if tensor_parallel or n_cpu_moe else model_path,
+                            extra_args,
+                            binary,
+                        )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     # Fail-open if none match so a stale UI choice can't strand the load on CPU.
                     if gpu_ids:
@@ -31342,7 +31405,6 @@ class LlamaCppBackend:
                         n_parallel = 1  # allow-slot-clamp: weights spill to host RAM
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
                         planned_kv_unified = _kv_unified_from_args(extra_args, default = False)
-                    # Auto placement only; Vulkan auto already dropped its iGPUs above.
                     if not gpu_ids and not is_vulkan_backend and len(gpus) > 1:
                         _unified = self._rocm_unified_memory_gpu_ids()
                         # CUDA ids are ordinals; nvidia-smi rows are PCI indices. Join only
@@ -37587,7 +37649,6 @@ class LlamaCppBackend:
                     gpu_indices, tp_tensor_split = self._picker_ordered_gpu_indices(
                         gpu_ids, gpu_indices, tp_tensor_split
                     )
-                # Auto Vulkan fit prefers discrete GPUs and keeps that pool pinned.
                 elif (
                     is_vulkan_backend
                     and gpu_memory_mode != "manual"
