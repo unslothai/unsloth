@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A DFlash sidecar drafts its own default depth when nothing names one: on resident discrete CUDA, Qwen4 drafts 5
-with --spec-draft-adaptive when llama-server offers it and 3 when it does not; 3 with the routed experts spilled to
-host RAM or the model split across GPUs, 5 on an integrated CUDA SoC ("unified"), 3 elsewhere, not the MTP depth
-rule (2 for Qwen4). UNSLOTH_DFLASH_DRAFT_N_MAX replaces the default (fixed, no adaptive flag), a user depth beats
-both, and MTP loads keep the MTP rule."""
+"""Default DFlash draft depth, not the MTP rule: Qwen4 on resident discrete CUDA drafts 5 with --spec-draft-adaptive, else 3."""
 
 from __future__ import annotations
 
@@ -86,7 +82,6 @@ def test_the_measured_depths():
     assert lc._DFLASH_DRAFT_N_MAX_SPILLED == 3
     assert lc._DFLASH_DRAFT_N_MAX_SPLIT == 3
     assert lc._DFLASH_DRAFT_N_MAX_FALLBACK == 3
-    # Depth 5 on resident discrete CUDA needs the adaptive draft; a fixed-depth build drafts 3 there.
     assert lc._DFLASH_ADAPTIVE_BACKENDS == {"cuda"}
     assert lc._DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA == 3
 
@@ -399,7 +394,6 @@ def test_the_env_depth_is_clamped_to_the_block(monkeypatch, tmp_path):
     "backend_kind, spilled, split, adaptive, depth, flagged",
     [
         ("cuda", False, False, True, 5, True),
-        # A build without the flag would draft a fixed 5, which loses 5-12% on chat and long text: 3, as before #22393.
         ("cuda", False, False, False, 3, False),
         ("cuda", True, False, True, 3, False),
         ("cuda", False, True, True, 3, False),

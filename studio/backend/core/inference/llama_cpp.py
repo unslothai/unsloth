@@ -6908,9 +6908,7 @@ _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # Backends not measured resident (ROCm, Vulkan, Metal, SYCL) and splits across GPUs take 3.
 # Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
 # Only Qwen4 was measured at 5: every other DFlash target keeps the earlier table (resident CUDA 3).
-# Resident discrete CUDA drafts 5 only with llama-server's --spec-draft-adaptive: a fixed depth 5 was 8-12% slower than
-# 3 on long generic text and 5-6% slower on chat (12-09, 5090 and 4090, per-position acceptance ~0.6 while each extra
-# verify row costs ~12% of a cycle), so a build without the flag drafts 3 there.
+# Resident discrete CUDA drafts 5 only with --spec-draft-adaptive: fixed 5 is 5-12% slower than 3 (12-09, 5090 and 4090).
 _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 = {"cuda": 5, "unified": 5, "apu": 3}
 _DFLASH_ADAPTIVE_BACKENDS = frozenset({"cuda"})
 _DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA = 3
@@ -43137,7 +43135,6 @@ class LlamaCppBackend:
                     str(draft_n_max),
                 ]
             )
-            # The class depth 5 on resident CUDA is the ceiling of an adaptive draft; a named depth stays fixed.
             if (
                 gpus
                 and spec_draft_n_max is None
