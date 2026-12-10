@@ -914,6 +914,8 @@ export const ja = {
       resume: "再開",
       stop: "回答を停止",
       back: "Unsloth に戻る",
+      mute: "マイクをミュート",
+      unmute: "マイクのミュートを解除",
     },
     holdToStopAria: "{label}、長押しで停止",
     holdToStopTip: "{label} · 長押しで停止",

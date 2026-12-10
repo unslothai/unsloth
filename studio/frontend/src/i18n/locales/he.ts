@@ -951,6 +951,8 @@ export const he = {
       resume: "המשך",
       stop: "עצירת התשובה",
       back: "חזרה ל-Unsloth",
+      mute: "השתקת המיקרופון",
+      unmute: "ביטול השתקת המיקרופון",
     },
     holdToStopAria: "{label}, החזיקו לעצירה",
     holdToStopTip: "{label} · החזיקו לעצירה",

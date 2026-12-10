@@ -9,7 +9,7 @@ import {
   availableMonitors,
   getCurrentWindow,
 } from "@tauri-apps/api/window";
-import { Maximize2Icon, PlayIcon, SquareIcon } from "lucide-react";
+import { Maximize2Icon, MicOffIcon, PlayIcon, SquareIcon } from "lucide-react";
 import {
   type FC,
   type PointerEvent,
@@ -57,6 +57,7 @@ import {
   unpackSpectrum,
 } from "@/features/chat/voice/orb-widget";
 import { SPECTRUM_BANDS } from "@/features/chat/voice/voice-spectrum";
+import { MicIcon as DictateMicIcon } from "@/lib/mic-icon";
 import { cn } from "@/lib/utils";
 
 const remote = {
@@ -293,14 +294,19 @@ const PauseBars: FC = () => (
 const BarButton: FC<{
   label: string;
   onClick: () => void;
+  pressed?: boolean;
   children: ReactNode;
-}> = ({ label, onClick, children }) => (
+}> = ({ label, onClick, pressed, children }) => (
   <button
     type="button"
     title={label}
     aria-label={label}
+    aria-pressed={pressed}
     onClick={onClick}
-    className="grid size-7 place-items-center rounded-full text-foreground/75 transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    className={cn(
+      "grid size-7 place-items-center rounded-full transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+      pressed ? "text-destructive" : "text-foreground/75 hover:text-foreground",
+    )}
   >
     {children}
   </button>
@@ -404,6 +410,7 @@ export const OrbWidgetView: FC = () => {
   const offset = place?.pad ?? 0;
   const dragHandlers = useWindowDrag(pad);
   const paused = state?.paused ?? false;
+  const muted = state?.muted ?? false;
   const orbState = (state?.orbState ?? null) as VoiceOrbState | null;
   return (
     <div className="relative h-full w-full select-none">
@@ -431,6 +438,17 @@ export const OrbWidgetView: FC = () => {
               <PauseBars />
             )}
           </BarButton>
+          <BarButton
+            label={(muted ? labels?.unmute : labels?.mute) ?? ""}
+            pressed={muted}
+            onClick={() => send("toggle-mute")}
+          >
+            {muted ? (
+              <MicOffIcon className="size-3.5" />
+            ) : (
+              <DictateMicIcon className="unsloth-dictate-icon size-3.5" />
+            )}
+          </BarButton>
           <BarButton label={labels?.stop ?? ""} onClick={() => send("stop")}>
             <SquareIcon className="size-3 fill-current" />
           </BarButton>
@@ -451,7 +469,7 @@ export const OrbWidgetView: FC = () => {
         >
           <OrbBall
             orbState={orbState}
-            muted={state?.muted ?? false}
+            muted={muted}
             size={ORB_WIDGET_BALL}
             read={readRemote}
           />

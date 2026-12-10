@@ -36,6 +36,8 @@ class FakeStream {
   }
 }
 
+const processors: { onaudioprocess: ((event: unknown) => void) | null }[] = [];
+
 class FakeAudioContext {
   sampleRate = 16000;
   destination = {};
@@ -49,7 +51,9 @@ class FakeAudioContext {
     return { connect() {}, disconnect() {} };
   }
   createScriptProcessor() {
-    return { connect() {}, disconnect() {}, onaudioprocess: null };
+    const processor = { connect() {}, disconnect() {}, onaudioprocess: null };
+    processors.push(processor);
+    return processor;
   }
   createGain() {
     return { gain: { value: 1 }, connect() {} };
@@ -233,5 +237,26 @@ test("a re-acquire drops the shared stream, so the next listen opens a fresh one
   await turns(w.adapter, 2);
   assert.equal(w.mic.length, 2);
   assert.equal(w.streams[1].track.stopped, false);
+  w.bridge.setLoopMode("off");
+});
+
+test("muting drops mic frames before they reach VAD, STT or barge-in, and keeps the stream", async () => {
+  const w = world();
+  w.bridge.setLoopMode("active");
+  w.adapter.setMicMuted(true);
+  const session = new w.adapter.StudioVoiceLoopAdapter().listen();
+  await settle();
+  const frame = {
+    get inputBuffer(): never {
+      throw new Error("a muted frame was read");
+    },
+  };
+  processors.at(-1)?.onaudioprocess?.(frame);
+  assert.equal(w.streams[0].track.stopped, false);
+  w.adapter.setMicMuted(false);
+  assert.throws(() => processors.at(-1)?.onaudioprocess?.(frame), /a muted frame was read/);
+  session.cancel();
+  await turns(w.adapter, 1);
+  assert.equal(w.mic.length, 1);
   w.bridge.setLoopMode("off");
 });

@@ -1026,6 +1026,8 @@ export const nl = {
       resume: "Hervatten",
       stop: "Het antwoord stoppen",
       back: "Terug naar Unsloth",
+      mute: "Microfoon dempen",
+      unmute: "Microfoon dempen opheffen",
     },
     holdToStopAria: "{label}, ingedrukt houden om te stoppen",
     holdToStopTip: "{label} · ingedrukt houden om te stoppen",

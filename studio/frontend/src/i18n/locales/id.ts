@@ -1016,6 +1016,8 @@ export const id = {
       resume: "Lanjutkan",
       stop: "Hentikan balasan",
       back: "Kembali ke Unsloth",
+      mute: "Bisukan mikrofon",
+      unmute: "Aktifkan mikrofon",
     },
     holdToStopAria: "{label}, tahan untuk berhenti",
     holdToStopTip: "{label} · tahan untuk berhenti",

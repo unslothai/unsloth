@@ -913,6 +913,8 @@ export const zhCN = {
       resume: "继续",
       stop: "停止回答",
       back: "返回 Unsloth",
+      mute: "静音麦克风",
+      unmute: "取消麦克风静音",
     },
     holdToStopAria: "{label}，按住以停止",
     holdToStopTip: "{label} · 按住以停止",

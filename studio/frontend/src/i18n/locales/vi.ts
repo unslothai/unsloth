@@ -1016,6 +1016,8 @@ export const vi = {
       resume: "Tiếp tục",
       stop: "Dừng câu trả lời",
       back: "Quay lại Unsloth",
+      mute: "Tắt tiếng micrô",
+      unmute: "Bật tiếng micrô",
     },
     holdToStopAria: "{label}, giữ để dừng",
     holdToStopTip: "{label} · giữ để dừng",

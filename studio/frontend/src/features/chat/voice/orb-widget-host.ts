@@ -71,12 +71,20 @@ function approval(): OrbWidgetApproval | null {
   };
 }
 
+// The composer's mic button flips the same flag; it gates the adapter while the stream stays open.
+export function toggleVoiceMuted(): void {
+  const store = useChatRuntimeStore.getState();
+  store.setVoiceMuted(!store.voiceMuted);
+}
+
 function labels(): OrbWidgetLabels {
   return {
     pause: translate("voiceOrb.bar.pause"),
     resume: translate("voiceOrb.bar.resume"),
     stop: translate("voiceOrb.bar.stop"),
     back: translate("voiceOrb.bar.back"),
+    mute: translate("voiceOrb.bar.mute"),
+    unmute: translate("voiceOrb.bar.unmute"),
   };
 }
 
@@ -302,6 +310,7 @@ export function prewarmOrbWidget(): Promise<boolean> {
           if (!isOrbWidgetAction(payload)) return;
           voiceTrace("ui.orbWidget", { action: payload });
           if (payload === "toggle-pause") requestVoicePauseToggle();
+          else if (payload === "toggle-mute") toggleVoiceMuted();
           else if (payload === "stop") requestVoiceStopSpeaking();
           else reveal(t);
         }),

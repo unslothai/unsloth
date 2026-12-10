@@ -1024,6 +1024,8 @@ export const pl = {
       resume: "Wznów",
       stop: "Zatrzymaj odpowiedź",
       back: "Wróć do Unsloth",
+      mute: "Wycisz mikrofon",
+      unmute: "Wyłącz wyciszenie mikrofonu",
     },
     holdToStopAria: "{label}, przytrzymaj, aby zatrzymać",
     holdToStopTip: "{label} · przytrzymaj, aby zatrzymać",

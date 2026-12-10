@@ -4285,6 +4285,8 @@ export const it = {
       resume: "Riprendi",
       stop: "Ferma la risposta",
       back: "Torna a Unsloth",
+      mute: "Disattiva microfono",
+      unmute: "Riattiva microfono",
     },
     holdToStopAria: "{label}, tieni premuto per fermare",
     holdToStopTip: "{label} · tieni premuto per fermare",

@@ -959,6 +959,8 @@ export const zhTW = {
       resume: "繼續",
       stop: "停止回覆",
       back: "返回 Unsloth",
+      mute: "將麥克風靜音",
+      unmute: "取消麥克風靜音",
     },
     holdToStopAria: "{label}，按住以停止",
     holdToStopTip: "{label} · 按住以停止",

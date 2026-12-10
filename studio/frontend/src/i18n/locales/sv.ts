@@ -968,6 +968,8 @@ export const sv = {
       resume: "Fortsätt",
       stop: "Stoppa svaret",
       back: "Tillbaka till Unsloth",
+      mute: "Stäng av mikrofonen",
+      unmute: "Slå på mikrofonen",
     },
     holdToStopAria: "{label}, håll in för att stoppa",
     holdToStopTip: "{label} · håll in för att stoppa",

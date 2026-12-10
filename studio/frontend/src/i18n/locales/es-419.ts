@@ -1023,6 +1023,8 @@ export const es419 = {
       resume: "Reanudar",
       stop: "Detener la respuesta",
       back: "Volver a Unsloth",
+      mute: "Silenciar micrófono",
+      unmute: "Activar micrófono",
     },
     holdToStopAria: "{label}, mantén presionado para detener",
     holdToStopTip: "{label} · mantén presionado para detener",

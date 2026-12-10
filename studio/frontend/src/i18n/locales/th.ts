@@ -969,6 +969,8 @@ export const th = {
       resume: "ทำต่อ",
       stop: "หยุดคำตอบ",
       back: "กลับไปที่ Unsloth",
+      mute: "ปิดเสียงไมโครโฟน",
+      unmute: "เปิดเสียงไมโครโฟน",
     },
     holdToStopAria: "{label} กดค้างเพื่อหยุด",
     holdToStopTip: "{label} · กดค้างเพื่อหยุด",

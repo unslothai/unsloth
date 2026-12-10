@@ -920,6 +920,8 @@ export const en = {
       resume: "Resume",
       stop: "Stop the reply",
       back: "Back to Unsloth",
+      mute: "Mute microphone",
+      unmute: "Unmute microphone",
     },
     holdToStopAria: "{label}, hold to stop",
     holdToStopTip: "{label} · hold to stop",

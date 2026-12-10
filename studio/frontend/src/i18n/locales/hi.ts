@@ -914,6 +914,8 @@ export const hi = {
       resume: "फिर से चलाएँ",
       stop: "जवाब रोकें",
       back: "Unsloth पर वापस जाएँ",
+      mute: "माइक्रोफ़ोन म्यूट करें",
+      unmute: "माइक्रोफ़ोन अनम्यूट करें",
     },
     holdToStopAria: "{label}, रोकने के लिए दबाए रखें",
     holdToStopTip: "{label} · रोकने के लिए दबाए रखें",

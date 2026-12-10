@@ -915,6 +915,8 @@ export const ptBR = {
       resume: "Retomar",
       stop: "Parar a resposta",
       back: "Voltar ao Unsloth",
+      mute: "Silenciar microfone",
+      unmute: "Ativar microfone",
     },
     holdToStopAria: "{label}, segure para parar",
     holdToStopTip: "{label} · segure para parar",

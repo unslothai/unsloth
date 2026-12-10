@@ -916,6 +916,8 @@ export const es = {
       resume: "Reanudar",
       stop: "Detener la respuesta",
       back: "Volver a Unsloth",
+      mute: "Silenciar micrófono",
+      unmute: "Activar micrófono",
     },
     holdToStopAria: "{label}, mantén pulsado para detener",
     holdToStopTip: "{label} · mantén pulsado para detener",

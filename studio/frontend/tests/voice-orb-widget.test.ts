@@ -67,7 +67,7 @@ test("no monitor information leaves placement to the window manager", () => {
 });
 
 test("only the control bar's actions are accepted from the widget", () => {
-  for (const action of ["toggle-pause", "stop", "back"])
+  for (const action of ["toggle-pause", "toggle-mute", "stop", "back"])
     assert.ok(isOrbWidgetAction(action));
   for (const action of ["quit", "", null, 1, { action: "back" }])
     assert.ok(!isOrbWidgetAction(action));
@@ -259,4 +259,19 @@ test("at the bottom of a screen the ball stops where the bar's bottom meets the 
     clampToScreens({ x: 5000, y: 300 }, [m]).x + ORB_WIDGET_CENTER.x,
     1919,
   );
+});
+
+test("the control bar's four buttons fit across the widget", async () => {
+  const { readFileSync } = await import("node:fs");
+  const view = readFileSync(
+    new URL("../src/components/assistant-ui/orb-widget-view.tsx", import.meta.url),
+    "utf8",
+  );
+  const buttons = view.split("\n").filter((line) => /^\s*<BarButton$|^\s*<BarButton /.test(line)).length;
+  assert.equal(buttons, 4);
+  assert.match(view, /grid size-7 place-items-center/);
+  assert.match(view, /items-center gap-0\.5 rounded-full border border-border\/60 bg-background\/85 px-1/);
+  // size-7 buttons, gap-0.5 between them, px-1 on each side, a 1 px border.
+  const bar = buttons * 28 + (buttons - 1) * 2 + 2 * 4 + 2;
+  assert.ok(bar <= ORB_WIDGET_WIDTH, `bar ${bar}px, widget ${ORB_WIDGET_WIDTH}px`);
 });

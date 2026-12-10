@@ -37,7 +37,7 @@ export const ORB_WIDGET_APPROVAL_EVENT = "orb-widget:approval";
 
 export const ORB_WIDGET_POSITION_KEY = "unsloth.orb-widget.position.v1";
 
-export type OrbWidgetAction = "toggle-pause" | "stop" | "back";
+export type OrbWidgetAction = "toggle-pause" | "toggle-mute" | "stop" | "back";
 
 export interface OrbWidgetApproval {
   id: string;
@@ -53,6 +53,8 @@ export interface OrbWidgetLabels {
   resume: string;
   stop: string;
   back: string;
+  mute: string;
+  unmute: string;
 }
 
 export interface OrbWidgetTheme {
@@ -103,7 +105,9 @@ export function sameLabels(
     a?.pause === b?.pause &&
     a?.resume === b?.resume &&
     a?.stop === b?.stop &&
-    a?.back === b?.back
+    a?.back === b?.back &&
+    a?.mute === b?.mute &&
+    a?.unmute === b?.unmute
   );
 }
 
@@ -270,7 +274,12 @@ function lowestCenter(m: Area): number {
 }
 
 export function isOrbWidgetAction(value: unknown): value is OrbWidgetAction {
-  return value === "toggle-pause" || value === "stop" || value === "back";
+  return (
+    value === "toggle-pause" ||
+    value === "toggle-mute" ||
+    value === "stop" ||
+    value === "back"
+  );
 }
 
 export function parseSavedPosition(raw: string | null): Point | null {

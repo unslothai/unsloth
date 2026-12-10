@@ -1012,6 +1012,8 @@ export const fa = {
       resume: "ادامه",
       stop: "توقف پاسخ",
       back: "بازگشت به Unsloth",
+      mute: "بی‌صدا کردن میکروفون",
+      unmute: "باصدا کردن میکروفون",
     },
     holdToStopAria: "{label}، برای توقف نگه دارید",
     holdToStopTip: "{label} · برای توقف نگه دارید",

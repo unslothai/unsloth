@@ -210,6 +210,9 @@ async function loadHost(
     voiceOrbState: "thinking",
     voicePaused: false,
     voiceMuted: false,
+    setVoiceMuted: (muted: boolean) => {
+      state.voiceMuted = muted;
+    },
     voiceMode: "active",
     activeThreadId: "A",
   });
@@ -300,6 +303,8 @@ test("the widget's popup shows the voiced chat's call, not another pane's, with 
     resume: "t:voiceOrb.bar.resume",
     stop: "t:voiceOrb.bar.stop",
     back: "t:voiceOrb.bar.back",
+    mute: "t:voiceOrb.bar.mute",
+    unmute: "t:voiceOrb.bar.unmute",
   });
   assert.deepEqual(snap.theme, { dark: true, palette: "matcha" });
 });
@@ -324,4 +329,17 @@ test("Allow and Deny on the popup make the chat card's decision, never an Always
     ["call-voice-A", "allow"],
     ["call-voice-A", "deny"],
   ]);
+});
+
+test("the widget's mic button flips the one muted flag the composer's mic button uses", async () => {
+  const { listeners, last, state } = await loadHost({}, []);
+  const act = listeners.get(orbWidget.ORB_WIDGET_ACTION_EVENT);
+  const ready = listeners.get(orbWidget.ORB_WIDGET_READY_EVENT);
+  assert.ok(act && ready);
+  act({ payload: "toggle-mute" });
+  assert.equal(state.voiceMuted, true);
+  ready({ payload: null });
+  assert.equal(last().muted, true);
+  act({ payload: "toggle-mute" });
+  assert.equal(state.voiceMuted, false);
 });

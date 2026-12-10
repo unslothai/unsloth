@@ -1010,6 +1010,8 @@ export const tr = {
       resume: "Devam et",
       stop: "Yanıtı durdur",
       back: "Unsloth'a dön",
+      mute: "Mikrofonu sessize al",
+      unmute: "Mikrofonun sesini aç",
     },
     holdToStopAria: "{label}, durdurmak için basılı tutun",
     holdToStopTip: "{label} · durdurmak için basılı tutun",

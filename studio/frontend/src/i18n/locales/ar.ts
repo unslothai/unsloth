@@ -914,6 +914,8 @@ export const ar = {
       resume: "استئناف",
       stop: "إيقاف الرد",
       back: "العودة إلى Unsloth",
+      mute: "كتم الميكروفون",
+      unmute: "إلغاء كتم الميكروفون",
     },
     holdToStopAria: "{label}، اضغط مطولًا للإيقاف",
     holdToStopTip: "{label} · اضغط مطولًا للإيقاف",

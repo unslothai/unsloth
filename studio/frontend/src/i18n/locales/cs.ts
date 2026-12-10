@@ -1017,6 +1017,8 @@ export const cs = {
       resume: "Pokračovat",
       stop: "Zastavit odpověď",
       back: "Zpět do Unsloth",
+      mute: "Ztlumit mikrofon",
+      unmute: "Zrušit ztlumení mikrofonu",
     },
     holdToStopAria: "{label}, podržením zastavíte",
     holdToStopTip: "{label} · podržením zastavíte",

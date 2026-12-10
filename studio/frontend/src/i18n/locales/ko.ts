@@ -913,6 +913,8 @@ export const ko = {
       resume: "재개",
       stop: "답변 중지",
       back: "Unsloth로 돌아가기",
+      mute: "마이크 음소거",
+      unmute: "마이크 음소거 해제",
     },
     holdToStopAria: "{label}, 길게 눌러 중지",
     holdToStopTip: "{label} · 길게 눌러 중지",

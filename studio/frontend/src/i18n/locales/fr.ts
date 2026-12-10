@@ -916,6 +916,8 @@ export const fr = {
       resume: "Reprendre",
       stop: "Arrêter la réponse",
       back: "Retour à Unsloth",
+      mute: "Couper le micro",
+      unmute: "Réactiver le micro",
     },
     holdToStopAria: "{label}, maintenir pour arrêter",
     holdToStopTip: "{label} · maintenir pour arrêter",

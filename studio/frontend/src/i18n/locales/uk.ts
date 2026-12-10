@@ -1022,6 +1022,8 @@ export const uk = {
       resume: "Продовжити",
       stop: "Зупинити відповідь",
       back: "Назад до Unsloth",
+      mute: "Вимкнути мікрофон",
+      unmute: "Увімкнути мікрофон",
     },
     holdToStopAria: "{label}, утримуйте, щоб зупинити",
     holdToStopTip: "{label} · утримуйте, щоб зупинити",

@@ -915,6 +915,8 @@ export const ru = {
       resume: "Продолжить",
       stop: "Остановить ответ",
       back: "Назад в Unsloth",
+      mute: "Выключить микрофон",
+      unmute: "Включить микрофон",
     },
     holdToStopAria: "{label}, удерживайте, чтобы остановить",
     holdToStopTip: "{label} · удерживайте, чтобы остановить",
