@@ -1840,11 +1840,7 @@ def test_groups_with_dropout_continue_the_generators_bitwise(ga, tmp_path, monke
     _assert_bitwise((w0, l0), (w1, l1))
 
 
-def test_a_later_group_that_rolls_back_leaves_the_earlier_group_and_runs_the_rest_standard(
-    ga, tmp_path, monkeypatch
-):
-    mod, engine = ga
-    base = _train(mod, tmp_path, monkeypatch, "0", steps = 2, ga = 4)
+def _later_group_rolls_back(mod, monkeypatch, why):
     monkeypatch.setattr(mod, "_fitting_group", lambda *a: (2, 0))
     real_fits = mod._fits
     monkeypatch.setattr(
@@ -1862,10 +1858,36 @@ def test_a_later_group_that_rolls_back_leaves_the_earlier_group_and_runs_the_res
     def second_group_rolls_back(layers, fns, **kwargs):
         calls.append(len(fns))
         if len(calls) % 2 == 0:
-            return None, "a test rollback"
+            return None, why
         return real_run(layers, fns, **kwargs)
 
     monkeypatch.setattr(mod, "run_layer_major", second_group_rolls_back)
+    return calls
+
+
+def test_a_later_group_that_stops_windows_keeps_the_earlier_group_and_stops_later_steps(
+    ga, tmp_path, monkeypatch, capsys
+):
+    """A later group's rollback reason is acted on like a first group's: here it stops windows for the run."""
+    mod, engine = ga
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 3, ga = 4)
+    calls = _later_group_rolls_back(mod, monkeypatch, "a test protocol break")
+    engine.layer_major_stats(reset = True)
+    capsys.readouterr()
+    run = _train(mod, tmp_path, monkeypatch, "1", steps = 3, ga = 4)
+    assert calls == [2, 2], calls
+    assert engine.layer_major_stats()["windows"] == 1
+    assert "stopped (a test protocol break)" in capsys.readouterr().out
+    _same(base, run)
+
+
+def test_a_later_group_that_rolls_back_leaves_the_earlier_group_and_runs_the_rest_standard(
+    ga, tmp_path, monkeypatch
+):
+    mod, engine = ga
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 2, ga = 4)
+    # A transient reason (another window holds the engine) leaves later steps free to window again.
+    calls = _later_group_rolls_back(mod, monkeypatch, "another layer-major window is running")
     real_begin = mod._timing_step_begin
     filed = []
 
