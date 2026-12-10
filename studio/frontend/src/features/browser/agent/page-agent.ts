@@ -319,7 +319,7 @@ export function installPageAgent(): PageAgent {
     const tag = el.tagName.toLowerCase();
     if (tag === "input" || tag === "textarea") {
       const field = el as HTMLInputElement;
-      if (role === "checkbox" || role === "radio" || role === "switch") parts.push(field.checked ? "checked" : "unchecked");
+      if (toggle(el)) parts.push(field.checked ? "checked" : "unchecked");
       // The same fields the panel never types into: what the user filled in stays theirs.
       else if (isSecret(el, role)) {
         parts.push(field.value ? "filled" : "empty");
@@ -343,7 +343,7 @@ export function installPageAgent(): PageAgent {
       if (href && !href.startsWith("javascript:")) parts.push(`-> ${shortHref(href)}`);
     }
     const checked = el.getAttribute("aria-checked");
-    if (checked && tag !== "input") parts.push(checked === "true" ? "checked" : "unchecked");
+    if (checked && !toggle(el)) parts.push(checked === "true" ? "checked" : "unchecked");
     const expanded = el.getAttribute("aria-expanded");
     if (expanded) parts.push(expanded === "true" ? "expanded" : "collapsed");
     if (el.getAttribute("aria-selected") === "true" || el.getAttribute("aria-current")) parts.push("current");
@@ -558,6 +558,7 @@ export function installPageAgent(): PageAgent {
       if (el.closest("[aria-hidden=true], [hidden]") || !sized(el.getBoundingClientRect())) return false;
       const check = (el as Element & { checkVisibility?: (options?: object) => boolean }).checkVisibility;
       if (check && !toggle(el)) return check.call(el, { checkOpacity: true, checkVisibilityCSS: true });
+      if (check && !check.call(el, { checkVisibilityCSS: true })) return false;
       for (let node: Element | null = el; node; node = node.parentElement) {
         if (hidden(node, getComputedStyle(node))) return false;
       }
@@ -1348,7 +1349,7 @@ export function installPageAgent(): PageAgent {
           return { ok: false, error: `${ref} is a ${role}; value must be "true", "false" or its own label. Pick the ref of the option to choose.` };
         }
       }
-      const current = el instanceof HTMLInputElement ? el.checked : el.getAttribute("aria-checked") === "true";
+      const current = toggle(el) ? (el as HTMLInputElement).checked : el.getAttribute("aria-checked") === "true";
       if (current && !on && role === "radio") {
         return { ok: false, error: `${ref} is a radio button; select another option in its group instead.` };
       }

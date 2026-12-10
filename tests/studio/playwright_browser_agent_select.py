@@ -280,5 +280,25 @@ def test_other_transparent_content_stays_out(form, html):
     assert "Nothing on this page matches" in run("find", query = "Secret")["text"]
 
 
+def test_content_visibility_hidden_toggle_stays_out_of_find(form):
+    page, run, refs = form(
+        '<div style="content-visibility: hidden"><label><input type="checkbox">Secret</label></div>'
+    )
+    assert "Nothing on this page matches" in run("find", query = "Secret")["text"]
+
+
+def test_input_switch_reads_aria_checked(form):
+    page, run, refs = form(
+        '<input type="button" role="switch" aria-checked="true" aria-label="Wifi"'
+        " onclick=\"this.setAttribute('aria-checked', this.getAttribute('aria-checked') === 'true' ? 'false' : 'true')\">"
+    )
+    line = f'[{refs["Wifi"]}] switch "Wifi" checked'
+    assert line in run("snapshot")["text"].splitlines()
+    assert run("find", query = "Wifi")["text"].startswith(line)
+    assert run("select", ref = refs["Wifi"], value = "true")["note"] == "Already checked."
+    assert run("select", ref = refs["Wifi"], value = "false")["ok"]
+    assert page.locator("input").get_attribute("aria-checked") == "false"
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "--confcutdir", str(Path(__file__).parent)]))
