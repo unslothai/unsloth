@@ -11,11 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""from_pretrained(gguf_packed = True, offload_layers = "auto") in one process that sees two GPUs (Kaggle T4x2):
-the block swap plan places the resident layers over both cards, and the layers it keeps in host RAM stay in the
-map on the card their slots live on, so the load can build them there and move them out. No GPU needed: the
-loader functions are extracted with ast, the planner runs on a meta model with two fabricated cards."""
-
 import ast
 import os
 import sys
@@ -149,12 +144,10 @@ def zoo_planner():
 
 
 def test_two_gpus_plan_both_cards_and_map_the_host_layers(monkeypatch, zoo_planner):
-    """12 layers of 128 MiB, two cards of 1 GiB: the plan keeps the rest in
-    host RAM, spread over the stack as the load moves them, and every one of them is in the map on the head's card."""
     _, swap_indices = zoo_planner
     ns = _loader_namespace(monkeypatch)
     model = _meta_llama(12)
-    budget = _GiB  # 128 MiB layers: about half of them fit beside the head and the reserve
+    budget = _GiB  # 128 MiB layers on 1 GiB cards: not all of them fit, so some go to host RAM.
     layers, device_map, _ = ns["resolve_auto_block_swap"](
         "unsloth",
         "m",
@@ -172,7 +165,6 @@ def test_two_gpus_plan_both_cards_and_map_the_host_layers(monkeypatch, zoo_plann
         for key, card in device_map.items()
         if key.startswith("model.layers.") and key.count(".") == 2
     }
-    # Every decoder layer is in the map: the resident ones on either card, the host ones on the head's card.
     assert sorted(layer_cards) == list(range(12))
     head_card = device_map["lm_head"]
     assert {layer_cards[i] for i in swapped} == {head_card}
@@ -183,8 +175,6 @@ def test_two_gpus_plan_both_cards_and_map_the_host_layers(monkeypatch, zoo_plann
 
 
 def test_a_split_module_after_the_last_layer_moves_whole(monkeypatch, zoo_planner):
-    """A map that places the children of a module after the stack (Qwen4's hyper_connection_mixer) on different
-    cards: every child goes to the swap card, since the module's compiled forward runs them with no hook between."""
     ns = _loader_namespace(monkeypatch)
     plan_map = {
         "model.embed_tokens": 0,
@@ -205,8 +195,6 @@ def test_a_split_module_after_the_last_layer_moves_whole(monkeypatch, zoo_planne
 
 
 def test_two_gpus_with_room_return_the_request_for_the_map_planner(monkeypatch, zoo_planner):
-    """Nothing to move: the request comes back untouched, so the device map planner still puts a model one card
-    holds on that card."""
     ns = _loader_namespace(monkeypatch)
     layers, device_map, _ = ns["resolve_auto_block_swap"](
         "unsloth",
@@ -223,7 +211,7 @@ def test_a_tail_plan_still_leaves_its_host_layers_out(monkeypatch, zoo_planner):
     """FastLanguageModel never builds its tail layers at load (the config is trimmed): the map keeps leaving them out."""
     ns = _loader_namespace(monkeypatch)
     model = _meta_llama(12)
-    budget = _GiB  # 128 MiB layers: about half of them fit beside the head and the reserve
+    budget = _GiB
     layers, device_map, _ = ns["resolve_auto_block_swap"](
         "unsloth",
         "m",
@@ -266,8 +254,6 @@ def _plan(ns, budget, **config):
 
 
 def test_two_gpus_plan_a_bnb_4bit_load_the_same_way(monkeypatch, zoo_planner):
-    """A prequantized or load_in_4bit checkpoint: the planner sizes the layers at 4-bit (fewer go to host RAM than
-    a 16-bit plan at the same budget), and the host layers are in the map on the head's card like a GGUF's."""
     pytest.importorskip("bitsandbytes")
     _, swap_indices = zoo_planner
     ns = _loader_namespace(monkeypatch)
@@ -282,9 +268,7 @@ def test_two_gpus_plan_a_bnb_4bit_load_the_same_way(monkeypatch, zoo_planner):
     assert sorted(layer_cards) == list(range(12))
     assert {layer_cards[i] for i in swapped} == {device_map["lm_head"]}
     assert set(device_map.values()) == {0, 1}
-    # Room for 4-bit layers on two 3 GiB cards: nothing moves, and the map planner gets the request back.
     assert _plan(ns, 3 * _GiB, config = _bnb_config(), load_in_4bit = True)[:2] == (0, "unsloth")
-    # The same model at 16-bit does not fit those cards: the plan above did size the layers at 4-bit.
     assert _plan(ns, 3 * _GiB, config = _bnb_config())[0] > 0
 
 
@@ -305,15 +289,12 @@ def test_two_gpus_plan_a_bnb_4bit_load_the_same_way(monkeypatch, zoo_planner):
 def test_only_a_planned_map_over_two_cards_spans_gpus(
     monkeypatch, device_map, count, distributed, max_memory, expected
 ):
-    """A single GPU, a torchrun rank, a transformers strategy or an explicit map keep today's one-card path."""
     ns = _loader_namespace(monkeypatch, count = count, distributed = distributed)
     kwargs = {"max_memory": max_memory} if max_memory else None
     assert ns["auto_block_swap_spans_gpus"](device_map, kwargs) is expected
 
 
 def test_vision_loader_plans_the_swap_before_resolving_a_multi_gpu_map():
-    """FastModel: with the multi-GPU flag the map planner runs only after resolve_auto_block_swap found nothing to
-    move, and the one-card refusal is skipped; without it both run exactly as before."""
     src = open(VISION, encoding = "utf-8").read()
     start = src.index("_auto_offload_multi_gpu = ")
     end = src.index("_block_swap_device = block_swap_load_device(device_map)", start)
@@ -332,5 +313,4 @@ def test_vision_loader_plans_the_swap_before_resolving_a_multi_gpu_map():
     )
     assert first < refusal < swap < later
     assert body.count("= _resolve_device_map(device_map)") == 2
-    # A swap whose map spans GPUs is a split model: the dispatch hook repair runs for it too.
     assert src.count("_block_swap_state is None or _swap_spans_gpus") == 2

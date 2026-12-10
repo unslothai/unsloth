@@ -5318,14 +5318,12 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             local_files_only = local_files_only or None,
         )
-        # offload_layers = "auto" over two or more GPUs (packed GGUF, bnb-4bit, 16-bit): the block swap plan below
-        # places the resident layers on every card first; a load it leaves whole goes through the map planner after.
+        # Multi-GPU auto: block swap plans resident layers on all cards; a load it leaves whole goes to the map planner.
         _auto_offload_multi_gpu = _offload_layers == "auto" and auto_block_swap_spans_gpus(
             requested_device_map(device_map),
             planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
         )
 
-        # A no-op unless the caller asked for "unsloth" (or set UNSLOTH_AUTO_DEVICE_MAP); an already-planned map comes back unchanged.
         def _resolve_device_map(device_map):
             return resolve_unsloth_device_map(
                 requested_device_map(device_map),
@@ -5352,11 +5350,11 @@ class FastBaseModel:
                 token = token,
                 trust_remote_code = trust_remote_code,
                 **planner_hub_kwargs(kwargs),
-                # The pin the config and weights below use; the default branch would size a different checkpoint than the one being loaded.
+                # The pin the config and weights load from: unpinned, the planner sizes a different checkpoint.
                 revision = _revision,
-                # The dtype the load below is given: from_pretrained overrides config.json, so planning the checkpoint's own mis-sizes by 2x whenever it changed.
+                # Plan the dtype the load is given (from_pretrained overrides config.json), not the checkpoint's own.
                 **add_dtype_kwargs(torch_dtype),
-                # A caller-supplied config overrides the flags: loader.py clears them when it forwards one, so the flags alone would size a 4bit load at full precision.
+                # Flags alone would plan 4bit at full precision: loader.py clears them when a caller config is forwarded.
                 **planner_quantization_kwargs(
                     **compressed_tensors_planner_quantization(
                         auto_config, load_in_4bit, load_in_8bit, user_quantization_config
@@ -5444,7 +5442,7 @@ class FastBaseModel:
             )
             _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
             if _auto_offload_multi_gpu and not _offload_layers:
-                # Nothing goes to host RAM: the map planner places the whole model (on one card when it fits).
+                # Nothing goes to host RAM: the map planner places the whole model.
                 device_map = _resolve_device_map(device_map)
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
@@ -5800,8 +5798,6 @@ class FastBaseModel:
                     True if _gguf_embedding_on_host else offload_embedding,
                 )
 
-                # One card by construction (the layers in host RAM are not an offloaded dispatch), unless the
-                # swap's map spans GPUs.
                 if _block_swap_state is None or _swap_spans_gpus:
                     _attach_bnb_multidevice_hooks(
                         model,

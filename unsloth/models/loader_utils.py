@@ -1353,7 +1353,6 @@ def resolve_auto_block_swap(
         print(_placement_report(plan.device_plan))
         device_map = plan.device_plan.device_map
         if placement != "tail":
-            # These layers are built and moved to host RAM as they load: they load on the card their slots live on.
             device_map = _map_swapped_layers(
                 device_map, plan.total_layers, plan.layers, placement, plan.device_plan.head_device
             )
@@ -1362,9 +1361,6 @@ def resolve_auto_block_swap(
 
 
 def auto_block_swap_spans_gpus(device_map, planner_kwargs = None):
-    """offload_layers = "auto" with a planned map (the default, "unsloth", "unsloth_balanced") in one process that
-    sees two or more GPUs: resolve_auto_block_swap places the resident layers over every card and keeps only the
-    rest in host RAM, so the plan has to run before the map is resolved."""
     if not isinstance(device_map, str) or device_map not in _PLANNED_DEVICE_MAPS:
         return False
     if DEVICE_TYPE_TORCH != "cuda" or not torch.cuda.is_available() or is_distributed():
@@ -1378,8 +1374,7 @@ def auto_block_swap_spans_gpus(device_map, planner_kwargs = None):
 
 
 def _map_swapped_layers(device_map, total, count, placement, device):
-    """A multi-GPU block swap plan leaves its host RAM layers out of the map. A load that builds them first
-    (load_layers_to_host) needs them in it: they go on `device`, where the swap streams them during training."""
+    """Map host RAM layers a multi-GPU swap left out onto `device` (its card) so load_layers_to_host can build them."""
     from unsloth_zoo.block_swap import swap_indices
 
     want = set(swap_indices(total, count, placement))
@@ -1393,10 +1388,8 @@ def _map_swapped_layers(device_map, total, count, placement, device):
             out = dict(device_map)
             out.update({f"{prefix}.{i}": device for i in sorted(want)})
             if total - 1 in want:
-                # The last layer runs on `device`, so what follows it in the stack (final norm, Qwen4's
-                # hyper_connection_mixer) goes there too: those modules are called directly, with no hook to move
-                # their input across cards. Embedding tables keep the card the plan gave them.
-                # The planner may split such a module into its children: move every key under it.
+                # Post-stack modules (final norm, Qwen4's hyper_connection_mixer, maybe split) also go on `device`:
+                # they are called directly, with no hook to move input across cards. Embeddings keep their card.
                 parent = prefix.rsplit(".", 1)[0] + "." if "." in prefix else ""
                 for key in device_map:
                     top = key[len(parent) :].split(".", 1)[0]
