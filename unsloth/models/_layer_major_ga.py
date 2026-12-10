@@ -1166,6 +1166,11 @@ def _collective_device(group):
         return torch.device("cpu")
     if torch.cuda.is_available():
         return torch.device("cuda", torch.cuda.current_device())
+    # xccl / hccl groups take no CPU tensors: use the current accelerator.
+    accel = getattr(torch, "accelerator", None)
+    current = accel.current_accelerator() if accel is not None and accel.is_available() else None
+    if current is not None:
+        return torch.device(current.type, torch.get_device_module(current.type).current_device())
     return torch.device("cpu")
 
 

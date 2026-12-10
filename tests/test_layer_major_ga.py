@@ -9,6 +9,7 @@ measured copy stalls."""
 import importlib.util
 import os
 import sys
+import types
 
 import pytest
 import torch
@@ -1634,3 +1635,30 @@ def test_windows_that_always_need_a_new_graph_stop_after_a_pause(ga, tmp_path, m
     assert l0 == l1
     for k in w0:
         assert torch.equal(w0[k], w1[k]), k
+
+
+@pytest.mark.parametrize(
+    "backend, cuda, accel, expected",
+    [
+        ("xccl", False, "xpu", torch.device("xpu", 2)),
+        ("hccl", False, "hpu", torch.device("hpu", 2)),
+        ("xccl", False, None, torch.device("cpu")),
+        ("xpu:xccl,cpu:gloo", False, "xpu", torch.device("cpu")),
+        ("nccl", True, None, torch.device("cuda", 1)),
+        ("gloo", True, "cuda", torch.device("cpu")),
+    ],
+)
+def test_collective_device_follows_the_backend(ga, monkeypatch, backend, cuda, accel, expected):
+    monkeypatch.setattr(torch.distributed, "get_backend", lambda group = None: backend)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 1)
+    fake_accel = types.SimpleNamespace(
+        is_available = lambda: accel is not None,
+        current_accelerator = lambda: None if accel is None else torch.device(accel),
+    )
+    monkeypatch.setattr(torch, "accelerator", fake_accel, raising = False)
+    monkeypatch.setattr(
+        torch, "get_device_module", lambda t: types.SimpleNamespace(current_device = lambda: 2)
+    )
+    mod, _ = ga
+    assert mod._collective_device(None) == expected
