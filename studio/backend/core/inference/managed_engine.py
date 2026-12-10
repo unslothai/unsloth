@@ -136,7 +136,6 @@ def _card_numbers(name: str, platform: str, gpu_ids: list[int]) -> list[int]:
         if any(row.get("mig") for row in rows):
             raise ValueError(f"{name} runs only on whole GPUs, not MIG instances. Choose Default.")
         return [int(row["physical_index"]) for row in rows]
-    # Ids are card numbers only where the listing confirms there are no MIG partitions.
     if _mig_cards() != set():
         raise ValueError(
             "Unsloth could not confirm which whole GPU this is (MIG partitions, or nvidia-smi -L "

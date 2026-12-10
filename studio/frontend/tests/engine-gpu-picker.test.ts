@@ -13,6 +13,5 @@ test("GGUF engine GPU switches hide only when llama.cpp itself is a Vulkan build
   assert.equal(engineGpusPickable(true, rocmTorchVulkanLlama), false);
   assert.equal(engineGpusPickable(true, rocm), true);
   assert.equal(engineGpusPickable(true, {}), true);
-  // A non-GGUF engine model is not checked against llama.cpp's cards.
   assert.equal(engineGpusPickable(false, rocmTorchVulkanLlama), true);
 });

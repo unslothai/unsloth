@@ -55,8 +55,7 @@ class ServerEngine:
     fingerprint: tuple = ()
     # Request fields a strict server rejects.
     body_omit: tuple = ()
-    # True: the engine sets its own CUDA/HIP_VISIBLE_DEVICES from a list of card numbers, so it
-    # gets Studio's GPU ids and no mask from Studio.
+    # The engine sets its own CUDA/HIP_VISIBLE_DEVICES from card numbers, so Studio sets no mask.
     sets_device_mask = False
 
     def digest(self) -> str:

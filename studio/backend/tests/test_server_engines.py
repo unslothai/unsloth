@@ -424,7 +424,6 @@ def test_a_launcher_that_detaches_its_server_is_still_owned_and_stopped(
     monkeypatch.setattr(strata, "install", install)
     job = _install("strata")
     assert job["state"] == "success", job
-    # The fake launcher takes any --gpu; GPU selection has its own tests.
     monkeypatch.setattr(managed_engine, "_card_numbers", lambda name, platform, ids: list(ids))
     gguf = tmp_path / "model.gguf"
     gguf.write_bytes(b"GGUF")
@@ -1101,7 +1100,6 @@ def test_strata_load_uses_selected_model_storage(tmp_path, monkeypatch, source, 
     monkeypatch.setattr(
         manager, "_local_snapshot", lambda *a: pytest.fail("unexpected HF download")
     )
-    # Storage only: GPU selection has its own tests and needs no visible GPU here.
     monkeypatch.setattr(managed_engine, "_card_numbers", lambda name, platform, ids: list(ids))
     launch_args = (
         {"path": str(install / "strata"), "platform": "cuda"},
@@ -1200,7 +1198,6 @@ MIG_INSTANCE = {
 @pytest.mark.parametrize(
     "engine, platform, picked, env_extra, mig_cards, rows, gpu_arg",
     [
-        # Strata masks its engine to --gpu card numbers; zero-based ids put it on GPU 0.
         ("strata", "cuda", [1], {}, set(), None, "1"),
         ("strata", "cuda", [2, 0], {}, set(), None, "2,0"),
         ("strata", "rocm", [1], {}, set(), None, "1"),
@@ -1209,11 +1206,8 @@ MIG_INSTANCE = {
         # A MIG host numbers CUDA devices: device 1 here is whole card 0.
         ("strata", "cuda", [1], {}, {1}, [WHOLE_GPU], "0"),
         ("strata", "cuda", [1], {}, {1}, [MIG_INSTANCE], None),
-        # The per-device map failed (a failed refresh, or a cold start): the card is unknown.
         ("strata", "cuda", [1], {}, {1}, None, None),
-        # nvidia-smi -L failed too, so nothing confirms the host has no MIG partitions.
         ("strata", "cuda", [1], {}, None, None, None),
-        # Engines that keep Studio's mask still count from zero inside it.
         ("tabbyapi", "cuda", [1], {}, set(), None, [0]),
     ],
 )
@@ -1249,7 +1243,6 @@ def test_only_engines_that_mask_themselves_get_card_numbers(
         )
     model = tmp_path / "m.gguf"
     model.write_bytes(b"gguf")
-    # A mask the user started Studio with.
     inherited = {"CUDA_VISIBLE_DEVICES": "0,1,2", "HIP_VISIBLE_DEVICES": "0,1,2"}
     launch = lambda: manager._server_command(
         {"path": str(tmp_path / "engines" / engine), "platform": platform},
@@ -1262,7 +1255,6 @@ def test_only_engines_that_mask_themselves_get_card_numbers(
         None,
     )
     if gpu_arg is None:
-        # No card number names the pick: refused, as validate_load refuses it before unloading.
         with pytest.raises(ValueError, match = "MIG"):
             launch()
         with pytest.raises(ValueError, match = "MIG"):
@@ -1290,7 +1282,6 @@ def test_strata_refuses_a_pick_it_cannot_name_before_unloading(monkeypatch):
     request = SimpleNamespace(gpu_ids = [1])
     with pytest.raises(ValueError, match = "not MIG instances"):
         managed_engine.validate_load("strata", request)
-    # nvidia-smi -L still lists MIG partitions, but the per-device map failed.
     monkeypatch.setattr(managed_engine, "_mig_rows", lambda ids: None)
     with pytest.raises(ValueError, match = "could not confirm which whole GPU"):
         managed_engine.validate_load("strata", request)
@@ -1303,7 +1294,6 @@ def test_strata_refuses_a_pick_it_cannot_name_before_unloading(monkeypatch):
     with pytest.raises(ValueError, match = "Set CUDA_DEVICE_ORDER=PCI_BUS_ID"):
         managed_engine.validate_load("strata", request)
 
-    # An id that is no longer one of the visible GPUs is refused.
     monkeypatch.setattr(hardware, "_mask_names_cuda_ordinals", lambda spec: False)
 
     def outside(ids):
