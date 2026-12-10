@@ -852,11 +852,16 @@ class _ToolSteps:
                     continue
             elif isinstance(nested, dict):
                 self._tool_event(nested)
+            stripped = False
             for choice in event.get("choices") or []:
-                self._delta(choice.get("delta") or {})
+                delta = choice.get("delta") or {}
+                self._delta(delta)
                 if choice.get("finish_reason"):
                     self._round = []
-            yield line
+                # Studio ran these calls; the string-only collector chokes on decoded-object arguments.
+                if isinstance(delta, dict) and delta.pop("tool_calls", None) is not None:
+                    stripped = True
+            yield "data: " + json.dumps(event) if stripped else line
 
     def _tool_event(self, event: dict) -> None:
         kind = event.get("type")

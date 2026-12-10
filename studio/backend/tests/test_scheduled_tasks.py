@@ -4393,3 +4393,25 @@ def test_an_answer_stays_under_the_turns_it_read_when_the_chat_moves_on(monkeypa
 
     prompt_id, _ = db.message_ids_for_run(run["id"])
     assert studio_db.get_chat_message("chat-1", prompt_id)["parentId"] == "chat-1-a"
+
+
+def test_a_decoded_object_arguments_delta_does_not_fail_the_run():
+    from routes.inference import _collect_chat_completion
+
+    call = {
+        "index": 0,
+        "id": "call_0",
+        "function": {"name": "web_search", "arguments": {"query": "x"}},
+    }
+    events = [
+        {"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]},
+        {"choices": [{"index": 0, "delta": {"content": "Done."}, "finish_reason": "stop"}]},
+    ]
+    steps = scheduler_module._ToolSteps()
+
+    async def lines():
+        for event in events:
+            yield "data: " + json.dumps(event)
+
+    reply = asyncio.run(_collect_chat_completion(steps.relay(lines()), "m"))
+    assert json.loads(reply.body)["choices"][0]["message"]["content"] == "Done."
