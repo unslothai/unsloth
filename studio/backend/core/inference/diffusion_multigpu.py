@@ -395,21 +395,71 @@ def models_kept_loaded() -> bool:
         return False
 
 
+def _rocm_mask_var() -> Optional[str]:
+    """The visibility variable HIP applies on ROCm: HIP_VISIBLE_DEVICES, else ROCR_VISIBLE_DEVICES (Linux only), else
+    CUDA_VISIBLE_DEVICES (the order of hardware._get_parent_visible_gpu_spec)."""
+    for name in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+        if name == "ROCR_VISIBLE_DEVICES" and sys.platform == "win32":
+            continue
+        if os.environ.get(name) is not None:
+            return name
+    return None
+
+
+def _masked_host_reason() -> Optional[str]:
+    """Why Automatic stays on one card when the visibility mask shows one card of a host nvidia-smi (amd-smi on ROCm)
+    counts several on, else None. Cached device, mask and count only."""
+    try:
+        from utils.hardware import hardware as hw
+
+        if hw.IS_ROCM:
+            name, kind = _rocm_mask_var(), "ROCm"
+        else:
+            name, kind = "CUDA_VISIBLE_DEVICES", "CUDA"
+        mask = os.environ.get(name) if name is not None else None
+        if mask is None or hw.get_device() != hw.DeviceType.CUDA:
+            return None
+        visible = hw.get_parent_visible_gpu_ids()
+        if len(visible) != 1:
+            return None
+        physical = int(hw.get_physical_gpu_count())
+        if not hw._physical_gpu_count_from_smi or physical < 2:
+            return None
+        return (
+            f"only 1 of the {physical} {kind} cards on this host is visible to Studio "
+            f"({name}={mask.strip()}); Automatic placement can use another card only when it is visible"
+        )
+    except Exception:  # noqa: BLE001 -- informational only
+        return None
+
+
 def automatic_selection(primary: Optional[int]) -> Optional[MultiGpuSelection]:
     """The selection of an automatic load: the ranked card (or the current one) plus every other parent-visible CUDA
-    card. None on one GPU, ROCm, XPU, MPS and CPU (the same cheap gate automatic ranking uses)."""
+    card. None on one GPU, XPU, MPS and CPU (the same cheap gate automatic ranking uses); a ROCm host with several
+    cards selects its discrete cards around the current one (no ranking)."""
     return automatic_selection_and_reason(primary)[0]
 
 
 def automatic_selection_and_reason(
     primary: Optional[int],
 ) -> tuple[Optional[MultiGpuSelection], Optional[str]]:
-    """:func:`automatic_selection` plus why a host past the ranking gate (several CUDA cards) ends on one card."""
+    """:func:`automatic_selection` plus why a host past the ranking gate (several CUDA cards) ends on one card.
+
+    A ROCm host with several parent-visible cards passes too (:func:`_rocm_automatic_host`): card ranking stays off
+    there (the primary is the current device), but its discrete cards are selected like NVIDIA ones."""
     if multigpu_mode() == "off":
         return None, None
+    rocm = False
     try:
         from .diffusion_device import auto_cuda_ranking_possible, resolve_diffusion_device_target
-        if not auto_cuda_ranking_possible() or resolve_diffusion_device_target().device != "cuda":
+        if not auto_cuda_ranking_possible():
+            rocm = _rocm_automatic_host()
+            if not rocm:
+                masked = _masked_host_reason()
+                if masked is None or resolve_diffusion_device_target().device != "cuda":
+                    return None, None
+                return None, masked
+        if resolve_diffusion_device_target().device != "cuda":
             return None, None
     except Exception:  # noqa: BLE001 -- an unreadable host keeps one card
         return None, None
@@ -420,7 +470,52 @@ def automatic_selection_and_reason(
         count = int(torch.cuda.device_count())
     except Exception as exc:  # noqa: BLE001 -- an unreadable host keeps one card
         return None, f"the CUDA card count could not be read ({type(exc).__name__})"
-    return selection_and_reason(primary, range(count), automatic = True)
+    ordinals: Sequence[int] = range(count)
+    if rocm:
+        ordinals, why = _rocm_discrete_ordinals(int(primary), count)
+        if why is not None:
+            return None, why
+    return selection_and_reason(primary, ordinals, automatic = True)
+
+
+def _rocm_automatic_host() -> bool:
+    """A ROCm host Automatic may spread over: AMD CUDA device with 2+ parent-visible cards (cached device, mask and
+    count only, like the ranking gate). Never raises."""
+    try:
+        from utils.hardware import hardware as hw
+
+        device = hw.get_device()
+        if not hw.IS_ROCM or device != hw.DeviceType.CUDA:
+            return False
+        return len(hw.get_parent_visible_gpu_ids()) >= 2
+    except Exception:  # noqa: BLE001 -- unknown host keeps one card
+        return False
+
+
+def _rocm_discrete_ordinals(primary: int, count: int) -> tuple[tuple[int, ...], Optional[str]]:
+    """The discrete cards of a ROCm host for an Automatic load, or why it stays on one card. An APU's memory is the
+    host pool (its free reading would outbid a discrete card), and an unclassifiable card is kept out too; the
+    explicit gpu_ids path keeps its own rules."""
+    from .host_pinning import device_integrated_status
+
+    status = {o: device_integrated_status(o) for o in range(int(count))}
+    if status.get(int(primary)) is not False:
+        kind = (
+            "an integrated GPU" if status.get(int(primary)) else "not classified as a discrete card"
+        )
+        return (), (
+            f"cuda:{int(primary)} is {kind}; Automatic placement spreads only over discrete AMD cards "
+            f"(pick the cards with gpu_ids to use them)"
+        )
+    kept = tuple(o for o, integrated in status.items() if integrated is False)
+    left = [
+        f"cuda:{o} left out: {'integrated GPU (its memory is the host pool)' if integrated else 'not classified as a discrete card'}"
+        for o, integrated in status.items()
+        if integrated is not False
+    ]
+    if len(kept) < 2 and left:
+        return (), "; ".join(left)
+    return kept, None
 
 
 def _capability(ordinal: int) -> Optional[tuple[int, int]]:

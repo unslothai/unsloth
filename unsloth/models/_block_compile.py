@@ -1161,6 +1161,27 @@ def _graphs_unsafe_moe(layer, note = True):
     return moe
 
 
+def _graphs_unsafe_int8(layer, note = True):
+    """bitsandbytes 8-bit layers run eagerly behind a graph break (unsloth_zoo disables dynamo for
+    them) and reassign weight.data every call, so the next graphed region reads tensors outside the
+    CUDA graph pool and cudagraph trees raise "storage data ptrs are not allocated in pool"."""
+    int8 = layer.__dict__.get("_unsloth_block_graphs_int8")
+    if int8 is None:
+        # _parameters, not .weight: a packed GGUF linear's weight property dequantizes the projection.
+        int8 = any(
+            type(m).__name__ == "Linear8bitLt"
+            or type(m._parameters.get("weight")).__name__ == "Int8Params"
+            for m in layer.modules()
+        )
+        layer.__dict__["_unsloth_block_graphs_int8"] = int8
+    if int8 and note:
+        _rank0_note(
+            "int8",
+            "Unsloth: block CUDA graphs skip 8-bit (bitsandbytes) layers; they run compiled without graphs.",
+        )
+    return int8
+
+
 def _flex_block_mask_call(
     args,
     kwargs,
@@ -1678,6 +1699,8 @@ def _auto_call_reason(layer, hidden_states, args, kwargs):
         return "non-reentrant checkpointing"
     if _graphs_unsafe_moe(layer, note = False):
         return "MoE layer"
+    if _graphs_unsafe_int8(layer, note = False):
+        return "8-bit layer"
     if _flex_block_mask_call(args, kwargs, note = False):
         return "flex attention"
     return None
@@ -2987,6 +3010,67 @@ def _sliding_window(layer):
     return window
 
 
+_INTERVALS_ATTR = "_unsloth_block_intervals"
+# Whether the layer's last real mask got intervals: a rebuilt mask (its unpadded stand-in) then
+# takes the causal bounds, keeping the graph its flags were settled to.
+_INTERVALS_SEEN = "_unsloth_block_intervals_seen"
+
+
+def _block_intervals(kwargs):
+    return getattr(kwargs.get(_MASK_KWARG), _INTERVALS_ATTR, None)
+
+
+def _global_interval_mask(layer, hidden_states, kwargs):
+    """Padded Gemma-4 global mask whose rows are each one key interval: a per-call view carries the
+    bounds into the graph for the head_dim 512 kernel; the caller's mask is never tagged."""
+    mask = kwargs.get(_MASK_KWARG)
+    attn = getattr(layer, "self_attn", None)
+    if (
+        mask is None
+        or getattr(mask, _PLAIN_CAUSAL_ATTR, None) is not False
+        or not type(attn).__name__.startswith("Gemma4")
+        or getattr(attn, "head_dim", None) != 512
+        or getattr(attn, "is_sliding", True)
+        or mask.requires_grad
+        or mask.is_inference()
+        # Packed rows reach the kernel through cu_seqlens; a view would also miss its per-step cache.
+        or _packed_kwargs(kwargs)
+    ):
+        return kwargs
+    materialised = getattr(mask, _MATERIALISED_ATTR, False)
+    if materialised and not (
+        layer.__dict__.get(_INTERVALS_SEEN, False) and _layer_is_causal(layer) is True
+    ):
+        return kwargs
+    lh = sys.modules.get(_LH_MODULE)
+    # The scan costs a host sync per forward: skip it when the head_dim 512 router cannot read the bounds.
+    impl = getattr(getattr(attn, "config", None), "_attn_implementation", None)
+    if (
+        lh is None
+        or not getattr(lh, "_PATCHED", [False])[0]
+        or impl not in (None, "sdpa")
+        or not lh._enabled()
+        or not lh._SELF_CHECK.get((str(hidden_states.device), hidden_states.dtype), False)
+        or lh._is_capturing(hidden_states.device)
+    ):
+        return kwargs
+    batch, length = hidden_states.shape[:2]
+    if materialised:
+        intervals = lh._dense_intervals(batch, length, True, hidden_states.device)
+    else:
+        rows = max(1, min(1024, (1 << 24) // max(1, mask.shape[0] * length)))
+        try:
+            intervals = lh.intervals_from_mask(mask, batch, length, _rows = rows)
+        except torch.cuda.OutOfMemoryError:
+            return kwargs
+        layer.__dict__[_INTERVALS_SEEN] = intervals is not None
+    if intervals is None:
+        return kwargs
+    prepared = mask.view_as(mask)
+    setattr(prepared, _INTERVALS_ATTR, intervals)
+    return {**kwargs, _MASK_KWARG: prepared}
+
+
 def _precheck_band(
     layer,
     seq_len,
@@ -3800,6 +3884,7 @@ def _wrap(
                     or self.__dict__.get("_unsloth_block_graphs_off", False)
                     or _in_nonreentrant_checkpoint()
                     or _graphs_unsafe_moe(self)
+                    or _graphs_unsafe_int8(self)
                     or flex
                     or side
                 ):
@@ -3931,17 +4016,20 @@ def _wrap(
             _warm_moe_configs(self, hidden_states)
         if _gdn_setup_pending(self):
             _prepare_gdn(self, hidden_states)
+        trial_kwargs = kwargs
         if hidden_states.dim() == 3 and hidden_states.shape[1] > 1:
             kwargs = _normalise_mask(self, hidden_states, kwargs)
             hidden_states, args, kwargs = _relax_strict_dynamic((hidden_states, args, kwargs))
-            _mark_seq_dynamic(
-                hidden_states.shape[1], (hidden_states, args, kwargs), hidden_states.shape[0]
-            )
-            if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
-                _mark_batch_dynamic(hidden_states.shape[0], (hidden_states, args, kwargs))
-            _mark_packed_dynamic(kwargs)
             _precheck_band(self, hidden_states.shape[1], args, kwargs, hidden_states)
             _settle_mask_flags(self, kwargs)
+            # The trial re-enters this forward: give it the caller's mask, not the view built below.
+            trial_kwargs = kwargs
+            kwargs = _global_interval_mask(self, hidden_states, kwargs)
+            marked = (hidden_states, args, kwargs, _block_intervals(kwargs))
+            _mark_seq_dynamic(hidden_states.shape[1], marked, hidden_states.shape[0])
+            if _DYNAMIC_BATCH and hidden_states.shape[0] > 1:
+                _mark_batch_dynamic(hidden_states.shape[0], marked)
+            _mark_packed_dynamic(kwargs)
         # Bit 2 runs every op; bit 4 skips the MLP down projection, since a checkpoint replay never
         # reads this layer's output in backward; a no-grad call trials the graph replay uses.
         skip_down = _skip_down_eligible(self, original)
@@ -3984,7 +4072,7 @@ def _wrap(
                         hidden_states.detach().requires_grad_(),
                         *args,
                         _unsloth_skip_trial = not nonreentrant,
-                        **kwargs,
+                        **trial_kwargs,
                     )
                 finally:
                     _IN_TRIAL[0] = False

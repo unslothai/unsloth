@@ -19,7 +19,7 @@ test("the API tab still publishes a tunnel URL that comes up after it opens", ()
   assert.match(TAB, /usePublishAccessUrls\(isOwner\);/);
   assert.match(
     hook,
-    /usePlatformStore\.setState\(\{ cloudflareUrl: next\.url \}\)/,
+    /usePlatformStore\.setState\(\{\s*cloudflareUrl: next\.url,/,
   );
   assert.match(
     hook,

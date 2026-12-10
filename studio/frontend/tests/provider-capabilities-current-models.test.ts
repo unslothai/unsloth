@@ -602,6 +602,17 @@ test("preserve thinking is available only for explicit llama.cpp and vLLM connec
   }
 });
 
+test("MiniMax M4 exposes five effort levels and its documented output limit", () => {
+  const caps = getExternalReasoningCapabilities("minimax", "MiniMax-M4");
+  assert.equal(caps.supportsReasoning, true);
+  assert.equal(caps.reasoningStyle, "reasoning_effort");
+  assert.equal(caps.supportsReasoningOff, false);
+  assert.deepEqual(caps.reasoningEffortLevels, ["low", "medium", "high", "xhigh", "max"]);
+  assert.equal(resolveExternalReasoningEffort({ caps, providerType: "minimax", current: "medium" }), "max");
+  assert.equal(getExternalMaxOutputTokens("minimax", "MiniMax-M4"), 262144);
+  assert.equal(getExternalMaxOutputTokens("minimax", "MiniMax-M4", 4096), 4096);
+});
+
 test("Kimi K3 always thinks at a low/high/max effort and leaves k2.x as they were (#8735)", () => {
   const k3 = getExternalReasoningCapabilities("kimi", "kimi-k3");
   assert.equal(k3.supportsReasoning, true);
@@ -653,7 +664,7 @@ test("a fresh load starts at the model's own effort default when it is offered",
   assert.equal(reasoningEffortOnLoad("low", qwen4, "high", true), "high");
   // A reload of the same model keeps the user's level.
   assert.equal(reasoningEffortOnLoad("low", qwen4, "high", false), "low");
-  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "low");
+  assert.equal(reasoningEffortOnLoad("medium", qwen4, "high", false), "high");
   // A default the model does not offer is ignored.
   assert.equal(reasoningEffortOnLoad("medium", ["low", "medium", "xhigh"], "high", true), "medium");
 });

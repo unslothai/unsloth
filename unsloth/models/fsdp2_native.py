@@ -1674,15 +1674,18 @@ def _skip_free_unsharded_param():
 
 
 def _block_never_graphed(module):
-    """MoE blocks never record graphs; keeping their gathered weights would hold every expert unsharded."""
+    """MoE and 8-bit blocks never record graphs; keeping their gathered weights would hold them unsharded."""
     block_compile = sys.modules.get(f"{__package__}._block_compile") if __package__ else None
-    unsafe_moe = getattr(block_compile, "_graphs_unsafe_moe", None)
-    if not callable(unsafe_moe):
-        return False
-    try:
-        return bool(unsafe_moe(module))
-    except Exception:
-        return False
+    for name in ("_graphs_unsafe_moe", "_graphs_unsafe_int8"):
+        check = getattr(block_compile, name, None)
+        if not callable(check):
+            continue
+        try:
+            if check(module, note = False):
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def _compiled_block_modules(model, roots = None):
@@ -1857,6 +1860,9 @@ def _post_shard(
                 # One root unit = the outermost module the loop calls: its pre-forward gathers every
                 # adapter before any block runs and keeps them gathered through backward.
                 from .llama import _fused_lora_modules
+                from .gguf_packed import drop_gguf_int8_outside_fused
+
+                drop_gguf_int8_outside_fused(model)
                 model._unsloth_fsdp2_fused_lora = len(_fused_lora_modules(model))
             else:
                 _acc._gate_fused_lora(shim, model, parents, FSDPModule, units)
@@ -3989,8 +3995,9 @@ def _generate_request_bytes(model, args, kwargs):
         vocab = getattr(config, "vocab_size", None)
         if not all(isinstance(v, int) and v > 0 for v in (layers, hidden, heads, vocab)):
             return None
-        kv_heads = getattr(config, "num_key_value_heads", None) or heads
-        head_dim = getattr(config, "head_dim", None) or hidden // heads
+        from ..utils.per_layer_config import kv_heads_and_head_dim
+
+        kv_heads, head_dim = kv_heads_and_head_dim(config, heads, hidden)
         inter = getattr(config, "intermediate_size", None) or 4 * hidden
         dtype = getattr(config, "torch_dtype", None) or getattr(config, "dtype", None)
         width = dtype.itemsize if isinstance(dtype, torch.dtype) else 4
@@ -5135,6 +5142,45 @@ def _mixed_device_optimizer_state(root, optimizer):
     return local if len(_tensor_devices(values)) > 1 else None
 
 
+def _q8_full_momentum_for_targets(root, inner, state):
+    """Decode whole-saved 8-bit momentum for full-momentum targets; torch's full-state load can't place the codes."""
+    if not hasattr(inner, "momentum_8bit"):
+        return state
+    from ..optimizers import muon as _muon
+    from ..optimizers.muon_8bit import q8_dequantize
+
+    eight = bool(inner.__dict__.get("momentum_8bit", False))
+    floor = _muon._muon_8bit_min_numel()
+    sr = inner.__dict__.get("_unsloth_sr_muon")
+    params = _model_tensors_by_fqn(root)
+    changed = {}
+    for fqn, entry in (state.get("state") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        codes, absmax, param = (
+            entry.get("momentum_q"),
+            entry.get("momentum_absmax"),
+            params.get(fqn),
+        )
+        if type(codes) is not torch.Tensor or type(absmax) is not torch.Tensor or param is None:
+            continue
+        if tuple(codes.shape) != tuple(param.shape):
+            continue
+        if eight and _muon._q8_eligible(param, floor, sr):
+            continue
+        entry = {
+            k: v
+            for k, v in entry.items()
+            if k
+            not in ("momentum_q", "momentum_absmax", "momentum_8bit_step", "momentum_8bit_index")
+        }
+        entry["momentum_buffer"] = q8_dequantize(codes, absmax, param.dtype)
+        changed[fqn] = entry
+    if not changed:
+        return state
+    return {**state, "state": {**state["state"], **changed}}
+
+
 def native_load_optimizer(model, optimizer, path_or_state):
     """Collective: every rank reads the full optimizer state (CPU) and keeps only its own shards. A
     directory written by native_save_optimizer_sharded is read sharded instead (each rank its slice)."""
@@ -5155,6 +5201,14 @@ def native_load_optimizer(model, optimizer, path_or_state):
     inner = _inner_optimizer(optimizer)
     # One GPU's optimizer.pt (keyed by position, bitsandbytes 8-bit codes) keyed by FQN, float32 Adam moments.
     state = as_named_state(root, inner, state)
+    if any(
+        isinstance(e, dict) and "momentum_absmax" in e for e in (state.get("state") or {}).values()
+    ):
+        from ..optimizers.muon_8bit import q8_row_absmax_state
+
+        # Muon 8-bit momentum saved before row-blocked absmax: the shards need one absmax row per weight row.
+        state = q8_row_absmax_state(state)
+        state = _q8_full_momentum_for_targets(root, _inner_optimizer(optimizer), state)
     # torch cannot shard whole packed moments (no aten.split): load float32, repack, restore saved codes below.
     state, packed = _dense_packed_moments(state)
     # A checkpoint from torch's AdamW resumed into a local-shard bitsandbytes Adam, or back.

@@ -933,6 +933,8 @@ def _wrap_cpu_offload_hook(
                     pinned / 2**30,
                     type(mod).__name__,
                 )
+            if pinned:
+                trim_host_heap_after_pin(pinned, type(mod).__name__, logger)
         layout = state.get("pin_layout") if onload and _fast_upload_enabled() else None
         prior_to = mod.__dict__.get("to")
         if layout and prior_to is not None and not getattr(prior_to, _DTYPE_ONLY_TO_ATTR, False):
@@ -1098,6 +1100,55 @@ def _rss_anon_mib() -> Optional[int]:
     except Exception:  # noqa: BLE001 - not Linux, or no procfs
         return None
     return None
+
+
+def _is_denoiser_class(name: str) -> bool:
+    """A diffusers denoiser class name (``WanTransformer3DModel``, ``UNet2DConditionModel``); encoders and VAEs not."""
+    name = str(name or "")
+    return name.startswith("UNet") or ("Transformer" in name and name.endswith("Model"))
+
+
+# "0": the pageable copies a first-onload pin replaced stay in the heap until the render's end trim.
+PIN_HEAP_TRIM_ENV = "UNSLOTH_DIFFUSION_PIN_HEAP_TRIM"
+# Below this a pin freed too little heap to be worth a trim inside the render.
+_PIN_HEAP_TRIM_MIN_BYTES = 256 << 20
+
+
+def trim_host_heap_after_pin(
+    pinned_bytes: int,
+    label: str,
+    logger: Any = None,
+) -> bool:
+    """Return the pageable host copies a first-onload pin just replaced to the OS. glibc keeps them (most weights
+    are under its mmap threshold) until the render's end trim: Wan 2.2 5B held its 4.6 GiB int8 DiT twice, pageable and
+    pinned, beside Inductor's workers through the first render. Tensors untouched; never raises."""
+    if _env_off(PIN_HEAP_TRIM_ENV) or int(pinned_bytes or 0) < _PIN_HEAP_TRIM_MIN_BYTES:
+        return False
+    if _is_denoiser_class(label):
+        # Its first onload opens the first step, where the CUDA-graph race times eager against replay; its large
+        # weights were mmapped chunks glibc already returned (a trim there freed 4-6 MiB on Wan 2.2 5B).
+        return False
+    try:
+        reclaim = _resolve_host_memory_reclaimer()
+        if reclaim is None:
+            return False
+        import time
+
+        before = _rss_anon_mib()
+        began = time.perf_counter()
+        reclaim()
+        took = time.perf_counter() - began
+        after = _rss_anon_mib()
+        if logger is not None and before is not None and after is not None:
+            logger.info(
+                "diffusion.memory: returned %d MiB of heap to the OS after pinning %s (%.0f ms)",
+                before - after,
+                label,
+                took * 1000,
+            )
+        return True
+    except Exception:  # noqa: BLE001 - a trim never fails a render
+        return False
 
 
 def trim_host_heap_after_load(logger: Any = None) -> bool:
@@ -2794,6 +2845,23 @@ def _pipe_denoisers_hold_packed(pipe: Any) -> bool:
     return False
 
 
+def _pipe_denoisers_hold_native_int8(pipe: Any) -> bool:
+    """Whether a denoiser holds native int8 ``weight_q`` buffers (not parameters, so the packed check misses them)."""
+    try:
+        import torch
+        for name in ("transformer", "transformer_2", "unconditional_transformer"):
+            module = getattr(pipe, name, None)
+            buffers = getattr(module, "named_buffers", None)
+            if callable(buffers) and any(
+                key.rsplit(".", 1)[-1] == "weight_q" and b.dtype == torch.int8
+                for key, b in buffers()
+            ):
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
 def plan_fits_total_capacity(plan: Any) -> bool:
     """Separates a free-memory dip from a too-small device; False on any missing input so unknown sizes keep current behaviour."""
     try:
@@ -2908,8 +2976,27 @@ def _unified_oversize_source() -> str:
     return f"{UNIFIED_OVERSIZE_ENV}=1"
 
 
+CGROUP_LIMIT_BASIS = "cgroup_limit"
+
+
+def _cgroup_capped_capacity(memory: DeviceMemory) -> DeviceMemory:
+    """Capacity is the cgroup limit itself, not the limit minus usage."""
+    if memory.total_mib is None:
+        return memory
+    limit_mib = _cgroup_memory_limit_mib()
+    if limit_mib is None or int(limit_mib) >= int(memory.total_mib):
+        return memory
+    return replace(
+        memory, total_mib = int(limit_mib), free_mib = int(limit_mib), credit_basis = CGROUP_LIMIT_BASIS
+    )
+
+
 def unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
     """Unified memory: free = total; mps RAM is re-read so residents don't shrink the pick."""
+    return _cgroup_capped_capacity(_unified_capacity_memory(memory))
+
+
+def _unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
     capacity = replace(memory, free_mib = memory.total_mib)
     if getattr(memory, "device", None) != "mps" or memory.metal_working_set_mib is None:
         return capacity
@@ -2948,7 +3035,12 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
     if required <= int(budget):
         return None
     what = f"'{family}'" if family else "This model"
-    if free is None:
+    if getattr(memory, "credit_basis", None) == CGROUP_LIMIT_BASIS:
+        free_note = (
+            f"under this container's {int(memory.total_mib) / 1024:.0f} GB memory limit (cgroup), after "
+            "reserving room for the operating system"
+        )
+    elif free is None:
         free_note = "after reserving room for the operating system"
     elif getattr(memory, "metal_working_set_mib", None) is not None:
         free_note = (
@@ -3956,7 +4048,13 @@ _MEASURED_DENSE_BF16_TIER_PEAK_MIB: dict[str, tuple[dict[str, int], int]] = {
     "qwen-image-2.1": ({"default": 3212, "off": 4432}, 13600),
     # FLUX.2 klein 4B (7393 MiB DiT; not the 9B), 4 steps, sliced untiled decode: RTX 4090 2349, L4 2382-2409
     "flux.2-klein": ({"default": 2560}, 7800),
+    # Z-Image(-Turbo) (11735 MiB DiT), 8 steps, sliced untiled decode: L4 1995 learned; seeded at the family's measured
+    # untiled-decode worst (2666, _MEASURED_IMAGE_PEAK_MIB), so a fresh 24 GB load keeps part of its 7.3 GiB encoder
+    "z-image": ({"default": 2666}, 12000),
 }
+# Dense bf16 families whose encoders beside the resident transformer also take the wider room (free less the 10% slack,
+# as torchao denoisers do). Z-Image-Turbo on an L4: 5141 of 7480 MiB encoder resident, peak 19.8 of 22.5 GiB.
+_DENSE_BF16_WIDE_TE_FAMILIES = frozenset({"z-image"})
 
 
 # Small-host int8 DiT, eager, 1024^2: family -> (peak MiB above weights, DiT MiB covered); T4 fp16 4
@@ -4104,6 +4202,7 @@ def measured_image_runtime_mib(
     small_host_int8: bool = False,
     streamed: bool = False,
     small_host_dense: bool = False,
+    rocm_native_int8: bool = False,
 ) -> Optional[int]:
     """Measured runtime headroom for ``family`` at this size, or None (unmeasured: use the flat estimate).
     ``streamed``: use ``_MEASURED_STREAMED_IMAGE_PEAK_MIB`` (window excluded) where present.
@@ -4144,6 +4243,9 @@ def measured_image_runtime_mib(
         seed = _small_host_int8_seed_mib(
             family, speed_mode, int(dense_transformer_mib), max(2, int(compute_bytes or 2))
         )
+    elif rocm_native_int8 and dense_transformer_mib is not None and phase is None:
+        from .diffusion_rocm_discrete import rocm_native_int8_seed_mib
+        seed = rocm_native_int8_seed_mib(family, speed_mode)
     elif static_seed and str(speed_mode or "") in _MEASURED_PEAK_SPEED_MODES:
         seed = _MEASURED_IMAGE_PEAK_MIB.get(str(family or "").lower())
         if streamed and phase is None and not _env_off(MEASURED_ACTIVATION_STREAMED_ENV):
@@ -4913,7 +5015,157 @@ def refine_plan_from_loaded_weights(
     **labels: Optional[str],
 ) -> MemoryPlan:
     """Re-place a streamed auto load from loaded weights, denoiser first; flat plan keeps encoders
-    resident once their floor fits; streamed encoders only if more denoiser stays resident."""
+    resident once their floor fits; streamed encoders only if more denoiser stays resident.
+
+    ``graphs="on"`` reads the envelope of both graph modes' learned peaks. A placement that leaves the denoiser
+    streamed never arms graphs where the guidance branches pair per streamed block (arm_graphs_after_placement), so
+    it is sized from the graph-free peak instead when that placement is still streamed (graphs then stay off) and
+    keeps more of the denoiser resident (or the graph-free peak needs more room); one the graph-free peak would make
+    fully resident keeps the graph envelope, since graphs would arm there."""
+    try:
+        pipe.__dict__.pop(PLANNED_GRAPHS_OFF_ATTR, None)
+    except Exception:  # noqa: BLE001
+        pass
+    if (
+        labels.get("graphs") == "on"
+        and not _env_off(GRAPHS_OFF_PLACEMENT_ENV)
+        and not _may_split_across_cards(plan)
+    ):
+        try:
+            on = _refine_chain(pipe, plan, family, speed_mode, None, labels)
+            if _denoiser_partly_streamed(on) and graphs_off_when_streamed(pipe):
+                off_labels = {**labels, "graphs": "off"}
+                off = _refine_chain(pipe, plan, family, speed_mode, None, off_labels)
+                # Where it keeps more of the denoiser resident, or where the graph-free whole-render (or, against a
+                # learned graph peak split into phases, denoise-phase) peak needs more room than the envelope read:
+                # never reserve below it. Else (no graph peak recorded, so the envelope read is the static seed) the
+                # seed placement stands. A graph-free plan that read no reserve (no room for a resident group, or a
+                # small-host plan keeping its flat figure) never wins; one read from an unguided-only record never
+                # wins on residency over a guided envelope (guided renders would size from the flat estimate).
+                if (
+                    _headroom_mib(off) > 0
+                    and _denoiser_partly_streamed(off)
+                    and (
+                        (
+                            _resident_dit_mib(off) > _resident_dit_mib(on)
+                            and not (_cfg_off_only(off) and not _cfg_off_only(on))
+                        )
+                        # an unrefined graph envelope read no reserve (0 is not a 0 MiB reserve): residency decides
+                        or (_headroom_mib(on) > 0 and _headroom_mib(off) > _headroom_mib(on))
+                        or (
+                            _learned_peak(on)
+                            and _denoise_headroom_mib(off) > _denoise_headroom_mib(on)
+                        )
+                    )
+                ):
+                    # marked first: a pipe refusing the mark keeps the graph envelope (outer except)
+                    setattr(pipe, PLANNED_GRAPHS_OFF_ATTR, True)
+                    labels = off_labels
+                    if logger is not None:
+                        logger.info(
+                            "diffusion.memory: placed from the graph-free peak (the denoiser stays "
+                            "streamed, so CUDA graphs stay off for this load)"
+                        )
+        except Exception as exc:  # noqa: BLE001 - keep the graph envelope
+            if logger is not None:
+                logger.debug("diffusion.memory: graph-free placement skipped (%s)", exc)
+    chosen = _refine_chain(pipe, plan, family, speed_mode, logger, labels)
+    return chosen
+
+
+# Set on a pipe placed from the graph-free learned peak: arm_graphs_after_placement then keeps graphs off.
+PLANNED_GRAPHS_OFF_ATTR = "_unsloth_planned_graphs_off"
+# 0 = always size a graphs-on load from the envelope of both graph modes (the pre-fix behaviour).
+GRAPHS_OFF_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_GRAPHS_OFF_PLACEMENT"
+
+
+def planned_graphs_off(pipe: Any) -> bool:
+    return bool(getattr(pipe, PLANNED_GRAPHS_OFF_ATTR, False))
+
+
+def _resident_dit_mib(plan: Any) -> int:
+    return int(getattr(plan, "resident_transformer_mib", None) or 0)
+
+
+def _headroom_mib(plan: Any) -> int:
+    """The whole-render reserve the placement was sized from (a streamed placement reads its streamed peak)."""
+    est = getattr(plan, "estimates", None) or {}
+    return int(
+        est.get("measured_streamed_headroom_mib") or est.get("measured_runtime_headroom_mib") or 0
+    )
+
+
+def _denoise_headroom_mib(plan: Any) -> int:
+    """The reserve the resident denoiser groups were sized from: the denoise phase when split, else the whole render."""
+    est = getattr(plan, "estimates", None) or {}
+    return int(est.get("measured_denoise_phase_headroom_mib") or _headroom_mib(plan))
+
+
+def _learned_peak(plan: Any) -> bool:
+    return bool((getattr(plan, "estimates", None) or {}).get("measured_learned_peak_mib"))
+
+
+def _cfg_off_only(plan: Any) -> bool:
+    return bool((getattr(plan, "estimates", None) or {}).get("measured_learned_cfg_off"))
+
+
+def _denoiser_partly_streamed(plan: Any) -> bool:
+    """The plan streams part of a loaded denoiser (some block groups stay off the card); an unrefined streamed plan
+    (no room for a resident group) streams all of it."""
+    if not bool(getattr(plan, "stream_transformer", True)):
+        return False
+    if getattr(plan, "offload_policy", None) not in (OFFLOAD_GROUP, OFFLOAD_STREAMING):
+        return False
+    resident = int(getattr(plan, "resident_transformer_mib", None) or 0)
+    estimates = getattr(plan, "estimates", None) or {}
+    dit = estimates.get("loaded_transformer_mib") or estimates.get(
+        "small_host_loaded_transformer_mib"
+    )
+    if not dit:
+        return resident == 0
+    return resident < int(dit)
+
+
+def _may_split_across_cards(plan: Any) -> bool:
+    """A second card could take part of this load (refine_plan_for_multigpu sizes it from the same estimates, and a
+    resident split arms graphs): keep the graph envelope there."""
+    try:
+        from .diffusion_multigpu import current_selection  # noqa: PLC0415 - import cycle
+        selection = current_selection()
+        return selection is not None and bool(selection.secondaries)
+    except Exception:  # noqa: BLE001 - unknown: keep the graph envelope
+        return True
+
+
+def graphs_off_when_streamed(pipe: Any) -> bool:
+    """True when a streamed placement of this pipe turns CUDA graphs off (arm_graphs_after_placement): offload graphs
+    disabled, or the guidance branches would pair per streamed block. Asked before placement, so only the checks
+    the offload hooks do not decide; a placement that still declines the pairing keeps graphs off
+    (``PLANNED_GRAPHS_OFF_ATTR``) rather than replay graphs above the reserve."""
+    try:
+        from . import diffusion_cuda_graph as cuda_graph  # noqa: PLC0415 - import cycle
+        from .diffusion_block_graph import block_graphs_requested  # noqa: PLC0415
+
+        if block_graphs_requested():
+            # opted-in per-block graphs arm on a streamed denoiser too, offload graphs off or not
+            return False
+        if not cuda_graph.offload_graphs_enabled():
+            return True
+        from .diffusion_cfg_batch import cfg_pair_decline_before_placement  # noqa: PLC0415
+
+        return cfg_pair_decline_before_placement(pipe) is None
+    except Exception:  # noqa: BLE001 - unknown: keep the graph envelope
+        return False
+
+
+def _refine_chain(
+    pipe: Any,
+    plan: MemoryPlan,
+    family: Optional[str],
+    speed_mode: Optional[str],
+    logger: Any,
+    labels: dict,
+) -> MemoryPlan:
     refined = _refine_plan_from_loaded_weights(
         pipe, plan, family = family, speed_mode = speed_mode, logger = logger, **labels
     )
@@ -5215,6 +5467,19 @@ def prefer_whole_module_offload(
         if calibrated:
             # the generate guard prices it as main's flat whole-module plan
             kept.pop("calibrated_headroom_mib", None)
+        try:
+            # whole-module offload replaces any graph-free group placement: graphs may arm on it, so the learned-peak
+            # key goes back to graphs:on (resolved to the engaged mode after placement)
+            if pipe.__dict__.pop(PLANNED_GRAPHS_OFF_ATTR, None):
+                identity = getattr(pipe, "_unsloth_peak_identity", None)
+                if identity and len(identity) >= 3:
+                    pipe._unsloth_peak_identity = (
+                        identity[0],
+                        with_label_part(str(identity[1]), "graphs", "on"),
+                        *identity[2:],
+                    )
+        except Exception:  # noqa: BLE001
+            pass
         return replace(
             refined,
             offload_policy = OFFLOAD_MODEL,
@@ -5463,6 +5728,14 @@ def _refine_plan_from_loaded_weights(
         )
         if small_host_dense:
             static_seed = False
+        rocm_native_int8 = bool(
+            dense_mib is not None
+            and not fp8_stored
+            and not small_host_int8
+            and not small_host_dense
+            and bool(getattr(pipe, "_unsloth_rocm_native_int8_seed", False))
+            and _pipe_denoisers_hold_native_int8(pipe)
+        )
         quant = learned_peak_label(pipe, attention, model, vae, te, cache, graphs)
         try:
             pipe._unsloth_peak_identity = (family, quant, speed_mode)
@@ -5481,6 +5754,7 @@ def _refine_plan_from_loaded_weights(
             dense_bf16 = dense_bf16,
             small_host_int8 = small_host_int8,
             small_host_dense = small_host_dense,
+            rocm_native_int8 = rocm_native_int8,
         )
         if headroom is None:
             return plan
@@ -5502,6 +5776,7 @@ def _refine_plan_from_loaded_weights(
             measured_static_seed = static_seed,
             measured_dense_bf16 = dense_bf16,
             measured_small_host_int8 = small_host_int8,
+            measured_rocm_native_int8 = rocm_native_int8,
             measured_small_host_dense = small_host_dense,
             measured_learned_cfg_off = bool(cfg_off_only and learned),
             # tier / phase seed measured on text-to-image: unpriced references size flat (measured_request_extra_mib)
@@ -5727,8 +6002,16 @@ def _refine_plan_from_loaded_weights(
         if (
             whole_beside
             and te_room < encoders
-            # torchao only (slack measured there); an edit's encoder cut stays sized on the flat room
-            and dense_mib is None
+            # torchao, or a bf16 family measured there (the slack's source); an edit's cut stays on the flat room
+            and (
+                dense_mib is None
+                or (
+                    dense_bf16
+                    and str(family or "").lower() in _DENSE_BF16_WIDE_TE_FAMILIES
+                    # only at the DiT size the seed was measured on, learned peaks included
+                    and int(dit) <= _MEASURED_DENSE_BF16_TIER_PEAK_MIB[str(family or "").lower()][1]
+                )
+            )
             and not reference_cut
         ):
             wide_te = _resident_te_room_mib(memory, encoders, dit, headroom, priced_other)
@@ -7323,6 +7606,7 @@ EDIT_LOAD_PLACEMENT_ENV = "UNSLOTH_DIFFUSION_EDIT_LOAD_PLACEMENT"
 MEASURED_RESERVE_REFERENCE_INDEX = 14
 # Whether the small-host dense seed (``_MEASURED_SMALL_HOST_DENSE_PEAK_MIB``) sized the load.
 MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX = 15
+MEASURED_RESERVE_ROCM_NATIVE_INT8_INDEX = 16
 
 
 def edit_load_placement_enabled() -> bool:
@@ -7599,6 +7883,10 @@ def _measured_request_extra_mib(
         len(reserve) > MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX
         and reserve[MEASURED_RESERVE_SMALL_HOST_DENSE_INDEX]
     )
+    sized["rocm_native_int8"] = bool(
+        len(reserve) > MEASURED_RESERVE_ROCM_NATIVE_INT8_INDEX
+        and reserve[MEASURED_RESERVE_ROCM_NATIVE_INT8_INDEX]
+    )
     need = measured_image_runtime_mib(family, speed_mode, **sized)
     learned = reserve[5] if len(reserve) > 5 else None
     # placed from a peak recorded without CFG: a request that runs it doubles the denoiser batch no measurement covers
@@ -7639,6 +7927,7 @@ def _measured_request_extra_mib(
             or need is None
             or sized["dense_bf16"]
             or sized["small_host_int8"]
+            or sized["rocm_native_int8"]
             or sized["small_host_dense"]
         )
         and (
@@ -7808,6 +8097,10 @@ def apply_memory_plan(
         pipe._unsloth_applied_plan = None
     except Exception:  # noqa: BLE001
         pass
+    # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
+    from .rocm_shared_mapping import share_pipeline_mapped_weights
+
+    share_pipeline_mapped_weights(pipe, logger)
     tiling_engaged = False
     if plan.vae_tiling:
         tiling_engaged = _enable_vae_saver(pipe, "enable_vae_tiling", "enable_tiling", logger)
@@ -8493,13 +8786,19 @@ def _pin_available_mib(available_mib: int) -> int:
         "no",
     ):
         return available_mib
+    limit = _cgroup_memory_limit_mib()
+    if limit is None:
+        # No enforcing limit: the caller's reading already is MemAvailable, which counts this page cache.
+        return available_mib
     try:
         from utils import host_memory
 
         headroom = host_memory.credited_cgroup_headroom_mib()
         if headroom is None:
             return available_mib
-        return int(host_memory.usable_mib(host_memory.system_available_mib(), headroom))
+        # Never above the limit the capacity reads (a looser ancestor level cannot lend more than that).
+        headroom = min(int(headroom), int(limit))
+        return int(host_memory.usable_mib(_system_memory_mib()[1], headroom))
     except Exception:  # noqa: BLE001 - the uncredited reading still stands
         return available_mib
 

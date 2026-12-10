@@ -167,6 +167,13 @@ def _no_gguf_file_dense_switch(model_name, kwargs, **_):
     return False
 
 
+def _no_packed_gguf_offload(model_name, kwargs, **_):
+    assert not (
+        kwargs.get("gguf_file") and kwargs.get("gguf_packed")
+    ), "a packed gguf_file case needs the real gguf_packed_offload_default"
+    return False
+
+
 def _released_inkling2_repos():
     """inkling2_default_load._INKLING2_RELEASED's keys, read from source: the module imports torch-backed helpers."""
     path = Path(__file__).resolve().parents[1] / "unsloth/models/inkling2_default_load.py"
@@ -265,6 +272,8 @@ def loader():
         ),
         # #21593: the host-RAM switch to packed returns False without a gguf_file, and no case passes one.
         gguf_dense_load_goes_packed = _no_gguf_file_dense_switch,
+        # #22330: only a packed GGUF load picks offload_layers = "auto" here, and no case passes one.
+        gguf_packed_offload_default = _no_packed_gguf_offload,
         resolve_inkling2_default_load = _not_inkling2_default_load,
         # Only a packed Inkling 2 pick re-pins the map, and the resolver above never picks.
         inkling2_default_load_device_map = lambda device_map: device_map,

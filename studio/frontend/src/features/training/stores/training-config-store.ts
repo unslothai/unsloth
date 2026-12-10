@@ -630,6 +630,18 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
 
             // Fill a copied CPT run's missing history, but preserve values captured by
             // any method transition the user made while this request was pending.
+            // A switch from Full or CPT to LoRA/QLoRA made before this response used the generic rate: give it the recipe's.
+            const { trainingMethodProvenance: liveProvenance } = get();
+            const lateAdapterLearningRate =
+              options?.fillMethodProvenance &&
+              modelAdapterLearningRate !== null &&
+              liveProvenance.modelAdapterLearningRate === null &&
+              !liveProvenance.learningRateManuallySet &&
+              (requestState.trainingMethod === "full" || requestState.trainingMethod === "cpt") &&
+              (get().trainingMethod === "lora" || get().trainingMethod === "qlora") &&
+              get().learningRate === LR_DEFAULT_LORA
+                ? { learningRate: modelAdapterLearningRate }
+                : {};
             const fallbackProvenanceRefresh = options?.fillMethodProvenance
               ? {
                   modelAdapterLearningRate,
@@ -681,6 +693,7 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               ...cptOverrides,
               ...cptTargetOverrides,
               ...deferredCompletionDefault,
+              ...lateAdapterLearningRate,
               ...(isDecision ? { datasetStreaming: false } : {}),
               ...(restoreStreaming
                 ? {
@@ -778,7 +791,12 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
                           method === "full" ? LR_DEFAULT_FULL : LR_DEFAULT_LORA,
                       }
                     : {};
+                const transition =
+                  method !== get().trainingMethod
+                    ? buildTrainingMethodPatch(get(), method)
+                    : {};
                 set({
+                  ...transition,
                   trainingMethod: method,
                   ...lrPatch,
                   isLoadingModelDefaults: false,

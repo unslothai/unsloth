@@ -1471,6 +1471,31 @@ OLLAMA_TEMPLATES["qwen3-instruct"] = qwen3_ollama
 OLLAMA_TEMPLATES["qwen3-thinking"] = qwen3_ollama
 
 
+# Ollama from https://ollama.com/library/qwen3.5 and https://ollama.com/library/qwen4
+qwen35_ollama = '''
+FROM {__FILE_LOCATION__}
+RENDERER qwen3.5
+PARSER qwen3.5
+PARAMETER temperature 1
+PARAMETER top_k 20
+PARAMETER top_p 0.95
+PARAMETER presence_penalty 1.5
+'''
+
+qwen4_ollama = '''
+FROM {__FILE_LOCATION__}
+RENDERER qwen4
+PARSER qwen4
+PARAMETER temperature 1
+PARAMETER top_k 20
+PARAMETER top_p 0.95
+'''
+
+OLLAMA_TEMPLATES["qwen3.5"] = qwen35_ollama
+OLLAMA_TEMPLATES["qwen3.6"] = qwen35_ollama
+OLLAMA_TEMPLATES["qwen4"] = qwen4_ollama
+
+
 
 
 # Ollama from https://ollama.com/library/starling-lm:7b/blobs/4b21bfc435b4
@@ -2170,6 +2195,34 @@ OLLAMA_TEMPLATE_TO_MODEL_MAPPER = {
         "unsloth/Qwen3-4B-Thinking-2507-bnb-4bit",
         "unsloth/Qwen3-30B-A3B-Thinking-2507",
         "Qwen/Qwen3-30B-A3B-Thinking-2507",
+    ),
+    "qwen3.5": (
+        "unsloth/Qwen3.5-0.8B",
+        "Qwen/Qwen3.5-0.8B",
+        "unsloth/Qwen3.5-2B",
+        "Qwen/Qwen3.5-2B",
+        "unsloth/Qwen3.5-4B",
+        "Qwen/Qwen3.5-4B",
+        "unsloth/Qwen3.5-9B",
+        "Qwen/Qwen3.5-9B",
+        "unsloth/Qwen3.5-27B",
+        "Qwen/Qwen3.5-27B",
+        "unsloth/Qwen3.5-35B-A3B",
+        "Qwen/Qwen3.5-35B-A3B",
+        "unsloth/Qwen3.5-122B-A10B",
+        "Qwen/Qwen3.5-122B-A10B",
+        "unsloth/Qwen3.5-397B-A17B",
+        "Qwen/Qwen3.5-397B-A17B",
+    ),
+    "qwen3.6": (
+        "unsloth/Qwen3.6-27B",
+        "Qwen/Qwen3.6-27B",
+        "unsloth/Qwen3.6-35B-A3B",
+        "Qwen/Qwen3.6-35B-A3B",
+    ),
+    "qwen4": (
+        "unsloth/Qwen4-35B-A3B",
+        "Qwen/Qwen4-35B-A3B",
     ),
     "zephyr": (
         "unsloth/zephyr-sft-bnb-4bit",

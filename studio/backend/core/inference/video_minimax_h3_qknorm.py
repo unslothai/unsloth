@@ -17,6 +17,7 @@ ROCm (bf16, on unless ``UNSLOTH_H3_QK_ROPE_ROCM=0``): not held to bit-exact, a f
 
 from __future__ import annotations
 
+import copy
 import os
 import threading
 from functools import lru_cache
@@ -25,6 +26,7 @@ from typing import Any, Optional
 from .diffusion_flux2_rope import exact_rounding_ptx
 from .rocm_bf16 import is_rocm_torch
 from .triton_closure_globals import publishes_closure_globals
+from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
 
 QK_ROPE_ENV = "UNSLOTH_H3_QK_ROPE"
 QK_ROPE_MODE_ENV = "UNSLOTH_H3_QK_ROPE_MODE"
@@ -42,6 +44,16 @@ _LOCK = threading.Lock()
 _VERDICTS: dict = {}
 _BATCH_VERDICTS: dict = {}
 STATS = {"fused": 0, "rope": 0, "stock": 0, "once_fused": 0, "once_rope": 0, "once_stock": 0}
+# Bump when the check changes in a way the source digest does not see.
+_PERSIST_VERSION = 1
+PERSIST_SOURCES = (
+    "video_minimax_h3_qknorm.py",
+    "diffusion_flux2_rope.py",
+    "rocm_bf16.py",
+    "triton_closure_globals.py",
+)
+_CHECK_ERRORS = [0]  # launch / JIT / timing failure in _check: the verdict is never stored
+_FUSED_SLACK = 1.05
 
 
 def qk_rope_enabled() -> bool:
@@ -640,6 +652,7 @@ def _check(
                     raise
                 except Exception:  # noqa: BLE001 -- a JIT / launch failure keeps the stock math
                     got = None
+                    _CHECK_ERRORS[0] += 1
                 if got is None:
                     passed[form] = exact[form] = False
                 elif not torch.equal(got, ref):
@@ -667,16 +680,81 @@ def _check(
                 raise
             except Exception:  # noqa: BLE001
                 ms[form] = float("inf")
+                _CHECK_ERRORS[0] += 1
+    found = {**passed, "order": _pick_order(passed, ms), "ms": ms}
+    if tolerant:
+        found.update(exact = exact, oracle = oracle)
+    return found
+
+
+def _pick_order(passed: dict, ms: dict) -> list:
     order = sorted(
         (m for m in MODES if passed[m] and ms.get(m, float("inf")) < 0.98 * ms["stock"]), key = ms.get
     )
     # fused does strictly less work (rope adds an rms_norm launch): only a clear win on the small probe outranks it
-    if "fused" in order and ms["fused"] <= 1.05 * ms[order[0]]:
+    if "fused" in order and ms["fused"] <= _FUSED_SLACK * ms[order[0]]:
         order.remove("fused")
         order.insert(0, "fused")
-    found = {**passed, "order": order, "ms": ms}
-    if tolerant:
-        found.update(exact = exact, oracle = oracle)
+    return order
+
+
+def _persist_extra() -> dict:
+    envs = (
+        QK_ROPE_ENV,
+        QK_ROPE_MODE_ENV,
+        QK_ROPE_BATCHED_ENV,
+        QK_ROPE_ROCM_ENV,
+        QK_ROPE_ROUNDING_ENV,
+        *TRITON_KERNEL_ENVS,
+    )
+    return {"version": _PERSIST_VERSION, "env": {k: os.environ.get(k) for k in envs}}
+
+
+_STORE = CardStore("h3_qknorm", PERSIST_SOURCES, extra = _persist_extra)
+
+
+def _race_settled(found: dict) -> bool:
+    """Each race the pick read is clear: each form against stock, fused against rope x ``_FUSED_SLACK``."""
+    ms = found.get("ms")
+    passed = [m for m in MODES if found.get(m)]
+    if not passed:
+        return True
+    if not isinstance(ms, dict) or not all(race_clear(ms.get(m), ms.get("stock")) for m in passed):
+        return False
+    order = found.get("order")
+    if not isinstance(order, list):
+        return False
+    if "fused" in order and "rope" in order:
+        return race_clear(ms["fused"], _FUSED_SLACK * ms["rope"])
+    return True
+
+
+def _stored(index: int, slot: str) -> Optional[dict]:
+    got = _STORE.get(index, slot)
+    if not isinstance(got, dict) or not all(isinstance(got.get(m), bool) for m in MODES):
+        return None
+    if not _race_settled(got):
+        return None
+    ms = got.get("ms")
+    want = _pick_order(got, ms) if any(got[m] for m in MODES) else []
+    if got.get("order") != want:
+        return None
+    return copy.deepcopy(got)
+
+
+def _persisted_check(
+    index: int, device: Any, dtype: Any, dim: int, rot: int, rounding: str
+) -> dict:
+    slot = f"{dtype}|{int(dim)}|{int(rot)}|{rounding}"
+    try:
+        found = _stored(index, slot)
+    except Exception:  # noqa: BLE001 - a malformed stored entry is a miss
+        found = None
+    if found is None:
+        errors = _CHECK_ERRORS[0]
+        found = _check(device, dtype, dim, rot, rounding)
+        if _CHECK_ERRORS[0] == errors and isinstance(found, dict) and _race_settled(found):
+            _STORE.put(index, slot, found)
     return found
 
 
@@ -701,7 +779,9 @@ def verdict(
     with _LOCK:
         if key not in _VERDICTS:
             with torch.cuda.device(x.device):
-                _VERDICTS[key] = _check(x.device, x.dtype, int(x.shape[-1]), int(rot), rounding)
+                _VERDICTS[key] = _persisted_check(
+                    index, x.device, x.dtype, int(x.shape[-1]), int(rot), rounding
+                )
     return _VERDICTS[key]
 
 

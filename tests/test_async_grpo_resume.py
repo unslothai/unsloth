@@ -86,6 +86,16 @@ def _trainer_class(patched):
     return Trainer
 
 
+def _empty_sampling_mask(n):
+    # TRL >= 1.20 lays the candidate sets end to end with a per-token count.
+    if "sampling_mask_counts" in getattr(async_module.RolloutSample, "__dataclass_fields__", {}):
+        return {
+            "sampling_mask": np.zeros(0, np.int64),
+            "sampling_mask_counts": np.zeros(n, np.int64),
+        }
+    return {"sampling_mask": []}
+
+
 def _sample(group_id):
     n = TOKENS
     return async_module.RolloutSample(
@@ -94,7 +104,7 @@ def _sample(group_id):
         input_ids = np.zeros(n, np.int64),
         completion_mask = np.ones(n, np.int64),
         old_log_probs = np.zeros(n, np.float32),
-        sampling_mask = [],
+        **_empty_sampling_mask(n),
         sampler_ids = np.zeros((n, 1), np.int64),
         sampler_log_probs = np.zeros((n, 1), np.float32),
         advantage = 1.0,
@@ -133,6 +143,9 @@ def _run(
     monkeypatch.setattr(base, "_inner_training_loop", base_inner_loop, raising = False)
     monkeypatch.setattr(base, "_save_checkpoint", lambda self, model, trial: None, raising = False)
     trainer.__dict__.update(
+        # TRL >= 1.20's _save_checkpoint writes a model card first.
+        args = types.SimpleNamespace(hub_model_id = None, output_dir = str(tmp_path)),
+        create_model_card = lambda **kwargs: None,
         accelerator = types.SimpleNamespace(is_main_process = True),
         state = types.SimpleNamespace(global_step = step),
         rollout_worker = types.SimpleNamespace(
@@ -311,6 +324,9 @@ def _run_with_worker(Trainer, tmp_path, monkeypatch, resume_from, n_groups, step
     monkeypatch.setattr(base, "_inner_training_loop", base_inner_loop, raising = False)
     monkeypatch.setattr(base, "_save_checkpoint", lambda self, model, trial: None, raising = False)
     trainer.__dict__.update(
+        # TRL >= 1.20's _save_checkpoint writes a model card first.
+        args = types.SimpleNamespace(hub_model_id = None, output_dir = str(tmp_path)),
+        create_model_card = lambda **kwargs: None,
         accelerator = types.SimpleNamespace(is_main_process = True),
         state = types.SimpleNamespace(global_step = step),
         rollout_worker = types.SimpleNamespace(

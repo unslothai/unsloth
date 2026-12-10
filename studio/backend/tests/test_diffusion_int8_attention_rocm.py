@@ -115,7 +115,7 @@ def test_rocm_config_is_keyed_by_measured_gfx_arch(monkeypatch):
     assert I.device_config(0, 128) == I.ROCM_KERNEL_CONFIGS["gfx1151"][128]
     assert I.device_config(0, 64) == I.ROCM_KERNEL_CONFIGS["gfx1151"][64]
     assert I.device_config(0, 96) is None
-    for arch in ("gfx1100", "gfx1150", "gfx1201", "gfx942:sramecc+:xnack-", "gfx950", ""):
+    for arch in ("gfx1100", "gfx1150", "gfx1200", "gfx942:sramecc+:xnack-", "gfx950", ""):
         _fake_rocm(monkeypatch, arch = arch)
         assert I.device_config(0, 128) is None, arch
     assert (11, 5) not in I.KERNEL_CONFIGS
@@ -126,6 +126,22 @@ def test_rocm_config_is_keyed_by_measured_gfx_arch(monkeypatch):
             and c.get("kscale", "key") in ("key", "tile")
             for c in config.values()
         )
+
+
+def test_gfx1201_runs_the_short_gfx1151_kernel_at_head_dim_128_only(monkeypatch):
+    """R9700 at the Qwen-Image-2.1 1024^2 joint length (4160 / 4301 tokens, 32 heads): the gfx1151 short config was
+    within 1% of the sweep's best, 2.68 ms per call vs 5.69 ms for AOTriton flash. No long variant (not measured
+    there) and no head dim 64 entry (no gfx1201 measurement)."""
+    _fake_rocm(monkeypatch, arch = "gfx1201")
+    short = {
+        k: v
+        for k, v in I.ROCM_KERNEL_CONFIGS["gfx1151"][128].items()
+        if k not in ("long_keys", "long", "long_vblk_heads")
+    }
+    assert I.device_config(0, 128) == short
+    assert I.device_config(0, 64) is None
+    assert I.select_config(I.device_config(0, 128), 75000) == short
+    assert I.ROCM_KERNEL_CONFIGS["gfx1151"][128]["long_keys"] == 8000
 
 
 def test_nvidia_keeps_its_capability_table(monkeypatch):
@@ -456,7 +472,10 @@ def test_op_engages_on_the_card_and_kill_switch(monkeypatch):
     monkeypatch.setenv(I.INT8_ATTENTION_ENV, "0")
     assert I.install_int8_attention(dit, device = str(dev), dtype = torch.bfloat16, force = True) == 0
     monkeypatch.setenv(I.INT8_ATTENTION_ENV, "1")
-    assert I.install_int8_attention(dit, device = str(dev), dtype = torch.bfloat16) == 3
+    # gfx1151 configures head dims 128 and 64, gfx1201 only 128; 96 has no config anywhere
+    expected = sum(_rocm_config(d) is not None for d in (128, 128, 64, 96))
+    assert expected >= 2
+    assert I.install_int8_attention(dit, device = str(dev), dtype = torch.bfloat16) == expected
 
 
 def test_long_sequences_take_the_long_config():

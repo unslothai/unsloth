@@ -54,6 +54,7 @@ import json
 import shutil
 import pickle
 import gc
+import time
 import contextvars
 import functools
 from transformers.models.llama.modeling_llama import logger
@@ -1469,6 +1470,12 @@ def _save_mtp_head_beside_adapter(model, save_directory):
     return path
 
 
+def _save_mtp_head_beside_saved_adapters(model, save_directory, started):
+    from .models.speculative import _save_head_beside_fresh_adapters
+    if _save_head_beside_fresh_adapters(model, save_directory, started) is None:
+        _save_mtp_head_beside_adapter(model, save_directory)
+
+
 def _push_with_mtp_head(save_kwargs):
     """Push for `unsloth_save_model` with a trained MTP head: save locally, stitch, upload the folder.
 
@@ -2004,10 +2011,13 @@ def unsloth_save_model(
         if save_method == "lora":
             save_pretrained_settings["selected_adapters"] = None
 
+        started = time.time()
         with _internal_mtp_save(), _dtensor_state_dict_outside_inference_mode(model):
             model.save_pretrained(**save_pretrained_settings)
         if save_method == "lora":
-            _save_mtp_head_beside_adapter(model, save_pretrained_settings["save_directory"])
+            _save_mtp_head_beside_saved_adapters(
+                model, save_pretrained_settings["save_directory"], started
+            )
         else:
             _stitch_mtp_head(model, save_pretrained_settings["save_directory"])
 
@@ -5578,6 +5588,23 @@ def unsloth_save_pretrained_gguf(
         )
         is_gpt_oss = False
 
+    # merge_is_disposable=False: the caller keeps the 16-bit merge (SentenceTransformer export), which this skips.
+    if not is_gpt_oss and not is_vlm and merge_is_disposable:
+        streamed = _stream_merged_gguf_export(
+            self,
+            tokenizer,
+            save_directory,
+            quantization_method = quantization_method,
+            imatrix_file = imatrix_file,
+            first_conversion = first_conversion,
+            model_name = model_name,
+            base_model_name = base_model_name,
+        )
+        if streamed is not None:
+            return streamed
+        # `arguments` snapshots locals() as save kwargs, so drop `streamed` first.
+        del streamed
+
     # Will this fit? Ask before the merge. Runs here because `arguments` below snapshots locals(), so a redirected save_directory must be in place first. gpt-oss takes the mxfp4 route, not the merge/convert/quantize one this sizes.
     _gguf_prewarm_ok = True
     if not is_gpt_oss:
@@ -5913,6 +5940,114 @@ def unsloth_save_pretrained_gguf(
         "is_vlm": is_vlm_update,
         "fix_bos_token": fix_bos_token,
     }
+
+
+def _stream_merged_gguf_export(
+    model,
+    tokenizer,
+    save_directory,
+    quantization_method,
+    imatrix_file,
+    first_conversion,
+    model_name,
+    base_model_name,
+):
+    from unsloth.models.gguf_packed import is_gguf_packed_model
+
+    if not is_gguf_packed_model(model):
+        return None
+    from unsloth.models.gguf_stream_merge import (
+        StreamMergeFallback,
+        plan_stream_merge,
+        write_stream_merged_gguf,
+    )
+    from .tokenizer_utils import _tokenizer_objects
+
+    try:
+        plan, reason = plan_stream_merge(
+            model,
+            tokenizer,
+            quantization_method,
+            imatrix_file = imatrix_file,
+            first_conversion = first_conversion,
+        )
+    except StreamMergeFallback as error:
+        plan, reason = None, str(error)
+    if plan is None:
+        print(f"Unsloth: merging the packed GGUF base through a 16-bit copy ({reason}).")
+        return None
+    gguf_directory = _gguf_output_directory(save_directory)
+    os.makedirs(gguf_directory, exist_ok = True)
+    output = os.path.join(gguf_directory, f"{model_name}.{plan['method'].upper()}.gguf")
+    partial = _partial_gguf_path(output)
+    # The template the converter would write (BOS-deduplicated); the tokenizer is restored below.
+    old_chat_templates = [
+        (obj, getattr(obj, "chat_template", None)) for obj in _tokenizer_objects(tokenizer)
+    ]
+    try:
+        fix_bos_token, _ = fix_tokenizer_bos_token(tokenizer)
+        chat_template = getattr(tokenizer, "chat_template", None)
+    finally:
+        for owner, template in old_chat_templates:
+            if getattr(owner, "chat_template", None) != template:
+                owner.chat_template = template
+    print(
+        f"Unsloth: merging the LoRA into {os.path.basename(plan['layout']['path'])} GGUF to GGUF "
+        f"({len(plan['targets'])} tensors requantized to their own types, the rest copied)..."
+    )
+    try:
+        write_stream_merged_gguf(
+            plan,
+            partial,
+            chat_template = chat_template if isinstance(chat_template, str) else None,
+        )
+    except StreamMergeFallback as error:
+        _remove_if_exists(partial)
+        print(f"Unsloth: merging the packed GGUF base through a 16-bit copy ({error}).")
+        return None
+    except BaseException:
+        _remove_if_exists(partial)
+        raise
+    _place_gguf_output(partial, output)
+    os.makedirs(save_directory, exist_ok = True)
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    config = base.config.to_dict()
+    config.pop("quantization_config", None)
+    config.pop("unsloth_gguf_packed", None)
+    with open(os.path.join(save_directory, "config.json"), "w", encoding = "utf-8") as f:
+        json.dump(config, f, indent = 2, default = str)
+    if tokenizer is not None:
+        tokenizer.save_pretrained(save_directory)
+    modelfile_location = None
+    try:
+        modelfile = create_ollama_modelfile(tokenizer, base_model_name, os.path.basename(output))
+        if modelfile is not None:
+            modelfile_location = os.path.join(gguf_directory, "Modelfile")
+            with open(modelfile_location, "w", encoding = "utf-8") as file:
+                file.write(modelfile)
+            print(f"Unsloth: Saved Ollama Modelfile to {modelfile_location}")
+    except Exception as e:
+        print(f"Warning: Could not create Ollama modelfile: {e}")
+    print(f"Unsloth: Saved {output}")
+    note = _packed_gguf_requant_note(model, [plan["method"]])
+    if note:
+        print(note)
+    return {
+        "save_directory": save_directory,
+        "gguf_directory": gguf_directory,
+        "gguf_files": [output],
+        "modelfile_location": modelfile_location,
+        "want_full_precision": plan["method"] in ("f16", "bf16", "f32"),
+        "is_vlm": False,
+        "fix_bos_token": fix_bos_token,
+    }
+
+
+def _remove_if_exists(path):
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
 
 
 # Quantizations coarse enough to lose a LoRA update here (4B and 0.6B: Q4_K_M lost it, Q5_K_M part, Q6_K and Q8_0 kept it).
@@ -6934,10 +7069,16 @@ _GGUF_LORA_STACKED_EXPERT_NAMES = {
         "block_sparse_moe.experts.w2",
     ),
 }
+# llama.cpp applies ffn_down_exps.scale (router.per_expert_scale) to the base experts only, so the down pair absorbs it.
+_GGUF_LORA_FUSED_EXPERT_STACKS = {
+    "gemma4": "router.per_expert_scale",
+    "gemma4_text": "router.per_expert_scale",
+}
 _LORA_FACTOR_KEY = re.compile(r"^(.*)\.(lora_A|lora_B)\.weight$")
 
 
 def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
+    import contextlib
     import json
     from safetensors.torch import save_file
     from peft.utils import load_peft_weights
@@ -6948,18 +7089,25 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         return None
     config = getattr(model, "config", None)
     text_config = getattr(config, "text_config", None) or config
-    leaves = stacked = None
+    leaves = stacked = fused_scale = None
     for candidate in (config, text_config):
         model_type = getattr(candidate, "model_type", None)
         leaves = leaves or _GGUF_LORA_PER_EXPERT_LEAVES.get(model_type)
         stacked = stacked or _GGUF_LORA_STACKED_EXPERT_NAMES.get(model_type)
-    if stacked is not None:
+        fused_scale = fused_scale or _GGUF_LORA_FUSED_EXPERT_STACKS.get(model_type)
+    if fused_scale is not None:
+        leaves = ("gate_proj", "up_proj", "down_proj")
+    elif stacked is not None:
         leaves = stacked
     elif leaves is None:
         return None
     hidden = int(text_config.hidden_size)
     # gpt-oss has no moe_intermediate_size: intermediate_size is its expert width.
-    ffn = int(text_config.intermediate_size if stacked else text_config.moe_intermediate_size)
+    ffn = text_config.intermediate_size if stacked else text_config.moe_intermediate_size
+    if ffn is None:
+        # Dense Gemma 4 has no experts: leave its adapter to the converter.
+        return None
+    ffn = int(ffn)
     stacks = {
         "gate_up_proj": ((2 * ffn, hidden), leaves[:2]),
         "down_proj": ((hidden, ffn), leaves[2:]),
@@ -7035,12 +7183,63 @@ def _lora_gguf_per_expert_adapter(model, adapter_dir, out_dir):
         owner = prefix
         while owner.endswith(".base_layer"):
             owner = owner[: -len(".base_layer")]
+        if fused_scale is not None:
+            owners.setdefault(owner, {})[parameter] = (A, B)
+            continue
         rows = B.shape[1] // len(targets)
         for i, leaf in enumerate(targets):
             # gpt-oss interleaves gate / up (even / odd rows), the others concatenate them gate first.
             part = B[:, i :: len(targets)] if stacked else B[:, i * rows : (i + 1) * rows]
             owners.setdefault(owner, {})[leaf] = (A, part)
     for owner, adapted in owners.items():
+        if fused_scale is not None:
+            if not owner.endswith(".experts"):
+                raise NotImplementedError(
+                    f"Unsloth: LoRA GGUF export: unexpected Gemma 4 expert module {owner}. "
+                    "Export the merged model as GGUF instead."
+                )
+            for parameter, (A, B) in adapted.items():
+                if parameter == "down_proj":
+                    scale_name = owner[: -len("experts")] + fused_scale
+                    holder, _, attribute = scale_name.rpartition(".")
+                    try:
+                        holder_module = model.get_submodule(holder)
+                    except AttributeError:
+                        holder_module = None
+                    scale = None
+                    if holder_module is not None:
+                        # Offloaded layers hold an empty placeholder scale until fetched back.
+                        resident = contextlib.nullcontext()
+                        try:
+                            from unsloth_zoo.block_swap import (
+                                offload_active,
+                                swapped_weights_resident,
+                            )
+                            if offload_active():
+                                resident = swapped_weights_resident(holder_module)
+                        except Exception:
+                            pass
+                        with resident:
+                            scale = getattr(holder_module, attribute, None)
+                            if isinstance(scale, torch.Tensor):
+                                scale = scale.detach().to(
+                                    device = "cpu", dtype = torch.float32, copy = True
+                                )
+                    if not isinstance(scale, torch.Tensor) or scale.numel() != A.shape[0]:
+                        raise NotImplementedError(
+                            f"Unsloth: LoRA GGUF export: no {A.shape[0]}-expert {scale_name} for the expert LoRA "
+                            f"of {owner}. Export the merged model as GGUF instead."
+                        )
+                    scale = scale.reshape(-1, 1, 1)
+                    B = (B.float() * scale).to(B.dtype)
+                # (E, r, in) / (E, out, r): the converter yields ggml (in, r, E) / (r, out, E), what mul_mat_id reads.
+                out[f"{owner}.{parameter}.lora_A.weight"] = A.clone(
+                    memory_format = torch.contiguous_format
+                )
+                out[f"{owner}.{parameter}.lora_B.weight"] = B.clone(
+                    memory_format = torch.contiguous_format
+                )
+            continue
         if stacked:
             if not owner.endswith(".mlp.experts"):
                 raise NotImplementedError(
