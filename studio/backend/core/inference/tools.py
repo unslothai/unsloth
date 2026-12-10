@@ -15915,7 +15915,6 @@ _OPENUI_BUILTINS = frozenset(
         "Sort",
         "Filter",
         "ToAssistant",
-        "OpenUrl",
         "Pow",
         "Fixed",
         "Number",
