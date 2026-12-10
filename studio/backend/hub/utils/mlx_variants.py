@@ -48,8 +48,11 @@ def cached_precision_snapshots(repo_id: str) -> Iterator[Path]:
             yield snapshot
 
 
-def _refs_main_copy_unfinished(repo_id: str, repo_dir: Path, snapshot: Path, folder: str) -> bool:
-    """A Studio fetch of *folder* that started at this very commit and has not verified."""
+def _refs_main_copy_unfinished(
+    repo_id: str, repo_dir: Path, snapshot: Path, folder: Optional[str]
+) -> bool:
+    """A Studio fetch of *folder* (the whole repo for None) that started at this snapshot's commit
+    and has not verified."""
     from hub.utils.download_manifest import read_manifest, verify_against_disk
 
     manifest = read_manifest("model", repo_id, folder, hub_cache = repo_dir.parent)
@@ -143,19 +146,55 @@ def folder_only_precision_folders(repo_id: str, repo_dir: Path) -> Optional[dict
     snapshots = _snapshots(repo_dir)
     if any(_holds_root_checkpoint(snapshot) for snapshot in snapshots):
         return None
-
-    def _named(snapshot: Path) -> bool:
-        try:
-            return any(
-                PRECISION_FOLDER_RE.fullmatch(child.name) and (child / "config.json").is_file()
-                for child in snapshot.iterdir()
-            )
-        except OSError:
-            return False
-
-    if not read_ledger(repo_dir) and not any(_named(snapshot) for snapshot in snapshots):
+    if not read_ledger(repo_dir) and not any(_holds_precision_folders(s) for s in snapshots):
         return None
     return repo_dir_precision_folders(repo_id, repo_dir)
+
+
+def _holds_precision_folders(snapshot: Path) -> bool:
+    try:
+        return any(
+            PRECISION_FOLDER_RE.fullmatch(child.name) and (child / "config.json").is_file()
+            for child in snapshot.iterdir()
+        )
+    except OSError:
+        return False
+
+
+def stranded_root_snapshot(repo_id: str, repo_dir: Path) -> Optional[Path]:
+    """The newest complete root checkpoint off refs/main, once a precision-folder download moved
+    refs/main to a snapshot holding none; a bare id loads it, as GGUF loads its newest complete
+    quant snapshot."""
+    from hub.utils.hf_cache_state import ref_snapshot_dir, snapshot_selection_key
+
+    main = ref_snapshot_dir(repo_dir)
+    if main is None or _holds_root_checkpoint(main) or not _holds_precision_folders(main):
+        return None
+    for snapshot in sorted(_snapshots(repo_dir), key = snapshot_selection_key, reverse = True):
+        if (
+            snapshot != main
+            and is_complete_precision_checkpoint(snapshot)
+            and not _refs_main_copy_unfinished(repo_id, repo_dir, snapshot, None)
+        ):
+            return snapshot
+    return None
+
+
+def stranded_root(repo_id: str) -> Optional[Path]:
+    """``stranded_root_snapshot`` in the cache a bare id resolves to."""
+    from utils.utils import hf_cache_snapshot_dir_for_repo
+    try:
+        main = hf_cache_snapshot_dir_for_repo(repo_id)
+        return main and stranded_root_snapshot(repo_id, main.parent.parent)
+    except Exception as exc:  # noqa: BLE001 - an unreadable cache leaves the bare id as it was
+        logger.debug("Could not look for a stranded root checkpoint of %s: %s", repo_id, exc)
+        return None
+
+
+def bare_root_snapshot(repo_id: str) -> Optional[Path]:
+    """The snapshot a bare-id load of a root checkpoint opens."""
+    from utils.utils import hf_cache_snapshot_dir_for_repo
+    return stranded_root(repo_id) or hf_cache_snapshot_dir_for_repo(repo_id)
 
 
 def _bits(folder: str) -> int:
@@ -331,9 +370,9 @@ def root_checkpoint_update_available(
     """Whether the cached root checkpoint a load opens differs from the Hub's ``main``: *snapshot*
     when the row pins one, else what the bare repo id resolves to. False offline or uncached; None
     when the Hub cannot answer, so a caller does not take a timeout for "no update"."""
-    from utils.utils import hf_cache_snapshot_dir_for_repo, hf_env_offline
+    from utils.utils import hf_env_offline
 
-    snapshot = snapshot or hf_cache_snapshot_dir_for_repo(repo_id)
+    snapshot = snapshot or bare_root_snapshot(repo_id)
     if snapshot is None or not _has_config_and_weights(snapshot) or hf_env_offline():
         return False
     from huggingface_hub import HfApi

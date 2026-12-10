@@ -777,7 +777,20 @@ def _scan_hf_cache(
             model_id,
             repo_cache_dir = repo_dir,
         )
-        resolved = hf_cache_scan.resolve_hf_cache_realpath(repo_dir)
+        from hub.utils.mlx_variants import stranded_root_snapshot
+
+        # A precision-folder download moved refs/main off the root checkpoint a bare id still loads.
+        if stranded := stranded_root_snapshot(model_id, repo_dir):
+            snapshot_partial, snapshot_partial_transport, snapshot_partial_resumable = (
+                False,
+                None,
+                False,
+            )
+        resolved = (
+            str(stranded.resolve())
+            if stranded
+            else hf_cache_scan.resolve_hf_cache_realpath(repo_dir)
+        )
         scan_path = Path(resolved) if resolved else repo_dir
         load_path = repo_dir if active_cache else scan_path
         # _apply_format_aware_partial below rewrites per row, so a hybrid repo's gguf row does not taint its safetensors row.

@@ -414,8 +414,17 @@ def test_a_repo_of_precision_folders_lists_and_loads_as_a_folder(monkeypatch, tm
         path.mkdir(parents = True, exist_ok = True)
         (path / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
         (path / "model.safetensors").write_bytes(b"x")
-    if cached == "root":
-        os.utime(root, (0, 0))  # the scans read the newest revision
+    if cached == "root":  # a whole-repo vision download at an older commit, then a folder download
+        (root / "config.json").write_text(
+            json.dumps({"model_type": "qwen2_5_vl", "vision_config": {}})
+        )
+        os.utime(root, (0, 0))
+        files = [
+            ExpectedFile(n, (root / n).stat().st_size) for n in ("config.json", "model.safetensors")
+        ]
+        write_manifest(
+            "model", _REPO, None, files, hub_cache = hub, commit_hash = root.name, metadata_derived = True
+        )
     if cached == "embedding":
         (folder / "modules.json").write_text("[]")
     if cached == "stray":  # a root config alone, and another cache's repo dir with no snapshots
@@ -440,8 +449,22 @@ def test_a_repo_of_precision_folders_lists_and_loads_as_a_folder(monkeypatch, tm
     )
     (local,) = [r for r in local_inventory._scan_hf_cache(hub) if r.model_format != "gguf"]
     caps = [row["capabilities"], local.capabilities.model_dump()]
-    if cached == "root":  # nor does a single-file checkpoint with no config become folder-only
+    if cached == "root":  # the older root still lists and loads; a bare id opens it
+        from hub.utils.mlx_variants import bare_root_snapshot, stranded_root
+        from routes import inference
+
+        assert [row["partial"], local.partial, *(c["can_chat"] for c in caps)] == [0, 0, 1, 1]
         assert not any(c["requires_variant"] for c in caps)
+        assert inference._the_revision_that_loads([root], _REPO) == [folder.parent, root]
+        assert bare_root_snapshot(_REPO) == root == stranded_root(_REPO) == Path(config.config_dir)
+        assert config.is_vision  # classified by the root it opens, not refs/main's text folder
+        for name in (
+            "config.json",
+            "model.safetensors",
+        ):  # once refs/main holds a root, it loads that
+            (folder.parent / name).write_bytes(b"{}")
+        assert bare_root_snapshot(_REPO) == folder.parent and stranded_root(_REPO) is None
+        # nor does a single-file checkpoint with no config become folder-only
         plain = hub / "models--o--plain" / "snapshots" / sha
         (plain / "fp8").mkdir(parents = True)  # a precision name alone is no MLX folder
         for name in ("model.safetensors", "fp8/model.safetensors"):
