@@ -79,9 +79,25 @@ def estimate(monkeypatch):
         "config": None,
         "fp8_cards": True,
         "stored": FP8_BYTES,
+        "bnb_installed": True,
+        "bnb_version": "0.49.2",
         "tables": ({MAPPED_BNB_REPO: "unsloth/llama-3-8b"}, {}, {}),
     }
     monkeypatch.delenv("UNSLOTH_FROZEN_TABLE", raising = False)
+    # Studio's backend normally never imports Core, so the estimator probes bitsandbytes itself.
+    monkeypatch.delitem(sys.modules, "unsloth.device_type", raising = False)
+    real_find_spec = hardware.importlib.util.find_spec
+    monkeypatch.setattr(
+        hardware.importlib.util,
+        "find_spec",
+        lambda name, *a: (
+            (object() if state["bnb_installed"] else None)
+            if name == "bitsandbytes"
+            else real_find_spec(name, *a)
+        ),
+    )
+    monkeypatch.setattr(hardware, "IS_ROCM", False)
+    monkeypatch.setattr(hardware, "pkg_version", lambda name: state["bnb_version"])
     monkeypatch.setattr(
         hardware, "estimate_fp16_model_size_bytes", lambda *a, **k: (BF16_PARAMS * 2, "safetensors")
     )
@@ -173,6 +189,27 @@ def test_core_without_prequantized_support_keeps_16bit_sizing(estimate, monkeypa
     sized, _ = estimate(_config(BNB_MOE_ONLY), load_in_4bit = False)
     dense, _ = estimate(_config(), load_in_4bit = False)
     assert sized == pytest.approx(dense)
+
+
+@pytest.mark.parametrize(
+    "rocm, installed, version, four_bit",
+    [
+        (False, False, None, False),
+        (True, True, "0.49.1", False),
+        (True, True, "0.49.2", True),
+        (False, True, "0.45.5", True),
+    ],
+)
+def test_bnb_sizing_follows_the_core_capability_probe_without_core_imported(
+    estimate, monkeypatch, rocm, installed, version, four_bit
+):
+    # Core runs in a spawned worker, so its ALLOW_PREQUANTIZED_MODELS is not in this process.
+    monkeypatch.setattr(hardware, "IS_ROCM", rocm)
+    estimate.state.update(bnb_installed = installed, bnb_version = version, stored = BNB_BYTES)
+    sized, meta = estimate(_config(BNB_MOE_ONLY), load_in_4bit = False)
+    dense, _ = estimate(_config(), load_in_4bit = False)
+    assert ("prequantized_bnb_4bit" in meta) is four_bit
+    assert (sized < 0.6 * dense) is four_bit
 
 
 def test_fp8_checkpoint_chat_load_with_4bit_off_sizes_the_stored_weights(estimate):

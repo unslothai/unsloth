@@ -6900,6 +6900,25 @@ def _core_loads_other_repo(model_name: str, load_in_4bit: bool) -> bool:
     return bool(target) and "fp8" not in str(target).lower()
 
 
+def _core_runs_prequantized_bnb() -> bool:
+    """Whether Core can load pre-quantized bitsandbytes weights here; unsure reads as no (16-bit sizing).
+    Core runs in a spawned worker, so its ALLOW_PREQUANTIZED_MODELS is visible only if this process imported it;
+    otherwise mirror its checks without importing torch or bitsandbytes."""
+    device_type = sys.modules.get("unsloth.device_type")
+    if device_type is not None and hasattr(device_type, "ALLOW_PREQUANTIZED_MODELS"):
+        return device_type.ALLOW_PREQUANTIZED_MODELS is True
+    try:
+        if importlib.util.find_spec("bitsandbytes") is None:
+            return False
+        if IS_ROCM:
+            # Below 0.49.2, AMD Instinct cannot run the blocksize 64 the pre-quantized uploads use.
+            from packaging.version import Version
+            return Version(pkg_version("bitsandbytes")) >= Version("0.49.2")
+    except Exception:
+        return False
+    return True
+
+
 def _prequantized_bnb_4bit(model_name: str, config, load_in_4bit: bool) -> bool:
     """A bitsandbytes 4-bit checkpoint Core loads as named stays 4-bit whatever load_in_4bit says: transformers
     applies its stored quantization_config. With 4-bit off, Core's mapper swaps a listed Unsloth -bnb-4bit repo for
@@ -6909,9 +6928,7 @@ def _prequantized_bnb_4bit(model_name: str, config, load_in_4bit: bool) -> bool:
         return False
     if quant.get("load_in_4bit", quant.get("_load_in_4bit")) is not True:
         return False
-    # Read only when Core is already imported: importing it here would load torch for a size hint.
-    device_type = sys.modules.get("unsloth.device_type")
-    if getattr(device_type, "ALLOW_PREQUANTIZED_MODELS", True) is False:
+    if not _core_runs_prequantized_bnb():
         return False
     if load_in_4bit:
         return True
