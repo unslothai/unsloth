@@ -119,7 +119,8 @@ def _working_set(model, key):
     scaled linearly in rows x length from the nearest shape measured, else the floor."""
     table = model.__dict__.get(_WS) or {}
     if key in table:
-        return table[key]
+        # Never below the floor: forward-end samples miss peaks inside a forward (expert and staging temporaries).
+        return max(_FLOOR_BYTES, table[key])
     if not table:
         return _FLOOR_BYTES
     rows, length = key
@@ -199,6 +200,8 @@ def generate_with_decode_promote(generate):
             )
         base = torch.cuda.memory_allocated(device)
         peak = [base]
+        # The allocator's high-water mark catches peaks inside a forward, but only when this call sets a new one.
+        prior_peak = torch.cuda.max_memory_allocated(device)
 
         def record(module, inputs, output):
             peak[0] = max(peak[0], torch.cuda.memory_allocated(device))
@@ -225,6 +228,9 @@ def generate_with_decode_promote(generate):
             )
             return generate(self, *args, **kwargs)
         # The working set without the KV cache (estimated separately per request).
+        high = torch.cuda.max_memory_allocated(device)
+        if high > prior_peak:
+            peak[0] = max(peak[0], high)
         table = self.__dict__.setdefault(_WS, {})
         table[key] = max(table.get(key, 0), int((peak[0] - base) * _STEP_PEAK) - kv, 0)
         return output

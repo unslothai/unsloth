@@ -31,6 +31,7 @@ def mod(monkeypatch):
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device = None: (cuda.free, 16 * GIB))
     monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: None)
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda device = None: cuda.allocated)
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device = None: 0)
     m.cuda = cuda
     return m
 
@@ -177,6 +178,9 @@ def test_headroom_follows_the_measured_working_set_by_shape(mod):
     # A shape not seen yet scales with rows x length from the nearest measured one, never under the floor.
     assert mod._working_set(model, (4, 128)) == 6 * GIB
     assert mod._working_set(model, (1, 16)) == mod._FLOOR_BYTES
+    # A measurement under the floor (forward-end samples miss peaks inside a forward) still leaves the floor free.
+    model.__dict__[mod._WS] = {(4, 32): GIB // 4}
+    assert mod._working_set(model, (4, 32)) == mod._FLOOR_BYTES
     assert mod._bucket(100) == 128 and mod._bucket(128) == 128 and mod._bucket(129) == 256
     # GRPO's num_generations x batch rows.
     assert mod._rows(model, {"num_return_sequences": 8}, 2) == 16
