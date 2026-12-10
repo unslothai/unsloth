@@ -1369,11 +1369,15 @@ def _hidden_size(name, call, revision):
         return None
 
 
-def _quant_skip_modules(model_types):
+def _quant_skip_modules(model_types, load_in_4bit = False):
     from unsloth_zoo.peft_utils import SKIP_QUANTIZATION_MODULES
 
+    from .models.nf4_hybrid import nf4_hybrid_skip_modules
     from .models.vision import _architecture_skip_modules
-    return list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules(model_types))
+
+    skip = list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules(model_types))
+    # NF4 on a hybrid MoE keeps all but the routed experts in 16 bit (the loader's default).
+    return skip + (nf4_hybrid_skip_modules(model_types) if load_in_4bit else [])
 
 
 def _loaded_dtype(dtype, supports_bf16):
@@ -1832,7 +1836,9 @@ def resolve_for_load(loader, args, kwargs):
             load_in_8bit = load_in_8bit and not load_in_16bit,
             full_finetuning = full,
             dtype_bytes = dtype_bytes,
-            skip_modules = _quant_skip_modules(model_types) if quantize else None,
+            skip_modules = _quant_skip_modules(model_types, load_in_4bit and not load_in_16bit)
+            if quantize
+            else None,
             hidden_size = _hidden_size(name, call, revision),
             fp8 = fp8,
         )

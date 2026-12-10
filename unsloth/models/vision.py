@@ -436,6 +436,7 @@ try:
 except:
     from huggingface_hub.utils._token import get_token
 from .._gc_passes import collect_garbage
+from .nf4_hybrid import nf4_hybrid_experts_only_fits, nf4_hybrid_load_skip_modules
 from ..device_type import (
     xpu_keeps_explicit_bf16,
     xpu_vllm_refuses_bf16,
@@ -5336,6 +5337,50 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             local_files_only = local_files_only or None,
         )
+        # NF4 on a hybrid MoE quantizes only the routed experts unless the caller chose the quantization (nf4_hybrid.py).
+        _nf4_hybrid_skip = nf4_hybrid_load_skip_modules(
+            model_types,
+            load_in_4bit,
+            user_quantization_config = user_quantization_config,
+            user_skip_modules = kwargs.get("llm_int8_skip_modules"),
+            checkpoint_quantization_config = getattr(auto_config, "quantization_config", None),
+            gguf_packed = _gguf_packed_load,
+            load_in_16bit = load_in_16bit,
+            full_finetuning = full_finetuning,
+        )
+        if _nf4_hybrid_skip:
+            _nf4_hybrid_extra = None
+            if _offload_layers != "auto":  # offload_layers = "auto" sizes them in its plan
+                _nf4_hybrid_keep, _nf4_hybrid_extra = nf4_hybrid_experts_only_fits(
+                    model_name,
+                    SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
+                    _nf4_hybrid_skip,
+                    requested_device_map(device_map),
+                    token = token,
+                    revision = _revision,
+                    subfolder = kwargs.get("subfolder"),
+                    cache_dir = kwargs.get("cache_dir"),
+                    local_files_only = local_files_only,
+                    variant = kwargs.get("variant"),
+                )
+                if not _nf4_hybrid_keep:
+                    print(
+                        "Unsloth: NF4 keeps attention, linear attention and the shared expert of this hybrid MoE "
+                        f"in 16 bit by default (+{_nf4_hybrid_extra / 1024**3:.1f} GB), which does not fit the free "
+                        "GPU memory, so every linear is NF4 instead. UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=1 keeps them in "
+                        '16 bit anyway; offload_layers = "auto" makes room for them.'
+                    )
+                    _nf4_hybrid_skip = []
+            if _nf4_hybrid_skip:
+                _extra_note = (
+                    f" (+{_nf4_hybrid_extra / 1024**3:.1f} GB)" if _nf4_hybrid_extra else ""
+                )
+                print(
+                    "Unsloth: NF4 quantizes only the routed experts of this hybrid MoE; attention, linear "
+                    f"attention and the shared expert stay in 16 bit{_extra_note}. "
+                    "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY=0 quantizes them too."
+                )
+
         _auto_offload_multi_gpu = _offload_layers == "auto" and auto_block_swap_spans_gpus(
             requested_device_map(device_map),
             planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
@@ -5383,7 +5428,8 @@ class FastBaseModel:
                         auto_config,
                         SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
                     ),
-                    extra_skip_modules = _architecture_skip_modules(model_types) or None,
+                    extra_skip_modules = (_architecture_skip_modules(model_types) + _nf4_hybrid_skip)
+                    or None,
                 ),
             )
 
@@ -5452,7 +5498,8 @@ class FastBaseModel:
                         auto_config,
                         SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
                     ),
-                    extra_skip_modules = _architecture_skip_modules(model_types) or None,
+                    extra_skip_modules = (_architecture_skip_modules(model_types) + _nf4_hybrid_skip)
+                    or None,
                 ),
                 **_gguf_plan_kwargs,
             )
@@ -5531,7 +5578,8 @@ class FastBaseModel:
                 bnb_4bit_use_double_quant = True,
                 bnb_4bit_quant_type = "nf4",
                 bnb_4bit_compute_dtype = bnb_compute_dtype,
-                llm_int8_skip_modules = _skip_modules,
+                llm_int8_skip_modules = _skip_modules
+                + [m for m in _nf4_hybrid_skip if m not in _skip_modules],
             )
             if fsdp2_requested():
                 # FSDP2 shards packed 4-bit bytes only in a float storage dtype; the compute dtype makes its

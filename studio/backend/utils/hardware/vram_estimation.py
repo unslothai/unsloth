@@ -107,6 +107,9 @@ class ModelArchConfig:
     hidden_size_per_layer_input: int = 0
     quantization_skip_modules: list = field(default_factory = list)
     quant_4bit_factor: float = QUANT_4BIT_FACTOR
+    # Unsloth's NF4 load of a hybrid MoE keeps all but the routed experts in 16 bit (unsloth/models/nf4_hybrid.py):
+    # the elements of those linears, which a 4-bit load then holds in 16 bit.
+    nf4_kept_16bit_elements: int = 0
     moe_has_dense_mlp: bool = False
     dense_layer_indices: tuple = ()
     dense_intermediate_size: Optional[int] = None
@@ -231,6 +234,61 @@ def _compute_dense_layer_indices(text_config, total_layers: int) -> tuple:
             i for i in range(total_layers) if i in mlp_only_set or (i + 1) % sparse_step != 0
         )
     return ()
+
+
+# Mirrors unsloth/models/nf4_hybrid.py, which this module cannot import.
+_NF4_EXPERTS_ONLY_MODEL_TYPE_PREFIXES = ("qwen4_moe", "qwen4_exp")
+
+
+def _nf4_hybrid_kept_elements(text_config) -> int:
+    """Elements of the linears a hybrid MoE's NF4 load keeps in 16 bit: full attention (gated q_proj, k / v / o
+    and the sparse indexer's index_qk_proj), Gated DeltaNet linear attention, the shared expert and the PLE
+    key / value projections."""
+
+    def get(name, default = 0):
+        value = getattr(text_config, name, None)
+        return default if value is None else value
+
+    hd = get("hidden_size")
+    n_layers = get("num_hidden_layers")
+    nh = get("num_attention_heads")
+    if not hd or not n_layers or not nh:
+        return 0
+    head_dim = get("head_dim") or hd // nh
+    nkv = get("num_key_value_heads") or nh
+    # q_proj carries the output gate (2x), as in modeling_qwen4_moe / modeling_qwen4_exp.
+    attn = hd * nh * head_dim * 2 + 2 * hd * nkv * head_dim + nh * head_dim * hd
+    if get("indexer_n_heads") and get("indexer_head_dim"):
+        attn += hd * (get("indexer_n_heads") + get("indexer_kv_heads")) * get("indexer_head_dim")
+    key_dim = get("linear_num_key_heads") * get("linear_key_head_dim")
+    value_heads = get("linear_num_value_heads")
+    value_dim = value_heads * get("linear_value_head_dim")
+    # in_proj_qkv, in_proj_z, in_proj_b + in_proj_a, out_proj
+    linear = hd * (2 * key_dim + value_dim) + hd * value_dim + 2 * hd * value_heads + value_dim * hd
+    layer_types = list(get("layer_types", None) or [])[:n_layers]
+    layer_types += ["full_attention"] * (n_layers - len(layer_types))
+    total = sum(linear if t == "linear_attention" else attn for t in layer_types)
+    total += n_layers * 3 * hd * get("shared_expert_intermediate_size")
+    ple_dim = get("ple_embed_dim")
+    if ple_dim:
+        hc_count = get("hc_count") or 1
+        total += len(get("ple_layer_ids", None) or []) * (ple_dim * hd * hc_count + ple_dim * hd)
+    return int(total)
+
+
+def _nf4_experts_only_default(hf_config, text_config, quantization_config) -> bool:
+    """True when a 4-bit load of this checkpoint quantizes only its routed experts: a hybrid MoE in 16 bit
+    (a pre-quantized checkpoint brings its own skip list) with UNSLOTH_NF4_HYBRID_EXPERTS_ONLY not set to 0."""
+    if quantization_config:
+        return False
+    value = os.environ.get("UNSLOTH_NF4_HYBRID_EXPERTS_ONLY", "").strip().lower()
+    if value in ("0", "off", "false", "no", "none"):
+        return False
+    model_types = (getattr(hf_config, "model_type", None), getattr(text_config, "model_type", None))
+    return any(
+        isinstance(mt, str) and mt.startswith(_NF4_EXPERTS_ONLY_MODEL_TYPE_PREFIXES)
+        for mt in model_types
+    )
 
 
 def extract_arch_config(hf_config) -> Optional[ModelArchConfig]:
@@ -382,6 +440,11 @@ def extract_arch_config(hf_config) -> Optional[ModelArchConfig]:
         or 0,
         quantization_skip_modules = list(quantization_config.get("llm_int8_skip_modules", []) or []),
         quant_4bit_factor = quant_4bit_factor,
+        nf4_kept_16bit_elements = (
+            _nf4_hybrid_kept_elements(text_config)
+            if _nf4_experts_only_default(hf_config, text_config, quantization_config)
+            else 0
+        ),
         moe_has_dense_mlp = bool(getattr(text_config, "enable_moe_block", False)),
         dense_layer_indices = dense_layer_indices,
         dense_intermediate_size = dense_intermediate_size,
@@ -883,9 +946,15 @@ def compute_model_weights_bytes(
             _compute_skipped_quantizable_elements(arch),
             total_quantizable,
         )
+
         quantized = total_quantizable - skipped_quantizable
+        # Hybrid MoE: what NF4 keeps in 16 bit beyond the routed experts, on top of the 4-bit estimate.
+        kept_16bit = arch.nf4_kept_16bit_elements * 2 * (1 - 1 / arch.quant_4bit_factor)
         return int(
-            quantized * 2 / arch.quant_4bit_factor + skipped_quantizable * 2 + non_quantizable * 2
+            quantized * 2 / arch.quant_4bit_factor
+            + skipped_quantizable * 2
+            + non_quantizable * 2
+            + kept_16bit
         )
 
     return int((total_quantizable + non_quantizable) * 2)
