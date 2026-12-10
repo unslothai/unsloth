@@ -29603,7 +29603,11 @@ def _vad_http_error(exc: Exception) -> HTTPException:
         VadModelNotDownloadedError,
         VadUnavailableError,
     )
-    from core.inference.stt_sidecar import SttAudioDecodeError, SttAudioTooLongError
+    from core.inference.stt_sidecar import (
+        SttAudioDecodeError,
+        SttAudioTooLongError,
+        SttUnavailableError,
+    )
 
     # The clip's fault, as on the transcription route.
     if isinstance(exc, SttAudioTooLongError):
@@ -29612,6 +29616,9 @@ def _vad_http_error(exc: Exception) -> HTTPException:
         return HTTPException(status_code = 400, detail = str(exc))
     if isinstance(exc, VadModelNotDownloadedError):
         return HTTPException(status_code = 409, detail = str(exc))
+    # No audio decoder (PyAV) means the detector can't run on this install.
+    if isinstance(exc, SttUnavailableError):
+        return HTTPException(status_code = 501, detail = str(exc))
     if isinstance(exc, VadUnavailableError):
         from core.inference.audio_cpp_server import UPDATE_IN_PROGRESS
 
