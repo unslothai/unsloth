@@ -6908,7 +6908,7 @@ _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # Backends not measured resident (ROCm, Vulkan, Metal, SYCL) and splits across GPUs take 3.
 # Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
 # Only Qwen4 was measured at 5: every other DFlash target keeps the earlier table (resident CUDA 3).
-# Resident discrete CUDA drafts 5 only with --spec-draft-adaptive: fixed 5 is 5-12% slower than 3 (12-09, 5090 and 4090).
+# Fixed 5 is 5-12% slower than 3 (12-09, 5090/4090).
 _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 = {"cuda": 5, "unified": 5, "apu": 3}
 _DFLASH_ADAPTIVE_BACKENDS = frozenset({"cuda"})
 _DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA = 3
@@ -6966,7 +6966,6 @@ def _dflash_default_draft_n_max(
 def _dflash_wants_adaptive(
     *, backend: str, spilled: bool, split: bool, qwen4: bool, adaptive: bool
 ) -> bool:
-    """Qwen4 resident on discrete CUDA with no depth override, on a build with --spec-draft-adaptive."""
     if not (
         adaptive and qwen4 and not spilled and not split and backend in _DFLASH_ADAPTIVE_BACKENDS
     ):
