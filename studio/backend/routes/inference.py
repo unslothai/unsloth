@@ -6757,10 +6757,18 @@ def _computer_use_tool(
 _ASK_USER_STREAK_LIMIT = 2
 
 
+def _message_text(content) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    return "".join(
+        str(getattr(part, "text", None) or "") for part in content or []
+    ).strip()
+
+
 def _ask_user_streak(messages) -> int:
     """How many of the latest assistant turns, back to back, ended by asking the user."""
     streak = 0
-    asked = seen_reply = False
+    asked = seen_reply = answered = False
     for message in reversed(messages or []):
         role = getattr(message, "role", None)
         if role == "user":
@@ -6768,15 +6776,17 @@ def _ask_user_streak(messages) -> int:
                 if not asked:
                     return streak
                 streak += 1
-                asked = seen_reply = False
+                asked = seen_reply = answered = False
             continue
-        if role != "assistant":
+        if role not in ("assistant", "tool"):
             continue
         seen_reply = True
-        for call in getattr(message, "tool_calls", None) or []:
-            function = call.get("function") if isinstance(call, dict) else None
-            if isinstance(function, dict) and function.get("name") == "ask_user":
-                asked = True
+        text = _message_text(getattr(message, "content", None))
+        # Only a question the card showed, with no answer written after it, ends the turn.
+        if role == "tool":
+            asked = asked or (not answered and text.startswith("Asked the user:"))
+        elif text and not asked:
+            answered = True
     return streak + (1 if seen_reply and asked else 0)
 
 
