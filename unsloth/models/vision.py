@@ -2853,6 +2853,24 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     return output
 
 
+def _generate_restoring_training_mode(generate):
+    @functools.wraps(generate)
+    def restoring(self, *args, **kwargs):
+        if getattr(self, "training", False) is not True:
+            return generate(self, *args, **kwargs)
+        # Read before generate(): for_inference clears it.
+        use_gradient_checkpointing = next(
+            (v for v in (getattr(m, "gradient_checkpointing", False) for m in self.modules()) if v),
+            False,
+        )
+        try:
+            return generate(self, *args, **kwargs)
+        finally:
+            FastBaseModel.for_training(self, use_gradient_checkpointing = use_gradient_checkpointing)
+
+    return restoring
+
+
 def unsloth_nested_fast_generate(self, *args, **kwargs):
     """Per-step sub-model generate() (CSM depth decoder): replays a decode graph kept across frames.
     Relies on the parent's inference mode/autocast; outside a parent call (or with a caller cache) it is stock."""
@@ -6507,7 +6525,9 @@ class FastBaseModel:
             if model.generate.__name__ != "unsloth_base_fast_generate":
                 model._old_generate = model.generate
                 unsloth_base_fast_generate.__doc__ = model._old_generate.__doc__
-                model.generate = types.MethodType(unsloth_base_fast_generate, model)
+                model.generate = types.MethodType(
+                    _generate_restoring_training_mode(unsloth_base_fast_generate), model
+                )
             _patch_nested_generate(model)
         model._unsloth_trust_remote_code = trust_remote_code
         # Export's trusted config re-read pins to this commit, not a moved branch head.
