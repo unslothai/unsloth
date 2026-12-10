@@ -1,9 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""CPU backend: the import fixes the GPU route installs in _gpu_init that CPU training needs too (TRL's availability
-checks are plain bools, since transformers >= 5.3 returns (bool, version) tuples and DPOTrainer / GRPOTrainer then
-imported absent mergekit / vllm_ascend; peft's torchao check tolerates a stale torchao), and Inkling 2's wrapped
-attention projections take LoRA through the same alias mapping the GPU loader uses."""
 
 from __future__ import annotations
 
@@ -96,9 +92,7 @@ def test_cpu_backend_installs_trl_and_peft_import_fixes():
         pytest.skip(reason = f"this host does not select the CPU backend ({probe['device_type']})")
     assert probe["tuples"] == [], probe
     assert probe["mergekit"][0] == probe["mergekit"][1], probe
-    # trl 0.25-0.28: importing either trainer raised "No module named 'mergekit'" / "'weave'".
     assert probe["trainers"] == {"DPOTrainer": "ok", "GRPOTrainer": "ok"}, probe
-    # peft 0.19-0.21 + torchao < their minimum: get_peft_model raised "Found an incompatible version of torchao".
     assert probe["torchao_guard"], probe
 
 

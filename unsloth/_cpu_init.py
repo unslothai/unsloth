@@ -58,9 +58,7 @@ from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 fix_transformers_tokenizer_config_vocab_file_override()
 del fix_transformers_tokenizer_config_vocab_file_override
 
-# TRL's cached availability checks are (bool, version) tuples on transformers >= 5.3, always truthy: importing
-# DPOTrainer / GRPOTrainer then imports absent mergekit / vllm_ascend. The GPU route installs it in _gpu_init.
-# Optional here: trl is not a default dependency on Apple Silicon, and only building a trainer asks for it.
+# TRL's availability checks are always-truthy (bool, version) tuples on transformers >= 5.3; trl is optional here.
 from .import_fixes import fix_trl_vllm_ascend
 
 try:
@@ -69,8 +67,7 @@ except Exception:
     pass
 del fix_trl_vllm_ascend
 
-# peft 0.19-0.21 raise on an installed torchao older than their minimum for every LoRA layer, so get_peft_model
-# fails though CPU LoRA never uses torchao; the GPU route installs it in _gpu_init.
+# peft 0.19-0.21 reject a torchao older than their minimum in get_peft_model; CPU LoRA never uses torchao.
 from .import_fixes import fix_peft_stale_torchao_import_error
 
 fix_peft_stale_torchao_import_error()
@@ -376,8 +373,7 @@ def _zoo_takes_architecture_skip_modules():
 
 
 def _attach_inkling2_lora_targets(model):
-    """Inkling 2's q/k/v/o_proj are wrappers holding .linear, which PEFT cannot wrap: give the model the GPU
-    loader's alias -> Linear mapping, which the CPU get_peft_model reads (unsloth_lora_target_modules)."""
+    """Inkling 2's q/k/v/o_proj wrap .linear, which PEFT cannot target; expose the GPU loader's alias map."""
     config = getattr(model, "config", None)
     types_ = {getattr(config, "model_type", None)}
     text = getattr(config, "text_config", None)
