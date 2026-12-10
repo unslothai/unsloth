@@ -1863,8 +1863,13 @@ class UnslothMuon(torch.optim.Optimizer):
                 # More ranks than experts: nothing here (torch.stack of no matrices raises).
                 drop.add(i)
         keep = [i for i in range(len(params)) if i not in drop]
+        held = [
+            t
+            for i in keep
+            for t in (bufs[i][:2] if isinstance(bufs[i], _Q8Momentum) else (bufs[i],))
+        ]
         if deferred is not None and not _foreach_ok(
-            [t for i in keep for t in (params[i], grads[i], bufs[i])]
+            [t for i in keep for t in (params[i], grads[i])] + held
         ):
             # Leftover DTensors take the per-matrix fallback, which stacks whole outputs: apply the reply first.
             deferred = None

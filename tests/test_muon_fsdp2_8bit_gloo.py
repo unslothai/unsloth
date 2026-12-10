@@ -177,3 +177,6 @@ def test_sharded_8bit_momentum_matches_one_process(world, case):
                 assert torch.equal(st["codes"], st["ref_codes"]), shape
                 assert torch.equal(st["absmax"], st["ref_absmax"]), shape
     assert results[0]["calls"]["owner_matrices"] > 0 and results[0]["calls"]["local_stacks"] > 0
+    # 8-bit shards keep the owner reply in flight while the local stacks step, as float32 ones do: each step has a
+    # float32 call (the unaligned weight) and an 8-bit call, both deferring their reply.
+    assert all(r["calls"]["deferred_replies"] == 2 * STEPS for r in results), results[0]["calls"]
