@@ -5329,6 +5329,10 @@ def _kv_step_user_owned(
     )
 
 
+def _requested_kv_type(request_type: Optional[str]) -> Optional[str]:
+    return (request_type or "").strip().lower() or None
+
+
 def _kv_step_pick(
     reach_at: Callable[[Optional[str]], int],
     target_ctx: int,
@@ -11069,6 +11073,7 @@ class LlamaCppBackend:
         self._cache_type_kv: Optional[str] = None
         self._effective_cache_type_kv: Optional[str] = None
         self._cache_type_kv_auto_stepped: bool = False
+        self._requested_cache_type_kv: Optional[str] = None
         # Whether --split-mode tensor was applied on the active load.
         self._tensor_parallel: bool = False
         # Set when Auto, not the request, chose --split-mode tensor.
@@ -12536,6 +12541,11 @@ class LlamaCppBackend:
         # Requested against requested per axis; the scalar _cache_type_kv misses extras/env.
         if self._requested_cache_types != _planned_main_cache_types(
             intent.cache_type_kv, _invoked_extras
+        ):
+            return False
+        # Auto and a pinned f16 plan the same pair, but only Auto may step; diffusion records no ask.
+        if not self._is_diffusion and self._requested_cache_type_kv != _requested_kv_type(
+            intent.cache_type_kv
         ):
             return False
         # Virtualised Metal never launches a tensor split, so judge the normalized request, else an extras -sm tensor the pin leaves in place would never match.
@@ -25634,6 +25644,7 @@ class LlamaCppBackend:
         self._flash_attn_enabled = True
         self._effective_cache_types = ("f16", "f16")
         self._requested_cache_types = ("f16", "f16")
+        self._requested_cache_type_kv = None
         self._kv_cache_context_total = None
         # False means confirmed to hold no VRAM and makes the coordinator skip the unload, so claim it only for a zero-layer split.
         self._gpu_offload_active = not holds_no_gpu
@@ -30813,6 +30824,7 @@ class LlamaCppBackend:
                 )
                 cache_override = parse_cache_override(extra_args)
                 _kv_step_user_type = _kv_step_user_owned(cache_type_kv, extra_args)
+                _requested_kv = _requested_kv_type(cache_type_kv)
                 # Budget the heavier of asymmetric K/V extras; this only affects the reserve.
                 _extras_cache = _extra_args_main_cache_type_for_budget(extra_args)
                 cache_type_kv = _extras_cache if _extras_cache is not None else cache_type_kv
@@ -38228,8 +38240,10 @@ class LlamaCppBackend:
                         cmd.extend(["--cache-type-k", cache_type_kv])
                     if not _extra_args_set_any_flag(extra_args, _CACHE_TYPE_V_FLAGS):
                         cmd.extend(["--cache-type-v", cache_type_kv])
-                    # A stepped type is the fit's pick, not the user's: report the request (Auto).
-                    self._cache_type_kv = None if _kv_step_chosen is not None else cache_type_kv
+                    # The ask, not a stepped or extras type: a client saving that back would turn Auto into a pin.
+                    self._cache_type_kv = (
+                        _requested_kv if _requested_kv in _valid_cache_types else None
+                    )
                     self._effective_cache_type_kv = cache_type_kv
                     self._cache_type_kv_auto_stepped = _kv_step_chosen is not None
                     if _kv_step_chosen is not None and explicit_ctx:
@@ -42669,6 +42683,7 @@ class LlamaCppBackend:
                 # flash-attn crash recovery) reset quantized V to f16, so the matcher needs it or
                 # repeat loads are rejected.
                 self._requested_cache_types = _planned_cache_pair
+                self._requested_cache_type_kv = _requested_kv
                 self._slot_ctx_checkpoints = effective_ctx_checkpoints_for_caps(
                     server_caps, _last_spawn_cmd, None, env = env
                 )
@@ -43848,6 +43863,7 @@ class LlamaCppBackend:
             self._flash_attn_enabled = True
             self._effective_cache_types = ("f16", "f16")
             self._requested_cache_types = ("f16", "f16")
+            self._requested_cache_type_kv = None
             self._kv_cache_context_total = None
             self._chat_template = None
             self._markup_tokens = []

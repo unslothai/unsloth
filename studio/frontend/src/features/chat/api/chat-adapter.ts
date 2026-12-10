@@ -7761,7 +7761,11 @@ export function createOpenAIStreamAdapter(
 
             const kvCacheHint =
               !isExternalRequest &&
-              offersKvCacheHint(runtime.loadedIsGguf, runtime.loadedKvCacheDtype);
+              offersKvCacheHint(
+                runtime.loadedIsGguf,
+                // What is running: status reports the request, which is null for Auto even after a step to q8_0.
+                runtime.loadedEffectiveKvCacheDtype ?? runtime.loadedKvCacheDtype,
+              );
             const durableStream = async function* () {
               const lengthCheck = createReasoningOnlyLengthCheck({
                 cap: requestPayload.max_tokens ?? null,

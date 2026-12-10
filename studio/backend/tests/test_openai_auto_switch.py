@@ -557,6 +557,46 @@ def test_a_blank_alias_field_keeps_the_flags_a_reload_would_inherit(monkeypatch)
     assert rec.calls == []
 
 
+@pytest.mark.parametrize("pinned, reloads", [(False, True), (True, False)])
+def test_an_f16_alias_reloads_an_auto_load_but_not_a_pinned_f16_one(monkeypatch, pinned, reloads):
+    # Auto plans the same (f16, f16) pair as a pinned f16 but may have stepped the cache to q8_0.
+    rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
+    rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+        "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16" if pinned else None
+    )
+    alias = {**_FAST, "load_settings": {**_FAST_ALIAS, "kv_cache_dtype": "f16"}}
+    _run_alias_hook(monkeypatch, alias = alias)
+    _run_alias_hook(monkeypatch, alias = alias)
+    assert [c.cache_type_kv for c in rec.calls] == (["f16"] if reloads else [])
+
+
+def test_a_context_only_alias_reloads_a_model_another_alias_pinned_to_f16(monkeypatch):
+    rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
+    rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+        "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16"
+    )
+    alias = {**_FAST, "load_settings": {"max_seq_length": 4096}}
+    _run_alias_hook(monkeypatch, alias = alias)
+    _run_alias_hook(monkeypatch, alias = alias)
+    assert [(c.max_seq_length, c.cache_type_kv) for c in rec.calls] == [(4096, None)]
+
+
+def test_a_context_only_alias_is_not_met_by_an_auto_load_the_saved_flags_would_pin(monkeypatch):
+    rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
+    backend = rec.backend
+    backend.last_load_intent = llama_cpp_mod.GgufLoadIntent("unsloth/a-gguf", n_ctx = 4096)
+    context_only = {"max_seq_length": 4096}
+    monkeypatch.setattr(settings, "get_model_override", lambda model_id: {})
+    assert inference_route._launched_with(backend, context_only) is True
+    saved_flags = ["--cache-type-k", "f16", "--cache-type-v", "f16"]
+    monkeypatch.setattr(
+        settings, "get_model_override", lambda model_id: {"llama_extra_args": saved_flags}
+    )
+    assert inference_route._launched_with(backend, context_only) is False
+    backend.requested_extra_args = saved_flags
+    assert inference_route._launched_with(backend, context_only) is True
+
+
 def _alias_request(
     path,
     alias = _FAST,
