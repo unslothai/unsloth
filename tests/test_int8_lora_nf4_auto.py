@@ -259,6 +259,7 @@ def test_growth_counts_a_cached_transpose(monkeypatch):
 def test_refresh_decodes_a_replaced_weight_with_its_own_quant_state(monkeypatch):
     state = _nf4_state(torch.randn(256, 256, dtype = torch.bfloat16))
     state.quant_state = "old"
+    state.device = torch.device("cuda", 0)
     seen = []
     monkeypatch.setattr(
         int8_lora,
@@ -317,7 +318,7 @@ def test_lora_parameters_hand_the_proxy_and_the_int8_state(monkeypatch):
     lora.base_layer.__dict__["_unsloth_fp8_lora"] = state
     W, W_quant, A, B, s = kutils.get_lora_parameters(lora)
     assert W is state.proxy and W_quant is state
-    assert seen == [lora.base_layer.weight]
+    assert seen and all(w is lora.base_layer.weight for w in seen)
     assert s == 2.0 and A is lora.lora_A["default"].weight
     del lora.base_layer.__dict__["_unsloth_fp8_lora"]
     W, W_quant, *_ = kutils.get_lora_parameters(lora)
@@ -364,3 +365,22 @@ def test_standalone_forward_requantizes_a_reloaded_weight(monkeypatch):
     )
     out = int8_lora._int8_nf4_base_forward(base, torch.randn(2, 256, dtype = torch.float32))
     assert seen == [base.weight] and out.shape == (2, 256)
+
+
+def test_a_base_moved_off_the_gpu_keeps_the_4bit_path(monkeypatch):
+    lora = _Lora(_nf4_linear())
+    state = _nf4_state(torch.randn(256, 256, dtype = torch.bfloat16))
+    state.offloaded = False
+    state.device = torch.device("cuda", 0)
+    state.quant_state = lora.base_layer.weight.quant_state
+    lora.base_layer.__dict__["_unsloth_fp8_lora"] = state
+    dense = []
+    monkeypatch.setattr(int8_lora, "_nf4_dense", lambda *a: dense.append(a))
+    W, W_quant, *_ = kutils.get_lora_parameters(lora)
+    assert dense == [] and state.device.type == "cpu" and state.proxy.device.type == "cpu"
+    assert state.wq is None and W is lora.base_layer.weight
+    assert W_quant is lora.base_layer.weight.quant_state
+    seen = []
+    monkeypatch.setattr(torch.nn.Linear, "forward", lambda self, x: seen.append(x) or x)
+    x = torch.randn(2, 256)
+    assert int8_lora._int8_nf4_base_forward(lora.base_layer, x) is x and seen == [x]

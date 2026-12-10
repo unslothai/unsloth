@@ -1403,6 +1403,18 @@ class Int8NF4BaseState(Int8LoRABaseState):
             return self
         # merge / unmerge replace the packed weight together with its scales.
         self.quant_state = getattr(weight, "quant_state", None) or self.quant_state
+        if not self.offloaded and weight.device != self.device:
+            # The module moved (.to / .cpu): codes and proxy follow it.
+            self.device = weight.device
+            N, K = self.shape
+            self.proxy = torch.zeros((K,), dtype = self.dtype, device = self.device).as_strided(
+                (N, K), (0, 1)
+            )
+        if self.device.type != "cuda":
+            # The int8 kernels are CUDA only: the 4-bit path runs until the base is back on a GPU.
+            self.wq = self.ws = self.wqt = None
+            self._key = key
+            return self
         with torch.inference_mode(False), torch.no_grad():
             dense = _nf4_dense(weight.detach(), self.quant_state, self.device)
             self.wq, self.ws = quantize_weight(dense)
@@ -1446,6 +1458,8 @@ class Int8NF4BaseState(Int8LoRABaseState):
 
 def _int8_nf4_base_forward(self, x):
     state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
+    if state.wq is None:
+        return type(self).forward(self, x)
     if x.is_floating_point() and torch.is_autocast_enabled(x.device.type):
         dtype = torch.get_autocast_dtype(x.device.type)
         x = x if x.dtype == dtype else x.to(dtype)

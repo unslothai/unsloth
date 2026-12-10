@@ -536,7 +536,9 @@ def _int8_nf4_proxy(base_layer, W):
     """Packed weights carry a quant_state that routes to the 4-bit kernels; an int8 4-bit base gets its proxy."""
     state = base_layer.__dict__.get("_unsloth_fp8_lora")
     if state is not None and getattr(type(state), "_unsloth_int8_nf4", False):
-        return state.proxy
+        # Off the GPU the state holds no codes: the packed weight keeps the 4-bit path.
+        if state.refresh(base_layer.weight).wq is not None:
+            return state.proxy
     return W
 
 
