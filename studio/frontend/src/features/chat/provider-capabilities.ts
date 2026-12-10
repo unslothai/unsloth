@@ -255,6 +255,20 @@ export function listingReportsServedWindow(providerType: string | null | undefin
   return providerType != null && LISTING_REPORTS_WINDOW_PROVIDERS.has(providerType);
 }
 
+/** Until the server's window is read, the 32,768 fallback must not lower a restored value for good. */
+export function externalServedWindowPending(
+  providerType: string | null | undefined,
+  modelId: string | null | undefined,
+  connectionMaxOutputTokens: number | null | undefined,
+  connection: ServedWindowTarget | null | undefined,
+): boolean {
+  return (
+    listingReportsServedWindow(providerType) &&
+    externalMaxTokensUnboundedAtMax(providerType, modelId, connectionMaxOutputTokens) &&
+    servedWindowFor(connection, modelId) === undefined
+  );
+}
+
 /** A documented cap bounds the override rather than replacing it; output floor wins. */
 export function getExternalMaxOutputTokens(
   providerType: string | null | undefined,
@@ -418,8 +432,10 @@ export function resolveExternalMaxTokensClamp(input: {
   isExternalModel: boolean;
   maxTokens: number;
   maxTokensMax: number;
+  windowPending?: boolean;
 }): number | null {
   if (!input.settingsHydrated || !input.hasActiveExternalProvider) return null;
+  if (input.windowPending) return null;
   if (!input.isExternalModel || input.maxTokens <= input.maxTokensMax) {
     return null;
   }

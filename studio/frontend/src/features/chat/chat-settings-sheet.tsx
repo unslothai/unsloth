@@ -117,6 +117,7 @@ import {
 import {
   type ProviderCapabilities,
   externalMaxTokensUnboundedAtMax,
+  externalServedWindowPending,
   getExternalMaxOutputTokens,
   getExternalMinOutputTokens,
   modelCatalogVersion,
@@ -948,6 +949,14 @@ export function ChatSettingsPanel({
       isExternalModel,
       maxTokens: params.maxTokens,
       maxTokensMax,
+      windowPending:
+        isExternalModel &&
+        externalServedWindowPending(
+          externalProviderType,
+          externalSelection?.modelId,
+          activeExternalProvider?.maxOutputTokens,
+          activeExternalProvider,
+        ),
     });
     if (clampedMaxTokens == null) {
       return;
@@ -962,6 +971,8 @@ export function ChatSettingsPanel({
     activeExternalProvider,
     activePreset,
     activePresetBaseline,
+    externalProviderType,
+    externalSelection?.modelId,
     isExternalModel,
     maxTokensMax,
     setParams,

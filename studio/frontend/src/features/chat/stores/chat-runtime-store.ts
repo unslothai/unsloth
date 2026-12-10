@@ -91,6 +91,7 @@ import {
   externalMaxOutputTokensAtWindow,
   externalMaxTokensUnboundedAtMax,
   externalReasoningTakesEffort,
+  externalServedWindowPending,
   getExternalMaxOutputTokens,
   kimiSearchExcludesThinking,
   resolveExternalReasoningEffort,
@@ -172,6 +173,7 @@ import {
   CHAT_SPECULATIVE_TYPE_KEY,
 } from "./chat-runtime-keys";
 import { useExternalProvidersStore } from "./external-providers-store";
+import { ensureServedWindow } from "../served-window-refresh";
 import {
   type ServedWindowChange,
   servedWindowBaseUrl,
@@ -5835,8 +5837,17 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               .getState()
               .providers.find((p) => p.id === parsed.providerId)
           : null;
-        // Only when the provider is known: the 32,768 fallback would lower a value permanently.
-        if (provider) {
+        // Only when the provider and a self-hosted server's window are known: the 32,768 fallback
+        // would lower a value permanently.
+        if (
+          provider &&
+          !externalServedWindowPending(
+            provider.providerType,
+            parsed?.modelId,
+            provider.maxOutputTokens,
+            provider,
+          )
+        ) {
           const cap = getExternalMaxOutputTokens(
             provider.providerType,
             parsed?.modelId,
@@ -7502,8 +7513,9 @@ export function followServedWindow(changes: readonly ServedWindowChange[]): void
       window,
     );
   const current = state.params.maxTokens;
+  // A first read after a reload: a value above the fallback was chosen on this window, not Max.
   const atMax =
-    current >= capAt(change.previous) &&
+    (change.previous === null ? current === capAt(null) : current >= capAt(change.previous)) &&
     externalMaxTokensUnboundedAtMax(
       provider.providerType,
       selection.modelId,
@@ -7528,6 +7540,7 @@ function maxOnSelectedServedWindow(state: ChatRuntimeStore, prev: ChatRuntimeSto
     .getState()
     .providers.find((candidate) => candidate.id === selection.providerId);
   if (!provider) return;
+  ensureServedWindow(provider);
   const window = servedWindowFor(provider, selection.modelId);
   if (
     window === undefined ||

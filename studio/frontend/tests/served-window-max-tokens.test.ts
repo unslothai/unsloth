@@ -180,3 +180,20 @@ test("opening run settings reads the window again", () => {
     /if \(open && isExternalModel\) ensureServedWindow\(activeExternalProvider\);\s*\}, \[activeExternalProvider, isExternalModel, open\]\);/,
   );
 });
+
+test("a chosen value above the fallback survives a reload before the window is read", async (t) => {
+  const runtime = await boot(t, "reload-order");
+  const store = runtime.useChatRuntimeStore;
+  const maxTokens = () => store.getState().params.maxTokens;
+  const conn = { id: "reload-order", baseUrl: "http://gpu:8000/v1" };
+  store.setState({ params: { ...store.getState().params, checkpoint: "", maxTokens: 64000 } });
+
+  // Selecting while the window is unread must not lower it to the 32,768 fallback for good.
+  store.getState().setCheckpoint(buildExternalModelId(conn.id, MODEL));
+  assert.equal(maxTokens(), 64000);
+
+  // The first read keeps it as a chosen limit instead of turning it into Max.
+  learnServedWindows(conn, [{ id: MODEL, context_length: 120000 }]);
+  assert.equal(maxTokens(), 64000);
+  assert.equal(externalRequestMaxTokens("vllm", MODEL, null, maxTokens(), conn), 64000);
+});
