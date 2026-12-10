@@ -1272,7 +1272,7 @@ class ManagedEngine:
                 from hub.utils.gguf import gguf_variant_key, list_gguf_variants
                 from hub.utils.gguf_plan import resolve_variant_plan
 
-                # The plan adds the sidecars Strata reads beside the pack (PLE table, MTP, Vision).
+                # Strata also needs its sidecars beside the pack (PLE table, MTP, Vision).
                 _, _, siblings = list_gguf_variants(model, hf_token = token)
                 plan = siblings and resolve_variant_plan(
                     siblings, gguf_variant_key(gguf_file), model

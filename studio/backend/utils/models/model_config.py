@@ -3363,7 +3363,6 @@ def list_gguf_variants(
         # MTP drafters are speculative-decoding companions, not quants.
         if _is_mtp_drafter(fname):
             continue
-        # An imatrix or PLE lookup table is a companion, not a standalone quant.
         if _is_imatrix_path(fname) or _is_ple_table_filename(fname):
             continue
 
@@ -3729,7 +3728,7 @@ def _cached_strata_for_load(
     except Exception:
         manifest_expected = None
 
-    # Online verified loads must not reuse an unverified snapshot when neither remote plan nor manifest is available.
+    # Online verified loads need a remote plan or manifest before reusing a snapshot.
     if verify_sizes and not hf_env_offline() and remote_plan is None and manifest_expected is None:
         return None
 
@@ -3771,7 +3770,6 @@ def _hf_cache_main_strata_files(repo_id: str) -> list[str]:
 
 
 def _detect_gguf_from_hf_cache(repo_id: str) -> Optional[str]:
-    """Excludes mmproj/PLE files; falls back to cached main .strata packs when no main GGUF exists."""
     rel_files = _hf_cache_main_gguf_files(repo_id)
     if rel_files:
         return _pick_best_gguf(rel_files)
@@ -4803,7 +4801,7 @@ class ModelConfig:
     is_vision: bool  # Vision model?
     is_lora: bool  # LoRA adapter?
     is_gguf: bool = False  # GGUF model?
-    is_strata: bool = False  # Strata (.strata) pack?
+    is_strata: bool = False
     is_audio: bool = False  # TTS audio model?
     audio_type: Optional[str] = None  # Codec or native audio generation architecture.
     has_audio_input: bool = False  # Accepts audio input (ASR/speech understanding)
@@ -5058,7 +5056,6 @@ class ModelConfig:
                     )
 
                 if _is_strata_filename(gguf_file):
-                    # Strata reads the Vision sidecar beside the pack.
                     gguf_is_vision = gguf_is_vision or any(
                         _is_strata_vision_filename(cand.name) and _is_nonempty_file(cand)
                         for cand in _iter_strata_files(Path(gguf_file).parent)
@@ -5196,7 +5193,7 @@ class ModelConfig:
             if gguf_filename:
                 is_strata_remote = _is_strata_filename(gguf_filename)
                 if not is_strata_remote:
-                    # A GGUF only audio.cpp reads never reaches llama-server; its header reveals this before download.
+                    # Audio.cpp-only GGUFs must be detected before the llama-server requirement applies.
                     audio_cpp_config = cls._from_audio_cpp_identifier(
                         identifier, gguf_variant, hf_token, gguf_hint = gguf_filename
                     )
@@ -5247,7 +5244,7 @@ class ModelConfig:
                                     f"{kind_label} '{variant}' not found in {identifier}. "
                                     f"Available variants: {available}"
                                 )
-                if not variant:  # auto-select best quant/pack
+                if not variant:
                     if is_strata_remote:
                         variant = _gguf_variant_key(
                             _pick_best_strata(v.filename for v in variants) or gguf_filename
@@ -5269,7 +5266,7 @@ class ModelConfig:
                         ]
                         best = _pick_best_gguf(variant_filenames)
                         if best:
-                            # Use the same qualified identity the lister advertised; a bare label is ambiguous.
+                            # Qualified name, as the lister advertised; a bare label is ambiguous.
                             variant = _qualified_variant_name(best, _extract_quant_label(best))
                         else:
                             variant = "Q4_K_M"  # Fallback — llama-server's own default

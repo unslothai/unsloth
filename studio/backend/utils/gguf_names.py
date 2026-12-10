@@ -99,7 +99,7 @@ def is_mtp_drafter_path(path: str) -> bool:
     return p.endswith(".gguf") and DSPARK_BEFORE_QUANT_RE.search(p.rsplit("/", 1)[-1]) is not None
 
 
-# Strata's own PLE_TABLE pattern: a looser "-PLE-" match hides real GGUFs (...-IQ3_XXS-PLE-50pct.gguf).
+# Mirrors Strata's PLE_TABLE pattern; a looser "-PLE-" match would hide real GGUFs.
 PLE_TABLE_GGUF_RE = re.compile(r"qwen4-35b-a3b-ple-[a-z0-9_.-]*\.gguf", re.IGNORECASE)
 
 
@@ -161,7 +161,6 @@ def is_strata_loop_filename(path: str) -> bool:
 
 
 def is_strata_pack_label(label: str) -> bool:
-    """A pack selector (Balanced, SQ-20), not a generic repo tag (latest, 8b)."""
     label = (label or "").strip()
     return bool(label) and bool(_STRATA_SQ_RE.search(label) or _STRATA_PACK_RE.search(label))
 

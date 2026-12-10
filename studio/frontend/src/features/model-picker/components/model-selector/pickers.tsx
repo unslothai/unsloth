@@ -3743,7 +3743,6 @@ function sortLocalModels(
   });
 }
 
-// A loose .gguf or .strata file loads as itself; the variant scanner lists nothing for a config-less file.
 function isLoadableWeightFile(path: string): boolean {
   return isGgufFilename(path) || isStrataFilename(path);
 }

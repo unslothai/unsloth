@@ -181,7 +181,6 @@ def _is_strata_tokenizer_path(path: str) -> bool:
 
 
 def _strata_companion_files(siblings: Sequence, pack_path: str) -> tuple[ExpectedFile, ...]:
-    """Sidecars in the pack's own folder, where Strata looks for them (plan_import), plus its tokenizer files."""
     folder = pack_path.replace("\\", "/").rpartition("/")[0]
     prefix = f"{folder}/" if folder else ""
     by_kind: dict[str, list] = {"ple": [], "engram": [], "mtp": [], "vision": []}

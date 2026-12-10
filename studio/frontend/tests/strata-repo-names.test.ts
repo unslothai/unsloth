@@ -54,7 +54,6 @@ test("the picker keeps a .strata-only repo, which the Hub never tags gguf", () =
     tags: ["inkling2_loop", "strata", "image-text-to-text"],
   };
   assert.equal(map(inkling)?.id, inkling.name);
-  // An empty -GGUF placeholder is still dropped.
   assert.equal(map({ name: "unsloth/Foo-GGUF", tags: ["unsloth"] }), null);
 });
 

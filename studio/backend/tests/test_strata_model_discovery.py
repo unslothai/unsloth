@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Tests for .strata model discovery, Hub variant/plan building, PLE filtering, and Strata engine launch."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -88,7 +86,6 @@ def test_strata_and_ple_filename_classification():
     assert gguf_names.is_ple_table_filename("Qwen4-35B-A3B-PLE-Q8_0.gguf")
     assert not gguf_names.is_ple_table_filename("Qwen4-35B-A3B-UD-Q4_K_XL.gguf")
     assert not gguf_names.is_ple_table_filename("Simple-Model-Q4_K_M.gguf")
-    # A real non-Strata GGUF whose name carries "-PLE-" (DarkKitsune/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-PLE-50pct).
     assert not gguf_names.is_ple_table_filename("Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-PLE-50pct.gguf")
 
     assert gguf_names.is_main_strata_filename("Qwen4-35B-A3B-Balanced.strata")
@@ -125,7 +122,6 @@ def test_hub_listing_and_plans_show_strata_packs_and_hide_ple_tables(monkeypatch
         "Qwen4-35B-A3B-Balanced.strata",
         "Qwen4-35B-A3B-Compact.strata",
     ]
-    # The row reads as the pack name, not "GGUF · Qwen4-35B-A3B-Ultra.strata".
     assert [v.display_label for v in variants] == [None, None, None]
 
     mc_variants, mc_vision = model_config.list_gguf_variants("strata-engine/Qwen4-35B-A3B-Strata")
@@ -146,7 +142,6 @@ def test_hub_listing_and_plans_show_strata_packs_and_hide_ple_tables(monkeypatch
 
 
 def test_split_strata_parts_are_not_listed_or_planned(monkeypatch):
-    # Strata's --model-path rejects .strata.part-* (plan_import), so a split pack is not a loadable variant.
     siblings = [
         SimpleNamespace(
             rfilename = "Ling-3.2-Air-SQ-96.strata.part-aa", size = 10_000, lfs = {"sha256": "111"}
@@ -200,8 +195,6 @@ def _third_party_siblings(names):
     ],
 )
 def test_derived_strata_packs_keep_the_base_sidecars(tmp_path, names, pack, mtp):
-    # nokeepai/Qwen4-35B-A3B-Unbound-Strata and SC117/Qwen4-35B-A3B-abliterated-Strata ship the base model's
-    # PLE table and Vision under the base family name; Strata needs the PLE table beside the pack.
     plans = build_gguf_variant_plans(_third_party_siblings(names))
     plan = next(p for p in plans.values() if p.main_filenames == frozenset({pack}))
     assert set(plan.target_filenames) == (
@@ -229,7 +222,6 @@ def test_non_strata_gguf_named_ple_stays_listed(monkeypatch):
 
 
 def test_local_and_custom_folder_discovery_for_strata_files(tmp_path):
-    # Subfolder inside a Custom Folder holding .strata + companions + PLE + Loop.safetensors
     model_dir = tmp_path / "Qwen4-35B-A3B-Strata"
     model_dir.mkdir()
     balanced = model_dir / "Qwen4-35B-A3B-Balanced.strata"
@@ -264,7 +256,6 @@ def test_local_and_custom_folder_discovery_for_strata_files(tmp_path):
     assert model_config.detect_gguf_model(str(model_dir / "Qwen4-35B-A3B-MTP.strata")) is None
     assert model_config._find_local_gguf_by_variant(str(model_dir), "Balanced") == str(balanced)
 
-    # Loose .strata file directly inside a Custom Folder
     loose_dir = tmp_path / "loose"
     loose_dir.mkdir()
     loose_strata = loose_dir / "Qwen4-35B-A3B-Compact.strata"
@@ -302,14 +293,12 @@ def test_strata_engine_accepts_strata_format_and_other_engines_refuse(tmp_path):
     opts = managed_engine._validate_server_model(strata, cfg, hf_token = None)
     assert opts["model_format"] == "strata"
 
-    # Non-Strata server engines (e.g. TabbyAPI) must refuse .strata files
     if "tabbyapi" in engine_specs.SERVER_ENGINES:
         with pytest.raises(ValueError, match = "STRATA"):
             managed_engine._validate_server_model(
                 engine_specs.SERVER_ENGINES["tabbyapi"], cfg, hf_token = None
             )
 
-    # Strata command passes --model-path pointing at the .strata file
     cmd = strata.command(
         engine_specs.Launch(
             env_path = tmp_path / "env",
@@ -374,7 +363,6 @@ def test_remote_strata_variant_resolution_preserves_identity_and_skips_llama_pre
     assert opts["model_format"] == "strata"
     assert opts["gguf_file"] == "Qwen4-35B-A3B-Balanced.strata"
 
-    # Unknown variant raises cleanly
     with pytest.raises(ValueError, match = "Strata pack 'Nonexistent' not found"):
         model_config.ModelConfig.from_identifier(
             "strata-engine/Qwen4-35B-A3B-Strata",
@@ -493,7 +481,6 @@ def test_cached_strata_rejects_truncated_packs(monkeypatch, tmp_path):
         pack
     )
 
-    # Online verify_sizes rejects a pack smaller than the remote plan says.
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
     remote = [SimpleNamespace(rfilename = "Hy4-Flash-SQ-64.strata", size = 200, lfs = {"sha256": "1"})]
     monkeypatch.setattr(
@@ -532,19 +519,16 @@ def test_offline_cached_strata_requires_ple_table_and_online_rejects_unverified_
     monkeypatch.setattr(model_config, "_iter_hf_cache_snapshots", lambda repo_id: [snap])
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: True)
 
-    # Missing required PLE table for Qwen4 pack -> refused offline without manifest
     assert (
         model_config._cached_strata_for_load("strata-engine/Qwen4-35B-A3B-Strata", "Balanced")
         is None
     )
 
-    # Adding non-empty matching PLE table satisfies offline companion check
     (snap / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"GGUF" * 8)
     assert model_config._cached_strata_for_load(
         "strata-engine/Qwen4-35B-A3B-Strata", "Balanced"
     ) == str(balanced)
 
-    # Online verify_sizes=True with unavailable remote listing and no manifest -> refused
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: False)
     monkeypatch.setattr(
         hub_gguf,
@@ -598,13 +582,11 @@ def test_refused_repo_reuses_cached_strata_pack(monkeypatch, tmp_path):
     monkeypatch.setattr(model_config, "hf_env_offline", lambda: True)
     monkeypatch.setattr(model_config, "_hf_cache_main_gguf_files", lambda *a, **k: [])
 
-    # Explicit variant
     res = model_config._refused_repo_cached_gguf(
         "strata-engine/Qwen4-35B-A3B-Strata", "Balanced", None, owner_session = True
     )
     assert res == (str(balanced), "Balanced")
 
-    # Auto variant selection
     res_auto = model_config._refused_repo_cached_gguf(
         "strata-engine/Qwen4-35B-A3B-Strata", None, None, owner_session = True
     )
@@ -612,12 +594,10 @@ def test_refused_repo_reuses_cached_strata_pack(monkeypatch, tmp_path):
 
 
 def test_lmstudio_and_omlx_scan_discovers_loose_and_publisher_strata_packs(tmp_path):
-    # Top-level loose .strata pack + PLE companion
     loose = tmp_path / "Qwen4-35B-A3B-Compact.strata"
     loose.write_bytes(b"STRATA" * 16)
     (tmp_path / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"GGUF" * 8)
 
-    # Publisher-level loose .strata pack + MTP sidecar (no config.json)
     pub = tmp_path / "strata-engine"
     pub.mkdir()
     pub_pack = pub / "Qwen4-35B-A3B-Balanced.strata"
@@ -697,7 +677,6 @@ def test_cached_strata_snapshot_is_ready_and_its_pack_deletes(tmp_path):
     assert is_gguf_repo_partial(repo.repo_id, repo.repo_path, snapshot_dir = snap) is False
 
     _delete_gguf_variant_from_repos(repo.repo_id, "Compact", [repo], None, root = tmp_path)
-    # The last pack is gone, so its sidecars cannot launch and are reclaimed with it.
     assert not any((snap / name).is_symlink() for name in names)
     assert not any((repo.repo_path / "blobs").iterdir())
 
@@ -831,7 +810,6 @@ def test_an_openai_pack_pin_matches_only_the_served_pack(monkeypatch, indexed):
     assert inference_route._loaded_satisfies(f"{repo}:Balanced") is True
     assert inference_route._loaded_satisfies(f"{repo}:Compact") is False
     assert inference_route._loaded_satisfies(repo) is True
-    # A generic repo tag is not a pack pin.
     assert inference_route._loaded_satisfies(f"{repo}:latest") is not indexed
 
 
@@ -872,7 +850,6 @@ def test_a_loose_strata_pack_resolves_for_local_serving(tmp_path):
     (tmp_path / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"x" * 4096)
     entry = local_model_resolver._local_gguf_entry("custom/pack", info)
     assert entry is not None and entry.load_path == str(pack)
-    # A sidecar is never a servable model.
     mtp = tmp_path / "Qwen4-35B-A3B-MTP.strata"
     mtp.write_bytes(b"x" * 4096)
     assert (

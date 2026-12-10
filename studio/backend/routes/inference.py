@@ -42957,7 +42957,6 @@ def _managed_engine_gguf_entry(backend) -> Optional[dict]:
 
 
 def _strata_pack_pin_matches(entry, variant) -> Optional[bool]:
-    """A Strata pack pin (repo:Balanced) matches only the pack being served; other tags fall through."""
     from core.inference.openai_auto_download import looks_like_quant
     from utils.gguf_names import is_strata_pack_label
 

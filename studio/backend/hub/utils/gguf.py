@@ -272,7 +272,6 @@ def iter_gguf_files(directory: Path, recursive: bool = False):
 
 
 def iter_strata_files(directory: Path):
-    """Every .strata file under *directory*, bounded like the GGUF walk."""
     if not directory.is_dir():
         return
     seen = 0
@@ -1061,7 +1060,6 @@ def _apply_gguf_display_labels(
         scopes[scope] = scopes.get(scope, 0) + 1
     for variant in variants:
         if is_strata_filename(variant.filename):
-            # A pack row reads as its pack name (Balanced, SQ-20), not "GGUF · <file>".
             label = extract_strata_variant_label(variant.filename)
             variant.display_label = None if label.lower() == variant.quant.lower() else label
             continue
