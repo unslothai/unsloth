@@ -642,3 +642,39 @@ def test_sizes_follow_the_loaded_family_grid_and_bounds(engine, server_loop, mon
         check_output_size(fam, request.width, request.height)  # the route's own check accepts it
     assert (seen[0].width, seen[0].height) == (1280, 704)
     assert (seen[2].width, seen[2].height) == (2048, 1024)
+
+
+def test_the_size_the_model_is_told_and_given_follows_the_loaded_family(
+    engine, server_loop, monkeypatch, tmp_path
+):
+    response = _response(tmp_path, monkeypatch)
+
+    async def ok(request):
+        return response
+
+    seen = _fake_core(monkeypatch, ok)
+    work = str(tmp_path / "w")
+    engine.status_dict["family"] = "minimax-h3-image"
+    engine.status_dict["conditioning"] = {
+        "dimension_multiple": 32,
+        "max_output_side": 6272,
+        "max_output_pixels": 20 * 1024 * 1024,
+    }
+    schema = tool.generate_image_schema(engine.status_dict)["function"]
+    properties = schema["parameters"]["properties"]
+    assert "the size defaults to 2048x2048." in schema["description"]
+    assert properties["width"]["description"].endswith("Default 2048.")
+    assert properties["height"]["description"].endswith("Default 2048.")
+    tool.run_generate_image({"prompt": "x", "width": 1536}, workdir = work)
+    tool.run_generate_image({"prompt": "x", "height": 1024}, workdir = work)
+    tool.run_generate_image({"prompt": "x"}, workdir = work)
+    assert (seen[0].width, seen[0].height) == (1536, 2048)
+    assert (seen[1].width, seen[1].height) == (2048, 1024)
+    assert seen[2].model_fields_set == {"prompt"}
+
+    engine.status_dict["family"] = "z-image"
+    schema = tool.generate_image_schema(engine.status_dict)["function"]
+    assert "the size defaults to 1024x1024." in schema["description"]
+    assert schema["parameters"]["properties"]["width"]["description"].endswith("Default 1024.")
+    tool.run_generate_image({"prompt": "x", "width": 1536}, workdir = work)
+    assert (seen[3].width, seen[3].height) == (1536, 1024)

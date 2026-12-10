@@ -197,7 +197,11 @@ def _resolve_prompt_variables(prompt: str, variables_raw: Any, task: dict, now_m
     return _PROMPT_VARIABLE.sub(replace, prompt)
 
 
-def _run_instructions(task: dict, now_ms: int) -> str:
+def _run_instructions(
+    task: dict,
+    now_ms: int,
+    chat_settings: Optional[dict] = None,
+) -> str:
     from core.agents_md import agents_md_text
     from storage import studio_db
     from utils.device_sync_settings import get_client_preferences
@@ -205,9 +209,7 @@ def _run_instructions(task: dict, now_ms: int) -> str:
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
     instructions = project["instructions"].strip() if project and not project["archived"] else ""
-    chat_settings = (_target_chat(task) or {}).get("settings")
-    # Read as Chat does: a snapshot or prompt of the wrong type is absent.
-    chat_settings = chat_settings if isinstance(chat_settings, dict) else {}
+    chat_settings = chat_settings or {}
     chat_prompt = chat_settings.get("systemPrompt")
     global_prompt = get_client_preferences().get("globalSystemPrompt")
     global_prompt = global_prompt if isinstance(global_prompt, dict) else {}
@@ -263,6 +265,76 @@ def _connection_memory_limit(config: dict, model: str) -> Optional[int]:
         threshold = min(2_000_000, int(window * 0.75)) if window else None
     requested = threshold or window
     return min(requested, window) if window and requested else requested
+
+
+_CHAT_SAMPLING_FIELDS = {
+    "temperature": "temperature",
+    "topP": "top_p",
+    "topK": "top_k",
+    "minP": "min_p",
+    "repetitionPenalty": "repetition_penalty",
+    "presencePenalty": "presence_penalty",
+    "seed": "seed",
+}
+
+
+def _chat_setting_readable(key: str, value: Any) -> bool:
+    if key in ("systemPrompt", "systemVariables"):
+        return isinstance(value, str)
+    if key not in _CHAT_SAMPLING_FIELDS:
+        return False
+    if key == "seed":
+        return value is None or (isinstance(value, int) and not isinstance(value, bool))
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+_PATH_WITH_QUANT = re.compile(r"^(.*[\\/].*):([\w.-]+)$")
+
+
+def _remembered_model_entry(by_model: Any, model: Optional[str]) -> Any:
+    from core.inference.model_identity import is_local, split_variant
+
+    if not isinstance(by_model, dict) or not model:
+        return None
+    if model in by_model:
+        return by_model[model]
+    if is_local(model):
+        match = _PATH_WITH_QUANT.match(model)
+        base = match.group(1) if match else model
+    else:
+        base = split_variant(model)[0]
+    return by_model.get(base)
+
+
+def _chat_settings(task: dict, model: Optional[str]) -> dict:
+    from storage import studio_db
+
+    thread = _target_chat(task)
+    if thread is None:
+        return {}
+    saved = studio_db.list_chat_settings()
+    defaults = saved.get("inferenceParams")
+    sources = [defaults if isinstance(defaults, dict) else {}]
+    if saved.get("rememberParamsPerModel") is not False:
+        # Per model, unedited sampling follows each model's recommendation, so only the prompt is shared.
+        sources[0] = {key: sources[0].get(key) for key in ("systemPrompt", "systemVariables")}
+        entry = _remembered_model_entry(saved.get("inferenceParamsByModel"), model)
+        sources.append(entry if isinstance(entry, dict) else {})
+    sources.append(thread.get("settings") if isinstance(thread.get("settings"), dict) else {})
+    settings: dict = {}
+    for source in sources:
+        settings.update(
+            (key, value) for key, value in source.items() if _chat_setting_readable(key, value)
+        )
+    return settings
+
+
+def _chat_sampling(settings: dict) -> dict:
+    return {
+        field: settings[key]
+        for key, field in _CHAT_SAMPLING_FIELDS.items()
+        if key != "seed" and settings.get(key) is not None
+    }
 
 
 _HISTORY_TURNS = 40
@@ -516,6 +588,35 @@ def _sole_kept_model() -> Optional[str]:
     return names[0] if len(names) == 1 else None
 
 
+def _chat_checkpoint(kept: Optional[str]) -> Optional[str]:
+    from core.inference import model_slots
+    from core.inference.llama_keepwarm import get_last_unloaded_model
+    from routes.inference import (
+        _llama_status_checkpoint_id,
+        _loaded_slot_ident,
+        get_llama_cpp_backend,
+    )
+    from utils.native_path_leases import display_label_for_native_path
+
+    name = kept
+    if name:
+        llama = next(
+            (slot.llama for slot in model_slots.visible() if _slot_model(slot) == name), None
+        )
+    else:
+        name, llama = _loaded_slot_ident(), get_llama_cpp_backend()
+    if (
+        name
+        and getattr(llama, "is_loaded", False)
+        and getattr(llama, "model_identifier", None) == name
+    ):
+        return _llama_status_checkpoint_id(llama)
+    if name:
+        return name
+    stash = get_last_unloaded_model()
+    return display_label_for_native_path(str(stash[0])) if stash and stash[0] else None
+
+
 def _primary_serves(model: str) -> bool:
     from routes.inference import _loaded_identity_satisfies, _loaded_satisfies
     return _loaded_satisfies(model) or _loaded_identity_satisfies(model)
@@ -753,12 +854,16 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
 
 def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
     """Use only tools explicitly enabled on the task, with no interactive approval."""
-    from state.tool_policy import get_tool_policy
+    from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, get_tool_policy, tool_calls_paused
 
     # --disable-tools also covers a connection's hosted search, which the local loop's veto would not reach.
     if get_tool_policy() is False:
         if mcp_enabled:
-            raise RunFailed(message = "MCP tools are disabled in Unsloth.")
+            raise RunFailed(
+                message = TOOL_CALLS_PAUSED_MESSAGE
+                if tool_calls_paused()
+                else "MCP tools are disabled in Unsloth."
+            )
         web_search = False
     if not web_search and not mcp_enabled:
         # Both opt-outs: --enable-tools overrides enable_tools, and an omitted enabled_tools
@@ -915,9 +1020,11 @@ async def generate_answer(
                 model_fields = {"model": kept}
             elif not task.get("model") and _translation_only(_loaded_slot_ident()):
                 raise RunFailed("no_model")
+            settings_model = task.get("model") or _chat_checkpoint(model_fields.get("model"))
             # A project folder on a stalled mount must not keep the scheduler from every other task.
             try:
                 (
+                    chat_settings,
                     instructions,
                     (history, chat_parent_id),
                     memory,
@@ -925,7 +1032,8 @@ async def generate_answer(
                 ) = await asyncio.wait_for(
                     asyncio.to_thread(
                         lambda: (
-                            _run_instructions(task, db.now_ms()),
+                            settings := _chat_settings(task, settings_model),
+                            _run_instructions(task, db.now_ms(), settings),
                             _chat_history(task),
                             _run_memory(task),
                             provider
@@ -964,6 +1072,7 @@ async def generate_answer(
                     ),
                     **tool_fields,
                     **model_fields,
+                    **(_chat_sampling(chat_settings) if provider is None else {}),
                     **(
                         _reasoning_fields(task.get("reasoningEffort"), True)
                         if provider is not None
@@ -976,6 +1085,7 @@ async def generate_answer(
             if provider is None:
                 # Resolved by the chat route against the model that serves the run, once loaded or routed.
                 payload._scheduled_reasoning_effort = task.get("reasoningEffort")
+                payload._scheduled_seed = chat_settings.get("seed")
 
             if mcp_server_ids:
                 payload._scheduled_mcp_server_ids = mcp_server_ids

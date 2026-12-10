@@ -4739,6 +4739,37 @@ def _reconcile_chat_message_uploads(
     return reconciled
 
 
+def _keep_stored_attachment_originals(
+    message: dict, stored_attachments_json: Optional[str]
+) -> dict:
+    """Keep a stored original on a same-id incoming attachment without one, so the sweep keeps the file."""
+    attachments = message.get("attachments")
+    if not isinstance(attachments, list) or not stored_attachments_json:
+        return message
+    if '"original"' not in stored_attachments_json:
+        return message
+    stored = {
+        str(attachment["id"]): attachment["original"]
+        for attachment in _json_loads(stored_attachments_json, [])
+        if isinstance(attachment, dict)
+        and attachment.get("id")
+        and chat_originals.attachment_sha256(attachment) is not None
+    }
+    if not stored:
+        return message
+    kept = [
+        {**attachment, "original": stored[str(attachment.get("id"))]}
+        if isinstance(attachment, dict)
+        and chat_originals.attachment_sha256(attachment) is None
+        and str(attachment.get("id") or "") in stored
+        else attachment
+        for attachment in attachments
+    ]
+    if all(new is old for new, old in zip(kept, attachments)):
+        return message
+    return {**message, "attachments": kept}
+
+
 def _chat_attachment_metadata_text(value, fallback: Optional[str] = None) -> Optional[str]:
     """Keep untyped legacy/import metadata safe for SQLite binding."""
     if value is None:
@@ -5041,6 +5072,13 @@ def upsert_chat_message(
             message,
             *deletions.get(message["id"], (set(), 0)),
         )
+        if isinstance(reconciled.get("attachments"), list):
+            stored_attachments = conn.execute(
+                "SELECT attachments_json FROM chat_messages WHERE thread_id = ? AND id = ?",
+                (message["threadId"], message["id"]),
+            ).fetchone()
+            if stored_attachments is not None:
+                reconciled = _keep_stored_attachment_originals(reconciled, stored_attachments[0])
         if allow_generation_edit and prior is not None and saved_revision:
             metadata = reconciled.get("metadata")
             if saved_revision >= _chat_message_revision(metadata):
@@ -5295,32 +5333,26 @@ def sync_chat_messages(
             _reconcile_chat_message_uploads(m, *deletions.get(m["id"], (set(), 0)))
             for m in messages
         ]
-        serialized_messages = [
-            (
-                original,
-                m,
-                json.dumps(m.get("content", [])),
-                json.dumps(m.get("attachments")) if m.get("attachments") is not None else None,
-            )
-            for original, m in zip(messages, reconciled_messages)
-        ]
         # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
         current_rows = _stored_chat_message_values(
             conn, thread_id, [m["id"] for m in reconciled_messages]
         )
         changed_rows = []
         accepted_ids = set()
-        for original, m, content_json, attachments_json in serialized_messages:
+        for original, m in zip(messages, reconciled_messages):
             message_id = m["id"]
+            prior = current_rows.get(message_id)
+            attachments = _keep_stored_attachment_originals(m, prior[3] if prior else None).get(
+                "attachments"
+            )
             values = (
                 m.get("parentId"),
                 m["role"],
-                content_json,
-                attachments_json,
+                json.dumps(m.get("content", [])),
+                json.dumps(attachments) if attachments is not None else None,
                 json.dumps(m.get("metadata")) if m.get("metadata") is not None else None,
                 int(m["createdAt"]),
             )
-            prior = current_rows.get(message_id)
             if prior == values:
                 accepted_ids.add(message_id)
                 continue
@@ -5744,6 +5776,11 @@ def fork_chat_thread(
             "SELECT ?, covered_digest, covered_messages, summary, model, manual, created_at "
             "FROM chat_thread_summaries WHERE thread_id = ?",
             (new_thread_id, source_thread_id),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) "
+            "SELECT ?, value_json, updated_at FROM app_settings WHERE key = ?",
+            ("memory_disabled:" + new_thread_id, "memory_disabled:" + source_thread_id),
         )
         for row in ancestry:
             _replace_chat_attachment_inventory(

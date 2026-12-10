@@ -1639,6 +1639,17 @@ class UnslothMuon(torch.optim.Optimizer):
             self._muon_params(group, large, True)
 
     def _muon_params(self, group, members, eight):
+        # Owner Newton-Schulz of 2-D row shards leaves its last reply all_to_all in flight while the local expert
+        # stacks and replicated weights step, then applies it (UNSLOTH_MUON_FSDP2_OVERLAP=0 applies it first).
+        # Unbatched steps stack whole expert outputs (no chunk cap) and distributed_ns gathers world-sized buffers,
+        # so both keep the serial order.
+        overlap = _overlap_local_on() and self.batched and not self.distributed_ns
+        deferred = _Deferred() if overlap else None
+        self._muon_params_body(group, members, eight, deferred)
+        if deferred is not None:
+            deferred.flush()
+
+    def _muon_params_body(self, group, members, eight, deferred):
         params, grads, bufs = [], [], []
         for p in members:
             if p.grad is None:
@@ -1683,7 +1694,7 @@ class UnslothMuon(torch.optim.Optimizer):
 
         fp16_acc = self.ns_fp16_accumulate
         if not eight and not _compiling():
-            rows = self._row_shards(group, params, grads, bufs, sr_steps, lr)
+            rows = self._row_shards(group, params, grads, bufs, sr_steps, lr, deferred)
             if rows is not None:
                 params, grads, bufs = rows
                 if not params:
@@ -1693,7 +1704,7 @@ class UnslothMuon(torch.optim.Optimizer):
         if not eight and self.__dict__.get("fused_blocks") and _split_fused_on():
             params, grads, bufs, owners, bases = self._split_fused(params, grads, bufs, sr_steps)
         if not sr_steps and not eight:
-            graphed = self._graph_step(group, params, grads, bufs, lr)
+            graphed = self._graph_step(group, params, grads, bufs, lr, deferred)
             if graphed:
                 return
             if graphed is None and _replica_ranks():
@@ -1807,7 +1818,16 @@ class UnslothMuon(torch.optim.Optimizer):
                     row.append(t)
         return out
 
-    def _row_shards(self, group, params, grads, bufs, sr_steps, lr):
+    def _row_shards(
+        self,
+        group,
+        params,
+        grads,
+        bufs,
+        sr_steps,
+        lr,
+        deferred = None,
+    ):
         """2-D row shards go to _owner_ns, expert stacks step on their local tensors; returns the leftovers, or
         None if none. Stochastically rounded stacks step here; the rest join the regular path through their stable
         local tensors (DTensor.to_local() makes a new wrapper each call, which would defeat the CUDA graph cache)."""
@@ -1834,13 +1854,31 @@ class UnslothMuon(torch.optim.Optimizer):
             if params[i].numel() == 0:
                 # More ranks than experts: nothing here (torch.stack of no matrices raises).
                 drop.add(i)
+        keep = [i for i in range(len(params)) if i not in drop]
+        if deferred is not None and not _foreach_ok(
+            [t for i in keep for t in (params[i], grads[i], bufs[i])]
+        ):
+            # Leftover DTensors take the per-matrix fallback, which stacks whole outputs: apply the reply first.
+            deferred = None
+        if owned and deferred is not None:
+            # Everything but the owned rows steps before the reply lands: local stacks and replicated weights.
+            counts = {}
+            for i, p in enumerate(params):
+                local = _local_of(p) if _is_dtensor(p) else p
+                if (i in specs and p.ndim == 2) or local.ndim not in (2, 3) or not local.numel():
+                    continue
+                key = (tuple(local.shape[-2:]), _ns_dtype(local.device, self.ns_dtype))
+                counts[key] = counts.get(key, 0) + (1 if local.ndim == 2 else local.shape[0])
+            deferred.local_peak = local_stacks_peak_bytes(counts)
         if owned:
-            self._owner_ns(group, owned, lr, sr_steps)
+            self._owner_ns(group, owned, lr, sr_steps, deferred)
         if rounded:
             self._rounded_stacks(group, rounded, lr, sr_steps)
         # Writes go to the local shards, which leaves the DTensors' own version counters unchanged.
-        _bump_versions(sharded)
-        keep = [i for i in range(len(params)) if i not in drop]
+        if deferred is None:
+            _bump_versions(sharded)
+        else:
+            deferred.append(lambda: _bump_versions(sharded))
         return [params[i] for i in keep], [grads[i] for i in keep], [bufs[i] for i in keep]
 
     def _rounded_stacks(self, group, items, lr, sr_steps):
@@ -1915,7 +1953,14 @@ class UnslothMuon(torch.optim.Optimizer):
             _SHARDED_CALLS["split_steps"] += 1
         return ladder[pick][2]
 
-    def _owner_ns(self, group, members, lr, sr_steps):
+    def _owner_ns(
+        self,
+        group,
+        members,
+        lr,
+        sr_steps,
+        deferred = None,
+    ):
         """Newton-Schulz once per 2-D weight on its owner rank (DTensor NS would run collectives every iteration)."""
         meshes = {}
         for p, g, buf, spec in members:
@@ -1924,10 +1969,23 @@ class UnslothMuon(torch.optim.Optimizer):
             if key not in meshes:
                 meshes[key] = []
             meshes[key].append((p, g, buf))
-        for (mesh, dim, host), items in meshes.items():
-            self._owner_ns_mesh(group, mesh, dim, host, items, lr, sr_steps)
+        for j, ((mesh, dim, host), items) in enumerate(meshes.items()):
+            if j and deferred is not None:
+                # Only the last mesh's reply stays in flight: the local estimate prices one.
+                deferred.flush()
+            self._owner_ns_mesh(group, mesh, dim, host, items, lr, sr_steps, deferred)
 
-    def _owner_ns_mesh(self, group, mesh, dim, host, items, lr, sr_steps):
+    def _owner_ns_mesh(
+        self,
+        group,
+        mesh,
+        dim,
+        host,
+        items,
+        lr,
+        sr_steps,
+        deferred = None,
+    ):
         import torch.distributed as dist
 
         momentum, nesterov = group["momentum"], group["nesterov"]
@@ -2121,8 +2179,13 @@ class UnslothMuon(torch.optim.Optimizer):
             if pending_back is not None:
                 apply(pending_back)
             pending_back = back
-        apply(pending_back)
         _SHARDED_CALLS["rounds"] += len(rounds)
+        if deferred is None or not _reply_tail_fits(device, deferred.local_peak):
+            apply(pending_back)
+        else:
+            # The caller steps its local weights while this reply is in flight, then applies it.
+            _SHARDED_CALLS["deferred_replies"] += 1
+            deferred.append(lambda: apply(pending_back))
 
     @staticmethod
     def _ns_chunk(c, ns):
@@ -2174,7 +2237,15 @@ class UnslothMuon(torch.optim.Optimizer):
             torch._foreach_mul_(targets, factor)
         torch._foreach_add_(targets, outs, alpha = alpha)
 
-    def _graph_step(self, group, params, grads, bufs, lr):
+    def _graph_step(
+        self,
+        group,
+        params,
+        grads,
+        bufs,
+        lr,
+        deferred = None,
+    ):
         if _compiling() or not self.batched or self.distributed_ns:
             return False
         device = params[0].device
@@ -2214,10 +2285,12 @@ class UnslothMuon(torch.optim.Optimizer):
             return False if plan.static else None
         if plan.failed:
             return False if plan.static else None
-        if plan.graph is None and not plan.build(
-            params, grads, bufs, self.ns_dtype, _retained_bytes(plans)
-        ):
-            return None
+        if plan.graph is None:
+            # Building and capturing a plan allocates beyond the local step's estimate: land the reply first.
+            if deferred is not None:
+                deferred.flush()
+            if not plan.build(params, grads, bufs, self.ns_dtype, _retained_bytes(plans)):
+                return None
         momentum = group["momentum"]
         with torch.cuda.device(device):
             torch._foreach_lerp_(bufs, grads, 1 - momentum)
@@ -2877,7 +2950,7 @@ _ROUND_GUARD_ENV = "UNSLOTH_MUON_FSDP2_ROUND_GUARD"
 _FREE_MB_ENV = "UNSLOTH_MUON_FSDP2_FREE_MB"
 _SHARDED_CALLS = {
     "owner_matrices": 0, "local_stacks": 0, "rounds": 0, "collectives": 0, "guards": 0,
-    "split_steps": 0,
+    "split_steps": 0, "deferred_replies": 0,
 }  # fmt: skip
 _ROUND_LADDERS = {}
 
@@ -2981,6 +3054,46 @@ def _owner_rounds(
     return [
         [segments[k] if k < len(segments) else [] for segments in per_rank] for k in range(count)
     ]
+
+
+_OVERLAP_ENV = "UNSLOTH_MUON_FSDP2_OVERLAP"
+
+
+def _overlap_local_on():
+    return os.environ.get(_OVERLAP_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+class _Deferred(list):
+    # Work left for after the local step, and the bytes that local step allocates (its expert stacks).
+    local_peak = 0
+
+    def flush(self):
+        while self:
+            self.pop(0)()
+
+
+def local_stacks_peak_bytes(counts):
+    """Peak Newton-Schulz bytes of the local expert stacks: {((m, n), ns dtype): matrices} -> bytes. One stack at a
+    time, at most _MAX_STACK_BYTES of stack dtype: the stack, two iterates and two Gram matrices per matrix, or the
+    owner NS estimate when larger (a single fp16 matrix keeps its fp32 input beside the normalized copy)."""
+    peak = 0
+    for ((m, n), dtype), count in counts.items():
+        ns = _itemsize(dtype)
+        stack = 4 if dtype == torch.float16 else ns  # fp16 NS keeps an fp32 stack
+        k = min(count, max(1, _MAX_STACK_BYTES // max(1, m * n * stack)))
+        s = min(m, n)
+        own = k * (m * n * stack + 2 * m * n * ns + 2 * s * s * ns)
+        peak = max(peak, own, _ns_stack_bytes(k, m, n, stack, ns)[0])
+    return peak
+
+
+def _reply_tail_fits(device, local_peak):
+    """Whether the local step fits beside the last owner reply (already allocated): else it is applied first, which
+    frees it. Decided per rank: deferring only moves a local wait, never a collective."""
+    if not _round_guard_on():
+        return True
+    headroom = _owner_headroom(device)
+    return headroom is None or local_peak <= headroom
 
 
 def _owner_gather_on():
@@ -3101,6 +3214,20 @@ def _owner_round_peak(
     return peak
 
 
+def _owner_reply_tail(shapes, rounds, world, rank, out):
+    """Bytes of the last round's reply buffers (sent and received rows, NS output dtype), alive during the local
+    step when it overlaps the reply."""
+    if not rounds:
+        return 0
+    spans = [_row_spans(m, world) for m, _ in shapes]
+    last = rounds[-1]
+    sends = sum(
+        (spans[i][rank][1] - spans[i][rank][0]) * shapes[i][1] for owned in last for i in owned
+    )
+    recvs = sum(shapes[i][0] * shapes[i][1] for i in last[rank])
+    return (sends + recvs) * out
+
+
 def _itemsize(dtype):
     return (
         getattr(dtype, "itemsize", None)
@@ -3139,9 +3266,12 @@ def owner_gather_peak_bytes(
     grad_dtype = None,
     nesterov = True,
     batched = True,
+    reply_tail = False,
 ):
     """Peak per-rank bytes of the FSDP2 owner-gather rounds for 2-D Muon weights of these (full) shapes at the
-    configured round size, the largest over ranks (the memory planners' price of _owner_ns_mesh)."""
+    configured round size, the largest over ranks (the memory planners' price of _owner_ns_mesh). reply_tail: the
+    bytes of the last round's reply instead, which stay alive while the local expert stacks step (0 when
+    UNSLOTH_MUON_FSDP2_OVERLAP=0 or unbatched)."""
     shapes = [tuple(int(d) for d in s) for s in shapes if len(s) == 2]
     if world <= 1 or not shapes:
         return 0
@@ -3158,6 +3288,11 @@ def owner_gather_peak_bytes(
         shapes, owners, world, device, stack_dtype, dtype, gather_temp, batched, ns_dtype,
         _round_bytes(),
     )  # fmt: skip
+    if reply_tail:
+        if not _overlap_local_on() or not batched:
+            return 0
+        out = _itemsize(dtype)
+        return max(_owner_reply_tail(shapes, ladder[0][2], world, r, out) for r in range(world))
     return ladder[0][1]
 
 

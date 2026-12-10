@@ -959,6 +959,48 @@ def test_fork_thread_warns_when_parent_had_container(monkeypatch):
     assert "fresh" in response.containerSnapshotWarning.lower()
 
 
+@pytest.mark.parametrize(
+    "project_id, parent_wrote_a_file, warns",
+    [(None, False, False), (None, True, True), ("p1", True, False)],
+)
+def test_fork_thread_warns_when_the_parent_sandbox_holds_files(
+    project_id, parent_wrote_a_file, warns
+):
+    from pathlib import Path
+
+    from core.inference import tools
+    from storage import studio_db
+
+    if project_id:
+        # The fork keeps the project, so it reaches the same files.
+        studio_db.upsert_chat_project(
+            {"id": project_id, "name": "P", "createdAt": 1, "updatedAt": 1}
+        )
+    studio_db.upsert_chat_thread(
+        {
+            "id": "src",
+            "title": "T",
+            "modelType": "base",
+            "modelId": "local",
+            "createdAt": 1,
+            "projectId": project_id,
+        }
+    )
+    studio_db.upsert_chat_message(_message("m1", "src").model_dump())
+    workdir = Path(tools.get_sandbox_workdir("src"))
+    if parent_wrote_a_file:
+        (workdir / "cleaned.csv").write_text("a,b\n")
+    response = chat_history.fork_thread(
+        thread_id = "src",
+        payload = chat_history.ChatForkRequest(messageId = "m1", newThreadId = "new", createdAt = 2),
+        current_subject = "test-user",
+    )
+    if warns:
+        assert "fresh" in response.containerSnapshotWarning.lower()
+    else:
+        assert response.containerSnapshotWarning is None
+
+
 def test_get_fork_count(monkeypatch):
     monkeypatch.setattr(chat_history, "count_forks_for_message", lambda _t, _m: 3)
     response = chat_history.get_fork_count(

@@ -292,6 +292,7 @@ import {
   formatPrefillTimeLeft,
   prefillPercent,
   runningReplyTail,
+  ToolCallsPausedNotice,
 } from "@/features/chat";
 import { replySourceMarkdown } from "@/features/chat/utils/reply-source-markdown";
 import { toolResultModelText } from "@/features/chat/api/chat-adapter";
@@ -3188,6 +3189,7 @@ const ComposerAnimated: FC<{
 }> = ({ disabled, threadId, menuSide, disableQueue }) => {
   return (
     <div className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
+      <ToolCallsPausedNotice />
       <div className="relative z-10 w-full">
         <Composer
           disabled={disabled}
@@ -7318,7 +7320,14 @@ const ComposerToolsMenu: FC<{
       typeof globalThis.crypto?.randomUUID === "function"
         ? globalThis.crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    navigate({ to: "/chat", search: { compare: compareId } });
+    const projectId = store.activeProjectId;
+    navigate({
+      to: "/chat",
+      search: {
+        compare: compareId,
+        ...(projectId ? { project: projectId } : {}),
+      },
+    });
   }, [navigate]);
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
@@ -7700,7 +7709,8 @@ const ComposerToolsMenu: FC<{
         <button
           type="button"
           aria-label="Tools and attachments"
-          data-pill-label="Add files and more"
+          data-tooltip-side="top"
+          title={plusOpen || hintShown ? undefined : "Add files and more"}
           ref={plusRef}
           className="unsloth-composer-plus"
           data-tour="chat-plus-menu"
