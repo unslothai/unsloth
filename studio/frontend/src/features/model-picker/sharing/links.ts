@@ -8,6 +8,7 @@ import {
   type SharedConfigKey,
   isSharedConfigKey,
   sharedConfigKeys,
+  validSharedField,
 } from "./fields";
 import {
   MAX_RUN_CONFIG_URL_LENGTH,
@@ -81,6 +82,7 @@ function readParameter(
   result: SharedRunConfig,
   key: string,
   value: string,
+  mlx: boolean,
 ): void {
   if (key === "v") {
     if (value !== "1") {
@@ -95,7 +97,11 @@ function readParameter(
     result.model = value;
   } else if (key === "ggufVariant") {
     if (!validVariant(value)) {
-      throw new Error("The GGUF variant is invalid.");
+      throw new Error(
+        mlx
+          ? "The MLX precision folder is invalid."
+          : "The GGUF variant is invalid.",
+      );
     }
     result.ggufVariant = value;
   } else if (key === "format") {
@@ -127,19 +133,23 @@ function readParameter(
 function parseParameters(query: string): SharedRunConfig {
   const seen = new Set<string>();
   const result: SharedRunConfig = { config: {} };
-  for (const [key, value] of new URLSearchParams(query)) {
+  const params = new URLSearchParams(query);
+  // Parameters come in any order; the format decides how a bad folder name is reported.
+  const mlx = params.get("format") === "mlx";
+  for (const [key, value] of params) {
     if (seen.has(key)) {
       throw new Error(
         "This run configuration link contains a repeated setting.",
       );
     }
     seen.add(key);
-    readParameter(result, key, value);
+    readParameter(result, key, value, mlx);
   }
   if (!seen.has("v")) {
     throw new Error("This run configuration link is missing its version.");
   }
-  const allowed = sharedConfigKeys(result.format ?? "gguf");
+  const format = result.format ?? "gguf";
+  const allowed = sharedConfigKeys(format);
   if (
     Object.keys(result.config).some(
       (key) => !allowed.includes(key as SharedConfigKey),
@@ -148,6 +158,14 @@ function parseParameters(query: string): SharedRunConfig {
     throw new Error(
       "This run configuration link contains an unsupported setting.",
     );
+  }
+  for (const key of allowed) {
+    if (
+      Object.hasOwn(result.config, key) &&
+      !validSharedField(format, key, result.config[key])
+    ) {
+      throw fieldError(key);
+    }
   }
   return result;
 }

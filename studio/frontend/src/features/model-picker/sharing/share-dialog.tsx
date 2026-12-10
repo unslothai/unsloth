@@ -34,6 +34,7 @@ import {
   type SharedConfigKey,
   formatSharedConfigValue,
   sharedConfigKeys,
+  validSharedField,
 } from "./fields";
 import {
   DESKTOP_RUN_CONFIG_URL_WARNING_LENGTH,
@@ -102,7 +103,7 @@ export function ShareRunConfigDialog({
           const error =
             key === "llamaExtraArgs" && config[key] !== null
               ? sharedExtraArgsError(config[key])
-              : SHARED_CONFIG_FIELDS[key].valid(config[key])
+              : validSharedField(format, key, config[key])
                 ? null
                 : (SHARED_CONFIG_FIELDS[key].error ??
                   "This value cannot be shared.");

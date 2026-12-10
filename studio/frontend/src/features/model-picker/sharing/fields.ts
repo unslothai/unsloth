@@ -18,6 +18,7 @@ import {
   N_PARALLEL_MIN,
   SPECULATIVE_TYPES,
 } from "../model-config/per-model-config";
+import { MLX_ONLY_SPEC_TYPES } from "@/lib/speculative-modes";
 import { validSharedExtraArgs } from "./extra-args";
 
 type Validator = (value: unknown) => boolean;
@@ -86,7 +87,9 @@ export const SHARED_CONFIG_FIELDS: Record<SharedConfigKey, Field> = {
   kvCacheDtype: { label: "KV cache type", valid: cacheType },
   speculativeType: {
     label: "Speculative decoding",
-    valid: nullable((value) => choice(value, SPECULATIVE_TYPES)),
+    valid: nullable((value) =>
+      choice(value, [...SPECULATIVE_TYPES, ...MLX_ONLY_SPEC_TYPES]),
+    ),
   },
   specDraftNMax: {
     label: "Draft tokens",
@@ -218,6 +221,22 @@ export function sharedConfigKeys(
   format: SharedRunFormat,
 ): readonly SharedConfigKey[] {
   return FORMAT_KEYS[format];
+}
+
+/** Whether `value` is shareable for `key` in a link of `format`; GGUF run settings never offer MLX-only speculative modes. */
+export function validSharedField(
+  format: SharedRunFormat,
+  key: SharedConfigKey,
+  value: unknown,
+): boolean {
+  return (
+    SHARED_CONFIG_FIELDS[key].valid(value) &&
+    !(
+      format === "gguf" &&
+      key === "speculativeType" &&
+      choice(value, MLX_ONLY_SPEC_TYPES)
+    )
+  );
 }
 
 export function isSharedConfigKey(key: string): key is SharedConfigKey {

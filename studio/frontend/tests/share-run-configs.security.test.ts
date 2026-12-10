@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { DeepLinkHandler as Handler } from "../src/features/deep-links/deep-link-handler.tsx";
 import { createDeepLinkIntentGate } from "../src/features/deep-links/deep-link-intent.ts";
@@ -208,7 +209,7 @@ test("link addresses: case-insensitive native hosts, one exact version, empty an
 });
 
 const mlxConfig: Parameters<typeof createRunConfigLink>[0]["config"] = {
-  ...{ customContextLength: 32768, speculativeType: "mtp", specDraftNMax: 4 },
+  ...{ customContextLength: 32768, speculativeType: "eagle3", specDraftNMax: 4 },
   ...{ nParallel: 2, reasoningBudget: 512, reasoningBudgetMessage: "" },
   ...{ nBatch: 1024, nUbatch: 256, cacheRam: 0, disableVision: true },
   ...{ mlxKvQuant: "tq-3.5", mlxPleOffload: 0.5, mlxExpertOffload: "off" },
@@ -267,8 +268,24 @@ test("GGUF links read as they did before MLX links, and each format carries only
     "unsloth://run?v=1&format=gguf",
     "unsloth://run?v=1&format=mlx&mlxPleOffload=1.5",
     "unsloth://run?v=1&format=mlx&mlxKvQuant=%228bit%22",
+    "unsloth://run?v=1&speculativeType=eagle3",
   ]) {
     assert.equal(parseRunConfigLink(link).kind, "invalid", link);
+  }
+  assert.throws(
+    () => createRunConfigLink({ config: { speculativeType: "eagle3" } }),
+    /Speculative decoding/,
+  );
+  assert.equal(parseRunConfigLink("unsloth://run?v=1&speculativeType=eagle3&format=mlx").kind, "valid");
+  assert.match(
+    readFileSync(new URL("../src/features/model-picker/sharing/share-dialog.tsx", import.meta.url), "utf8"),
+    /: validSharedField\(format, key, config\[key\]\)/,
+  );
+  for (const [link, error] of [
+    ["unsloth://run?v=1&ggufVariant=..&format=mlx", "The MLX precision folder is invalid."],
+    ["unsloth://run?v=1&ggufVariant=..", "The GGUF variant is invalid."],
+  ]) {
+    assert.deepEqual(parseRunConfigLink(link), { kind: "invalid", error });
   }
   assert.equal(
     createRunConfigLink({ config: { nParallel: 2, mlxExpertOffload: "off" } }),
