@@ -480,8 +480,7 @@ def _unsloth_non_blocking_batches(self):
 
 _DATA_PROGRESS_NAME = "UnslothDataProgress"
 _DATA_PROGRESS_CLASS = None
-# id(trainer.args) -> weakref(trainer): restore_callback_states_from_checkpoint rebuilds the callback
-# with no constructor args, and a reference on args would break pickling training_args.bin.
+# id(trainer.args) -> weakref(trainer): a rebuilt callback gets no ctor args; a ref on args breaks pickling.
 _DATA_PROGRESS_TRAINERS = {}
 
 
@@ -490,7 +489,6 @@ def _updates_per_epoch(
     trainer = None,
     dataloader = None,
 ):
-    """The Trainer's num_update_steps_per_epoch for a sized dataloader, else None (streaming)."""
     try:
         n = len(dataloader)
     except Exception:
@@ -512,9 +510,7 @@ def _batch_layout(
     trainer = None,
     dataloader = None,
 ):
-    """Samples one optimizer step consumes, from the Trainer's own total (effective batch after
-    auto_find_batch_size, data-parallel ranks only), with its per-device / accumulation / DP split
-    and the optimizer steps per epoch."""
+    """Samples per optimizer step from the Trainer's total: effective batch, data-parallel ranks only."""
     try:
         per_device = int(getattr(trainer, "_train_batch_size", None) or args.train_batch_size)
         accumulation = int(args.gradient_accumulation_steps)
@@ -527,7 +523,7 @@ def _batch_layout(
                 total = None
         if not total:
             total = per_device * accumulation * max(1, int(args.world_size))
-        # split_batches: every rank takes a slice of one batch, so more processes read no more samples.
+        # split_batches: ranks share one batch, so the step size does not grow with world size.
         split = getattr(getattr(trainer, "accelerator", None), "split_batches", None)
         if split is None:
             split = getattr(getattr(args, "accelerator_config", None), "split_batches", False)
@@ -552,9 +548,6 @@ def _data_progress_callback():
     from transformers.trainer_callback import ExportableState
 
     class UnslothDataProgress(TrainerCallback, ExportableState):
-        """Saves the batch layout into trainer_state.json and, on resume, warns when the current
-        layout would make the data skip land on a different sample than the checkpoint's next one."""
-
         def __init__(self):
             self.layout = None
             self.last_warning = None
@@ -591,8 +584,6 @@ def _data_progress_callback():
 
 
 def _data_position(layout, global_step):
-    """(epoch, samples into it) where the Trainer resumes: whole epochs by optimizer steps per epoch,
-    then (global_step % steps per epoch) x samples per step; a streaming run stays in epoch 0."""
     rows, per_epoch = layout.get("rows_per_step"), layout.get("updates_per_epoch")
     if per_epoch:
         return global_step // per_epoch, (global_step % per_epoch) * rows
@@ -600,8 +591,6 @@ def _data_position(layout, global_step):
 
 
 def _resume_data_skip_mismatch(saved, current, global_step):
-    """Message when the current layout resumes at another sample than the one after the
-    checkpoint's last step, else None."""
     if not isinstance(saved, dict) or not isinstance(current, dict) or not global_step:
         return None
     old, new = saved.get("rows_per_step"), current.get("rows_per_step")
@@ -648,8 +637,6 @@ def _resume_data_skip_mismatch(saved, current, global_step):
 
 
 def _unsloth_resume_data_guard(self, resume_from_checkpoint = None):
-    """Attaches UnslothDataProgress once per Trainer; it records the batch layout in each checkpoint
-    and checks it on resume (silently wrong data skip otherwise, when only the process count changed)."""
     import weakref
 
     callbacks = getattr(getattr(self, "callback_handler", None), "callbacks", None)

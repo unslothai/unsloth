@@ -1,11 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A resume that changes samples per optimizer step lands the data skip on the wrong sample.
-
-The Trainer skips global_step x (current rows per step), so DP=1 -> DP=2 at the same per-device
-batch silently drops samples. A packed streaming run shows the exact damage; the guard records the
-layout in each checkpoint and reports the same count on resume."""
+"""A resume that changes samples per optimizer step lands the data skip on the wrong sample."""
 
 import hashlib
 import json
@@ -50,7 +46,6 @@ def _global_steps(
     steps,
     skip_steps = 0,
 ):
-    """Rows of each optimizer step across ranks, with the Trainer's skip of global_step x GA batches."""
     from accelerate.data_loader import prepare_data_loader, skip_first_batches
 
     loaders = [
@@ -95,13 +90,11 @@ def test_streaming_pack_resume_across_dp_sizes():
     flat = [row for step in control for row in step]
     consumed = SAVE_AT * 8
 
-    # Same samples per step (DP=2 at half the per-device batch): every resumed step is bit-identical.
     resumed = _global_steps(2, 2, 2, STEPS - SAVE_AT, skip_steps = SAVE_AT)
     assert [_digest(s) for s in resumed] == [_digest(s) for s in control[SAVE_AT:]]
     saved = _layout(1, 4, 2)
     assert _resume_data_skip_mismatch(saved, _layout(2, 2, 2), SAVE_AT) is None
 
-    # Same per-device batch on twice the processes: the skip overshoots and samples are dropped.
     resumed = _global_steps(2, 4, 2, 1, skip_steps = SAVE_AT)
     dropped = flat.index(resumed[0][0]) - consumed
     assert dropped == consumed
@@ -111,7 +104,6 @@ def test_streaming_pack_resume_across_dp_sizes():
 
     narrower = _layout(1, 4, 1)
     assert "replays 20 samples" in _resume_data_skip_mismatch(saved, narrower, SAVE_AT)
-    # Checkpoints from before the guard carry no layout: nothing to compare.
     assert _resume_data_skip_mismatch(None, wider, SAVE_AT) is None
     assert _resume_data_skip_mismatch({}, wider, SAVE_AT) is None
 
@@ -188,8 +180,7 @@ def test_checkpoint_records_layout_and_resume_warns(tmp_path):
     assert message is not None and "skips 12 samples" in message
     assert "accumulation 4" in message and "accumulation 2" in message
     assert resume("off", 2, ga = 4, ignore_data_skip = True)[1] is None
-    # transformers 4.x resumes with the checkpoint's per-device batch whatever args say, so only
-    # the batch the Trainer really ran with may decide (5.x keeps args unless auto_find_batch_size).
+    # Judge by the batch the Trainer really ran (4.x resumes at the checkpoint's; 5.x keeps args).
     trainer, message = resume("wide", 4)
     if trainer._train_batch_size == 2:
         assert message is None
@@ -198,7 +189,6 @@ def test_checkpoint_records_layout_and_resume_warns(tmp_path):
 
 
 def test_resume_from_checkpoint_without_layout(tmp_path):
-    # A checkpoint saved before the callback existed: resuming must still save, and starts recording.
     pytest.importorskip("datasets")
     _trainer(tmp_path / "old", 2).train()
     checkpoint = Path(tmp_path) / "old" / "checkpoint-3"
@@ -213,8 +203,6 @@ def test_resume_from_checkpoint_without_layout(tmp_path):
 
 
 def test_map_style_resume_position_counts_whole_epochs():
-    # 10 rows, one rank: batch 6 and batch 8 both make 2 batches per epoch, so step 2 is the start of
-    # epoch 2 for either layout and nothing is skipped.
     def layout(rows, per_epoch):
         return {
             "rows_per_step": rows,
@@ -229,21 +217,17 @@ def test_map_style_resume_position_counts_whole_epochs():
     assert "skips 2 samples" in message and "epoch 2" in message
     message = _resume_data_skip_mismatch(layout(4, 5), layout(8, 3), 4)
     assert "starts at sample 8 of epoch 2" in message and "sample 16 of epoch 1" in message
-    # drop_last: the same samples per step can still split the epoch differently (2 vs 1 steps).
     message = _resume_data_skip_mismatch(layout(8, 2), layout(8, 1), 1)
     assert "starts at sample 0 of epoch 2" in message and "sample 8 of epoch 1" in message
 
 
 def test_layout_uses_effective_batch_and_data_parallel_ranks():
     args = SimpleNamespace(train_batch_size = 8, gradient_accumulation_steps = 2, world_size = 2)
-    # auto_find_batch_size lowered the batch the Trainer actually uses.
     shrunk = SimpleNamespace(_train_batch_size = 4)
     assert _batch_layout(args, shrunk)["rows_per_step"] == 16
-    # Context-parallel peers share a batch: the Trainer's total counts data-parallel ranks only.
     cp = SimpleNamespace(_train_batch_size = 8, get_total_train_batch_size = lambda args: 8 * 2 * 1)
     layout = _batch_layout(args, cp)
     assert layout["rows_per_step"] == 16 and layout["data_parallel_size"] == 1
-    # split_batches: two ranks share each batch, so the samples per step match one rank.
     split = SimpleNamespace(
         _train_batch_size = 4,
         get_total_train_batch_size = lambda args: 4 * 2 * 2,
