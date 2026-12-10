@@ -13712,6 +13712,23 @@ def test_a_legacy_quant_alias_loads_past_a_server_engine_gguf(monkeypatch):
     assert len(rec.calls) == 1
 
 
+@pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
+def test_an_alias_with_load_settings_loads_past_a_server_engine_gguf(monkeypatch, name):
+    from utils.keyless_api_access import KEYLESS_ADMISSION_STATE_KEY
+
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    alias = {**_FAST, "model": name}
+    monkeypatch.setattr("utils.model_aliases.get_model_aliases", lambda: [alias])
+    request = SimpleNamespace(
+        scope = {"_unsloth_model_alias": alias},
+        state = SimpleNamespace(**{KEYLESS_ADMISSION_STATE_KEY: False}),
+        url = SimpleNamespace(path = "/v1/chat/completions"),
+    )
+    asyncio.run(inference_route._maybe_auto_switch_model(name, request, "tester"))
+    assert len(rec.calls) == 1
+
+
 def test_a_server_engine_gguf_does_not_answer_for_another_root_sharing_its_alias(monkeypatch):
     orchestrator = _StrataOrchestrator(active = "/root1/model")
     orchestrator._openai_advertised_id = "model"

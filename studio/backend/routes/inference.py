@@ -12883,9 +12883,8 @@ async def _maybe_auto_switch_model(
         auto_switch_on
         and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
         and not _alias_reload_due(fastapi_request)
-        # An endpoint with no server engine relay (embeddings) cannot use its resident.
         and not (
-            not managed_engine_ok
+            not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)
             and _managed_engine_gguf_entry(_peek_inference_backend()) is not None
         )
     ):
@@ -13090,7 +13089,11 @@ async def _maybe_auto_switch_model(
         )
 
         def _managed_engine_serves_target() -> bool:
-            if not managed_engine_ok or ollama_target or _alias_reload_due(fastapi_request):
+            if (
+                not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)
+                or ollama_target
+                or _alias_reload_due(fastapi_request)
+            ):
                 return False
             orchestrator = _peek_inference_backend()
             entry = _managed_engine_gguf_entry(orchestrator)
@@ -42458,6 +42461,12 @@ def _active_mlx_backend():
     return None
 
 
+def _managed_engine_reuse_ok(managed_engine_ok: bool, fastapi_request) -> bool:
+    """A server engine resident answers only an endpoint that relays to it, and no alias whose
+    launch settings it was not started with."""
+    return managed_engine_ok and _request_alias(fastapi_request) is None
+
+
 def _managed_engine_alive(backend) -> bool:
     engine = getattr(backend, "_managed_engine", None)
     if engine is None:
@@ -49791,6 +49800,7 @@ async def anthropic_messages(
         claim_resident = False,
         gguf_only = _in_process_refusal is not None,
         gguf_only_reason = _in_process_refusal,
+        managed_engine_ok = _in_process_refusal is None,
         image_preflight = _anthropic_image_preflight,
     )
     llama_backend = get_llama_cpp_backend()
