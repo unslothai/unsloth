@@ -211,6 +211,8 @@ def test_query_of_only_credentials_is_not_sent(engines):
         "wget --password hunter2bopen https://example.com 401",
         'oauth 401 bearer "Hunter2bHunter2bHunter2b" expired',
         'conn.setRequestProperty("X-API-Key", "Hunter2b") 401',
+        "401 **API key**: Hunter2bHunter2bHunter2b",
+        'new Headers([["X-API-Key", "Hunter2b"]])',
         "HTTPS_PROXY=u:Hunter2b@proxy:8080 curl https://example.com 407",
         "APP_AUTHORIZATION=Hunter2b",
         "APP_AUTHORIZATION=Basic Hunter2bHunter2bHunter2b",

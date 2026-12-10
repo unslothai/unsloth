@@ -198,6 +198,8 @@ _SUBSCRIPT_LABEL = re.compile(
     # ... and so does a header setter call: headers.set("X-API-Key", "...").
     r"""|\.(?i:set|append|add|put|\w*header|\w*request_?property)\s*\(\s*"""
     r"""\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*,"""
+    # ... and a name/value pair in a headers array: new Headers([["X-API-Key", "..."]]).
+    r"""|\[\s*\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*,"""
 )
 # A credential passed as its own CLI argument ("--api-key VALUE"), checked for a key shape.
 _CLI_SECRET_OPTION = re.compile(
@@ -571,7 +573,7 @@ def _chat_query_holds_credential(query: str) -> bool:
                 and _SCHEME_ONLY_VALUE.match(query, match.end())
             )
             for match in _SUBSCRIPT_LABEL.finditer(query)
-            for name in [match[1] or match[2]]
+            for name in [match[1] or match[2] or match[3]]
         )
     ):
         return True
@@ -591,13 +593,13 @@ def _chat_query_holds_credential(query: str) -> bool:
 def _sanitize_public_query(query: str, *, credentials_only: bool = False) -> str:
     if credentials_only:
         # Chat never sends a rewritten query: any detected credential refuses the whole search.
-        # JSON escapes are decoded and Markdown backticks dropped too, so {"pass\u0077ord": ...}
+        # JSON escapes are decoded and Markdown backticks / bold dropped too, so {"pass\u0077ord": ...}
         # and `api_key`=`...` read as password and key labels.
         decoded = _JSON_ESCAPE.sub(lambda match: chr(int(match[1], 16)), query)
         if any(
             map(
                 _chat_query_holds_credential,
-                dict.fromkeys((query, decoded, decoded.replace("`", ""))),
+                dict.fromkeys((query, decoded, re.sub(r"[`*]", "", decoded))),
             )
         ):
             raise ValueError("Query held a credential")
