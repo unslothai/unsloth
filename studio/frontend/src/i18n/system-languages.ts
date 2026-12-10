@@ -4,7 +4,6 @@
 /** Saved because a picked spell check language (`--lang`) replaces `navigator.languages` on Windows. */
 export const SYSTEM_LANGUAGES_STORAGE_KEY = "unsloth_system_languages";
 
-/** Null unless a picked spell check language replaced the navigator's languages. */
 export function savedSystemLanguages(): readonly string[] | null {
   try {
     const value: unknown = JSON.parse(
@@ -35,7 +34,6 @@ export function setSystemLanguages(tags: readonly string[] | null): void {
   }
 }
 
-/** What Auto settings follow: the saved system languages, else `navigator.languages`. */
 export function systemLanguages(): readonly string[] {
   const navigatorRef = globalThis.navigator;
   return (

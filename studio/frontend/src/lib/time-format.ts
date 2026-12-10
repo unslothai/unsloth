@@ -122,7 +122,6 @@ let browserClock: { language: string; hourCycle: HourCycle } | null | undefined;
 function getBrowserClock(): { language: string; hourCycle: HourCycle } | null {
   if (browserClock === undefined) {
     try {
-      // A Windows spell check language (`--lang`) also replaces Intl's default locale.
       const browser = new Intl.DateTimeFormat(savedSystemLanguages()?.[0], {
         hour: "numeric",
       }).resolvedOptions();

@@ -132,7 +132,6 @@ test("the row sits under Spell check, on desktop only, and is searchable", () =>
 test("Auto reads the system's languages only while a picked one replaces them", () => {
   const windows = { ...STATUS, systemLanguages: ["de-DE", "en-US"] };
   assert.deepEqual(autoLocaleLanguages(windows), ["de-DE", "en-US"]);
-  // Going back to the system language keeps them until the restart applies it.
   assert.deepEqual(autoLocaleLanguages({ ...windows, language: null }), [
     "de-DE",
     "en-US",
@@ -150,7 +149,6 @@ test("Auto reads the system's languages only while a picked one replaces them", 
 });
 
 test("only the system-language helper reads the navigator's languages", () => {
-  // A Windows spell check language replaces them, so Auto settings read systemLanguages().
   const src = new URL("../src/", import.meta.url);
   const readers = (readdirSync(src, { recursive: true }) as string[])
     .filter((file) => /\.tsx?$/.test(file))

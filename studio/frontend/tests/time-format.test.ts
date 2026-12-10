@@ -240,7 +240,6 @@ test("library cards and day buckets use the chosen zone's calendar", () => {
 });
 
 test("system default keeps the system clock behind a Windows spell check language", async () => {
-  // en-US Intl defaults (from --lang) on an en-GB system: the saved language decides.
   store.set("unsloth_system_languages", '["en-GB"]');
   // A fresh copy: the clock is resolved once per module.
   const url = new URL("../src/lib/time-format.ts?saved", import.meta.url);

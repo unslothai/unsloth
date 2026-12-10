@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 export interface SpellCheckLanguageStatus {
-  /** A language tag such as "en-US"; null follows the system language. */
+  /** null follows the system language. */
   language: string | null;
   configurable: boolean;
   restartRequired: boolean;

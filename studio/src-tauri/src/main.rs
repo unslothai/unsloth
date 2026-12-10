@@ -2355,7 +2355,6 @@ fn main() {
     let config_dir = dirs::config_dir().map(|dir| dir.join(&context.config().identifier));
     // Read before the webview starts: a changed setting applies on the next launch.
     let gpu_setting = gpu_rendering::launch_setting(config_dir.as_deref());
-    // Also read before the webview starts: WebView2 only takes it as a browser argument.
     let spellcheck_language = spellcheck_language::launch_setting(config_dir.as_deref());
 
     // A supervised GPU launch (see linux_gpu_supervisor) learns that from inherited state.
