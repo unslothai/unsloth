@@ -624,6 +624,22 @@ def _hip_wavefront(index):
     return lanes if lanes in (32, 64) else None
 
 
+# gfx1152 (Radeon 840M / 860M): at head_dim 128 (Qwen3 q_norm / k_norm) the 32-rows-per-program kernel
+# returns wrong rows (always rows 10 and 11 of a program, only while many programs run at once): wrong q / k
+# norms and sometimes NaN. 16 rows are bit-identical to the one-row kernel and as fast as 32. Keyed by
+# (arch, BLOCK_SIZE); every other arch and width keeps its rows per program.
+_HIP_MULTIROW_MAX_ROWS = {("gfx1152", 128): 16}
+
+
+@functools.lru_cache(maxsize = None)
+def _hip_multirow_max_rows(index, block_size):
+    try:
+        arch = str(getattr(torch.cuda.get_device_properties(index), "gcnArchName", ""))
+    except Exception:
+        return None
+    return _HIP_MULTIROW_MAX_ROWS.get((arch.split(":")[0].lower(), block_size))
+
+
 def _multirow_settings(n_cols, device = None):
     # Only widths 33..128 (one element per lane) can replay the one-row order; others stay one-row.
     if not _MULTIROW:
@@ -633,15 +649,15 @@ def _multirow_settings(n_cols, device = None):
         return None
     if is_rocm_torch(torch):
         index = device.index if device is not None and device.index is not None else None
-        lanes = _hip_wavefront(torch.cuda.current_device() if index is None else index)
+        index = torch.cuda.current_device() if index is None else index
+        lanes = _hip_wavefront(index)
         if lanes is None:
             return None
-        return (
-            BLOCK_SIZE,
-            _MULTIROW_ELEMENTS // BLOCK_SIZE,
-            BLOCK_SIZE // lanes,
-            _MULTIROW_NUM_WARPS,
-        )
+        rows = _MULTIROW_ELEMENTS // BLOCK_SIZE
+        max_rows = _hip_multirow_max_rows(index, BLOCK_SIZE)
+        if max_rows is not None:
+            rows = min(rows, max_rows)
+        return (BLOCK_SIZE, rows, BLOCK_SIZE // lanes, _MULTIROW_NUM_WARPS)
     return BLOCK_SIZE, _MULTIROW_ELEMENTS // BLOCK_SIZE, BLOCK_SIZE // 32, _MULTIROW_NUM_WARPS
 
 
