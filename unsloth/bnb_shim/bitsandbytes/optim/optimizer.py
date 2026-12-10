@@ -308,7 +308,6 @@ def _multi_tensor_step(
     if (
         not isinstance(optimizer, base2)
         or getattr(optimizer, "optimizer_name", None) != "adam"
-        or (getattr(optimizer, "is_paged", False) and base2 is not Optimizer2State)
         or any(k in vars(optimizer) for k in ("init_state", "get_config"))
         or ("update_step" in vars(optimizer) and _stochastic_seeds(optimizer) is None)
         or cls.update_step is not base2.update_step
@@ -377,6 +376,7 @@ def _multi_tensor_step(
         if len(optimizer.state[p]) == 0:
             optimizer.init_state(group, p, gindex, pindex)
     parts = {}
+    paged = []
     floored = _v_floor_check()
     for gindex, pindex, group, p in active:
         st = optimizer.state[p]
@@ -390,8 +390,12 @@ def _multi_tensor_step(
         )
         for k in keys:
             v = st.get(k)
-            if not torch.is_tensor(v) or v.device != device or not v.is_contiguous():
+            if not torch.is_tensor(v) or not v.is_contiguous():
                 return False
+            if v.device != device:
+                if not _paged_on(v, device):
+                    return False
+                paged.append(v)
         # 8-bit embedding state (own_8bit.embedding_state_8bit) launches apart with a floored second moment,
         # rounding the weight as the per-tensor V_FLOOR kernel does
         floor = eight and floored is not None and floored(p)
@@ -432,6 +436,10 @@ def _multi_tensor_step(
             plans[key] = plan
         launches.append((plan, members))
         key_of[id(plan)] = key[2]
+    if paged:
+        if not _paged_fits(paged, device):
+            return False
+        _prefetch(paged)
     seed_for = _stochastic_seeds(optimizer)
     rounded = False
     for plan, members in launches:
@@ -462,6 +470,49 @@ def _multi_tensor_step(
 
 
 _SR_STEPS = "_unsloth_sr_multi_tensor_steps"
+
+
+def _paged_on(t, device):
+    """Installed bitsandbytes' paged state (paged_adamw_*): CUDA managed memory behind a CPU-typed tensor whose
+    page_deviceid names the weight's device. The launch reads it through the pointer table, as bitsandbytes'
+    kernel does."""
+    return (
+        getattr(t, "is_paged", False)
+        and t.device.type == "cpu"
+        and device.type == "cuda"
+        and getattr(t, "page_deviceid", None) == device.index
+    )
+
+
+def _paged_margin(total):
+    return max(1 << 30, total // 10)
+
+
+def _paged_fits(paged, device):
+    """One launch touches every paged buffer at once: only while all of it fits on the card beside the caching
+    allocator's reservation (activations come back into those blocks), plus a margin for the CUDA context and
+    other users. Otherwise pages would thrash (2.6x to 3.3x slower steps on a T4 at 50% spill), so bitsandbytes'
+    per weight prefetch and step runs instead. Reads free memory, so another process's use counts too."""
+    need = sum(t.numel() * t.element_size() for t in paged)
+    try:
+        free, total = torch.cuda.mem_get_info(device)
+    except Exception:
+        return False
+    # memory neither free nor torch's is the CUDA context, other processes and paged pages already on the card
+    held = max(0, total - free - torch.cuda.memory_reserved(device))
+    return free + min(held, need) >= need + _paged_margin(total)
+
+
+def _prefetch(paged):
+    """bitsandbytes' prefetch_state for every paged buffer of the launch: migrate pages evicted to the host back
+    before the kernel touches them (a hint; the kernel's page faults would move them anyway)."""
+    import sys
+
+    prefetch = getattr(sys.modules.get("bitsandbytes.functional"), "prefetch_tensor", None)
+    if prefetch is None:
+        return
+    for t in paged:
+        prefetch(t)
 
 
 def _v_floor_of(p):

@@ -362,7 +362,7 @@ def test_unsupported_kernel_input_falls_back_to_bnb(env):
     assert env.calls == [("bnb8", "adam")]
 
 
-def test_step_multi_tensor_for_adam_only_and_never_paged(env, monkeypatch):
+def test_step_multi_tensor_for_adam_paged_or_not(env, monkeypatch):
     w = torch.nn.Parameter(torch.zeros(4))
     two = env.opt.Optimizer2State([w], {"lr": 1e-3})
     two.initialized = True
@@ -371,15 +371,18 @@ def test_step_multi_tensor_for_adam_only_and_never_paged(env, monkeypatch):
     two.step()
     assert env.multi == [("Optimizer2State", env.opt.Optimizer2State, env.opt.Optimizer8bit)]
     assert env.own.ROUTED["multi_tensor"] == 1
+    # paged_adamw_*: bitsandbytes steps it per weight with a device sync after each; the launch reads paged state
     two.is_paged = True
     two.step()
+    assert len(env.multi) == 2 and env.own.ROUTED["multi_tensor"] == 2
     one = env.opt.Optimizer1State([w], {"lr": 1e-3})
     one.step()
-    assert env.calls == [("bnb_step", "Optimizer2State"), ("bnb_step", "Optimizer1State")]
+    assert env.calls == [("bnb_step", "Optimizer1State")]
     monkeypatch.setenv("UNSLOTH_OWN_8BIT_OPTIM", "0")
+    two.step()
     two.is_paged = False
     two.step()
-    assert len(env.multi) == 1 and env.calls[-1] == ("bnb_step", "Optimizer2State")
+    assert len(env.multi) == 2 and env.calls[-2:] == [("bnb_step", "Optimizer2State")] * 2
 
 
 def test_step_stays_on_bnb_under_rocm(env, monkeypatch):
@@ -426,7 +429,7 @@ def test_step_routing_survives_a_later_optimizer8bit_step_replacement(env):
     two.initialized, two.optimizer_name, two.is_paged = True, "adam", False
     two.step()
     assert len(env.multi) == 1 and replaced == []
-    two.is_paged = True
+    env.own._stand_in()._multi_tensor_step = lambda o, base2, base8: False
     two.step()
     assert replaced == ["Optimizer2State"]
 
