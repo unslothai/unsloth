@@ -14757,6 +14757,29 @@ def _promote_disk_layers_for_trainer(trainer):
     return _promote_disk_layers_to_spare_vram(swapper, reserve, free)
 
 
+def generation_checkpointing_mode(model, refresh = False):
+    """The gradient checkpointing mode set on `model`'s modules (e.g. "unsloth" or True), else False. generate() reads
+    it on every call, so the modules that carry the flag are found once and kept on the model (the object generate is
+    bound to) with their paths: later calls check each path still leads to the same module (a few dictionary lookups;
+    a block replaced by offload or by hand is noticed) and read those few flags instead of walking every module (pure
+    inference loops call generate many times). `refresh` walks regardless (a training model whose holders show none:
+    a module may have gained the flag elsewhere)."""
+    cached = None if refresh else model.__dict__.get("_unsloth_checkpointing_holders")
+    if cached is not None:
+        try:
+            current = all(model.get_submodule(path) is module for path, module in cached)
+        except AttributeError:
+            current = False
+        if not current:
+            cached = None
+    if cached is None:
+        cached = [
+            (path, m) for path, m in model.named_modules() if hasattr(m, "gradient_checkpointing")
+        ]
+        model.__dict__["_unsloth_checkpointing_holders"] = cached
+    return next((m.gradient_checkpointing for _, m in cached if m.gradient_checkpointing), False)
+
+
 def replan_auto_offload_for_trainer(trainer):
     model = getattr(trainer, "model", None)
     prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)

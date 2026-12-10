@@ -289,6 +289,7 @@ from ._utils import (
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
+from ._utils import generation_checkpointing_mode
 from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import (
     enable_fp8_lora,
@@ -2856,17 +2857,24 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
 def _generate_restoring_training_mode(generate):
     @functools.wraps(generate)
     def restoring(self, *args, **kwargs):
-        if getattr(self, "training", False) is not True:
-            return generate(self, *args, **kwargs)
         # Read before generate(): for_inference clears it.
-        use_gradient_checkpointing = next(
-            (v for v in (getattr(m, "gradient_checkpointing", False) for m in self.modules()) if v),
-            False,
-        )
+        training = getattr(self, "training", False) is True
+        use_gradient_checkpointing = generation_checkpointing_mode(self)
+        if training and not use_gradient_checkpointing:
+            # Restoring the wrong mode would turn checkpointing off for training: confirm on every module.
+            use_gradient_checkpointing = generation_checkpointing_mode(self, refresh = True)
+        if not training and not use_gradient_checkpointing:
+            return generate(self, *args, **kwargs)
+        # An eval callback calls model.eval() before generate(): the trainer's next model.train() flips .training back
+        # but not checkpointing or use_cache, so those come back here while each module keeps its eval / train mode.
+        modes = None if training else [(m, m.training) for m in self.modules()]
         try:
             return generate(self, *args, **kwargs)
         finally:
             FastBaseModel.for_training(self, use_gradient_checkpointing = use_gradient_checkpointing)
+            if modes is not None:
+                for m, mode in modes:
+                    m.training = mode
 
     return restoring
 
@@ -6528,6 +6536,9 @@ class FastBaseModel:
                 model.generate = types.MethodType(
                     _generate_restoring_training_mode(unsloth_base_fast_generate), model
                 )
+                generation_checkpointing_mode(
+                    model
+                )  # finds the flag holders now, not in the first generate()
             _patch_nested_generate(model)
         model._unsloth_trust_remote_code = trust_remote_code
         # Export's trusted config re-read pins to this commit, not a moved branch head.
