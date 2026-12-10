@@ -5466,3 +5466,59 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(redefined_helper, "torchao") is None
     assert nv.rule_inst_003_peft_torchao(redefined_helper, colab, "nb.ipynb", 0) != []
+
+    # Branch guards and If ids come from one parse, so an unknown guard still merges.
+    unknown_guard = "\n".join(
+        [
+            "legacy = bool(1)",
+            "if legacy:",
+            '    req = "torchao==0.10.0"',
+            '    !pip install "{req}"',
+            "else:",
+            '    req = "torchao>=0.16.0"',
+            '    !pip install "{req}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(unknown_guard, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(unknown_guard, colab, "nb.ipynb", 0) != []
+
+    # A branch that always runs keeps its writes for the guards that follow it.
+    guaranteed_write = "\n".join(
+        [
+            "legacy = False",
+            "if True:",
+            "    legacy = True",
+            "if legacy:",
+            '    !pip install "torchao==0.10.0"',
+            "else:",
+            '    !pip install "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(guaranteed_write, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(guaranteed_write, colab, "nb.ipynb", 0) != []
+
+    # A global write by a helper called before the reaching call replaces the literal.
+    setter_write = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def install():",
+            '    !pip install "{req}"',
+            "def setter():",
+            "    global req",
+            '    req = "torchao==0.10.0"',
+            "setter()",
+            "install()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(setter_write, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(setter_write, colab, "nb.ipynb", 0) != []
+
+    # A pip command written into a script by %%writefile never runs in this notebook.
+    writefile_replay = "\n".join(
+        [
+            "%%writefile /tmp/setup.sh",
+            'true; pip install "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(writefile_replay, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(writefile_replay, colab, "nb.ipynb", 0) != []

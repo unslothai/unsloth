@@ -2114,8 +2114,11 @@ def resolved_set(install_cell: str, colab: dict[str, str]) -> dict[str, str]:
     upper_bounds: dict[str, str] = {}
     environment = _marker_environment(colab)
     covered_by_string = _string_literal_lines(install_cell)
+    foreign_lines = _foreign_body_lines(install_cell)
     source_lines = install_cell.splitlines()
     for inv in unconditional_pip_invocations(install_cell):
+        if inv.line_no in foreign_lines:
+            continue  # inside a file or shell magic body; nothing here executed it
         if inv.line_no in covered_by_string and not source_lines[
             inv.line_no - 1
         ].lstrip().startswith(("!", "%")):
@@ -2252,7 +2255,10 @@ def _removed_by_cell(
     nothing", but removing what a `--no-deps` install needs is the state they exist to catch."""
     wanted = _canonical_project(name)
     removed = False
+    foreign_lines = _foreign_body_lines(install_cell)
     for inv in unconditional_pip_invocations(install_cell):
+        if inv.line_no in foreign_lines:
+            continue  # inside a file or shell magic body; nothing here executed it
         for raw in inv.packages:
             sp = parse_spec(raw)
             if sp is None or _canonical_project(sp.name) != wanted:
@@ -2348,16 +2354,41 @@ _NON_PYTHON_CELL_MAGICS = frozenset(
 )
 
 
+def _foreign_body_lines(install_cell: str) -> set[int]:
+    """Lines inside a non-Python cell magic body, where a `pip install` is file or shell
+    content a later script may run, not a command this notebook executes."""
+    lines = install_cell.splitlines()
+    has_boundary = any(line.strip() == _CELL_BOUNDARY for line in lines)
+    covered: set[int] = set()
+    foreign_body = False
+    for line_no, line in enumerate(lines, start = 1):
+        if line.strip() == _CELL_BOUNDARY:
+            foreign_body = False
+            continue
+        if foreign_body:
+            if not has_boundary and line.lstrip().startswith(("!", "%")):
+                foreign_body = False  # a later cell starts (boundary-less merges only)
+            else:
+                covered.add(line_no)
+                continue
+        magic = re.match(r"%%\s*([A-Za-z_][\w-]*)", line.lstrip())
+        if magic and magic.group(1).lower() in _NON_PYTHON_CELL_MAGICS:
+            foreign_body = True
+    return covered
+
+
 def _python_stream(install_cell: str) -> list[str]:
     """The install cell read as Python: shell and magic lines become `pass` at their indent."""
+    lines = install_cell.splitlines()
+    has_boundary = any(line.strip() == _CELL_BOUNDARY for line in lines)
     python, continued, foreign_body = [], False, False
-    for line in install_cell.splitlines():
+    for line in lines:
         if line.strip() == _CELL_BOUNDARY:
             foreign_body = False
             python.append(line)
             continue
         if foreign_body:
-            if line.lstrip().startswith(("!", "%")):
+            if not has_boundary and line.lstrip().startswith(("!", "%")):
                 foreign_body = False  # a later cell starts (boundary-less merges only)
             else:
                 python.append("")  # file or shell content, never executed as Python
@@ -2449,10 +2480,10 @@ def _dead_code_lines(install_cell: str) -> set[int]:
             settled = truth(stmt.test, env)
             if settled is True:
                 mark(stmt.orelse)
-                visit_block(stmt.body, dict(env))
+                visit_block(stmt.body, env)  # guaranteed to run, so its writes stand
             elif settled is False:
                 mark(stmt.body)
-                visit_block(stmt.orelse, dict(env))
+                visit_block(stmt.orelse, env)
             else:
                 visit_block(stmt.body, dict(env))
                 visit_block(stmt.orelse, dict(env))
@@ -2621,11 +2652,15 @@ def _execution_order_by_line(
     return orders
 
 
-def _line_guard_map(install_cell: str) -> dict[int, frozenset]:
-    """Branch guards enclosing each line, as (node id, branch) pairs like the binding scan."""
+def _guard_data(install_cell: str) -> tuple[dict[int, frozenset], set[int]]:
+    """Branch guards by line plus the If node ids they use, from one shared parse.
+
+    The ids are only meaningful against this parse's nodes, so a caller comparing
+    guards against If suites must take both halves from here."""
     tree = _parse_python_stream(_python_stream(install_cell))
     if tree is None:
-        return {}
+        return {}, set()
+    if_ids = {id(node) for node in ast.walk(tree) if isinstance(node, ast.If)}
     try_types = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
     guards_by_line: dict[int, frozenset] = {}
 
@@ -2677,7 +2712,12 @@ def _line_guard_map(install_cell: str) -> dict[int, frozenset]:
 
     for stmt in tree.body:
         visit(stmt, frozenset())
-    return guards_by_line
+    return guards_by_line, if_ids
+
+
+def _line_guard_map(install_cell: str) -> dict[int, frozenset]:
+    """Branch guards enclosing each line, as (node id, branch) pairs like the binding scan."""
+    return _guard_data(install_cell)[0]
 
 
 def _install_cell_lower_bound(
@@ -2688,6 +2728,7 @@ def _install_cell_lower_bound(
     """Return the highest lower bound any install line places on `target` (treating `==V` as both bounds), or None. Used by R-INST-003 so a `torchao>=0.16.0` line satisfies the floor without a `==` pin."""
     best: str | None = None
     covered_by_string = _string_literal_lines(install_cell)
+    foreign_lines = _foreign_body_lines(install_cell)
     dead_lines = _dead_code_lines(install_cell)
     source_lines = install_cell.splitlines()
     invocations = list(unconditional_pip_invocations(install_cell))
@@ -2700,13 +2741,7 @@ def _install_cell_lower_bound(
         for path in paths:
             sequenced.append((path, inv.line_no, inv))
     sequenced.sort(key = lambda item: (item[0], item[1]))
-    guard_map = _line_guard_map(install_cell)
-    guard_tree = _parse_python_stream(_python_stream(install_cell))
-    if_ids = (
-        {id(node) for node in ast.walk(guard_tree) if isinstance(node, ast.If)}
-        if guard_tree is not None
-        else set()
-    )
+    guard_map, if_ids = _guard_data(install_cell)
 
     def _entry_guard(path: tuple[int, ...], line: int) -> frozenset:
         guards: set = set()
@@ -2734,6 +2769,8 @@ def _install_cell_lower_bound(
     branch_guard: frozenset | None = None
     group_active = False
     for _order, _line, inv in sequenced:
+        if inv.line_no in foreign_lines:
+            continue  # inside a file or shell magic body; nothing here executed it
         if inv.line_no in dead_lines:
             continue  # Python always skips this branch, so the install never executes
         if inv.line_no in covered_by_string and not source_lines[
@@ -3254,6 +3291,7 @@ def _interpolated_literals(
         ):
             innermost_function = node
     function_values: list = []
+    call_lines: list[int] = []
     if innermost_function is not None:
         function_values, function_stores = scoped_bindings(
             innermost_function.body, line_guards(innermost_function.body)
@@ -3361,6 +3399,11 @@ def _interpolated_literals(
 
     # A binding in the branch opposite the install's own branch can never reach it.
     values = [entry for entry in values if not conflicts(entry[1], entry[2])]
+    # A helper's globals are read at its reaching call, so a write by any helper called
+    # up to that call (not just up to the install's definition line) replaces the value.
+    reaching_line = max(
+        [before_line, at_line] if at_line is not None else [before_line] + call_lines
+    )
     # A helper called before the install that writes the variable as a global replaces its
     # value with one no literal here names.
     for node in ast.walk(tree):
@@ -3381,7 +3424,7 @@ def _interpolated_literals(
             isinstance(inner, ast.Call)
             and isinstance(inner.func, ast.Name)
             and inner.func.id == node.name
-            and inner.lineno <= before_line
+            and inner.lineno <= reaching_line
             and not (node.lineno <= inner.lineno <= (node.end_lineno or node.lineno))
             for inner in ast.walk(tree)
         ):
@@ -3628,8 +3671,11 @@ def _effective_version(
     current = resolved
     exact_known = True
     covered_by_string = _string_literal_lines(install_cell)
+    foreign_lines = _foreign_body_lines(install_cell)
     source_lines = install_cell.splitlines()
     for inv in unconditional_pip_invocations(install_cell):
+        if inv.line_no in foreign_lines:
+            continue  # inside a file or shell magic body; nothing here executed it
         if inv.line_no in covered_by_string and not source_lines[
             inv.line_no - 1
         ].lstrip().startswith(("!", "%")):
