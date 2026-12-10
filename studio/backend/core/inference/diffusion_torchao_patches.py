@@ -58,16 +58,96 @@ def _is_rocm_torch(torch) -> bool:
     return is_rocm_torch(torch)
 
 
+def _int_mm_tn_parity(out_dtype, device) -> bool:
+    """One-time check per card: ``_int_mm`` on a transposed (column-major) int8 weight equals the exact product."""
+    import torch
+
+    gen = torch.Generator().manual_seed(0)
+    # M off the 8 / 64 grids, a 64-multiple, a column-major activation (kept as is when M % 8 == 0), and a K whose
+    # sums pass fp32's exact range read from an offset weight view (a slice of a larger buffer)
+    cases = (
+        (37, 256, 136, False, 0),
+        (128, 512, 64, False, 0),
+        (64, 256, 72, True, 0),
+        (96, 4096, 136, False, 8),
+    )
+    for m, k, n, a_col, offset in cases:
+        a = torch.randint(-128, 128, (m, k), dtype = torch.int8, generator = gen, device = "cpu")
+        w = torch.randint(-128, 128, (n + offset, k), dtype = torch.int8, generator = gen, device = "cpu")
+        if offset:
+            a[0].fill_(127)
+            a[0, 0] = 126
+            w[offset].fill_(127)  # one odd output past 2 ** 24 (66064257): an fp32 GEMM rounds it
+        ref = a.to(torch.int64) @ w[offset:].to(torch.int64).t()
+        a_dev = a.t().contiguous().to(device).t() if a_col else a.to(device)
+        got = out_dtype(torch.ops.aten.mm.default, torch.int32, a_dev, w.to(device)[offset:].t())
+        if not torch.equal(got.cpu().to(torch.int64), ref):
+            return False
+    return True
+
+
 def _make_safe_int_mm(mod, original):
     """A FULL copy of torchao 0.17.0's body, not a wrapper: its very first statement IS the probe."""
     import torch
 
     out_dtype = mod.out_dtype
     dynamo_is_compiling = mod.dynamo_is_compiling
-    # ROCm (hipBLASLt) keeps torchao's row-major copy; the TN layout below is only checked on cuBLASLt.
-    keep_transposed = os.environ.get(
-        _TORCHAO_INT_MM_TRANSPOSED_ENV, "1"
-    ).strip() != "0" and not _is_rocm_torch(torch)
+    keep_transposed = os.environ.get(_TORCHAO_INT_MM_TRANSPOSED_ENV, "1").strip() != "0"
+    # ROCm (hipBLASLt) takes the TN layout only on RDNA3 / 3.5 / 4 (where Studio's native int8 GEMMs already run TN),
+    # outside graph capture, once the card's parity check passed; else the row-major copy, a full transposing copy of the int8
+    # weight on every eager call.
+    rocm = _is_rocm_torch(torch)
+    rocm_tn: dict = {}
+    rocm_tn_bad: set = set()  # (device, weight shape) whose TN GEMM raised: row-major from then on
+    rdna_archs = (
+        "gfx1100",
+        "gfx1101",
+        "gfx1102",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153",
+    )
+    rdna_archs += ("gfx1200", "gfx1201")
+    import threading
+
+    rocm_lock = threading.Lock()
+
+    def is_oom(exc) -> bool:
+        text = str(exc)
+        return (
+            isinstance(exc, torch.cuda.OutOfMemoryError)
+            or "out of memory" in text
+            or "ALLOC_FAILED" in text
+        )
+
+    def rocm_tn_ok(device) -> bool:
+        try:
+            with torch.cuda.device(device):
+                if torch.cuda.is_current_stream_capturing():
+                    return False  # graph capture keeps the row-major layout (TN unmeasured under capture)
+        except Exception:
+            return False  # capture state unknown: copy
+        key = (device.type, device.index)
+        ok = rocm_tn.get(key)
+        if ok is not None:
+            return ok
+        with rocm_lock:  # one check per card, also under concurrent first calls
+            ok = rocm_tn.get(key)
+            if ok is not None:
+                return ok
+            try:
+                arch = str(
+                    getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or ""
+                )
+                ok = arch.split(":")[0] in rdna_archs and bool(_int_mm_tn_parity(out_dtype, device))
+            except Exception as exc:
+                if is_oom(exc):
+                    return False  # a busy card says nothing about the layout: check again later
+                ok = False
+            rocm_tn[key] = ok
+        return ok
 
     @functools.wraps(original)
     def safe_int_mm(input: torch.Tensor, mat2: torch.Tensor) -> torch.Tensor:
@@ -95,13 +175,35 @@ def _make_safe_int_mm(mod, original):
 
         # Keep torchao's ``qdata.t()`` as is (cuBLASLt TN): a row-major copy picks the NN kernel, which on sm89 reads
         # past the end of ``input`` when M is not a 64-multiple (illegal address), and copies the weight every call.
-        if not mat2.is_contiguous() and not (keep_transposed and mat2.t().is_contiguous()):
+        if not mat2.is_contiguous() and not (
+            keep_transposed
+            and mat2.t().is_contiguous()
+            and (
+                not rocm
+                or (
+                    input.shape[0] > 16
+                    and (mat2.device, tuple(mat2.shape), input.shape[0]) not in rocm_tn_bad
+                    and rocm_tn_ok(mat2.device)
+                )
+            )
+        ):
             mat2 = mat2.contiguous()  # silently gives incorrect result without this
         if (not input.is_contiguous()) and (input.shape[0] % 8 != 0):
             input = input.contiguous()
         try:
             return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)
-        except Exception:
+        except Exception as exc:
+            if rocm and is_oom(exc):
+                raise  # either layout: an OOM is not a layout answer, and the fp32 fallback needs 4x the memory
+            if rocm and not mat2.is_contiguous() and input.shape[0] > 16:
+                # a GEMM hipBLASLt has no TN solution for: the row-major copy, still exact, and for good
+                rocm_tn_bad.add((mat2.device, tuple(mat2.shape), input.shape[0]))
+                row_major = mat2.contiguous()  # a copy OOM propagates
+                try:
+                    return out_dtype(torch.ops.aten.mm.default, torch.int32, input, row_major)
+                except Exception as retry_exc:
+                    if is_oom(retry_exc):
+                        raise
             # H100 float8: "addmm_cuda" not implemented for 'Float8_e4m3fn'
             return torch.matmul(input.to(torch.float32), mat2.to(torch.float32)).to(torch.int32)
 
