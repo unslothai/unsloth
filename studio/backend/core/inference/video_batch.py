@@ -182,10 +182,8 @@ def load_decline_reason(state: Any) -> Optional[str]:
     auto_eager = eager and fam.name in EAGER_STREAMED_FAMILIES and streamed_load(state)
     for module in _denoisers(pipe):
         why = compiled_denoiser(module)
-        # Wan, forced too: an eager batch runs the int8 / bf16 DiT without its compiled fusions. L4 (TI2V-5B int8,
-        # 960x544x33, 20 steps): 163 s for 2 clips eager vs 75 s one at a time compiled, and the eager rows sat
-        # 0.14-0.26 LPIPS from their solo renders. A batch on the compiled graphs gains nothing either (L4 1.02x,
-        # A100-40 bf16 1.00-1.01x), so the clips render one at a time, byte-identical to their solo renders.
+        # Wan, forced too: an eager batch loses the compiled fusions (2x slower, rows drift from solo) and a
+        # batch on the compiled graphs measured no faster than serial.
         if (
             why is not None
             and not resident
