@@ -223,6 +223,20 @@ def test_layerwise_galore_with_embedding_lr_fails_before_the_factory(monkeypatch
     ):
         UnslothTrainer.create_optimizer(trainer)
 
+    # Real TrainingArguments store optim as an OptimizerNames enum, which prints unlike its value.
+    from enum import Enum
+
+    class _LayerwiseOptim(Enum):
+        GALORE_ADAMW_LAYERWISE = "galore_adamw_layerwise"
+
+    enum_trainer = _fake_trainer(
+        _LayerwiseOptim.GALORE_ADAMW_LAYERWISE,
+        embedding_learning_rate = 5e-5,
+        gradient_accumulation_steps = 1,
+    )
+    with pytest.raises(ValueError, match = "cannot be combined with optim = "):
+        UnslothTrainer.create_optimizer(enum_trainer)
+
 
 def test_embedding_lr_passes_the_model_to_get_optimizer_cls_and_kwargs(monkeypatch):
     import torch

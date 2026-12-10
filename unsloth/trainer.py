@@ -1745,7 +1745,8 @@ class UnslothTrainer(SFTTrainer):
                 optimizer_cls, optimizer_kwargs = custom[0], dict(custom[1])
                 optimizer_kwargs.setdefault("lr", self.args.learning_rate)
             else:
-                optim_name = str(getattr(self.args, "optim", "") or "")
+                optim_value = getattr(self.args, "optim", "") or ""
+                optim_name = str(getattr(optim_value, "value", optim_value)).lower()
                 if optim_name.endswith("_layerwise") and optim_name.startswith(
                     ("galore_", "apollo_")
                 ):
