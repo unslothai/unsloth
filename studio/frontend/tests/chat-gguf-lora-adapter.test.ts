@@ -112,13 +112,12 @@ test("GGUF run settings offer the LoRA manager outside Advanced", () => {
   );
   assert.match(
     page,
-    /\{isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraManager config=\{config\} update=\{update\} modelKey=\{target\.id\}/,
+    /\{isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraManager\s+config=\{config\}\s+update=\{update\}\s+modelKey=\{target\.id\}/,
     "managed accounts are refused --lora, so only the owner sees the row",
   );
   const manager = readSrc("features/model-picker/components/lora-manager.tsx");
-  assert.match(manager, /withLoraAdapter\(config\.llamaExtraArgs/);
-  assert.match(manager, /withoutLoraAdapter\(config\.llamaExtraArgs/);
-  assert.match(manager, /withLoraScale\(config\.llamaExtraArgs/);
+  assert.match(manager, /withoutLoraAdapter\(config\.llamaExtraArgs, dropped\)/);
+  assert.match(manager, /withLoraCollection\(base, entries\)/);
 });
 
 test("the composer model chip shows an attached adapter", () => {

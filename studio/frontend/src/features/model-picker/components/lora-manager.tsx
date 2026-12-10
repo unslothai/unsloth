@@ -24,10 +24,10 @@ import {
   loraAdapterChoices,
   loraAdapterLabel,
   loraAdapterPathPlaceholder,
+  loraArgsSignature,
   loraScaleSupported,
   splitLoraChoicesByBase,
-  withLoraAdapter,
-  withLoraScale,
+  withLoraCollection,
   withoutLoraAdapter,
 } from "../model-config/lora-adapter-args";
 import {
@@ -50,6 +50,15 @@ const MAX_SCALE = 2;
 
 const LORA_HINT =
   "LoRA adapter GGUFs for this base model. Switch on several to stack them; each one's scale sets how strongly it applies. Reload the model to apply changes.";
+
+/** True when the adapters the panel asks for differ from the ones the running model loaded. */
+export function loraReloadPending(
+  isActiveModel: boolean,
+  draftArgs: readonly string[] | null | undefined,
+  loadedArgs: readonly string[] | null | undefined,
+): boolean {
+  return isActiveModel && loraArgsSignature(draftArgs) !== loraArgsSignature(loadedArgs);
+}
 
 function clampScale(value: number): number {
   return Math.round(Math.min(MAX_SCALE, Math.max(0, value)) * 100) / 100;
@@ -111,10 +120,12 @@ export function LoraManager({
   config,
   update,
   modelKey,
+  reloadPending = false,
 }: {
   config: PerModelConfig;
   update: (patch: Partial<PerModelConfig>) => void;
   modelKey: string;
+  reloadPending?: boolean;
 }) {
   const loras = useChatRuntimeStore((s) => s.loras);
   const deviceType = usePlatformStore((s) => s.deviceType);
@@ -123,6 +134,17 @@ export function LoraManager({
   const [shelf, setShelf] = useState<ShelvedLora[]>(() => loadLoraShelf(modelKey));
   useEffect(() => setShelf(loadLoraShelf(modelKey)), [modelKey]);
   const collection = loraCollection(shelf, attached);
+  // The draft is re-seeded from the loaded config on mount, so put the saved switches back on it.
+  const reconciled = withLoraCollection(config.llamaExtraArgs, collection);
+  const drifted =
+    shelf.length > 0 &&
+    loraArgsSignature(reconciled) !== loraArgsSignature(config.llamaExtraArgs);
+  useEffect(() => {
+    if (drifted) {
+      update({ llamaExtraArgs: reconciled });
+    }
+    // biome-ignore lint/correctness/useExhaustiveDependencies: drifted settles once reconciled lands
+  }, [drifted]);
   const inCollection = new Set(collection.map((e) => e.path));
   const { matching, other } = splitLoraChoicesByBase(
     choices.filter((c) => !inCollection.has(c.path)),
@@ -138,23 +160,24 @@ export function LoraManager({
   const pathMode = available === 0 || otherOpen;
   const pathPlaceholder = choices.length > 0 ? "Other path to LoRA" : "Path to LoRA";
 
-  const writeShelf = (next: ShelvedLora[]) => {
-    setShelf(next);
-    saveLoraShelf(modelKey, next);
+  const commit = (entries: ShelvedLora[], dropped?: string) => {
+    setShelf(entries);
+    saveLoraShelf(modelKey, entries);
+    const base = dropped ? withoutLoraAdapter(config.llamaExtraArgs, dropped) : config.llamaExtraArgs;
+    update({ llamaExtraArgs: withLoraCollection(base, entries) });
   };
-  const shelfFrom = (patch: (entry: ShelvedLora) => ShelvedLora | null) =>
-    collection
-      .map((e) => patch({ path: e.path, scale: e.scale }))
-      .filter((e): e is ShelvedLora => e !== null);
+  const patchEntry = (path: string, patch: Partial<ShelvedLora>) =>
+    commit(collection.map((e) => (e.path === path ? { ...e, ...patch } : e)));
 
   const attach = (path: string) => {
     const trimmed = path.trim();
     if (!trimmed) {
       return;
     }
-    update({ llamaExtraArgs: withLoraAdapter(config.llamaExtraArgs, trimmed) });
-    if (!inCollection.has(trimmed)) {
-      writeShelf([...shelfFrom((e) => e), { path: trimmed, scale: 1 }]);
+    if (inCollection.has(trimmed)) {
+      patchEntry(trimmed, { enabled: true });
+    } else {
+      commit([...collection, { path: trimmed, scale: 1, enabled: true }]);
     }
   };
   const attachDraft = () => {
@@ -162,25 +185,11 @@ export function LoraManager({
     setPathDraft("");
     setOtherOpen(false);
   };
-  const setEnabled = (path: string, scale: number, on: boolean) => {
-    update({
-      llamaExtraArgs: on
-        ? withLoraScale(config.llamaExtraArgs, path, scale)
-        : withoutLoraAdapter(config.llamaExtraArgs, path),
-    });
-    // Pin it on the shelf so switching it off keeps it in the collection.
-    writeShelf(shelfFrom((e) => e));
-  };
-  const setScale = (path: string, enabled: boolean, scale: number) => {
-    if (enabled) {
-      update({ llamaExtraArgs: withLoraScale(config.llamaExtraArgs, path, scale) });
-    }
-    writeShelf(shelfFrom((e) => (e.path === path ? { ...e, scale } : e)));
-  };
-  const remove = (path: string) => {
-    update({ llamaExtraArgs: withoutLoraAdapter(config.llamaExtraArgs, path) });
-    writeShelf(shelfFrom((e) => (e.path === path ? null : e)));
-  };
+    const remove = (path: string) =>
+    commit(
+      collection.filter((e) => e.path !== path),
+      path,
+    );
 
   const choiceItems = (list: typeof matching) =>
     list.map((choice) => (
@@ -292,7 +301,7 @@ export function LoraManager({
                   className="shrink-0"
                   checked={entry.enabled}
                   aria-label={`${entry.enabled ? "Switch off" : "Switch on"} ${label}`}
-                  onCheckedChange={(on) => setEnabled(entry.path, entry.scale, on)}
+                  onCheckedChange={(on) => patchEntry(entry.path, { enabled: on })}
                 />
                 <span
                   className={`min-w-0 flex-1 truncate text-ui-12 ${entry.enabled ? "text-foreground" : "text-muted-foreground"}`}
@@ -308,7 +317,7 @@ export function LoraManager({
                       : "llama.cpp can't scale a path with ':' in it (a Windows drive letter), so this adapter runs at 1."
                   }
                   label={`Scale for ${label}`}
-                  onCommit={(scale) => setScale(entry.path, entry.enabled, scale)}
+                  onCommit={(scale) => patchEntry(entry.path, { scale })}
                 />
                 <button
                   type="button"
@@ -321,6 +330,11 @@ export function LoraManager({
               </li>
             );
           })}
+          {reloadPending && (
+            <li className="px-2 text-ui-11 font-medium text-control-accent" data-lora-pending="">
+              Reload model to apply.
+            </li>
+          )}
           {enabledCount > 1 && (
             <li className="px-2 text-ui-11 text-muted-foreground" data-lora-stack-note="">
               {enabledCount} adapters stacked on this model.

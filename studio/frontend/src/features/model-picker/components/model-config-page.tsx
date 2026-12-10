@@ -175,7 +175,7 @@ import {
   parseExtraArgs,
   sanitizeStoredExtraArgs,
 } from "../model-config/llama-extra-args";
-import { LoraManager } from "./lora-manager";
+import { LoraManager, loraReloadPending } from "./lora-manager";
 import {
   useDefaultChatTemplate,
   useModelMaxPositionEmbeddings,
@@ -4053,6 +4053,11 @@ export function ModelConfigPage({
             ? "Loads every time"
             : "Saved for this model";
   const primaryActionLabel = isActiveModel ? "Reload model" : "Load model";
+  const loraPending = loraReloadPending(
+    isActiveModel,
+    config.llamaExtraArgs,
+    loadedConfig?.llamaExtraArgs,
+  );
 
   const [engineReady, setEngineReady] = useState(true);
   const commitDraft = () => {
@@ -4703,7 +4708,12 @@ export function ModelConfigPage({
 
             {/* --lora is owner-only; a LoRA run already gets its own adapter from Studio, so a second copy would apply twice. */}
             {isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
-              <LoraManager config={config} update={update} modelKey={target.id} />
+              <LoraManager
+                config={config}
+                update={update}
+                modelKey={target.id}
+                reloadPending={loraPending}
+              />
             )}
 
             <AdvancedSettingsToggle
@@ -4922,7 +4932,11 @@ export function ModelConfigPage({
             variant="dark"
             type="button"
             size="sm"
-            className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/85"
+            className={cn(
+              "bg-control-accent text-control-accent-foreground hover:bg-control-accent/85",
+              loraPending && "ring-2 ring-control-accent/50 ring-offset-2 ring-offset-background",
+            )}
+            data-lora-reload-pending={loraPending ? "" : undefined}
             disabled={
               sharedVariantUnresolved ||
               ((config.engine ?? "auto") !== "auto" && !engineReady) ||

@@ -256,3 +256,28 @@ export function splitLoraChoicesByBase(
   }
   return { matching, other };
 }
+
+/** Order-free identity of the adapters a set of args loads, scale included. */
+export function loraArgsSignature(tokens: readonly string[] | null | undefined): string {
+  return attachedLoraAdapters(tokens)
+    .map((a) => `${a.path}\u0000${a.scale ?? 1}`)
+    .sort()
+    .join("\n");
+}
+
+/** Rewrites the adapters ENTRIES name so each is attached at its scale when enabled and absent when not. */
+export function withLoraCollection(
+  tokens: readonly string[] | null | undefined,
+  entries: readonly { path: string; scale: number; enabled: boolean }[],
+): string[] | null {
+  let next: string[] = [...(tokens ?? [])];
+  for (const entry of entries) {
+    next = withoutLoraAdapter(next, entry.path) ?? [];
+  }
+  for (const entry of entries) {
+    if (entry.enabled) {
+      next = withLoraScale(next, entry.path, entry.scale);
+    }
+  }
+  return next.length > 0 ? next : null;
+}

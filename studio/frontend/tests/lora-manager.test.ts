@@ -7,14 +7,19 @@ import {
   attachedLoraAdapters,
   loraBaseKey,
   loraScaleSupported,
+  loraArgsSignature,
   splitLoraChoicesByBase,
+  withLoraCollection,
   withLoraScale,
   withoutLoraAdapter,
 } from "../src/features/model-picker/model-config/lora-adapter-args.ts";
 import {
+  loadLoraShelf,
   loraCollection,
   normalizeShelf,
+  saveLoraShelf,
 } from "../src/features/model-picker/model-config/lora-shelf.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 const A = "/exports/qwen-pirate-lora-f16.gguf";
 const B = "/exports/qwen-json-lora-f16.gguf";
@@ -62,19 +67,19 @@ test("adapters are grouped by the base model they were trained from", () => {
   assert.deepEqual(other.map((c) => c.path), [B, "/c.gguf"]);
 });
 
-test("the collection keeps switched-off adapters and adopts attached ones it hasn't seen", () => {
+test("the collection is the saved list as saved, plus attached adapters it hasn't seen", () => {
   const attached = attachedLoraAdapters(["--lora-scaled", `${B}:0.25`, "--lora", "/typed.gguf"]);
   assert.deepEqual(
     loraCollection(
       [
-        { path: A, scale: 0.75 },
-        { path: B, scale: 1 },
+        { path: A, scale: 0.75, enabled: false },
+        { path: B, scale: 0.5, enabled: true },
       ],
       attached,
     ),
     [
       { path: A, scale: 0.75, enabled: false },
-      { path: B, scale: 0.25, enabled: true },
+      { path: B, scale: 0.5, enabled: true },
       { path: "/typed.gguf", scale: 1, enabled: true },
     ],
   );
@@ -91,9 +96,58 @@ test("a stored shelf is cleaned of junk and duplicates", () => {
   assert.deepEqual(
     normalizeShelf([{ path: A, scale: 0.5 }, { path: A }, { path: "" }, { scale: 2 }, { path: B, scale: "x" }]),
     [
-      { path: A, scale: 0.5 },
-      { path: B, scale: 1 },
+      { path: A, scale: 0.5, enabled: true },
+      { path: B, scale: 1, enabled: true },
     ],
   );
+  assert.deepEqual(normalizeShelf([{ path: A, enabled: false }]), [{ path: A, scale: 1, enabled: false }]);
   assert.deepEqual(normalizeShelf("nope"), []);
+});
+
+function memoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => void map.set(k, v),
+    removeItem: (k: string) => void map.delete(k),
+  };
+}
+
+test("a switch-off survives a remount, and the panel shows it waiting for a reload", () => {
+  const previous = (globalThis as { localStorage?: unknown }).localStorage;
+  (globalThis as { localStorage?: unknown }).localStorage = memoryStorage();
+  try {
+    const model = "unsloth/Qwen3-0.6B-GGUF";
+    const loaded = ["--lora", A, "--lora-scaled", `${B}:0.5`];
+    // Switch B off: the list is written at once, the running model still has B.
+    saveLoraShelf(model, [
+      { path: A, scale: 1, enabled: true },
+      { path: B, scale: 0.5, enabled: false },
+    ]);
+    // Remount: the draft is re-seeded from the loaded config, the saved list is read back.
+    const shelf = loadLoraShelf(model);
+    const draft = withLoraCollection(loaded, loraCollection(shelf, attachedLoraAdapters(loaded)));
+    assert.deepEqual(draft, ["--lora", A]);
+    assert.deepEqual(
+      loraCollection(shelf, attachedLoraAdapters(draft)).map((e) => [e.path, e.enabled, e.scale]),
+      [
+        [A, true, 1],
+        [B, false, 0.5],
+      ],
+    );
+    assert.notEqual(loraArgsSignature(draft), loraArgsSignature(loaded), "reload pending");
+    assert.equal(loraArgsSignature(["--lora-scaled", `${B}:0.5`, "--lora", A]), loraArgsSignature(loaded));
+  } finally {
+    (globalThis as { localStorage?: unknown }).localStorage = previous;
+  }
+});
+
+test("the manager puts the saved list back on the draft, and the page flags the reload", () => {
+  const manager = readSrc("features/model-picker/components/lora-manager.tsx");
+  assert.match(manager, /const reconciled = withLoraCollection\(config\.llamaExtraArgs, collection\);/);
+  assert.match(manager, /if \(drifted\) \{\s*update\(\{ llamaExtraArgs: reconciled \}\);/);
+  assert.match(manager, /data-lora-pending=""[^]*Reload model to apply\./);
+  const page = readSrc("features/model-picker/components/model-config-page.tsx");
+  assert.match(page, /loraReloadPending\(\s*isActiveModel,\s*config\.llamaExtraArgs,\s*loadedConfig\?\.llamaExtraArgs,/);
+  assert.match(page, /data-lora-reload-pending=\{loraPending \? "" : undefined\}/);
 });

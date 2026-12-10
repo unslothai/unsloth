@@ -3,18 +3,18 @@
 
 import type { AttachedLoraAdapter } from "./lora-adapter-args";
 
-// Adapters kept for a model but switched off. Only the switched-on ones live in llamaExtraArgs,
-// which is what loads, prices memory and travels with saved settings.
+// The model's adapter list, switches and scales, written on every change. It is the source of truth
+// for the LoRA section: the draft's llamaExtraArgs is rebuilt from it, so an unapplied switch survives
+// a page reload (the draft itself is re-seeded from the loaded config).
 const STORAGE_KEY = "unsloth.loraShelf.v1";
 
 export interface ShelvedLora {
   path: string;
   scale: number;
-}
-
-export interface LoraCollectionEntry extends ShelvedLora {
   enabled: boolean;
 }
+
+export type LoraCollectionEntry = ShelvedLora;
 
 function readAll(): Record<string, ShelvedLora[]> {
   try {
@@ -39,7 +39,7 @@ export function normalizeShelf(value: unknown): ShelvedLora[] {
     }
     seen.add(path);
     const scale = Number(item.scale);
-    out.push({ path, scale: Number.isFinite(scale) ? scale : 1 });
+    out.push({ path, scale: Number.isFinite(scale) ? scale : 1, enabled: item.enabled !== false });
   }
   return out;
 }
@@ -62,17 +62,13 @@ export function saveLoraShelf(modelKey: string, shelf: readonly ShelvedLora[]): 
   }
 }
 
-/** Shelf order first, then attached adapters the shelf hasn't seen (an imported preset, hand-typed args). */
+/** Shelf entries as saved, then attached adapters the shelf hasn't seen (an imported preset, hand-typed args). */
 export function loraCollection(
   shelf: readonly ShelvedLora[],
   attached: readonly AttachedLoraAdapter[],
 ): LoraCollectionEntry[] {
   const live = new Map(attached.map((a) => [a.path, a.scale ?? 1]));
-  const entries: LoraCollectionEntry[] = shelf.map((s) => ({
-    path: s.path,
-    scale: live.get(s.path) ?? s.scale,
-    enabled: live.has(s.path),
-  }));
+  const entries: LoraCollectionEntry[] = shelf.map((s) => ({ ...s }));
   const known = new Set(shelf.map((s) => s.path));
   for (const [path, scale] of live) {
     if (!known.has(path)) {
