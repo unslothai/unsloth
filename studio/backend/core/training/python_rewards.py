@@ -117,7 +117,7 @@ def _jsonable(value: Any) -> Any:
 def _final_answers(kwargs: dict[str, Any]) -> dict[str, Any]:
     # GSM8K answers end in "#### 72". The notebooks map them to the bare answer before TRL sees
     # them and the bundled rules extract it, so Python rewards get it too; the full text stays
-    # under answer_raw.
+    # under answer_raw, which wins over a dataset column of that name.
     answers = kwargs.get("answer")
     if not isinstance(answers, (list, tuple)):
         return kwargs
@@ -125,7 +125,7 @@ def _final_answers(kwargs: dict[str, Any]) -> dict[str, Any]:
     for value in answers:
         match = _HASH_ANSWER.search(value) if isinstance(value, str) else None
         parsed.append(match.group(1) if match else value)
-    return {"answer_raw": list(answers), **kwargs, "answer": parsed}
+    return {**kwargs, "answer_raw": list(answers), "answer": parsed}
 
 
 def _safe_env(workdir: str) -> dict[str, str]:

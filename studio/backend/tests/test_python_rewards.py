@@ -1849,3 +1849,16 @@ def test_a_reward_keeping_the_heartbeat_fresh_does_not_outlive_its_host(mode):
         for _ in range(50):
             os.kill(started["pid"], 0)
             time.sleep(0.1)
+
+
+def test_a_dataset_answer_raw_column_does_not_replace_the_hosts(worker_factory):
+    code = "def reward(completions, answer, answer_raw, **kw):\n    return [float(a == r) for a, r in zip(answer, answer_raw)]\n"
+    worker = worker_factory([_spec("raw", code)])
+    scores = worker.score(
+        ["raw"], [], [[{"content": "x"}]], {"answer": ["72"], "answer_raw": ["something else"]}
+    )
+    assert scores == {"raw": [1.0]}
+    assert python_rewards._final_answers({"answer": ["#### 72"], "answer_raw": ["x"]}) == {
+        "answer": ["72"],
+        "answer_raw": ["#### 72"],
+    }
