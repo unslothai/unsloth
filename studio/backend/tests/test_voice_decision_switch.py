@@ -616,8 +616,15 @@ def test_a_warm_up_that_outlives_ending_voice_mode_leaves_nothing_loaded(
     monkeypatch.setattr(
         laya_runtime,
         "status",
-        lambda: {"loaded_model": None, "loading_model": "laya-ft:v3", "error_model": None, "error": None},
+        lambda: {
+            "loaded_model": None,
+            "loading_model": "laya-ft:v3",
+            "error_model": None,
+            "error": None,
+        },
     )
-    monkeypatch.setattr(inference.time, "sleep", lambda s: pytest.fail("waited after voice mode ended"))
+    monkeypatch.setattr(
+        inference.time, "sleep", lambda s: pytest.fail("waited after voice mode ended")
+    )
     inference._warm_voice_decision()
     assert models._decision_error is None
