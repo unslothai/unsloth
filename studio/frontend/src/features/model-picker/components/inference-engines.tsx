@@ -353,14 +353,20 @@ function StrataFullInstallNotice({
   );
 }
 
-function EngineStageBadge({ engine }: { engine: string }) {
+function EngineStageBadge({
+  engine,
+  className,
+}: {
+  engine: string;
+  className?: string;
+}) {
   const t = useT();
   const stage = engineStage(engine);
   if (!stage) return null;
   return (
     <Badge
       variant="secondary"
-      className="h-4 px-1.5 text-ui-10 text-muted-foreground"
+      className={cn("h-4 px-1.5 text-ui-10 text-muted-foreground", className)}
     >
       {t(stage === "alpha" ? "shell.alpha" : "shell.beta")}
     </Badge>
@@ -531,6 +537,10 @@ export function InferenceEnginePicker({
                   disabled={!!engine.unsupported_reason}
                 >
                   {nameOf(engine)}
+                  <EngineStageBadge
+                    engine={engine.engine}
+                    className="in-data-[slot=select-trigger]:hidden"
+                  />
                   {engine.installed
                     ? ""
                     : ` (${t("managedEngines.installRequired")})`}
