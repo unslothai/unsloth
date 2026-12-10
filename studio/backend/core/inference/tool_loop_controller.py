@@ -990,6 +990,21 @@ def awaiting_approval_status(tool_name: str) -> str:
     return f"Waiting for approval: {tool_name}"
 
 
+def _openui_unretrieved_chart_values(
+    arguments: Mapping[str, Any], retrieved: Sequence[str]
+) -> list[str]:
+    from core.inference.tools import openui_unretrieved_chart_values  # noqa: PLC0415 -- import cycle
+    ui = next(
+        (
+            value
+            for key in ("ui", "code", "openui")
+            if isinstance(value := arguments.get(key), str) and value.strip()
+        ),
+        "",
+    )
+    return openui_unretrieved_chart_values(ui, "\n".join(retrieved)) if ui else []
+
+
 def is_tool_error(result: str) -> bool:
     return isinstance(result, str) and result.lstrip().startswith(TOOL_ERROR_PREFIXES)
 
@@ -1371,6 +1386,8 @@ class ToolLoopController:
         self._one_shot_tools = one_shot_tools
         self._completed_one_shot_tools: set[str] = set()
         self._openui_rejections = 0
+        # web_search results seen this turn: chart data must come from them.
+        self._retrieved_text: list[str] = []
         self._successful_keys: set[str] = set()
         self._results: dict[str, dict[str, Any]] = {}
         # Keys whose result the last sent prompt lacked; a safe repeat of one runs again, once.
@@ -1629,6 +1646,20 @@ class ToolLoopController:
         """Record a real tool execution and return model/frontend payload helpers."""
         result_text = result if isinstance(result, str) else str(result)
         failed = is_tool_error(result_text)
+        if decision.tool_name == "web_search" and not failed:
+            self._retrieved_text.append(result_text)
+        elif decision.tool_name == "render_openui" and not failed and self._retrieved_text:
+            unretrieved = _openui_unretrieved_chart_values(decision.arguments, self._retrieved_text)
+            if unretrieved:
+                failed = True
+                result_text = (
+                    "Error: render_openui program rejected: chart values "
+                    + ", ".join(unretrieved[:8])
+                    + " do not appear in this turn's search results. Chart only retrieved "
+                    "observations with their own dates and leave the rest out (or use a Table), "
+                    "compute derived values with expressions, and never estimate missing points. "
+                    "Call render_openui again with a corrected ui argument."
+                )
         if (
             failed
             and decision.tool_name == "render_openui"

@@ -15969,10 +15969,11 @@ _OPENUI_STATEMENT_RE = re.compile(r"(?m)^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*)$"
 _OPENUI_MISSING_VALUE_RE = re.compile(r"\b(?:null|undefined|NaN|Infinity)\b")
 
 
-def _openui_chart_gap_error(code: str) -> "str | None":
-    """Series values are numbers only and OpenUI draws an absent value as 0, so a
-    placeholder for a missing observation must not reach the chart."""
+def _openui_series_data(code: str) -> "list[list[str]]":
+    """Per Series call: its argument text plus the right-hand side of each statement it
+    names. One level of indirection covers the usual `values = [...]` statement."""
     statements = dict(_OPENUI_STATEMENT_RE.findall(code))
+    out = []
     for match in re.finditer(r"\bSeries[ \t]*\(", code):
         depth, end = 0, len(code)
         for index in range(match.end() - 1, len(code)):
@@ -15981,8 +15982,16 @@ def _openui_chart_gap_error(code: str) -> "str | None":
                 end = index
                 break
         args = code[match.end() : end]
-        # One level of indirection covers the usual `values = [...]` statement.
-        texts = [args] + [statements.get(name, "") for name in re.findall(r"\b[A-Za-z_]\w*", args)]
+        out.append(
+            [args] + [statements.get(name, "") for name in re.findall(r"\b[A-Za-z_]\w*", args)]
+        )
+    return out
+
+
+def _openui_chart_gap_error(code: str) -> "str | None":
+    """Series values are numbers only and OpenUI draws an absent value as 0, so a
+    placeholder for a missing observation must not reach the chart."""
+    for texts in _openui_series_data(code):
         if any(_OPENUI_MISSING_VALUE_RE.search(text) for text in texts):
             return (
                 "chart Series values must be observed numbers; null, NaN and Infinity are not "
@@ -15990,6 +15999,34 @@ def _openui_chart_gap_error(code: str) -> "str | None":
                 "use a Table of the observed dates. Never fill a gap with an estimate or zero"
             )
     return None
+
+
+# Not after a name or bracket: $rate[0] is an index, not data.
+_OPENUI_NUMERIC_ARRAY_RE = re.compile(
+    r"(?<![\w$\])])\[\s*-?\d+(?:\.\d+)?(?:\s*,\s*-?\d+(?:\.\d+)?)*\s*\]"
+)
+_RETRIEVED_NUMBER_RE = re.compile(r"(?<![\w.])-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?")
+
+
+def openui_unretrieved_chart_values(ui: str, retrieved: str) -> "list[str]":
+    """Literal chart data that matches no number in this turn's retrieved text, at the
+    precision the chart shows. Only plain numeric arrays count as claimed observations;
+    calculator series built from expressions are not checked.
+    ponytail: number matching, not provenance tracking; a unit conversion written as a
+    literal is flagged, so the repair message asks for an expression instead."""
+    code = _OPENUI_COMMENTS_AND_LITERALS_RE.sub(lambda m: '""' if m.group(1) else "", ui)
+    found = [float(n.replace(",", "")) for n in _RETRIEVED_NUMBER_RE.findall(retrieved)]
+    rounded: dict[int, set[float]] = {}
+    missing: list[str] = []
+    for texts in _openui_series_data(code):
+        for array in (a for text in texts for a in _OPENUI_NUMERIC_ARRAY_RE.findall(text)):
+            for token in re.findall(r"-?\d+(?:\.\d+)?", array):
+                decimals = len(token.partition(".")[2])
+                if decimals not in rounded:
+                    rounded[decimals] = {round(value, decimals) for value in found}
+                if float(token) not in rounded[decimals] and token not in missing:
+                    missing.append(token)
+    return missing
 
 
 def _openui_program_error(ui: str) -> "str | None":

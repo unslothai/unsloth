@@ -281,3 +281,37 @@ def test_search_text_cannot_bypass_the_openui_allow_list(injected):
     # A program copied from untrusted search text is checked like any other.
     result = _render_openui_result({"ui": injected})
     assert result.startswith("Error: render_openui program rejected")
+
+
+def test_a_chart_with_values_missing_from_the_search_is_repaired(executed):
+    invented = OPENUI_PROGRAM.replace("44.18", "47.50")
+    transport = ScriptedTransport(
+        [
+            [
+                _sse({"tool_calls": [_call("call_search", "web_search", {"query": "IonQ close"})]}),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [
+                _sse({"tool_calls": [_call("call_invented", "render_openui", {"ui": invented})]}),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [
+                _sse(
+                    {"tool_calls": [_call("call_openui", "render_openui", {"ui": OPENUI_PROGRAM})]}
+                ),
+                _sse(finish = "tool_calls"),
+                _DONE,
+            ],
+            [_sse({"content": "Three closes were found."}), _sse(finish = "stop"), _DONE],
+        ]
+    )
+
+    lines = _run_tool_loop(transport)
+
+    results = [event["result"] for event in _events(lines, "tool_end")]
+    assert results[1].startswith("Error: render_openui program rejected: chart values 47.50")
+    assert results[2].startswith("OpenUI program passed")
+    rejected = [m for m in transport.requests[2]["messages"] if m.get("role") == "tool"][-1]
+    assert "do not appear in this turn's search results" in rejected["content"]

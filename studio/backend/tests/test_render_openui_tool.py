@@ -269,3 +269,67 @@ def test_prompt_forbids_invented_or_zero_filled_observations():
     # Calculators and requested sample data keep their own rules.
     assert "Label sample data as hypothetical" in text
     assert "Label calculator estimates and assumptions in one Callout" in text
+
+
+_WEB_SEARCH_TOOL = next(t for t in tools.ALL_TOOLS if t["function"]["name"] == "web_search")
+# Search text with January 30, March 40 and May 35; February and April were not found.
+_SEARCH_TEXT = (
+    "IONQ monthly close | 2026-01-30 | $30.00 | 2026-03-31 | 40 | 2026-05-29 | 35.0 | "
+    "volume 1,204,000"
+)
+
+
+def _searched_controller():
+    controller = ToolLoopController(tools = [_WEB_SEARCH_TOOL, tools.RENDER_OPENUI_TOOL])
+    call = controller.prepare_call(
+        {
+            "id": "search",
+            "function": {"name": "web_search", "arguments": {"query": "IONQ monthly close"}},
+        }
+    )
+    controller.record_result(call, _SEARCH_TEXT)
+    return controller
+
+
+def test_chart_values_missing_from_this_turns_search_are_rejected():
+    invented = (
+        "root = Stack([chart])\n"
+        'labels = ["Jan", "Feb", "Mar", "Apr", "May"]\n'
+        "prices = [30, 35, 40, 37.5, 35]\n"
+        'chart = LineChart(labels, [Series("Close", prices)])'
+    )
+    rejected = _submit_program(_searched_controller(), invented)
+    assert rejected.is_error
+    message = rejected.model_message()["content"]
+    assert "chart values 37.5 do not appear in this turn's search results" in message
+    assert "Call render_openui again" in message
+
+
+def test_retrieved_chart_values_and_calculators_pass_the_search_check():
+    controller = _searched_controller()
+    observed = (
+        "root = Stack([chart])\n"
+        'chart = BarChart(["2026-01", "2026-03", "2026-05"], [Series("Close (USD)", [30, 40, 35.00])])'
+    )
+    assert not _submit_program(controller, observed).is_error
+
+    calculator = (
+        "root = Stack([chart])\n"
+        "$rate = [7]\n"
+        "start = 1000\n"
+        "final = start * @Pow(1 + $rate[0] / 100, 10)\n"
+        'chart = LineChart([0, 10], [Series("Balance", [start, final])])'
+    )
+    assert not _submit_program(_searched_controller(), calculator).is_error
+
+
+def test_without_a_search_this_turn_chart_literals_are_not_checked():
+    controller = ToolLoopController(tools = [tools.RENDER_OPENUI_TOOL])
+    sample = 'root = Stack([BarChart(["A", "B"], [Series("Hypothetical sample", [12, 18])])])'
+    assert not _submit_program(controller, sample).is_error
+
+
+def test_unretrieved_values_match_at_the_precision_shown():
+    found = tools.openui_unretrieved_chart_values
+    ui = 'root = Stack([BarChart(["a", "b", "c"], [Series("x", [44, 1204000, 43.98])])])'
+    assert found(ui, "closed at 43.99, volume 1,204,000") == ["43.98"]
