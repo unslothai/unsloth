@@ -42,6 +42,18 @@ export function askUserOptions(raw: unknown): string[] {
   return options.slice(0, MAX_OPTIONS);
 }
 
+let literalReply = false;
+
+export function markAskUserLiteralReply(): void {
+  literalReply = true;
+}
+
+export function takeAskUserLiteralReply(): boolean {
+  const literal = literalReply;
+  literalReply = false;
+  return literal;
+}
+
 export function askUserShown(result: unknown): boolean {
   return typeof result === "string" && result.startsWith(ASK_USER_SHOWN_PREFIX);
 }

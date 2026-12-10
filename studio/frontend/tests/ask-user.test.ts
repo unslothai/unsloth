@@ -9,6 +9,8 @@ import {
   askUserChosen,
   askUserOptions,
   askUserShown,
+  markAskUserLiteralReply,
+  takeAskUserLiteralReply,
 } from "../src/features/chat/utils/ask-user.ts";
 
 test("options are normalized like the backend does", () => {
@@ -84,4 +86,38 @@ test("only a question that was shown takes an answer", () => {
     card,
     /const answerable =\s+!isRunning &&\s+askUserShown\(result\) &&/,
   );
+});
+
+test("a chosen option is sent once as a reply, never as a command", () => {
+  assert.equal(takeAskUserLiteralReply(), false);
+  markAskUserLiteralReply();
+  assert.equal(takeAskUserLiteralReply(), true);
+  assert.equal(takeAskUserLiteralReply(), false);
+  const thread = readFileSync(
+    new URL("../src/components/assistant-ui/thread.tsx", import.meta.url),
+    "utf8",
+  );
+  for (const check of [
+    "isRewindCommand",
+    "isContextCommand",
+    "isSkillsCommand",
+    "isCompactCommand",
+  ]) {
+    assert.match(
+      thread,
+      new RegExp(`command &&\\s+!overlay &&[^{]*${check}\\(composerText\\)`),
+    );
+  }
+});
+
+test("retrying a parked choice replaces it instead of sending both", () => {
+  const card = readFileSync(
+    new URL(
+      "../src/components/assistant-ui/tool-ui-ask-user.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(card, /draft = draft\.slice\(previous\.length\)\.trim\(\)/);
+  assert.match(card, /markAskUserLiteralReply\(\);\s+form\.requestSubmit\(\);/);
 });

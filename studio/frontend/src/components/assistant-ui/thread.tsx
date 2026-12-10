@@ -117,6 +117,7 @@ import {
   isContextCommand,
   isRewindCommand,
   isSkillsCommand,
+  takeAskUserLiteralReply,
   useContextReportStore,
   useRewindDialogStore,
 } from "@/features/chat";
@@ -5991,6 +5992,8 @@ const Composer: FC<{
       preventDefault: () => void;
       stopPropagation?: () => void;
     }) => {
+      // An ask_user choice is a reply, even when it reads like a command.
+      const command = !takeAskUserLiteralReply();
       const behavior = composerFollowUpBehavior(
         useChatPreferencesStore.getState().followUpBehavior,
         submitIntentRef.current,
@@ -6008,7 +6011,12 @@ const Composer: FC<{
         return;
       }
       // A command, not a prompt: ahead of the model and queue gates, so it works with no model loaded.
-      if (!overlay && !hasAttachments && isRewindCommand(composerText)) {
+      if (
+        command &&
+        !overlay &&
+        !hasAttachments &&
+        isRewindCommand(composerText)
+      ) {
         event.preventDefault();
         if (threadIsRunning || aui.thread().getState().isRunning) {
           toast.error(translate("rewind.waitForResponse"));
@@ -6021,7 +6029,12 @@ const Composer: FC<{
         });
         return;
       }
-      if (!overlay && !hasAttachments && isContextCommand(composerText)) {
+      if (
+        command &&
+        !overlay &&
+        !hasAttachments &&
+        isContextCommand(composerText)
+      ) {
         event.preventDefault();
         const runtime = useChatRuntimeStore.getState();
         // The count endpoint refuses while anything generates.
@@ -6053,6 +6066,7 @@ const Composer: FC<{
         return;
       }
       if (
+        command &&
         !overlay &&
         !hasAttachments &&
         !hasPendingAudio &&
@@ -6066,6 +6080,7 @@ const Composer: FC<{
         return;
       }
       if (
+        command &&
         !overlay &&
         !hasAttachments &&
         !hasPendingAudio &&

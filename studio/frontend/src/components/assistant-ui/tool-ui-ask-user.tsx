@@ -4,7 +4,12 @@
 import { ToolFallback } from "@/components/assistant-ui/tool-fallback";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { askUserChosen, askUserOptions, askUserShown } from "@/features/chat";
+import {
+  askUserChosen,
+  askUserOptions,
+  askUserShown,
+  markAskUserLiteralReply,
+} from "@/features/chat";
 import { COMPOSER_INPUT_SELECTOR } from "@/features/settings";
 import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
@@ -18,7 +23,7 @@ import {
   MessageQuestionIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { memo, useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { toolArgText } from "./tool-arg-text";
 
 function visibleComposerForm(): HTMLFormElement | undefined {
@@ -36,6 +41,7 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
   const t = useT();
   const aui = useAui();
   const [sent, setSent] = useState<string | null>(null);
+  const injected = useRef<string | null>(null);
   const question = toolArgText((args as { question?: unknown })?.question);
   const options = askUserOptions((args as { options?: unknown })?.options);
   const isRunning = status?.type === "running";
@@ -77,12 +83,24 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
     if (!answerable || !form) return;
     // The thread's composer: inside a message, aui.composer() is that message's edit composer.
     const composer = aui.thread().composer();
-    const draft = composer.getState().text.trim();
+    let draft = composer.getState().text.trim();
+    // A parked or refused earlier choice is still in the draft: replace it, do not send both.
+    const previous = injected.current;
+    if (
+      previous &&
+      (draft === previous || draft.startsWith(`${previous}\n\n`))
+    ) {
+      draft = draft.slice(previous.length).trim();
+    }
+    injected.current = option;
     composer.setText(draft ? `${option}\n\n${draft}` : option);
     setSent(option);
     // Two frames, so the composer has rendered the text it now sends.
     requestAnimationFrame(() =>
-      requestAnimationFrame(() => form.requestSubmit()),
+      requestAnimationFrame(() => {
+        markAskUserLiteralReply();
+        form.requestSubmit();
+      }),
     );
   };
 
