@@ -8803,9 +8803,11 @@ async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
     """Attach Studio-measured timings to usage chunks of a provider stream that sends none of its own."""
     clock = StudioTimingClock()
     upstream_timed = False
+    # The provider's own timings, for a usage chunk that arrives without them.
+    native: Optional[dict[str, Any]] = None
     try:
         async for line in upstream:
-            if upstream_timed or not line.startswith("data:"):
+            if not line.startswith("data:") or (upstream_timed and '"usage"' not in line):
                 yield line
                 continue
             try:
@@ -8818,6 +8820,15 @@ async def with_studio_timings(upstream: Any) -> AsyncGenerator[str, None]:
                 continue
             if "timings" in chunk:
                 upstream_timed = True
+                if isinstance(chunk["timings"], dict):
+                    native = chunk["timings"]
+                yield line
+                continue
+            if upstream_timed:
+                # Strata sends its timings on the finish chunk and usage on the next one.
+                if native is not None and isinstance(chunk.get("usage"), dict):
+                    chunk["timings"] = native
+                    line = "data: " + _json.dumps(chunk)
                 yield line
                 continue
             clock.observe(chunk)

@@ -79,6 +79,22 @@ def test_plain_chat_measures_timings_when_the_engine_sends_none(monkeypatch, tic
     assert timings["predicted_per_second"] > 0
 
 
+def test_plain_chat_measures_from_the_last_usage_update(monkeypatch, ticks):
+    # A server reporting usage as it goes: the reply's timing comes from the final count.
+    events = [
+        _delta("Hello"),
+        {"choices": [], "usage": {"prompt_tokens": 28, "completion_tokens": 1, "total_tokens": 29}},
+        _delta(" there"),
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": _USAGE},
+    ]
+    _, stats = _generate(monkeypatch, events)
+    timings = stats["timings"]
+    assert timings["predicted_n"] == 9
+    assert timings["predicted_ms"] == 1000.0
+    assert timings["predicted_per_second"] > 0
+
+
 class _Stream:
     status_code = 200
 
@@ -142,7 +158,7 @@ def test_tool_transport_measures_timings_when_the_engine_sends_none(ticks):
     assert chunks[-1]["timings"]["predicted_n"] == 9
 
 
-def test_tool_transport_leaves_the_engine_timings_alone(ticks):
+def test_tool_transport_carries_the_engine_timings_onto_usage(ticks):
     chunks = _transport_lines(
         [
             "data: " + json.dumps(_delta("Hello")),
@@ -154,4 +170,5 @@ def test_tool_transport_leaves_the_engine_timings_alone(ticks):
         ]
     )
     assert chunks[1]["timings"] == _STRATA_TIMINGS
-    assert "timings" not in chunks[2]
+    # The engine's own figures, not Studio's clock, on the usage chunk the UI reads.
+    assert chunks[2]["timings"] == _STRATA_TIMINGS
