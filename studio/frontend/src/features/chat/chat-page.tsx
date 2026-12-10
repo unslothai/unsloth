@@ -21,8 +21,12 @@ import {
   resolveInitialConfig,
   resolvePickConfig,
   resolveResidentInitialConfig,
-  SidebarFailedLoadConfig,
-  SidebarModelConfig,
+  SidebarRunSettingsRow,
+  type ModelPickTarget,
+  createModelConfigHandoffRequestId,
+  modelConfigTarget,
+  residentModelConfigTarget,
+  settingsKeyedPick,
   ModelInfo,
   hubRepoIdFor,
   useActiveModelConfig,
@@ -4765,6 +4769,65 @@ export function ChatPage({
     [failedModelLoad, handleModelPickerChange],
   );
   const runSettingsOpen = active && modelConfigRequest === null && settingsOpen;
+  const residentRunSettingsTarget = useMemo(
+    () =>
+      inferenceCheckpoint
+        ? residentModelConfigTarget({
+            modelId: inferenceCheckpoint,
+            ggufVariant: activeGgufVariant ?? null,
+            isGguf: activeModelIsGguf,
+            isLora: activeModelIsLora,
+            contextLength: nativeContextLength,
+          })
+        : null,
+    [
+      inferenceCheckpoint,
+      activeGgufVariant,
+      activeModelIsGguf,
+      activeModelIsLora,
+      nativeContextLength,
+    ],
+  );
+  const failedRunSettingsTarget = useMemo(() => {
+    if (!failedModelLoad) return null;
+    const keyed = settingsKeyedPick(failedModelLoad.id, failedModelLoad.meta);
+    return modelConfigTarget(
+      keyed.id,
+      keyed.meta,
+      failedModelLoad.displayName,
+    );
+  }, [failedModelLoad]);
+  // The sidebar hands off to the picker's Run settings with the same target and load path it used to embed.
+  const handOffRunSettings = useCallback(
+    (
+      target: ModelPickTarget,
+      onRun: (config: PerModelConfig, isDiffusion?: boolean) => void,
+    ) => {
+      setOwnedConfigRequest({
+        requestId: createModelConfigHandoffRequestId(),
+        id: target.configId ?? target.id,
+        displayName: target.displayName,
+        meta: target.meta,
+        standalone: true,
+        target,
+        onRun,
+      });
+      setSettingsOpen(false);
+      setModelSelectorLocked(false);
+      setModelSelectorOpen(true);
+    },
+    [setSettingsOpen],
+  );
+  const editResidentRunSettings = useCallback(() => {
+    if (residentRunSettingsTarget) {
+      handOffRunSettings(residentRunSettingsTarget, handleReloadActiveModel);
+    }
+  }, [handOffRunSettings, residentRunSettingsTarget, handleReloadActiveModel]);
+  const editFailedRunSettings = useCallback(() => {
+    if (failedRunSettingsTarget) {
+      handOffRunSettings(failedRunSettingsTarget, handleLoadFailedModel);
+    }
+  }, [handOffRunSettings, failedRunSettingsTarget, handleLoadFailedModel]);
   const handleEject = useCallback(
     (modelId?: string) => {
       void ejectModel(modelId);
@@ -5775,27 +5838,19 @@ export function ChatPage({
         }}
         modelConfig={
           view.mode !== "compare" && activeModelConfig && !modelLoading ? (
-            <SidebarModelConfig
-              modelId={inferenceCheckpoint}
-              ggufVariant={activeGgufVariant ?? null}
-              isGguf={activeModelIsGguf}
-              isLora={activeModelIsLora}
-              isDiffusion={activeModelIsDiffusion}
-              nativeContextLength={nativeContextLength}
-              loadedContextLength={loadedContextLength}
-              loadedConfig={activeModelConfig}
-              onReload={handleReloadActiveModel}
+            <SidebarRunSettingsRow
+              displayName={residentRunSettingsTarget?.displayName ?? ""}
+              onEdit={editResidentRunSettings}
             />
           ) : view.mode !== "compare" &&
             runSettingsOpen &&
             failedModelLoad &&
             !modelLoading &&
             !isExternalModel ? (
-            <SidebarFailedLoadConfig
-              id={failedModelLoad.id}
-              displayName={failedModelLoad.displayName}
-              meta={failedModelLoad.meta}
-              onLoad={handleLoadFailedModel}
+            <SidebarRunSettingsRow
+              displayName={failedRunSettingsTarget?.displayName ?? ""}
+              failed={true}
+              onEdit={editFailedRunSettings}
             />
           ) : null
         }
