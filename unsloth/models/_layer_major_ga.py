@@ -1681,12 +1681,13 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         if k in trainer.__dict__
     }
     rng_trace = []
-    group = trainer.__dict__.pop("_unsloth_layer_major_group", None)
-    if group is None or ddp is not None or fsdp is not None:
-        group = len(fns)
+    # Not `group`: the DDP branch's agree() closes over that name for the process group.
+    per_window = trainer.__dict__.pop("_unsloth_layer_major_group", None)
+    if per_window is None or ddp is not None or fsdp is not None:
+        per_window = len(fns)
     losses, why, rolled_back = [], None, False
-    for start in range(0, len(fns), group):
-        end = min(start + group, len(fns))
+    for start in range(0, len(fns), per_window):
+        end = min(start + per_window, len(fns))
         if start and end - start < 2:
             break
         if start:
@@ -1728,11 +1729,11 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         return losses[0]
     if not losses:
         return None
-    if group < len(fns):
+    if per_window < len(fns):
         _say_once(
             trainer,
             "group",
-            f"Unsloth: offload_layers runs layer-major windows over groups of {group} micro-batches on steps whose "
+            f"Unsloth: offload_layers runs layer-major windows over groups of {per_window} micro-batches on steps whose "
             f"{len(fns)} micro-batches' layer inputs do not fit the card together.",
         )
     if ddp is not None:
