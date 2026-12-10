@@ -6229,8 +6229,10 @@ export const zhTW = {
       reasoningFormat: "推理格式",
       reasoningFormatHint: "適用於基礎模型：採用 GRPO 筆記本的對話範本，推導過程寫在 <start_working_out> 標籤之間，答案寫在 <SOLUTION> 裡。會同時切換提示與獎勵以配合。",
       warmupSteps: "格式暖身步數",
-      warmupStepsHint: "在 GRPO 之前，先用格式化的數學範例做一小段 SFT，讓模型一開始就會寫出這些標籤。0 表示略過；筆記本中大約使用 100。",
+      warmupStepsHint: "在 GRPO 之前，先用格式化的數學範例做一小段 SFT，和筆記本一樣每步一個範例，讓模型一開始就會寫出這些標籤。0 表示略過；筆記本中大約使用 100。",
       warmupContext: "需要最大序列長度至少為 {n}：暖身範例的長度較長。",
+      warmupContextStart: "格式暖身需要最大序列長度至少為 2048。請調高它，或將暖身步數設為 0。",
+      warmupBeta: "KL beta 大於 0：在 LoRA 訓練中，KL 項會把模型拉回暖身之前的狀態。筆記本使用 beta 0。",
       warmupCompletion: "開啟暖身時，最大補全長度至少為 {n}（上下文的一半），以免較長的回答被截斷。",
     },
     charts: {

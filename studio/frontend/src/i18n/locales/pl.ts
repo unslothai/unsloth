@@ -6604,8 +6604,10 @@ export const pl = {
       reasoningFormat: "Format rozumowania",
       reasoningFormatHint: "Dla modeli bazowych: szablon czatu z notatników GRPO, z pracą między tagami <start_working_out> i odpowiedzią w <SOLUTION>. Przełącza polecenie i nagrody, by się do tego dopasować.",
       warmupSteps: "Kroki rozgrzewki formatu",
-      warmupStepsHint: "Krótki przebieg SFT na sformatowanych przykładach matematycznych przed GRPO, aby model już pisał tagi. 0 pomija to; notatniki używają około 100.",
+      warmupStepsHint: "Krótki przebieg SFT na sformatowanych przykładach matematycznych przed GRPO, jeden przykład na krok jak w notatnikach, aby model już pisał tagi. 0 pomija to; notatniki używają około 100.",
       warmupContext: "Wymaga maksymalnej długości sekwencji co najmniej {n}: przykłady rozgrzewkowe są długie.",
+      warmupContextStart: "Rozgrzewka formatu wymaga maksymalnej długości sekwencji co najmniej 2048. Zwiększ ją albo ustaw liczbę kroków rozgrzewki na 0.",
+      warmupBeta: "KL beta jest większa od 0: w treningu LoRA człon KL ciągnie z powrotem do modelu sprzed rozgrzewki. Notatniki używają beta 0.",
       warmupCompletion: "Przy włączonej rozgrzewce maksymalna długość uzupełnienia wynosi co najmniej {n} (połowa kontekstu), żeby jej długie odpowiedzi nie były ucinane.",
     },
     charts: {

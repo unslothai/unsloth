@@ -98,3 +98,25 @@ test("turning the warm-up on raises a completion cap its answers don't fit", () 
   store.getState().setGrpoFormatWarmupSteps(0);
   assert.equal(store.getState().grpoMaxCompletionLength, 512);
 });
+
+test("a LoRA warm-up with KL beta above 0 is flagged, as its reference predates the warm-up", async () => {
+  const { grpoWarmupFightsKl } = await import("../src/config/training.ts");
+  const on = {
+    grpoReasoningFormat: true,
+    grpoFormatWarmupSteps: 100,
+    rlBeta: 0.04,
+    trainingMethod: "lora",
+  };
+  assert.equal(grpoWarmupFightsKl(on), true);
+  assert.equal(grpoWarmupFightsKl({ ...on, trainingMethod: "qlora" }), true);
+  // Full fine-tuning copies the reference after the warm-up; beta 0 has no KL term.
+  assert.equal(grpoWarmupFightsKl({ ...on, trainingMethod: "full" }), false);
+  assert.equal(grpoWarmupFightsKl({ ...on, rlBeta: 0 }), false);
+  assert.equal(grpoWarmupFightsKl({ ...on, rlBeta: null }), false);
+  assert.equal(grpoWarmupFightsKl({ ...on, grpoFormatWarmupSteps: 0 }), false);
+  store.getState().reset();
+  store.getState().setContextLength(2048);
+  store.getState().setGrpoReasoningFormat(true);
+  store.getState().setRlBeta(0.04);
+  assert.equal(grpoWarmupFightsKl(store.getState()), store.getState().trainingMethod !== "full");
+});

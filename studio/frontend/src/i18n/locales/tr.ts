@@ -6547,8 +6547,10 @@ export const tr = {
       reasoningFormat: "Akıl yürütme biçimi",
       reasoningFormatHint: "Temel modeller için: GRPO not defterlerinin sohbet şablonu, çalışma <start_working_out> etiketleri arasında, cevap <SOLUTION> içinde. İstemi ve ödülleri buna göre değiştirir.",
       warmupSteps: "Biçim ısınma adımları",
-      warmupStepsHint: "GRPO'dan önce biçimlendirilmiş matematik örnekleri üzerinde kısa bir SFT geçişi, böylece model etiketleri zaten yazar. 0 bunu atlar; not defterleri yaklaşık 100 kullanır.",
+      warmupStepsHint: "GRPO'dan önce biçimlendirilmiş matematik örnekleri üzerinde kısa bir SFT geçişi, not defterlerindeki gibi adım başına bir örnekle, böylece model etiketleri zaten yazar. 0 bunu atlar; not defterleri yaklaşık 100 kullanır.",
       warmupContext: "En az {n} maksimum dizi uzunluğu gerekir: ısınma örnekleri uzundur.",
+      warmupContextStart: "Biçim ısınması için en az 2048 maksimum dizi uzunluğu gerekir. Bunu artırın ya da ısınma adımlarını 0 yapın.",
+      warmupBeta: "KL beta 0'ın üzerinde: bir LoRA çalıştırmasında KL terimi modeli ısınma öncesine geri çeker. Not defterleri beta 0 kullanır.",
       warmupCompletion: "Isınma açıkken maksimum tamamlama uzunluğu en az {n} olur (bağlamın yarısı), böylece uzun yanıtları kesilmez.",
     },
     charts: {

@@ -6137,8 +6137,10 @@ export const ko = {
       reasoningFormat: "추론 형식",
       reasoningFormatHint: "베이스 모델용: GRPO 노트북의 채팅 템플릿으로, 풀이는 <start_working_out> 태그 사이에, 답은 <SOLUTION> 안에 씁니다. 프롬프트와 보상도 맞춰 바뀝니다.",
       warmupSteps: "형식 워밍업 단계",
-      warmupStepsHint: "GRPO 전에 형식을 갖춘 수학 예제로 짧게 SFT를 해서 모델이 처음부터 태그를 쓰게 합니다. 0이면 건너뜁니다. 노트북은 약 100을 씁니다.",
+      warmupStepsHint: "GRPO 전에 형식을 갖춘 수학 예제로 짧게 SFT를 해서 모델이 처음부터 태그를 쓰게 합니다. 노트북처럼 스텝마다 예제 하나를 씁니다. 0이면 건너뜁니다. 노트북은 약 100을 씁니다.",
       warmupContext: "최대 시퀀스 길이가 {n} 이상이어야 합니다. 워밍업 예제가 깁니다.",
+      warmupContextStart: "형식 워밍업에는 최대 시퀀스 길이가 2048 이상이어야 합니다. 길이를 늘리거나 워밍업 스텝을 0으로 설정하세요.",
+      warmupBeta: "KL beta가 0보다 큽니다. LoRA 실행에서는 KL 항이 워밍업 전 모델 쪽으로 되돌립니다. 노트북은 beta 0을 씁니다.",
       warmupCompletion: "워밍업이 켜져 있으면 최대 완성 길이가 {n}(컨텍스트의 절반) 이상이 되어 긴 답변이 잘리지 않습니다.",
     },
     charts: {

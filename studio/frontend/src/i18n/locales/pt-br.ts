@@ -6195,8 +6195,10 @@ export const ptBR = {
       reasoningFormat: "Formato de raciocínio",
       reasoningFormatHint: "Para modelos base: o template de chat dos notebooks de GRPO, com o raciocínio entre tags <start_working_out> e a resposta em <SOLUTION>. O prompt e as recompensas mudam para combinar.",
       warmupSteps: "Passos de aquecimento de formato",
-      warmupStepsHint: "Uma passada curta de SFT com exemplos de matemática formatados antes do GRPO, para o modelo já escrever as tags. 0 pula; os notebooks usam cerca de 100.",
+      warmupStepsHint: "Uma passada curta de SFT com exemplos de matemática formatados antes do GRPO, um exemplo por passo como nos notebooks, para o modelo já escrever as tags. 0 pula; os notebooks usam cerca de 100.",
       warmupContext: "Precisa de um comprimento máximo de sequência de {n} ou mais: os exemplos de aquecimento são longos.",
+      warmupContextStart: "O aquecimento de formato precisa de um comprimento máximo de sequência de 2048 ou mais. Aumente-o ou defina os passos de aquecimento como 0.",
+      warmupBeta: "O beta de KL está acima de 0: em uma execução LoRA, o termo KL puxa de volta para o modelo de antes do aquecimento. Os notebooks usam beta 0.",
       warmupCompletion: "Com o aquecimento ativo, o comprimento máximo de conclusão é de pelo menos {n} (metade do contexto), para que as respostas longas não sejam cortadas.",
     },
     charts: {

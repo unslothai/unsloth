@@ -6047,8 +6047,10 @@ export const zhCN = {
       reasoningFormat: "推理格式",
       reasoningFormatHint: "适用于基础模型:GRPO 笔记本的对话模板,推理过程写在 <start_working_out> 标签之间,答案写在 <SOLUTION> 中。提示和奖励会随之切换。",
       warmupSteps: "格式预热步数",
-      warmupStepsHint: "在 GRPO 之前用格式化的数学示例做一小段 SFT,让模型一开始就会写这些标签。0 表示跳过;笔记本中约为 100。",
+      warmupStepsHint: "在 GRPO 之前用格式化的数学示例做一小段 SFT,和笔记本一样每步一个示例,让模型一开始就会写这些标签。0 表示跳过;笔记本中约为 100。",
       warmupContext: "需要最大序列长度至少为 {n}:预热示例较长。",
+      warmupContextStart: "格式预热需要最大序列长度至少为 2048。请调高它,或将预热步数设为 0。",
+      warmupBeta: "KL beta 大于 0:在 LoRA 训练中,KL 项会把模型拉回预热之前的状态。笔记本使用 beta 0。",
       warmupCompletion: "开启预热时,最大补全长度至少为 {n}(上下文的一半),以免其较长的回答被截断。",
     },
     charts: {

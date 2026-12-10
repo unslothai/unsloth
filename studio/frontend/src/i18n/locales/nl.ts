@@ -6604,8 +6604,10 @@ export const nl = {
       reasoningFormat: "Reasoning-formaat",
       reasoningFormatHint: "Voor basismodellen: de chattemplate van de GRPO-notebooks, met de uitwerking tussen <start_working_out>-tags en het antwoord in <SOLUTION>. Past prompt en rewards hierop aan.",
       warmupSteps: "Format-warm-up-stappen",
-      warmupStepsHint: "Korte SFT-pass op geformatteerde wiskundevoorbeelden vóór GRPO, zodat het model de tags al schrijft. 0 slaat dit over; de notebooks gebruiken ongeveer 100.",
+      warmupStepsHint: "Korte SFT-pass op geformatteerde wiskundevoorbeelden vóór GRPO, één voorbeeld per stap zoals in de notebooks, zodat het model de tags al schrijft. 0 slaat dit over; de notebooks gebruiken ongeveer 100.",
       warmupContext: "Vereist een max. sequentielengte van {n} of meer: de warm-up-voorbeelden zijn lang.",
+      warmupContextStart: "De format-warm-up vereist een max. sequentielengte van 2048 of meer. Verhoog die, of zet de warm-upstappen op 0.",
+      warmupBeta: "KL-beta is groter dan 0: bij een LoRA-run trekt de KL-term terug naar het model van vóór de warm-up. De notebooks gebruiken beta 0.",
       warmupCompletion: "Met de warm-up aan is de max. completion-lengte minstens {n} (de helft van de context), zodat de lange antwoorden niet worden afgekapt.",
     },
     charts: {

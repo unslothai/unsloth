@@ -6549,8 +6549,10 @@ export const id = {
       reasoningFormat: "Format reasoning",
       reasoningFormatHint: "Untuk model dasar: chat template dari notebook GRPO, dengan proses berpikir di antara tag <start_working_out> dan jawaban di <SOLUTION>. Mengubah prompt dan reward agar sesuai.",
       warmupSteps: "Langkah pemanasan format",
-      warmupStepsHint: "Tahap SFT singkat pada contoh matematika yang sudah diformat sebelum GRPO, agar model sudah bisa menulis tag tersebut. 0 melewatinya; notebook memakai sekitar 100.",
+      warmupStepsHint: "Tahap SFT singkat pada contoh matematika yang sudah diformat sebelum GRPO, satu contoh per langkah seperti di notebook, agar model sudah bisa menulis tag tersebut. 0 melewatinya; notebook memakai sekitar 100.",
       warmupContext: "Membutuhkan panjang sequence maksimum {n} atau lebih: contoh pemanasan ini panjang.",
+      warmupContextStart: "Pemanasan format membutuhkan panjang sequence maksimum 2048 atau lebih. Naikkan, atau atur langkah pemanasan ke 0.",
+      warmupBeta: "KL beta di atas 0: pada run LoRA, suku KL menarik kembali ke model sebelum pemanasan. Notebook memakai beta 0.",
       warmupCompletion: "Saat pemanasan aktif, panjang completion maksimum minimal {n} (setengah konteks), agar jawaban panjangnya tidak terpotong.",
     },
     charts: {

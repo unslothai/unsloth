@@ -6255,8 +6255,10 @@ export const fr = {
       reasoningFormat: "Format de raisonnement",
       reasoningFormatHint: "Pour les modèles de base : le modèle de chat des notebooks GRPO, avec le raisonnement entre balises <start_working_out> et la réponse dans <SOLUTION>. Le prompt et les récompenses s'adaptent.",
       warmupSteps: "Étapes d'échauffement du format",
-      warmupStepsHint: "Courte passe SFT sur des exemples de maths formatés avant GRPO, pour que le modèle écrive déjà les balises. 0 la saute ; les notebooks en font environ 100.",
+      warmupStepsHint: "Courte passe SFT sur des exemples de maths formatés avant GRPO, un exemple par pas comme dans les notebooks, pour que le modèle écrive déjà les balises. 0 la saute ; les notebooks en font environ 100.",
       warmupContext: "Nécessite une longueur de séquence maximale d'au moins {n} : les exemples d'échauffement sont longs.",
+      warmupContextStart: "L'échauffement du format nécessite une longueur de séquence maximale d'au moins 2048. Augmentez-la, ou mettez les pas d'échauffement à 0.",
+      warmupBeta: "Le bêta KL est supérieur à 0 : sur un entraînement LoRA, le terme KL ramène vers le modèle d'avant l'échauffement. Les notebooks utilisent un bêta de 0.",
       warmupCompletion: "Avec l'échauffement activé, la longueur maximale de complétion est d'au moins {n} (la moitié du contexte), pour que ses longues réponses ne soient pas coupées.",
     },
     charts: {

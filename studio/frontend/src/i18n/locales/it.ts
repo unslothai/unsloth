@@ -6236,8 +6236,10 @@ export const it = {
       reasoningFormat: "Formato di ragionamento",
       reasoningFormatHint: "Per i modelli base: il template di chat dei notebook GRPO, con il ragionamento tra i tag <start_working_out> e la risposta in <SOLUTION>. Prompt e ricompense si adeguano.",
       warmupSteps: "Passi di riscaldamento del formato",
-      warmupStepsHint: "Breve passata SFT su esempi di matematica formattati prima di GRPO, così il modello scrive già i tag. 0 la salta; i notebook ne usano circa 100.",
+      warmupStepsHint: "Breve passata SFT su esempi di matematica formattati prima di GRPO, un esempio per passo come nei notebook, così il modello scrive già i tag. 0 la salta; i notebook ne usano circa 100.",
       warmupContext: "Richiede una lunghezza massima di sequenza di almeno {n}: gli esempi di riscaldamento sono lunghi.",
+      warmupContextStart: "Il riscaldamento del formato richiede una lunghezza massima di sequenza di almeno 2048. Aumentala, oppure imposta i passi di riscaldamento a 0.",
+      warmupBeta: "Il beta KL è maggiore di 0: in un addestramento LoRA il termine KL riporta verso il modello di prima del riscaldamento. I notebook usano beta 0.",
       warmupCompletion: "Con il riscaldamento attivo, la lunghezza massima di completamento è almeno {n} (metà del contesto), così le sue risposte lunghe non vengono tagliate.",
     },
     charts: {

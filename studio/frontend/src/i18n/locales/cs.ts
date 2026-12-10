@@ -6573,8 +6573,10 @@ export const cs = {
       reasoningFormat: "Formát reasoning",
       reasoningFormatHint: "Pro základní modely: chat šablona z GRPO notebooků, s postupem mezi tagy <start_working_out> a odpovědí v <SOLUTION>. Přepne prompt a rewards, aby odpovídaly.",
       warmupSteps: "Kroky zahřívání formátu",
-      warmupStepsHint: "Krátký SFT průchod na formátovaných matematických příkladech před GRPO, aby model tagy už psal. 0 ho vynechá; notebooky používají asi 100.",
+      warmupStepsHint: "Krátký SFT průchod na formátovaných matematických příkladech před GRPO, jeden příklad na krok jako v noteboocích, aby model tagy už psal. 0 ho vynechá; notebooky používají asi 100.",
       warmupContext: "Vyžaduje max. délku sekvence {n} nebo víc: ukázky zahřívání jsou dlouhé.",
+      warmupContextStart: "Zahřívání formátu vyžaduje max. délku sekvence 2048 nebo víc. Zvyšte ji, nebo nastavte kroky zahřívání na 0.",
+      warmupBeta: "KL beta je nad 0: při běhu LoRA táhne člen KL zpět k modelu před zahříváním. Notebooky používají beta 0.",
       warmupCompletion: "Se zapnutým zahříváním je max. délka dokončení aspoň {n} (polovina kontextu), aby se jeho dlouhé odpovědi neořízly.",
     },
     charts: {

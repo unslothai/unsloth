@@ -4,7 +4,8 @@ kind: rule
 description: The number inside <SOLUTION> matches the dataset's answer (reasoning format).
 ---
 type: numeric
-extract: {between: ['<SOLUTION>', '</SOLUTION>']}
+# The first number in the last <SOLUTION>, like the notebooks, so 72 apples or \boxed{72} count.
+extract: {regex: '.*<SOLUTION>(?:(?!</SOLUTION>)\D)*?(-?\d[\d,]*(?:\.\d+)?)'}
 compare_to: answer
 reference_extract: {regex: '####\s*(.+?)\s*$'}
 bands:

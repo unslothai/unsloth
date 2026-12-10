@@ -169,6 +169,22 @@ export const GRPO_DEFAULT_SYSTEM_PROMPT =
 export const GRPO_FORMAT_WARMUP_STEPS = 100;
 export const GRPO_FORMAT_WARMUP_MIN_CONTEXT = 2048;
 
+/** True when a LoRA run's KL term would pull back toward the model before the warm-up: its
+ * reference is the adapter switched off, which the warm-up never touched. */
+export function grpoWarmupFightsKl(config: {
+  grpoReasoningFormat: boolean;
+  grpoFormatWarmupSteps: number;
+  rlBeta: number | null;
+  trainingMethod: string;
+}): boolean {
+  return (
+    config.grpoReasoningFormat &&
+    config.grpoFormatWarmupSteps > 0 &&
+    (config.rlBeta ?? 0) > 0 &&
+    config.trainingMethod !== "full"
+  );
+}
+
 /** Matches warmup_completion_floor in rl_format.py: its answers fit half the context. */
 export function grpoWarmupCompletionFloor(contextLength: number): number {
   return Math.floor(Math.max(contextLength || 2048, 64) / 2);
