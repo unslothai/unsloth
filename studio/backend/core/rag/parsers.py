@@ -1925,7 +1925,10 @@ def _signs_in_words(code_page: str) -> tuple[frozenset[int], re.Pattern[bytes]] 
     signs = bytes(
         b
         for b in range(0x80, 0x100)
-        if _latin_letter(b, code_page) and not _latin_letter(b, "cp1252")
+        if _latin_letter(b, code_page)
+        and not _latin_letter(b, "cp1252")
+        # "NºCliente" and "1ªFila" put cp1252's ordinals beside letters too.
+        and bytes((b,)).decode("cp1252", "replace") not in _SIGNS_LIKE_LETTERS
     )
     if not signs:
         return None
