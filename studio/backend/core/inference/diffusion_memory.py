@@ -2925,8 +2925,27 @@ def _unified_oversize_source() -> str:
     return f"{UNIFIED_OVERSIZE_ENV}=1"
 
 
+CGROUP_LIMIT_BASIS = "cgroup_limit"
+
+
+def _cgroup_capped_capacity(memory: DeviceMemory) -> DeviceMemory:
+    """Capacity is the cgroup limit itself, not the limit minus usage."""
+    if memory.total_mib is None:
+        return memory
+    limit_mib = _cgroup_memory_limit_mib()
+    if limit_mib is None or int(limit_mib) >= int(memory.total_mib):
+        return memory
+    return replace(
+        memory, total_mib = int(limit_mib), free_mib = int(limit_mib), credit_basis = CGROUP_LIMIT_BASIS
+    )
+
+
 def unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
     """Unified memory: free = total; mps RAM is re-read so residents don't shrink the pick."""
+    return _cgroup_capped_capacity(_unified_capacity_memory(memory))
+
+
+def _unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
     capacity = replace(memory, free_mib = memory.total_mib)
     if getattr(memory, "device", None) != "mps" or memory.metal_working_set_mib is None:
         return capacity
@@ -2965,7 +2984,12 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
     if required <= int(budget):
         return None
     what = f"'{family}'" if family else "This model"
-    if free is None:
+    if getattr(memory, "credit_basis", None) == CGROUP_LIMIT_BASIS:
+        free_note = (
+            f"under this container's {int(memory.total_mib) / 1024:.0f} GB memory limit (cgroup), after "
+            "reserving room for the operating system"
+        )
+    elif free is None:
         free_note = "after reserving room for the operating system"
     elif getattr(memory, "metal_working_set_mib", None) is not None:
         free_note = (
