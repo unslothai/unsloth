@@ -161,7 +161,7 @@ def _detect_conversation_column(
 
 
 def is_plain_text_dataset(dataset) -> bool:
-    """One string column, any name; blank and null cells are skipped as prepare_raw_text_dataset drops them."""
+    """One string column, any name; blank and null cells are skipped unless typed CSV columns exist."""
     column_names = getattr(dataset, "column_names", None)
     if column_names is not None and len(list(column_names)) != 1:
         return False
@@ -174,11 +174,9 @@ def is_plain_text_dataset(dataset) -> bool:
             return False
         text = (value or "").strip()
         if not text:
-            # A numeric CSV column with a missing cell stays unknown, as before.
             if typed_csv_columns(dataset):
                 return False
             continue
-        # A column of media paths still needs its other roles mapped.
         if (
             _is_image_value(value)
             or text.lower().endswith(_AUDIO_EXTENSIONS)
