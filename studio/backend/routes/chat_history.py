@@ -60,6 +60,7 @@ from storage.studio_db import (
     clear_chat_history_with_replay_status,
     mark_clear_operation_caches_cleared,
     record_clear_operation_reap_scope,
+    reclaim_free_space,
     unreaped_clear_operation_image_ids,
     count_chat_threads,
     count_forks_for_message,
@@ -1161,6 +1162,7 @@ async def delete_threads(
     # Archives and uploads are keyed by thread id; drop them so each deleted chat does not leak a scope.
     await run_in_threadpool(_remove_thread_rag_data, payload.ids, cutoff = cutoff)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     return {"status": "deleted", "sandboxes_removed": removed, "sandboxes_kept": kept}
 
 
@@ -1468,6 +1470,7 @@ def delete_attachment(
     if not deleted:
         raise HTTPException(status_code = 404, detail = "Attachment not found")
     chat_originals.sweep()
+    reclaim_free_space()
     return {"ok": True}
 
 
@@ -1903,6 +1906,7 @@ async def delete_project(
     # The project's chats go with it, so their archives and documents have to as well.
     await run_in_threadpool(_remove_thread_rag_data, member_ids, cutoff = cutoff)
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     if project.get("sandboxPath"):
         from core.inference.tools import (
             finish_workspace_delete_when_idle,
@@ -2528,6 +2532,7 @@ async def clear_history(
         _remove_thread_rag_data, list(dict.fromkeys(thread_ids + cleared)), cutoff = cutoff
     )
     await run_in_threadpool(chat_originals.sweep)
+    await run_in_threadpool(reclaim_free_space)
     # delete_files off by default, as in DELETE /threads: the files are the user's.
     removed, kept = await _remove_sandboxes(list(dict.fromkeys(thread_ids + cleared)), delete_files)
     # Reap uses the original clear's snapshot so a replay can't reach newer chats' images.

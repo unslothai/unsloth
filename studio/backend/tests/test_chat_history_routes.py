@@ -1578,3 +1578,149 @@ def test_revision_route_reads_repeated_thread_ids(monkeypatch):
 
     too_many = "&".join(f"threadId=t{i}" for i in range(chat_history._REVISION_THREADS_MAX + 1))
     assert client.get(f"/api/chat/revision?{too_many}").status_code == 400
+
+
+def _reclaim_setup(
+    tmp_path,
+    monkeypatch,
+    *,
+    older_build = False,
+):
+    from storage import studio_db
+    from utils.paths import studio_db_path
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+
+    async def remove_sandboxes(_thread_ids, _delete_files):
+        return 0, []
+
+    monkeypatch.setattr(chat_history, "_remove_sandboxes", remove_sandboxes)
+    monkeypatch.setattr(chat_history, "_remove_thread_rag_data", lambda _ids, cutoff = None: None)
+    path = studio_db_path()
+    if older_build:
+        path.parent.mkdir(parents = True, exist_ok = True)
+        conn = sqlite3.connect(path)
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.close()
+    return studio_db, path
+
+
+def _save_big_chat(studio_db, thread_id: str, megabytes: int) -> None:
+    studio_db.upsert_chat_thread(_clear_thread_row(thread_id))
+    for index in range(megabytes):
+        studio_db.upsert_chat_message(
+            {
+                "id": f"{thread_id}-{index}",
+                "threadId": thread_id,
+                "parentId": None,
+                "role": "user",
+                "content": [{"type": "text", "text": "x" * 1_000_000}],
+                "createdAt": 1_700_000_000_000 + index,
+            }
+        )
+
+
+def _disk_bytes(path) -> int:
+    wal = path.with_name(path.name + "-wal")
+    return path.stat().st_size + (wal.stat().st_size if wal.exists() else 0)
+
+
+def _pragma(path, name: str):
+    conn = sqlite3.connect(path)
+    try:
+        return conn.execute(f"PRAGMA {name}").fetchone()[0]
+    finally:
+        conn.close()
+
+
+_REQUEST = SimpleNamespace(app = SimpleNamespace(state = SimpleNamespace()))
+
+
+def test_deleting_a_chat_gives_its_disk_space_back(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch)
+    studio_db.open_wal_keeper()
+    try:
+        _save_big_chat(studio_db, "big", 12)
+        _save_big_chat(studio_db, "kept", 2)
+        before = _disk_bytes(path)
+
+        asyncio.run(
+            chat_history.delete_threads(
+                chat_history.ChatDeleteRequest(ids = ["big"]), _REQUEST, current_subject = "test-user"
+            )
+        )
+
+        assert _disk_bytes(path) < before // 3
+        assert [message["id"] for message in studio_db.list_chat_messages("kept")] == [
+            "kept-0",
+            "kept-1",
+        ]
+        assert _pragma(path, "integrity_check") == "ok"
+        assert path.resolve() in studio_db._wal_keepers
+    finally:
+        studio_db.close_wal_keeper()
+
+
+def test_clearing_chats_shrinks_a_database_made_by_an_older_build(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch, older_build = True)
+    studio_db.upsert_app_settings({"theme": "dark"})
+    studio_db.upsert_chat_project(
+        {"id": "project-1", "name": "Kept", "createdAt": 1, "updatedAt": 1}
+    )
+    _save_big_chat(studio_db, "big", 12)
+    assert _pragma(path, "auto_vacuum") == 0
+    before = _disk_bytes(path)
+
+    asyncio.run(chat_history.clear_history(_REQUEST, current_subject = "test-user"))
+
+    assert _disk_bytes(path) < before // 3
+    assert studio_db.get_app_setting("theme") == "dark"
+    assert studio_db.get_chat_project("project-1")["name"] == "Kept"
+    assert _pragma(path, "integrity_check") == "ok"
+
+    _save_big_chat(studio_db, "again", 12)
+    refilled = _disk_bytes(path)
+    asyncio.run(
+        chat_history.delete_threads(
+            chat_history.ChatDeleteRequest(ids = ["again"]), _REQUEST, current_subject = "test-user"
+        )
+    )
+    assert _disk_bytes(path) < refilled // 3
+    assert _pragma(path, "integrity_check") == "ok"
+
+
+def test_reclaim_waits_for_a_later_delete_when_the_database_is_busy(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch)
+    _save_big_chat(studio_db, "big", 12)
+    studio_db.delete_chat_threads(["big"])
+    before = path.stat().st_size
+
+    writer = sqlite3.connect(path)
+    writer.execute("BEGIN IMMEDIATE")
+    try:
+        studio_db.reclaim_free_space()
+        assert path.stat().st_size == before
+    finally:
+        writer.rollback()
+        writer.close()
+
+    studio_db.reclaim_free_space()
+    assert path.stat().st_size < before // 3
+
+
+def test_an_older_database_is_not_rewritten_when_the_disk_is_nearly_full(tmp_path, monkeypatch):
+    studio_db, path = _reclaim_setup(tmp_path, monkeypatch, older_build = True)
+    _save_big_chat(studio_db, "big", 12)
+    _save_big_chat(studio_db, "kept", 2)
+    studio_db.delete_chat_threads(["big"])
+    before = path.stat().st_size
+    monkeypatch.setattr(
+        studio_db.shutil, "disk_usage", lambda _path: SimpleNamespace(free = 1_000_000)
+    )
+
+    studio_db.reclaim_free_space()
+
+    assert path.stat().st_size == before
+    assert len(studio_db.list_chat_messages("kept")) == 2

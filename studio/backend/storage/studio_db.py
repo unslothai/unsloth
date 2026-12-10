@@ -398,6 +398,8 @@ def _memory_peak_values(memory_peaks: Optional[dict]) -> list[Optional[int]]:
 
 
 def _ensure_schema(conn: sqlite3.Connection) -> None:
+    # Only takes effect on a new file, and only when set before WAL.
+    conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute(
         """
@@ -3721,6 +3723,41 @@ def clear_chat_history_with_replay_status(
         raise
     finally:
         conn.close()
+
+
+_RECLAIM_MIN_FREE_BYTES = 8 * 1024 * 1024
+_RECLAIM_CHUNK_PAGES = 4096
+_RECLAIM_BUSY_TIMEOUT_SECONDS = 1.0
+
+
+def reclaim_free_space() -> None:
+    try:
+        conn = get_connection(_RECLAIM_BUSY_TIMEOUT_SECONDS)
+        try:
+            page_size, pages, free = (
+                conn.execute(f"PRAGMA {name}").fetchone()[0]
+                for name in ("page_size", "page_count", "freelist_count")
+            )
+            if free * page_size < _RECLAIM_MIN_FREE_BYTES:
+                return
+            if conn.execute("PRAGMA auto_vacuum").fetchone()[0] == 2:
+                for _ in range(0, free, _RECLAIM_CHUNK_PAGES):
+                    conn.execute(f"PRAGMA incremental_vacuum({_RECLAIM_CHUNK_PAGES})").fetchall()
+                    conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+            else:
+                live_bytes = (pages - free) * page_size
+                if (
+                    free * 4 < pages
+                    or shutil.disk_usage(studio_db_path().parent).free < 2 * live_bytes
+                ):
+                    return
+                conn.execute("PRAGMA auto_vacuum=INCREMENTAL")
+                conn.execute("VACUUM")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        finally:
+            conn.close()
+    except (sqlite3.Error, OSError) as exc:
+        logger.info("Skipped reclaiming free space in studio.db: %s", exc)
 
 
 def count_chat_threads() -> int:
