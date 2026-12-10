@@ -227,6 +227,7 @@ def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
 
     # Names bound only in a branch that always returns (save_method="lora") never reach `arguments`.
     bound: set[str] = set()
+    unbound: set[str] = set()
     saw_snapshot = False
     for stmt in fn.body:
         if _is_locals_snapshot(stmt):
@@ -237,6 +238,9 @@ def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
         for sub in ast.walk(stmt):
             if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
                 bound.add(sub.id)
+            elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Del):
+                # `del name` before the snapshot keeps it out of `arguments` too.
+                unbound.add(sub.id)
     assert saw_snapshot, (
         "expected `arguments = dict(locals())` in unsloth_save_pretrained_gguf; "
         "if that changed, this guard needs updating"
@@ -245,7 +249,7 @@ def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
     deleted = set(re.findall(r'del\s+arguments\[[\'"](\w+)[\'"]\]', body))
 
     params = {a.arg for a in fn.args.args} | {a.arg for a in fn.args.kwonlyargs}
-    leaked = bound - deleted - params
+    leaked = bound - deleted - unbound - params
     assert not leaked, (
         f"these locals reach unsloth_generic_save(**arguments) as unexpected "
         f"kwargs and will break every GGUF export: {sorted(leaked)}"
