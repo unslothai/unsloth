@@ -161,8 +161,10 @@ async def register_mesh_node(
         health = await client.studio_health()
         discovered = await client.list_models()
     except Exception as exc:
-        detail = str(exc) if isinstance(exc, ValueError) else _provider_error_detail(
-            exc, base_url, listing_models = True
+        detail = (
+            str(exc)
+            if isinstance(exc, ValueError)
+            else _provider_error_detail(exc, base_url, listing_models = True)
         )
         raise HTTPException(status_code = 400, detail = detail) from None
     finally:
@@ -241,9 +243,7 @@ async def manage_mesh_model(
         raise HTTPException(status_code = 409, detail = "The Studio node is disabled.")
     if payload.model not in (row.get("models") or []):
         raise HTTPException(status_code = 403, detail = "Model is not enabled on this Studio node.")
-    api_key = resolve_provider_api_key_or_400(
-        row["id"], None, allow_saved_key = not via_api_key
-    )
+    api_key = resolve_provider_api_key_or_400(row["id"], None, allow_saved_key = not via_api_key)
     client = await asyncio.to_thread(
         ExternalProviderClient,
         provider_type = "custom",
