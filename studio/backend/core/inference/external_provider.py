@@ -139,6 +139,16 @@ def _reported_window(entry: dict[str, Any]) -> Optional[int]:
     )
 
 
+def reported_listing_window(entry: dict[str, Any], entries: list[dict[str, Any]]) -> Optional[int]:
+    """The window a self-hosted server serves for one /models entry; a LoRA adapter uses its base's."""
+    window = _reported_window(entry)
+    parent = entry.get("parent")
+    if window is None and isinstance(parent, str):
+        base = next((e for e in entries if e.get("id") == parent), None)
+        window = _reported_window(base) if base is not None else None
+    return window
+
+
 def _listed_window(entry: dict[str, Any]) -> Optional[int]:
     top = entry.get("top_provider")
     widest = _positive_int(entry.get("context_length"))

@@ -18,6 +18,7 @@ import {
 } from "./model-catalog";
 
 import { normalizeCustomReasoningConfig } from "./custom-reasoning";
+import { type ServedWindowTarget, servedWindowFor } from "./served-windows";
 
 export { modelCatalogVersion, subscribeModelCatalog } from "./model-catalog";
 
@@ -232,7 +233,8 @@ const EXTERNAL_MAX_OUTPUT_TOKENS_BY_MODEL: Array<{
   { providerType: "kimi", prefixes: ["kimi-k3"], cap: 1048576 },
 ];
 
-// Max sends no limit; the backend bounds the rest by the window (_WINDOW_ROOM_REPLY_PROVIDERS).
+// Max sends no limit: the server sizes the reply to its window, or for Ollama and Custom the
+// backend does (_WINDOW_ROOM_REPLY_PROVIDERS).
 const SERVER_WINDOW_BOUNDED_PROVIDERS = new Set([
   "llama_cpp",
   "vllm",
@@ -240,20 +242,46 @@ const SERVER_WINDOW_BOUNDED_PROVIDERS = new Set([
   "custom",
   // Saved as custom on the backend.
   "sglang",
+  // A remote Studio's omitted max_tokens is its loaded context.
+  REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
+
+// Ollama's /v1/models lists no window; its loaded num_ctx needs the model loaded.
+const LISTING_REPORTS_WINDOW_PROVIDERS = new Set(
+  [...SERVER_WINDOW_BOUNDED_PROVIDERS].filter((type) => type !== "ollama"),
+);
+
+export function listingReportsServedWindow(providerType: string | null | undefined): boolean {
+  return providerType != null && LISTING_REPORTS_WINDOW_PROVIDERS.has(providerType);
+}
 
 /** A documented cap bounds the override rather than replacing it; output floor wins. */
 export function getExternalMaxOutputTokens(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
   connectionMaxOutputTokens?: number | null,
+  connection?: ServedWindowTarget | null,
+): number {
+  return externalMaxOutputTokensAtWindow(
+    providerType,
+    modelId,
+    connectionMaxOutputTokens,
+    servedWindowFor(connection, modelId) ?? null,
+  );
+}
+
+export function externalMaxOutputTokensAtWindow(
+  providerType: string | null | undefined,
+  modelId: string | null | undefined,
+  connectionMaxOutputTokens: number | null | undefined,
+  servedWindow: number | null,
 ): number {
   const override = normalizeProviderMaxOutputTokens(connectionMaxOutputTokens);
   const documented = _documentedMaxOutputTokens(providerType, modelId);
   // Hosted APIs may cap output below the window, so only Max-sends-none providers use it.
   const window =
     providerType != null && SERVER_WINDOW_BOUNDED_PROVIDERS.has(providerType)
-      ? resolveModelCatalogEntry(providerType, modelId)?.contextLength
+      ? (servedWindow ?? resolveModelCatalogEntry(providerType, modelId)?.contextLength)
       : undefined;
   const resolved =
     documented != null
@@ -282,11 +310,13 @@ export function externalRequestMaxTokens(
   modelId: string | null | undefined,
   connectionMaxOutputTokens: number | null | undefined,
   maxTokens: number,
+  connection?: ServedWindowTarget | null,
 ): number | null {
   const cap = getExternalMaxOutputTokens(
     providerType,
     modelId,
     connectionMaxOutputTokens,
+    connection,
   );
   if (
     maxTokens >= cap &&
