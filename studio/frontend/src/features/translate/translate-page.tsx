@@ -1317,7 +1317,6 @@ export function TranslatePage() {
     translate,
     stop,
     clear,
-    markClipped,
   } = useTranslateStore(
     useShallow((state) => ({
       setSource: state.setSource,
@@ -1329,7 +1328,6 @@ export function TranslatePage() {
       translate: state.translate,
       stop: state.stop,
       clear: state.clear,
-      markClipped: state.markClipped,
     })),
   );
   const navigate = useNavigate();
@@ -1380,6 +1378,7 @@ export function TranslatePage() {
     (ImageOverlaySource & { text: string }) | null
   >(null);
   const [overlayOpen, setOverlayOpen] = useState(false);
+  const overflowingPaste = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const outputRef = useRef<HTMLDivElement>(null);
   const sourceScrollRef = useRef<HTMLDivElement>(null);
@@ -1403,7 +1402,7 @@ export function TranslatePage() {
   const stale = translationIsStale({ result, source, prefs });
   const subtitleFormat = useMemo(
     () =>
-      result && !stale && !busy && !clipped
+      result && !stale && !busy && !result.clipped && !clipped
         ? (parseSubtitles(output)?.format ?? null)
         : null,
     [result, stale, busy, clipped, output],
@@ -1469,6 +1468,7 @@ export function TranslatePage() {
     if (
       attempt &&
       attempt.source === source &&
+      attempt.clipped === clipped &&
       attempt.from === prefs.from &&
       attempt.target === prefs.target &&
       attempt.mode === prefs.mode &&
@@ -1492,6 +1492,7 @@ export function TranslatePage() {
     readyModels,
     attempt,
     source,
+    clipped,
     translate,
   ]);
 
@@ -1814,7 +1815,17 @@ export function TranslatePage() {
               >
                 <Textarea
                   value={source}
-                  onChange={(event) => setSource(event.target.value)}
+                  onChange={(event) => {
+                    const inputType = (event.nativeEvent as InputEvent)
+                      .inputType;
+                    setSource(
+                      event.target.value,
+                      false,
+                      inputType,
+                      overflowingPaste.current,
+                    );
+                    overflowingPaste.current = false;
+                  }}
                   onPaste={(event) => {
                     const box = event.currentTarget;
                     const before = box.value;
@@ -1831,8 +1842,11 @@ export function TranslatePage() {
                         max: TRANSLATE_SOURCE_MAX_CHARS.toLocaleString(locale),
                       }),
                     );
-                    // After the paste's own onChange, which may clear the flag.
-                    window.setTimeout(() => markClipped(before));
+                    // The browser applies maxlength before dispatching the input event.
+                    overflowingPaste.current = true;
+                    window.setTimeout(() => {
+                      overflowingPaste.current = false;
+                    });
                   }}
                   onKeyDown={(event) => {
                     if (

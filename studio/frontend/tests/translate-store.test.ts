@@ -521,27 +521,46 @@ test("History saves whether each source was cut, so a complete file at the limit
   assert.equal(state().clipped, true, "an entry saved before the flag keeps the length rule");
 });
 
-test("a paste cut by the limit marks the draft as cut without changing it, and undoing it unmarks it", () => {
-  state().setSource("my draft", true);
-  state().setSource("PASTEDmy draft");
-  state().markClipped("my draft");
-  assert.equal(state().source, "PASTEDmy draft");
+test("native undo and redo restore clipping across a paste or replacement", () => {
+  const complete = "x".repeat(45_000);
+  const full = complete + "y".repeat(5_000);
+  state().setSource(complete, true);
+  state().setSource(full, false, "insertFromPaste", true);
   assert.equal(state().clipped, true);
-  state().setSource("PASTEDmy draft!");
-  assert.equal(state().clipped, true);
-  state().setSource("my draft");
-  assert.equal(state().clipped, false, "Ctrl+Z back to the draft before the paste");
-  state().setSource("PASTEDmy draft");
-  state().markClipped("my draft");
-  state().setSource("other", true);
-  state().setSource("my draft");
+  state().setSource(complete, false, "historyUndo");
   assert.equal(state().clipped, false);
-  state().setSource("PASTEDmy draft");
-  state().markClipped("my draft");
-  state().setSource(`${"x".repeat(50_000)}y`, true);
-  state().setSource(state().source.slice(1));
-  assert.equal(state().clipped, true, "a file cut when opened stays cut");
-  assert.equal(state().uncut, null);
+  state().setSource(full, false, "historyRedo");
+  assert.equal(state().clipped, true);
+  state().setSource("different text", false, "insertFromPaste");
+  assert.equal(state().clipped, false);
+  state().setSource(full, false, "historyUndo");
+  assert.equal(state().clipped, true);
+});
+
+test("a one-character textarea edit of an opened CRLF file preserves clipping in History", async () => {
+  const file = "1\r\n00:00:00,000 --> 00:00:01,000\r\nHello\r\n\r\n".repeat(1_300);
+  state().setSource(file, true);
+  const edited = state().source.replace(/\r\n?/g, "\n").replace("Hello", "Jello");
+  state().setSource(edited, false, "insertText");
+  assert.equal(state().clipped, true);
+  await state().translate();
+  await settle();
+  state().restore(history.parseHistory(structuredClone(server.entries))[0]);
+  assert.equal(state().result.clipped, true);
+  assert.equal(state().clipped, true);
+});
+
+test("reusing output keeps the run's clipping flag after opening a different source", async () => {
+  reply = () => "Bonjour";
+  const long = "x".repeat(50_001);
+  for (const cut of [true, false]) {
+    state().setSource(cut ? long : "Hello", true);
+    await state().translate();
+    state().setSource(cut ? "Hello" : long, true);
+    state().outputToSource();
+    assert.equal(state().source, "Bonjour");
+    assert.equal(state().clipped, cut);
+  }
 });
 
 test("restoring a history entry during a run shows that entry, not the stopped text", async () => {
