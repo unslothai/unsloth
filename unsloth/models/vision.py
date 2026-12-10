@@ -285,6 +285,7 @@ from ._utils import (
     set_module_gradient_checkpointing,
     switch_training_mode,
     _is_seq2seq_lm_config,
+    _set_generate_param,
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
@@ -2626,7 +2627,9 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             config_pad_token_id = decoder_pad_token_id
     if (is_dia or _is_text_seq2seq_config(self.config)) and config_pad_token_id is not None:
         default_pad_token_id = config_pad_token_id
-    kwargs["pad_token_id"] = kwargs.pop("pad_token_id", default_pad_token_id)
+    _set_generate_param(
+        kwargs, "pad_token_id", kwargs.get("pad_token_id", default_pad_token_id), overwrite = False
+    )
 
     try:
         kwargs["pixel_values"] = kwargs["pixel_values"].to(dtype)
@@ -2667,9 +2670,9 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         isinstance(unsupported_fields, dict) and "cache_implementation" in unsupported_fields
     )
     if _uses_flash_attention_for_generation(self.config):
-        # Pin the literal "dynamic": None is merged back to the model default, and a static cache still arrives via kwargs or the caller's generation_config (TRL). The kwarg wins, since update runs last; skip it when the caller passed a cache.
+        # Pin the literal "dynamic": None is merged back to the model default, and a static cache still arrives via kwargs or the caller's generation_config (TRL); skip it when the caller passed a cache.
         if _caller_cache is None and not rejects_cache_fields:
-            kwargs["cache_implementation"] = "dynamic"
+            _set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
         try:
             with (
                 _get_inference_mode_context_manager(self),
@@ -2768,21 +2771,14 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     compile_config = _decode_compile_config if compile_decode else _compile_config
     if _is_decode_compile_model(self):
         _match_compiled_call(self, compile_decode)
-    if "generation_config" in kwargs:
-        kwargs["generation_config"].cache_implementation = (
-            dynamic_implementation if force_dynamic_cache else cache_implementation
-        )
-        # kwargs are applied after the config merge, so an explicit value survives.
-        if force_dynamic_cache:
-            kwargs["cache_implementation"] = dynamic_implementation
-        if cache_implementation is not None:
-            kwargs["generation_config"].compile_config = compile_config
-    else:
-        kwargs["cache_implementation"] = (
-            dynamic_implementation if force_dynamic_cache else cache_implementation
-        )
-        if cache_implementation is not None:
-            kwargs["compile_config"] = compile_config
+    _set_generate_param(
+        kwargs,
+        "cache_implementation",
+        dynamic_implementation if force_dynamic_cache else cache_implementation,
+        force = force_dynamic_cache,
+    )
+    if cache_implementation is not None:
+        _set_generate_param(kwargs, "compile_config", compile_config)
 
     decode_scope = _CompileDecodeOnRepeat(self) if compile_decode else contextlib.nullcontext()
 

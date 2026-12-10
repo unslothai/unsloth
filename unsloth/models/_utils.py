@@ -263,6 +263,29 @@ from unsloth_zoo.training_utils import (
 )
 
 
+def _set_generate_param(
+    kwargs,
+    name,
+    value,
+    overwrite = True,
+    force = False,
+):
+    # transformers 5 warns on a GenerationConfig field passed beside generation_config (TRL rollouts): set ours on
+    # a copy (TRL reuses the config). A caller's own kwarg stays a kwarg unless force: the model-default merge would
+    # refill a default-valued one (None, False) on the config. overwrite = False keeps the config's value.
+    config = kwargs.get("generation_config")
+    if config is None:
+        kwargs[name] = value
+        return
+    if name in kwargs:
+        if not force:
+            return
+        kwargs.pop(name)
+    config = kwargs["generation_config"] = copy.copy(config)
+    if overwrite or getattr(config, name, None) is None:
+        setattr(config, name, value)
+
+
 def _iter_wrapped_models(model):
     seen = set()
     current = model
