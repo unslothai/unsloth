@@ -844,7 +844,6 @@ def _computer_guard(since: Optional[float]) -> Any:
     if since is None:
         return contextlib.nullcontext()
     from core.inference.computer_use import policy
-
     return policy.unattended_computer_use(since = since)
 
 

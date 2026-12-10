@@ -86,7 +86,6 @@ class OnceSchedule(_Schedule):
 
 
 class HourlySchedule(_Schedule):
-
     kind: Literal["hourly"]
     hours: int = Field(strict = True, ge = 1, le = 24)
     # With between or days: from, from + hours, ... to inclusive; otherwise every `hours` elapsed.
@@ -102,7 +101,6 @@ class HourlySchedule(_Schedule):
 
 
 class _Repeating(_Schedule):
-
     time: Clock
     every: int = Field(1, strict = True, ge = 1, le = 99)
     start: Optional[LocalDay] = None
