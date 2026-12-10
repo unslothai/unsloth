@@ -241,7 +241,6 @@ _RESERVED_LOG_KEYS = frozenset({"event", "level", "timestamp", "logger"})
 
 
 def _resume_layout_warning(trainer) -> Optional[str]:
-    """Core's resume batch-layout warning for this train() call, None when the layout is unchanged or Core is older."""
     for callback in getattr(getattr(trainer, "callback_handler", None), "callbacks", None) or ():
         if type(callback).__name__ == "UnslothDataProgress":
             message = getattr(callback, "last_warning", None)
@@ -1258,7 +1257,7 @@ class UnslothTrainer:
                 trainer_ref._update_progress(status_message = startup.begin(args, state))
 
             def _check_resume_layout(self):
-                # Core's UnslothDataProgress sets it in its own on_train_begin, which runs after this callback's.
+                # Core's UnslothDataProgress sets last_warning in its own on_train_begin, which runs after this callback's.
                 if getattr(self, "_layout_checked", True):
                     return
                 self._layout_checked = True

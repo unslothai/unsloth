@@ -529,8 +529,6 @@ def test_substep_hook_stays_until_the_first_step_ends():
 
 
 class UnslothDataProgress:
-    """Stands in for Core's resume batch-layout callback: last_warning is set in its on_train_begin."""
-
     def __init__(self, last_warning = None):
         self.last_warning = last_warning
 
@@ -555,7 +553,7 @@ def _drive_with_layout(
     state = _state()
     state.global_step = start_step
     control = SimpleNamespace(should_training_stop = False)
-    # Trainer order: Studio's callback is added first, Core's at the inner loop, so Core's begin runs second.
+    # Core's on_train_begin runs after Studio's, so set its warning after Studio's begin.
     callback.on_train_begin(None, state, control)
     data_progress.last_warning = last_warning
     for step in range(start_step + 1, start_step + steps + 1):
