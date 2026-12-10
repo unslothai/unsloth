@@ -327,7 +327,10 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
         return None
     if not any(
         _pipeline_complete(
-            fam, d, without_transformer = True, root_text_encoder = _planned_root_text_encoder(fam, request)
+            fam,
+            d,
+            without_transformer = True,
+            root_text_encoder = _planned_root_text_encoder(fam, request),
         )
         for d in dirs
     ):
