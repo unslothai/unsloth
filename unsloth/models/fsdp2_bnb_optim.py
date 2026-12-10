@@ -26,7 +26,6 @@ _STATE_KEYS = ("state1", "state2")
 # Per-parameter history vectors bitsandbytes keeps next to the moments: gnorm_vec (percentile_clipping
 # < 100: the last 100 squared gradient norms, of this rank's shard) and unorm_vec (max_unorm > 0).
 _AUX_KEYS = {"gnorm_vec": 100, "unorm_vec": 1}
-# Marks a gnorm_vec that holds no restored history (the stand-in's optimizer.py reads the same key).
 _GNORM_UNSEEDED = "_unsloth_gnorm_vec_unseeded"
 _TORCH_ADAM_KEYS = {"state1": "exp_avg", "state2": "exp_avg_sq"}
 
@@ -303,7 +302,6 @@ class _LocalShardMixin:
             self.check_overrides()
             self.to_gpu()
             self.initialized = True
-        # The stand-in's override check, once over every weight: this loop steps them one by one.
         preflight = getattr(self, "_unsloth_preflight_overrides", None)
         if preflight is not None:
             preflight()
@@ -449,8 +447,6 @@ class _LocalShardMixin:
             if value is not None and value.numel() == raw[key].numel():
                 raw[key].copy_(value.reshape(raw[key].shape).to(raw[key].device, raw[key].dtype))
             elif key == "gnorm_vec":
-                # init_state's zeros, not a history (clipping was off when saved, or another world size):
-                # the stand-in seeds it from the first resumed gradient instead of clipping against zeros.
                 raw[_GNORM_UNSEEDED] = True
 
     def load_state_dict(self, state_dict, *args, **kwargs):

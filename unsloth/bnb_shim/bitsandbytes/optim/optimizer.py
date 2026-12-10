@@ -704,12 +704,9 @@ class Optimizer8bit(torch.optim.Optimizer):
                             self.state[p][k] = v.to(p.device)
 
     def _unsloth_preflight_overrides(self):
-        """Refuse an unsupported per-weight override before any weight steps, so a later refusal cannot
-        leave earlier weights stepped. Wrappers that step weights one by one or chunk by chunk (FSDP2,
-        optimizer-state offload) call it once over the whole step. Only the overrides are scanned unless
-        one is unsupported."""
+        """Refuse unsupported overrides before any weight steps, so a refusal can't leave earlier weights stepped."""
         if not self.initialized:
-            self.check_overrides()  # the first step's per-module overrides (idempotent)
+            self.check_overrides()
         if any(
             _unsupported(c, self)
             for d in (self.mng.index2config, self.mng.pid2config)
@@ -1288,7 +1285,6 @@ def _clipping_scales(p, grad, state, config, step, beta1, beta2, eps):
     percentile = config.get("percentile_clipping", 100)
     if percentile < 100:
         gnorm_vec = state.get("gnorm_vec")
-        # Seed when there is no history, or when a loader allocated one but restored none into it.
         seed = state.pop(_GNORM_UNSEEDED, False) or gnorm_vec is None
         if gnorm_vec is None:
             gnorm_vec = state["gnorm_vec"] = torch.zeros(
