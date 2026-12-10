@@ -131,7 +131,7 @@ LATE_DAILY = {**DAILY_3, "time": "23:30", "until": "2026-10-17"}
             "2026-10-14T00:00",
             "2026-10-15T13:00",
         ),
-        # An hourly window keeps its grid and days; an end date is inclusive in the task's zone.
+        # The end date is inclusive, in the task's zone.
         (WINDOW, "UTC", "2026-10-16T17:30", "2026-10-19T09:00"),
         (WINDOW, "UTC", "2026-10-14T10:15", "2026-10-14T11:00"),
         ({**DAILY_3, "until": "2026-10-17"}, "UTC", "2026-10-15T12:00", "2026-10-17T09:00"),
@@ -151,7 +151,6 @@ def test_next_run_after(schedule, zone, after, expected):
         (DAILY_3, "UTC", ["2026-10-14T09:00", "2026-10-17T09:00", "2026-10-20T09:00"]),
         (WEEKLY_2, "UTC", ["2026-10-16T09:00", "2026-10-26T09:00", "2026-10-30T09:00"]),
         (MONTHLY_2, "UTC", ["2027-02-15T09:00", "2027-04-15T09:00", "2027-06-15T09:00"]),
-        # A month's last day clamps without drifting from the 31st.
         (MONTH_END, "UTC", ["2027-01-31T09:00", "2027-04-30T09:00", "2027-07-31T09:00"]),
         # 02:30 does not exist on 2026-03-08 in New York and runs at 03:30 EDT.
         (DST_DAILY, NY, ["2026-03-06T07:30", "2026-03-08T07:30", "2026-03-10T06:30"]),
@@ -247,7 +246,7 @@ def test_malformed_schedules_are_refused(schedule):
 
 @pytest.mark.parametrize("time", ["09:00\n", "09:00\r", " 09:00"])
 def test_a_clock_with_stray_whitespace_is_stored_plain(time):
-    # $ matches before a final newline, so older rows may hold one that the clock parse rejects.
+    # `$` matches before a final newline, so old rows may hold one.
     schedule = parse_schedule({"kind": "daily", "time": time})
     assert schedule.time == "09:00"
     assert next_run_after(schedule, "UTC", 0) is not None
@@ -523,7 +522,7 @@ def test_task_tools_a_legacy_web_search_row_reads_back_as_tools(tmp_path, monkey
     monkeypatch.setattr(db, "get_connection", connect)
     assert db.get_task("on")["tools"] == ["web_search"]
     assert db.get_task("off")["tools"] == []
-    # Tasks made before the time limit had no total cap, so they keep the largest one.
+    # Rows from before the limit keep the 360-minute maximum.
     assert db.get_task("on")["maxRunMinutes"] == 360
 
 
@@ -4176,7 +4175,7 @@ CODE = ["python", "terminal", "edit_file", "view_image"]
 def test_task_tools_full_access_and_computer_are_owner_only(client, virtual_desktop, monkeypatch):
     url = f"/api/scheduled-tasks/{create(client).json()['id']}"
     monkeypatch.setattr(policy, "full_access_permitted", lambda: False)
-    # The desktop reports no idle time, so these 403s come before the availability check.
+    # The 403 comes before the idle-time availability check.
     assert create(client, access = "full").status_code == 403
     assert create(client, **COMPUTER).status_code == 403
     assert client.patch(url, json = {"access": "full"}).status_code == 403
@@ -4199,7 +4198,6 @@ def test_task_tools_a_computer_task_needs_full_access_and_a_desktop_with_idle_ti
     assert create(client, tools = ["computer"]).status_code == 422
     url = f"/api/scheduled-tasks/{create(client, **COMPUTER).json()['id']}"
     assert client.patch(url, json = {"access": "sandboxed"}).status_code == 422
-    # Once the desktop stops reporting idle time, the task can still be renamed or turned off.
     virtual_desktop.reset()
     assert client.patch(url, json = {"title": "Desktop"}).status_code == 200
     assert client.patch(url, json = {"tools": []}).json()["tools"] == []
@@ -4305,12 +4303,11 @@ def test_run_tools_computer_task_runs_only_on_a_desktop_neither_user_nor_chat_is
         run("task-2")
     assert typing.value.code == "computer_busy"
     virtual_desktop.user_input(seconds_ago = 600)
-    # A chat's input hides the user's, so it counts as the computer being in use.
+    # A chat's input hides the user's, so the computer counts as in use.
     monkeypatch.setattr(virtual_desktop, "last_chat_input_at", time.time() - 60)
     with pytest.raises(RunFailed) as chatting:
         run("task-3")
     assert chatting.value.code == "computer_busy" and producer.payload is None
-    # An earlier scheduled run's own input does not hold back the next computer task.
     monkeypatch.setattr(virtual_desktop, "last_chat_input_at", 0.0)
     monkeypatch.setattr(virtual_desktop, "last_synthetic_input_at", time.time() - 60)
     run("task-4")

@@ -130,16 +130,14 @@ function Row({
   id?: string;
   label: string;
   hint?: string;
-  /** A line under the row, for what the value means or why it can't change. */
   description?: ReactNode;
   descriptionId?: string;
   children: ReactNode;
 }) {
   const line = (
-    // A control that wraps under its label stays on the value edge, like the ones that fit beside it.
     <div className={cn("flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-2 [&>:last-child]:ms-auto", description && "min-h-12 pb-0")}>
       <span className="flex items-center gap-1.5">
-        {/* A row whose control names itself (a group, or a button with its own label) gets plain text, not a label tied to nothing. */}
+        {/* No id: the control names itself, so plain text, not a label tied to nothing. */}
         {id ? (
           <label htmlFor={id} className="text-ui-15 text-foreground">
             {label}
@@ -153,7 +151,6 @@ function Row({
               <button
                 type="button"
                 aria-label={hint}
-                // The hit area reaches 24px around the small icon without moving it.
                 className="relative inline-flex rounded text-muted-foreground transition-colors after:absolute after:-inset-1.5 after:content-[''] hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
                 <HugeiconsIcon icon={InformationCircleIcon} className="size-[var(--ui-icon-size-hint)]" />
@@ -178,10 +175,9 @@ function Row({
   );
 }
 
-// Small error text: the shared destructive red is under 4.5:1 on the card at this size, in both themes.
+// The shared destructive red is under 4.5:1 on the card at this size.
 const ERROR_TEXT = "text-[#c23b30] dark:text-[#f28b84]";
 
-// Past this many skills, the picked list gets a filter field.
 const SKILL_FILTER_FROM = 10;
 
 // Dark mode separates by fill, not outline: a white wash on the card surface, no borders or dividers.
@@ -189,14 +185,9 @@ const CARD =
   "flex flex-col divide-y divide-border overflow-hidden rounded-[20px] border border-border dark:divide-y-0 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]";
 const BARE_SELECT =
   "-mr-1.5 h-9 w-auto gap-1.5 border-none bg-transparent px-3.5 text-ui-15 text-muted-foreground shadow-none hover:text-foreground focus-visible:ring-1 dark:bg-transparent";
-// Keeps the input's own field shape, so it reads as editable among the bare selects, and leaves
-// room on the right for the stepper that shows on hover and focus.
 const NUMBER_FIELD = "w-15 pl-3 pr-7 text-center text-ui-15 tabular-nums shadow-none dark:[color-scheme:dark]";
-// A count with its own − and + buttons. The buttons sit inside the pill, inset evenly so their
-// circles follow its curve; the field steps with the arrow keys, so they stay out of the tab order.
 const STEPPER =
   "flex h-7 shrink-0 items-center rounded-full border border-border bg-background p-0.5 transition-colors has-[input:focus-visible]:border-ring dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:has-[input:focus-visible]:bg-[rgb(255_255_255_/_calc(0.12*var(--contrast-wash-gain,1)))]";
-// The ::after reaches above and below the 24px circle, for a taller touch target that doesn't overlap the field.
 const STEP_BUTTON =
   "relative after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] flex aspect-square h-full cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] hover:text-foreground active:bg-[rgb(0_0_0_/_calc(0.1*var(--contrast-wash-gain,1)))] disabled:cursor-default disabled:bg-transparent disabled:opacity-35 dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))] dark:active:bg-[rgb(255_255_255_/_calc(0.15*var(--contrast-wash-gain,1)))] [-webkit-tap-highlight-color:transparent]";
 
@@ -225,7 +216,7 @@ function CountStepper({
       tabIndex={-1}
       aria-hidden={true}
       disabled={disabled || (direction === -1 ? value <= min : value >= max)}
-      // Keeps focus in the field (or wherever it was) instead of on a button that is not in the tab order.
+      // Keeps focus off a button that is out of the tab order.
       onMouseDown={(event) => event.preventDefault()}
       onClick={() => step(direction)}
       className={STEP_BUTTON}
@@ -373,7 +364,7 @@ function DateField({
           defaultMonth={day}
           startMonth={first}
           showOutsideDays={false}
-          // Six rows in every month, so paging months never resizes the popover and flips its side.
+          // Six rows every month, so paging never resizes the popover and flips its side.
           fixedWeeks={true}
           disabled={first && { before: first }}
           onSelect={(picked) => {
@@ -526,10 +517,9 @@ export function TaskDialog({
     task ? taskToolFormFromTask(task) : defaultTaskToolForm(),
   );
   const patchTools = (patch: Partial<TaskToolForm>) => setTools((current) => ({ ...current, ...patch }));
-  // Undefined until the task list loads: no reason yet, so the switch stays usable and the server decides.
+  // Undefined until the list loads: the switch stays usable and the server decides.
   const computerUnavailable = useScheduledTasksStore((state) => state.computerUseUnavailable) ?? null;
   const computerUnavailableCode = useScheduledTasksStore((state) => state.computerUseUnavailableCode);
-  // The two scheduled-only reasons are worded here; any other comes from the server, after a lead-in.
   const computerUnavailableText =
     computerUnavailable === null
       ? undefined
@@ -538,10 +528,9 @@ export function TaskDialog({
         : computerUnavailableCode === "no_idle_time"
           ? t("scheduledTasks.form.computerUseNoIdleTime")
           : `${t("scheduledTasks.form.computerUseUnavailableHere")} ${computerUnavailable}`;
-  // The Access that computer use replaced with Full access, restored when computer use is turned off again.
   const accessBeforeComputer = useRef<TaskToolForm["access"] | null>(null);
   const chosenBeforeAll = useRef<string[]>([]);
-  // The computer-use reason may be stale (Settings changed since the list loaded, or opened from a chat).
+  // The reason may be stale: Settings may have changed since the list loaded.
   const refreshTasks = useScheduledTasksStore((state) => state.refresh);
   useEffect(() => {
     void refreshTasks();
@@ -552,7 +541,6 @@ export function TaskDialog({
   const skillOptions = skillCatalog
     .filter((skill) => skill.valid && skill.enabled && !skill.shadowed)
     .map((skill) => ({ name: skill.name, label: skill.name }));
-  // Only a loaded catalog can say a picked skill is gone; while loading, or after a failed load, it keeps its plain name.
   const skillCatalogKnown = skillsListed && !skillsError;
   for (const name of chosenSkills) {
     if (!skillOptions.some((skill) => skill.name === name)) {
@@ -560,7 +548,6 @@ export function TaskDialog({
     }
   }
   const filterWord = skillFilter.trim().toLocaleLowerCase();
-  // Picked skills stay in view, so a filter never hides what the task will get.
   const shownSkillOptions = filterWord
     ? skillOptions.filter((skill) => chosenSkills.includes(skill.name) || skill.label.toLocaleLowerCase().includes(filterWord))
     : skillOptions;
@@ -620,7 +607,6 @@ export function TaskDialog({
   const efforts = effortChoices(connection, loadedReasoning);
   const effort = chosenEffort !== null && efforts.includes(chosenEffort) ? chosenEffort : null;
   const { scrolled, moreBelow, attach: attachBody, onScroll: onBodyScroll } = useScrollFades();
-  // Fades the prompt's cut edge, so text past it shows there is more.
   const { attach: attachPrompt, onScroll: onPromptScroll, className: promptFade } = useScrollFades();
   const [advanced, setAdvanced] = useState(() =>
     task === null
@@ -646,12 +632,10 @@ export function TaskDialog({
   const inLimit = (value: number, max: number) => Number.isInteger(value) && value >= 1 && value <= max;
   const toolCallsValid = inLimit(tools.maxToolCalls, 200);
   const minutesValid = inLimit(tools.maxRunMinutes, 360);
-  // An out-of-range limit keeps Advanced open, so the field saying why Create is off stays in view.
   const advancedLocked = !toolCallsValid || !minutesValid;
   const advancedOpen = advanced || advancedLocked;
-  // A limit says it's out of range once its field is left, or at once when the saved task already is.
   const [limitsLeft, setLimitsLeft] = useState(() => ({ calls: !toolCallsValid, minutes: !minutesValid }));
-  // Read out what shows up after focus has moved on: a limit's error, or Access switching to Full access.
+  // Live-region text for what appears after focus has moved on.
   const [announcement, setAnnouncement] = useState("");
   const announce = (text: string) => {
     // Cleared first, so the same text is read again.
@@ -659,7 +643,6 @@ export function TaskDialog({
     requestAnimationFrame(() => setAnnouncement(text));
   };
   const limitError = (label: TranslationKey, error: TranslationKey) => `${t(label)}: ${t(error)}`;
-  // A fixed limit takes its error out of the live region, so it isn't found later.
   const clearLimitError = (label: TranslationKey, error: TranslationKey) =>
     setAnnouncement((current) => (current === limitError(label, error) ? "" : current));
   const showCallsError = !toolCallsValid && limitsLeft.calls;
@@ -724,7 +707,7 @@ export function TaskDialog({
           allowModelLoad: allowLoad,
           archiveSuccessful,
           projectId,
-          // Only what differs from the server's defaults (a task with no tool fields).
+          // Only what differs from the server's defaults.
           ...taskToolPatch({} as ScheduledTask, tools),
           ...(mcpServerIds.length ? { mcpServerIds } : {}),
           ...(chat ? { threadId: chat.id } : {}),
@@ -825,7 +808,6 @@ export function TaskDialog({
                 )
               }
               onKeyDown={(event) => {
-                // The picker takes Enter, Tab, the arrows and Escape while it is open.
                 if (mentions.onKeyDown(event)) event.stopPropagation();
               }}
               onCompositionStart={() => {
@@ -954,7 +936,6 @@ export function TaskDialog({
           </Row>
           {form.repeat === "custom" && (
             <Row id={`${ids}-every`} label={t("scheduledTasks.form.every")}>
-              {/* On a very narrow row the unit drops under the count instead of shrinking to an ellipsis. */}
               <span className="flex min-w-0 flex-wrap items-center justify-end gap-x-0.5 gap-y-1">
                 <CountStepper
                   id={`${ids}-every`}
@@ -1128,7 +1109,7 @@ export function TaskDialog({
             <Switch
               id={`${ids}-computer`}
               checked={tools.computer}
-              // Computer use runs only with Full access, so turning it on sets that too.
+              // Computer use needs Full access, so turning it on sets that too.
               onCheckedChange={(computer) => {
                 if (computer) {
                   accessBeforeComputer.current = tools.access === "full" ? null : tools.access;
@@ -1138,13 +1119,11 @@ export function TaskDialog({
                   accessBeforeComputer.current = null;
                   patchTools(previous ? { computer, access: previous } : { computer });
                 }
-                // It also switched Access to Full access; say so, and bring the warning into view.
                 if (computer && tools.access !== "full") {
                   announce(`${t("scheduledTasks.form.computerUseNeedsFull")} ${t("scheduledTasks.form.fullAccessWarning")}`);
                 }
                 if (computer) requestAnimationFrame(() => document.getElementById(`${ids}-access-note`)?.scrollIntoView({ behavior: scrollBehavior(), block: "nearest" }));
               }}
-              // A task that already has it can still turn it off.
               disabled={busy || (computerUnavailable !== null && !tools.computer)}
               aria-describedby={
                 [computerUnavailable !== null && `${ids}-computer-note`, tools.computer && `${ids}-access-note`]
@@ -1159,7 +1138,6 @@ export function TaskDialog({
               id={`${ids}-access`}
               label={t("scheduledTasks.form.access")}
               descriptionId={`${ids}-access-note`}
-              // Next to the value it explains, so turning on computer use can't switch it out of sight.
               description={tools.access === "full" ? (
                 <>
                   <span className={ERROR_TEXT}>{t("scheduledTasks.form.fullAccessWarning")}</span>
@@ -1219,7 +1197,6 @@ export function TaskDialog({
               <Select
                 value={tools.skills === "*" ? "all" : "chosen"}
                 onValueChange={(value) => {
-                  // The picks come back when Only skills you pick is chosen again.
                   if (value === "all") {
                     if (tools.skills !== "*") chosenBeforeAll.current = tools.skills;
                     patchTools({ skills: "*" });
@@ -1262,7 +1239,7 @@ export function TaskDialog({
                   />
                 </search>
               )}
-              {/* Seven and a half rows, so the cut row shows the list scrolls: in spacing units, so the cut holds at every UI scale; the inline padding keeps focus rings unclipped. */}
+              {/* 7.5 rows, so the cut row shows the list scrolls; in spacing units so the cut holds at every UI scale. */}
               <div className="-mx-1 max-h-74 space-y-2 overflow-y-auto overscroll-contain px-1">
               {shownSkillOptions.map((skill) => (
                 <div key={skill.name} className="flex min-h-8 items-center">
@@ -1282,7 +1259,6 @@ export function TaskDialog({
                 </div>
               ))}
               </div>
-              {/* The picked skills stay listed, so say when none of the list matched. */}
               {filterWord && !skillOptions.some((skill) => skill.label.toLocaleLowerCase().includes(filterWord)) && (
                 <p className="text-ui-13 text-muted-foreground"><bdi>{t("skills.noMatch", { query: skillFilter.trim() })}</bdi></p>
               )}
@@ -1301,13 +1277,11 @@ export function TaskDialog({
               ) : skillCatalogKnown && !skillOptions.length ? (
                 <p className="text-ui-13 text-muted-foreground">{t("scheduledTasks.form.skillsEmpty")}</p>
               ) : null}
-              {/* Says why Create is off, in the neutral voice of a hint; only when there is something to pick. */}
               {!chosenSkills.length && skillOptions.length > 0 && (
                 <p id={`${ids}-skills-note`} className="pt-2 text-ui-13 leading-snug text-muted-foreground"><bdi>{t("scheduledTasks.form.skillsPickOne")}</bdi></p>
               )}
             </div>
           )}
-          {/* With no server to pick, a plain row still says MCP tools exist and where to turn them on, like an unavailable computer use. */}
           {mcpOptions.length > 0 ? (
             <div
               role="group"
@@ -1363,7 +1337,6 @@ export function TaskDialog({
             type="button"
             aria-expanded={advancedOpen}
             aria-controls={advancedOpen ? `${ids}-advanced` : undefined}
-            // An out-of-range limit holds the section open, so the toggle can't seem to do nothing.
             aria-disabled={advancedLocked || undefined}
             onClick={() => {
               if (advancedLocked) return;

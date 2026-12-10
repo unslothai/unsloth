@@ -51,13 +51,13 @@ class Backend:
     name = "none"
     shortcut_modifier = "ctrl"
     os_name = "this computer"
-    # Wall clock (time.time()) of the last input the computer tool posted; tool.py stamps it.
+    # time.time() of the tool's last posted input; tool.py stamps it.
     last_synthetic_input_at: float = 0.0
-    # The same, for input a chat posted (not a scheduled run): someone may be watching it.
+    # Same, for input a chat posted, not a scheduled run: someone may be watching.
     last_chat_input_at: float = 0.0
-    # Wall clock of the user's last input as last seen, kept while the tool's own input is newer.
+    # The user's last input as last seen; kept while the tool's own input is newer.
     _user_input_at: Optional[float] = None
-    # The list route and a run's tool thread both read and update _user_input_at.
+    # The list route and a run's tool thread both update _user_input_at.
     _user_input_lock = threading.Lock()
 
     def _seconds_since_any_input(self) -> Optional[float]:
@@ -70,7 +70,7 @@ class Backend:
         with self._user_input_lock:
             try:
                 idle = self._seconds_since_any_input()
-            except Exception:  # noqa: BLE001 - an unreadable clock is an unknown one
+            except Exception:  # noqa: BLE001
                 return None
             if idle is None:
                 return None

@@ -73,7 +73,6 @@ export function ZonePicker({
                     setQuery("");
                     onChange(id);
                   }}
-                  // About 400 rows: the browser skips laying out the ones off screen.
                   className="cursor-pointer [contain-intrinsic-size:auto_2rem] [content-visibility:auto]"
                 >
                   <span className="min-w-0 truncate">{label}</span>

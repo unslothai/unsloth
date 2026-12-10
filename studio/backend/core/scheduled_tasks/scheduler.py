@@ -36,7 +36,7 @@ _HEARTBEAT_SECONDS = 30.0
 _STALE_RUN_MS = 2 * 60 * 1000
 # Without progress, as Chat's background runs; total time is not capped.
 _RUN_TIMEOUT_SECONDS = 20 * 60
-# A task's time limit is in minutes; tests shrink the minute.
+# Tests shrink the minute.
 _SECONDS_PER_MINUTE = 60
 # Not `: keep-alive`: the routes also send it while generation is stalled.
 _PROGRESS_MARKERS = (
@@ -46,7 +46,6 @@ _PROGRESS_MARKERS = (
     b": admission-done",
 )
 _CANCEL_GRACE_SECONDS = 10.0
-# A computer task runs only when nobody has touched the computer for this long.
 _COMPUTER_AWAY_SECONDS = 300
 # Chat's Code group (features/chat/api/chat-adapter.ts).
 _CODE_TOOLS = ("python", "terminal", "edit_file", "view_image")
@@ -760,10 +759,10 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
 
 
 def task_session_id(task: dict) -> str:
-    """The sandbox a task's code runs in: its project's, shared with that project's chats, else its own."""
+    """A project's sandbox, shared with its chats, else the task's own."""
     from core.inference.tools import project_session_id
 
-    # A deleted project's kept files are not this task's to write: it falls back to its own folder.
+    # A deleted project's folder is not this task's to write: fall back to its own.
     project_id = _project_or_none(task.get("projectId"))
     if project_id:
         return project_session_id(project_id)
@@ -771,7 +770,7 @@ def task_session_id(task: dict) -> str:
 
 
 def remove_task_folder_when_idle(task_id: str, timeout: float = 600.0) -> threading.Thread:
-    """A deleted task's own folder goes once no tool call still uses it. A failure is logged, not retried."""
+    """Waits until no tool call uses the folder; a failure is logged, not retried."""
     from core.inference.tools import remove_session_sandbox, wait_for_sessions_idle
     from utils.account_context import account_thread
 
@@ -781,7 +780,7 @@ def remove_task_folder_when_idle(task_id: str, timeout: float = 600.0) -> thread
         try:
             wait_for_sessions_idle([session], timeout = timeout)
             remove_session_sandbox(session, delete_files = True)
-        except Exception:  # noqa: BLE001 - a leftover folder must not break a delete
+        except Exception:  # noqa: BLE001
             logger.warning(
                 "Could not remove the folder of scheduled task %s", task_id, exc_info = True
             )
@@ -794,7 +793,6 @@ def remove_task_folder_when_idle(task_id: str, timeout: float = 600.0) -> thread
 
 
 def _tool_fields(task: dict) -> dict:
-    """Use only the tools the task turns on; nobody can answer an approval, so none waits for one."""
     from core.inference.computer_use.tool import COMPUTER_TOOL_NAME
     from state.tool_policy import get_tool_policy
 
@@ -813,7 +811,6 @@ def _tool_fields(task: dict) -> dict:
     if "code" in tools:
         enabled.extend(_CODE_TOOLS)
     if skills_on:
-        # Reading skills only: a run never writes one.
         enabled.append("read_skill")
     if "computer" in tools:
         enabled.append(COMPUTER_TOOL_NAME)
@@ -830,11 +827,11 @@ def _tool_fields(task: dict) -> dict:
         "nudge_tool_calls": False,
         "max_tool_calls_per_message": int(task.get("maxToolCalls") or 50),
     }
-    # Access is about Code and computer use; a stored Full access with both off bypasses nothing else.
+    # A stored Full access with Code and computer both off bypasses nothing.
     if task.get("access") == "full" and tools & {"code", "computer"}:
         fields.update({"permission_mode": "full", "bypass_permissions": True})
     else:
-        # "off" asks only for a risky call outside the OS sandbox, and an unattended run denies that.
+        # "off" asks only for a risky call outside the OS sandbox, which an unattended run denies.
         fields.update(
             {"permission_mode": "off", "sandbox_level": task.get("sandboxLevel") or "high"}
         )
@@ -844,7 +841,6 @@ def _tool_fields(task: dict) -> dict:
 
 
 def _computer_guard(since: Optional[float]) -> Any:
-    """After since, the user touching the computer ends computer use for the rest of the run."""
     if since is None:
         return contextlib.nullcontext()
     from core.inference.computer_use import policy
@@ -853,9 +849,7 @@ def _computer_guard(since: Optional[float]) -> Any:
 
 
 def _check_computer(task: dict) -> Optional[float]:
-    """A computer task runs only where it can, and only while nobody is using the computer.
-
-    Returns when the idle reading was taken: input after it means the user is back."""
+    """Returns when the idle reading was taken; input after it means the user is back."""
     if "computer" not in (task.get("tools") or ()):
         return None
     from core.inference.computer_use import policy
@@ -863,7 +857,6 @@ def _check_computer(task: dict) -> Optional[float]:
 
     reason = policy.scheduled_unavailable_reason()
     if reason:
-        # The two scheduled-only reasons get codes the UI translates; the rest keep the server's text.
         code = {"off": "computer_off", "no_idle_time": "computer_no_idle_time"}.get(
             policy.scheduled_unavailable_code(reason) or "", "computer_unavailable"
         )
@@ -873,8 +866,7 @@ def _check_computer(task: dict) -> Optional[float]:
     idle = backend.seconds_since_user_input()
     if idle is None:
         raise RunFailed("computer_no_idle_time", policy.NO_IDLE_TIME)
-    # A chat driving the computer is using it too, and its input can hide the user's. An earlier
-    # scheduled run's input is not: back-to-back computer tasks still run.
+    # A chat's input can hide the user's; a scheduled run's can't, so back-to-back tasks still run.
     driven = since - backend.last_chat_input_at
     if idle < _COMPUTER_AWAY_SECONDS or driven < _COMPUTER_AWAY_SECONDS:
         raise RunFailed("computer_busy")
@@ -957,7 +949,7 @@ async def generate_answer(
         require_for_model_switch,
     )
 
-    # The task's own limit covers everything from here: restoring, admission, loading and generation.
+    # The task's time limit covers everything from here, restoring through generation.
     deadline = asyncio.get_running_loop().time() + _SECONDS_PER_MINUTE * int(
         task.get("maxRunMinutes") or 30
     )
@@ -981,7 +973,6 @@ async def generate_answer(
         progressed_at = loop.time()
 
     def budget() -> tuple[float, str]:
-        """Seconds left, and the failure once they run out: a stall, or the task's time limit."""
         stalled = progressed_at + _RUN_TIMEOUT_SECONDS - loop.time()
         limited = deadline - loop.time()
         if limited <= stalled:
@@ -1111,7 +1102,7 @@ async def generate_answer(
                 if payload._scheduled_skill_names is not None:
                     from core.inference.skills import set_skill_scope
 
-                    # This task's own context, which ends with it: the stream and its tool loop run here.
+                    # Not reset: this task's own context ends with it.
                     set_skill_scope(payload._scheduled_skill_names)
                 try:
                     reply = await produce_openai_chat_completions(

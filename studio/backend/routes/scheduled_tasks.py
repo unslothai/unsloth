@@ -48,7 +48,6 @@ ProjectId = Annotated[str, Field(max_length = 128), AfterValidator(_not_blank)]
 McpServerId = Annotated[str, Field(max_length = 128), AfterValidator(_not_blank)]
 McpServerIds = Annotated[list[McpServerId], Field(max_length = 64)]
 ThreadId = Annotated[str, Field(max_length = 128), AfterValidator(_not_blank)]
-# Chat's tools: web search, the Code group (Python, Terminal, file edits) and computer use.
 Tool = Literal["web_search", "code", "computer"]
 Tools = Annotated[list[Tool], Field(max_length = 3), AfterValidator(_unique)]
 
@@ -65,7 +64,7 @@ SkillName = Annotated[
     Field(pattern = r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$"),
     AfterValidator(_no_double_hyphen),
 ]
-# At least one: an empty list would offer read_skill with nothing it may read.
+# Never empty: read_skill would have nothing it may read.
 SkillNames = Annotated[list[SkillName], Field(min_length = 1, max_length = 64), AfterValidator(_unique)]
 # "*" is every enabled skill (chat's default), a list only those, null skills off.
 Skills = Optional[Union[Literal["*"], SkillNames]]
@@ -191,9 +190,8 @@ class ScheduledTaskList(BaseModel):
     tasks: list[ScheduledTask]
     # Server clock (nextRunAt and run times use it); clients time refreshes from it.
     now: int
-    # Why this caller can't schedule computer use, or None when they can.
     computerUseUnavailable: Optional[str] = None
-    # off, no_idle_time (worded by the UI) or other (shown with computerUseUnavailable's text).
+    # The UI words off and no_idle_time; other shows computerUseUnavailable's text.
     computerUseUnavailableCode: Optional[Literal["off", "no_idle_time", "other"]] = None
 
 
@@ -273,10 +271,7 @@ def _require_ui_session(via_api_key: bool) -> None:
 
 
 def _check_tool_grants(stored: Optional[dict], changes: dict) -> None:
-    """Full access and computer use are the installation owner's, and computer use needs Full access.
-
-    Judged on the task as it will be after the change, so switching a computer task to sandboxed is refused too.
-    """
+    """Judged on the task after the change, so a computer task can't switch to sandboxed."""
     if changes.get("access") == "full" or "computer" in changes.get("tools", ()):
         if not policy.full_access_permitted() or policy.api_full_access_refused():
             raise HTTPException(
@@ -286,7 +281,7 @@ def _check_tool_grants(stored: Optional[dict], changes: dict) -> None:
     task = {**(stored or {}), **changes}
     if "computer" in task["tools"] and task["access"] != "full":
         raise HTTPException(status_code = 422, detail = "Computer use needs Full access.")
-    # Only when turning it on: a task that already has it can still be edited, or turned off.
+    # Only on turning it on: a task that has it can still be edited or turned off.
     if "computer" in task["tools"] and "computer" not in (stored or {}).get("tools", ()):
         reason = _computer_unavailable()
         if reason:
@@ -294,11 +289,10 @@ def _check_tool_grants(stored: Optional[dict], changes: dict) -> None:
 
 
 def _computer_unavailable() -> Optional[str]:
-    """Why this caller's scheduled tasks can't use the computer, or None when they can."""
     from core.inference.computer_use import policy as computer_policy
     try:
         return computer_policy.scheduled_unavailable_reason()
-    except Exception:  # noqa: BLE001 - an unreadable desktop reads as unavailable
+    except Exception:  # noqa: BLE001
         return computer_policy.NO_IDLE_TIME
 
 
@@ -436,8 +430,7 @@ def delete_scheduled_task(
     if scheduler is not None:
         scheduler.cancel_task_run(task_id)
     if stored is not None:
-        # Its own folder, once its last run lets go. Also with a projectId: a deleted project leaves
-        # the id behind and runs fall back to this folder. A project's folder is never touched.
+        # Also with a projectId: a deleted project leaves its id and runs fall back to this folder.
         from core.scheduled_tasks.scheduler import remove_task_folder_when_idle
         remove_task_folder_when_idle(task_id)
     return Response(status_code = 204)

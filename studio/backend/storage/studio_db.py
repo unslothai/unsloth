@@ -1059,10 +1059,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     if "thread_id" not in scheduled_task_cols:
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN thread_id TEXT")
     if "tools_json" not in scheduled_task_cols:
-        # One unit: the column is the migration's done marker, so it must not land without the backfill.
+        # One unit: the column marks the migration done, so it can't land without the backfill.
         conn.execute("SAVEPOINT scheduled_task_tools")
         conn.execute("ALTER TABLE scheduled_tasks ADD COLUMN tools_json TEXT NOT NULL DEFAULT '[]'")
-        # A task with the old web search switch on keeps searching, as its tools list.
         conn.execute(
             "UPDATE scheduled_tasks SET tools_json = ? WHERE web_search = 1",
             ('["web_search"]',),

@@ -6290,10 +6290,7 @@ def _invalidate_agent_skills_cache() -> None:
 
 
 def _enabled_agent_skills() -> list[dict]:
-    """Scans at most once a second; it opens every SKILL.md, so async callers use asyncio.to_thread.
-
-    The cache holds every enabled skill; a scheduled run's skill scope filters only the result.
-    """
+    """Scans at most once a second; it opens every SKILL.md, so async callers use asyncio.to_thread."""
     from core.inference.skills import SkillError, enabled_skills, skill_in_scope
 
     key = _agent_skills_cache_key()
@@ -6784,8 +6781,7 @@ async def _select_request_tools(
         from core.inference.computer_use import COMPUTER_TOOL_NAME
         from core.inference.computer_use import policy as computer_policy
         if COMPUTER_TOOL_NAME in payload.enabled_tools:
-            # Only where the approval card can be shown, or in a scheduled run, which has no card
-            # but needs none: it offers computer use only with Full access.
+            # Only where the approval card can be shown, or in a scheduled run (Full access only).
             can_show = ui_events or computer_policy.in_scheduled_run()
             computer = await asyncio.to_thread(
                 _computer_use_tool, payload, can_show and supports_vision, engine, encoder

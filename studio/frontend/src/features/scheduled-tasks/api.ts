@@ -22,9 +22,8 @@ export type TaskReasoningEffort =
   | "xhigh"
   | "max";
 
-/** Chat's tool groups; a task runs only the ones it lists. */
 export type TaskTool = "web_search" | "code" | "computer";
-/** "*" is every enabled skill, a list only those; null is skills off. */
+/** "*" is every enabled skill. */
 export type TaskSkills = "*" | string[];
 export type TaskAccess = "sandboxed" | "full";
 export type TaskSandboxLevel = "high" | "low";
@@ -139,7 +138,7 @@ export interface ScheduledTaskList {
   tasks: ScheduledTask[];
   now: number;
   computerUseUnavailable: string | null;
-  /** "off" and "no_idle_time" are worded here; "other" shows computerUseUnavailable's text. */
+  /** "other" shows computerUseUnavailable's text. */
   computerUseUnavailableCode?: "off" | "no_idle_time" | "other" | null;
 }
 

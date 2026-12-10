@@ -279,14 +279,12 @@ USER_IS_BACK_PARTWAY = (
     "The user is back at the computer, so the rest was not done. Done before it: {done}. Don't use "
     "the computer again in this run; finish your answer without it."
 )
-# Wall clock a scheduled run started at; set only around a scheduled run's generation.
 _unattended_since: contextvars.ContextVar[Optional[float]] = contextvars.ContextVar(
     "computer_use_unattended_since", default = None
 )
 
 
 def scheduled_unavailable_reason(backend: Optional[Backend] = None) -> Optional[str]:
-    """Why a scheduled task can't use the computer here, or None when it can."""
     backend = backend or get_backend()
     problem = unavailable_reason(backend)
     if problem:
@@ -299,7 +297,7 @@ def scheduled_unavailable_reason(backend: Optional[Backend] = None) -> Optional[
 
 
 def scheduled_unavailable_code(reason: Optional[str]) -> Optional[str]:
-    """A code the UI words itself for the two reasons only scheduled tasks give; "other" keeps the server's text."""
+    """The UI words the two scheduled-only reasons itself; "other" keeps the server's text."""
     if reason is None:
         return None
     return {SETTING_OFF: "off", NO_IDLE_TIME: "no_idle_time"}.get(reason, "other")
@@ -307,7 +305,7 @@ def scheduled_unavailable_code(reason: Optional[str]) -> Optional[str]:
 
 @contextlib.contextmanager
 def unattended_computer_use(since: float) -> Iterator[None]:
-    """A scheduled run: computer use stops for good once the user touches the computer after since."""
+    """Computer use stops for good once the user touches the computer after `since`."""
     token = _unattended_since.set(since)
     try:
         yield
@@ -321,7 +319,7 @@ def in_scheduled_run() -> bool:
 
 
 def user_is_back(backend: Backend) -> bool:
-    """In a scheduled run, whether the user has used the computer since it started. Unknown counts as back."""
+    """Whether the user used the computer since the run started. Unknown counts as back."""
     since = _unattended_since.get()
     if since is None:
         return False

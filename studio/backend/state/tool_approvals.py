@@ -61,7 +61,6 @@ TOOL_UNATTENDED_MESSAGE = (
 DECISION_ANSWERED = "answered"
 DECISION_CANCELLED = "cancelled"
 DECISION_EXPIRED = "expired"
-# A scheduled run: nobody can answer, so the call is denied without waiting.
 DECISION_UNATTENDED = "unattended"
 
 
@@ -73,7 +72,6 @@ def decision_reason(slot) -> Optional[str]:
 
 
 def denied_tool_message(reason) -> str:
-    """The tool result for a denied call: a user's refusal reads differently from nobody being there."""
     if reason == DECISION_EXPIRED:
         return TOOL_APPROVAL_EXPIRED_MESSAGE
     if reason == DECISION_UNATTENDED:

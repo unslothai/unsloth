@@ -261,7 +261,7 @@ class WindowsBackend(Backend):
         info = _LastInputInfo(cbSize = ctypes.sizeof(_LastInputInfo))
         if not self._user32.GetLastInputInfo(ctypes.byref(info)):
             return None
-        # Both tick counts wrap at 2**32 ms (49.7 days); unsigned subtraction keeps the gap right.
+        # Both tick counts wrap at 2**32 ms; unsigned subtraction keeps the gap right.
         now = self._kernel32.GetTickCount() & 0xFFFFFFFF
         return ((now - info.dwTime) & 0xFFFFFFFF) / 1000.0
 

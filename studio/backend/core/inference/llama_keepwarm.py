@@ -240,7 +240,7 @@ def inference_in_flight() -> bool:
 
 
 def is_unattended() -> bool:
-    """True inside unattended_activity(): a scheduled run, with nobody there to answer an approval."""
+    """True inside unattended_activity(): nobody is there to answer an approval."""
     return _unattended.get()
 
 

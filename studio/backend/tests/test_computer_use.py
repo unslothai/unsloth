@@ -1128,7 +1128,6 @@ def test_the_corner_ends_a_scheduled_run_s_computer_use_without_stopping_its_key
         assert ended == f"Error: {policy.USER_IS_BACK}"
         assert away.presses == 0
     away.pointer = (640.0, 400.0)
-    # The task's key keeps no stop, so its next run (a new since) can use the computer.
     with policy.unattended_computer_use(since = time.time()):
         assert run({"action": "screenshot"}, full_access = True).startswith("Done:")
 
@@ -1850,7 +1849,7 @@ def test_the_tool_is_offered_only_by_name_to_a_seeing_model_in_the_ui(desktop, m
     assert "computer" not in _selected(None)
     assert "computer" not in _selected(["computer"], vision = False)
     assert "computer" not in _selected(["computer"], ui_events = False)
-    # A scheduled run streams no UI events, but its Full access needs no approval card.
+    # A scheduled run streams no UI events, yet its Full access needs no approval card.
     with policy.unattended_computer_use(since = time.time()):
         assert "computer" in _selected(["computer"], ui_events = False)
         assert "computer" not in _selected(["computer"], ui_events = False, vision = False)
@@ -1964,8 +1963,7 @@ def test_the_permission_button_asks_the_backend_once(client, desktop, monkeypatc
 def away(desktop, monkeypatch):
     from core.inference.computer_use.backends import base
 
-    # Tests run in milliseconds, not seconds. Not zero: the idle reading and the clock it is
-    # compared with are taken microseconds apart.
+    # Not zero: the idle reading and the clock are taken microseconds apart.
     monkeypatch.setattr(base, "_OWN_INPUT_SLACK_S", 0.005)
     desktop.user_input(seconds_ago = 600)
     return desktop
@@ -1981,7 +1979,6 @@ def test_user_input_inside_a_scheduled_run_stops_computer_use_for_the_rest_of_it
         events = list(away.events)
         result = run({"action": "click", **at(*BUTTON)}, full_access = True)
         assert result == f"Error: {policy.USER_IS_BACK}" and away.events == events
-    # The run's Full access is not its chat's go-ahead, and the user's input never stops a chat.
     assert run({"action": "screenshot"}).startswith("Error: computer use needs the user's go-ahead")
     look()
     assert run({"action": "click", **at(*BUTTON)}).startswith("Done:")
@@ -2003,7 +2000,6 @@ def test_user_input_mid_call_skips_the_pending_action(away, monkeypatch):
         look()
         result = run({"actions": [{"action": "click", **at(*BUTTON)}, typed]}, full_access = True)
     assert result.startswith("Error: The user is back at the computer, so the rest was not done.")
-    # The click and one piece of the text went out; the reply says so instead of "nothing was done".
     assert "Done before it: Click at" in result and 'part of Type "a' in result
     assert away.presses == 1 and sum(1 for event in away.events if event[0] == "type") == 1
 

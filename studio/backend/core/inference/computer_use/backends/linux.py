@@ -231,7 +231,7 @@ class LinuxBackend(Backend):
         self._problem = "The X display went away. Restart Unsloth to use computer use again."
 
     def _seconds_since_any_input(self) -> Optional[float]:
-        """XScreenSaver's idle time, which XTEST input resets too; None without libXss."""
+        """XScreenSaver idle time; None without libXss."""
         if self._display is None or self._problem:
             return None
         xss = getattr(self, "_xss", None)

@@ -21,7 +21,7 @@ from core.scheduled_tasks.scheduler import generate_answer
 from routes import inference as inference_routes
 from state import tool_approvals as approvals
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))  # neighbouring test helpers
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_scheduled_tasks import make_task  # noqa: E402
 
 _NOT_IN_SCOPE = "Skill 'beta' is not one of this task's skills"
@@ -107,7 +107,7 @@ def test_scheduled_run_denies_a_gated_call_only_when_unattended(monkeypatch, fak
 
     try:
         _generate(monkeypatch, producer)
-    except Exception:  # noqa: BLE001 - only what the loop's wait saw matters here
+    except Exception:  # noqa: BLE001 - only what the wait saw matters
         pass
     assert len(seen) == 1, seen
     verdict, reason, waited = seen[0]
@@ -174,7 +174,6 @@ def test_skill_subset_hides_and_refuses_skills_outside_the_scope(skill_subset_ro
             skills.read_skill_resource("beta", "SKILL.md")
     assert scoped == ["alpha"]
     assert "alpha" in tip and "beta" not in tip
-    # The cache itself is not filtered: both skills are back once the scope ends.
     assert sorted(s["name"] for s in inference_routes._enabled_agent_skills()) == ["alpha", "beta"]
 
 

@@ -251,8 +251,7 @@ class _Run:
             at_side = x <= display.x + _CORNER or x >= display.x + display.width - 1 - _CORNER
             at_end = y <= display.y + _CORNER or y >= display.y + display.height - 1 - _CORNER
             if at_side and at_end:
-                # A scheduled run's key is the task's or its project's: a stop kept there would
-                # refuse every later run, so this run just ends its computer use.
+                # A stop kept on a scheduled run's task or project key would refuse every later run.
                 if policy.in_scheduled_run():
                     raise _UserBack()
                 self.state.stop(self.key)
@@ -370,10 +369,10 @@ class _Run:
 
     def _post(self, send: Any, *args: Any) -> Any:
         """Posts input, stamping it after the OS saw it, also when the call fails partway."""
-        # Checked again right before the input, so a touch since the last check is not posted over.
+        # Rechecked just before posting, so a touch since the last check isn't posted over.
         if policy.user_is_back(self.backend):
             raise _UserBack()
-        # While the input is being posted, an idle read on another thread must not take it for the user's.
+        # So an idle read on another thread mid-post doesn't take it for the user's.
         self.backend.last_synthetic_input_at = math.inf
         try:
             return send(*args)
@@ -506,7 +505,6 @@ class _Run:
             try:
                 self._do(action)
             except _UserBack:
-                # An action stopped after some of its input went out (part of a text) was partly done.
                 partly = [f"part of {describe(action)}"] if self._posted else []
                 if not done and not partly:
                     raise
@@ -655,7 +653,7 @@ def execute_computer_tool(
                 "Error: computer use needs the user's go-ahead in this chat first, and this "
                 "request had no way to ask for it, so nothing was done."
             )
-        # A scheduled run may share a project chat's folder; its Full access is not that chat's go-ahead.
+        # A scheduled run's Full access is not the go-ahead of a project chat sharing its folder.
         if not policy.in_scheduled_run():
             state.grant(key)
     try:
