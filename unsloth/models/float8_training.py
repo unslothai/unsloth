@@ -802,6 +802,16 @@ INT8_LORA_NF4_OFF = "4bit"
 _INT8_LORA_NF4_HEADROOM = 1 << 30
 
 
+def int8_lora_from_4bit_disabled() -> bool:
+    """UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0 keeps a 4-bit base on the 4-bit kernels (16-bit bases are unaffected)."""
+    return os.environ.get("UNSLOTH_LORA_BASE_INT8_FROM_4BIT", "").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
 def _nf4_linear(module) -> bool:
     weight = getattr(module, "weight", None)
     return (
@@ -880,6 +890,8 @@ def int8_lora_auto_reason(
             from_nf4 = _nf4_base_convertible(model)
             if not from_nf4:
                 return "the base is not a 16-bit model"
+            if int8_lora_from_4bit_disabled():
+                return "UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0"
     device = _single_cuda_device(model)
     if device is None:
         return "the model is not on one CUDA device"
@@ -1645,7 +1657,7 @@ def int8_lora_from_env(
                 f"Unsloth: {name}: QLoRA's frozen 4-bit base can run in int8 (rotated, int32 accumulation), "
                 f"measured faster than 4-bit ({_INT8_LORA_NF4_MEASURED}). It switches at the first training step "
                 "only if the int8 weights plus that step's memory fit on the GPU (the 4-bit weights then wait in "
-                "host RAM); else training stays 4-bit. UNSLOTH_LORA_BASE_INT8=0 keeps 4-bit."
+                "host RAM); else training stays 4-bit. UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0 keeps 4-bit."
             )
         else:
             print(

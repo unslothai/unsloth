@@ -97,7 +97,7 @@ def test_qlora_base_on_measured_geforce_is_flagged_for_the_first_step(geforce, c
     # Nothing converts at load: the GPU memory check needs the real batch.
     assert model._unsloth_int8_lora_nf4 == f8t.INT8_LORA_NF4_PENDING
     out = capsys.readouterr().out
-    assert "4-bit" in out and "UNSLOTH_LORA_BASE_INT8=0" in out
+    assert "4-bit" in out and "UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0" in out
 
 
 @pytest.mark.parametrize(
@@ -133,6 +133,14 @@ def test_mixed_quantization_and_opt_out_stay_4bit(geforce, monkeypatch):
     assert "16-bit" in f8t.int8_lora_auto_reason(_qlora_model(extra = other))
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "0")
     assert "UNSLOTH_LORA_BASE_INT8=0" in f8t.int8_lora_auto_reason(_qlora_model())
+    monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8")
+    # The 4-bit kill switch leaves 16-bit bases on the automatic int8 path.
+    monkeypatch.setattr(f8t, "_cuda_free_bytes", lambda index: 64 * GIB)
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8_FROM_4BIT", "0")
+    assert "UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0" in f8t.int8_lora_auto_reason(_qlora_model())
+    plain = torch.nn.Sequential(torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16))
+    plain.config = types.SimpleNamespace(hidden_size = 4096, model_type = "qwen3")
+    assert f8t.int8_lora_auto_reason(plain) is None
 
 
 def test_nothing_converts_before_the_first_step(geforce):
