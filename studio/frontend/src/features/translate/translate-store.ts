@@ -208,10 +208,11 @@ const sameModel = (a: SharedModel, b: SharedModel) =>
   JSON.stringify(sharedModel(a)) === JSON.stringify(sharedModel(b));
 let modelPicks = 0;
 let unsentPick = false;
-// The account's model as last seen here: a sync adopts only a change, so an opened History entry's model stays.
+// What this device publishes and last saw on the account, apart from an opened History entry's model.
+let picked: SharedModel | null = null;
 let knownShared: string | null = null;
 const saveShared = async (prefs: SharedModel) => {
-  const model = sharedModel(prefs);
+  const model = picked ?? sharedModel(prefs);
   await saveTranslateModel(model);
   knownShared = JSON.stringify(model);
 };
@@ -446,6 +447,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     writeJson(PREFS_KEY, prefs);
     if (sameModel(prefs, before)) return;
     modelPicks += 1;
+    picked = sharedModel(prefs);
     void queueHistory(async () => {
       try {
         await saveShared(get().prefs);
@@ -689,6 +691,8 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           ? CUSTOM_TRANSLATE_MODEL
           : usableModelId(saved.modelKey, null);
       // Local only, like the languages: opening an entry must not switch the model on other devices.
+      // A model read already in flight must not undo it either.
+      if (modelId && modelId !== prefs.modelId) modelPicks += 1;
       const next = fitLanguages({
         ...prefs,
         mode: saved.mode,
@@ -752,7 +756,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       if (!historyAllowed() || picks !== modelPicks) return;
       const { prefs } = get();
       if (unsentPick || remote == null) {
-        if (unsentPick || prefs.modelId !== DEFAULT_TRANSLATE_MODEL)
+        if (unsentPick || (picked ?? prefs).modelId !== DEFAULT_TRANSLATE_MODEL)
           await saveShared(prefs);
         unsentPick = false;
         return;
@@ -764,6 +768,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       const seen = JSON.stringify(sharedModel({ modelId, customModel }));
       if (seen === knownShared) return;
       knownShared = seen;
+      picked = sharedModel({ modelId, customModel });
       const next = fitLanguages({ ...prefs, modelId, customModel });
       if (sameModel(next, prefs)) return;
       set({ prefs: next });
@@ -806,8 +811,10 @@ if (typeof window !== "undefined") {
     // Another window's settings, so its next write does not undo this one's.
     if (event.key === PREFS_KEY || event.key === null) {
       const prefs = loadPrefs();
-      if (!sameModel(prefs, useTranslateStore.getState().prefs))
+      if (!sameModel(prefs, useTranslateStore.getState().prefs)) {
         modelPicks += 1;
+        picked = sharedModel(prefs);
+      }
       useTranslateStore.setState({ prefs });
     }
   });

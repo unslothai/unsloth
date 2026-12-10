@@ -547,6 +547,53 @@ test("opening a history entry changes the model on this device only", async () =
   }
 });
 
+test("an opened entry's model never reaches the account through a pick saved later", async () => {
+  await resetModel();
+  try {
+    state().setPrefs({ modelId: "custom", customModel: gemma });
+    state().setSource("Retry text");
+    await state().translate();
+    await settle();
+    shared.translate = { modelId: "hy-mt3-1.8b", customModel: gemma };
+    shared.failSave = true;
+    state().setPrefs({ modelId: "hy-mt3-7b" });
+    await settle();
+    shared.failSave = false;
+    state().restore(state().history[0]);
+    assert.equal(state().prefs.modelId, "custom");
+    await state().syncModel();
+    assert.deepEqual(shared.translate, { modelId: "hy-mt3-7b", customModel: gemma });
+    assert.equal(state().prefs.modelId, "custom");
+  } finally {
+    await resetModel();
+  }
+});
+
+test("a model read in flight when an entry opens does not undo the entry's model", async () => {
+  await resetModel();
+  try {
+    state().setPrefs({ modelId: "custom", customModel: gemma });
+    state().setSource("Focus text");
+    await state().translate();
+    state().setPrefs({ modelId: "hy-mt3-1.8b" });
+    await settle();
+    shared.translate = { modelId: "hy-mt3-7b", customModel: gemma };
+    let release = () => {};
+    shared.hook = () => new Promise<void>((resolve) => (release = resolve));
+    const sync = state().syncModel();
+    await settle();
+    state().restore(state().history[0]);
+    shared.hook = null;
+    release();
+    await sync;
+    assert.equal(state().prefs.modelId, "custom");
+    await state().syncModel();
+    assert.equal(state().prefs.modelId, "hy-mt3-7b", "the other device's pick still arrives on the next sync");
+  } finally {
+    await resetModel();
+  }
+});
+
 test("a long typed draft replaces its shorter draft in the history", async () => {
   const first = `${"word ".repeat(1500)}end`;
   state().setSource(first);
