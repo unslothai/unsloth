@@ -14820,6 +14820,7 @@ def _layer_offload_home_bytes(layer, shared = frozenset()):
 
 
 def _move_layers_to_host(layers, picks):
+    """{layer index: [(param, its card)]} of the weights moved, so an undo touches only those."""
     homes = {}
     shared = _shared_layer_param_ids(layers)
     with torch.no_grad():
@@ -14831,18 +14832,16 @@ def _move_layers_to_host(layers, picks):
                         p.data = p.data.to("cpu")
                     except BaseException:
                         # A failed copy midway: the moves so far go back, or the old swapper misses them.
-                        homes.setdefault(i, device)
                         _move_layers_back(layers, homes)
                         raise
-                    homes.setdefault(i, device)
+                    homes.setdefault(i, []).append((p, device))
     return homes
 
 
 def _move_layers_back(layers, homes):
-    shared = _shared_layer_param_ids(layers)
     with torch.no_grad():
-        for i, device in homes.items():
-            for p in _host_first_params(layers[i], shared):
+        for moved in homes.values():
+            for p, device in moved:
                 if p.device.type == "cpu":
                     p.data = p.data.to(device)
 

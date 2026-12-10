@@ -444,12 +444,17 @@ def test_failed_host_copy_puts_the_moved_weights_back():
             self.where = "cpu" if target == "cpu" else "cuda"
             return self
 
+    # The third weight was in host RAM before staging (a prepared GGUF block): the undo leaves it there.
     layers = {3: [P(False), P(True)]}
+    host = P(False)
+    host.where = "cpu"
+    layers[3].insert(0, host)
     ns["_block_swap_swappable"] = lambda layer: [(str(k), p) for k, p in enumerate(layer)]
     ns["_shared_layer_param_ids"] = lambda layers: set()
     with pytest.raises(RuntimeError):
         ns["_move_layers_to_host"](layers, [3])
-    assert layers[3][0].where == "cuda" and calls[0] == "cpu" and len(calls) == 2
+    assert layers[3][1].where == "cuda" and calls[0] == "cpu" and len(calls) == 2
+    assert host.where == "cpu"
 
 
 def test_host_first_leaves_weights_other_layers_share_on_the_card():
