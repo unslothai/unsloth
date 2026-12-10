@@ -197,3 +197,54 @@ def test_load_progress_body_unchanged(image_engine, video_engine):
         2,
     )
     assert image["fraction"] == 0.5
+
+
+@pytest.mark.parametrize(
+    "module_name, attribute, cls_name, getter",
+    [
+        (
+            "core.inference.diffusion",
+            "_diffusion_backend",
+            "DiffusionBackend",
+            "get_diffusion_backend",
+        ),
+        (
+            "core.inference.sd_cpp_backend",
+            "_sd_cpp_backend",
+            "SdCppDiffusionBackend",
+            "get_sd_cpp_backend",
+        ),
+        (
+            "core.inference.mlx_diffusion_backend",
+            "_mlx_diffusion_backend",
+            "MlxDiffusionBackend",
+            "get_mlx_diffusion_backend",
+        ),
+    ],
+)
+def test_cold_engine_built_once_across_threads(
+    monkeypatch, module_name, attribute, cls_name, getter
+):
+    """Status and load-progress polls now look the engine up on worker threads at the same time."""
+    import importlib
+
+    module = importlib.import_module(module_name)
+    built = []
+
+    class _Slow:
+        def __init__(self):
+            built.append(self)
+            time.sleep(0.2)
+
+    monkeypatch.setattr(module, attribute, None)
+    monkeypatch.setattr(module, cls_name, _Slow)
+    got = []
+    threads = [
+        threading.Thread(target = lambda: got.append(getattr(module, getter)())) for _ in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout = 10)
+    assert len(built) == 1
+    assert len(got) == 4 and all(g is built[0] for g in got)
