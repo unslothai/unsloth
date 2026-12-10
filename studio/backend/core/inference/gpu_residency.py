@@ -252,7 +252,7 @@ def _pipeline_complete(
     root: Any,
     *,
     without_transformer: bool = False,
-    root_text_encoder: bool = False,
+    root_text_encoder_files: Any = (),
 ) -> bool:
     """The loader's own completeness check, with the family's manifest (FLUX.3 and Anima ship a modular one)."""
     from core.inference.diffusion import _base_manifest_name, _fixed_component_folders
@@ -260,8 +260,9 @@ def _pipeline_complete(
 
     excluded = ("transformer",) if without_transformer else ()
     # Pricing only: a pre-cast root encoder stands in for the text_encoder/ shards its download skips, and only
-    # when the request will actually load a pre-cast encoder. A dense request loads the folder shards instead.
-    if root_text_encoder and _root_text_encoder_bytes(fam, root):
+    # when the request will actually load one: a candidate file of its resolved source must be cached at the
+    # root. A dense request loads the folder shards instead.
+    if root_text_encoder_files and _root_text_encoder_bytes(fam, root, root_text_encoder_files):
         excluded += ("text_encoder",)
     return local_pipeline_components_are_complete(
         root,
@@ -271,17 +272,21 @@ def _pipeline_complete(
     )
 
 
-def _planned_root_text_encoder(
+def _planned_root_text_encoder_files(
     fam: Any,
     request: Any,
     gpu_ordinal: Any = None,
     base: Any = None,
-) -> bool:
-    """Whether the request's resolved text_encoder_quant loads from a pre-cast fp8 or int8 source on this target."""
+) -> frozenset:
+    """Candidate filenames of the pre-cast root text encoder this request resolves to, empty when it loads dense.
+
+    The resolved source's own candidates, so an automatic int8 pick (which drops the fp8 fallbacks) prices
+    only the int8 file, never an fp8 checkpoint the loader will not read."""
     from core.inference.diffusion_device import resolve_diffusion_device_target
     from core.inference.diffusion_precision import resolve_te_quant_request
     from core.inference.diffusion_te_prequant import (
         TE_PREQUANT_SCHEMES,
+        te_candidate_filenames,
         te_prequant_sources_for_base,
     )
 
@@ -291,34 +296,52 @@ def _planned_root_text_encoder(
             getattr(fam, "te_quant_auto", None),
         )
         if planned not in TE_PREQUANT_SCHEMES:
-            return False
+            return frozenset()
         target = (
             resolve_diffusion_device_target(ordinal = gpu_ordinal)
             if gpu_ordinal is not None
             else resolve_diffusion_device_target()
         )
-        return bool(te_prequant_sources_for_base(fam, base, te_quant_mode = planned, target = target))
+        sources = te_prequant_sources_for_base(fam, base, te_quant_mode = planned, target = target)
+        source = sources.get("text_encoder") if isinstance(sources, dict) else None
+        if source is None:
+            return frozenset()
+        names = te_candidate_filenames(source)
+        if not names and getattr(source, "kind", None) == "path":
+            names = (str(getattr(source, "location", "")).rsplit("/", 1)[-1],)
+        return frozenset(str(name).lower() for name in names if name)
     except Exception:  # noqa: BLE001 - an unresolvable request stays unpriced on the dense side
-        return False
+        return frozenset()
 
 
-def _root_text_encoder_bytes(fam: Any, root: Any) -> int:
+def _root_text_encoder_bytes(
+    fam: Any,
+    root: Any,
+    candidates: Any = None,
+) -> int:
     """Size of the largest pre-cast text encoder checkpoint at the root of ``root`` (FP8 repos ship
-    <Model>-text_encoder-<SCHEME> beside text_encoder/), 0 when none is cached."""
+    <Model>-text_encoder-<SCHEME> beside text_encoder/), 0 when none is cached. With ``candidates``,
+    only those resolved-source filenames count."""
     from pathlib import Path
 
-    from core.inference.diffusion_te_prequant import TE_INT8_CONVROT_FILES, te_prequant_repo_stem
+    if candidates is not None:
+        names = {str(name).lower() for name in candidates if name}
+    else:
+        from core.inference.diffusion_te_prequant import (
+            TE_INT8_CONVROT_FILES,
+            te_prequant_repo_stem,
+        )
 
-    names = {
-        f"{te_prequant_repo_stem(str(row[2]), 'text_encoder', scheme)}{ext}".lower()
-        for row in getattr(fam, "te_prequant_repos", ()) or ()
-        if len(row) >= 3 and row[1] == "text_encoder"
-        for scheme in ("fp8", "int8")
-        for ext in (".safetensors", ".pt")
-    }
-    convrot = TE_INT8_CONVROT_FILES.get(getattr(fam, "name", None), {}).get("text_encoder")
-    if convrot:
-        names.add(str(convrot[1]).lower())
+        names = {
+            f"{te_prequant_repo_stem(str(row[2]), 'text_encoder', scheme)}{ext}".lower()
+            for row in getattr(fam, "te_prequant_repos", ()) or ()
+            if len(row) >= 3 and row[1] == "text_encoder"
+            for scheme in ("fp8", "int8")
+            for ext in (".safetensors", ".pt")
+        }
+        convrot = TE_INT8_CONVROT_FILES.get(getattr(fam, "name", None), {}).get("text_encoder")
+        if convrot:
+            names.add(str(convrot[1]).lower())
     try:
         return max(
             (
@@ -352,7 +375,9 @@ def _prequant_transformer_bytes(
             fam,
             d,
             without_transformer = True,
-            root_text_encoder = _planned_root_text_encoder(fam, request, gpu_ordinal, base),
+            root_text_encoder_files = _planned_root_text_encoder_files(
+                fam, request, gpu_ordinal, base
+            ),
         )
         for d in dirs
     ):
@@ -459,8 +484,8 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         DB._union_over_cached_revs(prefer_ungated_mirror(repo), grab)
         # A partial download would be priced as the whole pipeline.
         prequant = 0
-        root_te = _planned_root_text_encoder(fam, request, gpu_ordinal, base)
-        if not any(_pipeline_complete(fam, d, root_text_encoder = root_te) for d in dirs):
+        root_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
+        if not any(_pipeline_complete(fam, d, root_text_encoder_files = root_te_files) for d in dirs):
             prequant = _prequant_transformer_bytes(fam, request, dirs, gpu_ordinal, base)
             if prequant is None:
                 logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
@@ -469,8 +494,11 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
             files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
         if not any(rel.startswith("text_encoder/") for rel in files):
             # The loader reads one pre-cast root encoder; other root checkpoints are priced above or unread.
-            te_root = max((_root_text_encoder_bytes(fam, d) for d in dirs), default = 0)
-            if te_root and not root_te:
+            te_root = max(
+                (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
+                default = 0,
+            )
+            if te_root and not root_te_files:
                 # A dense request loads the folder encoder, which is not cached here: stay unpriced rather
                 # than pricing the pre-cast root checkpoint this request will not read.
                 logger.info("gpu_residency: %s has no cached dense text encoder; unpriced", repo)
