@@ -822,7 +822,8 @@ class _ToolSteps:
         self.run_id = run_id
         self.parts: list[dict] = []
         self.text = ""
-        self._calls: dict[Any, dict] = {}
+        self._active: dict[Any, dict] = {}
+        self._count = 0
 
     async def relay(self, lines: Any):
         async for line in lines:
@@ -835,7 +836,7 @@ class _ToolSteps:
                 self._start(event)
                 continue
             if kind == "tool_end":
-                call = self._calls.get(event.get("tool_call_id"))
+                call = self._active.pop(event.get("tool_call_id"), None)
                 if call is not None:
                     call["result"] = _tool_result(call["toolName"], event.get("result") or "")
                 continue
@@ -845,20 +846,31 @@ class _ToolSteps:
             yield line
 
     def _start(self, event: dict) -> None:
-        if self.text.strip():
-            self.parts.append({"type": "text", "text": self.text})
-        self.text = ""
         name = str(event.get("tool_name") or "tool")
-        call_id = event.get("tool_call_id") or f"{name}-{len(self._calls)}"
+        call_id = event.get("tool_call_id")
         args = event.get("arguments") if isinstance(event.get("arguments"), dict) else {}
-        call = {
-            "type": "tool-call",
-            "toolCallId": f"{call_id}:{self.run_id}",
+        fields = {
             "toolName": name,
             "args": args,
             "argsText": event.get("arguments_text") or json.dumps(args, ensure_ascii = False),
         }
-        self._calls[event.get("tool_call_id") or call_id] = call
+        call = self._active.get(call_id) if call_id else None
+        if call is not None:
+            # A provisional start (arguments still streaming) is completed, not repeated.
+            call.update(fields)
+            return
+        if self.text.strip():
+            self.parts.append({"type": "text", "text": self.text})
+        self.text = ""
+        self._count += 1
+        # Backend ids like call_0 restart each round.
+        call = {
+            "type": "tool-call",
+            "toolCallId": f"{call_id or name}:{self.run_id}:{self._count}",
+            **fields,
+        }
+        if call_id:
+            self._active[call_id] = call
         self.parts.append(call)
 
 
@@ -869,9 +881,30 @@ def _tool_result(name: str, result: str) -> Any:
         text, images = search_images.split_images_envelope(result)
         return {"text": text, "webImages": images} if images else result
     if name.startswith(mcp_images.MCP_TOOL_PREFIX):
+        result, ui = _split_mcp_ui(result)
         text, images = mcp_images.split_images(result)
-        return {"text": text, "images": images} if images else result
+        shaped: dict = {"text": text, "images": images} if images else {"text": result}
+        if ui is not None:
+            shaped["ui"] = ui
+        return shaped if len(shaped) > 1 else result
     return result
+
+
+def _split_mcp_ui(result: str) -> tuple[str, Optional[dict]]:
+    # Mirrors Chat's extractMcpUiEnvelope: the widget payload stays out of the replayed text.
+    marker = "\n__MCP_UI__:"
+    start = result.rfind(marker)
+    if start == -1:
+        return result, None
+    end = result.find("\n", start + len(marker))
+    end = len(result) if end == -1 else end
+    try:
+        ui = json.loads(result[start + len(marker) : end])
+    except (ValueError, RecursionError):
+        return result, None
+    if not isinstance(ui, dict) or not isinstance(ui.get("resourceUri"), str):
+        return result, None
+    return result[:start] + result[end:], ui
 
 
 def _search_sources(parts: list[dict]) -> list[dict]:

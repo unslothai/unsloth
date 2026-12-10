@@ -1156,6 +1156,61 @@ def test_a_web_search_run_saves_the_searches_it_made_with_the_answer(monkeypatch
     assert assistant["metadata"]["responseDetails"]["toolCalls"] == ["web_search"]
 
 
+def _relayed_steps(events):
+    steps = scheduler_module._ToolSteps("run-1")
+
+    async def lines():
+        for event in events:
+            yield "data: " + json.dumps(event)
+
+    async def drain():
+        return [line async for line in steps.relay(lines())]
+
+    asyncio.run(drain())
+    return steps
+
+
+def test_a_provisional_tool_start_is_completed_not_saved_twice():
+    steps = _relayed_steps(
+        [
+            {"type": "tool_start", "tool_name": "mcp__docs__find", "tool_call_id": "call_0"},
+            {
+                "type": "tool_start",
+                "tool_name": "mcp__docs__find",
+                "tool_call_id": "call_0",
+                "arguments": {"q": "long"},
+            },
+            {"type": "tool_end", "tool_name": "mcp__docs__find", "tool_call_id": "call_0", "result": "ok"},
+        ]
+    )
+
+    (call,) = steps.parts
+    assert call["args"] == {"q": "long"} and call["result"] == "ok"
+
+
+def test_tool_rounds_reusing_a_backend_id_get_distinct_saved_ids():
+    round_ = [
+        {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_0"},
+        {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "call_0", "result": "r"},
+    ]
+    steps = _relayed_steps(round_ + round_)
+
+    first, second = steps.parts
+    assert first["toolCallId"] != second["toolCallId"]
+    assert first["result"] == second["result"] == "r"
+
+
+def test_an_mcp_app_result_keeps_its_widget_out_of_the_replayed_text():
+    ui = {"resourceUri": "ui://docs/view", "_meta": {"secret": "app-only"}}
+    images = '\n__MCP_IMAGES__:[{"data": "aGk=", "mimeType": "image/png"}]'
+    result = "Found it." + "\n__MCP_UI__:" + json.dumps(ui)
+
+    assert scheduler_module._tool_result("mcp__docs__find", result) == {"text": "Found it.", "ui": ui}
+    shaped = scheduler_module._tool_result("mcp__docs__find", result + images)
+    assert shaped["ui"] == ui and "__MCP_UI__" not in shaped["text"]
+    assert scheduler_module._tool_result("mcp__docs__find", "plain") == "plain"
+
+
 @pytest.mark.parametrize("source", ["schedule", "manual"])
 def test_a_run_can_call_only_its_selected_stdio_mcp_server(monkeypatch, source):
     from core.inference import mcp_client, tools
