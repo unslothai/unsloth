@@ -1205,7 +1205,6 @@ async def generate_answer(
         _responses_should_parse_think_markers,
         allow_model_switch_for_request,
         get_llama_cpp_backend,
-        load_alongside_for_request,
         produce_openai_chat_completions,
         require_for_model_switch,
     )
@@ -1237,8 +1236,6 @@ async def generate_answer(
     )
     if allow_switch:
         allow_model_switch_for_request(request.scope)
-        # Keep multiple models loaded: the task model goes beside the user's when it fits, as from Chat's picker.
-        load_alongside_for_request(request.scope)
     away_swap = swap if unattended else None
     refused: list[bool] = []
     if away_swap is not None:
