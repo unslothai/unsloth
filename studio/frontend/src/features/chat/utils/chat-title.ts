@@ -327,11 +327,10 @@ export function titleCheckpoint(
     : "";
 }
 
-/** The newest stamped answer on the branch, else the chat's model; an external one only sees the
- *  turns up to the answer it gave, and a selected external provider alone is never asked. */
+/** The newest stamped answer on the branch, else a local selection; an external one only sees the
+ *  turns up to the answer it gave. */
 export function refreshTitleSource(
   branch: readonly MessageRecord[],
-  chatModel: string | null | undefined,
   activeCheckpoint: string,
 ): { checkpoint: string; turns: readonly MessageRecord[] } {
   for (let i = branch.length - 1; i >= 0; i--) {
@@ -342,7 +341,7 @@ export function refreshTitleSource(
     const external = parseExternalModelId(checkpoint) !== null;
     return { checkpoint, turns: external ? branch.slice(0, i + 1) : branch };
   }
-  return { checkpoint: titleCheckpoint(chatModel || "", activeCheckpoint), turns: branch };
+  return { checkpoint: titleCheckpoint("", activeCheckpoint), turns: branch };
 }
 
 const VERBATIM_EFFORT_PROVIDER_TYPES = new Set(["openai", "openai_codex"]);

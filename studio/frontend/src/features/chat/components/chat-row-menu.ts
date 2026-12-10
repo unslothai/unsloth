@@ -269,7 +269,7 @@ async function regenerateChatTitleNow(
       : raw;
     if (!titleRefreshExcerpt(branch)) return "empty";
     const startTitle = thread?.title;
-    const { checkpoint, turns } = refreshTitleSource(branch, thread?.modelId, selected);
+    const { checkpoint, turns } = refreshTitleSource(branch, selected);
     const excerpt = titleRefreshExcerpt(turns);
     const serving = checkpoint && excerpt ? await titleModelServing(checkpoint) : false;
     // A model that was asked and gave no title keeps the old one instead of a phrase from the chat.
