@@ -271,6 +271,7 @@ def _swap(
     gemm,
     rot,
     opt_in = False,
+    exact = False,
 ):
     lins, groups = _model()
     if opt_in:
@@ -287,7 +288,7 @@ def _swap(
     g8._UNLISTED_CARDS.add(0)
     if not gemm:
         _lost_verdict()
-    count = g8._swap_on(lins, None, 0)
+    count = g8._swap_on(lins, None, 0, exact = exact)
     recs = [m.__dict__.get(g8._REC) for m in lins]
     g8.uninstall(lins)
     return count, recs
@@ -359,6 +360,73 @@ def test_rotation_without_gemm_never_reaches_an_arch_the_gemm_skips(monkeypatch,
     count = g8._swap_on(lins, None, 0)
     g8.uninstall(lins)
     assert count == 0 and armed == []
+
+
+def test_eager_exact_install_adds_no_rotation_only_swap(monkeypatch):
+    """``install_eager`` keeps the bit-identical routes only: a lost check swaps no rotation-only Linear there."""
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, opt_in = True, exact = True)
+    assert count == 0 and recs == [None, None, None]
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_layer_split_rehome_keeps_the_install_exact_flag(monkeypatch, exact):
+    """The per-card re-swap after a layer split used to drop ``exact``, so an eager install could reach ``rotq_h16``."""
+    lins, _ = _model()
+    for m in lins:
+        m.__dict__[g8._MARK] = g8._NO_PREV
+        if exact:
+            m.__dict__[g8._EXACT] = True
+    monkeypatch.setattr(g8, "_split_cards", lambda t: (0, 1))
+    seen = []
+    monkeypatch.setattr(
+        g8,
+        "_swap_on",
+        lambda transformer, logger, index, streamed = False, exact = False: seen.append(exact) or 0,
+    )
+    g8.after_layer_split(lins)
+    assert seen == [exact, exact]
+
+
+@pytest.mark.parametrize(
+    "timing",
+    [
+        {"fused": 11.0, "stock": 0.0},
+        {"fused": float("inf"), "stock": 10.0},
+        {"fused": float("nan"), "stock": 10.0},
+        {"fused": 11.0, "stock": float("nan")},
+    ],
+)
+def test_invalid_timings_are_not_a_lost_verdict(monkeypatch, timing):
+    monkeypatch.setattr(g8, "_stored_latency", lambda index, slot: None)
+    _Fake(monkeypatch, (8, 6), timing = timing)
+    assert g8.device_config(0) is None
+    assert g8.gemm_lost_latency(0) is False
+
+
+@pytest.mark.parametrize(
+    "stored, lost",
+    [
+        ((False, {"fused": 12.0, "stock": 10.0}), True),
+        ((False, {"fused": float("nan"), "stock": 10.0}), False),
+        ((False, {}), False),
+        ((True, {"fused": 9.0, "stock": 10.0}), False),
+    ],
+)
+def test_stored_verdicts(monkeypatch, stored, lost):
+    monkeypatch.setattr(g8, "_stored_latency", lambda index, slot: stored)
+    _Fake(monkeypatch, (8, 6))
+    g8.device_config(0)
+    assert g8.gemm_lost_latency(0) is lost
+
+
+def test_force_mode_after_a_loss_clears_the_verdict(monkeypatch):
+    monkeypatch.setattr(g8, "_stored_latency", lambda index, slot: None)
+    _Fake(monkeypatch, (8, 6), timing = {"fused": 11.0, "stock": 10.0})
+    assert g8.device_config(0) is None and g8.gemm_lost_latency(0) is True
+    monkeypatch.setenv(g8.INT8_GEMM_UNLISTED_ENV, "force")
+    g8.device_config(0)
+    assert g8.gemm_lost_latency(0) is False
 
 
 def test_rotation_without_gemm_archs_are_the_measured_ones():
