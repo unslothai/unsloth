@@ -2154,7 +2154,11 @@ _GIT_SOURCE_RE = re.compile(r"""git\+[^\s'"]+""", re.IGNORECASE)
 
 
 def _git_source_repository(source: str) -> str:
-    """`git+https://user@github.com/Org/Repo.git@ref` -> `github.com/org/repo`.
+    return _split_git_source(source)[0]
+
+
+def _split_git_source(source: str) -> tuple[str, str]:
+    """`git+https://user@github.com/Org/Repo.git@ref` -> `(github.com/org/repo, ref)`.
 
     Matched as a path, not a substring: an arbitrary repository can carry
     `github.com/unslothai/unsloth` inside its own path, which a substring test reads as permission."""
@@ -2166,7 +2170,8 @@ def _git_source_repository(source: str) -> str:
     host = host.rsplit("@", 1)[-1]  # drop any credentials
     path = path.split("#", 1)[0].split("?", 1)[0]
     # The last `@` is the revision delimiter, so `repo@fake/../../x@main` cannot pass.
-    path = path.rsplit("@", 1)[0].rstrip("/")
+    path, _, revision = path.rpartition("@") if "@" in path else (path, "", "")
+    path = path.rstrip("/")
     # Case-insensitive `.git` strip, since host and path are lowered below.
     if path.lower().endswith(".git"):
         path = path[: -len(".git")]
@@ -2180,12 +2185,18 @@ def _git_source_repository(source: str) -> str:
                 segments.pop()
             continue
         segments.append(segment)
-    return "/".join([host.lower(), *(segment.lower() for segment in segments)])
+    return "/".join([host.lower(), *(segment.lower() for segment in segments)]), revision
+
+
+# Immutable revisions: a full commit SHA or a `vX.Y.Z` release tag. Branches stay volatile.
+_PINNED_REVISION_RE = re.compile(r"[0-9a-f]{40}|v\d+\.\d+\.\d+")
 
 
 def _git_source_is_allowed(source: str) -> bool:
     """Exact host/org/repo match; pip's subdirectory lives in the URL fragment, so no prefix."""
-    repository = _git_source_repository(source)
+    repository, revision = _split_git_source(source)
+    if _PINNED_REVISION_RE.fullmatch(revision):
+        return True
     return any(repository == allowed.lower() for allowed in GIT_PLUS_ALLOWLIST)
 
 
@@ -2218,7 +2229,7 @@ def rule_inst_001_git_plus(install_cell: str, file: str, cell_idx: int) -> list[
                 line = line_no,
                 severity = "error",
                 message = "install line uses `git+` (volatile, not pinned to a release)",
-                hint = f"replace with a `pip install foo==X.Y.Z` from PyPI; allow-list is {GIT_PLUS_ALLOWLIST}",
+                hint = f"replace with a `pip install foo==X.Y.Z` from PyPI or pin a commit SHA or vX.Y.Z tag; allow-list is {GIT_PLUS_ALLOWLIST}",
             )
         )
     return findings
@@ -2325,16 +2336,75 @@ def _install_cell_lower_bound(
                 best = None
             continue
         for raw in inv.packages:
-            sp = parse_spec(raw)
-            if sp is None or sp.name != target:
-                continue
-            if not _requirement_applies(raw, environment):
-                continue  # pip skips it, so it satisfies no floor
-            for op, ver in sp.pins:
-                if op in ("==", ">="):
-                    if best is None or cmp_versions(ver, best) > 0:
-                        best = ver
+            variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}", raw.strip())
+            if variable is not None:
+                ver = _interpolated_lower_bound(
+                    install_cell, variable.group(1), target, environment
+                )
+            else:
+                ver = _spec_lower_bound(raw, target, environment)
+            if ver is not None and (best is None or cmp_versions(ver, best) > 0):
+                best = ver
     return best
+
+
+def _spec_lower_bound(raw: str, target: str, environment: dict[str, str] | None) -> str | None:
+    sp = parse_spec(raw)
+    if sp is None or sp.name != target or not _requirement_applies(raw, environment):
+        return None  # pip skips an excluded requirement, so it satisfies no floor
+    floors = [ver for op, ver in sp.pins if op in ("==", ">=")]
+    return max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
+
+
+def _interpolated_lower_bound(
+    install_cell: str, variable: str, target: str, environment: dict[str, str] | None
+) -> str | None:
+    """Floor of `pip install "{_torchao}"`: the lowest floor among the literals assigned to it.
+
+    Every binding must be a plain assignment of a string literal, or a conditional choosing between
+    literals, that floors `target`; anything else could hold any value, so it guarantees nothing."""
+    python, continued = [], False
+    for line in install_cell.splitlines():
+        # Shell and magic lines become `pass` at their indent; their continuations disappear.
+        if continued:
+            python.append("")
+        elif line.lstrip().startswith(("!", "%")):
+            python.append(line[: len(line) - len(line.lstrip())] + "pass")
+        else:
+            python.append(line)
+            continue
+        continued = line.rstrip().endswith("\\")
+    try:
+        tree = ast.parse("\n".join(python))
+    except SyntaxError:
+        return None
+    values = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and len(node.targets) == 1
+        and isinstance(node.targets[0], ast.Name)
+        and node.targets[0].id == variable
+    ]
+    stores = sum(
+        isinstance(node, ast.Name) and node.id == variable and isinstance(node.ctx, ast.Store)
+        for node in ast.walk(tree)
+    )
+    if stores != len(values):
+        return None  # bound some other way too, such as `+=`, a loop or an unpacking
+    literals: list[str] = []
+    while values:
+        node = values.pop()
+        if isinstance(node, ast.IfExp):
+            values += [node.body, node.orelse]
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            literals.append(node.value)
+        else:
+            return None
+    floors = [_spec_lower_bound(literal, target, environment) for literal in literals]
+    if not floors or None in floors:
+        return None
+    return min(floors, key = functools.cmp_to_key(cmp_versions))
 
 
 def _compatible_release_ceiling(version: str) -> str | None:

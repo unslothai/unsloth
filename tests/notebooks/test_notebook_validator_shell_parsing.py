@@ -4622,3 +4622,66 @@ def test_a_quoted_loop_word_is_one_literal_iteration():
     assert ("!pip install torch==2.11.0", False) in nv._split_chained(
         '!for x in "*"; do pip install torch==2.11.0; done'
     )
+
+
+def test_git_source_pinned_to_a_sha_or_release_tag_is_allowed():
+    """A commit SHA or `vX.Y.Z` tag cannot move under the notebook; a branch or bare source can."""
+    nv = _load_notebook_validator_module()
+
+    sha = "92cd495f2720c064bc78eb2d93e28704c5bce51f"
+    pinned = (
+        f"!pip install git+https://github.com/huggingface/transformers@{sha}",
+        "!pip install git+https://github.com/huggingface/optimum-executorch.git@v0.1.0",
+        f'!pip install "triton_kernels @ git+https://github.com/triton-lang/triton.git@{sha}#subdirectory=python/triton_kernels"',
+    )
+    for cell in pinned:
+        assert nv.rule_inst_001_git_plus(cell, "nb.ipynb", 0) == [], cell
+
+    volatile = (
+        "!pip install git+https://github.com/huggingface/transformers@main",
+        "!pip install git+https://github.com/huggingface/transformers",
+        "!pip install git+https://github.com/huggingface/transformers@v4.57",
+        f"!pip install git+https://github.com/huggingface/transformers@{sha[:12]}",
+        f"!pip install git+https://example.com/evil.git@{sha}/../../x@main",
+        "!pip install git+https://github.com/unslothai/unsloth/../../attacker/repo.git@main",
+        "!pip install git+https://github.com/unslothai/unsloth@v1.0.0/../../attacker/repo@main",
+    )
+    for cell in volatile:
+        assert [f.rule for f in nv.rule_inst_001_git_plus(cell, "nb.ipynb", 0)] == [
+            "R-INST-001"
+        ], cell
+
+
+def test_torchao_floor_reads_an_interpolated_literal():
+    """`_torchao = "a" if c else "b"` then `pip install "{_torchao}"` floors at the lower branch."""
+    nv = _load_notebook_validator_module()
+
+    colab = {"peft": "0.19.1", "torchao": "0.10.0"}
+    cell = "\n".join(
+        [
+            "%%capture",
+            "if is_colab:",
+            "    !uv pip install -qqq unsloth \\",
+            "        torchvision",
+            "    _v = ()",
+            '    _torchao = "torchao>=0.17.0" if _v >= (2, 10) else "torchao>=0.16.0,<0.18.0"',
+            '    !uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(cell, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(cell, colab, "nb.ipynb", 0) == []
+
+    low = cell.replace("torchao>=0.16.0,<0.18.0", "torchao>=0.15.0")
+    assert nv._install_cell_lower_bound(low, "torchao") == "0.15.0"
+    assert nv.rule_inst_003_peft_torchao(low, colab, "nb.ipynb", 0) != []
+
+    # A fallback that may never run, or a value that is not a literal, floors nothing.
+    unconditional = cell.replace("!uv pip install -qqq --no-deps", "!true || uv pip install")
+    for variant in (
+        unconditional,
+        cell.replace('"torchao>=0.17.0"', "pick()"),
+        cell + '\n_torchao += ""',
+        cell.replace('"torchao>=0.17.0"', '"numpy>=2.0"'),
+    ):
+        assert nv._install_cell_lower_bound(variant, "torchao") is None, variant
+        assert nv.rule_inst_003_peft_torchao(variant, colab, "nb.ipynb", 0) != [], variant
