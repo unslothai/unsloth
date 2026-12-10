@@ -70,6 +70,50 @@ def boom(device = None):
     raise RuntimeError("no device")
 torch.cuda.mem_get_info = boom
 assert not O._paged_fits([big], cuda0)             # cannot tell: bitsandbytes' paged step
+
+# concurrent managed access (0 on native Windows and WSL2): queried once per device, platform check without it
+import platform
+real_uname, real_platform = platform.uname, sys.platform
+platform.uname = lambda: types.SimpleNamespace(release = "5.15.167.4-microsoft-standard-WSL2")
+assert O._wsl_or_windows()
+platform.uname = lambda: types.SimpleNamespace(release = "6.8.0-1020-aws")
+assert not O._wsl_or_windows()
+sys.platform = "win32"
+assert O._wsl_or_windows()
+sys.platform = real_platform
+platform.uname = real_uname
+
+calls = []
+def query(value):
+    def q(index):
+        calls.append(index)
+        return value
+    return q
+O._CONCURRENT_MANAGED.clear()
+O._query_concurrent_managed = query(False)
+assert not O._concurrent_managed_access(cuda0)
+assert not O._concurrent_managed_access(cuda0) and calls == [0]  # cached per device
+O._query_concurrent_managed = query(True)
+assert O._concurrent_managed_access(cuda1) and calls == [0, 1]
+for win, expected in ((True, False), (False, True)):  # attribute unavailable: platform check
+    O._CONCURRENT_MANAGED.clear()
+    O._query_concurrent_managed = query(None)
+    O._wsl_or_windows = lambda win = win: win
+    assert O._concurrent_managed_access(cuda0) is expected
+
+# attribute 0: an installed bitsandbytes' paged optimizer declines the launch (bitsandbytes' own step runs)
+class RealBnb2State:  # stands for bitsandbytes' Optimizer2State (base2 passed by own_8bit)
+    pass
+paged_opt = types.SimpleNamespace(is_paged = True)
+plain_opt = types.SimpleNamespace(is_paged = False)
+O._CONCURRENT_MANAGED.clear()
+O._query_concurrent_managed = query(False)
+assert O._paged_declined(paged_opt, RealBnb2State, cuda0)
+assert not O._paged_declined(plain_opt, RealBnb2State, cuda0)        # not paged: unchanged
+assert not O._paged_declined(paged_opt, O.Optimizer2State, cuda0)    # stand-in: paged is cosmetic
+O._CONCURRENT_MANAGED.clear()
+O._query_concurrent_managed = query(True)
+assert not O._paged_declined(paged_opt, RealBnb2State, cuda0)
 print("OK")
 """
 

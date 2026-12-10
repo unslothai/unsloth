@@ -346,6 +346,8 @@ def _multi_tensor_step(
             active.append((gindex, pindex, group, p))
     if not active:
         return False
+    if _paged_declined(optimizer, base2, device):
+        return False
     if any(p.dtype is torch.bfloat16 for _, _, _, p in active) and not _bf16_triton_ok(device):
         return False
     kernels = _triton_kernels(device)
@@ -481,6 +483,65 @@ def _paged_on(t, device):
         and t.device.type == "cpu"
         and device.type == "cuda"
         and getattr(t, "page_deviceid", None) == device.index
+    )
+
+
+_CONCURRENT_MANAGED = {}
+_CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS = 89
+
+
+def _query_concurrent_managed(index):
+    """cuDeviceGetAttribute(CONCURRENT_MANAGED_ACCESS) from the CUDA driver torch already initialized (ordinals
+    follow CUDA_VISIBLE_DEVICES as torch's do). None when the driver library or the call is unavailable."""
+    import ctypes
+    import sys
+
+    name = "nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1"
+    try:
+        lib = ctypes.WinDLL(name) if sys.platform == "win32" else ctypes.CDLL(name)
+        dev, value = ctypes.c_int(), ctypes.c_int()
+        if lib.cuInit(0) != 0 or lib.cuDeviceGet(ctypes.byref(dev), int(index)) != 0:
+            return None
+        attribute = _CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS
+        if lib.cuDeviceGetAttribute(ctypes.byref(value), attribute, dev) != 0:
+            return None
+        return bool(value.value)
+    except Exception:
+        return None
+
+
+def _wsl_or_windows():
+    import platform
+    import sys
+
+    try:
+        release = platform.uname().release.lower()
+    except Exception:
+        release = ""
+    return sys.platform == "win32" or "microsoft" in release
+
+
+def _concurrent_managed_access(device):
+    """Whether the host and the GPU may touch managed memory at once (concurrentManagedAccess). Native Windows and
+    WSL2 report 0: there the host must not touch managed memory while a kernel runs and prefetch is unsupported, so
+    paged optimizers keep bitsandbytes' own step. Without the attribute, Windows / WSL count as 0. Per device."""
+    index = torch.cuda.current_device() if device.index is None else device.index
+    known = _CONCURRENT_MANAGED.get(index)
+    if known is None:
+        known = _query_concurrent_managed(index)
+        if known is None:
+            known = not _wsl_or_windows()
+        _CONCURRENT_MANAGED[index] = known
+    return known
+
+
+def _paged_declined(optimizer, base2, device):
+    """An installed bitsandbytes' paged optimizer (its state is managed memory) on a device without concurrent
+    managed access keeps bitsandbytes' own step. The stand-in's paged state is ordinary device memory."""
+    return (
+        getattr(optimizer, "is_paged", False)
+        and base2 is not Optimizer2State
+        and not _concurrent_managed_access(device)
     )
 
 
