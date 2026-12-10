@@ -859,9 +859,10 @@ def test_other_providers_do_not_get_the_continuation_flags(monkeypatch, provider
         ("llama_cpp", True),
         ("ollama", True),
         ("qwen", True),
+        # The OpenAI preset reaches Chat Completions only on self-hosted bases; cloud uses Responses.
+        ("openai", True),
         # user-supplied base_url endpoints may reject the unknown field with a 400.
         ("custom", False),
-        # "openai" is absent because /v1/responses reports usage.
     ],
 )
 def test_streamed_usage_is_requested_only_where_documented(monkeypatch, provider_type, expected):

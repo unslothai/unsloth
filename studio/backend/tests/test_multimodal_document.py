@@ -444,9 +444,17 @@ def test_build_external_messages_passes_input_document_for_native_and_custom_res
             }
         )
     ]
-    for provider, api_type in (("anthropic", None), ("openai", None), ("custom", "responses")):
+    for provider, api_type, base_url in (
+        ("anthropic", None, None),
+        ("openai", None, "https://api.openai.com/v1"),
+        ("custom", "responses", None),
+    ):
         out = _build_external_messages(
-            msgs, supports_vision = True, provider_type = provider, api_type = api_type
+            msgs,
+            supports_vision = True,
+            provider_type = provider,
+            api_type = api_type,
+            base_url = base_url,
         )
         assert len(out) == 1, (provider, out)
         parts = out[0]["content"]

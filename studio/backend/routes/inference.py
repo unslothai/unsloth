@@ -4079,6 +4079,7 @@ from core.inference.external_provider import (
     CONTINUATION_FLAG_PROVIDERS,
     ExternalProviderClient,
     llama_cpp_template_controls,
+    resolve_provider_api_type,
     _client as _external_http_client,
     _is_kimi_k3,
     _is_openai_family_cloud,
@@ -31456,8 +31457,7 @@ def _request_local_image_payloads(payload) -> list[str]:
 
 
 # ── External provider proxy ──────────────────────────────────────
-# Only these helpers translate input_document; generic passthroughs would 400 on it.
-_INPUT_DOCUMENT_PROVIDERS = frozenset({"anthropic", "openai"})
+# Anthropic and Responses translators handle input_document; generic passthroughs would 400.
 
 # Frontend ids "<provider id>:<uuid4>" are 66 chars; OpenAI caps call ids at 64.
 _MINTED_TOOL_CALL_ID_SUFFIX = _re.compile(
@@ -31548,11 +31548,14 @@ def _build_external_messages(
     preserve_thinking: Optional[bool] = None,
 ) -> list[dict]:
     """Strips input_document unless the provider translates it, and image_url unless vision; promote_mcp_images must not be passed as the vision flag."""
-    document_provider = provider_type in _INPUT_DOCUMENT_PROVIDERS or (
+    openai_responses = provider_type == "openai" and (
+        resolve_provider_api_type(provider_type, base_url, api_type) == "responses"
+    )
+    document_provider = provider_type == "anthropic" or openai_responses or (
         provider_type == "custom" and api_type == "responses"
     )
     anthropic = provider_type == "anthropic"
-    responses_native_parts = provider_type == "openai" or (
+    responses_native_parts = openai_responses or (
         provider_type == "custom" and api_type == "responses"
     )
     # emit `extra_content` only to endpoints that understand Gemini `thoughtSignature` metadata.
@@ -31672,7 +31675,7 @@ def _build_external_messages(
             ):
                 replay["extra_content"] = {"anthropic": {"content": native["content"]}}
         if (
-            provider_type == "openai"
+            openai_responses
             and not emit_message_extra_content
             and msg.role == "assistant"
             and isinstance(msg.extra_content, dict)
@@ -32920,6 +32923,8 @@ async def _proxy_to_external_provider(
             status_code = 400,
             detail = "Either provider_id or provider_type is required for external provider routing.",
         )
+    # Resolve once so routing, message shape, reasoning and usage all agree with the client.
+    api_type = resolve_provider_api_type(provider_type, base_url, api_type)
     _refuse_decision_connection(provider_type, api_type)
     if _request_has_video(payload):
         if provider_type not in _VIDEO_URL_PROVIDER_TYPES or (
