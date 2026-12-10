@@ -1350,7 +1350,7 @@ def test_a_torchscript_drop_in_is_refused_before_its_code_runs(tmp_path, monkeyp
     torch = pytest.importorskip("torch")
     pytest.importorskip("spandrel")
     if not hasattr(torch.jit, "script"):
-        pytest.skip("torch 2.16 removed torch.jit.script and torch.jit.save")
+        pytest.skip(reason = "torch 2.16 removed torch.jit.script and torch.jit.save")
     from typing import Tuple
 
     from PIL import Image
