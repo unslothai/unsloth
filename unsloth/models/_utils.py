@@ -14663,8 +14663,13 @@ def _trainer_optim_name(trainer):
             return "muon"
         if module.startswith("unsloth.optimizers.adamw_4bit") and cls_name.startswith("adamw4bit"):
             return "adamw_4bit_unsloth"
-        if module.startswith("torchao.") and cls_name in ("adamw4bit", "adamwfp8"):
-            return "adamw_torch_4bit" if cls_name == "adamw4bit" else "adamw_torch_fp8"
+        if module.startswith("torchao."):
+            try:
+                layout = _state_size_module().torchao_layout_name(cls)
+            except Exception:
+                layout = None
+            if layout:
+                return layout
         return f"{module}.{cls_name}"
     optim = getattr(args, "optim", None)
     name = str(getattr(optim, "value", optim) or "").strip().lower()

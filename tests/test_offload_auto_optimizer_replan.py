@@ -275,3 +275,18 @@ def test_rmsprop_options_add_their_buffers():
         price(p, "torch.optim.rmsprop.rmsprop", options = {"momentum": 0.9, "centered": True})
         == 16 * n
     )
+
+
+def test_torchao_adam_low_bit_classes_use_their_layouts():
+    # torchao's Adam4bit / AdamFp8 (and the AdamW ones) price per tensor: a 1024-element adapter keeps fp32 moments.
+    ns, _ = base._harness(1, 0)
+    ns["_state_size_module"] = _state_size
+    name, price = ns["_trainer_optim_name"], ns["_optimizer_state_bytes"]
+    trainer = lambda cls: types.SimpleNamespace(  # noqa: E731
+        args = types.SimpleNamespace(optim = "adamw_torch"), optimizer_cls_and_kwargs = (cls, {})
+    )
+    small = [torch.zeros(16, 64, requires_grad = True)]
+    for cls_name in ("Adam4bit", "AdamFp8", "AdamW4bit", "AdamWFp8"):
+        optim = name(trainer(type(cls_name, (), {"__module__": "torchao.optim.adam"})))
+        assert optim.startswith("adamw_torch_"), (cls_name, optim)
+        assert price(small, optim) == 8 * 16 * 64
