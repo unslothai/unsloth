@@ -68,3 +68,12 @@ def test_qwen3_instruct_matches_official_render(case, env_name):
         tmpl.render(messages = messages, add_generation_prompt = True)
         == expected + "<|im_start|>assistant\n"
     )
+
+
+def test_qwen3_instruct_equals_trl_copy_of_official():
+    # TRL matches templates by exact string; equality also lets stock TRL pick its 2507 training template.
+    trl_utils = pytest.importorskip("trl.chat_template_utils")
+    official = getattr(trl_utils, "qwen3_instruct_2507_chat_template", None)
+    if official is None:
+        pytest.skip("this TRL has no qwen3_instruct_2507_chat_template")
+    assert _extract_template("qwen3_instruct_template") == official
