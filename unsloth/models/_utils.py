@@ -14908,6 +14908,10 @@ def _trainer_optim_options(trainer):
 def _promote_disk_layers_for_trainer(trainer):
     """Disk-tier layers get the room the real batch leaves; generating trainers skip it (generation isn't reserved)."""
     model = getattr(trainer, "model", None)
+    if model is not None:
+        # A generate before the trainer borrowed card memory for disk layers: the training plan starts without it.
+        from ._decode_promote import demote_for_training
+        demote_for_training(model)
     if model is None or not getattr(model, "_unsloth_offload_disk_to_vram", False):
         return 0
     for m in _wrapper_chain(model):

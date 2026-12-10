@@ -291,6 +291,7 @@ from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
 from .float8_training import (
     enable_fp8_lora,
@@ -6505,7 +6506,10 @@ class FastBaseModel:
                 model._old_generate = model.generate
                 unsloth_base_fast_generate.__doc__ = model._old_generate.__doc__
                 model.generate = types.MethodType(
-                    _generate_restoring_training_mode(unsloth_base_fast_generate), model
+                    _generate_restoring_training_mode(
+                        generate_with_decode_promote(unsloth_base_fast_generate)
+                    ),
+                    model,
                 )
                 generation_checkpointing_mode(
                     model
@@ -7440,6 +7444,7 @@ class FastBaseModel:
                 "Unsloth: I think you're passing a tokenizer, not the model to for_training!"
             )
         _tensor_parallel_for_training(model)
+        demote_for_training(model)
         _decode_graphs.release_for_training(model)
         # Mode last, as model.train() was: a custom train() keeps the final say over the chain below.
         checkpointing, apply_training_mode = switch_training_mode(model, True, defer = True)
