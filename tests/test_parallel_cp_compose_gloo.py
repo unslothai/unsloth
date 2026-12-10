@@ -1082,7 +1082,10 @@ def _spawn(
     env = None,
     **kwargs,
 ):
-    if os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") == "1":
+    if (
+        os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") == "1"
+        and os.environ.get("UNSLOTH_FORCE_CPU") != "1"
+    ):
         kwargs.setdefault("device", getattr(torch.accelerator.current_accelerator(), "type", "cpu"))
     ctx = multiprocessing.get_context("spawn")
     port = _free_port()
