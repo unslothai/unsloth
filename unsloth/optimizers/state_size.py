@@ -238,10 +238,25 @@ def state_bytes_fn(
             explicit = False  # kwargs-built optimizer without the flag: class default
         eight_bit = muon.resolve_momentum_8bit(args, model, explicit, sharded = sharded or world > 1)
         floor = muon._muon_8bit_min_numel() if eight_bit else 0
+        off = ("0", "false", "no", "off")
+        owner_2d = os.environ.get(muon._ROW_SHARD_ENV, "1").strip().lower() not in off
+        rounding = (
+            os.environ.get("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "1").strip().lower() not in off
+        )
+
+        def sharded_q8(p, shape):
+            # Mirrors muon._q8_eligible for DTensors: stochastically rounded bf16 shards, and 2-D weights without
+            # the owner gather or with rows not whole 256-value blocks, keep full momentum.
+            if rounding and p.dtype == torch.bfloat16 and p.requires_grad:
+                return False
+            if muon._is_dtensor(p) and muon._row_sharded(p, p, p) is None:
+                return False  # placed other than Shard(0) (a custom shard_placement_fn)
+            return len(shape) != 2 or (owner_2d and shape[-1] % 256 == 0)
 
         def per_shard(p, shape, n):
             if p.ndim in (2, 3) and id(p) not in adamw_ids:
-                if eight_bit and p.numel() >= floor:
+                q8 = (world == 1 and not sharded) or sharded_q8(p, shape)
+                if eight_bit and p.numel() >= floor and q8:
                     matrices = shape[0] if len(shape) == 3 else 1
                     per = n // max(1, matrices)
                     return n + 4 * matrices * (-(-per // 256))
@@ -318,27 +333,22 @@ def muon_workspace_bytes(
             experts = 1 if p.ndim == 2 else -(-p.shape[0] // world)
             counts[key] = counts.get(key, 0) + experts
     peak = adamw_temp
+    local = M.local_stacks_peak_bytes(counts)
     if owned:
         grad_dtypes = {p.dtype for p in owned}
-        peak = max(
-            peak,
-            M.owner_gather_peak_bytes(
-                [tuple(p.shape) for p in owned],
-                world,
-                _step_device(owned[0]),
-                ns_dtype = settings.get("ns_dtype"),
-                grad_dtype = max(grad_dtypes, key = lambda d: torch.empty((), dtype = d).element_size()),
-                nesterov = settings.get("nesterov", True),
-                batched = settings.get("batched", True),
-            ),
+        kwargs = dict(
+            ns_dtype = settings.get("ns_dtype"),
+            grad_dtype = max(grad_dtypes, key = lambda d: torch.empty((), dtype = d).element_size()),
+            nesterov = settings.get("nesterov", True),
+            batched = settings.get("batched", True),
         )
-    for ((m, n), dtype), count in counts.items():
-        ns = torch.empty((), dtype = dtype).element_size()
-        stack = 4 if dtype == torch.float16 else ns  # fp16 NS keeps an fp32 stack
-        k = min(count, max(1, M._MAX_STACK_BYTES // max(1, m * n * stack)))
-        s = min(m, n)
-        peak = max(peak, k * (m * n * stack + 2 * m * n * ns + 2 * s * s * ns))
-    return peak
+        shapes, device = [tuple(p.shape) for p in owned], _step_device(owned[0])
+        peak = max(peak, M.owner_gather_peak_bytes(shapes, world, device, **kwargs))
+        # The local expert stacks step while the last owner reply is still allocated.
+        tail = M.owner_gather_peak_bytes(shapes, world, device, reply_tail = True, **kwargs)
+        if local and tail and not settings.get("distributed_ns", False):
+            local += tail
+    return max(peak, local)
 
 
 def _step_device(p):

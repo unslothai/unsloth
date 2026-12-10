@@ -5,6 +5,7 @@ import { modelErrorToast } from "@/lib/model-error-toast";
 import {
   engineDisplayName,
   engineForModel,
+  ggufOnManagedEngine,
   templateOverrideForEngine,
 } from "@/lib/managed-engine";
 import {
@@ -1675,6 +1676,7 @@ export function useChatModelRuntime() {
                 ids,
                 savedIndexKind,
                 status.is_diffusion ?? false,
+                status.is_gguf === true && !ggufOnManagedEngine(true, status.engine),
               ),
             defaultEngineGpuIds: defaultEngineGpuIds(),
             normalizeSpeculative: normalizeSpeculativeType,
@@ -1728,6 +1730,8 @@ export function useChatModelRuntime() {
                 pendingConfig.selectedGpuIds,
                 pendingConfig.selectedGpuIndexKind,
                 confirmedStatus.is_diffusion ?? false,
+                confirmedStatus.is_gguf === true &&
+                  !ggufOnManagedEngine(true, confirmedStatus.engine),
               );
               const hydrated = useChatRuntimeStore.getState();
               if (!sameGpuSelection(hydrated.selectedGpuIds, picked)) {
@@ -2074,16 +2078,18 @@ export function useChatModelRuntime() {
           const previousMlxExpertOffload = rollbackConfig
             ? (rollbackConfig.mlxExpertOffload ?? null)
             : useChatRuntimeStore.getState().mlxExpertOffload;
+          // An unclassifiable GGUF may still be DiffusionGemma, so its pick is not llama.cpp-filtered.
+          let ggufDiffusionUnknown = false;
           if (isGguf && isDiffusion === undefined) {
             // Prepare the token like validateModel: the Hub 401s an invalid header even for public repos.
-            isDiffusion = (
-              await fetchGgufStagedMetadata({
-                model_path: loadPath,
-                gguf_variant: ggufVariant ?? null,
-                hf_token: hfToken,
-                nativePathToken: nativePathToken ?? null,
-              })
-            ).isDiffusion;
+            const staged = await fetchGgufStagedMetadata({
+              model_path: loadPath,
+              gguf_variant: ggufVariant ?? null,
+              hf_token: hfToken,
+              nativePathToken: nativePathToken ?? null,
+            });
+            isDiffusion = staged.isDiffusion;
+            ggufDiffusionUnknown = staged.diffusionUnknown;
           }
           // The staged-metadata read cannot be aborted, so check after it.
           if (abortCtrl.signal.aborted) throw new Error("Cancelled");
@@ -2216,12 +2222,18 @@ export function useChatModelRuntime() {
           ) {
             await ensureGpuDeviceCache();
           }
+          // Strata brings its own binary, so llama.cpp coverage only gates Studio's own GGUF loads.
+          const llamaGguf =
+            isGguf &&
+            !ggufDiffusionUnknown &&
+            !ggufOnManagedEngine(true, stateBeforeUnload.params.engine);
           const stagedGpuIds =
             pendingLoadConfig?.selectedGpuIds !== undefined
               ? reconcilePersistedGpuIds(
                   pendingLoadConfig.selectedGpuIds,
                   pendingLoadConfig.selectedGpuIndexKind,
                   targetIsDiffusion,
+                  llamaGguf,
                 )
               : null;
           let loadSelectedGpuIds =
@@ -2231,6 +2243,7 @@ export function useChatModelRuntime() {
                   stateBeforeUnload.selectedGpuIds,
                   stateBeforeUnload.selectedGpuIndexKind,
                   targetIsDiffusion,
+                  llamaGguf,
                 );
           loadSplitRatio = reconcileTensorSplit(
             loadSplitRatio,

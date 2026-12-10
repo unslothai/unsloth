@@ -20,6 +20,8 @@ const {
   buildTitleRefreshRequest,
   buildTitleRequest,
   heuristicChatTitle,
+  refreshTitleSource,
+  requestTitle,
   titleCheckpoint,
   titleRefreshExcerpt,
 } = await import("../src/features/chat/utils/chat-title.ts");
@@ -139,23 +141,22 @@ test("a refresh follows the connection that answered, and asks a local model onl
     source.indexOf("async function titleModelServing"),
   );
   assert.match(fromModel, /await Promise\.race\(\[buildTitleRefreshRequest\(checkpoint, excerpt\), timedOut\]\)/);
-  assert.match(fromModel, /await Promise\.race\(\[titleFromStream\(streamChatCompletions\(request, controller\.signal\)\), timedOut\]\)/);
+  assert.match(
+    fromModel,
+    /await Promise\.race\(\[ requestTitle\(request, \(attempt\) => streamChatCompletions\(attempt, controller\.signal\)\), timedOut, \]\)/,
+  );
   const body = source.slice(
     source.indexOf("export async function regenerateChatTitle"),
     source.indexOf("/** The sandbox"),
   );
   assert.match(body, /const selected = !modelLoading \? params\.checkpoint : "";/);
-  // The latest answer on the branch names the connection; never the live selection alone.
-  assert.match(body, /const lastMessage = branch\.at\(-1\);/);
+  assert.match(body, /const \{ checkpoint, turns \} = refreshTitleSource\(branch, selected\); const excerpt = titleRefreshExcerpt\(turns\);/);
+  assert.match(body, /const serving = checkpoint && excerpt \? await titleModelServing\(checkpoint\) : false;/);
   assert.match(
     body,
-    /lastMessage\?\.role === "assistant" \? answeringCheckpoint\(lastMessage\.metadata\?\.custom\) : "";/,
+    /const title = serving \? await titleFromModel\(checkpoint, excerpt\) : heuristicChatTitle\(branch\); if \(!title\) return serving \? "failed" : "empty";/,
   );
-  assert.match(body, /const checkpoint = titleCheckpoint\(answeredWith, selected\);/);
-  assert.match(
-    body,
-    /\(serving \? await titleFromModel\(checkpoint, excerpt\) : null\) \?\? heuristicChatTitle\(branch\)/,
-  );
+  assert.doesNotMatch(body, /metadata\?\.custom/);
   // One deadline over the whole regeneration releases the busy mark whichever step stalls.
   assert.match(body, /return await Promise\.race\(\[regenerateChatTitleNow\(item, run\), deadline\]\);/);
   // A run that lost the race never writes: a retry may already own the chat.
@@ -179,6 +180,95 @@ test("a locally answered chat is never sent to a selected external provider", ()
   assert.equal(titleCheckpoint(LOCAL, LOCAL), LOCAL);
   // External answer: the connection that already has these messages.
   assert.equal(titleCheckpoint(external, LOCAL), external);
+});
+
+test("a refresh reads the saved answer's stamp, past a trailing user turn or failed reply (#22391)", () => {
+  const external = buildExternalModelId("prov-1", "qwen-think");
+  const source = (branch: MessageRecord[], active: string) => {
+    const { checkpoint, turns } = refreshTitleSource(branch, active);
+    return { checkpoint, turns: turns.map((m) => m.id) };
+  };
+  const answered = (index: number, modelId: string) =>
+    ({ ...message(index, "assistant", text("Paris")), metadata: { responseDetails: { modelId } } }) as MessageRecord;
+  const question = message(0, "user", text("capital of France"));
+  const ids = (...branch: MessageRecord[]) => branch.map((m) => m.id);
+  assert.deepEqual(source([question, answered(1, external)], external), {
+    checkpoint: external,
+    turns: ids(question, answered(1, external)),
+  });
+  assert.equal(source([question, answered(1, external)], LOCAL).checkpoint, external);
+  const followUp = message(2, "user", text("and Spain"));
+  const failed = message(3, "assistant", []);
+  for (const active of [external, LOCAL]) {
+    assert.deepEqual(source([question, answered(1, external), followUp, failed], active), {
+      checkpoint: external,
+      turns: ids(question, answered(1, external)),
+    });
+  }
+  assert.deepEqual(source([question, answered(1, LOCAL), followUp], LOCAL), {
+    checkpoint: LOCAL,
+    turns: ids(question, answered(1, LOCAL), followUp),
+  });
+  const edited = { ...answered(1, external), metadata: { responseDetails: { modelId: external }, revision: 1 } };
+  assert.deepEqual(source([question, edited], LOCAL), { checkpoint: LOCAL, turns: ids(question, edited) });
+  assert.equal(source([question, edited], external).checkpoint, "");
+  const editedQuestion = { ...question, metadata: { revision: 2 } };
+  assert.equal(source([editedQuestion, answered(1, external)], external).checkpoint, "");
+  const other = buildExternalModelId("prov-2", "claude");
+  const earlier = message(2, "user", text("secret"));
+  for (const between of [answered(3, other), answered(3, LOCAL), message(3, "assistant", [])]) {
+    const branch = [earlier, between, question, answered(4, external)];
+    assert.deepEqual(source(branch, LOCAL), { checkpoint: LOCAL, turns: ids(...branch) });
+    assert.equal(source(branch, external).checkpoint, "");
+  }
+  const steady = [question, answered(1, external), followUp, answered(4, external)];
+  assert.deepEqual(source(steady, LOCAL), { checkpoint: external, turns: ids(...steady) });
+  assert.equal(source([question, failed], external).checkpoint, "");
+  assert.equal(source([question, failed], LOCAL).checkpoint, LOCAL);
+  assert.equal(source([question, answered(1, LOCAL)], external).checkpoint, "");
+});
+
+type Chunk = import("../src/features/chat/types/api.ts").OpenAIChatChunk;
+type TitleRequest = import("../src/features/chat/types/api.ts").OpenAIChatCompletionsRequest;
+
+function titleServer(replies: Array<{ reasoning?: string; content?: string; finish: string; throwAfter?: boolean }>) {
+  const budgets: Array<number | undefined> = [];
+  const send = (request: TitleRequest) => {
+    const reply = replies[budgets.length];
+    budgets.push(request.max_tokens);
+    return (async function* (): AsyncGenerator<Chunk> {
+      if (reply.reasoning) yield { choices: [{ delta: { reasoning_content: reply.reasoning } }] } as unknown as Chunk;
+      if (reply.content) yield { choices: [{ delta: { content: reply.content } }] } as Chunk;
+      yield { choices: [{ delta: {}, finish_reason: reply.finish }] } as Chunk;
+      if (reply.throwAfter) throw new Error("reasoning-only length stop");
+    })();
+  };
+  return { budgets, send };
+}
+
+test("a thinking model that spends the title budget reasoning is retried with more room (#22391)", async () => {
+  const request: TitleRequest = { model: "m", stream: true, max_tokens: 1024, messages: [] };
+  const retried = titleServer([
+    { reasoning: "thinking", finish: "length", throwAfter: true },
+    { reasoning: "thinking", content: "Capital of France", finish: "stop" },
+  ]);
+  assert.equal(await requestTitle(request, retried.send), "Capital of France");
+  assert.deepEqual(retried.budgets, [1024, 4096]);
+
+  const stillThinking = titleServer([
+    { reasoning: "thinking", finish: "length" },
+    { reasoning: "thinking", finish: "length" },
+  ]);
+  assert.equal(await requestTitle(request, stillThinking.send), null);
+  assert.deepEqual(stillThinking.budgets, [1024, 4096]);
+
+  const answered = titleServer([{ content: "Capital of France", finish: "stop" }]);
+  assert.equal(await requestTitle(request, answered.send), "Capital of France");
+  assert.deepEqual(answered.budgets, [1024]);
+
+  const cut = titleServer([{ content: "Inverting A Three By Three Matri", finish: "length" }]);
+  assert.equal(await requestTitle({ ...request, max_tokens: 24 }, cut.send), null);
+  assert.deepEqual(cut.budgets, [24]);
 });
 
 test("a chat on the NPU is titled without asking the NPU model", () => {

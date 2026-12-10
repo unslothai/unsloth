@@ -4568,6 +4568,7 @@ class RemoteAccessResponse(BaseModel):
     # Tool calls and local-command MCP servers run on a public URL only when the owner allows them.
     allow_tools: bool = False
     allow_mcp: bool = False
+    tool_calls_paused: bool = False
     available: bool
     managed_by: Optional[Literal["launch", "settings", "colab"]] = None
     can_start: bool
@@ -5341,6 +5342,7 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "api": False,
     "tasks": False,
     "translate": False,
+    "characters": False,
 }
 
 MAX_SIDEBAR_NAV_INPUT_ITEMS = 4 * len(SIDEBAR_NAV_ITEM_DEFAULTS)
@@ -5385,6 +5387,7 @@ SidebarNavItemId = Literal[
     "api",
     "tasks",
     "translate",
+    "characters",
 ]
 
 

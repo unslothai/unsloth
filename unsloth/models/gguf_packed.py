@@ -3396,6 +3396,37 @@ def _record_gguf_base(
     except Exception:
         return
     model._unsloth_gguf_base = identity
+    # Streamed-merge source; not part of the identity written into exported LoRA metadata.
+    model._unsloth_gguf_source = os.path.abspath(os.fspath(path))
+    try:
+        st = os.stat(path)
+        model._unsloth_gguf_source_mtime = st.st_mtime_ns
+        model._unsloth_gguf_source_identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        shards = gguf_split_paths(path)
+        if len(shards) > 1:
+            identities = []
+            for shard in shards:
+                shard_stat = os.stat(shard)
+                identities.append(
+                    (
+                        os.path.abspath(shard),
+                        (
+                            shard_stat.st_dev,
+                            shard_stat.st_ino,
+                            shard_stat.st_size,
+                            shard_stat.st_mtime_ns,
+                        ),
+                    )
+                )
+            model._unsloth_gguf_shard_identities = identities
+    except OSError:
+        pass
+    try:
+        from .gguf_stream_merge import dense_fingerprints
+        model._unsloth_gguf_dense_fingerprints = dense_fingerprints(model)
+    except Exception as error:
+        model.__dict__.pop("_unsloth_gguf_dense_fingerprints", None)
+        model._unsloth_gguf_dense_fingerprint_error = f"{type(error).__name__}: {error}"[:300]
 
 
 def _gguf_field_value(field, gguf):

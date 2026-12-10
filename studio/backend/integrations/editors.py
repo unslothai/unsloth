@@ -13,7 +13,10 @@ from typing import Optional
 
 import httpx
 
+from integrations.godot import hosted as hosted_godot
 from integrations.installed import is_installed, note_connected
+from integrations.unreal import hosted as hosted_unreal
+from integrations.unity import hosted as hosted_unity
 from core.inference.mcp_client import (
     join_stdio_command,
     list_tools_async,
@@ -71,7 +74,22 @@ def roblox_command() -> list[str]:
     return ["/Applications/RobloxStudio.app/Contents/MacOS/StudioMCP"]
 
 
+_HOSTED_EDITORS = {"godot": hosted_godot, "unreal": hosted_unreal, "unity": hosted_unity}
+
+
+def hosted_runtime(server: dict):
+    runtime = _HOSTED_EDITORS.get(server.get("builtin_id"))
+    return runtime if runtime and runtime.is_server(server) else None
+
+
+def hosted(builtin_id: str) -> bool:
+    runtime = _HOSTED_EDITORS.get(builtin_id)
+    return bool(runtime and runtime.configured())
+
+
 def normalize(builtin_id: str, settings: EditorSettings) -> EditorSettings:
+    if hosted(builtin_id):
+        return EditorSettings(port = EDITORS[builtin_id].default_port)
     return EditorSettings(
         port = settings.port or EDITORS[builtin_id].default_port or None,
         project_path = settings.project_path.strip(),
@@ -120,6 +138,9 @@ def resolve_server(row: dict) -> dict:
     builtin_id = row.get("builtin_id")
     if builtin_id not in EDITORS:
         raise ValueError("Unknown managed MCP integration")
+    runtime = _HOSTED_EDITORS.get(builtin_id)
+    if runtime and json.loads(row.get("builtin_config_json") or "{}").get("hosted"):
+        return {**row, "url": runtime.ADDRESS, "headers_json": None, "use_oauth": False}
     url, headers = _endpoint(builtin_id, settings_for(builtin_id, row))
     return {
         **row,
@@ -130,6 +151,12 @@ def resolve_server(row: dict) -> dict:
 
 
 def unavailable_reason(builtin_id: str = "") -> Optional[str]:
+    if hosted(builtin_id):
+        return (
+            None
+            if _HOSTED_EDITORS[builtin_id].authorized()
+            else f"An authenticated Studio owner session is required for hosted {EDITORS[builtin_id].display_name} tools."
+        )
     platforms = EDITORS[builtin_id].platforms if builtin_id in EDITORS else ()
     if platforms and sys.platform not in platforms:
         return f"{EDITORS[builtin_id].display_name} MCP runs on Windows and macOS only."
@@ -144,14 +171,19 @@ def catalog_item(
 ) -> McpBuiltinResponse:
     reason = unavailable_reason(builtin_id)
     settings = settings_for(builtin_id, row)
+    on_host = hosted(builtin_id)
+    row_matches_host = (
+        row and bool(json.loads(row.get("builtin_config_json") or "{}").get("hosted")) == on_host
+    )
     return McpBuiltinResponse(
         builtin_id = builtin_id,
         display_name = EDITORS[builtin_id].display_name,
         port = settings.port or 0,
         project_path = settings.project_path,
-        installed = is_installed(builtin_id) if detect else None,
+        installed = is_installed(builtin_id) if detect and not on_host else None,
+        hosted = on_host,
         server_id = row["id"] if row else None,
-        is_enabled = bool(row and row["is_enabled"]),
+        is_enabled = bool(row_matches_host and row["is_enabled"]),
         available = reason is None,
         unavailable_reason = reason,
     )
@@ -187,6 +219,12 @@ async def probe(
     reason = unavailable_reason(builtin_id)
     if reason:
         return McpServerProbeResult(ok = False, error = reason)
+    if hosted(builtin_id):
+        runtime = _HOSTED_EDITORS[builtin_id]
+        result = await runtime.probe()
+        if result.ok and on_tools is not None:
+            on_tools(runtime.tools())
+        return result
     url, headers = _endpoint(builtin_id, settings)
     if builtin_id == "unreal" and settings.project_path and not headers:
         path = unreal_token_path(settings.project_path)

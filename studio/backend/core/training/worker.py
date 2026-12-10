@@ -6225,7 +6225,11 @@ def _create_embedding_progress_callback(
     """TrainerCallback that reports embedding training progress to the parent. ``should_stop`` is
     polled in on_train_begin and on_step_end, so a stop signal arriving mid-run is seen."""
     from transformers import TrainerCallback
-    from core.training.startup_progress import TrainingStartupProgress
+    from core.training.startup_progress import (
+        TrainingStartupProgress,
+        restore_substep_hook,
+        retire_substep_hook,
+    )
 
     startup = TrainingStartupProgress()
 
@@ -6235,6 +6239,7 @@ def _create_embedding_progress_callback(
         _eta = None
 
         def on_train_begin(self, args, state, control, **kwargs):
+            restore_substep_hook(self)
             self._start_step = state.global_step
             self._eta = SessionEta()
             if state.global_step > 0:
@@ -6314,6 +6319,8 @@ def _create_embedding_progress_callback(
                 return control
             if message := startup.step_end(state):
                 _send_status(event_queue, message)
+            if startup.step_finished:
+                retire_substep_hook(self)
 
     return _EmbeddingProgressCallback()
 

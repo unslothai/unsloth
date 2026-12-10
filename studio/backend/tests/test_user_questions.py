@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import importlib.util
 import json
 import sqlite3
 import sys
@@ -346,7 +347,13 @@ def test_question_refresh_preserves_native_assistant_prefill(store):
 
 
 def test_resume_capacity_endpoint_recovers_received_answers(store):
-    from routes.user_questions import questions as get_questions
+    # Load only this router: routes.__init__ imports unrelated training routes whose
+    # storage API is deliberately absent from this test's small SQLite stub.
+    path = Path(__file__).resolve().parents[1] / "routes" / "user_questions.py"
+    spec = importlib.util.spec_from_file_location("_test_user_questions_route", path)
+    route = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(route)
+    get_questions = route.questions
 
     questions.execute(ask(), "chat")
     row = questions.list_questions("chat")[0]

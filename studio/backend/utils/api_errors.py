@@ -13,6 +13,41 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.utils import is_body_allowed_for_status_code
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from loggers.job_errors import log_job_error
+
+# Use matched route templates so filenames and dataset names never become operation labels.
+_TRAINING_ACTIONS = {
+    ("POST", "/start"): "training start",
+    ("POST", "/stop"): "training stop",
+    ("POST", "/token-preview"): "training token preview",
+    ("POST", "/parallel/plan"): "training parallel plan",
+    ("POST", "/diffusion/start"): "diffusion training start",
+    ("POST", "/diffusion/stop"): "diffusion training stop",
+    ("POST", "/diffusion/dataset"): "diffusion dataset upload",
+    ("POST", "/diffusion/dataset/import-example"): "diffusion dataset import",
+    ("PUT", "/diffusion/dataset/{name}/caption/{filename}"): "diffusion caption update",
+    ("DELETE", "/diffusion/dataset/{name}/image/{filename}"): "diffusion dataset image deletion",
+}
+
+
+def _training_action(request):
+    scope = request.scope
+    path = scope["path"]
+    root = scope.get("root_path", "").rstrip("/")
+    if root and path.startswith(root + "/"):
+        path = path[len(root) :]
+
+    prefix = "/api/train"
+    route = scope.get("route")
+    if route is None or not path.startswith(prefix + "/"):
+        return None
+    # The template may be relative (new FastAPI) or prefixed; a nested /api/train/other/start must not match.
+    template = route.path
+    prefixed = template.startswith(prefix + "/")
+    if not route.path_regex.fullmatch(path if prefixed else path[len(prefix) :]):
+        return None
+    return _TRAINING_ACTIONS.get((request.method, template.removeprefix(prefix)))
+
 
 OPENAI_TYPE_BY_STATUS = {
     400: "invalid_request_error",
@@ -259,6 +294,10 @@ def install_api_error_handlers(app) -> None:
     @app.exception_handler(RequestValidationError)
     async def _handle_validation_error(request, exc):
         path = request.url.path
+        if operation := _training_action(request):
+            # Validation input, messages and dynamic mapping keys may contain submitted data.
+            types = [str(err.get("type", "invalid")) for err in islice(exc.errors(), 5)]
+            log_job_error(operation, "Request validation failed: " + ", ".join(types))
         if wants_api_error_envelope(path):
             # Same sanitizing as the 422 branch: /v1 builds its message from msg, and a validator that quotes the submitted value (models/inference.py embeds an unsupported block's type with btype!r) makes msg unbounded.
             summary, param = _summarize_validation_errors(safe_validation_errors(exc.errors()))
@@ -275,6 +314,15 @@ def install_api_error_handlers(app) -> None:
     @app.exception_handler(StarletteHTTPException)
     async def _handle_http_exception(request, exc):
         path = request.url.path
+        if (
+            exc.status_code >= 400
+            and not getattr(exc, "_unsloth_error_logged", False)
+            and (operation := _training_action(request))
+        ):
+            detail = exc.detail.get("message") if isinstance(exc.detail, dict) else exc.detail
+            log_job_error(
+                operation, detail if isinstance(detail, str) else f"HTTP {exc.status_code}"
+            )
         headers = getattr(exc, "headers", None)
         # Statuses like 204/304/1xx must not carry a body, mirroring FastAPI's default http_exception_handler, which returns a bodiless Response.
         if not is_body_allowed_for_status_code(exc.status_code):

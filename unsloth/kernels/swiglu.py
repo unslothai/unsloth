@@ -51,9 +51,8 @@ def _fg_kernel(
 
 
 def swiglu_fg_kernel(e, g):
-    batch, seq_len, hd = e.shape
     n_elements = e.numel()
-    h = torch.empty((batch, seq_len, hd), dtype = e.dtype, device = e.device)
+    h = torch.empty(e.shape, dtype = e.dtype, device = e.device)
     grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
     with torch_gpu_device(e.device):
         _fg_kernel[grid](

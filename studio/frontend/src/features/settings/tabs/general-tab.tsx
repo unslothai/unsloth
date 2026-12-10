@@ -94,6 +94,7 @@ import { HubSettingsSection } from "../components/hub-settings-section";
 import { MlWarmupSection } from "../components/ml-warmup-section";
 import { NotificationFrequencySelect } from "../components/notification-frequency-select";
 import { SettingsRow } from "../components/settings-row";
+import { SpellCheckLanguageRow } from "../components/spellcheck-language-row";
 import { SettingsSection } from "../components/settings-section";
 import { useDesktopAppVersion } from "../use-desktop-app-version";
 import { StudioVersionSection } from "../components/studio-version-section";
@@ -672,6 +673,7 @@ export function GeneralTab() {
         >
           <Switch checked={spellCheck} onCheckedChange={setSpellCheck} />
         </SettingsRow>
+        {isTauri ? <SpellCheckLanguageRow disabled={!spellCheck} /> : null}
         <SettingsRow
           label={t("settings.general.notifications.showLoadedModels")}
           description={t(

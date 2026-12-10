@@ -9183,6 +9183,34 @@ def test_agent_config_declares_image_input_only_for_a_vision_model(
     assert _generated_image_input(tmp_path, agent, vibe_env) is vision
 
 
+def test_openclaw_keeps_reasoning_only_for_a_thinking_model(fake_studio, tmp_path, monkeypatch):
+    http_json = start._http_json
+    thinking = {"on": True}
+
+    def with_reasoning(method, url, *args, **kwargs):
+        answer = http_json(method, url, *args, **kwargs)
+        if url.split("?")[0].endswith("/api/inference/status"):
+            answer["supports_reasoning"] = thinking["on"]
+        return answer
+
+    monkeypatch.setattr(start, "_http_json", with_reasoning)
+    config = tmp_path / "agents" / "openclaw" / "openclaw.json"
+
+    def written_model():
+        result = CliRunner().invoke(start.start_app, ["openclaw", "--no-launch"])
+        assert result.exit_code == 0, result.output
+        return json.loads(config.read_text())["models"]["providers"]["unsloth"]["models"][0]
+
+    model = written_model()
+    assert model["reasoning"] is True
+    assert model["compat"] == {"supportsReasoningEffort": False}
+
+    thinking["on"] = False
+    model = written_model()
+    assert "reasoning" not in model
+    assert "compat" not in model
+
+
 @pytest.mark.parametrize(
     ("args", "expected"),
     [
