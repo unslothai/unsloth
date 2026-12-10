@@ -349,6 +349,7 @@ VALID_SPECULATIVE_TYPES = MLX_ONLY_SPEC_TYPES | frozenset(
         "mtp",
         "dspark",
         "dflash",
+        "dflash2",
         "ngram",
         "mtp+ngram",
         "off",
@@ -356,6 +357,7 @@ VALID_SPECULATIVE_TYPES = MLX_ONLY_SPEC_TYPES | frozenset(
         "draft-mtp",
         "draft-dspark",
         "draft-dflash",
+        "draft-dflash2",
         "ngram-mod",
         "ngram-simple",
         # /load canonicalizes these three to "off"; without them here _clean_str drops the field, so a saved disable became no override at all.
@@ -366,12 +368,24 @@ VALID_SPECULATIVE_TYPES = MLX_ONLY_SPEC_TYPES | frozenset(
 )
 # Only these consume spec_draft_n_max (mirrors DRAFT_N_MAX_SPEC_TYPES in the UI).
 DRAFT_N_MAX_SPEC_TYPES = frozenset(
-    {"mtp", "mtp+ngram", "draft-mtp", "dspark", "draft-dspark", "dflash", "draft-dflash"}
+    {
+        "mtp",
+        "mtp+ngram",
+        "draft-mtp",
+        "dspark",
+        "draft-dspark",
+        "dflash",
+        "draft-dflash",
+        "dflash2",
+        "draft-dflash2",
+    }
     | MLX_ONLY_SPEC_TYPES
 )
 DRAFTER_MODEL_SPEC_TYPES = DRAFT_N_MAX_SPEC_TYPES | {"auto", "default"}
 # Only these load a separate draft model, and so a draft context for the dtype to apply to. Mirrors SEPARATE_DRAFT_MODEL_SPEC_TYPES in the UI.
-SEPARATE_DRAFT_MODEL_SPEC_TYPES = frozenset({"dspark", "draft-dspark", "dflash", "draft-dflash"})
+SEPARATE_DRAFT_MODEL_SPEC_TYPES = frozenset(
+    {"dspark", "draft-dspark", "dflash", "draft-dflash", "dflash2", "draft-dflash2"}
+)
 # Mirrors _LOAD_MODE_VALUES in llama_server_args.py. "auto" is the llama.cpp default and is not stored: an entry holding it would pin what a build may redefine.
 VALID_LOAD_MODES = frozenset({"none", "mmap", "mlock", "mmap+mlock", "dio"})
 _ENGRAM_PRECISION_RE = re.compile(r"[A-Za-z0-9_]{1,32}")

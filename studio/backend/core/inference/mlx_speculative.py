@@ -25,6 +25,9 @@ _LEGACY_MODES = {
     "draft-mtp": "mtp",
     "draft-dspark": "dspark",
     "draft-dflash": "dflash",
+    # MLX tells DFlash2 apart from the drafter's config, so the GGUF-only spelling reads as dflash.
+    "dflash2": "dflash",
+    "draft-dflash2": "dflash",
     "ngram-mod": "ngram",
     "ngram-simple": "ngram",
     "none": "off",
