@@ -743,7 +743,9 @@ def test_openai_preset_with_local_base_url_uses_chat_completions(monkeypatch):
             api_key = "local-no-key",
         )
         await _collect(
-            client.stream_chat_completion(messages = [{"role": "user", "content": "hi"}], model = "qwen4")
+            client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}], model = "qwen4"
+            )
         )
         await client.close()
 
@@ -763,7 +765,10 @@ def test_openai_cloud_still_uses_the_responses_api(monkeypatch):
                     {"type": "response.created", "response": {"id": "resp_1"}},
                     {
                         "type": "response.completed",
-                        "response": {"id": "resp_1", "usage": {"input_tokens": 1, "output_tokens": 1}},
+                        "response": {
+                            "id": "resp_1",
+                            "usage": {"input_tokens": 1, "output_tokens": 1},
+                        },
                     },
                 ]
             ),
@@ -775,7 +780,9 @@ def test_openai_cloud_still_uses_the_responses_api(monkeypatch):
     async def run():
         client = _make_openai_client()
         await _collect(
-            client.stream_chat_completion(messages = [{"role": "user", "content": "hi"}], model = "gpt-5.5")
+            client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}], model = "gpt-5.5"
+            )
         )
         await client.close()
 
