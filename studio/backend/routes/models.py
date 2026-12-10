@@ -262,6 +262,7 @@ try:
         _is_big_endian_gguf_path,
         _is_imatrix_path,
         _is_mtp_drafter,
+        has_nested_export,
         is_audio_input_type,
         decision_layout,
         is_decision_model,
@@ -296,6 +297,7 @@ except ImportError:
         _is_big_endian_gguf_path,
         _is_imatrix_path,
         _is_mtp_drafter,
+        has_nested_export,
         is_audio_input_type,
         decision_layout,
         is_decision_model,
@@ -3070,6 +3072,11 @@ async def delete_finetuned_model(
         if target_path.is_symlink() or target_path.is_file():
             target_path.unlink()
         else:
+            if source == "exported" and has_nested_export(target_path):
+                raise HTTPException(
+                    status_code = 409,
+                    detail = "This folder holds another exported model; delete that one first",
+                )
             shutil.rmtree(target_path)
 
         if target_path.exists() or target_path.is_symlink():

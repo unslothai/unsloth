@@ -4044,40 +4044,43 @@ def _primary_export_gguf(gguf_files):
 _HUB_UPLOAD_STAGING_PREFIX = "unsloth-hub-upload-"
 _DRAFTER_MANIFEST = "drafter.json"
 _EAGLE3_DIRNAME = "eagle3"
+_WEIGHT_SHARD_RE = re.compile(r".+-\d{5}-of-\d{5}\.(safetensors|bin)$")
 
 
-def _has_export_weight_files(directory: Path) -> bool:
-    return any(
-        own_entry(f) and not is_appledouble_metadata(f)
+def _export_weight_files(directory: Path) -> List[Path]:
+    return [
+        f
         for f in (*directory.glob("*.safetensors"), *directory.glob("*.bin"))
-    )
+        if own_entry(f) and not is_appledouble_metadata(f)
+    ]
 
 
 def _has_complete_merged_weights(directory: Path) -> bool:
-    """Return True when all sharded merged weights exist, or any weight file when unsharded."""
-    index_file = directory / "model.safetensors.index.json"
-    if index_file.exists():
+    """Every shard an index names is present; shards without their index are still being written
+    (transformers writes the index last)."""
+    for index_name in ("model.safetensors.index.json", "pytorch_model.bin.index.json"):
+        index_file = directory / index_name
+        if not index_file.exists():
+            continue
         if not own_entry(index_file):
             return False
         try:
-            data = json.loads(index_file.read_text(encoding = "utf-8-sig"))
+            weight_map = json.loads(index_file.read_text(encoding = "utf-8-sig")).get("weight_map")
         except Exception:
             return False
-        weight_map = data.get("weight_map") if isinstance(data, dict) else None
         if not isinstance(weight_map, dict) or not weight_map:
             return False
         for shard in set(weight_map.values()):
             if not isinstance(shard, str) or not shard or Path(shard).name != shard:
                 return False
             shard_path = directory / shard
-            if (
-                not own_entry(shard_path)
-                or not shard_path.is_file()
-                or is_appledouble_metadata(shard_path)
-            ):
+            if not own_entry(shard_path) or not shard_path.is_file():
+                return False
+            if is_appledouble_metadata(shard_path):
                 return False
         return True
-    return _has_export_weight_files(directory)
+    weights = _export_weight_files(directory)
+    return bool(weights) and not any(_WEIGHT_SHARD_RE.fullmatch(f.name) for f in weights)
 
 
 def _is_eagle3_drafter_child(
@@ -4093,7 +4096,7 @@ def _is_eagle3_drafter_child(
 def _classify_export_dir(
     directory: Path, *, require_complete_merged: bool = False
 ) -> Tuple[Optional[str], Optional[str], Optional[List[Path]]]:
-    """Classify an export directory as (export_type, base_model, gguf_files) or (None, None, None)."""
+    """(export_type, base_model, gguf_files) of an export folder, or (None, None, None)."""
     from core.inference.diffusion_lora import is_image_lora_file
 
     if not directory.is_dir() or not within_account(directory):
@@ -4109,13 +4112,11 @@ def _classify_export_dir(
             pass
         return "lora", base_model, None
 
-    config_file = directory / "config.json"
-    has_weights = (
+    if own_entry(directory / "config.json") and (
         _has_complete_merged_weights(directory)
         if require_complete_merged
-        else _has_export_weight_files(directory)
-    )
-    if own_entry(config_file) and has_weights:
+        else _export_weight_files(directory)
+    ):
         base_model = None
         export_meta = directory / "export_metadata.json"
         try:
@@ -4138,21 +4139,25 @@ def _classify_export_dir(
     return None, None, None
 
 
-def _has_nested_export(directory: Path, parent_export_type: Optional[str] = None) -> bool:
-    """Return True if any direct subdirectory is itself an export (excluding an EAGLE-3 drafter)."""
+def _holds_model_files(directory: Path) -> bool:
+    # Loose on purpose: an export still being written (weights before its config) counts too.
+    if own_entry(directory / "config.json") or own_entry(directory / "adapter_config.json"):
+        return True
+    return bool(_export_weight_files(directory)) or any(True for _ in _iter_gguf_files(directory))
+
+
+def has_nested_export(directory: Path) -> bool:
+    """A subfolder holds a model of its own (an EAGLE-3 drafter of a merged export does not count),
+    so removing ``directory`` would take it too."""
+    parent_type = _classify_export_dir(directory)[0]
     try:
-        children = list(directory.iterdir())
+        children = [c for c in directory.iterdir() if c.is_dir() and within_account(c)]
     except OSError:
         return False
-    for child in children:
-        if not child.is_dir() or not within_account(child):
-            continue
-        if _is_eagle3_drafter_child(directory, child, parent_export_type):
-            continue
-        child_type, _, _ = _classify_export_dir(child)
-        if child_type is not None:
-            return True
-    return False
+    return any(
+        not _is_eagle3_drafter_child(directory, child, parent_type) and _holds_model_files(child)
+        for child in children
+    )
 
 
 def _fallback_export_base_model(run_name: str) -> Optional[str]:
@@ -4210,23 +4215,22 @@ def scan_exported_models(
                 logger.debug(f"Found GGUF export: {display_name}")
                 continue
 
-            # One-level: {name}/ merged or LoRA export (skip Hub upload staging dirs here only).
+            # One-level: {name}/ merged or LoRA export; a folder holding other exports is not a row.
             run_export_type = None
             if not run_dir.name.startswith(_HUB_UPLOAD_STAGING_PREFIX):
-                export_type, base_model, _ = _classify_export_dir(
-                    run_dir,
-                    require_complete_merged = True,
+                run_export_type, base_model, _ = _classify_export_dir(
+                    run_dir, require_complete_merged = True
                 )
-                if export_type in ("lora", "merged"):
-                    run_export_type = export_type
-                    if not _has_nested_export(run_dir, parent_export_type = export_type):
-                        if not base_model:
-                            base_model = _fallback_export_base_model(run_dir.name)
-                        display_name = run_dir.name
-                        model_path = str(run_dir)
-                        results.append((display_name, model_path, export_type, base_model))
-                        logger.debug(f"Found exported model: {display_name} ({export_type})")
-                        continue
+                if run_export_type in ("lora", "merged") and not has_nested_export(run_dir):
+                    results.append(
+                        (
+                            run_dir.name,
+                            str(run_dir),
+                            run_export_type,
+                            base_model or _fallback_export_base_model(run_dir.name),
+                        )
+                    )
+                    continue
 
             # Two-level: {run}/{checkpoint}/
             for checkpoint_dir in run_dir.iterdir():

@@ -7,9 +7,13 @@ import json
 from pathlib import Path
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
-from hub.services.models import local_model_actions as actions
+import routes.models as models_module
+from auth.authentication import get_current_subject
+from routes.models import router as models_router
+from storage import library_db
 from utils.account_context import OWNER, run_as
 from utils.models import model_config
 from utils.paths import storage_roots
@@ -18,6 +22,31 @@ from utils.paths import storage_roots
 @pytest.fixture(autouse = True)
 def studio(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+
+
+@pytest.fixture()
+def delete(monkeypatch):
+    """The Chat picker's delete: DELETE /api/models/delete-finetuned for an exported row."""
+    monkeypatch.setattr(
+        models_module, "exports_root", lambda: run_as(OWNER, storage_roots.exports_root)
+    )
+    monkeypatch.setattr(models_module, "_active_diffusion_backend", lambda: None)
+    monkeypatch.setattr(models_module, "_active_video_backend", lambda: None)
+    monkeypatch.setattr(library_db, "delete_entry", lambda *_: None)
+    monkeypatch.setattr(library_db, "list_entries", lambda: {})
+    app = FastAPI()
+    app.include_router(models_router, prefix = "/api/models")
+    app.dependency_overrides[get_current_subject] = lambda: "test-user"
+    client = TestClient(app)
+
+    def _delete(path, export_type = "merged"):
+        return client.request(
+            "DELETE",
+            "/api/models/delete-finetuned",
+            json = {"model_path": str(path), "source": "exported", "export_type": export_type},
+        )
+
+    return _delete
 
 
 def _make_merged(
@@ -132,25 +161,52 @@ def test_merged_export_with_eagle3_drafter_lists_once_as_merged():
     ]
 
 
-def test_delete_refuses_export_that_gained_a_nested_export():
+def test_sharded_merged_without_its_index_is_still_being_written():
+    # transformers writes the shard index after the shards.
+    exports = run_as(OWNER, storage_roots.exports_root)
+    merged = _make_merged(exports / "writing", shards = ["model-00001-of-00002.safetensors"])
+    assert run_as(OWNER, model_config.scan_exported_models) == []
+
+    (merged / "model-00002-of-00002.safetensors").write_bytes(b"weights-2")
+    index = {
+        "weight_map": {
+            "a": "model-00001-of-00002.safetensors",
+            "b": "model-00002-of-00002.safetensors",
+        }
+    }
+    (merged / "model.safetensors.index.json").write_text(json.dumps(index), encoding = "utf-8")
+    assert [name for name, *_ in run_as(OWNER, model_config.scan_exported_models)] == ["writing"]
+
+
+def test_delete_refuses_export_that_gained_a_nested_export(delete):
     exports = run_as(OWNER, storage_roots.exports_root)
     target = _make_merged(exports / "customer-support", base_model = "unsloth/Qwen3-4B")
-
-    # Initially listed as a single one-level export.
-    exported = run_as(OWNER, model_config.scan_exported_models)
-    assert [name for name, _p, _k, _b in exported] == ["customer-support"]
+    assert [name for name, *_ in run_as(OWNER, model_config.scan_exported_models)] == [
+        "customer-support"
+    ]
 
     # Another tab saves a LoRA inside the folder while the delete dialog is open.
     nested = _make_lora(target / "checkpoint-2-adapter")
 
-    with pytest.raises(HTTPException) as caught:
-        run_as(OWNER, actions._delete_blocking, target, set())
-    assert caught.value.status_code == 409
+    response = delete(target)
+    assert response.status_code == 409
     assert (target / "model.safetensors").is_file()
     assert (nested / "adapter_config.json").is_file()
 
 
-def test_delete_allows_plain_export_and_merged_with_eagle3_drafter():
+def test_delete_refuses_while_a_nested_export_is_being_written(delete):
+    # PEFT writes the adapter weights before adapter_config.json.
+    exports = run_as(OWNER, storage_roots.exports_root)
+    target = _make_merged(exports / "customer-support")
+    partial = target / "checkpoint-2-adapter"
+    partial.mkdir()
+    (partial / "adapter_model.safetensors").write_bytes(b"lora")
+
+    assert delete(target).status_code == 409
+    assert (partial / "adapter_model.safetensors").is_file()
+
+
+def test_delete_allows_plain_export_and_merged_with_eagle3_drafter(delete):
     exports = run_as(OWNER, storage_roots.exports_root)
     plain = _make_merged(exports / "plain-merged")
     with_eagle3 = _make_merged(exports / "eagle-merged")
@@ -159,32 +215,9 @@ def test_delete_allows_plain_export_and_merged_with_eagle3_drafter():
         encoding = "utf-8",
     )
     _make_merged(with_eagle3 / "eagle3")
+    two_level = _make_lora(exports / "run" / "checkpoint-1-adapter")
 
-    run_as(OWNER, actions._delete_blocking, plain, set())
-    assert not plain.exists()
-
-    run_as(OWNER, actions._delete_blocking, with_eagle3, set())
-    assert not with_eagle3.exists()
-
-
-def test_delete_outside_exports_root_with_nested_weights_is_still_deleted(tmp_path):
-    custom_root = tmp_path / "custom"
-    target = _make_merged(custom_root / "my-model")
-    _make_merged(target / "nested-weights")
-
-    run_as(OWNER, actions._delete_blocking, target, {actions._identity(custom_root)})
-
-    assert not target.exists()
-    assert custom_root.is_dir()
-
-
-def test_delete_refuses_plain_run_dir_inside_exports_root_with_nested_export():
-    exports = run_as(OWNER, storage_roots.exports_root)
-    run_dir = exports / "my-run"
-    nested = _make_merged(run_dir / "checkpoint-1-merged")
-
-    with pytest.raises(HTTPException) as caught:
-        run_as(OWNER, actions._delete_blocking, run_dir, set())
-    assert caught.value.status_code == 409
-    assert (nested / "config.json").is_file()
-    assert (nested / "model.safetensors").is_file()
+    for target, kind in ((plain, "merged"), (with_eagle3, "merged"), (two_level, "lora")):
+        response = delete(target, kind)
+        assert response.status_code == 200, response.text
+        assert not target.exists()
