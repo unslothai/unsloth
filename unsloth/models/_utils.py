@@ -14905,34 +14905,36 @@ def _resolve_moe_parameter_name(
 _MOE_BROAD_MLP_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj"))
 
 
-# Fallback decoder paths (decoder, VLM text cores) when the model cannot be walked.
-_MOE_FALLBACK_LAYER_PREFIXES = tuple(
-    f"{base}{index}."
+# Fallback expert paths (decoder, VLM text cores) when the model cannot be walked.
+_MOE_FALLBACK_EXPERT_PATHS = tuple(
+    f"{base}{index}.mlp.experts."
     for base in ("model.layers.", "model.language_model.layers.", "language_model.model.layers.")
     for index in (0, 1)
 )
-_MOE_LAYER_PREFIX = re.compile(r"^(.*?layers\.)(\d+)\.")
+# <stack>layers.<i>.<block>experts. with "experts" a whole segment, so shared_experts is not a routed path.
+_MOE_EXPERT_PATH = re.compile(r"^(.*?layers\.)(\d+)\.((?:[^.]+\.)*?experts\.)")
 
 
-def _moe_layer_prefixes(model) -> tuple:
-    """``<decoder>.layers.<i>.`` paths of the loaded model's expert layers, from its main decoder stack
-    (the one with the most expert layers, so an MTP head or vision tower does not decide)."""
+def _moe_expert_paths(model) -> tuple:
+    """``<stack>layers.<i>.<block>experts.`` of every routed expert layer of the loaded model's main
+    decoder stack (most expert layers, so an MTP head or vision tower does not decide)."""
     stacks = {}
     for name in (_moe_parameter_names(model) if model is not None else None) or ():
-        matched = _MOE_LAYER_PREFIX.match(name) if "experts" in name else None
+        matched = _MOE_EXPERT_PATH.match(name)
         if matched is not None:
-            stacks.setdefault(matched.group(1), set()).add(int(matched.group(2)))
+            stacks.setdefault(matched.group(1), set()).add(
+                f"{matched.group(1)}{matched.group(2)}.{matched.group(3)}"
+            )
     if not stacks:
-        return _MOE_FALLBACK_LAYER_PREFIXES
-    base, indices = max(stacks.items(), key = lambda item: len(item[1]))
-    return tuple(f"{base}{index}." for index in sorted(indices))
+        return _MOE_FALLBACK_EXPERT_PATHS
+    return tuple(sorted(max(stacks.values(), key = len)))
 
 
 @functools.lru_cache(maxsize = 64)
-def _moe_regex_matched_mlp_leaves(target_modules: str, layer_prefixes: tuple) -> frozenset:
-    """Leaves the regex matches on the dense MLP path of EVERY expert layer of this model: expert
-    target_parameters reach all layers, so a regex scoped to some layers or to another model's
-    paths must not widen to them. Shared-expert paths are not probed."""
+def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> frozenset:
+    """Leaves the regex fullmatches, as PEFT would, on EVERY routed expert path of this model.
+    Expert target_parameters reach all layers, so a regex scoped to some layers, to another
+    model's paths or away from the expert block (``(?!.*mixer)``) must not widen to them."""
     try:
         pattern = re.compile(target_modules)
     except re.error:
@@ -14940,10 +14942,7 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, layer_prefixes: tuple) ->
     return frozenset(
         leaf
         for leaf in _MOE_BROAD_MLP_TARGETS
-        if all(
-            any(pattern.fullmatch(f"{prefix}{block}.{leaf}") for block in ("mlp", "feed_forward"))
-            for prefix in layer_prefixes
-        )
+        if all(pattern.fullmatch(path + leaf) for path in expert_paths)
     )
 
 
@@ -14967,7 +14966,7 @@ def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
         return set()
     if not targets_mlp_path:
         # No path tag ("^(?!.*vision).*\.(q_proj|gate_proj|down_proj)$"): MLP intent only for the leaves the regex itself matches on an MLP path, so lookahead exclusions and attention-only paths stay out, as for the equivalent list.
-        return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_layer_prefixes(model)))
+        return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model)))
     named = {name for name in _MOE_BROAD_MLP_TARGETS if name in target_modules}
     if named:
         return named

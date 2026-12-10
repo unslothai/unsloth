@@ -168,3 +168,31 @@ def test_regex_probes_only_the_loaded_models_paths(repo):
         rf"^{re.escape(other)}layers\..*\.(gate_proj|down_proj)$",
     ):
         assert get_moe_target_parameters(model, regex) is None
+
+
+def test_regex_excluding_the_expert_block_reaches_no_expert():
+    from unsloth.models._utils import get_moe_target_parameters
+
+    class _Cfg:
+        model_type = "nemotron_h"
+        n_routed_experts = 4
+
+    class _NemotronHLike(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.config = _Cfg()
+            self.up = torch.nn.Parameter(torch.zeros(4, 8, 8))
+            self.down = torch.nn.Parameter(torch.zeros(4, 8, 8))
+
+        def named_parameters(self, *args, **kwargs):
+            for index in (1, 3):
+                yield f"model.layers.{index}.mixer.experts.up_proj", self.up
+                yield f"model.layers.{index}.mixer.experts.down_proj", self.down
+
+    model = _NemotronHLike()
+    assert get_moe_target_parameters(model, r".*\.(q_proj|up_proj|down_proj)$") == [
+        "experts.up_proj",
+        "experts.down_proj",
+    ]
+    # The experts live under mixer: a regex excluding mixer must not train them.
+    assert get_moe_target_parameters(model, r"^(?!.*mixer).*\.(q_proj|up_proj|down_proj)$") is None
