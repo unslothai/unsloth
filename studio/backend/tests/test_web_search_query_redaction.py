@@ -209,6 +209,7 @@ def test_query_of_only_credentials_is_not_sent(engines):
         'headers.set("Authorization", "Bearer" + " " + "Hunter2bHunter2b")',
         "oauth 401 bearer Hunter2bHunter2bHunter2b=, why rejected",
         "wget --password hunter2bopen https://example.com 401",
+        'oauth 401 bearer "Hunter2bHunter2bHunter2b" expired',
         "HTTPS_PROXY=u:Hunter2b@proxy:8080 curl https://example.com 407",
         "APP_AUTHORIZATION=Hunter2b",
         "APP_AUTHORIZATION=Basic Hunter2bHunter2bHunter2b",

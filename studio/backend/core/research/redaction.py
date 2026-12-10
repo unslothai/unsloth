@@ -156,7 +156,7 @@ _QUERY_PUBLIC_ASSIGNMENT_SUFFIXES = (
     "videotoken",
 )
 # Bearer tokens carry no key=value label; short words and prose ("bearer authentication") are kept.
-_QUERY_BEARER = re.compile(r"(?i)\bbearer\s+((?:[A-Za-z0-9._~+/=-]|\\/){8,}\S*)")
+_QUERY_BEARER = re.compile(r"""(?i)\bbearer\s+\\?["'“‘]?((?:[A-Za-z0-9._~+/=-]|\\/){8,}\S*)""")
 _BEARER_PROSE_WORD = (
     r"(?:auth(?:entication|enticated?|ori[sz]ation|ori[sz]ed)|credentials?|securit(?:y|ies)"
     r"|instruments?|certificates?|documents?|middleware|mechanisms?|strateg(?:y|ies)"
