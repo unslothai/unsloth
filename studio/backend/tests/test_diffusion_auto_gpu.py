@@ -310,24 +310,3 @@ def test_route_ranks_the_next_load_under_its_own_budget(monkeypatch):
     thread.start()
     thread.join()
     assert seen["worker"] == pytest.approx(0.5)
-
-
-@pytest.mark.parametrize(
-    "physical, uncovered, expected",
-    [
-        ([0, 1, 2], {0}, 1),
-        ([0, 1, 2], {2}, None),
-        ([0, 1], set(), None),
-        ([0, 1], {0, 1}, None),
-    ],
-)
-def test_rocm_auto_skips_a_current_device_torch_cannot_run(
-    monkeypatch, physical, uncovered, expected
-):
-    import torch
-
-    _host(monkeypatch, physical, [], rocm = True)
-    monkeypatch.setattr(hw, "rocm_gpu_ids_without_torch_kernels", lambda: set(uncovered))
-    monkeypatch.setattr(hw, "_torch_ordinal_physical_ids", lambda count: list(physical))
-    monkeypatch.setattr(torch.cuda, "device_count", lambda: len(physical))
-    assert dd.resolve_auto_cuda_ordinal() == expected

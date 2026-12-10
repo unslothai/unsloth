@@ -42,7 +42,7 @@ function pickerIds(forDiffusion: boolean, forGguf = false): number[] | null {
   return pinnableGpuContext(hooks.useGpuDevices(forDiffusion), forDiffusion, forGguf).ids;
 }
 
-test("a GPU Studio's engines have no kernels for is never offered", () => {
+test("a GPU llama.cpp has no kernels for is never offered for GGUF", () => {
   const gpu = {
     available: true,
     backend: "rocm",
@@ -60,16 +60,14 @@ test("a GPU Studio's engines have no kernels for is never offered", () => {
   };
   snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu };
   assert.deepEqual(pickerIds(false, true), [0, 1]);
-  assert.deepEqual(pickerIds(true), [0, 1]);
-  for (const forDiffusion of [true, false]) {
-    assert.deepEqual(hooks.reconcileCachedGpuSelection([0, 2], "physical", forDiffusion, true), {
-      ids: [0],
-      indexKind: "physical",
-    });
-  }
+  // A saved GGUF pick loses it: an explicit pick skips the loader's arch gate.
+  assert.deepEqual(hooks.reconcileCachedGpuSelection([0, 2], "physical", false, true), {
+    ids: [0],
+    indexKind: "physical",
+  });
 });
 
-test("each picker drops only the cards its own engine cannot run", () => {
+test("only GGUF picks drop a card; media and engine pickers keep every card", () => {
   const gpu = {
     available: true,
     backend: "rocm",
@@ -81,8 +79,8 @@ test("each picker drops only the cards its own engine cannot run", () => {
   };
   snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu };
   assert.deepEqual(pickerIds(false, true), [0, 2]);
-  assert.deepEqual(pickerIds(true), [0, 1]);
-  // Managed engines bring their own torch and are not GGUF: neither flag narrows their picks.
+  // Media loads may run sd.cpp and managed engines bring their own torch: neither flag narrows them.
+  assert.deepEqual(pickerIds(true), [0, 1, 2]);
   assert.deepEqual(pickerIds(false), [0, 1, 2]);
   assert.deepEqual(
     hooks.useGpuDevices(true).filter(hooks.isEngineGpuDevice).map((d) => d.index),
@@ -178,18 +176,4 @@ test("training capacity keeps a shared-memory GPU torch can run", () => {
   assert.equal(hooks.useGpuInfo().memoryTotalGb, 31.86);
   gpu.devices[0] = { ...gpu.devices[0], no_torch_kernels: true } as (typeof gpu.devices)[number];
   assert.equal(hooks.useGpuInfo().memoryTotalGb, 0);
-});
-
-test("native sd.cpp image picks ignore Studio's torch coverage", () => {
-  const gpu = {
-    available: true,
-    backend: "rocm",
-    devices: [
-      { index: 0, index_kind: "physical", ...R9700 },
-      { index: 1, index_kind: "physical", ...R9700, no_torch_kernels: true },
-    ],
-  };
-  snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu };
-  assert.deepEqual(hooks.useDiffusionGpuChoices().map((d) => d.index), []);
-  assert.deepEqual(hooks.useDiffusionGpuChoices(false).map((d) => d.index), [0, 1]);
 });

@@ -2205,6 +2205,7 @@ export function ImagesPage({
     "unsloth_image_gpu_choice",
     "auto",
   );
+  const gpuChoices = useDiffusionGpuChoices();
   const imageGpuDevices = useGpuDevices(true);
   const [transformerCache, setTransformerCache] = useState<"auto" | "off" | "fbcache" | "static">("auto");
   const [cpuOffload, setCpuOffload] = useState(false);
@@ -2230,12 +2231,6 @@ export function ImagesPage({
   // Background tabs clamp setInterval, so returning fires one immediate poll.
   const genVisibilityListener = useRef<(() => void) | null>(null);
   const [status, setStatus] = useState<DiffusionStatus | null>(null);
-  // Native sd.cpp (picked, env-forced or loaded) ships its own kernels: Studio's torch coverage does not apply.
-  const gpuChoices = useDiffusionGpuChoices(
-    engineChoice !== "sd_cpp" &&
-      status?.engine_forced !== "sd_cpp" &&
-      !(status?.loaded && status.engine === "sd_cpp" && engineChoice !== "diffusers"),
-  );
   const isOwner = useIsAccountOwner();
   const [swapSetting, setSwapSetting] = useState<ChatImageSwapSetting | null>(null);
   const [savingSwap, setSavingSwap] = useState(false);

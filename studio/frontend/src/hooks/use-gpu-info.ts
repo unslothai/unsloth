@@ -315,7 +315,6 @@ function toGpuDevices(
       pcieLinkGen: d.pcie_link_gen,
       unifiedMemory: d.unified_memory === true,
       noLlamaKernels: d.no_llama_kernels === true,
-      noTorchKernels: d.no_torch_kernels === true,
       // The XPU ban covers torch-xpu ordinals, not Vulkan ones.
       pinnable:
         pinnableBackend &&
@@ -472,17 +471,13 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
 }
 
 /** Empty when there is nothing to choose; diffusion checkpoints are never sharded. */
-export function useDiffusionGpuChoices(torchEngine = true): SystemGpuDevice[] {
+export function useDiffusionGpuChoices(): SystemGpuDevice[] {
   const devices = useGpuDevices(true);
   // Memoized: fresh arrays each render made the GGUF picker re-POST download plans every poll.
   return useMemo(() => {
-    // Native sd.cpp ships its own kernels, so Studio's torch coverage does not apply.
-    const eligible = torchEngine
-      ? devices
-      : devices.map((device) => ({ ...device, noTorchKernels: false }));
-    const context = pinnableGpuContext(eligible, true);
+    const context = pinnableGpuContext(devices, true);
     return (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
-  }, [devices, torchEngine]);
+  }, [devices]);
 }
 
 export function gpuDeviceCacheReady(): boolean {

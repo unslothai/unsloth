@@ -22,8 +22,8 @@ export interface SystemGpuDevice {
   unifiedMemory?: boolean;
   pinnable: boolean;
   diffusionPinnable: boolean;
+  /** ROCm: the llama.cpp prebuilt cannot run it; only GGUF picks drop it. */
   noLlamaKernels?: boolean;
-  noTorchKernels?: boolean;
 }
 
 export interface ReconciledGpuSelection {
@@ -60,7 +60,7 @@ export function pinnableGpuContext(
   }
   const pinnable = devices.filter((device) =>
     forDiffusion
-      ? device.diffusionPinnable && device.noTorchKernels !== true
+      ? device.diffusionPinnable
       : device.pinnable && !(forGguf && device.noLlamaKernels === true),
   );
   const indexKind = pinnable[0]?.indexKind ?? null;
