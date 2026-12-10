@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """A regex target_modules naming gate/up/down_proj must reach the routed experts exactly like the
 equivalent leaf list, on real (tiny) MoE architectures. Before the fix a regex without an
 ``mlp``/``experts`` path segment resolved no expert parameters, so only shared-expert Linears
