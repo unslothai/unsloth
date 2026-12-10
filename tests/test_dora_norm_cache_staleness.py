@@ -242,6 +242,24 @@ def test_unfrozen_base_weight_bypasses_base_norm_cache(dora_mod, monkeypatch):
     assert id(base.weight) not in mod._BASE_NORM_ENTRIES
 
 
+def test_refrozen_base_does_not_reuse_a_pre_unfreeze_norm(dora_mod):
+    mod = dora_mod
+    torch.manual_seed(24)
+    w = torch.nn.Parameter(torch.randn(16, 24, dtype = torch.bfloat16), requires_grad = False)
+    a = torch.randn(4, 24, dtype = torch.bfloat16)
+    b = torch.randn(16, 4, dtype = torch.bfloat16)
+    mod._dora_weight_norm(w, a, b, w, 1.0, torch.bfloat16)
+    assert id(w) in mod._BASE_NORM_ENTRIES
+    w.requires_grad_(True)
+    mod._OPTIMIZER_STEPS += 1
+    mod._dora_weight_norm(w, a, b, w, 1.0, torch.bfloat16)
+    w.data.mul_(3.0)
+    w.requires_grad_(False)
+    mod._OPTIMIZER_STEPS += 1
+    got = mod._dora_weight_norm(w, a, b, w, 1.0, torch.bfloat16)
+    assert torch.equal(got, mod.factored_dora_weight_norm(w, a, b, 1.0, torch.bfloat16))
+
+
 def test_base_norm_cache_invalidation_and_kill_switch(dora_mod, monkeypatch):
     mod = dora_mod
     torch.manual_seed(23)

@@ -544,9 +544,11 @@ def _peek_cached_norm(
 
 def _cached_base_norm(weight, base_weight, scales):
     # Row norm of a frozen base, kept across optimizer steps; a trainable base can change without a version bump.
+    if base_weight.requires_grad:
+        _BASE_NORM_ENTRIES.pop(id(base_weight), None)
+        return None
     if (
         not _BASE_NORM_CACHE
-        or base_weight.requires_grad
         or base_weight.is_inference()
         or any(t.is_inference() for t in scales)
         or _uncacheable(weight.device)
