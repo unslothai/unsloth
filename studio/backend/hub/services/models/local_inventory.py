@@ -786,11 +786,13 @@ def _scan_hf_cache(
                 None,
                 False,
             )
-        resolved = (
-            str(stranded.resolve())
-            if stranded
-            else hf_cache_scan.resolve_hf_cache_realpath(repo_dir)
-        )
+        newest = hf_cache_scan.resolve_hf_cache_realpath(repo_dir)
+        if stranded:
+            resolved = str(stranded.resolve())
+        elif newest:
+            resolved = str(hf_cache_scan.main_or_newest_checkpoint(repo_dir, Path(newest)))
+        else:
+            resolved = None
         scan_path = Path(resolved) if resolved else repo_dir
         load_path = repo_dir if active_cache else scan_path
         # _apply_format_aware_partial below rewrites per row, so a hybrid repo's gguf row does not taint its safetensors row.

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator
 from itertools import chain
 from pathlib import Path
 from typing import Optional
@@ -338,10 +340,17 @@ def _holds_weights(folder: Path) -> bool:
         return False
 
 
-def weights_stale(snapshot: Path, remote: dict[str, tuple[Optional[str], int]]) -> bool:
+def weights_stale(
+    snapshot: Path,
+    remote: dict[str, tuple[Optional[str], int]],
+    *,
+    local_hashes: Optional[Callable[[], dict[str, str]]] = None,
+    missing_is_update: bool = True,
+) -> bool:
     """Whether a Hub weight file (snapshot-relative name -> hash, size) is missing from *snapshot*
-    or holds other bytes. A copy with no blob name is judged by size, so an equal-size requant is
-    missed rather than shown as a phantom update; a file with no known hash is skipped."""
+    or holds other bytes. A copy with no blob name is judged by *local_hashes* (its commit's Hub
+    hashes); failing those, by size, which misses an equal-size requant rather than showing a phantom
+    update. A file with no known hash is skipped."""
     for name, (sha, size) in remote.items():
         if not sha or not _snapshot_relative(name) or name.rpartition("/")[2].startswith("._"):
             continue
@@ -351,15 +360,69 @@ def weights_stale(snapshot: Path, remote: dict[str, tuple[Optional[str], int]]) 
             # One hop: a repo blob may itself link to a shared Xet blob named by its Xet hash.
             blob = Path(os.readlink(local)) if local.is_symlink() else None
         except FileNotFoundError:
-            return True
+            if missing_is_update:
+                return True
+            continue
         except OSError:
             continue
         if blob is not None and blob.parent.name == "blobs" and _BLOB_NAME_RE.fullmatch(blob.name):
-            if blob.name != sha:
+            local_sha: Optional[str] = blob.name
+        else:
+            local_sha = local_hashes().get(name) if local_hashes is not None else None
+        if local_sha:
+            if local_sha != sha:
                 return True
         elif size and local_size != size:
             return True
     return False
+
+
+def commit_hashes(
+    repo_id: str,
+    snapshot: Path,
+    hf_token,
+    prefix: str = "",
+) -> Optional[Callable[[], dict[str, str]]]:
+    """The Hub hashes of the commit *snapshot* is named for, under *prefix* and with it stripped,
+    fetched on first use: what a copy without blob symlinks holds."""
+    if not _BLOB_NAME_RE.fullmatch(snapshot.name):
+        return None
+
+    def hashes() -> dict[str, str]:
+        from hub.services.models.gguf_variants import _snapshot_file_hashes
+        every = _snapshot_file_hashes(repo_id, snapshot.name, hf_token)  # cached per commit
+        return {n[len(prefix) :]: s for n, s in every.items() if n.startswith(prefix)}
+
+    return hashes
+
+
+_HUB_SIBLINGS: dict[tuple[str, str, str], tuple[list, float]] = {}
+_HUB_SIBLINGS_LOCK = threading.Lock()
+_HUB_SIBLINGS_TTL = 60.0
+
+
+def _hub_siblings(repo_id: str, hf_token) -> list:
+    """The Hub's ``main`` file list with hashes, cached for a minute like the GGUF variant plans."""
+    from huggingface_hub import HfApi
+
+    from hub.utils.hf_tokens import call_with_anonymous_retry
+    from hub.utils.inventory_scan import token_fingerprint
+
+    key = (os.environ.get("HF_ENDPOINT", ""), repo_id.lower(), token_fingerprint(hf_token))
+    with _HUB_SIBLINGS_LOCK:
+        hit = _HUB_SIBLINGS.get(key)
+    if hit is not None and time.monotonic() - hit[1] < _HUB_SIBLINGS_TTL:
+        return hit[0]
+    info = call_with_anonymous_retry(
+        lambda token: HfApi(token = token).model_info(repo_id, files_metadata = True, timeout = 5.0),
+        hf_token,
+    )
+    siblings = list(info.siblings or ())
+    with _HUB_SIBLINGS_LOCK:
+        if len(_HUB_SIBLINGS) >= 256:
+            _HUB_SIBLINGS.clear()
+        _HUB_SIBLINGS[key] = (siblings, time.monotonic())
+    return siblings
 
 
 def root_checkpoint_update_available(
@@ -375,32 +438,33 @@ def root_checkpoint_update_available(
     snapshot = snapshot or bare_root_snapshot(repo_id)
     if snapshot is None or not _has_config_and_weights(snapshot) or hf_env_offline():
         return False
-    from huggingface_hub import HfApi
-
+    from hub.services.models.gguf_variants import hf_upstream_siblings
     from hub.utils.gguf_plan import sibling_sha256
-    from hub.utils.hf_tokens import call_with_anonymous_retry
 
-    try:
-        info = call_with_anonymous_retry(
-            lambda token: HfApi(token = token).model_info(repo_id, files_metadata = True, timeout = 5.0),
-            hf_token,
-        )
-    except Exception:  # noqa: BLE001
-        return None
-    siblings = list(info.siblings or ())
-    # Only what a download fetches. A nested file (a drafter) counts only beside cached weights:
-    # mlx-lm's own fetch takes a drafter folder's JSON but not its weights.
-    skipped = resolve_snapshot_ignore_patterns_for_files(s.rfilename for s in siblings)
-    return weights_stale(
-        snapshot,
-        {
+    def root_weights(siblings: list) -> dict[str, tuple[Optional[str], int]]:
+        # Only what a download fetches. A nested file (a drafter) counts only beside cached weights:
+        # mlx-lm's own fetch takes a drafter folder's JSON but not its weights.
+        skipped = resolve_snapshot_ignore_patterns_for_files(s.rfilename for s in siblings)
+        return {
             s.rfilename: (sibling_sha256(s), s.size if isinstance(s.size, int) else 0)
             for s in siblings
             if s.rfilename.lower().endswith(".safetensors")
             and not sibling_matches_ignore(s.rfilename, skipped)
             and _snapshot_relative(s.rfilename)
             and ("/" not in s.rfilename or _holds_weights((snapshot / s.rfilename).parent))
-        },
+        }
+
+    try:
+        siblings = _hub_siblings(repo_id, hf_token)
+    except Exception:  # noqa: BLE001
+        return None
+    local = commit_hashes(repo_id, snapshot, hf_token)
+    if weights_stale(snapshot, root_weights(siblings), local_hashes = local):
+        return True
+    # Under ModelScope, Hugging Face's own hashes catch an update the mirror has not taken yet.
+    upstream = hf_upstream_siblings(repo_id)
+    return bool(upstream) and weights_stale(
+        snapshot, root_weights(upstream), local_hashes = local, missing_is_update = False
     )
 
 

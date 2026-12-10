@@ -1090,6 +1090,11 @@ def _repo_non_gguf_model_payload(repo_info) -> _CachedNonGgufPayload:
                 payload_snapshots, complete = candidate_snapshots, candidate_complete
                 break
 
+    newest = _newest_snapshot_dir(complete or payload_snapshots)
+    repo_path = getattr(repo_info, "repo_path", None)
+    pick = hf_cache_scan.main_or_newest_checkpoint(Path(repo_path), newest) if repo_path else newest
+    if pick != newest and str(pick) not in _resolved_snapshot_ids(complete):
+        pick = newest
     if model_format == "adapter":
         selected_blobs = adapter_blobs
     elif model_format == "safetensors":
@@ -1103,7 +1108,7 @@ def _repo_non_gguf_model_payload(repo_info) -> _CachedNonGgufPayload:
         has_runnable_weights = model_format != "unknown",
         model_format = model_format,
         last_modified = max((mtime for _size, mtime in selected_blobs.values()), default = 0.0),
-        payload_snapshot = _newest_snapshot_dir(complete or payload_snapshots),
+        payload_snapshot = pick,
         payload_snapshots = _resolved_snapshot_ids(payload_snapshots),
     )
 

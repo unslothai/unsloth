@@ -840,6 +840,9 @@ def _hub_files(monkeypatch, files):
     hub = SimpleNamespace(tags = ["mlx"], library_name = None, pipeline_tag = None, siblings = siblings)
     info = SimpleNamespace(model_info = lambda *a, **k: hub if files else 1 / 0)
     monkeypatch.setattr("huggingface_hub.HfApi", lambda token = None: _TOKENS.append(token) or info)
+    monkeypatch.setattr("hub.utils.mlx_variants._HUB_SIBLINGS", {})  # the Hub's contents changed
+    for name in ("UNSLOTH_STUDIO_HUB_SOURCE", "TRANSFORMERS_OFFLINE"):
+        monkeypatch.delenv(name, raising = False)
 
 
 def test_a_precision_folder_whose_second_shard_changed_offers_an_update(monkeypatch, tmp_path):
@@ -856,8 +859,82 @@ def test_a_precision_folder_whose_second_shard_changed_offers_an_update(monkeypa
     assert rows(_B) == {"6-bit": (True, False), "8-bit": (False, False)}
     assert rows(_C) == {"6-bit": (True, True), "8-bit": (False, False)}
     assert rows(_C, prefer_local_cache = True)["6-bit"] == (True, False)
+    for name in _SHARDS:  # a copy without blob symlinks is judged by its commit's hashes
+        (folder / name).unlink()
+        (folder / name).write_bytes(b"w" * 8)
+    commit = {f"6-bit/{name}": sha for name, sha in _WEIGHTS.items()}
+    monkeypatch.setattr(gguf_variants, "_snapshot_file_hashes", lambda *a: commit)
+    assert rows(_C)["6-bit"] == (True, True)
+    # Under ModelScope a mirror that lags is caught by Hugging Face's own hashes.
+    up = lambda name: SimpleNamespace(rfilename = name, size = 8, lfs = {"sha256": _C})  # noqa: E731
+    upstream = [up("6-bit/extra.safetensors"), up(f"8-bit/{_SHARDS[1]}")]
+    monkeypatch.setattr(gguf_variants, "hf_upstream_siblings", lambda repo: upstream)
+    # Neither a file only upstream has nor another folder's same-named shard is this folder's update.
+    assert rows(_B)["6-bit"] == (True, False)
+    upstream.append(up(f"6-bit/{_SHARDS[1]}"))
+    assert rows(_B) == {"6-bit": (True, True), "8-bit": (False, False)}
     monkeypatch.setattr(gguf_variants, "hf_env_offline", lambda: True)
     assert rows(_C)["6-bit"] == (True, False)
+
+
+def test_a_root_check_reads_commit_hashes_upstream_hashes_and_a_short_cache(monkeypatch, tmp_path):
+    from hub.utils.mlx_variants import root_checkpoint_update_available
+
+    snapshot = _cached_repo(monkeypatch, tmp_path, _REPO, "")
+    _blob_cached(snapshot, _WEIGHTS)
+    for name in _SHARDS:  # a copy without blob symlinks; every shard is the same size
+        (snapshot / name).unlink()
+        (snapshot / name).write_bytes(b"w" * 8)
+    commit, upstream = dict(_WEIGHTS), []
+    monkeypatch.setattr(gguf_variants, "_snapshot_file_hashes", lambda *a: commit)
+    monkeypatch.setattr(gguf_variants, "hf_upstream_siblings", lambda repo: upstream)
+    _hub_files(monkeypatch, {**_WEIGHTS, _SHARDS[1]: _C})
+    check = lambda: root_checkpoint_update_available(_REPO, None)  # noqa: E731
+    assert check() is True  # its commit's hashes, not the equal size
+    asked = len(_TOKENS)
+    commit[_SHARDS[1]] = _C
+    assert check() is False and len(_TOKENS) == asked  # the Hub's answer is reused for a while
+    upstream.append(
+        SimpleNamespace(rfilename = "model-extra.safetensors", size = 8, lfs = {"sha256": _A})
+    )
+    assert check() is False  # a file only upstream has is not an update
+    upstream.append(SimpleNamespace(rfilename = _SHARDS[0], size = 8, lfs = {"sha256": _C}))
+    assert check() is True
+
+
+def test_a_far_cache_row_loads_refs_main_over_a_newer_mtime(tmp_path):
+    from huggingface_hub import scan_cache_dir
+
+    from hub.services.models import cache_inventory, local_inventory
+
+    repo = tmp_path / "hub" / "models--o--m"
+    for commit in ("a" * 40, "b" * 40):
+        (repo / "snapshots" / commit).mkdir(parents = True)
+        (repo / "snapshots" / commit / "config.json").write_text("{}")
+        (repo / "snapshots" / commit / "model.safetensors").write_bytes(commit.encode())
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("b" * 40)
+    os.utime(repo / "snapshots" / ("a" * 40), (2e9, 2e9))  # a later fetch into the older revision
+    scans = [scan_cache_dir(repo.parent)]
+    (row,) = cache_inventory._scan_cached_models(cache_scans = scans, active_hub_cache = tmp_path)
+    far = lambda: local_inventory._scan_hf_cache(repo.parent, active_cache = False)[0].load_id  # noqa: E731
+    assert row["load_id"] == far() == str((repo / "snapshots" / ("b" * 40)).resolve())
+    a = str((repo / "snapshots" / ("a" * 40)).resolve())
+    b = repo / "snapshots" / ("b" * 40)
+    (b / "model.safetensors").rename(b / "pytorch_model.bin")  # a refs/main of another format
+    (row,) = cache_inventory._scan_cached_models(
+        cache_scans = [scan_cache_dir(repo.parent)], active_hub_cache = tmp_path
+    )
+    assert row["load_id"] == far() == a
+    (b / "pytorch_model.bin").rename(b / "adapter_model.safetensors")  # nor an adapter
+    assert far() == a
+    (b / "adapter_model.safetensors").rename(b / "model-00001-of-00002.safetensors")  # nor torn
+    assert far() == a
+    (b / "model-00001-of-00002.safetensors").rename(b / "model.safetensors")
+    # Only the newest holds a GGUF quant.
+    (repo / "snapshots" / ("a" * 40) / "m-Q4_K_M.gguf").write_bytes(b"GGUF")
+    rows = local_inventory._scan_hf_cache(repo.parent, active_cache = False)
+    assert {(r.model_format, r.load_id) for r in rows} == {("gguf", a), ("safetensors", a)}
 
 
 def test_a_root_checkpoint_update_is_judged_by_the_snapshot_a_load_opens(monkeypatch, tmp_path):

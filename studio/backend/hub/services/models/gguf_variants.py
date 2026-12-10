@@ -113,9 +113,7 @@ _VARIANT_REQUIREMENT_NEG_TTL = 60.0
 # Fail fast on a slow link so the variant render isn't blocked for seconds.
 _GGUF_METADATA_TIMEOUT_SECONDS = 5.0
 _VARIANT_HASH_LOCK = threading.Lock()
-_HF_UPDATE_REQUIREMENTS: "OrderedDict[tuple[str, str], tuple[Optional[dict], float]]" = (
-    OrderedDict()
-)
+_HF_UPSTREAM_SIBLINGS: "OrderedDict[tuple[str, str], tuple[Optional[list], float]]" = OrderedDict()
 _HF_UPDATE_POS_TTL = 300.0
 _HF_UPDATE_NEG_TTL = 120.0
 _HF_UPDATE_TIMEOUT_SECONDS = 3.0
@@ -390,30 +388,39 @@ def _gguf_all_variant_requirements(
 
 def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequirement]]:
     """Return upstream plans for an additive verdict, {} for no verdict, or None outside ModelScope."""
+    siblings = hf_upstream_siblings(repo_id)
+    if siblings is None:
+        return None
+    return _build_gguf_variant_requirements(siblings, repo_id) if siblings else {}
+
+
+def hf_upstream_siblings(repo_id: str) -> Optional[list]:
+    """Hugging Face's own file list (with hashes) for an update check under ModelScope, which can lag
+    the upstream repo: [] for no verdict, None outside ModelScope. Cached, with a per-host cooldown."""
     try:
         from utils.hub_settings import active_source, hugging_face_endpoint, MODELSCOPE
 
         if active_source() != MODELSCOPE:
             return None
         if hf_env_offline():
-            return {}
+            return []
         from hub.modelscope.upstream import has_explicit_repo_alias
 
         if has_explicit_repo_alias("model", repo_id):
-            return {}
+            return []
         endpoint = hugging_face_endpoint()
     except Exception:
-        return {}
+        return []
     key = (endpoint, repo_id.lower())
     now = time.monotonic()
     with _VARIANT_HASH_LOCK:
-        cached = _HF_UPDATE_REQUIREMENTS.get(key)
+        cached = _HF_UPSTREAM_SIBLINGS.get(key)
         if cached is not None:
             known, stamp = cached
             if now - stamp < (_HF_UPDATE_POS_TTL if known is not None else _HF_UPDATE_NEG_TTL):
-                return known or {}
+                return known or []
         if now < _HF_UPDATE_COOLDOWNS.get(endpoint, 0.0):
-            return {}
+            return []
     from huggingface_hub.errors import OfflineModeIsEnabled
 
     unreachable = False
@@ -424,9 +431,9 @@ def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequ
             files_metadata = True,
             timeout = _HF_UPDATE_TIMEOUT_SECONDS,
         )
-        found: Optional[dict] = _build_gguf_variant_requirements(list(info.siblings), repo_id) or {}
+        found: Optional[list] = list(info.siblings or ())
     except OfflineModeIsEnabled:
-        return {}
+        return []
     except Exception as e:
         from httpx import TransportError
 
@@ -442,11 +449,11 @@ def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequ
                 if now >= retry_at:
                     _HF_UPDATE_COOLDOWNS.pop(host)
             _HF_UPDATE_COOLDOWNS[endpoint] = now + _HF_UPDATE_NEG_TTL
-        _HF_UPDATE_REQUIREMENTS[key] = (found, now)
-        _HF_UPDATE_REQUIREMENTS.move_to_end(key)
-        while len(_HF_UPDATE_REQUIREMENTS) > _VARIANT_HASH_MAX:
-            _HF_UPDATE_REQUIREMENTS.popitem(last = False)
-    return found or {}
+        _HF_UPSTREAM_SIBLINGS[key] = (found, now)
+        _HF_UPSTREAM_SIBLINGS.move_to_end(key)
+        while len(_HF_UPSTREAM_SIBLINGS) > _VARIANT_HASH_MAX:
+            _HF_UPSTREAM_SIBLINGS.popitem(last = False)
+    return found or []
 
 
 def _manifest_variant_blob_hashes(
@@ -1384,6 +1391,7 @@ async def _mlx_precision_variants_answer(
     from hub.utils.mlx_variants import (
         cached_precision_folders,
         cached_precision_snapshots,
+        commit_hashes,
         looks_like_mlx_repo,
         weights_stale,
     )
@@ -1479,27 +1487,46 @@ async def _mlx_precision_variants_answer(
             else None
         )
 
+        def _folder_weights(folder: str, files) -> dict[str, tuple[Optional[str], int]]:
+            return {
+                name[len(folder) + 1 :]: (sha, size)
+                for name, sha, size in files
+                if name.startswith(f"{folder}/") and name.lower().endswith(".safetensors")
+            }
+
         def _row(folder: str, names) -> GgufVariantDetail:
             if folder in cached_folders:
                 complete = cached_folders[folder][0] if cached_folders[folder][2] else None
             else:
                 complete = admitted.get(folder) or folded.get(folder.lower())
             # Hashes come from this request's Hub read; a cache-only listing claims no update.
-            stale = (
+            checked = (
                 check_updates
                 and not offline
                 and not hf_env_offline()
                 and complete is not None
                 and bool(hashes)
-                and weights_stale(
-                    complete,
-                    {
-                        name[len(folder) + 1 :]: (hashes.get(name), sizes[name])
-                        for name in names
-                        if name.lower().endswith(".safetensors")
-                    },
-                )
             )
+            local = (
+                commit_hashes(repo_id, complete.parent, hf_token, f"{folder}/") if checked else None
+            )
+            stale = checked and weights_stale(
+                complete,
+                _folder_weights(folder, ((n, hashes.get(n), sizes[n]) for n in names)),
+                local_hashes = local,
+            )
+            # Under ModelScope, Hugging Face's own hashes catch an update the mirror lags on.
+            upstream = (hf_upstream_siblings(repo_id) or []) if checked and not stale else []
+            if upstream:
+                stale = weights_stale(
+                    complete,
+                    _folder_weights(
+                        folder,
+                        ((s.rfilename, sibling_sha256(s), int(s.size or 0)) for s in upstream),
+                    ),
+                    local_hashes = local,
+                    missing_is_update = False,
+                )
             return GgufVariantDetail(
                 filename = f"{folder}/",
                 quant = folder,
