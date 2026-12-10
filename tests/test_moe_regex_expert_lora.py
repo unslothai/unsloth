@@ -135,3 +135,16 @@ def test_regex_naming_mlp_leaf_on_attention_path_warns(caplog):
     with caplog.at_level(logging.WARNING):
         assert _utils.get_moe_target_parameters(model, ATTENTION_ONLY_REGEXES[0]) is None
     assert "will NOT be trained" not in caplog.text
+
+
+@pytest.mark.parametrize("repo", TINY_MOE_REPOS)
+def test_layer_scoped_regex_does_not_widen_to_every_layer(repo):
+    from unsloth.models._utils import get_moe_target_parameters, get_moe_target_modules
+    model = _tiny_moe(repo)
+    # Expert target_parameters attach in every layer, so a regex scoped to layer 0 must not reach them.
+    for regex in (
+        r"^model\.layers\.0\..*\.(gate_proj|down_proj)$",
+        r"^(?!.*layers\.0\.).*\.(gate_proj|up_proj|down_proj)$",
+    ):
+        assert get_moe_target_parameters(model, regex) is None
+        assert get_moe_target_modules(model, regex) == []
