@@ -20,8 +20,29 @@ from typing import Any, Optional
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from pydantic import BaseModel
 
+
+class _ThreeDDecodeError(ValueError):
+    """Raised when an uploaded image cannot be decoded."""
+
+
+def _decode_image(data: bytes) -> Any:
+    """Decode image bytes into a PIL Image. Raises _ThreeDDecodeError on failure."""
+    from PIL import Image, UnidentifiedImageError
+
+    try:
+        image = Image.open(io.BytesIO(data))
+        image.load()
+        return image
+    except UnidentifiedImageError:
+        raise _ThreeDDecodeError("The uploaded file is not a readable image.")
+    except Exception:
+        raise _ThreeDDecodeError(
+            "The uploaded image could not be decoded. It may be truncated or corrupt."
+        )
+
 from auth.authentication import get_current_subject
-from hub.dependencies import get_hf_token
+from hub.dependencies import get_request_hf_token
+from hub.utils.hf_tokens import HfTokenArg
 from utils.upload_limits import THREE_D_INPUT_IMAGE_MAX_BYTES
 
 router = APIRouter()
@@ -69,9 +90,18 @@ def three_d_status(current_subject: str = Depends(get_current_subject)) -> Three
 async def three_d_generate(
     file: UploadFile = File(...),
     current_subject: str = Depends(get_current_subject),
-    hf_token: Optional[str] = Depends(get_hf_token),
+    hf_token: HfTokenArg = Depends(get_request_hf_token),
 ) -> Response:
     from core.inference import three_d
+    from hub.services.models import account_access
+
+    # Authorize every caller against the weights repo before reusing the resident model:
+    # on multi-account installs a managed account whose allowlist excludes the repo must
+    # not generate just because someone already loaded it.
+    if account_access.managed_account():
+        await asyncio.to_thread(
+            account_access.require_model_access, three_d.SF3D_REPOSITORY
+        )
 
     data = await file.read(THREE_D_INPUT_IMAGE_MAX_BYTES + 1)
     if not data:
@@ -83,20 +113,10 @@ async def three_d_generate(
             detail = f"The uploaded image is too large; the limit is {limit_mb} MB.",
         )
 
-    from PIL import Image, UnidentifiedImageError
-
     try:
-        image = Image.open(io.BytesIO(data))
-        image.load()
-    except UnidentifiedImageError:
-        raise HTTPException(
-            status_code = 400, detail = "The uploaded file is not a readable image."
-        ) from None
-    except Exception:
-        raise HTTPException(
-            status_code = 400,
-            detail = "The uploaded image could not be decoded. It may be truncated or corrupt.",
-        ) from None
+        image = await asyncio.to_thread(_decode_image, data)
+    except _ThreeDDecodeError as error:
+        raise HTTPException(status_code = 400, detail = str(error)) from error
 
     try:
         glb = await asyncio.to_thread(_engine().generate_glb, image, hf_token)

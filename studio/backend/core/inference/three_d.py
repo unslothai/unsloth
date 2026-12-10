@@ -45,6 +45,7 @@ from loggers import get_logger
 
 if TYPE_CHECKING:
     from PIL import Image
+    from hub.utils.hf_tokens import HfTokenArg
 
 logger = get_logger(__name__)
 
@@ -302,16 +303,18 @@ def _stub_missing_compiled_extensions() -> None:
         sys.modules[module_name] = stub
 
 
-def _download_weights(hf_token: Optional[str]) -> str:
+def _download_weights(hf_token: HfTokenArg) -> str:
     """Fetches the gated config and weights with the caller's token; maps licence denial."""
     from huggingface_hub import snapshot_download
     from huggingface_hub.errors import GatedRepoError, HfHubHTTPError
+    from hub.utils.hf_tokens import normalize_token
 
     try:
+        # normalize_token keeps the False anonymous sentinel out of the ambient-token fallback.
         return snapshot_download(
             SF3D_REPOSITORY,
             allow_patterns = [SF3D_CONFIG_NAME, SF3D_WEIGHT_NAME],
-            token = hf_token,
+            token = normalize_token(hf_token),
         )
     except GatedRepoError as error:
         raise ThreeDModelAccessError(
@@ -342,6 +345,7 @@ class StableFast3DEngine:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._generate_lock = threading.Lock()
         self._model: Any = None
         self._runtime: Optional[Path] = None
         self._rembg_model: Any = None
@@ -359,6 +363,7 @@ class StableFast3DEngine:
         missing = missing_three_d_dependencies()
         return {
             "model": SF3D_REPOSITORY,
+            "repo_id": SF3D_REPOSITORY,
             "loaded": self.is_loaded,
             "device": self._device,
             "missing_dependencies": [
@@ -367,7 +372,25 @@ class StableFast3DEngine:
             ],
         }
 
-    def _load(self, hf_token: Optional[str]) -> Any:
+    def unload(self) -> None:
+        """Drops the resident model and frees its VRAM. Safe when never loaded.
+
+        The arbiter owner is released separately: gpu_arbiter._EVICTORS calls this on
+        eviction, and routes/training.py calls it plus release() before training starts.
+        """
+        had_gpu = self._device == "cuda"
+        self._model = None
+        self._device = None
+        if had_gpu:
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception as exc:  # noqa: BLE001 - unload must never raise
+                logger.warning("Stable Fast 3D: could not free cached GPU memory: %s", exc)
+
+    def _load(self, hf_token: HfTokenArg) -> Any:
         """Installs the pinned source, imports sf3d.system and loads the weights. Caller holds the lock."""
         missing = missing_three_d_dependencies()
         if missing:
@@ -406,12 +429,34 @@ class StableFast3DEngine:
             ) from error
 
         device = pick_device()
-        model.to(device)
-        model.eval()
+        # Claim the GPU before the weights move onto it, so the arbiter evicts other residents
+        # and refuses while another account is generating. The CPU path takes no claim.
+        # Training release and eviction are handled by routes/training.py and
+        # gpu_arbiter._EVICTORS, which call unload() and release() for this owner.
+        reserved = False
+        if device == "cuda":
+            from core.inference.gpu_arbiter import THREE_D, acquire_for_request
+
+            try:
+                acquire_for_request(THREE_D)
+                reserved = True
+            except Exception as error:  # noqa: BLE001 - a busy GPU is a setup failure for us
+                raise ThreeDSetupError(
+                    f"The GPU could not be reserved for Stable Fast 3D: {error}"
+                ) from error
+        try:
+            model.to(device)
+            model.eval()
+        except Exception:
+            if reserved:
+                from core.inference.gpu_arbiter import release
+
+                release(THREE_D)
+            raise
         self._device = device
         return model
 
-    def _ensure_loaded(self, hf_token: Optional[str]) -> Any:
+    def _ensure_loaded(self, hf_token: HfTokenArg) -> Any:
         with self._lock:
             if self._model is None:
                 self._model = self._load(hf_token)
@@ -428,7 +473,7 @@ class StableFast3DEngine:
                 ) from error
         return self._rembg_model
 
-    def _prepare_image(self, image: Image.Image, hf_token: Optional[str]) -> Any:
+    def _prepare_image(self, image: Image.Image, hf_token: HfTokenArg) -> Any:
         """Upstream's prep: strip the background, then crop the foreground to 85% of the frame.
 
         Images that already carry transparency skip the removal model entirely, matching
@@ -448,22 +493,26 @@ class StableFast3DEngine:
     def generate_glb(
         self,
         image: Image.Image,
-        hf_token: Optional[str] = None,
+        hf_token: HfTokenArg = None,
     ) -> bytes:
         """One image in, one GLB out. Raises ThreeDError subclasses with user-facing detail.
 
         Anything the pinned sf3d code raises that is not already a ThreeDError becomes a
         ThreeDGenerationError, so the route answers 422 with the real message and not a bare 500.
+
+        The generate lock serializes requests: a second caller queues instead of overlapping
+        its GPU allocations with the first.
         """
-        try:
-            return self._generate_glb(image, hf_token)
-        except ThreeDError:
-            raise
-        except Exception as error:  # noqa: BLE001 - upstream model code can raise anything
-            logger.exception("Stable Fast 3D generation failed")
-            raise ThreeDGenerationError(
-                f"Stable Fast 3D failed while generating the mesh: {type(error).__name__}: {error}"
-            ) from error
+        with self._generate_lock:
+            try:
+                return self._generate_glb(image, hf_token)
+            except ThreeDError:
+                raise
+            except Exception as error:  # noqa: BLE001 - upstream model code can raise anything
+                logger.exception("Stable Fast 3D generation failed")
+                raise ThreeDGenerationError(
+                    f"Stable Fast 3D failed while generating the mesh: {type(error).__name__}: {error}"
+                ) from error
 
     def _generate_glb(
         self,

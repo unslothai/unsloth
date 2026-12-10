@@ -3082,6 +3082,18 @@ async def start_training(
                 logger.warning("Could not unload video model for training: %s", e)
 
             try:
+                # Studio image-to-3D engine (Stable Fast 3D) loads under the THREE_D arbiter owner.
+                from core.inference import gpu_arbiter
+                from core.inference.three_d import get_engine
+
+                if get_engine().is_loaded:
+                    logger.info("Unloading the 3D model to free GPU memory for training")
+                get_engine().unload()
+                gpu_arbiter.release(gpu_arbiter.THREE_D)
+            except Exception as e:
+                logger.warning("Could not unload the 3D model for training: %s", e)
+
+            try:
                 from core.systemone import laya_runtime
                 if laya_runtime.status()["holds_gpu"]:
                     logger.info("Unloading the Decision API model to free GPU memory for training")

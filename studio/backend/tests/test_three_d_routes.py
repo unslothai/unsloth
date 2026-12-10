@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 import core.inference.three_d as three_d
 import routes.three_d as three_d_routes
 from auth.authentication import get_current_subject
+from hub.dependencies import get_request_hf_token
 from routes import three_d_router
 from utils.third_party_source import SF3D_SOURCE
 
@@ -38,6 +39,9 @@ def _client() -> TestClient:
     app = FastAPI()
     app.include_router(three_d_routes.router)
     app.dependency_overrides[get_current_subject] = lambda: "test-subject"
+    # The generate route resolves the caller's HF token through the request-scoped dependency;
+    # tests pin it to a fixed string instead of exercising the ambient-token probe.
+    app.dependency_overrides[get_request_hf_token] = lambda: "test-hf-token"
     return TestClient(app)
 
 
@@ -284,3 +288,142 @@ def test_generate_glb_passes_three_d_errors_through(monkeypatch) -> None:
     with pytest.raises(three_d.ThreeDSetupError) as caught:
         engine.generate_glb(object())
     assert caught.value is original
+
+
+def test_status_includes_repo_id() -> None:
+    # account_access.resident_components reads status["repo_id"]; keep it alongside "model".
+    status = three_d.StableFast3DEngine().status()
+    assert status["repo_id"] == three_d.SF3D_REPOSITORY
+    assert status["model"] == three_d.SF3D_REPOSITORY
+
+
+def test_generate_passes_request_hf_token(monkeypatch) -> None:
+    # The route resolves the caller's token through get_request_hf_token and must forward
+    # exactly what the dependency returned, sentinel and all.
+    payload = b"glTF-fake"
+    fake = _FakeEngine(result = payload)
+    monkeypatch.setattr(three_d, "get_engine", lambda: fake)
+    client = _client()
+    response = client.post(
+        "/three-d/generate", files = {"file": ("a.png", _png_bytes(), "image/png")}
+    )
+    assert response.status_code == 200
+    assert fake.calls[-1][1] == "test-hf-token"
+
+
+def test_generate_authorizes_managed_accounts(monkeypatch) -> None:
+    # On multi-account installs every managed caller is checked against the weights repo,
+    # even when the model is already resident.
+    from fastapi import HTTPException
+    from hub.services.models import account_access
+
+    payload = b"glTF-fake"
+    fake = _FakeEngine(result = payload)
+    monkeypatch.setattr(three_d, "get_engine", lambda: fake)
+
+    calls: list = []
+    monkeypatch.setattr(account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(
+        account_access, "require_model_access", lambda reference: calls.append(reference)
+    )
+    client = _client()
+    response = client.post(
+        "/three-d/generate", files = {"file": ("a.png", _png_bytes(), "image/png")}
+    )
+    assert response.status_code == 200
+    assert calls == [three_d.SF3D_REPOSITORY]
+
+    def deny(reference) -> None:
+        raise HTTPException(status_code = 403, detail = "not visible to this account")
+
+    monkeypatch.setattr(account_access, "require_model_access", deny)
+    response = client.post(
+        "/three-d/generate", files = {"file": ("a.png", _png_bytes(), "image/png")}
+    )
+    assert response.status_code == 403
+
+    # Owner installs skip the check entirely.
+    monkeypatch.setattr(account_access, "managed_account", lambda: False)
+    monkeypatch.setattr(
+        account_access, "require_model_access", lambda reference: calls.append(reference)
+    )
+    response = client.post(
+        "/three-d/generate", files = {"file": ("a.png", _png_bytes(), "image/png")}
+    )
+    assert response.status_code == 200
+
+
+def test_decode_image_rejects_non_image() -> None:
+    with pytest.raises(three_d_routes._ThreeDDecodeError) as caught:
+        three_d_routes._decode_image(b"not an image")
+    assert "not a readable image" in str(caught.value)
+
+
+def test_decode_image_rejects_truncated_data() -> None:
+    Image = pytest.importorskip("PIL.Image")
+    buf = io.BytesIO()
+    Image.new("RGB", (256, 256), "white").save(buf, format = "PNG")
+    data = buf.getvalue()
+    with pytest.raises(three_d_routes._ThreeDDecodeError) as caught:
+        three_d_routes._decode_image(data[: len(data) // 2])
+    assert "could not be decoded" in str(caught.value)
+
+
+def test_generate_serializes_concurrent_calls(monkeypatch) -> None:
+    # Two callers must queue on the shared engine instead of overlapping their GPU work.
+    import threading
+    import time
+
+    engine = three_d.StableFast3DEngine()
+    state = {"active": 0, "max_active": 0}
+    lock = threading.Lock()
+
+    def slow_generate(image, hf_token = None):
+        with lock:
+            state["active"] += 1
+            state["max_active"] = max(state["max_active"], state["active"])
+        time.sleep(0.05)
+        with lock:
+            state["active"] -= 1
+        return b"glTF-fake"
+
+    monkeypatch.setattr(engine, "_generate_glb", slow_generate)
+    results: list = []
+    threads = [
+        threading.Thread(target = lambda: results.append(engine.generate_glb(object())))
+        for _ in range(2)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert state["max_active"] == 1
+    assert len(results) == 2
+
+
+def test_unload_is_safe_when_never_loaded() -> None:
+    engine = three_d.StableFast3DEngine()
+    engine.unload()
+    assert engine.is_loaded is False
+    assert engine.device is None
+
+
+def test_unload_drops_a_loaded_model() -> None:
+    engine = three_d.StableFast3DEngine()
+    engine._model = object()
+    engine._device = "cpu"
+    engine.unload()
+    assert engine.is_loaded is False
+    assert engine.device is None
+
+
+def test_gpu_arbiter_registers_three_d_evictor() -> None:
+    # The engine's unload() and the arbiter's THREE_D owner keep 3D generation out of
+    # training's way; both halves must exist.
+    from core.inference import gpu_arbiter
+
+    if not hasattr(gpu_arbiter, "THREE_D"):
+        pytest.skip("gpu_arbiter THREE_D owner not present")
+    assert gpu_arbiter.THREE_D in gpu_arbiter._EVICTORS
+    assert gpu_arbiter.THREE_D in gpu_arbiter._KEPT_UNDER_ALWAYS

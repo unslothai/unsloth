@@ -20,10 +20,12 @@ DIFFUSION = "diffusion"
 VIDEO = "video"
 # A Decision API llama.cpp server on the GPU (the PyTorch Clef worker is not arbitrated).
 DECISIONS = "decisions"
+# Studio image-to-3D engine (Stable Fast 3D) on torch's GPU.
+THREE_D = "three-d"
 
-KIND_LABELS = {CHAT: "chat", DIFFUSION: "image", VIDEO: "video", DECISIONS: "decisions"}
+KIND_LABELS = {CHAT: "chat", DIFFUSION: "image", VIDEO: "video", DECISIONS: "decisions", THREE_D: "3d"}
 # Residents that "always" protects; a Decision API server is still evicted as before.
-_KEPT_UNDER_ALWAYS = frozenset({CHAT, DIFFUSION, VIDEO})
+_KEPT_UNDER_ALWAYS = frozenset({CHAT, DIFFUSION, VIDEO, THREE_D})
 
 _lock = threading.Lock()
 _owner: Optional[str] = None
@@ -315,6 +317,14 @@ def _evict_video() -> None:
     get_video_backend().unload()
 
 
+def _evict_three_d() -> None:
+    from core.inference.three_d import get_engine
+    try:
+        get_engine().unload()
+    except Exception as exc:  # noqa: BLE001 - never block an acquire on this
+        logger.warning("gpu_arbiter: could not unload the 3D model: %s", exc)
+
+
 def _evict_decisions() -> None:
     from core.systemone.laya_runtime import evict_for_gpu
     evict_for_gpu()
@@ -325,6 +335,7 @@ _EVICTORS = {
     CHAT: _evict_chat,
     DIFFUSION: _evict_diffusion,
     VIDEO: _evict_video,
+    THREE_D: _evict_three_d,
     DECISIONS: _evict_decisions,
 }
 
