@@ -121,7 +121,9 @@ def test_multirow_matches_one_row_kernel(multirow, dtype, gemma, n_cols, n_rows,
         assert torch.equal(_bits(a), _bits(b)), name
 
 
-@pytest.mark.parametrize("elements,num_warps", [(512, 1), (1024, 1), (4096, 4), (8192, 8)])
+@pytest.mark.parametrize(
+    "elements,num_warps", [(512, 1), (1024, 1), (2048, 4), (4096, 4), (8192, 8)]
+)
 def test_multirow_bits_do_not_depend_on_tile_shape(multirow, elements, num_warps):
     """The row sum spells out every add, so other tile shapes give the same bytes."""
     multirow.setattr(rms_layernorm, "_MULTIROW_ELEMENTS", elements)
