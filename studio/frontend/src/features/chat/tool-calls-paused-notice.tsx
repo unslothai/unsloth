@@ -9,10 +9,18 @@ import { useSettingsDialogStore } from "@/features/settings";
 import { selectedToolsRunInStudio } from "./runtime-provider";
 import { codeToolsOn, useChatRuntimeStore } from "./stores/chat-runtime-store";
 
-export function ToolCallsPausedNotice(): ReactElement | null {
+export function ToolCallsPausedNotice({
+  checkpoints = [],
+}: { checkpoints?: readonly string[] } = {}): ReactElement | null {
   const paused = usePlatformStore((s) => s.toolCallsPaused);
   const toolsOn = useChatRuntimeStore(
-    (s) => paused && selectedToolsRunInStudio(s),
+    (s) =>
+      paused &&
+      (checkpoints.length > 0
+        ? checkpoints.some((checkpoint) =>
+            selectedToolsRunInStudio({ ...s, params: { ...s.params, checkpoint } }),
+          )
+        : selectedToolsRunInStudio(s)),
   );
   const anyToolOn = useChatRuntimeStore(
     (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled,

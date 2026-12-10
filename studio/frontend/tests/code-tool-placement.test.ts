@@ -255,5 +255,12 @@ test("the tool-calls-paused notice counts only tools Unsloth runs, not the provi
 
 test("both the single and the compare composer show the tool-calls-paused notice", () => {
   assert.match(readSrc("components/assistant-ui/thread.tsx"), /<ToolCallsPausedNotice \/>/);
-  assert.match(COMPOSER_SOURCE, /<ToolCallsPausedNotice \/>/);
+  assert.match(
+    COMPOSER_SOURCE,
+    /<ToolCallsPausedNotice\s+checkpoints=\{\[model1\?\.id, model2\?\.id\]/,
+  );
+  assert.match(
+    readSrc("features/chat/tool-calls-paused-notice.tsx"),
+    /checkpoints\.some\(\(checkpoint\) =>\s+selectedToolsRunInStudio\(\{ \.\.\.s, params: \{ \.\.\.s\.params, checkpoint \} \}\)/,
+  );
 });
