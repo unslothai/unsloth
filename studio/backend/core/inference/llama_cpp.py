@@ -50838,8 +50838,7 @@ class LlamaCppBackend:
                                                 )
                                                 _result_budget = _rescued
                                                 _compact_after = True
-                                        # Armed for a starved call even when no room is won or the count failed, so the
-                                        # calls still compact rather than the next fit dropping turns.
+                                        # Armed even when no room is won or the count fails; otherwise the next fit drops turns instead of compacting.
                                         if _n_every and _compact_after:
                                             _rescue_ceiling[0] = tool_result_budget(
                                                 self._effective_context_length,

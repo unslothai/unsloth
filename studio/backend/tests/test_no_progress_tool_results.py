@@ -417,8 +417,7 @@ def _starved_run(
     fail_result_count = False,
     fail_rescue_count = False,
 ):
-    """Returns the starved call's budget and, per completed call, whether its arguments were resent unchanged.
-    No `limit` puts the line 40 tokens over the first prompt; the `fail_*` flags fail the first result or rescue count."""
+    """Returns the starved call's budget and, per completed call, whether its arguments were resent unchanged."""
     failed = [False]
 
     def fake_count(messages, *_args, **_kwargs):
@@ -530,7 +529,6 @@ def test_a_rescue_whose_count_fails_still_compacts_once_the_result_returns(monke
 
 
 def test_a_rescue_that_wins_no_room_still_compacts_every_call(monkeypatch):
-    """Compacted as before the deferral, not left over the line for the next fit."""
     received, kept = _starved_run(monkeypatch, _thread_with_completed_calls(4), "ok", limit = 100)
 
     assert received == [0], received
@@ -538,8 +536,6 @@ def test_a_rescue_that_wins_no_room_still_compacts_every_call(monkeypatch):
 
 
 def _rescued_turn(monkeypatch, turns, sizes):
-    """Batches of queries over six completed calls; each result is cut to its budget, as real tools do."""
-
     def fake_count(messages, *_args, **_kwargs):
         return len(json.dumps(messages)) // 4
 
@@ -591,7 +587,7 @@ def _rescued_turn(monkeypatch, turns, sizes):
 
 @pytest.mark.parametrize("size", [8_000, 2])
 def test_a_rescued_result_leaves_its_batch_siblings_their_share(monkeypatch, size):
-    """Each sibling is rescued too; results that fit (size 2) compact nothing, keeping the cached prefix."""
+    """Results that fit (size 2) compact nothing, keeping the cached prefix."""
     queries = ["first", "second", "third"]
     budgets, thread, final = _rescued_turn(monkeypatch, [queries], dict.fromkeys(queries, size))
 
@@ -638,7 +634,6 @@ def test_compacting_for_a_result_keeps_the_rest_of_its_batch(monkeypatch):
     backend._effective_context_length = 65536
     monkeypatch.setattr(backend, "count_chat_tokens", fake_count)
     monkeypatch.setattr(_lc, "tool_result_budget", fake_budget)
-    # The first call starts starved; each result fills its budget, so the rescued second one needs the first call compacted.
     monkeypatch.setattr(
         "core.inference.tools.execute_tool",
         lambda *_a, **kwargs: "r" * (4 * kwargs["result_budget_tokens"]),
