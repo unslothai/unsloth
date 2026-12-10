@@ -589,6 +589,7 @@ const status = (overrides: Partial<SandboxStatus> = {}): SandboxStatus => ({
   terminalShell: "bash",
   windows: null,
   memory: null,
+  fileSize: null,
   setup: {
     action: "linux-install",
     elevation: "sudo",
@@ -694,7 +695,8 @@ test("an older capability read that finishes last never replaces a newer one", a
   assert.equal(api.cachedSandboxCapability(), null);
 });
 
-function sandboxPopup(capabilityNow: SandboxCapability | null) {
+function sandboxPopup(capabilityNow: SandboxCapability | null, stepsOpen = false) {
+  let stateCalls = 0;
   const levels: string[] = [];
   const opened: [string, unknown][] = [];
   const state = { sandboxLevel: "low", setSandboxLevel: (level: string) => levels.push(level) };
@@ -711,7 +713,11 @@ function sandboxPopup(capabilityNow: SandboxCapability | null) {
     "react/jsx-runtime": stubJsxRuntime(),
     react: {
       // The capability read has answered.
-      useState: (initial: unknown) => [initial === null ? capabilityNow : initial, () => {}],
+      useState: (initial: unknown) => {
+        const call = stateCalls++;
+        if (call === 4) return [stepsOpen, () => {}];
+        return [initial === null ? capabilityNow : initial, () => {}];
+      },
       useRef: (current: unknown) => ({ current }),
       useEffect: () => {},
       useCallback: (fn: unknown) => fn,
@@ -736,6 +742,12 @@ function sandboxPopup(capabilityNow: SandboxCapability | null) {
     "@/components/ui/button": { Button: "Button" },
     "@/components/ui/checkbox": { Checkbox: "Checkbox" },
     "@/components/ui/spinner": { Spinner: "Spinner" },
+    "lucide-react": {
+      CheckIcon: "CheckIcon",
+      ChevronDownIcon: "ChevronDownIcon",
+      CopyIcon: "CopyIcon",
+      ShieldCheckIcon: "ShieldCheckIcon",
+    },
     "@/features/settings": {
       useSettingsDialogStore: (selector: (s: unknown) => unknown) =>
         selector({
@@ -757,6 +769,7 @@ function sandboxPopup(capabilityNow: SandboxCapability | null) {
     "./stores/chat-runtime-store": { useChatRuntimeStore: store },
   });
   const render = () => {
+    stateCalls = 0;
     const closes: boolean[] = [];
     const root = dialog.SandboxSetupDialog({
       open: true,
@@ -776,7 +789,9 @@ function sandboxPopup(capabilityNow: SandboxCapability | null) {
     const text = (el: StubElement) =>
       ([] as unknown[]).concat(el.props.children).filter((c) => typeof c === "string").join("");
     const button = (key: string) => {
-      const hit = all.find((el) => el.type === "Button" && text(el) === key);
+      const hit = all.find(
+        (el) => el.type === "Button" && (text(el) === key || el.props["aria-label"] === key),
+      );
       assert.ok(hit, `no ${key} button`);
       return hit.props.onClick as () => void;
     };
@@ -791,12 +806,18 @@ test("the High popup names the missing OS sandbox and offers Install, Learn more
   const view = popup.render();
   assert.equal(view.title, "sandboxSetup.levelTitle");
   view.button("sandboxSetup.install");
-  view.button("sandboxSetup.copyCommand");
+  assert.ok(view.texts.includes("sandboxSetup.manualToggle"));
+  assert.ok(!view.texts.includes("sandboxSetup.stepAdmin"));
   assert.ok(!view.texts.includes("sandboxSetup.useAnyway"));
 
   view.button("sandboxSetup.useLow")();
   assert.deepEqual(popup.levels, ["low"]);
   assert.deepEqual(view.closes, [false]);
+
+  const dismissed = popup.render();
+  dismissed.button("sandboxSetup.close")();
+  assert.deepEqual(dismissed.closes, [false]);
+  assert.deepEqual(popup.levels, ["low"]);
 
   const other = popup.render();
   other.button("settings.sandbox.learnMore")();
@@ -806,21 +827,36 @@ test("the High popup names the missing OS sandbox and offers Install, Learn more
   assert.deepEqual(popup.opened, [["sandbox", "sandbox-os"]]);
 });
 
-test("the High popup stays short: no probe reason, no command block, a one-line Windows note", () => {
+test("the High popup keeps the text short and folds the admin steps behind a toggle", () => {
   const noElevation = sandboxPopup(
     capability({ canRunSetup: false, setupAction: null, setupBlocked: "no_elevation" }),
   ).render();
-  noElevation.button("sandboxSetup.copyCommand");
-  for (const verbose of ["denied", "apt-get install -y bubblewrap", "sandboxSetup.runInTerminal", "sandboxSetup.commandHint"]) {
-    assert.ok(!noElevation.texts.includes(verbose), `popup shows ${verbose}`);
+  assert.ok(noElevation.texts.includes("sandboxSetup.manualToggle"));
+  for (const step of ["sandboxSetup.stepAdmin", "apt-get install -y bubblewrap", "sandboxSetup.stepReturn"]) {
+    assert.ok(!noElevation.texts.includes(step), `${step} is shown before the toggle is opened`);
+  }
+
+  const open = sandboxPopup(
+    capability({ canRunSetup: false, setupAction: null, setupBlocked: "no_elevation" }),
+    true,
+  ).render();
+  open.button("sandboxSetup.copyCommand");
+  for (const step of ["sandboxSetup.stepAdmin", "apt-get install -y bubblewrap", "sandboxSetup.stepReturn"]) {
+    assert.ok(open.texts.includes(step), `popup is missing ${step}`);
+  }
+  for (const verbose of ["denied", "sandboxSetup.runInTerminal", "sandboxSetup.commandHint"]) {
+    assert.ok(!open.texts.includes(verbose), `popup shows ${verbose}`);
   }
 
   const windows = sandboxPopup(
     capability({ platform: "windows", backend: "mxc-processcontainer", setupAction: "windows-setup", needsConsent: true }),
   ).render();
   windows.button("sandboxSetup.windowsSetup");
-  assert.ok(windows.texts.includes("sandboxSetup.windowsNote"));
-  assert.ok(!windows.texts.includes("settings.sandbox.disclosure"));
+  assert.ok(windows.texts.includes("sandboxSetup.limitsNote"));
+  assert.ok(windows.texts.includes("sandboxSetup.adminHint"));
+  for (const gone of ["sandboxSetup.windowsNote", "sandboxSetup.consentNote", "settings.sandbox.optInLabel", "settings.sandbox.disclosure"]) {
+    assert.ok(!windows.texts.includes(gone), `popup still shows ${gone}`);
+  }
 });
 
 test("with nothing to install, the High popup says why instead of showing nothing", () => {

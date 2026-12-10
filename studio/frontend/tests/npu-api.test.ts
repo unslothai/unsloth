@@ -8,6 +8,7 @@ import type * as NpuApi from "../src/features/npu/api.ts";
 import * as runtimeVersions from "../src/features/npu/runtime-versions.ts";
 import * as displayName from "../src/features/npu/display-name.ts";
 import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
+import * as searchMatch from "../src/lib/search-match.ts";
 import * as sseJsonEvents from "../src/lib/sse-json-events.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -24,6 +25,7 @@ function client(response: () => Response) {
       },
       "@/lib/format-fastapi-error": formatFastApiError,
       "./display-name": displayName,
+      "@/lib/search-match": searchMatch,
       "@/lib/sse-json-events": sseJsonEvents,
       "./runtime-versions": runtimeVersions,
     },
@@ -300,13 +302,13 @@ test("Storage deletes an NPU folder by its checkpoint, which the backend resolve
 test("a refused Storage delete surfaces the backend's reason", async () => {
   const { api } = client(() =>
     Response.json(
-      { detail: "Lemonade has no FastFlowLM model for gone:1b." },
+      { detail: "FastFlowLM has no model for gone:1b." },
       { status: 409 },
     ),
   );
   await assert.rejects(
     api.deleteNpuModelByCheckpoint("gone:1b"),
-    /no FastFlowLM model for gone:1b/,
+    /FastFlowLM has no model for gone:1b/,
   );
 });
 

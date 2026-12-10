@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import threading
 import uuid
 import weakref
@@ -17,6 +18,7 @@ from typing import Any, Optional
 
 from starlette.requests import Request
 
+from core.inference.message_content import with_attachments
 from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolve_timezone
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
@@ -31,7 +33,15 @@ _POLL_SECONDS = 60.0
 _MIN_SLEEP_SECONDS = 1.0
 _HEARTBEAT_SECONDS = 30.0
 _STALE_RUN_MS = 2 * 60 * 1000
+# Without progress, as Chat's background runs; total time is not capped.
 _RUN_TIMEOUT_SECONDS = 20 * 60
+# Not `: keep-alive`: the routes also send it while generation is stalled.
+_PROGRESS_MARKERS = (
+    b": tool-heartbeat",
+    b": prefill-progress",
+    b": admission-wait",
+    b": admission-done",
+)
 _CANCEL_GRACE_SECONDS = 10.0
 _STOP_GRACE_SECONDS = 5.0
 _SETTLE_ATTEMPTS = 3
@@ -120,12 +130,16 @@ def next_run_for(task: dict, after_ms: int) -> Optional[int]:
     )
 
 
-def system_prompt(task: dict, now_ms: int) -> str:
+def _local_time(task: dict, now_ms: int) -> datetime:
     try:
         zone = resolve_timezone(task["timezone"])
     except ValueError:
         zone = timezone.utc
-    local = datetime.fromtimestamp(now_ms / 1000, tz = zone)
+    return datetime.fromtimestamp(now_ms / 1000, tz = zone)
+
+
+def system_prompt(task: dict, now_ms: int) -> str:
+    local = _local_time(task, now_ms)
     when = f"{local:%A}, {local:%B} {local.day}, {local.year} at {local:%H:%M}"
     return (
         f"This is a scheduled task the user set up in Unsloth Studio, running on {when} "
@@ -134,23 +148,126 @@ def system_prompt(task: dict, now_ms: int) -> str:
     )
 
 
+_PROMPT_VARIABLE = re.compile(r"{{\s*([a-zA-Z_$][a-zA-Z0-9_$.-]*)\s*}}")
+
+
+def _reject_json_constant(name: str) -> Any:
+    # NaN and Infinity are not JSON to Chat's JSON.parse, which then drops the whole map.
+    raise ValueError(name)
+
+
+def _resolve_prompt_variables(prompt: str, variables_raw: Any, task: dict, now_ms: int) -> str:
+    # Mirrors resolveSystemPromptVariables in chat-adapter.ts, using the task timezone.
+    local = _local_time(task, now_ms)
+    offset = local.strftime("%z")
+    builtins = {
+        "$date": f"{local:%Y-%m-%d}",
+        "$time": f"{local:%H:%M:%S}",
+        "$now": f"{local:%Y-%m-%dT%H:%M:%S}{offset[:3]}:{offset[3:]}",
+    }
+    try:
+        custom = (
+            json.loads(variables_raw, parse_constant = _reject_json_constant)
+            if isinstance(variables_raw, str) and variables_raw.strip()
+            else {}
+        )
+    except ValueError:
+        custom = {}
+    if not isinstance(custom, dict):
+        custom = {}
+
+    def replace(match: re.Match) -> str:
+        key = match.group(1).strip()
+        if key in builtins:
+            return builtins[key]
+        current: Any = custom
+        parts = [part.strip() for part in key.split(".") if part.strip()]
+        if not parts:
+            return match.group(0)
+        for part in parts:
+            if not isinstance(current, dict) or part not in current:
+                return match.group(0)
+            current = current[part]
+        if current is None:
+            return ""
+        if isinstance(current, str):
+            return current
+        return json.dumps(current, ensure_ascii = False, separators = (",", ":"))
+
+    return _PROMPT_VARIABLE.sub(replace, prompt)
+
+
 def _run_instructions(task: dict, now_ms: int) -> str:
     from core.agents_md import agents_md_text
     from storage import studio_db
+    from utils.device_sync_settings import get_client_preferences
 
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
     instructions = project["instructions"].strip() if project and not project["archived"] else ""
+    chat_settings = (_target_chat(task) or {}).get("settings")
+    # Read as Chat does: a snapshot or prompt of the wrong type is absent.
+    chat_settings = chat_settings if isinstance(chat_settings, dict) else {}
+    chat_prompt = chat_settings.get("systemPrompt")
+    global_prompt = get_client_preferences().get("globalSystemPrompt")
+    global_prompt = global_prompt if isinstance(global_prompt, dict) else {}
+    global_text = global_prompt.get("systemPrompt")
     parts = [
         f"<agents_md>\n{agents_md}\n</agents_md>" if agents_md else "",
         f"<project_instructions>\n{instructions}\n</project_instructions>" if instructions else "",
+        _resolve_prompt_variables(
+            global_text if isinstance(global_text, str) else "",
+            global_prompt.get("systemVariables"),
+            task,
+            now_ms,
+        ).strip(),
+        _resolve_prompt_variables(
+            chat_prompt if isinstance(chat_prompt, str) else "",
+            chat_settings.get("systemVariables"),
+            task,
+            now_ms,
+        ).strip(),
         system_prompt(task, now_ms),
     ]
     return "\n\n".join(part for part in parts if part)
 
 
+def _run_memory(task: dict) -> Optional[dict]:
+    from core import chat_memory
+
+    target = _target_chat(task)
+    if target is not None:
+        return chat_memory.thread_context(target["id"])
+    if not chat_memory.enabled():
+        return None
+    return {"projectId": _project_or_none(task.get("projectId"))}
+
+
+def _connection_memory_limit(config: dict, model: str) -> Optional[int]:
+    # The budget Chat's apiCompactionRequestFields gives remembered facts.
+    from routes.providers import cached_catalog_chat_context
+    from storage import studio_db
+
+    if studio_db.list_chat_settings().get("autoCompactEnabled") is False:
+        return None
+    window = cached_catalog_chat_context(config["provider_type"], model)
+    percent = (config.get("auto_compact_percent_by_model") or {}).get(
+        model, config.get("auto_compact_percent")
+    )
+    tokens = config.get("auto_compact_tokens")
+    if percent is not None:
+        threshold = max(1, window * percent // 100) if window else None
+    elif tokens is not None:
+        threshold = min(tokens, window) if window else tokens
+    else:
+        threshold = min(2_000_000, int(window * 0.75)) if window else None
+    requested = threshold or window
+    return min(requested, window) if window and requested else requested
+
+
 _HISTORY_TURNS = 40
 _HISTORY_CHARS = 48_000
+_ATTACHMENT_CUT_NOTE = "\n[The attached text was cut here to fit; the rest is not shown.]"
 
 
 def _target_chat(task: dict) -> Optional[dict]:
@@ -210,8 +327,7 @@ def _shown_branch(messages: list[dict]) -> list[dict]:
     return branch[::-1]
 
 
-def _message_text(message: dict) -> str:
-    content = message.get("content")
+def _message_text(content: Any) -> str:
     if isinstance(content, str):
         return content.strip()
     parts = content if isinstance(content, list) else []
@@ -231,17 +347,33 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
         return [], None
     branch = _shown_branch(studio_db.list_chat_messages(thread["id"]))
     turns: list[dict] = []
+    pieces: list[tuple[str, str]] = []
     for message in branch:
-        text = _message_text(message)
+        typed = _message_text(message.get("content"))
+        attached = _message_text(with_attachments({**message, "content": None}))
+        text = "\n".join(part for part in (typed, attached) if part)
         if message.get("role") not in ("user", "assistant") or not text:
             continue
         if turns and turns[-1]["role"] == message["role"]:
             turns[-1]["content"] += "\n\n" + text
+            was_typed, was_attached = pieces[-1]
+            pieces[-1] = (
+                f"{was_typed}\n\n{typed}".strip(),
+                f"{was_attached}\n\n{attached}".strip(),
+            )
         else:
             turns.append({"role": message["role"], "content": text})
+            pieces.append((typed, attached))
     kept: list[dict] = []
     total = 0
-    for turn in reversed(turns[-_HISTORY_TURNS:]):
+    recent = list(zip(turns, pieces))[-_HISTORY_TURNS:]
+    for turn, (typed, attached) in reversed(recent):
+        room = _HISTORY_CHARS - total
+        if len(turn["content"]) > room and attached and (len(typed) < room or not kept):
+            both = "\n".join(part for part in (typed, attached) if part)
+            head = both[: max(room - len(_ATTACHMENT_CUT_NOTE), len(typed))]
+            head = head[: max(head.rfind("\n"), len(typed))]
+            turn = {**turn, "content": head.strip() + _ATTACHMENT_CUT_NOTE}
         total += len(turn["content"])
         if total > _HISTORY_CHARS and kept:
             break
@@ -249,8 +381,6 @@ def _chat_history(task: dict) -> tuple[list[dict], Optional[str]]:
     kept.reverse()
     while kept and kept[0]["role"] != "user":
         kept.pop(0)
-    if kept and kept[-1]["role"] == "user":
-        kept.pop()
     return kept, (branch[-1]["id"] if branch else None)
 
 
@@ -337,13 +467,33 @@ def _speech_only(llama: Any, orchestrator: Any) -> bool:
     return bool(info.get("is_audio"))
 
 
+# Translate's models (frontend lib/translation-models.ts): Chat reads their slot as empty, so a run does too.
+_TRANSLATION_ONLY_REPOS = frozenset(
+    {
+        "unslothai/hy-mt3-1.8b-gguf",
+        "unslothai/hy-mt3-7b-gguf",
+        "unslothai/hy-mt3-30b-a3b-gguf",
+        "unslothai/hy-mt3-1.8b-fp8",
+        "unslothai/hy-mt3-7b-fp8",
+        "unslothai/hy-mt3-30b-a3b-fp8",
+        "unsloth/hy-mt2-1.8b-gguf",
+        "unsloth/hy-mt2-7b-gguf",
+    }
+)
+
+
+def _translation_only(name: Optional[str]) -> bool:
+    return (name or "").strip().lower() in _TRANSLATION_ONLY_REPOS
+
+
 def _slot_model(slot: Any) -> Optional[str]:
     if _speech_only(slot.llama, slot.orchestrator):
         return None
     if getattr(slot.llama, "is_loaded", False) and getattr(slot.llama, "model_identifier", None):
-        return str(slot.llama.model_identifier)
-    name = getattr(slot.orchestrator, "active_model_name", None)
-    return str(name) if name else None
+        name = slot.llama.model_identifier
+    else:
+        name = getattr(slot.orchestrator, "active_model_name", None)
+    return str(name) if name and not _translation_only(name) else None
 
 
 def _sole_kept_model() -> Optional[str]:
@@ -359,6 +509,7 @@ def _sole_kept_model() -> Optional[str]:
             account_access.managed_account() and account_access.resident_hidden("chat", primary)
         )
         and not _speech_only(get_llama_cpp_backend(), _peek_inference_backend())
+        and not _translation_only(primary)
     ):
         return None
     names = [name for name in map(_slot_model, model_slots.visible()) if name]
@@ -383,12 +534,16 @@ def _model_is_loaded(model: str) -> bool:
     )
 
 
-# Levels the request accepts; a template may list others, which a run never sends.
+# Levels Lowest/Highest may pick; a template may list others, which they never send.
 _EFFORT_LEVELS = ("minimal", "low", "medium", "high", "max", "xhigh")
 
 
-def _reasoning_fields(effort: Optional[str], connection: bool, on_loaded_model: bool) -> dict:
-    """The request fields for a task's thinking effort; None keeps the model's default."""
+def _reasoning_fields(
+    effort: Optional[str],
+    connection: bool,
+    flags: Optional[dict] = None,
+) -> dict:
+    """Request fields for a task's effort (None: the model's default) given the model's ``flags``."""
     if effort is None:
         return {}
     relative = {"off": "none", "lowest": "low", "highest": "high"}
@@ -396,33 +551,31 @@ def _reasoning_fields(effort: Optional[str], connection: bool, on_loaded_model: 
         return {"reasoning_effort": relative.get(effort, effort)}
     if effort not in relative:
         return {"enable_thinking": True, "reasoning_effort": effort}
-    backend = None
-    if on_loaded_model:
-        from routes.inference import get_llama_cpp_backend
-        backend = get_llama_cpp_backend()
-        if not getattr(backend, "is_loaded", False):
-            backend = None
-    if backend is None:
+    if flags is None:
         if effort == "off":
             return {"enable_thinking": False}
         return {
             "enable_thinking": True,
             "reasoning_effort": "low" if effort == "lowest" else "high",
         }
-    if not backend.supports_reasoning:
+    if not flags.get("supports_reasoning"):
         return {}
-    style = backend.reasoning_style
+    style = flags.get("reasoning_style")
+    levels = [
+        level
+        for level in (flags.get("reasoning_effort_levels") or ["low", "medium", "high"])
+        if level in _EFFORT_LEVELS
+    ] or ["low", "high"]
     if effort == "off":
-        if backend.reasoning_always_on or style == "reasoning_effort":
+        if flags.get("reasoning_always_on"):
             return {}
+        if style == "reasoning_effort":
+            # Effort-only templates ignore enable_thinking: name the level, "none" when offered.
+            offers_none = "none" in (flags.get("reasoning_effort_levels") or ())
+            return {"reasoning_effort": "none" if offers_none else levels[0]}
         return {"enable_thinking": False}
     if style == "enable_thinking":
         return {"enable_thinking": True}
-    levels = [
-        level
-        for level in (backend.reasoning_effort_levels or ["low", "medium", "high"])
-        if level in _EFFORT_LEVELS
-    ] or ["low", "high"]
     fields = {"reasoning_effort": levels[0] if effort == "lowest" else levels[-1]}
     if style == "enable_thinking_effort":
         fields["enable_thinking"] = True
@@ -598,23 +751,68 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
         )
 
 
-def _tool_fields(web_search: bool) -> dict:
-    """Web search only, never python or terminal: nobody is there to approve a call, so "off" never prompts."""
+def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
+    """Use only tools explicitly enabled on the task, with no interactive approval."""
     from state.tool_policy import get_tool_policy
 
     # --disable-tools also covers a connection's hosted search, which the local loop's veto would not reach.
-    if not web_search or get_tool_policy() is False:
+    if get_tool_policy() is False:
+        if mcp_enabled:
+            raise RunFailed(message = "MCP tools are disabled in Unsloth.")
+        web_search = False
+    if not web_search and not mcp_enabled:
         # Both opt-outs: --enable-tools overrides enable_tools, and an omitted enabled_tools
         # means every built-in, python and terminal included.
         return {"tool_choice": "none", "enabled_tools": []}
     return {
         "enable_tools": True,
-        "enabled_tools": ["web_search"],
+        "enabled_tools": ["web_search"] if web_search else [],
+        "mcp_enabled": mcp_enabled,
         "permission_mode": "off",
         # Studio's search, not a provider's hosted one, as Chat sends it.
         "run_tools_locally": True,
         "nudge_tool_calls": False,
     }
+
+
+def _shows_progress(chunk: Any) -> bool:
+    raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
+    for line in raw.splitlines():
+        line = line.strip()
+        if line and (not line.startswith(b":") or line.startswith(_PROGRESS_MARKERS)):
+            return True
+    return False
+
+
+def _streamed_model(chunk: Any) -> Optional[str]:
+    raw = chunk if isinstance(chunk, bytes) else str(chunk).encode("utf-8", "replace")
+    for line in raw.splitlines():
+        if line.startswith(b"data:"):
+            try:
+                model = json.loads(line[len(b"data:") :]).get("model")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(model, str) and model:
+                return model
+    return None
+
+
+async def _stamping_progress(
+    chunks: Any,
+    stamp: Any,
+    seen: Optional[dict] = None,
+):
+    try:
+        async for chunk in chunks:
+            if _shows_progress(chunk):
+                stamp()
+                if seen is not None and "model" not in seen and (model := _streamed_model(chunk)):
+                    seen["model"] = model
+            yield chunk
+    finally:
+        aclose = getattr(chunks, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
 
 def _pins_local_model(model: Optional[str]) -> bool:
@@ -629,7 +827,7 @@ async def generate_answer(
     cancel_event: threading.Event,
     holder: Optional[SwapHolder] = None,
 ) -> Answer:
-    """Ask the chat model to do the task; web search is the only tool a run may use."""
+    """Ask the chat model to do the task with its explicitly selected tools."""
     from fastapi import HTTPException
 
     from core.inference.gpu_arbiter import GpuBusyForAnotherAccountError
@@ -643,8 +841,11 @@ async def generate_answer(
     from models.inference import ChatCompletionRequest
     from routes.inference import (
         _chat_completion_from_connection_stream,
+        _loaded_slot_ident,
         _relay_split_thinking,
+        _responses_should_parse_think_markers,
         allow_model_switch_for_request,
+        get_llama_cpp_backend,
         load_alongside_for_request,
         produce_openai_chat_completions,
         require_for_model_switch,
@@ -663,7 +864,15 @@ async def generate_answer(
     if holder is not None:
         holder.pending = swap or carried
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + _RUN_TIMEOUT_SECONDS
+    progressed_at = loop.time()
+
+    def stamp_progress() -> None:
+        nonlocal progressed_at
+        progressed_at = loop.time()
+
+    def time_left() -> float:
+        return max(0.0, progressed_at + _RUN_TIMEOUT_SECONDS - loop.time())
+
     request = _producer_request(
         app, run["id"], cancel_event, task["timezone"], loaded_only = not task.get("model")
     )
@@ -688,12 +897,14 @@ async def generate_answer(
         activity.reserve()
         producer: Optional[asyncio.Future] = None
         response = None
+        mcp_thread: Optional[str] = None
         try:
             # Also bounds a stuck model load or unload so one wait cannot block other tasks.
             try:
                 await asyncio.wait_for(activity.start(cancel_event), timeout = _RUN_TIMEOUT_SECONDS)
             except TimeoutError:
                 raise RunFailed("timeout") from None
+            stamp_progress()
             if cancel_event.is_set():
                 raise RunFailed("cancelled")
             if away_swap is not None:
@@ -702,16 +913,39 @@ async def generate_answer(
             # Built once admitted: a model kept alongside is chosen as it stands now, not before a load or unload.
             if not task.get("model") and (kept := _sole_kept_model()):
                 model_fields = {"model": kept}
+            elif not task.get("model") and _translation_only(_loaded_slot_ident()):
+                raise RunFailed("no_model")
             # A project folder on a stalled mount must not keep the scheduler from every other task.
             try:
-                instructions, (history, chat_parent_id) = await asyncio.wait_for(
+                (
+                    instructions,
+                    (history, chat_parent_id),
+                    memory,
+                    memory_limit,
+                ) = await asyncio.wait_for(
                     asyncio.to_thread(
-                        lambda: (_run_instructions(task, db.now_ms()), _chat_history(task))
+                        lambda: (
+                            _run_instructions(task, db.now_ms()),
+                            _chat_history(task),
+                            _run_memory(task),
+                            provider
+                            and _connection_memory_limit(provider, model_fields["external_model"]),
+                        )
                     ),
-                    timeout = max(0.0, deadline - loop.time()),
+                    timeout = time_left(),
                 )
             except TimeoutError:
                 raise RunFailed("timeout") from None
+            mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
+            tool_fields = _tool_fields(bool(task.get("webSearch")), bool(mcp_server_ids))
+            if history and history[-1]["role"] == "user":
+                # Strict chat templates need alternating roles; the task prompt is a user turn.
+                history.append(
+                    {
+                        "role": "assistant",
+                        "content": "[No assistant reply was recorded for the preceding message.]",
+                    }
+                )
             payload = ChatCompletionRequest.model_validate(
                 {
                     "messages": [
@@ -719,7 +953,8 @@ async def generate_answer(
                         *history,
                         {"role": "user", "content": task["prompt"]},
                     ],
-                    "stream": False,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
                     "cancel_id": run["id"],
                     # History is budgeted in characters, so a small window must drop turns, not fail.
                     **(
@@ -727,19 +962,25 @@ async def generate_answer(
                         if history
                         else {}
                     ),
-                    **_tool_fields(bool(task.get("webSearch"))),
+                    **tool_fields,
                     **model_fields,
-                    **_reasoning_fields(
-                        task.get("reasoningEffort"),
-                        provider is not None,
-                        # Only the primary's levels are known here: a model kept beside it gets the generic fields.
-                        on_loaded_model = not allow_switch
-                        and (
-                            not model_fields.get("model") or _primary_serves(model_fields["model"])
-                        ),
+                    **(
+                        _reasoning_fields(task.get("reasoningEffort"), True)
+                        if provider is not None
+                        else {}
                     ),
                 }
             )
+            payload._scheduled_memory = memory
+            payload._scheduled_memory_limit = memory_limit
+            if provider is None:
+                # Resolved by the chat route against the model that serves the run, once loaded or routed.
+                payload._scheduled_reasoning_effort = task.get("reasoningEffort")
+
+            if mcp_server_ids:
+                payload._scheduled_mcp_server_ids = mcp_server_ids
+                # Stateful MCP sessions last one run, closed in release().
+                payload.thread_id = mcp_thread = run["id"]
 
             serving: dict = {}
 
@@ -753,14 +994,30 @@ async def generate_answer(
                         task["ownerSubject"],
                         cancel_on_disconnect = False,
                     )
-                    if provider is not None and isinstance(reply, StreamingResponse):
+                    if isinstance(reply, StreamingResponse):
+                        reply.body_iterator = _stamping_progress(
+                            reply.body_iterator,
+                            stamp_progress,
+                            # A connection run keeps its connection's name.
+                            serving if provider is None else None,
+                        )
                         reply.body_iterator = _relay_split_thinking(
                             reply.body_iterator,
                             payload.stop,
-                            parse_thinking = payload.enable_thinking is not False,
+                            parse_thinking = (
+                                payload.enable_thinking is not False
+                                if provider is not None
+                                # The route's own rule: a model without reasoning keeps literal tags.
+                                else _responses_should_parse_think_markers(
+                                    payload, get_llama_cpp_backend()
+                                )
+                            ),
                         )
+                        cancelled = cancel_event.is_set()
                         reply = await _chat_completion_from_connection_stream(reply, payload.model)
-                    elif provider is None:
+                        # The route sets the cancel event when an in-band error ends the stream.
+                        serving["failed"] = not cancelled and int(reply.status_code) >= 400
+                    if provider is None:
                         serving.update(_serving_checkpoint())
                     # Checked before the request ends, while nobody else can have loaded a model yet.
                     if allow_switch and int(getattr(reply, "status_code", 200)) < 400:
@@ -774,9 +1031,9 @@ async def generate_answer(
                     )
 
             producer = asyncio.ensure_future(produce())
-            done, _ = await asyncio.wait({producer}, timeout = max(0.0, deadline - loop.time()))
-            if not done:
-                raise RunFailed("timeout")
+            while not (await asyncio.wait({producer}, timeout = time_left()))[0]:
+                if not time_left():
+                    raise RunFailed("timeout")
             try:
                 response = producer.result()
             except HTTPException as exc:
@@ -807,6 +1064,11 @@ async def generate_answer(
 
             def release(*_: Any) -> None:
                 activity.finish(request.scope)
+                if mcp_thread is not None:
+                    from core.inference.tools import close_mcp_thread_sessions
+
+                    # Off the loop: past the cleanup queue's cap a close runs inline.
+                    loop.run_in_executor(None, close_mcp_thread_sessions, mcp_thread)
                 if producer is None:
                     end_in_process_request(request.scope, answered = False)
 
@@ -826,7 +1088,7 @@ async def generate_answer(
             ):
                 # This load failed and left the carried model in place: that swap still has to be put back.
                 holder.pending = carried
-    if cancel_event.is_set():
+    if cancel_event.is_set() and not serving.get("failed"):
         raise RunFailed("cancelled")
     body = getattr(response, "body", None)
     if body is None:
@@ -842,7 +1104,7 @@ async def generate_answer(
     return Answer(
         content = content,
         reasoning = message.get("reasoning_content") or "",
-        model = data.get("model") or None,
+        model = serving.get("model") or data.get("model") or None,
         checkpoint = serving.get("checkpoint"),
         gguf_variant = serving.get("gguf_variant"),
         provider = provider,
@@ -913,6 +1175,7 @@ def save_chat(task: dict, run: dict, answer: Answer, started_at: int, finished_a
                     "createdAt": answered_at,
                 },
             ],
+            return_rows = False,
         )
     except Exception:
         # Never leave an empty chat behind.

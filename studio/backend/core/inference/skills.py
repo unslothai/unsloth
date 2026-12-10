@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import copy
 import errno
+import hashlib
 import io
 import itertools
 import json
@@ -16,6 +18,7 @@ import tempfile
 import threading
 import unicodedata
 import zipfile
+from collections import OrderedDict
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Optional
 
@@ -33,6 +36,7 @@ MAX_SKILL_PAGE_CHARS = 8_000
 MIN_SKILL_PAGE_CHARS = 64
 MAX_SKILL_CATALOG_BYTES = 1_536
 LARGE_SKILL_CATALOG_BYTES = 4_096
+SKILL_CATALOG_NAMES_PREFIX = "- Also enabled (read_skill for details): "
 MAX_SKILL_RESOURCE_PATH_BYTES = 400
 MAX_SKILL_PATH_COMPONENTS = 256
 MAX_SKILLS_PER_ROOT = 1_000
@@ -69,6 +73,7 @@ class _FrontmatterLoader(yaml.SafeLoader):
     def __init__(self, stream):
         super().__init__(stream)
         self._pairs_left = MAX_SKILL_FRONTMATTER_PAIRS
+        self._expanded = {}
 
     def construct_mapping(
         self,
@@ -82,18 +87,25 @@ class _FrontmatterLoader(yaml.SafeLoader):
                 raise yaml.YAMLError("YAML frontmatter has too many keys.")
         return super().construct_mapping(node, deep = deep)
 
-    def flatten_mapping(self, node):
+    def expanded_pairs(self, node):
+        # Counted on the composed nodes, not on what flatten_mapping leaves: PyYAML 6.0.4
+        # de-duplicates repeated merges, and the same frontmatter must be refused on every version.
+        if id(node) in self._expanded:
+            return self._expanded[id(node)]
         total = len(node.value)
         for key, value in node.value:
             if key.tag != "tag:yaml.org,2002:merge":
                 continue
             for merged in value.value if isinstance(value, yaml.SequenceNode) else (value,):
                 if isinstance(merged, yaml.MappingNode):
-                    self.flatten_mapping(merged)
-                    total += len(merged.value)
+                    total += self.expanded_pairs(merged)
                 if total > MAX_SKILL_FRONTMATTER_PAIRS:
                     raise yaml.YAMLError("YAML merge keys expand too far.")
-        if total > MAX_SKILL_FRONTMATTER_PAIRS:
+        self._expanded[id(node)] = total
+        return total
+
+    def flatten_mapping(self, node):
+        if self.expanded_pairs(node) > MAX_SKILL_FRONTMATTER_PAIRS:
             raise yaml.YAMLError("YAML frontmatter has too many keys.")
         super().flatten_mapping(node)
 
@@ -448,6 +460,15 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         not isinstance(license_value, str) or len(license_value) > 1024
     ):
         raise SkillError("Skill license must be a string of at most 1024 characters.")
+    # Claude Code extensions, outside the Agent Skills spec: an unreadable value falls
+    # back to the default rather than invalidating the skill.
+    flags = {}
+    for key in ("user-invocable", "disable-model-invocation"):
+        value = frontmatter.get(key)
+        if isinstance(value, str):
+            value = {"true": True, "false": False}.get(value.strip().lower())
+        if isinstance(value, bool):
+            flags[key.replace("-", "_")] = value
 
     parsed = {
         "name": name,
@@ -456,11 +477,33 @@ def _parse_skill_markdown(raw: bytes, parent_name: Optional[str] = None) -> dict
         **({"compatibility": compatibility} if compatibility is not None else {}),
         **({"metadata": metadata} if metadata is not None else {}),
         **({"allowed_tools": allowed_tools} if allowed_tools is not None else {}),
+        **flags,
     }
     try:
         json.dumps(parsed, ensure_ascii = False).encode("utf-8")
     except UnicodeEncodeError as exc:
         raise SkillError("Skill fields must contain valid Unicode.") from exc
+    return parsed
+
+
+# Memoizes the pure parse only: output may depend on raw bytes and parent_name alone.
+_PARSE_CACHE: OrderedDict[tuple[bytes, Optional[str]], dict] = OrderedDict()
+_PARSE_CACHE_MAX = 1024
+_PARSE_LOCK = threading.Lock()
+
+
+def _parse_skill_markdown_cached(raw: bytes, parent_name: Optional[str]) -> dict:
+    key = (hashlib.sha256(raw).digest(), parent_name)
+    with _PARSE_LOCK:
+        parsed = _PARSE_CACHE.get(key)
+        if parsed is not None:
+            _PARSE_CACHE.move_to_end(key)
+            return copy.deepcopy(parsed)
+    parsed = _parse_skill_markdown(raw, parent_name)
+    with _PARSE_LOCK:
+        _PARSE_CACHE[key] = copy.deepcopy(parsed)
+        while len(_PARSE_CACHE) > _PARSE_CACHE_MAX:
+            _PARSE_CACHE.popitem(last = False)
     return parsed
 
 
@@ -478,7 +521,7 @@ def _validate_skill_dir(skill_dir: Path) -> tuple[dict, Path]:
     manifest = target / "SKILL.md"
     if _is_linked_path(manifest) or not manifest.is_file():
         raise SkillError("Skill directory must contain a regular SKILL.md file.")
-    metadata = _parse_skill_markdown(
+    metadata = _parse_skill_markdown_cached(
         _read_limited(manifest, MAX_SKILL_MD_BYTES, contained_in = target),
         skill_dir.name,
     )
@@ -1108,29 +1151,75 @@ def import_skill_archive(data: bytes, *, home: Optional[Path] = None) -> dict:
 def format_skill_catalog(
     skills: Optional[list[dict]] = None, *, budget: int = MAX_SKILL_CATALOG_BYTES
 ) -> str:
-    candidates = enabled_skills() if skills is None else skills
-    lines: list[str] = []
-    size = 0
-    dropped = 0
-    for skill in candidates:
-        line = f"- {skill['name']}: {' '.join(skill['description'].split())}"
-        encoded = line.encode("utf-8")
-        separator = 1 if lines else 0
-        if size + separator + len(encoded) > budget:
-            dropped += 1
-            continue
-        lines.append(line)
-        size += separator + len(encoded)
-    if dropped:
-        # read_skill accepts any enabled name, so the model must know the list is cut.
-        lines.append(f"- {dropped} more enabled skills not listed; mention one as @skill-name.")
-    return "\n".join(lines)
+    candidates = [
+        skill
+        for skill in (enabled_skills() if skills is None else skills)
+        if skill.get("disable_model_invocation") is not True
+    ]
+    names = [skill["name"] for skill in candidates]
+    entries = [
+        f"- {skill['name']}: {' '.join(skill['description'].split())}" for skill in candidates
+    ]
+
+    marker = "- {} more enabled skills not listed; mention one as @skill-name."
+
+    def fit_names(limit: int) -> list[int]:
+        fitted: list[int] = []
+        size = len(SKILL_CATALOG_NAMES_PREFIX.encode("utf-8")) - 2
+        for index, name in enumerate(names):
+            cost = 2 + len(name.encode("utf-8"))
+            if size + cost <= limit:
+                fitted.append(index)
+                size += cost
+        return fitted
+
+    # A skill the model can't name can't be read, so every name that fits is placed
+    # before any description.
+    named = fit_names(budget)
+    if len(named) < len(names):
+        # Reserve the count marker at each width it could print; the fit is not monotonic.
+        widths = range(1, len(str(len(names))) + 1)
+        options = [
+            fit_names(budget - 1 - len(marker.format("9" * width).encode("utf-8")))
+            for width in widths
+        ]
+        named = max(
+            (fit for w, fit in zip(widths, options) if len(str(len(names) - len(fit))) <= w),
+            key = len,
+        )
+    dropped = len(names) - len(named)
+
+    def render(described: set[int]) -> str:
+        lines = [entries[i] for i in named if i in described]
+        rest = [names[i] for i in named if i not in described]
+        if rest:
+            lines.append(SKILL_CATALOG_NAMES_PREFIX + ", ".join(rest))
+        if dropped:
+            # read_skill accepts any enabled name, so the model must know the list is cut.
+            lines.append(marker.format(dropped))
+        return "\n".join(lines)
+
+    def fits(described: set[int]) -> bool:
+        return len(render(described).encode("utf-8")) <= budget
+
+    described = set(named)
+    if not fits(described):
+        described = set()
+        # A description costs its length over the name's names-line entry; cheapest first.
+        for index in sorted(
+            named, key = lambda i: len(entries[i].encode("utf-8")) - len(names[i].encode("utf-8"))
+        ):
+            if fits(described | {index}):
+                described.add(index)
+    return render(described)
 
 
 def _normalize_resource_path(resource: str) -> PurePosixPath:
     if not isinstance(resource, str):
         raise SkillError("Skill resource path must be a string.")
-    normalized = resource.replace("\\", "/").strip() or "SKILL.md"
+    # Whitespace can be part of a filename. Preserve it for reads and ZIP round trips;
+    # invalid trailing spaces and control characters are rejected below, not trimmed.
+    normalized = resource.replace("\\", "/") or "SKILL.md"
     path = PurePosixPath(normalized)
     if (
         normalized.startswith("/")

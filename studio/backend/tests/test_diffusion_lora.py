@@ -83,7 +83,7 @@ def test_supports_lora_matrix():
         transformer_quant = "int8",
         compiled = True,
     )
-    assert not dl.supports_lora(
+    assert dl.supports_lora(
         engine = "diffusers", family = "flux.1", model_kind = "single_file", transformer_quant = "nvfp4"
     )
     assert not dl.supports_lora(
@@ -154,8 +154,8 @@ def test_lora_unavailable_reason_names_the_cause():
     assert dl.lora_unavailable_reason(engine = "diffusers", family = "lumina-2", **gguf) is None
     sdxl = dl.lora_unavailable_reason(engine = "diffusers", family = "sdxl", **gguf)
     assert "whole-pipeline" in sdxl and ".safetensors" in sdxl
-    assert "NVFP4" in dl.lora_unavailable_reason(
-        engine = "diffusers", family = "flux.1", model_kind = "pipeline", transformer_quant = "nvfp4"
+    assert "MXFP8" in dl.lora_unavailable_reason(
+        engine = "diffusers", family = "flux.1", model_kind = "pipeline", transformer_quant = "mxfp8"
     )
     assert (
         dl.lora_unavailable_reason(
@@ -170,6 +170,47 @@ def test_lora_unavailable_reason_names_the_cause():
         transformer_quant = None,
         compiled = True,
     )
+
+
+def test_nvfp4_bakes_loras_like_int8_and_fp8_policy_bases_included():
+    pipeline = dict(engine = "diffusers", model_kind = "pipeline", transformer_quant = "nvfp4")
+    for family, base in (
+        ("flux.2-klein", None),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B"),
+        ("z-image", "Tongyi-MAI/Z-Image-Turbo"),
+        ("flux.1", "black-forest-labs/FLUX.1-schnell"),
+        ("qwen-image-2.1", "Qwen/Qwen-Image-2.1"),
+        ("qwen-image", None),
+    ):
+        assert dl.lora_unavailable_reason(family = family, base_repo = base, **pipeline) is None, (
+            family,
+            base,
+        )
+        assert dl.supports_lora(family = family, base_repo = base, compiled = True, **pipeline)
+    assert "MXFP8" in dl.lora_unavailable_reason(
+        engine = "diffusers", family = "flux.2-klein", model_kind = "pipeline", transformer_quant = "mxfp8"
+    )
+
+
+def test_generate_on_an_nvfp4_build_without_adapters_asks_for_the_reload():
+    import threading
+
+    from core.inference import diffusion as D
+
+    backend = D.DiffusionBackend.__new__(D.DiffusionBackend)
+    for family, base in (
+        ("flux.1", "black-forest-labs/FLUX.1-schnell"),
+        ("flux.2-klein", "black-forest-labs/FLUX.2-klein-4B"),
+    ):
+        state = types.SimpleNamespace(
+            pipe = types.SimpleNamespace(),
+            family = types.SimpleNamespace(name = family),
+            kind = "pipeline",
+            transformer_quant = "nvfp4",
+            base_repo = base,
+        )
+        with pytest.raises(dl.LoraReloadRequiredError):
+            backend._apply_loras(state, [("adapter", 1.0)], threading.Event())
 
 
 def test_resolve_specs_maps_cancelled_to_diffusion_sentinel(tmp_path, monkeypatch):
@@ -403,6 +444,16 @@ def _backend():
     return DiffusionBackend()
 
 
+def _inductor_builds_cpu_kernels() -> bool:
+    """Inductor compiles CPU kernels with the host C++ compiler; a Windows runner without MSVC on PATH has none."""
+    try:
+        from torch._inductor.cpp_builder import get_cpp_compiler
+        get_cpp_compiler()
+    except Exception:  # noqa: BLE001 -- InvalidCxxCompiler, or a torch without cpp_builder
+        return False
+    return True
+
+
 def test_diffusers_apply_loads_and_sets_adapters(monkeypatch):
     import threading
 
@@ -467,7 +518,7 @@ def test_diffusers_apply_rejects_unsupported_quant():
     import threading
 
     pipe = _FakePipe()
-    with pytest.raises(ValueError, match = "Reload the model with the adapter selection"):
+    with pytest.raises(ValueError, match = "Reload the model with the LoRA selection"):
         _backend()._apply_loras(
             _fake_state(pipe, kind = "single_file", quant = "fp8"),
             [("styleA", 1.0)],
@@ -505,7 +556,7 @@ def test_baked_quant_pipe_disables_any_subset_of_its_adapters(monkeypatch):
     assert pipe.active == (["style", "style_2"], [0.7, 1.0])
     assert pipe.loaded == []  # never reloaded or re-attached
     # A file the bake does not hold still needs a reload with the new selection.
-    with pytest.raises(ValueError, match = "Reload the model with the new adapter selection"):
+    with pytest.raises(ValueError, match = "Reload the model with the LoRA selection"):
         b._apply_loras(state, [("styleA", 1.0), ("styleC", 1.0)], threading.Event())
     assert pipe.active == (["style", "style_2"], [0.7, 1.0])
 
@@ -558,7 +609,7 @@ def test_baked_weights_stay_fixed_under_a_block_streamed_graph(monkeypatch, mode
     b._apply_loras(state, [("styleA", 1.0), ("styleB", 1.0)], threading.Event())
     for loras in ([("styleA", 1.0)], [("styleA", 0.5), ("styleB", 1.0)], []):
         if refused:
-            with pytest.raises(ValueError, match = "Reload the model with the new adapter weights"):
+            with pytest.raises(ValueError, match = "Reload the model with the LoRA selection"):
                 b._apply_loras(state, loras, threading.Event())
             assert pipe._unsloth_loras == baked and pipe.active is None
         else:
@@ -802,6 +853,8 @@ def test_baked_lora_at_weight_zero_compiles_to_the_plain_load(monkeypatch):
 
     from core.inference import diffusion as diff
 
+    if not _inductor_builds_cpu_kernels():
+        pytest.skip("inductor needs a host C++ compiler to build CPU kernels")
     monkeypatch.setattr(
         dl,
         "resolve_specs",
@@ -1228,9 +1281,8 @@ def _roomy_host(monkeypatch):
 
 
 def test_merged_quant_file_adapters_change_weight_in_place_with_no_recompile(monkeypatch):
-    """A quantized single file's adapters merged into its weights at load: a weight change or switching the adapter off
-    re-merges into the same tensors, so a compiled model reads the new weights with no recompile and no dropped graph,
-    and weight 0 is the base weights exactly."""
+    """Quantized single-file adapters merged at load change weight in place: no recompile, no
+    dropped graph; weight 0 is exactly the base weights."""
     import threading
 
     import torch
@@ -1362,7 +1414,7 @@ def test_merged_adapters_on_an_offloaded_load_need_a_reload(monkeypatch):
 
     b, state, pipe, _net = _merged_lokr_pipe(monkeypatch)
     state.offload_policy = "group"
-    with pytest.raises(ValueError, match = "Reload the model with the new adapter weights"):
+    with pytest.raises(ValueError, match = "Reload the model with the LoRA selection"):
         b._apply_loras(state, [("a", 0.5)], threading.Event())
     assert [w for (_n, _p, w) in pipe._unsloth_loras] == [1.0]
 

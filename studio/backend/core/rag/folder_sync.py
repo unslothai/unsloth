@@ -215,6 +215,95 @@ def wait_while_chat_busy() -> None:
             return
 
 
+_PSI_IO_PATH = "/proc/pressure/io"
+_VMSTAT_PATH = "/proc/vmstat"
+_DEFER_RECHECK_S = 10.0
+_PAGE_MIB = (os.sysconf("SC_PAGESIZE") if hasattr(os, "sysconf") else 4096) / 2**20
+# (monotonic time, pages written back since boot) at the last check; read by the worker only.
+_write_baseline: tuple[float, int] | None = None
+
+
+def _io_pressure_avg10() -> float | None:
+    """Linux PSI: percent of the last 10 s some task waited on I/O; None where PSI is absent."""
+    try:
+        with open(_PSI_IO_PATH, encoding = "ascii") as f:
+            for line in f:
+                if line.startswith("some "):
+                    for field in line.split():
+                        if field.startswith("avg10="):
+                            return float(field[6:])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _pages_written() -> int | None:
+    try:
+        with open(_VMSTAT_PATH, encoding = "ascii") as f:
+            for line in f:
+                if line.startswith("nr_written "):
+                    return int(line.split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _write_rate_mib_s() -> float | None:
+    """Average writeback rate since the previous call; None on the first call or off Linux."""
+    global _write_baseline
+    pages = _pages_written()
+    now = time.monotonic()
+    previous, _write_baseline = _write_baseline, (None if pages is None else (now, pages))
+    if pages is None or previous is None or now <= previous[0] or pages < previous[1]:
+        return None
+    return (pages - previous[1]) * _PAGE_MIB / (now - previous[0])
+
+
+def _disk_saturated() -> bool:
+    """Reads only procfs, so the check itself never waits on the disk; False off Linux."""
+    rate = _write_rate_mib_s()
+    if rate is not None and rate >= config.FOLDER_SYNC_DEFER_WRITE_MIB_S:
+        return True
+    pressure = _io_pressure_avg10()
+    return pressure is not None and pressure >= config.FOLDER_SYNC_DEFER_IO_PSI
+
+
+def _wait_for_periodic_tick(stop_event: threading.Event) -> None:
+    """Sleep until the next rescan; a timer tick waits out a saturated disk, for at most the cap.
+
+    Each rescan loads sqlite-vec, and CPython's load_extension (dlopen) keeps the GIL: a page fault
+    behind a download's writeback there froze every thread for tens of seconds. Explicit wakes are
+    never held; a held tick only runs later.
+    """
+    cap = config.FOLDER_SYNC_MAX_DEFER_S
+    if cap > 0:
+        _write_rate_mib_s()  # baseline: the tick then sees the writeback rate over the whole interval
+    woke = _wake.wait(max(1.0, config.FOLDER_SYNC_INTERVAL_S))
+    _wake.clear()
+    if woke or cap <= 0 or stop_event.is_set() or not _disk_saturated():
+        return
+    started = time.monotonic()
+    while True:
+        left = cap - (time.monotonic() - started)
+        if left <= 0:
+            reason = "the hold reached its cap"
+            break
+        woke = _wake.wait(min(_DEFER_RECHECK_S, left))
+        _wake.clear()
+        if woke or stop_event.is_set():
+            reason = "woken"
+            break
+        if not _disk_saturated():
+            reason = "the disk is no longer saturated"
+            break
+    # Logged at the end only: a log write while the disk is saturated could itself wait on it.
+    logger.info(
+        "linked-folder rescan held %.0f s on a saturated disk; runs now: %s",
+        time.monotonic() - started,
+        reason,
+    )
+
+
 def _folder_lock(folder_id: str) -> threading.RLock:
     with _named_locks_lock:
         return _folder_locks.setdefault(account_key(folder_id), threading.RLock())
@@ -2317,8 +2406,7 @@ def _worker(stop_event: threading.Event | None = None, project_exists = None) ->
                                 exc_info = True,
                             )
                     continue
-                _wake.wait(max(1.0, config.FOLDER_SYNC_INTERVAL_S))
-                _wake.clear()
+                _wait_for_periodic_tick(stop_event)
                 if not stop_event.is_set():
                     try:
                         accounts = job_accounts()

@@ -8,6 +8,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Streamdown } from "streamdown";
 
+import { rehypeChatSnippets } from "../src/components/assistant-ui/chat-snippet-target.ts";
 import { rehypeAutoDirection } from "../src/components/assistant-ui/rehype-auto-direction.ts";
 import { withDataImageSupport } from "../src/lib/markdown-data-images.ts";
 
@@ -16,7 +17,10 @@ function render(markdown: string): string {
     createElement(Streamdown, {
       mode: "static",
       children: markdown,
-      rehypePlugins: withDataImageSupport({}, [rehypeAutoDirection]),
+      rehypePlugins: withDataImageSupport({}, [
+        rehypeAutoDirection,
+        rehypeChatSnippets,
+      ]),
     }),
   );
 }
@@ -45,6 +49,25 @@ test("lists and quotes flip only when their text starts right to left", () => {
 test("an English list nested in an RTL list stays left to right", () => {
   const html = render("- سلام\n  - English item.");
   assert.match(html, /<ul[^>]* dir="rtl"[\s\S]*<ul[^>]* dir="ltr"/);
+});
+
+test("an RTL list offsets a wrapped code snippet from the right", () => {
+  const html = render("- مثال\n\n  ```python\n  print(1)\n  ```");
+  assert.match(html, /<ul[^>]* dir="rtl"/);
+  assert.match(
+    html,
+    /<div[^>]* data-chat-snippet[^>]*>\s*<div[^>]* data-streamdown="code-block"/,
+  );
+
+  const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  const rtlItem = '[dir="rtl"] > [data-streamdown="list-item"]';
+  const wrappedBlock = '[data-chat-snippet] > [data-streamdown="code-block"]';
+  const selector = `${rtlItem} > ${wrappedBlock}`;
+  const rule = css.split(selector)[1]?.split("}")[0] ?? "";
+  assert.match(
+    rule,
+    /margin-left: 0;\s*margin-right: calc\(-1\.25rem/,
+  );
 });
 
 test("a tight item's text gets its own direction, the item keeps the list's", () => {

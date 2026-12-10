@@ -290,14 +290,30 @@ class TestOsKillReturncode:
     """SIGKILL with no output names OOM; SIGTERM stays neutral; -11 keeps the generic fallback."""
 
     def test_sigkill_with_no_output_names_oom(self, monkeypatch):
+        import core.inference.llama_cpp as llama_cpp
+
         # Pin the platform: macOS SIGKILL wording differs (see TestMacOSLoaderFailures).
         monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: True)
         msg = _classify("", "/models/big-bf16.gguf", "local/big", -9)
         assert "signal 9" in msg
         assert "out of memory" in msg.lower()
         assert ".wslconfig" in msg
         assert "code signature" not in msg.lower()
         assert "GGUF file is valid" not in msg
+
+    def test_sigkill_on_native_linux_has_no_wsl_hint(self, monkeypatch):
+        # #21554: a native Linux OOM kill was told to edit .wslconfig.
+        import core.inference.llama_cpp as llama_cpp
+
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(llama_cpp, "_is_wsl", lambda: False)
+        msg = _classify("", "/models/big-bf16.gguf", "local/big", -9)
+        assert "signal 9" in msg
+        assert "out of memory" in msg.lower()
+        assert "lower the context length" in msg
+        assert ".wslconfig" not in msg
+        assert "WSL" not in msg
 
     def test_sigterm_is_neutral_not_oom(self):
         msg = _classify("", "/models/big-bf16.gguf", "local/big", -15)
@@ -1887,8 +1903,7 @@ _TEMPLATE_PARSE_AT_INIT = (
     "or use a custom chat template via --chat-template\n"
     "0.00.106.114 E srv  server_run_i: exiting due to model loading error\n"
 )
-# A template that raises once the model's BOS token exists. An embedded template and a custom
-# one that passed the model-less argument check both print exactly this.
+# Template that raises once the BOS token exists; embedded and custom templates print this.
 _TEMPLATE_RENDER_AT_INIT = (
     "0.00.168.520 E srv          init: init: chat template parsing error: Unable to generate "
     "parser for this template. Automatic parser generation failed: \n"
@@ -1974,8 +1989,7 @@ class TestRejectedChatTemplate:
         ids = ["parse-at-init", "render-at-init", "argument-syntax", "argument-render"],
     )
     def test_the_output_never_decides_whose_template_it_was(self, output):
-        # Init-time output is identical for an embedded template and a custom one, so the
-        # message blames neither and gives a remedy that holds for both.
+        # Init output is the same for embedded and custom templates; remedy must fit both.
         summary = _classify(output, "/models/m.gguf", "local/m", 1).split("\n\n")[0]
         assert "rejected this model's chat template" in summary
         assert "Fix it under Chat Template in the model's settings" in summary

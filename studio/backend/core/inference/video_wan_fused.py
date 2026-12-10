@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Fused fp16 Triton kernels for diffusers' WanTransformerBlock on fp16-only GPUs (T4); bit-
-identical to stock float32 rounding, self-checked per device; fp16 CUDA non-ROCm, no grad, not
-compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0 (all), UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0 (rotary
-only)."""
+"""Fused Triton kernels for diffusers' WanTransformerBlock: the float32 norm / modulation / gated-residual chains in one
+pass each, so no [B, L, D] float32 temporaries. Bit-identical to stock float32 rounding, self-checked per device; fp16
+(T4) or bf16 (eager loads: GGUF, speed off) CUDA non-ROCm, no grad, not compiling; UNSLOTH_DIFFUSION_WAN_FUSED_ADALN=0
+(all), UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0 (bf16 loads only), UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0 (rotary only)."""
 
 from __future__ import annotations
 
@@ -13,11 +13,18 @@ import os
 import threading
 from typing import Any, Callable, Optional
 from .rocm_bf16 import is_rocm_torch
+from .triton_closure_globals import publishes_closure_globals
+from .diffusion_compiling import is_compiling as _thread_compiling
 
 WAN_FUSED_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ADALN"
 # rotary only (the block fusion stays): UNSLOTH_DIFFUSION_WAN_FUSED_ROPE=0
 WAN_FUSED_ROPE_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ROPE"
 WAN_FUSED_ANY_LENGTH_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_ANY_LENGTH"
+# bf16 loads only (fp16 stays on): UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0
+WAN_FUSED_BF16_ENV = "UNSLOTH_DIFFUSION_WAN_FUSED_BF16"
+WAN_LEAN_TEMB_ENV = "UNSLOTH_DIFFUSION_WAN_LEAN_TEMB"
+# Self-check tokens (the full stock reference at 1280x704x121 needs ~4 GiB of float32 modulation); a multiple of 16.
+_VERIFY_TOKENS = 4096
 _MODULE = "diffusers.models.transformers.transformer_wan"
 _CLASS = "WanTransformerBlock"
 # ``_digest(WanTransformerBlock.forward)``: identical in diffusers 0.36.0, 0.37.0, 0.40.0 and main (80c7ed26).
@@ -29,25 +36,38 @@ _LOCK = threading.Lock()
 _STATE: dict = {}
 # (device index, temb rank, has norm2 affine) -> True once the fused block matched the stock block bit for bit
 _VERIFIED: dict = {}
-# keys whose self-check ran out of memory once (a second OOM caches stock)
 _VERIFY_OOM: set = set()
+# key -> numel whose self-check OOMed twice: stock from that size up. OOM is not a verdict: never in _VERIFIED.
+_VERIFY_OOM_NUMEL: dict = {}
 # fused block calls since install (engagement evidence for tests and the A/B harness)
 _COUNTS = {"fused": 0, "stock": 0}
+_LEAN_COUNTS = {"lean": 0}
 
 
 def disabled() -> bool:
     return (os.environ.get(WAN_FUSED_ENV) or "").strip().lower() in ("0", "off", "false", "no")
 
 
+def _bf16_disabled() -> bool:
+    return (os.environ.get(WAN_FUSED_BF16_ENV) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def _dtypes() -> tuple:
+    """Activation dtypes the fused block takes: fp16, and bf16 unless UNSLOTH_DIFFUSION_WAN_FUSED_BF16=0."""
+    import torch
+    return (torch.float16,) if _bf16_disabled() else (torch.float16, torch.bfloat16)
+
+
 def wanted(dtype: Any, device: Any = "cuda") -> bool:
-    """Only an fp16 CUDA (non-ROCm) load with Triton available: bf16 / fp32 loads keep the stock forward."""
+    """An fp16 or bf16 CUDA (non-ROCm) load with Triton available; fp32 loads keep the stock forward. A compiled block
+    traces stock (see _make_forward), so on bf16 this only changes eager blocks (GGUF, speed off)."""
     if disabled():
         return False
     try:
         import torch
     except Exception:  # noqa: BLE001
         return False
-    if dtype is not torch.float16 or not str(device).startswith("cuda"):
+    if dtype not in _dtypes() or not str(device).startswith("cuda"):
         return False
     if is_rocm_torch(torch):
         return False
@@ -55,6 +75,7 @@ def wanted(dtype: Any, device: Any = "cuda") -> bool:
 
 
 @functools.lru_cache(maxsize = 1)
+@publishes_closure_globals
 def _kernels() -> Optional[dict]:
     """Build the Triton kernels once; None when Triton is unavailable (the stock forward then stays)."""
     try:
@@ -156,7 +177,8 @@ def _kernels() -> Optional[dict]:
         X, MEAN, RSTD, W, BIAS, OUT, D, BLOCK: tl.constexpr
     ):  # block size along hidden
         # Matches PyTorch's gamma * (...) + beta, which nvcc contracts to one fma.
-        row = tl.program_id(0)
+        # int64: int32 row * D wraps past 2**31 (row 419,431 at D=5120).
+        row = tl.program_id(0).to(tl.int64)
         col = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
         mask = col < D
         x = tl.load(X + row * D + col, mask = mask, other = 0.0).to(tl.float32)
@@ -181,7 +203,7 @@ def _kernels() -> Optional[dict]:
         BLOCK: tl.constexpr,  # PAIRS rotary pairs per row, HALF hd // 2, BLOCK block size along hidden
     ):
         # Each product a separately rounded fp32 multiply, then one fp16 rounding, matching stock.
-        row = tl.program_id(0)
+        row = tl.program_id(0).to(tl.int64)
         l = row % L
         idx = tl.arange(0, BLOCK)
         mask = idx < PAIRS
@@ -310,7 +332,7 @@ def _kernels() -> Optional[dict]:
 
 
 def _stats(x: Any, eps: float) -> tuple:
-    """Per-row (mean, rstd) from PyTorch's own layer norm on the fp16 rows: bit-identical to ``layer_norm(x.float())``."""
+    """Per-row (mean, rstd) from PyTorch's own layer norm on the fp16 / bf16 rows: bit-identical to ``layer_norm(x.float())``."""
     import torch
 
     D = x.shape[-1]
@@ -336,8 +358,8 @@ def _affine_fp32_norm(norm: Any, dim: int) -> bool:
         and len(tuple(getattr(norm, "normalized_shape", ()))) == 1
         and torch.is_tensor(w)
         and torch.is_tensor(b)
-        and w.dtype in (torch.float32, torch.float16)
-        and b.dtype in (torch.float32, torch.float16)
+        and w.dtype in (torch.float32, torch.float16, torch.bfloat16)
+        and b.dtype in (torch.float32, torch.float16, torch.bfloat16)
         and tuple(w.shape) == (dim,)
         and tuple(b.shape) == (dim,)
         and w.is_contiguous()
@@ -348,22 +370,22 @@ def _affine_fp32_norm(norm: Any, dim: int) -> bool:
 def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
     import torch
 
-    if not torch.is_tensor(x) or x.dtype is not torch.float16 or not x.is_cuda or x.dim() != 3:
+    if not torch.is_tensor(x) or x.dtype not in _dtypes() or not x.is_cuda or x.dim() != 3:
         return False
     if torch.is_grad_enabled() and (
         x.requires_grad or any(p.requires_grad for p in block.parameters(recurse = False))
     ):
         return False
-    if torch.compiler.is_compiling():
+    if _thread_compiling():
         return False
     B, L, D = x.shape
     if D % 4 or not x.is_contiguous() or x.numel() == 0:
         return False
     table = getattr(block, "scale_shift_table", None)
-    # float32 as diffusers keeps it (_keep_in_fp32_modules); an fp16 table upcasts exactly in both paths
+    # float32 as diffusers keeps it (_keep_in_fp32_modules); an fp16 / bf16 table upcasts exactly in both paths
     if (
         not torch.is_tensor(table)
-        or table.dtype not in (torch.float32, torch.float16)
+        or table.dtype not in (torch.float32, x.dtype)
         or tuple(table.shape) != (1, 6, D)
     ):
         return False
@@ -371,7 +393,7 @@ def _eligible(block: Any, x: Any, enc: Any, temb: Any) -> bool:
         return False
     if not torch.is_tensor(temb) or temb.device != x.device or temb.stride(-1) != 1:
         return False
-    if temb.dtype not in (torch.float16, torch.float32):
+    if temb.dtype not in (x.dtype, torch.float32):
         return False
     if temb.dim() == 4:
         if tuple(temb.shape) != (B, L, 6, D):
@@ -436,8 +458,8 @@ def _self_attention(attn: Any, hidden_states: Any, rotary_emb: Any) -> Any:
     key = key.unflatten(2, (attn.heads, -1))
     value = value.unflatten(2, (attn.heads, -1))
     if (
-        query.dtype is not torch.float16
-        or key.dtype is not torch.float16
+        query.dtype is not hidden_states.dtype
+        or key.dtype is not hidden_states.dtype
         or not query.is_contiguous()
         or not key.is_contiguous()
         or query.shape[-1] % 2
@@ -490,7 +512,7 @@ def _fused_block(
     attn = _self_attention(block.attn1, n, rotary_emb) if rotary_emb is not None else None
     if attn is None:
         attn = block.attn1(n, None, None, rotary_emb)
-    attn = attn if attn.dtype is torch.float16 and attn.is_contiguous() else None
+    attn = attn if attn.dtype is x.dtype and attn.is_contiguous() else None
     if attn is None:
         raise _Fallback()
     x = k["gate_residual"](x, attn, temb, table, 2)
@@ -502,14 +524,15 @@ def _fused_block(
         mean, rstd = _stats(x, norm2.eps)
         n = k["affine_norm"](x, mean, rstd, norm2.weight, norm2.bias)
     attn = block.attn2(n, encoder_hidden_states, None, None)
+    dtype = x.dtype
     x = x + attn
-    if x.dtype is not torch.float16 or not x.is_contiguous():
+    if x.dtype is not dtype or not x.is_contiguous():
         raise _Fallback()
     # 3. feed-forward: norm3 + (c_shift, c_scale) = chunks 3, 4; c_gate = chunk 5
     mean, rstd = _stats(x, block.norm3.eps)
     n = k["modnorm"](x, mean, rstd, temb, table, 3, 4)
     ff = block.ffn(n)
-    if ff.dtype is not torch.float16 or not ff.is_contiguous() or ff.shape != x.shape:
+    if ff.dtype is not dtype or not ff.is_contiguous() or ff.shape != x.shape:
         raise _Fallback()
     return k["gate_residual"](x, ff, temb, table, 5)
 
@@ -518,16 +541,106 @@ class _Fallback(Exception):
     """A sub-module returned a layout the kernels do not take; recompute the block on the stock path."""
 
 
+def lean_temb_enabled() -> bool:
+    return (os.environ.get(WAN_LEAN_TEMB_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _lean_ok(block: Any, temb: Any) -> bool:
+    import torch
+
+    if (
+        not lean_temb_enabled()
+        or not torch.is_tensor(temb)
+        or temb.dim() != 4
+        or temb.shape[2] != 6
+    ):
+        return False
+    table = getattr(block, "scale_shift_table", None)
+    return (
+        torch.is_tensor(table)
+        and table.dim() == 3
+        and tuple(table.shape[:2]) == (1, 6)
+        and table.shape[-1] == temb.shape[-1]
+    )
+
+
+def _modulation(table: Any, temb: Any, k: int) -> Any:
+    return table[:, k].unsqueeze(1) + temb[:, :, k].float()
+
+
+def _lean_block(
+    block: Any, hidden_states: Any, encoder_hidden_states: Any, temb: Any, rotary_emb: Any
+) -> Any:
+    _LEAN_COUNTS["lean"] += 1
+    table = block.scale_shift_table
+    x = hidden_states
+    scale, shift = _modulation(table, temb, 1), _modulation(table, temb, 0)
+    n = (block.norm1(x.float()) * (1 + scale) + shift).type_as(x)
+    del scale, shift
+    attn = block.attn1(n, None, None, rotary_emb)
+    del n
+    gate = _modulation(table, temb, 2)
+    x = (x.float() + attn * gate).type_as(x)
+    del attn, gate
+    n = block.norm2(x.float()).type_as(x)
+    attn = block.attn2(n, encoder_hidden_states, None, None)
+    del n
+    x = x + attn
+    del attn
+    scale, shift = _modulation(table, temb, 4), _modulation(table, temb, 3)
+    n = (block.norm3(x.float()) * (1 + scale) + shift).type_as(x)
+    del scale, shift
+    ff = block.ffn(n)
+    del n
+    gate = _modulation(table, temb, 5)
+    return (x.float() + ff.float() * gate).type_as(x)
+
+
+def _stock_call(stock: Callable, block: Any, *args: Any) -> Any:
+    if _lean_ok(block, args[2]):
+        return _lean_block(block, *args)
+    return stock(block, *args)
+
+
+def _verify_slice(args: tuple) -> tuple:
+    import torch
+
+    x, enc, temb, rotary = args
+    L = int(x.shape[1]) if torch.is_tensor(x) and x.dim() == 3 else 0
+    if L <= _VERIFY_TOKENS:
+        return args
+    n = _VERIFY_TOKENS
+    if isinstance(rotary, (tuple, list)):
+        if len(rotary) != 2 or not all(
+            torch.is_tensor(f) and f.dim() == 4 and f.shape[0] == 1 and f.shape[1] == L
+            for f in rotary
+        ):
+            return args
+        rotary = tuple(f[:, :n].contiguous() for f in rotary)
+    elif rotary is not None:
+        return args
+    if torch.is_tensor(temb) and temb.dim() == 4:
+        if temb.shape[1] != L:
+            return args
+        temb = temb[:, :n].contiguous()
+    return x[:, :n].contiguous(), enc, temb, rotary
+
+
 def _verify(block: Any, args: tuple, stock: Callable) -> Optional[bool]:
-    """Run the fused and stock block once on the same inputs; trust the fused path only on a bit-for-bit match.
-    None when the check itself ran out of memory (retried once on the next call)."""
+    """Fused vs stock on the same inputs, trusted only on a bit-for-bit match; None on OOM (retried next call)."""
     import torch
     try:
         # a streamed group's onload can still be in flight on the copy stream: a half-copied reference fails the check
         torch.cuda.synchronize(args[0].device)
+        sliced = _verify_slice(args)
         with torch.no_grad():
-            ref = stock(block, *args)
-            got = _fused_forward(block, *args)
+            ref = stock(block, *sliced)
+            got = _fused_forward(block, *sliced)
         return bool(torch.equal(ref, got))
     except torch.OutOfMemoryError:
         return None
@@ -540,24 +653,36 @@ def _make_forward(stock: Callable) -> Callable:
         import torch
 
         # Under compile, trace stock and skip counters: dynamo guards globals, so bumps recompile.
-        if torch.compiler.is_compiling():
+        if _thread_compiling():
             return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         if _kernels() is None or not _eligible(self, hidden_states, encoder_hidden_states, temb):
             _COUNTS["stock"] += 1
-            return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
+            return _stock_call(stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         key = (
             hidden_states.device.index,
+            hidden_states.dtype,
             temb.dim(),
             temb.dtype,
             not hasattr(self.norm2, "weight") or self.norm2.weight is None,
         )
         ok = _VERIFIED.get(key)
         if ok is None:
+            numel = hidden_states.numel()
+            limit = _VERIFY_OOM_NUMEL.get(key)
+            if limit is not None and numel >= limit:
+                _COUNTS["stock"] += 1
+                return _stock_call(
+                    stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb
+                )
             ok = _verify(self, (hidden_states, encoder_hidden_states, temb, rotary_emb), stock)
-            if ok is None and key not in _VERIFY_OOM:
+            if ok is None:
+                if key in _VERIFY_OOM:
+                    _VERIFY_OOM_NUMEL[key] = numel
                 _VERIFY_OOM.add(key)
                 _COUNTS["stock"] += 1
-                return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
+                return _stock_call(
+                    stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb
+                )
             ok = bool(ok)
             _VERIFIED[key] = ok
             logger = _STATE.get("logger")
@@ -565,22 +690,24 @@ def _make_forward(stock: Callable) -> Callable:
                 try:
                     if ok:
                         logger.info(
-                            "video.wan_fused: fused fp16 modulation matched the stock block bit for bit"
+                            "video.wan_fused: fused %s modulation matched the stock block bit for bit",
+                            str(hidden_states.dtype).replace("torch.", ""),
                         )
                     else:
                         logger.warning(
-                            "video.wan_fused: fused fp16 modulation did not match the stock block; keeping stock"
+                            "video.wan_fused: fused %s modulation did not match the stock block; keeping stock",
+                            str(hidden_states.dtype).replace("torch.", ""),
                         )
                 except Exception:  # noqa: BLE001
                     pass
         if not ok:
             _COUNTS["stock"] += 1
-            return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
+            return _stock_call(stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         try:
             out = _fused_forward(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         except _Fallback:
             _COUNTS["stock"] += 1
-            return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
+            return _stock_call(stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         except torch.OutOfMemoryError:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -593,7 +720,7 @@ def _make_forward(stock: Callable) -> Callable:
                 except Exception:  # noqa: BLE001
                     pass
             _COUNTS["stock"] += 1
-            return stock(self, hidden_states, encoder_hidden_states, temb, rotary_emb)
+            return _stock_call(stock, self, hidden_states, encoder_hidden_states, temb, rotary_emb)
         _COUNTS["fused"] += 1
         return out
 
@@ -623,7 +750,7 @@ def install(
     device: Any = "cuda",
     logger: Any = None,
 ) -> bool:
-    """Point ``WanTransformerBlock.forward`` at the fused version for an fp16 load. Idempotent; False (and nothing
+    """Point ``WanTransformerBlock.forward`` at the fused version for an fp16 / bf16 load. Idempotent; False (and nothing
     patched) when not wanted, disabled, or the installed diffusers block is not the one this was built for. Must run
     before group-offload hooks are attached: they capture the block's bound forward at registration."""
     if not wanted(dtype, device):
@@ -667,12 +794,13 @@ def install(
         _STATE["logger"] = logger
         _VERIFIED.clear()
         _VERIFY_OOM.clear()
-        _COUNTS["fused"] = _COUNTS["stock"] = 0
+        _VERIFY_OOM_NUMEL.clear()
+        _COUNTS["fused"] = _COUNTS["stock"] = _LEAN_COUNTS["lean"] = 0
         cls.forward = _make_forward(stock)
     if logger is not None:
         try:
             logger.info(
-                "video.wan_fused: fused fp16 norm / modulation / gated-residual kernels installed"
+                "video.wan_fused: fused norm / modulation / gated-residual kernels installed"
             )
         except Exception:  # noqa: BLE001
             pass
@@ -685,7 +813,7 @@ def install_for_pipe(
     device: Any = "cuda",
     logger: Any = None,
 ) -> bool:
-    """Per-load entry: install for an fp16 Wan denoiser, otherwise make sure the stock forward is back."""
+    """Per-load entry: install for an fp16 / bf16 Wan denoiser, otherwise make sure the stock forward is back."""
     dits = [getattr(pipe, name, None) for name in ("transformer", "transformer_2")]
     if not any(d is not None and type(d).__module__ == _MODULE for d in dits):
         uninstall()
@@ -702,6 +830,7 @@ def uninstall() -> None:
             _STATE.pop(key, None)
         _VERIFIED.clear()
         _VERIFY_OOM.clear()
+        _VERIFY_OOM_NUMEL.clear()
         if stock is None or cls is None:
             return
         if getattr(cls.forward, "_unsloth_wan_fused", False):
@@ -714,3 +843,7 @@ def is_installed() -> bool:
 
 def counts() -> dict:
     return dict(_COUNTS)
+
+
+def lean_count() -> int:
+    return int(_LEAN_COUNTS["lean"])

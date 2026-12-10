@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { GgufRunBase } from "../lib/gguf-run";
 import { authFetch } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { openStreamResponse } from "@/lib/open-stream-response";
@@ -46,6 +47,8 @@ export interface ModelCheckpoints {
   base_model?: string | null;
   peft_type?: string | null;
   lora_rank?: number | null;
+  adapter_params?: number | null;
+  adapter_bytes?: number | null;
   is_quantized?: boolean;
   adapter_features?: {
     dora?: boolean | null;
@@ -53,6 +56,7 @@ export interface ModelCheckpoints {
     moe_target_parameters?: boolean | null;
     non_uniform?: boolean | null;
   } | null;
+  gguf_base?: GgufRunBase | null;
 }
 
 export interface CheckpointListResponse {
@@ -217,6 +221,7 @@ export async function loadCheckpoint(params: {
   trust_remote_code?: boolean;
   approved_remote_code_fingerprint?: string | null;
   hf_token?: string | null;
+  op_id?: string;
 }): Promise<ExportOperationResponse> {
   const response = await authFetch("/api/export/load-checkpoint", {
     method: "POST",
@@ -237,6 +242,8 @@ export async function exportMerged(params: {
   private?: boolean;
   install_missing_dependencies?: boolean;
   reap?: ReapOptions | null;
+  expected_checkpoint?: string | null;
+  op_id?: string;
 }): Promise<ExportOperationResponse> {
   const response = await authFetch("/api/export/export/merged", {
     method: "POST",
@@ -275,6 +282,8 @@ export async function exportGGUF(params: {
   /** Also convert a Q4_0/Q4_1/Q4_K_M GGUF to Q4NX for the AMD NPU, into <save_directory>/npu-q4nx. */
   npu_q4nx?: boolean;
   reap?: ReapOptions | null;
+  expected_checkpoint?: string | null;
+  op_id?: string;
 }): Promise<ExportOperationResponse> {
   const response = await authFetch("/api/export/export/gguf", {
     method: "POST",
@@ -323,6 +332,8 @@ export async function exportLoRA(params: {
   gguf?: boolean;
   gguf_outtype?: string;
   adapter_format?: "mlx" | "peft";
+  expected_checkpoint?: string | null;
+  op_id?: string;
 }): Promise<ExportOperationResponse> {
   const response = await authFetch("/api/export/export/lora", {
     method: "POST",
@@ -338,8 +349,18 @@ export async function cleanupExport(): Promise<ExportOperationResponse> {
 }
 
 /** Terminates the export worker only; always resolves so callers need no guard. */
-export async function cancelExport(): Promise<ExportOperationResponse> {
-  const response = await authFetch("/api/export/cancel", { method: "POST" });
+export async function cancelExport(
+  expectedOpId?: string | null,
+): Promise<ExportOperationResponse> {
+  const response = await authFetch("/api/export/cancel", {
+    method: "POST",
+    ...(expectedOpId
+      ? {
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ expected_op_id: expectedOpId }),
+        }
+      : {}),
+  });
   return parseJson<ExportOperationResponse>(response);
 }
 
@@ -351,6 +372,7 @@ export interface ExportStatus {
   active_op_kind?: string | null;
   /** Monotonic counter of finished ops; baseline to detect "my op finished". */
   last_op_seq?: number;
+  last_op_id?: string | null;
   last_op_kind?: string | null;
   last_op_status?: "success" | "error" | "cancelled" | null;
   last_op_output_path?: string | null;

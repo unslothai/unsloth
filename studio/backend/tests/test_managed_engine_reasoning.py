@@ -68,9 +68,9 @@ def test_reasoning_parser_reaches_the_engine_argv(engine):
 
 
 def _model_dir(tmp_path, template):
-    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3"}), encoding = "utf-8")
     if template is not None:
-        (tmp_path / "chat_template.jinja").write_text(template)
+        (tmp_path / "chat_template.jinja").write_text(template, encoding = "utf-8")
     return SimpleNamespace(is_local = True, path = str(tmp_path), identifier = str(tmp_path))
 
 
@@ -109,6 +109,16 @@ def test_reasoning_fields():
         "chat_template_kwargs": {"preserve_thinking": False},
         "reasoning_effort": "xhigh",
     }
+    guard = "{% if reasoning_effort not in ['low', 'high', 'OFF'] %}"
+    guard += "{{ raise_exception('effort') }}{% endif %}"
+    for off in ("off", "no_think"):
+        engine.thought_template = guard.replace("OFF", off)
+        for enabled, effort in [(False, "none"), (None, "none"), (False, None)]:
+            expected = {"preserve_thinking": True, "reasoning_effort": off}
+            if enabled is False:
+                expected.update(enable_thinking = False, thinking = False)
+            fields = engine.reasoning_fields(enabled, effort, True)
+            assert fields == {"chat_template_kwargs": expected}
 
 
 def test_preserved_thinking_is_replayed_as_vllm_reads_it():
@@ -419,6 +429,9 @@ def test_tool_stream_reasoning_reaches_studio_as_reasoning_content():
 
 
 class _Engine:
+    def count_tokens(self, messages, **kwargs):
+        raise RuntimeError("Tokenizer unavailable")
+
     engine = "vllm"
     context = 2048
     reasoning_parser = "qwen3"
@@ -494,6 +507,53 @@ def test_tool_loop_keeps_and_replays_reasoning_when_preserving():
     assert drop.preserves_reasoning is False
     asyncio.run(run(drop))
     assert "reasoning" not in sent[-1]["messages"][1]
+
+
+def test_tool_loop_hook_sees_the_fitted_prompt_and_its_result_is_sent():
+    import asyncio
+
+    from routes.managed_engine_chat import ManagedToolTransport
+
+    sent, seen = [], []
+
+    class _Stream:
+        status_code = 200
+
+        async def aiter_lines(self):
+            yield 'data: {"choices":[{"delta":{"content":"ok"}}]}'
+
+        async def aclose(self):
+            return None
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class _Client:
+        def stream(self, method, url, **kwargs):
+            sent.append(kwargs["json"])
+            return _Stream()
+
+    async def fitter(messages):
+        return messages[1:], None, None
+
+    engine = _Engine()
+    engine.base_url, engine.headers = "http://engine", {}
+    transport = ManagedToolTransport(_Client(), engine, {"model": "m"}, message_fitter = fitter)
+    transport.before_send = lambda m: seen.append(m) or [{"role": "user", "content": "reworded"}]
+    turn = [{"role": "user", "content": "old"}, {"role": "user", "content": "q"}]
+
+    async def run():
+        stream = transport.stream(
+            messages = turn, tools = None, tool_choice = None, cancel_event = asyncio.Event()
+        )
+        return [line async for line in stream]
+
+    asyncio.run(run())
+    assert seen == [turn[1:]]
+    assert [m["content"] for m in sent[-1]["messages"]] == ["reworded"]
 
 
 def test_tool_loop_continues_only_the_turn_that_ends_on_the_partial():
@@ -578,18 +638,32 @@ _R1 = (
 
 
 @pytest.mark.parametrize(
-    "template,opens",
-    [(_R1, True), (_QWEN3, False), ("<|im_start|>assistant\n", False), ("{% if %}<think>", False)],
+    "template,closers",
+    [
+        (_R1, ("</think>",)),
+        (_R1.replace("<think>", "[THINK]"), ("[/THINK]",)),
+        (_QWEN3, ()),
+        ("<|im_start|>assistant\n", ()),
+        ("{% if %}<think>", ("</think>",)),
+    ],
 )
-def test_the_generation_prompt_opening_a_thought_is_read_off_the_template(template, opens):
-    from core.inference.managed_engine import generation_prompt_opens_thought
-    assert generation_prompt_opens_thought(template) is opens
+def test_the_generation_prompt_opening_a_thought_is_read_off_the_template(template, closers):
+    from core.inference.managed_engine import generation_prompt_thought_closers
+    assert generation_prompt_thought_closers(template) == closers
 
 
 def test_only_sglang_records_a_generation_prompt_that_opens_a_thought(tmp_path):
     assert validate_model(_model_dir(tmp_path, _R1), engine = "sglang")["opens_thought"] is True
     assert "opens_thought" not in validate_model(_model_dir(tmp_path, _R1), engine = "vllm")
     assert "opens_thought" not in validate_model(_model_dir(tmp_path, _QWEN3), engine = "sglang")
+
+
+@pytest.mark.parametrize("engine", ["tabbyapi", "vllm", "sglang"])
+def test_managed_engine_retains_checkpoint_template_for_bracketed_thought(tmp_path, engine):
+    template = _R1.replace("<think>", "[THINK]")
+    options = validate_model(_model_dir(tmp_path, template), engine = engine)
+    assert options["thought_template"] == template
+    assert "opens_thought" not in options
 
 
 @pytest.mark.parametrize(
@@ -725,6 +799,35 @@ def test_a_window_sized_reply_cap_is_left_to_the_engine():
             assert asyncio.run(fit(prompt))[1] == sent
 
 
+def test_managed_tool_fit_counts_template_and_tools_with_a_window_sized_cap():
+    import asyncio
+
+    from routes.managed_engine_chat import _message_fitter
+
+    engine = _Engine()
+    tools = [{"type": "function", "function": {"name": "lookup", "parameters": {}}}]
+
+    def count_tokens(messages, **kwargs):
+        assert kwargs["tools"] == tools
+        return 1060 + 180 * len(messages), "m"
+
+    engine.count_tokens = count_tokens
+    payload = _tool_payload(context_overflow = "truncate_oldest")
+    payload.max_tokens = engine.context
+    messages = [
+        {"role": role, "content": str(i)}
+        for i, role in enumerate(
+            ("user", "assistant", "user", "assistant", "user", "assistant", "user")
+        )
+    ]
+    fit = _message_fitter(payload, engine, "m", tools)
+    fitted, cap, line = asyncio.run(fit(messages))
+    assert fitted[-1] == messages[-1]
+    assert len(fitted) < len(messages)
+    assert count_tokens(fitted, tools = tools)[0] < engine.context
+    assert cap is None and "context_truncated" in line
+
+
 def test_a_managed_refit_recalls_with_the_first_branch_it_saw(monkeypatch):
     import asyncio
 
@@ -738,6 +841,7 @@ def test_a_managed_refit_recalls_with_the_first_branch_it_saw(monkeypatch):
         payload,
         *,
         tools = None,
+        count_tokens = None,
         branch = None,
         tool_loop = False,
     ):
@@ -777,8 +881,8 @@ def test_a_renamed_deepseek_v31_directory_keeps_its_thinking_toggle(
         "{% if thinking is defined and thinking %}<think>{% else %}</think>{% endif %}"
     )
     model = tmp_path_factory.mktemp("my-model")
-    (model / "config.json").write_text(json.dumps({"model_type": "deepseek_v3"}))
-    (model / "chat_template.jinja").write_text(template)
+    (model / "config.json").write_text(json.dumps({"model_type": "deepseek_v3"}), encoding = "utf-8")
+    (model / "chat_template.jinja").write_text(template, encoding = "utf-8")
     config = SimpleNamespace(is_local = True, path = str(model), identifier = str(model))
     options = validate_model(config, engine = engine)
     assert options["reasoning_parser"] == parser
@@ -819,3 +923,97 @@ def test_tokenize_receives_the_effort_inside_the_template_kwargs(monkeypatch):
     assert sent[-1]["chat_template_kwargs"] == {"reasoning_effort": "low", "enable_thinking": True}
     engine.count_tokens([{"role": "user", "content": "hi"}], enable_thinking = False)
     assert sent[-1]["chat_template_kwargs"] == {"enable_thinking": False, "thinking": False}
+    engine.count_tokens([{"role": "user", "content": "hi"}], reasoning_effort = "no_think")
+    kwargs = sent[-1]["chat_template_kwargs"]
+    assert kwargs == {"reasoning_effort": "no_think", "enable_thinking": False}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "The input (2081 tokens) is longer than the model's context length (2048 tokens).",
+        "This model's maximum context length is 2048 tokens. However, you requested 1 output "
+        "tokens and your prompt contains at least 2048 input tokens.",
+        "This model's maximum context length is 2048 tokens. However, your prompt contains at "
+        "least 2049 input tokens, which exceeds this limit even without any output tokens.",
+        "Requested token count exceeds the model's maximum context length of 2048 tokens. You "
+        "requested a total of 2100 tokens: 1600 tokens from the input messages and 500 tokens "
+        "for the completion.",
+    ],
+)
+def test_managed_overflow_reports_the_window_without_copying_engine_details(message):
+    from routes import inference as api
+
+    error = api._openai_passthrough_error(
+        400, json.dumps({"error": {"message": message + " /private/path"}})
+    )
+    assert error.status_code == 400
+    detail = error.detail["error"]
+    assert detail["code"] == "context_length_exceeded"
+    assert "2048-token context window" in detail["message"]
+    assert "/private/path" not in detail["message"]
+
+
+def test_a_continuation_count_prices_the_body_the_engine_receives(monkeypatch):
+    from core.inference import managed_engine
+
+    sent = []
+
+    class _Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def post(
+            self,
+            url,
+            headers = None,
+            json = None,
+        ):
+            sent.append(json)
+            return SimpleNamespace(raise_for_status = lambda: None, json = lambda: {"count": 7})
+
+    monkeypatch.setattr(managed_engine.httpx, "Client", _Client)
+    engine = ManagedEngine("sglang")
+    engine.base_url, engine.model, engine.reasoning_parser = "http://engine", "m", "qwen3"
+    partial = {"role": "assistant", "content": "The sum", "reasoning_content": "Two plus two."}
+    messages = [{"role": "user", "content": "2+2?"}, partial]
+    engine.count_tokens(messages, continue_final_message = True)
+    assert sent[-1]["continue_final_message"] is True
+    assert sent[-1]["add_generation_prompt"] is False
+    assert "Two plus two." in sent[-1]["messages"][-1]["content"]
+    assert "reasoning_content" not in sent[-1]["messages"][-1]
+    assert messages[-1] is partial and "reasoning_content" in partial
+    engine.count_tokens(messages)
+    assert sent[-1]["add_generation_prompt"] is True and "continue_final_message" not in sent[-1]
+    engine.count_tokens([{"role": "user", "content": "hi"}], continue_final_message = True)
+    assert sent[-1]["add_generation_prompt"] is True
+
+
+def test_the_managed_fit_counts_a_continuation_as_one(monkeypatch):
+    import asyncio
+
+    from routes.managed_engine_chat import _message_fitter
+
+    engine = _Engine()
+    seen = []
+
+    def count_tokens(messages, **kwargs):
+        seen.append(kwargs["continue_final_message"])
+        return 10, "m"
+
+    engine.count_tokens = count_tokens
+    payload = _tool_payload(context_overflow = "truncate_oldest")
+    payload.continue_final_message = True
+    payload.messages = [
+        *payload.messages,
+        payload.messages[0].model_copy(update = {"role": "assistant", "content": "The"}),
+    ]
+    fit = _message_fitter(payload, engine, "m", None)
+    asyncio.run(fit([{"role": "user", "content": "hi"}, {"role": "assistant", "content": "The"}]))
+    assert seen and all(seen)

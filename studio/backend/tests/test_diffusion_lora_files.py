@@ -390,8 +390,7 @@ def test_moss_and_anima_have_a_lora_loader():
 
 @pytest.mark.parametrize("use_stream", [False, True])
 def test_lokr_attached_under_group_offload_moves_with_its_group(tmp_path, use_stream):
-    """A LoKR attached at generate time to a group-offloaded transformer: the groups are rebuilt, so the factors onload
-    with their block, and again on unload."""
+    """LoKR attached under group offload: groups rebuild, so factors move with their block."""
     if not torch.cuda.is_available():
         pytest.skip("needs CUDA")
     from diffusers.hooks import apply_group_offloading
@@ -548,7 +547,7 @@ def test_metadata_scales_follow_peft_patterns_and_yield_to_alpha_tensors():
     rs = lf.normalize_lora(state, "krea-2", dict(meta, use_rslora = True))
     assert torch.allclose(rs[stem + "wq.lora_B.weight"], b * 4.0)
     dora = lf.normalize_lora(state, "krea-2", dict(meta, use_dora = True))
-    assert dora[stem + "wq.lora_B.weight"] is b
+    assert torch.allclose(dora[stem + "wq.lora_B.weight"], b * 2.0)
     assert lf.normalize_lora(state, "krea-2")[stem + "wq.lora_B.weight"] is b
 
 
@@ -638,3 +637,346 @@ def test_kron_factor_pair_larger_than_any_layer_is_refused_before_multiplying():
         parts.update({f"lokr_{name}_a": a, f"lokr_{name}_b": b})
         with pytest.raises(ValueError, match = "larger than any layer"):
             lf._kron_factors(parts)
+
+
+def test_dora_metadata_scale_folded_into_b_matches_peft_scaling():
+    """A rewritten DoRA file loads at scaling 1 (no metadata reaches PEFT): B pre-scaled by lora_alpha / r must give
+    PEFT's own DoRA layer at that lora_alpha, magnitude unchanged."""
+    peft = pytest.importorskip("peft")
+    torch.manual_seed(0)
+    base = torch.nn.Linear(16, 12, bias = False)
+    x = torch.randn(3, 16)
+    a, b = torch.randn(4, 16) * 0.1, torch.randn(12, 4) * 0.1
+
+    def dora_layer(alpha, b_weight):
+        model = torch.nn.Sequential(torch.nn.Linear(16, 12, bias = False))
+        model[0].weight.data.copy_(base.weight.data)
+        cfg = peft.LoraConfig(
+            r = 4, lora_alpha = alpha, use_dora = True, target_modules = ["0"], init_lora_weights = False
+        )
+        model = peft.get_peft_model(model, cfg)
+        layer = model.base_model.model[0]
+        layer.lora_A["default"].weight.data.copy_(a)
+        layer.lora_B["default"].weight.data.copy_(b_weight)
+        return model, layer
+
+    ref, ref_layer = dora_layer(8, b)
+    meta = {"lora_alpha": 8, "r": 4, "use_dora": True}
+    folded_b = lf.normalize_lora({"m.lora_A.weight": a, "m.lora_B.weight": b}, "krea-2", meta)[
+        "m.lora_B.weight"
+    ]
+    got, got_layer = dora_layer(4, folded_b)  # lora_alpha == r: scaling 1, as a dict load gets
+    magnitude = ref_layer.lora_magnitude_vector["default"].weight.data.clone()
+    got_layer.lora_magnitude_vector["default"].weight.data.copy_(magnitude)
+    with torch.no_grad():
+        assert torch.allclose(ref(x), got(x), atol = 1e-6)
+
+
+def test_qwen21_fused_gate_up_splits_rows_gate_first_and_shares_a():
+    a, b = torch.randn(2, 8), torch.randn(12, 2)
+    out = lf._qwen21_split_gate_up(
+        {
+            "diffusion_model.transformer_blocks.0.img_mlp.gate_up.lora_A.weight": a,
+            "diffusion_model.transformer_blocks.0.img_mlp.gate_up.lora_B.weight": b,
+            "diffusion_model.transformer_blocks.0.img_mlp.out.lora_A.weight": a,
+        }
+    )
+    stem = "diffusion_model.transformer_blocks.0.img_mlp."
+    assert sorted(out) == sorted(
+        [
+            stem + p
+            for p in (
+                "gate_layer.lora_A.weight",
+                "gate_layer.lora_B.weight",
+                "proj.lora_A.weight",
+                "proj.lora_B.weight",
+                "out.lora_A.weight",
+            )
+        ]
+    )
+    assert out[stem + "gate_layer.lora_A.weight"] is a and out[stem + "proj.lora_A.weight"] is a
+    assert torch.equal(out[stem + "gate_layer.lora_B.weight"], b[:6])
+    assert torch.equal(out[stem + "proj.lora_B.weight"], b[6:])
+    with pytest.raises(ValueError, match = "odd row count"):
+        lf._qwen21_split_gate_up({stem + "gate_up.lora_B.weight": torch.randn(5, 2)})
+
+
+def test_a_qwen21_file_without_fused_gate_up_still_loads_by_path(tmp_path):
+    from safetensors.torch import save_file
+
+    path = tmp_path / "split.safetensors"
+    save_file(
+        {
+            "transformer.transformer_blocks.0.img_mlp.proj.lora_A.weight": torch.randn(2, 8),
+            "transformer.transformer_blocks.0.img_mlp.proj.lora_B.weight": torch.randn(12, 2),
+        },
+        path,
+    )
+    pipe = _RecordingPipe()
+    received = []
+
+    def load(source, adapter_name = None):
+        received.append(source)
+        pipe.loaded[adapter_name] = {}
+
+    pipe.load_lora_weights = load
+    lf.load_adapter(pipe, str(path), "q", "qwen-image-2.1")
+    assert received == [str(path)]
+
+
+def _tiny_qwen21_pipe():
+    diffusers = pytest.importorskip("diffusers")
+    pytest.importorskip("peft")
+    if not hasattr(diffusers, "QwenImage21Transformer2DModel"):
+        pytest.skip("this diffusers has no Qwen-Image-2.1")
+
+    class _Pipe(diffusers.QwenImage21Pipeline):
+        def __init__(self, transformer):
+            diffusers.DiffusionPipeline.__init__(self)
+            self.register_modules(transformer = transformer)
+
+    torch.manual_seed(0)
+    transformer = diffusers.QwenImage21Transformer2DModel(
+        attention_head_dim = 16,
+        axes_dims_rope = [4, 6, 6],
+        context_in_dim = 32,
+        in_channels = 16,
+        num_attention_heads = 2,
+        num_layers = 2,
+        out_channels = 16,
+        mlp_ratio = 3,
+    )
+    return _Pipe(transformer), transformer
+
+
+@pytest.mark.parametrize("use_dora", [False, True])
+def test_a_packed_qwen21_gate_up_lora_lands_like_the_pre_split_file(tmp_path, use_dora):
+    """ai-toolkit's fused ``img_mlp.gate_up`` used to load every other module while PEFT dropped both MLP halves."""
+    from safetensors.torch import save_file
+
+    _pipe, probe = _tiny_qwen21_pipe()
+    torch.manual_seed(1)
+    packed, split = {}, {}
+    for name, module in probe.named_modules():
+        if not isinstance(module, torch.nn.Linear) or not name.startswith("transformer_blocks."):
+            continue
+        if name.endswith("img_mlp.gate_layer"):
+            stem = name[: -len("gate_layer")]
+            a = torch.randn(2, module.in_features)
+            b = torch.randn(2 * module.out_features, 2)
+            packed[f"diffusion_model.{stem}gate_up.lora_A.weight"] = a
+            packed[f"diffusion_model.{stem}gate_up.lora_B.weight"] = b
+            half = module.out_features
+            magnitude = torch.linspace(0.3, 1.3, 2 * half)
+            if use_dora:
+                packed[f"diffusion_model.{stem}gate_up.lora_magnitude_vector.weight"] = magnitude
+            for part, rows in (("gate_layer", b[:half]), ("proj", b[half:])):
+                split[f"transformer.{stem}{part}.lora_A.weight"] = a.clone()
+                split[f"transformer.{stem}{part}.lora_B.weight"] = rows.contiguous()
+                if use_dora:
+                    values = magnitude[:half] if part == "gate_layer" else magnitude[half:]
+                    split[f"transformer.{stem}{part}.lora_magnitude_vector.weight"] = values.clone()
+        elif name.endswith(("attn.to_q", "img_mlp.out")):
+            a, b = torch.randn(2, module.in_features), torch.randn(module.out_features, 2)
+            packed[f"diffusion_model.{name}.lora_A.weight"] = a
+            packed[f"diffusion_model.{name}.lora_B.weight"] = b
+            split[f"transformer.{name}.lora_A.weight"] = a.clone()
+            split[f"transformer.{name}.lora_B.weight"] = b.clone()
+            if use_dora:
+                magnitude = torch.linspace(0.4, 1.4, module.out_features)
+                packed[f"diffusion_model.{name}.lora_magnitude_vector.weight"] = magnitude
+                split[f"transformer.{name}.lora_magnitude_vector.weight"] = magnitude.clone()
+    if use_dora:
+        # PEFT DoRA uses Diffusers keys; the ai-toolkit converter does not support magnitude vectors.
+        packed = {k.replace("diffusion_model.", "transformer.", 1): v for k, v in packed.items()}
+    save_file(packed, tmp_path / "packed.safetensors")
+    save_file(split, tmp_path / "split.safetensors")
+
+    def lora_modules(fname):
+        pipe, transformer = _tiny_qwen21_pipe()
+        lf.load_adapter(pipe, str(tmp_path / fname), "x", "qwen-image-2.1")
+        return {n: m for n, m in transformer.named_modules() if "x" in getattr(m, "lora_A", {})}
+
+    got, want = lora_modules("packed.safetensors"), lora_modules("split.safetensors")
+    assert sorted(got) == sorted(want)
+    assert sum(n.endswith(("img_mlp.gate_layer", "img_mlp.proj")) for n in got) == 4
+    torch.manual_seed(2)
+    for name, module in want.items():
+        x = torch.randn(3, module.in_features)
+        with torch.no_grad():
+            assert torch.equal(got[name](x), module(x)), name
+
+
+@pytest.mark.parametrize("suffix", ["lora_magnitude_vector", "lora_magnitude_vector.weight"])
+def test_qwen21_dora_magnitude_rows_follow_the_gate_up_split(suffix):
+    stem = "transformer.transformer_blocks.0.img_mlp."
+    magnitude = torch.arange(12, dtype = torch.float32)
+    out = lf._qwen21_split_gate_up({stem + "gate_up." + suffix: magnitude})
+    assert torch.equal(out[stem + "gate_layer." + suffix], magnitude[:6])
+    assert torch.equal(out[stem + "proj." + suffix], magnitude[6:])
+    for bad, message in (
+        (torch.ones(5), "odd row count"),
+        (torch.tensor(1.0), "output-row dimension"),
+    ):
+        with pytest.raises(ValueError, match = message):
+            lf._qwen21_split_gate_up({stem + "gate_up." + suffix: bad})
+
+
+def test_qwen21_refuses_fused_dora_scale_instead_of_loading_plain_lora():
+    with pytest.raises(ValueError, match = "magnitudes would be dropped"):
+        lf._qwen21_split_gate_up(
+            {"transformer.transformer_blocks.0.img_mlp.gate_up.dora_scale": torch.ones(12)}
+        )
+
+
+def _minimal_diffusers_pipe(mixin_name: str, transformer: torch.nn.Module):
+    diffusers = pytest.importorskip("diffusers")
+    pytest.importorskip("peft")
+    mixin = getattr(diffusers.loaders, mixin_name, None)
+    if mixin is None:
+        pytest.skip(f"this diffusers has no {mixin_name}: the family needs diffusers >= 0.42")
+
+    class _Pipe(mixin):
+        hf_device_map = None
+        text_encoder = None
+
+        @property
+        def components(self):
+            return {"transformer": self.transformer}
+
+    pipe = _Pipe()
+    pipe.transformer = transformer
+    return pipe
+
+
+def _minimal_qwen21_transformer():
+    diffusers = pytest.importorskip("diffusers")
+
+    class _Attn(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.to_q = torch.nn.Linear(16, 16, bias = False)
+
+    class _Mlp(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.gate_layer = torch.nn.Linear(16, 24, bias = False)
+
+    class _Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.attn = _Attn()
+            self.img_mlp = _Mlp()
+
+    class _Model(diffusers.ModelMixin, diffusers.loaders.PeftAdapterMixin):
+        def __init__(self):
+            super().__init__()
+            self.transformer_blocks = torch.nn.ModuleList([_Block()])
+
+    torch.manual_seed(0)
+    return _Model()
+
+
+@pytest.mark.parametrize("layout", ["kohya_attn", "kohya_gate_layer", "diffusion_model"])
+@pytest.mark.parametrize("alpha", [0.0, None])
+def test_qwen21_zero_or_missing_alpha_loads_at_alpha_equal_rank(tmp_path, layout, alpha):
+    from safetensors.torch import save_file
+
+    rank = 4
+    torch.manual_seed(11)
+    if layout == "kohya_gate_layer":
+        stems = [
+            ("lora_unet_transformer_blocks_0_attn_to_q", 16, 16),
+            ("lora_unet_transformer_blocks_0_img_mlp_gate_layer", 16, 24),
+        ]
+    elif layout == "kohya_attn":
+        stems = [("lora_unet_transformer_blocks_0_attn_to_q", 16, 16)]
+    else:
+        stems = [("diffusion_model.transformer_blocks.0.attn.to_q", 16, 16)]
+
+    def write(fname, alpha_value):
+        state = {}
+        g = torch.Generator().manual_seed(12)
+        for stem, in_f, out_f in stems:
+            state[f"{stem}.lora_down.weight"] = torch.randn(rank, in_f, generator = g)
+            state[f"{stem}.lora_up.weight"] = torch.randn(out_f, rank, generator = g)
+            if alpha_value is not None:
+                state[f"{stem}.alpha"] = torch.tensor(float(alpha_value))
+        path = tmp_path / fname
+        save_file(state, str(path))
+        return str(path)
+
+    test_path = write("test.safetensors", alpha)
+    ref_path = write("ref.safetensors", float(rank))
+
+    got = _minimal_diffusers_pipe("QwenImageLoraLoaderMixin", _minimal_qwen21_transformer())
+    want = _minimal_diffusers_pipe("QwenImageLoraLoaderMixin", _minimal_qwen21_transformer())
+    lf.load_adapter(got, test_path, "x", "qwen-image-2.1")
+    lf.load_adapter(want, ref_path, "x", "qwen-image-2.1")
+
+    got_mods = {n: m for n, m in got.transformer.named_modules() if "x" in getattr(m, "lora_A", {})}
+    want_mods = {
+        n: m for n, m in want.transformer.named_modules() if "x" in getattr(m, "lora_A", {})
+    }
+    assert sorted(got_mods) == sorted(want_mods) and len(got_mods) == len(stems)
+    for name in want_mods:
+        assert torch.equal(got_mods[name].lora_A["x"].weight, want_mods[name].lora_A["x"].weight)
+        assert torch.equal(got_mods[name].lora_B["x"].weight, want_mods[name].lora_B["x"].weight)
+        assert got_mods[name].lora_A["x"].weight.abs().max().item() > 0
+
+
+@pytest.mark.parametrize("suffix", ["kohya", "peft"])
+def test_ideogram4_diffusion_model_zero_alpha_loads_at_alpha_equal_rank(tmp_path, suffix):
+    from safetensors.torch import save_file
+
+    class _Attn(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.to_out = torch.nn.ModuleList([torch.nn.Linear(16, 16, bias = False)])
+
+    class _Layer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.attention = _Attn()
+
+    diffusers = pytest.importorskip("diffusers")
+
+    class _Model(diffusers.ModelMixin, diffusers.loaders.PeftAdapterMixin):
+        def __init__(self):
+            super().__init__()
+            self.layers = torch.nn.ModuleList([_Layer()])
+
+    rank = 4
+    down_sfx, up_sfx = (
+        ("lora_down.weight", "lora_up.weight")
+        if suffix == "kohya"
+        else ("lora_A.weight", "lora_B.weight")
+    )
+    stem = "diffusion_model.layers.0.attention.o"
+
+    def write(fname, alpha_value):
+        g = torch.Generator().manual_seed(13)
+        path = tmp_path / fname
+        save_file(
+            {
+                f"{stem}.{down_sfx}": torch.randn(rank, 16, generator = g),
+                f"{stem}.{up_sfx}": torch.randn(16, rank, generator = g),
+                f"{stem}.alpha": torch.tensor(float(alpha_value)),
+            },
+            str(path),
+        )
+        return str(path)
+
+    zero_path = write("zero.safetensors", 0.0)
+    ref_path = write("ref.safetensors", float(rank))
+
+    got = _minimal_diffusers_pipe("Ideogram4LoraLoaderMixin", _Model())
+    want = _minimal_diffusers_pipe("Ideogram4LoraLoaderMixin", _Model())
+    lf.load_adapter(got, zero_path, "x", "ideogram-4")
+    lf.load_adapter(want, ref_path, "x", "ideogram-4")
+
+    got_mod = got.transformer.layers[0].attention.to_out[0]
+    want_mod = want.transformer.layers[0].attention.to_out[0]
+    assert torch.equal(got_mod.lora_A["x"].weight, want_mod.lora_A["x"].weight)
+    assert torch.equal(got_mod.lora_B["x"].weight, want_mod.lora_B["x"].weight)
+    assert got_mod.lora_A["x"].weight.abs().max().item() > 0

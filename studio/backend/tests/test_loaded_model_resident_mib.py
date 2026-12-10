@@ -40,9 +40,9 @@ def test_no_process_has_no_size():
     assert _backend().resident_memory_mib() is None
 
 
-def test_gpu_model_buffers_win_over_rss():
+def test_gpu_buffers_win_over_rss():
     backend = _backend(_Alive())
-    with patch.object(backend, "reclaimable_gpu_memory_gb", return_value = {0: 4.0, 1: 1.5}):
+    with patch.object(backend, "gpu_footprint_gb", return_value = {0: 4.0, 1: 1.5}):
         assert backend.resident_memory_mib() == 5632
 
 
@@ -51,7 +51,7 @@ def test_cpu_load_reports_child_rss():
     backend = _backend(_Alive())
     fake = SimpleNamespace(memory_info = lambda: SimpleNamespace(rss = 3 * 1024 * 1024 * 1024))
     with (
-        patch.object(backend, "reclaimable_gpu_memory_gb", return_value = None),
+        patch.object(backend, "gpu_footprint_gb", return_value = None),
         patch("psutil.Process", return_value = fake) as process,
     ):
         assert backend.resident_memory_mib() == 3072
@@ -97,11 +97,165 @@ def test_buffer_scan_is_not_memoised_while_loading():
     assert backend.reclaimable_gpu_memory_gb() == {0: 2.0}
 
 
+_SPLIT_LOAD = [
+    "load_tensors:        CUDA0 model buffer size =  3900.00 MiB",
+    "load_tensors:        CUDA1 model buffer size =  3790.00 MiB",
+    "load_tensors:   CPU_Mapped model buffer size =   400.00 MiB",
+    "llama_context:  CUDA_Host  output buffer size =     0.58 MiB",
+    "llama_kv_cache:      CUDA0 KV buffer size =  6400.00 MiB",
+    "llama_kv_cache:      CUDA1 KV buffer size =  5600.00 MiB",
+    "sched_reserve: reserving ...",
+    "sched_reserve:      CUDA0 compute buffer size =   900.00 MiB",
+    "sched_reserve:      CUDA1 compute buffer size =   850.00 MiB",
+    "sched_reserve:  CUDA_Host compute buffer size =    72.00 MiB",
+    "sched_reserve: reserving ...",
+    "sched_reserve:      CUDA0 compute buffer size =   900.00 MiB",
+    "sched_reserve:      CUDA1 compute buffer size =   850.00 MiB",
+    "sched_reserve: reserving ...",
+    "sched_reserve:      CUDA0 compute buffer size =   900.00 MiB",
+    "sched_reserve:      CUDA1 compute buffer size =   850.00 MiB",
+]
+
+
+def _split_backend():
+    backend = _backend(_Alive())
+    backend._child_gpu_physical_ids = (0, 1)
+    backend._healthy = True
+    backend._stdout_lines = list(_SPLIT_LOAD)
+    return backend
+
+
+def test_footprint_counts_kv_cache_and_compute_on_every_gpu():
+    backend = _split_backend()
+    assert backend.gpu_footprint_gb() == {
+        0: (3900 + 6400 + 900) / 1024,
+        1: (3790 + 5600 + 850) / 1024,
+    }
+    assert backend.resident_memory_mib() == 3900 + 3790 + 6400 + 5600 + 900 + 850
+
+
+def test_reclaimable_stays_weights_only():
+    backend = _split_backend()
+    assert backend.reclaimable_gpu_memory_gb() == {0: 3900 / 1024, 1: 3790 / 1024}
+    assert backend.gpu_footprint_gb()[0] == (3900 + 6400 + 900) / 1024
+    assert backend.reclaimable_gpu_memory_gb() == {0: 3900 / 1024, 1: 3790 / 1024}
+
+
+def test_footprint_counts_recurrent_lora_and_device_output_buffers():
+    backend = _backend(_Alive())
+    backend._child_gpu_physical_ids = (2,)
+    backend._stdout_lines = [
+        "load_tensors:        CUDA0 model buffer size =  1000.00 MiB",
+        "llama_memory_recurrent:      CUDA0 RS buffer size =    20.00 MiB",
+        "llama_adapter_lora_init_impl:      CUDA0 LoRA buffer size =    12.00 MiB",
+        "llama_context:      CUDA0  output buffer size =     4.00 MiB",
+    ]
+    assert backend.gpu_footprint_gb() == {2: 1036 / 1024}
+
+
+# Real llama-server --verbosity 4 output (Gemma 4 E2B + mmproj + MTP drafter, 32k ctx, L4).
+_GEMMA4_MMPROJ_MTP = [
+    "0.01.663.748 I load_tensors:   CPU_Mapped model buffer size =  1540.00 MiB",
+    "0.01.663.748 I load_tensors:        CUDA0 model buffer size =  1407.73 MiB",
+    "0.01.830.463 I llama_context: constructing llama_context",
+    "0.01.831.831 I llama_context:  CUDA_Host  output buffer size =     1.00 MiB",
+    "0.01.832.668 I llama_kv_cache:      CUDA0 KV buffer size =   192.00 MiB",
+    "0.01.832.668 I llama_kv_cache:      CUDA0 KV buffer size =    12.00 MiB",
+    "0.01.861.577 I sched_reserve:      CUDA0 compute buffer size =   109.78 MiB",
+    "0.01.861.602 I sched_reserve:  CUDA_Host compute buffer size =    62.79 MiB",
+    "0.02.100.000 I load_tensors:        CUDA0 model buffer size =    78.25 MiB",
+    "0.02.105.000 I llama_context: constructing llama_context",
+    "0.02.110.000 I sched_reserve:      CUDA0 compute buffer size =    51.00 MiB",
+    "0.02.900.000 I load_hparams: model size:         939.89 MiB",
+    "0.03.000.000 I mtmd_context:      CUDA0 compute buffer size =   143.65 MiB",
+    "0.03.000.001 I mtmd_context:        CPU compute buffer size =     6.77 MiB",
+    "0.03.100.000 I sched_reserve:      CUDA0 compute buffer size =    51.00 MiB",
+    "0.03.100.001 I sched_reserve:      CUDA0 compute buffer size =   109.78 MiB",
+]
+
+
+def test_resident_counts_kv_and_each_contexts_compute_peak():
+    backend = _backend(_Alive())
+    backend._child_gpu_physical_ids = (0,)
+    backend._healthy = True
+    backend._stdout_lines = list(_GEMMA4_MMPROJ_MTP)
+    assert backend.resident_memory_mib() == round(1407.73 + 192 + 12 + 78.25 + 109.78 + 51 + 143.65)
+    assert backend.reclaimable_gpu_memory_gb() == pytest.approx({0: (1407.73 + 78.25) / 1024})
+
+
+def test_drafter_with_the_targets_compute_size_still_counts():
+    backend = _backend(_Alive())
+    backend._child_gpu_physical_ids = (0,)
+    backend._stdout_lines = [
+        "load_tensors:        CUDA0 model buffer size =  1000.00 MiB",
+        "llama_context: constructing llama_context",
+        "sched_reserve:      CUDA0 compute buffer size =    64.00 MiB",
+        "load_tensors:        CUDA0 model buffer size =   100.00 MiB",
+        "llama_context: constructing llama_context",
+        "sched_reserve:      CUDA0 compute buffer size =    64.00 MiB",
+        "sched_reserve:      CUDA0 compute buffer size =    64.00 MiB",
+        "sched_reserve:      CUDA0 compute buffer size =    64.00 MiB",
+    ]
+    assert backend.gpu_footprint_gb() == {0: (1000 + 100 + 64 + 64) / 1024}
+
+
+def test_target_reprint_after_a_cpu_drafter_is_not_counted_twice():
+    backend = _backend(_Alive())
+    backend._child_gpu_physical_ids = (0,)
+    backend._stdout_lines = [
+        "load_tensors:        CUDA0 model buffer size =  1000.00 MiB",
+        "llama_context: constructing llama_context",
+        "sched_reserve: reserving ...",
+        "sched_reserve:      CUDA0 compute buffer size =    64.00 MiB",
+        "load_tensors:          CPU model buffer size =   100.00 MiB",
+        "llama_context: constructing llama_context",
+        "sched_reserve: reserving ...",
+        "sched_reserve:        CPU compute buffer size =    32.00 MiB",
+        "sched_reserve: reserving ...",
+        "sched_reserve:      CUDA0 compute buffer size =    64.00 MiB",
+    ]
+    assert backend.gpu_footprint_gb() == {0: 1064 / 1024}
+
+
+def test_footprint_without_gpu_model_buffers_is_none():
+    backend = _backend(_Alive())
+    backend._child_gpu_physical_ids = (0,)
+    backend._stdout_lines = ["load_tensors:   CPU_Mapped model buffer size =  1000.00 MiB"]
+    assert backend.gpu_footprint_gb() is None
+    assert backend.reclaimable_gpu_memory_gb() is None
+
+
+# A pinned Vulkan llama-server keeps the global ordinal (--device Vulkan1 logs Vulkan1).
+_VULKAN_LOAD = [
+    "load_tensors:   CPU_Mapped model buffer size =  1540.00 MiB",
+    "load_tensors:      Vulkan1 model buffer size =  1407.73 MiB",
+    "llama_context: Vulkan_Host  output buffer size =     4.00 MiB",
+    "llama_kv_cache:    Vulkan1 KV buffer size =    24.00 MiB",
+    "llama_kv_cache:    Vulkan1 KV buffer size =    30.00 MiB",
+    "sched_reserve: reserving ...",
+    "sched_reserve:    Vulkan1 compute buffer size =    91.18 MiB",
+    "sched_reserve: Vulkan_Host compute buffer size =    36.18 MiB",
+]
+
+
+def test_vulkan_buffers_are_read_per_ordinal_once_per_healthy_process():
+    backend = _backend(_Alive())
+    backend._healthy = True
+    _CountingLines.copies = 0
+    backend._stdout_lines = _CountingLines(_VULKAN_LOAD)
+    for _ in range(3):
+        assert backend.vulkan_gpu_footprint_gb() == {1: (1407.73 + 24 + 30 + 91.18) / 1024}
+    assert _CountingLines.copies == 1
+    # The planner's CUDA readings are untouched.
+    assert backend.gpu_footprint_gb() is None
+    assert backend.reclaimable_gpu_memory_gb() is None
+
+
 def test_unreadable_child_is_none_not_an_error():
     psutil = pytest.importorskip("psutil")
     backend = _backend(_Alive())
     with (
-        patch.object(backend, "reclaimable_gpu_memory_gb", return_value = None),
+        patch.object(backend, "gpu_footprint_gb", return_value = None),
         patch("psutil.Process", side_effect = psutil.NoSuchProcess(4242)),
     ):
         assert backend.resident_memory_mib() is None
@@ -208,6 +362,19 @@ def test_status_says_whether_the_size_is_gpu_buffers_or_unknown(monkeypatch):
     monkeypatch.setattr(LlamaCppBackend, "_backend_lacks_gpu_lib", staticmethod(lambda: False))
     status = _run_status(monkeypatch, on_cpu)
     assert (status.resident_mib, status.resident_on_gpu) == (3072, None)
+    # Vulkan buffers go out per card for the Live monitor; the pool itself stays unknown here.
+    on_vulkan = SimpleNamespace(
+        is_loaded = True,
+        resident_memory_mib = lambda: 2441,
+        reclaimable_gpu_memory_gb = lambda: None,
+        vulkan_gpu_footprint_gb = lambda: {1: 1.79},
+    )
+    status = _run_status(monkeypatch, on_vulkan)
+    assert (status.resident_mib, status.resident_on_gpu, status.resident_vulkan_mib) == (
+        2441,
+        None,
+        {1: 1833},
+    )
 
 
 def test_an_unknown_size_says_nothing_about_its_pool(monkeypatch):

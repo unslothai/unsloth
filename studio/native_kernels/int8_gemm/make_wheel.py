@@ -18,7 +18,7 @@ from pathlib import Path
 
 NAME = "unsloth_studio_i8gemm"
 DIST = "unsloth-studio-i8gemm"
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 ABI_VERSION = 1
 
 
