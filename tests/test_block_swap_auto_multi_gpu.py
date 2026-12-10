@@ -176,6 +176,8 @@ def test_two_gpus_plan_both_cards_and_map_the_host_layers(monkeypatch, zoo_plann
     assert sorted(layer_cards) == list(range(12))
     head_card = device_map["lm_head"]
     assert {layer_cards[i] for i in swapped} == {head_card}
+    # The last layer is always one of them: the final norm after it runs on that card too, the embedding stays.
+    assert 11 in swapped and device_map["model.norm"] == head_card
     assert {layer_cards[i] for i in range(12) if i not in swapped} <= {0, 1}
     assert set(device_map.values()) == {0, 1}
 

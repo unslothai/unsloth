@@ -1392,6 +1392,21 @@ def _map_swapped_layers(device_map, total, count, placement, device):
         if not (present & want) and (present | want) == set(range(total)):
             out = dict(device_map)
             out.update({f"{prefix}.{i}": device for i in sorted(want)})
+            if total - 1 in want:
+                # The last layer runs on `device`, so what follows it in the stack (final norm, Qwen4's
+                # hyper_connection_mixer) goes there too: those modules are called directly, with no hook to move
+                # their input across cards. Embedding tables keep the card the plan gave them.
+                parent = prefix.rsplit(".", 1)[0] + "." if "." in prefix else ""
+                for key in device_map:
+                    rest = key[len(parent) :]
+                    if (
+                        key.startswith(parent)
+                        and key != prefix
+                        and not key.startswith(prefix + ".")
+                        and "." not in rest
+                        and "embed" not in rest
+                    ):
+                        out[key] = device
             return out
     raise ValueError(
         "Unsloth: offload_layers = 'auto' could not find the decoder layers of its multi-GPU plan in the device map."
