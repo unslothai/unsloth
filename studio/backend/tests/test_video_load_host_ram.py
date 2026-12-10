@@ -70,12 +70,17 @@ def test_trim_after_pin_switches(monkeypatch):
     monkeypatch.setattr(dm, "_resolve_host_memory_reclaimer", lambda: lambda: calls.append(1))
     monkeypatch.delenv(dm.PIN_HEAP_TRIM_ENV, raising = False)
     log = _Log()
-    assert dm.trim_host_heap_after_pin(4 << 30, "WanTransformer3DModel", log) is True
-    assert calls == [1] and "after pinning WanTransformer3DModel" in log.infos[0]
+    assert dm.trim_host_heap_after_pin(7 << 30, "UMT5EncoderModel", log) is True
+    assert calls == [1] and "after pinning UMT5EncoderModel" in log.infos[0]
+    # the denoiser's first onload opens step 0 (the CUDA-graph race window): never trimmed there
+    for name in ("WanTransformer3DModel", "QwenImageTransformer2DModel", "UNet2DConditionModel"):
+        assert dm.trim_host_heap_after_pin(4 << 30, name, log) is False
+    assert dm.trim_host_heap_after_pin(1 << 30, "AutoencoderKLWan", log) is True
+    calls.clear()
     assert dm.trim_host_heap_after_pin(1 << 20, "x", log) is False  # too little freed
     monkeypatch.setenv(dm.PIN_HEAP_TRIM_ENV, "0")
     assert dm.trim_host_heap_after_pin(4 << 30, "x", log) is False
-    assert calls == [1]
+    assert calls == []
 
 
 @pytest.mark.parametrize(

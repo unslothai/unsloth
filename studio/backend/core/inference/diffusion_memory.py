@@ -1102,6 +1102,12 @@ def _rss_anon_mib() -> Optional[int]:
     return None
 
 
+def _is_denoiser_class(name: str) -> bool:
+    """A diffusers denoiser class name (``WanTransformer3DModel``, ``UNet2DConditionModel``); encoders and VAEs not."""
+    name = str(name or "")
+    return name.startswith("UNet") or ("Transformer" in name and name.endswith("Model"))
+
+
 # "0": the pageable copies a first-onload pin replaced stay in the heap until the render's end trim.
 PIN_HEAP_TRIM_ENV = "UNSLOTH_DIFFUSION_PIN_HEAP_TRIM"
 # Below this a pin freed too little heap to be worth a trim inside the render.
@@ -1117,6 +1123,10 @@ def trim_host_heap_after_pin(
     are under its mmap threshold) until the render's end trim: Wan 2.2 5B held its 4.6 GiB int8 DiT twice, pageable and
     pinned, beside Inductor's workers through the first render. Tensors untouched; never raises."""
     if _env_off(PIN_HEAP_TRIM_ENV) or int(pinned_bytes or 0) < _PIN_HEAP_TRIM_MIN_BYTES:
+        return False
+    if _is_denoiser_class(label):
+        # Its first onload opens the first step, where the CUDA-graph race times eager against replay; its large
+        # weights were mmapped chunks glibc already returned (a trim there freed 4-6 MiB on Wan 2.2 5B).
         return False
     try:
         reclaim = _resolve_host_memory_reclaimer()
