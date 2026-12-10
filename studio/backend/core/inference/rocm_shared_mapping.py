@@ -49,7 +49,7 @@ def _private_file_maps(maps_path: str = "/proc/self/maps") -> list:
     """``(start, end, file_offset, path)`` of every private mapping of a regular file, sorted by start."""
     out = []
     try:
-        with open(maps_path, "r", encoding = "utf-8", errors = "replace") as fh:
+        with open(maps_path, "r", encoding = "utf-8", errors = "replace", newline = "\n") as fh:
             for line in fh:
                 fields = line.split(None, 5)
                 if len(fields) < 6:
@@ -104,6 +104,39 @@ def _pages_clean(fd: int, start: int, end: int) -> bool:
     return True
 
 
+def _dirty_ranges(smaps_path: str = "/proc/self/smaps") -> Optional[list]:
+    dirty: list = []
+    span = None
+    try:
+        with open(smaps_path, "r", encoding = "utf-8", errors = "replace", newline = "\n") as fh:
+            for line in fh:
+                key, _, rest = line.partition(" ")
+                if "-" in key and not key.endswith(":"):
+                    lo, _, hi = key.partition("-")
+                    span = (int(lo, 16), int(hi, 16))
+                elif span is None or (dirty and dirty[-1] == span):
+                    continue
+                elif key in ("Anonymous:", "Swap:"):
+                    if int(rest.split()[0]) != 0:
+                        dirty.append(span)
+                elif key == "VmFlags:" and "ht" in rest.split():
+                    dirty.append(
+                        span
+                    )  # HugeTLB copy-on-write pages are counted under *_Hugetlb, not Anonymous
+    except (OSError, ValueError, IndexError):
+        return None
+    dirty.sort()
+    return dirty
+
+
+def _overlaps(ranges: list, start: int, end: int) -> bool:
+    """Overlap, not start match: smaps may split or merge mappings maps showed. ``ranges`` is sorted and disjoint."""
+    import bisect
+
+    i = bisect.bisect_left(ranges, (end,))
+    return i > 0 and ranges[i - 1][1] > start
+
+
 def _shared_file(path: str, inode: int, cache: dict) -> Optional[Any]:
     import numpy as np
     import torch
@@ -134,7 +167,13 @@ def _span_bytes(t: Any) -> int:
     return (last + 1) * t.element_size()
 
 
-def _shared_view(t: Any, maps: list, fd: int, cache: dict) -> Optional[Any]:
+def _shared_view(
+    t: Any,
+    maps: list,
+    fd: Optional[int],
+    cache: dict,
+    dirty: Optional[list] = None,
+) -> Optional[Any]:
     """A read-only shared-mapping tensor equal to ``t`` (same dtype, shape, strides), or None."""
     if t.device.type != "cpu" or t.is_pinned() or t.is_sparse:
         return None
@@ -149,7 +188,10 @@ def _shared_view(t: Any, maps: list, fd: int, cache: dict) -> Optional[Any]:
     offset = file_offset + (start - lo)
     if offset % t.element_size():
         return None
-    if not _pages_clean(fd, start, start + span):
+    if fd is not None:
+        if not _pages_clean(fd, start, start + span):
+            return None
+    elif dirty is None or _overlaps(dirty, start, start + span):
         return None
     base = _shared_file(path, inode, cache)
     if base is None or offset + span > base.numel():
@@ -181,7 +223,15 @@ def share_mapped_weights(
         maps = _private_file_maps()
         if not maps:
             return 0, 0
-        fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+        fd: Optional[int] = None
+        dirty: Optional[list] = None
+        try:
+            fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+        except OSError:
+            # tools.py clears PR_SET_DUMPABLE: pagemap then turns root-owned (0400), smaps stays readable.
+            dirty = _dirty_ranges()
+            if dirty is None:
+                return 0, 0
     except Exception:  # noqa: BLE001
         return 0, 0
     try:
@@ -200,7 +250,7 @@ def share_mapped_weights(
                             continue
                         seen.add(id(tensor))
                         try:
-                            view = _shared_view(_plain(tensor), maps, fd, cache)
+                            view = _shared_view(_plain(tensor), maps, fd, cache, dirty)
                             if view is None:
                                 continue
                             if is_param:
@@ -213,7 +263,8 @@ def share_mapped_weights(
                         except Exception:  # noqa: BLE001 - that tensor keeps its private view
                             continue
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
     if moved and logger is not None:
         try:
             logger.info(
