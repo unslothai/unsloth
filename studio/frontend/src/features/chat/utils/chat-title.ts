@@ -26,6 +26,7 @@ import {
   isGeminiCustomOpenAICompatBase,
 } from "../provider-capabilities";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
+import { revisionOf } from "./saved-context-usage";
 import type { MessageRecord, ThreadRecord } from "../types";
 import type {
   OpenAIChatChunk,
@@ -328,7 +329,7 @@ export function titleCheckpoint(
 }
 
 /** The newest stamped answer on the branch, else a local selection; an external one only sees the
- *  turns up to the answer it gave. */
+ *  turns up to the answer it gave, and none it never saw in their edited form. */
 export function refreshTitleSource(
   branch: readonly MessageRecord[],
   activeCheckpoint: string,
@@ -338,8 +339,10 @@ export function refreshTitleSource(
     const answeredWith = answeringCheckpoint(branch[i].metadata);
     if (!answeredWith) continue;
     const checkpoint = titleCheckpoint(answeredWith, activeCheckpoint);
-    const external = parseExternalModelId(checkpoint) !== null;
-    return { checkpoint, turns: external ? branch.slice(0, i + 1) : branch };
+    if (parseExternalModelId(checkpoint) === null) return { checkpoint, turns: branch };
+    const turns = branch.slice(0, i + 1);
+    if (turns.every((m) => !revisionOf(m.metadata))) return { checkpoint, turns };
+    break;
   }
   return { checkpoint: titleCheckpoint("", activeCheckpoint), turns: branch };
 }

@@ -213,6 +213,12 @@ test("a refresh reads the saved answer's stamp, past a trailing user turn or fai
     checkpoint: LOCAL,
     turns: ids(question, answered(1, LOCAL), followUp),
   });
+  // A reply or question edited in place after the external answer never reached it as edited.
+  const edited = { ...answered(1, external), metadata: { responseDetails: { modelId: external }, revision: 1 } };
+  assert.deepEqual(source([question, edited], LOCAL), { checkpoint: LOCAL, turns: ids(question, edited) });
+  assert.equal(source([question, edited], external).checkpoint, "");
+  const editedQuestion = { ...question, metadata: { revision: 2 } };
+  assert.equal(source([editedQuestion, answered(1, external)], external).checkpoint, "");
   // Nothing stamped: only a local selection, never an external one or the chat's saved pick.
   assert.equal(source([question, failed], external).checkpoint, "");
   assert.equal(source([question, failed], LOCAL).checkpoint, LOCAL);
