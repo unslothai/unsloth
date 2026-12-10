@@ -154,11 +154,8 @@ function drainQueuedSave(
         savedRevisionRef.current = next.replacedRevision;
       }
     })
-    .catch(() => {
-      if (authGenerationRef.current === next.generation) {
-        lastSavedRef.current = "";
-      }
-    })
+    // On failure keep the baseline: the next save diffs against it and re-sends these changes.
+    .catch(() => {})
     .finally(() => {
       saveInFlightRef.current = false;
       const queued = queuedSaveRef.current;

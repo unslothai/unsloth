@@ -687,6 +687,45 @@ test("an edit queued behind a pending save is diffed against what that save stor
   app.host.unmount();
 });
 
+test("a failed save is re-sent as a delta with the next edit, not as a full snapshot", async () => {
+  const remote = remotePersonalization("auto");
+  let failNext = true;
+  const app = setup("stalled", {
+    remote: {
+      ...remote,
+      version: 6,
+      profile: { ...remote.profile, displayName: "Ada", nickname: "Ada" },
+    },
+    saveGate: () => {
+      if (!failNext) return Promise.resolve();
+      failNext = false;
+      return Promise.reject(new Error("offline"));
+    },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.edit({ uiFont: "Arial" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  app.edit({ codeLineNumbers: true });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 2);
+  assert.deepEqual(app.saves[1], {
+    version: 6,
+    appearance: {
+      customization: { uiFont: "Arial", codeLineNumbers: true, headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
+    },
+  });
+  app.host.unmount();
+});
+
 test("the first save of a never-saved record uploads every field", async () => {
   const remote = remotePersonalization("auto");
   const app = setup("stalled", {
