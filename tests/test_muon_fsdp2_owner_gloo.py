@@ -297,7 +297,11 @@ def test_reply_tail_guard_and_planner_price():
     finally:
         del os.environ["UNSLOTH_MUON_FSDP2_OVERLAP"]
     counts = {((16, 24), torch.float32): 2}
-    assert M.local_stacks_peak_bytes(counts) == 2 * (16 * 24 * 4 * 3 + 2 * 16 * 16 * 4)
+    assert M.local_stacks_peak_bytes(counts) == max(
+        2 * (16 * 24 * 4 * 3 + 2 * 16 * 16 * 4), M._ns_stack_bytes(2, 16, 24, 4, 4)[0]
+    )
+    # One wide fp16 matrix: fp32 input, fp32 normalized copy and its fp16 cast (80 MiB), not the 68 MiB stack form.
+    assert M.local_stacks_peak_bytes({((1024, 8192), torch.float16): 1}) >= 80 << 20
 
 
 def test_replicated_dtensor_keeps_the_serial_reply_order():

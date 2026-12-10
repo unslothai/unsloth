@@ -3071,14 +3071,16 @@ class _Deferred(list):
 
 def local_stacks_peak_bytes(counts):
     """Peak Newton-Schulz bytes of the local expert stacks: {((m, n), ns dtype): matrices} -> bytes. One stack at a
-    time, at most _MAX_STACK_BYTES of stack dtype: the stack, two iterates and two Gram matrices per matrix."""
+    time, at most _MAX_STACK_BYTES of stack dtype: the stack, two iterates and two Gram matrices per matrix, or the
+    owner NS estimate when larger (a single fp16 matrix keeps its fp32 input beside the normalized copy)."""
     peak = 0
     for ((m, n), dtype), count in counts.items():
         ns = _itemsize(dtype)
         stack = 4 if dtype == torch.float16 else ns  # fp16 NS keeps an fp32 stack
         k = min(count, max(1, _MAX_STACK_BYTES // max(1, m * n * stack)))
         s = min(m, n)
-        peak = max(peak, k * (m * n * stack + 2 * m * n * ns + 2 * s * s * ns))
+        own = k * (m * n * stack + 2 * m * n * ns + 2 * s * s * ns)
+        peak = max(peak, own, _ns_stack_bytes(k, m, n, stack, ns)[0])
     return peak
 
 
