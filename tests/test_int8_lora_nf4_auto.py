@@ -222,11 +222,20 @@ def test_first_step_keeps_4bit_for_a_small_micro_batch_or_unknown_memory(settle)
     assert calls["enable"] == []
 
 
-def test_out_of_memory_while_converting_goes_back_to_4bit(settle):
+def test_out_of_memory_while_converting_goes_back_to_4bit(settle, monkeypatch):
     model, state, calls = settle
     state["oom"] = True
+    # One layer converted before the OOM: the undo must see it although enable_fp8_lora never listed it.
+    first = model[0].base_layer
+    first.__dict__["_unsloth_fp8_lora"] = object()
+    seen = []
+    monkeypatch.setattr(
+        f8t,
+        "restore_fp8_lora_for_inference",
+        lambda model: seen.append(model.__dict__.get("_unsloth_fp8_lora_bases")),
+    )
     assert f8t.settle_int8_lora_auto(model, _ids(4, 2048)) == f8t.INT8_LORA_NF4_OFF
-    assert calls["restore"] == 1
+    assert seen == [(first,)]
     assert model._unsloth_int8_lora_nf4 == f8t.INT8_LORA_NF4_OFF
 
 

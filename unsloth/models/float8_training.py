@@ -1298,7 +1298,11 @@ def _settle_int8_lora_nf4(model, inputs):
     try:
         converted = enable_fp8_lora(model, INT8_LORA_RECIPE)
     except torch.cuda.OutOfMemoryError as error:
-        # Undo every layer converted so far: the packed 4-bit weights return, the int8 codes are dropped.
+        # Undo every layer converted so far: the packed 4-bit weights return, the int8 codes are dropped. The
+        # owner's base list is only written after the loop, so collect the attached layers here.
+        owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(
+            m for m in model.modules() if "_unsloth_fp8_lora" in m.__dict__
+        )
         restore_fp8_lora_for_inference(model)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
