@@ -3756,6 +3756,45 @@ def test_a_run_on_a_picked_quant_samples_with_what_chat_remembers_for_its_checkp
     assert payload.messages[0].content.startswith("Be brief.\n\n")
 
 
+def test_an_unpinned_run_after_idle_unload_samples_with_the_model_it_reloads(monkeypatch):
+    _chat_snapshot({})
+    studio_db.upsert_chat_settings_merge(
+        {"inferenceParamsByModel": {"unsloth/Qwen3.5-0.8B-GGUF": {"temperature": 0.1}}}
+    )
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: None)
+    monkeypatch.setattr(
+        llama_keepwarm,
+        "get_last_unloaded_model",
+        lambda: ("unsloth/Qwen3.5-0.8B-GGUF", "Q4_K_M", "unsloth/Qwen3.5-0.8B-GGUF"),
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.temperature == 0.1
+
+
+def test_an_unpinned_run_on_a_native_load_samples_with_its_chat_label(monkeypatch):
+    _chat_snapshot({})
+    studio_db.upsert_chat_settings_merge(
+        {"inferenceParamsByModel": {"A-Q4_K_M.gguf": {"temperature": 0.1}}}
+    )
+    path = "/models/private/A-Q4_K_M.gguf"
+    llama = SimpleNamespace(
+        is_loaded = True,
+        model_identifier = path,
+        _native_grant_backed = True,
+        _native_display_label = "A-Q4_K_M.gguf",
+    )
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: path)
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", lambda: llama)
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.temperature == 0.1
+
+
 def test_a_run_in_a_chat_reads_its_settings_off_the_event_loop(monkeypatch):
     _chat_snapshot({"temperature": 0.3})
     loop_threads = []
