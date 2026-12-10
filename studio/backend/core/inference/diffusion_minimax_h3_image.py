@@ -6109,6 +6109,11 @@ def demote_dit_blocks(
     from .diffusion_minimax_h3_image_speed import speed_levers
 
     gemm = any(str(name).startswith("h3_int8_gemm") for name in speed_levers(pipe) or ())
+    if gemm:
+        from .diffusion_int8_gemm import fused_gemm_state
+
+        # Rotation-only swaps need no pinned streaming: they take the pageable fallback, as with no int8 GEMM lever.
+        gemm = fused_gemm_state(transformer) is not False
     pageable = isinstance(old, ModuleListStreamer)
     if pageable and int(getattr(old, "streamed", 0) or 0) > 0:
         old.remove()
