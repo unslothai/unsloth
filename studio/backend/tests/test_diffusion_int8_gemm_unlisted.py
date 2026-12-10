@@ -272,8 +272,12 @@ def _swap(
     rot,
     opt_in = False,
     exact = False,
+    cls = None,
 ):
     lins, groups = _model()
+    if cls is not None:
+        # the denoiser class the generic speed layer swaps (FLUX.3, Qwen-Image-2.1, ...)
+        lins.__class__ = type(cls, (torch.nn.ModuleList,), {})
     if opt_in:
         lins.__dict__[g8.ROTQ_WITHOUT_GEMM_ATTR] = True
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 6))
@@ -427,6 +431,73 @@ def test_force_mode_after_a_loss_clears_the_verdict(monkeypatch):
     monkeypatch.setenv(g8.INT8_GEMM_UNLISTED_ENV, "force")
     g8.device_config(0)
     assert g8.gemm_lost_latency(0) is False
+
+
+_MEASURED = ("Flux3Transformer2DModel", "Flux2Transformer2DModel", "QwenImage21Transformer2DModel")
+
+
+@pytest.mark.parametrize("cls", _MEASURED)
+def test_measured_families_keep_the_fused_rotation_after_a_lost_gemm_check(monkeypatch, cls):
+    """RTX 3060, FLUX.3 klein: the Triton GEMM lost its check (6086 vs 5874 us), which turned off ``rotq_h16`` and with
+    it every FLUX.3 ConvRot fusion (0 swapped rotated Linears, Q / K / V as one GEMM on 0 attention modules). These
+    families go through the generic speed layer (no family attribute), so they opt in by class."""
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, cls = cls)
+    assert count == 2 and recs[0] is None
+    assert [r[2] for r in recs[1:]] == [True, True]
+    assert not any(r[4] for r in recs[1:])
+
+
+@pytest.mark.parametrize("raw", ["0", "off"])
+def test_family_opt_in_kill_switch(monkeypatch, raw):
+    monkeypatch.setenv(g8.ROTQ_WITHOUT_GEMM_ENV, raw)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, cls = "Flux3Transformer2DModel")
+    assert count == 0 and recs == [None, None, None]
+
+
+def test_family_opt_in_keeps_eager_installs_exact(monkeypatch):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs = _swap(
+        monkeypatch, gemm = False, rot = True, cls = "Flux3Transformer2DModel", exact = True
+    )
+    assert count == 0 and recs == [None, None, None]
+
+
+@pytest.mark.parametrize(
+    "cls",
+    [
+        "FluxTransformer2DModel",
+        # measured faster on a 3060, but its images differ from both existing routes
+        "ZImageTransformer2DModel",
+        "Krea2Transformer2DModel",
+        "QwenImageTransformer2DModel",
+        "SomeOtherTransformer",
+    ],
+)
+def test_unmeasured_families_keep_the_old_route_after_a_lost_check(monkeypatch, cls):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, cls = cls)
+    assert count == 0 and recs == [None, None, None]
+
+
+def test_rotation_without_gemm_classes_are_the_measured_ones():
+    """Widening this set needs an sm86 measurement with the check lost: s/step base vs head, and head bytes equal to
+    the passing-check route."""
+    assert g8.ROTQ_WITHOUT_GEMM_CLASSES == frozenset(_MEASURED)
+
+
+@pytest.mark.parametrize("cls", _MEASURED)
+def test_family_opt_in_leaves_the_passing_gemm_route_unchanged(monkeypatch, cls):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+
+    def flags(out):
+        count, recs = out
+        return count, [None if r is None else (r[0], r[1], r[2], r[4]) for r in recs]
+
+    for rot in (True, False):
+        assert flags(_swap(monkeypatch, gemm = True, rot = rot, cls = cls)) == flags(
+            _swap(monkeypatch, gemm = True, rot = rot)
+        )
 
 
 def test_rotation_without_gemm_archs_are_the_measured_ones():
