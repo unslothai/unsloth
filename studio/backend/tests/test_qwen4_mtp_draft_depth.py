@@ -903,11 +903,11 @@ def test_memory_estimate_prices_the_new_head_depth(monkeypatch, gpu_count, expec
     assert est(FLASH, new_head = True) == (2 if gpu_count else 3)
 
 
-# The deeper depth is per GPU family: discrete CUDA and ROCm only.
+# The deeper depth is per GPU family: discrete CUDA, ROCm and Metal (plus AMD APUs, tested below).
 
 
 def test_the_gpu_families_that_draft_deeper():
-    assert lc._QWEN4_NEW_HEAD_DEEPER_BACKENDS == {"cuda", "rocm"}
+    assert lc._QWEN4_NEW_HEAD_DEEPER_BACKENDS == {"cuda", "rocm", "metal"}
 
 
 @pytest.mark.parametrize(
@@ -968,12 +968,12 @@ def test_the_draft_gpu_family(monkeypatch, signal, expected):
     [
         ("cuda", NEW_N),
         ("rocm", NEW_N),
-        ("metal", QWEN4_N),
+        ("metal", NEW_N),
         ("unified", QWEN4_N),
         ("vulkan", QWEN4_N),
     ],
 )
-def test_only_discrete_cuda_and_rocm_draft_deeper_with_the_new_head(
+def test_discrete_cuda_rocm_and_metal_draft_deeper_with_the_new_head(
     tmp_path, monkeypatch, family, expected
 ):
     _draft_on(monkeypatch, family)
@@ -1015,7 +1015,7 @@ def _new_head_depth(tmp_path, monkeypatch):
     [
         ("unified", True, NEW_N),
         ("unified", False, QWEN4_N),
-        ("metal", True, QWEN4_N),
+        ("metal", True, NEW_N),
         ("vulkan", True, QWEN4_N),
     ],
 )
@@ -1061,10 +1061,8 @@ def test_an_amd_apu_launches_and_prices_the_new_head_depth(tmp_path, monkeypatch
     assert charged == _priced_at(tmp_path, Q4, NEW_N, amd_apu = apu)
 
 
-@pytest.mark.parametrize("family", ["metal", "unified"])
-def test_metal_and_a_unified_soc_launch_and_price_two_with_the_new_head(
-    tmp_path, monkeypatch, family
-):
+@pytest.mark.parametrize("family", ["unified"])
+def test_a_unified_soc_launches_and_prices_two_with_the_new_head(tmp_path, monkeypatch, family):
     monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     _draft_on(monkeypatch, family)
     _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
