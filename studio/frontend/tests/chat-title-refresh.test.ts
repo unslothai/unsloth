@@ -152,7 +152,6 @@ test("a refresh follows the connection that answered, and asks a local model onl
   assert.match(body, /const selected = !modelLoading \? params\.checkpoint : "";/);
   assert.match(body, /const \{ checkpoint, turns \} = refreshTitleSource\(branch, selected\); const excerpt = titleRefreshExcerpt\(turns\);/);
   assert.match(body, /const serving = checkpoint && excerpt \? await titleModelServing\(checkpoint\) : false;/);
-  // A model that was asked and gave nothing fails and keeps the title; only no model picks from the messages.
   assert.match(
     body,
     /const title = serving \? await titleFromModel\(checkpoint, excerpt\) : heuristicChatTitle\(branch\); if \(!title\) return serving \? "failed" : "empty";/,
@@ -189,7 +188,6 @@ test("a refresh reads the saved answer's stamp, past a trailing user turn or fai
     const { checkpoint, turns } = refreshTitleSource(branch, active);
     return { checkpoint, turns: turns.map((m) => m.id) };
   };
-  // Saved records keep the runtime's custom metadata as metadata itself.
   const answered = (index: number, modelId: string) =>
     ({ ...message(index, "assistant", text("Paris")), metadata: { responseDetails: { modelId } } }) as MessageRecord;
   const question = message(0, "user", text("capital of France"));
@@ -199,7 +197,6 @@ test("a refresh reads the saved answer's stamp, past a trailing user turn or fai
     turns: ids(question, answered(1, external)),
   });
   assert.equal(source([question, answered(1, external)], LOCAL).checkpoint, external);
-  // Turns after the external answer never reached it, so they stay out of its excerpt.
   const followUp = message(2, "user", text("and Spain"));
   const failed = message(3, "assistant", []);
   for (const active of [external, LOCAL]) {
@@ -208,18 +205,15 @@ test("a refresh reads the saved answer's stamp, past a trailing user turn or fai
       turns: ids(question, answered(1, external)),
     });
   }
-  // A local answer keeps the whole branch on the local model.
   assert.deepEqual(source([question, answered(1, LOCAL), followUp], LOCAL), {
     checkpoint: LOCAL,
     turns: ids(question, answered(1, LOCAL), followUp),
   });
-  // A reply or question edited in place after the external answer never reached it as edited.
   const edited = { ...answered(1, external), metadata: { responseDetails: { modelId: external }, revision: 1 } };
   assert.deepEqual(source([question, edited], LOCAL), { checkpoint: LOCAL, turns: ids(question, edited) });
   assert.equal(source([question, edited], external).checkpoint, "");
   const editedQuestion = { ...question, metadata: { revision: 2 } };
   assert.equal(source([editedQuestion, answered(1, external)], external).checkpoint, "");
-  // A turn another connection answered, refused or never answered may not have reached it.
   const other = buildExternalModelId("prov-2", "claude");
   const earlier = message(2, "user", text("secret"));
   for (const between of [answered(3, other), answered(3, LOCAL), message(3, "assistant", [])]) {
@@ -229,10 +223,8 @@ test("a refresh reads the saved answer's stamp, past a trailing user turn or fai
   }
   const steady = [question, answered(1, external), followUp, answered(4, external)];
   assert.deepEqual(source(steady, LOCAL), { checkpoint: external, turns: ids(...steady) });
-  // Nothing stamped: only a local selection, never an external one or the chat's saved pick.
   assert.equal(source([question, failed], external).checkpoint, "");
   assert.equal(source([question, failed], LOCAL).checkpoint, LOCAL);
-  // A locally answered chat still never reaches a selected external provider.
   assert.equal(source([question, answered(1, LOCAL)], external).checkpoint, "");
 });
 
@@ -274,7 +266,6 @@ test("a thinking model that spends the title budget reasoning is retried with mo
   assert.equal(await requestTitle(request, answered.send), "Capital of France");
   assert.deepEqual(answered.budgets, [1024]);
 
-  // A title cut mid-word is not a thinking budget problem.
   const cut = titleServer([{ content: "Inverting A Three By Three Matri", finish: "length" }]);
   assert.equal(await requestTitle({ ...request, max_tokens: 24 }, cut.send), null);
   assert.deepEqual(cut.budgets, [24]);

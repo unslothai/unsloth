@@ -328,8 +328,7 @@ export function titleCheckpoint(
     : "";
 }
 
-/** The newest stamped answer on the branch, else a local selection; an external one is asked only
- *  when it answered every turn up to there, unedited, and only sees those turns. */
+/** Newest stamped answer's model; an external one only if every turn up to it reached it unedited. */
 export function refreshTitleSource(
   branch: readonly MessageRecord[],
   activeCheckpoint: string,
@@ -601,7 +600,6 @@ export async function titleFromStream(
 
 const TITLE_RETRY_MAX_TOKENS = 4096;
 
-/** A thinking model that spent the whole budget reasoning gets one retry with more room. */
 export async function requestTitle(
   request: OpenAIChatCompletionsRequest,
   send: (request: OpenAIChatCompletionsRequest) => AsyncIterable<OpenAIChatChunk>,
