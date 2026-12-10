@@ -34178,10 +34178,9 @@ class LlamaCppBackend:
                             ):
                                 logger.info(
                                     f"KV cache: f16 plans {_kv_step_reaches[0][1]:,} tokens, past the "
-                                    f"{_QWEN4_KV_F16_ENOUGH_CTX:,} f16 floor, but this CUDA build "
-                                    "(unslothai/llama.cpp#501) decodes q8_0 near f16 speed on sm_75+, "
-                                    f"so the step aims at {_kv_step_target:,} "
-                                    f"({_QWEN4_KV_CUDA_STEP_ENV}=off keeps the floor)."
+                                    f"{_QWEN4_KV_F16_ENOUGH_CTX:,} f16 floor, but "
+                                    f"{_QWEN4_KV_CUDA_STEP_ENV}=on, so the step aims at "
+                                    f"{_kv_step_target:,} (unset it to keep the faster f16 cache)."
                                 )
                             if (
                                 _qwen4_ctx_policy
