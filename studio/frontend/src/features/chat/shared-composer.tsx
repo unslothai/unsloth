@@ -1250,6 +1250,7 @@ export function SharedComposer({
       let droppedImageForUnavailable = false;
       let audioAddError: string | null = null;
       let videoUnsupported = false;
+      let otherUnsupported = false;
       let conversionError: string | null = null;
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
@@ -1294,7 +1295,10 @@ export function SharedComposer({
           videoUnsupported = true;
           continue;
         }
-        if (!isChatImageFile(file)) continue;
+        if (!isChatImageFile(file)) {
+          otherUnsupported = true;
+          continue;
+        }
         if (attachUnavailableReason) {
           droppedImageForUnavailable = true;
           continue;
@@ -1329,6 +1333,11 @@ export function SharedComposer({
       if (videoUnsupported) {
         toast.error("Video can't be attached in compare mode", {
           description: "Open a single chat with a video-capable model instead.",
+        });
+      }
+      if (otherUnsupported) {
+        toast.error("Only images and audio can be attached in compare mode", {
+          description: "Open a single chat to attach documents and other files.",
         });
       }
       setPendingImages((prev) => [...prev, ...next]);
