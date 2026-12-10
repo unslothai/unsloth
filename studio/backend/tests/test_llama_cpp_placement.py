@@ -7154,6 +7154,8 @@ def test_vulkan_auto_can_use_a_large_integrated_gpu(
         (False, 0, ["--device", "Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
         (False, 0, ["--device-draft", "Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
         (False, 0, ["--mmproj-device", "Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["-ot", "ffn_.*=Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["--override-tensor=blk\\.1\\..*=Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
         (False, 0, [], "AMD Radeon(TM) Graphics"),
         (False, 0, [], "Intel(R) UHD Graphics 770"),
     ],
@@ -7175,6 +7177,18 @@ def test_vulkan_auto_keeps_the_discrete_pool(
         0,
     )
     assert backend._vulkan_auto_gpu_memory(rows, str(gguf), extra_args) == discrete
+
+
+def test_vulkan_auto_keeps_the_discrete_pool_for_an_env_tensor_pin(tmp_path, monkeypatch):
+    rows = [(0, 23 * 1024, 24 * 1024), (1, 99 * 1024, 0)]
+    backend, gguf = _backend(tmp_path, vulkan = True, memory = rows)
+    backend._gguf_read_bytes = lambda _path, **_kw: 34 * 1024**3
+    backend._run_vulkan_probe = lambda _binary = None: _VK_ROWS_STRIX_HALO
+    backend._igpu_backed_usable_mib = lambda free: free
+    backend._gguf_tensor_scan = lambda _: None
+    assert backend._vulkan_auto_gpu_memory(rows, str(gguf), [])[0][0] == 1
+    monkeypatch.setenv("LLAMA_ARG_OVERRIDE_TENSOR", "ffn_.*=Vulkan0")
+    assert backend._vulkan_auto_gpu_memory(rows, str(gguf), []) == rows[:1]
 
 
 def test_vulkan_auto_pool_does_not_flip_with_free_dgpu_memory(tmp_path):
