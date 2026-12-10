@@ -1312,6 +1312,86 @@ def test_each_round_keeps_its_own_reasoning_and_thought_signature():
     assert len(steps.reasoning_durations) == 2 and steps.text == "Done."
 
 
+@pytest.mark.parametrize(
+    "key, ledger",
+    [
+        ("openai_responses_reasoning", "openaiResponsesReasoning"),
+        ("openai_codex_reasoning", "openaiCodexReasoning"),
+    ],
+)
+def test_each_round_keeps_its_provider_reasoning_items_by_saved_call(key, ledger):
+    def round_(items):
+        return [
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_0",
+                                    "function": {"name": "web_search", "arguments": "{}"},
+                                },
+                            ]
+                        }
+                    }
+                ]
+            },
+            {
+                "choices": [
+                    {"delta": {"extra_content": {key: items}}, "finish_reason": "tool_calls"}
+                ]
+            },
+            {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_0"},
+            {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "call_0", "result": "r"},
+        ]
+
+    final = [{"type": "reasoning", "id": "rs_final"}]
+    steps = _relayed_steps(
+        round_([{"type": "reasoning", "id": "rs_1"}])
+        + round_([{"type": "reasoning", "id": "rs_2"}])
+        + [
+            {
+                "choices": [
+                    {
+                        "delta": {"content": "Done.", "extra_content": {key: final}},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+        ]
+    )
+
+    first, second = steps.parts
+    assert steps.replay == {
+        ledger: {
+            "byToolCall": {
+                first["toolCallId"]: [{"type": "reasoning", "id": "rs_1"}],
+                second["toolCallId"]: [{"type": "reasoning", "id": "rs_2"}],
+            },
+            "final": final,
+        }
+    }
+    answer = scheduler_module.Answer(
+        content = "Done.", reasoning = "", model = "gpt-5", steps = steps.parts, replay = steps.replay
+    )
+    _parts, metadata = scheduler_module._answer_parts(
+        {"id": "t"}, {"id": "r"}, answer, "gpt-5", "gpt-5", 1, 2
+    )
+    assert metadata[ledger] == steps.replay[ledger]
+
+
+def test_a_source_with_an_unparseable_url_is_skipped():
+    result = (
+        "Title: Bad\nURL: https://[bad\nSnippet: x\n---\n"
+        "Title: Good\nURL: https://example.com/\nSnippet: y"
+    )
+    parts = [{"type": "tool-call", "toolName": "web_search", "result": result}]
+
+    (source,) = scheduler_module._search_sources(parts)
+    assert source["url"] == "https://example.com/"
+
+
 def test_an_mcp_app_result_keeps_its_widget_out_of_the_replayed_text():
     ui = {"resourceUri": "ui://docs/view", "_meta": {"secret": "app-only"}}
     images = '\n__MCP_IMAGES__:[{"data": "aGk=", "mimeType": "image/png"}]'

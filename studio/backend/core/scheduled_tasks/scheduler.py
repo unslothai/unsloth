@@ -82,6 +82,7 @@ class Answer:
     chat_parent_id: Optional[str] = None
     steps: list[dict] = field(default_factory = list)
     reasoning_durations: list[int] = field(default_factory = list)
+    replay: dict = field(default_factory = dict)
 
 
 @dataclass
@@ -829,6 +830,10 @@ class _ToolSteps:
         self._active: dict[Any, dict] = {}
         self._extra: dict[Any, dict] = {}
         self._indexed: dict[Any, Any] = {}
+        self._round: list[Any] = []
+        self._held: dict[Any, dict[str, list]] = {}
+        self._saved: dict[Any, str] = {}
+        self.replay: dict[str, dict] = {}
 
     async def relay(self, lines: Any):
         async for line in lines:
@@ -849,6 +854,8 @@ class _ToolSteps:
             if isinstance(event, dict):
                 for choice in event.get("choices") or []:
                     self._delta(choice.get("delta") or {})
+                    if choice.get("finish_reason"):
+                        self._round = []
             yield line
 
     def _delta(self, delta: dict) -> None:
@@ -863,6 +870,9 @@ class _ToolSteps:
             call_id = call.get("id") or self._indexed.get(call.get("index"))
             if call.get("id"):
                 self._indexed[call.get("index")] = call["id"]
+                if call["id"] not in self._round:
+                    self._round.append(call["id"])
+                    self._saved.pop(call["id"], None)
             extra = call.get("extra_content")
             if not call_id or not isinstance(extra, dict):
                 continue
@@ -871,6 +881,27 @@ class _ToolSteps:
                 target["extra_content"] = {**target.get("extra_content", {}), **extra}
             else:
                 self._extra[call_id] = {**self._extra.get(call_id, {}), **extra}
+        self._reasoning_items(delta.get("extra_content"))
+
+    def _reasoning_items(self, extra: Any) -> None:
+        # OpenAI and Codex send a round's encrypted reasoning once, keyed to its first call as Chat keeps it.
+        if not isinstance(extra, dict):
+            return
+        for key, ledger in _REPLAY_LEDGERS.items():
+            items = extra.get(key)
+            if not isinstance(items, list) or not items:
+                continue
+            if not self._round:
+                self.replay.setdefault(ledger, {"byToolCall": {}})["final"] = items
+                continue
+            first = self._round[0]
+            if first in self._saved:
+                self._ledger(ledger)[self._saved[first]] = items
+            else:
+                self._held.setdefault(first, {})[ledger] = items
+
+    def _ledger(self, name: str) -> dict:
+        return self.replay.setdefault(name, {"byToolCall": {}})["byToolCall"]
 
     def flush_reasoning(self) -> None:
         if self.reasoning.strip():
@@ -908,10 +939,20 @@ class _ToolSteps:
         extra = self._extra.pop(call_id, None) if call_id else None
         if extra:
             call["extra_content"] = extra
+        if call_id:
+            self._saved[call_id] = call["toolCallId"]
+        for ledger, items in (self._held.pop(call_id, None) or {}).items():
+            self._ledger(ledger)[call["toolCallId"]] = items
         self._indexed.clear()
         if call_id:
             self._active[call_id] = call
         self.parts.append(call)
+
+
+_REPLAY_LEDGERS = {
+    "openai_responses_reasoning": "openaiResponsesReasoning",
+    "openai_codex_reasoning": "openaiCodexReasoning",
+}
 
 
 def _merge_provenance(call: dict, incoming: Any) -> None:
@@ -971,7 +1012,13 @@ def _search_sources(parts: list[dict]) -> list[dict]:
         for block in text.split("\n---\n"):
             title = re.search(r"Title:\s*(.+)", block)
             url = re.search(r"URL:\s*(.+)", block)
-            if not title or not url or urlparse(url[1].strip()).scheme not in ("http", "https"):
+            if not title or not url:
+                continue
+            try:
+                scheme = urlparse(url[1].strip()).scheme
+            except ValueError:
+                continue
+            if scheme not in ("http", "https"):
                 continue
             snippet = re.search(r"Snippet:\s*(.+)", block)
             source = {
@@ -1298,6 +1345,7 @@ async def generate_answer(
         chat_parent_id = chat_parent_id,
         steps = steps.parts,
         reasoning_durations = steps.reasoning_durations,
+        replay = steps.replay,
     )
 
 
@@ -1435,6 +1483,7 @@ def _answer_parts(
             reasoningDuration = sum(answer.reasoning_durations),
             reasoningDurations = answer.reasoning_durations,
         )
+    metadata.update(answer.replay)
     parts.extend(answer.steps)
     if answer.content.strip() or not answer.steps:
         parts.append({"type": "text", "text": answer.content})
