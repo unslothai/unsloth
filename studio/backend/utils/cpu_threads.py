@@ -327,9 +327,8 @@ def _fit_pools_to_cpu_quota(environ: MutableMapping[str, str]) -> Optional[int]:
     return quota
 
 
-# AMD's Linux ROCm torch wheels (rocm-sdk-core 7.13.0) ship a DYNAMIC_ARCH OpenBLAS whose pre-Haswell kernels
-# (CORE2 .. SANDYBRIDGE) carry AVX2 instructions: an AVX-only CPU (Ivy Bridge Xeon) dies with SIGILL in its first
-# fp32 CPU GEMM. Its PRESCOTT kernels are SSE3 only; OpenBLAS reads the pick once, when the library loads.
+# rocm-sdk-core 7.13.0's DYNAMIC_ARCH OpenBLAS has AVX2 in its pre-Haswell kernels (SIGILL on the first CPU GEMM
+# without AVX2); only PRESCOTT is AVX2-free. OpenBLAS reads OPENBLAS_CORETYPE once, at library load.
 _ROCM_HOST_OPENBLAS = ("lib", "host-math", "lib", "librocm-openblas.so.0")
 _ROCM_OPENBLAS_SAFE_CORE = "Prescott"
 
