@@ -2337,7 +2337,7 @@ def _install_cell_lower_bound(
             continue
         for raw in inv.packages:
             variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}", raw.strip())
-            if variable is not None:
+            if variable is not None and _placeholder_is_quoted(inv.raw, variable.group(1)):
                 ver = _interpolated_lower_bound(
                     install_cell, variable.group(1), target, environment, inv.line_no
                 )
@@ -2354,6 +2354,19 @@ def _spec_lower_bound(raw: str, target: str, environment: dict[str, str] | None)
         return None  # pip skips an excluded requirement, so it satisfies no floor
     floors = [ver for op, ver in sp.pins if op in ("==", ">=")]
     return max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
+
+
+def _placeholder_is_quoted(raw_line: str, variable: str) -> bool:
+    """Whether every `{variable}` in the shell line sits inside quotes, so `>` in its value cannot redirect."""
+    occurrences = list(re.finditer(r"\{\s*" + re.escape(variable) + r"\s*\}", raw_line))
+    if not occurrences:
+        return False
+    for match in occurrences:
+        before = raw_line[: match.start()].rstrip()
+        after = raw_line[match.end() :].lstrip()
+        if not before or not after or before[-1] not in "\"'" or after[0] != before[-1]:
+            return False
+    return True
 
 
 def _interpolated_lower_bound(
@@ -2385,22 +2398,50 @@ def _interpolated_lower_bound(
         return None
     if any(isinstance(node, ast.arg) and node.arg == variable for node in ast.walk(tree)):
         return None  # a helper parameter shadows any global literal at the call site
-    values = [
-        node.value
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and node.lineno <= before_line
-        and len(node.targets) == 1
-        and isinstance(node.targets[0], ast.Name)
-        and node.targets[0].id == variable
-    ]
-    stores = sum(
-        isinstance(node, ast.Name)
-        and node.id == variable
-        and isinstance(node.ctx, ast.Store)
-        and node.lineno <= before_line
-        for node in ast.walk(tree)
-    )
+
+    def scoped_bindings(body: list) -> tuple[list, int]:
+        found: list = []
+        store_count = 0
+        pending = list(body)
+        while pending:
+            node = pending.pop()
+            if isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+            ):
+                continue  # a nested scope's assignments do not reach the install
+            if (
+                isinstance(node, ast.Assign)
+                and node.lineno <= before_line
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id == variable
+            ):
+                found.append(node.value)
+            if (
+                isinstance(node, ast.Name)
+                and node.id == variable
+                and isinstance(node.ctx, ast.Store)
+                and node.lineno <= before_line
+            ):
+                store_count += 1
+            pending.extend(ast.iter_child_nodes(node))
+        return found, store_count
+
+    values, stores = scoped_bindings(tree.body)
+    innermost_function = None
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if node.lineno <= before_line <= (node.end_lineno or before_line) and (
+            innermost_function is None
+            or (node.end_lineno or before_line) - node.lineno
+            < (innermost_function.end_lineno or before_line) - innermost_function.lineno
+        ):
+            innermost_function = node
+    if innermost_function is not None:
+        function_values, function_stores = scoped_bindings(innermost_function.body)
+        values += function_values
+        stores += function_stores
     if stores != len(values):
         return None  # bound some other way too, such as `+=`, a loop or an unpacking
     literals: list[str] = []
@@ -2412,6 +2453,10 @@ def _interpolated_lower_bound(
             literals.append(node.value)
         else:
             return None
+    for literal in literals:
+        head = literal.split(";", 1)[0].strip().strip('"').strip("'")
+        if len(head.split()) != 1:
+            return None  # expands to several requirements; a later pin may not belong to the target
     floors = [_spec_lower_bound(literal, target, environment) for literal in literals]
     if not floors or None in floors:
         return None

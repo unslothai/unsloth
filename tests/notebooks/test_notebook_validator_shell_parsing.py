@@ -4706,3 +4706,26 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(helper, "torchao") is None
     assert nv.rule_inst_003_peft_torchao(helper, colab, "nb.ipynb", 0) != []
+
+    # An unquoted placeholder lets the shell redirect on `>`, and a multi-package literal
+    # may pin the target through another package's specifier. Neither floors anything.
+    unquoted = cell.replace('"{_torchao}"', "{_torchao}")
+    assert nv._install_cell_lower_bound(unquoted, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(unquoted, colab, "nb.ipynb", 0) != []
+    multi = cell.replace(
+        '"torchao>=0.17.0" if _v >= (2, 10) else "torchao>=0.16.0,<0.18.0"',
+        '"torchao==0.10.0 numpy==2.0.0"',
+    )
+    assert nv._install_cell_lower_bound(multi, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(multi, colab, "nb.ipynb", 0) != []
+
+    # A local assignment inside an uncalled helper does not reach a module-level install.
+    nested = "\n".join(
+        [
+            "def helper():",
+            '    _torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(nested, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(nested, colab, "nb.ipynb", 0) != []
