@@ -5142,6 +5142,52 @@ def _mixed_device_optimizer_state(root, optimizer):
     return local if len(_tensor_devices(values)) > 1 else None
 
 
+def _local_slice_of(value, like):
+    """This rank's shard of the whole tensor `value`, as a DTensor placed like the DTensor `like`."""
+    try:
+        from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
+    except ImportError:  # torch < 2.5
+        from torch.distributed._tensor._utils import compute_local_shape_and_global_offset
+    from ..optimizers import muon as _muon
+
+    local = like.to_local()
+    shape, offset = compute_local_shape_and_global_offset(
+        like.shape, like.device_mesh, like.placements
+    )
+    if tuple(shape) != tuple(local.shape):
+        return None
+    index = tuple(slice(o, o + n) for o, n in zip(offset, shape))
+    piece = value[index].to(device = local.device, dtype = like.dtype).contiguous()
+    return _muon._dtensor_from_local(
+        piece, like.device_mesh, like.placements, like.shape, like.stride()
+    )
+
+
+def _place_full_momentum(inner):
+    """Muon full momentum resumed onto a weight whose fresh state held 8-bit codes (a weight saved with
+    full momentum, now 8-bit): torch's full-state load keeps the fresh zero codes beside it and leaves
+    it whole and plain, so the 8-bit step would restart at zero. Drop the codes (the step quantizes
+    the momentum) and place the momentum like the weight."""
+    if not hasattr(inner, "momentum_8bit"):
+        return
+    from ..optimizers import muon as _muon
+
+    for param, entry in inner.state.items():
+        full = entry.get("momentum_buffer") if isinstance(entry, dict) else None
+        if full is None:
+            continue
+        for key in ("momentum_q", "momentum_absmax", "momentum_8bit_step", "momentum_8bit_index"):
+            entry.pop(key, None)
+        if (
+            type(full) is torch.Tensor
+            and _muon._is_dtensor(param)
+            and tuple(full.shape) == tuple(param.shape)
+        ):
+            placed = _local_slice_of(full, param)
+            if placed is not None:
+                entry["momentum_buffer"] = placed
+
+
 def _q8_full_momentum_for_targets(root, inner, state):
     """Decode whole-saved 8-bit momentum for full-momentum targets; torch's full-state load can't place the codes."""
     if not hasattr(inner, "momentum_8bit"):
@@ -5262,6 +5308,7 @@ def native_load_optimizer(model, optimizer, path_or_state):
             param.requires_grad_(True)
     for param in unstepped:
         inner.state.pop(param, None)
+    _place_full_momentum(inner)
     from .portable_resume import _TORCHAO_MOMENTS, _torchao_low_bit
 
     if _torchao_low_bit(inner):
@@ -5615,6 +5662,119 @@ def native_save_optimizer_sharded(
     return state
 
 
+def _q8_sharded_load_targets(root, optimizer, state, directory):
+    """Muon 8-bit momentum in a sharded checkpoint, read for this run's placement. A weight that keeps
+    8-bit momentum here (row shards of whole blocks) reads its codes and absmax row shards; any other
+    (column shards, momentum_8bit off, stochastic rounding) reads its codes slice and the whole absmax,
+    decoded into momentum_buffer by _q8_sharded_decode. Without this the absmax of a weight whose fresh
+    state holds no codes is read as a plain tensor, and the first step restarts momentum at zero.
+    Returns [(entry, param)] to decode after dcp.load."""
+    if not hasattr(optimizer, "momentum_8bit"):
+        return []
+    from ..optimizers import muon as _muon
+    from ..optimizers.muon_8bit import BLOCK, q8_blocks
+
+    metadata = _read_dcp_metadata(directory)
+    params = {_clean_fqn(n): p for n, p in root.named_parameters()}
+    eight = bool(optimizer.__dict__.get("momentum_8bit", False))
+    floor = _muon._muon_8bit_min_numel()
+    sr = optimizer.__dict__.get("_unsloth_sr_muon")
+    decode = []
+    for fqn, entry in (state.get("state") or {}).items():
+        param = params.get(fqn)
+        codes_md = metadata.get(f"state.{fqn}.momentum_q")
+        absmax_md = metadata.get(f"state.{fqn}.momentum_absmax")
+        if (
+            not isinstance(entry, dict)
+            or not _muon._is_dtensor(param)
+            or getattr(codes_md, "size", None) is None
+            or getattr(absmax_md, "size", None) is None
+            or tuple(codes_md.size) != tuple(param.shape)
+            or len(absmax_md.size) != 2
+            or absmax_md.size[0] not in (1, param.shape[0])
+        ):
+            continue
+        absmax_shape = tuple(absmax_md.size)
+        if eight and _muon._q8_eligible(param, floor, sr):
+            nb = (
+                q8_blocks(param.shape[-2] * param.shape[-1])
+                if param.ndim == 3
+                else param.shape[1] // BLOCK
+            )
+            if absmax_shape == (param.shape[0], nb):
+                local = param.to_local()
+                entry["momentum_q"] = torch.empty_like(param, dtype = torch.int8)
+                entry["momentum_absmax"] = _muon._dtensor_from_local(
+                    torch.empty((local.shape[0], nb), dtype = torch.float32, device = local.device),
+                    param.device_mesh,
+                    param.placements,
+                    torch.Size((param.shape[0], nb)),
+                    (nb, 1),
+                )
+                continue
+        entry["momentum_q"] = torch.empty_like(param, dtype = torch.int8)
+        entry["momentum_absmax"] = torch.empty(absmax_shape, dtype = torch.float32)
+        decode.append((entry, param))
+    return decode
+
+
+def _q8_local_dequantize(codes, absmax, dtype):
+    """q8_dequantize of one DTensor shard of the codes against the whole absmax (k, blocks): k is one
+    row per weight row or matrix (block index within it) or 1 (block index over the whole tensor)."""
+    from torch.distributed.tensor import DTensor
+
+    try:
+        from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
+    except ImportError:  # torch < 2.5
+        from torch.distributed._tensor._utils import compute_local_shape_and_global_offset
+    from ..optimizers.muon_8bit import _LEVELS, BLOCK
+
+    local = codes.to_local()
+    shape = tuple(codes.shape)
+    local_shape, offset = compute_local_shape_and_global_offset(
+        codes.shape, codes.device_mesh, codes.placements
+    )
+    if tuple(local_shape) != tuple(local.shape):
+        raise RuntimeError(
+            "Unsloth: cannot place this rank's 8-bit Muon momentum shard "
+            f"(local {tuple(local.shape)}, expected {tuple(local_shape)})."
+        )
+    if not local.numel():
+        return torch.zeros(local.shape, dtype = dtype, device = local.device)
+    absmax = absmax.to(local.device)
+    per_row = absmax.shape[0] == shape[0] and absmax.shape[0] != 1
+    first = 1 if per_row else 0
+    inner = torch.zeros((), dtype = torch.long, device = local.device)
+    stride = 1
+    for d in range(len(shape) - 1, first - 1, -1):
+        index = torch.arange(local.shape[d], device = local.device) + offset[d]
+        inner = inner + (index * stride).view(*([-1] + [1] * (len(shape) - 1 - d)))
+        stride *= shape[d]
+    blocks = inner // BLOCK
+    if per_row:
+        rows = (torch.arange(local.shape[0], device = local.device) + offset[0]).view(
+            -1, *([1] * (len(shape) - 1))
+        )
+        scale = absmax[rows, blocks]
+    else:
+        scale = absmax[0][blocks]
+    return (local.to(torch.float32) * (scale / _LEVELS)).to(dtype)
+
+
+def _q8_sharded_decode(state, decode):
+    if not decode:
+        return
+    from ..optimizers import muon as _muon
+    for entry, param in decode:
+        codes, absmax = entry.pop("momentum_q"), entry.pop("momentum_absmax")
+        for key in ("momentum_8bit_step", "momentum_8bit_index"):
+            entry.pop(key, None)
+        values = _q8_local_dequantize(codes, absmax, param.dtype)
+        entry["momentum_buffer"] = _muon._dtensor_from_local(
+            values, param.device_mesh, param.placements, param.shape, param.stride()
+        )
+
+
 def native_load_optimizer_sharded(model, optimizer, directory):
     """Collective: each rank reads only its own slices of a native_save_optimizer_sharded directory."""
     import torch.distributed.checkpoint as dcp
@@ -5638,7 +5798,9 @@ def native_load_optimizer_sharded(model, optimizer, directory):
     unstepped = _match_saved_optimizer_keys(state, directory, root)
     # Missing hyperparameter keys keep this optimizer's values; dcp.load would refuse them.
     unsaved = _drop_unsaved_group_keys(state, directory)
+    decode = _q8_sharded_load_targets(root, optimizer, state, directory)
     dcp.load(state, checkpoint_id = os.fspath(directory), process_group = group)
+    _q8_sharded_decode(state, decode)
     for index, key, value in unsaved:
         state["param_groups"][index].setdefault(key, value)
     if unstepped:
