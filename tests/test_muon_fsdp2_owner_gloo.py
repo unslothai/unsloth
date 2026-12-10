@@ -98,6 +98,8 @@ def _worker(rank, world, port, out, case):
             os.environ["UNSLOTH_MUON_FSDP2_ROUND_MB"] = str(case["round_mb"])
         if case.get("off"):
             os.environ["UNSLOTH_MUON_FSDP2_OWNER"] = "0"
+        if case.get("serial"):
+            os.environ["UNSLOTH_MUON_FSDP2_OVERLAP"] = "0"
         torch.set_num_threads(1)
         import torch.distributed as dist
         from torch.distributed.device_mesh import init_device_mesh
@@ -185,6 +187,8 @@ CASES = {
     # 4 ranks: the 3-expert stack leaves rank 3 with an empty local stack.
     "fsdp2_w4": (4, dict(nesterov = True)),
     "fsdp2_w4_unbatched": (4, dict(nesterov = True, batched = False)),
+    "fsdp2_w2_serial": (2, dict(nesterov = True, serial = True)),
+    "fsdp2_w3_tiny_rounds_serial": (3, dict(nesterov = True, round_mb = 0.001, serial = True)),
 }
 
 
@@ -224,3 +228,21 @@ def test_kill_switch_takes_dtensor_collectives_each_iteration():
     assert per_step_on == 2 and per_step_off >= 10 * len(shapes), (per_step_on, per_step_off)
     for a, b in zip(on[0]["sharded"], off[0]["sharded"]):
         assert (a - b).norm() <= 1e-5 * a.norm()
+
+
+@pytest.mark.parametrize(
+    "world, case",
+    [
+        (2, dict(nesterov = True)),
+        (3, dict(nesterov = True, round_mb = 0.001)),
+        (4, dict(nesterov = False, hsdp = True)),
+    ],
+)
+def test_overlapped_reply_matches_serial(world, case):
+    # Local expert stacks step while the last owner reply is in flight: same weights as applying it first.
+    overlapped = _launch(world, case)
+    serial = _launch(world, dict(case, serial = True))
+    for a, b in zip(overlapped, serial):
+        assert a["calls"] == b["calls"]
+        for x, y in zip(a["sharded"], b["sharded"]):
+            assert torch.equal(x, y)

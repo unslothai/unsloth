@@ -1639,6 +1639,14 @@ class UnslothMuon(torch.optim.Optimizer):
             self._muon_params(group, large, True)
 
     def _muon_params(self, group, members, eight):
+        # Owner Newton-Schulz of 2-D row shards leaves its last reply all_to_all in flight while the local expert
+        # stacks and replicated weights step, then applies it (UNSLOTH_MUON_FSDP2_OVERLAP=0 applies it first).
+        deferred = [] if _overlap_local_on() else None
+        self._muon_params_body(group, members, eight, deferred)
+        for finish in deferred or ():
+            finish()
+
+    def _muon_params_body(self, group, members, eight, deferred):
         params, grads, bufs = [], [], []
         for p in members:
             if p.grad is None:
@@ -1683,7 +1691,7 @@ class UnslothMuon(torch.optim.Optimizer):
 
         fp16_acc = self.ns_fp16_accumulate
         if not eight and not _compiling():
-            rows = self._row_shards(group, params, grads, bufs, sr_steps, lr)
+            rows = self._row_shards(group, params, grads, bufs, sr_steps, lr, deferred)
             if rows is not None:
                 params, grads, bufs = rows
                 if not params:
@@ -1807,7 +1815,16 @@ class UnslothMuon(torch.optim.Optimizer):
                     row.append(t)
         return out
 
-    def _row_shards(self, group, params, grads, bufs, sr_steps, lr):
+    def _row_shards(
+        self,
+        group,
+        params,
+        grads,
+        bufs,
+        sr_steps,
+        lr,
+        deferred = None,
+    ):
         """2-D row shards go to _owner_ns, expert stacks step on their local tensors; returns the leftovers, or
         None if none. Stochastically rounded stacks step here; the rest join the regular path through their stable
         local tensors (DTensor.to_local() makes a new wrapper each call, which would defeat the CUDA graph cache)."""
@@ -1835,11 +1852,14 @@ class UnslothMuon(torch.optim.Optimizer):
                 # More ranks than experts: nothing here (torch.stack of no matrices raises).
                 drop.add(i)
         if owned:
-            self._owner_ns(group, owned, lr, sr_steps)
+            self._owner_ns(group, owned, lr, sr_steps, deferred)
         if rounded:
             self._rounded_stacks(group, rounded, lr, sr_steps)
         # Writes go to the local shards, which leaves the DTensors' own version counters unchanged.
-        _bump_versions(sharded)
+        if deferred is None:
+            _bump_versions(sharded)
+        else:
+            deferred.append(lambda: _bump_versions(sharded))
         keep = [i for i in range(len(params)) if i not in drop]
         return [params[i] for i in keep], [grads[i] for i in keep], [bufs[i] for i in keep]
 
@@ -1915,7 +1935,14 @@ class UnslothMuon(torch.optim.Optimizer):
             _SHARDED_CALLS["split_steps"] += 1
         return ladder[pick][2]
 
-    def _owner_ns(self, group, members, lr, sr_steps):
+    def _owner_ns(
+        self,
+        group,
+        members,
+        lr,
+        sr_steps,
+        deferred = None,
+    ):
         """Newton-Schulz once per 2-D weight on its owner rank (DTensor NS would run collectives every iteration)."""
         meshes = {}
         for p, g, buf, spec in members:
@@ -1925,9 +1952,19 @@ class UnslothMuon(torch.optim.Optimizer):
                 meshes[key] = []
             meshes[key].append((p, g, buf))
         for (mesh, dim, host), items in meshes.items():
-            self._owner_ns_mesh(group, mesh, dim, host, items, lr, sr_steps)
+            self._owner_ns_mesh(group, mesh, dim, host, items, lr, sr_steps, deferred)
 
-    def _owner_ns_mesh(self, group, mesh, dim, host, items, lr, sr_steps):
+    def _owner_ns_mesh(
+        self,
+        group,
+        mesh,
+        dim,
+        host,
+        items,
+        lr,
+        sr_steps,
+        deferred = None,
+    ):
         import torch.distributed as dist
 
         momentum, nesterov = group["momentum"], group["nesterov"]
@@ -2121,8 +2158,12 @@ class UnslothMuon(torch.optim.Optimizer):
             if pending_back is not None:
                 apply(pending_back)
             pending_back = back
-        apply(pending_back)
         _SHARDED_CALLS["rounds"] += len(rounds)
+        if deferred is None:
+            apply(pending_back)
+        else:
+            # The caller steps its local weights while this reply is in flight, then applies it.
+            deferred.append(lambda: apply(pending_back))
 
     @staticmethod
     def _ns_chunk(c, ns):
@@ -2981,6 +3022,13 @@ def _owner_rounds(
     return [
         [segments[k] if k < len(segments) else [] for segments in per_rank] for k in range(count)
     ]
+
+
+_OVERLAP_ENV = "UNSLOTH_MUON_FSDP2_OVERLAP"
+
+
+def _overlap_local_on():
+    return os.environ.get(_OVERLAP_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 
 def _owner_gather_on():
