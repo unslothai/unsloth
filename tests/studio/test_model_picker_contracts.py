@@ -3696,7 +3696,7 @@ def test_the_diffusion_gpu_choices_are_memoized():
     choices = choices[: choices.index("export function gpuDeviceCacheReady(")]
     assert "return useMemo(() => {" in choices
     # useGpuDevices only replaces the list when the inventory changes.
-    assert "}, [devices]);" in choices
+    assert "}, [devices, torchEngine]);" in choices
 
 
 def test_the_media_gpu_pick_survives_a_reload():
