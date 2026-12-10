@@ -180,6 +180,31 @@ def test_pinned_or_user_fact_creates_a_conflict_instead_of_supersede(db):
     conn.close()
 
 
+def test_user_edit_marks_provenance_and_blocks_later_auto_overwrite(db):
+    conn = _conn(db)
+    record, _ = store.add(
+        conn,
+        scope = "personal",
+        fact = "User prefers Python.",
+        key = "language",
+        provenance = "dreaming",
+    )
+    edited = store.update_record(
+        conn, record["id"], {"fact": "User prefers Rust."}, actor = "user"
+    )
+    assert edited["provenance"] == "user"
+    proposed, created = store.add(
+        conn,
+        scope = "personal",
+        fact = "User prefers Go.",
+        key = "language",
+        provenance = "dreaming",
+    )
+    assert created and proposed["status"] == "suppressed"
+    assert store.get(conn, record["id"])["fact"] == "User prefers Rust."
+    conn.close()
+
+
 def test_forgetting_leaves_a_tombstone_that_blocks_recreation(db):
     conn = _conn(db)
     record, _ = store.add(conn, scope = "personal", fact = "User lives in Athens.", key = "city")

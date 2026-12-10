@@ -201,7 +201,7 @@ cd studio/backend
 python -m pytest tests/test_learned_memory.py tests/test_memory_v2.py -q
 ```
 
-Result on 2026-12-10: **66 passed** (52 existing + 14 new). Covered: legacy
+Result on 2026-12-10: **67 passed** (52 existing + 15 new). Covered: legacy
 migration, FTS scope filtering, byte budgeting, `saved_here`, same-value/different-key
 records, conflict protection, tombstone recreation, secret rejection,
 extractor conservatism, operation validation, consolidation/expiry, dreaming

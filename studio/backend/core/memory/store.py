@@ -634,6 +634,9 @@ def update_record(
         fact = validate_fact(patch["fact"])
         fields["fact"] = fact
         fields["fact_hash"] = fact_hash(fact)
+        if actor == "user":
+            # A human correction outranks any later automatic extraction.
+            fields["provenance"] = "user"
     if "key" in patch:
         fields["key"] = validate_key(patch["key"])
     if "category" in patch:

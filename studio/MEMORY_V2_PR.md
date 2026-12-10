@@ -33,7 +33,7 @@ Issue #16769 asks for automatic capture, shared persona profiles, a manager UI a
 
 ### Test plan
 
-- `python -m pytest tests/test_learned_memory.py tests/test_memory_v2.py -q` -> 66 passed.
+- `python -m pytest tests/test_learned_memory.py tests/test_memory_v2.py -q` -> 67 passed.
 - `python tests/bench_memory_v2.py` -> 500 facts, lexical p95 1.68 ms, context p95 7.78 ms, 4096-byte cap.
 - `npm run typecheck`, `npm test -- memory-manager`, `npm run build`.
 - Live isolated Studio + Vite run: screenshots in `studio/memory-v2-screenshots/`.
