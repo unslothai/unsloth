@@ -558,3 +558,24 @@ def test_real_eval_generate_state_keeps_mixed_module_modes():
     assert not any(m.training for m in model.modules())
     restore_eval_generate_state(model, state, release_decode = False)
     assert {name: m.training for name, m in model.named_modules()} == before
+
+
+def test_eval_generate_state_offloads_gguf_packed_blocks_again(monkeypatch):
+    """A GGUF int8 model: for_inference under keep_gguf_int8_codes brings the offloaded packed blocks back beside the
+    codes; the targeted restore runs prepare_gguf_int8, which offloads them again, as for_training did."""
+    try:
+        import unsloth.models._utils as utils
+        import unsloth.models.gguf_packed as gguf_packed
+    except Exception as e:
+        pytest.skip(f"unsloth not importable: {e}")
+    prepared = []
+    monkeypatch.setattr(gguf_packed, "prepare_gguf_int8", lambda model: prepared.append(model))
+    plain = _Model().eval()
+    state = utils.eval_generate_state(plain)
+    utils.restore_eval_generate_state(plain, state, release_decode = False)
+    assert prepared == []
+    model = _Model().eval()
+    model.__dict__[gguf_packed._GGUF_INT8_MARKED] = True
+    state = utils.eval_generate_state(model)
+    utils.restore_eval_generate_state(model, state, release_decode = False)
+    assert prepared == [model]

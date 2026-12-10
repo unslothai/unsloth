@@ -14928,7 +14928,11 @@ def eval_generate_state(model):
     # for_inference sets every module to eval: children still training under an eval root (dropout on for sampling)
     # get their mode back.
     training = [m for m in model.modules() if m.training]
-    return holders, chain, training
+    from .gguf_packed import _GGUF_INT8_MARKED, _gguf_int8_roots
+
+    # GGUF int8 layers: for_inference brings their offloaded packed blocks back beside the kept codes.
+    gguf = any(root.__dict__.get(_GGUF_INT8_MARKED) for root in _gguf_int8_roots(model))
+    return holders, chain, training, gguf
 
 
 def restore_eval_generate_state(
@@ -14937,10 +14941,10 @@ def restore_eval_generate_state(
     release_decode = True,
 ):
     """After that generate(): checkpointing flags, module modes, use_cache off, tokenizer padding side and no
-    generation flag, as before it; nothing else for_inference touched needs undoing for training
-    (the GGUF int8 codes stay through keep_gguf_int8_codes). `release_decode`: free the decode graphs and buffers
-    for training; a caller that knows the generate left none skips its module walks."""
-    holders, chain, training = state
+    generation flag, as before it; nothing else for_inference touched needs undoing for training (the GGUF int8
+    codes stay through keep_gguf_int8_codes; their packed blocks are offloaded again). `release_decode`: free the
+    decode graphs and buffers for training; a caller that knows the generate left none skips its module walks."""
+    holders, chain, training, gguf = state
     for module, flag in holders:
         module.gradient_checkpointing = flag
     for module in training:
@@ -14955,6 +14959,10 @@ def restore_eval_generate_state(
         disable_use_cache(model)
     except ImportError:
         pass
+    if gguf:
+        # As for_training: offload the blocks again (and prepare codes an out-of-memory decode freed).
+        from .gguf_packed import prepare_gguf_int8
+        prepare_gguf_int8(model)
     if release_decode:
         # Decode buffers and graphs make way for training, as for_training does (each call walks the modules).
         from . import _decode_graphs
