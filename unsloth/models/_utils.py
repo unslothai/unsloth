@@ -14934,6 +14934,14 @@ def replan_auto_offload_for_trainer(trainer):
                 if optim_only
                 else None
             )
+            budget = (
+                host_offload_budget_bytes()
+                if picks and host_offload_budget_bytes is not None
+                else None
+            )
+            # The picks are copied to host RAM before BlockSwap packs them (no disk tier on this path).
+            if budget is not None and _auto_offload_host_bytes(layers, picks) > budget:
+                picks = None
         if picks is None and any(need > free.get(device, 0) for device, need in restore.items()):
             per_layer = max(1, swapper.host_bytes() // len(old))
             want = min(len(layers) - 1, len(old) + -(-short // per_layer))

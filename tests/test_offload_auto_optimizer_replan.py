@@ -342,6 +342,21 @@ def test_expert_adapters_re_plan_without_room_to_restore_moves_layers_out_first(
     assert "1 -> " not in capsys.readouterr().out
 
 
+def test_host_first_without_host_ram_for_the_picks_keeps_the_plan(capsys):
+    note = "LoRA on every expert stack would need 9.36 GiB more"
+    ns, state, model, loaded, n = _setup(layer_n = 4, free_n = 5, expert_note = note)
+    moved = _host_first(ns, state, n, 4)
+    ns["_auto_offload_host_bytes"] = lambda layers, picks: len(picks) * 4 * n
+    ns["host_offload_budget_bytes"] = lambda: 4 * n - 1
+    assert ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit")) is loaded
+    assert not moved and not state.removed
+    assert "get_peft_model(offload_layers =" in capsys.readouterr().out
+    # Room for the one pick: the host-first path runs.
+    ns["host_offload_budget_bytes"] = lambda: 4 * n
+    ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
+    assert moved == [7] and state.removed == [loaded]
+
+
 def test_host_first_attach_failure_restores_the_old_plan_before_the_picks(capsys):
     # The picks only fit back on the card once the old plan's layers left it again.
     note = "LoRA on every expert stack would need 9.36 GiB more"
