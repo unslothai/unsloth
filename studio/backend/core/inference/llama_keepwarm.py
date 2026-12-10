@@ -919,7 +919,11 @@ def stash_for_reload(identity, launch = None) -> None:
     _set_last_unloaded(identity, intent = launch)
 
 
-def _note_idle_unload_event(freed, reason: str = "idle", account: Optional[str] = None) -> None:
+def _note_idle_unload_event(
+    freed,
+    reason: str = "idle",
+    account: Optional[str] = None,
+) -> None:
     """Best-effort monitor row for idle unload/swap; shows advertised repo id, not the path."""
     try:
         from core.inference.api_monitor import api_monitor
@@ -929,9 +933,7 @@ def _note_idle_unload_event(freed, reason: str = "idle", account: Optional[str] 
         label = public_model_id(advertised or identifier) or "model"
         if variant and ":" not in label:
             label = f"{label}:{variant}"
-        api_monitor.record_lifecycle(
-            event = "unload", model = label, reason = reason, account_id = account
-        )
+        api_monitor.record_lifecycle(event = "unload", model = label, reason = reason, account_id = account)
     except Exception as exc:
         logger.debug("idle unload monitor event failed: %s", exc)
 
