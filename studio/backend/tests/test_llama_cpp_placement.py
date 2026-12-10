@@ -6002,6 +6002,121 @@ def test_a_partial_raise_kept_on_the_cache_room_falls_back_without_the_cache(
     assert _ubatch_values(cmd) == (["1024"] if mode == "pinned" else ["512"]), cmd
 
 
+def _qwen4_dflash_drafter():
+    """The Qwen4-35B-A3B DFlash Q8_0 sidecar, dims read off its published GGUF header."""
+    db = LlamaCppBackend.__new__(LlamaCppBackend)
+    for attr in (
+        "_context_length",
+        "_kv_lora_rank",
+        "_sliding_window_pattern",
+        "_ssm_inner_size",
+        "_ssm_state_size",
+        "_ssm_group_count",
+        "_ssm_conv_kernel",
+        "_full_attention_interval",
+        "_key_length_mla",
+        "_n_kv_heads_by_layer",
+        "_kv_key_length_swa",
+        "_kv_value_length_swa",
+        "_indexer_key_length",
+        "_compress_ratios",
+        "_shared_kv_layers",
+        "_nextn_predict_layers",
+    ):
+        setattr(db, attr, None)
+    for attr, value in dict(
+        _architecture = "dflash",
+        _n_layers = 5,
+        _n_heads = 16,
+        _n_kv_heads = 2,
+        _embedding_length = 2048,
+        _kv_key_length = 128,
+        _kv_value_length = 128,
+        _feed_forward_length = 6144,
+        _sliding_window = 2048,
+        _vocab_size = 248320,
+    ).items():
+        setattr(db, attr, value)
+    return db
+
+
+@pytest.mark.parametrize(
+    "drafter, draft_ub_priced, ubatch",
+    [
+        # 16 GB card, ~17 GiB of routed experts: the drafter's prompt graph grows with -ub, so 2048
+        # and 1536 fail the cache-room rule and 1024 keeps it (measured: 2048 kept 79% of the cache).
+        (True, True, ["1024"]),
+        # Kill switch: a drafter priced at the default micro-batch whatever -ub is lets 2048 through.
+        (True, False, ["2048"]),
+        # No drafter: the raise costs only the target's compute buffer, so 2048 still keeps the room.
+        (False, True, ["2048"]),
+    ],
+    ids = ["dflash", "dflash_unpriced_ub", "no_drafter"],
+)
+def test_a_spilled_qwen4_prices_the_dflash_prompt_graph_in_the_raise(
+    tmp_path, _moe_cache_host, monkeypatch, drafter, draft_ub_priced, ubatch
+):
+    def estimate(
+        self,
+        *,
+        n_ubatch = None,
+        **_kw,
+    ):
+        ub = int(n_ubatch or 512)
+        return _GIB // 2 + int(0.6 * _GIB * max(0, ub - 512) / 1536)
+
+    monkeypatch.setattr(LlamaCppBackend, "_estimate_compute_buffer_bytes", estimate)
+    draft = tmp_path / "dflash-Qwen4-35B-A3B-Q8_0.gguf"
+    draft.write_bytes(b"draft")
+    db = _qwen4_dflash_drafter()
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_draft_backend_for",
+        lambda self, path: db if str(path) == str(draft) else None,
+    )
+    if not draft_ub_priced:
+        priced = LlamaCppBackend._mtp_draft_compute_bytes
+        monkeypatch.setattr(
+            LlamaCppBackend,
+            "_mtp_draft_compute_bytes",
+            lambda self, n_ctx, **kw: priced(self, n_ctx, **{**kw, "n_ubatch": 512}),
+        )
+    real_moe_backend = _moe_backend
+
+    def moe_backend(*args, **kwargs):
+        backend, gguf = real_moe_backend(*args, **kwargs)
+        main = backend._get_gguf_size_bytes
+        backend._get_gguf_size_bytes = lambda path: (
+            431_124_544 if str(path) == str(draft) else main(path)
+        )
+        return backend, gguf
+
+    monkeypatch.setattr(sys.modules[__name__], "_moe_backend", moe_backend)
+    spec = dict(speculative_type = "dflash", dflash_draft_path = str(draft)) if drafter else {}
+    caps = dict(
+        _CACHE_CAPS_ON,
+        supports_dflash = True,
+        supports_fit_target = True,
+        supports_fit_ctx = True,
+        spec_draft_n_max_flag = "--spec-draft-n-max",
+    )
+    _backend, cmd = _cache_launch(
+        tmp_path,
+        caps = caps,
+        arch = "qwen4exp",
+        size_gib = 19.5,
+        expert_gib = 17,
+        memory = [(0, 15_500, 16_311)],
+        n_ctx = 65536,
+        model_identifier = "unsloth/Qwen4-35B-A3B-GGUF",
+        **spec,
+    )
+
+    assert ("draft-dflash" in cmd) is drafter, cmd
+    assert _has_moe_cache(cmd), cmd
+    assert _ubatch_values(cmd) == ubatch, cmd
+
+
 @pytest.mark.parametrize(
     "cache_switch, cached",
     # Raise costs ~5% of experts (under the 10% rule), so it stays with or without the cache.
