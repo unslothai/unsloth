@@ -3,6 +3,8 @@
 
 """One-level merged and LoRA exports under exports/<name> are discovered safely."""
 
+from __future__ import annotations
+
 import json
 from pathlib import Path
 
