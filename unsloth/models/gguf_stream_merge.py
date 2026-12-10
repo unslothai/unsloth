@@ -74,7 +74,6 @@ def read_gguf_layout(path):
         version, n_tensors, n_kv = struct.unpack_from("<IQQ", head, 4)
         if version < 2:
             raise StreamMergeFallback(f"GGUF version {version} is not supported")
-        # Most headers (vocabulary included) fit in the first read; `need` grows it otherwise.
         buffer = bytearray(head + f.read(32 << 20))
         position = [24]
 
@@ -100,7 +99,6 @@ def read_gguf_layout(path):
             return value.decode("utf-8", errors = "replace")
 
         def skip_strings(count):
-            # A vocabulary is 100k+ strings: one tight loop over the lengths, no per-string decode.
             pos = position[0]
             unpack = struct.unpack_from
             lengths = []
@@ -274,8 +272,7 @@ _SPLIT_KEY_PREFIX = "split."
 
 
 def _read_source_layout(paths):
-    """One layout over every shard of a split GGUF: the first shard's metadata (split keys dropped when written),
-    every shard's tensors in order, each tensor knowing its shard. A single file is its own layout."""
+    """Split keys are dropped from the output: the unsplit header is written from the first shard's metadata."""
     if len(paths) == 1:
         return read_gguf_layout(paths[0])
     shards = [read_gguf_layout(path) for path in paths]
@@ -294,21 +291,17 @@ def _file_identity(st):
 
 
 def _check_open_source(handle, identity):
-    """The open source file is still the one loaded: same inode, size and mtime (checked on the descriptor, so a
-    rewrite or replacement after planning, or during the copy, is caught)."""
+    """Checked on the open descriptor, not the path, so a file replaced after planning is caught too."""
     if identity is not None and _file_identity(os.fstat(handle.fileno())) != identity:
         raise StreamMergeFallback("the source GGUF file changed since the load")
 
 
-# Dense (decoded at load) floating point parameters are copied from the source GGUF, not from the model: a
-# fingerprint taken at load tells whether one was edited since (an in place write, `.data` included).
+# Decoded float weights are copied from the GGUF, not the model: a load-time fingerprint catches edits (`.data` too).
 def _tensor_fingerprint(
     tensor,
     dtype,
     method = None,
 ):
-    """("crc32", value) for host tensors (zlib over the bytes, no copy) or ("sums", row and column sums of the
-    bits) on an accelerator; `method` forces the one recorded at load."""
     value = tensor.detach()
     if value.dtype != dtype:
         value = value.to(dtype)
@@ -321,7 +314,6 @@ def _tensor_fingerprint(
         import zlib
         return method, zlib.crc32(value.cpu().numpy().reshape(-1).view("u1"))
     value = value.reshape(value.shape[0], -1) if value.dim() > 1 else value.reshape(1, -1)
-    # In row chunks: an int64 copy of a whole embedding would need 4x its size in free memory.
     step = max(1, (1 << 22) // max(1, value.shape[1]))
     columns = torch.zeros(value.shape[1], dtype = torch.int64, device = value.device)
     rows = []
@@ -341,9 +333,7 @@ def _same_fingerprint(a, b):
 
 
 def _dense_parameters(base):
-    """(name, live tensor) for every decoded floating point parameter. Layers offload_layers keeps in host RAM are
-    made resident one at a time (their parameters are empty placeholders otherwise); use each tensor before asking
-    for the next."""
+    """(name, live tensor) per decoded float parameter; use each before advancing, as offloaded layers are released."""
     from .gguf_packed import _ResidentLayers
 
     resident = _ResidentLayers(base)
@@ -370,7 +360,6 @@ def _dense_parameters(base):
 
 
 def dense_fingerprints(base):
-    """{name: (dtype, shape, fingerprint)} for the model's decoded floating point parameters."""
     return {
         name: (p.dtype, tuple(p.shape), _tensor_fingerprint(p, p.dtype))
         for name, p in _dense_parameters(base)
@@ -378,7 +367,7 @@ def dense_fingerprints(base):
 
 
 def _dense_edit(base):
-    """The first decoded parameter that differs from its load-time value, or None."""
+    """First decoded parameter edited since the load (or missing), a reason if none was recorded, else None."""
     recorded = base.__dict__.get("_unsloth_gguf_dense_fingerprints")
     if recorded is None:
         error = base.__dict__.get("_unsloth_gguf_dense_fingerprint_error")
@@ -446,8 +435,7 @@ def _tokenizer_mismatch(
         live = [str(t) for t in tokenizer.convert_ids_to_tokens(list(range(n)))]
     except Exception as error:
         return f"the tokenizer's vocabulary could not be read ({type(error).__name__})"
-    # Byte equality with the header first; the slow path decodes it and allows the GGUF's spelling of
-    # SentencePiece's "\u2581" as a space (Gemma's runs of spaces).
+    # Byte equality first; the slow path also takes SentencePiece's "\u2581" and a space as equal (Gemma's space runs).
     if tokens is None and _header_strings_match(layout, _TOKENS_KEY, live):
         tokens = live
     elif tokens is None:
@@ -509,7 +497,6 @@ def _header_strings(
     key,
     limit = None,
 ):
-    """A string array of the source header, decoded (100k+ strings: only on the slow path)."""
     span = layout.get("arrays", {}).get(key)
     if span is None:
         return None
@@ -528,8 +515,6 @@ def _header_merges(layout):
 
 
 def _header_strings_match(layout, key, strings):
-    """Whether the header's array starts with exactly `strings`, compared as bytes: lengths first, then the
-    concatenated UTF-8 (the header's length prefixes masked out with numpy, no per-string decode)."""
     return _header_bytes_match(layout, key, [text.encode("utf-8") for text in strings])
 
 
@@ -555,8 +540,6 @@ def _header_bytes_match(layout, key, encoded):
 
 
 def _bpe_merge_lines(tokenizer):
-    """The BPE merges as UTF-8 "a b" lines, written by the tokenizers library itself (merges.txt) into a
-    RAM-backed temporary folder where there is one: far cheaper than serializing the whole tokenizer to JSON."""
     import tempfile
 
     backend = getattr(tokenizer, "backend_tokenizer", None)
@@ -863,7 +846,6 @@ def _lora_delta(
     device,
     rows = None,
 ):
-    """`sum scaling * B @ A` in float32 for the output rows `rows` (a slice; None = all)."""
     delta = None
     for adapter in adapters:
         A = layer.lora_A[adapter].weight.detach().to(device = device, dtype = torch.float32)
@@ -884,13 +866,11 @@ def _float32_math(device):
         return contextlib.nullcontext()
 
 
-# Rows decoded, merged and requantized at a time: bounds the float32 working set (64 MiB) for any projection.
 _MERGE_CHUNK_ELEMENTS = 1 << 24
 
 
 def _row_order(packed, source, rows, config, name):
-    """The GGUF row order of `packed` (None = identity). Exactly one candidate may match: a base whose rows repeat
-    (an all-zero tensor) matches several orders while the LoRA delta's rows differ, so the order is unknown."""
+    """GGUF row order of `packed` (None = identity). Repeated rows (e.g. all zeros) match several orders: ambiguous."""
     if packed.shape != source.shape:
         raise StreamMergeFallback(f"{name}: the loaded blocks are not the source tensor's shape")
     matches = []
@@ -928,7 +908,6 @@ def _merged_tensor_bytes(
     from .gguf_requant import quantize_rows
 
     if resident is not None:
-        # offload_layers: the decoder layer (packed blocks, LoRA) is made resident while it is read.
         resident.hold(owner)
     base_layer = layer.get_base_layer()
     packed = _resident_packed(base_layer)
@@ -972,8 +951,6 @@ def _gguf_string(value):
 
 
 def _unsplit_header(layout, chat_template):
-    """One file's header for a split source: the first shard's metadata without the split keys, every shard's
-    tensor infos with offsets laid out back to back (each tensor padded to the alignment, as llama.cpp writes)."""
     header = layout["header"]
     kvs = []
     seen_template = False

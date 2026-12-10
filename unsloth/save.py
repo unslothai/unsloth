@@ -6010,8 +6010,7 @@ def _stream_merged_gguf_export(
         raise
     _place_gguf_output(partial, output)
     os.makedirs(save_directory, exist_ok = True)
-    # No weights are written here: an earlier export's checkpoint would sit beside the new GGUF and disagree with
-    # it, so it goes, as a 16-bit save would replace it.
+    # No weights are written here, so an earlier export's checkpoint would disagree with the new GGUF: remove it.
     import glob as _glob
     from unsloth.models.gguf_packed import _CHECKPOINT_FILES
 

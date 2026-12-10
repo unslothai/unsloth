@@ -3423,8 +3423,6 @@ def _record_gguf_base(
         pass
     try:
         from .gguf_stream_merge import dense_fingerprints
-
-        # Edits to these after the load (they are copied from the file by a streamed merge) are detected at export.
         model._unsloth_gguf_dense_fingerprints = dense_fingerprints(model)
     except Exception as error:
         model.__dict__.pop("_unsloth_gguf_dense_fingerprints", None)

@@ -171,7 +171,6 @@ def _packed_lora(
 
     name = "tiny.gguf"
     if split:
-        # llama.cpp's split layout: all metadata in the first shard, the tensors spread over both.
         total = 3 + _LAYERS * 9
         name = "tiny-00001-of-00002.gguf"
         _write_gguf(tmp_path / name, file_type, keep = _first_shard, shard = (0, 2, total), **source)
@@ -496,12 +495,6 @@ def test_kept_merge_takes_the_16bit_route():
     )
 
 
-# ----------------------------------------------------------------------------------------------------------
-# Follow-up fixes: autocast, non-finite merges, ambiguous row order, frozen edits, tokenizer flags, source
-# rewrites, row-chunked merging, stale checkpoints.
-# ----------------------------------------------------------------------------------------------------------
-
-
 def _write(plan, path):
     sm.write_stream_merged_gguf(plan, path)
     return path.read_bytes()
@@ -529,7 +522,6 @@ def test_non_finite_merge_falls_back(tmp_path):
 
 
 def test_rows_matching_several_orders_fall_back(tmp_path):
-    # An all-zero q_proj matches the identity and llama.cpp's rotary order alike; its LoRA rows do not.
     model = _packed_lora(tmp_path, zero_q = True)
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
     assert plan is not None, reason
@@ -542,7 +534,7 @@ def test_frozen_weight_edits_take_the_16bit_route(tmp_path):
     assert sm.plan_stream_merge(model, None, "q4_k_m")[0] is not None
     norm = model.get_base_model().model.layers[0].input_layernorm.weight
     saved = norm.detach().clone()
-    norm.data.fill_(3.0)  # `.data`: no autograd version bump
+    norm.data.fill_(3.0)
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
     assert plan is None and "input_layernorm" in reason
     norm.data.copy_(saved)
@@ -553,7 +545,7 @@ def test_frozen_weight_edits_take_the_16bit_route(tmp_path):
     assert plan is None and "embed_tokens" in reason
     with torch.no_grad():
         embed[[3, 4]] = embed[[4, 3]].clone()
-    # A dtype round trip that keeps the values is not an edit.
+    # A dtype change that keeps the values is not an edit.
     norm.data = norm.data.double()
     assert sm.plan_stream_merge(model, None, "q4_k_m")[0] is not None
 
@@ -624,7 +616,7 @@ def test_row_chunks_do_not_change_the_bytes(tmp_path, monkeypatch):
     model = _packed_lora(tmp_path)
     plan, _ = sm.plan_stream_merge(model, None, "q4_k_m")
     whole = _write(plan, tmp_path / "whole.gguf")
-    monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 3 * _HIDDEN)  # 3 rows, a ragged last chunk
+    monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 3 * _HIDDEN)
     assert _write(plan, tmp_path / "chunked.gguf") == whole
 
 
@@ -704,7 +696,6 @@ def test_split_source_streams_to_the_unsplit_result(tmp_path):
     sm.write_stream_merged_gguf(plans[0], tmp_path / "t1.gguf", chat_template = "{{ x }}")
     sm.write_stream_merged_gguf(plans[1], tmp_path / "t2.gguf", chat_template = "{{ x }}")
     assert (tmp_path / "t1.gguf").read_bytes() == (tmp_path / "t2.gguf").read_bytes()
-    # A rewritten second shard is seen at planning and on the open descriptors.
     second = tmp_path / "split" / "tiny-00002-of-00002.gguf"
     stat = os.stat(second)
     os.utime(second, ns = (stat.st_atime_ns, stat.st_mtime_ns + 10**9))
@@ -715,8 +706,6 @@ def test_split_source_streams_to_the_unsplit_result(tmp_path):
 
 
 def test_empty_placeholders_fingerprint_and_fall_back(tmp_path):
-    # offload_layers leaves empty placeholders in a layer that is not resident: fingerprints and the row check must
-    # not raise on them.
     empty = torch.empty(0, dtype = torch.bfloat16)
     assert sm._same_fingerprint(sm._tensor_fingerprint(empty, torch.bfloat16), ("empty", ()))
     model = _packed_lora(tmp_path)
