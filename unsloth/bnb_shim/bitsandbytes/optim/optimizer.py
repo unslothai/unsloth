@@ -703,6 +703,20 @@ class Optimizer8bit(torch.optim.Optimizer):
                         if isinstance(v, torch.Tensor):
                             self.state[p][k] = v.to(p.device)
 
+    def _unsloth_preflight_overrides(self):
+        """Refuse unsupported overrides before any weight steps, so a refusal can't leave earlier weights stepped."""
+        if not self.initialized:
+            self.check_overrides()
+        if any(
+            _unsupported(c, self)
+            for d in (self.mng.index2config, self.mng.pid2config)
+            for c in d.values()
+        ):
+            for gindex, group in enumerate(self.param_groups):
+                for pindex, p in enumerate(group["params"]):
+                    if p.grad is not None:
+                        _refuse_unsupported(self.get_config(gindex, pindex, group), self)
+
     def check_overrides(self):
         for module, attr, config in self.mng.module_weight_config_triple:
             pmodule = getattr(module, attr)
@@ -733,16 +747,7 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.check_overrides()
             self.to_gpu()
             self.initialized = True
-        if any(
-            _unsupported(c, self)
-            for d in (self.mng.index2config, self.mng.pid2config)
-            for c in d.values()
-        ):
-            # Refuse before any param steps: a later refusal must not leave earlier weights stepped.
-            for gindex, group in enumerate(self.param_groups):
-                for pindex, p in enumerate(group["params"]):
-                    if p.grad is not None:
-                        _refuse_unsupported(self.get_config(gindex, pindex, group), self)
+        self._unsloth_preflight_overrides()
         if _multi_tensor_step(self):
             return loss
         for gindex, group in enumerate(self.param_groups):
@@ -1270,14 +1275,18 @@ def _refuse_unsupported(
         )
 
 
+# Set by a loader (FSDP2 / TP) that allocated gnorm_vec but restored no saved history into it.
+_GNORM_UNSEEDED = "_unsloth_gnorm_vec_unseeded"
+
+
 def _clipping_scales(p, grad, state, config, step, beta1, beta2, eps):
     """(gnorm_scale, update_scale) on device, None when off. A fresh history is filled with this grad, not zeros."""
     gnorm_scale = None
     percentile = config.get("percentile_clipping", 100)
     if percentile < 100:
         gnorm_vec = state.get("gnorm_vec")
-        seed = gnorm_vec is None
-        if seed:
+        seed = state.pop(_GNORM_UNSEEDED, False) or gnorm_vec is None
+        if gnorm_vec is None:
             gnorm_vec = state["gnorm_vec"] = torch.zeros(
                 (100,), dtype = torch.float32, device = p.device
             )
