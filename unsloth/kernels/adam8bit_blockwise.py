@@ -278,7 +278,7 @@ def _adam8bit_blockwise_kernel(
     BLOCK: tl.constexpr,  # 256: one absmax per block
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
     V_FLOOR: tl.constexpr = False,  # a positive second moment never encodes to zero (8-bit embedding state)
-    SCALE_PTR: tl.constexpr = False,  # GNORM_SCALE is a float32 device pointer (clipping kept on device)
+    SCALE_PTR: tl.constexpr = False,
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
@@ -365,7 +365,7 @@ def _adam32bit_kernel(
     CAPTURABLE: tl.constexpr,  # STEP / LR are device pointers
     BLOCK: tl.constexpr,  # elements per program
     EXACT: tl.constexpr,  # bnb-exact PTX rounding
-    SCALE_PTR: tl.constexpr = False,  # GNORM_SCALE points at float32 [gnorm_scale, update_scale] (clipping)
+    SCALE_PTR: tl.constexpr = False,
 ):
     offs = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     valid = offs < N
@@ -376,8 +376,7 @@ def _adam32bit_kernel(
     g_in = tl.load(G + offs, valid, 0.0)
     g = g_in.to(tl.float32)
     if SCALE_PTR:
-        # bitsandbytes' 32-bit kernel stores the scaled gradient back in the gradient dtype, and scales the
-        # step size by max_unorm's update scale
+        # bitsandbytes' 32-bit kernel rounds the scaled gradient to its dtype
         g = _mul(g, tl.load(GNORM_SCALE) + tl.zeros(g.shape, tl.float32), EXACT)
         g = g.to(g_in.dtype).to(tl.float32)
         step_size = _mul(tl.load(GNORM_SCALE + 1) + tl.zeros(g.shape, tl.float32), step_size, EXACT)
@@ -899,9 +898,7 @@ def adam_8bit_blockwise_step(
 ):
     """bitsandbytes optimizer_update_8bit_blockwise("adam", ...) in place. step / lr: Python
     numbers, or device tensors (CUDA graph capture). v_floor: a positive second moment keeps a nonzero
-    code (MultiTensorPlan.launch's own), for embedding state bitsandbytes would keep in 32-bit.
-    gnorm_scale: a number, or a 1-element float32 device tensor (read by the kernel, no host sync).
-    decay_before: None follows decay_first(), True / False pins the order."""
+    code (embedding state that bitsandbytes keeps in 32-bit)."""
     v_floor = bool(v_floor)
     scale_ptr = torch.is_tensor(gnorm_scale)
     first = decay_first() if decay_before is None else bool(decay_before)
@@ -959,7 +956,7 @@ def adam_8bit_blockwise_step(
         BLOCK = BLOCKSIZE,
         EXACT = _EXACT,
         V_FLOOR = v_floor,
-        SCALE_PTR = scale_ptr,  # always passed: the launcher tail needs every constexpr
+        SCALE_PTR = scale_ptr,  # always passed: the launcher needs every trailing constexpr
     )
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, blocks)
@@ -980,10 +977,7 @@ def adam_32bit_step(
     gnorm_scale = 1.0,
     decay_before = None,
 ):
-    """bitsandbytes optimizer_update_32bit("adam", ...) in place (no skip_zeros). gnorm_scale: a number, or a
-    float32 device tensor [gnorm_scale, update_scale] (max_unorm's step-size scale), read by the kernel with no
-    host sync; the scaled gradient is then rounded to its dtype as bitsandbytes' kernel does. decay_before: None
-    follows decay_first(), True / False pins the order."""
+    """gnorm_scale: a number, or a float32 device tensor [gnorm_scale, update_scale], read with no host sync."""
     scale_ptr = torch.is_tensor(gnorm_scale)
     first = decay_first() if decay_before is None else bool(decay_before)
     planned = type(step) is int and type(lr) is float and not scale_ptr
@@ -1030,7 +1024,7 @@ def adam_32bit_step(
         CAPTURABLE = capturable,
         BLOCK = _ELEMS_32,
         EXACT = _EXACT,
-        SCALE_PTR = scale_ptr,  # always passed: the launcher tail needs every constexpr
+        SCALE_PTR = scale_ptr,
     )
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, None)

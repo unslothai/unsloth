@@ -1236,7 +1236,7 @@ def _unsupported(
         return True
     clipping = config.get("percentile_clipping", 100)
     if type(clipping) is not int or not 0 <= clipping <= 100:
-        return True  # refused by _refuse_unsupported; the step's preflight sees it before any weight moves
+        return True  # refused by _refuse_unsupported
     if config.get("max_unorm", 0.0) > 0.0 or clipping < 100:
         if optimizer is not None:
             name = getattr(optimizer, "optimizer_name", None)
@@ -1271,15 +1271,7 @@ def _refuse_unsupported(
 
 
 def _clipping_scales(p, grad, state, config, step, beta1, beta2, eps):
-    """bitsandbytes' gradient and update scales for Adam, as Optimizer2State.update_step computes them, kept
-    on the device (no host read). percentile_clipping < 100 (bitsandbytes < 0.50): the squared norm of this
-    weight's gradient goes to gnorm_vec[step % 100], the clip value is the square root of the given
-    percentile (sorted index, 0 = the minimum) of that history, and the gradient scales by clip / norm when
-    above it. Step 1 fills every slot, as bitsandbytes does; so does the first clipped step of a weight
-    whose state has no history yet (a checkpoint saved with clipping off), which would otherwise clip
-    against 99 zeros. max_unorm > 0 (32-bit state only; bitsandbytes' 8-bit blockwise kernel never applies
-    it): the norm of the bias-corrected Adam update is capped at max_unorm times the weight's norm before
-    the step. Returns (gnorm_scale, update_scale): 0-d float32 tensors, None when the option is off."""
+    """(gnorm_scale, update_scale) on device, None when off. A fresh history is filled with this grad, not zeros."""
     gnorm_scale = None
     percentile = config.get("percentile_clipping", 100)
     if percentile < 100:
@@ -1331,9 +1323,7 @@ def _f32(x):
 
 
 def _clipped_adam_step(p, grad, state, config, step, lr, eight, kernels):
-    """Adam with percentile_clipping / max_unorm (eager, non-capturable): the scales from _clipping_scales stay
-    on the device and the Triton kernel reads them (torch ops without Triton). percentile_clipping exists only
-    in bitsandbytes < 0.50, whose kernels decay the weight after the step: that order, whatever the default."""
+    """percentile_clipping decays after the step (bitsandbytes < 0.50's order); otherwise decay_first() decides."""
     beta1, beta2 = config["betas"][0], config["betas"][1]
     eps, weight_decay = config["eps"], config["weight_decay"]
     gnorm_scale, update_scale = _clipping_scales(p, grad, state, config, step, beta1, beta2, eps)

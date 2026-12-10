@@ -565,8 +565,7 @@ def _route_32bit(original):
             a is not None
             and not a.get("skip_zeros", False)
             and (a.get("unorm_vec") is None or not a.get("max_unorm", 0.0) > 0.0)
-            # bitsandbytes' 32-bit kernel rounds a clipped half-precision gradient to its dtype first; a
-            # tensor scale is not compared on the host (no data-dependent branch under tracing)
+            # half-precision grads: unit scale only (bnb rounds clipped ones); tensor scales are never read on host
             and (a["g"].dtype is torch.float32 or _unit_scale(a.get("gnorm_scale", 1.0)))
         ):
             step, counter = _ROUTES_32BIT.get(a.get("optimizer_name"), (None, None))

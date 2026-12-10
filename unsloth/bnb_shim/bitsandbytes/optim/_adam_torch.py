@@ -188,9 +188,7 @@ def adam_32bit_torch(
     decay_before = None,
 ):
     """bitsandbytes optimizer_update_32bit("adam", ...) in place (no skip_zeros). update_scale: a 0-d
-    tensor multiplying the step size, max_unorm's scale (optimizer.py _clipping_scales). round_g: store the
-    scaled gradient back in its dtype first, as bitsandbytes' 32-bit kernel does under clipping. decay_before:
-    None follows decay_first()."""
+    tensor multiplying the step size; round_g rounds the scaled gradient to its dtype (bnb 32-bit kernel)."""
     if p.numel() == 0:
         return
     cd = compute_dtype
