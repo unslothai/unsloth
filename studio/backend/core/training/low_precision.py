@@ -85,6 +85,58 @@ def low_precision_module_counts(model: Any) -> dict[str, int]:
     return dict(counts)
 
 
+# lora_base_precision choices that ask Core for load_in_fp8; an FP8 layer shows under one of these names.
+_LOAD_IN_FP8_PRECISIONS = ("fp8", "fp8_block")
+_FP8_COUNT_MARKERS = ("Float8", "FP8", "Fp8", "float8")
+
+
+def _quant_config_dict(quant: Any) -> dict:
+    if isinstance(quant, dict):
+        return quant
+    to_dict = getattr(quant, "to_dict", None)
+    if callable(to_dict):
+        try:
+            return dict(to_dict())
+        except Exception:
+            pass
+    return {"quant_method": getattr(quant, "quant_method", None)}
+
+
+def _checkpoint_quant_config(model: Any) -> Optional[dict]:
+    config = getattr(model, "config", None)
+    text_config = getattr(config, "text_config", None)
+    quant = getattr(config, "quantization_config", None) or getattr(
+        text_config, "quantization_config", None
+    )
+    return _quant_config_dict(quant) if quant else None
+
+
+def _describe_quant(quant: dict) -> str:
+    method = quant.get("quant_method")
+    method = str(getattr(method, "value", method) or "unknown").lower()
+    algo = quant.get("quant_algo") or (quant.get("quantization") or {}).get("quant_algo")
+    return f"{method} ({algo})" if algo else method
+
+
+def fp8_not_applied_warning(precision: Any, model: Any, counts: dict) -> Optional[str]:
+    """The run warning when FP8 base precision converted no layer: Core keeps a checkpoint that is already
+    quantized (bitsandbytes, MXFP4, NVFP4, GPTQ...) in its own format and only prints it to the log."""
+    if precision not in _LOAD_IN_FP8_PRECISIONS or model is None:
+        return None
+    if any(marker in name for name in counts for marker in _FP8_COUNT_MARKERS):
+        return None
+    config = getattr(model, "config", None)
+    name = getattr(config, "_name_or_path", None) or "this model"
+    quant = _checkpoint_quant_config(model)
+    if quant is not None:
+        return (
+            f"FP8 base precision was not applied: {name} is already quantized as {_describe_quant(quant)}, "
+            "and only 16-bit checkpoints are converted to FP8. It trains in its own format instead. "
+            "For FP8, pick the model's 16-bit (bf16) checkpoint."
+        )
+    return f"FP8 base precision was not applied: Unsloth converted no layer of {name} to FP8."
+
+
 _FP8_LORA_KERNELS = "unsloth.kernels.fp8_lora"
 
 
