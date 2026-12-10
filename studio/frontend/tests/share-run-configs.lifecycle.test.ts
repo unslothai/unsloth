@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import type { ChatSearch } from "../src/features/chat/chat-search.ts";
 import type * as ImportConfig from "../src/features/model-picker/sharing/import-config.ts";
@@ -397,6 +398,14 @@ test("a known safetensors model is refused for GGUF links and needs an MLX machi
   }
   assert.match(app.errors[1], /needs a Mac that runs MLX/);
   assert.equal(app.lookups.length, 1);
+  // A model-less MLX link is refused once the machine is known not to run MLX, not asked for a model.
+  for (const mlxRefused of [false, true]) {
+    app.inbox.submit({ id: `bare-${mlxRefused}`, value: { format: "mlx", config: { nParallel: 3 } } });
+    app.lookupFromHub({ pending: app.inbox.getSnapshot(), mlxRefused });
+    assert.equal(app.inbox.getSnapshot() === null, mlxRefused);
+  }
+  assert.deepEqual([app.errors.length, app.errors[2]], [3, app.errors[1]]);
+  assert.match(readFileSync(new URL("../src/features/model-picker/sharing/link-editor.tsx", import.meta.url), "utf8"), /mlx &&\s*s\.fetched &&\s*!s\.verdictStale &&\s*!s\.detectionDeferred &&\s*!isServedByMlx\(false, s\.deviceType, s\.chatOnlyReason, s\.mlxInference\),[\s\S]*!currentModel &&\s*!mlxRefused;/);
 });
 
 for (const failure of [false, true]) {

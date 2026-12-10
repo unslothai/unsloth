@@ -8,7 +8,11 @@ import {
   patchModelConfigDraft,
   readModelConfigDraft,
 } from "../model-config/model-config-draft";
-import { SHARED_CONFIG_KEYS, mergeSharedRunConfig } from "./fields";
+import {
+  SHARED_CONFIG_KEYS,
+  mergeSharedRunConfig,
+  sharedRunConfigBaseline,
+} from "./fields";
 import {
   type RunConfigImport,
   type RunConfigRequest,
@@ -49,7 +53,8 @@ export function scheduleRunConfigImport({
     if (Object.keys(pending.value.config).length === 0) {
       runConfigInbox.take(pending.id, key);
       if (pending.value.model || ggufVariant) {
-        onImport({ changes: {}, model: pending.value.model, ggufVariant });
+        const { model, format } = pending.value;
+        onImport({ changes: {}, model, ggufVariant, format });
       }
       return;
     }
@@ -68,10 +73,11 @@ export function scheduleRunConfigImport({
     }
     const { format } = pending.value;
     const merged = mergeSharedRunConfig(draft.config, patch, format);
+    const before = sharedRunConfigBaseline(draft.config, patch, format);
     const changes = Object.fromEntries(
       SHARED_CONFIG_KEYS.filter(
         (field) =>
-          JSON.stringify(draft.config[field]) !== JSON.stringify(merged[field]),
+          JSON.stringify(before[field]) !== JSON.stringify(merged[field]),
       ).map((field) => [field, merged[field]]),
     );
     if (Object.hasOwn(patch, "llamaExtraArgs")) {
@@ -81,7 +87,7 @@ export function scheduleRunConfigImport({
     patchModelConfigDraft(key, (current) =>
       mergeSharedRunConfig(current, patch, format),
     );
-    onImport({ changes, model: pending.value.model, ggufVariant });
+    onImport({ changes, model: pending.value.model, ggufVariant, format });
     toast.success("Settings imported from link", {
       id: pending.id,
       description: "Review before loading.",

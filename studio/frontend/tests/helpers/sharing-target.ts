@@ -9,6 +9,7 @@ import * as localPath from "../../src/lib/local-path.ts";
 import { loadWithStubs } from "./module-stubs.ts";
 
 export const {
+  MLX_MACHINE_ERROR,
   isKnownNonGgufModel,
   isRunConfigModelInput,
   isRunConfigVariantUnresolved,

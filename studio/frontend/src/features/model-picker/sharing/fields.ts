@@ -17,6 +17,7 @@ import {
   N_PARALLEL_MAX,
   N_PARALLEL_MIN,
   SPECULATIVE_TYPES,
+  savedContextPin,
 } from "../model-config/per-model-config";
 import { MLX_ONLY_SPEC_TYPES } from "@/lib/speculative-modes";
 import { validSharedExtraArgs } from "./extra-args";
@@ -256,6 +257,17 @@ export function formatSharedConfigValue(
     : typeof value === "string" && value !== ""
       ? value
       : JSON.stringify(value);
+}
+
+/** The settings an import is compared against: an MLX link carrying a context clears the legacy pin it replaces. */
+export function sharedRunConfigBaseline(
+  config: PerModelConfig,
+  patch: Partial<PerModelConfig>,
+  format?: "mlx",
+): PerModelConfig {
+  return format === "mlx" && Object.hasOwn(patch, "customContextLength")
+    ? { ...config, customContextLength: savedContextPin(config) }
+    : config;
 }
 
 export function mergeSharedRunConfig(

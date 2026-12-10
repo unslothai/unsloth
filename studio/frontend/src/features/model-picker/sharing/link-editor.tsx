@@ -16,9 +16,11 @@ import {
   isExternalModelId,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { usePlatformStore } from "@/config/env";
 import { useHfTokenStore, useInventoryVersion } from "@/features/hub";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { isServedByMlx } from "../model-config/per-model-config";
 import { type RunConfigRequest, runConfigInbox } from "./inbox";
 import {
   type RunConfigNavigation,
@@ -48,6 +50,15 @@ export function SharedRunConfigLinkEditor({
   const hfToken = useHfTokenStore((state) => state.token) || undefined;
   const inventoryVersion = useInventoryVersion();
   const mlx = pending.value.format === "mlx";
+  // Only a settled verdict refuses; while it is unknown the link waits for a model as before.
+  const mlxRefused = usePlatformStore(
+    (s) =>
+      mlx &&
+      s.fetched &&
+      !s.verdictStale &&
+      !s.detectionDeferred &&
+      !isServedByMlx(false, s.deviceType, s.chatOnlyReason, s.mlxInference),
+  );
   const currentModel = useChatRuntimeStore((state) =>
     isExternalModelId(state.params.checkpoint) ||
     (mlx ? isKnownGgufModel : isKnownNonGgufModel)(
@@ -90,6 +101,7 @@ export function SharedRunConfigLinkEditor({
         routeReady,
         hfToken,
         inventoryVersion,
+        mlxRefused,
       }),
     [
       canOpen,
@@ -101,6 +113,7 @@ export function SharedRunConfigLinkEditor({
       routeReady,
       hfToken,
       inventoryVersion,
+      mlxRefused,
     ],
   );
 
@@ -112,7 +125,8 @@ export function SharedRunConfigLinkEditor({
     !pending.draftKey &&
     !pending.selectedModel &&
     !pending.value.model &&
-    !currentModel;
+    !currentModel &&
+    !mlxRefused;
   return (
     <Dialog
       open={chooseModel}

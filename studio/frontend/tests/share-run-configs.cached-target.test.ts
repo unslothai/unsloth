@@ -516,6 +516,7 @@ function importHarness(
   patch: Partial<Config> = n3,
   ggufVariant: string | null = "Q4_K_M",
   value: { model?: string; ggufVariant?: string; format?: "mlx" } = {},
+  args: Partial<Config> = { maxSeqLength: 4096, customContextLength: 4096 },
 ) {
   const id = `owner/model-${++sequence}`;
   const key = drafts.modelConfigDraftKey(id, ggufVariant);
@@ -524,7 +525,6 @@ function importHarness(
   const toasts: string[] = [];
   const releaseDraft = drafts.retainModelConfigDraft(key);
   t.after(releaseDraft);
-  const args = { maxSeqLength: 4096, customContextLength: 4096 };
   const warm = ["--no-warmup"];
   const config = { ...DEFAULT_PER_MODEL_CONFIG, ...args, llamaExtraArgs: warm };
   drafts.primeModelConfigDraft(key, { config, remembered: true }, "none");
@@ -557,8 +557,8 @@ function importHarness(
   const options = {
     ...{ key, canImport: true, ready: true, hydrated: true },
     pending: inbox.getSnapshot(),
-    onImport: ({ changes, model, ggufVariant }: RunConfigImport) =>
-      imports.push([changes, model, ggufVariant]),
+    onImport: ({ changes, model, ggufVariant, format }: RunConfigImport) =>
+      imports.push([changes, model, ggufVariant, ...(format ? [format] : [])]),
   };
   const draft = () => drafts.readModelConfigDraft(key);
   const edited = () => drafts.isModelConfigDraftEdited(key);
@@ -615,6 +615,12 @@ test("a shared context keeps the pinned sequence length, which an MLX link clear
     assert.equal(config?.customContextLength, customContextLength);
     assert.equal(config?.maxSeqLength, format ? null : 4096);
     assert.deepEqual(app.imports[0][0], { customContextLength });
+  }
+  // A legacy-only pin that becomes Default is listed; the same pin, re-sent, is no change.
+  for (const [patch, listed, format] of [[{ customContextLength: null }, true, "mlx"], [{ customContextLength: 8192 }, false, "mlx"], [n3, false, "mlx"], [{ customContextLength: null }, false, undefined]] as const) {
+    const app = importHarness(t, patch, "Q4_K_M", { format }, { maxSeqLength: 8192, customContextLength: null });
+    await app.run();
+    assert.deepEqual([Object.hasOwn(app.imports[0][0] as object, "customContextLength"), app.imports[0][3]], [listed, format]);
   }
 });
 

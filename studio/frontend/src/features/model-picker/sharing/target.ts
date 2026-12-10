@@ -140,6 +140,9 @@ export function resolveRunConfigTarget(
   };
 }
 
+export const MLX_MACHINE_ERROR =
+  "These run settings are for an MLX model, which needs a Mac that runs MLX.";
+
 /** Why this machine or the chosen model cannot take the link's settings, else null. */
 export function runConfigFormatError(
   value: SharedRunConfig,
@@ -153,7 +156,7 @@ export function runConfigFormatError(
       : "Shared run settings apply only to GGUF models. Reopen the link and choose a GGUF model.";
   }
   if (!servesMlx) {
-    return "These run settings are for an MLX model, which needs a Mac that runs MLX.";
+    return MLX_MACHINE_ERROR;
   }
   return isKnownGgufModel(target.id, selection)
     ? "These run settings are for an MLX model. Reopen the link and choose an MLX model."

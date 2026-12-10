@@ -138,7 +138,7 @@ const { SharedRunConfigReview } = loadConfigUi().module;
 const review = (
   config: Partial<PerModelConfig> | null,
   props: Partial<Parameters<typeof SharedRunConfigReview>[0]> = {},
-  selection: { model?: string; ggufVariant?: string } = {},
+  selection: { model?: string; ggufVariant?: string; format?: "mlx" } = {},
 ) => {
   const draftConfig = { ...D, ...config };
   return SharedRunConfigReview({
@@ -649,6 +649,8 @@ test("review identifies a linked repository or quant and explains possible downl
       }
     }
   }
+  const folder = text(review({}, {}, { ggufVariant: "4-bit", format: "mlx" }));
+  assert.ok(folder.includes("Precision folder selected by link") && folder.includes("If this folder isn’t on this device"));
 });
 
 const yes = () => true;
@@ -664,6 +666,7 @@ function linkEditor(runtime: object, inbox: Inbox) {
       "@/features/auth": { hasAuthToken: yes, mustChangePassword: no },
       "@/features/chat": { isExternalModelId: no, useChatRuntimeStore },
       "@/features/hub": { useHfTokenStore: no, useInventoryVersion: no },
+      "@/config/env": { usePlatformStore: no },
       "@tanstack/react-router": { useNavigate: no, useRouterState },
       "./inbox": { runConfigInbox: inbox },
       "./target": targets,

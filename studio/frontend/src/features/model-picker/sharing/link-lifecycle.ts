@@ -16,7 +16,11 @@ import {
 } from "./cached-target";
 import { type RunConfigRequest, runConfigInbox } from "./inbox";
 import { cancelEditedRunConfigImport } from "./receive-link";
-import { resolveRunConfigTarget, runConfigFormatError } from "./target";
+import {
+  MLX_MACHINE_ERROR,
+  resolveRunConfigTarget,
+  runConfigFormatError,
+} from "./target";
 
 export type RunConfigNavigation = {
   id: string;
@@ -34,7 +38,7 @@ type LinkContext = {
 const newChatId = (pending: RunConfigRequest) =>
   pending.newChatId === undefined ? pending.id : pending.newChatId;
 
-function isOpenable(
+function isLive(
   context: LinkContext,
 ): context is LinkContext & { pending: RunConfigRequest } {
   const { pending } = context;
@@ -43,8 +47,20 @@ function isOpenable(
       !pending.draftKey &&
       context.canOpen &&
       context.settingsHydrated &&
-      runConfigInbox.getSnapshot() === pending &&
-      (pending.selectedModel ?? pending.value.model ?? context.currentModel),
+      runConfigInbox.getSnapshot() === pending,
+  );
+}
+
+function isOpenable(
+  context: LinkContext,
+): context is LinkContext & { pending: RunConfigRequest } {
+  return (
+    isLive(context) &&
+    Boolean(
+      context.pending.selectedModel ??
+        context.pending.value.model ??
+        context.currentModel,
+    )
   );
 }
 
@@ -119,8 +135,16 @@ export function openRunConfigTarget(
     routeReady: boolean;
     hfToken?: string;
     inventoryVersion: number;
+    /** The link is MLX and this machine is known not to run MLX. */
+    mlxRefused?: boolean;
   },
 ): (() => void) | undefined {
+  // An MLX link, with or without a model, is refused before any model prompt where MLX cannot run.
+  if (isLive(context) && !context.pending.target && context.mlxRefused) {
+    runConfigInbox.clear(context.pending.id);
+    toast.error(MLX_MACHINE_ERROR);
+    return;
+  }
   if (!isOpenable(context)) {
     return;
   }
