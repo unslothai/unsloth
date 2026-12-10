@@ -5837,6 +5837,24 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               .getState()
               .providers.find((p) => p.id === parsed.providerId)
           : null;
+        // Max carried from another connection's window is Max here too, unless this model remembers its own.
+        if (
+          provider &&
+          externalMaxTokensUnboundedAtMax(
+            provider.providerType,
+            parsed?.modelId,
+            provider.maxOutputTokens,
+          ) &&
+          externalAtMax(state.params.checkpoint, state.params.maxTokens) &&
+          !(state.rememberParamsPerModel && state.paramsByModel[modelId]?.maxTokens !== undefined)
+        ) {
+          nextMaxTokens = getExternalMaxOutputTokens(
+            provider.providerType,
+            parsed?.modelId,
+            provider.maxOutputTokens,
+            provider,
+          );
+        }
         // Unresolved provider or unread window: the 32,768 fallback would lower it for good.
         if (
           provider &&
@@ -7485,6 +7503,30 @@ function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): v
   ) {
     applyRememberedModelPills(state);
   }
+}
+
+function externalAtMax(checkpoint: string, maxTokens: number): boolean {
+  const selection = parseExternalModelId(checkpoint);
+  const provider = selection
+    ? useExternalProvidersStore
+        .getState()
+        .providers.find((candidate) => candidate.id === selection.providerId)
+    : null;
+  if (!selection || !provider) return false;
+  return (
+    externalMaxTokensUnboundedAtMax(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+    ) &&
+    maxTokens >=
+      getExternalMaxOutputTokens(
+        provider.providerType,
+        selection.modelId,
+        provider.maxOutputTokens,
+        provider,
+      )
+  );
 }
 
 /** Max follows the server's window; a chosen value only comes down to fit. Not persisted. */

@@ -190,3 +190,29 @@ test("a chosen value above the fallback survives a reload before the window is r
   assert.equal(maxTokens(), 64000);
   assert.equal(externalRequestMaxTokens("vllm", MODEL, null, maxTokens(), conn), 64000);
 });
+
+test("Max carries across models whose servers report different windows", async (t) => {
+  const runtime = await boot(t, "max-carry");
+  const store = runtime.useChatRuntimeStore;
+  const small = { id: "max-carry", baseUrl: "http://gpu:8000/v1" };
+  const OTHER = "Qwen/Qwen3-8B";
+  const [row] = useExternalProvidersStore.getState().providers;
+  useExternalProvidersStore.setState({ providers: [{ ...row, models: [MODEL, OTHER] }] });
+  learnServedWindows(small, [
+    { id: MODEL, context_length: 65536 },
+    { id: OTHER, context_length: 120000 },
+  ]);
+  select(runtime, small.id, 65536);
+
+  store.getState().setCheckpoint(buildExternalModelId(small.id, OTHER));
+  assert.equal(store.getState().params.maxTokens, 120000);
+  assert.equal(
+    externalRequestMaxTokens("vllm", OTHER, null, store.getState().params.maxTokens, small),
+    null,
+  );
+
+  // A chosen value is carried as is.
+  select(runtime, small.id, 40000);
+  store.getState().setCheckpoint(buildExternalModelId(small.id, OTHER));
+  assert.equal(store.getState().params.maxTokens, 40000);
+});
