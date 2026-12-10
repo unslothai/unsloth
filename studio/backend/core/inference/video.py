@@ -6224,7 +6224,7 @@ def _evictable_before_video_load_mib(target: Any) -> int:
 
     ordinal = _target_ordinal(target)
     # "fit" can keep more chat models beside the primary one.
-    llamas = [get_llama_cpp_backend(), *(slot.llama for slot in list(model_slots.slots))]
+    llamas = [get_llama_cpp_backend(), *(slot.llama for slot in model_slots.resident())]
     if snapshot_device_memory(target).memory_kind == "unified_memory":
         chat = sum(llama.resident_memory_mib() or 0 for llama in llamas)
     else:

@@ -6,6 +6,7 @@
 import asyncio
 import inspect
 import threading
+import time
 from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -91,6 +92,21 @@ def backends(monkeypatch):
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: True)
     monkeypatch.setattr(model_slots, "stuck", [])
     return primary, extra
+
+
+@pytest.fixture
+def kept_saves(monkeypatch):
+    saves = []
+
+    def saver(account = None):
+        def save(slot):
+            mid = slot in model_slots.stuck and slot not in model_slots.slots and model_slots.busy()
+            saves.append((slot, account, mid and not slot.generations))
+
+        return save
+
+    monkeypatch.setattr("core.inference.chat_swap_kv.kept_kv_saver", saver)
+    return saves
 
 
 def _routed(requested):
@@ -247,7 +263,7 @@ def test_a_load_picks_its_slot(backends):
     assert _selected(alongside) is None
 
 
-def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch):
+def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch, kept_saves):
     _, extra = backends
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: False)
     served = LoadRequest(model_path = "org/B-GGUF", gguf_variant = "Q8_0", alongside = True)
@@ -258,6 +274,7 @@ def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch):
     extra.refs -= 1
     assert _selected(LoadRequest(model_path = "org/D-GGUF")) is None
     assert model_slots.slots == [] and not extra.llama.is_active
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
 
 
 def test_a_kept_model_with_no_gpu_layers_does_not_hold_the_gpu(backends):
@@ -303,7 +320,7 @@ def test_turning_the_setting_off_saves_first_and_unloads_after_the_reply(backend
     assert model_slots.slots == [] and model_slots.stuck == [extra] and model_slots.holds_vram()
 
 
-def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch):
+def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch, kept_saves):
     primary, extra = backends
     _hold_chat_claim(monkeypatch)
     released, release = [], inf.release_chat_gpu_claim
@@ -312,6 +329,7 @@ def test_unload_drops_only_the_named_extra_slot(backends, monkeypatch):
     assert response.status == "unloaded"
     assert primary.is_loaded and not extra.llama.is_loaded and model_slots.slots == []
     assert released == [False] and gpu_arbiter.current_owner() == gpu_arbiter.CHAT
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
 
 
 def test_a_failed_llama_unload_still_cleans_the_orchestrator(backends):
@@ -1925,10 +1943,17 @@ def test_a_managed_engine_load_never_lands_in_a_kept_slot(backends):
     assert _selected(kept.model_copy(update = {"alongside": True})) is None
 
 
-def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends):
+def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends, kept_saves):
     _, extra = backends
     generating = threading.Event()
     extra.generations.add(generating)
+
+    def reply():
+        generating.wait(10)
+        time.sleep(0.1)  # still unwinding after its cancel
+        extra.generations.discard(generating)
+
+    threading.Thread(target = reply, daemon = True).start()
     request = LoadRequest(model_path = "org/C", engine = "vllm")
     with pytest.raises(HTTPException) as excinfo:
         inf._gate_kept_models(request, cancel = False)
@@ -1938,6 +1963,7 @@ def test_a_managed_engine_load_refuses_while_a_kept_model_generates(backends):
     assert not generating.is_set() and model_slots.slots == [extra]
     asyncio.run(inf._retire_kept_models(forced))
     assert generating.is_set() and model_slots.slots == [] and not extra.llama.is_active
+    assert kept_saves == [(extra, inf.current_account_id(), True)]
 
 
 def test_kept_models_go_only_once_nothing_can_reject_a_managed_load():

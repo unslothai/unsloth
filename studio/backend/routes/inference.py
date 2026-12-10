@@ -143,7 +143,7 @@ from core.inference.audio_errors import (
     sanitize_runtime_detail,
 )
 from core.inference.audio_cpp_outputs import NO_STEMS
-from core.inference import context_refusal, hub_replay
+from core.inference import chat_swap_kv, context_refusal, hub_replay
 from core.inference.gen_stepper import ThreadStepper
 from core.inference.context_window import (
     _counted_overflow,
@@ -21968,7 +21968,11 @@ async def load_model_gated(
                             reports = await asyncio.to_thread(
                                 lambda: {slot: _kept_slot_reports(slot) for slot in victims}
                             )
-                            dropped = await asyncio.to_thread(model_slots.evict_these, victims)
+                            dropped = await asyncio.to_thread(
+                                model_slots.evict_these,
+                                victims,
+                                chat_swap_kv.kept_kv_saver(current_account_id()),
+                            )
                         note_keyed([r for slot in dropped for r in reports.get(slot, ())])
                         if not dropped:
                             # An active model off the short GPUs frees nothing there: load beside it.
@@ -22043,7 +22047,11 @@ async def load_model_gated(
                                     lambda: {slot: _kept_slot_reports(slot) for slot in victims}
                                 )
                                 _still_wanted()
-                                dropped = await asyncio.to_thread(model_slots.evict_these, victims)
+                                dropped = await asyncio.to_thread(
+                                    model_slots.evict_these,
+                                    victims,
+                                    chat_swap_kv.kept_kv_saver(current_account_id()),
+                                )
                                 note_keyed([r for slot in dropped for r in reports.get(slot, ())])
                                 evicted += [
                                     _model_key(s.request) for s in dropped if s.request is not None
@@ -22311,11 +22319,20 @@ async def _retire_kept_models(request: LoadRequest) -> None:
     from core.inference.gpu_arbiter import note_evictions
 
     _gate_kept_models(request)
+    # A cancelled reply still running would cost its model the save.
+    deadline = time.monotonic() + _POST_CANCEL_DRAIN_TIMEOUT_S
+    while model_slots.all_generations() and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+        _gate_kept_models(request)
     # Named before the teardown, while their public ids are still live.
     kept = await asyncio.to_thread(
         lambda: {slot: _kept_slot_reports(slot) for slot in list(model_slots.slots)}
     )
-    await asyncio.to_thread(model_slots.unload_extra_models, strict = True)
+    await asyncio.to_thread(
+        model_slots.unload_extra_models,
+        strict = True,
+        save_kv = chat_swap_kv.kept_kv_saver(current_account_id()),
+    )
     retired = [r for slot, found in kept.items() if slot not in model_slots.slots for r in found]
     note_evictions(retired)
     _record_unloads(retired, "evicted")
@@ -22628,7 +22645,9 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
             kept = await asyncio.to_thread(
                 lambda: {slot: _kept_slot_reports(slot) for slot in list(model_slots.slots)}
             )
-            await asyncio.to_thread(model_slots.unload_idle)
+            await asyncio.to_thread(
+                model_slots.unload_idle, chat_swap_kv.kept_kv_saver(current_account_id())
+            )
             unloaded = [
                 r for slot, found in kept.items() if slot not in model_slots.slots for r in found
             ]
@@ -24110,13 +24129,15 @@ async def _load_model_impl(
                 request.gguf_variant or getattr(llama_backend, "hf_variant", None),
             )
             # Clear any idle-unload reload stash now, not only on the next poll.
-            from core.inference.llama_keepwarm import note_model_loaded
+            from core.inference.llama_keepwarm import note_model_loaded, restore_unload_kv
 
             llama_backend._openai_gguf_companion_roots = tuple(request._gguf_companion_roots)
             llama_backend._openai_gguf_companion_state = gguf_companion_state
             _note_replay_launch(llama_backend, request)
             if replacing:
                 await asyncio.to_thread(note_model_loaded, llama_backend)
+            else:
+                await asyncio.to_thread(restore_unload_kv, llama_backend, routed_slot.get().account)
             # Else None, or the catalog id a /models/load named: only those loads have an alias to keep.
             llama_backend._openai_advertised_id = ollama_advertised_id
 
@@ -24363,7 +24384,7 @@ async def _load_model_impl(
             _load_event, model_log_label if native_grant_backed else config.identifier, None
         )
         # Consume the reload stash: an MLX swap's chat context is restored, anything else dropped.
-        from core.inference.llama_keepwarm import note_model_loaded
+        from core.inference.llama_keepwarm import note_model_loaded, restore_unload_kv
 
         if replacing:
             await asyncio.to_thread(note_model_loaded, backend)
@@ -24372,6 +24393,8 @@ async def _load_model_impl(
                 request.model_path,
                 model_log_label if native_grant_backed else config.identifier,
             )
+        else:
+            await asyncio.to_thread(restore_unload_kv, backend, routed_slot.get().account)
 
         # Load inference configuration parameters
         inference_config = load_inference_config(config.identifier)
@@ -26053,7 +26076,9 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
             while (extra.generations or extra.refs > 1) and time.monotonic() < deadline:
                 await asyncio.sleep(0.05)
                 _raise_or_cancel_slot_generations(extra, force = request.force_cancel_active)
-            await asyncio.to_thread(model_slots.drop, extra)
+            await asyncio.to_thread(
+                model_slots.drop, extra, chat_swap_kv.kept_kv_saver(current_account_id())
+            )
         await asyncio.to_thread(release_chat_after_kept_models)
         api_monitor.record_lifecycle(
             event = "unload", model = _lifecycle_model_label(request.model_path), reason = "manual"

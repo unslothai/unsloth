@@ -229,8 +229,9 @@ def media_load_frees_vram_mib() -> dict[int, int]:
             return {}
         routes = sys.modules.get("routes.inference")
         if arb.CHAT in held and routes is not None:
-            slots = list(getattr(sys.modules.get("core.inference.model_slots"), "slots", ()))
-            llamas = [routes.get_llama_cpp_backend(), *(slot.llama for slot in slots)]
+            slots = sys.modules.get("core.inference.model_slots")
+            kept = slots.resident() if slots else ()
+            llamas = [routes.get_llama_cpp_backend(), *(slot.llama for slot in kept)]
             for llama in {id(llama): llama for llama in llamas}.values():
                 if llama.is_loaded:
                     add(llama.gpu_footprint_gb(), 1024)
@@ -301,7 +302,7 @@ def server_host_mib(owners: Iterable[str], *, idle_h3: bool = False) -> int:
     if arb.CHAT in owners and routes is not None:
         servers += [routes.get_llama_cpp_backend(), routes._peek_inference_backend()]
         slots = sys.modules.get("core.inference.model_slots")
-        for slot in list(getattr(slots, "slots", ())):
+        for slot in slots.resident() if slots else ():
             servers += [slot.llama, slot.orchestrator]
     return sum(map(_private_host_mib, {_server_pid(s) or 0: s for s in servers}.values()))
 

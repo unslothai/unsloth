@@ -422,6 +422,61 @@ async def save_chat_kv_before_unload(
         logger.debug("chat KV save before unload failed: %s", exc)
 
 
+def kept_kv_saver(account: Optional[str] = None, cancelled: Callable[[], bool] = lambda: False):
+    """``model_slots.drop``'s ``save_kv`` for one teardown of kept models: they share one budget.
+    A request's ``account`` must own each model it saves, as for the active one."""
+    deadline = time.monotonic() + SWAP_KV_SAVE_BUDGET_S
+    return lambda slot: _save_kept_kv(slot, deadline, account, cancelled)
+
+
+def _save_kept_kv(slot, deadline: float, account: Optional[str], cancelled) -> None:
+    from core.inference import model_slots
+    from core.inference.llama_keepwarm import stash_unload_kv
+    try:
+        if slot.generations or account not in (None, slot.account) or not _keep_kv():
+            return
+        if cancelled() or time.monotonic() >= deadline:
+            return
+        saver = model_slots.in_slot(slot, _chat_saver)
+        if saver is None:
+            return
+        identity, save = saver
+        lock, abort, saved = threading.Lock(), threading.Event(), []
+
+        def run() -> None:
+            manifest = None
+            try:
+                manifest = save(
+                    lambda: abort.is_set()
+                    or time.monotonic() >= deadline
+                    or bool(slot.generations)
+                    or cancelled()
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("chat KV save before a kept model's unload failed: %s", exc)
+            with lock:
+                late = abort.is_set()
+                if not late:
+                    saved.append(manifest)
+            if late:
+                _delete(manifest)
+
+        # On a thread of its own, so a hung save never holds the teardown past the budget.
+        thread = threading.Thread(target = run, name = "chat-kv-kept-save", daemon = True)
+        thread.start()
+        thread.join(max(0.0, deadline - time.monotonic()))
+        with lock:
+            abort.set()
+            manifest = saved[0] if saved else None
+        if manifest and _keep_kv():
+            mlx = {"identity": identity} if identity[-1] == "mlx" else {}
+            stash_unload_kv({**mlx, **manifest, "kept": slot.account})
+        else:
+            _delete(manifest)
+    except Exception as exc:  # noqa: BLE001 - the teardown goes ahead without it
+        logger.debug("chat KV save before a kept model's unload failed: %s", exc)
+
+
 async def save_chat_kv_before_swap(
     owner: str,
     media: str,

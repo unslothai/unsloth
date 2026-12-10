@@ -1206,10 +1206,14 @@ def test_gguf_and_mlx_saves_are_restored_only_onto_their_own_model(env, mlx, mon
     assert len(mlx.restores) == 1 and kw._unload_kv == []
 
 
+@pytest.mark.parametrize("kept", [None, "owner"])
 @pytest.mark.parametrize("swapped", ["unsloth/B-MLX", "unsloth/A-MLX"])
-def test_an_mlx_load_restores_the_newest_save_of_its_own_model(env, mlx, monkeypatch, swapped):
+def test_an_mlx_load_restores_the_newest_save_of_its_own_model(
+    env, mlx, monkeypatch, swapped, kept
+):
     _unload_mlx(monkeypatch, env, mlx)
     unloaded = kw._unload_kv[0]
+    unloaded["kept"] = kept and cs._account_id()  # or its account's save kept beside the active one
     swap = mlx.save_prompt_cache_for_resume(lambda: False)
     kw._set_kv_resume({"identity": (swapped, None, swapped, "mlx"), "origin": "swap", **swap})
 
@@ -1218,3 +1222,34 @@ def test_an_mlx_load_restores_the_newest_save_of_its_own_model(env, mlx, monkeyp
     newest = swapped == "unsloth/A-MLX"
     assert [m["dir"] for m in mlx.restores] == [(swap if newest else unloaded)["dir"]]
     assert not Path(swap["dir"]).exists() and not Path(unloaded["dir"]).exists()
+
+
+@pytest.mark.parametrize(
+    "account, busy, keep, saved",
+    [(None, 0, 1, 1), ("own", 0, 1, 1), ("x", 0, 1, 0), (None, 1, 1, 0), (None, 0, 0, 0)],
+)
+def test_a_kept_model_saves_its_chat_context_for_its_own_next_load(
+    env, monkeypatch, tmp_path, account, busy, keep, saved
+):
+    from core.inference import model_slots
+    from core.inference.orchestrator import routed_slot
+
+    (tmp_path / "kept").mkdir()
+    kept = model_slots.ExtraSlot(_FakeLlama(tmp_path / "kept"), SimpleNamespace(), cs._account_id())
+
+    def llama():
+        return (routed_slot.get() or SimpleNamespace(llama = env)).llama
+
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", llama)
+    monkeypatch.setattr(kw, "_unload_kv", [])
+    monkeypatch.setattr(settings, "get_auto_unload_keep_kv", lambda: bool(keep))
+    kept.generations.update({object()} if busy else ())
+    cs.kept_kv_saver(kept.account if account == "own" else account)(kept)
+    assert len(kept.llama.saves) == saved and env.saves == []
+
+    kept.llama.reload(kept.llama.gguf)
+    kw.restore_unload_kv(env, kept.account)
+    kw.restore_unload_kv(kept.llama, "other")
+    assert kept.llama.restores == []
+    kw.restore_unload_kv(kept.llama, kept.account)
+    assert len(kept.llama.restores) == saved and env.restores == []

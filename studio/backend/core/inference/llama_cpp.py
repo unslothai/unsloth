@@ -65964,6 +65964,15 @@ class LlamaCppBackend:
         if gguf_stat is None:
             return None
         launch = self._slot_launch_fingerprint()
+        # Read before the writes: an unload meanwhile clears these.
+        manifest = {
+            "dir": self._slot_save_dir,
+            "binary": self._slot_save_binary,
+            "gguf": str(self._gguf_path),
+            "gguf_stat": gguf_stat,
+            "launch": launch,
+            "long_rope": self._slot_long_rope,
+        }
         # GGUF or sidecar swapped on disk: live KV belongs to old weights, don't persist.
         if self._slot_loaded_identity is not None and self._slot_loaded_identity != (
             gguf_stat,
@@ -66076,15 +66085,7 @@ class LlamaCppBackend:
                 with contextlib.suppress(OSError):
                     (save_dir / entry["filename"]).unlink()
             return None
-        return {
-            "dir": self._slot_save_dir,
-            "binary": self._slot_save_binary,
-            "gguf": str(self._gguf_path),
-            "gguf_stat": gguf_stat,
-            "launch": launch,
-            "long_rope": self._slot_long_rope,
-            "slots": entries,
-        }
+        return {**manifest, "slots": entries}
 
     def restore_slots_for_resume(self, manifest: dict) -> None:
         if not self.is_loaded or not self._slot_save_dir:

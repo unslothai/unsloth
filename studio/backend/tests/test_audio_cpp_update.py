@@ -860,7 +860,7 @@ def slots(monkeypatch):
     monkeypatch.setattr(inference, "_peek_inference_backend", lambda: state.main)
     monkeypatch.setattr(model_slots, "slots", [])
     monkeypatch.setattr(model_slots, "stuck", [])
-    monkeypatch.setattr(model_slots, "drop", lambda slot: dropped.append(slot))
+    monkeypatch.setattr(model_slots, "drop", lambda slot, *_: dropped.append(slot))
     return state
 
 
