@@ -4,6 +4,7 @@
 """Host weights mapped MAP_PRIVATE from a checkpoint move to a read-only MAP_SHARED view (ROCm turns copies to the
 card from private pages into anonymous memory, which an enforcing cgroup kills for); dirty pages never move."""
 
+import os
 import sys
 
 import numpy as np
@@ -139,3 +140,42 @@ def test_apply_memory_plan_shares_before_any_hook(monkeypatch):
     with pytest.raises(_Stop):
         dm.apply_memory_plan(pipe, plan, device = "cpu")
     assert calls == [pipe]
+
+
+def test_swapped_out_anonymous_page_is_not_clean(tmp_path):
+    from core.inference import rocm_shared_mapping as rsm
+
+    page = os.sysconf("SC_PAGE_SIZE")
+    entries = np.zeros(4, dtype = np.uint64)
+    entries[0] = rsm._PAGEMAP_PRESENT | rsm._PAGEMAP_FILE_OR_SHARED  # clean resident file page
+    path = tmp_path / "pagemap"
+    entries.tofile(path)
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        assert rsm._pages_clean(fd, 0, 2 * page)  # second entry: never faulted in
+        entries[1] = rsm._PAGEMAP_SWAPPED  # a written copy-on-write page, swapped out
+        entries.tofile(path)
+        assert not rsm._pages_clean(fd, 0, 2 * page)
+    finally:
+        os.close(fd)
+
+
+def test_lora_merged_layers_keep_their_private_view(tmp_path, forced):
+    from core.inference import diffusion_lora_quant_merge as qm
+    from core.inference.rocm_shared_mapping import share_pipeline_mapped_weights
+
+    path, _ = _checkpoint(tmp_path)
+    mapped = torch.from_numpy(np.memmap(path, dtype = np.float32, mode = "c"))
+    merged = _Net(mapped[:4096], mapped[4096:8192])
+    other = _Net(mapped[1 << 18 : (1 << 18) + 4096], mapped[(1 << 18) + 4096 : (1 << 18) + 8192])
+    root = torch.nn.ModuleDict({"merged": merged, "other": other})
+    pipe = type("Pipe", (), {"components": {"transformer": root}})()
+    setattr(
+        pipe,
+        qm._MERGED_ATTR,
+        {"layers": [type("E", (), {"module": merged})()], "weights": {}, "device": "cpu"},
+    )
+    moved, _ = share_pipeline_mapped_weights(pipe)
+    assert moved == 2
+    assert _mapping_perms(merged.weight.data_ptr())[3] == "p"  # a later re-merge writes it in place
+    assert _mapping_perms(other.weight.data_ptr())[3] == "s"

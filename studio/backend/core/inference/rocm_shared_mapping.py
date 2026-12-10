@@ -23,6 +23,7 @@ from typing import Any, Iterable, Optional
 
 SHARED_MAPPING_ENV = "UNSLOTH_ROCM_SHARED_MAPPING"
 _PAGEMAP_PRESENT = 1 << 63
+_PAGEMAP_SWAPPED = 1 << 62
 _PAGEMAP_FILE_OR_SHARED = 1 << 61
 
 
@@ -83,7 +84,7 @@ def _find(maps: list, start: int, end: int) -> Optional[tuple]:
 
 
 def _pages_clean(fd: int, start: int, end: int) -> bool:
-    """True when no page of ``[start, end)`` is present as anonymous memory (a broken copy-on-write)."""
+    """True when no page of ``[start, end)`` is anonymous memory (a broken copy-on-write), resident or swapped out."""
     import numpy as np
 
     page = os.sysconf("SC_PAGE_SIZE")
@@ -97,7 +98,8 @@ def _pages_clean(fd: int, start: int, end: int) -> bool:
         flags = np.frombuffer(raw, dtype = np.uint64)
         present = (flags & np.uint64(_PAGEMAP_PRESENT)) != 0
         file_backed = (flags & np.uint64(_PAGEMAP_FILE_OR_SHARED)) != 0
-        if bool((present & ~file_backed).any()):
+        swapped = (flags & np.uint64(_PAGEMAP_SWAPPED)) != 0
+        if bool((present & ~file_backed).any() or swapped.any()):
             return False
     return True
 
@@ -166,9 +168,10 @@ def share_mapped_weights(
     modules: Iterable[Any],
     logger: Any = None,
     label: str = "",
+    skip: Iterable[Any] = (),
 ) -> tuple[int, int]:
-    """Re-point clean private-file-mapped parameters / buffers of ``modules`` at shared read-only views.
-    Returns ``(tensors, bytes)`` moved; never raises."""
+    """Re-point clean private-file-mapped parameters / buffers of ``modules`` (submodules in ``skip`` excepted) at
+    shared read-only views. Returns ``(tensors, bytes)`` moved; never raises."""
     if not shared_mapping_wanted():
         return 0, 0
     moved = moved_bytes = 0
@@ -184,10 +187,13 @@ def share_mapped_weights(
     try:
         seen: set = set()
         cache: dict = {}
+        skipped = {id(m) for m in skip}
         for module in modules:
             if not isinstance(module, torch.nn.Module):
                 continue
             for sub in module.modules():
+                if id(sub) in skipped:
+                    continue
                 for table, is_param in ((sub._parameters, True), (sub._buffers, False)):
                     for key, tensor in list(table.items()):
                         if tensor is None or id(tensor) in seen:
@@ -224,6 +230,13 @@ def share_mapped_weights(
 
 def share_pipeline_mapped_weights(pipe: Any, logger: Any = None) -> tuple[int, int]:
     components = getattr(pipe, "components", None)
-    if not isinstance(components, dict):
+    if not isinstance(components, dict) or not shared_mapping_wanted():
         return 0, 0
-    return share_mapped_weights(components.values(), logger)
+    # LoRA-merged quantized layers are rewritten in place on a weight change, which a read-only view would fault on
+    # (a layer only a zero-weight adapter touches is still clean at this point).
+    from .diffusion_lora_quant_merge import _MERGED_ATTR
+
+    state = getattr(pipe, _MERGED_ATTR, None)
+    layers = state.get("layers") if isinstance(state, dict) else None
+    skip = [getattr(e, "module", None) for e in layers or ()]
+    return share_mapped_weights(components.values(), logger, skip = skip)
