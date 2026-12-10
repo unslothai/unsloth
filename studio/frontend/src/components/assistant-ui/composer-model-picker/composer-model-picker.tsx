@@ -3502,6 +3502,7 @@ export function ComposerModelPicker({
     target: QuantTarget,
     seq: number,
     gen: number,
+    listing?: Awaited<ReturnType<typeof rowQuants>>,
   ) => {
     if (!source) {
       return;
@@ -3511,7 +3512,7 @@ export function ComposerModelPicker({
       defaultVariant,
       mlx,
       hasVision,
-    } = await rowQuants(target);
+    } = listing ?? (await rowQuants(target));
     if (pickSeq.current !== seq || resolveGen.current !== gen) {
       return;
     }
@@ -3902,7 +3903,14 @@ export function ComposerModelPicker({
           gen,
         );
       } catch {
+        const onDisk = await favoriteListingOnDisk(row, target);
         if (pickSeq.current !== seq || resolveGen.current !== gen) {
+          return;
+        }
+        if (onDisk) {
+          // With the listing in hand nothing awaits after the staleness check above.
+          await pickQuantRow(row, target, seq, gen, onDisk);
+          resetView();
           return;
         }
         if (row.kind === "cached") {
@@ -4357,6 +4365,23 @@ export function ComposerModelPicker({
   };
   const ejectsAll = loadedModels.length > 1;
 
+  // A favorite precision folder lists from disk when the Hub refuses the repo, as a GGUF favorite's quant does.
+  const favoriteListingOnDisk = async (row: Row, target: QuantTarget) => {
+    const favorite = row.favoriteQuant?.toLowerCase();
+    if (!favorite || !onDeviceMlx(row)) {
+      return null;
+    }
+    const onDisk = await rowQuants({
+      ...target,
+      remote: false,
+      everyQuant: false,
+    }).catch(() => null);
+    return onDisk?.mlx &&
+      onDisk.quants.some((v) => v.quant.toLowerCase() === favorite)
+      ? onDisk
+      : null;
+  };
+
   const settingsMeta = async (
     row: Row,
   ): Promise<ModelSelectorChangeMeta | null> => {
@@ -4387,6 +4412,7 @@ export function ComposerModelPicker({
               : target,
           )) ?? listing;
       }
+      listing ??= await favoriteListingOnDisk(row, target);
       if (listing) {
         const { quants: list, defaultVariant, mlx, hasVision } = listing;
         const favorite = row.favoriteQuant?.toLowerCase();

@@ -424,7 +424,7 @@ test("a quant still resolving never overrides a newer pick", () => {
   );
   assert.match(
     picker,
-    /await rowQuants\(target\);\s+if \(pickSeq\.current !== seq \|\| resolveGen\.current !== gen\) \{\s+return;/,
+    /listing \?\? \(await rowQuants\(target\)\);\s+if \(pickSeq\.current !== seq \|\| resolveGen\.current !== gen\) \{\s+return;/,
   );
   assert.match(
     picker,
@@ -676,6 +676,10 @@ test("a downloaded MLX repo still resolves its precision folder", () => {
   // On Device rows resolve one too, and a plain snapshot falls back to loading whole.
   assert.match(src, /row\.kind === "cached" && row\.format === "mlx"/);
   assert.match(src, /row\.kind === "cached" && !\(mlx && quant\)/);
+  // A favorite folder still on disk survives a Hub listing that fails.
+  assert.match(src, /if \(!favorite \|\| !onDeviceMlx\(row\)\) \{\s*return null;\s*\}\s*const onDisk = await rowQuants\(\{\s*\.\.\.target,\s*remote: false,\s*everyQuant: false,\s*\}\)\.catch\(\(\) => null\);\s*return onDisk\?\.mlx &&\s*onDisk\.quants\.some\(\(v\) => v\.quant\.toLowerCase\(\) === favorite\)\s*\? onDisk\s*: null;/);
+  assert.match(src, /\)\) \?\? listing;\s*\}\s*listing \?\?= await favoriteListingOnDisk\(row, target\);/);
+  assert.match(src, /\} = listing \?\? \(await rowQuants\(target\)\);/);
 });
 
 test("cached MLX repos offer their precisions, plain snapshots load whole, and favorites show quant offers", () => {
@@ -1589,7 +1593,7 @@ test("closing, a tab change or unmount abandons a quant still resolving, but not
   );
   assert.match(
     picker,
-    /if \(pickSeq\.current !== seq \|\| resolveGen\.current !== gen\) \{\s*return;\s*\}\s*if \(row\.kind === "cached"\)/,
+    /const onDisk = await favoriteListingOnDisk\(row, target\);\s*if \(pickSeq\.current !== seq \|\| resolveGen\.current !== gen\) \{\s*return;\s*\}\s*if \(onDisk\) \{\s*\/\/ .*\s*await pickQuantRow\(row, target, seq, gen, onDisk\);\s*resetView\(\);\s*return;\s*\}\s*if \(row\.kind === "cached"\)/,
   );
   // The NPU download's load still keys on pickSeq alone.
   assert.match(
