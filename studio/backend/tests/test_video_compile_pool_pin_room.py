@@ -61,6 +61,7 @@ def _patch(
     import core.inference.diffusion_compile_config as cc
     import core.inference.diffusion_memory as dm
     import core.inference.diffusion_small_host as small_host
+    import core.inference.host_pinning as host_pinning
 
     knobs = _Knobs(threads)
     monkeypatch.setattr(cc, "set_knob", knobs.set_knob)
@@ -68,6 +69,7 @@ def _patch(
     monkeypatch.setattr(small_host, "host_ram_mib", lambda: (total, available))
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: total)
     monkeypatch.setattr(H, "_inductor_default_threads", lambda: threads)
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device = None: True)
     # components stand in as their mapped MiB
     monkeypatch.setattr(H, "mapped_host_mib", lambda modules: sum(int(v) for v in modules.values()))
     for env in (
@@ -86,7 +88,7 @@ WAN = {"text_encoder": TE_MIB, "vae": OTHER_MIB}
 
 
 def test_tight_host_keeps_the_text_encoder_pin_room(monkeypatch):
-    """Before: 3 workers (12524 - 7992 - 3276 host reserve), which left the 7.2 GiB pin under the gate's 4.8 GiB."""
+    # base: 3 workers (12524 - 7992 - 3276), leaving the 7.2 GiB pin under the gate's 4.8 GiB reserve
     _patch(monkeypatch, total = 32 * GIB, available = 12_524)
     log = _Log()
     assert H.cap_compile_workers(_Pipe(dict(WAN)), log) == 1
@@ -122,7 +124,7 @@ def test_roomy_hosts_keep_inductors_count(monkeypatch, total, available):
 
 
 def test_a_big_host_whose_pin_cannot_fit_is_sized_as_before(monkeypatch):
-    # 256 GB host, 40 GiB left: the gate's reserve is 38.4 GiB, so the pin cannot fit; host reserve (25.6 GiB) sizing
+    # gate reserve 38.4 GiB > 40 GiB - pin: sized on the host reserve
     total, available = 256 * GIB, 40 * GIB
     _patch(monkeypatch, total = total, available = available)
     want = H.compile_workers_for_host(
@@ -142,6 +144,15 @@ def test_a_big_host_whose_pin_cannot_fit_is_sized_as_before(monkeypatch):
 def test_switches_keep_the_host_reserve_sizing(monkeypatch, env, value):
     _patch(monkeypatch, total = 32 * GIB, available = 12_524)
     monkeypatch.setenv(env, value)
+    assert H.cap_compile_workers(_Pipe(dict(WAN)), _Log()) == 3
+
+
+def test_integrated_gpu_keeps_the_host_reserve_sizing(monkeypatch):
+    # no host pins on an integrated GPU, so no pin room to leave
+    import core.inference.host_pinning as host_pinning
+
+    _patch(monkeypatch, total = 32 * GIB, available = 12_524)
+    monkeypatch.setattr(host_pinning, "host_pinning_allowed", lambda device = None: False)
     assert H.cap_compile_workers(_Pipe(dict(WAN)), _Log()) == 3
 
 

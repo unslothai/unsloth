@@ -8,10 +8,9 @@ first render, so a 32 GB host swaps. The workers are sized here to what the pins
 
 ``UNSLOTH_VIDEO_COMPILE_POOL_HOST_RAM=0`` keeps Inductor's own compile worker count.
 
-When the largest mapped component (the text encoder) would pass the pin gate with no workers alive, the workers are
-sized with the pin gate's reserve too, so they cannot leave its pin short: a pinned encoder uploads in ~1 s per new
-prompt, a pageable one re-reads 7 GiB (10-30 s). ``UNSLOTH_VIDEO_COMPILE_POOL_PIN_ROOM=0`` sizes with the host
-reserve only.
+When the largest mapped component would pass the pin gate with no workers alive, the workers are sized with the
+gate's reserve so they cannot leave that pin short (a pageable text encoder re-reads GiBs per new prompt).
+``UNSLOTH_VIDEO_COMPILE_POOL_PIN_ROOM=0`` sizes with the host reserve only.
 """
 
 from __future__ import annotations
@@ -118,9 +117,7 @@ def pin_room_reserve_mib(
     pin_reserve_mib: Optional[int],
     host_reserve_mib: int,
 ) -> int:
-    """Reserve to size the workers with: the pin gate's when the largest mapped component it will be asked to pin
-    fits beside that reserve with no workers alive (so the workers are what would push it out), else the host one.
-    A pin that cannot fit anyway leaves Inductor's workers as before."""
+    """The pin gate's reserve when the largest pending pin fits beside it with no workers alive, else the host one."""
     reserve = max(0, int(host_reserve_mib))
     if available_mib is None or pin_reserve_mib is None or int(largest_pending_mib) <= 0:
         return reserve
@@ -130,11 +127,13 @@ def pin_room_reserve_mib(
 
 
 def _pin_gate_reserve_mib() -> Optional[int]:
-    """The auto pin gate's reserve (``_pin_host_weights``), None when pins are off or forced, or unreadable."""
+    """The auto pin gate's reserve (``_pin_host_weights``); None when pins are off, forced, not allowed on this device
+    (integrated GPU), or unreadable."""
     try:
         from . import diffusion_memory as dm
+        from .host_pinning import host_pinning_allowed
 
-        if dm._pin_mode() != "auto":
+        if dm._pin_mode() != "auto" or not host_pinning_allowed():
             return None
         total = dm._host_ram_capacity_mib()
         if total is None:
