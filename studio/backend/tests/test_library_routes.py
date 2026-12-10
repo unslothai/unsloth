@@ -785,6 +785,7 @@ def test_an_image_made_in_a_chat_is_listed_once_with_its_chat(client, monkeypatc
     item = _items(client)[0][f"image:{image}"]
     assert (item["name"], item["threadId"], item["threadTitle"]) == ("A red cat.png", "t-lib", "T")
     assert item["storageBytes"] == 2 * item["sizeBytes"]
+    assert item["sandboxBytes"] == item["sizeBytes"]
 
 
 def test_a_chat_video_is_listed_once_with_its_chat(client, monkeypatch):
@@ -894,6 +895,58 @@ def test_replaced_chat_file_does_not_import_old_overlay(client, monkeypatch):
     item = _items(client)[0][f"image:{image}"]
     assert (item["favorite"], item["name"]) == (False, "New copy.png")
     assert sandbox not in library_db.list_entries()
+
+
+def test_refresh_during_unfavorite_preserves_the_write(client, monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("Concurrent")
+    gallery = f"image:{image}"
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    library_db.update_entry(gallery, favorite = True)
+    library_db.update_entry(
+        sandbox, favorite = True, name = "Mine", fingerprint = library.fingerprint(sandbox)
+    )
+    gallery_written, listed = threading.Event(), threading.Event()
+    update = library_db.update_entry
+
+    def pause_after_gallery(item_id, **fields):
+        update(item_id, **fields)
+        if item_id == gallery:
+            gallery_written.set()
+            listed.wait(1)
+
+    monkeypatch.setattr(library_db, "update_entry", pause_after_gallery)
+    with ThreadPoolExecutor(max_workers = 1) as pool:
+        pending = pool.submit(_patch, client, id = gallery, favorite = False)
+        assert gallery_written.wait(10)
+        try:
+            _items(client)
+        finally:
+            listed.set()
+        pending.result(timeout = 10)
+    assert not library_db.list_entries()[gallery]["favorite"]
+
+
+def test_gallery_link_can_be_favorited_and_deleted(client):
+    from core.inference import image_gallery
+
+    image, copy = _chat_image("Linked")
+    path = image_gallery.image_path(image)
+    target = path.with_suffix(".original")
+    path.rename(target)
+    try:
+        path.symlink_to(target)
+    except OSError as exc:
+        # Windows requires Developer Mode or the create-symbolic-links privilege.
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows account cannot create symbolic links")
+        raise
+    _patch(client, id = f"image:{image}", favorite = True)
+    assert _delete(client, f"image:{image}") == 200
+    assert target.is_file() and Path(copy).is_file()
 
 
 def test_deleting_a_chat_image_in_the_library_deletes_the_chat_copy(client, monkeypatch):

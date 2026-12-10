@@ -1015,7 +1015,11 @@ def _file_version(info: os.stat_result) -> tuple[int, ...]:
 
 def _matching_copy(original: Path, path: str) -> Optional[tuple[int, ...]]:
     info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode) or info.st_size != original.stat().st_size:
+    if (
+        original.is_symlink()
+        or not stat.S_ISREG(info.st_mode)
+        or info.st_size != original.stat().st_size
+    ):
         return None
     with _open_regular(str(original)) as source, _open_regular(path) as copy:
         source_version = _file_version(os.fstat(source.fileno()))
@@ -1080,6 +1084,7 @@ def _merge_chat_copies(items: list[dict]) -> list[dict]:
             original["_copy"] = (item["id"], copy_fingerprint)
         stored = original.get("storageBytes") or original["sizeBytes"]
         original["storageBytes"] = stored + item["sizeBytes"]
+        original["sandboxBytes"] = original.get("sandboxBytes", 0) + item["sizeBytes"]
     return kept
 
 
@@ -1415,13 +1420,13 @@ def list_items() -> list[dict]:
         if entry and entry["name"]:
             item["name"] = entry["name"]
     try:
-        if adopt or stale:
+        if adopt or stale or copies:
             with _replace_lock:
                 # A listing begun before a replace_file swap may have seen its new inode before the carry: not stale.
                 if _LISTING.generation != generation:
                     stale = []
                 library_db.reconcile_entries(adopt, stale)
-        library_db.copy_entries(copies)
+                library_db.copy_entries(copies)
     except Exception:
         logger.warning("library.overlay_reconcile_failed", exc_info = True)
     items.sort(key = lambda item: item["updatedAt"], reverse = True)

@@ -13,6 +13,7 @@ import {
   streamsPreview,
   uniqueFileNames,
 } from "../src/features/library/file-name.ts";
+import { bytesOnDisk } from "../src/features/library/storage-bytes.ts";
 import { formatCardTime } from "../src/features/library/format.ts";
 import { decodeNote, encodeNote } from "../src/features/library/note-text.ts";
 import {
@@ -365,4 +366,14 @@ test("a loaded object URL can be read back at once for a reader that is remounti
   held.release();
   clearCachedObjectUrls();
   assert.equal(peekObjectUrl("peek-key"), undefined);
+});
+
+
+test("merged media counts each copy on its source disk", () => {
+  const item = { id: "image:a", sizeBytes: 100, storageBytes: 210, sandboxBytes: 100 };
+  assert.equal(bytesOnDisk(item, new Set(["image"])), 110);
+  assert.equal(bytesOnDisk(item, new Set(["sandbox"])), 100);
+  assert.equal(bytesOnDisk(item, new Set(["image", "sandbox"])), 210);
+  assert.equal(bytesOnDisk(item, new Set()), 0);
+  assert.equal(bytesOnDisk(item, null), 210);
 });
