@@ -318,27 +318,22 @@ def muon_workspace_bytes(
             experts = 1 if p.ndim == 2 else -(-p.shape[0] // world)
             counts[key] = counts.get(key, 0) + experts
     peak = adamw_temp
+    local = M.local_stacks_peak_bytes(counts)
     if owned:
         grad_dtypes = {p.dtype for p in owned}
-        peak = max(
-            peak,
-            M.owner_gather_peak_bytes(
-                [tuple(p.shape) for p in owned],
-                world,
-                _step_device(owned[0]),
-                ns_dtype = settings.get("ns_dtype"),
-                grad_dtype = max(grad_dtypes, key = lambda d: torch.empty((), dtype = d).element_size()),
-                nesterov = settings.get("nesterov", True),
-                batched = settings.get("batched", True),
-            ),
+        kwargs = dict(
+            ns_dtype = settings.get("ns_dtype"),
+            grad_dtype = max(grad_dtypes, key = lambda d: torch.empty((), dtype = d).element_size()),
+            nesterov = settings.get("nesterov", True),
+            batched = settings.get("batched", True),
         )
-    for ((m, n), dtype), count in counts.items():
-        ns = torch.empty((), dtype = dtype).element_size()
-        stack = 4 if dtype == torch.float16 else ns  # fp16 NS keeps an fp32 stack
-        k = min(count, max(1, M._MAX_STACK_BYTES // max(1, m * n * stack)))
-        s = min(m, n)
-        peak = max(peak, k * (m * n * stack + 2 * m * n * ns + 2 * s * s * ns))
-    return peak
+        shapes, device = [tuple(p.shape) for p in owned], _step_device(owned[0])
+        peak = max(peak, M.owner_gather_peak_bytes(shapes, world, device, **kwargs))
+        # The local expert stacks step while the last owner reply is still allocated.
+        tail = M.owner_gather_peak_bytes(shapes, world, device, reply_tail = True, **kwargs)
+        if local and tail and not settings.get("distributed_ns", False):
+            local += tail
+    return max(peak, local)
 
 
 def _step_device(p):
