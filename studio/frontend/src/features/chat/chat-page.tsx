@@ -52,6 +52,7 @@ import { createVoiceSession } from "./voice/voice-session";
 import { storeVoiceSessionPorts } from "./voice/voice-session-store";
 import { LibraryAttachmentTargetContext } from "@/features/library";
 import { isChatModelVoice } from "@/features/chat/voice/voice-models";
+import { birthKeepsTurn } from "./voice/first-send";
 import { usePlatformStore } from "@/config/env";
 import { CopyableErrorChip } from "@/components/ui/copyable-error-chip";
 import {
@@ -911,9 +912,9 @@ const SingleContent = memo(function SingleContent({
       return;
     }
     // Thread birth (null -> __LOCALID_xxx) is not a switch: skip the reset but advance the ref.
-    // Birth follows a send that consumed any held fragment, so one still held belongs to a draft left for a saved chat.
+    // A held fragment after a typed send is a draft left for a saved chat; after voice's own first send it is still being said.
     if (prev === null && current !== null) {
-      if (getVoiceMode() !== "off") clearHeldTurn();
+      if (getVoiceMode() !== "off" && !birthKeepsTurn()) clearHeldTurn();
       prevVoiceThreadIdRef.current = current;
       return;
     }

@@ -1062,6 +1062,7 @@ export const zhCN = {
     chatModelVoice: "聊天模型的声音",
     chatModelVoiceHint: "听你说话，并用自己的声音回答",
     chatModelCannotSpeak: "聊天模型无法用语音回答。请加载 LFM3-Audio-2B 或 LFM3-Omni-2B，或选择其他声音。",
+    lfmGgufCannotSpeak: "LFM3 的 GGUF 版本无法用自己的声音回答（LFM3-Audio 在 audio.cpp 上只能作为语音使用）。请加载 safetensors 版 LFM3，或选择其他声音。",
     speakerFemale: "女声",
     speakerMale: "男声",
     newVoiceEachSession: "每次会话换一种音色",

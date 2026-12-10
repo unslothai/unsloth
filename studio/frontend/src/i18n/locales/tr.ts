@@ -1184,6 +1184,7 @@ export const tr = {
     chatModelVoice: "Sohbet modelinin sesi",
     chatModelVoiceHint: "Sizi duyar ve kendi sesiyle yanıt verir",
     chatModelCannotSpeak: "Sohbet modeli sesli yanıt veremiyor. LFM3-Audio-2B veya LFM3-Omni-2B yükleyin ya da başka bir ses seçin.",
+    lfmGgufCannotSpeak: "LFM3'ün GGUF sürümleri kendi sesiyle yanıt veremez (LFM3-Audio, audio.cpp üzerinde yalnızca ses olarak çalışır). Bunun için LFM3'ün safetensors modelini yükleyin ya da başka bir ses seçin.",
     speakerFemale: "Kadın",
     speakerMale: "Erkek",
     chatModelLoading: "sohbet modeli değiştiriliyor…",

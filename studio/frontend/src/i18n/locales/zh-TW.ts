@@ -1129,6 +1129,7 @@ export const zhTW = {
     chatModelVoice: "聊天模型的語音",
     chatModelVoiceHint: "聽你說話並用自己的聲音回答",
     chatModelCannotSpeak: "聊天模型無法以語音回答。請載入 LFM3-Audio-2B 或 LFM3-Omni-2B，或選擇其他語音。",
+    lfmGgufCannotSpeak: "LFM3 的 GGUF 版本無法用自己的聲音回答（LFM3-Audio 在 audio.cpp 上只能當作語音使用）。請載入 safetensors 版 LFM3，或選擇其他語音。",
     speakerFemale: "女聲",
     speakerMale: "男聲",
     chatModelLoading: "正在切換聊天模型…",

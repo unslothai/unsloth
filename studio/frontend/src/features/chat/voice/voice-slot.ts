@@ -11,6 +11,7 @@ import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { translate } from "@/i18n";
 import {
+  chatModelCannotSpeakKey,
   isChatModelVoice,
   servedVoiceTtsModel,
   voiceIdServes,
@@ -43,7 +44,9 @@ export async function servedVoice(): Promise<string | null> {
 export async function loadVoice(id: string): Promise<void> {
   if (isChatModelVoice(id)) {
     if (await voiceServing(id)) return;
-    throw new Error(translate("voicePanel.chatModelCannotSpeak"));
+    throw new Error(
+      translate(chatModelCannotSpeakKey(useChatRuntimeStore.getState().params.checkpoint)),
+    );
   }
   const load = (audio_device: "auto" | "cpu") =>
     loadModel(

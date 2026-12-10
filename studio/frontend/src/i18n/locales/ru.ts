@@ -1064,6 +1064,7 @@ export const ru = {
     chatModelVoice: "Голос чат-модели",
     chatModelVoiceHint: "Слышит вас и отвечает своим голосом",
     chatModelCannotSpeak: "Чат-модель не умеет отвечать голосом. Загрузите LFM3-Audio-2B или LFM3-Omni-2B либо выберите другой голос.",
+    lfmGgufCannotSpeak: "GGUF-версии LFM3 не умеют отвечать своим голосом (LFM3-Audio в audio.cpp работает только как голос). Для этого загрузите модель LFM3 в формате safetensors либо выберите другой голос.",
     speakerFemale: "Женский",
     speakerMale: "Мужской",
     newVoiceEachSession: "Новый голос в каждом сеансе",

@@ -1064,6 +1064,7 @@ export const ptBR = {
     chatModelVoice: "Voz do modelo de chat",
     chatModelVoiceHint: "Ouve você e responde com a própria voz",
     chatModelCannotSpeak: "O modelo de chat não consegue responder falando. Carregue o LFM3-Audio-2B ou o LFM3-Omni-2B, ou escolha outra voz.",
+    lfmGgufCannotSpeak: "As versões GGUF do LFM3 não conseguem responder com a própria voz (a do LFM3-Audio roda no audio.cpp só como voz). Carregue o modelo LFM3 em safetensors para isso, ou escolha outra voz.",
     speakerFemale: "Feminina",
     speakerMale: "Masculina",
     newVoiceEachSession: "Voz nova a cada sessão",

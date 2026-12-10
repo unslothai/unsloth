@@ -1116,6 +1116,7 @@ export const sv = {
     chatModelVoice: "Chattmodellens röst",
     chatModelVoiceHint: "Hör dig och svarar med egen röst",
     chatModelCannotSpeak: "Chattmodellen kan inte svara med tal. Läs in LFM3-Audio-2B eller LFM3-Omni-2B, eller välj en annan röst.",
+    lfmGgufCannotSpeak: "GGUF-versioner av LFM3 kan inte svara med egen röst (LFM3-Audios körs på audio.cpp bara som röst). Läs in safetensors-modellen av LFM3 för det, eller välj en annan röst.",
     speakerFemale: "Kvinna",
     speakerMale: "Man",
     newVoiceEachSession: "Ny röst varje session",

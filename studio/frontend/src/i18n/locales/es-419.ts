@@ -1196,6 +1196,7 @@ export const es419 = {
     chatModelVoice: "Voz del modelo de chat",
     chatModelVoiceHint: "Te escucha y responde con su propia voz",
     chatModelCannotSpeak: "El modelo de chat no puede responder con voz. Carga LFM3-Audio-2B o LFM3-Omni-2B, o elige otra voz.",
+    lfmGgufCannotSpeak: "Las versiones GGUF de LFM3 no pueden responder con su propia voz (la de LFM3-Audio corre en audio.cpp solo como voz). Carga el modelo LFM3 en safetensors para eso, o elige otra voz.",
     speakerFemale: "Femenina",
     speakerMale: "Masculina",
     chatModelLoading: "cambiando el modelo de chat…",

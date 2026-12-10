@@ -1063,6 +1063,7 @@ export const ja = {
     chatModelVoice: "チャットモデルの声",
     chatModelVoiceHint: "あなたの声を聞き、自分の声で答えます",
     chatModelCannotSpeak: "チャットモデルは音声で答えられません。LFM3-Audio-2B か LFM3-Omni-2B を読み込むか、別の声を選んでください。",
+    lfmGgufCannotSpeak: "LFM3 の GGUF 版は自分の声で答えられません（LFM3-Audio は audio.cpp 上で声としてのみ動きます）。自分の声で答えさせるには safetensors 版の LFM3 を読み込むか、別の声を選んでください。",
     speakerFemale: "女性",
     speakerMale: "男性",
     newVoiceEachSession: "セッションごとに新しい声",

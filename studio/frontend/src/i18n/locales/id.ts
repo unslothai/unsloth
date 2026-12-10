@@ -1189,6 +1189,7 @@ export const id = {
     chatModelVoice: "Suara model chat",
     chatModelVoiceHint: "Mendengarmu dan menjawab dengan suaranya sendiri",
     chatModelCannotSpeak: "Model chat tidak bisa menjawab dengan suara. Muat LFM3-Audio-2B atau LFM3-Omni-2B, atau pilih suara lain.",
+    lfmGgufCannotSpeak: "Versi GGUF LFM3 tidak bisa menjawab dengan suaranya sendiri (LFM3-Audio berjalan di audio.cpp hanya sebagai suara). Muat model LFM3 safetensors untuk itu, atau pilih suara lain.",
     speakerFemale: "Perempuan",
     speakerMale: "Laki-laki",
     chatModelLoading: "mengganti model obrolan…",

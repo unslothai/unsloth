@@ -25,6 +25,8 @@ import {
 } from "../lib/server-tuning-fields";
 import { createElement, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "@/lib/toast";
+import { translate } from "@/i18n";
+import { lfmGgufLoadNotice } from "../voice/voice-models";
 import { evictedSlotsFrom, resyncEvicted, toastEvicted } from "@/lib/evicted-toast";
 import {
   isMultiModelRefusal,
@@ -2954,6 +2956,18 @@ export function useChatModelRuntime() {
             });
             noteLoadedModelReasoningMode(modelId, nextReasoningEnabled, true);
             syncModelCapabilities(modelId, loadResponse);
+            const voiceState = useChatRuntimeStore.getState();
+            if (
+              lfmGgufLoadNotice({
+                id: modelId,
+                speaks: Boolean(loadResponse.speaks),
+                audioType: loadResponse.audio_type,
+                voiceModeOn: voiceState.voiceMode !== "off",
+                selectedVoiceModelId: voiceState.selectedVoiceModelId,
+              })
+            ) {
+              toast.info(translate("voicePanel.lfmGgufCannotSpeak"), { duration: 10000 });
+            }
             const store = useChatRuntimeStore.getState();
             const p = recommendedValuesForPick(
               resolveQwenThinkingParams(modelId, nextReasoningEnabled),

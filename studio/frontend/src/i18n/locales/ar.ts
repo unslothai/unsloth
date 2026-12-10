@@ -1063,6 +1063,7 @@ export const ar = {
     chatModelVoice: "صوت نموذج الدردشة",
     chatModelVoiceHint: "يسمعك ويجيب بصوته الخاص",
     chatModelCannotSpeak: "لا يستطيع نموذج الدردشة الإجابة بالكلام. حمّل LFM3-Audio-2B أو LFM3-Omni-2B، أو اختر صوتًا آخر.",
+    lfmGgufCannotSpeak: "لا تستطيع إصدارات GGUF من LFM3 الإجابة بصوتها الخاص (يعمل LFM3-Audio على audio.cpp كصوت فقط). لذلك حمّل نموذج LFM3 بصيغة safetensors، أو اختر صوتًا آخر.",
     speakerFemale: "أنثى",
     speakerMale: "ذكر",
     newVoiceEachSession: "صوت جديد في كل جلسة",

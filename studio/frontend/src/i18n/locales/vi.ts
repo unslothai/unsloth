@@ -1191,6 +1191,7 @@ export const vi = {
     chatModelVoice: "Giọng của mô hình chat",
     chatModelVoiceHint: "Nghe bạn và trả lời bằng giọng của chính nó",
     chatModelCannotSpeak: "Mô hình chat không thể trả lời bằng giọng nói. Hãy tải LFM3-Audio-2B hoặc LFM3-Omni-2B, hoặc chọn giọng khác.",
+    lfmGgufCannotSpeak: "Bản GGUF của LFM3 không thể trả lời bằng giọng của chính nó (LFM3-Audio chạy trên audio.cpp chỉ như một giọng đọc). Hãy tải mô hình LFM3 dạng safetensors để làm điều đó, hoặc chọn giọng khác.",
     speakerFemale: "Nữ",
     speakerMale: "Nam",
     chatModelLoading: "đang chuyển mô hình trò chuyện…",

@@ -8,6 +8,7 @@ import {
   audioCppModelFor,
   audioCppWorkflowsFor,
   isAudioCppFolderId,
+  isAudioRuntimeGguf,
 } from "../../audio/audio-cpp-catalog.ts";
 import type { MicTarget } from "../../settings/stores/voice-settings-store.ts";
 import { micSendsAudioToModel } from "../utils/mic-target.ts";
@@ -45,6 +46,29 @@ export function chatModelSpeaks(state: {
   params: { checkpoint: string };
 }): boolean {
   return Boolean(state.models.find((m) => m.id === state.params.checkpoint)?.speaks);
+}
+
+// llama.cpp can't speak, and audio.cpp loads LFM3-Audio's GGUF as a voice only: only safetensors LFM3 speaks for itself.
+export function isLfmSpeechGguf(id: string | null | undefined): boolean {
+  return Boolean(id) && /lfm3[\w.]*-(?:audio|omni)\b/i.test(id!) && /gguf/i.test(id!);
+}
+
+export function chatModelCannotSpeakKey(
+  checkpoint: string | null | undefined,
+): "voicePanel.lfmGgufCannotSpeak" | "voicePanel.chatModelCannotSpeak" {
+  return isLfmSpeechGguf(checkpoint) ? "voicePanel.lfmGgufCannotSpeak" : "voicePanel.chatModelCannotSpeak";
+}
+
+/** A chat load of an LFM3 GGUF says it won't speak when voice is in play, or when audio.cpp made it a voice. */
+export function lfmGgufLoadNotice(input: {
+  id: string;
+  speaks: boolean;
+  audioType: string | null | undefined;
+  voiceModeOn: boolean;
+  selectedVoiceModelId: string;
+}): boolean {
+  if (input.speaks || !isLfmSpeechGguf(input.id)) return false;
+  return isAudioRuntimeGguf(input.id, input.audioType) || input.voiceModeOn || isChatModelVoice(input.selectedVoiceModelId);
 }
 
 export function voiceHearsAudio(

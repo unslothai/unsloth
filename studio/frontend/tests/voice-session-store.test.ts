@@ -29,6 +29,7 @@ function load(unloadStt: () => Promise<void>) {
       "../stores/chat-runtime-store.ts": { useChatRuntimeStore: { getState: () => runtime } },
       "./turn-end.ts": { unloadTurnModel: async () => void calls.push("unload turn") },
       "./vad-client.ts": { unloadVadModel: async () => void calls.push("unload vad") },
+      "./voice-models.ts": { chatModelCannotSpeakKey: () => "voicePanel.chatModelCannotSpeak" },
       "./voice-loop-bridge.ts": {
         loadVoiceMode: async () => ({}),
         endVoiceOnSignOut: () => calls.push("end voice session"),

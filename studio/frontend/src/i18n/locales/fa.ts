@@ -1185,6 +1185,7 @@ export const fa = {
     chatModelVoice: "صدای مدل گفتگو",
     chatModelVoiceHint: "صدای شما را می‌شنود و با صدای خودش پاسخ می‌دهد",
     chatModelCannotSpeak: "مدل گفتگو نمی‌تواند با گفتار پاسخ دهد. LFM3-Audio-2B یا LFM3-Omni-2B را بارگیری کنید یا صدای دیگری انتخاب کنید.",
+    lfmGgufCannotSpeak: "نسخه‌های GGUF مدل LFM3 نمی‌توانند با صدای خودشان پاسخ دهند (LFM3-Audio روی audio.cpp فقط به‌عنوان صدا اجرا می‌شود). برای این کار مدل LFM3 با قالب safetensors را بارگیری کنید یا صدای دیگری انتخاب کنید.",
     speakerFemale: "زن",
     speakerMale: "مرد",
     chatModelLoading: "در حال تغییر مدل گفت‌وگو…",

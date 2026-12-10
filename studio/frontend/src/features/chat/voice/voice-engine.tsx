@@ -150,6 +150,7 @@ import {
   withHeldTurnAudio,
   withoutAudioPlayer,
 } from "./turn-audio";
+import { type FirstSend, birthKeepsTurn, foldIntoFirstSend, noteBirthSend } from "./first-send";
 import { isRevealPrefix, isTypedVoiceSubmit } from "./typed-send";
 
 let _prevRunning = false;
@@ -233,6 +234,7 @@ export const VoiceEngine: FC = () => {
   const voiceCoalesceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firstTurnHeldRef = useRef<string | null>(null);
   const firstTurnAudioRef = useRef<string | null>(null);
+  const firstSendRef = useRef<FirstSend | null>(null);
   // Bumped per armed coalesced run: a start still settling after a newer utterance must not fire.
   const coalesceSeqRef = useRef(0);
   const voiceModeRef = useRef(getVoiceMode());
@@ -528,6 +530,17 @@ export const VoiceEngine: FC = () => {
     // Cover the tail clip (isPlaying) too, not just an active streaming session (isSpeaking).
     voiceTrace("engine.commitUtterance", { text, speaking: isSpeakingRef.current, playing: isPlayingRef.current });
     const thread = auiRef.current.thread();
+    if (
+      foldIntoFirstSend(firstSendRef.current, text, turnAudio, {
+        turn: voiceNotesEpoch(),
+        threadId: useChatRuntimeStore.getState().activeThreadId,
+        messages: thread.getState().messages.length,
+      })
+    ) {
+      voiceTrace("engine.foldFirstSend", { text: firstSendRef.current?.text });
+      resumeListen();
+      return;
+    }
     const cutRun = thread.getState().isRunning;
     if (cutRun || isSpeakingRef.current || isPlayingRef.current) heardCutRecorderRef.current();
     else heardSnapshotRef.current = null;
@@ -561,8 +574,8 @@ export const VoiceEngine: FC = () => {
       }
       releaseVoiceText();
     };
-    const sendNow = () => {
-      composer.setText(text);
+    const sendNow = (say = text) => {
+      composer.setText(say);
       markChatSent();
       composer.send();
       composer.setText("");
@@ -583,8 +596,25 @@ export const VoiceEngine: FC = () => {
         });
     };
     const sendThroughComposer = () => {
-      if (turnAudio) attachTurnAudio(turnAudio, sendNow);
+      if (turnAudio) attachTurnAudio(turnAudio, () => sendNow());
       else sendNow();
+    };
+    const sendFirstMessage = (pending: FirstSend) => {
+      const attached = pending.audio;
+      const go = () => {
+        if (pending.audio !== attached) {
+          // A fragment joined while attaching: swap in the joined clip, or none.
+          const voice = [...composer.getState().attachments].reverse().find((a) => a.name === "voice.wav");
+          void (voice ? composer.attachment({ id: voice.id }).remove() : Promise.resolve())
+            .catch(() => {})
+            .then(() => sendFirstMessage(pending));
+          return;
+        }
+        if (firstSendRef.current === pending) firstSendRef.current = null;
+        sendNow(pending.text);
+      };
+      if (attached) attachTurnAudio(attached, go);
+      else go();
     };
 
     // First message: the append + startRun path goes stale across the first-send remount.
@@ -608,7 +638,11 @@ export const VoiceEngine: FC = () => {
         }
         firstTurnHeldRef.current = null;
         firstTurnAudioRef.current = null;
-        sendThroughComposer();
+        const threadId = useChatRuntimeStore.getState().activeThreadId;
+        const pending: FirstSend = { text, audio: turnAudio, turn: voiceNotesEpoch(), threadId };
+        firstSendRef.current = pending;
+        if (threadId === null) noteBirthSend();
+        sendFirstMessage(pending);
       };
       firstTurnHeldRef.current = text;
       firstTurnAudioRef.current = taken;
@@ -1609,7 +1643,7 @@ export const VoiceEngine: FC = () => {
     return () => {
       rearmSeqRef.current += 1;
       // A project landing swaps the composer without a thread switch: a held phrase must not submit there.
-      clearHeldTurn();
+      if (!birthKeepsTurn()) clearHeldTurn();
       forgetVoiceBox();
       if (voiceCoalesceTimerRef.current) clearTimeout(voiceCoalesceTimerRef.current);
       if (streamPollRef.current) clearInterval(streamPollRef.current);

@@ -17,6 +17,7 @@ import { voiceModeOptionGroups } from "@/features/chat/voice/voice-tts-options";
 import {
   VOICE_CHAT_MODEL_VOICE,
   VOICE_TTS_MODELS,
+  chatModelCannotSpeakKey,
   chatModelSpeaks,
   isChatModelVoice,
   speakerCarriesOver,
@@ -67,6 +68,7 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
     [isMac],
   );
   const speaks = useChatRuntimeStore(chatModelSpeaks);
+  const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint);
   const pick = (id: string) => {
     if (!speakerCarriesOver(value, id)) {
       useChatRuntimeStore.getState().setSelectedVoiceSpeaker("");
@@ -116,7 +118,7 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
       >
         <span className="text-sm">{t("voicePanel.chatModelVoice")}</span>
         <span className="text-ui-11 text-muted-foreground">
-          {speaks ? t("voicePanel.chatModelVoiceHint") : t("voicePanel.chatModelCannotSpeak")}
+          {speaks ? t("voicePanel.chatModelVoiceHint") : t(chatModelCannotSpeakKey(checkpoint))}
         </span>
       </button>
       {picker}
