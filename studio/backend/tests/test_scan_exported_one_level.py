@@ -161,6 +161,18 @@ def test_merged_export_with_eagle3_drafter_lists_once_as_merged():
     ]
 
 
+def test_unhashable_shard_in_an_index_hides_only_that_export():
+    exports = run_as(OWNER, storage_roots.exports_root)
+    bad = _make_merged(exports / "bad-index", shards = ["model-00001-of-00001.safetensors"])
+    (bad / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"a": ["model-00001-of-00001.safetensors"]}}), encoding = "utf-8"
+    )
+    _make_lora(exports / "support-adapter")
+    assert [name for name, *_ in run_as(OWNER, model_config.scan_exported_models)] == [
+        "support-adapter"
+    ]
+
+
 def test_sharded_merged_without_its_index_is_still_being_written():
     # transformers writes the shard index after the shards.
     exports = run_as(OWNER, storage_roots.exports_root)

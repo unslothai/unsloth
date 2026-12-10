@@ -4070,9 +4070,12 @@ def _has_complete_merged_weights(directory: Path) -> bool:
             return False
         if not isinstance(weight_map, dict) or not weight_map:
             return False
-        for shard in set(weight_map.values()):
-            if not isinstance(shard, str) or not shard or Path(shard).name != shard:
-                return False
+        shards = list(weight_map.values())
+        if not all(
+            isinstance(shard, str) and shard and Path(shard).name == shard for shard in shards
+        ):
+            return False
+        for shard in set(shards):
             shard_path = directory / shard
             if not own_entry(shard_path) or not shard_path.is_file():
                 return False
