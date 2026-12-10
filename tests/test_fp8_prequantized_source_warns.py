@@ -1,8 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""`load_in_fp8 = True` on a checkpoint that is already quantized to a non-FP8 format (NVFP4, MXFP4, int4
-compressed-tensors, bitsandbytes) used to load it in its own format, or with NVFP4 / MXFP4 experts dequantized to
-16 bit, with no FP8 anywhere and no message. It still loads, now with one warning naming the format and what to
-load instead. An FP8 checkpoint still loads as it is, quietly. Only a tiny config is written; nothing is downloaded or loaded."""
 
 from __future__ import annotations
 
@@ -107,7 +103,7 @@ def _load(capsys, entry, path, **kwargs):
     except _Reached:
         pytest.fail("the checkpoint was sent to the fp8 quantizer")
     except Exception:
-        pass  # No weights here: the load fails later, past the gate.
+        pass
     return capsys.readouterr().out
 
 

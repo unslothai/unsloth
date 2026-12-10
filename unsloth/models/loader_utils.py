@@ -2907,8 +2907,6 @@ def _fp8_load_as_is(
         and not _is_fp8_weight_quant_config(quant)
         and _first_fp8_notice_of_this_load(model_name)
     ):
-        # Nothing converts these to FP8: the load runs in their own format (NVFP4 / MXFP4 experts dequantized to
-        # 16 bit), so say so once instead of ignoring load_in_fp8 without a word.
         print(
             f"Unsloth: WARNING: load_in_fp8 was NOT applied to `{model_name}`: it is already quantized as "
             f"{_describe_quant_config(quant)}, and only 16-bit checkpoints are converted to FP8. It loads in its "
@@ -2955,7 +2953,6 @@ def _describe_quant_config(quant):
 
 
 def _is_fp8_weight_quant_config(quant):
-    """True when a checkpoint's quantization_config stores FP8 weights, which load_in_fp8 loads as they are."""
     quant = _quant_config_dict(quant)
     method = _quant_method_name(quant)
     if method in ("fp8", "fbgemm_fp8"):
