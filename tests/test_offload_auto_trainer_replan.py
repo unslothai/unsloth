@@ -30,6 +30,7 @@ NAMES = (
     "_promote_disk_layers_for_trainer",
     "_trainer_optim_name",
     "_optimizer_outgrows_load_plan",
+    "_optimizer_state_bytes",
 )
 GIB = 2**30
 SRC = open(UTILS, encoding = "utf-8").read()

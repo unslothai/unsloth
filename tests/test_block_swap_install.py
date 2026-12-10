@@ -20,6 +20,7 @@ NAMES = (
     "_attach_block_swap",
     "trim_config_for_block_swap",
     "_optimizer_state_bytes_per_param",
+    "_optimizer_state_bytes",
     "_wrapper_chain",
     "_replan_load_auto_offload_for_adapters",
 )

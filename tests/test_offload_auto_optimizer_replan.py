@@ -7,7 +7,7 @@ load-time plan before step 0 and moves more layers to host RAM; adamw_8bit, a 4-
 no trainer at all keep the plan exactly. A tiny Qwen3-MoE with real PEFT adapters on every expert stack; the GPU
 side (free memory, BlockSwap) is faked, helpers extracted from _utils.py."""
 
-import os, sys, types
+import importlib.util, os, sys, types
 
 import pytest
 import torch
@@ -146,10 +146,41 @@ def test_state_bytes_table():
     }
     assert {k: per(k) for k in table} == table
     outgrows = ns["_optimizer_outgrows_load_plan"]
-    assert outgrows("adamw_torch") and outgrows("sgd") and outgrows("paged_adamw_32bit")
+    model = base._tiny_moe(targets_experts = True)
+    assert all(outgrows(model, o) for o in ("adamw_torch", "sgd", "paged_adamw_32bit"))
     assert not any(
-        outgrows(o) for o in (None, "", "adamw_8bit", "adamw_torch_4bit", "adamw_torch_fp8")
+        outgrows(model, o) for o in (None, "", "adamw_8bit", "adamw_torch_4bit", "adamw_torch_fp8")
     )
+
+
+def _state_size():
+    path = os.path.join(base.HERE, "unsloth", "optimizers", "state_size.py")
+    spec = importlib.util.spec_from_file_location("_unsloth_state_size_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_4bit_adamw_prices_its_fp32_fallback_tensors():
+    # LoRA tensors under the 4096-element floor (or off the 128 block) keep two fp32 moments: 8 bytes, not 1.
+    ns, _ = base._harness(1, 0)
+    ns["_state_size_module"] = _state_size
+    price = ns["_optimizer_state_bytes"]
+    small = [torch.zeros(16, 64, requires_grad = True)]
+    big = [torch.zeros(16, 4096, requires_grad = True)]
+    assert price(small, "adamw_4bit_unsloth") == price(small, "adamw_torch_4bit") == 8 * 16 * 64
+    assert price(big, "adamw_4bit_unsloth") < 2 * 16 * 4096 <= price(big, "adamw_8bit")
+    assert price(small, "adamw_8bit") == 2 * 16 * 64  # the 8-bit pricing is unchanged
+
+
+def test_4bit_adamw_on_small_adapters_re_plans():
+    ns, state, model, loaded, n = _setup()
+    ns["_state_size_module"] = _state_size
+    trainer = _trainer(model, "adamw_torch")
+    trainer.args.optim_args = "unsloth_adamw_4bit=True"
+    swapper = ns["_replan_auto_offload_safely"](trainer)
+    # The tiny model's adapters are all under the 4-bit floor: fp32 moments, so the plan grows.
+    assert state.removed == [loaded] and len(swapper.indices) > LOAD_SWAPPED
 
 
 def test_trainer_optim_name():
