@@ -649,8 +649,16 @@ def gemv_nf4_planned(
     )
 
 
+def _env_int(name: str, default: int) -> int:
+    try:
+        raw = (os.environ.get(name) or "").strip()
+        return int(raw) if raw else default
+    except ValueError:
+        return default
+
+
 # At 8 rows dequantize + matmul won end to end on A100 and RTX PRO 6000.
-GEMV_MAX_ROWS = int(os.environ.get("UNSLOTH_GEMV_MAX_ROWS", "4"))  # 1 = always dequantize
+GEMV_MAX_ROWS = _env_int("UNSLOTH_GEMV_MAX_ROWS", 4)  # 1 = always dequantize
 
 
 @torch.library.triton_op("unsloth::gemv_nf4_rows", mutates_args = ())

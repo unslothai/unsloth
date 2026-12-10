@@ -29,6 +29,7 @@ from . import fp8_lora as _fp8
 from .fp8_lora import (
     Fp8LoRABaseState,
     _compiling,
+    _env_int,
     _fp8_base_apply,
     _fp8_requantize_after_load,
     _is_transposed,
@@ -71,13 +72,13 @@ INT8_LORA_STATS = {
 }
 # Below this many rows (tokens in the call) the activation quantization costs more than the int8 GEMM saves
 # (RTX PRO 6000, Qwen3 / Llama layers): those calls run the 16-bit GEMM on the 16-bit (or dequantized) weight.
-_MIN_ROWS = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_ROWS", "2048"))
+_MIN_ROWS = _env_int("UNSLOTH_INT8_LORA_MIN_ROWS", 2048)
 # Models narrower than this convert nothing: at hidden size 1024 (Qwen3-0.6B) every layer measured slower than
 # bf16 even at 16k tokens, since the quantization pass is not amortized over enough output columns.
-MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_MIN_HIDDEN", "2048"))
+MIN_HIDDEN = _env_int("UNSLOTH_INT8_LORA_MIN_HIDDEN", 2048)
 # AMD RDNA4: Qwen3-1.7B (hidden 2048) ran 0.96x bf16 on an R9700 and 0.90x on an RX 9060 XT, Qwen3-4B (2560) 1.46x on
 # the R9700, so a model on an AMD GPU converts from 2560.
-ROCM_MIN_HIDDEN = int(os.environ.get("UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN", "2560"))
+ROCM_MIN_HIDDEN = _env_int("UNSLOTH_INT8_LORA_ROCM_MIN_HIDDEN", 2560)
 
 
 def min_hidden(device = None) -> int:
