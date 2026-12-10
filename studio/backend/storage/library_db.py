@@ -354,9 +354,12 @@ def copy_entries(copies: list[tuple[str, str]]) -> None:
     conn = get_connection()
     try:
         conn.executemany(
-            "INSERT OR IGNORE INTO library_entries (item_id, name, favorite, folder_id, "
+            "INSERT INTO library_entries (item_id, name, favorite, folder_id, "
             "updated_at, opened_at) SELECT ?, name, favorite, folder_id, updated_at, opened_at "
-            "FROM library_entries WHERE item_id = ?",
+            "FROM library_entries WHERE item_id = ? ON CONFLICT(item_id) DO UPDATE SET "
+            "name = COALESCE(library_entries.name, excluded.name), "
+            "favorite = MAX(library_entries.favorite, excluded.favorite), "
+            "folder_id = COALESCE(library_entries.folder_id, excluded.folder_id)",
             [(new, old) for old, new in copies],
         )
         conn.commit()

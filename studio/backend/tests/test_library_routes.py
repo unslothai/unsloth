@@ -806,6 +806,55 @@ def test_a_chat_copy_the_model_changed_is_its_own_file(client, monkeypatch):
     assert Path(copy).read_bytes() == b"edited by the model"
 
 
+@pytest.mark.parametrize("list_after_edit", [True, False])
+def test_same_size_image_edit_survives_library_delete(client, monkeypatch, list_after_edit):
+    from PIL import Image, PngImagePlugin
+
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    assert _media_ids(client) == [f"image:{image}"]
+    size = Path(copy).stat().st_size
+    blue = Image.new("RGB", (1, 1), "blue")
+
+    def encoded(padding):
+        out = io.BytesIO()
+        info = PngImagePlugin.PngInfo()
+        info.add_text("Description", "x" * padding)
+        blue.save(out, format = "PNG", pnginfo = info)
+        return out.getvalue()
+
+    edited = encoded(size - len(encoded(0)))
+    assert len(edited) == size and edited != Path(copy).read_bytes()
+    Path(copy).write_bytes(edited)
+    if list_after_edit:
+        library.invalidate_listing()
+        sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+        assert _media_ids(client) == sorted([f"image:{image}", sandbox])
+    assert _delete(client, f"image:{image}") == 200
+    assert Path(copy).read_bytes() == edited
+
+
+def test_delete_reports_chat_copy_left_on_disk(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("A red cat")
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    unlink = os.unlink
+
+    def locked(path, *args, **kwargs):
+        if os.fspath(path) == copy:
+            raise PermissionError("file in use")
+        return unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", locked)
+        response = _post(client, "items/delete", id = f"image:{image}")
+    assert response.status_code == 500
+    assert "chat file remains" in response.json()["detail"]
+    assert _media_ids(client) == [sandbox]
+    assert _delete(client, sandbox) == 200
+    assert not Path(copy).exists()
+
+
 def test_deleting_a_chat_image_in_the_library_deletes_the_chat_copy(client, monkeypatch):
     monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
     image, copy = _chat_image("A red cat")
@@ -847,19 +896,26 @@ def _overlay(item):
     return item["favorite"], item["folderId"], item["name"]
 
 
-def test_a_chat_copy_keeps_its_favorite_folder_and_name_once_merged(client, monkeypatch):
+@pytest.mark.parametrize("gallery_name", [None, "Gallery cat.png"])
+def test_a_chat_copy_keeps_its_favorite_folder_and_name_once_merged(
+    client, monkeypatch, gallery_name
+):
     monkeypatch.setattr(library, "_SOURCES", (library._sandbox_items,))
     image, copy = _chat_image("A red cat")
     sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
     folder = _folder(client, "Cats", None)
     _items(client)
     _patch(client, id = sandbox, name = "My cat.png", favorite = True, folderId = folder)
+    assert _post(client, "items/opened", id = f"image:{image}").status_code == 200
+    if gallery_name:
+        _patch(client, id = f"image:{image}", name = gallery_name)
+    expected_name = gallery_name or "My cat.png"
     monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
     library.invalidate_listing()
-    assert _overlay(_items(client)[0][f"image:{image}"]) == (True, folder, "My cat.png")
+    assert _overlay(_items(client)[0][f"image:{image}"]) == (True, folder, expected_name)
     assert _post(client, "items/opened", id = f"image:{image}").status_code == 200
-    _patch(client, id = f"image:{image}", favorite = False)
-    assert _overlay(_items(client)[0][f"image:{image}"]) == (False, folder, "My cat.png")
+    _patch(client, id = f"image:{image}", favorite = False, folderId = None)
+    assert _overlay(_items(client)[0][f"image:{image}"]) == (False, None, expected_name)
     assert _delete(client, f"image:{image}") == 200
     assert library_db.list_entries().get(sandbox) is None
 
