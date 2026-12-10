@@ -303,6 +303,8 @@ def _tensor_fingerprint(
     if value.dtype != dtype:
         value = value.to(dtype)
     method = method or ("crc32" if value.device.type == "cpu" else "sums")
+    if value.numel() == 0:
+        return "empty", ()
     bits = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}[value.element_size()]
     value = value.contiguous().view(bits)
     if method == "crc32":
@@ -318,16 +320,38 @@ def _tensor_fingerprint(
 def _same_fingerprint(a, b):
     if a[0] != b[0]:
         return False
-    if a[0] == "crc32":
+    if a[0] in ("crc32", "empty"):
         return a[1] == b[1]
     return all(torch.equal(x, y) for x, y in zip(a[1], b[1]))
 
 
 def _dense_parameters(base):
-    for name, parameter in base.named_parameters():
-        if "lora_" in name or not parameter.is_floating_point() or parameter.device.type == "meta":
-            continue
-        yield name.replace(".base_layer", ""), parameter
+    """(name, live tensor) for every decoded floating point parameter. Layers offload_layers keeps in host RAM are
+    made resident one at a time (their parameters are empty placeholders otherwise); use each tensor before asking
+    for the next."""
+    from .gguf_packed import _ResidentLayers
+
+    resident = _ResidentLayers(base)
+    seen = set()
+    try:
+        for owner_name, module in base.named_modules():
+            for leaf in list(module._parameters):
+                name = f"{owner_name}.{leaf}" if owner_name else leaf
+                if "lora_" in name:
+                    continue
+                resident.hold(owner_name)
+                parameter = module._parameters.get(leaf)
+                if (
+                    parameter is None
+                    or id(parameter) in seen
+                    or not parameter.is_floating_point()
+                    or parameter.device.type == "meta"
+                ):
+                    continue
+                seen.add(id(parameter))
+                yield name.replace(".base_layer", ""), parameter
+    finally:
+        resident.close()
 
 
 def dense_fingerprints(base):
@@ -343,16 +367,19 @@ def _dense_edit(base):
     recorded = base.__dict__.get("_unsloth_gguf_dense_fingerprints")
     if recorded is None:
         return "no load-time fingerprint of the decoded weights"
-    live = dict(_dense_parameters(base))
-    for name, (dtype, shape, fingerprint) in recorded.items():
-        parameter = live.get(name)
-        if parameter is None or tuple(parameter.shape) != shape:
+    missing = set(recorded)
+    for name, parameter in _dense_parameters(base):
+        if name not in recorded:
+            continue
+        missing.discard(name)
+        dtype, shape, fingerprint = recorded[name]
+        if tuple(parameter.shape) != shape:
             return name
         if not _same_fingerprint(
             _tensor_fingerprint(parameter, dtype, fingerprint[0]), fingerprint
         ):
             return name
-    return None
+    return next(iter(sorted(missing)), None)
 
 
 def _lora_layers(model):
@@ -717,6 +744,7 @@ def plan_stream_merge(
         "method": method,
         "targets": sorted(targets, key = lambda t: t[0]["offset"]),
         "config": base.config,
+        "base": base,
         "source_identity": base.__dict__.get("_unsloth_gguf_source_identity"),
         "shard_identities": [
             recorded for _, recorded in base.__dict__.get("_unsloth_gguf_shard_identities") or ()
@@ -788,6 +816,8 @@ _MERGE_CHUNK_ELEMENTS = 1 << 24
 def _row_order(packed, source, rows, config, name):
     """The GGUF row order of `packed` (None = identity). Exactly one candidate may match: a base whose rows repeat
     (an all-zero tensor) matches several orders while the LoRA delta's rows differ, so the order is unknown."""
+    if packed.shape != source.shape:
+        raise StreamMergeFallback(f"{name}: the loaded blocks are not the source tensor's shape")
     matches = []
     seen = []
     # llama.cpp's converters reorder only the query and key rows; every other tensor is stored in model order.
@@ -810,10 +840,21 @@ def _row_order(packed, source, rows, config, name):
     return matches[0]
 
 
-def _merged_tensor_bytes(src, info, layer, adapters, config):
+def _merged_tensor_bytes(
+    src,
+    info,
+    layer,
+    adapters,
+    config,
+    resident = None,
+    owner = None,
+):
     from .gguf_packed import _effective_weight, _resident_packed
     from .gguf_requant import quantize_rows
 
+    if resident is not None:
+        # offload_layers: the decoder layer (packed blocks, LoRA) is made resident while it is read.
+        resident.hold(owner)
     base_layer = layer.get_base_layer()
     packed = _resident_packed(base_layer)
     device = packed.device
@@ -894,8 +935,10 @@ def _write_split_source(plan, output_path, chat_template):
     alignment = layout["alignment"]
     header, offsets = _unsplit_header(layout, chat_template)
     targets = {
-        info["name"]: (info, layer, adapters) for info, _, layer, adapters in plan["targets"]
+        info["name"]: (info, layer, adapters, name)
+        for info, name, layer, adapters in plan["targets"]
     }
+    resident = _resident_layers(plan)
     identities = plan.get("shard_identities") or [None] * len(shards)
     handles = []
     try:
@@ -917,7 +960,13 @@ def _write_split_source(plan, output_path, chat_template):
                     _copy_range(src, dst, start, nbytes)
                 else:
                     payload = _merged_tensor_bytes(
-                        src, dict(info, offset = start), target[1], target[2], plan["config"]
+                        src,
+                        dict(info, offset = start),
+                        target[1],
+                        target[2],
+                        plan["config"],
+                        resident,
+                        f"{target[3]}.base_layer",
                     )
                     if len(payload) != nbytes:
                         raise StreamMergeFallback(f"{info['name']} requantized to a different size")
@@ -926,8 +975,16 @@ def _write_split_source(plan, output_path, chat_template):
         for handle, identity in zip(handles, identities):
             _check_open_source(handle, identity)
     finally:
+        if resident is not None:
+            resident.close()
         for handle in handles:
             handle.close()
+
+
+def _resident_layers(plan):
+    from .gguf_packed import _ResidentLayers
+    base = plan.get("base")
+    return None if base is None else _ResidentLayers(base)
 
 
 def write_stream_merged_gguf(
@@ -947,6 +1004,19 @@ def write_stream_merged_gguf(
     alignment = layout["alignment"]
     data_start = -(-len(header) // alignment) * alignment
     identity = plan.get("source_identity")
+    resident = _resident_layers(plan)
+    with contextlib.ExitStack() as stack:
+        if resident is not None:
+            stack.callback(resident.close)
+        _write_single_source(plan, layout, header, data_start, identity, output_path, resident)
+    for check in plan.get("deferred_checks", ()):
+        reason = check.result()
+        if reason is not None:
+            raise StreamMergeFallback(reason)
+    return output_path
+
+
+def _write_single_source(plan, layout, header, data_start, identity, output_path, resident):
     with open(layout["path"], "rb") as src, open(output_path, "wb") as dst:
         _check_open_source(src, identity)
         dst.write(header)
@@ -965,6 +1035,8 @@ def write_stream_merged_gguf(
                     layer,
                     adapters,
                     plan["config"],
+                    resident,
+                    f"{name}.base_layer",
                 )
                 if len(payload) != _tensor_nbytes(info):
                     raise StreamMergeFallback(f"{info['name']} requantized to a different size")
@@ -972,8 +1044,3 @@ def write_stream_merged_gguf(
                 cursor = offset + len(payload)
         _copy_range(src, dst, layout["data_start"] + cursor, data_size - cursor)
         _check_open_source(src, identity)
-    for check in plan.get("deferred_checks", ()):
-        reason = check.result()
-        if reason is not None:
-            raise StreamMergeFallback(reason)
-    return output_path

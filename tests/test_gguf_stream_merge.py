@@ -710,3 +710,19 @@ def test_split_source_streams_to_the_unsplit_result(tmp_path):
     assert plan is None and "changed" in reason
     with pytest.raises(sm.StreamMergeFallback, match = "changed"):
         sm.write_stream_merged_gguf(plans[1], tmp_path / "stale.gguf")
+
+
+def test_empty_placeholders_fingerprint_and_fall_back(tmp_path):
+    # offload_layers leaves empty placeholders in a layer that is not resident: fingerprints and the row check must
+    # not raise on them.
+    empty = torch.empty(0, dtype = torch.bfloat16)
+    assert sm._same_fingerprint(sm._tensor_fingerprint(empty, torch.bfloat16), ("empty", ()))
+    model = _packed_lora(tmp_path)
+    plan, _ = sm.plan_stream_merge(model, None, "q4_k_m")
+    layer = plan["targets"][0][2]
+    packed = layer.get_base_layer().weight_packed
+    saved = packed.data
+    packed.data = torch.empty((0, saved.shape[1]), dtype = saved.dtype)
+    with pytest.raises(sm.StreamMergeFallback, match = "shape"):
+        sm.write_stream_merged_gguf(plan, tmp_path / "placeholder.gguf")
+    packed.data = saved
