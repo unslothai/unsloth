@@ -6760,9 +6760,7 @@ _ASK_USER_STREAK_LIMIT = 2
 def _message_text(content) -> str:
     if isinstance(content, str):
         return content.strip()
-    return "".join(
-        str(getattr(part, "text", None) or "") for part in content or []
-    ).strip()
+    return "".join(str(getattr(part, "text", None) or "") for part in content or []).strip()
 
 
 def _ask_user_streak(messages) -> int:

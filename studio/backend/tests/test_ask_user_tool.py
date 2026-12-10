@@ -340,7 +340,11 @@ def test_only_shown_unanswered_questions_count_toward_the_streak():
     from models.inference import ChatCompletionRequest
     from routes.inference import _ask_user_streak
 
-    bad = {"role": "tool", "tool_call_id": "c", "content": "Error: ask_user needs a short question for the user."}
+    bad = {
+        "role": "tool",
+        "tool_call_id": "c",
+        "content": "Error: ask_user needs a short question for the user.",
+    }
     failed_then_answered = [
         {"role": "user", "content": "Plan a trip."},
         _asked(),
