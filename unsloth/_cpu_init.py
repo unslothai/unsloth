@@ -58,7 +58,7 @@ from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
 fix_transformers_tokenizer_config_vocab_file_override()
 del fix_transformers_tokenizer_config_vocab_file_override
 
-# TRL's availability checks are always-truthy (bool, version) tuples on transformers >= 5.3; trl is optional here.
+# TRL's availability checks are always-truthy tuples on transformers >= 5.3; trl is optional.
 from .import_fixes import fix_trl_vllm_ascend
 
 try:
@@ -67,7 +67,7 @@ except Exception:
     pass
 del fix_trl_vllm_ascend
 
-# peft 0.19-0.21 reject a torchao older than their minimum in get_peft_model; CPU LoRA never uses torchao.
+# peft 0.19-0.21 reject torchao below their minimum in get_peft_model; CPU LoRA never uses torchao.
 from .import_fixes import fix_peft_stale_torchao_import_error
 
 fix_peft_stale_torchao_import_error()
