@@ -38,7 +38,6 @@ def test_vllm_reports_max_model_len(monkeypatch):
         "vllm",
         [
             {"id": "Qwen/Qwen3-32B", "object": "model", "max_model_len": 120000},
-            # A LoRA adapter serves at its base model's window.
             {"id": "my-lora", "parent": "Qwen/Qwen3-32B", "max_model_len": None},
         ],
     )

@@ -1843,7 +1843,6 @@ async def list_provider_models(
             ProviderModelInfo(
                 id = m.get("id", ""),
                 display_name = _listed_display_name(m),
-                # What the server was started with wins over a listed context_length.
                 context_length = reported_listing_window(m, models)
                 or m.get("context_length")
                 or m.get("context_window"),

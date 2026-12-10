@@ -5837,8 +5837,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               .getState()
               .providers.find((p) => p.id === parsed.providerId)
           : null;
-        // Only when the provider and a self-hosted server's window are known: the 32,768 fallback
-        // would lower a value permanently.
+        // Unresolved provider or unread window: the 32,768 fallback would lower it for good.
         if (
           provider &&
           !externalServedWindowPending(
@@ -7488,8 +7487,7 @@ function reconcileModelPills(state: ChatRuntimeStore, prev: ChatRuntimeStore): v
   }
 }
 
-/** Max on a connection stays Max when its server's window is learned or changes; a lower value
- *  only comes down to fit. Not persisted: the window is re-read every page load. */
+/** Max follows the server's window; a chosen value only comes down to fit. Not persisted. */
 export function followServedWindow(changes: readonly ServedWindowChange[]): void {
   const state = useChatRuntimeStore.getState();
   const selection = parseExternalModelId(state.params.checkpoint);
@@ -7513,7 +7511,7 @@ export function followServedWindow(changes: readonly ServedWindowChange[]): void
       window,
     );
   const current = state.params.maxTokens;
-  // A first read after a reload: a value above the fallback was chosen on this window, not Max.
+  // First read: only the old top was Max; anything above it was chosen.
   const atMax =
     (change.previous === null ? current === capAt(null) : current >= capAt(change.previous)) &&
     externalMaxTokensUnboundedAtMax(
@@ -7527,8 +7525,7 @@ export function followServedWindow(changes: readonly ServedWindowChange[]): void
   }
 }
 
-/** A window learned while another model was selected: the old top of the range was Max, so it
- *  stays Max on selection. Only that exact value, since anything above it was chosen on this range. */
+/** On selection, exactly the old top (32,768) was Max; anything above it was chosen. */
 function maxOnSelectedServedWindow(state: ChatRuntimeStore, prev: ChatRuntimeStore): void {
   const selected =
     state.params.checkpoint !== prev.params.checkpoint ||

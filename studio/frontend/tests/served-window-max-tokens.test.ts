@@ -35,12 +35,10 @@ test("a vLLM connection's Max Tokens reaches the window its server reports", () 
 
   learnServedWindows(conn, [{ id: MODEL, context_length: 120000 }]);
   assert.equal(getExternalMaxOutputTokens("vllm", MODEL, null, conn), 120000);
-  // The top of the wider range is still Max and sends no limit; a lower value is sent as is.
   assert.equal(externalRequestMaxTokens("vllm", MODEL, null, 120000, conn), null);
   assert.equal(externalRequestMaxTokens("vllm", MODEL, null, 64000, conn), 64000);
   assert.equal(getExternalMaxOutputTokens("vllm", MODEL, 50000, conn), 50000);
 
-  // Another connection, or this one at another URL, does not take the window.
   for (const other of [
     { id: "vllm-b", baseUrl: conn.baseUrl },
     { id: conn.id, baseUrl: "http://other:8000/v1" },
@@ -69,7 +67,6 @@ test("Remote Unsloth: Max sends no limit and reaches the remote's loaded context
   );
   learnServedWindows(conn, [{ id: MODEL, context_length: 120000 }]);
   assert.equal(getExternalMaxOutputTokens("unsloth_studio", MODEL, null, conn), 120000);
-  // The remote unloaded it: its listing has no window, so the range falls back.
   learnServedWindows(conn, [{ id: MODEL, context_length: null }]);
   assert.equal(
     getExternalMaxOutputTokens("unsloth_studio", MODEL, null, conn),
@@ -134,7 +131,6 @@ test("Max stays Max when the server's window is learned or changes", async (t) =
   assert.equal(maxTokens(), 120000);
   learnServedWindows(conn, [{ id: MODEL, context_length: 65536 }]);
   assert.equal(maxTokens(), 65536);
-  // A listing of an unsaved URL in the connection dialog does not move it.
   learnServedWindows({ id: conn.id, baseUrl: "http://elsewhere:8000/v1" }, [
     { id: MODEL, context_length: 262144 },
   ]);
@@ -167,7 +163,6 @@ test("a window learned before the model is selected still keeps Max as Max", asy
     null,
   );
 
-  // A value only the wider range offers was chosen, so it is kept.
   store.setState({ params: { ...store.getState().params, checkpoint: "" } });
   select(runtime, conn.id, 40000);
   assert.equal(store.getState().params.maxTokens, 40000);
@@ -188,11 +183,9 @@ test("a chosen value above the fallback survives a reload before the window is r
   const conn = { id: "reload-order", baseUrl: "http://gpu:8000/v1" };
   store.setState({ params: { ...store.getState().params, checkpoint: "", maxTokens: 64000 } });
 
-  // Selecting while the window is unread must not lower it to the 32,768 fallback for good.
   store.getState().setCheckpoint(buildExternalModelId(conn.id, MODEL));
   assert.equal(maxTokens(), 64000);
 
-  // The first read keeps it as a chosen limit instead of turning it into Max.
   learnServedWindows(conn, [{ id: MODEL, context_length: 120000 }]);
   assert.equal(maxTokens(), 64000);
   assert.equal(externalRequestMaxTokens("vllm", MODEL, null, maxTokens(), conn), 64000);

@@ -62,7 +62,6 @@ export function startLlamaCppAutoReload(intervalMs = 10_000): () => void {
         baseUrl: provider.baseUrl || null,
         apiKey: provider.hasApiKey ? "" : getExternalProviderApiKey(provider.id),
       });
-      // A reloaded server may serve the same models at another -c.
       if (!stopped) learnServedWindows(provider, listed);
       const catalog = [...new Set(listed.map((m) => m.id.trim()).filter(Boolean))];
       const key = `${endpoint(provider)}|${catalog.join("\n")}`;

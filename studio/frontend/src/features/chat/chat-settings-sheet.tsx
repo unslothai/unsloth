@@ -885,7 +885,7 @@ export function ChatSettingsPanel({
   // The OpenRouter cap comes from the live catalog, which can land after this panel renders.
   useSyncExternalStore(subscribeModelCatalog, modelCatalogVersion);
   useSyncExternalStore(subscribeServedWindows, servedWindowsVersion);
-  // On open too: the panel stays mounted, and a restarted server may serve another window.
+  // The panel stays mounted, so re-read on open.
   useEffect(() => {
     if (open && isExternalModel) ensureServedWindow(activeExternalProvider);
   }, [activeExternalProvider, isExternalModel, open]);

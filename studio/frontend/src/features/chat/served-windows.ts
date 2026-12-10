@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Memory only: a restarted server may serve another window.
-
 export interface ServedWindowTarget {
   id: string;
   baseUrl?: string | null;
@@ -24,7 +22,7 @@ export function servedWindowBaseUrl(baseUrl: string | null | undefined): string 
   return (baseUrl ?? "").trim().replace(/\/+$/, "");
 }
 
-// The URL is part of the key: a listing of an edited, unsaved URL must not size the saved one.
+// Keyed by URL too: an unsaved URL's listing must not size the saved connection.
 function keyOf(target: ServedWindowTarget, modelId: string): string {
   return JSON.stringify([target.id, servedWindowBaseUrl(target.baseUrl), modelId.trim()]);
 }
@@ -37,7 +35,6 @@ export function servedWindowFor(
   return windows.get(keyOf(target, modelId));
 }
 
-/** A listed model without a window forgets the old one (a remote Studio unloaded it). */
 export function learnServedWindows(
   target: ServedWindowTarget,
   models: readonly { id: string; context_length?: number | null }[],

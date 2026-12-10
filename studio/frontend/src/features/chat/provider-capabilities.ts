@@ -233,8 +233,7 @@ const EXTERNAL_MAX_OUTPUT_TOKENS_BY_MODEL: Array<{
   { providerType: "kimi", prefixes: ["kimi-k3"], cap: 1048576 },
 ];
 
-// Max sends no limit: the server sizes the reply to its window, or for Ollama and Custom the
-// backend does (_WINDOW_ROOM_REPLY_PROVIDERS).
+// Max sends no limit; the backend bounds the rest by the window (_WINDOW_ROOM_REPLY_PROVIDERS).
 const SERVER_WINDOW_BOUNDED_PROVIDERS = new Set([
   "llama_cpp",
   "vllm",
@@ -242,11 +241,11 @@ const SERVER_WINDOW_BOUNDED_PROVIDERS = new Set([
   "custom",
   // Saved as custom on the backend.
   "sglang",
-  // A remote Studio's omitted max_tokens is its loaded context.
+  // Sizes an omitted max_tokens to its loaded context.
   REMOTE_UNSLOTH_PROVIDER_TYPE,
 ]);
 
-// Ollama's /v1/models lists no window; its loaded num_ctx needs the model loaded.
+// Ollama lists no window: num_ctx needs the model loaded.
 const LISTING_REPORTS_WINDOW_PROVIDERS = new Set(
   [...SERVER_WINDOW_BOUNDED_PROVIDERS].filter((type) => type !== "ollama"),
 );
@@ -255,7 +254,6 @@ export function listingReportsServedWindow(providerType: string | null | undefin
   return providerType != null && LISTING_REPORTS_WINDOW_PROVIDERS.has(providerType);
 }
 
-/** Until the server's window is read, the 32,768 fallback must not lower a restored value for good. */
 export function externalServedWindowPending(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
