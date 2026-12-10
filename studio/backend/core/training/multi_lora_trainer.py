@@ -196,7 +196,11 @@ def _load_base(trainer, config: dict, hf_token, event_queue) -> Optional[bool]:
             use_gradient_checkpointing = config.get("gradient_checkpointing", "unsloth"),
             offload_layers = config.get("offload_layers") or 0,
             prefetch_depth = config.get("prefetch_depth", 2),
-            offload_plan_shape = worker._offload_plan_shape(config),
+            offload_plan_shape = (
+                _batched_offload_plan_shape(config)
+                if config.get("_batched_offload_plan")
+                else worker._offload_plan_shape(config)
+            ),
         )
     finally:
         watchdog.set()
@@ -1052,17 +1056,119 @@ def run_multi_lora_training(event_queue: Any, stop_queue: Any, config: dict) -> 
     members = [
         _Member(slot = -1, run_id = m["run_id"], config = m["config"]) for m in config["batch_members"]
     ]
+    session: dict = {}
+    attempt_config = config
+    for attempt in range(2):
+        retry = False
+        try:
+            _run(event_queue, stop_queue, attempt_config, members, session)
+            return
+        except Exception as exc:
+            retry = attempt == 0 and _retries_with_batched_offload_plan(
+                exc, config, members, session
+            )
+            if not retry:
+                message = _oom_message(exc) or str(exc)
+                stack = traceback.format_exc(limit = 20)
+                logger.error("Batched training failed: %s", exc)
+                for member in members:
+                    if not member.done:
+                        member.done = True
+                        _send(event_queue, "error", member, error = message, stack = stack)
+                event_queue.put(
+                    {"type": "error", "error": message, "stack": stack, "ts": time.time()}
+                )
+                return
+        # Outside the except block, so the failed attempt's frames (model, optimizer, activations) are gone.
+        members = _restart_after_first_step_oom(event_queue, config, members, session)
+        attempt_config = {**config, "_batched_offload_plan": True}
+
+
+def _retries_with_batched_offload_plan(exc, config: dict, members: list, session: dict) -> bool:
+    """A first-step OOM under offload_layers = "auto" whose load-time plan sized for one adapter under
+    adamw_8bit: the batch holds every member's adapter and optimizer state, so reload with room for them."""
+    if not _oom_message(exc) or config.get("offload_layers") != "auto":
+        return False
+    trainer = session.get("trainer")
+    if trainer is None or getattr(trainer, "should_stop", False):
+        return False
+    if any(m.step > 0 for m in members):
+        return False
+    from core.training import worker
+
+    single = {k: v for k, v in worker._offload_plan_shape(config).items() if v}
+    return _batched_offload_plan_shape(config) != {
+        "batch_size": max(int(single.get("batch_size", 2) or 1), 1),
+        "lora_rank": max(int(single.get("lora_rank", 16) or 16), 1),
+    }
+
+
+def _restart_after_first_step_oom(event_queue, config: dict, members: list, session: dict) -> list:
+    import gc
+
+    from core.training.worker import _send_status
+
+    trainer = session["trainer"]
+    trainer.model = None
+    trainer.tokenizer = None
+    gc.collect()
     try:
-        _run(event_queue, stop_queue, config, members)
+        from utils.hardware import clear_gpu_cache
+        clear_gpu_cache()
     except Exception as exc:
-        message = _oom_message(exc) or str(exc)
-        stack = traceback.format_exc(limit = 20)
-        logger.error("Batched training failed: %s", exc)
-        for member in members:
-            if not member.done:
-                member.done = True
-                _send(event_queue, "error", member, error = message, stack = stack)
-        event_queue.put({"type": "error", "error": message, "stack": stack, "ts": time.time()})
+        logger.debug("clear_gpu_cache failed: %s", exc)
+    shape = _batched_offload_plan_shape(config)
+    message = (
+        f"The first batched step ran out of GPU memory with an offload plan sized for one adapter; "
+        f"reloading with room for all {sum(not m.done for m in members)} adapters under "
+        f"{config.get('optim', 'adamw_8bit') or 'adamw_8bit'} (plan rank {shape['lora_rank']}, "
+        f"batch {shape['batch_size']})."
+    )
+    logger.warning(message)
+    event_queue.put({"type": "warning", "message": message, "ts": time.time()})
+    _send_status(event_queue, "Reloading the model with more layers in system RAM...")
+    # Same output folders; a member whose dataset already failed stays failed.
+    return [
+        m if m.done else _Member(slot = -1, run_id = m.run_id, config = m.config, output_dir = m.output_dir)
+        for m in members
+    ]
+
+
+# Optimizer state bytes per trainable param for the optimizers create_optimizer builds, as Core prices them
+# (_optimizer_state_bytes_per_param): 8-bit moments 2, AdamW4bit 1, Muon 8, torch AdamW two fp32 moments 8 plus a
+# foreach temporary of 4. The temporary lives for one param group at a time, and the batch has one group per member.
+_BATCH_OPTIM_STATE_BYTES = {
+    "adamw_8bit": (2, 0),
+    "adamw_bnb_8bit": (2, 0),
+    "adamw_4bit_unsloth": (1, 0),
+    "muon": (8, 0),
+    "adamw_torch": (8, 4),
+    "adamw_torch_fused": (8, 4),
+}
+# Core's load-time Auto plan prices one rank-r adapter at an fp32 weight + fp32 grad + adamw_8bit state per param.
+_PLAN_BYTES_PER_PARAM = 8 + 2 + 1 / 32
+
+
+def _batched_offload_plan_shape(config: dict) -> dict:
+    """The batch and rank an Auto offload plan sizes its training reserve for. Core's load-time plan prices one
+    adapter of the given rank under adamw_8bit, but a batched step holds every member's adapter and optimizer
+    state at once: give it the rank whose adamw_8bit cost matches all of them under the real optimizer (LoRA
+    params grow linearly in rank). Rows stay the largest member's batch: measured on a T4, Core's per-row
+    activation estimate already over-covers a batched step. Used only to reload after a first-step OOM, so a batch
+    that fits keeps the single-job plan."""
+    configs = [m.get("config") or {} for m in config.get("batch_members") or []] or [config]
+    rows = max(max(int(c.get("batch_size", 2) or 1), 1) for c in configs)
+    ranks = [max(int(c.get("lora_r", 16) or 16), 1) for c in configs]
+    optim = str(config.get("optim", "adamw_8bit") or "adamw_8bit")
+    state, per_group = _BATCH_OPTIM_STATE_BYTES.get(optim, (8, 4))
+    cost = sum(ranks) * (8 + state) + max(ranks) * per_group
+    # Never below the single-job shape this used to pass, so no batch reserves less than before.
+    base_rows = max(int(config.get("batch_size", 2) or 1), 1)
+    base_rank = max(int(config.get("lora_r", 16) or 16), 1)
+    return {
+        "batch_size": max(rows, base_rows),
+        "lora_rank": max(math.ceil(cost / _PLAN_BYTES_PER_PARAM), base_rank),
+    }
 
 
 def _finish_stopped(event_queue, members, save: bool, export) -> None:
@@ -1087,7 +1193,13 @@ def _finish_stopped(event_queue, members, save: bool, export) -> None:
         )
 
 
-def _run(event_queue, stop_queue, config: dict, members: list) -> None:
+def _run(
+    event_queue,
+    stop_queue,
+    config: dict,
+    members: list,
+    session: Optional[dict] = None,
+) -> None:
     embedding = embedding_targets(config.get("target_modules"))
     if embedding:
         raise ValueError(
@@ -1103,11 +1215,17 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
     from core.training.worker import _send_status, _worker_hf_token
     from unsloth.kernels.multi_lora import inject_multi_lora
 
-    trainer = _new_trainer()
-    if hasattr(trainer, "add_progress_callback"):
-        trainer.add_progress_callback(_status_forwarder(event_queue))
-    inbox: queue.Queue = queue.Queue()
-    _start_stop_reader(stop_queue, inbox, trainer)
+    session = {} if session is None else session
+    if "trainer" in session:
+        # A retry reuses the trainer and the stop reader, which keeps a reference to both.
+        trainer, inbox = session["trainer"], session["inbox"]
+    else:
+        trainer = _new_trainer()
+        if hasattr(trainer, "add_progress_callback"):
+            trainer.add_progress_callback(_status_forwarder(event_queue))
+        inbox: queue.Queue = queue.Queue()
+        _start_stop_reader(stop_queue, inbox, trainer)
+        session["trainer"], session["inbox"] = trainer, inbox
 
     def stopped_early() -> bool:
         if not trainer.should_stop:
@@ -1125,6 +1243,9 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
 
     datasets = {}
     for i, member in enumerate(members):
+        if member.done:
+            # A retry keeps a member whose dataset already failed as failed.
+            continue
         _send_status(event_queue, f"Loading and formatting dataset {i + 1}/{len(members)}...")
         try:
             member.row_bound = _member_row_bound(trainer, member.config)
@@ -1286,7 +1407,10 @@ def _run(event_queue, stop_queue, config: dict, members: list) -> None:
         member.params = [
             p for _, layer in layers for p in (layer.lora_A[member.slot], layer.lora_B[member.slot])
         ]
-        member.output_dir = _unique_output_dir(cfg, model_name, taken)
+        if member.output_dir:
+            taken.add(member.output_dir)
+        else:
+            member.output_dir = _unique_output_dir(cfg, model_name, taken)
         _send(event_queue, "output_dir", member, output_dir = member.output_dir)
         # As the single job: a later resume of this run reads the same rows back (no marker reads as unbounded).
         if member.row_bound and not _record_row_bound(member):

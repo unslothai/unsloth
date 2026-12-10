@@ -5575,6 +5575,12 @@ def unsloth_save_pretrained_gguf(
             "Unsloth: Please use .push_to_hub_gguf() instead of .save_pretrained_gguf() with push_to_hub=True"
         )
 
+    # The merged export writes a full model's config (and any 16-bit merge) into save_directory; before a byte is
+    # written, an adapter saved there earlier moves to a subfolder so a reload does not apply it a second time.
+    # FSDP1 brings every rank here; only the main one writes, so only it moves the files.
+    if is_main_process or not _is_fsdp1(self):
+        _move_aside_lora_adapter(save_directory)
+
     is_vlm = _is_vlm(self)
 
     is_processor = is_vlm and isinstance(tokenizer, ProcessorMixin)
@@ -5940,6 +5946,37 @@ def unsloth_save_pretrained_gguf(
         "is_vlm": is_vlm_update,
         "fix_bos_token": fix_bos_token,
     }
+
+
+_LORA_ADAPTER_FILES = ("adapter_config.json", "adapter_model.safetensors", "adapter_model.bin")
+
+
+def _move_aside_lora_adapter(save_directory):
+    """Moves a PEFT adapter out of a directory about to hold a merged model; returns the new folder or None.
+
+    Transformers and PEFT load `adapter_config.json` from a model folder and apply that adapter on top of the
+    weights they find, which are already merged here, so the LoRA would count twice. The files are moved, never
+    deleted: the adapter may be the user's only copy, and the subfolder still loads as an adapter."""
+    directory = os.fspath(save_directory)
+    if not os.path.isfile(os.path.join(directory, "adapter_config.json")):
+        return None
+    target = os.path.join(directory, "lora_adapter_before_merge")
+    suffix = 1
+    while os.path.lexists(target):
+        suffix += 1
+        target = os.path.join(directory, f"lora_adapter_before_merge_{suffix}")
+    os.makedirs(target)
+    moved = []
+    for name in _LORA_ADAPTER_FILES:
+        source = os.path.join(directory, name)
+        if os.path.isfile(source):
+            os.replace(source, os.path.join(target, name))
+            moved.append(name)
+    print(
+        f"Unsloth: {directory} held a LoRA adapter ({', '.join(moved)}), which a reload would apply on top of the "
+        f"merged weights. Moved it to {target}."
+    )
+    return target
 
 
 def _stream_merged_gguf_export(
