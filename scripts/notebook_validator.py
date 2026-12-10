@@ -2324,15 +2324,52 @@ def rule_inst_002_no_deps_transitive(
     return findings
 
 
+_CELL_BOUNDARY = "# __notebook_cell_boundary__"
+
+# Cell magics whose body never runs as Python in this notebook: a shell body runs in a
+# subshell, and a file body is written out, so an assignment written in either is file
+# content, not a binding the notebook executes.
+_NON_PYTHON_CELL_MAGICS = frozenset(
+    {
+        "bash",
+        "sh",
+        "script",
+        "writefile",
+        "file",
+        "html",
+        "javascript",
+        "js",
+        "svg",
+        "latex",
+        "ruby",
+        "perl",
+        "cython",
+    }
+)
+
+
 def _python_stream(install_cell: str) -> list[str]:
     """The install cell read as Python: shell and magic lines become `pass` at their indent."""
-    python, continued = [], False
+    python, continued, foreign_body = [], False, False
     for line in install_cell.splitlines():
+        if line.strip() == _CELL_BOUNDARY:
+            foreign_body = False
+            python.append(line)
+            continue
+        if foreign_body:
+            if line.lstrip().startswith(("!", "%")):
+                foreign_body = False  # a later cell starts (boundary-less merges only)
+            else:
+                python.append("")  # file or shell content, never executed as Python
+                continue
         # Shell and magic lines become `pass` at their indent; their continuations disappear.
         if continued:
             python.append("")
         elif line.lstrip().startswith(("!", "%")):
             python.append(line[: len(line) - len(line.lstrip())] + "pass")
+            magic = re.match(r"%%\s*([A-Za-z_][\w-]*)", line.lstrip())
+            if magic and magic.group(1).lower() in _NON_PYTHON_CELL_MAGICS:
+                foreign_body = True
         else:
             python.append(line)
             continue
@@ -2351,31 +2388,124 @@ def _constant_truthiness(node) -> bool | None:
 
 
 def _dead_code_lines(install_cell: str) -> set[int]:
-    """Lines in a branch Python always skips (`if False:` body, `if True:` orelse, `while False:` body)."""
-    try:
-        tree = ast.parse("\n".join(_python_stream(install_cell)))
-    except SyntaxError:
+    """Lines in a branch Python always skips (`if False:` body, `if True:` orelse, `while False:` body).
+
+    A name bound to a literal earlier in the same block (`upgrade = False`, then
+    `if upgrade:`) is as settled as the literal itself, so it marks the same lines dead.
+    The sanitized parse keeps this working when a later non-Python cell would otherwise
+    fail the whole-stream parse."""
+    tree = _parse_python_stream(_python_stream(install_cell))
+    if tree is None:
         return set()
     dead: set[int] = set()
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.If, ast.While)):
-            continue
-        truth = _constant_truthiness(node.test)
-        if truth is None:
-            continue
-        skipped = node.orelse if truth else node.body
-        if isinstance(node, ast.While) and truth:
-            continue  # `while True:` body always runs; its orelse runs on break-out paths too
-        for stmt in skipped:
+    try_types = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
+
+    def mark(stmts: list) -> None:
+        for stmt in stmts:
             dead.update(range(stmt.lineno, (stmt.end_lineno or stmt.lineno) + 1))
+
+    def truth(test, env: dict[str, bool]) -> bool | None:
+        settled = _constant_truthiness(test)
+        if settled is not None:
+            return settled
+        if isinstance(test, ast.Name):
+            return env.get(test.id)
+        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+            inner = truth(test.operand, env)
+            return None if inner is None else not inner
+        return None
+
+    def literal_of(stmt) -> tuple[str, bool | None] | None:
+        if (
+            isinstance(stmt, ast.Assign)
+            and len(stmt.targets) == 1
+            and isinstance(stmt.targets[0], ast.Name)
+        ):
+            name, value = stmt.targets[0].id, stmt.value
+        elif (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and stmt.value is not None
+        ):
+            name, value = stmt.target.id, stmt.value
+        else:
+            return None
+        return name, bool(value.value) if isinstance(value, ast.Constant) else None
+
+    def visit_block(stmts: list, env: dict[str, bool]) -> None:
+        for stmt in stmts:
+            visit_stmt(stmt, env)
+
+    def visit_stmt(stmt, env: dict[str, bool]) -> None:
+        bound = literal_of(stmt)
+        if bound is not None:
+            name, settled = bound
+            if settled is None:
+                env.pop(name, None)
+            else:
+                env[name] = settled
+            return
+        if isinstance(stmt, ast.If):
+            settled = truth(stmt.test, env)
+            if settled is True:
+                mark(stmt.orelse)
+                visit_block(stmt.body, dict(env))
+            elif settled is False:
+                mark(stmt.body)
+                visit_block(stmt.orelse, dict(env))
+            else:
+                visit_block(stmt.body, dict(env))
+                visit_block(stmt.orelse, dict(env))
+            return
+        if isinstance(stmt, ast.While):
+            settled = truth(stmt.test, env)
+            if settled is False:
+                mark(stmt.body)
+            else:
+                visit_block(stmt.body, dict(env))
+            if settled is not True:
+                # `while True:` orelse runs on break-out paths too, so it is never dead.
+                visit_block(stmt.orelse, dict(env))
+            return
+        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+            body_env = dict(env)
+            if isinstance(stmt.target, ast.Name):
+                body_env.pop(stmt.target.id, None)
+            visit_block(stmt.body, body_env)
+            visit_block(stmt.orelse, dict(env))
+            return
+        if isinstance(stmt, try_types):
+            visit_block(stmt.body, dict(env))
+            for handler in stmt.handlers:
+                visit_block(handler.body, dict(env))
+            visit_block(stmt.orelse, dict(env))
+            visit_block(stmt.finalbody, dict(env))
+            return
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            visit_block(stmt.body, {})
+            return
+        if isinstance(stmt, ast.ClassDef):
+            visit_block(stmt.body, dict(env))
+            return
+        for child in ast.iter_child_nodes(stmt):
+            if isinstance(child, ast.stmt):
+                visit_stmt(child, dict(env))
+            elif isinstance(child, ast.ExceptHandler):
+                visit_block(child.body, dict(env))
+            elif type(child).__name__ == "match_case":
+                visit_block(child.body, dict(env))
+
+    visit_block(tree.body, {})
     return dead
 
 
 def _string_literal_lines(install_cell: str) -> set[int]:
-    """Lines covered by a Python string literal, where `; pip install ...` is text, not a command."""
-    try:
-        tree = ast.parse("\n".join(_python_stream(install_cell)))
-    except SyntaxError:
+    """Lines covered by a Python string literal, where `; pip install ...` is text, not a command.
+
+    The sanitized parse blanks only the lines it cannot read, so a later non-Python
+    cell keeps the spans of readable Python cells instead of dropping the whole set."""
+    tree = _parse_python_stream(_python_stream(install_cell))
+    if tree is None:
         return set()
     covered: set[int] = set()
     for node in ast.walk(tree):
@@ -2447,9 +2577,14 @@ def _execution_order_by_line(
     by_name: dict[str, list] = {}
     for node in functions:
         by_name.setdefault(node.name, []).append(node)
+    # A name defined twice reaches only the definition in force at each call, which a
+    # name-only lookup cannot tell apart, so installs in either body credit nothing.
+    ambiguous = {name for name, defs in by_name.items() if len(defs) > 1}
     paths_by_name: dict[str, list[tuple[int, ...]]] = {}
     work: list[tuple[str, tuple[int, ...], tuple[str, ...]]] = []
     for name, line in call_sites(tree.body):
+        if name in ambiguous:
+            continue
         path = (line,)
         paths_by_name.setdefault(name, []).append(path)
         work.append((name, path, (name,)))
@@ -2459,7 +2594,7 @@ def _execution_order_by_line(
         index += 1
         for node in by_name.get(name, []):
             for callee, line in call_sites(node.body):
-                if callee in chain:
+                if callee in chain or callee in ambiguous:
                     continue
                 next_path = path + (line,)
                 known = paths_by_name.setdefault(callee, [])
@@ -2566,6 +2701,12 @@ def _install_cell_lower_bound(
             sequenced.append((path, inv.line_no, inv))
     sequenced.sort(key = lambda item: (item[0], item[1]))
     guard_map = _line_guard_map(install_cell)
+    guard_tree = _parse_python_stream(_python_stream(install_cell))
+    if_ids = (
+        {id(node) for node in ast.walk(guard_tree) if isinstance(node, ast.If)}
+        if guard_tree is not None
+        else set()
+    )
 
     def _entry_guard(path: tuple[int, ...], line: int) -> frozenset:
         guards: set = set()
@@ -2575,8 +2716,12 @@ def _install_cell_lower_bound(
         return frozenset(guards)
 
     def _guards_conflict(first: frozenset, second: frozenset) -> bool:
+        # Only an If's two suites are alternatives. A Try body and its finally suite, or a
+        # loop body and its else suite, run in sequence, so their installs replay in order.
         return any(
-            node_id == other_id and branch != other_branch
+            node_id == other_id
+            and node_id in if_ids
+            and {branch, other_branch} == {"body", "orelse"}
             for node_id, branch in first
             for other_id, other_branch in second
         )
@@ -2848,6 +2993,10 @@ def _install_cell_lower_bound(
                 for outcome in outcomes:
                     if outcome is None:
                         combined.append(aggregated)
+                    elif inv_best is not None and cmp_versions(outcome, inv_best) == 0:
+                        # This alternative left the previous installation unchanged, so it
+                        # constrains nothing beside the sibling specs already aggregated.
+                        combined.append(aggregated)
                     elif aggregated is None or cmp_versions(outcome, aggregated) > 0:
                         combined.append(outcome)
                     else:
@@ -3111,15 +3260,21 @@ def _interpolated_literals(
         )
         values += function_values
         stores += function_stores
-        declares_global = any(
-            isinstance(node, ast.Global) and variable in node.names
-            for node in ast.walk(innermost_function)
-        )
         if any(
             isinstance(node, ast.Nonlocal) and variable in node.names
             for node in ast.walk(innermost_function)
         ):
             return None  # reads an enclosing binding this lookup does not name
+        if (
+            sum(
+                1
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.name == innermost_function.name
+            )
+            > 1
+        ):
+            return []  # redefined before the call, so this body may never be the one that runs
 
         dead_lines = _dead_code_lines(install_cell)
 
@@ -3179,10 +3334,10 @@ def _interpolated_literals(
         call_lines = [
             outer for name, _line, outer in reached_sites if name == innermost_function.name
         ]
-        if not function_values and not declares_global and call_lines:
-            # A helper reads the global at call time, so bindings after its definition and
-            # before (or at) the reaching call being replayed reach the install, not just
-            # the ones above the definition line.
+        if not function_values and call_lines:
+            # A helper reads the global at call time, declared or not, so bindings after
+            # its definition and before (or at) the reaching call being replayed reach
+            # the install, not just the ones above the definition line.
             values, module_stores = scoped_bindings(
                 tree.body,
                 line_guards(tree.body),
@@ -4038,7 +4193,8 @@ def cmd_lint(args: argparse.Namespace) -> int:
             findings += rule_inst_006_double_bang(cell, rel, idx)
         # Install steps may span cells, so merge before resolving. Every code cell joins the
         # merge, so a rebinding in a Python-only cell between install cells resolves too.
-        merged = "\n".join(c for _, c in code_cells(nb))
+        # The boundary line keeps a cell magic body in its own cell for the Python reads.
+        merged = f"\n{_CELL_BOUNDARY}\n".join(c for _, c in code_cells(nb))
         # Compat rules replay only unconditional invocations; R-INST-001 already saw conditional ones.
         if not any(True for _ in unconditional_pip_invocations(merged)):
             merged = ""

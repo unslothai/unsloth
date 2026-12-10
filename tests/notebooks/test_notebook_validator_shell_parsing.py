@@ -5374,3 +5374,95 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(fallback_calls, "torchao") == "0.16.0"
     assert nv.rule_inst_003_peft_torchao(fallback_calls, colab, "nb.ipynb", 0) == []
+
+    # A guard bound to a literal False skips its install like `if False:` does.
+    named_dead = "\n".join(
+        [
+            "upgrade = False",
+            'req = "torchao>=0.16.0"',
+            "if upgrade:",
+            '    !pip install "{req}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(named_dead, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(named_dead, colab, "nb.ipynb", 0) != []
+
+    # A Try body and its finally suite run in sequence, so the finally install stands.
+    try_finally = "\n".join(
+        [
+            "try:",
+            '    !pip install "torchao==0.10.0"',
+            "except Exception:",
+            "    pass",
+            "finally:",
+            '    !pip install "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(try_finally, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(try_finally, colab, "nb.ipynb", 0) == []
+
+    # A %%writefile body is file content, so its assignment binds nothing here.
+    writefile_body = "\n".join(
+        [
+            'req = "torchao==0.10.0"',
+            "%%writefile config.txt",
+            'req = "torchao>=0.16.0"',
+            '!pip install "{req}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(writefile_body, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(writefile_body, colab, "nb.ipynb", 0) != []
+
+    # A later %%bash cell keeps an earlier string span filtered out of every replay.
+    string_then_bash = "\n".join(
+        [
+            "!pip install --no-deps peft==0.19.1",
+            "setup_script = '''",
+            "true; pip install peft==0.18.0",
+            "'''",
+            "%%bash",
+            "printf 'hello'",
+        ]
+    )
+    assert nv.resolved_set(string_then_bash, {}).get("peft") == "0.19.1"
+    assert nv.rule_inst_003_peft_torchao(string_then_bash, colab, "nb.ipynb", 0) != []
+
+    # A helper that only declares the global reads it at its call, like any other helper.
+    declared_global = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def helper():",
+            "    global req",
+            '    !pip install "{req}"',
+            'req = "torchao==0.10.0"',
+            "helper()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(declared_global, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(declared_global, colab, "nb.ipynb", 0) != []
+
+    # An alternative argument that installs nothing leaves the sibling pin standing.
+    conditional_args = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            "legacy = True",
+            'first = "torchao==0.10.0" if legacy else "torchao==0.11.0"',
+            'second = "torchao" if legacy else "tqdm"',
+            '!pip install "{first}" "{second}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(conditional_args, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(conditional_args, colab, "nb.ipynb", 0) != []
+
+    # A helper redefined as a no-op before its call runs no install from the first body.
+    redefined_helper = "\n".join(
+        [
+            "def setup():",
+            '    !pip install "torchao>=0.16.0"',
+            "def setup():",
+            "    pass",
+            "setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(redefined_helper, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(redefined_helper, colab, "nb.ipynb", 0) != []
