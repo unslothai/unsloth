@@ -370,14 +370,13 @@ def _prequant_transformer_bytes(
     repos = dict(getattr(fam, "prequant_repos", ()) or ())
     if quant not in ("auto", "int8", "fp8") or not repos or getattr(request, "loras", None):
         return None
+    planned_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
     if not any(
         _pipeline_complete(
             fam,
             d,
             without_transformer = True,
-            root_text_encoder_files = _planned_root_text_encoder_files(
-                fam, request, gpu_ordinal, base
-            ),
+            root_text_encoder_files = planned_te_files,
         )
         for d in dirs
     ):
@@ -398,8 +397,12 @@ def _prequant_transformer_bytes(
     # A root file the loader reads (int8 ConvRot or fp8), or anything under transformer/.
     names = set(candidate_filenames_of(source)) if source is not None else set()
     sizes: dict[str, int] = {}
+    folder_complete = False
 
     def grab(d):
+        nonlocal folder_complete
+        if _pipeline_complete(fam, d, root_text_encoder_files = planned_te_files):
+            folder_complete = True
         found = {
             rel: size
             for rel, size in DB._local_dir_weight_sizes(d, exclude_transformer = False).items()
@@ -412,8 +415,13 @@ def _prequant_transformer_bytes(
     if location:
         DB._union_over_cached_revs(location, grab)
     folder = sum(size for rel, size in sizes.items() if rel.startswith("transformer/"))
-    # The loader reads one root checkpoint (a .pt and its .safetensors successor may both be cached).
-    return folder or max((size for rel, size in sizes.items() if rel in names), default = 0) or None
+    # The loader reads a complete folder transformer, else the one root checkpoint it resolves
+    # (a .pt and its .safetensors successor may both be cached); a partial folder shard alone
+    # must not stand in for the denoiser at a fraction of its size.
+    root_bytes = max((size for rel, size in sizes.items() if rel in names), default = 0)
+    if folder and folder_complete:
+        return folder
+    return root_bytes or folder or None
 
 
 def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int, int]]:
