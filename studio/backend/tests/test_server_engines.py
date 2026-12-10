@@ -1304,3 +1304,37 @@ def test_strata_chat_only_without_a_gpu_does_not_offer_full_install(monkeypatch,
     assert status["requires_full_install"] is False
     with pytest.raises(ValueError, match = "requires an NVIDIA GPU"):
         managed_engine.validate_load("strata", SimpleNamespace(gpu_ids = []))
+
+
+def test_strata_checks_selected_local_shard_before_unload(tmp_path, monkeypatch):
+    from core.inference import engine_strata
+    from core.inference.managed_engine import validate_model
+
+    selected = tmp_path / "variant" / "first.gguf"
+    selected.parent.mkdir()
+    selected.touch()
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    monkeypatch.setattr(engine_install, "installed", lambda _: {"path": str(tmp_path / "env")})
+    checks = []
+
+    def preview(argv, **kwargs):
+        checks.append(argv)
+        assert argv[-5:] == ["models", "import", "--plan", "--", selected]
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        return SimpleNamespace(returncode = 5 if len(checks) == 1 else 0, stderr = "unsupported model")
+
+    monkeypatch.setattr(engine_strata.subprocess, "run", preview)
+    config = SimpleNamespace(
+        path = str(tmp_path),
+        identifier = "local",
+        is_local = True,
+        is_gguf = True,
+        gguf_file = str(selected),
+    )
+    with pytest.raises(ValueError, match = "unsupported model"):
+        validate_model(config, engine = "strata")
+    assert validate_model(config, engine = "strata")["model_format"] == "gguf"
+    config.is_local = False
+    config.path = config.identifier = "unsloth/Qwen4-35B-A3B-GGUF"
+    assert validate_model(config, engine = "strata")["model_format"] == "gguf"
+    assert len(checks) == 2

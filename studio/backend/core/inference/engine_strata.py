@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import platform
+import subprocess
 import sys
 from pathlib import Path
 
@@ -42,6 +43,16 @@ def _homes(env_path: Path) -> dict:
         # Windows Strata keeps settings.json and profiles under %APPDATA%, shared with a standalone Strata.
         homes["APPDATA"] = homes["XDG_CONFIG_HOME"]
     return homes
+
+
+def _cli(env_path: Path) -> list[Path]:
+    if platform.system() != "Windows":
+        return [env_path / "bin" / "strata"]
+    current = env_path / "share/strata/terminal/current"
+    pointer = current / "current.txt"
+    if pointer.is_file():
+        current = Path(pointer.read_text(encoding = "utf-8", errors = "replace").strip())
+    return [current / "python" / "python.exe", current / "strata.py"]
 
 
 # Pins and canonical names from Strata 0.2.28's qwen4_family.gguf_files.
@@ -254,16 +265,49 @@ class Strata(ServerEngine):
             env["STRATA_RUNTIME_DIR"] = str(env_path / "runtime")
         run([*argv, installer], env = env)
 
+    def check_model(self, model_dir, config) -> None:
+        if model_dir is None:
+            return
+        from utils.native_path_leases import redact_native_paths
+        from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+        from .engine_install import engine_lease, installed, install_environment
+
+        # This previews the same file set the launcher checks, without setup or downloads.
+        with engine_lease(self.id):
+            info = installed(self.id)
+            if info is None:
+                raise ValueError("Install Strata before loading a local model.")
+            env_path = Path(info["path"])
+            selected = Path(getattr(config, "gguf_file", None) or model_dir).expanduser().absolute()
+            env = {**install_environment(), **_homes(env_path), "PYTHONIOENCODING": "utf-8"}
+            if platform.system() == "Windows":
+                env.update(
+                    STRATA_COMPONENTS_DIR = str(env_path / "components"),
+                    LOCALAPPDATA = str(env_path / "state"),
+                )
+            try:
+                check = subprocess.run(
+                    [*_cli(env_path), "models", "import", "--plan", "--", selected],
+                    env = env,
+                    stdin = subprocess.DEVNULL,
+                    stdout = subprocess.DEVNULL,
+                    stderr = subprocess.PIPE,
+                    encoding = "utf-8",
+                    errors = "replace",
+                    timeout = 60,
+                    **windows_hidden_subprocess_kwargs(),
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise ValueError("Strata timed out inspecting the selected model files.") from exc
+            if check.returncode:
+                detail = redact_native_paths(check.stderr.strip())[-1200:]
+                raise ValueError(detail or "Strata could not validate the selected model files.")
+
     def command(self, launch: Launch) -> Command:
         windows = platform.system() == "Windows"
         env = _homes(launch.env_path)
-        cli = [launch.env_path / "bin" / "strata"]
+        cli = _cli(launch.env_path)
         if windows:
-            current = Path(env["STRATA_DATA_DIR"]) / "terminal" / "current"
-            pointer = current / "current.txt"
-            if pointer.is_file():
-                current = Path(pointer.read_text(encoding = "utf-8", errors = "replace").strip())
-            cli = [current / "python" / "python.exe", current / "strata.py"]
             env["STRATA_COMPONENTS_DIR"] = str(launch.env_path / "components")
             # Scope launch --stop to this load, including when another terminal is serving.
             env["LOCALAPPDATA"] = str(launch.workdir)
