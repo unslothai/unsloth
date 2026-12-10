@@ -553,6 +553,8 @@ def _finish_rest(optimizer, launches, failed):
 
 class Optimizer8bit(torch.optim.Optimizer):
     _FSDP_WRAPPED_QUANT_STATE_KEY = "__bnb_optimizer_quant_state__"
+    # percentile_clipping from args (set by Optimizer1State / Optimizer2State; read per weight in get_config)
+    _percentile_clipping = 100
     # is_paged is cosmetic here: state_offload and parallel_auto read this to still offload the state.
     _unsloth_state_not_paged = True
 
@@ -768,7 +770,7 @@ class Optimizer8bit(torch.optim.Optimizer):
         config["min_8bit_size"] = self.args.min_8bit_size
         config["max_unorm"] = self.args.max_unorm
         config["skip_zeros"] = self.args.skip_zeros
-        config["percentile_clipping"] = getattr(self.args, "percentile_clipping", 100)
+        config["percentile_clipping"] = self._percentile_clipping
         if (gindex, pindex) in self.mng.index2config:
             config.update(self.mng.index2config[(gindex, pindex)])
         p = self.param_groups[gindex]["params"][pindex]
@@ -892,6 +894,7 @@ class Optimizer2State(Optimizer8bit):
             self.args = MockArgs(args)
         else:
             self.args = args
+        self._percentile_clipping = getattr(self.args, "percentile_clipping", 100)
         self.optimizer_name = optimizer_name
         self.capturable = bool(capturable)
 
@@ -1151,6 +1154,7 @@ class Optimizer1State(Optimizer8bit):
             self.args = MockArgs(args)
         else:
             self.args = args
+        self._percentile_clipping = getattr(self.args, "percentile_clipping", 100)
         self.optimizer_name = optimizer_name
 
     @torch.no_grad()
@@ -1245,6 +1249,12 @@ def _refuse_unsupported(
     capturable = None,
 ):
     clipping = config.get("percentile_clipping", 100)
+    if (
+        clipping == 100
+        and not config.get("skip_zeros", False)
+        and not config.get("max_unorm", 0.0) > 0.0
+    ):
+        return  # per weight, per step: the plain case first
     if type(clipping) is not int or not 0 <= clipping <= 100:
         raise ValueError(
             f"Unsloth: percentile_clipping must be an int in [0, 100], got {clipping!r}"
