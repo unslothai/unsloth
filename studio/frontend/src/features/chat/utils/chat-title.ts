@@ -328,8 +328,8 @@ export function titleCheckpoint(
     : "";
 }
 
-/** The newest stamped answer on the branch, else a local selection; an external one only sees the
- *  turns up to the answer it gave, and none it never saw in their edited form. */
+/** The newest stamped answer on the branch, else a local selection; an external one is asked only
+ *  when it answered every turn up to there, unedited, and only sees those turns. */
 export function refreshTitleSource(
   branch: readonly MessageRecord[],
   activeCheckpoint: string,
@@ -341,7 +341,10 @@ export function refreshTitleSource(
     const checkpoint = titleCheckpoint(answeredWith, activeCheckpoint);
     if (parseExternalModelId(checkpoint) === null) return { checkpoint, turns: branch };
     const turns = branch.slice(0, i + 1);
-    if (turns.every((m) => !revisionOf(m.metadata))) return { checkpoint, turns };
+    const reachedIt = (m: MessageRecord) =>
+      !revisionOf(m.metadata) &&
+      (m.role !== "assistant" || answeringCheckpoint(m.metadata) === checkpoint);
+    if (turns.every(reachedIt)) return { checkpoint, turns };
     break;
   }
   return { checkpoint: titleCheckpoint("", activeCheckpoint), turns: branch };

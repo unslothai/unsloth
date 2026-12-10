@@ -219,6 +219,16 @@ test("a refresh reads the saved answer's stamp, past a trailing user turn or fai
   assert.equal(source([question, edited], external).checkpoint, "");
   const editedQuestion = { ...question, metadata: { revision: 2 } };
   assert.equal(source([editedQuestion, answered(1, external)], external).checkpoint, "");
+  // A turn another connection answered, refused or never answered may not have reached it.
+  const other = buildExternalModelId("prov-2", "claude");
+  const earlier = message(2, "user", text("secret"));
+  for (const between of [answered(3, other), answered(3, LOCAL), message(3, "assistant", [])]) {
+    const branch = [earlier, between, question, answered(4, external)];
+    assert.deepEqual(source(branch, LOCAL), { checkpoint: LOCAL, turns: ids(...branch) });
+    assert.equal(source(branch, external).checkpoint, "");
+  }
+  const steady = [question, answered(1, external), followUp, answered(4, external)];
+  assert.deepEqual(source(steady, LOCAL), { checkpoint: external, turns: ids(...steady) });
   // Nothing stamped: only a local selection, never an external one or the chat's saved pick.
   assert.equal(source([question, failed], external).checkpoint, "");
   assert.equal(source([question, failed], LOCAL).checkpoint, LOCAL);
