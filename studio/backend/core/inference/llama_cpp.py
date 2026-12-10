@@ -5267,8 +5267,8 @@ _QWEN4_KV_F16_ENOUGH_CTX = 131072
 _FLASHNEXT_CACHE_KV_ENV = "UNSLOTH_FLASHNEXT_CACHE_KV"
 _FLASHNEXT_CACHE_KV_TYPE = "q8_0"
 # unslothai/llama.cpp#501 (first shipped in b13029-mix-3d14997): CUDA sparse FA decode over a q8_0 KV
-# cache converts only the selected rows, so q8_0 decodes within ~1-4% of f16 at depth on sm_75+ and
-# the floor above is dropped there. Not ROCm / Vulkan / Metal / CPU, nor unknown or custom builds.
+# cache converts only the selected rows. Not ROCm / Vulkan / Metal / CPU, nor unknown or custom builds.
+# The floor still holds there unless this switch is "on": q8_0 decodes slower than f16 (#22628).
 _QWEN4_KV_CUDA_STEP_ENV = "UNSLOTH_QWEN4_KV_CUDA_STEP"
 _CUDA_SPARSE_QUANT_KV_BUILD = 13029
 _CUDA_SPARSE_QUANT_KV_REPO = "unslothai/llama.cpp"
@@ -34128,6 +34128,7 @@ class LlamaCppBackend:
                                     planned_kv_unified
                                     or max(n_parallel, _extra_args_n_parallel(extra_args) or 1) <= 1
                                 )
+                                and _moe_switch(_QWEN4_KV_CUDA_STEP_ENV) == "on"
                                 and self._cuda_quant_kv_decodes_near_f16(
                                     binary, gpu_ids = [g[0] for g in gpus]
                                 )
@@ -34176,10 +34177,9 @@ class LlamaCppBackend:
                             ):
                                 logger.info(
                                     f"KV cache: f16 plans {_kv_step_reaches[0][1]:,} tokens, past the "
-                                    f"{_QWEN4_KV_F16_ENOUGH_CTX:,} f16 floor, but this CUDA build "
-                                    "(unslothai/llama.cpp#501) decodes q8_0 near f16 speed on sm_75+, "
-                                    f"so the step aims at {_kv_step_target:,} "
-                                    f"({_QWEN4_KV_CUDA_STEP_ENV}=off keeps the floor)."
+                                    f"{_QWEN4_KV_F16_ENOUGH_CTX:,} f16 floor, but "
+                                    f"{_QWEN4_KV_CUDA_STEP_ENV}=on, so the step aims at "
+                                    f"{_kv_step_target:,} (unset it to keep the faster f16 cache)."
                                 )
                             if (
                                 _qwen4_ctx_policy
