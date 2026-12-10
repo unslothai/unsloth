@@ -360,3 +360,19 @@ def test_qwen2_regex_tokenizer_is_untouched(tmp_path):
     assert fixed.backend_tokenizer.to_str() == before
     assert not getattr(fixed, "_unsloth_tokenizer_json_repaired", False)
     assert _ids(fixed, QWEN_PROBE) == _reference_ids(path, QWEN_PROBE)
+
+
+def test_each_tokenizer_checked_once_per_load(tmp_path, monkeypatch):
+    path = _write_qwen_dir(tmp_path / "qwen35_once", QWEN35_REGEX)
+    seen = []
+    real = tu._repair_one_tokenizer_backend
+    monkeypatch.setattr(
+        tu, "_repair_one_tokenizer_backend", lambda t, **k: seen.append(id(t)) or real(t, **k)
+    )
+    tu._reference_probe.cache_clear()
+    for _ in range(2):
+        seen.clear()
+        tok = tu.load_correct_tokenizer(path)
+        assert _ids(tok, QWEN_PROBE) == _reference_ids(path, QWEN_PROBE)
+        assert len(seen) == len(set(seen))
+    assert tu._reference_probe.cache_info().misses <= 1

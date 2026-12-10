@@ -15,6 +15,7 @@ from transformers import PreTrainedTokenizerFast
 from transformers import __version__ as transformers_version
 import re
 import os
+import functools
 import json
 import shutil
 import tempfile
@@ -356,6 +357,17 @@ def _inferred_tokenizer_max_length(
         return None
 
 
+@functools.lru_cache(maxsize = 32)
+def _reference_probe(path, mtime_ns, size):
+    # Keyed on mtime and size so a rewritten file is re-read; a matching tokenizer skips the parse.
+    from tokenizers import Tokenizer
+
+    reference = Tokenizer.from_file(path)
+    ref_ok, _ = _backend_roundtrip(reference, _BACKEND_ROUNDTRIP_PROBE)
+    _, ref_ids = _backend_roundtrip(reference, _BACKEND_IDS_PROBE)
+    return ref_ok, ref_ids
+
+
 def _repair_one_tokenizer_backend(
     tokenizer,
     cache_dir = None,
@@ -371,15 +383,18 @@ def _repair_one_tokenizer_backend(
     if path is None:
         return False
     try:
+        stat = os.stat(path)
+        ref_ok, ref_ids = _reference_probe(path, stat.st_mtime_ns, stat.st_size)
+    except Exception:
+        return False
+    if not ref_ok:
+        return False
+    if ok and _backend_roundtrip(backend, _BACKEND_IDS_PROBE)[1] == ref_ids:
+        return False
+    try:
         from tokenizers import Tokenizer
         reference = Tokenizer.from_file(path)
     except Exception:
-        return False
-    ref_ok, _ = _backend_roundtrip(reference, _BACKEND_ROUNDTRIP_PROBE)
-    if not ref_ok:
-        return False
-    _, ref_ids = _backend_roundtrip(reference, _BACKEND_IDS_PROBE)
-    if ok and _backend_roundtrip(backend, _BACKEND_IDS_PROBE)[1] == ref_ids:
         return False
     try:
         if backend.get_vocab(with_added_tokens = False) != reference.get_vocab(
@@ -423,7 +438,13 @@ def _repair_tokenizer_backend_from_json(
     if tokenizer is None or os.environ.get("UNSLOTH_DISABLE_TOKENIZER_JSON_REPAIR", "0") == "1":
         return tokenizer
     for obj in _tokenizer_objects(tokenizer):
-        if _repair_one_tokenizer_backend(obj, cache_dir = cache_dir, revision = revision):
+        backend = getattr(obj, "_tokenizer", None)
+        if backend is not None and getattr(obj, "_unsloth_tokenizer_json_checked", None) is backend:
+            continue
+        repaired = _repair_one_tokenizer_backend(obj, cache_dir = cache_dir, revision = revision)
+        if backend is not None:
+            obj._unsloth_tokenizer_json_checked = backend
+        if repaired:
             obj._unsloth_tokenizer_json_repaired = True
             getattr(logger, "warning_once", logger.warning)(
                 f"Unsloth: {type(obj).__name__} for {getattr(obj, 'name_or_path', '')} did not "
