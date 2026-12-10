@@ -536,7 +536,6 @@ def test_a_trainer_too_big_to_fork_tokenizes_in_process():
         (28, object(), 28),
         ("auto", None, 0),
         ("auto", object(), "auto"),
-        # Studio resolved Off, Core's packed GGUF default attached a swapper anyway (discrete ROCm, explicit Off).
         (0, object(), "auto"),
     ],
 )
