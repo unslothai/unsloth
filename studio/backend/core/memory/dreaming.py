@@ -363,6 +363,7 @@ def run_once(
             counts["confirmed"] += result["confirmed"]
             counts["errors"] += result["errors"]
             counts["consolidated"] += result["consolidated"]
+        store.prune_events(conn)
         store._meta_set(conn, "last_dream_at", str(store.now_ns()))
         conn.commit()
     finally:

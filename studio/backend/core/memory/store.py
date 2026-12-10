@@ -1455,6 +1455,20 @@ def upsert_profile(conn: sqlite3.Connection, profile_id: str, name: str, shared:
     return dict(id = profile_id, name = name.strip()[:80] or profile_id, shared = shared)
 
 
+def prune_events(conn: sqlite3.Connection, keep: int = 10000) -> int:
+    """Keep the audit trail bounded; it is diagnostic, not user data."""
+    ensure_schema(conn)
+    row = conn.execute("SELECT COUNT(*) FROM memory_events").fetchone()
+    extra = int(row[0]) - max(100, keep)
+    if extra <= 0:
+        return 0
+    conn.execute(
+        "DELETE FROM memory_events WHERE id IN (SELECT id FROM memory_events ORDER BY id LIMIT ?)",
+        (extra,),
+    )
+    return extra
+
+
 def close_quietly(conn: sqlite3.Connection | None) -> None:
     if conn is not None:
         with closing(conn):
