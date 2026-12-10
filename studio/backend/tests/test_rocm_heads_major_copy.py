@@ -115,3 +115,31 @@ def test_a_launch_failure_falls_back_for_good(interp, monkeypatch):
     ref = t.permute(0, 2, 1, 3).contiguous().permute(0, 2, 1, 3)
     assert torch.equal(A._heads_major(t), ref)
     assert A._HM_FAILED[0]
+
+
+def test_forward_ad_vmap_and_zero_tensors_keep_the_stock_copy(interp):
+    import torch.autograd.forward_ad as fwAD
+
+    t = _bshd(8, dtype = torch.float32)
+    with fwAD.dual_level():
+        d = fwAD.make_dual(t, torch.ones_like(t))
+        assert A._fast_heads_major(d) is None
+        got = A._heads_major(d)
+        assert fwAD.unpack_dual(got)[1] is not None  # the tangent survives the stock copy
+    seen = []
+    torch.func.vmap(lambda x: seen.append(A._fast_heads_major(x)) or x)(torch.stack([t, t]))
+    assert seen == [None] and not A._HM_FAILED[0]
+    assert A._fast_heads_major(torch._efficientzerotensor(t.shape, dtype = t.dtype)) is None
+
+
+def test_a_launch_failure_clears_the_pending_device_error(interp, monkeypatch):
+    from core.inference import host_pinning
+
+    cleared = []
+    monkeypatch.setattr(host_pinning, "consume_cuda_error", lambda: cleared.append(1))
+
+    def broken():
+        raise RuntimeError("Triton Error [HIP]")
+
+    monkeypatch.setattr(A, "_heads_major_kernel", broken)
+    assert A._fast_heads_major(_bshd(8)) is None and cleared == [1]

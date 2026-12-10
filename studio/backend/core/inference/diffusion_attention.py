@@ -797,6 +797,26 @@ def _hm_enabled() -> bool:
     )
 
 
+def _wrapped_or_traced(torch: Any, t: Any) -> bool:
+    """True for tensors the raw-pointer copy must not see: functorch wrappers (vmap / jvp), forward-AD duals, zero
+    tensors / no storage, or any active dispatch mode (make_fx and friends). Unknown: True (stock copy)."""
+    try:
+        functorch = getattr(
+            getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None
+        )
+        if functorch is not None and functorch(t):
+            return True
+        if torch.autograd.forward_ad.unpack_dual(t)[1] is not None:
+            return True
+        if getattr(torch, "_is_zerotensor", lambda x: False)(t) or (t.numel() and not t.data_ptr()):
+            return True
+        from torch.utils._python_dispatch import _get_current_dispatch_mode
+
+        return _get_current_dispatch_mode() is not None
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _fast_heads_major(t: Any) -> Any:
     """``t.permute(0, 2, 1, 3).contiguous()`` for a ``[B, S, H, D]`` tensor with dense token rows, as one Triton copy
     (bytes moved unchanged, so bit-identical); None when the tensor does not qualify. ROCm only (the only caller)."""
@@ -809,7 +829,7 @@ def _fast_heads_major(t: Any) -> Any:
     import torch
 
     if (
-        type(t) is not torch.Tensor  # FakeTensor / forward-AD / other subclasses
+        type(t) is not torch.Tensor  # FakeTensor and other Python subclasses
         or t.layout != torch.strided
         or not t.is_cuda
         or t.requires_grad
@@ -821,6 +841,8 @@ def _fast_heads_major(t: Any) -> Any:
         or t.shape[3] not in (64, 128, 256)
         or t.shape[1] > 65535 * _HM_ROWS
     ):
+        return None
+    if _wrapped_or_traced(torch, t):
         return None
     B, S, H, D = t.shape
     try:
@@ -844,6 +866,10 @@ def _fast_heads_major(t: Any) -> Any:
             raise
         except Exception:  # noqa: BLE001 - a launch / JIT problem keeps the stock copy
             _HM_FAILED[0] = True
+            # a failed HIP launch leaves its error pending; the stock copy's launch would raise it
+            from .host_pinning import consume_cuda_error
+
+            consume_cuda_error()
             return None
     HM_STATS["fast"] += 1
     return out
