@@ -12,6 +12,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import ast
+import importlib
 import os
 import sys
 import types
@@ -133,13 +134,19 @@ def _meta_llama(layers = 12):
 
 
 @pytest.fixture
-def zoo_planner():
+def zoo_planner(monkeypatch):
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
+    # Other test files leave stub planner modules in sys.modules: import the real ones.
+    for name in ("unsloth_zoo.device_map_planner", "unsloth_zoo.block_swap"):
+        if getattr(sys.modules.get(name), "__file__", None) is None:
+            monkeypatch.delitem(sys.modules, name, raising = False)
     try:
-        from unsloth_zoo import device_map_planner
-        from unsloth_zoo.block_swap import swap_indices
+        device_map_planner = importlib.import_module("unsloth_zoo.device_map_planner")
+        swap_indices = importlib.import_module("unsloth_zoo.block_swap").swap_indices
     except Exception as error:
-        pytest.skip(f"unsloth_zoo is not importable here ({error})")
+        pytest.skip(
+            reason = f"the block swap planner lives in unsloth_zoo, not importable here ({error})"
+        )
     return device_map_planner, swap_indices
 
 
