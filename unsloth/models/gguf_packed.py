@@ -3399,9 +3399,18 @@ def _record_gguf_base(
     # Streamed-merge source; not part of the identity written into exported LoRA metadata.
     model._unsloth_gguf_source = os.path.abspath(os.fspath(path))
     try:
-        model._unsloth_gguf_source_mtime = os.stat(path).st_mtime_ns
+        st = os.stat(path)
+        model._unsloth_gguf_source_mtime = st.st_mtime_ns
+        model._unsloth_gguf_source_identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
     except OSError:
         pass
+    try:
+        from .gguf_stream_merge import dense_fingerprints
+
+        # Edits to these after the load (they are copied from the file by a streamed merge) are detected at export.
+        model._unsloth_gguf_dense_fingerprints = dense_fingerprints(model)
+    except Exception:
+        model.__dict__.pop("_unsloth_gguf_dense_fingerprints", None)
 
 
 def _gguf_field_value(field, gguf):

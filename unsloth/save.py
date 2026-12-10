@@ -6010,6 +6010,14 @@ def _stream_merged_gguf_export(
         raise
     _place_gguf_output(partial, output)
     os.makedirs(save_directory, exist_ok = True)
+    # No weights are written here: an earlier export's checkpoint would sit beside the new GGUF and disagree with
+    # it, so it goes, as a 16-bit save would replace it.
+    import glob as _glob
+    from unsloth.models.gguf_packed import _CHECKPOINT_FILES
+
+    for pattern in _CHECKPOINT_FILES:
+        for stale in _glob.glob(os.path.join(_glob.escape(str(save_directory)), pattern)):
+            _remove_if_exists(stale)
     base = model.get_base_model() if hasattr(model, "get_base_model") else model
     config = base.config.to_dict()
     config.pop("quantization_config", None)

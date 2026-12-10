@@ -79,7 +79,12 @@ def _blocks(type_name, rows, cols, seed):
     return rq.quantize_rows(weight, ref.GGML_TYPE_IDS[type_name])
 
 
-def _write_gguf(path, file_type = 15):
+def _write_gguf(
+    path,
+    file_type = 15,
+    zero_q = False,
+    add_bos = None,
+):
     gguf = pytest.importorskip("gguf")
     writer = gguf.GGUFWriter(str(path), "llama")
     writer.add_uint32("llama.context_length", 256)
@@ -95,11 +100,16 @@ def _write_gguf(path, file_type = 15):
     writer.add_string("tokenizer.ggml.model", "llama")
     writer.add_array("tokenizer.ggml.tokens", [f"t{i}" for i in range(_VOCAB)])
     writer.add_string("tokenizer.chat_template", "{{ messages }}")
+    if add_bos is not None:
+        writer.add_bool("tokenizer.ggml.add_bos_token", add_bos)
     rng = np.random.default_rng(0)
 
     def quantized(name, rows, cols, type_name, seed):
         t = getattr(gguf.GGMLQuantizationType, type_name)
-        writer.add_tensor(name, _blocks(type_name, rows, cols, seed).numpy(), raw_dtype = t)
+        blocks = _blocks(type_name, rows, cols, seed)
+        if zero_q and name.endswith("attn_q.weight"):
+            blocks = rq.quantize_rows(torch.zeros(rows, cols), ref.GGML_TYPE_IDS[type_name])
+        writer.add_tensor(name, blocks.numpy(), raw_dtype = t)
 
     quantized("token_embd.weight", _VOCAB, _HIDDEN, "Q8_0", 1)
     quantized("output.weight", _VOCAB, _HIDDEN, "Q6_K", 2)
@@ -131,7 +141,11 @@ def _write_gguf(path, file_type = 15):
     writer.close()
 
 
-def _packed_lora(tmp_path, file_type = 15):
+def _packed_lora(
+    tmp_path,
+    file_type = 15,
+    **source,
+):
     if gp.gguf_packed_supported() is not None:
         pytest.skip(
             reason = f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}"
@@ -139,7 +153,7 @@ def _packed_lora(tmp_path, file_type = 15):
     peft = pytest.importorskip("peft")
     from transformers import AutoModelForCausalLM
 
-    _write_gguf(tmp_path / "tiny.gguf", file_type)
+    _write_gguf(tmp_path / "tiny.gguf", file_type, **source)
     with gp.gguf_packed_load():
         packed = AutoModelForCausalLM.from_pretrained(
             tmp_path,
@@ -296,6 +310,13 @@ class _Tokenizer:
     def convert_ids_to_tokens(self, ids):
         return [self.tokens[i] for i in ids]
 
+    def __call__(
+        self,
+        text,
+        add_special_tokens = True,
+    ):
+        return {"input_ids": [3]}
+
 
 def test_tokenizer_edits_take_the_16bit_route(tmp_path):
     model = _packed_lora(tmp_path)
@@ -443,3 +464,167 @@ def test_kept_merge_takes_the_16bit_route():
         any(isinstance(n, ast.Name) and n.id == "merge_is_disposable" for n in ast.walk(g))
         for g in guards
     )
+
+
+# ----------------------------------------------------------------------------------------------------------
+# Follow-up fixes: autocast, non-finite merges, ambiguous row order, frozen edits, tokenizer flags, source
+# rewrites, row-chunked merging, stale checkpoints.
+# ----------------------------------------------------------------------------------------------------------
+
+
+def _write(plan, path):
+    sm.write_stream_merged_gguf(plan, path)
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("dtype", (torch.bfloat16, torch.float16))
+def test_caller_autocast_does_not_change_the_merge(tmp_path, dtype):
+    model = _packed_lora(tmp_path)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    plain = _write(plan, tmp_path / "plain.gguf")
+    with torch.autocast("cpu", dtype = dtype):
+        cast = _write(plan, tmp_path / "cast.gguf")
+    assert plain == cast
+
+
+def test_non_finite_merge_falls_back(tmp_path):
+    model = _packed_lora(tmp_path)
+    plan, _ = sm.plan_stream_merge(model, None, "q4_k_m")
+    layer = plan["targets"][0][2]
+    with torch.no_grad():
+        layer.lora_B["default"].weight[0, 0] = float("nan")
+    with pytest.raises(sm.StreamMergeFallback, match = "not finite"):
+        sm.write_stream_merged_gguf(plan, tmp_path / "nan.gguf")
+
+
+def test_rows_matching_several_orders_fall_back(tmp_path):
+    # An all-zero q_proj matches the identity and llama.cpp's rotary order alike; its LoRA rows do not.
+    model = _packed_lora(tmp_path, zero_q = True)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    with pytest.raises(sm.StreamMergeFallback, match = "several row orders"):
+        sm.write_stream_merged_gguf(plan, tmp_path / "zero.gguf")
+
+
+def test_frozen_weight_edits_take_the_16bit_route(tmp_path):
+    model = _packed_lora(tmp_path)
+    assert sm.plan_stream_merge(model, None, "q4_k_m")[0] is not None
+    norm = model.get_base_model().model.layers[0].input_layernorm.weight
+    saved = norm.detach().clone()
+    norm.data.fill_(3.0)  # `.data`: no autograd version bump
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is None and "input_layernorm" in reason
+    norm.data.copy_(saved)
+    embed = model.get_base_model().model.embed_tokens.weight
+    with torch.no_grad():
+        embed[[3, 4]] = embed[[4, 3]].clone()  # a row swap keeps every column sum
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is None and "embed_tokens" in reason
+    with torch.no_grad():
+        embed[[3, 4]] = embed[[4, 3]].clone()
+    # A dtype round trip that keeps the values is not an edit.
+    norm.data = norm.data.double()
+    assert sm.plan_stream_merge(model, None, "q4_k_m")[0] is not None
+
+
+class _SpecialTokenizer(_Tokenizer):
+    def __init__(
+        self,
+        tokens,
+        bos = False,
+        eos = False,
+    ):
+        super().__init__(tokens, eos_token_id = 2)
+        self.bos_token_id, self.bos, self.eos = 1, bos, eos
+
+    def __call__(
+        self,
+        text,
+        add_special_tokens = True,
+    ):
+        ids = [3]
+        if add_special_tokens:
+            ids = ([1] if self.bos else []) + ids + ([2] if self.eos else [])
+        return {"input_ids": ids}
+
+
+def test_automatic_bos_eos_must_match_the_header():
+    tokens = [f"t{i}" for i in range(_VOCAB)]
+    values = {"tokenizer.ggml.tokens": tokens, "tokenizer.ggml.add_bos_token": True}
+    assert sm._tokenizer_mismatch(_SpecialTokenizer(tokens, bos = True), values) is None
+    assert "BOS" in sm._tokenizer_mismatch(_SpecialTokenizer(tokens), values)
+    values["tokenizer.ggml.add_bos_token"] = False
+    assert "BOS" in sm._tokenizer_mismatch(_SpecialTokenizer(tokens, bos = True), values)
+    assert sm._tokenizer_mismatch(_SpecialTokenizer(tokens), values) is None
+    del values["tokenizer.ggml.add_bos_token"]
+    assert "EOS" in sm._tokenizer_mismatch(_SpecialTokenizer(tokens, eos = True), values)
+    values["tokenizer.ggml.merges"] = ["t 0"]
+    assert "merges" in sm._tokenizer_mismatch(_SpecialTokenizer(tokens), values)
+
+
+def test_bpe_merges_are_compared():
+    tokenizers = pytest.importorskip("tokenizers")
+    from transformers import PreTrainedTokenizerFast
+
+    vocab = {"a": 0, "b": 1, "ab": 2}
+    backend = tokenizers.Tokenizer(tokenizers.models.BPE(vocab, [("a", "b")]))
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend)
+    values = {"tokenizer.ggml.tokens": ["a", "b", "ab"], "tokenizer.ggml.merges": ["a b"]}
+    assert sm._tokenizer_mismatch(tokenizer, values) is None
+    values["tokenizer.ggml.merges"] = ["b a"]
+    assert "merges" in sm._tokenizer_mismatch(tokenizer, values)
+
+
+def test_source_rewritten_after_planning_falls_back(tmp_path):
+    model = _packed_lora(tmp_path)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    layout = plan["layout"]
+    norm = next(t for t in layout["tensors"] if t["name"] == "output_norm.weight")
+    with open(tmp_path / "tiny.gguf", "r+b") as handle:
+        handle.seek(layout["data_start"] + norm["offset"])
+        handle.write(np.full(_HIDDEN, 5.0, dtype = "<f4").tobytes())
+    with pytest.raises(sm.StreamMergeFallback, match = "changed"):
+        sm.write_stream_merged_gguf(plan, tmp_path / "raced.gguf")
+
+
+def test_row_chunks_do_not_change_the_bytes(tmp_path, monkeypatch):
+    model = _packed_lora(tmp_path)
+    plan, _ = sm.plan_stream_merge(model, None, "q4_k_m")
+    whole = _write(plan, tmp_path / "whole.gguf")
+    monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 3 * _HIDDEN)  # 3 rows, a ragged last chunk
+    assert _write(plan, tmp_path / "chunked.gguf") == whole
+
+
+def test_empty_imatrix_takes_the_16bit_route(tmp_path):
+    model = _packed_lora(tmp_path)
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m", imatrix_file = "")
+    assert plan is None and "imatrix" in reason
+
+
+def test_stream_export_removes_a_stale_checkpoint(tmp_path):
+    save = pytest.importorskip("unsloth.save")
+    tokenizers = pytest.importorskip("tokenizers")
+    from transformers import PreTrainedTokenizerFast
+
+    model = _packed_lora(tmp_path)
+    backend = tokenizers.Tokenizer(
+        tokenizers.models.WordLevel({f"t{i}": i for i in range(_VOCAB)}, unk_token = "t0")
+    )
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object = backend, unk_token = "t0")
+    out = tmp_path / "export"
+    out.mkdir()
+    for stale in (
+        "model.safetensors",
+        "model-00001-of-00002.safetensors",
+        "model.safetensors.index.json",
+    ):
+        (out / stale).write_bytes(b"old")
+    (out / "notes.txt").write_text("mine")
+    result = save._stream_merged_gguf_export(
+        model, tokenizer, str(out), "q4_k_m", None, None, "tiny", "tiny"
+    )
+    assert result is not None and os.path.isfile(result["gguf_files"][0])
+    assert sorted(p.name for p in out.glob("model*")) == []
+    assert (out / "notes.txt").read_text() == "mine"

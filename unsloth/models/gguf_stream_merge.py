@@ -11,6 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+import contextlib
 import os
 import struct
 
@@ -54,6 +55,7 @@ _GGUF_ARRAY = 9
 _GGUF_UINT32 = 4
 _CHAT_TEMPLATE_KEY = "tokenizer.chat_template"
 _TOKENS_KEY = "tokenizer.ggml.tokens"
+_MERGES_KEY = "tokenizer.ggml.merges"
 
 
 class StreamMergeFallback(RuntimeError):
@@ -151,7 +153,7 @@ def read_gguf_layout(path):
             kind = take("<I")
             if kind == _GGUF_STRING:
                 value = string()
-            elif kind == _GGUF_ARRAY and key == _TOKENS_KEY:
+            elif kind == _GGUF_ARRAY and key in (_TOKENS_KEY, _MERGES_KEY):
                 value = string_array()
             else:
                 value = skip_value(kind)
@@ -250,6 +252,63 @@ def _source_gguf_path(model):
     return path, None
 
 
+def _file_identity(st):
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _check_open_source(handle, identity):
+    """The open source file is still the one loaded: same inode, size and mtime (checked on the descriptor, so a
+    rewrite or replacement after planning, or during the copy, is caught)."""
+    if identity is not None and _file_identity(os.fstat(handle.fileno())) != identity:
+        raise StreamMergeFallback("the source GGUF file changed since the load")
+
+
+# Dense (decoded at load) floating point parameters are copied from the source GGUF, not from the model: a
+# fingerprint taken at load tells whether one was edited since (an in place write, `.data` included).
+def _tensor_fingerprint(tensor, dtype):
+    value = tensor.detach()
+    if value.dtype != dtype:
+        value = value.to(dtype)
+    bits = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}[value.element_size()]
+    value = value.contiguous().view(bits)
+    value = value.reshape(value.shape[0], -1) if value.dim() > 1 else value.reshape(1, -1)
+    return (
+        value.sum(0, dtype = torch.int64).cpu(),
+        value.sum(1, dtype = torch.int64).cpu(),
+    )
+
+
+def _dense_parameters(base):
+    for name, parameter in base.named_parameters():
+        if "lora_" in name or not parameter.is_floating_point() or parameter.device.type == "meta":
+            continue
+        yield name.replace(".base_layer", ""), parameter
+
+
+def dense_fingerprints(base):
+    """{name: (dtype, shape, fingerprint)} for the model's decoded floating point parameters."""
+    return {
+        name: (p.dtype, tuple(p.shape), _tensor_fingerprint(p, p.dtype))
+        for name, p in _dense_parameters(base)
+    }
+
+
+def _dense_edit(base):
+    """The first decoded parameter that differs from its load-time value, or None."""
+    recorded = base.__dict__.get("_unsloth_gguf_dense_fingerprints")
+    if recorded is None:
+        return "no load-time fingerprint of the decoded weights"
+    live = dict(_dense_parameters(base))
+    for name, (dtype, shape, fingerprint) in recorded.items():
+        parameter = live.get(name)
+        if parameter is None or tuple(parameter.shape) != shape:
+            return name
+        current = _tensor_fingerprint(parameter, dtype)
+        if not all(torch.equal(a, b) for a, b in zip(current, fingerprint)):
+            return name
+    return None
+
+
 def _lora_layers(model):
     from peft.tuners.lora import LoraLayer
     prefix = "base_model.model."
@@ -307,7 +366,51 @@ def _tokenizer_mismatch(tokenizer, values):
         current = getattr(tokenizer, attribute, None)
         if source is not None and current is not None and int(source) != int(current):
             return f"the tokenizer's {attribute} differs from the source GGUF's"
+    # llama.cpp adds BOS / EOS from these keys; the header is copied, so the tokenizer must agree with it.
+    try:
+        plain = tokenizer("a", add_special_tokens = False)["input_ids"]
+        special = tokenizer("a", add_special_tokens = True)["input_ids"]
+    except Exception as error:
+        return f"the tokenizer could not be run ({type(error).__name__})"
+    longer = len(special) > len(plain)
+    bos_id = getattr(tokenizer, "bos_token_id", None)
+    eos_id = getattr(tokenizer, "eos_token_id", None)
+    adds = {
+        "bos": longer and bos_id is not None and special[0] == bos_id and plain[:1] != special[:1],
+        "eos": longer
+        and eos_id is not None
+        and special[-1] == eos_id
+        and plain[-1:] != special[-1:],
+    }
+    for key in ("bos", "eos"):
+        source = values.get(f"tokenizer.ggml.add_{key}_token")
+        if source is None:
+            # Without the key llama.cpp picks a per-vocabulary default; only a tokenizer adding nothing is safe.
+            if adds[key]:
+                return f"the tokenizer adds {key.upper()} and the source GGUF does not say so"
+        elif bool(source) != adds[key]:
+            return f"the tokenizer's automatic {key.upper()} differs from the source GGUF's"
+    merges = values.get(_MERGES_KEY)
+    if merges is not None:
+        live_merges = _bpe_merges(tokenizer)
+        if live_merges is None or live_merges != merges:
+            return "the tokenizer's BPE merges differ from the source GGUF's"
     return None
+
+
+def _bpe_merges(tokenizer):
+    import json
+
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    if backend is None:
+        return None
+    try:
+        model = json.loads(backend.to_str()).get("model", {})
+    except Exception:
+        return None
+    if model.get("type") != "BPE":
+        return None
+    return [m if isinstance(m, str) else " ".join(m) for m in model.get("merges", [])]
 
 
 def _f32_equal(a, b):
@@ -384,6 +487,16 @@ def _rope_mismatch(config, layout):
         source_original = values.get(f"{arch}.rope.scaling.original_context_length")
         if rope_type == "yarn" and original is not None and source_original != original:
             return "the yarn RoPE window differs from the source GGUF's"
+        if rope_type == "yarn":
+            for key, gguf_key in (
+                ("attention_factor", "attn_factor"),
+                ("beta_fast", "yarn_beta_fast"),
+                ("beta_slow", "yarn_beta_slow"),
+            ):
+                live = params.get(key)
+                source = values.get(f"{arch}.rope.scaling.{gguf_key}")
+                if live is not None and (source is None or not _f32_equal(live, source)):
+                    return f"the yarn {key} differs from the source GGUF's"
         return None
     if rope_type == "llama3" and theta is not None:
         info = next((t for t in layout["tensors"] if t["name"] == "rope_freqs.weight"), None)
@@ -422,7 +535,7 @@ def plan_stream_merge(
 
     if not is_gguf_packed_model(model):
         return None, "not a packed GGUF model"
-    if imatrix_file:
+    if imatrix_file is not None and imatrix_file is not False:
         return None, "an imatrix requantizes every tensor"
     if first_conversion is not None:
         return None, "first_conversion asks for a 16-bit intermediate"
@@ -517,11 +630,15 @@ def plan_stream_merge(
     reason = _rope_mismatch(base.config, layout)
     if reason is not None:
         return None, reason
+    edited = _dense_edit(base)
+    if edited is not None:
+        return None, f"{edited} changed since the load (the GGUF copy would drop the edit)"
     return {
         "layout": layout,
         "method": method,
         "targets": sorted(targets, key = lambda t: t[0]["offset"]),
         "config": base.config,
+        "source_identity": base.__dict__.get("_unsloth_gguf_source_identity"),
     }, None
 
 
@@ -554,18 +671,62 @@ def _copy_range(src, dst, offset, count):
         remaining -= len(chunk)
 
 
-def _lora_delta(layer, adapters, device):
+def _lora_delta(
+    layer,
+    adapters,
+    device,
+    rows = None,
+):
+    """`sum scaling * B @ A` in float32 for the output rows `rows` (a slice; None = all)."""
     delta = None
     for adapter in adapters:
         A = layer.lora_A[adapter].weight.detach().to(device = device, dtype = torch.float32)
-        B = layer.lora_B[adapter].weight.detach().to(device = device, dtype = torch.float32)
+        B = layer.lora_B[adapter].weight.detach()
+        if rows is not None:
+            B = B[rows]
+        B = B.to(device = device, dtype = torch.float32)
         term = (B @ A) * float(layer.scaling[adapter])
         delta = term if delta is None else delta + term
     return delta
 
 
+def _float32_math(device):
+    """No autocast: under the caller's bf16 / fp16 autocast `B @ A` would run in 16 bits (no_grad keeps autocast)."""
+    try:
+        return torch.autocast(device_type = device.type, enabled = False)
+    except (RuntimeError, ValueError):
+        return contextlib.nullcontext()
+
+
+# Rows decoded, merged and requantized at a time: bounds the float32 working set (64 MiB) for any projection.
+_MERGE_CHUNK_ELEMENTS = 1 << 24
+
+
+def _row_order(packed, source, rows, config, name):
+    """The GGUF row order of `packed` (None = identity). Exactly one candidate may match: a base whose rows repeat
+    (an all-zero tensor) matches several orders while the LoRA delta's rows differ, so the order is unknown."""
+    matches = []
+    seen = []
+    for candidate in _llama_row_orders(rows, config):
+        key = None if candidate is None else candidate.tolist()
+        if key == list(range(rows)):
+            key = None
+        if key in seen:
+            continue
+        seen.append(key)
+        device_candidate = None if candidate is None else candidate.to(packed.device)
+        stored = packed if candidate is None else packed[device_candidate]
+        if stored.shape == source.shape and torch.equal(stored, source):
+            matches.append(device_candidate)
+    if not matches:
+        raise StreamMergeFallback(f"{name}: the loaded blocks are not the source tensor's rows")
+    if len(matches) > 1:
+        raise StreamMergeFallback(f"{name}: the loaded blocks match several row orders")
+    return matches[0]
+
+
 def _merged_tensor_bytes(src, info, layer, adapters, config):
-    from .gguf_packed import _resident_packed
+    from .gguf_packed import _effective_weight, _resident_packed
     from .gguf_requant import quantize_rows
 
     base_layer = layer.get_base_layer()
@@ -573,28 +734,30 @@ def _merged_tensor_bytes(src, info, layer, adapters, config):
     device = packed.device
     nbytes = _tensor_nbytes(info)
     rows = int(info["ne"][1])
+    cols = int(info["ne"][0])
     src.seek(info["offset"])
     raw = bytearray(nbytes)
     if src.readinto(raw) != nbytes:
         raise StreamMergeFallback(f"{info['name']} is cut short in the source GGUF")
     source = torch.frombuffer(raw, dtype = torch.uint8).reshape(rows, nbytes // rows).to(device)
-    order = None
-    for candidate in _llama_row_orders(rows, config):
-        stored = packed if candidate is None else packed[candidate.to(device)]
-        if stored.shape == source.shape and torch.equal(stored, source):
-            order = candidate
-            break
-    else:
-        raise StreamMergeFallback(
-            f"{info['name']}: the loaded blocks are not the source tensor's rows"
-        )
+    order = _row_order(packed, source, rows, config, info["name"])
     del source, raw
-    weight = base_layer.dequantize_weight(torch.float32)
-    weight += _lora_delta(layer, adapters, device)
-    blocks = quantize_rows(weight, info["type"])
-    del weight
+    blocks = torch.empty_like(packed)
+    step = max(1, _MERGE_CHUNK_ELEMENTS // cols)
+    with _float32_math(device):
+        for start in range(0, rows, step):
+            part = slice(start, min(start + step, rows))
+            n = part.stop - part.start
+            weight = _effective_weight(
+                packed[part], base_layer.ggml_type, (n, cols), torch.float32, None
+            )
+            weight += _lora_delta(layer, adapters, device, part)
+            if not bool(torch.isfinite(weight).all()):
+                raise StreamMergeFallback(f"{info['name']}: the merged weight is not finite")
+            blocks[part] = quantize_rows(weight, info["type"])
+            del weight
     if order is not None:
-        blocks = blocks[order.to(device)]
+        blocks = blocks[order]
     return blocks.cpu().numpy().tobytes()
 
 
@@ -607,7 +770,9 @@ def write_stream_merged_gguf(
     header = _rewritten_header(layout, chat_template)
     alignment = layout["alignment"]
     data_start = -(-len(header) // alignment) * alignment
+    identity = plan.get("source_identity")
     with open(layout["path"], "rb") as src, open(output_path, "wb") as dst:
+        _check_open_source(src, identity)
         dst.write(header)
         dst.write(b"\0" * (data_start - len(header)))
         cursor = 0
@@ -630,4 +795,5 @@ def write_stream_merged_gguf(
                 dst.write(payload)
                 cursor = offset + len(payload)
         _copy_range(src, dst, layout["data_start"] + cursor, data_size - cursor)
+        _check_open_source(src, identity)
     return output_path

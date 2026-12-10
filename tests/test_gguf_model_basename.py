@@ -226,17 +226,33 @@ def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
         return False
 
     # Names bound only in a branch that always returns (save_method="lora") never reach `arguments`.
+    # A name bound and then deleted (`del name`) in the same block is gone again by the snapshot.
+    def _still_bound(stmts) -> set[str]:
+        names: set[str] = set()
+        for stmt in stmts:
+            if isinstance(stmt, ast.If) and _always_exits(stmt.body) and not stmt.orelse:
+                continue
+            if isinstance(stmt, ast.Delete):
+                names -= {t.id for t in stmt.targets if isinstance(t, ast.Name)}
+                continue
+            if isinstance(stmt, ast.If):
+                names |= _still_bound(stmt.body) | _still_bound(stmt.orelse)
+                for sub in ast.walk(stmt.test):
+                    if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                        names.add(sub.id)
+                continue
+            for sub in ast.walk(stmt):
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                    names.add(sub.id)
+        return names
+
     bound: set[str] = set()
     saw_snapshot = False
-    for stmt in fn.body:
+    for index, stmt in enumerate(fn.body):
         if _is_locals_snapshot(stmt):
             saw_snapshot = True
+            bound = _still_bound(fn.body[:index])
             break
-        if isinstance(stmt, ast.If) and _always_exits(stmt.body) and not stmt.orelse:
-            continue
-        for sub in ast.walk(stmt):
-            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
-                bound.add(sub.id)
     assert saw_snapshot, (
         "expected `arguments = dict(locals())` in unsloth_save_pretrained_gguf; "
         "if that changed, this guard needs updating"
