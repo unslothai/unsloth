@@ -7,6 +7,7 @@ trained, with no warning."""
 
 import copy
 import logging
+import re
 
 import pytest
 import torch
@@ -150,3 +151,20 @@ def test_layer_scoped_regex_does_not_widen_to_every_layer(repo):
     ):
         assert get_moe_target_parameters(model, regex) is None
         assert get_moe_target_modules(model, regex) == []
+
+
+@pytest.mark.parametrize("repo", TINY_MOE_REPOS)
+def test_regex_probes_only_the_loaded_models_paths(repo):
+    from unsloth.models._utils import get_moe_target_parameters
+
+    model = _tiny_moe(repo)
+    stack = next(
+        name.split("layers.")[0] for name, _ in model.named_parameters() if "experts" in name
+    )
+    # Excluding this model's decoder, or naming another architecture's decoder, reaches no expert.
+    other = "language_model.model." if stack != "language_model.model." else "model."
+    for regex in (
+        rf"^(?!{re.escape(stack)}layers\.).*\.(q_proj|gate_proj|down_proj)$",
+        rf"^{re.escape(other)}layers\..*\.(gate_proj|down_proj)$",
+    ):
+        assert get_moe_target_parameters(model, regex) is None

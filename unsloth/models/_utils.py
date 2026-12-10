@@ -14905,30 +14905,34 @@ def _resolve_moe_parameter_name(
 _MOE_BROAD_MLP_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj"))
 
 
-# Dense MLP leaf paths PEFT fullmatches a regex against (decoder and VLM text core); shared-expert paths are left out so a regex scoped to them does not reach the routed experts.
-_MOE_MLP_PROBE_PREFIXES = (
-    "model.layers.{}.mlp.",
-    "model.language_model.layers.{}.mlp.",
-    "language_model.model.layers.{}.mlp.",
-    "model.layers.{}.feed_forward.",
+# Fallback decoder paths (decoder, VLM text cores) when the model cannot be walked.
+_MOE_FALLBACK_LAYER_PREFIXES = tuple(
+    f"{base}{index}."
+    for base in ("model.layers.", "model.language_model.layers.", "language_model.model.layers.")
+    for index in (0, 1)
 )
-_MOE_LAYER_INDEX = re.compile(r"(?:^|\.)layers\.(\d+)\.")
+_MOE_LAYER_PREFIX = re.compile(r"^(.*?layers\.)(\d+)\.")
 
 
-def _moe_layer_indices(model) -> tuple:
-    """Indices of the layers holding experts, to probe a regex with; (0, 1) when unknown."""
-    indices = set()
+def _moe_layer_prefixes(model) -> tuple:
+    """``<decoder>.layers.<i>.`` paths of the loaded model's expert layers, from its main decoder stack
+    (the one with the most expert layers, so an MTP head or vision tower does not decide)."""
+    stacks = {}
     for name in (_moe_parameter_names(model) if model is not None else None) or ():
-        matched = _MOE_LAYER_INDEX.search(name) if "experts" in name else None
+        matched = _MOE_LAYER_PREFIX.match(name) if "experts" in name else None
         if matched is not None:
-            indices.add(int(matched.group(1)))
-    return tuple(sorted(indices)) or (0, 1)
+            stacks.setdefault(matched.group(1), set()).add(int(matched.group(2)))
+    if not stacks:
+        return _MOE_FALLBACK_LAYER_PREFIXES
+    base, indices = max(stacks.items(), key = lambda item: len(item[1]))
+    return tuple(f"{base}{index}." for index in sorted(indices))
 
 
 @functools.lru_cache(maxsize = 64)
-def _moe_regex_matched_mlp_leaves(target_modules: str, layer_indices: tuple = (0, 1)) -> frozenset:
-    """Leaves the regex matches on an MLP path in EVERY expert layer: expert target_parameters
-    reach all layers, so a layer-scoped regex ("^model\\.layers\\.0\\..*") must not widen to them."""
+def _moe_regex_matched_mlp_leaves(target_modules: str, layer_prefixes: tuple) -> frozenset:
+    """Leaves the regex matches on the dense MLP path of EVERY expert layer of this model: expert
+    target_parameters reach all layers, so a regex scoped to some layers or to another model's
+    paths must not widen to them. Shared-expert paths are not probed."""
     try:
         pattern = re.compile(target_modules)
     except re.error:
@@ -14937,10 +14941,8 @@ def _moe_regex_matched_mlp_leaves(target_modules: str, layer_indices: tuple = (0
         leaf
         for leaf in _MOE_BROAD_MLP_TARGETS
         if all(
-            any(
-                pattern.fullmatch(prefix.format(index) + leaf) for prefix in _MOE_MLP_PROBE_PREFIXES
-            )
-            for index in layer_indices
+            any(pattern.fullmatch(f"{prefix}{block}.{leaf}") for block in ("mlp", "feed_forward"))
+            for prefix in layer_prefixes
         )
     )
 
@@ -14965,7 +14967,7 @@ def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
         return set()
     if not targets_mlp_path:
         # No path tag ("^(?!.*vision).*\.(q_proj|gate_proj|down_proj)$"): MLP intent only for the leaves the regex itself matches on an MLP path, so lookahead exclusions and attention-only paths stay out, as for the equivalent list.
-        return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_layer_indices(model)))
+        return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_layer_prefixes(model)))
     named = {name for name in _MOE_BROAD_MLP_TARGETS if name in target_modules}
     if named:
         return named
