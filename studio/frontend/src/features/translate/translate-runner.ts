@@ -514,18 +514,15 @@ async function spellNames(
   signal: AbortSignal,
 ): Promise<{ names: NameSpelling[]; unused: string[] }> {
   const found = findNames(text);
-  // A surname inside a full name is checked against it, not trusted alone: on
-  // its own "Way" also reads as a common word, and the model translates that.
-  const longNames = found.filter(
-    (name) =>
-      !found.some((other) => other !== name && nameInsideName(name, other)),
-  );
+  // Full names first, so a surname in the same passage is checked against them.
+  const ordered = [
+    ...found.filter((name) => !found.some((o) => nameInsideName(name, o))),
+    ...found.filter((name) => found.some((o) => nameInsideName(name, o))),
+  ];
   const names: NameSpelling[] = [];
-  // A short name left out of the guide still spells a name in the passage, so
-  // a guide spelling it shares is not annotated either.
+  // Spellings of names left out of the guide: they still claim their mentions.
   const unused: string[] = [];
-  // Standalone answers wait here until accepted: only `known` spellings can be
-  // a longer name to check against, so a rejected probe never becomes one.
+  // Unaccepted answers live here, so a rejected one never becomes a longer name.
   let probes = probeCache.get(known);
   if (!probes) {
     probes = new Map();
@@ -545,38 +542,25 @@ async function spellNames(
     }
     return probes.get(source) ?? null;
   };
-  const spell = async (source: string): Promise<NameSpelling | null> => {
-    const target = await ask(source);
-    known.set(source, target);
-    return target ? { source, target } : null;
-  };
-  for (const source of longNames) {
-    const spelled = await spell(source);
-    if (spelled) names.push(spelled);
-  }
-  for (const source of found) {
-    if (longNames.includes(source)) continue;
+  for (const source of ordered) {
+    // Any spelled longer name counts, from this passage or an earlier one.
     const longer = [...known].flatMap(([other, target]) =>
-      target && nameInsideName(source, other)
-        ? [{ source: other, target }]
-        : [],
+      target && nameInsideName(source, other) ? [target] : [],
     );
-    if (longer.length === 0) {
-      const spelled = await spell(source);
-      if (spelled) names.push(spelled);
-      continue;
-    }
-    // Kept only when the longer spelling contains it. A different answer may be
-    // a misreading (Way as a common word) or another referent (Jordan the
-    // country beside Michael Jordan), so the passage decides.
     const spelled = await ask(source);
-    if (!spelled) continue;
-    if (!longer.some(({ target }) => spellingWithin(spelled, target))) {
+    if (longer.length === 0) {
+      known.set(source, spelled);
+    } else if (!spelled) {
+      continue;
+    } else if (!longer.some((target) => spellingWithin(spelled, target))) {
+      // A different answer may be a misreading (Way as a common word) or
+      // another referent (Jordan beside Michael Jordan): the passage decides.
       unused.push(spelled);
       continue;
+    } else {
+      known.set(source, spelled);
     }
-    known.set(source, spelled);
-    names.push({ source, target: spelled });
+    if (spelled) names.push({ source, target: spelled });
   }
   return { names, unused };
 }
