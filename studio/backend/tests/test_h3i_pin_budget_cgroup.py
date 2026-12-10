@@ -1,0 +1,184 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Host RAM at load under a memory limit: the MiniMax-H3-Image plan reads the container, not the host, and the
+streaming-group pinner unmaps the checkpoint pages its pinned copies replaced. CPU only."""
+
+from __future__ import annotations
+
+import sys
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+import core.inference.diffusion_memory as mem
+import core.inference.diffusion_minimax_h3_image as h3
+import core.inference.diffusion_offload_prefetch as pf
+
+_GB = 10**9
+
+
+def _psutil_available(monkeypatch, nbytes: int) -> None:
+    import psutil
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(available = nbytes, total = nbytes * 2)
+    )
+
+
+def test_h3_image_host_reading_is_the_container_not_the_host(monkeypatch):
+    from utils import host_memory
+
+    # RTX 5080 box: 84 GiB free on the host, a 50.7 GiB container holding 12.5 GiB of it.
+    _psutil_available(monkeypatch, 88 * _GB)
+    monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: 30 * 1024)
+    monkeypatch.delenv(h3.HOST_BUDGET_ENV, raising = False)
+    assert h3._host_available_gb() == pytest.approx(30 * 2**30 / _GB)
+    assert h3.device_budgets("cpu")[1] == pytest.approx(30 * 2**30 / _GB)
+
+
+def test_h3_image_host_reading_without_a_limit_is_unchanged(monkeypatch):
+    from utils import host_memory
+
+    _psutil_available(monkeypatch, 88 * _GB)
+    monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: None)
+    assert h3._host_available_gb() == pytest.approx(88.0)
+
+
+def test_h3_image_host_budget_env_still_wins(monkeypatch):
+    from utils import host_memory
+
+    monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: 1024)
+    monkeypatch.setenv(h3.HOST_BUDGET_ENV, "120")
+    assert h3.device_budgets("cpu")[1] == 120.0
+
+
+def test_pin_budget_never_reads_more_than_the_limit_it_was_given(monkeypatch):
+    from utils import host_memory
+
+    # A looser ancestor level (or the live host) reports more headroom than the container limit allows.
+    monkeypatch.setattr(mem, "_cgroup_memory_limit_mib", lambda: 32_768)
+    monkeypatch.setattr(mem, "_system_memory_mib", lambda: (524_288, 400_000))
+    monkeypatch.setattr(mem, "_available_system_memory_mib", lambda: 20_000)
+    monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: 1_000_000)
+    monkeypatch.setattr(mem.sys, "platform", "linux")
+    assert mem._pin_budget_mib() == 32_768 - max(4096, int(32_768 * 0.15))
+
+
+def test_pin_budget_without_a_limit_ignores_the_live_cgroup(monkeypatch):
+    from utils import host_memory
+
+    monkeypatch.setattr(mem, "_cgroup_memory_limit_mib", lambda: None)
+    monkeypatch.setattr(mem, "_system_memory_mib", lambda: (65_536, 30_000))
+    monkeypatch.setattr(mem, "_available_system_memory_mib", lambda: 30_000)
+    monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: 1_000_000)
+    monkeypatch.setattr(mem.sys, "platform", "linux")
+    assert mem._pin_budget_mib() == 30_000 - int(65_536 * 0.15)
+
+
+def test_pin_budget_credits_mapped_cache_under_a_limit(monkeypatch):
+    from utils import host_memory
+
+    monkeypatch.setattr(mem, "_cgroup_memory_limit_mib", lambda: 51_917)
+    monkeypatch.setattr(mem, "_system_memory_mib", lambda: (128_000, 90_000))
+    monkeypatch.setattr(mem, "_available_system_memory_mib", lambda: 20_000)
+    monkeypatch.setattr(host_memory, "credited_cgroup_headroom_mib", lambda: 36_000)
+    monkeypatch.setattr(mem.sys, "platform", "linux")
+    assert mem._pin_budget_mib() == 36_000 - int(51_917 * 0.15)
+
+
+linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "madvise / smaps")
+
+
+def _mapped_module(
+    tmp_path,
+    n: int = 3,
+    numel: int = 1 << 20,
+):
+    from safetensors import safe_open
+    from safetensors.torch import save_file
+
+    path = tmp_path / "ckpt.safetensors"
+    data = {f"w{i}": torch.full((numel,), float(i + 1)) for i in range(n)}
+    save_file(data, str(path))
+    module = torch.nn.Module()
+    with safe_open(str(path), framework = "pt", device = "cpu") as fh:
+        for name in data:
+            module.register_parameter(
+                name, torch.nn.Parameter(fh.get_tensor(name), requires_grad = False)
+            )
+    for p in module.parameters():
+        float(p.sum())  # fault every page in
+    return str(path), module, data
+
+
+def _mapped_rss_kib(path: str) -> int:
+    total, inside = 0, False
+    with open("/proc/self/smaps", encoding = "utf-8", errors = "surrogateescape") as fh:
+        for line in fh:
+            head = line.split(None, 5)
+            if head and "-" in head[0] and not head[0].endswith(":"):
+                inside = len(head) >= 6 and head[5].rstrip("\n") == path
+            elif inside and head and head[0] == "Rss:":
+                total += int(head[1])
+    return total
+
+
+def _safetensors_mmaps() -> bool:
+    import safetensors
+    major, minor = (int(x) for x in safetensors.__version__.split(".")[:2])
+    return (major, minor) >= (0, 4)
+
+
+@linux_only
+def test_release_unmaps_the_checkpoint_pages_a_pin_replaced(tmp_path):
+    if not _safetensors_mmaps():
+        pytest.skip("safetensors copies instead of mapping")
+    path, module, data = _mapped_module(tmp_path)
+    if _mapped_rss_kib(path) < 1024:
+        pytest.skip("this safetensors build does not map tensors")
+    release = pf.mapped_source_releaser()
+    assert release is not None
+    sources = pf._cpu_leaves(module)
+    # what a pin does: the module now points at new host copies; something else still holds the views
+    for p in module.parameters():
+        p.data = p.data.clone()
+    freed = release(module, sources)
+    assert freed >= 3 * (4 << 20) - 3 * 2 * 4096
+    assert _mapped_rss_kib(path) <= 3 * 2 * 4
+    for i, src in enumerate(sources):
+        assert torch.equal(src, data[f"w{i}"])  # a later read faults the same bytes back
+    for i, p in enumerate(module.parameters()):
+        assert torch.equal(p, data[f"w{i}"])
+
+
+@linux_only
+def test_release_keeps_pages_the_module_still_points_at(tmp_path):
+    path, module, data = _mapped_module(tmp_path)
+    before = _mapped_rss_kib(path)
+    if before < 1024:
+        pytest.skip("this safetensors build does not map tensors")
+    release = pf.mapped_source_releaser()
+    assert release is not None
+    assert release(module, pf._cpu_leaves(module)) == 0
+    assert _mapped_rss_kib(path) == before
+
+
+@linux_only
+def test_release_never_drops_written_private_pages(tmp_path):
+    path, module, _data = _mapped_module(tmp_path)
+    if _mapped_rss_kib(path) < 1024:
+        pytest.skip("this safetensors build does not map tensors")
+    sources = pf._cpu_leaves(module)
+    sources[0].fill_(7.0)  # copy-on-write: those pages are anonymous now
+    release = pf.mapped_source_releaser()
+    for p in module.parameters():
+        p.data = p.data.clone()
+    if release is not None:
+        release(module, sources)
+    assert bool((sources[0] == 7.0).all())
+
+
+def test_release_is_off_under_the_kill_switch(monkeypatch):
+    monkeypatch.setenv(pf.PIN_RELEASE_MAPPED_ENV, "0")
+    assert pf.mapped_source_releaser() is None

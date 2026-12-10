@@ -1681,19 +1681,21 @@ def _mapped_page_release(mappings: list) -> Any:
     page = _mmap.PAGESIZE
     starts = [m[0] for m in mappings]
 
-    def release(host: Any) -> None:
+    def release(host: Any) -> int:
+        """Bytes handed back (0 when the tensor is not wholly on a clean file mapping or madvise refused)."""
         try:
             ptr = int(host.data_ptr())
             end = ptr + int(host.numel()) * int(host.element_size())
             i = bisect.bisect_right(starts, ptr) - 1
             if i < 0 or end > mappings[i][1]:
-                return  # not wholly on a clean file mapping: never zap anonymous or COW pages
+                return 0  # not wholly on a clean file mapping: never zap anonymous or COW pages
             lo = -(-ptr // page) * page
             hi = end // page * page
-            if hi > lo:
-                madvise(lo, hi - lo, _MADV_DONTNEED)
+            if hi > lo and madvise(lo, hi - lo, _MADV_DONTNEED) == 0:
+                return hi - lo
         except Exception:  # noqa: BLE001 -- accounting only
             pass
+        return 0
 
     return release
 
