@@ -520,6 +520,8 @@ class ReasoningTextIteratorStreamer(IncrementalTextIteratorStreamer):
         self._normalizer = make_reasoning_normalizer(
             markers, in_reasoning = in_reasoning, continued = continued
         )
+        # The raw decode keeps the markers, so a stop filter over it can skip the thought.
+        self.reply_thought = _mlx_reply_thought(markers = markers, opened = in_reasoning)
         self._cancel_event = cancel_event
         self._aborted = False
 
@@ -586,6 +588,9 @@ def _decoder_cleans_up(streamer) -> bool:
     return False
 
 
+_HARMONY_THOUGHT = ("<|channel|>analysis<|message|>", "<|channel|>final<|message|>", False)
+
+
 class _StopSequenceStreamer:
     def __init__(
         self,
@@ -594,6 +599,13 @@ class _StopSequenceStreamer:
         thought = None,
     ):
         self.streamer = streamer
+        self.is_harmony = isinstance(streamer, HarmonyTextStreamer)
+        if not (thought and thought[2]):
+            # A prefilled <think> is where the reply starts; else the streamer knows its channels.
+            native = (
+                _HARMONY_THOUGHT if self.is_harmony else getattr(streamer, "reply_thought", None)
+            )
+            thought = native or thought
         self.sequences = _mlx_stop_sequences(stop, thought)
         self.matched = threading.Event()
         self.token_ids = []
@@ -607,7 +619,6 @@ class _StopSequenceStreamer:
         self.cut = 0
         self.finished = False
         self.next_tokens_are_prompt = bool(getattr(streamer, "skip_prompt", False))
-        self.is_harmony = isinstance(streamer, HarmonyTextStreamer)
         self.cleans_up = _decoder_cleans_up(streamer)
         self.special_stop_ids = self._hidden_stop_ids() if self.sequences else frozenset()
 

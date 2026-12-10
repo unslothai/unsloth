@@ -2867,6 +2867,7 @@ def _mlx_reply_thought(
     markers = None,
     prompt = None,
     continued = False,
+    opened = None,
 ):
     """(opener, closer, already open) of the reasoning a reply may start with, where stops never match."""
     if think_prefix and think_prefix.rfind("<think>") > think_prefix.rfind("</think>"):
@@ -2874,9 +2875,10 @@ def _mlx_reply_thought(
     if markers:
         if markers[0] == _ATEM_REASONING_RECIPIENT:
             return _ATEM_GENERATED_THOUGHT_OPENER, _ATEM_CLOSE, False
-        opened = isinstance(prompt, str) and prompt_opens_reasoning_channel(
-            prompt, markers, continued
-        )
+        if opened is None:
+            opened = isinstance(prompt, str) and prompt_opens_reasoning_channel(
+                prompt, markers, continued
+            )
         return markers[0], markers[1], opened
     return "<think>", "</think>", False
 

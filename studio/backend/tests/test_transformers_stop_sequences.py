@@ -578,3 +578,35 @@ def test_a_stop_quoted_in_a_prefilled_thought_does_not_end_the_reply():
 
     assert snapshots[-1] == "<think>\nLeo might add:\nLeo: hi\n</think>Sure."
     assert model.sent == pieces[:4]
+
+
+@pytest.mark.parametrize(
+    "kind,raw",
+    [
+        (
+            "harmony",
+            "<|channel|>analysis<|message|>Plan\nLeo: hi<|end|><|start|>assistant"
+            "<|channel|>final<|message|>Sure.\nAlex: x",
+        ),
+        ("reasoning", "<|channel>thoughtPlan\nLeo: hi<channel|>Sure.\nAlex: x"),
+    ],
+)
+def test_a_stop_quoted_in_a_native_reasoning_channel_does_not_end_the_reply(kind, raw):
+    inf = pytest.importorskip("core.inference.inference")
+    torch = pytest.importorskip("torch")
+    tokenizer = _Tokenizer()
+    tokenizer.pieces = {2: raw}
+    if kind == "harmony":
+        streamer = inf.HarmonyTextStreamer(tokenizer, skip_prompt = False)
+    else:
+        streamer = inf.ReasoningTextIteratorStreamer(
+            tokenizer,
+            markers = ("<|channel>thought", "<channel|>"),
+            skip_prompt = False,
+        )
+    wrapped = inf._StopSequenceStreamer(streamer, ["\nAlex:", "\nLeo:"])
+    wrapped.put(torch.tensor([2]))
+    wrapped.end()
+    output = "".join(wrapped)
+    assert wrapped.matched.is_set()
+    assert "Leo: hi" in output and output.rstrip().endswith("Sure.")
