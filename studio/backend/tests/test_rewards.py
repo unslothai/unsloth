@@ -813,7 +813,7 @@ def test_a_float_answer_column_scores_like_its_whole_number():
     out, _ = format_rl_dataset(rows, "grpo", keep_columns = (*rewards_keep([spec]), "total"))
     assert [r["answer"] for r in out] == ["72", "1.5"]
     assert [r["total"] for r in out] == ["72", None]
-    [score] = rewards.preview_scores(
+    [score], _ = rewards.preview_scores(
         [spec], "<answer>72</answer>", {"question": "q", "answer": 72.0}
     )
     assert score["score"] == 2.0
@@ -822,7 +822,7 @@ def test_a_float_answer_column_scores_like_its_whole_number():
 
 def test_strip_runs_after_currency_removal_in_any_order():
     spec = rewards.get_reward("exact-answer")
-    [score] = rewards.preview_scores(
+    [score], _ = rewards.preview_scores(
         [spec], "<answer>$ 72</answer>", {"question": "q", "answer": "72"}
     )
     assert score["score"] == 2.0
