@@ -70,6 +70,8 @@ def test_route_sets_and_reports_the_pick(checkpoints, monkeypatch):
 
     switched = []
     fake = SimpleNamespace(
+        release_generation = 0,
+        fenced = lambda since, fn, *args: fn(*args),
         switch_decision = lambda: switched.append(True),
         decision_state = lambda: {"state": "loading", "error": None},
         judge = lambda text: 0.5,
@@ -576,3 +578,46 @@ def test_a_decision_that_outlives_ending_voice_mode_leaves_nothing_loaded(
     loads.append(lambda: (models.release_decision("alice"), models.note_voice_user("bob")))
     models.fenced(since, models.judge, "hi")
     assert laya_runtime._loaded == pick
+
+
+def test_a_warm_up_that_outlives_ending_voice_mode_leaves_nothing_loaded(
+    checkpoints, monkeypatch, tmp_path
+):
+    """The pick's warm-up loads on its own thread: a release during that load unloads it again, quietly."""
+    from core.inference import voice_models as vm
+    from core.systemone import catalog, laya_runtime
+    from routes import inference
+
+    pick = catalog.resolve("laya-ft:v4")
+    monkeypatch.setattr(laya_runtime, "_agent", None)
+    monkeypatch.setattr(laya_runtime, "_loaded", None)
+    monkeypatch.setattr(laya_runtime, "_loading", None)
+    monkeypatch.setattr(laya_runtime, "_close", lambda agent: None)
+    monkeypatch.setattr(laya_runtime, "_release_memory", lambda: None)
+    models = vm.VoiceModels(root = tmp_path)
+    monkeypatch.setattr(vm, "get_voice_models", lambda: models)
+
+    def ask(self, state, question):
+        models.release_decision("alice")
+        laya_runtime._agent, laya_runtime._loaded = object(), pick
+        return {"type": "noul", "noul": 0.9, "confidence": 0.9}
+
+    monkeypatch.setattr(vd.DecisionVoice, "ask", ask)
+    inference._warm_voice_decision()
+    assert laya_runtime._loaded is None and laya_runtime._agent is None
+    assert models.decision_state()["error"] is None
+
+    # Released while it waited on a previous pick's load: it stops without reporting an error.
+    def busy(self, state, question):
+        models.release_decision("alice")
+        raise vd.DecisionUnavailable("Decision model unavailable: laya-ft:v3 is loading", 5)
+
+    monkeypatch.setattr(vd.DecisionVoice, "ask", busy)
+    monkeypatch.setattr(
+        laya_runtime,
+        "status",
+        lambda: {"loaded_model": None, "loading_model": "laya-ft:v3", "error_model": None, "error": None},
+    )
+    monkeypatch.setattr(inference.time, "sleep", lambda s: pytest.fail("waited after voice mode ended"))
+    inference._warm_voice_decision()
+    assert models._decision_error is None

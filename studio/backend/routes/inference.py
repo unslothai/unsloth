@@ -29969,13 +29969,17 @@ def _warm_voice_decision() -> None:
     from core.systemone import laya_runtime
 
     models = get_voice_models()
+    since = models.release_generation
     pick = voice_decisions.checkpoint_name()
     deadline = time.monotonic() + VOICE_DECISION_QUEUE_SECONDS
     while True:
         try:
-            models.judge("hello")
+            models.fenced(since, models.judge, "hello")
             return
         except voice_decisions.DecisionUnavailable as exc:
+            # Voice mode ended while it waited: nothing to warm, and not an error.
+            if models.release_generation != since:
+                return
             loading = laya_runtime.status()["loading_model"]
             # Picked while the previous pick still loads: wait for it, then load this one.
             if (
