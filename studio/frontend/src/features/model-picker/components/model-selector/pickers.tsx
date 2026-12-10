@@ -3462,7 +3462,8 @@ function GgufVariantExpander({
 
 
 function hasGgufSuffix(id: string): boolean {
-  return /-(?:GGUF|Strata)(?:$|-)/i.test(id) || /\.strata$/i.test(id);
+  // -Strata only at the end: "Qwen3.5-0.8B-Strata-distilled" is a safetensors repo.
+  return /-GGUF(?:$|-)/i.test(id) || /-Strata$/i.test(id) || /\.strata$/i.test(id);
 }
 
 function isGgufRepo(id: string, hintedIsGguf?: boolean): boolean {

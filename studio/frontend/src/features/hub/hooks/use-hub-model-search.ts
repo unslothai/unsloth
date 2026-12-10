@@ -251,9 +251,11 @@ function makeMapModel(
       return null;
     }
     // The Hub derives gguf metadata and the "gguf" tag from uploaded files: neither means none yet.
+    // A .strata-only repo never gets either, so a -Strata name is not judged by this rule.
     if (
       hideEmptyUploads &&
       isGgufLike(m.name) &&
+      !/-Strata$/i.test(m.name) &&
       !m.gguf &&
       !m.tags?.some((tag) => tag.toLowerCase() === "gguf")
     ) {
