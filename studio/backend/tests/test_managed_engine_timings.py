@@ -172,3 +172,32 @@ def test_tool_transport_carries_the_engine_timings_onto_usage(ticks):
     assert chunks[1]["timings"] == _STRATA_TIMINGS
     # The engine's own figures, not Studio's clock, on the usage chunk the UI reads.
     assert chunks[2]["timings"] == _STRATA_TIMINGS
+
+
+@pytest.mark.parametrize("early", [{"predicted_n": 1, "predicted_per_second": 10.0}, None])
+def test_tool_transport_puts_the_latest_engine_timings_on_usage(ticks, early):
+    # An early rate (or a null field) mid-stream, the reply's rate on the finish chunk.
+    chunks = _transport_lines(
+        [
+            "data: " + json.dumps({**_delta("Hello"), "timings": early}),
+            "data: " + json.dumps(_delta(" there")),
+            "data: "
+            + json.dumps(
+                {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "timings": _STRATA_TIMINGS}
+            ),
+            "data: " + json.dumps({"choices": [], "usage": _USAGE}),
+        ]
+    )
+    assert chunks[-1]["timings"] == _STRATA_TIMINGS
+
+
+def test_tool_transport_measures_when_the_engine_sends_null_timings(ticks):
+    chunks = _transport_lines(
+        [
+            "data: " + json.dumps({**_delta("Hello"), "timings": None}),
+            "data: " + json.dumps(_delta(" there")),
+            "data: " + json.dumps({"choices": [], "usage": _USAGE, "timings": None}),
+        ]
+    )
+    assert chunks[-1]["timings"]["source"] == "studio"
+    assert chunks[-1]["timings"]["predicted_n"] == 9
