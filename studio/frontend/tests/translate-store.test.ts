@@ -537,6 +537,11 @@ test("opening a history entry changes the model on this device only", async () =
     await settle();
     assert.equal(state().prefs.modelId, "custom");
     assert.deepEqual(shared.saves, []);
+    await state().syncModel();
+    assert.equal(state().prefs.modelId, "custom", "coming back to the window keeps the opened entry's model");
+    shared.translate = { modelId: "hy-mt3-7b", customModel: gemma };
+    await state().syncModel();
+    assert.equal(state().prefs.modelId, "hy-mt3-7b", "a pick made on another device still arrives");
   } finally {
     await resetModel();
   }

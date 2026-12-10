@@ -208,6 +208,13 @@ const sameModel = (a: SharedModel, b: SharedModel) =>
   JSON.stringify(sharedModel(a)) === JSON.stringify(sharedModel(b));
 let modelPicks = 0;
 let unsentPick = false;
+// The account's model as last seen here: a sync adopts only a change, so an opened History entry's model stays.
+let knownShared: string | null = null;
+const saveShared = async (prefs: SharedModel) => {
+  const model = sharedModel(prefs);
+  await saveTranslateModel(model);
+  knownShared = JSON.stringify(model);
+};
 
 function loadPrefs(): TranslatePrefs {
   const saved = (readJson(PREFS_KEY) ?? {}) as Partial<TranslatePrefs>;
@@ -441,7 +448,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
     modelPicks += 1;
     void queueHistory(async () => {
       try {
-        await saveTranslateModel(sharedModel(get().prefs));
+        await saveShared(get().prefs);
         unsentPick = false;
       } catch {
         unsentPick = true;
@@ -746,7 +753,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       const { prefs } = get();
       if (unsentPick || remote == null) {
         if (unsentPick || prefs.modelId !== DEFAULT_TRANSLATE_MODEL)
-          await saveTranslateModel(sharedModel(prefs));
+          await saveShared(prefs);
         unsentPick = false;
         return;
       }
@@ -754,6 +761,9 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         parseCustomTranslateModel(remote.customModel) ?? prefs.customModel;
       const modelId = usableModelId(remote.modelId, customModel);
       if (!modelId) return;
+      const seen = JSON.stringify(sharedModel({ modelId, customModel }));
+      if (seen === knownShared) return;
+      knownShared = seen;
       const next = fitLanguages({ ...prefs, modelId, customModel });
       if (sameModel(next, prefs)) return;
       set({ prefs: next });
