@@ -3957,6 +3957,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             config.selectedGpuIds,
             config.selectedGpuIndexKind,
             isDiffusion,
+            candidate.kind === "gguf",
           )
         : null;
     // Reconciled against the raw pick: a ratio only applies to the GPU set it was saved with.
@@ -4469,6 +4470,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       const defaultGpuIds = reconcilePersistedGpuIds(
         rt.selectedGpuIds,
         rt.selectedGpuIndexKind,
+        false,
+        true,
       );
       const request: LoadModelRequest = {
         model_path: DEFAULT_CHAT_MODEL_REPO,

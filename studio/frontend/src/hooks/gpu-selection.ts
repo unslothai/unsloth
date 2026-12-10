@@ -84,6 +84,7 @@ export function resolveGpuSelectionContext(
   devices: SystemGpuDevice[] | null,
   forDiffusion = false,
   unavailableIndexKind?: GpuIndexKind,
+  forGguf = false,
 ): PinnableGpuContext {
   if (unavailableIndexKind !== undefined) {
     if (forDiffusion) {
@@ -95,7 +96,7 @@ export function resolveGpuSelectionContext(
       indexKind: unavailableIndexKind,
     };
   }
-  return pinnableGpuContext(devices, forDiffusion);
+  return pinnableGpuContext(devices, forDiffusion, forGguf);
 }
 
 export function reconcileGpuSelection(

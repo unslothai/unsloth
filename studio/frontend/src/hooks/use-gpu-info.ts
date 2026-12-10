@@ -513,6 +513,7 @@ export function cachedPinnableGpuIndexKind(
 export function cachedPinnableGpuContext(
   forDiffusion = false,
   devices?: SystemGpuDevice[],
+  forGguf = false,
 ): PinnableGpuContext {
   const cachedSystem = getCachedSystemInfo();
   const unavailableVulkan =
@@ -522,6 +523,7 @@ export function cachedPinnableGpuContext(
     cachedSystem ? (devices ?? toGpuDevices(cachedSystem)) : null,
     forDiffusion,
     unavailableVulkan ? "vulkan" : undefined,
+    forGguf,
   );
 }
 
@@ -529,8 +531,10 @@ export function reconcileCachedGpuSelection(
   ids: number[] | null,
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
+  forGguf = false,
 ): ReconciledGpuSelection {
-  const context = cachedPinnableGpuContext(forDiffusion);
+  // GGUF drops cards llama.cpp cannot run: an explicit pick skips the loader's arch gate.
+  const context = cachedPinnableGpuContext(forDiffusion, undefined, forGguf);
   return reconcileGpuSelection(
     ids,
     savedIndexKind,

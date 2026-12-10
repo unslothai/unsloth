@@ -64,11 +64,13 @@ test("a GPU Studio's engines have no kernels for is never offered", () => {
   snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu };
   assert.deepEqual(pickerIds(false, true), [0, 1]);
   assert.deepEqual(pickerIds(true), [0, 1]);
-  // A saved diffusion pick loses it instead of failing the load.
-  assert.deepEqual(hooks.reconcileCachedGpuSelection([0, 2], "physical", true), {
-    ids: [0],
-    indexKind: "physical",
-  });
+  // A saved pick loses it instead of launching on it: an explicit pick skips the loader's arch gate.
+  for (const forDiffusion of [true, false]) {
+    assert.deepEqual(hooks.reconcileCachedGpuSelection([0, 2], "physical", forDiffusion, true), {
+      ids: [0],
+      indexKind: "physical",
+    });
+  }
 });
 
 test("each picker drops only the cards its own engine cannot run", () => {

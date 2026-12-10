@@ -444,8 +444,9 @@ function reconcileConfigGpuSelection(
   config: PerModelConfig,
   isDiffusion: boolean,
   gpuDevices?: SystemGpuDevice[],
+  isGguf = false,
 ): PerModelConfig {
-  const context = cachedPinnableGpuContext(isDiffusion, gpuDevices);
+  const context = cachedPinnableGpuContext(isDiffusion, gpuDevices, isGguf);
   const supported = isDiffusion
     ? withoutUnsupportedDiffusionSettings(config, context.indexKind ?? null)
     : config;
@@ -2947,6 +2948,7 @@ export function ModelConfigPage({
           resolved.config,
           isDiffusion,
           gpuDevices,
+          target.isGguf === true,
         ),
         remembered: resolved.remembered,
       },
@@ -2963,7 +2965,12 @@ export function ModelConfigPage({
   );
   const configState =
     draftSnapshot?.config ??
-    reconcileConfigGpuSelection(initialFallback.config, isDiffusion, gpuDevices);
+    reconcileConfigGpuSelection(
+      initialFallback.config,
+      isDiffusion,
+      gpuDevices,
+      target.isGguf === true,
+    );
   const remember = draftSnapshot?.remember ?? initialFallback.remembered;
   const savedRemember =
     draftSnapshot?.savedRemember ?? initialFallback.remembered;
@@ -3508,6 +3515,7 @@ export function ModelConfigPage({
     configState,
     resolvedIsDiffusion,
     gpuDevices,
+    target.isGguf === true,
   );
   const [budgetSettling, setBudgetSettling] = useState(false);
   // The budget is not a per-model field, so track its reload requirement separately.
@@ -3537,7 +3545,12 @@ export function ModelConfigPage({
     // Hydration writes go through setConfig; marking those would make the read refuse its result.
     markModelConfigDraftEdited(draftKey);
     setConfig((current) => ({
-      ...reconcileConfigGpuSelection(current, resolvedIsDiffusion, gpuDevices),
+      ...reconcileConfigGpuSelection(
+        current,
+        resolvedIsDiffusion,
+        gpuDevices,
+        target.isGguf === true,
+      ),
       ...patch,
     }));
   };
@@ -4069,7 +4082,12 @@ export function ModelConfigPage({
     // The peer's focused input commits into the shared draft during this click.
     const liveDraftConfig = readModelConfigDraft(draftKey)?.config;
     const baseConfig = liveDraftConfig
-      ? reconcileConfigGpuSelection(liveDraftConfig, resolvedIsDiffusion, gpuDevices)
+      ? reconcileConfigGpuSelection(
+          liveDraftConfig,
+          resolvedIsDiffusion,
+          gpuDevices,
+          target.isGguf === true,
+        )
       : config;
     const peerChanged = !perModelConfigsEqual(baseConfig, config);
     const committedConfig =
