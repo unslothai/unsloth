@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: remote mode sends plain count payloads without tool arming.
 
 import { branchSignature } from "../utils/refresh-context-usage";
 import type { ThreadMessage } from "@assistant-ui/react";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import {
+  applyRemoteChatToolPolicy,
   buildLocalTokenCountExtras,
   buildLocalTokenCountHistory,
   buildLocalTokenCountReasoning,
@@ -13,6 +15,7 @@ import {
   messagesContainImage,
 } from "./chat-adapter";
 import { type ChatCountTokensResponse, countChatInputTokens } from "./chat-api";
+import { getApiTarget } from "@/lib/api-base";
 
 /** The header recount's payload, split. Null when the model or branch moved while counting. */
 export async function countContext(
@@ -26,7 +29,10 @@ export async function countContext(
   const checkpoint = start.params.checkpoint;
   const signature = branchSignature(branch);
   const { rolling, ...history } = await buildLocalTokenCountHistory(branch, threadId);
-  const extras = await buildLocalTokenCountExtras(threadId, history.messages, rolling);
+  const extras = applyRemoteChatToolPolicy(
+    await buildLocalTokenCountExtras(threadId, history.messages, rolling),
+    getApiTarget(),
+  );
   const counted = await countChatInputTokens({
     model: checkpoint,
     ...history,

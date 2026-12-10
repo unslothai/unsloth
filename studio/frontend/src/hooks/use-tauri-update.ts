@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: keep desktop updates shell-only while a remote profile is active.
 
 import { useEffect, useRef, useState } from "react";
-import { isTauri } from "@/lib/api-base";
+import { getApiTarget, isTauri } from "@/lib/api-base";
 import { engineUpdateInFlight } from "@/lib/desktop-update-activity";
 import {
   copySupportDiagnostics,
@@ -413,45 +414,56 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
       if (!update) return;
 
       const { invoke } = await import("@tauri-apps/api/core");
-      if (!(await invoke<boolean>("confirm_backend_update"))) return;
-      // A retry keeps the first attempt's answer: its engine install died with the backend.
-      if (!retry) setWithEngines(engineUpdateInFlight());
-      setUpdatePhase("backend");
-      updateStatus("updating-backend");
-      replaceLogs([]);
-      setUpdateProgress(0);
-      setError(null);
-      setCheckError(null);
-      setLastFailure(null);
-      setDismissed(false);
+      const remoteTarget = getApiTarget?.()?.kind === "remote";
+      if (remoteTarget) {
+        // A hub owns its own backend; skip its update phase and go straight to the shell.
+        replaceLogs([]);
+        setUpdateProgress(0);
+        setError(null);
+        setCheckError(null);
+        setLastFailure(null);
+        setDismissed(false);
+      } else {
+        if (!(await invoke<boolean>("confirm_backend_update"))) return;
+        // A retry keeps the first attempt's answer: its engine install died with the backend.
+        if (!retry) setWithEngines(engineUpdateInFlight());
+        setUpdatePhase("backend");
+        updateStatus("updating-backend");
+        replaceLogs([]);
+        setUpdateProgress(0);
+        setError(null);
+        setCheckError(null);
+        setLastFailure(null);
+        setDismissed(false);
 
-      const { listen } = await import("@tauri-apps/api/event");
-      const unlistenProgress = await listen<string>(
-        "update-progress",
-        (e) => {
-          appendLog(e.payload);
-        },
-      );
-      cleanups.push(unlistenProgress);
+        const { listen } = await import("@tauri-apps/api/event");
+        const unlistenProgress = await listen<string>(
+          "update-progress",
+          (e) => {
+            appendLog(e.payload);
+          },
+        );
+        cleanups.push(unlistenProgress);
 
-      const backendResult = await new Promise<"complete" | string>(
-        (resolve) => {
-          listen<void>("update-complete", () => resolve("complete")).then(
-            (u) => cleanups.push(u),
-          );
-          listen<string>("update-failed", (e) =>
-            resolve(e.payload),
-          ).then((u) => cleanups.push(u));
+        const backendResult = await new Promise<"complete" | string>(
+          (resolve) => {
+            listen<void>("update-complete", () => resolve("complete")).then(
+              (u) => cleanups.push(u),
+            );
+            listen<string>("update-failed", (e) =>
+              resolve(e.payload),
+            ).then((u) => cleanups.push(u));
 
-          invoke("start_backend_update").catch((e) => resolve(String(e)));
-        },
-      );
+            invoke("start_backend_update").catch((e) => resolve(String(e)));
+          },
+        );
 
-      if (backendResult !== "complete") {
-        retainFailure(backendResult, "backend");
-        setError(backendResult);
-        updateStatus("error");
-        return;
+        if (backendResult !== "complete") {
+          retainFailure(backendResult, "backend");
+          setError(backendResult);
+          updateStatus("error");
+          return;
+        }
       }
 
       await ensureBundleDownloaded();
@@ -488,6 +500,13 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
       const msg = String(e);
 
       if (phaseRef.current === "shell_download" || phaseRef.current === "shell_install") {
+        if (getApiTarget?.()?.kind === "remote") {
+          // There is no local backend to recover; keep the shell failure visible and retryable.
+          retainFailure(msg, phaseRef.current ?? "shell_install");
+          setError(msg);
+          updateStatus("error");
+          return;
+        }
         // Starting a backend with kill-on-close disabled would orphan it.
         if (!(await crashCleanupReady())) {
           retainFailure(msg, phaseRef.current ?? "shell_install");
@@ -554,6 +573,21 @@ export function useTauriUpdate(externalServerPort: number | null = null) {
   async function skipAndRestart() {
     const skippedError = error;
     if (!(await crashCleanupReady())) return;
+    if (getApiTarget?.()?.kind === "remote") {
+      if (skippedError) {
+        retainFailure(
+          skippedError,
+          phaseRef.current ?? "recovered_after_shell_failure",
+        );
+        setDismissed(false);
+      } else {
+        setDismissed(true);
+      }
+      updateStatus("idle");
+      setError(null);
+      replaceLogs([]);
+      return;
+    }
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("start_server", { port: 8888 });

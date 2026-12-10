@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+# Modified 2026-11-26: add verified Studio-node health and lifecycle calls.
 
 """Async HTTP client for external LLM providers: /v1/chat/completions, Anthropic Messages translated"""
 
@@ -8426,6 +8427,50 @@ class ExternalProviderClient:
             raise httpx.HTTPError(
                 f"OpenAI did not confirm container deletion: {response.text[:200]}"
             )
+
+    def _studio_node_root(self) -> str:
+        """Studio's API root for a Custom connection whose inference base ends in /v1."""
+
+        parts = urlsplit(self.base_url)
+        path = parts.path.rstrip("/")
+        if path.lower().endswith("/v1"):
+            path = path[:-3]
+        return urlunsplit((parts.scheme, parts.netloc, path, "", "")).rstrip("/")
+
+    async def studio_health(self) -> dict[str, Any]:
+        """Verify that this connection is a Studio node and return its public identity."""
+
+        response = await _client().get(
+            f"{self._studio_node_root()}/api/health",
+            headers = self._auth_headers(),
+            timeout = self._timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if (
+            not isinstance(payload, dict)
+            or payload.get("service") != "Unsloth UI Backend"
+            or not isinstance(payload.get("studio_root_id"), str)
+        ):
+            raise ValueError("The target is not an Unsloth Studio node.")
+        return payload
+
+    async def manage_studio_model(self, action: str, model: str) -> dict[str, Any]:
+        """Load or unload a model on a node whose Studio identity was verified."""
+
+        if action not in ("load", "unload"):
+            raise ValueError("Unknown Studio model action")
+        response = await _client().post(
+            f"{self._studio_node_root()}/models/{action}",
+            json = {"model": model},
+            headers = self._auth_headers(),
+            timeout = self._timeout,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        if not isinstance(payload, dict) or payload.get("success") is not True:
+            raise ValueError(f"Studio did not confirm model {action}.")
+        return payload
 
     async def close(self) -> None:
         """No-op — the underlying client is shared across requests."""

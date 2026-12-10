@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: include the connection profile in browser account identity and cleanup.
 
+// eslint-disable-next-line no-restricted-imports -- Leaf storage module; the auth barrel cycles here.
+import {
+  clearProfileSession,
+  LOCAL_PROFILE_SESSION_KEYS,
+  PROFILE_SESSION_STORAGE_PREFIX,
+} from "../features/auth/profile-sessions.ts";
+// eslint-disable-next-line no-restricted-imports -- Leaf storage module; the auth barrel cycles here.
+import { CONNECTION_PROFILES_STORAGE_KEY } from "../features/auth/connection-profiles.ts";
 import { RUNTIME_REPAIR_KEY } from "../hooks/runtime-repair-history.ts";
 import { USER_STOPPED_KEY } from "../hooks/server-stop-intent.ts";
 import { SYSTEM_LANGUAGES_STORAGE_KEY } from "../i18n/system-languages.ts";
@@ -10,6 +19,8 @@ import { clearNativeBrowsingData } from "./native-browser-clear.ts";
 export { BROWSER_ACCOUNT_KEY } from "./browser-account-key.ts";
 /** Written before a switch publishes new tokens, so peer tabs stop sending until the marker lands. */
 export const BROWSER_ACCOUNT_FENCE_KEY = "unsloth.browser-account.fence.v1";
+/** Last marker for each profile, so switching back restores its account-id-qualified key. */
+export const PROFILE_ACCOUNT_MARKER_PREFIX = "unsloth.browser-account.profile.v1:";
 export const ACCOUNT_FENCE_TIMEOUT_MS = 10_000;
 
 let transitionPending = false;
@@ -25,11 +36,18 @@ const CHAT_PREFERENCES_KEY = "unsloth_chat_preferences";
 const ACCOUNT_CHAT_PREFERENCES_PREFIX = "unsloth.account-chat-preferences.v1:";
 
 function chatPreferencesKey(account: MarkedAccount): string {
-  const identity = isOwnerAccount(account)
-    ? ["id", "owner"]
-    : account.accountId
-      ? ["id", account.accountId]
-      : ["username", account.username];
+  const identity = account.profileId !== null
+    ? [
+        "profile",
+        account.profileId,
+        account.accountId ? "id" : "username",
+        account.accountId ?? account.username,
+      ]
+    : isOwnerAccount(account)
+      ? ["id", "owner"]
+      : account.accountId
+        ? ["id", account.accountId]
+        : ["username", account.username];
   return ACCOUNT_CHAT_PREFERENCES_PREFIX + JSON.stringify(identity);
 }
 
@@ -95,9 +113,15 @@ export type AccountTransitionBrowser = Pick<
   "localStorage" | "sessionStorage" | "indexedDB" | "location"
 >;
 
-export type BrowserAccount = { username: string; accountId?: string | null };
+export type BrowserAccount = {
+  username: string;
+  accountId?: string | null;
+  /** Undefined is the legacy local profile; remote hubs always supply their stable ID. */
+  profileId?: string | null;
+};
 
 const ACCOUNT_ID_MARKER_PREFIX = "account:";
+const PROFILE_ID_MARKER_PREFIX = "profile:";
 
 /** Must match `auth/storage.py`: casefolded `[a-z0-9_-]{3,32}`. */
 export function normalizeAccountUsername(username: string): string {
@@ -109,9 +133,16 @@ export function browserAccountMarker(account: BrowserAccount | string): string {
     typeof account === "string" ? { username: account } : account;
   const username = normalizeAccountUsername(identity.username);
   if (!username) throw new Error("Missing account username.");
-  return identity.accountId
+  const profileId = identity.profileId ?? null;
+  if (profileId !== null && !profileId.trim()) {
+    throw new Error("Missing connection profile ID.");
+  }
+  const accountMarker = identity.accountId
     ? `${ACCOUNT_ID_MARKER_PREFIX}${identity.accountId}:${username}`
     : username;
+  return profileId === null
+    ? accountMarker
+    : `${PROFILE_ID_MARKER_PREFIX}${encodeURIComponent(profileId)}:${accountMarker}`;
 }
 
 /** The account as `owner` or a managed account's id, never a reusable username alone where the id is known. */
@@ -123,6 +154,13 @@ export function browserAccountKey(
   const account = parseAccountMarker(
     storage?.getItem(BROWSER_ACCOUNT_KEY) ?? OWNER_BROWSER_ACCOUNT,
   );
+  if (account.profileId !== null) {
+    return JSON.stringify([
+      "profile",
+      account.profileId,
+      account.accountId ?? account.username,
+    ]);
+  }
   return isOwnerAccount(account) ? "owner" : (account.accountId ?? account.username);
 }
 
@@ -137,30 +175,55 @@ export function accountDatabaseName(
   return account === "owner" ? name : `${name}:${account}`;
 }
 
-type MarkedAccount = { accountId: string | null; username: string };
+type MarkedAccount = {
+  profileId: string | null;
+  accountId: string | null;
+  username: string;
+};
 function isOwnerAccount(account: MarkedAccount): boolean {
   return (
-    account.accountId === "owner" ||
-    (!account.accountId && account.username === OWNER_BROWSER_ACCOUNT)
+    account.profileId === null &&
+    (account.accountId === "owner" ||
+      (!account.accountId && account.username === OWNER_BROWSER_ACCOUNT))
   );
 }
 function parseAccountMarker(marker: string): MarkedAccount {
+  let profileId: string | null = null;
+  let accountMarker = marker;
+  if (marker.startsWith(PROFILE_ID_MARKER_PREFIX)) {
+    const qualified = marker.slice(PROFILE_ID_MARKER_PREFIX.length);
+    const separator = qualified.indexOf(":");
+    if (separator > 0 && separator < qualified.length - 1) {
+      try {
+        const parsedProfileId = decodeURIComponent(qualified.slice(0, separator));
+        if (parsedProfileId.trim()) {
+          profileId = parsedProfileId;
+          accountMarker = qualified.slice(separator + 1);
+        }
+      } catch {
+        // An unrecognized marker can only compare as another account.
+      }
+    }
+  }
   const legacy = {
+    profileId,
     accountId: null,
-    username: normalizeAccountUsername(marker),
+    username: normalizeAccountUsername(accountMarker),
   };
-  if (!marker.startsWith(ACCOUNT_ID_MARKER_PREFIX)) return legacy;
-  const qualified = marker.slice(ACCOUNT_ID_MARKER_PREFIX.length);
+  if (!accountMarker.startsWith(ACCOUNT_ID_MARKER_PREFIX)) return legacy;
+  const qualified = accountMarker.slice(ACCOUNT_ID_MARKER_PREFIX.length);
   const separator = qualified.indexOf(":");
   if (separator <= 0 || separator === qualified.length - 1) return legacy;
   return {
+    profileId,
     accountId: qualified.slice(0, separator),
     username: normalizeAccountUsername(qualified.slice(separator + 1)),
   };
 }
 
-/** The username fallback cannot tell a recreated account apart. */
+/** The username fallback cannot tell a recreated account apart; profiles never share identity. */
 function isSameAccount(previous: MarkedAccount, next: MarkedAccount): boolean {
+  if (previous.profileId !== next.profileId) return false;
   if (previous.accountId && next.accountId)
     return previous.accountId === next.accountId;
   return previous.username === next.username;
@@ -251,6 +314,10 @@ function deleteAccountDatabase(
   });
 }
 
+function profileMarkerKey(profileId: string | null): string {
+  return PROFILE_ACCOUNT_MARKER_PREFIX + JSON.stringify(profileId ?? "local");
+}
+
 /** Run before publishing tokens: only a failed clear fails the switch; the marker is published last. */
 export async function transitionBrowserAccount(
   account: BrowserAccount | string,
@@ -269,44 +336,110 @@ export async function transitionBrowserAccount(
   const changed = !isSameAccount(previous, next);
   if (changed) {
     // First, since it can fail: a failure then leaves this account's data intact.
-    await clearSiteData();
-    const keys = Array.from({ length: storage.length }, (_, index) =>
-      storage.key(index),
-    );
-    for (const key of keys) {
-      if (
-        !key ||
-        key === BROWSER_ACCOUNT_KEY ||
-        key === CHAT_PREFERENCES_KEY ||
-        key.startsWith(ACCOUNT_CHAT_PREFERENCES_PREFIX) ||
-        ACCOUNT_CHROME_KEYS.has(key) ||
-        // About this machine's install, not the account.
-        key === RUNTIME_REPAIR_KEY ||
-        ACCOUNT_CHROME_PREFIXES.some((prefix) => key.startsWith(prefix)) ||
-        ACCOUNT_KEYED_PREFIXES.some((prefix) => key.startsWith(prefix))
-      )
-        continue;
-      if (key.startsWith("unsloth") || key.startsWith("chat-draft"))
-        storage.removeItem(key);
-    }
-    purgeImportedFonts(storage);
-    clearAccountSessionStorage(browser);
-    await Promise.all(
-      ACCOUNT_DATABASES.map((name) =>
-        deleteAccountDatabase(browser.indexedDB, name),
-      ),
-    );
+    await clearScopedAccountData(storage, browser, clearSiteData, next);
+  }
+  // A remote sign-in replaces only that profile's old session, never another hub's saved session.
+  if (changed && next.profileId !== null) {
+    clearProfileSession(next.profileId, storage);
   }
   // Fence before tokens so peers send nothing under the new credentials.
   if (changed) storage.setItem(BROWSER_ACCOUNT_FENCE_KEY, marker);
   commitSession();
   if (storage.getItem(BROWSER_ACCOUNT_KEY) !== marker)
     storage.setItem(BROWSER_ACCOUNT_KEY, marker);
+  storage.setItem(profileMarkerKey(next.profileId), marker);
   // After the marker: until then the active preferences stay the account it names, so a retry is safe.
   if (changed) switchChatPreferences(storage, previous, next);
   if (changed) storage.removeItem(BROWSER_ACCOUNT_FENCE_KEY);
   if (changed) browser.location.replace(postAuthRoute);
   return changed;
+}
+
+async function clearScopedAccountData(
+  storage: Storage,
+  browser: AccountTransitionBrowser,
+  clearSiteData: () => Promise<void>,
+  next: MarkedAccount,
+): Promise<void> {
+  await clearSiteData();
+  const keys = Array.from({ length: storage.length }, (_, index) =>
+    storage.key(index),
+  );
+  for (const key of keys) {
+    if (
+      !key ||
+      key === BROWSER_ACCOUNT_KEY ||
+      key === CHAT_PREFERENCES_KEY ||
+      key.startsWith(ACCOUNT_CHAT_PREFERENCES_PREFIX) ||
+      // Connection profiles are desktop settings, not account data: a sign-in or
+      // profile switch must not delete the hubs the user saved.
+      key === CONNECTION_PROFILES_STORAGE_KEY ||
+      // Each profile's remembered marker lets a switch restore its real account key.
+      key.startsWith(PROFILE_ACCOUNT_MARKER_PREFIX) ||
+      // Other profiles keep their own sessions; the target's old session is cleared by the caller.
+      key.startsWith(PROFILE_SESSION_STORAGE_PREFIX) ||
+      // A remote sign-in must not retire the unrelated local profile's session.
+      (next.profileId !== null &&
+        LOCAL_PROFILE_SESSION_KEYS.some((sessionKey) => sessionKey === key)) ||
+      ACCOUNT_CHROME_KEYS.has(key) ||
+      // About this machine's install, not the account.
+      key === RUNTIME_REPAIR_KEY ||
+      ACCOUNT_CHROME_PREFIXES.some((prefix) => key.startsWith(prefix)) ||
+      ACCOUNT_KEYED_PREFIXES.some((prefix) => key.startsWith(prefix))
+    )
+      continue;
+    if (key.startsWith("unsloth") || key.startsWith("chat-draft"))
+      storage.removeItem(key);
+  }
+  purgeImportedFonts(storage);
+  clearAccountSessionStorage(browser);
+  await Promise.all(
+    ACCOUNT_DATABASES.map((name) =>
+      deleteAccountDatabase(browser.indexedDB, name),
+    ),
+  );
+}
+
+/**
+ * Retire account-scoped browser state when the user picks another connection
+ * profile. Unlike a sign-in, the destination profile's saved session survives:
+ * switching back to a hub should restore the session it already holds.
+ */
+export async function switchBrowserAccountProfile(
+  profileId: string | null,
+  username: string,
+  postAuthRoute: string,
+  browser: AccountTransitionBrowser = window,
+  clearSiteData: () => Promise<void> = clearNativeBrowsingData,
+): Promise<boolean> {
+  const storage = browser.localStorage;
+  const fallbackMarker = browserAccountMarker({ profileId, username });
+  const remembered = storage.getItem(profileMarkerKey(profileId));
+  const marker = (() => {
+    if (remembered === null) return fallbackMarker;
+    const parsed = parseAccountMarker(remembered);
+    return parsed.profileId === profileId ? remembered : fallbackMarker;
+  })();
+  const next = parseAccountMarker(marker);
+  const previous = parseAccountMarker(
+    storage.getItem(BROWSER_ACCOUNT_KEY) ?? OWNER_BROWSER_ACCOUNT,
+  );
+  if (isSameAccount(previous, next)) return false;
+  // Stop this tab's requests immediately; the page reload below retires in-flight work.
+  transitionPending = true;
+  try {
+    await clearScopedAccountData(storage, browser, clearSiteData, next);
+  } catch (error) {
+    transitionPending = false;
+    throw error;
+  }
+  storage.setItem(BROWSER_ACCOUNT_FENCE_KEY, marker);
+  storage.setItem(BROWSER_ACCOUNT_KEY, marker);
+  storage.setItem(profileMarkerKey(profileId), marker);
+  switchChatPreferences(storage, previous, next);
+  storage.removeItem(BROWSER_ACCOUNT_FENCE_KEY);
+  browser.location.replace(postAuthRoute);
+  return true;
 }
 
 const watchedBrowsers = new WeakSet<Window>();

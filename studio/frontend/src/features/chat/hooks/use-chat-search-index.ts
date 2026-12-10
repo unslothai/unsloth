@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: invalidate search state on active-profile session storage events.
 
 import {
   AUTH_SESSION_CLEARED_EVENT,
-  AUTH_SESSION_MARK_KEY,
-  AUTH_TOKEN_KEY,
   getAuthSessionEpoch,
+  isAuthSessionBoundaryEvent,
 } from "@/features/auth";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -342,10 +342,7 @@ const SEARCH_SESSION_CHANGED_EVENT = "unsloth-chat-search-session-changed";
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     // An account switch elsewhere arrives only as a storage write.
-    if (
-      event.key === AUTH_SESSION_MARK_KEY ||
-      (event.key === AUTH_TOKEN_KEY && event.newValue === null)
-    ) {
+    if (isAuthSessionBoundaryEvent(event)) {
       writeCachedIndex(null);
       forgetChatSearchHasRows();
       window.dispatchEvent(new Event(CHAT_HISTORY_UPDATED_EVENT));

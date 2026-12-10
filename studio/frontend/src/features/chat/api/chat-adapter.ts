@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: force execution-capable fields off for remote plain-chat payloads.
 
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import { characterOutbound, prepareCharacterCountRun, prepareCharacterRun } from "@/features/characters/chat-runtime";
@@ -66,8 +67,55 @@ import { fetchLoadExtraArgs } from "@/features/model-picker/api/model-overrides"
 import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { resolveSpeculativeType } from "@/lib/speculative-modes";
+import type { ApiTarget } from "@/lib/api-target";
 
 import { getSkillsSnapshot, settleSkillsForText } from "./skills-api";
+
+/**
+ * Requests that can execute code, touch files, or use a tool loop. Remote mode is plain
+ * model chat for this slice, so none of these may reach a hub even if a toggle stayed on.
+ */
+const REMOTE_CHAT_EXECUTION_FIELDS = [
+  "enabled_tools",
+  "mcp_enabled",
+  "mcp_image",
+  "rag_scope",
+  "deep_research_armed",
+  "permission_mode",
+  "sandbox_level",
+  "bypass_permissions",
+  "confirm_tool_calls",
+  "max_tool_calls_per_message",
+  "tool_call_timeout",
+  "auto_heal_tool_calls",
+  "nudge_tool_calls",
+  "deduplicate_tool_calls",
+  "run_tools_locally",
+  "session_id",
+  "sandbox_attachments",
+  "openai_code_exec_container_id",
+  "anthropic_code_exec_container_id",
+  "studio_tool_history",
+] as const;
+
+/**
+ * The common outgoing-payload guard: local mode is returned untouched, remote mode loses
+ * every execution-capable field while keeping model, messages, and stream settings.
+ */
+export function applyRemoteChatToolPolicy<T>(
+  payload: T,
+  target: ApiTarget | null | undefined,
+): T {
+  if (!target || target.kind !== "remote") return payload;
+  const guarded: Record<string, unknown> = {
+    ...(payload as Record<string, unknown>),
+    enable_tools: false,
+  };
+  for (const field of REMOTE_CHAT_EXECUTION_FIELDS) {
+    delete guarded[field];
+  }
+  return guarded as T;
+}
 
 const skillsForTools = () =>
   useSkillsSwitchStore.getState().on === false ? [] : getSkillsSnapshot().skills;
@@ -109,7 +157,7 @@ import {
   type SandboxFile,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
-import { apiUrl } from "@/lib/api-base";
+import { apiUrl, getApiTarget } from "@/lib/api-base";
 import {
   type McpUiToolResult,
   extractMcpUiEnvelope,
@@ -7683,10 +7731,16 @@ export function createOpenAIStreamAdapter(
           try {
             let requestPayload: OpenAIChatCompletionsRequest;
             try {
-              requestPayload = await buildRequestPayload(
-                retriedWithRefreshedKey,
+              requestPayload = applyRemoteChatToolPolicy(
+                await buildRequestPayload(retriedWithRefreshedKey),
+                getApiTarget(),
               );
-              if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
+              if (mcpImage) {
+                requestPayload = applyRemoteChatToolPolicy(
+                  { ...requestPayload, mcp_image: mcpImage },
+                  getApiTarget(),
+                );
+              }
               // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.
               if (characterRun) {
@@ -7728,13 +7782,19 @@ export function createOpenAIStreamAdapter(
                     provisional: true,
                   });
                   try {
+                    // The target may have switched while skills/containers/autosave/admission
+                    // awaited; re-guard for the destination this durable send actually uses.
+                    const durablePayload = applyRemoteChatToolPolicy(
+                      requestPayload,
+                      getApiTarget(),
+                    );
                     generationRun = await createChatGenerationRunUntilAbort(
                       {
                         runId: cancelId,
                         threadId: resolvedThreadId!,
                         userMessageId: generationUserMessage!.id,
                         assistantMessageId: unstable_assistantMessageId!,
-                        requestPayload,
+                        requestPayload: durablePayload,
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
                         ...tabCloseRunFields(
                           runtime.keepRunningWhenTabClosed,
@@ -7841,11 +7901,17 @@ export function createOpenAIStreamAdapter(
               }
             };
             // The window lets a length-stop tell user Max Tokens from the backend's stand-in for Max.
+            // The legacy stream resolves its destination here; re-guard after every await so a
+            // switch to a remote hub cannot send a locally armed payload.
+            const legacyPayload = applyRemoteChatToolPolicy(
+              requestPayload,
+              getApiTarget(),
+            );
             const sourceStream =
               generationDecision === "durable"
                 ? durableStream()
                 : streamChatCompletions(
-                    requestPayload,
+                    legacyPayload,
                     runSignal,
                     servedContextLength,
                     kvCacheHint,

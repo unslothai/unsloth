@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: provide the profile-session dependency to the session test harness.
 
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import * as profileSessions from "../src/features/auth/profile-sessions.ts";
 import type * as Session from "../src/features/auth/session.ts";
 
 test("refresh preserves a backfilled session marker when access token is missing", (t) => {
@@ -13,15 +15,21 @@ test("refresh preserves a backfilled session marker when access token is missing
   const storage = {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => { values.set(key, value); },
+    removeItem: (key: string) => { values.delete(key); },
   } as unknown as Storage;
   globalThis.localStorage = storage;
   globalThis.window = { localStorage: storage, addEventListener() {}, dispatchEvent() {} } as unknown as Window & typeof globalThis;
   t.after(() => { globalThis.window = previousWindow; globalThis.localStorage = previousStorage; });
   const session = loadWithStubs<typeof Session>(new URL("../src/features/auth/session.ts", import.meta.url), {
-    "@/lib/api-base": { isTauri: false },
+    "@/lib/api-base": {
+      isTauri: false,
+      getApiTarget: () => ({ kind: "local", port: 0 }),
+    },
     "@/lib/account-transition": { installAccountTransitionListener: () => {} },
     "./login-client": { getLoginMode: () => "single" },
+    "./profile-sessions": profileSessions,
     "./session-events": { AUTH_SESSION_STORED_EVENT: "stored" },
+    "./session-boundary": { isAuthSessionBoundaryEvent: () => false },
   });
   const mark = session.ensureAuthSessionMark();
   assert.ok(mark);
@@ -57,14 +65,19 @@ for (const [desktop, loginMode, change, expected] of [
     const session = loadWithStubs<typeof Session>(
       new URL("../src/features/auth/session.ts", import.meta.url),
       {
-        "@/lib/api-base": { isTauri: desktop },
+        "@/lib/api-base": {
+          isTauri: desktop,
+          getApiTarget: () => ({ kind: "local", port: 0 }),
+        },
         "@/lib/account-transition": {
           installAccountTransitionListener: () => {
             listening++;
           },
         },
         "./login-client": { getLoginMode: () => loginMode },
+        "./profile-sessions": profileSessions,
         "./session-events": {},
+        "./session-boundary": { isAuthSessionBoundaryEvent: () => false },
       },
     );
     assert.equal(session.getPostAuthRoute(), expected);
@@ -105,10 +118,15 @@ for (const [desktop, loginMode, token, change, expected] of [
     const session = loadWithStubs<typeof Session>(
       new URL("../src/features/auth/session.ts", import.meta.url),
       {
-        "@/lib/api-base": { isTauri: desktop },
+        "@/lib/api-base": {
+          isTauri: desktop,
+          getApiTarget: () => ({ kind: "local", port: 0 }),
+        },
         "@/lib/account-transition": { installAccountTransitionListener: () => {} },
         "./login-client": { getLoginMode: () => loginMode },
+        "./profile-sessions": profileSessions,
         "./session-events": {},
+        "./session-boundary": { isAuthSessionBoundaryEvent: () => false },
       },
     );
     assert.equal(session.hasSettledAuthSession(), expected);

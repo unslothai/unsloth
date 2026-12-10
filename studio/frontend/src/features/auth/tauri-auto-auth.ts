@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: route remote startup to profile auth without a local desktop shell exchange.
 
-import { isTauri } from "@/lib/api-base";
+import { getApiTarget, isTauri } from "@/lib/api-base";
 import {
   clearAuthTokens,
   hasAuthToken,
@@ -76,7 +77,37 @@ function isBackendNotReady(error: unknown): boolean {
   return authFailureMessage(error).includes(BACKEND_NOT_READY_MESSAGE);
 }
 
+async function doRemoteAutoAuth(options: TauriAutoAuthOptions): Promise<boolean> {
+  tauriLoginRequired = true;
+  async function finishAuthenticated(): Promise<boolean> {
+    tauriLoginRequired = false;
+    clearTauriAuthFailure();
+    if (mustChangePassword()) {
+      const { router } = await import("@/app/router");
+      await router.navigate({ to: "/change-password", replace: true });
+    }
+    return true;
+  }
+
+  if (hasAuthToken()) return finishAuthenticated();
+  if (hasRefreshToken()) {
+    const outcome = await refreshSessionOutcome();
+    if (outcome === "ok" && hasAuthToken()) return finishAuthenticated();
+    if (outcome === "unavailable") {
+      clearTauriAuthFailure();
+      return options.force === true;
+    }
+  }
+
+  clearTauriAuthFailure();
+  const { router } = await import("@/app/router");
+  await router.navigate({ to: "/login", replace: true });
+  // Forced startup releases the shell so the selected profile's login form can mount.
+  return options.force === true;
+}
+
 async function doTauriAutoAuth(options: TauriAutoAuthOptions): Promise<boolean> {
+  if (getApiTarget?.()?.kind === "remote") return doRemoteAutoAuth(options);
   // Desktop must handle password-change state internally in Rust.
   if (!options.force && hasAuthToken() && !mustChangePassword()) {
     clearTauriAuthFailure();
@@ -151,8 +182,7 @@ export function tauriAutoAuth(
   if (!isTauri) return Promise.resolve(false);
   const force = options.force === true;
   if (!pending || (force && !pending.force)) {
-    let promise: Promise<boolean>;
-    promise = doTauriAutoAuth({ force }).finally(() => {
+    const promise = doTauriAutoAuth({ force }).finally(() => {
       if (pending?.promise === promise) pending = null;
     });
     pending = { promise, force };

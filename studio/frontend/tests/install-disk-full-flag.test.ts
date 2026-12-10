@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: harness supplies the remote-profile guard used by the install-failed listener.
 
 // start_install emits install-failed { message, diskFull } and then rejects with the same
 // message. The disk-full dialog has to survive whichever of the two the webview sees last.
@@ -53,6 +54,7 @@ async function failInstall(order: "event-first" | "reject-first") {
     seenStepsRef: { current: new Set() },
     stopManagedEnvironmentWait: noop,
     syncTrayStatus: noop,
+    isRemoteProfileActive: () => false,
     setCurrentStepIndex: noop,
     setProgressDetail: noop,
     setLogs: noop,

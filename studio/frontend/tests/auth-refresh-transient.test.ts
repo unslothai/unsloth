@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: provide a stable local target generation to refresh fixtures.
 
 // A busy auth.db answers /api/auth/refresh with 503 + Retry-After and keeps the refresh
 // token valid. Only a 401 may end the session; anything else keeps both tokens.
@@ -120,6 +121,8 @@ function fixture(t: TestContext, refreshes: Refresh[]) {
   const apiBase = {
     apiUrl: (path: string) => path,
     getApiPort: () => null,
+    getApiTarget: () => ({ kind: "local", port: 0 }),
+    getApiTargetGeneration: () => 0,
     isTauri: false,
   };
   const makeApi = () => loadWithStubs<typeof AuthApi>(

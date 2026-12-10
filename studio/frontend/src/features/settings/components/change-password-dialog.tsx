@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: refuse credential-bearing redirects on password changes and retries.
 
 import { Button } from "@/components/ui/button";
 import {
@@ -154,6 +155,7 @@ function postChangePassword(
     ),
     {
       method: "POST",
+      redirect: "manual",
       headers,
       body: changePasswordBody(initial, currentPassword, nextPassword),
     },

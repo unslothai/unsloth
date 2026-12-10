@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: provide a stable local target generation to the refresh fixture.
 
 // "Enable connections" is frontend-only, so the request guard is the whole enforcement.
 
@@ -301,7 +302,12 @@ test("authFetch invokes its policy guard after refresh and before retry", async 
     const authApi = loadWithStubs<AuthApi>(
       new URL("../src/features/auth/api.ts", import.meta.url),
       {
-        "@/lib/api-base": { apiUrl: (path: string) => path, isTauri: false },
+        "@/lib/api-base": {
+          apiUrl: (path: string) => path,
+          getApiTarget: () => ({ kind: "local", port: 0 }),
+          getApiTargetGeneration: () => 0,
+          isTauri: false,
+        },
         "@/lib/account-transition": { accountTransitionPending: () => false },
         "./session": {
           clearAuthTokens: () => {

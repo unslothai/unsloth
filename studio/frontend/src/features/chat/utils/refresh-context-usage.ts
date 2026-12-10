@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: remote mode sends plain count payloads without tool arming.
 
 import type { ThreadMessage } from "@assistant-ui/react";
 import {
+  applyRemoteChatToolPolicy,
   buildLocalTokenCountExtras,
   buildLocalTokenCountHistory,
   buildLocalTokenCountReasoning,
@@ -19,6 +21,7 @@ import { savedBranchHead } from "./branch-head";
 import { contextUsageReasoningKey } from "./context-usage-reasoning";
 import { listStoredChatMessages } from "./chat-history-storage";
 import { orderBySelectedBranch } from "./message-order";
+import { getApiTarget } from "@/lib/api-base";
 
 // Threads with a count on the wire. A model load fires two triggers, and both would otherwise
 // render the template and tokenize.
@@ -356,10 +359,13 @@ export async function refreshContextUsage(
       payloadThreadId,
     );
     if (stale()) return;
-    const countExtras = await buildLocalTokenCountExtras(
-      payloadThreadId,
-      countHistory.messages,
-      rolling,
+    const countExtras = applyRemoteChatToolPolicy(
+      await buildLocalTokenCountExtras(
+        payloadThreadId,
+        countHistory.messages,
+        rolling,
+      ),
+      getApiTarget(),
     );
     if (!canPublish()) return;
 

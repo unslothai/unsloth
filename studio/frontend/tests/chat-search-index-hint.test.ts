@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: cover remote profile session storage boundaries.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -13,6 +14,7 @@ const { store } = installLocalStorageFake();
 // The shared fake's addEventListener is a no-op, so listeners are swapped in before import.
 type Listener = (event: {
   key?: string | null;
+  oldValue?: string | null;
   newValue?: string | null;
   type?: string;
 }) => void;
@@ -33,12 +35,19 @@ Object.assign(globalThis.window as object, {
 });
 const fire = (
   type: string,
-  event: { key?: string | null; newValue?: string | null } = {},
+  event: {
+    key?: string | null;
+    oldValue?: string | null;
+    newValue?: string | null;
+  } = {},
 ) => {
   for (const fn of listeners.get(type) ?? []) fn({ type, ...event });
 };
-const fireStorage = (key: string | null, newValue: string | null = "value") =>
-  fire("storage", { key, newValue });
+const fireStorage = (
+  key: string | null,
+  newValue: string | null = "value",
+  oldValue: string | null = null,
+) => fire("storage", { key, oldValue, newValue });
 
 const {
   buildChatSearchIndex,
@@ -62,6 +71,16 @@ const {
   AUTH_TOKEN_KEY,
   setAuthSessionEpochForTest,
 } = await import("./helpers/store-stubs/chat-search-auth.ts");
+const { resetApiBase } = await import(
+  "../src/lib/api-base.ts"
+);
+const { setRemoteApiBase } = await import(
+  "../src/lib/api-target.ts"
+);
+const {
+  PROFILE_SESSION_STORAGE_PREFIX,
+  writeProfileSession,
+} = await import("../src/features/auth/profile-sessions.ts");
 
 const row = {
   type: "single" as const,
@@ -233,6 +252,58 @@ test("a token refresh in another tab costs nothing", () => {
     assert.equal(sessionChanges, 0);
   } finally {
     win.removeEventListener("unsloth-chat-search-session-changed", onSession);
+  }
+});
+
+test("a remote session change drops cached rows, but a refresh does not", () => {
+  store.clear();
+  setAuthSessionEpochForTest(0);
+  setRemoteApiBase("hub-a", "https://a.example.com");
+  const key = PROFILE_SESSION_STORAGE_PREFIX + JSON.stringify("hub-a");
+  writeProfileSession("hub-a", {
+    accessToken: "a-access",
+    refreshToken: "a-refresh",
+    sessionMark: "a-mark",
+  });
+  writeCachedIndex([row]);
+
+  let rebuilds = 0;
+  let sessionChanges = 0;
+  const onHistory = () => {
+    rebuilds++;
+  };
+  const onSession = () => {
+    sessionChanges++;
+  };
+  const win = globalThis.window as Window;
+  win.addEventListener(CHAT_HISTORY_UPDATED_EVENT, onHistory);
+  win.addEventListener("unsloth-chat-search-session-changed", onSession);
+  try {
+    const before = store.get(key) ?? null;
+    writeProfileSession("hub-a", {
+      accessToken: "a-rotated-access",
+      refreshToken: "a-rotated-refresh",
+      sessionMark: "a-mark",
+    });
+    fireStorage(key, store.get(key), before);
+    assert.equal(chatSearchIndexHasRows(), true);
+    assert.equal(rebuilds, 0);
+    assert.equal(sessionChanges, 0);
+
+    const rotated = store.get(key) ?? null;
+    writeProfileSession("hub-a", {
+      accessToken: "a-next-access",
+      refreshToken: "a-next-refresh",
+      sessionMark: "a-next-mark",
+    });
+    fireStorage(key, store.get(key), rotated);
+    assert.equal(chatSearchIndexHasRows(), null);
+    assert.equal(rebuilds, 1);
+    assert.equal(sessionChanges, 1);
+  } finally {
+    win.removeEventListener(CHAT_HISTORY_UPDATED_EVENT, onHistory);
+    win.removeEventListener("unsloth-chat-search-session-changed", onSession);
+    resetApiBase();
   }
 });
 

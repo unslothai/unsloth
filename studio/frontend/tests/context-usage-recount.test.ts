@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: stub the remote payload guard and target reader used by the count path.
 
 import assert from "node:assert/strict";
 import { setImmediate } from "node:timers/promises";
@@ -96,6 +97,7 @@ function harness() {
     ),
     {
       "../api/chat-adapter": {
+        applyRemoteChatToolPolicy: (payload: Record<string, unknown>) => payload,
         buildLocalTokenCountHistory: async (
           messages: readonly ThreadMessage[],
         ) => {
@@ -111,6 +113,7 @@ function harness() {
         hasUncountableChatVideo: () => false,
         messagesContainImage: () => false,
       },
+      "@/lib/api-base": { getApiTarget: () => ({ kind: "local", port: 0 }) },
       "../api/chat-api": {
         countChatInputTokens: async (payload: Record<string, unknown>, serializedPayload: string) => {
           assert.deepEqual(JSON.parse(serializedPayload), payload);
