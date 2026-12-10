@@ -3,6 +3,8 @@
 
 """Hosted scene editing through a fixed, operator-configured Unity CLI MCP server."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import os
