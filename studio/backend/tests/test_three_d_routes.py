@@ -647,11 +647,14 @@ def test_build_textured_glb_roundtrip() -> None:
     normal[..., 1] = 128
     normal[..., 2] = 255
 
+    normals = three_d._compute_vertex_normals(vertices, faces)
+
     data = three_d.build_textured_glb(
         vertices,
         faces,
         uvs,
         albedo,
+        vertex_normals = normals,
         normal_image = normal,
         metallic = 0.1,
         roughness = 0.35,
@@ -661,5 +664,6 @@ def test_build_textured_glb_roundtrip() -> None:
     assert reloaded.vertices.shape[0] == 4
     assert reloaded.faces.shape[0] == 4
     assert reloaded.volume > 0
+    assert reloaded.vertex_normals.shape == (4, 3)
     assert reloaded.visual.material.baseColorTexture is not None
     assert reloaded.visual.material.normalTexture is not None

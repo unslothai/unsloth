@@ -73,6 +73,7 @@ SF3D_TETS_URL = (
 # re-checked here. rembg is a hard dependency because sf3d.utils imports it at module load.
 SF3D_DEPENDENCIES = (
     ("trimesh", "trimesh", "mesh container and GLB export"),
+    ("xatlas", "xatlas", "UV unwrapping for PBR albedo and normal map baking"),
     ("jaxtyping", "jaxtyping", "type annotations evaluated at import inside sf3d"),
     ("open_clip", "open_clip_torch", "the SF3D image estimator built at model load"),
     ("gpytoolbox", "gpytoolbox", "mesh utilities imported by sf3d.models.mesh"),
@@ -377,6 +378,7 @@ def build_textured_glb(
     uvs: Any,
     albedo_image: Any,
     *,
+    vertex_normals: Any = None,
     normal_image: Any = None,
     metallic: float = 0.0,
     roughness: float = 0.5,
@@ -387,11 +389,26 @@ def build_textured_glb(
     from PIL import Image
 
     basecolor_tex = Image.fromarray(np.asarray(albedo_image, dtype = np.uint8)).convert("RGB")
-    basecolor_tex.format = "JPEG"
+    basecolor_tex.format = "PNG"
     normal_tex = None
     if normal_image is not None:
         normal_tex = Image.fromarray(np.asarray(normal_image, dtype = np.uint8)).convert("RGB")
-        normal_tex.format = "JPEG"
+        normal_tex.format = "PNG"
+
+    # Match upstream sf3d/system.py: convert from SF3D's Z-up frame to glTF Y-up
+    # and flip MarchingTetrahedraHelper's inward-facing triangle winding outward.
+    rot3 = _sf3d_to_gltf_matrix()[:3, :3]
+    verts = np.asarray(vertices, dtype = np.float64) @ rot3.T
+    outward_faces = np.asarray(faces, dtype = np.int64)[:, ::-1].copy()
+
+    # Preserve smooth pre-seam-split vertex normals so xatlas UV chart boundaries stay smooth.
+    normals_arg = None
+    if vertex_normals is not None:
+        geom_nrm = _compute_vertex_normals(verts, outward_faces)
+        rot_nrm = _normalize_vectors(np.asarray(vertex_normals, dtype = np.float32) @ rot3.T)
+        if float(np.mean(np.sum(rot_nrm * geom_nrm, axis = -1))) < 0.0:
+            rot_nrm = -rot_nrm
+        normals_arg = rot_nrm.astype(np.float64)
 
     material = trimesh.visual.material.PBRMaterial(
         baseColorTexture = basecolor_tex,
@@ -400,18 +417,15 @@ def build_textured_glb(
         normalTexture = normal_tex,
     )
     mesh = trimesh.Trimesh(
-        vertices = np.asarray(vertices, dtype = np.float64),
-        faces = np.asarray(faces, dtype = np.int64),
+        vertices = verts,
+        faces = outward_faces,
+        vertex_normals = normals_arg,
         visual = trimesh.visual.texture.TextureVisuals(
             uv = np.asarray(uvs, dtype = np.float32),
             material = material,
         ),
         process = False,
     )
-    # Match upstream sf3d/system.py: convert from SF3D's Z-up frame to glTF Y-up
-    # and flip MarchingTetrahedraHelper's inward-facing triangle winding outward.
-    mesh.apply_transform(_sf3d_to_gltf_matrix())
-    mesh.invert()
     data = mesh.export(file_type = "glb")
     if not isinstance(data, (bytes, bytearray)):
         raise ThreeDGenerationError("trimesh returned a non-binary GLB export")
@@ -995,6 +1009,7 @@ class StableFast3DEngine:
             uv_faces,
             uvs,
             albedo_u8,
+            vertex_normals = v_nrm_uv,
             normal_image = normal_u8,
             metallic = metallic,
             roughness = roughness,
