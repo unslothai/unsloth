@@ -73,9 +73,17 @@ export function voiceOffEpoch(): number {
   return offEpoch;
 }
 
+const voiceOffListeners = new Set<() => void>();
+export function onVoiceOff(listener: () => void): () => void {
+  voiceOffListeners.add(listener);
+  return () => voiceOffListeners.delete(listener);
+}
+
 export function setLoopMode(next: VoiceMode): void {
-  if (next === "off" && voiceMode !== "off") offEpoch++;
+  const turnedOff = next === "off" && voiceMode !== "off";
+  if (turnedOff) offEpoch++;
   voiceMode = next;
+  if (turnedOff) for (const listener of [...voiceOffListeners]) listener();
 }
 
 let voiceSessionEnd: (() => void) | null = null;

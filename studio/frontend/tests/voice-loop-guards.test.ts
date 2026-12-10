@@ -100,7 +100,7 @@ test("a draft typed before speaking leads the spoken turn instead of being clear
 
 test("a mic lost mid-utterance sends what was heard instead of waiting for a frame that never comes", () => {
   const reopen = loop.slice(loop.indexOf("const reopen = (why: string"));
-  assert.match(reopen.slice(0, 400), /if \(utteranceInFlight\) \{[\s\S]*?void finalize\(\);\s*return;/);
+  assert.match(reopen.slice(0, 520), /if \(utteranceInFlight\) \{[\s\S]*?void finalize\(\);\s*return;/);
 });
 
 test("the delayed composer cleanup clears only the refilled transcript", () => {
@@ -395,7 +395,7 @@ test("the orb's Escape stays out of other pages while Chat is hidden; speech own
 });
 
 test("voice off during mic startup shows no microphone error", () => {
-  assert.match(loop, /teardown\(\);\s*\/\/[^\n]*\n\s*if \(ended\) return;\s*console\.error\("Voice mic error:"/);
+  assert.match(loop, /teardown\(\);\s*\/\/[^\n]*\n\s*if \(ended \|\| switchedOff\(\)\) \{\s*finish\("cancelled"\);\s*return;\s*\}\s*console\.error\("Voice mic error:"/);
 });
 
 test("the dictation mic stays a direct child of the composer controls", () => {
