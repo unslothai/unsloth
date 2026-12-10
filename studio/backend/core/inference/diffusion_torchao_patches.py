@@ -102,8 +102,9 @@ def _make_safe_int_mm(mod, original):
         "gfx1151",
         "gfx1152",
         "gfx1153",
+        "gfx1200",
+        "gfx1201",
     )
-    rdna_archs += ("gfx1200", "gfx1201")
     import threading
 
     rocm_lock = threading.Lock()
@@ -127,15 +128,20 @@ def _make_safe_int_mm(mod, original):
         ok = rocm_tn.get(key)
         if ok is not None:
             return ok
+        if getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)():
+            return False  # a tracing / dispatch mode would fail the check: copy now, check on an eager call
         with rocm_lock:
             ok = rocm_tn.get(key)
             if ok is not None:
                 return ok
             try:
-                arch = str(
-                    getattr(torch.cuda.get_device_properties(device), "gcnArchName", "") or ""
-                )
-                ok = arch.split(":")[0] in rdna_archs and bool(_int_mm_tn_parity(out_dtype, device))
+                props = torch.cuda.get_device_properties(device)
+                arch = ""
+                for attr in ("gcnArchName", "gcn_arch_name", "arch_name", "gfx_arch_name"):
+                    arch = str(getattr(props, attr, "") or "").split(":")[0].strip().lower()
+                    if arch:
+                        break
+                ok = arch in rdna_archs and bool(_int_mm_tn_parity(out_dtype, device))
             except Exception as exc:
                 if is_oom(exc):
                     return False  # OOM says nothing about the layout: check again later
@@ -167,8 +173,9 @@ def _make_safe_int_mm(mod, original):
                 input.device
             )
 
-        # Keep torchao's ``qdata.t()`` as is (cuBLASLt TN): a row-major copy picks the NN kernel, which on sm89 reads
-        # past the end of ``input`` when M is not a 64-multiple (illegal address), and copies the weight every call.
+        if (not input.is_contiguous()) and (input.shape[0] % 8 != 0):
+            input = input.contiguous()
+        # Keep qdata.t() (cuBLASLt TN); row-major copies overread on sm89 when M % 64 != 0.
         if not mat2.is_contiguous() and not (
             keep_transposed
             and mat2.t().is_contiguous()
@@ -176,14 +183,13 @@ def _make_safe_int_mm(mod, original):
                 not rocm
                 or (
                     input.shape[0] > 16
-                    and (mat2.device, tuple(mat2.shape), input.shape[0]) not in rocm_tn_bad
+                    and (mat2.device, tuple(mat2.shape), tuple(input.shape), input.stride())
+                    not in rocm_tn_bad
                     and rocm_tn_ok(mat2.device)
                 )
             )
         ):
             mat2 = mat2.contiguous()  # silently gives incorrect result without this
-        if (not input.is_contiguous()) and (input.shape[0] % 8 != 0):
-            input = input.contiguous()
         try:
             return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)
         except Exception as exc:
@@ -191,8 +197,10 @@ def _make_safe_int_mm(mod, original):
                 raise  # an OOM is not a layout answer; the fp32 fallback needs 4x the memory
             if rocm and not mat2.is_contiguous() and input.shape[0] > 16:
                 # no TN solution here: the exact row-major retry (the fp32 fallback below is not exact)
-                rocm_tn_bad.add((mat2.device, tuple(mat2.shape), input.shape[0]))
-                row_major = mat2.contiguous()
+                rocm_tn_bad.add(
+                    (mat2.device, tuple(mat2.shape), tuple(input.shape), input.stride())
+                )
+                row_major = mat2 = mat2.contiguous()
                 try:
                     return out_dtype(torch.ops.aten.mm.default, torch.int32, input, row_major)
                 except Exception as retry_exc:

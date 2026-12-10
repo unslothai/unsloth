@@ -511,3 +511,82 @@ def test_rocm_tn_rejection_is_per_row_count(monkeypatch):
     fn(torch.empty(40, 128, dtype = torch.int8, device = "meta"), w.t())
     fn(torch.empty(64, 128, dtype = torch.int8, device = "meta"), w.t())
     assert seen == [(40, False), (40, True), (64, False)]
+
+
+def test_rocm_check_waits_for_an_eager_call_under_a_dispatch_mode(monkeypatch):
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    class _Passthrough(TorchDispatchMode):
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            return func(*args, **(kwargs or {}))
+
+    calls = _rocm(monkeypatch, True)
+    fn, seen = _patched(monkeypatch)
+    x, w = _operands()
+    with _Passthrough():
+        fn(x, w.t())
+    assert (
+        seen[-1].is_contiguous() and calls == []
+    ), "no check (and no cached verdict) inside a dispatch mode"
+    fn(x, w.t())
+    assert seen[-1].stride() == (1, 128) and len(calls) == 1
+
+
+def test_rocm_arch_read_from_an_alternate_property_name(monkeypatch):
+    calls = _rocm(monkeypatch, True)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda device: types.SimpleNamespace(gcnArchName = "", gcn_arch_name = "gfx1151"),
+    )
+    fn, seen = _patched(monkeypatch)
+    x, w = _operands()
+    fn(x, w.t())
+    assert seen[-1].stride() == (1, 128) and len(calls) == 1
+
+
+def test_rocm_tn_rejection_is_per_activation_layout(monkeypatch):
+    _rocm(monkeypatch, True)
+    seen = []
+
+    def out_dtype(op, dtype, a, b):
+        seen.append((a.is_contiguous(), b.is_contiguous()))
+        if not b.is_contiguous() and not a.is_contiguous():
+            raise RuntimeError("HIPBLAS_STATUS_NOT_SUPPORTED")
+        return torch.zeros(a.shape[0], b.shape[1], dtype = dtype)
+
+    module = types.SimpleNamespace(out_dtype = out_dtype, dynamo_is_compiling = lambda: False)
+    monkeypatch.delenv(patches._TORCHAO_INT_MM_TRANSPOSED_ENV, raising = False)
+    fn = patches._make_safe_int_mm(module, None)
+    _, w = _operands()
+    col = torch.empty(128, 64, dtype = torch.int8, device = "meta").t()  # M = 64: kept column-major
+    fn(col, w.t())
+    fn(torch.empty(64, 128, dtype = torch.int8, device = "meta"), w.t())
+    assert seen == [(False, False), (False, True), (True, False)]
+
+
+def test_rocm_double_failure_fp32_fallback_uses_the_row_major_weight(monkeypatch):
+    _rocm(monkeypatch, True)
+
+    def out_dtype(op, dtype, a, b):
+        raise RuntimeError("HIPBLAS_STATUS_NOT_SUPPORTED")
+
+    module = types.SimpleNamespace(out_dtype = out_dtype, dynamo_is_compiling = lambda: False)
+    monkeypatch.delenv(patches._TORCHAO_INT_MM_TRANSPOSED_ENV, raising = False)
+    fn = patches._make_safe_int_mm(module, None)
+    layouts = []
+    monkeypatch.setattr(
+        torch,
+        "matmul",
+        lambda a, b: layouts.append(b.is_contiguous()) or torch.zeros(a.shape[0], b.shape[1]),
+    )
+    x, w = _operands()
+    fn(x, w.t())
+    fn(x, w.t())
+    assert layouts == [True, True]
