@@ -14211,6 +14211,12 @@ class VideoBackend:
                 if lowram_target is not None:
                     # Status shows the route runs eager (no compile on the per-layer cast hooks).
                     speed_optims += ("ltx25_lowram_eager",)
+        if "compiled" in speed_optims and getattr(target, "device", None) == "cuda":
+            # The first clip compiles inline: start the workers and hash the keys while the load finishes, as many
+            # workers as fit beside the mapped host weights its first onloads will pin.
+            from .video_load_host_ram import cap_compile_workers
+            cap_compile_workers(pipe, logger)
+            _start_compile_prewarm(logger)
         with self._generate_lock:
             # A cancelled load must not place weights on a GPU the arbiter may have reassigned.
             if _load_token is not None and _load_token != self._load_token:
@@ -14703,12 +14709,6 @@ class VideoBackend:
         )
         if fam.is_moe:
             defer_late_expert_pins(pipe, (getattr(pipe, "transformer_2", None),), logger)
-        if "compiled" in speed_optims and getattr(target, "device", None) == "cuda":
-            # The first clip compiles inline: start its workers once the load is placed, sized to fit beside the
-            # host weights its first onloads pin.
-            from .video_load_host_ram import cap_compile_workers
-            cap_compile_workers(pipe, logger)
-            _start_compile_prewarm(logger)
         start_background_pins(pipe)
         if baked_loras:
             # Built from merged weights: never written back as a cache of the base model.

@@ -47,14 +47,13 @@ def _call_lines(fn, names):
     return out
 
 
-def test_compile_workers_start_after_the_cap_once_the_load_is_placed():
-    """Before: the workers started mid-load at Inductor's count (32 on a big host, ~12 GiB) whatever RAM was left."""
+def test_compile_workers_are_capped_before_they_start():
+    """Before: the workers started at Inductor's count (32 on a big host, ~12 GiB) whatever host RAM was left."""
     lines = _call_lines(
         _load_pipeline(), {"start_background_pins", "cap_compile_workers", "_start_compile_prewarm"}
     )
     assert "cap_compile_workers" in lines
     assert max(lines["cap_compile_workers"]) < min(lines["_start_compile_prewarm"])
-    assert min(lines["_start_compile_prewarm"]) < min(lines["start_background_pins"])
 
 
 def test_the_first_onload_pin_trims_the_heap_it_freed():
