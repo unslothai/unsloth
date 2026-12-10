@@ -731,7 +731,7 @@ class Optimizer8bit(torch.optim.Optimizer):
             self.to_gpu()
             self.initialized = True
         if any(
-            _unsupported(c)
+            _unsupported(c, self)
             for d in (self.mng.index2config, self.mng.pid2config)
             for c in d.values()
         ):
@@ -739,7 +739,7 @@ class Optimizer8bit(torch.optim.Optimizer):
             for gindex, group in enumerate(self.param_groups):
                 for pindex, p in enumerate(group["params"]):
                     if p.grad is not None:
-                        _refuse_unsupported(self.get_config(gindex, pindex, group))
+                        _refuse_unsupported(self.get_config(gindex, pindex, group), self)
         if _multi_tensor_step(self):
             return loss
         for gindex, group in enumerate(self.param_groups):
@@ -767,6 +767,7 @@ class Optimizer8bit(torch.optim.Optimizer):
         config["min_8bit_size"] = self.args.min_8bit_size
         config["max_unorm"] = self.args.max_unorm
         config["skip_zeros"] = self.args.skip_zeros
+        config["percentile_clipping"] = getattr(self.args, "percentile_clipping", 100)
         if (gindex, pindex) in self.mng.index2config:
             config.update(self.mng.index2config[(gindex, pindex)])
         p = self.param_groups[gindex]["params"][pindex]
@@ -836,7 +837,9 @@ class Optimizer2State(Optimizer8bit):
         capturable = False,
         **legacy,
     ):
-        """bitsandbytes' Optimizer2State. capturable=True (Unsloth, Adam only) keeps step and a tensor lr on device for CUDA graphs."""
+        """bitsandbytes' Optimizer2State. capturable=True (Unsloth, Adam only) keeps step and a tensor lr on device for CUDA graphs.
+        Adam also takes max_unorm and the older bitsandbytes' percentile_clipping (see _clipping_scales)."""
+        percentile_clipping = legacy.pop("percentile_clipping", 100)
         _check_legacy(type(self).__name__, legacy)
         if optimizer_name not in ("adam", "ademamix"):
             raise RuntimeError(
@@ -857,11 +860,16 @@ class Optimizer2State(Optimizer8bit):
                 raise ValueError(f"Invalid beta parameter at index {i}: {betas[i]}")
         if not 0.0 <= weight_decay:
             raise ValueError(f"Invalid weight_decay value: {weight_decay}")
-        if max_unorm > 0.0 or skip_zeros:
-            raise ValueError(
-                "Unsloth: max_unorm and skip_zeros need the bitsandbytes package; the stand-in "
-                "supports max_unorm=0.0, skip_zeros=False."
-            )
+        _refuse_unsupported(
+            dict(
+                max_unorm = max_unorm,
+                skip_zeros = skip_zeros,
+                percentile_clipping = percentile_clipping,
+            ),
+            None,
+            optimizer_name,
+            capturable,
+        )
         defaults = dict(
             lr = lr,
             betas = betas,
@@ -878,7 +886,7 @@ class Optimizer2State(Optimizer8bit):
             args["min_8bit_size"] = min_8bit_size
             args["max_unorm"] = max_unorm
             args["skip_zeros"] = skip_zeros
-            args["percentile_clipping"] = 100
+            args["percentile_clipping"] = percentile_clipping
             args["block_wise"] = True
             self.args = MockArgs(args)
         else:
@@ -931,6 +939,11 @@ class Optimizer2State(Optimizer8bit):
             blocks = (n // blocksize) + bool(n % blocksize)
             state["absmax1"] = torch.zeros((blocks,), dtype = torch.float32, device = p.device)
             state["absmax2"] = torch.zeros((blocks,), dtype = torch.float32, device = p.device)
+        # bitsandbytes' history vectors (same keys, shapes and dtypes, so checkpoints cross)
+        if config.get("percentile_clipping", 100) < 100:
+            state["gnorm_vec"] = torch.zeros((100,), dtype = torch.float32, device = p.device)
+        if config["max_unorm"] > 0.0:
+            state["unorm_vec"] = torch.zeros((1,), dtype = torch.float32, device = p.device)
 
     @torch.no_grad()
     def update_step(self, group, p, gindex, pindex):
@@ -942,7 +955,7 @@ class Optimizer2State(Optimizer8bit):
             if not state[key].is_contiguous():
                 state[key] = _flat_state(state[key], p)
         config = self.get_config(gindex, pindex, group)
-        _refuse_unsupported(config)
+        _refuse_unsupported(config, self)
         _check_dtypes(self.optimizer_name, p, grad)
         if self.optimizer_name == "ademamix":
             state["step"] += 1
@@ -971,6 +984,11 @@ class Optimizer2State(Optimizer8bit):
         kernels = _triton_kernels(p.device)
         if kernels is not None and p.dtype is torch.bfloat16 and not _bf16_triton_ok(p.device):
             kernels = None
+        if config.get("percentile_clipping", 100) < 100 or (
+            config["max_unorm"] > 0.0 and not eight
+        ):
+            _clipped_adam_step(p, grad, state, config, step, lr, eight, kernels)
+            return
         if kernels is not None:
             try:
                 if eight:
@@ -1170,7 +1188,7 @@ class Optimizer1State(Optimizer8bit):
         if not state["state1"].is_contiguous():
             state["state1"] = _flat_state(state["state1"], p)
         config = self.get_config(gindex, pindex, group)
-        _refuse_unsupported(config)
+        _refuse_unsupported(config, self)
         _check_dtypes(self.optimizer_name, p, grad)
         state["step"] += 1
         step = state["step"]
@@ -1202,16 +1220,112 @@ class Optimizer1State(Optimizer8bit):
             lion_32bit_torch(p, grad, state["state1"], step, lr, beta1, beta2, weight_decay)
 
 
-def _unsupported(config):
-    return config.get("max_unorm", 0.0) > 0.0 or config.get("skip_zeros", False)
+def _unsupported(
+    config,
+    optimizer = None,
+    name = None,
+    capturable = None,
+):
+    """skip_zeros always; max_unorm / percentile_clipping except on non-capturable Adam."""
+    if config.get("skip_zeros", False):
+        return True
+    if config.get("max_unorm", 0.0) > 0.0 or config.get("percentile_clipping", 100) < 100:
+        if optimizer is not None:
+            name = getattr(optimizer, "optimizer_name", None)
+            capturable = getattr(optimizer, "capturable", False)
+        return name != "adam" or bool(capturable)
+    return False
 
 
-def _refuse_unsupported(config):
-    if _unsupported(config):
+def _refuse_unsupported(
+    config,
+    optimizer = None,
+    name = None,
+    capturable = None,
+):
+    clipping = config.get("percentile_clipping", 100)
+    if type(clipping) is not int or not 0 <= clipping <= 100:
         raise ValueError(
-            "Unsloth: max_unorm and skip_zeros need the bitsandbytes package; the stand-in "
-            "supports max_unorm=0.0, skip_zeros=False (also as a per-parameter override)."
+            f"Unsloth: percentile_clipping must be an int in [0, 100], got {clipping!r}"
         )
+    if _unsupported(config, optimizer, name, capturable):
+        raise ValueError(
+            "Unsloth: skip_zeros needs the bitsandbytes package; the stand-in supports "
+            "skip_zeros=False, and max_unorm / percentile_clipping only for Adam / AdamW without "
+            "capturable=True (also as a per-parameter override)."
+        )
+
+
+def _clipping_scales(p, grad, state, config, step, beta1, beta2, eps):
+    """bitsandbytes' gradient and update scales for Adam, as Optimizer2State.update_step computes them.
+    percentile_clipping < 100 (bitsandbytes < 0.50): the squared norm of this weight's gradient goes to
+    gnorm_vec[step % 100] (all 100 slots on step 1), the clip value is the square root of the given
+    percentile (sorted index) of that history, and the gradient scales by clip / norm when above it.
+    max_unorm > 0 (32-bit state only; bitsandbytes' 8-bit blockwise kernel never applies it): the
+    norm of the bias-corrected Adam update is capped at max_unorm times the weight's norm before
+    the step. Returns (gnorm_scale float, update_scale 0-d float32 tensor or None)."""
+    gnorm_scale = 1.0
+    percentile = config.get("percentile_clipping", 100)
+    if percentile < 100:
+        gnorm_vec = state.get("gnorm_vec")
+        if gnorm_vec is None:
+            gnorm_vec = state["gnorm_vec"] = torch.zeros(
+                (100,), dtype = torch.float32, device = p.device
+            )
+        norm2 = torch.linalg.vector_norm(grad, dtype = torch.float32).square()
+        if step == 1:
+            gnorm_vec.add_(norm2)
+        else:
+            gnorm_vec[step % 100] = norm2
+        current = torch.sqrt(gnorm_vec[step % 100])
+        clip = torch.sqrt(torch.sort(gnorm_vec).values[percentile])
+        gnorm_scale = float(torch.where(current > clip, clip / current, 1.0))
+    max_unorm = config["max_unorm"]
+    if max_unorm <= 0.0 or state["state1"].dtype == torch.uint8:
+        return gnorm_scale, None
+    unorm_vec = state.get("unorm_vec")
+    if unorm_vec is None:
+        unorm_vec = state["unorm_vec"] = torch.zeros((1,), dtype = torch.float32, device = p.device)
+    param_norm = torch.linalg.vector_norm(p, dtype = torch.float32)
+    g = grad.float() * gnorm_scale
+    s1 = state["state1"] * beta1 + (1.0 - beta1) * g
+    s2 = state["state2"] * beta2 + (1.0 - beta2) * (g * g)
+    s1 = s1 * (1.0 / (1.0 - beta1**step))
+    s2 = s2 * (1.0 / (1.0 - beta2**step))
+    u = s1 / (torch.sqrt(s2) + eps)
+    unorm_vec.copy_((u * u).sum().reshape(1))
+    current = torch.sqrt(unorm_vec[0])
+    limit = max_unorm * param_norm
+    return gnorm_scale, torch.where(current > limit, limit / current, 1.0)
+
+
+def _clipped_adam_step(p, grad, state, config, step, lr, eight, kernels):
+    """Adam with percentile_clipping / max_unorm (eager, non-capturable): the scales from
+    _clipping_scales, then the Triton kernel with gnorm_scale (torch ops for the update scale)."""
+    beta1, beta2 = config["betas"][0], config["betas"][1]
+    eps, weight_decay = config["eps"], config["weight_decay"]
+    gnorm_scale, update_scale = _clipping_scales(p, grad, state, config, step, beta1, beta2, eps)
+    if eight:
+        args = (p, grad, state["state1"], state["state2"], state["qmap1"], state["qmap2"],
+                state["absmax1"], state["absmax2"], step, lr, beta1, beta2, eps, weight_decay)  # fmt: skip
+        if kernels is not None:
+            try:
+                kernels.adam_8bit_blockwise_step(*args, gnorm_scale, v_floor = _v_floor_of(p))
+                return
+            except Exception as error:
+                if type(error).__name__ != "Adam8bitUnsupported" and not _triton_failed(error):
+                    raise
+        adam_8bit_blockwise_torch(*args, gnorm_scale, v_floor = _v_floor_of(p))
+        return
+    args = (p, grad, state["state1"], state["state2"], step, lr, beta1, beta2, eps, weight_decay)
+    if update_scale is None and kernels is not None:
+        try:
+            kernels.adam_32bit_step(*args, gnorm_scale)
+            return
+        except Exception as error:
+            if type(error).__name__ != "Adam8bitUnsupported" and not _triton_failed(error):
+                raise
+    adam_32bit_torch(*args, gnorm_scale, update_scale = update_scale)
 
 
 _NOTICED = set()
