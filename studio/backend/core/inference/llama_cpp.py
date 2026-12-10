@@ -9488,8 +9488,26 @@ _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
 _MOE_CACHE_ALL_MIN_MIB = 3072
 # gpt-oss-20b decoded 0.88x with the cache on an 8 GB card.
 _MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
-# Draft depth for the same models when their experts spill: one drafted token gains, two lose.
-_SPILLED_MOE_MTP_DRAFT_N_MAX = 1
+# Draft depth for the same models when their routed experts spill. 2 since 12-10: Qwen4-35B-A3B UD-Q4_K_XL through
+# Studio's own spilled launch (expert cache on, 2 slots, b13121), decode geomean over five prompt kinds / a two-turn
+# coding chat vs depth 1: RTX 3090 depth 2 1.04 / 1.09, RTX 4090 1.08 / 1.14 (3 rounds); depth 3 ties or beats 2 on
+# the 4090 but lost the 3090's story prompt (97 vs 123 tok/s), so 2. UNSLOTH_SPILLED_MOE_MTP_DRAFT_N_MAX overrides.
+_SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT = 2
+_SPILLED_MOE_MTP_DRAFT_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_MTP_DRAFT_N_MAX"
+
+
+def _spilled_moe_mtp_draft_n_max_from_env() -> int:
+    raw = str(os.environ.get(_SPILLED_MOE_MTP_DRAFT_N_MAX_ENV) or "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT
+    return value if 1 <= value <= 16 else _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT
+
+
+_SPILLED_MOE_MTP_DRAFT_N_MAX = _spilled_moe_mtp_draft_n_max_from_env()
+# A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
+_SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
@@ -33821,7 +33839,7 @@ class LlamaCppBackend:
                                         )
                                         if _spill_scratch_mib:
                                             # A spilled Qwen4 keeps MTP (_build_speculative_flags): price its draft
-                                            # context's scratch; Auto drafts one token unless a depth is named.
+                                            # context's scratch at Auto's spilled depth unless a depth is named.
                                             if (
                                                 _spec_canon == "auto"
                                                 and spec_draft_n_max is None
@@ -43498,10 +43516,14 @@ class LlamaCppBackend:
             and caps.get("mtp_token")
             and not drafter_no_vram
         ):
-            # Qwen4 spills routed experts only, so its rollback state stays small and one drafted token
-            # still pays; deeper drafts lose to the extra expert reads on the host. A dense hybrid
-            # whose KV stepped to spill fewer layers drafts at the same depth (deeper lost decode at 12 GB).
-            spill_draft_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
+            # Qwen4 spills routed experts only, so its rollback state stays small and a short draft still
+            # pays (_SPILLED_MOE_MTP_DRAFT_N_MAX). A dense hybrid whose KV stepped to spill fewer layers
+            # keeps one drafted token (deeper lost decode at 12 GB).
+            spill_draft_n_max = (
+                _SPILLED_MOE_MTP_DRAFT_N_MAX
+                if self.n_moe_layers > 0
+                else _SPILLED_DENSE_MTP_DRAFT_N_MAX
+            )
             logger.info(
                 "Auto: keeping embedded MTP at --spec-draft-n-max %d while %s spill to host RAM.",
                 _resolved_draft_n_max(),

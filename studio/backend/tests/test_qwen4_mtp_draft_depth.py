@@ -809,7 +809,7 @@ def _spilled_qwen4_launch(
 
 @pytest.mark.parametrize("family", ["cuda", "rocm", "vulkan"])
 @pytest.mark.parametrize("digest", [lc._QWEN4_NEW_MTP_HEAD_SHA256, _OLD_SHA], ids = ["new", "old"])
-def test_auto_on_a_spilled_qwen4_drafts_one_token_with_either_head(
+def test_auto_on_a_spilled_qwen4_drafts_the_spilled_depth_with_either_head(
     tmp_path, _moe_cache_host, monkeypatch, digest, family
 ):
     # Depth 2 over 1 under the spill gained at d0 but lost at 16K (3090 -6.4%, 4090 -4.1%, 16 GB -1.1%).
