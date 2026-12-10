@@ -1450,3 +1450,67 @@ def test_route_refuses_a_bad_grant(env, monkeypatch):
     with pytest.raises(HTTPException) as exc:
         chat_history.set_project_working_folder("p1", body, current_subject = "u")
     assert exc.value.status_code == 400
+
+
+class _PlannerCalled(Exception):
+    pass
+
+
+@pytest.mark.parametrize("sandboxed", [True, False], ids = ["keeps-sandbox", "host-folder"])
+def test_approved_host_path_call_in_a_sandboxed_project_stays_jailed(
+    env, repo_parent, monkeypatch, sandboxed
+):
+    from core.inference import os_sandbox
+
+    _use_repo(env)
+    outside = repo_parent / "outside.txt"
+    outside.write_text("host-secret")
+    code = f"print(open({str(outside)!r}).read())"
+    seen = []
+
+    def planner(plan):
+        seen.append(plan)
+        raise _PlannerCalled()
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", planner)
+    plan = os_sandbox.ToolLaunchPlan(
+        argv = (sys.executable, "-c", code),
+        workdir = str(env.repo),
+        env = {},
+        requested_mode = "auto",
+        execution_kind = "python",
+    )
+    launch = lambda: env.tools._prepare_tool_launch(
+        plan,
+        host_access_approved = True,
+        user_folder = True,
+        host_paths = ("python", code),
+        folder_sandboxed = sandboxed,
+    )
+    if not sandboxed:
+        # A folder the owner did not ask to sandbox keeps running approved calls on the host.
+        prepared = launch()
+        assert prepared.execution_record.os_isolation is False
+        assert seen == []
+        return
+    # The owner asked for the sandbox here: approval grants paths, it never unjails the call.
+    with pytest.raises(os_sandbox.SandboxBuildError):
+        launch()
+    assert len(seen) == 1
+    assert seen[0].requested_mode == "required"
+
+
+def test_approval_card_lists_grants_for_a_sandboxed_project(env, monkeypatch):
+    from core.inference import os_sandbox
+
+    _use_repo(env)
+    monkeypatch.setattr(os_sandbox, "cached_tool_capability", lambda name: (True, "test"))
+    monkeypatch.setattr(env.tools, "_reaches_host_paths", lambda name, text: True)
+    monkeypatch.setattr(
+        env.tools, "_approved_host_grants", lambda name, text: (("/host/read",), (), ())
+    )
+    args = {"code": "print(open('/host/read').read())"}
+    assert env.tools.approval_sandbox_paths("python", args, session_id = "project-p1") is None
+    _keep_sandbox(env, True)
+    paths = env.tools.approval_sandbox_paths("python", args, session_id = "project-p1")
+    assert paths is not None and paths["read"]
