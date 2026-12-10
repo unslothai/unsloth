@@ -2741,7 +2741,6 @@ def fork_thread(
     if forked is None:
         # Source can be deleted concurrently; report 404, not 500.
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} or fork message not found")
-    # Stub: v1 always starts a fresh container and surfaces the same warning for every provider.
     warning: Optional[str] = None
     if (
         source.get("openaiCodeExecContainerId")
