@@ -32,6 +32,10 @@ NAMES = (
     "_optimizer_outgrows_load_plan",
     "_optimizer_state_bytes",
     "_load_plan_left_out_expert_lora",
+    "_host_first_picks",
+    "_layer_offload_home_bytes",
+    "_move_layers_to_host",
+    "_move_layers_back",
 )
 GIB = 2**30
 SRC = open(UTILS, encoding = "utf-8").read()

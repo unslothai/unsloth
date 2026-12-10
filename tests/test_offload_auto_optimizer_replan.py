@@ -231,3 +231,45 @@ def test_expert_note_with_room_to_spare_keeps_the_plan():
     )
     ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
     assert model._unsloth_block_swap is loaded and loaded.indices == [0, 1] and not state.removed
+
+
+def _host_first(ns, state, n, layer_n):
+    """Resident layers report `layer_n * n` bytes on cuda:0; moving one to host RAM frees them on the fake card."""
+    moved = []
+
+    def move(layers, picks):
+        moved.extend(picks)
+        state.free += len(picks) * layer_n * n
+        return {i: "cuda:0" for i in picks}
+
+    ns["_layer_offload_home_bytes"] = lambda layer: ("cuda:0", layer_n * n)
+    ns["_move_layers_to_host"] = move
+    ns["_move_layers_back"] = lambda layers, homes: None
+    ns["_HOST_FIRST_MARGIN"] = 0
+    return moved
+
+
+def test_expert_adapters_re_plan_without_room_to_restore_moves_layers_out_first(capsys):
+    # 5n free: adamw_8bit's 6n reserve is n short, and the old plan's 8n restore does not fit either.
+    note = "LoRA on every expert stack would need 9.36 GiB more"
+    ns, state, model, loaded, n = _setup(layer_n = 4, free_n = 5, expert_note = note)
+    moved = _host_first(ns, state, n, 4)
+    swapper = ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
+    # One more layer (the one farthest from the swapped ones) leaves before the restore: 5n + 4n covers 8n.
+    assert moved == [7] and state.removed == [loaded]
+    assert sorted(swapper.indices) == [0, 1, 7]
+    assert "1 -> " not in capsys.readouterr().out
+
+
+def test_host_first_picks_spread_and_keep_a_layer_per_card():
+    ns, state, model, loaded, n = _setup()
+    _host_first(ns, state, n, 1)
+    picks = ns["_host_first_picks"]
+    layers = list(range(8))
+    # Need 3 layers on one card: spread away from the swapped 0 and 1.
+    assert picks(layers, [0, 1], {"cuda:0": 4}, {"cuda:0": 2}, 0, margin = 0) is not None
+    # 3n + 1 bytes to free at n per layer: 4 layers, the farthest from the swapped ones first (7, then 4, ...).
+    got = picks(layers, [0, 1], {"cuda:0": 3 * n + 1}, {"cuda:0": 0}, 0, margin = 0)
+    assert len(got) == 4 and 7 in got and not set(got) & {0, 1}
+    # Everything resident would have to leave: no plan.
+    assert picks(layers, [0, 1], {"cuda:0": 100 * n}, {"cuda:0": 0}, 0, margin = 0) is None
