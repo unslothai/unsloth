@@ -440,6 +440,12 @@ def build_draft(
             unfit.append(source)
         elif ok is not None:  # priced, and the drafter would shrink it
             reason = AUTO_CONTEXT_COST
+        else:
+            logger.warning(
+                "MLX drafter %s (%s) not attached under auto: its memory fit could not be priced",
+                source.path,
+                source.kind,
+            )
     # Priced one at a time, so the last source stretch admitted is the one that attaches.
     for source in unfit if stretch else ():
         ok, context = stretch(source)

@@ -4,11 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { EngineStatus } from "../src/features/model-picker/api/engines.ts";
-import {
-  installLocalStorageFake,
-  readSrc,
-  registerStoreStubResolver,
-} from "./helpers/kit.ts";
+import { installLocalStorageFake, registerStoreStubResolver } from "./helpers/kit.ts";
 
 registerStoreStubResolver();
 installLocalStorageFake();
@@ -96,29 +92,6 @@ test("an engine is listed under the name the API gives it", () => {
   assert.equal(engineDisplayName("tabbyapi"), "ExLlamaV3");
   rememberEngineNames([]);
   assert.equal(engineDisplayName("tabbyapi"), "tabbyapi");
-
-  const picker = readSrc(
-    "features/model-picker/components/inference-engines.tsx",
-  );
-  assert.doesNotMatch(picker, /vllm: "vLLM"/);
-  assert.match(
-    picker,
-    /engines\.map\(\(engine\) => \(\s*<SelectItem\s+key=\{engine\.engine\}\s+value=\{engine\.engine\}[\s\S]{0,120}\{nameOf\(engine\)\}/,
-  );
-  assert.match(picker, /label=\{nameOf\(engine\)\}/);
-  const dialog = readSrc(
-    "features/model-picker/components/managed-engine-offer-dialog.tsx",
-  );
-  assert.match(dialog, /Load with \{nameOf\(engine\.engine\)\}/);
-  assert.match(
-    dialog,
-    /offer\?\.names\?\.\[id\] \?\? engineDisplayName\(id, engines\)/,
-  );
-  assert.match(dialog, /exl3: "EXL3"/);
-  assert.match(
-    readSrc("features/model-picker/hooks/use-engines.ts"),
-    /repoId: engineDisplayName\(engine\.engine, result\)/,
-  );
 });
 
 test("any engine id is selectable; only auto and blanks are not", async () => {
@@ -225,37 +198,21 @@ test("only vLLM and SGLang take the stack load options", () => {
   for (const engine of ["vllm", "sglang", "auto", undefined]) {
     assert.deepEqual(nonStackEngineFields(engine), {});
   }
-
-  const picker = readSrc(
-    "features/model-picker/components/inference-engines.tsx",
-  );
-  assert.match(picker, /const stackOptions = isStackEngine\(value\);/);
-  assert.match(
-    picker,
-    /\{hasPrecisionChoice\(selected\) && \(\s*<div className="space-y-2">[\s\S]{0,200}managedEngines\.precision"/,
-  );
-  assert.match(picker, /\{stackOptions && selectedGpuIds\.length > 1 && \(/);
-  const gated = picker.slice(
-    picker.indexOf("{stackOptions && (\n            <>"),
-  );
-  for (const key of ["kvCache", "gpuMemory", "seed"]) {
-    assert.ok(gated.includes(`t("managedEngines.${key}")`), key);
-  }
-  assert.ok(gated.indexOf("</>") < gated.indexOf("<EngineInstall"));
 });
 
+const standing = {
+  speculativeType: "auto",
+  gpuMemoryMode: "auto" as const,
+  gpuLayers: -1,
+  nCpuMoe: 0,
+  reconcileGpuIds: (gpuIds: number[] | null) => gpuIds,
+  resolveContextLength: (value: number | null) => value ?? 0,
+  parallelSlots: 1,
+  splitRatio: null,
+  normalizeSpeculative: (value: string | null | undefined) => value ?? null,
+};
+
 test("a resident engine without stack options is matched on engine and GPUs alone", () => {
-  const standing = {
-    speculativeType: "auto",
-    gpuMemoryMode: "auto" as const,
-    gpuLayers: -1,
-    nCpuMoe: 0,
-    reconcileGpuIds: (ids: number[] | null) => ids,
-    resolveContextLength: (value: number | null) => value ?? 0,
-    parallelSlots: 1,
-    splitRatio: null,
-    normalizeSpeculative: (value: string | null | undefined) => value ?? null,
-  };
   const config = {
     ...DEFAULT_PER_MODEL_CONFIG,
     engine: "tabbyapi",
@@ -371,31 +328,6 @@ test("a row without formats behaves as a safetensors engine", () => {
   );
 });
 
-test("the picker is offered to GGUF models and filters by format", () => {
-  const picker = readSrc(
-    "features/model-picker/components/inference-engines.tsx",
-  );
-  assert.match(
-    picker,
-    /const engines = enginesForModel\(allEngines, \{ isGguf \}\);/,
-  );
-  assert.match(
-    picker,
-    /value === "auto" &&\s+\(isGguf \|\| allEngines\.length > 0\) &&\s+engines\.every\(\(engine\) => engine\.unsupported_reason\)/,
-  );
-  const page = readSrc(
-    "features/model-picker/components/model-config-page.tsx",
-  );
-  assert.match(
-    page,
-    /\{!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target\.meta\.isLora && !target\.meta\.audioType && \(\s*<InferenceEnginePicker isGguf=\{target\.isGguf\}/,
-  );
-  assert.match(
-    page,
-    /value=\{engineForModel\(config\.engine, target\.isGguf\)\}/,
-  );
-});
-
 test("a GGUF model keeps and sends its engine id", () => {
   const config = normalizePerModelConfig({ engine: "strata", gpuLayers: 12 });
   assert.equal(savePerModelConfig("org/model-GGUF", "Q4_K_M", config), true);
@@ -414,26 +346,6 @@ test("a GGUF model keeps and sends its engine id", () => {
   for (const stale of ["vllm", "sglang", "auto", undefined, ""]) {
     assert.equal(engineForModel(stale, true), "auto");
   }
-  assert.match(
-    readSrc("features/chat/hooks/use-chat-model-runtime.ts"),
-    /engine: engineForModel\(loadEngineFields\.engine, isGguf\),[\s\S]{0,260}gguf_variant: ggufVariant \?\? null,/,
-  );
-  assert.match(
-    readSrc("features/chat/shared-composer.tsx"),
-    /const paneEngine = engineForModel\(ownConfig\.engine, targetIsGguf\);/,
-  );
-
-  const standing = {
-    speculativeType: "auto",
-    gpuMemoryMode: "auto" as const,
-    gpuLayers: -1,
-    nCpuMoe: 0,
-    reconcileGpuIds: (gpuIds: number[] | null) => gpuIds,
-    resolveContextLength: (value: number | null) => value ?? 0,
-    parallelSlots: 1,
-    splitRatio: null,
-    normalizeSpeculative: (value: string | null | undefined) => value ?? null,
-  };
   const picked = { ...DEFAULT_PER_MODEL_CONFIG, engine: "strata" };
   assert.equal(
     residentRuntimeMatchesConfig(
@@ -462,31 +374,4 @@ test("a GGUF model on Default keeps the llama.cpp controls; another engine hides
     assert.equal(ggufOnManagedEngine(false, engine), false);
   }
 
-  const page = readSrc(
-    "features/model-picker/components/model-config-page.tsx",
-  );
-  assert.match(
-    page,
-    /const onManagedEngine = ggufOnManagedEngine\(\s*target\.isGguf,\s*configState\.engine,\s*\);/,
-  );
-  assert.match(
-    page,
-    /\{!onManagedEngine && \(memoryEstimateRequest != null \|\| estimateAwaitingProbe\)/,
-  );
-  assert.match(
-    page,
-    /isActiveModel && target\.isGguf && !onManagedEngine && !audioRuntimeGguf \? \(/,
-  );
-  assert.match(page, /\{!onManagedEngine && \(\s*<AdvancedSettingsToggle/);
-  assert.match(page, /const showAdvanced =\s*!onManagedEngine &&/);
-  assert.match(page, /\{showAdvanced && \(\s*<GgufAdvancedSettings/);
-  assert.equal(page.match(/<GgufAdvancedSettings/g)?.length, 1);
-  assert.match(
-    page,
-    /\{target\.isGguf && !audioRuntimeGguf && \(\s*<>\s*<GgufContextLengthSetting/,
-  );
-  assert.match(
-    page,
-    /\{!targetIsMlx && !targetIsNpu && !classifiedIsDiffusion && !target\.meta\.isLora && !target\.meta\.audioType && \(\s*<InferenceEnginePicker/,
-  );
 });

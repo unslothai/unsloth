@@ -61,11 +61,17 @@ export function quantDisplayCase(q: string): string {
   return QUANT_TOKEN_RE.test(leaf) ? q.slice(0, cut) + leaf.toUpperCase() : q;
 }
 
+// Any quant token in a key; the backend keys a file naming none by its whole stem.
+const HAS_QUANT_TOKEN_RE =
+  /(?<![a-z0-9])(?:bf16|f16|f32|p?t?q\d\w*|iq\d\w*|mxfp\d\w*|nvfp\d\w*)(?![a-z0-9])/i;
+
 /** A GGUF quant KEY as the row's mono chip: the quant alone, since that column is capped at 7.2em
- *  and an H3 key is a whole file stem that clips to nonsense. The workflow and build go to
- *  `ggufQuantDetailLabel`. Other quants pass through. */
+ *  and an H3 key is a whole file stem that clips to nonsense. A key naming no quant is a file stem
+ *  too (`PaddleOCR-VL-1.8-GGUF`), so it shows as `GGUF`. Other quants pass through. */
 export function ggufQuantChipLabel(quant: string): string {
-  return h3PresentationFor(quant)?.quantLabel ?? quantDisplayCase(quant);
+  const h3 = h3PresentationFor(quant);
+  if (h3) return h3.quantLabel;
+  return HAS_QUANT_TOKEN_RE.test(quant) ? quantDisplayCase(quant) : "GGUF";
 }
 
 export function ggufQuantDetailLabel(quant: string): string {

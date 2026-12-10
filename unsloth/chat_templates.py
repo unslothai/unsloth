@@ -37,7 +37,7 @@ import json
 import os
 import shutil
 import re
-from .ollama_template_mappers import OLLAMA_TEMPLATES
+from .ollama_template_mappers import OLLAMA_TEMPLATES, _format_ollama_system_line
 from .tokenizers_v1 import enable_tokenizers_v1
 try:
     from unsloth_zoo.dataset_utils import (
@@ -2879,6 +2879,18 @@ def get_chat_template(
     if IS_GEMMA and not chat_template.startswith(("{{ bos_token }}", "{{- bos_token }}")):
         chat_template = "{{ bos_token }}" + chat_template
 
+    # Restore tokens the vocab rebuild dropped before patch_tokenizer heals pad, or this undoes its fix.
+    old_pad_token = getattr(old_tokenizer, "pad_token", None)
+    old_bos_token = getattr(old_tokenizer, "bos_token", None)
+    old_unk_token = getattr(old_tokenizer, "unk_token", None)
+    new_pad_token = getattr(tokenizer,     "pad_token", None)
+    new_bos_token = getattr(tokenizer,     "bos_token", None)
+    new_unk_token = getattr(tokenizer,     "unk_token", None)
+    if old_bos_token != new_bos_token: tokenizer.bos_token = old_bos_token
+    if old_unk_token != new_unk_token: tokenizer.unk_token = old_unk_token
+    if not same_padding_token:
+        if old_pad_token != new_pad_token: tokenizer.pad_token = old_pad_token
+
     if use_zoo_tokenizer_patch:
         # Unsloth MLX avoids the model-utils tokenizer wrapper: that import path pulls Torch/GPU-specific
         # modules in before MLX training.
@@ -2923,18 +2935,6 @@ def get_chat_template(
     chat_template, system_message = _change_system_message(chat_template, type_chat_template, system_message)
 
     tokenizer.chat_template = chat_template
-
-    # Also fix up other tokens
-    old_pad_token = getattr(old_tokenizer, "pad_token", None)
-    old_bos_token = getattr(old_tokenizer, "bos_token", None)
-    old_unk_token = getattr(old_tokenizer, "unk_token", None)
-    new_pad_token = getattr(tokenizer,     "pad_token", None)
-    new_bos_token = getattr(tokenizer,     "bos_token", None)
-    new_unk_token = getattr(tokenizer,     "unk_token", None)
-    if old_bos_token != new_bos_token: tokenizer.bos_token = old_bos_token
-    if old_unk_token != new_unk_token: tokenizer.unk_token = old_unk_token
-    if not same_padding_token:
-        if old_pad_token != new_pad_token: tokenizer.pad_token = old_pad_token
 
 
     # Hand back the processor, not the tokenizer it carried: it renders chat templates off its own
@@ -3536,7 +3536,11 @@ extra_eos_tokens = None,
         if default_system_message is not None:
             full_system = _escape_jinja_literal(system_part.replace("{SYSTEM}", default_system_message))
             if "{SYSTEM}" in system_part:
-                modelfile += '\nSYSTEM "' + default_system_message + '"'
+                try:
+                    modelfile += "\n" + _format_ollama_system_line(default_system_message)
+                except ValueError as error:
+                    # Only the Ollama export loses the message; training with the Jinja template still works.
+                    logger.warning(f"{error} The Ollama Modelfile will not include it.")
             partial_system += "{% else %}"\
                 "{{ '" + full_system + "' }}"\
                 "{% set loop_messages = messages %}"\

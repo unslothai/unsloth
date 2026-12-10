@@ -476,6 +476,7 @@ def test_a_defaulted_request_matches_a_verdict_recorded_at_the_default_steps_and
 
 def test_an_explicit_other_step_count_does_not_match_the_default_verdict(studio, monkeypatch):
     from test_image_batch_infra import _batched_calls
+    from test_image_concurrency import _until
 
     backend, asked, posts, app = _shape_route(studio, monkeypatch, {"steps": 8})
     import asyncio
@@ -490,7 +491,9 @@ def test_an_explicit_other_step_count_does_not_match_the_default_verdict(studio,
                 asyncio.ensure_future(client.post(p, json = b, headers = {"x-test-account": a}))
                 for p, a, b in posts
             ]
-            await asyncio.sleep(0.3)
+            # Both requests reach the verdict lookup while the slot is held. A fixed sleep freed the slot
+            # first on a loaded runner, and the lookup was never asked.
+            await _until(lambda: len(asked) >= len(posts))
             backend.rendering = False
             return await asyncio.gather(*sent)
 

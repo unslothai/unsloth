@@ -48,9 +48,9 @@ test("VRAM and RAM totals are labelled GiB, not GB", () => {
   );
 });
 
-// The floating monitor formats through monitor-memory.tsx.
+// The floating monitor formats through monitor-details.ts.
 const HELPER_RENDERERS = [
-  "components/monitor-memory.tsx",
+  "components/monitor-details.ts",
   "features/settings/tabs/resources-tab.tsx",
 ];
 

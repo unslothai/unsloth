@@ -89,6 +89,55 @@ def test_an_exported_skill_imports_back_with_the_same_files(isolated_skills):
         assert not os.access(skill_dir / "SKILL.md", os.X_OK)
 
 
+@pytest.mark.parametrize("include_unspaced", [False, True])
+def test_import_preserves_spaced_resource_filenames(isolated_skills, include_unspaced):
+    home, _ = isolated_skills
+    files = {
+        "SKILL.md": _MANIFEST,
+        " fixture.json": b"LEADING_SPACE_RESOURCE",
+        "unicode.json\u00a0": b"TRAILING_UNICODE_SPACE_RESOURCE",
+        " references/guide.md": b"SPACED_DIRECTORY_RESOURCE",
+    }
+    if include_unspaced:
+        files["fixture.json"] = b"UNSPACED_RESOURCE"
+
+    result = skills.import_skill_archive(_zip(*files.items()), home = home)
+
+    assert result["failed"] == []
+    assert [record["name"] for record in result["imported"]] == ["packed"]
+    assert _files(home / ".agents" / "skills" / "packed") == files
+
+
+@pytest.mark.parametrize("include_unspaced", [False, True])
+def test_export_round_trip_preserves_spaced_resource_filenames(isolated_skills, include_unspaced):
+    home, _ = isolated_skills
+    skill_dir = _write_skill(home, "agents", "packed")
+    resources = {
+        " fixture.json": b"LEADING_SPACE_RESOURCE",
+        "unicode.json\u00a0": b"TRAILING_UNICODE_SPACE_RESOURCE",
+        " references/guide.md": b"SPACED_DIRECTORY_RESOURCE",
+    }
+    if include_unspaced:
+        resources["fixture.json"] = b"UNSPACED_RESOURCE"
+    for name, content in resources.items():
+        path = skill_dir / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(content)
+    before = _files(skill_dir)
+
+    _, archive = skills.export_skill("packed", home = home)
+
+    with zipfile.ZipFile(io.BytesIO(archive)) as exported:
+        assert {info.filename: exported.read(info) for info in exported.infolist()} == {
+            f"packed/{name}": content for name, content in before.items()
+        }
+    skills.delete_skill("packed", home = home)
+    result = skills.import_skill_archive(archive, home = home)
+    assert result["failed"] == []
+    assert len(result["imported"]) == 1
+    assert _files(skill_dir) == before
+
+
 @pytest.mark.parametrize("prefix", ["", "my-skill-main/"])
 def test_import_takes_skill_md_at_the_top_or_inside_one_folder(isolated_skills, prefix):
     home, _ = isolated_skills
@@ -118,6 +167,16 @@ def test_import_takes_skill_md_at_the_top_or_inside_one_folder(isolated_skills, 
             _zip(("SKILL.md", _MANIFEST), ("/tmp/escape.md", b"x")), "inside", id = "absolute"
         ),
         pytest.param(_zip(("SKILL.md", _MANIFEST), ("C:\\escape.md", b"x")), "inside", id = "drive"),
+        pytest.param(
+            _zip(("SKILL.md", _MANIFEST), ("fixture.json ", b"x")),
+            "inside",
+            id = "trailing-space",
+        ),
+        pytest.param(
+            _zip(("SKILL.md", _MANIFEST), ("\tfixture.json", b"x")),
+            "inside",
+            id = "leading-control",
+        ),
         pytest.param(
             _zip(("SKILL.md", _MANIFEST), (_symlink("link.md"), b"/etc")), "symbolic", id = "symlink"
         ),

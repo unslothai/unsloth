@@ -316,7 +316,7 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
         for label, make in (
             ("amsgrad", lambda: bnb.optim.AdamW8bit([p], amsgrad = True)),
             ("clipping", lambda: bnb.optim.AdamW([p], percentile_clipping = 50)),
-            ("lion", lambda: bnb.optim.Lion([p])),
+            ("lamb", lambda: bnb.optim.LAMB8bit([p])),
             ("int8", lambda: bnb.nn.Linear8bitLt(4, 4)),
         ):
             try:
@@ -381,7 +381,7 @@ def test_optimizers_keep_8bit_state_and_int8_refuses():
     assert out["notices"] == 1 and out["sgd_notice"] == 1
     assert out["resumed_same"] and out["group_sizes"] == [1]
     assert "amsgrad" in out["errors"]["amsgrad"] and "bitsandbytes" in out["errors"]["clipping"]
-    assert "load_in_8bit" in out["errors"]["int8"] and "bitsandbytes" in out["errors"]["lion"]
+    assert "load_in_8bit" in out["errors"]["int8"] and "bitsandbytes" in out["errors"]["lamb"]
     assert "8-bit state" in out["sgd_resume"]
     assert out["transposed"] == ["torch.uint8", True]
     assert out["migrated"] == ["torch.float32", 2, False]

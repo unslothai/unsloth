@@ -42,6 +42,10 @@ _TERMINAL_JOB_STATUSES = {"completed", "failed", "cancelled"}
 _RETIRE_JOIN_SECONDS = 10.0
 
 
+class _IngestionCancelled(Exception):
+    pass
+
+
 def _sha256_file(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -127,8 +131,9 @@ def _progress(conn, job_id: str, stage: str, progress: float) -> None:
         raise job_leases.JobLeaseLost("Account is retired")
     if folder_sync.is_cancel_requested(getattr(folder_sync._worker_state, "folder_id", None)):
         # Terminal, so the folder cleanup can prune the row with the document it discards.
-        _set_job(conn, job_id, status = "failed", stage = "error", error = "Linked folder was removed")
-        raise job_leases.JobLeaseLost("Linked folder was removed")
+        _set_job(conn, job_id, status = "cancelled", stage = "cancelled")
+        _emit(job_id, {"type": "error", "stage": "cancelled"})
+        raise _IngestionCancelled
     if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
         raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
     _set_job(conn, job_id, status = "running", stage = stage, progress = progress)
@@ -560,16 +565,43 @@ def embed_media(
 def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, replaces) -> None:
     row = conn.execute("SELECT filename FROM documents WHERE id=?", (document_id,)).fetchone()
     label = (row["filename"] if row else None) or os.path.basename(stored_path)
+    endpoint = None
+    if not embeddings.media_embedding_possible(model_name):
+        endpoint = captioner.vision_endpoint()
+        if endpoint is None:
+            raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE)
     items = media.items(stored_path, label)
-    chunks = media_chunks(items, embeddings.token_counter(model_name))
     _progress(conn, job_id, "embedding", 0.3)
-    vectors, identity = embed_media(
-        [item.jpeg for item in items],
-        model_name,
-        lambda done, total: _progress(conn, job_id, "embedding", 0.3 + 0.6 * done / total),
-    )
+
+    def progress(done, total):
+        _progress(conn, job_id, "embedding", 0.3 + 0.6 * done / total)
+
+    if endpoint is None:
+        try:
+            vectors, identity = embed_media([item.jpeg for item in items], model_name, progress)
+        except media.MediaEmbeddingUnsupported as exc:
+            endpoint = captioner.vision_endpoint()
+            if endpoint is None:
+                if str(exc) != media.UNSUPPORTED_MESSAGE:
+                    raise
+                raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE) from None
+    if endpoint is not None:
+        described = [_described(item, endpoint) for item in items]
+        # The description is the only content indexed here: none at all fails the job so it can be retried.
+        if items and described == [item.text for item in items]:
+            raise RuntimeError(media.DESCRIBE_FAILED_MESSAGE)
+        items = [
+            media.MediaItem(item.kind, text, item.jpeg) for item, text in zip(items, described)
+        ]
+        vectors, identity = _embed_all([item.text for item in items], model_name, progress)
+    chunks = media_chunks(items, embeddings.token_counter(model_name))
     store.set_document_embedding_model(conn, document_id, identity)
     _finish_document(conn, job_id, scope, document_id, stored_path, chunks, vectors, None, replaces)
+
+
+def _described(item, endpoint) -> str:
+    sentence = captioner.describe_image(item.jpeg, endpoint)
+    return f"{item.text}: {sentence}" if sentence else item.text
 
 
 def _run(
@@ -712,6 +744,8 @@ def _run(
         _finish_document(
             conn, job_id, scope, document_id, stored_path, chunks, vectors, regions, replaces
         )
+    except _IngestionCancelled:
+        logger.info("ingestion job %s cancelled by unlink", job_id)
     except job_leases.JobLeaseLost:
         logger.info("ingestion job %s stopped after its lease was reclaimed", job_id)
     except Exception as exc:  # noqa: BLE001 - report any failure to the client
@@ -1042,7 +1076,7 @@ def delete_terminal_job(job_id: str) -> bool:
     conn = rag_db.get_connection()
     try:
         cursor = conn.execute(
-            "DELETE FROM ingestion_jobs WHERE id=? AND status IN ('completed','failed')",
+            "DELETE FROM ingestion_jobs WHERE id=? AND status IN ('completed','failed','cancelled')",
             (job_id,),
         )
         conn.commit()

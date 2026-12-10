@@ -361,6 +361,7 @@ export async function syncExternalProvidersFromBackend(
         ...connectionApiFields(config.api_type),
         models: resolvedModels,
         availableModels: resolvedAvailableModels,
+        manualModels: config.manual_models ?? [],
         maxOutputTokens: config.max_output_tokens ?? undefined,
         autoCompactTokens: config.auto_compact_tokens ?? undefined,
         autoCompactPercent: normalizeAutoCompactPercent(config.auto_compact_percent),
@@ -374,6 +375,8 @@ export async function syncExternalProvidersFromBackend(
           config.api_type !== "responses" && config.api_type !== "systemone"
             ? normalizeCustomReasoningConfig(config.reasoning_config)
             : undefined,
+        requestUsage:
+          config.provider_type === "custom" ? config.request_usage === true : undefined,
 
         hasApiKey: config.has_api_key,
         shared: config.shared === true,

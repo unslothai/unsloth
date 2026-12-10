@@ -2393,3 +2393,312 @@ class TestLifecycle:
         head_dim = 4096 // 32
         expected = int(2 * 8 * head_dim * 32 * 4096 * 2)
         assert result == expected
+
+
+class TestQwen4IndexerKV:
+    _ARCH = "qwen4exp"
+    _FIELDS = {
+        "block_count": 48,
+        "full_attention_interval": 4,
+        "attention.head_count": 24,
+        "attention.head_count_kv": 2,
+        "attention.key_length": 256,
+        "attention.value_length": 256,
+        "attention.indexer.key_length": 128,
+        "attention.compress_ratios": [0, 0, 0, 4] * 12,
+        "embedding_length": 2560,
+        "ssm.inner_size": 6144,
+        "ssm.state_size": 128,
+        "ssm.group_count": 16,
+        "ssm.conv_kernel": 4,
+    }
+    _KW = dict(n_parallel = 1, kv_unified = True)
+
+    def _pair(
+        self,
+        arch = None,
+        **overrides,
+    ):
+        with_idx = dict(self._FIELDS, **overrides)
+        without = {
+            k: v
+            for k, v in with_idx.items()
+            if k not in ("attention.indexer.key_length", "attention.compress_ratios")
+        }
+        arch = arch or self._ARCH
+        return _backend_from_gguf(arch, with_idx), _backend_from_gguf(arch, without)
+
+    def _extra(
+        self,
+        b,
+        base,
+        n_ctx,
+        cache_type = "f16",
+    ):
+        return b._estimate_kv_cache_bytes(
+            n_ctx, cache_type, **self._KW
+        ) - base._estimate_kv_cache_bytes(n_ctx, cache_type, **self._KW)
+
+    def test_metadata_parsed(self):
+        b, _ = self._pair()
+        assert b._indexer_key_length == 128
+        assert b._compress_ratios == [0, 0, 0, 4] * 12
+
+    def test_matches_llama_cpp_buffers(self):
+        # llama-server -c 32768 -np 1 on this shape logs a 192 MiB indexer KV buffer.
+        b, base = self._pair()
+        assert self._extra(b, base, 32768) == 192 * 1024**2
+
+    def test_scales_with_cache_type_k(self):
+        b, base = self._pair()
+        assert 0 < self._extra(b, base, 65536, "q8_0") < self._extra(b, base, 65536, "f16")
+
+    def test_unpooled_row_is_half(self):
+        b, base = self._pair(**{"attention.compress_ratios": [0] * 48})
+        assert self._extra(b, base, 32768) == 96 * 1024**2
+
+    def test_other_hybrid_arch_unchanged(self):
+        b, base = self._pair(arch = "qwen35moe")
+        assert self._extra(b, base, 32768) == 0
+
+    # llama-server's MTP draft context at -c 32768 -np 1 logs 64 MiB attention + 16 MiB indexer KV.
+    # The published sidecar lists 49 compress ratios; the last (4) is the nextn block's own.
+    _MTP_FIELDS = dict(
+        _FIELDS,
+        block_count = 49,
+        nextn_predict_layers = 1,
+        **{"attention.compress_ratios": [0, 0, 0, 4] * 12 + [4]},
+    )
+
+    def _sidecar_draft_kv(
+        self,
+        ctx = 32768,
+        k = "f16",
+        v = "f16",
+        **kw,
+    ):
+        import os, tempfile
+
+        target, _ = self._pair()
+        fd, path = tempfile.mkstemp(suffix = ".gguf")
+        try:
+            kv = {"general.architecture": self._ARCH}
+            kv.update({f"{self._ARCH}.{key}": val for key, val in self._MTP_FIELDS.items()})
+            os.write(fd, _make_gguf_bytes(self._ARCH, kv))
+            os.close(fd)
+            return target._mtp_draft_kv_bytes(
+                ctx,
+                drafter_path = path,
+                draft_cache_type_k = k,
+                draft_cache_type_v = v,
+                n_parallel = 1,
+                **kw,
+            )
+        finally:
+            os.unlink(path)
+
+    def test_mtp_sidecar_sizes_only_the_nextn_block(self):
+        assert self._sidecar_draft_kv() == (64 + 16) * 1024**2
+
+    def test_separate_draft_mode_keeps_the_whole_trunk(self):
+        # draft-simple runs the drafter's 48-layer trunk: the same header prices as a full target.
+        full = _backend_from_gguf(self._ARCH, self._MTP_FIELDS)
+        trunk = full._estimate_kv_cache_bytes(32768, "f16", n_parallel = 1)
+        assert self._sidecar_draft_kv(nextn_only = False) == trunk
+        assert trunk > self._sidecar_draft_kv(nextn_only = True)
+
+    def test_mtp_sidecar_keeps_key_and_value_types_apart(self):
+        # K at q8_0 (17 MiB attention + 8.5 MiB indexer) and V at f16 (32 MiB).
+        assert self._sidecar_draft_kv(k = "q8_0", v = "f16") == int(57.5 * 1024**2)
+        assert self._sidecar_draft_kv(k = "q8_0", v = "q8_0", flash_attn = False) == int(57.5 * 1024**2)
+        assert self._sidecar_draft_kv(k = "q8_0", v = "q8_0") == int(42.5 * 1024**2)
+
+    # Per cell and slot beyond the f16 KQ mask: (6 * ub + 4 * 128 + 4) / 4 + 4 + 16 slack, plus 48.
+    @staticmethod
+    def _qsa(ub, slots = 1):
+        return slots * (-(-(6 * ub + 516) // 4) + 20) + 48
+
+    def test_compute_buffer_grows_with_the_indexer(self):
+        b, _ = self._pair()
+        other, _ = self._pair(arch = "qwen35moe")
+        for ub in (128, 512, 2048):
+            for slots in (1, 4):
+                grow = b._compute_buffer_ctx_bytes(
+                    262144, ub, "f16", n_parallel = slots
+                ) - b._compute_buffer_ctx_bytes(131072, ub, "f16", n_parallel = slots)
+                assert grow == (2 * ub + self._qsa(ub, slots)) * 131072
+            assert other._compute_buffer_ctx_bytes(131072, ub, "f16") == 2 * ub * 131072
+
+    # llama-server (CUDA, -fa on, --kv-unified) CUDA0 compute buffer slope over 128K -> 256K cells,
+    # B per cell, keyed (KV type, ubatch, slots). Graph reserve sizes the indexer pools for every slot.
+    _MEASURED_SLOPES = {
+        # 48 layers, n_embd 2560
+        "layers48": {
+            ("f16", 512, 1): 1959,
+            ("f16", 2048, 1): 7303,
+            ("q8_0", 512, 1): 4007,
+            ("q8_0", 2048, 1): 9255,
+            ("f16", 512, 2): 2870,
+            ("f16", 2048, 2): 10710,
+            ("f16", 512, 4): 4692,
+            ("f16", 2048, 4): 16980,
+            ("q8_0", 512, 4): 4692,
+            ("f16", 512, 8): 7312,
+        },
+        # 40 layers, n_embd 2048, 16 heads
+        "layers40": {
+            ("f16", 512, 1): 1955,
+            ("f16", 2048, 1): 7331,
+            ("q8_0", 512, 1): 4003,
+            ("q8_0", 2048, 1): 9251,
+            ("f16", 512, 2): 2866,
+            ("f16", 2048, 2): 10546,
+            ("f16", 512, 4): 4688,
+            ("f16", 2048, 4): 16976,
+            ("q8_0", 512, 4): 4688,
+            ("f16", 512, 8): 7308,
+            ("f16", 2048, 8): 29836,
+        },
+    }
+    _SHAPES = {
+        "layers48": {},
+        "layers40": {
+            "block_count": 40,
+            "embedding_length": 2048,
+            "attention.head_count": 16,
+            "attention.compress_ratios": [0, 0, 0, 4] * 10,
+            "ssm.inner_size": 4096,
+        },
+    }
+
+    @pytest.mark.parametrize("shape", ["layers48", "layers40"])
+    def test_compute_slope_matches_llama_cpp_on_both_shapes(self, shape):
+        b, _ = self._pair(**self._SHAPES[shape])
+        for (kv, ub, slots), measured in self._MEASURED_SLOPES[shape].items():
+            grow = b._compute_buffer_ctx_bytes(
+                262144, ub, kv, n_parallel = slots
+            ) - b._compute_buffer_ctx_bytes(131072, ub, kv, n_parallel = slots)
+            per_cell = grow / 131072
+            # One 2-slot point sits 1.2% over the per-slot rate (its 4-slot neighbour does not);
+            # the measured totals there stay 316+ MiB under the estimate.
+            assert 0.98 * measured <= per_cell, (kv, ub, slots, per_cell, measured)
+            if kv == "f16" and slots <= 4:
+                assert per_cell <= 1.05 * measured, (kv, ub, slots, per_cell, measured)
+            else:
+                # 8 slots and a quantized cache at several slots reuse scratch the rate still counts.
+                assert per_cell <= 1.5 * measured, (kv, ub, slots, per_cell, measured)
+
+    def test_experts_on_host_add_a_flat_compute_reserve(self):
+        # Measured up to 435 MiB over the per-cell estimate below ub 2048 with experts on the CPU.
+        b, _ = self._pair()
+        other, _ = self._pair(arch = "qwen35moe")
+        dense, _ = self._pair(**{"attention.compress_ratios": [0] * 48})
+        for ub in (128, 256, 512, 1024):
+            assert b._experts_on_host_compute_bytes(ub) == 512 * 1024**2
+            assert other._experts_on_host_compute_bytes(ub) == 0
+            assert dense._experts_on_host_compute_bytes(ub) == 0
+        assert b._experts_on_host_compute_bytes(None) == 512 * 1024**2
+        assert b._experts_on_host_compute_bytes(2048) == 0
+        assert b._experts_on_host_compute_bytes(4096) == 0
+
+    def test_dense_attention_header_adds_no_indexer_compute(self):
+        # llama.cpp builds the selection graph only on layers with a positive compress ratio.
+        b, _ = self._pair(**{"attention.compress_ratios": [0] * 48})
+        other, _ = self._pair(arch = "qwen35moe")
+        for ub in (128, 2048):
+            assert b._compute_buffer_ctx_bytes(
+                131072, ub, "f16"
+            ) == other._compute_buffer_ctx_bytes(131072, ub, "f16")
+
+    def _with_sidecar(self, fn, **field_overrides):
+        import os, tempfile
+
+        target, _ = self._pair()
+        fd, path = tempfile.mkstemp(suffix = ".gguf")
+        try:
+            kv = {"general.architecture": self._ARCH}
+            fields = dict(self._MTP_FIELDS, **field_overrides)
+            kv.update({f"{self._ARCH}.{key}": val for key, val in fields.items()})
+            os.write(fd, _make_gguf_bytes(self._ARCH, kv))
+            os.close(fd)
+            return fn(target, path)
+        finally:
+            os.unlink(path)
+
+    def test_dense_mtp_block_adds_no_draft_indexer_compute(self):
+        # Trunk layers keep QSA, the nextn block (last entry) attends densely: llama.cpp checks each layer.
+        ratios = [0, 0, 0, 4] * 12 + [0]
+
+        def grow(target, path):
+            def at(ctx):
+                return target._mtp_draft_compute_bytes(ctx, drafter_path = path, n_ubatch = 2048)
+
+            return at(262144) - at(131072)
+
+        assert (
+            self._with_sidecar(grow, **{"attention.compress_ratios": ratios}) == 2 * 2048 * 131072
+        )
+        assert self._with_sidecar(grow) == (2 * 2048 + self._qsa(2048)) * 131072
+
+    def test_mtp_draft_compute_includes_the_indexer(self):
+        # The MTP block runs the same selection graph: the draft context grows at the target's rate.
+        b = _backend_from_gguf(self._ARCH, self._MTP_FIELDS)
+
+        def grow(ub, **kw):
+            return b._mtp_draft_compute_bytes(
+                1048576, n_ubatch = ub, **kw
+            ) - b._mtp_draft_compute_bytes(524288, n_ubatch = ub, **kw)
+
+        # Above the flat draft floor; measured 1937 B per cell at ub=512 on the MTP block.
+        for ub in (512, 2048):
+            assert grow(ub) == (2 * ub + self._qsa(ub)) * 524288
+            assert grow(ub, nextn_only = False) == (2 * ub + self._qsa(ub)) * 524288
+        dense = _backend_from_gguf(
+            self._ARCH, dict(self._MTP_FIELDS, **{"attention.compress_ratios": [0] * 49})
+        )
+        assert (
+            dense._mtp_draft_compute_bytes(262144, n_ubatch = 2048)
+            - dense._mtp_draft_compute_bytes(131072, n_ubatch = 2048)
+            == 2 * 2048 * 131072
+        )
+
+    def test_draft_compute_follows_flash_attention(self):
+        b = _backend_from_gguf(self._ARCH, self._MTP_FIELDS)
+
+        def at(ctx, fa):
+            return b._mtp_draft_compute_bytes(ctx, n_ubatch = 2048, flash_attn = fa)
+
+        off = at(1048576, False) - at(524288, False)
+        on = at(1048576, True) - at(524288, True)
+        assert off - on == 2 * 2048 * 524288
+
+    def test_cpu_pinned_sidecar_charges_its_qsa_scratch_to_the_host(self):
+        def host(target, path):
+            def at(ctx):
+                return target._cpu_resident_draft_bytes(
+                    ctx, drafter_path = path, n_parallel = 1, n_ubatch = 512
+                )
+
+            return at(262144) - at(131072)
+
+        kv_step = (80 * 1024**2) * 4  # nextn KV grows 80 MiB per 32K cells
+        assert self._with_sidecar(host) == kv_step + self._qsa(512) * 131072
+        dense = {"attention.compress_ratios": [0, 0, 0, 4] * 12 + [0]}
+        assert self._with_sidecar(host, **dense) == kv_step
+
+    def test_compute_buffer_selection_mask_is_f32_without_flash_attention(self):
+        b, _ = self._pair()
+        on = b._compute_buffer_ctx_bytes(65536, 512, "f16", flash_attn = True)
+        off = b._compute_buffer_ctx_bytes(65536, 512, "f16", flash_attn = False)
+        other, _ = self._pair(arch = "qwen35moe")
+        generic = other._compute_buffer_ctx_bytes(
+            65536, 512, "f16", flash_attn = False
+        ) - other._compute_buffer_ctx_bytes(65536, 512, "f16", flash_attn = True)
+        assert off - on == generic + 2 * 512 * 65536
+
+    def test_embedded_mtp_head_includes_its_indexer(self):
+        target = _backend_from_gguf(self._ARCH, self._MTP_FIELDS)
+        draft = target._mtp_draft_kv_bytes(32768, n_parallel = 1)
+        assert draft == (64 + 16) * 1024**2
+        other = _backend_from_gguf("qwen35moe", self._MTP_FIELDS)
+        assert other._mtp_draft_kv_bytes(32768, n_parallel = 1) == 64 * 1024**2

@@ -586,6 +586,60 @@ def test_merged_weight_cache_frees_with_the_model(monkeypatch):
     assert qlm.merged_weight_cache_stats()["entries"] == 0
 
 
+def test_merged_weight_cache_skips_resharded_weights(monkeypatch):
+    model = _model("int4", monkeypatch)
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "1")
+    qlm.clear_merged_weight_cache()
+    up, down = (layer.get_base_layer().weight for layer in _lora_layers(model))
+    x = _x()
+    with torch.no_grad():
+        ref = model(x)
+    assert qlm.merged_weight_cache_stats()["entries"] == 2
+    saved = up.detach().clone()
+    up.untyped_storage().resize_(0)
+    qlm._on_optimizer_step(None, (), {})
+    assert qlm.merged_weight_cache_stats()["entries"] == 1
+    up.untyped_storage().resize_(saved.numel() * saved.element_size())
+    with torch.no_grad():
+        up.copy_(saved)
+        stats = qlm.merged_weight_cache_stats()
+        assert torch.equal(model(x), ref)
+    after = qlm.merged_weight_cache_stats()
+    assert after["entries"] == 1 and after["stores"] == stats["stores"] + 1
+    assert after["resharded"] == stats["resharded"] + 1
+    qlm._ADDRESSES[down.untyped_storage()] = down.untyped_storage().data_ptr() + 1
+    qlm._on_optimizer_step(None, (), {})
+    with torch.no_grad():
+        assert torch.equal(model(x), ref)
+    final = qlm.merged_weight_cache_stats()
+    assert final["entries"] == 0 and final["stores"] == after["stores"]
+    assert final["resharded"] == after["resharded"] + 2
+    qlm.clear_merged_weight_cache()
+
+
+def test_merged_weight_cache_marks_a_resharded_weight_whose_address_is_reused(monkeypatch):
+    model = _model("int4", monkeypatch)
+    monkeypatch.setenv("UNSLOTH_QAT_WEIGHT_MEMO", "1")
+    qlm.clear_merged_weight_cache()
+    up, down = (layer.get_base_layer().weight for layer in _lora_layers(model))
+    x = _x()
+    with torch.no_grad():
+        ref = model(x)
+    up_slot, down_slot = (next(s for s in qlm._CACHE if s[2] == w.data_ptr()) for w in (up, down))
+    qlm._CACHE[down_slot] = qlm._CACHE.pop(up_slot)
+    saved = up.detach().clone()
+    up.untyped_storage().resize_(0)
+    with torch.no_grad():
+        model.base_model.model.down_proj(torch.relu(saved.new_zeros(1, saved.shape[0])))
+    assert up.untyped_storage() in qlm._RESHARDED
+    assert down.untyped_storage() not in qlm._RESHARDED
+    up.untyped_storage().resize_(saved.numel() * saved.element_size())
+    with torch.no_grad():
+        up.copy_(saved)
+        assert torch.equal(model(x), ref)
+    qlm.clear_merged_weight_cache()
+
+
 def _dequantize(weight):
     """A real torchao weight's dequantized values. Int4Tensor has no dequantize: unpack its stored int4 codes
     (two per int8, low nibble first) and apply its stored group scale and zero point."""

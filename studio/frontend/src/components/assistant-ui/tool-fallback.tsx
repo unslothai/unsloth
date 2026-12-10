@@ -208,10 +208,13 @@ function ToolFallbackTrigger({
   icon: ToolIcon,
   singleLine = false,
   detail,
+  suffix,
   className,
   ...props
 }: ComponentProps<typeof CollapsibleTrigger> & {
   detail?: string;
+  /** Muted text after the name, e.g. a background task's state. */
+  suffix?: string;
   // Relayed verbatim from provider SSE, so a non-string name lands here; formatMcpToolName needs a string.
   toolName: unknown;
   mcpServer?: string;
@@ -278,6 +281,15 @@ function ToolFallbackTrigger({
         >
           {label}:{" "}
           <span className="font-medium">{displayName}</span>
+          {suffix ? (
+            <span
+              data-slot="tool-fallback-trigger-suffix"
+              className="text-muted-foreground"
+            >
+              {" "}
+              · {suffix}
+            </span>
+          ) : null}
         </span>
         {isRunning && (
           <span
@@ -523,7 +535,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
   const isCancelled = isToolCallCancelled(status);
   // A widget result's pane shows the text (and images) the model saw, never its UI seed.
   const widget = isMcpUiToolResult(result, toolName) ? result : null;
-  // edit_file comes wrapped when it created a file: the pane shows its text, the file row sits below.
+  // Show the receipt in the pane and any created files below it.
   const created =
     SANDBOX_FILE_TOOLS.has(toolName) && isSandboxToolResult(result)
       ? (result as { text: string; sessionId: string; files?: SandboxFile[] })
@@ -552,6 +564,7 @@ const ToolFallbackImpl: ToolCallMessagePartComponent = ({
 
   return (
     <ToolFallbackRoot
+      data-chat-tool-call={created || toolName === "edit_file" ? toolCallId : undefined}
       className={cn(isCancelled && "bg-muted/30")}
       defaultOpen={isToolCallRunning(status)}
       awaitingApproval={awaitingApproval}

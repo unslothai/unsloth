@@ -6,6 +6,8 @@
 from __future__ import annotations
 
 import os
+import platform
+import shutil
 import sys
 from pathlib import Path
 
@@ -32,6 +34,7 @@ class TabbyAPI(ServerEngine):
     version = "220bcaa"
     commit = "220bcaaa04cd3ac13a4fc06eff0e99016e5ecb38"
     formats = ("exl3", "safetensors")
+    systems = ("Linux", "Windows")
     exact_token_count = True
     fingerprint = (
         "/health",
@@ -50,8 +53,16 @@ class TabbyAPI(ServerEngine):
             pass
         return "cu12"
 
+    @staticmethod
+    def _python(env_path: Path) -> Path:
+        return (
+            env_path
+            / "venv"
+            / ("Scripts/python.exe" if platform.system() == "Windows" else "bin/python")
+        )
+
     def install(self, env_path, run, progress):
-        from .engine_install import _uv_executable
+        from .engine_install import _uv_executable, package_link_mode
 
         uv = _uv_executable()
         if uv is None:
@@ -70,31 +81,42 @@ class TabbyAPI(ServerEngine):
         progress("creating", "Creating the engine environment")
         run([uv, "venv", "--python", "3.12", env_path / "venv"])
         progress("installing", "Installing ExLlamaV3 and its PyTorch")
+        python = self._python(env_path)
         run(
             [
                 uv,
                 "pip",
                 "install",
+                "--link-mode",
+                package_link_mode(env_path),
                 "--python",
-                env_path / "venv" / "bin" / "python",
+                python,
                 f"{env_path / 'src'}[{self._cuda_extra()}]",
             ]
         )
         progress("checking", "Checking the installed engine")
         run(
             [
-                env_path / "venv" / "bin" / "python",
+                python,
+                "-I",
                 "-c",
-                "import exllamav3, torch; print(torch.__version__)",
+                "import exllamav3, torch\n"
+                "if not torch.cuda.is_available():\n"
+                "    raise RuntimeError('ExLlamaV3 could not initialize CUDA with the installed driver.')\n"
+                "print(torch.__version__)",
             ]
         )
 
     def command(self, launch: Launch) -> Command:
         source = launch.env_path / "src"
         model = Path(launch.model_path)
-        # TabbyAPI reads these from its working directory; the key file is per-start.
+        windows = platform.system() == "Windows"
         for name in ("templates", "sampler_overrides"):
-            if (source / name).is_dir():
+            if not (source / name).is_dir():
+                continue
+            if windows:
+                shutil.copytree(source / name, launch.workdir / name)
+            else:
                 os.symlink(source / name, launch.workdir / name)
         tokens = launch.workdir / "api_tokens.yml"
         tokens.touch(mode = 0o600)
@@ -102,7 +124,7 @@ class TabbyAPI(ServerEngine):
         cache_size = max(256, -(-int(launch.context) // 256) * 256)
         return Command(
             [
-                launch.env_path / "venv" / "bin" / "python",
+                self._python(launch.env_path),
                 source / "main.py",
                 "--host",
                 "127.0.0.1",

@@ -139,6 +139,16 @@ def _ok(results):
     assert all(r is not None and "error" not in r and "refused" not in r for r in results), results
 
 
+def test_the_shared_base_follows_the_expert_count_set_here(monkeypatch):
+    """_two_experts sets packed_ep.NUM_EXPERTS for the spawned ranks; a default bound when _base is defined would
+    keep the module's own count, and every case here would silently test 2 experts per rank instead of 1."""
+    import test_ep_packed_experts_gloo as packed_ep
+
+    packed_ep._requirements()
+    monkeypatch.setattr(packed_ep, "NUM_EXPERTS", E)
+    assert packed_ep._base().config.num_experts == E
+
+
 @pytest.mark.parametrize("preload", (False, True), ids = ("packed", "quantize_after_cut"))
 @pytest.mark.parametrize("fmt", ("nvfp4", "mxfp8", "mxfp4"))
 def test_ep_packed_experts_one_expert_per_rank(fmt, preload):

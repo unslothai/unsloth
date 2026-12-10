@@ -37,9 +37,13 @@ import contextlib
 import functools
 import itertools
 import os
+import threading
+import weakref
 
 import torch
 import torch.nn as nn
+
+from .fsdp2_load import _BYTE_GATHER_DTYPES
 
 __all__ = [
     "apply_expert_parallel",
@@ -526,6 +530,159 @@ def _destinations(owner, ep):
     return owner.new_zeros((owner.shape[0], ep), dtype = torch.bool).scatter_(1, owner, True)
 
 
+# Trailing pads are not dispatched: no real row reads a later position (causal attention, forward recurrence).
+# Left and interior pads are kept: a left pad's logits predict the first real token.
+_DROP_PAD_ENV = "UNSLOTH_EP_DROP_PADDING"
+_PAD_HOOKED = "_unsloth_ep_pad_mask_hook"
+EP_PADDING_STATS = {"masked_calls": 0, "pairs_sent": 0, "pad_rows": 0, "replayed": 0}
+_LIVE_MASKS = threading.local()
+_PAD_KEEP = weakref.WeakKeyDictionary()
+# Plain reentrant checkpoint: its no_grad first pass stores kept rows under that call's autograd node, which runs the
+# recompute; two outstanding forwards cannot read each other's rows. No checkpoint function is rebound.
+_PAD_PENDING = "_unsloth_ep_pad_pending"
+_MISSING_KEEP = object()
+
+
+def _drop_padding_enabled():
+    return os.environ.get(_DROP_PAD_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
+
+
+def _trailing_kept(mask):
+    real = (mask != 0).to(torch.int32)
+    return (real.flip(-1).cummax(-1).values.flip(-1) != 0).reshape(-1)
+
+
+def _mask_position(module):
+    import inspect
+    try:
+        names = list(inspect.signature(module.forward).parameters)
+    except (TypeError, ValueError):
+        return None
+    return names.index("attention_mask") if "attention_mask" in names else None
+
+
+def _checkpoint_call():
+    """The autograd node of the innermost torch reentrant checkpoint running (first pass or recompute), else None."""
+    import sys
+    from torch.utils import checkpoint as ck
+
+    path = ck.__file__
+    f = sys._getframe(2)
+    while f is not None:
+        code = f.f_code
+        if code.co_filename == path and code.co_name in ("forward", "backward"):
+            ctx = f.f_locals.get("ctx")
+            if ctx is not None and hasattr(ctx, "run_function"):
+                return ctx
+        f = f.f_back
+    return None
+
+
+def _install_padding_mask(model):
+    tpn = _tpn()
+    decoder = tpn._decoder_of(tpn._unwrap(model))
+    if decoder is None or decoder.__dict__.get(_PAD_HOOKED) is not None:
+        return False
+    position = _mask_position(decoder)
+    if position is None:
+        decoder.__dict__[_PAD_HOOKED] = False
+        return False
+
+    @_compiler_disable
+    def pre(module, args, kwargs):
+        mask = kwargs.get("attention_mask")
+        if mask is None and len(args) > position:
+            mask = args[position]
+        # Only a 2-D non-float [batch, seq] mask lines up with the flattened rows; 4-D, dict, BlockMask do not.
+        if not (
+            isinstance(mask, torch.Tensor) and mask.dim() == 2 and not mask.is_floating_point()
+        ):
+            mask = None
+        stack = getattr(_LIVE_MASKS, "stack", None)
+        if stack is None:
+            stack = _LIVE_MASKS.stack = []
+        stack.append([mask, None, torch.is_grad_enabled()])
+
+    @_compiler_disable
+    def post(module, args, kwargs, output):
+        stack = getattr(_LIVE_MASKS, "stack", None)
+        if stack:
+            stack.pop()
+
+    decoder.register_forward_pre_hook(pre, with_kwargs = True)
+    decoder.register_forward_hook(post, with_kwargs = True, always_call = True)
+    decoder.__dict__[_PAD_HOOKED] = True
+    return True
+
+
+def _saved_tensor_hooks_active():
+    top = getattr(torch._C._autograd, "_top_saved_tensors_default_hooks", None)
+    if top is None:
+        return True  # cannot tell: assume a checkpoint is recording
+    try:
+        return bool(top(True))
+    except Exception:
+        return True
+
+
+def _routing_call():
+    gc = _tpn()._loaded_zoo_module("gradient_checkpointing")
+    current = getattr(gc, "_current_routing_frame", None)
+    if not callable(current) or torch.compiler.is_compiling():
+        return None
+    frame = current()
+    if frame is None or getattr(frame, "current", None) is None:
+        return None
+    return frame, frame.current
+
+
+def _kept_rows(
+    tokens,
+    device,
+    owner = None,
+):
+    """Bool [tokens] of rows to dispatch, or None for all. A checkpoint replay reuses the first pass's choice."""
+    call = _routing_call()
+    if call is not None and call[0].replaying:
+        keep = _PAD_KEEP.get(call[0], {}).get(call[1])
+        if keep is None or keep.shape[0] != tokens:
+            return None
+        EP_PADDING_STATS["replayed"] += 1
+        return keep
+    stack = getattr(_LIVE_MASKS, "stack", None)
+    live = stack[-1] if stack else None
+    pending = owner.__dict__.get(_PAD_PENDING) if owner is not None else None
+    if live is None and pending and call is None and torch.is_grad_enabled():
+        # Plain reentrant recompute: replay the first pass's rows; another row set draws other dropout masks.
+        keep = pending.pop(_checkpoint_call(), _MISSING_KEEP)
+        if keep is _MISSING_KEEP or keep is None or keep.shape[0] != tokens:
+            return None
+        EP_PADDING_STATS["replayed"] += 1
+        return keep
+    mask = live[0] if live else None
+    keep = None
+    if (
+        mask is not None
+        and mask.numel() == tokens
+        and _drop_padding_enabled()
+        # Grad-on checkpoint with no routing record: replay cannot tell pad rows apart, so send every row.
+        and (call is not None or not torch.is_grad_enabled() or not _saved_tensor_hooks_active())
+    ):
+        keep = live[1]
+        if keep is None or keep.device != device:
+            keep = live[1] = _trailing_kept(mask.to(device = device, non_blocking = True))
+    if call is not None:
+        _PAD_KEEP.setdefault(call[0], {})[call[1]] = keep
+    elif owner is not None and live is not None and live[2] and not torch.is_grad_enabled():
+        ckpt = _checkpoint_call()
+        if ckpt is None:
+            return keep
+        # Weak keys: a forward whose backward never runs frees its graph and the entry with it.
+        pending = owner.__dict__.setdefault(_PAD_PENDING, weakref.WeakKeyDictionary())
+        pending[ckpt] = keep
+    return keep
+
+
 _EP_ROWS_ENV = "UNSLOTH_EP_EXPERT_ROWS"
 
 
@@ -607,6 +764,9 @@ def _ep_experts_chunked(shard, prior, dense, got_x, row, ic, wc, rows):
     # torch's own: smart GC's replacement would offload each chunk and drop closed-over expert LoRA grads.
     checkpoint = _tpn()._torch_checkpoint()
     qat_reads, qat_cache = _qat_stack_reads(shard), {}
+    # Rows arrive in source-rank order: sort by local expert so each chunk reads a few experts, not all of them.
+    order = torch.argsort(ic.reshape(-1), stable = True)
+    row, ic, wc = row[order], ic[order], wc[order]
 
     y_got = None
     for start in range(0, row.numel(), rows):
@@ -650,11 +810,17 @@ def _ep_experts(shard, prior, hidden, index, weights):
     # Each token goes once to every rank owning one of its experts.
     owner = torch.div(index, shard.per_rank, rounding_mode = "floor").clamp_(0, ep - 1)
     need = _destinations(owner, ep)
+    keep = _kept_rows(tokens, need.device, shard)
+    if keep is not None:
+        need &= keep.unsqueeze(1)
+        EP_PADDING_STATS["masked_calls"] += 1
+        EP_PADDING_STATS["pad_rows"] = EP_PADDING_STATS["pad_rows"] + (~keep).sum()
     dest, token = need.t().nonzero(as_tuple = True)  # grouped by destination rank
     send = torch.bincount(dest, minlength = ep)
     counts = torch.empty_like(send)
     dist.all_to_all_single(counts, send, group = group)
     send, recv = send.tolist(), counts.tolist()
+    EP_PADDING_STATS["pairs_sent"] += sum(send)
     (got_index,) = _Exchange.apply(send, recv, group, index.index_select(0, token))
     got_x, got_w = _Exchange.apply(
         send, recv, group, tpn._rows_gather(x, token), tpn._rows_gather(weights, token)
@@ -676,7 +842,8 @@ def _ep_experts(shard, prior, hidden, index, weights):
         (y_back,) = _Exchange.apply(recv, send, group, y_got)
         y = tpn._rows_sum(tokens, token, y_back)
         return y.reshape(*shape[:-1], y.shape[-1])
-    if row.numel() == 0:
+    idle = row.numel() == 0
+    if idle:
         # Nothing routed: zero row keeps expert grads defined; ranks run the exchange backward.
         xc = got_x.new_zeros((1, x.shape[-1])) + got_x[:0].sum()
         ic = got_index.new_zeros((1, 1))
@@ -688,12 +855,25 @@ def _ep_experts(shard, prior, hidden, index, weights):
     if dense:
         # 4.x gpt-oss experts take E from routing_weights' width: rebuild it dense over the local experts.
         wc = wc.new_zeros((wc.shape[0], shard.per_rank)).scatter(1, ic, wc)
-    with tpn._expert_locals(shard):
+    # Per-expert Parameters: AdamW would step a zero grad, so the idle zero row runs without grad; only its dtype is used.
+    no_grad = idle and getattr(shard, "idle_skips_experts", False)
+    if no_grad:
+        shard.idle_skips = getattr(shard, "idle_skips", 0) + 1
+    with tpn._expert_locals(shard), torch.no_grad() if no_grad else contextlib.nullcontext():
         yc = prior(xc, ic, wc)
     yc = yc.reshape(-1, yc.shape[-1])  # transformers 4.x gpt-oss returns [rows, 1, hidden]
     y_got = yc.new_zeros((got_x.shape[0], yc.shape[-1]))
-    if row.numel():
+    if not idle:
         y_got = tpn._rows_add_(y_got, row, yc)
+    elif no_grad:
+        y_got = y_got + (got_x[:0].sum() + got_w[:0].sum()).to(y_got.dtype)
+        # Frozen inputs (experts-only LoRA): busy ranks still run the exchange backward through their experts.
+        if (
+            torch.is_grad_enabled()
+            and not y_got.requires_grad
+            and any(p.requires_grad for p in shard.leaf.parameters())
+        ):
+            y_got.requires_grad_()
     else:
         y_got = y_got + yc[:0].sum()
     (y_back,) = _Exchange.apply(recv, send, group, y_got)
@@ -860,6 +1040,8 @@ def apply_expert_parallel(model, mesh = None):
             if frozen:
                 p.requires_grad_(False)
     tpn._drop_remote_device_map(model, ep, rank)
+    if sharded or fused_lists:  # both dispatch through _ep_experts, which reads the mask
+        _install_padding_mask(model)
     for level in _levels(model):
         level.__dict__[_EP] = ep_mesh
         level.__dict__[_EP_REP] = rep_mesh
@@ -1379,6 +1561,9 @@ def _gather_expert(
 
     dim, groups, per, E, E_pad, ep = getattr(p, _EP)
     local = (p if value is None else value).detach().contiguous()
+    byte_dtype = local.dtype if local.dtype in _BYTE_GATHER_DTYPES else None
+    if byte_dtype is not None:
+        local = local.view(torch.uint8)
     if dst is None:
         parts = [torch.empty_like(local) for _ in range(ep)]
         dist.all_gather(parts, local, group = group)
@@ -1387,6 +1572,8 @@ def _gather_expert(
         dist.gather(local, parts, dst = dst, group = group)
         if parts is None:
             return None
+    if byte_dtype is not None:
+        parts = [t.view(byte_dtype) for t in parts]
     per_rank = E_pad // ep
     pieces = [t.unflatten(dim, (groups, per_rank, per)) for t in parts]
     full = torch.cat(pieces, dim = dim + 1).flatten(dim, dim + 2)
@@ -1618,6 +1805,7 @@ def _save_rank_state(
         if scheduler is not None:
             from transformers.trainer import SCHEDULER_NAME
             tpn._atomic_torch_save(scheduler.state_dict(), os.path.join(directory, SCHEDULER_NAME))
+        tpn._write_rank_inventory(directory, _CKPT_DIR)
 
     tpn._agree_write(write)
 

@@ -420,6 +420,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
                 id="password"
                 aria-describedby={loginMode === "multi" ? "setup-code-hint" : undefined}
                 type={showPassword ? "text" : "password"}
+                data-own-reveal
                 className="pr-10 tracking-[0.02em]"
                 autoComplete="current-password"
                 value={password}
@@ -456,6 +457,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
                       changingFromSetupCode ? "current-setup-code-hint" : undefined
                     }
                     type={showPassword ? "text" : "password"}
+                    data-own-reveal
                     className="pr-10 tracking-[0.02em]"
                     autoComplete="current-password"
                     value={password}
@@ -493,6 +495,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
                 <Input
                   id="new-password"
                   type={showNewPassword ? "text" : "password"}
+                  data-own-reveal
                   className="pr-10 tracking-[0.02em]"
                   autoComplete="new-password"
                   value={newPassword}

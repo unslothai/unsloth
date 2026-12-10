@@ -86,3 +86,41 @@ def test_named_load_requantizes_into_the_packed_state(name):
     assert type(target.state[model.weight]["exp_avg"]) is type(
         source.state[model.weight]["exp_avg"]
     )
+
+
+@pytest.mark.parametrize("name", _CLASSES)
+def test_float_lr_checkpoint_keeps_torchao_tensor_lr(name):
+    # torch AdamW saves a float lr; torchao refuses a step once its tensor lr is replaced by one.
+    pr = _portable()
+    torch.manual_seed(0)
+    model = torch.nn.Linear(128, 64, bias = False)
+    source = torch.optim.AdamW(model.parameters(), lr = 3e-3)
+    model.weight.grad = torch.randn_like(model.weight)
+    source.step()
+    saved, why = pr.portable_optimizer_state(model, source)
+    assert why is None and isinstance(saved["param_groups"][0]["lr"], float)
+    target = getattr(torchao_optim, name)(model.parameters(), lr = 1e-2)
+    pr.portable_load_optimizer(model, target, saved)
+    lr = target.param_groups[0]["lr"]
+    assert isinstance(lr, torch.Tensor) and lr.dtype == torch.float32, type(lr)
+    assert lr.item() == pytest.approx(3e-3)
+    model.weight.grad = torch.randn_like(model.weight)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        target.step()
+    assert target.state[model.weight]["step"].item() == 2.0
+    assert torch.isfinite(model.weight).all()
+
+
+def test_torchao_tensor_lr_checkpoint_into_torch_adamw_is_a_float():
+    pr = _portable()
+    model, source = _stepped("AdamW8bit")
+    saved, why = pr.portable_optimizer_state(model, source)
+    assert why is None and isinstance(saved["param_groups"][0]["lr"], torch.Tensor)
+    target = torch.optim.AdamW(model.parameters(), lr = 3e-3)
+    pr.portable_load_optimizer(model, target, saved)
+    lr = target.param_groups[0]["lr"]
+    assert isinstance(lr, float) and lr == pytest.approx(1e-2), lr
+    model.weight.grad = torch.randn_like(model.weight)
+    target.step()
+    assert torch.isfinite(model.weight).all()
