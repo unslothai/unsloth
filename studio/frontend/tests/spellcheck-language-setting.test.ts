@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -147,6 +147,24 @@ test("Auto reads the system's languages only while a picked one replaces them", 
   );
   assert.equal(autoLocaleLanguages({ ...STATUS, systemLanguages: [] }), null);
   assert.equal(autoLocaleLanguages(STATUS), null);
+});
+
+test("only the system-language helper reads the navigator's languages", () => {
+  // A Windows spell check language replaces them, so Auto settings read systemLanguages().
+  const src = new URL("../src/", import.meta.url);
+  const readers = (readdirSync(src, { recursive: true }) as string[])
+    .filter((file) => /\.tsx?$/.test(file))
+    .filter((file) =>
+      /navigator(Ref)?\??\.languages?\b/.test(
+        readFileSync(new URL(file, src), "utf8"),
+      ),
+    )
+    .map((file) => file.replaceAll("\\", "/"))
+    .sort();
+  assert.deepEqual(readers, [
+    "features/chat/mcp-apps/mcp-app-frame.tsx",
+    "i18n/system-languages.ts",
+  ]);
 });
 
 test("the copy exists", () => {

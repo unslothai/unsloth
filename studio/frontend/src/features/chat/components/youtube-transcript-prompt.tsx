@@ -3,7 +3,7 @@
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { getLocale } from "@/i18n";
+import { getLocale, systemLanguages } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useAui } from "@assistant-ui/react";
 import { YoutubeIcon } from "@hugeicons/core-free-icons";
@@ -15,7 +15,7 @@ import {
 } from "../api/youtube-api";
 
 function preferredCaptionLanguages(): string[] {
-  const tags = [getLocale(), ...(globalThis.navigator?.languages ?? []), "en"];
+  const tags = [getLocale(), ...systemLanguages(), "en"];
   return [
     ...new Set(tags.filter((tag) => typeof tag === "string" && tag)),
   ].slice(0, 8);
