@@ -1886,7 +1886,13 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
                 gguf_variant = None,
             )
 
-            def _estimate(opt_in, **kw):
+            qwen4_cfg = _gguf_cfg(**{**vars(cfg), "identifier": "unsloth/Qwen4-35B-A3B-GGUF"})
+
+            def _estimate(
+                opt_in,
+                qwen4 = False,
+                **kw,
+            ):
                 env = {"UNSLOTH_AUTO_DFLASH": opt_in} if opt_in is not None else {}
                 with (
                     patch.dict(os.environ, env),
@@ -1908,13 +1914,17 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
                 ):
                     if opt_in is None:
                         os.environ.pop("UNSLOTH_AUTO_DFLASH", None)
-                    return self.route._estimate_gguf_required_gb(cfg, **kw)
+                    return self.route._estimate_gguf_required_gb(qwen4_cfg if qwen4 else cfg, **kw)
 
             unset = _estimate(None, speculative_type = "auto")
-            off = _estimate("0", speculative_type = "auto")
+            # The loader picks DFlash for a Qwen4 target only on a predicted spill; the estimate
+            # reads no device, so it charges the larger drafter for any Qwen4 target.
+            unset_qwen4 = _estimate(None, qwen4 = True, speculative_type = "auto")
+            off = _estimate("0", qwen4 = True, speculative_type = "auto")
             opted_in = _estimate("1", speculative_type = "auto")
             forced = _estimate(None, speculative_type = "dflash")
         self.assertAlmostEqual(unset, 7000 / (1024**3), places = 9)
+        self.assertAlmostEqual(unset_qwen4, 5000 / (1024**3), places = 9)
         self.assertAlmostEqual(off, 7000 / (1024**3), places = 9)
         self.assertAlmostEqual(opted_in, 5000 / (1024**3), places = 9)
         self.assertAlmostEqual(forced, 5000 / (1024**3), places = 9)

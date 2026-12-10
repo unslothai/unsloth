@@ -4550,6 +4550,120 @@ def test_auto_keeps_mtp_and_skips_the_dflash_download_by_default(monkeypatch, tm
     assert seen["dflash_promoted"] is False
 
 
+def _qwen4_spill_load(
+    monkeypatch,
+    tmp_path,
+    *,
+    free_mib,
+    raw = None,
+    backend_kind = "cuda",
+):
+    """Qwen4-35B-A3B UD-Q4_K_XL sizes (36.24 GB of shards, an 11.52 GB host-pinned lookup table) on one card."""
+    import core.inference.llama_cpp as llama_cpp_module
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    if raw is None:
+        monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", raw)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_get_gguf_size_bytes", staticmethod(lambda _path: 36_240_000_000)
+    )
+    monkeypatch.setattr(
+        llama_cpp_module, "_host_pinned_input_bytes", lambda *_a, **_k: 11_520_000_000
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_get_gpu_free_memory",
+        staticmethod(lambda _binary = None, **_kw: [(0, free_mib)]),
+    )
+    monkeypatch.setattr(
+        LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _binary = None: backend_kind
+    )
+    return _qwen4_auto_load(monkeypatch, tmp_path, fixed = True)
+
+
+@pytest.mark.parametrize(
+    "free_mib, raw, backend_kind, expected",
+    [
+        (24_000, None, "cuda", True),  # RTX 4090 / 3090: the experts spill
+        (15_800, None, "cuda", True),  # 16 GB card
+        (31_300, None, "cuda", False),  # RTX 5090: resident, MTP 3 wins the follow-up turn
+        (29_500, None, "cuda", False),  # RTX 5090 under WDDM with a desktop
+        (24_000, "0", "cuda", False),  # never
+        (24_000, "off", "cuda", False),
+        (31_300, "1", "cuda", True),  # always (the pre-12-10 Auto)
+        (24_000, None, "rocm", False),  # spilled DFlash2 is unmeasured or slower off CUDA
+        (24_000, None, "metal", False),
+        (24_000, None, "vulkan", False),
+        (24_000, None, "unified", False),
+    ],
+    ids = [
+        "24gb",
+        "16gb",
+        "32gb",
+        "32gb_wddm",
+        "never",
+        "never_off",
+        "always",
+        "rocm",
+        "metal",
+        "vulkan",
+        "unified",
+    ],
+)
+def test_auto_prefers_dflash_only_where_the_qwen4_experts_spill(
+    monkeypatch, tmp_path, free_mib, raw, backend_kind, expected
+):
+    seen = _qwen4_spill_load(
+        monkeypatch, tmp_path, free_mib = free_mib, raw = raw, backend_kind = backend_kind
+    )
+    assert seen["dflash_fetched"] is expected
+    assert seen["dflash_promoted"] is expected
+
+
+def test_the_spill_prediction_skips_a_non_qwen4_target(monkeypatch, tmp_path):
+    import core.inference.llama_cpp as llama_cpp_module
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    monkeypatch.setattr(
+        LlamaCppBackend, "_get_gpu_free_memory", staticmethod(lambda _b = None, **_k: [(0, 8_000)])
+    )
+    monkeypatch.setattr(LlamaCppBackend, "_mtp_draft_gpu_backend", lambda self, _b = None: "cuda")
+    files = _qwen4_files(tmp_path)
+    backend = LlamaCppBackend()
+    assert not backend._auto_dflash_spill_expected(
+        files["flash_next"], model_names = ("unsloth/Qwen3.8-Flash-Next-GGUF",)
+    )
+    assert llama_cpp_module._auto_dflash_spill_predicted(25 * 10**9, [16_000])
+    assert not llama_cpp_module._auto_dflash_spill_predicted(25 * 10**9, [31_300])
+    assert not llama_cpp_module._auto_dflash_spill_predicted(25 * 10**9, [])
+
+
+@pytest.mark.parametrize(
+    "raw, mode",
+    [
+        (None, "spill"),
+        ("", "spill"),
+        ("auto", "spill"),
+        ("1", "on"),
+        ("true", "on"),
+        ("0", "off"),
+        ("no", "off"),
+    ],
+)
+def test_the_auto_dflash_switch(monkeypatch, raw, mode):
+    import core.inference.llama_cpp as llama_cpp_module
+
+    if raw is None:
+        monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", raw)
+    assert llama_cpp_module._auto_dflash_mode() == mode
+    assert llama_cpp_module._auto_dflash_enabled() is (mode == "on")
+
+
 def test_auto_keeps_mtp_over_a_cached_dflash_sidecar_by_default(monkeypatch, tmp_path):
     monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
     files = _qwen4_files(tmp_path)

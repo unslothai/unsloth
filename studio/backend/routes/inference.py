@@ -15288,14 +15288,25 @@ def _estimate_gguf_required_gb(
             and not _draft_pinned_to_cpu
         )
         # Auto skips DFlash when extras own --spec-type or name their own drafter; the loader uses that one.
-        # Auto only prices DFlash under the loader's UNSLOTH_AUTO_DFLASH opt-in; otherwise it launches MTP.
+        # Auto prices DFlash where the loader may prefer it: UNSLOTH_AUTO_DFLASH=1, or (unset) a Qwen4 target, which
+        # the loader moves to DFlash when its experts are predicted to spill on CUDA. That call reads free VRAM, and
+        # this estimate touches no device, so it charges the larger drafter for any Qwen4 target with a sidecar.
         _auto_dflash = (
             _spec_mode == "auto"
-            and _auto_dflash_enabled()
             and not _extra_args_own_spec
             and not _extras_own_drafter
             and not _draft_pinned_to_cpu
         )
+        if _auto_dflash and not _auto_dflash_enabled():
+            from core.inference.llama_cpp import _auto_dflash_mode, _is_qwen4_family
+            _auto_dflash = _auto_dflash_mode() == "spill" and _is_qwen4_family(
+                (
+                    getattr(config, "identifier", None),
+                    getattr(config, "gguf_hf_repo", None),
+                    getattr(config, "gguf_file", None),
+                ),
+                (),
+            )
         # Mirrors load_model's #11308 rule: Auto on tensor split runs a loadable MTP sidecar, not DFlash.
         if _auto_dflash:
             from core.inference.llama_server_args import _effective_tensor_parallel
