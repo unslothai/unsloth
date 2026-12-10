@@ -65,7 +65,18 @@ def _fresh(mod, layer, x):
         mod._NORM_CACHE = True
 
 
-@pytest.mark.parametrize("tracer", ["jit", "make_fx"])
+@pytest.mark.parametrize(
+    "tracer",
+    [
+        pytest.param(
+            "jit",
+            marks = pytest.mark.skipif(
+                not hasattr(torch.jit, "trace"), reason = "torch 2.16 removed torch.jit.trace"
+            ),
+        ),
+        "make_fx",
+    ],
+)
 def test_trace_on_a_warm_cache_records_the_norm(dora_mod, tracer):
     mod = dora_mod
     layer = _layer()
