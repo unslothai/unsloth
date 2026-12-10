@@ -3252,6 +3252,8 @@ type ChatRuntimeStore = {
   selectedVadModelId: string;
   vadSlotLoaded: boolean;
   sttSlotLoaded: boolean;
+  /** STT or the turn model still loading for this voice session: the mic drops frames until both are up. */
+  voiceInputsLoading: boolean;
   voiceSlotLoading: boolean;
   voiceSlotLoaded: boolean;
   voiceTranscribing: boolean;
@@ -3275,6 +3277,7 @@ type ChatRuntimeStore = {
   setSelectedSttModelId: (id: string) => void;
   setSelectedVadModelId: (id: string) => void;
   setVadSlotLoaded: (loaded: boolean) => void;
+  setVoiceInputsLoading: (loading: boolean) => void;
   setSttSlotLoaded: (loaded: boolean) => void;
   setVoiceSlotLoading: (loading: boolean) => void;
   setVoiceSlotLoaded: (loaded: boolean) => void;
@@ -5273,6 +5276,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
   selectedVadModelId: loadString(CHAT_VAD_MODEL_ID_KEY, "") || VOICE_DEFAULT_VAD_MODEL,
   vadSlotLoaded: false,
   sttSlotLoaded: false,
+  voiceInputsLoading: false,
   voiceSlotLoading: false,
   voiceSlotLoaded: false,
   voiceTranscribing: false,
@@ -5519,6 +5523,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
     }),
   setVadSlotLoaded: (vadSlotLoaded) => set({ vadSlotLoaded }),
   setSttSlotLoaded: (sttSlotLoaded) => set({ sttSlotLoaded }),
+  setVoiceInputsLoading: (voiceInputsLoading) => set({ voiceInputsLoading }),
   setVoiceSlotLoading: (voiceSlotLoading) => set({ voiceSlotLoading }),
   setVoiceSlotLoaded: (voiceSlotLoaded) => set({ voiceSlotLoaded }),
   setVoiceTranscribing: (voiceTranscribing) => set({ voiceTranscribing }),

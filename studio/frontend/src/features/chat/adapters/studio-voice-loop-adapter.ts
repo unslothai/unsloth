@@ -58,6 +58,7 @@ import {
 import {
   JUDGE_SEND_THRESHOLD,
   judgeTurnComplete,
+  warmTurnModel,
   reportLayaOutcome,
 } from "@/features/chat/voice/voice-models-client";
 import { attachInputSpectrum, detachInputSpectrum } from "@/features/chat/voice/voice-spectrum";
@@ -354,8 +355,13 @@ function forgetSessionLoad(key: string): void {
   sessionLoads.byKey.delete(key);
 }
 
+// The session (epoch and STT model) whose STT and turn model have settled: frames flow from then on.
+let inputsReadyKey: string | null = null;
+
 onVoiceOff(() => {
   releaseVoiceMic();
+  inputsReadyKey = null;
+  useChatRuntimeStore.getState().setVoiceInputsLoading(false);
   missingMic = null;
   sessionLoads = { epoch: -1, byKey: new Map() };
 });
@@ -969,7 +975,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         };
         silenceTimer = setInterval(() => {
           const now = performance.now();
-          if (ended || finalizing || micMuted) {
+          if (ended || finalizing || micMuted || inputsReadyKey !== inputsKey) {
             silence.reset(now);
             return;
           }
@@ -985,9 +991,22 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           const store = useChatRuntimeStore.getState();
           if (store.selectedSttModelId === sttModel) store.setSttSlotLoaded(loaded);
         };
-        void loadOncePerSession(`stt:${sttModel}`, () => loadSttModel(sttModel))
-          .then(() => setSttLoaded(true))
-          .catch(() => setSttLoaded(false));
+        const sttLoad = loadOncePerSession(`stt:${sttModel}`, () => loadSttModel(sttModel));
+        void sttLoad.then(() => setSttLoaded(true)).catch(() => setSttLoaded(false));
+        // Speech taken before STT (and the turn model) is up waited out the whole load: a 43 s first turn.
+        const epoch = voiceOffEpoch();
+        const inputsKey = `${epoch}:${sttModel}`;
+        if (inputsReadyKey !== inputsKey) {
+          useChatRuntimeStore.getState().setVoiceInputsLoading(true);
+          const turnWarm = loadOncePerSession("turn", () =>
+            warmTurnModel(() => voiceOffEpoch() === epoch),
+          );
+          void Promise.allSettled([sttLoad, turnWarm]).then(() => {
+            if (voiceOffEpoch() !== epoch) return;
+            inputsReadyKey = inputsKey;
+            useChatRuntimeStore.getState().setVoiceInputsLoading(false);
+          });
+        }
         if (!vadDisabled()) {
           const model = vadModel();
           void loadOncePerSession(`vad:${model}`, () => loadVadModel(model))
@@ -1004,7 +1023,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         let wasMuted = false;
         processor.onaudioprocess = (event) => {
           if (ended || finalizing) return;
-          if (micMuted || stream?.getAudioTracks()[0]?.muted) {
+          if (micMuted || inputsReadyKey !== inputsKey || stream?.getAudioTracks()[0]?.muted) {
             wasMuted = true;
             return;
           }

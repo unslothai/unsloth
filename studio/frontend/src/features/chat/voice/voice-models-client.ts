@@ -80,6 +80,32 @@ export function reportLayaOutcome(
   }).catch(() => {});
 }
 
+const TURN_WARM_MAX_MS = 120_000;
+
+// Settles once the turn model answers, or cannot (none configured, an error): never rejects. A 503 with
+// Retry-After is the model still loading, so it asks again; nothing is logged or published.
+export async function warmTurnModel(
+  stillWanted: () => boolean = () => true,
+  maxMs = TURN_WARM_MAX_MS,
+): Promise<void> {
+  const deadline = Date.now() + maxMs;
+  while (stillWanted() && Date.now() < deadline) {
+    let res: Response;
+    try {
+      res = await authFetch("/api/inference/voice/judge", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "hello" }),
+      });
+    } catch {
+      return;
+    }
+    const retry = Number(res.headers.get("retry-after"));
+    if (res.status !== 503 || !(retry > 0)) return;
+    await new Promise((r) => setTimeout(r, Math.min(retry, 5) * 1000));
+  }
+}
+
 export interface JudgeAnswer {
   p: number;
   id: string | null;

@@ -14,6 +14,7 @@ import { outputSpectrumNode } from "../voice/voice-spectrum";
 import { voiceTrace } from "../voice/voice-trace";
 import { voiceSpeakerFor, voiceTtsCanClone } from "../voice/voice-models";
 import { asideBlocked, createClipLedger, type ClipLedger } from "../voice/tts-clip-ledger";
+import { createWarmJoin } from "../voice/aside-warm";
 
 export { splitStreaming };
 
@@ -413,8 +414,9 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     [synthesize, schedule, asides, keepAside, ledger],
   );
 
+  const warmJoinRef = useRef(createWarmJoin());
   const warmAsides = useCallback(
-    async (texts: readonly string[]) => {
+    (texts: readonly string[]) => warmJoinRef.current(currentVoiceKey(), async () => {
       let added = 0;
       const voice = currentVoiceKey();
       for (const text of texts) {
@@ -433,7 +435,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         }
       }
       if (added) voiceTrace("tts.warm", { added, cached: asides().size, of: texts.length });
-    },
+    }),
     [synthesize, asides, keepAside],
   );
 

@@ -60,10 +60,17 @@ class FakeAudioContext {
   }
 }
 
-function world(options: { micDeviceId?: string; missing?: string } = {}) {
+function world(
+  options: {
+    micDeviceId?: string;
+    missing?: string;
+    sttLoad?: () => Promise<void>;
+    turnWarm?: () => Promise<void>;
+  } = {},
+) {
   const mic: { exact: string | null }[] = [];
   const streams: FakeStream[] = [];
-  const loads = { stt: 0, vad: 0 };
+  const loads = { stt: 0, vad: 0, turn: 0 };
   const settings = { micDeviceId: options.micDeviceId ?? "default", sttModel: "whisper" };
   const runtime = {
     selectedSttModelId: "whisper",
@@ -72,6 +79,10 @@ function world(options: { micDeviceId?: string; missing?: string } = {}) {
     setVoiceTranscribing() {},
     setSttSlotLoaded() {},
     setVadSlotLoaded() {},
+    voiceInputsLoading: false,
+    setVoiceInputsLoading(loading: boolean) {
+      runtime.voiceInputsLoading = loading;
+    },
   };
   Object.defineProperty(globalThis, "window", {
     value: {
@@ -125,6 +136,10 @@ function world(options: { micDeviceId?: string; missing?: string } = {}) {
       "@/features/chat/voice/voice-models-client": {
         JUDGE_SEND_THRESHOLD: 0.5,
         judgeTurnComplete: () => Promise.resolve(null),
+        warmTurnModel: () => {
+          loads.turn += 1;
+          return options.turnWarm?.() ?? Promise.resolve();
+        },
         reportLayaOutcome: () => {},
       },
       "@/features/chat/voice/voice-spectrum": {
@@ -159,7 +174,7 @@ function world(options: { micDeviceId?: string; missing?: string } = {}) {
       "./studio-model-dictation-adapter": {
         loadSttModel: () => {
           loads.stt += 1;
-          return Promise.resolve();
+          return options.sttLoad?.() ?? Promise.resolve();
         },
         transcribeAudioBlob: () => Promise.resolve(""),
       },
@@ -169,7 +184,7 @@ function world(options: { micDeviceId?: string; missing?: string } = {}) {
       },
     },
   );
-  return { adapter, bridge, mic, streams, loads, settings };
+  return { adapter, bridge, mic, streams, loads, settings, runtime };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -258,5 +273,55 @@ test("muting drops mic frames before they reach VAD, STT or barge-in, and keeps 
   session.cancel();
   await turns(w.adapter, 1);
   assert.equal(w.mic.length, 1);
+  w.bridge.setLoopMode("off");
+});
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+
+test("no frame is taken until STT and the turn model are up, and the orb shows loading until then", async () => {
+  const stt = deferred();
+  const turn = deferred();
+  const w = world({ sttLoad: () => stt.promise, turnWarm: () => turn.promise });
+  w.bridge.setLoopMode("active");
+  const session = new w.adapter.StudioVoiceLoopAdapter().listen();
+  await settle();
+  const frame = {
+    get inputBuffer(): never {
+      throw new Error("frame read");
+    },
+  };
+  const process = () => processors.at(-1)?.onaudioprocess?.(frame);
+  assert.equal(w.runtime.voiceInputsLoading, true);
+  process();
+  stt.resolve();
+  await settle();
+  process();
+  assert.equal(w.runtime.voiceInputsLoading, true);
+  turn.resolve();
+  await settle();
+  assert.equal(w.runtime.voiceInputsLoading, false);
+  assert.throws(process, /frame read/);
+  session.cancel();
+  // Later turns in the session are not gated again and load nothing more.
+  await turns(w.adapter, 1);
+  assert.equal(w.runtime.voiceInputsLoading, false);
+  assert.deepEqual(w.loads, { stt: 1, vad: 1, turn: 1 });
+  w.bridge.setLoopMode("off");
+});
+
+test("a failed STT load stops gating, so its error reaches the user instead of a silent mic", async () => {
+  const w = world({ sttLoad: () => Promise.reject(new Error("not downloaded")) });
+  w.bridge.setLoopMode("active");
+  const session = new w.adapter.StudioVoiceLoopAdapter().listen();
+  await settle();
+  await settle();
+  assert.equal(w.runtime.voiceInputsLoading, false);
+  session.cancel();
   w.bridge.setLoopMode("off");
 });

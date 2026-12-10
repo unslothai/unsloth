@@ -40,6 +40,13 @@ test("a warming model reads as loading, not as a ready orb", () => {
   });
 });
 
+test("STT or the turn model still loading reads as loading, even over a speech blip", () => {
+  assert.deepEqual(
+    deriveOrbState(idle({ voiceInputsLoading: true, voiceHearing: true })),
+    { kind: "set", state: "loading" },
+  );
+});
+
 test("hearing you outranks the model speaking, so barge-in is visible", () => {
   assert.deepEqual(
     deriveOrbState(idle({ voiceHearing: true, isPlaying: true, isSpeaking: true })),

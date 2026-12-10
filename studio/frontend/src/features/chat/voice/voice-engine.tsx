@@ -867,6 +867,7 @@ export const VoiceEngine: FC = () => {
 
   const setVoiceOrbState = useChatRuntimeStore((s) => s.setVoiceOrbState);
   const voiceSlotLoading = useChatRuntimeStore((s) => s.voiceSlotLoading);
+  const voiceInputsLoading = useChatRuntimeStore((s) => s.voiceInputsLoading);
   const voiceTranscribing = useChatRuntimeStore((s) => s.voiceTranscribing);
   const voiceHearing = useChatRuntimeStore((s) => s.voiceHearing);
   const voicePaused = useChatRuntimeStore((s) => s.voicePaused);
@@ -887,6 +888,7 @@ export const VoiceEngine: FC = () => {
       voiceMode,
       hasChatModel,
       voiceSlotLoading,
+      voiceInputsLoading,
       voiceHearing,
       isPlaying,
       voiceTranscribing,
@@ -911,7 +913,7 @@ export const VoiceEngine: FC = () => {
         dwell.push("synthesizing");
       }
     }, SYNTH_GAP_MS);
-  }, [voiceMode, hasChatModel, voiceSlotLoading, voiceHearing, voiceTranscribing, isThreadRunning, isReasoning, isSpeaking, isPlaying, voicePaused, setVoiceOrbState]);
+  }, [voiceMode, hasChatModel, voiceSlotLoading, voiceInputsLoading, voiceHearing, voiceTranscribing, isThreadRunning, isReasoning, isSpeaking, isPlaying, voicePaused, setVoiceOrbState]);
 
   const wasSlotLoadingRef = useRef(voiceSlotLoading);
   useEffect(() => {
