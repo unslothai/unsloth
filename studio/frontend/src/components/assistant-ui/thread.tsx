@@ -7318,7 +7318,14 @@ const ComposerToolsMenu: FC<{
       typeof globalThis.crypto?.randomUUID === "function"
         ? globalThis.crypto.randomUUID()
         : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-    navigate({ to: "/chat", search: { compare: compareId } });
+    const projectId = store.activeProjectId;
+    navigate({
+      to: "/chat",
+      search: {
+        compare: compareId,
+        ...(projectId ? { project: projectId } : {}),
+      },
+    });
   }, [navigate]);
 
   const [newProjectOpen, setNewProjectOpen] = useState(false);
