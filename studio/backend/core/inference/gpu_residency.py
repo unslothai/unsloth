@@ -378,6 +378,22 @@ def _prequant_transformer_bytes(
     # instead, so a root-only cache must stay unpriced for that request.
     if quant == "auto" and str(getattr(request, "speed_mode", "") or "").strip().lower() == "off":
         return None
+    if quant == "auto":
+        # ROCm seeds only an explicit int8 pick (the hosted-int8 route); an automatic pick
+        # there reads the dense denoiser too, so the root checkpoint must not price it.
+        try:
+            from core.inference.diffusion_device import resolve_diffusion_device_target
+            from core.inference.diffusion_transformer_quant import torch_is_rocm
+
+            target = (
+                resolve_diffusion_device_target(ordinal = gpu_ordinal)
+                if gpu_ordinal is not None
+                else resolve_diffusion_device_target()
+            )
+            if getattr(target, "device", None) == "cuda" and torch_is_rocm():
+                return None
+        except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing
+            pass
     planned_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
     if not any(
         _pipeline_complete(
