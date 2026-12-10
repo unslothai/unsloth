@@ -274,3 +274,82 @@ def test_acknowledging_snapshot_does_not_consume_a_later_answer(store):
     questions.mark_received("chat", questions.context_answer_ids(context))
     fresh = questions.question_context("chat")[0]["content"]
     assert "Red" in fresh and "Blue" not in fresh
+
+
+def test_refresh_keeps_already_received_answers_while_other_questions_are_pending(store):
+    from core.inference.tool_loop_controller import ToolLoopController
+
+    questions.execute(ask(), "chat")
+    questions.execute(ask(), "chat")
+    first, second = questions.list_questions("chat")
+    questions.submit_answer("chat", first["id"], "Blue", False)
+    context = questions.question_context("chat")
+    questions.mark_received("chat", questions.context_answer_ids(context))
+    controller = ToolLoopController(tools = [questions.QUESTION_TOOL], thread_id = "chat")
+    original = [{"role": "user", "content": "Work"}, *context]
+    refreshed = controller.prepare_messages(original)
+    assert len(refreshed) == 2
+    assert "Blue" in refreshed[-1]["content"]
+    assert "Awaiting user answer" in refreshed[-1]["content"]
+    questions.submit_answer("chat", second["id"], "Red", False)
+    refreshed = controller.prepare_messages(refreshed)
+    entries = json.loads(refreshed[-1]["content"].split("\n", 1)[1])
+    assert {entry["id"]: entry["answer"] for entry in entries} == {
+        first["id"]: "Blue", second["id"]: "Red",
+    }
+
+
+def test_resume_reads_are_invalidated_but_writes_remain_protected():
+    from core.inference.tool_loop_controller import ToolLoopController
+
+    def call(id, command):
+        return {"id": id, "function": {"name": "terminal", "arguments": json.dumps({"command": command})}}
+
+    write = call("write", "mkdir scene")
+    read = call("read", "cat scene.txt")
+    history = [
+        {"role": "user", "content": "Build"},
+        {"role": "assistant", "tool_calls": [write]},
+        {"role": "tool", "tool_call_id": "write", "content": "Created"},
+        {"role": "assistant", "tool_calls": [read]},
+        {"role": "tool", "tool_call_id": "read", "content": "Old contents"},
+        {"role": "user", "content": RESUME_INSTRUCTION},
+    ]
+    controller = ToolLoopController(tools = [{"type": "function", "function": {"name": "terminal"}}])
+    controller.prepare_messages(history)
+    assert controller.prepare_call(read).action == "duplicate"
+    edit = call("edit", "echo updated > scene.txt")
+    controller.record_result(controller.prepare_call(edit), "Updated")
+    assert controller.prepare_call(read).should_execute
+    assert controller.prepare_call(write).action == "duplicate"
+
+
+def test_question_refresh_preserves_native_assistant_prefill(store):
+    from core.inference.tool_loop_controller import ToolLoopController
+
+    questions.execute(ask(), "chat")
+    controller = ToolLoopController(tools = [questions.QUESTION_TOOL], thread_id = "chat")
+    prefill = {"role": "assistant", "content": "The answer begins"}
+    history = [{"role": "user", "content": "Continue"}, prefill]
+    refreshed = controller.prepare_messages(history)
+    assert refreshed[-1] == prefill
+    assert "Awaiting user answer" in refreshed[-2]["content"]
+    row = questions.list_questions("chat")[0]
+    questions.submit_answer("chat", row["id"], "Blue", False)
+    refreshed = controller.prepare_messages(refreshed)
+    assert refreshed[-1] == prefill
+    assert "Blue" in refreshed[-2]["content"]
+
+
+def test_resume_capacity_endpoint_recovers_received_answers(store):
+    from routes.user_questions import questions as get_questions
+
+    questions.execute(ask(), "chat")
+    row = questions.list_questions("chat")[0]
+    answer = "x" * 8000
+    questions.submit_answer("chat", row["id"], answer, False)
+    questions.mark_received("chat", [row["id"]])
+    assert not get_questions(thread_id = "chat", _subject = "test")["context"]
+    preview = get_questions(thread_id = "chat", _subject = "test", recover = True)["context"]
+    assert preview == questions.question_context("chat", recover = True)
+    assert answer in preview[0]["content"]

@@ -28,10 +28,11 @@ class Answer(BaseModel):
 def questions(
     thread_id: str = Query(min_length = 1, max_length = 256),
     _subject: str = Depends(get_current_subject),
+    recover: bool = False,
 ):
     return {
         "questions": user_questions.list_questions(thread_id),
-        "context": user_questions.question_context(thread_id),
+        "context": user_questions.question_context(thread_id, recover = recover),
     }
 
 

@@ -127,8 +127,9 @@ export function ResumeConversationControl({
         threadId,
       );
       const extras = await buildLocalTokenCountExtras(threadId, state.messages);
+      // The work-resume request can replay previously received answers as well.
       const questionResponse = await authFetch(
-        `/api/inference/questions?${new URLSearchParams({ thread_id: threadId })}`,
+        `/api/inference/questions?${new URLSearchParams({ thread_id: threadId, recover: "true" })}`,
       );
       if (!questionResponse.ok)
         throw new Error("Could not check pending question answers. Try again.");

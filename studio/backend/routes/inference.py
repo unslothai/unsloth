@@ -35854,7 +35854,11 @@ async def produce_openai_chat_completions(
         recovering = last_user is not None and _is_resume(last_user.model_dump())
         answers = await asyncio.to_thread(question_context, payload.thread_id, recovering)
         if answers:
-            payload.messages = [*payload.messages, *[ChatMessage(**message) for message in answers]]
+            context = [ChatMessage(**message) for message in answers]
+            if _continue_final_message(payload, thought = True):
+                payload.messages = [*payload.messages[:-1], *context, payload.messages[-1]]
+            else:
+                payload.messages = [*payload.messages, *context]
             await asyncio.to_thread(mark_received, payload.thread_id, context_answer_ids(answers))
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()

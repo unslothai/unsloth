@@ -168,6 +168,47 @@ def question_context(thread_id, recover = False):
     ]
 
 
+def merge_question_context(messages, responses):
+    """Refresh pending questions without dropping answers already delivered in this run."""
+    if not responses:
+        return messages
+    from .resume_history import QUESTION_CONTEXT_PREFIX
+
+    entries = {}
+    remaining = []
+    for message in messages:
+        content = message.get("content")
+        if (
+            message.get("role") == "user"
+            and isinstance(content, str)
+            and content.startswith(QUESTION_CONTEXT_PREFIX)
+        ):
+            try:
+                previous = json.loads(content[len(QUESTION_CONTEXT_PREFIX):])
+            except ValueError:
+                remaining.append(message)
+                continue
+            if isinstance(previous, list) and all(
+                isinstance(entry, dict) and isinstance(entry.get("id"), str)
+                for entry in previous
+            ):
+                # Pending entries are a snapshot; only retain the prior answers.
+                entries.update((entry["id"], entry) for entry in previous if "answer" in entry)
+                continue
+        remaining.append(message)
+    for response in responses:
+        for entry in json.loads(response["content"][len(QUESTION_CONTEXT_PREFIX):]):
+            entries[entry["id"]] = entry
+    context = {
+        "role": "user",
+        "content": QUESTION_CONTEXT_PREFIX + json.dumps(list(entries.values()), ensure_ascii = False),
+    }
+    # Native continuation requires the unfinished assistant message to stay last.
+    if remaining and remaining[-1].get("role") == "assistant" and not remaining[-1].get("tool_calls"):
+        return [*remaining[:-1], context, remaining[-1]]
+    return [*remaining, context]
+
+
 def context_answer_ids(messages):
     if not messages:
         return []

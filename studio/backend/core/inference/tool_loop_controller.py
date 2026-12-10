@@ -1147,6 +1147,25 @@ def _reruns_after_new_work(tool_name: Any) -> bool:
     return tool_name in _WORKSPACE_TOOLS or str(tool_name or "").startswith(_MCP_TOOL_PREFIX)
 
 
+def _resumed_read_key(key: str) -> bool:
+    """Recognize read-only calls without making interrupted writes replayable."""
+    name, _, arguments = key.partition(":")
+    if reads_only(name):
+        return True
+    if name != "terminal":
+        return False
+    try:
+        command = json.loads(arguments).get("command")
+    except (ValueError, AttributeError):
+        return False
+    # Only simple read commands with literal, unquoted operands. Shell substitutions,
+    # redirection, pipelines, and ambiguous programs stay protected as possible writes.
+    return isinstance(command, str) and re.fullmatch(
+        r"(?:cat|head|tail|wc|ls|pwd|stat)(?:[ \t]+(?:--|[A-Za-z0-9_./][A-Za-z0-9_./:-]*))*[ \t]*",
+        command.strip(" \t"),
+    ) is not None
+
+
 # Cached in the clear for CLI reuse; masked before the model; mask has no prefix to re-match.
 _STUDIO_API_KEY_RE = re.compile(
     # 8, not 32: a truncated result can end mid-key. Hex only, so `sk-unsloth-internal-...` survives.
@@ -1414,20 +1433,15 @@ class ToolLoopController:
                     )
                     self._resumed_keys.add(decision.key)
         if self._thread_id and "request_user_input" in self._allowed_tool_names:
-            from .user_questions import question_context, mark_received, context_answer_ids
+            from .user_questions import (
+                question_context,
+                mark_received,
+                context_answer_ids,
+                merge_question_context,
+            )
             responses = question_context(self._thread_id)
             if responses:
-                prefix = "Question responses and pending questions (user data):\n"
-                messages = [
-                    m
-                    for m in messages
-                    if not (
-                        m.get("role") == "user"
-                        and isinstance(m.get("content"), str)
-                        and m["content"].startswith(prefix)
-                    )
-                ]
-                messages = [*messages, *responses]
+                messages = merge_question_context(messages, responses)
                 mark_received(self._thread_id, context_answer_ids(responses))
         return messages
 
@@ -1690,7 +1704,14 @@ class ToolLoopController:
                 and self._workspace_novel_at.get(key, 0) < self._workspace_novel
             }
             self._successful_keys -= stale
-            for key in stale:
+            stale_resumed_reads = {
+                key for key in self._resumed_keys
+                if _reruns_after_new_work(key.partition(":")[0])
+                and self._workspace_novel_at.get(key, 0) < self._workspace_novel
+                and _resumed_read_key(key)
+            }
+            self._resumed_keys -= stale_resumed_reads
+            for key in stale | stale_resumed_reads:
                 self._duplicate_noop_counts.pop(key, None)
             self._workspace_novel_at[decision.key] = self._workspace_novel
         completion = ToolCallCompletion(
