@@ -171,6 +171,9 @@ _FALLBACK_BLOCKS = 4096
 
 
 def _torch_update(grad, codes, absmax, beta, nesterov, gen, out):
+    if grad.ndim == 2 and absmax.shape[0] > 1 and absmax.is_contiguous():
+        # Rows of whole blocks (q8_state): one pass over all rows, the same chunks and draws as one absmax row.
+        absmax = absmax.view(1, -1)
     k, nb = absmax.shape
     n = grad.numel() // k
     g_all, c_all = grad.reshape(k, n), codes.view(k, n)
