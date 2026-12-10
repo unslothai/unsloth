@@ -395,6 +395,12 @@ def _prequant_transformer_bytes(
         "eager",
     ):
         return None
+    # Balanced group-offload hooks refuse torchao weights, so the loader declines the
+    # seed in balanced mode for every quant pick.
+    from core.inference.diffusion_memory import MEMORY_MODE_BALANCED, normalize_memory_mode
+
+    if normalize_memory_mode(getattr(request, "memory_mode", None)) == MEMORY_MODE_BALANCED:
+        return None
     # The loader seeds a root checkpoint only when its planned scheme accepts it: an
     # automatic pick needs a dense-supported target (CUDA bf16 without ROCm or a torchao
     # stub), and on any other target only an explicit int8 pick may seed, through the
@@ -488,6 +494,15 @@ def _prequant_transformer_bytes(
     root_bytes = max((size for rel, size in sizes.items() if rel in names), default = 0)
     if folder and folder_complete:
         return folder
+    if source is not None:
+        # A forced fp8 accumulation the hosted checkpoint does not bake rejects that
+        # source in the loader, so its bytes must not stand in for the denoiser.
+        from core.inference.diffusion import _prequant_bakes_auto_accumulate
+        from core.inference.diffusion_prequant import hosted_fast_accum_conflict
+        if _prequant_bakes_auto_accumulate(source) and hosted_fast_accum_conflict(
+            scheme, getattr(request, "transformer_quant_fast_accum", None)
+        ):
+            return None
     return root_bytes or None
 
 
