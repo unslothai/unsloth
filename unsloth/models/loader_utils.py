@@ -1374,6 +1374,7 @@ def auto_block_swap_spans_gpus(device_map, planner_kwargs = None):
 
 
 def _map_swapped_layers(device_map, total, count, placement, device):
+    """Map host RAM layers a multi-GPU swap left out onto `device` (its card) so load_layers_to_host can build them."""
     from unsloth_zoo.block_swap import swap_indices
 
     want = set(swap_indices(total, count, placement))

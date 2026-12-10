@@ -213,6 +213,7 @@ def test_two_gpus_with_room_return_the_request_for_the_map_planner(monkeypatch, 
 
 
 def test_a_tail_plan_still_leaves_its_host_layers_out(monkeypatch, zoo_planner):
+    """FastLanguageModel never builds its tail layers at load (the config is trimmed): the map keeps leaving them out."""
     ns = _loader_namespace(monkeypatch)
     model = _meta_llama(12)
     budget = _GiB
@@ -320,6 +321,7 @@ def test_vision_loader_plans_the_swap_before_resolving_a_multi_gpu_map():
 
 
 def test_a_transformer_h_stack_maps_its_host_layers(monkeypatch, zoo_planner):
+    """GPT-2 / Falcon style `transformer.h.N` stacks: host layers join the map, wte / wpe keep their card."""
     _, swap_indices = zoo_planner
     ns = _loader_namespace(monkeypatch)
     assert swap_indices(4, 2, "spread") == [1, 3]
@@ -345,6 +347,7 @@ def test_a_transformer_h_stack_maps_its_host_layers(monkeypatch, zoo_planner):
 
 
 def test_multi_card_dispatch_leaves_host_layers_in_host_ram():
+    """accelerate's dispatch of a map over several cards must not pull the layers already in host RAM back."""
     accelerate_hooks = pytest.importorskip(
         "accelerate.hooks", reason = "the dispatch hooks under test come from accelerate"
     )
