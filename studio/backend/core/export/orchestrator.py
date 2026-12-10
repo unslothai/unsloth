@@ -113,6 +113,7 @@ class ExportOrchestrator:
         self._active_op_id: Optional[str] = None
         self._cancelled_op_ids: set = set()
         self._last_op: Optional[Dict[str, Any]] = None
+        self._run: Optional[Dict[str, Any]] = None
 
         atexit.register(self._cleanup)
         logger.info("ExportOrchestrator initialized (subprocess mode)")
@@ -126,6 +127,7 @@ class ExportOrchestrator:
         self.is_vision = self.is_peft = False
         self.decision = None
         self._last_op = None
+        self._run = None
         self.clear_logs()
 
     def _append_log(self, entry: Dict[str, Any]) -> None:
@@ -212,6 +214,25 @@ class ExportOrchestrator:
     @job_read(lambda self: None)
     def get_active_op_kind(self) -> Optional[str]:
         return self._active_op_kind
+
+    @owned_job()
+    def start_run(
+        self, run_id: str, steps_total: int, summary: Optional[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        self._run = {
+            "id": run_id,
+            "phase": "loading",
+            "steps_done": 0,
+            "steps_total": steps_total,
+            "outputs": [],
+            "error": None,
+            "summary": summary,
+        }
+        return self._run
+
+    @job_read(lambda self: None)
+    def get_run(self) -> Optional[Dict[str, Any]]:
+        return self._run
 
     def _begin_op(self, op_id: Optional[str]) -> bool:
         with self._op_lock:
