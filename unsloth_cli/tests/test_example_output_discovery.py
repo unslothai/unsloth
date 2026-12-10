@@ -27,7 +27,6 @@ def test_shipped_cli_example_saves_where_checkpoints_are_discoverable(
     project.mkdir()
     monkeypatch.chdir(project)
 
-    # Run the real CLI config dispatch and capture what it passes to the trainer.
     trainer = Mock(is_vlm = name == "vision_lora.yaml", training_thread = None)
     trainer.load_and_format_dataset.return_value = ([], None)
     trainer.get_training_progress.return_value = SimpleNamespace(error = None)
