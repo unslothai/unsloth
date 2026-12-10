@@ -440,7 +440,7 @@ def _gold_options(value, top = True):
     if isinstance(value, list):
         options = [o for item in value if item is not None for o in _gold_options(item, False)]
         return options or ([str(value)] if top else [])
-    return [str(value).replace("\r\n", "\n").rstrip()]
+    return [str(value).rstrip()]
 
 
 # the task's scorer; doc_to_target is a callable because lm-eval parses bracketed template results as lists
@@ -454,7 +454,7 @@ def doc_to_target(row):
 
 def process_results(doc, results):
     # few-shot examples still show gold as written
-    golds = _gold_options(doc[TARGET_KEY])
+    golds = [gold.replace("\\r\\n", "\\n") for gold in _gold_options(doc[TARGET_KEY])]
     response = results[0].replace("\\r\\n", "\\n")
     # a single-line option ends at the first newline, where a single-line dataset's stop ends it
     first_line = response.split("\\n")[0]
@@ -511,7 +511,8 @@ def _stop_sequence(
 ) -> str:
     # a newline run longer than any answer holds, so multi-line answers are generated whole
     values = [row.get(target_key) for row in _dataset_rows(data_file, builder)]
-    targets = [option for value in values for option in _gold_options(value)]
+    # CRLF normalised here only: the generation budget sizes raw answers
+    targets = [o.replace("\r\n", "\n") for value in values for o in _gold_options(value)]
     longest = max((len(run) for t in targets for run in re.findall(r"\n+", t)), default = 0)
     return "\n" * (longest + 1)
 
