@@ -776,7 +776,9 @@ class RewardWorker:
                 os.remove(path)
             except OSError:
                 pass
-            raise PythonRewardError(f"The reward worker wrote an unreadable {filename}: {exc}") from None
+            raise PythonRewardError(
+                f"The reward worker wrote an unreadable {filename}: {exc}"
+            ) from None
 
     def log_tail(self, limit: int = 2000) -> str:
         try:
