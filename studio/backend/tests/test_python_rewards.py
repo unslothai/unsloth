@@ -1792,7 +1792,9 @@ def _raw_reply(body):
     "body, message",
     [("'{not json'", "unreadable res-0.json"), ("'[' + '0,' * 400 + '0]'", "is over 64 bytes")],
 )
-def test_an_unreadable_or_oversized_reply_is_a_worker_error(worker_factory, monkeypatch, body, message):
+def test_an_unreadable_or_oversized_reply_is_a_worker_error(
+    worker_factory, monkeypatch, body, message
+):
     monkeypatch.setattr(python_rewards, "_REPLY_LIMIT_BYTES", 64)
     worker = worker_factory([_spec("t", _raw_reply(body))])
     with pytest.raises(PythonRewardError, match = message):
