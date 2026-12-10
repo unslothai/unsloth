@@ -177,7 +177,6 @@ def test_routed_steps_bitwise_equal_to_bitsandbytes():
     assert out["AdamW8bit/multi0"]["routed_on"]["multi_tensor"] == 0
     assert out["AdamW8bit/multi0"]["routed_on"]["8bit"] > 0
     assert out["AdamW32bit/multi0"]["routed_on"]["32bit"] > 0
-    # paged state (managed memory, weights of 1e5+ elements) steps in the one launch too
     for name in ("PagedAdamW8bit", "PagedAdamW32bit", "PagedAdamW8bit_wd"):
         assert out[f"{name}/multi1"]["routed_on"]["multi_tensor"] == 60, name
         assert out[f"{name}/multi1"]["paged_states"] >= 2, name

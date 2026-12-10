@@ -371,7 +371,6 @@ def test_step_multi_tensor_for_adam_paged_or_not(env, monkeypatch):
     two.step()
     assert env.multi == [("Optimizer2State", env.opt.Optimizer2State, env.opt.Optimizer8bit)]
     assert env.own.ROUTED["multi_tensor"] == 1
-    # paged_adamw_*: bitsandbytes steps it per weight with a device sync after each; the launch reads paged state
     two.is_paged = True
     two.step()
     assert len(env.multi) == 2 and env.own.ROUTED["multi_tensor"] == 2

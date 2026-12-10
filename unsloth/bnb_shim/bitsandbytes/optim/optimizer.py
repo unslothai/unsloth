@@ -475,9 +475,7 @@ _SR_STEPS = "_unsloth_sr_multi_tensor_steps"
 
 
 def _paged_on(t, device):
-    """Installed bitsandbytes' paged state (paged_adamw_*): CUDA managed memory behind a CPU-typed tensor whose
-    page_deviceid names the weight's device. The launch reads it through the pointer table, as bitsandbytes'
-    kernel does."""
+    """Installed bitsandbytes' paged state: managed memory on a CPU-typed tensor, page_deviceid names the device."""
     return (
         getattr(t, "is_paged", False)
         and t.device.type == "cpu"
@@ -491,8 +489,7 @@ _CU_DEVICE_ATTRIBUTE_CONCURRENT_MANAGED_ACCESS = 89
 
 
 def _query_concurrent_managed(index):
-    """cuDeviceGetAttribute(CONCURRENT_MANAGED_ACCESS) from the CUDA driver torch already initialized (ordinals
-    follow CUDA_VISIBLE_DEVICES as torch's do). None when the driver library or the call is unavailable."""
+    """CONCURRENT_MANAGED_ACCESS of torch's device index (CUDA_VISIBLE_DEVICES applies); None if unavailable."""
     import ctypes
     import sys
 
@@ -522,9 +519,7 @@ def _wsl_or_windows():
 
 
 def _concurrent_managed_access(device):
-    """Whether the host and the GPU may touch managed memory at once (concurrentManagedAccess). Native Windows and
-    WSL2 report 0: there the host must not touch managed memory while a kernel runs and prefetch is unsupported, so
-    paged optimizers keep bitsandbytes' own step. Without the attribute, Windows / WSL count as 0. Per device."""
+    """concurrentManagedAccess: 0 on Windows and WSL2 (no host access to managed memory mid-kernel, no prefetch)."""
     index = torch.cuda.current_device() if device.index is None else device.index
     known = _CONCURRENT_MANAGED.get(index)
     if known is None:
@@ -536,8 +531,7 @@ def _concurrent_managed_access(device):
 
 
 def _paged_declined(optimizer, base2, device):
-    """An installed bitsandbytes' paged optimizer (its state is managed memory) on a device without concurrent
-    managed access keeps bitsandbytes' own step. The stand-in's paged state is ordinary device memory."""
+    """True when bitsandbytes' paged optimizer keeps its own step: no concurrent managed access on this device."""
     return (
         getattr(optimizer, "is_paged", False)
         and base2 is not Optimizer2State
@@ -553,17 +547,13 @@ def _paged_margin(total):
 
 
 def _paged_fits(paged, device):
-    """One launch touches every paged buffer at once: only while all of it fits on the card beside the caching
-    allocator's reservation (activations come back into those blocks), plus a margin for the CUDA context and
-    other users. Otherwise pages would thrash (2.6x to 3.3x slower steps on a T4 at 50% spill), so bitsandbytes'
-    per weight prefetch and step runs instead. Reads free memory, so another process's use counts too."""
+    """Paged state must fit beside torch's reserved memory, else pages thrash (2.6-3.3x slower on a T4 at 50% spill)."""
     need = sum(t.numel() * t.element_size() for t in paged)
     try:
         free, total = torch.cuda.mem_get_info(device)
     except Exception:
         return False
-    # memory neither free nor torch's: the CUDA context, other processes and paged pages already on the card. Only
-    # the part above the lowest such reading counts as resident state, so other processes' memory never does.
+    # held (context, other processes, resident pages): only the rise above its lowest reading so far is this state's
     held = max(0, total - free - torch.cuda.memory_reserved(device))
     index = torch.cuda.current_device() if device.index is None else device.index
     floor = min(_PAGED_HELD_FLOOR.get(index, held), held)
@@ -572,8 +562,6 @@ def _paged_fits(paged, device):
 
 
 def _prefetch(paged):
-    """bitsandbytes' prefetch_state for every paged buffer of the launch: migrate pages evicted to the host back
-    before the kernel touches them (a hint; the kernel's page faults would move them anyway)."""
     import sys
 
     prefetch = getattr(sys.modules.get("bitsandbytes.functional"), "prefetch_tensor", None)
