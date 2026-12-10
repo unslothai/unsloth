@@ -2405,9 +2405,7 @@ def _interpolated_lower_bound(
         pending = list(body)
         while pending:
             node = pending.pop()
-            if isinstance(
-                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-            ):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                 continue  # a nested scope's assignments do not reach the install
             if (
                 isinstance(node, ast.Assign)
