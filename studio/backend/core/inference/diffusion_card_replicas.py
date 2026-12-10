@@ -429,8 +429,9 @@ def card_mask_env(ordinal: int) -> dict[str, str]:
     if not _rocm():
         return {"CUDA_VISIBLE_DEVICES": cuda_mask_entry(ordinal)}
     hip = os.environ.get("HIP_VISIBLE_DEVICES")
-    layer = hip if hip is not None else os.environ.get("CUDA_VISIBLE_DEVICES")
-    entries = [e.strip() for e in (layer or "").split(",") if e.strip()]
+    # An empty HIP mask does not shadow CUDA's; clr keeps the first of a repeated entry (sd_cpp_backend._physical_index_of).
+    layer = hip if (hip or "").strip() else os.environ.get("CUDA_VISIBLE_DEVICES")
+    entries = list(dict.fromkeys(e.strip() for e in (layer or "").split(",") if e.strip()))
     o = int(ordinal)
     entry = entries[o] if 0 <= o < len(entries) else str(o)
     return {"HIP_VISIBLE_DEVICES": entry, "CUDA_VISIBLE_DEVICES": entry}

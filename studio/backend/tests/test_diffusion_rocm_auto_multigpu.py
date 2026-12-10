@@ -179,6 +179,10 @@ def _child_env(
         # ROCR stays inherited: HIP indexes the agents ROCr left, so the child names the parent's ordinal.
         ({"ROCR_VISIBLE_DEVICES": "2,3"}, 1, "1"),
         ({"ROCR_VISIBLE_DEVICES": "1,2,3", "HIP_VISIBLE_DEVICES": "0,2"}, 1, "2"),
+        # clr drops a repeated HIP entry, so torch ordinal 1 is the second distinct card.
+        ({"HIP_VISIBLE_DEVICES": "0,0,1"}, 1, "1"),
+        # An empty HIP mask does not shadow CUDA_VISIBLE_DEVICES.
+        ({"HIP_VISIBLE_DEVICES": "", "CUDA_VISIBLE_DEVICES": "2,3"}, 1, "3"),
         ({}, 1, "1"),
     ],
 )
