@@ -11,11 +11,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Row-wise GGUF quantizers in torch, ports of ggml's reference (no imatrix) quantizers, which is what
-llama-quantize runs without an importance matrix. They run on any torch device, so a merged LoRA weight can be put
-back into its GGUF type on the GPU it was trained on, without writing a 16-bit file for llama-quantize.
-
-`quantize_rows(x, ggml_type)`: float32 `(rows, cols)` -> uint8 `(rows, row_bytes)`."""
+"""Torch ports of ggml's reference quantizers (no imatrix), for requantizing merged weights without llama-quantize."""
 
 import torch
 
@@ -24,16 +20,15 @@ __all__ = ["REQUANT_TYPES", "quantize_rows"]
 GGML_F32, GGML_F16, GGML_Q8_0, GGML_Q4_K, GGML_Q5_K, GGML_Q6_K, GGML_BF16 = 0, 1, 8, 12, 13, 14, 30
 QK_K = 256
 _GROUP_MAX_EPS = 1e-15
-# 12582912 = 1.5 * 2**23: nearest_int's float trick is round half to even, as torch.round.
 
 
 def _nearest_int(x):
+    """Round half to even, as ggml's nearest_int (its float-add trick) does."""
     return torch.round(x)
 
 
 def _sum(x):
-    """Sum over the last dim left to right, as ggml's loops do: near ties in the scale search then resolve the
-    same way (a pairwise sum flips a few percent of Q5_K blocks)."""
+    """Left-to-right sum over the last dim, as ggml's loops do: a pairwise sum flips a few percent of Q5_K blocks."""
     total = x[..., 0].clone()
     for i in range(1, x.shape[-1]):
         total += x[..., i]
@@ -41,8 +36,7 @@ def _sum(x):
 
 
 def _rdiv(numerator, t):
-    """`numerator / t` as a float32 division: torch evaluates `scalar / tensor` as `scalar * reciprocal(tensor)`,
-    one ulp off often enough to move a rounding boundary."""
+    """`numerator / t` as a float32 division: torch's `scalar / tensor` uses a reciprocal, one ulp off that can flip a rounding."""
     return torch.full_like(t, numerator) / t
 
 
@@ -59,7 +53,6 @@ def _fp16_bytes(x):
 
 
 def _make_qkx2_quants(x, weights, nmax, rmin, rdelta, nstep):
-    """x, weights: (M, n). Returns (scale (M,), the_min (M,), L uint8-valued float (M, n))."""
     lo = torch.clamp(x.min(dim = -1).values, max = 0.0)
     hi = x.max(dim = -1).values
     sum_w = _sum(weights)
@@ -106,8 +99,7 @@ def _make_qkx2_quants(x, weights, nmax, rmin, rdelta, nstep):
 
 
 def _make_qx_quants_rmse1(x, nmax):
-    """make_qx_quants(n, nmax, x, L, rmse_type = 1, NULL) over rows of x (M, n). Returns (scale (M,), L (M, n))
-    with L holding l + nmax."""
+    """ggml's make_qx_quants with rmse_type = 1, over rows of x; L holds l + nmax."""
     absx = x.abs()
     amax, index = absx.max(dim = -1)
     signed_max = torch.gather(x, -1, index[:, None]).squeeze(-1)
@@ -143,7 +135,6 @@ def _make_qx_quants_rmse1(x, nmax):
 
 
 def _pack_k_scales(ls, lm):
-    """(nb, 8) 6-bit scales and mins -> the 12 packed bytes of Q4_K / Q5_K."""
     ls, lm = ls.to(torch.int32), lm.to(torch.int32)
     out = torch.zeros((ls.shape[0], 12), dtype = torch.int32, device = ls.device)
     out[:, 0:4] = ls[:, 0:4] | ((ls[:, 4:8] >> 4) << 6)
@@ -153,7 +144,6 @@ def _pack_k_scales(ls, lm):
 
 
 def _quantize_qk_min(x, nmax, rmin, rdelta, nstep):
-    """Shared Q4_K / Q5_K math over (nb, 256) blocks: (d bytes, dmin bytes, scale bytes, L (nb, 256))."""
     nb = x.shape[0]
     sub = x.reshape(nb * 8, 32)
     av_x = torch.sqrt(_sum(sub * sub) / 32)
@@ -246,7 +236,6 @@ def _quantize_q8_0(x):
     return torch.cat([_fp16_bytes(d), q.to(torch.int8).view(torch.uint8).reshape(nb, 32)], dim = -1)
 
 
-# ggml type -> (elements per block, bytes per block, quantizer over (blocks, elements) float32 rows).
 REQUANT_TYPES = {
     GGML_F32: (1, 4, None),
     GGML_F16: (1, 2, None),
@@ -257,7 +246,6 @@ REQUANT_TYPES = {
     GGML_Q6_K: (QK_K, 210, _quantize_q6_k),
 }
 
-# Elements per quantizer call: bounds the transient working set (about 50 bytes per element for Q4_K).
 _CHUNK_ELEMENTS = 1 << 22
 
 
@@ -266,7 +254,6 @@ def quantize_rows(
     ggml_type,
     chunk_elements = _CHUNK_ELEMENTS,
 ):
-    """float32 `(rows, cols)` -> uint8 `(rows, row_bytes)` in `ggml_type`, as ggml's reference quantizer."""
     if ggml_type not in REQUANT_TYPES:
         raise NotImplementedError(f"Unsloth: no GGUF requantizer for ggml type {ggml_type}")
     rows, cols = x.shape

@@ -11,18 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Merged GGUF export of a LoRA trained on a packed GGUF base, GGUF to GGUF.
-
-The general route dequantizes the whole base to a 16-bit checkpoint, merges into a second 16-bit checkpoint,
-converts that to a 16-bit GGUF and quantizes it: three 16-bit writes of the model. Here the source GGUF is copied
-once: tensors without a LoRA go over byte for byte, and each adapted tensor is decoded, gets `W + scaling * B @ A`
-and is quantized back to its own GGUF type on the device the model sits on, one tensor at a time. No 16-bit copy
-touches the disk and host memory holds one tensor's blocks.
-
-Taken only when the result is the same file the general route would aim for: one requested quantization equal to
-the source's file type, plain LoRA on packed Linear layers, no imatrix. Anything else (and
-`UNSLOTH_GGUF_STREAM_MERGE=0`) keeps the general route."""
-
 import os
 import struct
 
@@ -60,13 +48,11 @@ _METHOD_FTYPE = {
     "bf16": 32,
 }
 
-# GGUF metadata value types: fixed sizes; 8 = string, 9 = array.
 _SCALAR_SIZE = {0: 1, 1: 1, 2: 2, 3: 2, 4: 4, 5: 4, 6: 4, 7: 1, 10: 8, 11: 8, 12: 8}
 _GGUF_STRING = 8
 _GGUF_ARRAY = 9
 _GGUF_UINT32 = 4
 _CHAT_TEMPLATE_KEY = "tokenizer.chat_template"
-# String arrays read in full; every other array is skipped.
 _TOKENS_KEY = "tokenizer.ggml.tokens"
 
 
@@ -78,13 +64,7 @@ def stream_merge_enabled():
     return os.environ.get(STREAM_MERGE_ENV, "1").strip().lower() not in ("0", "false", "no", "off")
 
 
-# ------------------------------------------------------------------------------------------------------------
-# GGUF layout (header only; tensor data is never parsed here)
-# ------------------------------------------------------------------------------------------------------------
-
-
 def read_gguf_layout(path):
-    """Byte layout of a GGUF file: metadata entries with their byte spans, tensor infos, alignment, data start."""
     with open(path, "rb") as f:
         head = f.read(24)
         if len(head) < 24 or head[:4] != b"GGUF":
@@ -227,7 +207,6 @@ def _string_kv(key, value):
 
 
 def _rewritten_header(layout, chat_template):
-    """The source header with `tokenizer.chat_template` set to `chat_template` (None: unchanged)."""
     header = layout["header"]
     if chat_template is None or layout["values"].get(_CHAT_TEMPLATE_KEY) == chat_template:
         return header
@@ -238,11 +217,6 @@ def _rewritten_header(layout, chat_template):
     kv_end = layout["tensor_info_start"]
     n_kv = len(layout["kvs"]) + 1
     return header[:16] + struct.pack("<Q", n_kv) + header[24:kv_end] + encoded + header[kv_end:]
-
-
-# ------------------------------------------------------------------------------------------------------------
-# Planning
-# ------------------------------------------------------------------------------------------------------------
 
 
 def _normalized_methods(quantization_method):
@@ -281,9 +255,7 @@ def _lora_layers(model):
 
 
 def _llama_row_orders(rows, config):
-    """Candidate GGUF row orders for a weight with `rows` rows: identity, and llama.cpp's rotary permutation for the
-    attention head counts (the converters store llama-style q / k that way). Index r of an order holds the model row
-    that GGUF row r stores."""
+    """Candidate row orders: None, or llama.cpp's rotary permutation. order[r] is the model row GGUF row r stores."""
     orders = [None]
     text = config.get_text_config() if hasattr(config, "get_text_config") else config
     for heads in {
@@ -300,8 +272,7 @@ def _llama_row_orders(rows, config):
 
 
 def _tokenizer_mismatch(tokenizer, values):
-    """Why the tokenizer is not the source GGUF's vocabulary (the copied header keeps that), or None. Chat template
-    edits such as `map_eos_token` rename tokens without changing the vocabulary size."""
+    """Why the tokenizer differs from the GGUF's vocabulary, or None; renames keep the size, so compare tokens."""
     tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     tokens = values.get(_TOKENS_KEY)
     if not isinstance(tokens, list):
@@ -369,8 +340,7 @@ def _read_f32_tensor(layout, info):
 
 
 def _rope_mismatch(config, layout):
-    """Why the model's context length or RoPE differs from the source GGUF's (the copied header keeps the source's),
-    or None. A `rope_scaling` or a `max_seq_length` past the native window changes them at load."""
+    """Why the context length or RoPE differs from the source GGUF's (the copied header keeps it), or None."""
     values = layout["values"]
     arch = values.get("general.architecture")
     text = config.get_text_config() if hasattr(config, "get_text_config") else config
@@ -421,7 +391,6 @@ def plan_stream_merge(
     imatrix_file = None,
     first_conversion = None,
 ):
-    """(plan, None) when the streamed GGUF to GGUF merge applies, else (None, reason)."""
     if not stream_merge_enabled():
         return None, f"{STREAM_MERGE_ENV}=0"
     try:
@@ -541,13 +510,7 @@ def plan_stream_merge(
     }, None
 
 
-# ------------------------------------------------------------------------------------------------------------
-# Writing
-# ------------------------------------------------------------------------------------------------------------
-
-
 def _copy_range(src, dst, offset, count):
-    """Copy `count` bytes of `src` from `offset` to `dst`'s position: kernel side where the OS can."""
     src.seek(offset)
     remaining = count
     copy_file_range = getattr(os, "copy_file_range", None)
@@ -565,7 +528,7 @@ def _copy_range(src, dst, offset, count):
                 remaining -= done
         except OSError:
             pass
-        # copy_file_range leaves both file positions alone; the loop below resumes after what it copied.
+        # copy_file_range leaves both file positions alone, so seek to where it stopped.
         dst.seek(out_position)
         src.seek(offset)
     while remaining:
@@ -587,7 +550,6 @@ def _lora_delta(layer, adapters, device):
 
 
 def _merged_tensor_bytes(src, info, layer, adapters, config):
-    """The adapted tensor's new GGUF bytes (host uint8), checked against the source bytes first."""
     from .gguf_packed import _resident_packed
     from .gguf_requant import quantize_rows
 
@@ -626,7 +588,6 @@ def write_stream_merged_gguf(
     output_path,
     chat_template = None,
 ):
-    """Write the merged GGUF to `output_path`: the source with every planned tensor merged and requantized."""
     layout = plan["layout"]
     header = _rewritten_header(layout, chat_template)
     alignment = layout["alignment"]

@@ -1,8 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-"""Merged GGUF export of a LoRA on a packed GGUF base, streamed GGUF to GGUF (models/gguf_stream_merge.py): the
-untouched tensors are the source's bytes, each adapted tensor is the source weight plus the LoRA delta quantized
-back to its own type with ggml's reference quantizer, and no 16-bit copy is written."""
 
 import hashlib
 import os
@@ -28,9 +25,9 @@ _GGML_GOLDEN = {
 def _golden_input():
     rng = np.random.default_rng(1234)
     x = (rng.standard_normal((16, 1024)) ** 3 * 0.01).astype(np.float32)
-    x[0, :256] = 0  # an all-zero block
-    x[1, :256] = 1e-3  # a constant block
-    x[2] = np.abs(x[2])  # no negative values
+    x[0, :256] = 0
+    x[1, :256] = 1e-3
+    x[2] = np.abs(x[2])
     return torch.from_numpy(x)
 
 
@@ -56,10 +53,6 @@ def test_requantizer_chunks_rows_without_changing_bytes():
     assert torch.equal(whole, chunked)
 
 
-# ----------------------------------------------------------------------------------------------------------
-# A tiny llama GGUF (q / k stored in llama.cpp's rotary row order) loaded packed, LoRA on top, merged.
-# ----------------------------------------------------------------------------------------------------------
-
 _HIDDEN, _HEADS, _KV, _HEAD_DIM, _FFN, _LAYERS, _VOCAB = 256, 2, 1, 128, 512, 2, 512
 _TYPES = {
     "attn_q": "Q4_K",
@@ -77,11 +70,10 @@ _TARGETS = [
     "o_proj",
     "gate_proj",
     "down_proj",
-]  # up_proj stays untouched
+]
 
 
 def _blocks(type_name, rows, cols, seed):
-    """Valid blocks of a smooth random weight, made by the requantizer itself."""
     rng = np.random.default_rng(seed)
     weight = torch.from_numpy((rng.standard_normal((rows, cols)) * 0.02).astype(np.float32))
     return rq.quantize_rows(weight, ref.GGML_TYPE_IDS[type_name])
@@ -201,8 +193,7 @@ def test_stream_merge_copies_untouched_tensors_and_merges_the_rest(tmp_path):
     field = reader.fields["general.file_type"]
     assert int(field.parts[field.data[0]][0]) == 15
 
-    # Read back by transformers (which undoes llama.cpp's q / k row order): every adapted weight is the source
-    # weight plus the LoRA delta, quantized to its type; everything else is the source.
+    # Read back by transformers, which undoes llama.cpp's q / k row order.
     dense = AutoModelForCausalLM.from_pretrained(
         out.parent, gguf_file = out.name, dtype = torch.float32, attn_implementation = "eager"
     )
@@ -264,7 +255,6 @@ def test_kill_switch_and_unsupported_requests_take_the_16bit_route(tmp_path, mon
 def test_moved_source_or_changed_blocks_fall_back(tmp_path):
     model = _packed_lora(tmp_path)
     plan, _ = sm.plan_stream_merge(model, None, "q4_k_m")
-    # Loaded blocks that are not the file's rows: refused before anything is merged into the wrong rows.
     info, name, layer, adapters = plan["targets"][0]
     packed = layer.get_base_layer().weight_packed
     with torch.no_grad():
@@ -279,8 +269,6 @@ def test_moved_source_or_changed_blocks_fall_back(tmp_path):
 
 
 class _Tokenizer:
-    """The parts of a tokenizer the plan reads: the tiny GGUF's vocabulary, optionally edited."""
-
     def __init__(
         self,
         tokens,
@@ -336,7 +324,7 @@ def test_llama3_rope_factors_are_checked_against_rope_freqs(tmp_path):
         "rope_theta": 10000.0,
     }
     factors = sm._llama3_rope_factors(llama3, 10000.0, _HEAD_DIM)
-    assert factors.min() == 1 and factors.max() == 8  # both ends and the smooth band are exercised
+    assert factors.min() == 1 and factors.max() == 8
     writer = gguf.GGUFWriter(str(tmp_path / "r.gguf"), "llama")
     writer.add_uint32("llama.context_length", 256)
     writer.add_float32("llama.rope.freq_base", 10000.0)
@@ -367,8 +355,7 @@ def test_header_rewrite_keeps_every_other_byte(tmp_path):
 
 
 def test_gguf_export_passes_no_stray_local_to_the_merge():
-    """unsloth_save_pretrained_gguf hands `dict(locals())` to the 16-bit merge as save kwargs: every name bound
-    before that snapshot (outside branches that return) must be a parameter or removed again."""
+    """Names bound before the `dict(locals())` save snapshot must be parameters, or deleted again."""
     import ast
     from pathlib import Path
 
