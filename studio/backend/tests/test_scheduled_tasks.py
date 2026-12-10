@@ -1180,7 +1180,12 @@ def test_a_provisional_tool_start_is_completed_not_saved_twice():
                 "tool_call_id": "call_0",
                 "arguments": {"q": "long"},
             },
-            {"type": "tool_end", "tool_name": "mcp__docs__find", "tool_call_id": "call_0", "result": "ok"},
+            {
+                "type": "tool_end",
+                "tool_name": "mcp__docs__find",
+                "tool_call_id": "call_0",
+                "result": "ok",
+            },
         ]
     )
 
@@ -1205,7 +1210,10 @@ def test_an_mcp_app_result_keeps_its_widget_out_of_the_replayed_text():
     images = '\n__MCP_IMAGES__:[{"data": "aGk=", "mimeType": "image/png"}]'
     result = "Found it." + "\n__MCP_UI__:" + json.dumps(ui)
 
-    assert scheduler_module._tool_result("mcp__docs__find", result) == {"text": "Found it.", "ui": ui}
+    assert scheduler_module._tool_result("mcp__docs__find", result) == {
+        "text": "Found it.",
+        "ui": ui,
+    }
     shaped = scheduler_module._tool_result("mcp__docs__find", result + images)
     assert shaped["ui"] == ui and "__MCP_UI__" not in shaped["text"]
     assert scheduler_module._tool_result("mcp__docs__find", "plain") == "plain"
