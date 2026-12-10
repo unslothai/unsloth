@@ -1664,24 +1664,33 @@ def test_collective_device_follows_the_backend(ga, monkeypatch, backend, cuda, a
     assert mod._collective_device(None) == expected
 
 
-@pytest.mark.parametrize("window_s, windows", [(1.3, 3), (0.9, 6), (0.5, 8)])
+@pytest.mark.parametrize(
+    "window_s, windows, first_s",
+    [(1.3, 3, 1.0), (0.9, 6, 1.0), (0.5, 8, 1.0), (1.3, 3, 3.0)],
+)
 def test_auto_keeps_windows_only_when_they_are_not_slower(
-    ga, tmp_path, monkeypatch, capsys, window_s, windows
+    ga, tmp_path, monkeypatch, capsys, window_s, windows, first_s
 ):
     """auto times its windowed steps against standard ones (the probe steps and two control steps after three
     windows): windows slower beyond the margin (a disk tier the page cache serves) turn off for the run, faster ones
     stay; windows far faster than the standard steps already timed stay without control steps (8 of 10 steps
-    windowed). Either way the run trains exactly like standard accumulation."""
+    windowed). A slow first step (warm-up) is no baseline: it must not make slower windows look clearly faster.
+    Either way the run trains exactly like standard accumulation."""
     import types
 
     mod, engine = ga
     _needs_rng_plans(mod)
     base = _train(mod, tmp_path, monkeypatch, "0", steps = 10)
     clock = [0.0]
+    calls = [0]
 
     def perf_counter():
         state = _LAST[0].__dict__.get("_unsloth_layer_major_timing") if _LAST else None
-        clock[0] += window_s if state is not None and state["kind"] == "win" else 1.0
+        calls[0] += 1
+        if state is not None and state["kind"] == "win":
+            clock[0] += window_s
+        else:
+            clock[0] += first_s if calls[0] == 2 else 1.0
         return clock[0]
 
     monkeypatch.setattr(mod, "time", types.SimpleNamespace(perf_counter = perf_counter))

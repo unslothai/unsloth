@@ -34,10 +34,11 @@ Every rank votes before and inside each window, so all issue the same collective
 
 import copy
 import functools
-import time
 import inspect
 import os
+import statistics
 import sys
+import time
 import threading
 from collections.abc import Mapping
 
@@ -435,12 +436,16 @@ def _timing_step_begin(trainer):
             "win": [],
             "controls": 0,
             "decided": False,
+            "warm": False,
         },
     )
     now = time.perf_counter()
     epoch = compile_epoch() if compile_epoch is not None else None
     if state["t"] is not None and epoch == state["epoch"]:
-        state["win" if state["kind"] == "win" else "std"].append(now - state["t"])
+        # The first step pays one-time costs (CUDA and kernel warm-up, cold page cache), so it is not a baseline.
+        if state["warm"]:
+            state["win" if state["kind"] == "win" else "std"].append(now - state["t"])
+        state["warm"] = True
     state["t"], state["epoch"], state["kind"] = now, epoch, "std"
 
 
@@ -453,19 +458,16 @@ def _timing_hold(trainer):
     if state["controls"] == 0 and state["std"]:
         # Clearly faster than the standard steps already timed (a disk tier on a real drive): keep windows without
         # spending control steps on it.
-        std, win = sorted(state["std"]), sorted(state["win"])
-        if win[len(win) // 2] < std[len(std) // 2] * (1 - _TIMING_CLEAR):
+        if statistics.median(state["win"]) < statistics.median(state["std"]) * (1 - _TIMING_CLEAR):
             state["decided"] = True
             return False
     if state["controls"] < _TIMING_CONTROLS:
         state["controls"] += 1
         return True
     state["decided"] = True
-    std = sorted(state["std"])
-    win = sorted(state["win"])
-    if not std:
+    if not state["std"]:
         return False
-    std_mid, win_mid = std[len(std) // 2], win[len(win) // 2]
+    std_mid, win_mid = statistics.median(state["std"]), statistics.median(state["win"])
     if win_mid > std_mid * (1 + _TIMING_MARGIN):
         _say_once(
             trainer,
