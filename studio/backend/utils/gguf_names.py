@@ -160,6 +160,12 @@ def is_strata_loop_filename(path: str) -> bool:
     return _STRATA_LOOP_RE.search(name) is not None
 
 
+def is_strata_pack_label(label: str) -> bool:
+    """A pack selector (Balanced, SQ-20), not a generic repo tag (latest, 8b)."""
+    label = (label or "").strip()
+    return bool(label) and bool(_STRATA_SQ_RE.search(label) or _STRATA_PACK_RE.search(label))
+
+
 def extract_strata_variant_label(path: str) -> str:
     stem = _strata_stem(path)
     sq = _STRATA_SQ_RE.search(stem)

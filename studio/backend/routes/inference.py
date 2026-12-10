@@ -42957,12 +42957,19 @@ def _managed_engine_gguf_entry(backend) -> Optional[dict]:
 
 
 def _strata_pack_pin_matches(entry, variant) -> Optional[bool]:
-    """A Strata pack pin (repo:Balanced) is no quant label: it matches only the pack being served."""
+    """A Strata pack pin (repo:Balanced) matches only the pack being served; other tags fall through."""
     from core.inference.openai_auto_download import looks_like_quant
+    from utils.gguf_names import is_strata_pack_label
 
-    if not variant or (entry or {}).get("engine") != "strata" or looks_like_quant(variant):
+    served = (entry or {}).get("gguf_variant") or ""
+    if (
+        (entry or {}).get("engine") != "strata"
+        or not is_strata_pack_label(served)
+        or not is_strata_pack_label(variant or "")
+        or looks_like_quant(variant)
+    ):
         return None
-    return (entry.get("gguf_variant") or "").lower() == variant.lower()
+    return served.lower() == variant.lower()
 
 
 def _managed_engine_gguf_variant(backend) -> Optional[str]:
