@@ -330,7 +330,6 @@ def test_health_reads_the_pause_off_the_event_loop(store, monkeypatch):
     monkeypatch.setattr(tool_policy, "tool_calls_paused", spy)
     request = main.Request({"type": "http", "app": main.app, "headers": [], "query_string": b""})
 
-
     async def subject(_request):
         return "alice"
 
