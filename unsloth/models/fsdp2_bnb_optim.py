@@ -327,6 +327,17 @@ class _LocalShardMixin:
 
     @torch.no_grad()
     def update_step(self, group, p, gindex, pindex):
+        state = self.state.get(p)
+        if state and state.pop(_GNORM_UNSEEDED, False):
+            # bitsandbytes fills the history only on step 1; a resumed step would clip against zeros.
+            gnorm_vec = state.get("gnorm_vec")
+            if gnorm_vec is not None and state.get("step", 0) >= 1 and p.grad is not None:
+                grad = _local_grad(p.grad, _dtensor_class())
+                gnorm_vec.copy_(
+                    torch.linalg.vector_norm(grad, dtype = torch.float32)
+                    .square()
+                    .expand_as(gnorm_vec)
+                )
         return self._shard_call("update_step", group, p, gindex, pindex, with_grad = True)
 
     def prefetch_state(self, p):

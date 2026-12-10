@@ -124,6 +124,25 @@ if mode == "save":  # the history checkpoints another world size resumes
 if mode.startswith("load_"):  # load_<fmt>_<saved world size>: resume it on this world size
     _, fmt, saved_world = mode.split("_")
     out[f"resized_{{fmt}}_{{saved_world}}_{{world}}"] = resume_resized(fmt, int(saved_world))
+if mode == "kernel":  # the stand-in blind to the marker, as the bitsandbytes CUDA kernel: the wrapper seeds
+    import bitsandbytes.optim.optimizer as stand_in
+    stand_in._GNORM_UNSEEDED = "_unsloth_marker_not_read"
+    for fmt in {_FORMATS!r}:
+        for bits in (8, 32):
+            w = weight()
+            source = make([w], bits, 100)
+            w.grad = torch.zeros_like(w)
+            source.step()
+            checkpoint = save(source, w, fmt, f"kernel_plain_{{bits}}")
+            w = weight()
+            opt = make([w], bits, 5)
+            load(opt, w, fmt, checkpoint)
+            resaved = save(opt, w, fmt, f"kernel_resaved_{{bits}}")
+            out[f"kernel_{{fmt}}_{{bits}}"] = first_move(opt, w)
+            w = weight()
+            opt = make([w], bits, 5)
+            load(opt, w, fmt, resaved)
+            out[f"kernel_resaved_{{fmt}}_{{bits}}"] = first_move(opt, w)
 if mode != "main":
     if dist.get_rank() == 0:
         print("OUT " + json.dumps(out), flush = True)
@@ -307,6 +326,7 @@ def fsdp2(tmp_path_factory):
     # 1 and 2 ranks save clipping history (2 ranks also run the other cases); then each resumes on the other
     out = _ranks(script, 1, "save", directory)
     out.update(_ranks(script, 2, "main", directory))
+    out.update(_ranks(script, 2, "kernel", directory))
     for fmt in ("pt", "dcp"):
         for saved, loaded in ((2, 1), (1, 2)):
             result = _ranks(script, loaded, f"load_{fmt}_{saved}", directory, check = False)
@@ -348,6 +368,14 @@ def test_fsdp2_checkpoint_without_history_moves_on_first_step(fsdp2, fmt, bits):
 def test_fsdp2_save_before_first_step_keeps_history_unseeded(fsdp2, fmt, bits):
     # Before: the re-save exported the pending zero history and the next resume clipped against it.
     assert fsdp2[f"resaved_{fmt}_{bits}"] == 1, fsdp2
+
+
+@pytest.mark.parametrize("fmt", _FORMATS)
+@pytest.mark.parametrize("bits", [8, 32])
+def test_fsdp2_wrapper_seeds_history_for_bitsandbytes_kernel(fsdp2, fmt, bits):
+    # bitsandbytes fills the history only on step 1, so the FSDP2 wrapper seeds it before a resumed step.
+    assert fsdp2[f"kernel_{fmt}_{bits}"] == 1, fsdp2
+    assert fsdp2[f"kernel_resaved_{fmt}_{bits}"] == 1, fsdp2
 
 
 @pytest.mark.parametrize("fmt", _FORMATS)
