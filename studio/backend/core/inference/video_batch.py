@@ -182,10 +182,12 @@ def load_decline_reason(state: Any) -> Optional[str]:
     auto_eager = eager and fam.name in EAGER_STREAMED_FAMILIES and streamed_load(state)
     for module in _denoisers(pipe):
         why = compiled_denoiser(module)
+        # Wan, forced too: an eager batch loses the compiled fusions (2x slower, rows drift from solo) and a
+        # batch on the compiled graphs measured no faster than serial.
         if (
             why is not None
             and not resident
-            and (not eager or (chosen == "auto" and not auto_eager))
+            and (not eager or fam.name in WAN_FAMILIES or (chosen == "auto" and not auto_eager))
         ):
             return f"{why}: one compiled clip is faster than a batch run eager"
         try:
