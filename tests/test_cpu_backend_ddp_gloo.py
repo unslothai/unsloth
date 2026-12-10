@@ -194,6 +194,7 @@ def _close(
 
 @pytest.mark.skipif(not _zoo_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 @pytest.mark.skipif(sys.platform == "win32", reason = "torchrun gloo on Windows is not covered here")
+@pytest.mark.slow  # several torchrun launches: minutes on a loaded CPU
 def test_cpu_ddp_gloo_matches_one_process_and_resumes(tmp_path):
     import torch.distributed as dist
 
@@ -240,6 +241,7 @@ def test_cpu_ddp_gloo_matches_one_process_and_resumes(tmp_path):
 
 @pytest.mark.skipif(not _zoo_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 @pytest.mark.skipif(sys.platform == "win32", reason = "torchrun gloo on Windows is not covered here")
+@pytest.mark.slow  # several torchrun launches: minutes on a loaded CPU
 def test_cpu_parallel_auto_resolves_to_ddp(tmp_path):
     import torch.distributed as dist
 
