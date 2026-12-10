@@ -135,6 +135,13 @@ def test_quant_type():
     assert all(quant_tag in m.model_path for m in dynamic_quant_models)
 
 
+def test_search_models_without_filters_returns_list():
+    result = search_models()
+    assert isinstance(result, list)
+    assert len(result) == len(MODEL_REGISTRY)
+    assert result[0] is next(iter(MODEL_REGISTRY.values()))
+
+
 def _run_registry_child(body: str) -> subprocess.CompletedProcess:
     """Child imports conftest first, since unsloth.registry raises NotImplementedError on CPU-only CI."""
     tests_dir = os.path.dirname(os.path.abspath(__file__))
