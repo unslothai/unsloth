@@ -27,6 +27,7 @@ __all__ = [
     "nf4_hybrid_resident_decision",
     "nf4_hybrid_auto_offload_decision",
     "nf4_hybrid_auto_resident_fits",
+    "nf4_hybrid_prefetch_sizes",
 ]
 
 NF4_HYBRID_EXPERTS_ONLY_ENV = "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"
@@ -179,6 +180,93 @@ def nf4_hybrid_resident_decision(old, new, free):
     return False, f"they would need {new_cards} GPUs instead of {old_cards}"
 
 
+_SIZES = {}  # header sizing started early by nf4_hybrid_prefetch_sizes: key -> [thread, result, error]
+
+
+def _sizes_key(model_name, base, hybrid, revision, subfolder, variant):
+    return (str(model_name), revision, subfolder or "", variant, tuple(base), tuple(hybrid))
+
+
+def _compute_header_sizes(
+    model_name, base, hybrid, token, revision, subfolder, cache_dir, local_files_only, variant
+):
+    """(old, new) weight bytes of the NF4 load without and with the 16-bit modules, from the safetensors headers.
+    A downloaded snapshot answers from disk; only a checkpoint not on disk yet asks the Hub."""
+    from ..parallel_auto import _checkpoint_tensors, checkpoint_estimate
+
+    hub = dict(
+        token = token,
+        revision = revision,
+        subfolder = subfolder or "",
+        cache_dir = cache_dir,
+        variant = variant,
+    )
+    try:
+        tensors = _checkpoint_tensors(model_name, local_files_only = True, **hub)
+    except Exception:
+        if local_files_only:
+            raise
+        tensors = _checkpoint_tensors(model_name, local_files_only = False, **hub)
+    old, _ = checkpoint_estimate(tensors, load_in_4bit = True, skip_modules = list(base))
+    new, _ = checkpoint_estimate(tensors, load_in_4bit = True, skip_modules = list(base) + list(hybrid))
+    return old, new
+
+
+def nf4_hybrid_prefetch_sizes(
+    model_name,
+    base_skip_modules,
+    hybrid_skip_modules,
+    token = None,
+    revision = None,
+    subfolder = "",
+    cache_dir = None,
+    local_files_only = False,
+    variant = None,
+):
+    """Start the header sizing on a daemon thread, so it overlaps the loader's planning instead of adding to it."""
+    import threading
+
+    key = _sizes_key(
+        model_name, base_skip_modules, hybrid_skip_modules, revision, subfolder, variant
+    )
+    entry = [None, None, None]
+
+    def run():
+        try:
+            entry[1] = _compute_header_sizes(
+                model_name, base_skip_modules, hybrid_skip_modules, token, revision, subfolder, cache_dir,
+                local_files_only, variant,
+            )  # fmt: skip
+        except Exception as error:
+            entry[2] = error
+
+    entry[0] = threading.Thread(target = run, name = "unsloth-nf4-hybrid-sizes", daemon = True)
+    _SIZES[key] = entry
+    entry[0].start()
+
+
+def _header_sizes(
+    model_name, base, hybrid, token, revision, subfolder, cache_dir, local_files_only, variant
+):
+    entry = _SIZES.pop(_sizes_key(model_name, base, hybrid, revision, subfolder, variant), None)
+    if entry is None:
+        return _compute_header_sizes(
+            model_name,
+            base,
+            hybrid,
+            token,
+            revision,
+            subfolder,
+            cache_dir,
+            local_files_only,
+            variant,
+        )
+    entry[0].join()
+    if entry[2] is not None:
+        raise entry[2]
+    return entry[1]
+
+
 def nf4_hybrid_experts_only_fits(
     model_name,
     base_skip_modules,
@@ -210,22 +298,10 @@ def nf4_hybrid_experts_only_fits(
             devices = _placement_devices(device_map, torch.cuda.device_count(), current)
         if not devices:
             return False, None, "the device map is not one this check can size"
-        from ..parallel_auto import _checkpoint_tensors, checkpoint_estimate
-
-        tensors = _checkpoint_tensors(
-            model_name,
-            token = token,
-            revision = revision,
-            subfolder = subfolder or "",
-            cache_dir = cache_dir,
-            local_files_only = bool(local_files_only),
-            variant = variant,
-        )
-        base = list(base_skip_modules)
-        old, _ = checkpoint_estimate(tensors, load_in_4bit = True, skip_modules = base)
-        new, _ = checkpoint_estimate(
-            tensors, load_in_4bit = True, skip_modules = base + list(hybrid_skip_modules)
-        )
+        old, new = _header_sizes(
+            model_name, base_skip_modules, hybrid_skip_modules, token, revision, subfolder, cache_dir,
+            local_files_only, variant,
+        )  # fmt: skip
         free = [int(torch.cuda.mem_get_info(d)[0]) for d in devices]
     except Exception as error:
         return False, None, f"their size could not be checked ({type(error).__name__})"
@@ -264,22 +340,10 @@ def nf4_hybrid_auto_resident_fits(
     try:
         if not budgets:
             return False, None, "the planner reported no GPU budget"
-        from ..parallel_auto import _checkpoint_tensors, checkpoint_estimate
-
-        tensors = _checkpoint_tensors(
-            model_name,
-            token = token,
-            revision = revision,
-            subfolder = subfolder or "",
-            cache_dir = cache_dir,
-            local_files_only = bool(local_files_only),
-            variant = variant,
-        )
-        base = list(base_skip_modules)
-        old, _ = checkpoint_estimate(tensors, load_in_4bit = True, skip_modules = base)
-        new, _ = checkpoint_estimate(
-            tensors, load_in_4bit = True, skip_modules = base + list(hybrid_skip_modules)
-        )
+        old, new = _header_sizes(
+            model_name, base_skip_modules, hybrid_skip_modules, token, revision, subfolder, cache_dir,
+            local_files_only, variant,
+        )  # fmt: skip
     except Exception as error:
         return False, None, f"their size could not be checked ({type(error).__name__})"
     extra = max(0, new - old)

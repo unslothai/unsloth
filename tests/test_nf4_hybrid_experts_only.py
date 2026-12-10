@@ -538,3 +538,20 @@ def test_studio_estimator_counts_the_kept_linears(env, monkeypatch):
         monkeypatch.setenv("UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT", "1")
         assert ve.extract_arch_config(config).nf4_kept_16bit_elements == 0
         monkeypatch.delenv("UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT")
+
+
+def test_prefetched_sizes_are_used_once(monkeypatch):
+    """nf4_hybrid_prefetch_sizes reads the headers on a thread; the check then joins it instead of reading again."""
+    import unsloth.parallel_auto as pa
+    from unsloth.models.nf4_hybrid import nf4_hybrid_auto_resident_fits, nf4_hybrid_prefetch_sizes
+
+    calls = []
+    _mock_sizes(monkeypatch, [0], 20 * GIB, 22 * GIB)
+    monkeypatch.setattr(pa, "_checkpoint_tensors", lambda *a, **k: calls.append(k) or "tensors")
+    hybrid = nf4_hybrid_skip_modules(["qwen4_moe"])
+    nf4_hybrid_prefetch_sizes("m", ["lm_head"], hybrid)
+    assert nf4_hybrid_auto_resident_fits("m", ["lm_head"], hybrid, {0: 40 * GIB}, 3 * GIB)[0]
+    # The snapshot on disk answered (local_files_only first): one read, by the thread.
+    assert len(calls) == 1 and calls[0]["local_files_only"] is True
+    nf4_hybrid_auto_resident_fits("m", ["lm_head"], hybrid, {0: 40 * GIB}, 3 * GIB)
+    assert len(calls) == 2  # not prefetched again: read in line

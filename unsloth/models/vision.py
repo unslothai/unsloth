@@ -443,6 +443,7 @@ from .nf4_hybrid import (
     nf4_hybrid_experts_only_fits,
     nf4_hybrid_experts_only_mode,
     nf4_hybrid_load_skip_modules,
+    nf4_hybrid_prefetch_sizes,
 )
 from ..device_type import (
     xpu_keeps_explicit_bf16,
@@ -5356,6 +5357,19 @@ class FastBaseModel:
             full_finetuning = full_finetuning,
         )
         _nf4_hybrid_extra = None
+        if _nf4_hybrid_skip and nf4_hybrid_experts_only_mode() != "force":
+            # The header sizing runs beside the planning below instead of after it.
+            nf4_hybrid_prefetch_sizes(
+                model_name,
+                SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
+                _nf4_hybrid_skip,
+                token = token,
+                revision = _revision,
+                subfolder = kwargs.get("subfolder"),
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
+                variant = kwargs.get("variant"),
+            )
 
         def _nf4_hybrid_fits(hybrid = None):
             return nf4_hybrid_experts_only_fits(
