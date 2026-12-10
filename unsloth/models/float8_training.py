@@ -679,7 +679,9 @@ INT8_LORA_AUTO_DATACENTER = {(8, 0): ("A100", 2560), (8, 9): ("L4", 2048)}
 # Measured families only: Gemma-4 activations round worse in int8 (L4 KLD 0.023-0.027 vs Qwen3-4B 0.0036).
 INT8_LORA_AUTO_DATACENTER_FAMILIES = ("qwen3",)
 _INT8_LORA_AUTO_DATACENTER_MEASURED = "A100 1.24x at Qwen3-8B, L4 1.29x at Qwen3-4B"
-_INT8_LORA_NF4_MEASURED = "TBD"
+# Measured data-center cards for a 4-bit base (the 16-bit rules for family and hidden size apply as well).
+_INT8_LORA_NF4_DATACENTER = ("L4",)
+_INT8_LORA_NF4_MEASURED = "L4 1.28x at Qwen3-4B"
 _INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
 _INT8_LORA_AUTO_VRAM_MARGIN = 256 << 20
 
@@ -895,8 +897,8 @@ def int8_lora_auto_reason(
         if capability not in INT8_LORA_AUTO_CAPABILITIES:
             return f"sm_{capability[0]}{capability[1]} is not measured for the automatic int8 base"
         return "not a GeForce card and not a measured data-center card"
-    if from_nf4 and not geforce:
-        return "a 4-bit base moves to the int8 kernels only on measured GeForce cards"
+    if from_nf4 and not geforce and datacenter[0] not in _INT8_LORA_NF4_DATACENTER:
+        return f"a 4-bit base moves to the int8 kernels only on GeForce cards and {', '.join(_INT8_LORA_NF4_DATACENTER)}"
     if _precision.get_recipe(INT8_LORA_RECIPE).gate(gpu).status not in ("explicit", "named"):
         return f"the int8 LoRA base is not measured on {gpu}"
     why = int8_lora_unavailable(gpu, device = torch.device("cuda", index))

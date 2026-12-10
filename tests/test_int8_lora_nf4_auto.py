@@ -85,6 +85,7 @@ def geforce(monkeypatch):
     [
         ("NVIDIA GeForce RTX 5090", (12, 0)),
         ("NVIDIA GeForce RTX 4090", (8, 9)),
+        ("NVIDIA L4", (8, 9)),
     ],
 )
 def test_qlora_base_on_measured_geforce_is_flagged_for_the_first_step(geforce, capsys, name, cap):
@@ -102,8 +103,8 @@ def test_qlora_base_on_measured_geforce_is_flagged_for_the_first_step(geforce, c
 @pytest.mark.parametrize(
     "change, said",
     [
-        (dict(name = "NVIDIA L4", cap = (8, 9)), "GeForce"),
-        (dict(name = "NVIDIA A100-SXM4-40GB", cap = (8, 0)), "GeForce"),
+        (dict(name = "NVIDIA A100-SXM4-40GB", cap = (8, 0)), "GeForce cards and L4"),
+        (dict(name = "NVIDIA L40S", cap = (8, 9)), "data-center"),
         (dict(name = "NVIDIA GeForce RTX 2080 Ti", cap = (7, 5)), "sm75"),
         (dict(free = 1 * GIB), "host RAM"),
         (dict(offload = False), "host RAM"),
@@ -115,6 +116,15 @@ def test_qlora_base_stays_4bit_elsewhere(geforce, change, said):
     assert said in f8t.int8_lora_auto_reason(model)
     assert f8t.int8_lora_from_env(model) is None
     assert getattr(model, "_unsloth_int8_lora_nf4", None) is None
+
+
+def test_l4_keeps_the_16bit_family_and_hidden_rules(geforce):
+    geforce.update(name = "NVIDIA L4", cap = (8, 9))
+    model = _qlora_model(hidden = 1536)
+    assert "hidden size" in f8t.int8_lora_auto_reason(model)
+    model = _qlora_model()
+    model.config.model_type = "gemma4"
+    assert "family" in f8t.int8_lora_auto_reason(model)
 
 
 def test_mixed_quantization_and_opt_out_stay_4bit(geforce, monkeypatch):
