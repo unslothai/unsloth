@@ -16,8 +16,10 @@ import { SparklesIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Suspense, lazy, memo, useCallback, useMemo, useState } from "react";
 import type { ReactNode } from "react";
+import type { OpenUIError } from "@openuidev/react-lang";
 import { GenerativeUiErrorBoundary } from "./error-boundary.tsx";
 import { readOpenUiPayload } from "./payload.ts";
+import { GENERATIVE_UI_TOOL_NAME } from "./types.ts";
 
 const LazyRenderer = lazy(() => import("./renderer.tsx"));
 
@@ -33,13 +35,13 @@ function Frame({
   return (
     <section
       aria-label={label}
-      className={`my-2 overflow-hidden rounded-xl border ${
+      className={`my-1.5 overflow-hidden rounded-xl border ${
         tone === "error"
           ? "border-destructive/40 bg-destructive/5"
           : "border-border/70 bg-muted/10"
       }`}
     >
-      <div className="flex items-center gap-2 border-b border-border/60 px-3 py-1.5 text-ui-11 font-medium text-muted-foreground">
+      <div className="flex items-center gap-2 border-b border-border/60 px-2.5 py-1 text-ui-11 font-medium text-muted-foreground">
         <HugeiconsIcon
           icon={SparklesIcon}
           strokeWidth={1.75}
@@ -47,7 +49,7 @@ function Frame({
         />
         <span>{label}</span>
       </div>
-      <div className="px-3 py-2.5">{children}</div>
+      <div className="px-2.5 py-2">{children}</div>
     </section>
   );
 }
@@ -93,7 +95,9 @@ function Fallback({
 
 const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
   args,
+  result,
   status,
+  toolCallId,
 }) => {
   const aui = useAui();
   const running = isToolCallRunning(status);
@@ -104,7 +108,7 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
   // update must not inherit the previous version's failure.
   const [renderErrorState, setRenderErrorState] = useState<{
     ui: string;
-    errors: readonly string[];
+    errors: readonly OpenUIError[];
   }>({ ui: "", errors: [] });
   const renderErrors =
     renderErrorState.ui === payload.ui ? renderErrorState.errors : [];
@@ -112,14 +116,36 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
   const streaming = running || propStatus.ui === "streaming";
 
   const onError = useCallback(
-    (errors: readonly { message: string }[]) => {
-      setRenderErrorState({
-        ui: payload.ui,
-        errors: errors.map((error) => error.message),
-      });
+    (errors: readonly OpenUIError[]) => {
+      setRenderErrorState({ ui: payload.ui, errors });
     },
     [payload.ui],
   );
+
+  // The backend rejects a program before it reaches the renderer; when the model
+  // repaired it later in the same turn, the rejected attempt stays silent.
+  const backendError =
+    status?.type === "complete" &&
+    typeof result === "string" &&
+    result.startsWith("Error:")
+      ? result
+      : null;
+  const repairedLater = useAuiState(({ message }) => {
+    const index = message.content.findIndex(
+      (part) => part.type === "tool-call" && part.toolCallId === toolCallId,
+    );
+    return (
+      index !== -1 &&
+      message.content
+        .slice(index + 1)
+        .some(
+          (part) =>
+            part.type === "tool-call" &&
+            part.toolName === GENERATIVE_UI_TOOL_NAME &&
+            part.result !== "OpenUI submission skipped.",
+        )
+    );
+  });
 
   const sendFollowUp = useCallback(
     (message: string) => {
@@ -145,6 +171,24 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
     },
     [aui, threadRunning],
   );
+
+  if (result === "OpenUI submission skipped.") return null;
+
+  if (
+    (backendError || payload.error || renderErrors.length > 0) &&
+    repairedLater &&
+    !streaming
+  ) {
+    return null;
+  }
+
+  if (backendError && !streaming) {
+    return (
+      <Frame label="Generative UI" tone="error">
+        <Fallback ui={payload.ui} reason={backendError} />
+      </Frame>
+    );
+  }
 
   if (payload.error && !streaming) {
     return (
@@ -173,11 +217,18 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
     );
   }
 
-  const failed = renderErrors.length > 0 && !streaming;
+  const failed = !streaming && renderErrors.some(
+    ({ code, severity }) =>
+      severity !== "warning" &&
+      (code === "no-root" || code === "parse-exception" || code === "parse-failed"),
+  );
+  const degraded = !streaming && renderErrors.some(
+    ({ code, severity }) => severity !== "warning" && code !== "excess-args",
+  );
   const fallback = (
     <Fallback
       ui={payload.ui}
-      reason={renderErrors[0] ?? "The generated interface was not valid."}
+      reason="The generated program could not be parsed or rendered."
     />
   );
 
@@ -197,6 +248,11 @@ const GenerativeUiToolUIImpl: ToolCallMessagePartComponent = ({
               onAction={sendFollowUp}
               onError={onError}
             />
+            {degraded && (
+              <p role="status" className="mt-2 text-xs text-muted-foreground">
+                Some generated values or components are unavailable. Check calculation inputs or regenerate the interface.
+              </p>
+            )}
           </Suspense>
         </GenerativeUiErrorBoundary>
       )}

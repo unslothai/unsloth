@@ -3,7 +3,7 @@
 
 from core.inference import tools
 from core.inference.openui_prompt import OPENUI_TOOL_INSTRUCTIONS
-from core.inference.tool_loop_controller import _ONE_SHOT_TOOLS
+from core.inference.tool_loop_controller import ToolLoopController, _ONE_SHOT_TOOLS
 
 
 def test_render_openui_is_a_registered_local_tool():
@@ -12,7 +12,7 @@ def test_render_openui_is_a_registered_local_tool():
     assert tools.RENDER_OPENUI_TOOL["function"]["parameters"]["required"] == ["ui"]
     assert "OpenUI Lang" in tools.RENDER_OPENUI_TOOL["function"]["description"]
     assert "Stack(" in tools.RENDER_OPENUI_TOOL["function"]["description"]
-    assert len(OPENUI_TOOL_INSTRUCTIONS) < 16_000
+    assert len(OPENUI_TOOL_INSTRUCTIONS) < 18_000
     assert "undefined" not in OPENUI_TOOL_INSTRUCTIONS
 
 
@@ -21,7 +21,8 @@ def test_rendering_never_runs_model_output():
         "render_openui",
         {"ui": 'root = Stack([TextContent("hello")])'},
     )
-    assert result.startswith("Rendered OpenUI interface")
+    assert "passed the server's initial checks" in result
+    assert "Rendering and calculations are unverified" in result
 
 
 def test_empty_and_oversized_payloads_are_refused():
@@ -33,6 +34,170 @@ def test_empty_and_oversized_payloads_are_refused():
         {"ui": "x" * (tools._OPENUI_MAX_CHARS + 1)},
     )
     assert oversized.startswith("Error: render_openui ui is too large")
+
+
+def test_valid_programs_with_actions_and_icons_pass_early_validation():
+    result = tools.execute_tool(
+        "render_openui",
+        {
+            "ui": (
+                "root = Stack([tag, button])\n"
+                'tag = Tag("Fast", Icon("zap"), "sm", "success")\n'
+                'button = Button("Tell me more", @ToAssistant("Tell me more"))'
+            )
+        },
+    )
+    assert result.startswith("OpenUI program passed")
+
+    total = tools.execute_tool(
+        "render_openui",
+        {"ui": 'root = Stack([TextContent("total: " + @Sum([1, 2, 3]))])'},
+    )
+    assert total.startswith("OpenUI program passed")
+
+
+def test_near_miss_payload_keys_are_accepted_like_the_frontend():
+    for key in ("code", "openui"):
+        result = tools.execute_tool(
+            "render_openui",
+            {key: 'root = Stack([TextContent("hello")])'},
+        )
+        assert result.startswith("OpenUI program passed"), result
+
+
+def test_unknown_at_expression_message_lists_the_real_rule():
+    result = tools.execute_tool(
+        "render_openui",
+        {"ui": 'root = Stack([TextContent("a" + @lf + "b")])'},
+    )
+    assert "unknown function @lf" in result
+    assert "listed in the tool description" in result
+
+
+def test_invented_helpers_are_rejected_so_the_model_can_repair():
+    for program, expected in [
+        ('root = Stack([TextContent("a" + @lf + "b")])', "unknown function @lf"),
+        ('root = Stack([TextContent(@If(1 > 2, "a", "b"))])', "unknown function @If"),
+        ('root = Stack([Query("x")])', "unknown component Query"),
+        ('root = Stack([TextContent("a")])\nhelper = function(x) x', "functions and helpers"),
+        ('text = TextContent("no root")', "missing the root"),
+        ("root = Stack([empty])", "root references undefined statement empty"),
+        ('root = Stack([TextContent("" + 2 ** 3)])', "use @Pow(base, exponent)"),
+        ('root = Stack([TextContent("" + 2 ^ 3)])', "use @Pow(base, exponent)"),
+        ("root = Stack([])\x00", "invalid null character"),
+        ("root = Stack([])\n]]>openui:context\n{}", "plain OpenUI program"),
+        ("root = Stack([" + "(" * 32 + "1" + ")" * 32 + "])", "too complex"),
+        ("root = Stack([" + "1+" * 4_001 + "1])", "too complex"),
+        (
+            'root = Stack([c])\nc = Card([t], "column")\nt = TextContent("a")',
+            "Card second argument is variant",
+        ),
+        (
+            'root = Stack([t], "row", "s", "wrap")\nt = TextContent("a")',
+            "Stack wrap argument is a boolean",
+        ),
+        (
+            'root = Stack([tag])\ntag = Tag("Fast", "zap")',
+            'Tag second argument must be Icon("...")',
+        ),
+        (
+            'root = Stack([form])\nform = Form("x", btns, fields)\n'
+            'btns = Buttons([Button("Go", @ToAssistant("go"))])\n'
+            'fields = Stack([field])\nfield = FormControl("Rank", rank)\n'
+            'rank = Slider("rank", "discrete", 4, 128, 4, [16], "", null, $rank)',
+            "Form fields must be a flat array",
+        ),
+        (
+            'root = Stack([form])\nform = Form("x", btns, fields)\n'
+            'btns = Buttons([Button("Go", @ToAssistant("go"))])\n'
+            'field = FormControl("Rank", rank)\n'
+            'rank = Slider("rank", "discrete", 4, 128, 4, [16], "", null, $rank)',
+            "Form fields references undefined variable fields",
+        ),
+        (
+            'root = Stack([form])\nform = Form("x", [btn], [field])\n'
+            'btn = Button("Go", @ToAssistant("go"))\n'
+            'field = FormControl("Rank", rank)\n'
+            'rank = Slider("rank", "discrete", 4, 128, 4, [16], "", null, $rank)',
+            "Form second argument must be buttons = Buttons",
+        ),
+    ]:
+        result = tools.execute_tool("render_openui", {"ui": program})
+        assert result.startswith("Error: render_openui program rejected"), result
+        assert expected in result, result
+        assert "Call render_openui again" in result
+
+
+def test_early_validation_ignores_expression_syntax_inside_strings():
+    result = tools.execute_tool(
+        "render_openui",
+        {"ui": 'root = Stack([TextContent("write to me@lf.example about 2^3 or 2**3")])'},
+    )
+    assert result.startswith("OpenUI program passed")
+
+
+def test_advanced_arithmetic_passes_early_validation():
+    result = tools.execute_tool(
+        "render_openui",
+        {
+            "ui": (
+                "root = Stack([display])\n"
+                "display = TextContent(@Fixed(rate == 0 ? 0 : @Divide(@Pow((1 + rate), 3), rate), 2))\n"
+                'rate = @Number("0.05")'
+            ),
+        },
+    )
+    assert result.startswith("OpenUI program passed")
+
+
+def _submit_program(controller, ui):
+    call = controller.prepare_call(
+        {"id": "openui", "function": {"name": "render_openui", "arguments": {"ui": ui}}}
+    )
+    assert call.should_execute
+    return controller.record_result(call, tools.execute_tool(call.tool_name, call.arguments))
+
+
+def test_openui_repair_gets_one_retry_after_backend_rejection():
+    controller = ToolLoopController(tools=[tools.RENDER_OPENUI_TOOL])
+    first = _submit_program(controller, "root = Stack([missing])")
+    assert first.is_error
+    assert "undefined statement missing" in first.model_message()["content"]
+    assert "Call render_openui again" in first.model_message()["content"]
+    assert controller.active_tools() == [tools.RENDER_OPENUI_TOOL]
+
+    second = _submit_program(controller, "root = Stack([stillMissing])")
+    assert second.is_error
+    assert "The repair attempt was used" in second.model_message()["content"]
+    assert "Call render_openui again" not in second.model_message()["content"]
+    assert controller.active_tools() == []
+    third = controller.prepare_call(
+        {
+            "id": "third",
+            "function": {"name": "render_openui", "arguments": {"ui": "root = Stack([])"}},
+        }
+    )
+    assert not third.should_execute
+    assert "render_openui is closed" in controller.record_noop(third).model_message()["content"]
+
+
+def test_openui_accepts_a_corrected_program_and_then_closes():
+    controller = ToolLoopController(tools=[tools.RENDER_OPENUI_TOOL])
+    assert _submit_program(controller, "root = MadeUp()").is_error
+    assert not _submit_program(controller, "root = Stack([])").is_error
+    assert controller.active_tools() == []
+
+
+def test_openui_call_cannot_run_when_schema_is_absent():
+    controller = ToolLoopController(tools=[])
+    call = controller.prepare_call(
+        {
+            "id": "openui",
+            "function": {"name": "render_openui", "arguments": {"ui": "root = Stack([])"}},
+        }
+    )
+    assert call.action == "disabled"
+    assert not controller.active_tools()
 
 
 def test_render_openui_is_safe_and_one_shot():

@@ -87,6 +87,7 @@ def _append_mcp_images_owned(
 
 
 from core.inference.tool_loop_controller import (
+    OPENUI_SKIPPED_RESULT,
     UNPARSED_ARGUMENTS_KEY,
     ToolLoopController,
     _reject_json_constant,
@@ -2050,7 +2051,11 @@ async def _stream_with_studio_tools(
                         call.get("card_id") or call.get("stream_id") or decision.tool_call_id
                     ),
                     arguments = decision.arguments,
-                    result = _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call."),
+                    result = (
+                        OPENUI_SKIPPED_RESULT
+                        if decision.tool_name == "render_openui"
+                        else _TOOL_SKIPPED.get(decision.action, "Unsloth did not run this call.")
+                    ),
                     provenance = decision.provenance,
                 ):
                     yield card_line

@@ -4,9 +4,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Renderer } from "@openuidev/react-lang";
+import { ThemeProvider } from "@openuidev/react-ui";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { openUiLibrary } from "../src/features/generative-ui/library.ts";
+import {
+  openUiDarkTheme,
+  openUiLightTheme,
+} from "../src/features/generative-ui/theme.ts";
 
 function render(ui: string, streaming = false): string {
   return renderToStaticMarkup(
@@ -55,4 +60,82 @@ test("an unknown component cannot escape the allow-list", () => {
 evil = Script("alert(1)")`);
   assert.ok(!html.includes("alert(1)"));
   assert.ok(!html.includes("<script"));
+});
+
+test("text components do not load Markdown images", () => {
+  const html = render(`root = Stack([CardHeader("![image](https://example.invalid/header.png)"), TextContent("!" + "[image](https://example.invalid/body.png)"), MarkDownRenderer("![image](https://example.invalid/markdown.png)")])`);
+  assert.doesNotMatch(html, /<img\b/);
+  assert.doesNotMatch(html, /src="https:/);
+});
+
+test("a chart warns about incomplete data and preserves a valid sibling series", () => {
+  const html = render(`root = Stack([TextContent("Summary"), LineChart(["1", "2"], [Series("Valid", [5, 6]), Series("Missing", [3])])])`);
+  assert.match(html, /Summary/);
+  assert.match(html, /Chart data is incomplete or invalid/);
+  assert.match(html, /Valid/);
+  assert.doesNotMatch(html, />Missing</);
+});
+
+test("elapsed time chart labels can be numbers", () => {
+  const html = render(`root = Stack([LineChart([0, 5, 10], [Series("Projected", [100, 150, 225])], null, "Years", "USD")])`);
+  assert.match(html, /openui-line-chart/);
+  assert.match(html, /Projected/);
+  assert.doesNotMatch(html, /Chart data is incomplete or invalid/);
+});
+
+test("a dense discrete slider is stopped before options are allocated", () => {
+  const html = render(`root = Stack([TextContent("Summary"), Slider("amount", "discrete", 0, 1000000, 1, [1])])`);
+  assert.match(html, /Summary/);
+  assert.match(html, /invalid range or too many choices/);
+});
+
+test("a bounded fractional discrete slider remains usable", () => {
+  const html = render(`root = Stack([Slider("rate", "discrete", 1, 15, 0.125, [6.5], "Mortgage rate")])`);
+  assert.match(html, /Mortgage rate/);
+  assert.doesNotMatch(html, /invalid range or too many choices/);
+});
+
+test("cards made of form controls wrap by default", () => {
+  const ui = `root = Stack([Card([FormControl("Miles", Input("miles")), FormControl("Hours", Input("hours"))])])`;
+  assert.match(render(ui), /unsloth-openui-card--controls/);
+});
+
+test("chart series use distinguishable theme colors in both modes", () => {
+  const program = `root = Stack([chart])
+chart = BarChart(["4B", "14B", "32B"], [qwen, llama], "grouped")
+qwen = Series("Qwen", [42, 18, 9])
+llama = Series("Llama", [36, 16, 8])`;
+
+  for (const [mode, theme] of [
+    ["light", openUiLightTheme],
+    ["dark", openUiDarkTheme],
+  ] as const) {
+    const html = renderToStaticMarkup(
+      createElement(ThemeProvider, {
+        mode,
+        lightTheme: openUiLightTheme,
+        darkTheme: openUiDarkTheme,
+        children: createElement(Renderer, {
+          response: program,
+          library: openUiLibrary,
+          isStreaming: false,
+        } as never),
+      }),
+    );
+    const colors = new Set(
+      [...html.matchAll(/(?:fill|stroke)="(#[0-9a-fA-F]{6})"/g)].map(
+        (match) => match[1]!.toLowerCase(),
+      ),
+    );
+    assert.ok(
+      colors.size >= 2,
+      `${mode} chart rendered ${colors.size} series color(s): ${[...colors].join(", ")}`,
+    );
+    assert.ok(
+      [...colors].some((color) =>
+        theme.barChartPalette?.includes(color),
+      ),
+      `${mode} chart did not use the configured palette`,
+    );
+  }
 });

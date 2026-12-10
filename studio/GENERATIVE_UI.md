@@ -21,7 +21,7 @@ chat request
   -> enabled_tools includes render_openui        (frontend, only when enabled)
   -> backend appends RENDER_OPENUI_TOOL           (tools.py)
   -> model returns a tool call: { ui: "<program>" }
-  -> backend validates size and returns a short receipt
+  -> backend checks the declarative subset and returns an acceptance or error receipt
   -> assistant-ui renders the tool part with GenerativeUiToolUI
   -> lazy chunk loads the OpenUI Renderer + allow-listed library
   -> OpenUI parses the program and renders React components
@@ -53,13 +53,16 @@ The renderer validates against one `createLibrary()` instance in
 - Content: `TextContent`, `MarkDownRenderer`, `Callout`
 - Data: `Table`, `Col`, `BarChart`, `LineChart`, `Series`,
   `MetricIndicatorInline`, `Progress`
-- Interaction: `Form`, `FormControl`, `Input`, `Select`, `SelectItem`, `Slider`,
-  `CheckBoxGroup`, `CheckBoxItem`, `Button`, `Buttons`
+- Interaction: `Form`, `FormControl`, `Input`, `TextArea`, `Select`, `SelectItem`,
+  `DatePicker`, `Slider`, `CheckBoxGroup`, `CheckBoxItem`, `RadioGroup`,
+  `RadioItem`, `Chips`, `ChipItem`, `OptionCards`, `OptionCard`, `Button`,
+  `Buttons`
 
-`Progress` and the narrowed `Card` are the only local definitions. `Progress`
-has no equivalent in the installed library; `Card` reuses the library's
-renderer with a restricted child union so unknown components are rejected.
-Everything else is the upstream component.
+`Stack`, `Card`, `MetricIndicatorInline` and `Progress` are local definitions.
+`Stack` wraps the upstream flex layout with responsive row wrapping, `Card`
+reuses the library renderer with a restricted child union, `MetricIndicatorInline`
+gives calculated results a prominent value, and `Progress` has no equivalent in
+the installed library. Everything else is the upstream component.
 
 ## Model instructions
 
@@ -76,8 +79,17 @@ npm run gen:openui
 ```
 
 A test fails when the committed file and the generated prompt differ. The
-prompt is roughly 11 KB (about 3k tokens), included only while the tool is
-enabled.
+prompt is roughly 18 KB, included only while the tool is
+enabled. It carries the design rules used by the polish pass: results before
+controls, one label per control, compact groups, distinguishable chart series,
+explicit estimate caveats, and Markdown for plain definitions.
+
+The library registers four pure calculation functions: `@Pow`, `@Divide`,
+`@Number`, and `@Fixed`. Read slider bindings as arrays, keep derived values
+numeric until display, and use a lazy conditional for zero denominators. The
+installed engine's plain `/` returns zero when the denominator is zero.
+Chart schemas take one finite numeric value per label and retain valid series
+when another series has invalid data.
 
 ## Security model
 
@@ -88,11 +100,16 @@ enabled.
   fetch data or call tools by itself.
 - `@OpenUrl` is ignored by the action handler. The only accepted action is
   `@ToAssistant`, which sets the composer text and sends a normal user turn.
-- Image components are not in the allow-list, so generated UI cannot beacon to
-  a remote host.
-- Payloads over 120,000 characters are rejected before parsing.
-- A React error boundary and `onError` fallback keep a malformed program from
-  crashing the chat. The raw program is available only behind a disclosure.
+- The allow-list excludes Image and the text components neutralize Markdown
+  image syntax after evaluating their arguments.
+- Both sides cap payload size and structural complexity. The browser also
+  bounds repeated references and discrete slider options before rendering.
+- A React error boundary contains render failures. Settled parser and runtime
+  diagnostics preserve usable components where possible. The source is
+  available behind a disclosure on the fallback card.
+- The server allows one retry after a rejected program and closes the tool
+  after acceptance or a second rejection. An acceptance receipt reports initial
+  server checks only. Browser diagnostics stay local.
 - OpenUI assets are bundled; there is no CDN or telemetry.
 
 ## Persistence and interaction
@@ -114,10 +131,27 @@ Frontend checks:
 cd studio/frontend
 npm ci
 npm run typecheck
-npm run lint
-npm test -- generative-ui
+npx eslint src/features/generative-ui tests/generative-ui-examples.test.ts
+node --experimental-strip-types --test tests/generative-ui-*.test.ts
 npm run build
 npm run bundle:check
+```
+
+Browser E2E (real Studio + real local model):
+
+```bash
+cd studio/frontend
+$env:UNSLOTH_E2E_AUTH_TOKEN=(python C:\path\to\mint_token.py).Trim()
+npx playwright test --config playwright.generative-ui.config.ts
+```
+
+Generation waits default to 120 s. A slow local server (this workspace's Qwen4
+runs at roughly 5 tok/s and needs 235-519 s for a full interface) needs a larger
+budget; only the generation waits grow, and rendering, numerical and interaction
+assertions keep their fast defaults:
+
+```bash
+$env:UNSLOTH_E2E_GENERATION_TIMEOUT_MS=600000
 ```
 
 Visual harness:
@@ -160,6 +194,37 @@ The smoke harness rendered with the light and dark app themes:
 
 ![Generative UI, dark theme](docs/images/generative-ui-dark.png)
 
+## Polish pass
+
+Date: 2026-12-09. The integration was kept, and the generation guide, visual
+system and failure handling were tightened:
+
+- **Compact hierarchy.** The prompt puts results before controls, uses `gap s`,
+  allows one heading, hides decorative wrapper cards, and caps a form at eight
+  fields. `MetricIndicatorInline` is a local component with a 26 px value.
+- **No duplicate labels.** A `Slider` inside `FormControl` hides its own label in
+  CSS, so a model that supplies one anyway still shows a single label.
+- **Native theme.** `ThemeProvider` now receives Unsloth's light and dark
+  palettes, fonts and radii. The categorical chart ramp is teal/blue/orange/
+  violet/rose/lime, ordered so a single-series chart uses the Unsloth accent and
+  a two-series chart gets two clearly different colors.
+- **Responsive layout.** Local `Stack` wraps rows on narrow screens; the
+  interface root is checked for horizontal overflow at 420 px.
+- **Estimate integrity.** The GPU example distinguishes raw weights, adjustable
+  runtime overhead, KV cache and the 24 GB GPU limit. The budget example guards
+  a zero denominator with `@Max(...)`.
+- **Reliability.** Non-fatal OpenUI parser notices no longer hide a working
+  interface, superseded failed retries stay hidden, and the backend rejects
+  `Card(..., "column")`, `Stack(..., "wrap")`, `Tag("text", "zap")`,
+  `Form(..., [button], fields)`, undefined form fields and `Form` fields passed
+  as a `Stack` before the user sees a failed card.
+
+Regression fixtures cover the budget arithmetic (4000/1200 -> 1900 remaining,
+47.5% savings; housing 1500 -> 1600, 40%; zero income and overspend) and the GPU
+weights (7B FP16 14 GB, 14B FP16 28 GB, 32B INT8 32 GB, 70B INT4 35 GB, 12B INT4
+6 GB, 20% overhead 7.2 GB). See
+`studio/frontend/tests/generative-ui-examples.test.ts`.
+
 ## Verified run
 
 Date: 2026-12-09. Source build of Studio (`run.py --frontend studio/frontend/dist`)
@@ -192,12 +257,34 @@ What was observed:
 
 ![Malformed program fallback](docs/images/generative-ui-live-malformed.png)
 
-Environment blocker, unrelated to this feature: after a tool call, Studio's
-OpenAI-compatible relay sends the follow-up turn in a shape this llama.cpp build
-rejects with `item['content'] is not an array`. The same 400 happens with the
-built-in `python` tool, so it is a provider round-trip issue, not Generative UI.
-The interface still renders because the tool call arrives before the failed
-follow-up; the chat shows a normal retry banner after it.
+## Final validation
+
+Date: 2026-12-09, consolidated tree. Deterministic browser checks against an
+isolated Studio instance on `http://127.0.0.1:8890` serving the production
+build, with Qwen4 35B on `http://127.0.0.1:8090/v1`:
+
+- 5/5 numerical Playwright tests and 4/4 saved-payload replays (GPU calculator
+  in dark mode, reactive budget calculator, Markdown-only LoRA answer, LoRA
+  form); the settings reload test passes separately.
+- 32/32 frontend unit tests, typecheck, changed-file eslint, production build
+  and bundle budget pass. 242 backend tests pass, Ruff is clean.
+- Fresh real-model runs on this tree produced a compound-interest calculator
+  (final balance 343,778.24 at 8%) and a mortgage calculator (2,201.29 monthly
+  at 8%), both with reactive charts and no renderer diagnostics.
+
+The live acceptance suite against the default 120 s generation budget could not
+finish on this machine: 1/11 tests passed and the rest hit generation deadlines
+at roughly 5 tok/s, before any interface could render. The failures were empty
+assistant messages, not assertion failures. Raise
+`UNSLOTH_E2E_GENERATION_TIMEOUT_MS` to give generation more time; the extended
+`generative-ui-model-eval` harness uses a 750 s per-test budget for the same
+reason. Earlier cohort results (11/11 interface selection, some strict
+calculation failures) predate this build and are not final-build scores.
+
+Model selection is still stochastic. In earlier runs, Qwen4 sometimes answered a
+form request in prose or added an interface to a definition prompt; the mode
+sentence now states both rules explicitly, and repeated runs of the two flaky
+prompts passed. Small models remain less reliable than Qwen4.
 
 ## Known limitations
 
@@ -214,9 +301,14 @@ follow-up; the chat shows a normal retry banner after it.
 - Small models may emit invalid programs. They fall back to a readable error
   card, and the model keeps the normal Markdown path.
 - Only `@ToAssistant` interactions are accepted; custom actions and navigation
-  are intentionally disabled.
+  are intentionally disabled, and the prompt now tells the model not to emit
+  `@OpenUrl`.
 - On demand and Automatic rely on the model following the mode sentence. The
   tool description itself is identical in both modes.
+- The guide asks for at most eight form fields; a model can still exceed it, and
+  the form will be taller than ideal.
+- The chart palette is distinguishable, but it is not a formal colorblind
+  certification; labels and legends carry the same information.
 
 ## Suggested pull request
 

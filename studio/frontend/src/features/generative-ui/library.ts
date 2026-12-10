@@ -2,25 +2,28 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  type ComponentRenderProps,
   type DefinedComponent,
   createLibrary,
   defineComponent,
+  useIsStreaming,
 } from "@openuidev/react-lang";
 import { Card as OpenUICard, openuiLibrary } from "@openuidev/react-ui";
 import * as React from "react";
 import { z } from "zod/v4";
+import { openUiMath } from "./math.ts";
 
 /**
  * The components a model may use. Keeping the list short does three things:
  * it shrinks the generated prompt, it keeps local models on a small vocabulary,
  * and it is the allow-list the renderer validates against.
  *
- * Every entry comes from @openuidev/react-ui. The only two local definitions
- * are a Card with a narrowed child list and a Progress bar, because the
- * installed library has neither a safe Card subset nor a Progress primitive.
+ * Every entry comes from @openuidev/react-ui. The local definitions are a Card
+ * with a narrowed child list, a Progress bar, and a MetricIndicatorInline with
+ * Unsloth's metric hierarchy, because the installed library has no safe Card
+ * subset, Progress primitive or compact metric.
  */
 const PICKED_COMPONENTS = [
-  "Stack",
   "TextContent",
   "MarkDownRenderer",
   "CardHeader",
@@ -29,7 +32,6 @@ const PICKED_COMPONENTS = [
   "BarChart",
   "LineChart",
   "Series",
-  "MetricIndicatorInline",
   "Tag",
   "Icon",
   "Callout",
@@ -37,10 +39,18 @@ const PICKED_COMPONENTS = [
   "Form",
   "FormControl",
   "Input",
+  "TextArea",
   "Select",
   "SelectItem",
+  "DatePicker",
   "CheckBoxGroup",
   "CheckBoxItem",
+  "RadioGroup",
+  "RadioItem",
+  "Chips",
+  "ChipItem",
+  "OptionCards",
+  "OptionCard",
   "Button",
   "Buttons",
 ] as const;
@@ -59,6 +69,108 @@ const picked = Object.fromEntries(
   PICKED_COMPONENTS.map((name) => [name, pick(name)]),
 ) as Record<(typeof PICKED_COMPONENTS)[number], DefinedComponent>;
 
+function checkedChart(chart: DefinedComponent): DefinedComponent {
+  const Chart = chart.component as React.ComponentType<ComponentRenderProps>;
+  return defineComponent({
+    name: chart.name,
+    props: (chart.props as z.ZodObject).extend({
+      labels: z.array(z.union([z.string(), z.number()])),
+    }),
+    description: `${chart.description}. Each Series needs one finite number per text or numeric label.`,
+    component: function CheckedChart(args: ComponentRenderProps) {
+      const streaming = useIsStreaming();
+      const { labels, series } = args.props;
+      const chartProps = {
+        ...args.props,
+        labels: Array.isArray(labels) ? labels.map(String) : labels,
+      };
+      if (streaming) return React.createElement(Chart, { ...args, props: chartProps });
+
+      const validLabels = Array.isArray(labels) && labels.length > 0 &&
+        labels.every((label: unknown) => typeof label === "string" || Number.isFinite(label));
+      const names = new Set<string>();
+      const validSeries = validLabels && Array.isArray(series)
+        ? series.filter((item) => {
+            const { category, values } = item?.props ?? {};
+            if (
+              typeof category !== "string" || !category.trim() || names.has(category) ||
+              !Array.isArray(values) || values.length !== labels.length ||
+              !values.every(Number.isFinite)
+            ) return false;
+            names.add(category);
+            return true;
+          })
+        : [];
+      if (validSeries.length > 0 && validSeries.length === (series as unknown[]).length) {
+        return React.createElement(Chart, { ...args, props: chartProps });
+      }
+      return React.createElement(
+        React.Fragment,
+        null,
+        React.createElement(
+          "p",
+          { role: "status", className: "unsloth-openui-diagnostic" },
+          "Chart data is incomplete or invalid. Each series needs one finite value per label.",
+        ),
+        validSeries.length > 0
+          ? React.createElement(Chart, { ...args, props: { ...chartProps, series: validSeries } })
+          : null,
+      );
+    },
+  });
+}
+
+picked.LineChart = checkedChart(picked.LineChart);
+picked.BarChart = checkedChart(picked.BarChart);
+
+const upstreamSlider = picked.Slider;
+const OpenUISlider = upstreamSlider.component as React.ComponentType<ComponentRenderProps>;
+picked.Slider = {
+  ...upstreamSlider,
+  component: function BoundedSlider(args: ComponentRenderProps) {
+    const streaming = useIsStreaming();
+    const { min, max, step = 1, variant, defaultValue } = args.props;
+    if (
+      typeof min !== "number" || typeof max !== "number" ||
+      typeof step !== "number" || !Number.isFinite(max - min) ||
+      !Number.isFinite(step) || step <= 0 || min >= max ||
+      (variant === "discrete" && (max - min) / step >= 256) ||
+      (Array.isArray(defaultValue) && defaultValue.length > 2)
+    ) {
+      return streaming ? null : React.createElement(
+        "p",
+        { role: "status", className: "unsloth-openui-diagnostic" },
+        "This control has an invalid range or too many choices.",
+      );
+    }
+    return React.createElement(OpenUISlider, args);
+  },
+};
+
+// Upstream text components support Markdown images independently of the Image
+// component. Stop remote requests after evaluation, including composed strings.
+for (const [name, fields] of [
+  ["TextContent", ["text"]],
+  ["MarkDownRenderer", ["textMarkdown"]],
+  ["CardHeader", ["title", "subtitle"]],
+  ["Callout", ["title", "description"]],
+  ["OptionCard", ["title", "subtitle"]],
+] as const) {
+  const component = picked[name];
+  const Content = component.component as React.ComponentType<ComponentRenderProps>;
+  picked[name] = {
+    ...component,
+    component: (args: ComponentRenderProps) => {
+      const props = { ...args.props };
+      for (const key of fields) {
+        const text = props[key];
+        if (typeof text === "string") props[key] = text.replaceAll("![", "! [");
+      }
+      return React.createElement(Content, { ...args, props });
+    },
+  };
+}
+
 const SPACE: Record<string, string> = {
   none: "0",
   xs: "var(--openui-space-xs)",
@@ -67,6 +179,23 @@ const SPACE: Record<string, string> = {
   l: "var(--openui-space-l)",
   xl: "var(--openui-space-xl)",
   "2xl": "var(--openui-space-2xl)",
+};
+
+const ALIGN: Record<string, string> = {
+  start: "flex-start",
+  center: "center",
+  end: "flex-end",
+  stretch: "stretch",
+  baseline: "baseline",
+};
+
+const JUSTIFY: Record<string, string> = {
+  start: "flex-start",
+  center: "center",
+  end: "flex-end",
+  between: "space-between",
+  around: "space-around",
+  evenly: "space-evenly",
 };
 
 const Progress = defineComponent({
@@ -143,6 +272,91 @@ const Progress = defineComponent({
   },
 });
 
+const Stack = defineComponent({
+  name: "Stack",
+  props: z.object({
+    children: z.array(z.any()),
+    direction: z.enum(["row", "column"]).optional(),
+    gap: z.enum(["none", "xs", "s", "m", "l", "xl", "2xl"]).optional(),
+    align: z.enum(["start", "center", "end", "stretch", "baseline"]).optional(),
+    justify: z
+      .enum(["start", "center", "end", "between", "around", "evenly"])
+      .optional(),
+    wrap: z.boolean().optional(),
+  }),
+  description:
+    "Flex container. direction defaults to column. Rows wrap on narrow screens unless wrap is false.",
+  component: ({ props, renderNode }) => {
+    const direction = props.direction ?? "column";
+    const justify =
+      props.wrap && props.justify === "between" ? "start" : props.justify;
+    return React.createElement(
+      "div",
+      {
+        className: "unsloth-openui-stack",
+        "data-direction": direction,
+        style: {
+          display: "flex",
+          flexDirection: direction,
+          gap: SPACE[props.gap ?? "m"],
+          alignItems: ALIGN[props.align ?? "stretch"],
+          justifyContent: JUSTIFY[justify ?? "start"],
+          flexWrap:
+            props.wrap ?? (direction === "row" ? "wrap" : "nowrap"),
+          minWidth: 0,
+        },
+      },
+      renderNode(props.children),
+    );
+  },
+});
+
+const MetricIndicatorInline = defineComponent({
+  name: "MetricIndicatorInline",
+  props: z.object({
+    value: z.string(),
+    subtext: z.string().optional(),
+    trend: z
+      .object({
+        direction: z.enum(["up", "down"]),
+        value: z.number(),
+      })
+      .optional(),
+  }),
+  description:
+    "Headline metric with a prominent value, optional subtext and optional trend. Use for the result of a calculation or the most important number.",
+  component: ({ props }) => {
+    const value = typeof props.value === "string" && !/\b(?:NaN|Infinity)\b/.test(props.value)
+      ? props.value.trim()
+      : "";
+    return React.createElement(
+      "div",
+      { className: "unsloth-openui-metric" },
+      React.createElement(
+        "div",
+        { className: "unsloth-openui-metric__value" },
+        value && value !== "$" ? value : "Unavailable",
+      ),
+      props.trend
+        ? React.createElement(
+            "div",
+            {
+              className: `unsloth-openui-metric__trend unsloth-openui-metric__trend--${props.trend.direction}`,
+            },
+            `${props.trend.direction === "up" ? "\u2191" : "\u2193"} ${props.trend.value}%`,
+          )
+        : null,
+      props.subtext
+        ? React.createElement(
+            "div",
+            { className: "unsloth-openui-metric__subtext" },
+            props.subtext,
+          )
+        : null,
+    );
+  },
+});
+
 const Card = defineComponent({
   name: "Card",
   props: z.object({
@@ -155,11 +369,11 @@ const Card = defineComponent({
         picked.Table.ref,
         picked.BarChart.ref,
         picked.LineChart.ref,
-        picked.MetricIndicatorInline.ref,
+        MetricIndicatorInline.ref,
         picked.Tag.ref,
         picked.Form.ref,
         picked.FormControl.ref,
-        picked.Stack.ref,
+        Stack.ref,
         Progress.ref,
       ]),
     ),
@@ -170,21 +384,29 @@ const Card = defineComponent({
   }),
   description:
     "Card container for metrics, charts, tables, forms or nested Stacks. Children stack in order.",
-  component: ({ props, renderNode }) =>
-    React.createElement(
+  component: ({ props, renderNode }) => {
+    const compactControls =
+      !props.direction && props.wrap !== false &&
+      Array.isArray(props.children) && props.children.length > 1 &&
+      props.children.every(child => child?.typeName === "FormControl");
+    return React.createElement(
       OpenUICard,
       {
         variant: props.variant,
+        className: compactControls
+          ? "unsloth-openui-card unsloth-openui-card--controls"
+          : "unsloth-openui-card",
         style: {
           display: "flex",
-          flexDirection: props.direction ?? "column",
-          flexWrap: props.wrap ? "wrap" : "nowrap",
+          flexDirection: props.direction ?? (compactControls ? "row" : "column"),
+          flexWrap: (props.wrap ?? compactControls) ? "wrap" : "nowrap",
           gap: SPACE[props.gap ?? "m"],
           width: "100%",
         },
       },
       renderNode(props.children),
-    ),
+    );
+  },
 });
 
 export const openUiComponentGroups = [
@@ -214,11 +436,19 @@ export const openUiComponentGroups = [
       "Form",
       "FormControl",
       "Input",
+      "TextArea",
       "Select",
       "SelectItem",
+      "DatePicker",
       "Slider",
       "CheckBoxGroup",
       "CheckBoxItem",
+      "RadioGroup",
+      "RadioItem",
+      "Chips",
+      "ChipItem",
+      "OptionCards",
+      "OptionCard",
       "Button",
       "Buttons",
     ],
@@ -228,7 +458,8 @@ export const openUiComponentGroups = [
 export const openUiLibrary = createLibrary({
   root: "Stack",
   componentGroups: openUiComponentGroups,
-  components: [...Object.values(picked), Card, Progress],
+  components: [...Object.values(picked), Stack, Card, MetricIndicatorInline, Progress],
+  functions: openUiMath,
 });
 
 export type OpenUiLibrary = typeof openUiLibrary;

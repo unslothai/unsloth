@@ -14349,9 +14349,11 @@ RENDER_OPENUI_TOOL = {
         "name": "render_openui",
         "description": (
             "Render an interactive Generative UI directly in the chat: charts, tables, "
-            "metric cards, progress bars, calculators, dashboards and forms. Pass a "
-            "complete OpenUI Lang program in ui, without markdown fences. Write any "
-            "normal explanation as Markdown in the assistant message around this call; "
+            "metric cards, progress bars, calculators, dashboards and forms. Reach for it "
+            "whenever the answer is clearer as an interface, even if the user does not name "
+            "a tool; never draw a chart with ASCII art or a fenced code block when this tool "
+            "is available. Pass a complete OpenUI Lang program in ui, without markdown fences. "
+            "Write any normal explanation as Markdown in the assistant message around this call; "
             "never put OpenUI Lang in assistant text. Call it at most once per response."
             + (f"\n\n{_OPENUI_TOOL_INSTRUCTIONS}" if _OPENUI_TOOL_INSTRUCTIONS else "")
         ),
@@ -15808,19 +15810,159 @@ def _run_code_tool_backgroundable(
     )
 
 
+# Mirrors the allow-list in studio/frontend/src/features/generative-ui/library.ts.
+# The renderer is still the authority; this early pass lets the tool loop ask the
+# model to repair an invented helper before the user sees a failed card.
+_OPENUI_COMPONENTS = frozenset(
+    {
+        "Stack", "Card", "CardHeader", "Tag", "Icon",
+        "TextContent", "MarkDownRenderer", "Callout",
+        "Table", "Col", "BarChart", "LineChart", "Series", "MetricIndicatorInline", "Progress",
+        "Form", "FormControl", "Input", "TextArea", "DatePicker", "Select", "SelectItem",
+        "Slider", "CheckBoxGroup", "CheckBoxItem", "RadioGroup", "RadioItem",
+        "Chips", "ChipItem", "OptionCards", "OptionCard",
+        "Button", "Buttons", "Action",
+    }
+)
+_OPENUI_BUILTINS = frozenset(
+    {
+        "Round", "Abs", "Floor", "Ceil", "Sum", "Avg", "Min", "Max", "Count",
+        "First", "Last", "Sort", "Filter", "ToAssistant", "OpenUrl",
+        "Pow", "Fixed", "Number", "Divide",
+    }
+)
+_OPENUI_COMMENTS_AND_LITERALS_RE = re.compile(
+    r"""("(?:\\[\s\S]|[^"\\])*"?|'(?:\\[\s\S]|[^'\\])*'?)|(?://|\#)[^\r\n]*"""
+)
+_OPENUI_SYNTAX_TOKEN_RE = re.compile(r'""|[\w$]+|[()[\]{}=+*/%?:<>!,\-]')
+_OPENUI_AT_RE = re.compile(r"@([A-Za-z_]\w*)")
+# A leading @ marks a built-in expression, checked separately.
+_OPENUI_CALL_RE = re.compile(r"(?<![@$\w])([A-Za-z_]\w*)[ \t]*\(")
+_OPENUI_ASSIGNMENT_RE = re.compile(r"(?m)^[ \t]*([A-Za-z_]\w*)[ \t]*=")
+_OPENUI_ROOT_CHILDREN_RE = re.compile(
+    r"(?m)^[ \t]*root[ \t]*=[ \t]*Stack[ \t]*\(\s*\[([\s,\w]+)\]\s*[,)]"
+)
+# Shape mistakes the renderer reports as type errors: named here so the model fixes them first try.
+_OPENUI_CARD_DIRECTION_RE = re.compile(
+    r'(?m)^[ \t]*(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?Card[ \t]*\([ \t]*\[[^()\r\n]*\][ \t]*,[ \t]*"(?:row|column)"'
+)
+_OPENUI_STACK_STRING_WRAP_RE = re.compile(
+    r'(?m)^[ \t]*(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?Stack[ \t]*\([^\r\n]*,[ \t]*"wrap"[ \t]*[,)]'
+)
+_OPENUI_TAG_STRING_ICON_RE = re.compile(r'\bTag[ \t]*\([ \t]*""[ \t]*,[ \t]*""[ \t]*[,)]')
+# Form takes a flat array of FormControl, not a Stack; models copy the Stack habit.
+_OPENUI_FORM_ARRAY_ARG_RE = re.compile(
+    r"(?m)^[ \t]*(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?Form[ \t]*\([^)\r\n]*,[ \t]*([A-Za-z_]\w*)[ \t]*\)"
+)
+_OPENUI_FORM_ARRAY_BUTTONS_RE = re.compile(
+    r'\bForm[ \t]*\([ \t]*""[ \t]*,[ \t]*\['
+)
+
+
+def _openui_form_fields_error(code: str) -> "str | None":
+    if _OPENUI_FORM_ARRAY_BUTTONS_RE.search(code):
+        return (
+            "Form second argument must be buttons = Buttons([button]), not an "
+            "array of Button"
+        )
+    for match in _OPENUI_FORM_ARRAY_ARG_RE.finditer(code):
+        name = match.group(1)
+        if not re.search(rf"(?m)^[ \t]*{re.escape(name)}[ \t]*=", code):
+            return (
+                f"Form fields references undefined variable {name}; define "
+                f"{name} = [field1, field2] as a flat array of FormControl"
+            )
+        if re.search(rf"(?m)^[ \t]*{re.escape(name)}[ \t]*=[ \t]*Stack[ \t]*\(", code):
+            return (
+                "Form fields must be a flat array such as [field1, field2] of "
+                "FormControl, not a Stack"
+            )
+    return None
+
+
+def _openui_program_error(ui: str) -> "str | None":
+    """Cheap declarative check, not a second parser: rejects invented helpers early."""
+    if "\x00" in ui:
+        return "remove the invalid null character"
+    if re.search(r"(?m)^\]\]>openui:", ui):
+        return "provide a plain OpenUI program without a stored message or cloud bundle"
+    if _OPENUI_CARD_DIRECTION_RE.search(ui):
+        return 'Card second argument is variant ("card", "sunk", "clear"), not direction ("row" or "column")'
+    if _OPENUI_STACK_STRING_WRAP_RE.search(ui):
+        return 'Stack wrap argument is a boolean (true) in the 6th position, never the string "wrap"'
+    code = _OPENUI_COMMENTS_AND_LITERALS_RE.sub(lambda m: '""' if m.group(1) else "", ui)
+    depth = 0
+    # Match the pre-parser resource limits in studio/frontend/src/features/generative-ui/payload.ts.
+    for count, match in enumerate(_OPENUI_SYNTAX_TOKEN_RE.finditer(code), 1):
+        token = match.group()
+        if token in "([{":
+            depth += 1
+        elif token in ")]}":
+            depth = max(0, depth - 1)
+        if depth > 32 or count > 4_000:
+            return "interface is too complex; use fewer expressions and reduce nesting"
+    if "**" in code or "^" in code:
+        return "unsupported exponent operator; use @Pow(base, exponent)"
+    if _OPENUI_TAG_STRING_ICON_RE.search(code):
+        return 'Tag second argument must be Icon("..."), not a string'
+    form_problem = _openui_form_fields_error(code)
+    if form_problem:
+        return form_problem
+    for match in _OPENUI_AT_RE.finditer(code):
+        name = match.group(1)
+        if name not in _OPENUI_BUILTINS:
+            return (
+                f"unknown function @{name}. Use only the @ expressions listed in the tool "
+                "description. Use cond ? a : b for a conditional and + to join strings"
+            )
+    if "=>" in code or re.search(r"\bfunction\b", code):
+        return "functions and helpers are not supported"
+    for match in _OPENUI_CALL_RE.finditer(code):
+        name = match.group(1)
+        if name not in _OPENUI_COMPONENTS:
+            return (
+                f"unknown component {name}(...). Use only the components listed in the tool "
+                "description"
+            )
+    defined = set(_OPENUI_ASSIGNMENT_RE.findall(code))
+    if "root" not in defined:
+        return "missing the root = Stack(...) statement"
+    children = _OPENUI_ROOT_CHILDREN_RE.search(code)
+    if children:
+        for child in re.findall(r"\b[A-Za-z_]\w*", children.group(1)):
+            if child not in defined and child not in {"null", "true", "false"}:
+                return f"root references undefined statement {child}; define it or remove that child"
+    return None
+
+
 def _render_openui_result(arguments: dict) -> str:
     ui = arguments.get("ui")
     if not isinstance(ui, str) or not ui.strip():
-        return "Error: render_openui requires a non-empty ui string."
+        # The frontend accepts the same near-miss keys, so the backend must not
+        # reject a payload the browser would render.
+        for key in ("code", "openui"):
+            candidate = arguments.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                ui = candidate
+                break
+    if not isinstance(ui, str) or not ui.strip():
+        return "Error: render_openui requires a non-empty ui string. Call render_openui again with ui."
     if len(ui) > _OPENUI_MAX_CHARS:
         return (
             f"Error: render_openui ui is too large ({len(ui)} > {_OPENUI_MAX_CHARS} "
-            "characters). Generate a smaller interface."
+            "characters). Call render_openui again with a smaller interface."
+        )
+    problem = _openui_program_error(ui)
+    if problem:
+        return (
+            f"Error: render_openui program rejected: {problem}. "
+            "Call render_openui again with a corrected ui argument."
         )
     return (
-        "Rendered OpenUI interface. Do not call render_openui again in this response "
-        "unless the user asks for changes. For a later user request for a new "
-        "interface, call render_openui once."
+        "OpenUI program passed the server's initial checks and was sent to the browser. "
+        "Rendering and calculations are unverified. Do not call render_openui again in "
+        "this response. If the interface answers the request, finish without a recap. "
+        "Add missing context only if needed. Do not restate numbers or controls or claim that they rendered."
     )
 
 

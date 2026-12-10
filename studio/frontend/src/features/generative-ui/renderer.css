@@ -1,0 +1,189 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
+
+/*
+ * Scoped to the generated interface so OpenUI's defaults never leak into the
+ * rest of Studio. The theme provider supplies colors, fonts and chart palettes;
+ * this file only tightens the geometry that made generated cards feel tall.
+ */
+
+[data-generative-ui-root] {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--openui-text-neutral-primary);
+}
+
+[data-generative-ui-root] .unsloth-openui-stack {
+  min-width: 0;
+}
+
+[data-generative-ui-root] .unsloth-openui-card {
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+[data-generative-ui-root] .unsloth-openui-card.openui-card-card {
+  padding: 12px 14px;
+  border: 1px solid var(--openui-border-default);
+  border-radius: var(--openui-radius-xl);
+  background: var(--openui-foreground);
+}
+
+[data-generative-ui-root] .unsloth-openui-card.openui-card-sunk {
+  padding: 12px 14px;
+  border-radius: var(--openui-radius-xl);
+}
+
+[data-generative-ui-root] .unsloth-openui-card.openui-card-standard {
+  width: 100%;
+}
+
+[data-generative-ui-root]
+  .unsloth-openui-stack[data-direction="row"]
+  > .unsloth-openui-card {
+  flex: 1 1 160px;
+  width: auto !important;
+}
+
+[data-generative-ui-root] .unsloth-openui-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-generative-ui-root] .unsloth-openui-metric__value {
+  color: var(--openui-text-neutral-primary);
+  font: 600 26px/1.1 var(--font-heading);
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+[data-generative-ui-root] .unsloth-openui-metric__subtext {
+  color: var(--openui-text-neutral-secondary);
+  font: 500 12px/1.35 var(--font-sans);
+}
+
+[data-generative-ui-root] .unsloth-openui-metric__trend {
+  font: 500 12px/1.35 var(--font-sans);
+}
+
+[data-generative-ui-root] .unsloth-openui-metric__trend--up {
+  color: var(--openui-text-success-primary);
+}
+
+[data-generative-ui-root] .unsloth-openui-metric__trend--down {
+  color: var(--openui-text-danger-primary);
+}
+
+[data-generative-ui-root] .openui-header {
+  gap: 2px;
+  margin-bottom: 0;
+}
+
+[data-generative-ui-root] .openui-header-top-left {
+  font: 600 17px/1.3 var(--font-heading);
+  letter-spacing: -0.01em;
+}
+
+[data-generative-ui-root] .openui-header-bottom {
+  font: 400 12.5px/1.4 var(--font-sans);
+}
+
+[data-generative-ui-root] .openui-form-control {
+  gap: 4px;
+  min-width: 0;
+}
+
+[data-generative-ui-root]
+  .unsloth-openui-stack[data-direction="row"]
+  > .openui-form-control,
+[data-generative-ui-root]
+  .unsloth-openui-card--controls
+  > .openui-form-control {
+  flex: 1 1 220px;
+}
+
+[data-generative-ui-root] .unsloth-openui-diagnostic {
+  margin: 4px 0;
+  color: var(--openui-text-neutral-secondary);
+  font: 400 12.5px/1.4 var(--font-sans);
+}
+
+[data-generative-ui-root] .openui-label {
+  font: 500 12.5px/1.3 var(--font-sans);
+  color: var(--openui-text-neutral-secondary);
+}
+
+[data-generative-ui-root] .openui-slider-block__header {
+  margin-bottom: 4px;
+}
+
+[data-generative-ui-root] .openui-slider-block__label {
+  padding-top: 0;
+  font: 500 12px/1.3 var(--font-sans);
+  color: var(--openui-text-neutral-secondary);
+}
+
+[data-generative-ui-root] .openui-slider-block__label:empty {
+  display: none;
+}
+
+/* The FormControl already owns the label; a model-supplied Slider label is a duplicate. */
+[data-generative-ui-root]
+  .openui-form-control
+  .openui-slider-block__label {
+  display: none;
+}
+
+[data-generative-ui-root] .openui-slider-block__controls input,
+[data-generative-ui-root] .openui-slider-block__controls button {
+  height: 30px;
+}
+
+[data-generative-ui-root] .openui-input.openui-input-medium {
+  padding: 5px 9px;
+  border-radius: var(--openui-radius-m);
+}
+
+[data-generative-ui-root] .openui-select-trigger-md {
+  padding: 5px 9px;
+}
+
+[data-generative-ui-root] .openui-button-base-medium,
+[data-generative-ui-root] .openui-button-base-small {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+[data-generative-ui-root] .openui-bar-chart-container,
+[data-generative-ui-root] .openui-line-chart-container {
+  max-width: 100%;
+}
+
+[data-generative-ui-root] .openui-chart-legend,
+[data-generative-ui-root] .openui-stacked-legend__item-label-text,
+[data-generative-ui-root] .openui-stacked-legend__item-value {
+  font: 500 12px/1.3 var(--font-sans);
+}
+
+[data-generative-ui-root] .openui-callout {
+  border-radius: var(--openui-radius-l);
+}
+
+[data-generative-ui-root] .openui-tag {
+  border-radius: var(--openui-radius-s);
+}
+
+@media (max-width: 640px) {
+  [data-generative-ui-root] .unsloth-openui-metric__value {
+    font-size: 22px;
+  }
+
+  [data-generative-ui-root]
+    .unsloth-openui-stack[data-direction="row"]
+    > .unsloth-openui-card {
+    flex-basis: 100%;
+  }
+}

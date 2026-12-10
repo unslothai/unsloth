@@ -163,6 +163,8 @@ TRUNCATED_TOOL_TURN_MESSAGE = (
 
 
 _ONE_SHOT_TOOLS = frozenset({"render_html", "render_openui"})
+_OPENUI_MAX_REJECTIONS = 2  # Original call plus one repair.
+OPENUI_SKIPPED_RESULT = "OpenUI submission skipped."
 
 NoopReason = Literal["duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
 ToolAction = Literal["execute", "duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
@@ -1277,6 +1279,11 @@ def _noop_result(
             f"successfully and nothing has changed since, {result_note} {follow_up}"
         )
     if reason == "render_html_repeat":
+        if tool_name == "render_openui":
+            return (
+                "render_openui is closed for this response. Do not retry or claim that "
+                "the interface rendered. Give a brief final answer."
+            )
         return (
             "render_html completed successfully earlier in this assistant "
             "response. Do not call render_html again unless the user asks for "
@@ -1363,6 +1370,7 @@ class ToolLoopController:
         self._deduplicate_tool_calls = deduplicate_tool_calls
         self._one_shot_tools = one_shot_tools
         self._completed_one_shot_tools: set[str] = set()
+        self._openui_rejections = 0
         self._successful_keys: set[str] = set()
         self._results: dict[str, dict[str, Any]] = {}
         # Keys whose result the last sent prompt lacked; a safe repeat of one runs again, once.
@@ -1621,6 +1629,19 @@ class ToolLoopController:
         """Record a real tool execution and return model/frontend payload helpers."""
         result_text = result if isinstance(result, str) else str(result)
         failed = is_tool_error(result_text)
+        if (
+            failed
+            and decision.tool_name == "render_openui"
+            and decision.tool_name in self._one_shot_tools
+            and decision.tool_name not in self._client_tool_names
+        ):
+            self._openui_rejections += 1
+            if self._openui_rejections >= _OPENUI_MAX_REJECTIONS:
+                self._completed_one_shot_tools.add(decision.tool_name)
+                result_text = (
+                    result_text.partition(" Call render_openui again")[0]
+                    + " The repair attempt was used. Answer briefly in text."
+                )
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
         result_text = self._cap_result(result_text, decision.tool_name)

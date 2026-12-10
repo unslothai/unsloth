@@ -34,7 +34,7 @@ test("prompt names the tool and the allow-listed components", () => {
   ]) {
     assert.ok(prompt.includes(expected), `prompt is missing ${expected}`);
   }
-  assert.ok(prompt.length < 16_000, `prompt grew to ${prompt.length} chars`);
+  assert.ok(prompt.length < 18_000, `prompt grew to ${prompt.length} chars`);
   assert.ok(!prompt.includes("undefined"));
   assert.ok(!prompt.includes("ENTIRE response"));
 });
@@ -58,5 +58,33 @@ test("generative UI is off by default and normalises unknown values", () => {
   assert.equal(normaliseGenerativeUiMode("auto"), "auto");
   assert.equal(generativeUiModeInstructionFor("off"), "");
   assert.match(generativeUiModeInstructionFor("on_demand"), /explicitly asks/);
-  assert.match(generativeUiModeInstructionFor("auto"), /better than Markdown/);
+  assert.match(generativeUiModeInstructionFor("auto"), /even when the user does not/);
+  assert.match(generativeUiModeInstructionFor("auto"), /ASCII art/);
+});
+
+test("prompt selects interfaces from intent and forbids ASCII substitutes", () => {
+  const prompt = buildOpenUiInstructions();
+  for (const expected of [
+    "even when the user does not name the tool",
+    "Never draw charts",
+    "ASCII art",
+    "definition",
+    "code snippet",
+    "avoid repeating the UI in prose",
+    'Card\'s second argument is its variant',
+    'Tag\'s icon is an Icon component',
+    "Never use **",
+    "Input and Select bind strings",
+    "@Pow(base, exponent)",
+    "$bits[0]",
+    "sixth is the wrap boolean",
+    "RadioItem(",
+    "key results first",
+    "One label per control",
+    "zero-denominator branch",
+    "Label estimates and assumptions",
+    "Do not use Query, Mutation, Image",
+  ]) {
+    assert.ok(prompt.includes(expected), `prompt is missing ${expected}`);
+  }
 });

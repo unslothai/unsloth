@@ -12,6 +12,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "test": "node --experimental-strip-types --test \"tests/**/*.test.ts\"",
+    "test:e2e:generative-ui": "playwright test --config playwright.generative-ui.config.ts",
     "bundle:check": "node --experimental-strip-types scripts/check-bundle-budget.ts",
     "typecheck": "node scripts/typecheck.mjs --tests",
     "i18n:check": "node --experimental-strip-types --no-warnings src/i18n/check-parity.ts",
@@ -135,6 +136,7 @@
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
     "@eslint/js": "^9.39.1",
+    "@playwright/test": "1.65.2",
     "@tailwindcss/browser": "4.2.4",
     "@types/canvas-confetti": "^1.9.0",
     "@types/js-yaml": "^4.0.9",

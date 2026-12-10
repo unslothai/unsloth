@@ -9,52 +9,74 @@ import { openUiLibrary } from "./library.ts";
  * preamble is replaced: prose stays in the message, the program goes in `ui`.
  */
 const PREAMBLE = [
-  "You can render an interactive interface by calling the render_openui tool.",
-  "Put a complete OpenUI Lang program in the ui argument, without markdown fences.",
-  "Write any normal explanation as Markdown in the assistant message around the tool call.",
-  "Never print OpenUI Lang as assistant text, and never call render_openui more than once per response.",
+  "Call render_openui when the answer is clearer as an interface: a chart, comparison table, dashboard, calculator, form or adjustable visual explanation, even when the user does not name the tool. If the user asks for one of those, always call it instead of describing it in prose.",
+  "Put a complete OpenUI Lang program in ui without Markdown fences. Include only essential context outside the interface. A tool receipt confirms submission; do not claim the browser rendered or verified it.",
+  "Never draw charts with ASCII art or print OpenUI Lang as assistant text.",
+  "Answer definitions, short explanations, code and conversation in Markdown without calling the tool.",
 ].join(" ");
 
-const EXAMPLES = [
-  `Example 1 - Bar chart:
-root = Stack([title, chart])
-title = TextContent("Model memory by quantization", "large-heavy")
-chart = BarChart(labels, [series], "grouped")
-labels = ["4-bit", "8-bit", "16-bit"]
-series = Series("Memory (GB)", [4.1, 7.8, 15.6])`,
-  `Example 2 - Dashboard with metric cards and a table:
-root = Stack([heading, cards, table])
-heading = TextContent("Local model comparison", "large-heavy")
-cards = Stack([cardA, cardB], "row")
-cardA = Card([cardALabel, cardAValue])
-cardALabel = TextContent("Fastest", "small")
-cardAValue = MetricIndicatorInline("42 tok/s", "Qwen 4B")
-cardB = Card([cardBLabel, cardBValue])
-cardBLabel = TextContent("Largest context", "small")
-cardBValue = MetricIndicatorInline("128K", "Qwen 14B")
-table = Table([nameCol, speedCol, memoryCol])
-nameCol = Col("Model", ["Qwen 4B", "Qwen 14B"])
-speedCol = Col("Tokens/s", [42, 18], "number")
-memoryCol = Col("Memory (GB)", [3.2, 9.6], "number")`,
-  `Example 3 - Reactive calculator:
-root = Stack([heading, calcCard])
-$modelSize = [7]
-heading = TextContent("GPU memory calculator", "large-heavy")
-calcCard = Card([sizeField, resultLabel, resultValue])
-sizeField = FormControl("Model size (billion parameters)", sizeSlider)
-sizeSlider = Slider("modelSize", "continuous", 1, 120, 1, [7], "Model size", null, $modelSize)
-resultLabel = TextContent("Approx. 4-bit weights", "small")
-resultValue = TextContent("" + @Round($modelSize[0] * 0.6, 1) + " GB", "large-heavy")`,
+export const OPENUI_PROMPT_EXAMPLES = [
+  `Example 1 - Reactive growth and baseline:
+root = Stack([header, result, controls, chart], "column", "s")
+header = CardHeader("Projected account growth", "Annual compounding with no additional deposits")
+$rate = [7]
+$years = [10]
+rate = $rate[0] / 100
+years = $years[0]
+half = years / 2
+starting = 1000
+final = starting * @Pow(1 + rate, years)
+result = MetricIndicatorInline("$" + @Fixed(final, 2), "Projected balance (USD)")
+controls = Stack([rateField, yearsField], "row", "s")
+rateField = FormControl("Annual rate (%)", Slider("rate", "continuous", 0, 15, 0.5, [7], "", null, $rate))
+yearsField = FormControl("Duration (years)", Slider("years", "discrete", 1, 40, 1, [10], "", null, $years))
+labels = [0, half, years]
+chart = LineChart(labels, [Series("Balance", [starting, starting * @Pow(1 + rate, half), final]), Series("Starting deposit", [starting, starting, starting])], null, "Years", "USD", 220)`,
+  `Example 2 - Budget calculator:
+root = Stack([header, results, controls], "column", "s")
+header = CardHeader("Monthly budget", "Results update as you adjust the inputs")
+$income = [4000]
+$housing = [1200]
+$food = [400]
+expenses = $housing[0] + $food[0]
+remaining = $income[0] - expenses
+results = Stack([remainingCard, savingsCard], "row", "s")
+remainingCard = Card([MetricIndicatorInline("$" + @Round(remaining, 0), "Remaining")], "sunk")
+savingsCard = Card([MetricIndicatorInline($income[0] == 0 ? "Unavailable" : @Fixed(@Divide(remaining, $income[0]) * 100, 1) + "%", "Savings rate")], "sunk")
+controls = Card([incomeField, housingField, foodField])
+incomeField = FormControl("Monthly income", incomeSlider)
+incomeSlider = Slider("income", "continuous", 0, 10000, 100, [4000], "", null, $income)
+housingField = FormControl("Housing", housingSlider)
+housingSlider = Slider("housing", "continuous", 0, 5000, 50, [1200], "", null, $housing)
+foodField = FormControl("Food", foodSlider)
+foodSlider = Slider("food", "continuous", 0, 2000, 25, [400], "", null, $food)`,
+  `Example 3 - Estimate calculator:
+root = Stack([CardHeader("GPU memory estimate"), results, controls, note], "column", "s")
+$params = [12]
+$bits = [4]
+weights = $params[0] * $bits[0] / 8
+results = Stack([MetricIndicatorInline(@Fixed(weights, 1) + " GB", "Raw weights"), MetricIndicatorInline(@Fixed(weights * 1.2, 1) + " GB", "With overhead")], "row", "s")
+controls = Stack([paramsField, bitsField], "row", "s")
+paramsField = FormControl("Parameters (billion)", Slider("params", "continuous", 1, 120, 1, [12], "", null, $params))
+bitsField = FormControl("Bits per parameter", Slider("bits", "discrete", 2, 16, 2, [4], "", null, $bits))
+note = Callout("info", "Estimate only", "Decimal GB with 20% illustrative overhead. Actual runtime memory depends on engine, context and cache. Raw weights above 24 GB cannot fit a 24 GB GPU.")`,
 ];
 
 const ADDITIONAL_RULES = [
-  "Use only the components listed in this tool description. Do not use Query, Mutation, images, HTML, JavaScript, or URLs.",
-  "Use realistic sample data from the conversation or clearly plausible values; never invent live data.",
-  "Keep the program compact: about 80 statements or fewer, and no more than one interface per response.",
-  'For a form, pass one FormControl per field and one Button with an @ToAssistant("...") action; never auto-submit.',
-  "Prefer Stack rows and Cards for dashboards. Prefer Table for comparisons and BarChart or LineChart for trends.",
-  "A Progress value and max are numbers; a Slider binds a number array such as $modelSize and is read as $modelSize[0].",
-  "Never define functions or helpers (no `function`, `=>` or custom calls). Only literals, references and the @-prefixed built-in expressions are allowed.",
+  "Use a compact Stack column with key results first. Group short controls in a wrapping Stack row. Keep assumptions and units visible and avoid repeating the UI in prose.",
+  "One label per control. Use an empty Slider label inside FormControl. Avoid nested Cards and duplicate headings.",
+  "Use LineChart for continuous growth with elapsed years, months or another real axis unit. Use BarChart for categories. Keep height 200–240 and include a baseline when useful. Each Series needs a unique name and one finite value per label. Derive time labels, chart values and summaries from the same duration.",
+  "Use Slider for a bounded adjustment and Input type number for exact entry. Limit discrete sliders to 256 choices. Every control should affect a result or form submission.",
+  "Declare each input before using it (e.g. $rate = [7]). Bind the final Slider argument to $rate and read $rate[0]; Input and Select bind strings, so use @Number($value) and check for null before doing arithmetic. Put derived calculations in plain named statements. Check every root and chart reference is defined.",
+  "Use parentheses for precedence, / 100 for percentages and @Pow(base, exponent) for powers. Keep full precision during calculations. Display currency with exactly two decimal places using @Fixed(amount, 2), unless the user requests another precision. Use a lazy zero-rate or zero-denominator branch: denominator == 0 ? fallback : @Divide(numerator, denominator). Use the correct mathematical limit or display Unavailable.",
+  "Label estimates and assumptions in one Callout. Make uncertain inputs adjustable where useful.",
+  "Label sample data as hypothetical. Keep definitions, code snippets and short explanations in Markdown.",
+  "Form(name, buttons, fields) takes Buttons([Button(..., @ToAssistant(...))]) and a flat array of FormControl. Use up to eight fields and require explicit submission.",
+  "Use only the components in this tool description. Do not use Query, Mutation, Image, HTML, JavaScript, @OpenUrl or URLs; button actions must be @ToAssistant.",
+  "Card's second argument is its variant (card, sunk, clear). Stack's fourth argument is align and its sixth is the wrap boolean. Rows wrap by default.",
+  "Tag's icon is an Icon component: Tag(\"Fast\", Icon(\"zap\"), \"sm\", \"success\"), never Tag(\"Fast\", \"zap\").",
+  "Use only @Pow, @Divide, @Number, @Fixed, @Round, @Abs, @Floor, @Ceil, @Sum, @Avg, @Min, @Max, @Count, @First, @Last, @Sort, @Filter and @ToAssistant. @Min and @Max take one array. Use + to concatenate, and condition ? a : b for branches. Never use **, ^, JavaScript or invented helpers.",
+  "Keep the program under 80 statements.",
 ];
 
 let cached: string | null = null;
@@ -63,7 +85,7 @@ let cached: string | null = null;
 export function buildOpenUiInstructions(): string {
   cached ??= openUiLibrary.prompt({
     preamble: PREAMBLE,
-    examples: EXAMPLES,
+    examples: OPENUI_PROMPT_EXAMPLES,
     additionalRules: ADDITIONAL_RULES,
   });
   return cached;
