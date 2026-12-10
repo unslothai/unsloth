@@ -105,6 +105,9 @@ def test_qlora_base_on_measured_geforce_is_flagged_for_the_first_step(geforce, c
     [
         (dict(name = "NVIDIA A100-SXM4-40GB", cap = (8, 0)), "GeForce cards and L4"),
         (dict(name = "NVIDIA L40S", cap = (8, 9)), "data-center"),
+        (dict(name = "NVIDIA H100 80GB HBM3", cap = (9, 0)), "sm90"),
+        (dict(name = "NVIDIA B200", cap = (10, 0)), "sm100"),
+        (dict(name = "Tesla T4", cap = (7, 5)), "sm75"),
         (dict(name = "NVIDIA GeForce RTX 2080 Ti", cap = (7, 5)), "sm75"),
         (dict(free = 1 * GIB), "host RAM"),
         (dict(offload = False), "host RAM"),
