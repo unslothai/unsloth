@@ -53,7 +53,12 @@ MODE = (
 )
 
 
-def post_stream(base: str, token: str, body: dict, timeout: float = 900):
+def post_stream(
+    base: str,
+    token: str,
+    body: dict,
+    timeout: float = 900,
+):
     request = urllib.request.Request(
         base.rstrip("/") + "/v1/chat/completions",
         data = json.dumps(body).encode(),
@@ -79,7 +84,9 @@ def evaluate_one(base: str, token: str, body: dict) -> dict:
         with post_stream(base, token, body) as response:
             buffer = b""
             while True:
-                chunk = response.read1(65536) if hasattr(response, "read1") else response.read(65536)
+                chunk = (
+                    response.read1(65536) if hasattr(response, "read1") else response.read(65536)
+                )
                 if not chunk:
                     break
                 buffer += chunk
@@ -119,13 +126,10 @@ def evaluate_one(base: str, token: str, body: dict) -> dict:
     duration = time.time() - started
     final_text = "".join(text)
     failures = [
-        end.get("result", "")
-        for end in tool_ends
-        if str(end.get("result", "")).startswith("Error")
+        end.get("result", "") for end in tool_ends if str(end.get("result", "")).startswith("Error")
     ]
     server_accepted = any(
-        str(end.get("result", "")).startswith("OpenUI program passed")
-        for end in tool_ends
+        str(end.get("result", "")).startswith("OpenUI program passed") for end in tool_ends
     )
     ascii_substitute = "\u2588" in final_text or (
         "```" in final_text and any(word in final_text for word in ("GB", "tok", "loss"))
@@ -147,7 +151,9 @@ def evaluate_one(base: str, token: str, body: dict) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--base", default = os.environ.get("UNSLOTH_E2E_BASE_URL", "http://127.0.0.1:8889"))
+    parser.add_argument(
+        "--base", default = os.environ.get("UNSLOTH_E2E_BASE_URL", "http://127.0.0.1:8889")
+    )
     parser.add_argument("--provider", default = os.environ.get("UNSLOTH_E2E_PROVIDER", ""))
     parser.add_argument("--model", default = os.environ.get("UNSLOTH_E2E_MODEL", "qwen4"))
     parser.add_argument("--reps", type = int, default = 3)

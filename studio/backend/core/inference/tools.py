@@ -15863,20 +15863,63 @@ def _run_code_tool_backgroundable(
 # model to repair an invented helper before the user sees a failed card.
 _OPENUI_COMPONENTS = frozenset(
     {
-        "Stack", "Card", "CardHeader", "Tag", "Icon",
-        "TextContent", "MarkDownRenderer", "Callout",
-        "Table", "Col", "BarChart", "LineChart", "Series", "MetricIndicatorInline", "Progress",
-        "Form", "FormControl", "Input", "TextArea", "DatePicker", "Select", "SelectItem",
-        "Slider", "CheckBoxGroup", "CheckBoxItem", "RadioGroup", "RadioItem",
-        "Chips", "ChipItem", "OptionCards", "OptionCard",
-        "Button", "Buttons", "Action",
+        "Stack",
+        "Card",
+        "CardHeader",
+        "Tag",
+        "Icon",
+        "TextContent",
+        "MarkDownRenderer",
+        "Callout",
+        "Table",
+        "Col",
+        "BarChart",
+        "LineChart",
+        "Series",
+        "MetricIndicatorInline",
+        "Progress",
+        "Form",
+        "FormControl",
+        "Input",
+        "TextArea",
+        "DatePicker",
+        "Select",
+        "SelectItem",
+        "Slider",
+        "CheckBoxGroup",
+        "CheckBoxItem",
+        "RadioGroup",
+        "RadioItem",
+        "Chips",
+        "ChipItem",
+        "OptionCards",
+        "OptionCard",
+        "Button",
+        "Buttons",
+        "Action",
     }
 )
 _OPENUI_BUILTINS = frozenset(
     {
-        "Round", "Abs", "Floor", "Ceil", "Sum", "Avg", "Min", "Max", "Count",
-        "First", "Last", "Sort", "Filter", "ToAssistant", "OpenUrl",
-        "Pow", "Fixed", "Number", "Divide",
+        "Round",
+        "Abs",
+        "Floor",
+        "Ceil",
+        "Sum",
+        "Avg",
+        "Min",
+        "Max",
+        "Count",
+        "First",
+        "Last",
+        "Sort",
+        "Filter",
+        "ToAssistant",
+        "OpenUrl",
+        "Pow",
+        "Fixed",
+        "Number",
+        "Divide",
     }
 )
 _OPENUI_COMMENTS_AND_LITERALS_RE = re.compile(
@@ -15902,17 +15945,12 @@ _OPENUI_TAG_STRING_ICON_RE = re.compile(r'\bTag[ \t]*\([ \t]*""[ \t]*,[ \t]*""[ 
 _OPENUI_FORM_ARRAY_ARG_RE = re.compile(
     r"(?m)^[ \t]*(?:[A-Za-z_]\w*[ \t]*=[ \t]*)?Form[ \t]*\([^)\r\n]*,[ \t]*([A-Za-z_]\w*)[ \t]*\)"
 )
-_OPENUI_FORM_ARRAY_BUTTONS_RE = re.compile(
-    r'\bForm[ \t]*\([ \t]*""[ \t]*,[ \t]*\['
-)
+_OPENUI_FORM_ARRAY_BUTTONS_RE = re.compile(r'\bForm[ \t]*\([ \t]*""[ \t]*,[ \t]*\[')
 
 
 def _openui_form_fields_error(code: str) -> "str | None":
     if _OPENUI_FORM_ARRAY_BUTTONS_RE.search(code):
-        return (
-            "Form second argument must be buttons = Buttons([button]), not an "
-            "array of Button"
-        )
+        return "Form second argument must be buttons = Buttons([button]), not an array of Button"
     for match in _OPENUI_FORM_ARRAY_ARG_RE.finditer(code):
         name = match.group(1)
         if not re.search(rf"(?m)^[ \t]*{re.escape(name)}[ \t]*=", code):
@@ -15937,7 +15975,9 @@ def _openui_program_error(ui: str) -> "str | None":
     if _OPENUI_CARD_DIRECTION_RE.search(ui):
         return 'Card second argument is variant ("card", "sunk", "clear"), not direction ("row" or "column")'
     if _OPENUI_STACK_STRING_WRAP_RE.search(ui):
-        return 'Stack wrap argument is a boolean (true) in the 6th position, never the string "wrap"'
+        return (
+            'Stack wrap argument is a boolean (true) in the 6th position, never the string "wrap"'
+        )
     code = _OPENUI_COMMENTS_AND_LITERALS_RE.sub(lambda m: '""' if m.group(1) else "", ui)
     depth = 0
     # Match the pre-parser resource limits in studio/frontend/src/features/generative-ui/payload.ts.
@@ -15979,7 +16019,9 @@ def _openui_program_error(ui: str) -> "str | None":
     if children:
         for child in re.findall(r"\b[A-Za-z_]\w*", children.group(1)):
             if child not in defined and child not in {"null", "true", "false"}:
-                return f"root references undefined statement {child}; define it or remove that child"
+                return (
+                    f"root references undefined statement {child}; define it or remove that child"
+                )
     return None
 
 
@@ -15994,7 +16036,9 @@ def _render_openui_result(arguments: dict) -> str:
                 ui = candidate
                 break
     if not isinstance(ui, str) or not ui.strip():
-        return "Error: render_openui requires a non-empty ui string. Call render_openui again with ui."
+        return (
+            "Error: render_openui requires a non-empty ui string. Call render_openui again with ui."
+        )
     if len(ui) > _OPENUI_MAX_CHARS:
         return (
             f"Error: render_openui ui is too large ({len(ui)} > {_OPENUI_MAX_CHARS} "
