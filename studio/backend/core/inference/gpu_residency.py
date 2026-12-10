@@ -326,6 +326,29 @@ def _planned_root_text_encoder_files(
         names = te_candidate_filenames(source)
         if not names and getattr(source, "kind", None) == "path":
             names = (str(getattr(source, "location", "")).rsplit("/", 1)[-1],)
+        # Verify the resolved artifact at its own location. A hosted source is read from
+        # its repo cache or a mirror, never from a same-named file beside the base, so a
+        # filename match there must not stand in for an encoder that was never cached.
+        kind = getattr(source, "kind", None)
+        location = getattr(source, "location", None)
+        if kind == "path":
+            import os
+            from pathlib import Path
+            if not location or not Path(os.path.expanduser(str(location))).is_file():
+                return frozenset()
+        elif kind == "repo":
+            from core.inference.diffusion_prequant import _first_mirrored
+            from core.inference.diffusion_te_prequant import (
+                te_candidate_is_readable,
+                te_prequant_mirror_path,
+            )
+            if not any(
+                te_prequant_mirror_path(location, name) is not None
+                or _first_mirrored(location, [name], te_candidate_is_readable) is not None
+                or _cached_pick(str(location), name) is not None
+                for name in names
+            ):
+                return frozenset()
         return frozenset(str(name).lower() for name in names if name)
     except Exception:  # noqa: BLE001 - an unresolvable request stays unpriced on the dense side
         return frozenset()
@@ -462,13 +485,39 @@ def _prequant_transformer_bytes(
                     is not None
                 ):
                     return None
-                if not explicit_scheme_cached_ok(target, scheme, family = getattr(fam, "name", None)):
+                # The cached verdict is keyed by the current CUDA device, so read it in
+                # the selected GPU's scope, as the loader's own scheme pick does.
+                from core.inference.diffusion_device import diffusion_device_scope
+
+                with diffusion_device_scope(gpu_ordinal):
+                    cached_ok = explicit_scheme_cached_ok(
+                        target, scheme, family = getattr(fam, "name", None)
+                    )
+                if not cached_ok:
                     return None
             else:
+                from core.inference.diffusion import (
+                    _auto_keeps_bf16_reason,
+                    _memory_request_forces_offload,
+                )
                 from core.inference.diffusion_transformer_quant import (
                     _probed_unusable,
                     _smoke_cache_device_key,
                 )
+
+                # AUTO keeps bf16 where the full-card plan fits (the SM100 rule), and the
+                # loader then reads the dense denoiser; leave the root checkpoint unpriced
+                # rather than understate that load. Forced offload streams the bf16 plan,
+                # which never proves resident, so the seed stands there.
+                if _auto_keeps_bf16_reason(
+                    fam,
+                    base = base or getattr(request, "model_path", None),
+                    target = target,
+                ) is not None and not _memory_request_forces_offload(
+                    getattr(request, "memory_mode", None),
+                    bool(getattr(request, "cpu_offload", False)),
+                ):
+                    return None
                 if _probed_unusable(scheme, _smoke_cache_device_key(str(device), gpu_ordinal)):
                     return None
     except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing

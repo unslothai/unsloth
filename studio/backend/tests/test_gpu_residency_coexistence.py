@@ -1462,6 +1462,87 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
         self.assertIsNone(self._need(text_encoder_quant = "int8", transformer_quant = "int8"))
 
+    def test_an_explicit_probe_is_read_on_the_selected_gpu(self):
+        # The cached smoke verdict is keyed by the current CUDA device, so a pick priced
+        # for GPU 1 must be read inside GPU 1's scope, not the worker's current device.
+        patches = self._flux3_root_only_int8()
+        seen = []
+        from contextlib import contextmanager
+
+        @contextmanager
+        def scope(ordinal):
+            seen.append(ordinal)
+            yield
+
+        def cached_ok(
+            target,
+            scheme,
+            family = None,
+        ):
+            return bool(seen) and seen[-1] == 1
+
+        patches.append(patch("core.inference.diffusion_device.diffusion_device_scope", scope))
+        patches.append(
+            patch(
+                "core.inference.diffusion_transformer_quant.explicit_scheme_cached_ok",
+                side_effect = cached_ok,
+            )
+        )
+        for patcher in patches:
+            patcher.start()
+        self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
+        request = _image_request(
+            self.root,
+            None,
+            model_kind = "pipeline",
+            text_encoder_quant = "int8",
+            transformer_quant = "int8",
+        )
+        with _parent_ids((0, 1)):
+            need = gr.media_load_need_mib(arb.DIFFUSION, request, 1)
+        self.assertIsNotNone(need)
+        self.assertIn(1, seen)
+
+    def test_an_auto_root_int8_is_not_priced_when_bf16_is_kept(self):
+        # AUTO keeps bf16 on an SM100-class target when the full-card plan fits, so the
+        # loader reads the dense denoiser there; the root checkpoint must not price it.
+        patches = self._flux3_root_only_int8()
+        patches.append(
+            patch(
+                "core.inference.diffusion._auto_keeps_bf16_reason",
+                return_value = "bf16 fits",
+            )
+        )
+        for patcher in patches:
+            patcher.start()
+        self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
+        self.assertIsNone(self._need(text_encoder_quant = "int8"))
+
+    def test_a_root_encoder_file_beside_the_base_is_not_the_hosted_artifact(self):
+        # An explicit pick resolves the hosted FP8 repo's encoder, read from that repo's
+        # cache or a mirror; a same-named file in a local base folder is not that artifact.
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        kind = "repo",
+                        location = "unsloth/flux-3-image-klein-FP8",
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+            patch("core.inference.gpu_residency._cached_pick", return_value = None),
+        ):
+            self.assertIsNone(self._need(text_encoder_quant = "int8"))
+
     def test_a_standard_pipeline_root_encoder_without_its_config_is_unpriced(self):
         # A cached root encoder substitutes the weights, not the config the loader
         # still reads from text_encoder/: without it the cache cannot assemble.
