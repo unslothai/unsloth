@@ -104,6 +104,27 @@ def _pages_clean(fd: int, start: int, end: int) -> bool:
     return True
 
 
+def _dirty_map_starts(smaps_path: str = "/proc/self/smaps") -> Optional[set]:
+    """Start addresses of the mappings holding any anonymous (written copy-on-write) or swapped-out page, or None.
+
+    The per-mapping fallback for an unreadable ``/proc/self/pagemap``: coarser (one written page keeps the whole
+    mapping private) but never moves a page that may differ from the file."""
+    dirty: set = set()
+    start = None
+    try:
+        with open(smaps_path, "r", encoding = "utf-8", errors = "replace") as fh:
+            for line in fh:
+                key, _, rest = line.partition(" ")
+                if "-" in key and not key.endswith(":"):
+                    start = int(key.partition("-")[0], 16)
+                elif key in ("Anonymous:", "Swap:") and start is not None:
+                    if int(rest.split()[0]) != 0:
+                        dirty.add(start)
+    except (OSError, ValueError, IndexError):
+        return None
+    return dirty
+
+
 def _shared_file(path: str, inode: int, cache: dict) -> Optional[Any]:
     import numpy as np
     import torch
@@ -134,7 +155,13 @@ def _span_bytes(t: Any) -> int:
     return (last + 1) * t.element_size()
 
 
-def _shared_view(t: Any, maps: list, fd: int, cache: dict) -> Optional[Any]:
+def _shared_view(
+    t: Any,
+    maps: list,
+    fd: Optional[int],
+    cache: dict,
+    dirty: Optional[set] = None,
+) -> Optional[Any]:
     """A read-only shared-mapping tensor equal to ``t`` (same dtype, shape, strides), or None."""
     if t.device.type != "cpu" or t.is_pinned() or t.is_sparse:
         return None
@@ -149,7 +176,10 @@ def _shared_view(t: Any, maps: list, fd: int, cache: dict) -> Optional[Any]:
     offset = file_offset + (start - lo)
     if offset % t.element_size():
         return None
-    if not _pages_clean(fd, start, start + span):
+    if fd is not None:
+        if not _pages_clean(fd, start, start + span):
+            return None
+    elif dirty is None or lo in dirty:
         return None
     base = _shared_file(path, inode, cache)
     if base is None or offset + span > base.numel():
@@ -181,7 +211,16 @@ def share_mapped_weights(
         maps = _private_file_maps()
         if not maps:
             return 0, 0
-        fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+        fd: Optional[int] = None
+        dirty: Optional[set] = None
+        try:
+            fd = os.open("/proc/self/pagemap", os.O_RDONLY)
+        except OSError:
+            # A non-dumpable process (tools.py clears PR_SET_DUMPABLE before the first tool call) owns /proc/self as
+            # root and pagemap is 0400, so this is EACCES for the rest of the server's life; smaps stays readable.
+            dirty = _dirty_map_starts()
+            if dirty is None:
+                return 0, 0
     except Exception:  # noqa: BLE001
         return 0, 0
     try:
@@ -200,7 +239,7 @@ def share_mapped_weights(
                             continue
                         seen.add(id(tensor))
                         try:
-                            view = _shared_view(_plain(tensor), maps, fd, cache)
+                            view = _shared_view(_plain(tensor), maps, fd, cache, dirty)
                             if view is None:
                                 continue
                             if is_param:
@@ -213,7 +252,8 @@ def share_mapped_weights(
                         except Exception:  # noqa: BLE001 - that tensor keeps its private view
                             continue
     finally:
-        os.close(fd)
+        if fd is not None:
+            os.close(fd)
     if moved and logger is not None:
         try:
             logger.info(

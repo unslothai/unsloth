@@ -37,9 +37,29 @@ class _Net(torch.nn.Module):
         self.register_buffer("table", buf)
 
 
+_PR_GET_DUMPABLE, _PR_SET_DUMPABLE = 3, 4
+
+
+def _prctl(*args):
+    import ctypes
+    return ctypes.CDLL(None, use_errno = True).prctl(*args, 0, 0, 0)
+
+
+@pytest.fixture(autouse = True)
+def dumpable():
+    """Pin the worker dumpable: a tool-execution test run earlier in it clears PR_SET_DUMPABLE (tools.py hardening),
+    after which /proc/self/pagemap is unreadable and the per-page tests below would silently take the fallback."""
+    before = _prctl(_PR_GET_DUMPABLE)
+    _prctl(_PR_SET_DUMPABLE, 1)
+    yield
+    _prctl(_PR_SET_DUMPABLE, before)
+
+
 @pytest.fixture
 def forced(monkeypatch):
     monkeypatch.setenv("UNSLOTH_ROCM_SHARED_MAPPING", "1")
+    with open("/proc/self/pagemap", "rb"):
+        pass  # the per-page path must be the one under test
 
 
 def test_safetensors_style_private_storage_moves_to_shared_view(tmp_path, forced):
@@ -179,3 +199,30 @@ def test_lora_merged_layers_keep_their_private_view(tmp_path, forced):
     assert moved == 2
     assert _mapping_perms(merged.weight.data_ptr())[3] == "p"  # a later re-merge writes it in place
     assert _mapping_perms(other.weight.data_ptr())[3] == "s"
+
+
+@pytest.mark.skipif(
+    hasattr(os, "geteuid") and os.geteuid() == 0, reason = "root reads a 0400 pagemap anyway"
+)
+def test_non_dumpable_process_falls_back_to_per_mapping_check(tmp_path, forced):
+    from core.inference.rocm_shared_mapping import share_mapped_weights
+
+    path, data = _checkpoint(tmp_path)
+    mapped = torch.from_numpy(np.memmap(path, dtype = np.float32, mode = "c"))
+    clean = _Net(mapped[:4096], mapped[4096:8192])
+    dirty_path = tmp_path / "dirty.bin"
+    data.tofile(dirty_path)
+    written = torch.from_numpy(np.memmap(dirty_path, dtype = np.float32, mode = "c"))
+    written[7] = -1.0  # one anonymous page keeps every tensor of this mapping private
+    edited = _Net(written[:4096], written[1 << 18 : (1 << 18) + 4096])
+    _prctl(_PR_SET_DUMPABLE, 0)  # what tools.py does before the first tool call
+    with pytest.raises(PermissionError):
+        open("/proc/self/pagemap", "rb")
+    moved, _ = share_mapped_weights([clean, edited])
+    assert moved == 2
+    assert _mapping_perms(clean.weight.data_ptr())[3] == "s"
+    assert _mapping_perms(clean.table.data_ptr())[3] == "s"
+    assert _mapping_perms(edited.weight.data_ptr())[3] == "p"
+    assert _mapping_perms(edited.table.data_ptr())[3] == "p"
+    assert float(edited.weight[7]) == -1.0
+    assert torch.equal(clean.table, torch.from_numpy(data[4096:8192].copy()))
