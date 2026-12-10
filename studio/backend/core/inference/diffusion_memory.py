@@ -2929,8 +2929,7 @@ CGROUP_LIMIT_BASIS = "cgroup_limit"
 
 
 def _cgroup_capped_capacity(memory: DeviceMemory) -> DeviceMemory:
-    """Caps a unified pool at an enforcing cgroup LIMIT below it: the GTT / driver total does not see a container cap,
-    and a load past it is OOM-killed instead of refused. The limit, not the remainder, so a resident model is ignored."""
+    """Caps a unified pool at an enforcing cgroup limit the driver total misses; uses the limit, not the remainder."""
     if memory.total_mib is None:
         return memory
     limit_mib = _cgroup_memory_limit_mib()
@@ -2942,7 +2941,7 @@ def _cgroup_capped_capacity(memory: DeviceMemory) -> DeviceMemory:
 
 
 def unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
-    """Unified memory: free = total; mps RAM is re-read so residents don't shrink the pick; capped by a cgroup limit."""
+    """Unified memory: free = total; mps RAM is re-read so residents don't shrink the pick."""
     return _cgroup_capped_capacity(_unified_capacity_memory(memory))
 
 

@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An enforcing cgroup memory limit caps the unified-memory fit check and the safetensors reader's host reading.
-Seen on a gfx1152 APU in a 2 GiB container on a 44 GiB host: GTT and /proc/meminfo showed the whole host, so FLUX.2
-klein passed the fit check and was OOM-killed during load. No limit, "max", or a limit above the host figure change
-nothing. CPU only: fake cgroup v1 / v2 trees, fake meminfo, fake GTT snapshots."""
+"""Cgroup limits cap the unified-memory fit check and safetensors host reading (regression: OOM in a 2 GiB container)."""
 
 from __future__ import annotations
 
@@ -30,10 +27,9 @@ from core.inference.diffusion_memory import DeviceMemory  # noqa: E402
 MIB = 1024 * 1024
 GIB = 1024 * MIB
 V1_UNLIMITED = 9223372036854771712
-GTT_MIB = 22418  # gfx1152 laptop APU: GTT is about half of its 44 GiB RAM
+GTT_MIB = 22418
 HOST_TOTAL = 44 * GIB
 HOST_AVAILABLE = 41 * GIB
-# FLUX.2 klein 4B as declared on the Hub (about 16 GB): fits the 18 GB GTT budget, not a 2 GiB container
 KLEIN_4B = [
     ("transformer/diffusion_pytorch_model.safetensors", 7_750 * MIB),
     ("text_encoder/model.safetensors", 7_670 * MIB),
@@ -48,7 +44,6 @@ def _write(path: Path, text: str) -> None:
 
 @pytest.fixture
 def cgroup(tmp_path, monkeypatch):
-    """Every cgroup reader (shared + llama.cpp's patch points) on a fake tree; nothing written = no cgroup."""
     root = tmp_path / "cgroup"
     root.mkdir()
     proc = tmp_path / "proc_self_cgroup"
@@ -72,9 +67,6 @@ def cgroup(tmp_path, monkeypatch):
             _write(root / "memory" / "memory.stat", "total_inactive_file 0\ntotal_active_file 0\n")
 
     return types.SimpleNamespace(v2 = v2, v1 = v1)
-
-
-# ---- the pre-download fit check ----------------------------------------------------------------
 
 
 def _target(vendor = "amd"):
@@ -136,7 +128,7 @@ def test_rocm_apu_in_a_2_gib_container_refuses_klein_before_download(cgroup, mon
     [
         lambda c: c.v2("max"),
         lambda c: c.v1(V1_UNLIMITED),
-        lambda c: c.v2(64 * GIB, current = GIB),  # above GTT and above RAM
+        lambda c: c.v2(64 * GIB, current = GIB),
         lambda c: c.v1(64 * GIB, usage = GIB),
     ],
     ids = ["v2-max", "v1-unlimited", "v2-above-ram", "v1-above-ram"],
@@ -148,7 +140,6 @@ def test_an_unlimited_or_larger_cgroup_changes_nothing(cgroup, monkeypatch, setu
 
 
 def test_capacity_is_the_limit_not_the_remainder(cgroup, monkeypatch):
-    # A resident model's usage must not shrink the capacity the pre-download check measures.
     cgroup.v2(8 * GIB, current = 7 * GIB)
     capacity = dm.unified_capacity_memory(ROCM_APU)
     assert capacity.total_mib == 8 * 1024 and capacity.free_mib == 8 * 1024
@@ -171,14 +162,9 @@ def test_mac_without_a_cgroup_is_unchanged(cgroup, monkeypatch):
         assert after == before
 
 
-# ---- the safetensors reader's host reading -----------------------------------------------------
-
-
 @pytest.fixture
 def host(monkeypatch):
-    """Host-wide 44 GiB / 41 GiB available through psutil (the non-Linux branch, on both trees)."""
     import psutil
-
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(
         psutil,
@@ -214,7 +200,7 @@ def test_pread_host_memory_without_a_binding_cgroup_is_the_host_reading(cgroup, 
     setup(cgroup)
     assert sp.host_memory() == (HOST_AVAILABLE, HOST_TOTAL)
     use_pread, _reason = sp.pressure_decision(15 * GIB)
-    assert not use_pread  # 41 - 15 = 26 GiB >= 16 GiB headroom: mmap, as before
+    assert not use_pread  # 41 - 15 = 26 GiB >= 16 GiB headroom: mmap
 
 
 def test_pread_reads_proc_meminfo_on_linux_and_caps_it(cgroup, tmp_path, monkeypatch):

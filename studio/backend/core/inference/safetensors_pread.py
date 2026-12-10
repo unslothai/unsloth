@@ -60,8 +60,7 @@ def pread_wanted(integrated_cuda: bool = False) -> bool:
 
 
 def host_memory() -> Optional[tuple[int, int]]:
-    """(available, total) bytes: /proc/meminfo MemAvailable / MemTotal on Linux, psutil elsewhere, each capped by an
-    enforcing cgroup's headroom / limit (/proc/meminfo shows the whole host inside a container). None if unknown."""
+    """(available, total) bytes, each capped by an enforcing cgroup (meminfo shows the host); None if unknown."""
     memory = _system_memory()
     if memory is None:
         return None
@@ -70,7 +69,7 @@ def host_memory() -> Optional[tuple[int, int]]:
         from .diffusion_memory import _cgroup_available_memory_mib, _cgroup_memory_limit_mib
         headroom_mib = _cgroup_available_memory_mib()
         limit_mib = _cgroup_memory_limit_mib()
-    except Exception:  # noqa: BLE001 - no cgroup reading: the host figures stand
+    except Exception:  # noqa: BLE001
         return available, total
     if headroom_mib is not None:
         available = min(available, int(headroom_mib) * 1024 * 1024)
@@ -127,7 +126,7 @@ def pressure_decision(
     load_bytes: int, memory: Optional[tuple[int, int]] = None
 ) -> tuple[bool, str]:
     """(use pread, reason) for a ROCm integrated GPU under ``auto``: pread when MemAvailable minus the bytes this load
-    maps is under max(16 GiB, 25% of RAM); both cgroup-capped (``host_memory``)."""
+    maps is under max(16 GiB, 25% of RAM)."""
     memory = host_memory() if memory is None else memory
     if memory is None:
         return False, "host memory unreadable"
