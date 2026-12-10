@@ -1005,6 +1005,7 @@ export const sv = {
     backToChat: "Tillbaka till chatten",
     openOrb: "Öppna röstklotet",
     start: "Starta röstläge",
+    end: "Avsluta röstläge",
     holdToFloat: "{action} · håll in för att lossa",
     synthFailed: "Det gick inte att syntetisera tal",
     transcriptionFailed: "Transkriberingen misslyckades.",

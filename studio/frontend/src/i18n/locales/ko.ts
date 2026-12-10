@@ -950,6 +950,7 @@ export const ko = {
     backToChat: "채팅으로 돌아가기",
     openOrb: "음성 구체 열기",
     start: "음성 모드 시작",
+    end: "음성 모드 종료",
     holdToFloat: "{action} · 길게 눌러 분리",
     synthFailed: "음성을 합성하지 못했습니다",
     transcriptionFailed: "음성 인식에 실패했습니다.",

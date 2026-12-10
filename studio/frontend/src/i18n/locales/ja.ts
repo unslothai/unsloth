@@ -951,6 +951,7 @@ export const ja = {
     backToChat: "チャットに戻る",
     openOrb: "音声オーブを開く",
     start: "音声モードを開始",
+    end: "音声モードを終了",
     holdToFloat: "{action} · 長押しで切り離す",
     synthFailed: "音声を合成できませんでした",
     transcriptionFailed: "文字起こしに失敗しました。",

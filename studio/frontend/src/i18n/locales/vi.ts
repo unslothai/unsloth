@@ -1052,6 +1052,7 @@ export const vi = {
     backToChat: "Quay lại cuộc trò chuyện",
     openOrb: "Mở quả cầu giọng nói",
     start: "Bắt đầu chế độ giọng nói",
+    end: "Kết thúc chế độ giọng nói",
     holdToFloat: "{action} · giữ để thả nổi",
     synthFailed: "Không thể tổng hợp giọng nói",
     transcriptionFailed: "Chép lời thất bại.",

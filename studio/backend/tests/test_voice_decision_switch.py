@@ -235,6 +235,7 @@ def test_a_loading_decision_checkpoint_answers_503(monkeypatch):
         raise RuntimeError("something else")
 
     fake = SimpleNamespace(
+        note_voice_user = lambda account: None,
         available = lambda name: True,
         reason = lambda name: "",
         judge = loading,
@@ -439,3 +440,82 @@ def test_the_decision_switch_takes_the_models_lock_off_the_event_loop():
     source = inspect.getsource(inference.voice_decision_put)
     assert "await asyncio.to_thread(get_voice_models().switch_decision)" in source
     assert "\n    get_voice_models().switch_decision()" not in source
+
+
+def test_a_pick_made_while_the_last_one_loads_waits_then_loads(checkpoints, monkeypatch, tmp_path):
+    from core.inference import voice_models as vm
+    from core.systemone import laya_runtime
+    from routes import inference
+
+    runtime = {"loaded_model": None, "loading_model": "laya-ft:v3", "error_model": None, "error": None}
+    asks = []
+
+    def ask(self, state, question):
+        asks.append(self.checkpoint.name)
+        if runtime["loading_model"] == "laya-ft:v3":
+            raise vd.DecisionUnavailable(
+                "Decision model unavailable: laya-ft:v4 loads once laya-ft:v3 has finished loading", 5
+            )
+        return {"type": "noul", "noul": 0.9, "confidence": 0.9}
+
+    def sleep(seconds):
+        runtime.update(loading_model = None, loaded_model = "laya-ft:v4")
+
+    monkeypatch.setattr(vd.DecisionVoice, "ask", ask)
+    monkeypatch.setattr(laya_runtime, "status", lambda: dict(runtime))
+    monkeypatch.setattr(inference.time, "sleep", sleep)
+    models = vm.VoiceModels(root = tmp_path)
+    monkeypatch.setattr(vm, "get_voice_models", lambda: models)
+    inference._warm_voice_decision()
+    assert asks == ["laya-ft:v4", "laya-ft:v4"]
+    assert models.decision_state() == {"state": "loaded", "error": None}
+
+
+def test_a_hub_cache_snapshot_is_labelled_by_its_repo_id(monkeypatch, tmp_path):
+    from core.systemone import catalog, laya_runtime
+    from routes import inference
+
+    monkeypatch.setattr(laya_runtime, "is_cached", lambda checkpoint: True)
+    root = (tmp_path / "hub" / "models--unsloth--voice-decisions-v4-qwen").resolve()
+    _clef_folder(root / "snapshots" / "5c07468710a1b2c3d4e5f60718293a4b5c6d7e8f")
+    monkeypatch.setattr(catalog, "_custom_roots", lambda: [(root, True)])
+    assert [c.label for c in catalog.folder_decisions()] == ["unsloth/voice-decisions-v4-qwen"]
+    monkeypatch.setattr(catalog, "fine_tunes", lambda: [])
+    rows = [m for m in inference._voice_decision_response()["models"] if m["kind"] == "folder"]
+    assert [m["label"] for m in rows] == ["unsloth/voice-decisions-v4-qwen"]
+    assert catalog.folder_label(tmp_path / "plain") == "plain"
+
+
+def test_ending_voice_mode_unloads_only_the_voice_pick_and_only_when_no_one_else_uses_it(
+    checkpoints, monkeypatch, tmp_path
+):
+    from core.inference import voice_models as vm
+    from core.systemone import catalog, laya_runtime
+    from routes import inference
+
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(vm.time, "monotonic", lambda: clock["now"])
+    pick = catalog.resolve("laya-ft:v4")
+    monkeypatch.setattr(laya_runtime, "_agent", object())
+    monkeypatch.setattr(laya_runtime, "_loaded", pick)
+    monkeypatch.setattr(laya_runtime, "_close", lambda agent: None)
+    monkeypatch.setattr(laya_runtime, "_release_memory", lambda: None)
+    models = vm.VoiceModels(root = tmp_path)
+    monkeypatch.setattr(vm, "get_voice_models", lambda: models)
+    client = _voice_client([inference.studio_router])
+
+    models.note_voice_user("alice")
+    models.note_voice_user("bob")
+    _as_account(monkeypatch, "alice", "user")
+    assert client.post("/api/inference/voice/decision/release").json() == {"released": False}
+    assert laya_runtime._loaded == pick
+    clock["now"] += vm.VOICE_USER_WINDOW_S
+    assert client.post("/api/inference/voice/decision/release").json() == {"released": True}
+    assert laya_runtime._loaded is None and laya_runtime._agent is None
+
+    # A resident that is not the voice pick is System One's: ending voice mode leaves it.
+    other = catalog.resolve("laya-ft:v3")
+    monkeypatch.setattr(laya_runtime, "_agent", object())
+    monkeypatch.setattr(laya_runtime, "_loaded", other)
+    assert client.post("/api/inference/voice/decision/release").json() == {"released": False}
+    assert laya_runtime._loaded == other

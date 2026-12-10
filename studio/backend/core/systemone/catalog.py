@@ -625,6 +625,14 @@ def fine_tunes() -> list[Checkpoint]:
 FOLDER_PREFIX = "decision-folder:"
 
 
+def folder_label(folder: Path) -> str:
+    """The folder's name, or the repo id for a Hugging Face cache snapshot (its own name is a commit hash)."""
+    repo = folder.parent.parent.name
+    if folder.parent.name == "snapshots" and repo.startswith("models--"):
+        return repo[len("models--") :].replace("--", "/", 1)
+    return folder.name
+
+
 def _folder_checkpoint(folder: Path) -> Checkpoint | None:
     from utils.models.model_config import clef_folder_kind, is_d1_folder
 
@@ -645,7 +653,7 @@ def _folder_checkpoint(folder: Path) -> Checkpoint | None:
         None,
         f"{family} in a custom model folder.",
         layout = layout,
-        label = folder.name,
+        label = folder_label(folder),
         backend = "mlx" if layout == "clef" and is_d1_folder(folder) else "pytorch",
     )
     return checkpoint if is_cached(checkpoint) else None

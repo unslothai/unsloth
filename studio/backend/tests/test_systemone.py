@@ -2544,3 +2544,14 @@ def test_an_env_pinned_local_clef_folder_keeps_the_clef_layout(monkeypatch, tmp_
     monkeypatch.setenv("UNSLOTH_SYSTEMONE_MODEL", str(tmp_path))
     monkeypatch.delenv("UNSLOTH_SYSTEMONE_SUBFOLDER", raising = False)
     assert catalog.default_checkpoint().layout == "clef"
+
+
+def test_a_pick_queued_behind_another_load_names_itself_first(monkeypatch, tmp_path):
+    loading = catalog.Checkpoint("laya-ft:v4", str(tmp_path), None, "")
+    picked = catalog.Checkpoint("qwen-ft:v4", str(tmp_path), None, "")
+    monkeypatch.setattr(laya_runtime, "_loading", loading)
+    monkeypatch.setattr(laya_runtime, "_wants_gpu", lambda checkpoint: False)
+    with pytest.raises(laya_runtime.Unavailable) as err:
+        laya_runtime._ensure_loading(picked)
+    assert err.value.message == "qwen-ft:v4 loads once laya-ft:v4 has finished loading"
+    assert err.value.status == 503 and err.value.retry_after == 5

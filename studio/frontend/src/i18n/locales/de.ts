@@ -953,6 +953,7 @@ export const de = {
     backToChat: "Zurück zum Chat",
     openOrb: "Sprachkugel öffnen",
     start: "Sprachmodus starten",
+    end: "Sprachmodus beenden",
     holdToFloat: "{action} · gedrückt halten zum Abkoppeln",
     synthFailed: "Sprache konnte nicht erzeugt werden",
     transcriptionFailed: "Transkription fehlgeschlagen.",

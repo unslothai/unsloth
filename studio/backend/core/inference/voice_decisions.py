@@ -47,6 +47,11 @@ FILLER_INSTRUCTIONS = (
     "wrote it. The assistant may say one short line aloud while it thinks. Which "
     "kind of line fits, or none?"
 )
+# Laya's 12 filler options leave 18 tokens of its 256-token question budget, and its build_sequence cut
+# the line above to them in training too; Laya is asked that cut (which fits), Qwen the full line it learned.
+LAYA_FILLER_INSTRUCTIONS = (
+    "The state is a finished request to a voice assistant, as speech recognition wrote"
+)
 
 ACTION_OF = {"amend": "restart", "replace": "restart", "queue": "queue", "ignore": "ignore"}
 
@@ -84,11 +89,11 @@ def set_checkpoint(name: Optional[str]) -> None:
     run_as(OWNER, upsert_app_settings, {SETTING_KEY: name or ""}, read_back = False)
 
 
-def filler_question(bank: dict) -> dict:
+def filler_question(bank: dict, layout: Optional[str] = None) -> dict:
     return {
         "filler": {
             "type": "choice",
-            "instructions": FILLER_INSTRUCTIONS,
+            "instructions": LAYA_FILLER_INSTRUCTIONS if layout == "laya" else FILLER_INSTRUCTIONS,
             "criteria": {cls: v["desc"] for cls, v in bank["classes"].items()},
         }
     }
@@ -198,7 +203,8 @@ class DecisionFillerClassifier:
     """Drop-in for the ONNX/TF-IDF classifier inside ``_Filler``."""
 
     def __init__(self, voice: DecisionVoice, bank: dict):
-        self.voice, self.question = voice, filler_question(bank)
+        self.voice = voice
+        self.question = filler_question(bank, voice.checkpoint.layout)
 
     def classify(
         self,

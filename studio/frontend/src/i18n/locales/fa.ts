@@ -1048,6 +1048,7 @@ export const fa = {
     backToChat: "بازگشت به گفتگو",
     openOrb: "باز کردن گوی صوتی",
     start: "شروع حالت صوتی",
+    end: "پایان حالت صوتی",
     holdToFloat: "{action} · برای شناور شدن نگه دارید",
     synthFailed: "ساخت گفتار ممکن نشد",
     transcriptionFailed: "رونویسی ناموفق بود.",

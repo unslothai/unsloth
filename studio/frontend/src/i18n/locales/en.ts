@@ -957,6 +957,7 @@ export const en = {
     backToChat: "Back to chat",
     openOrb: "Open voice orb",
     start: "Start voice mode",
+    end: "End voice mode",
     holdToFloat: "{action} · hold to float",
     synthFailed: "Could not synthesize speech",
     transcriptionFailed: "Transcription failed.",

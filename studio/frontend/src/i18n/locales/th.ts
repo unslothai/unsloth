@@ -1005,6 +1005,7 @@ export const th = {
     backToChat: "กลับไปที่แชท",
     openOrb: "เปิดลูกบอลเสียง",
     start: "เริ่มโหมดเสียง",
+    end: "ปิดโหมดเสียง",
     holdToFloat: "{action} · กดค้างเพื่อให้ลอย",
     synthFailed: "ไม่สามารถสังเคราะห์เสียงพูดได้",
     transcriptionFailed: "การถอดเสียงล้มเหลว",

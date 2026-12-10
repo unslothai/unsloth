@@ -407,7 +407,7 @@ test("the dictation mic stays a direct child of the composer controls", () => {
 
 test("signing out ends voice; a held continuation keeps the coalesced reply waiting", () => {
   const page = readSrc("features/chat/chat-page.tsx");
-  assert.match(page, /voiceSlot\.close\(\);\s*if \(prevVoiceModeRef\.current !== "off"\) \{\s*releaseVoiceDetector\(\);\s*endVoiceOnSignOut\(\);\s*useChatRuntimeStore\.getState\(\)\.setVoiceMode\("off"\);/);
+  assert.match(page, /voiceSlot\.close\(\);\s*if \(prevVoiceModeRef\.current !== "off"\) \{\s*releaseVoiceModels\(\);\s*endVoiceOnSignOut\(\);\s*useChatRuntimeStore\.getState\(\)\.setVoiceMode\("off"\);/);
   assert.match(loop, /registerVoiceSessionEnd\(\(\) => liveSession\?\.cancel\(\)\);/);
   assert.match(loop, /return utterancesPending > 0 \|\| heldTurn !== null;/);
 });

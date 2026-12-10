@@ -995,6 +995,7 @@ export const zhTW = {
     backToChat: "返回聊天",
     openOrb: "開啟語音球",
     start: "開始語音模式",
+    end: "結束語音模式",
     holdToFloat: "{action} · 按住以浮動顯示",
     synthFailed: "無法合成語音",
     transcriptionFailed: "轉錄失敗。",

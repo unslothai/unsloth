@@ -1062,6 +1062,7 @@ export const nl = {
     backToChat: "Terug naar chat",
     openOrb: "Spraakbol openen",
     start: "Spraakmodus starten",
+    end: "Spraakmodus beëindigen",
     holdToFloat: "{action} · ingedrukt houden om te laten zweven",
     synthFailed: "Kan geen spraak synthetiseren",
     transcriptionFailed: "Transcriptie mislukt.",

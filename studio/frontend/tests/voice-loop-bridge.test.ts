@@ -9,6 +9,7 @@ import {
   isVoiceRequested,
   registerVoiceThreadReset,
   registerVoiceToggle,
+  requestVoiceEnd,
   requestVoiceThreadReset,
   requestVoiceToggle,
   setLoopMode,
@@ -104,4 +105,21 @@ test("the thread reset hands the loop the thread it is leaving", () => {
   registerVoiceThreadReset(null);
   requestVoiceThreadReset("ignored");
   assert.deepEqual(seen, ["old", null]);
+});
+
+test("the orb's End control turns voice off through the toggle and never turns it on", () => {
+  let toggled = 0;
+  registerVoiceToggle(() => toggled++);
+  setLoopMode("off");
+  requestVoiceEnd();
+  assert.equal(toggled, 0);
+  setLoopMode("active");
+  requestVoiceEnd();
+  assert.equal(toggled, 1);
+  setLoopMode("off");
+  registerVoiceToggle(null);
+  const orb = read("components/assistant-ui/voice-orb.tsx");
+  assert.match(orb, /onClick=\{\(\) => requestVoiceEnd\(\)\}/);
+  assert.match(orb, /\{showOverlay && <VoiceEndButton \/>\}/);
+  assert.match(orb, /t\("voiceControls\.end"\)/);
 });

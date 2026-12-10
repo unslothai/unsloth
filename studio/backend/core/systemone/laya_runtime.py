@@ -1500,6 +1500,9 @@ def _load_native(checkpoint: Checkpoint):
 
 
 _GPU_BUSY = "Unload the resident chat, image or video model before serving {} on the GPU."
+_BESIDE_TAKEN = (
+    "Another model took the GPU memory this one was going to use; llama.cpp serves it on the CPU."
+)
 
 
 def _placed_beside() -> bool:
@@ -1518,6 +1521,7 @@ def _beside_admit(checkpoint):
 
         loading = chat_load_in_flight() or gpu_arbiter.media_loading_on_gpu()
         if loading or not _fits_beside(checkpoint):
+            _load_generation.refused = True
             raise gpu_arbiter.GpuOwnerBusyError(gpu_arbiter.DECISIONS)
 
     return admit
@@ -1751,13 +1755,23 @@ def _load(
         return
     _load_generation.unloads = unloads
     _load_generation.placement = placement[0] if placement else None
+    _load_generation.refused = False
     try:
-        agent, device = _load_checkpoint(checkpoint)
+        try:
+            agent, device = _load_checkpoint(checkpoint)
+        except Exception:
+            # The room priced for a beside load was taken before the arbiter admitted it: llama.cpp can
+            # still serve it on the CPU; anything else is priced again on the next call (gpu_busy).
+            if not (_load_generation.refused and _is_native(checkpoint)):
+                raise
+            placement = ("cpu", _BESIDE_TAKEN)
+            _load_generation.placement = "cpu"
+            agent, device = _load_checkpoint(checkpoint)
     except Exception as exc:
         message = f"Could not load {checkpoint.name}: {type(exc).__name__}: {exc}"
         with _state_lock:
             stale = _unloads != unloads
-            if not stale:
+            if not stale and not _load_generation.refused:
                 _failure = (checkpoint, message, time.monotonic() + FAILURE_BACKOFF_S)
             _loading = None
             _gpu_load = False
@@ -1768,6 +1782,7 @@ def _load(
         return
     finally:
         del _load_generation.unloads
+        _load_generation.refused = False
     with _state_lock:
         stale = _unloads != unloads
         if not stale:
@@ -1953,7 +1968,10 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
         if _loading is not None:
             if _loading != checkpoint:
                 raise Unavailable(
-                    503, "model_loading", f"{_loading.name} is loading", retry_after = 5
+                    503,
+                    "model_loading",
+                    f"{checkpoint.name} loads once {_loading.name} has finished loading",
+                    retry_after = 5,
                 )
             if _loader is not None and _loader.is_alive():
                 return _loader
@@ -2787,10 +2805,13 @@ def status() -> dict[str, Any]:
         }
 
 
-def unload(reload_after_training: bool = False) -> bool:
+def unload(reload_after_training: bool = False, only: str | None = None) -> bool:
+    """Drop the resident model and any load in flight; ``only`` leaves it alone unless that model is the one."""
     global _agent, _loaded, _device_name, _failure, _generation, _unloads
     # _state_lock too: a load publishes under it, so it can never land just after this unload.
     with _run_lock, _state_lock:
+        if only is not None and only not in (getattr(_loaded, "name", None), getattr(_loading, "name", None)):
+            return False
         agent, was_loaded, checkpoint = _agent, _agent is not None, _loaded
         _agent = _loaded = _device_name = None
         _failure = None

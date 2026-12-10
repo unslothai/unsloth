@@ -953,6 +953,7 @@ export const fr = {
     backToChat: "Retour au chat",
     openOrb: "Ouvrir l'orbe vocal",
     start: "Démarrer le mode vocal",
+    end: "Quitter le mode vocal",
     holdToFloat: "{action} · maintenir pour détacher",
     synthFailed: "Impossible de synthétiser la voix",
     transcriptionFailed: "La transcription a échoué.",

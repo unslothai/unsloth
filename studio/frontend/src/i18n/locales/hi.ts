@@ -951,6 +951,7 @@ export const hi = {
     backToChat: "चैट पर वापस जाएँ",
     openOrb: "आवाज़ ऑर्ब खोलें",
     start: "वॉइस मोड शुरू करें",
+    end: "वॉइस मोड बंद करें",
     holdToFloat: "{action} · अलग करने के लिए दबाकर रखें",
     synthFailed: "बोली संश्लेषित नहीं हो सकी",
     transcriptionFailed: "ट्रांसक्रिप्शन विफल रहा।",

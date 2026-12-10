@@ -952,6 +952,7 @@ export const ptBR = {
     backToChat: "Voltar ao chat",
     openOrb: "Abrir orbe de voz",
     start: "Iniciar modo de voz",
+    end: "Encerrar modo de voz",
     holdToFloat: "{action} · segure para destacar",
     synthFailed: "Não foi possível sintetizar a fala",
     transcriptionFailed: "Falha na transcrição.",

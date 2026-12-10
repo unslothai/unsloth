@@ -951,6 +951,7 @@ export const ar = {
     backToChat: "العودة إلى الدردشة",
     openOrb: "فتح كرة الصوت",
     start: "بدء وضع الصوت",
+    end: "إنهاء وضع الصوت",
     holdToFloat: "{action} · اضغط مطولًا للفصل",
     synthFailed: "تعذر توليد الكلام",
     transcriptionFailed: "فشل التفريغ النصي.",

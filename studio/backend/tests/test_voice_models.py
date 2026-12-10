@@ -587,6 +587,7 @@ def test_onnx_echo_tagger_falls_back_to_rules_when_absent(tmp_path, monkeypatch)
 )
 def test_real_models_end_to_end():
     models = vm.VoiceModels()
+    assert all(models.available(name) for name in vm.MODELS), models.status()
     status = models.status()
     assert {k: status[k] for k in vm.MODELS} == {
         "judge": True,
@@ -690,3 +691,15 @@ def test_the_turn_judges_keep_the_end_of_a_long_transcript():
         if inspect.isclass(c) and getattr(c, "backend", None) == "modernbert"
     )
     assert 'self.tok.truncation_side = "left"' in inspect.getsource(torch_judge)
+
+
+def test_status_reports_without_loading_anything(tmp_path, monkeypatch):
+    def never(root):
+        pytest.fail("status loaded a model")
+
+    models = _stubbed(tmp_path, monkeypatch, judge = never, filler = never, interject = never)
+    status = models.status()
+    assert {k: status[k] for k in vm.MODELS} == {"judge": True, "filler": True, "interject": True}
+    assert status["loaded"] == {"judge": False, "filler": False, "interject": False}
+    assert status["backends"]["judge"] is None and status["errors"] == {}
+    assert vm.VoiceModels(tmp_path / "nope").status()["judge"] is False

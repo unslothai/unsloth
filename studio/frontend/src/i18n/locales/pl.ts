@@ -1060,6 +1060,7 @@ export const pl = {
     backToChat: "Wróć do czatu",
     openOrb: "Otwórz kulę głosową",
     start: "Uruchom tryb głosowy",
+    end: "Zakończ tryb głosowy",
     holdToFloat: "{action} · przytrzymaj, aby odpiąć",
     synthFailed: "Nie udało się zsyntetyzować mowy",
     transcriptionFailed: "Transkrypcja nie powiodła się.",

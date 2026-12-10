@@ -988,6 +988,7 @@ export const he = {
     backToChat: "חזרה לצ'אט",
     openOrb: "פתיחת כדור הקול",
     start: "הפעלת מצב קולי",
+    end: "סיום מצב קולי",
     holdToFloat: "{action} · לחיצה ארוכה לניתוק",
     synthFailed: "לא ניתן היה לסנתז דיבור",
     transcriptionFailed: "התמלול נכשל.",

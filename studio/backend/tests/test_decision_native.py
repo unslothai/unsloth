@@ -1573,10 +1573,14 @@ def test_a_beside_load_rechecks_its_room_when_the_arbiter_admits_it(
     monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
     monkeypatch.setattr(laya_runtime, "_free_mib", lambda: 1 << 20)
     monkeypatch.setattr(laya_runtime, "_fits_beside", lambda checkpoint: False)
-    refused = _post(client, questions = NOUL)
-    assert refused.status_code != 200
+    # Priced as fitting beside the chat model, but the room is gone by the time the arbiter admits it.
+    on_cpu = _post(client, questions = NOUL)
+    assert on_cpu.status_code == 200 and laya_runtime._device_name == "cpu"
     assert gpu_arbiter.residents() == {gpu_arbiter.CHAT: None}
-    assert stub.records("start") == []
+    argv = stub.records("start")[-1]["argv"]
+    assert argv[argv.index("-ngl") + 1] == "0"
+    assert "took the GPU memory" in laya_runtime.status()["fallback_reason"]
+    assert laya_runtime._failure is None
 
 
 def test_a_second_call_joins_a_beside_load_without_repricing_it(home, stub, monkeypatch):
@@ -1852,3 +1856,21 @@ def test_mlx_footprint_skips_saved_training_checkpoints(monkeypatch, tmp_path):
     target = dataclasses.replace(clef, backend = laya_runtime.MLX)
     monkeypatch.setattr(laya_runtime, "_mlx_dirs", lambda checkpoint, local_only: (tmp_path, None))
     assert laya_runtime._footprint_mib(target) == int(2**20 * 1.2) // 2**20 + 512
+
+
+def test_a_refused_beside_load_without_a_gguf_is_priced_again_not_failed(monkeypatch, tmp_path):
+    checkpoint = catalog.Checkpoint("decision-mlx", str(tmp_path), None, "")
+    calls = []
+
+    def load(target):
+        calls.append(laya_runtime._load_generation.placement)
+        laya_runtime._load_generation.refused = True
+        raise RuntimeError("refused at admission")
+
+    monkeypatch.setattr(laya_runtime, "_load_checkpoint", load)
+    monkeypatch.setattr(laya_runtime, "_is_native", lambda target: False)
+    monkeypatch.setattr(laya_runtime, "_failure", None)
+    monkeypatch.setattr(laya_runtime, "_loading", checkpoint)
+    laya_runtime._load(checkpoint, laya_runtime._unloads, ("beside", None))
+    assert calls == ["beside"]
+    assert laya_runtime._failure is None and laya_runtime._loading is None

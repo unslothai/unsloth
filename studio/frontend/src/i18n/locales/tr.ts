@@ -1046,6 +1046,7 @@ export const tr = {
     backToChat: "Sohbete dön",
     openOrb: "Ses küresini aç",
     start: "Ses modunu başlat",
+    end: "Ses modunu kapat",
     holdToFloat: "{action} · kayan pencere için basılı tutun",
     synthFailed: "Konuşma sentezlenemedi",
     transcriptionFailed: "Metne dönüştürme başarısız oldu.",

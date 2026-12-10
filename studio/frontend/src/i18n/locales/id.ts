@@ -1052,6 +1052,7 @@ export const id = {
     backToChat: "Kembali ke chat",
     openOrb: "Buka orb suara",
     start: "Mulai mode suara",
+    end: "Akhiri mode suara",
     holdToFloat: "{action} · tahan untuk mengambang",
     synthFailed: "Tidak dapat menyintesis suara",
     transcriptionFailed: "Transkripsi gagal.",

@@ -24,6 +24,8 @@ ENV_HUB = "UNSLOTH_VOICE_MODELS_HUB"
 BUNDLED_PHRASES = Path(__file__).with_name("voice_phrases.json")
 MODELS = ("judge", "filler", "interject")
 LOAD_RETRY_SECONDS = 30.0
+# A voice call within this long keeps the Decision model loaded when another account ends voice mode.
+VOICE_USER_WINDOW_S = 300.0
 
 JUDGE_MAX_LENGTH = 64
 JUDGE_THREADS = 4
@@ -900,6 +902,7 @@ class VoiceModels:
         self._failed_at: dict[str, float] = {}
         self._dirs: dict[str, Path] = {}
         self._decision_error: Optional[tuple[str, str]] = None
+        self._voice_users: dict[str, float] = {}
 
     _loaders = {"judge": _load_judge, "filler": _Filler, "interject": _Interject}
 
@@ -921,6 +924,22 @@ class VoiceModels:
                 self._models.pop(name, None)
                 self._errors.pop(name, None)
             self._decision_error = None
+
+    def note_voice_user(self, account: str) -> None:
+        self._voice_users[account] = time.monotonic()
+
+    def release_decision(self, account: str) -> bool:
+        """Voice mode ended for this account: unload the Decision pick unless another account still uses voice."""
+        from core.inference import voice_decisions
+        from core.systemone import laya_runtime
+
+        self._voice_users.pop(account, None)
+        now = time.monotonic()
+        if any(now - seen < VOICE_USER_WINDOW_S for seen in self._voice_users.values()):
+            return False
+        name = voice_decisions.checkpoint_name()
+        # Only the voice pick: a different resident model is System One's, not voice mode's.
+        return bool(name) and laya_runtime.unload(only = name)
 
     def note_decision_error(self, message: str) -> None:
         from core.inference import voice_decisions
@@ -1002,12 +1021,25 @@ class VoiceModels:
         m = self._get(name)
         return getattr(m, "backend", None) if m is not None else None
 
+    def _configured(self) -> bool:
+        from core.inference import voice_decisions
+
+        if voice_decisions.checkpoint_name() or self.hub:
+            return True
+        return self.root is not None and self.root.is_dir()
+
     def status(self) -> dict:
-        out: dict[str, Any] = {name: self.available(name) for name in MODELS}
+        """What is loaded, failed or could load; loads nothing, that waits for first use."""
+        configured = self._configured()
+        out: dict[str, Any] = {
+            name: name in self._models or (name not in self._errors and configured)
+            for name in MODELS
+        }
+        out["loaded"] = {name: name in self._models for name in MODELS}
         out["dir"] = str(self.root) if self.root is not None else None
         out["hub"] = self.hub
         out["dirs"] = {name: str(path) for name, path in self._dirs.items()}
-        out["backends"] = {name: self.backend(name) for name in MODELS}
+        out["backends"] = {name: getattr(self._models.get(name), "backend", None) for name in MODELS}
         filler = self._models.get("filler")
         out["backends"]["filler_echo"] = getattr(filler, "echo_backend", None)
         out["errors"] = dict(self._errors)

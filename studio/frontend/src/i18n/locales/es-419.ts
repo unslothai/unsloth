@@ -1059,6 +1059,7 @@ export const es419 = {
     backToChat: "Volver al chat",
     openOrb: "Abrir orbe de voz",
     start: "Iniciar modo de voz",
+    end: "Finalizar modo de voz",
     holdToFloat: "{action} · mantén presionado para hacerlo flotante",
     synthFailed: "No se pudo sintetizar la voz",
     transcriptionFailed: "La transcripción falló.",

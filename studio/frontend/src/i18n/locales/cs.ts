@@ -1053,6 +1053,7 @@ export const cs = {
     backToChat: "Zpět do chatu",
     openOrb: "Otevřít hlasovou kouli",
     start: "Spustit hlasový režim",
+    end: "Ukončit hlasový režim",
     holdToFloat: "{action} · podržením uvolníte do plovoucího okna",
     synthFailed: "Řeč se nepodařilo syntetizovat",
     transcriptionFailed: "Přepis se nezdařil.",

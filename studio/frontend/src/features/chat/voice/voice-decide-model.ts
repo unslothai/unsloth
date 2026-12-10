@@ -54,6 +54,11 @@ export async function setVoiceDecision(
   );
 }
 
+// Voice mode ended: the backend keeps the model when another account is still talking to it.
+export async function releaseVoiceDecision(): Promise<void> {
+  await authFetch(`${URL}/release`, { method: "POST" }).catch(() => {});
+}
+
 const POLL_MS = 1500;
 
 export function useVoiceDecision(refreshKey: unknown): {

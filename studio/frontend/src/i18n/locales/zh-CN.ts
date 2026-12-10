@@ -950,6 +950,7 @@ export const zhCN = {
     backToChat: "返回聊天",
     openOrb: "打开语音球",
     start: "开始语音模式",
+    end: "结束语音模式",
     holdToFloat: "{action} · 长按可分离",
     synthFailed: "无法合成语音",
     transcriptionFailed: "转写失败。",

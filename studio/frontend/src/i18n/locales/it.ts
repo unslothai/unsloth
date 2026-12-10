@@ -4322,6 +4322,7 @@ export const it = {
     backToChat: "Torna alla chat",
     openOrb: "Apri la sfera vocale",
     start: "Avvia la modalità vocale",
+    end: "Termina la modalità vocale",
     holdToFloat: "{action} · tieni premuto per staccare",
     synthFailed: "Impossibile sintetizzare la voce",
     transcriptionFailed: "Trascrizione non riuscita.",

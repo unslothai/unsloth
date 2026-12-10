@@ -29813,6 +29813,7 @@ def _voice_model_or_503(name: str):
     from core.inference.voice_models import get_voice_models
 
     models = get_voice_models()
+    models.note_voice_user(current_account_id())
     if not models.available(name):
         raise HTTPException(
             status_code = 503, detail = f"Voice {name} model is unavailable: {models.reason(name)}"
@@ -29950,15 +29951,38 @@ def _voice_decision_response() -> dict:
     }
 
 
+VOICE_DECISION_QUEUE_SECONDS = 600.0
+
+
 def _warm_voice_decision() -> None:
+    from core.inference import voice_decisions
     from core.inference.voice_models import get_voice_models
+    from core.systemone import laya_runtime
+
     models = get_voice_models()
-    try:
-        models.judge("hello")
-    except Exception as exc:  # noqa: BLE001 - the state reports it
+    pick = voice_decisions.checkpoint_name()
+    deadline = time.monotonic() + VOICE_DECISION_QUEUE_SECONDS
+    while True:
+        try:
+            models.judge("hello")
+            return
+        except voice_decisions.DecisionUnavailable as exc:
+            loading = laya_runtime.status()["loading_model"]
+            # Picked while the previous pick still loads: wait for it, then load this one.
+            if (
+                loading not in (None, pick)
+                and voice_decisions.checkpoint_name() == pick
+                and time.monotonic() < deadline
+            ):
+                time.sleep(exc.retry_after or 5)
+                continue
+            error: Exception = exc
+        except Exception as exc:  # noqa: BLE001 - the state reports it
+            error = exc
         # A load still running is not a failure: it keeps going in the runtime.
-        if "still loading" not in str(exc) and "reloading" not in str(exc):
-            models.note_decision_error(str(exc))
+        if "still loading" not in str(error) and "reloading" not in str(error):
+            models.note_decision_error(str(error))
+        return
 
 
 @studio_router.get("/voice/decision", dependencies = [Depends(auth_policy.require_owner)])
@@ -29985,9 +30009,20 @@ async def voice_decision_put(
     return JSONResponse(content = await asyncio.to_thread(_voice_decision_response))
 
 
+@studio_router.post("/voice/decision/release")
+async def voice_decision_release(current_subject: str = Depends(get_current_subject)):
+    """Voice mode ended: free the Decision model's memory unless another account is still in voice mode."""
+    from core.inference.voice_models import get_voice_models
+
+    account = current_account_id()
+    # unload waits out a running decision: never on the event loop.
+    released = await asyncio.to_thread(get_voice_models().release_decision, account)
+    return JSONResponse(content = {"released": released})
+
+
 @studio_router.get("/voice/trace")
 async def voice_trace_enabled(current_subject: str = Depends(get_current_subject)):
-    """Whether loop events are recorded; reads no decision model, unlike /voice/models/status."""
+    """Whether loop events are recorded; reads no decision model."""
     return JSONResponse(content = {"trace": bool(os.environ.get("UNSLOTH_VAD_DEBUG_DIR"))})
 
 

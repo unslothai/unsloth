@@ -21,7 +21,10 @@ import {
 } from "@/features/chat/voice/orb-stack-layout";
 import { pendingApproval } from "@/features/chat/voice/orb-widget";
 import { type VoiceDecisions, useVoiceDecisions } from "@/features/chat/voice/voice-decisions";
-import { describeToolCall } from "@/features/chat/voice/voice-loop-bridge";
+import {
+  describeToolCall,
+  requestVoiceEnd,
+} from "@/features/chat/voice/voice-loop-bridge";
 import { SPECTRUM_BANDS, readSpectrum } from "@/features/chat/voice/voice-spectrum";
 import type { VoiceOrbState } from "@/features/chat";
 import { useVoiceSettingsStore } from "@/features/settings";
@@ -33,7 +36,14 @@ import { MicIcon as DictateMicIcon } from "@/lib/mic-icon";
 import { cn } from "@/lib/utils";
 import { Edit03Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { AudioLinesIcon, AudioWaveformIcon, InfoIcon, Loader2Icon, MicOffIcon } from "lucide-react";
+import {
+  AudioLinesIcon,
+  AudioWaveformIcon,
+  InfoIcon,
+  Loader2Icon,
+  MicOffIcon,
+  PhoneOffIcon,
+} from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { Component, type FC, createRef, useEffect, useRef, useState } from "react";
 import { OrbApprovalCard } from "./orb-approval-card";
@@ -520,6 +530,22 @@ const VoiceHelpButton: FC = () => {
   );
 };
 
+const VoiceEndButton: FC = () => {
+  const t = useT();
+  const label = t("voiceControls.end");
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onClick={() => requestVoiceEnd()}
+      className="grid size-6 place-items-center rounded-full text-foreground/40 transition-colors hover:text-foreground/80 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      <PhoneOffIcon className="size-4" />
+    </button>
+  );
+};
+
 // One line under the state caption naming the newest call, so the arcs never
 // need a legend. Empties when the loop stops.
 type LatestDecision = {
@@ -865,6 +891,7 @@ export const VoiceOrb: FC = () => {
                     )}
                   </AnimatePresence>
                   {showOverlay && <VoiceHelpButton />}
+                  {showOverlay && <VoiceEndButton />}
                 </div>
               </StackItem>
               {stack.chip !== null && (

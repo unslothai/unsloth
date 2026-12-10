@@ -98,6 +98,7 @@ import { modelIdsMatch, withoutNamedQuant } from "@/features/hub/lib/model-ident
 import { ChatHeaderMenu, ChatTitleMenu } from "./components/chat-header-menu";
 import { DeleteChatFilesSwitch } from "./components/delete-chat-files-switch";
 import { chatLocalModelOptions } from "./local-model-options";
+import { releaseVoiceDecision } from "./voice/voice-decide-model";
 import {
   type NativeIntent,
   NativeAttachmentTargetContext,
@@ -3025,9 +3026,11 @@ const ContextPanel = lazy(() =>
   })),
 );
 
-function releaseVoiceDetector(): void {
+// Neither the speech detector nor the decision model has an idle unload tied to voice mode.
+function releaseVoiceModels(): void {
   void unloadVadModel();
   useChatRuntimeStore.getState().setVadSlotLoaded(false);
+  void releaseVoiceDecision();
 }
 
 // `search` comes from RootLayout so ChatPage stays mounted off-route; `active` is false there.
@@ -3384,7 +3387,7 @@ export function ChatPage({
     prevVoiceModeRef.current = voiceMode;
     if (voiceMode !== "off") return;
     voiceSlot.unloadOwn();
-    if (was !== "off") releaseVoiceDetector();
+    if (was !== "off") releaseVoiceModels();
   }, [voiceMode, voiceSlot]);
 
   useEffect(() => {
@@ -3392,7 +3395,7 @@ export function ChatPage({
     return () => {
       voiceSlot.close();
       if (prevVoiceModeRef.current !== "off") {
-        releaseVoiceDetector();
+        releaseVoiceModels();
         endVoiceOnSignOut();
         useChatRuntimeStore.getState().setVoiceMode("off");
       }
