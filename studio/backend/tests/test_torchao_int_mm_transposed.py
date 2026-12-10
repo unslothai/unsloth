@@ -75,7 +75,6 @@ def _rocm(
     tag_only = False,
     arch = "gfx1151:sramecc-:xnack-",
 ):
-    """A ROCm torch on ``arch`` whose TN parity check answers ``parity`` (a bool, or an exception to raise)."""
     import contextlib
 
     monkeypatch.setattr(torch.cuda, "device", lambda device: contextlib.nullcontext())
@@ -278,9 +277,7 @@ def test_tn_parity_fails_on_a_wrong_gemm():
     def off_by_one(op, dtype, a, b):
         return _cpu_out_dtype(op, dtype, a, b) + 1
 
-    def ignores_the_strides(
-        op, dtype, a, b
-    ):  # reads the column-major operand's storage as row-major
+    def ignores_the_strides(op, dtype, a, b):
         raw = torch.as_strided(b, b.shape, (b.shape[1], 1))
         return _cpu_out_dtype(op, dtype, a, raw)
 

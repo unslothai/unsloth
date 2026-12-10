@@ -59,12 +59,9 @@ def _is_rocm_torch(torch) -> bool:
 
 
 def _int_mm_tn_parity(out_dtype, device) -> bool:
-    """One-time check per card: ``_int_mm`` on a transposed (column-major) int8 weight equals the exact product."""
     import torch
 
     gen = torch.Generator().manual_seed(0)
-    # M off the 8 / 64 grids, a 64-multiple, a column-major activation (kept as is when M % 8 == 0), and a K whose
-    # sums pass fp32's exact range read from an offset weight view (a slice of a larger buffer)
     cases = (
         (37, 256, 136, False, 0),
         (128, 512, 64, False, 0),
@@ -87,18 +84,15 @@ def _int_mm_tn_parity(out_dtype, device) -> bool:
 
 
 def _make_safe_int_mm(mod, original):
-    """A FULL copy of torchao 0.17.0's body, not a wrapper: its very first statement IS the probe."""
     import torch
 
     out_dtype = mod.out_dtype
     dynamo_is_compiling = mod.dynamo_is_compiling
     keep_transposed = os.environ.get(_TORCHAO_INT_MM_TRANSPOSED_ENV, "1").strip() != "0"
-    # ROCm (hipBLASLt) takes the TN layout only on RDNA3 / 3.5 / 4 (where Studio's native int8 GEMMs already run TN),
-    # outside graph capture, once the card's parity check passed; else the row-major copy, a full transposing copy of the int8
-    # weight on every eager call.
+    # ROCm takes the TN layout only on RDNA3/3.5/4, where Studio's native int8 GEMMs already run TN
     rocm = _is_rocm_torch(torch)
     rocm_tn: dict = {}
-    rocm_tn_bad: set = set()  # (device, weight shape) whose TN GEMM raised: row-major from then on
+    rocm_tn_bad: set = set()
     rdna_archs = (
         "gfx1100",
         "gfx1101",
@@ -126,14 +120,14 @@ def _make_safe_int_mm(mod, original):
         try:
             with torch.cuda.device(device):
                 if torch.cuda.is_current_stream_capturing():
-                    return False  # graph capture keeps the row-major layout (TN unmeasured under capture)
+                    return False
         except Exception:
-            return False  # capture state unknown: copy
+            return False
         key = (device.type, device.index)
         ok = rocm_tn.get(key)
         if ok is not None:
             return ok
-        with rocm_lock:  # one check per card, also under concurrent first calls
+        with rocm_lock:
             ok = rocm_tn.get(key)
             if ok is not None:
                 return ok
@@ -144,7 +138,7 @@ def _make_safe_int_mm(mod, original):
                 ok = arch.split(":")[0] in rdna_archs and bool(_int_mm_tn_parity(out_dtype, device))
             except Exception as exc:
                 if is_oom(exc):
-                    return False  # a busy card says nothing about the layout: check again later
+                    return False  # OOM says nothing about the layout: check again later
                 ok = False
             rocm_tn[key] = ok
         return ok
@@ -194,11 +188,11 @@ def _make_safe_int_mm(mod, original):
             return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)
         except Exception as exc:
             if rocm and is_oom(exc):
-                raise  # either layout: an OOM is not a layout answer, and the fp32 fallback needs 4x the memory
+                raise  # an OOM is not a layout answer; the fp32 fallback needs 4x the memory
             if rocm and not mat2.is_contiguous() and input.shape[0] > 16:
-                # a GEMM hipBLASLt has no TN solution for: the row-major copy, still exact, and for good
+                # no TN solution here: the exact row-major retry (the fp32 fallback below is not exact)
                 rocm_tn_bad.add((mat2.device, tuple(mat2.shape), input.shape[0]))
-                row_major = mat2.contiguous()  # a copy OOM propagates
+                row_major = mat2.contiguous()
                 try:
                     return out_dtype(torch.ops.aten.mm.default, torch.int32, input, row_major)
                 except Exception as retry_exc:
