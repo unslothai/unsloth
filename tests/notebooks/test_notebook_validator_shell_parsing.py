@@ -5047,3 +5047,54 @@ def test_torchao_floor_reads_an_interpolated_literal():
         ]
     )
     assert nv._install_cell_lower_bound(exhaustive, "torchao") == "0.16.0"
+
+    # A bare target under --force-reinstall resolves unbounded (e.g. a --no-index wheelhouse),
+    # so it invalidates the floor; the same bare name without forcing keeps it.
+    bare_forced = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "!pip install --no-deps --force-reinstall --no-index --find-links /tmp/legacy torchao",
+        ]
+    )
+    assert nv._install_cell_lower_bound(bare_forced, "torchao") is None
+    bare_unforced = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "!pip install --no-deps torchao",
+        ]
+    )
+    assert nv._install_cell_lower_bound(bare_unforced, "torchao") == "0.16.0"
+
+    # A nested helper reading through `nonlocal` uses the enclosing binding, not the module one.
+    nonlocal_helper = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "def outer():",
+            '    _torchao = "torchao==0.10.0"',
+            "    def inner():",
+            "        nonlocal _torchao",
+            '        !pip install --no-deps --force-reinstall "{_torchao}"',
+            "    inner()",
+            "outer()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(nonlocal_helper, "torchao") is None
+
+    # Whitespace inside one quoted requirement is still one requirement; a second package
+    # name in the literal is several and stays unreadable.
+    spaced_range = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '_torchao = "torchao>=0.16.0, <0.18.0"',
+            '!pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(spaced_range, "torchao") == "0.16.0"
+    multi_package = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '_pkgs = "torchao==0.10.0 numpy==2.0.0"',
+            '!pip install --no-deps --force-reinstall "{_pkgs}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(multi_package, "torchao") is None

@@ -2457,6 +2457,9 @@ def _install_cell_lower_bound(
                     if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
                         outcomes.append(None)  # unquoted, the shell redirects or splits it
                         continue
+                    if not sp.pins and _forces_resolution(inv.flags):
+                        outcomes.append(None)  # unbounded forced reinstall resolves elsewhere
+                        continue
                     exact_ver = explicit_pin(sp)
                     if exact_ver is not None:
                         outcomes.append(exact_ver)
@@ -2482,6 +2485,16 @@ def _install_cell_lower_bound(
                     else min(outcomes, key = functools.cmp_to_key(cmp_versions))
                 )
                 continue
+            bare = parse_spec(raw)
+            if (
+                bare is not None
+                and bare.name == target
+                and not bare.pins
+                and _forces_resolution(inv.flags)
+            ):
+                # An unbounded forced reinstall (bare name plus --force-reinstall) resolves
+                # from wherever pip looks now, e.g. a --no-index wheelhouse, not the floor.
+                unknown = True
             ver = _spec_lower_bound(raw, target, environment)
             if ver is not None:
                 (exacts if _spec_is_exact_pin(raw, target, environment) else floors).append(ver)
@@ -2735,6 +2748,11 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
             isinstance(node, ast.Global) and variable in node.names
             for node in ast.walk(innermost_function)
         )
+        if any(
+            isinstance(node, ast.Nonlocal) and variable in node.names
+            for node in ast.walk(innermost_function)
+        ):
+            return None  # reads an enclosing binding this lookup does not name
         if not function_values and not declares_global:
             # A helper reads the global at call time, so bindings after its definition and
             # before (or at) its last call in this stream reach the install, not just the
@@ -2829,8 +2847,11 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
             return None
     for literal in literals:
         head = literal.split(";", 1)[0].strip().strip('"').strip("'")
-        if len(head.split()) != 1:
-            return None  # expands to several requirements; a later pin may not belong to the target
+        pieces = head.split()
+        # Whitespace inside one requirement (`>=0.16.0, <0.18.0`) is fine; a second package
+        # name means several requirements, and a later pin may not belong to the target.
+        if not pieces or any(piece[0] not in "<>=~!," for piece in pieces[1:]):
+            return None
     return literals
 
 
