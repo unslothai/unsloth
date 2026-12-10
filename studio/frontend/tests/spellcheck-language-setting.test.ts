@@ -8,6 +8,7 @@ import test from "node:test";
 import {
   SPELLCHECK_LANGUAGES,
   type SpellCheckLanguageStatus,
+  autoLocaleLanguages,
   spellCheckLanguageLabel,
   spellCheckLanguageOptions,
 } from "../src/features/settings/api/spellcheck-language.ts";
@@ -83,7 +84,10 @@ test("languages are named in the display language and sorted by name", () => {
   const options = spellCheckLanguageOptions("en", null);
   assert.equal(options.length, SPELLCHECK_LANGUAGES.length);
   const labels = options.map((option) => option.label);
-  assert.deepEqual(labels, [...labels].sort((a, b) => a.localeCompare(b, "en")));
+  assert.deepEqual(
+    labels,
+    [...labels].sort((a, b) => a.localeCompare(b, "en")),
+  );
 });
 
 test("a stored language outside the list stays pickable", () => {
@@ -111,13 +115,31 @@ test("the row sits under Spell check, on desktop only, and is searchable", () =>
   // Hidden on macOS, in a bundled AppImage, and with an older shell that lacks the command.
   assert.match(source, /if \(!status\?\.configurable\) return null;/);
   assert.match(source, /relaunchToApplyGpuRendering\(\)/);
-  assert.match(source, /updateSpellCheckLanguage\(value === SYSTEM \? null : value\)/);
+  assert.match(
+    source,
+    /updateSpellCheckLanguage\(\s*value === SYSTEM \? null : value,?\s*\)/,
+  );
+  // Both the loaded and the saved status keep the Auto display language off --lang.
+  assert.equal(
+    source.match(/setSystemLanguages\(autoLocaleLanguages\((loaded|saved)\)\)/g)
+      ?.length,
+    2,
+  );
 
   assert.ok(
     readFileSync(SEARCH, "utf8").includes(
       '"settings.appearance.language.spellCheckLanguage"',
     ),
   );
+});
+
+test("Auto reads the system's languages only while a picked one replaces them", () => {
+  const windows = { ...STATUS, systemLanguages: ["de-DE", "en-US"] };
+  assert.deepEqual(autoLocaleLanguages(windows), ["de-DE", "en-US"]);
+  assert.equal(autoLocaleLanguages({ ...windows, language: null }), null);
+  // Linux and macOS report none; an older shell lacks the field.
+  assert.equal(autoLocaleLanguages({ ...STATUS, systemLanguages: [] }), null);
+  assert.equal(autoLocaleLanguages(STATUS), null);
 });
 
 test("the copy exists", () => {

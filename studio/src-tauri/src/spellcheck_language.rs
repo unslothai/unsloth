@@ -136,6 +136,9 @@ pub struct SpellCheckLanguageStatus {
     pub language: Option<String>,
     pub configurable: bool,
     pub restart_required: bool,
+    /// The Windows display languages, which `--lang` replaces in `navigator.languages`; empty
+    /// elsewhere. The display language's Auto setting follows these instead.
+    pub system_languages: Vec<String>,
 }
 
 fn status(launch: &LaunchState, stored: Option<String>) -> SpellCheckLanguageStatus {
@@ -144,6 +147,7 @@ fn status(launch: &LaunchState, stored: Option<String>) -> SpellCheckLanguageSta
             language: None,
             configurable: false,
             restart_required: false,
+            system_languages: Vec::new(),
         };
     }
     // Linux applies a change at once, so only Windows ever waits for a restart.
@@ -152,7 +156,45 @@ fn status(launch: &LaunchState, stored: Option<String>) -> SpellCheckLanguageSta
         language: stored,
         configurable: true,
         restart_required,
+        system_languages: system_languages(),
     }
+}
+
+#[cfg(windows)]
+fn system_languages() -> Vec<String> {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+
+    let mut count = 0u32;
+    let mut len = 0u32;
+    // SAFETY: a null buffer asks only for the length, which sizes the second call.
+    if unsafe {
+        GetUserPreferredUILanguages(
+            MUI_LANGUAGE_NAME,
+            &mut count,
+            std::ptr::null_mut(),
+            &mut len,
+        )
+    } == 0
+    {
+        return Vec::new();
+    }
+    let mut buffer = vec![0u16; len as usize];
+    // SAFETY: the buffer holds the `len` UTF-16 units the first call asked for.
+    if unsafe {
+        GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buffer.as_mut_ptr(), &mut len)
+    } == 0
+    {
+        return Vec::new();
+    }
+    buffer
+        .split(|&unit| unit == 0)
+        .filter_map(|name| normalize(&String::from_utf16_lossy(name)))
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn system_languages() -> Vec<String> {
+    Vec::new()
 }
 
 fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -335,6 +377,7 @@ mod tests {
                 "language": "en-US",
                 "configurable": true,
                 "restartRequired": cfg!(windows),
+                "systemLanguages": changed.system_languages,
             })
         );
         let fixed = LaunchState {
@@ -344,6 +387,16 @@ mod tests {
         let reported = status(&fixed, Some("en-US".into()));
         assert!(!reported.configurable && !reported.restart_required);
         assert_eq!(reported.language, None);
+        assert!(reported.system_languages.is_empty());
+    }
+
+    #[test]
+    fn system_languages_are_reported_only_on_windows() {
+        let languages = system_languages();
+        assert_eq!(!languages.is_empty(), cfg!(windows), "{languages:?}");
+        assert!(languages
+            .iter()
+            .all(|tag| normalize(tag).as_ref() == Some(tag)));
     }
 
     #[cfg(target_os = "macos")]

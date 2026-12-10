@@ -9,11 +9,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useLocale, useT } from "@/i18n";
+import { setSystemLanguages, useLocale, useT } from "@/i18n";
 import { useEffect, useState } from "react";
 import { relaunchToApplyGpuRendering } from "../api/gpu-rendering";
 import {
   type SpellCheckLanguageStatus,
+  autoLocaleLanguages,
   loadSpellCheckLanguage,
   spellCheckLanguageOptions,
   updateSpellCheckLanguage,
@@ -38,7 +39,9 @@ export function SpellCheckLanguageRow({ disabled }: { disabled: boolean }) {
     // An older shell lacks the command; the row then stays hidden.
     void loadSpellCheckLanguage()
       .then((loaded) => {
-        if (!cancelled) setStatus(loaded);
+        if (cancelled) return;
+        setSystemLanguages(autoLocaleLanguages(loaded));
+        setStatus(loaded);
       })
       .catch(() => {});
     return () => {
@@ -52,7 +55,12 @@ export function SpellCheckLanguageRow({ disabled }: { disabled: boolean }) {
     setBusy(true);
     setError(null);
     try {
-      setStatus(await updateSpellCheckLanguage(value === SYSTEM ? null : value));
+      const saved = await updateSpellCheckLanguage(
+        value === SYSTEM ? null : value,
+      );
+      // On Windows a picked language also replaces navigator.languages after the restart.
+      setSystemLanguages(autoLocaleLanguages(saved));
+      setStatus(saved);
     } catch (cause) {
       setError(
         cause instanceof Error

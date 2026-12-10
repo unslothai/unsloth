@@ -8,6 +8,17 @@ export interface SpellCheckLanguageStatus {
   configurable: boolean;
   /** Windows applies a change on the next launch; Linux applies it at once. */
   restartRequired: boolean;
+  /** Windows only: the display languages a picked language hides from `navigator.languages`. */
+  systemLanguages?: string[];
+}
+
+/** What the Auto display language reads instead of `navigator.languages`, or null for nothing. */
+export function autoLocaleLanguages(
+  status: SpellCheckLanguageStatus,
+): string[] | null {
+  return status.language && status.systemLanguages?.length
+    ? status.systemLanguages
+    : null;
 }
 
 /** Dictionaries people commonly have; a stored tag outside this list is still shown. */
@@ -41,7 +52,10 @@ export const SPELLCHECK_LANGUAGES = [
 ] as const;
 
 /** The language's name in the display language, e.g. "English (United States)". */
-export function spellCheckLanguageLabel(tag: string, displayLocale: string): string {
+export function spellCheckLanguageLabel(
+  tag: string,
+  displayLocale: string,
+): string {
   try {
     const names = new Intl.DisplayNames([displayLocale, "en"], {
       type: "language",
@@ -61,7 +75,10 @@ export function spellCheckLanguageOptions(
   if (stored && !tags.includes(stored)) tags.push(stored);
   const collator = new Intl.Collator(displayLocale);
   return tags
-    .map((value) => ({ value, label: spellCheckLanguageLabel(value, displayLocale) }))
+    .map((value) => ({
+      value,
+      label: spellCheckLanguageLabel(value, displayLocale),
+    }))
     .sort((a, b) => collator.compare(a.label, b.label));
 }
 

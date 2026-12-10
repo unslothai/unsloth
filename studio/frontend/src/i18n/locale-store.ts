@@ -14,6 +14,9 @@ import {
 export const DEFAULT_LOCALE: Locale = "en";
 export const AUTO_LOCALE = "auto";
 export const LOCALE_STORAGE_KEY = "unsloth_locale";
+/** Windows sets a picked spell check language through WebView2's `--lang`, which also replaces
+ * `navigator.languages`; Auto keeps following the system's languages, saved here. */
+export const SYSTEM_LANGUAGES_STORAGE_KEY = "unsloth_system_languages";
 export const LOCALE_INITIALIZATION_TIMEOUT_MS = 2_000;
 /** Without a bound, a request that never completes leaves the menu spinning for the session. */
 export const LOCALE_SELECTION_TIMEOUT_MS = 10_000;
@@ -57,13 +60,46 @@ function matchLocale(tag: string): Locale | null {
   return matchLocaleTag(tag, Object.keys(LOCALES)) as Locale | null;
 }
 
+function readSystemLanguages(): readonly string[] | null {
+  try {
+    const stored: unknown = JSON.parse(
+      globalThis.localStorage?.getItem(SYSTEM_LANGUAGES_STORAGE_KEY) ?? "null",
+    );
+    return Array.isArray(stored) &&
+      stored.length > 0 &&
+      stored.every((tag) => typeof tag === "string")
+      ? stored
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Empty or null clears it, so Auto reads `navigator.languages` again. */
+export function setSystemLanguages(tags: readonly string[] | null): void {
+  try {
+    if (tags?.length) {
+      globalThis.localStorage?.setItem(
+        SYSTEM_LANGUAGES_STORAGE_KEY,
+        JSON.stringify(tags),
+      );
+    } else {
+      globalThis.localStorage?.removeItem(SYSTEM_LANGUAGES_STORAGE_KEY);
+    }
+  } catch {
+    // Without storage Auto follows navigator.languages.
+  }
+}
+
 function detectLocale(): Locale {
   const navigatorRef = globalThis.navigator;
-  const tags = navigatorRef?.languages?.length
-    ? navigatorRef.languages
-    : navigatorRef?.language
-      ? [navigatorRef.language]
-      : [];
+  const tags =
+    readSystemLanguages() ??
+    (navigatorRef?.languages?.length
+      ? navigatorRef.languages
+      : navigatorRef?.language
+        ? [navigatorRef.language]
+        : []);
   for (const tag of tags) {
     const match = matchLocale(tag);
     if (match) return match;

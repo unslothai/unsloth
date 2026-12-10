@@ -21,6 +21,7 @@ export {
   initializeLocale,
   isLocalePreference,
   setLocale,
+  setSystemLanguages,
   subscribeLocale,
   useLocale,
   useLocaleCatalogFailed,
