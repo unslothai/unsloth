@@ -243,7 +243,12 @@ function changedPayload(
       CUSTOM_GREETING_KEYS,
     ]);
   }
-  if (changed.appearance?.customization) {
+  if (
+    changed.appearance?.customization &&
+    isDefaultCustomization(data.appearance.customization)
+  ) {
+    changed.appearance.customization = data.appearance.customization;
+  } else if (changed.appearance?.customization) {
     changed.appearance.customization = withWholeGroups(
       changed.appearance.customization,
       data.appearance.customization,

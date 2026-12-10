@@ -307,6 +307,9 @@ function setup(
     edit(next: Record<string, unknown>) {
       customization = sanitizeCustomization({ ...customization, ...next });
     },
+    reset() {
+      customization = sanitizeCustomization({});
+    },
     rename(displayName: string) {
       profile = { ...profile, displayName };
     },
@@ -754,5 +757,31 @@ test("a font choice also uploads the imported font list it depends on", async ()
   assert.equal((saved.importedFonts as unknown[]).length, 1);
   assert.deepEqual(saved.importedFonts, app.customization().importedFonts);
   assert.equal(saved.codeLineNumbers, undefined);
+  app.host.unmount();
+});
+
+test("resetting customization uploads every default so another device's edits are cleared", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: {
+      ...remote,
+      version: 6,
+      appearance: { ...remote.appearance, customization: { uiFont: "Arial" } },
+    },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.reset();
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.deepEqual(
+    app.saves[0].appearance.customization,
+    sanitizeCustomization({}),
+  );
   app.host.unmount();
 });
