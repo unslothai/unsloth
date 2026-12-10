@@ -27669,10 +27669,12 @@ class LlamaCppBackend:
                 if LlamaCppBackend._is_unsloth_managed_binary(binary)
                 else "Update or rebuild that custom llama.cpp, or switch back to the bundled runtime."
             )
+            # Usually a newer model, but a fork's converter can write a name upstream never adds.
             return (
                 f"The installed {installed} does not recognise this GGUF's {kind} "
-                f"('{_short(tokenizer_match.group(2))}'): the model is newer than this "
-                f"llama.cpp build. {remedy}"
+                f"('{_short(tokenizer_match.group(2))}'), usually because the model is newer "
+                f"than this llama.cpp build. {remedy} If that does not help, check the model "
+                "card for its required runtime."
             )
 
         # Other Ollama compat failures, only when the output shows a GGUF compat issue.

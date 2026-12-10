@@ -190,6 +190,7 @@ class TestATokenizerTheBuildPredates:
         assert "newer than this llama.cpp build" in msg
         assert "Settings > About > Engines" in msg
         assert "unsloth studio update" in msg
+        assert "required runtime" in msg
         assert "enough memory" not in msg.lower()
         assert "GGUF file is valid" not in msg
 
