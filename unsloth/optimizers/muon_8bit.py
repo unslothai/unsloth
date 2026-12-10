@@ -16,7 +16,14 @@ BLOCK = 256
 _LEVELS = 127.0
 _OK = {}
 
-__all__ = ["BLOCK", "q8_state", "q8_dequantize", "q8_update"]
+__all__ = [
+    "BLOCK",
+    "q8_state",
+    "q8_dequantize",
+    "q8_update",
+    "q8_row_absmax",
+    "q8_row_absmax_state",
+]
 
 
 def q8_blocks(matrix_numel):
@@ -25,6 +32,39 @@ def q8_blocks(matrix_numel):
 
 def _matrices(t):
     return t.shape[0] if t.ndim == 3 else 1
+
+
+def q8_row_absmax(codes, absmax):
+    """absmax laid out as q8_state lays it out now: a 2-D weight whose rows are whole blocks keeps one absmax row per
+    weight row. Momentum saved before that layout holds the same blocks in one row; other states pass through."""
+    if (
+        type(codes) is torch.Tensor
+        and type(absmax) is torch.Tensor
+        and codes.ndim == 2
+        and codes.shape[0] > 1
+        and codes.shape[1] % BLOCK == 0
+        and absmax.ndim == 2
+        and absmax.shape[0] == 1
+        and absmax.shape[1] * BLOCK == codes.numel()
+    ):
+        return absmax.reshape(codes.shape[0], codes.shape[1] // BLOCK)
+    return absmax
+
+
+def q8_row_absmax_state(state_dict):
+    """q8_row_absmax over an optimizer state dict's entries (a copy where any changes)."""
+    entries = state_dict.get("state") if isinstance(state_dict, dict) else None
+    if not isinstance(entries, dict):
+        return state_dict
+    changed = {}
+    for key, entry in entries.items():
+        if isinstance(entry, dict) and "momentum_absmax" in entry:
+            absmax = q8_row_absmax(entry.get("momentum_q"), entry["momentum_absmax"])
+            if absmax is not entry["momentum_absmax"]:
+                changed[key] = {**entry, "momentum_absmax": absmax}
+    if not changed:
+        return state_dict
+    return {**state_dict, "state": {**entries, **changed}}
 
 
 def q8_state(like):

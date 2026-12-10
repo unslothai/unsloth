@@ -73,6 +73,10 @@ def _worker(rank, world, port, out, case):
             "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 120)
         )
         M = _load()
+        if case.get("planner"):
+            _price_shard1(M, rank, world, out)
+            dist.destroy_process_group()
+            return
         if case.get("hsdp"):
             mesh = init_device_mesh("cpu", (2, world // 2))
             placements = [Replicate(), Shard(0)]
@@ -94,6 +98,10 @@ def _worker(rank, world, port, out, case):
             [{"params": whole32, "use_muon": True}], **dict(kwargs, momentum_8bit = False)
         )
         sharded = M.UnslothMuon([{"params": shards, "use_muon": True}], **kwargs)
+        # A compiled step runs the sharded 8-bit momentum eagerly (tracing skips the row-shard path).
+        step_sharded = (
+            torch.compile(sharded.step, backend = "eager") if case.get("compiled") else sharded.step
+        )
         for step in range(STEPS):
             for p, w, g in zip(shards, whole, _grads(step)):
                 w.grad = g.clone()
@@ -102,7 +110,7 @@ def _worker(rank, world, port, out, case):
                 w.grad = g.clone()
             reference32.step()
             reference.step()
-            sharded.step()
+            step_sharded()
         states = []
         for p, w in zip(shards, whole):
             s, r = sharded.state[p], reference.state[w]
@@ -135,6 +143,37 @@ def _worker(rank, world, port, out, case):
         raise
 
 
+def _price_shard1(M, rank, world, out):
+    # A custom placement (Shard(1)) keeps float32 momentum at runtime; the planner prices that, not 8-bit.
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import Shard, distribute_tensor
+
+    spec = importlib.util.spec_from_file_location(
+        "_muon_fsdp2_8bit_pkg.state_size",
+        os.path.join(ROOT, "unsloth", "optimizers", "state_size.py"),
+    )
+    size = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = size
+    spec.loader.exec_module(size)
+    mesh = init_device_mesh("cpu", (world,))
+    priced, actual = [], []
+    for placement in (Shard(0), Shard(1)):
+        p = torch.nn.Parameter(distribute_tensor(torch.randn(8, 256), mesh, [placement]))
+        opt = M.UnslothMuon([{"params": [p], "use_muon": True}], momentum_8bit = True)
+        p.grad = distribute_tensor(torch.ones(8, 256), mesh, [placement])
+        opt.step()
+        fn = size.state_bytes_fn("muon", world = world, options = {"momentum_8bit": True})
+        priced.append(fn(p) // world)
+        actual.append(
+            sum(
+                M._local_of(v).nbytes
+                for v in opt.state[p].values()
+                if torch.is_tensor(v) and v.ndim
+            )
+        )
+    torch.save({"priced": priced, "actual": actual}, os.path.join(out, f"r{rank}.pt"))
+
+
 def _launch(world, case):
     ctx = multiprocessing.get_context("spawn")
     port = _free_port()
@@ -163,12 +202,17 @@ def _launch(world, case):
         # 4 ranks: the 3-expert stack leaves rank 3 without experts, (5, 256) leaves it without rows.
         (4, dict(nesterov = True)),
         (4, dict(nesterov = True, hsdp = True)),
+        (2, dict(nesterov = True, compiled = True)),
     ],
 )
 def test_sharded_8bit_momentum_matches_one_process(world, case):
     results = _launch(world, case)
     for r in results:
-        for shape, whole, sharded in zip(SHAPES, r["whole"], r["sharded"]):
+        for shape, eight, whole, sharded in zip(SHAPES, EIGHT, r["whole"], r["sharded"]):
+            if case.get("compiled") and not eight:
+                # Traced float32 DTensor Newton-Schulz, not the owner gather: same math, other rounding.
+                torch.testing.assert_close(sharded, whole, rtol = 1e-4, atol = 1e-5)
+                continue
             assert torch.equal(whole, sharded), shape
         for shape, eight, st in zip(SHAPES, EIGHT, r["states"]):
             assert ("codes" in st) == eight, shape
@@ -177,6 +221,16 @@ def test_sharded_8bit_momentum_matches_one_process(world, case):
                 assert torch.equal(st["codes"], st["ref_codes"]), shape
                 assert torch.equal(st["absmax"], st["ref_absmax"]), shape
     assert results[0]["calls"]["owner_matrices"] > 0 and results[0]["calls"]["local_stacks"] > 0
+    if case.get("compiled"):
+        assert all(r["calls"]["deferred_replies"] == STEPS for r in results), results[0]["calls"]
+        return
     # 8-bit shards keep the owner reply in flight while the local stacks step, as float32 ones do: each step has a
     # float32 call (the unaligned weight) and an 8-bit call, both deferring their reply.
     assert all(r["calls"]["deferred_replies"] == 2 * STEPS for r in results), results[0]["calls"]
+
+
+def test_planner_prices_non_row_shards_at_full_momentum():
+    for r in _launch(2, dict(planner = True)):
+        # Shard(0): 4 rows of codes + one absmax each; Shard(1): float32 momentum of the local 8 x 128 columns.
+        assert r["actual"] == [4 * 256 + 4 * 4, 8 * 128 * 4], r
+        assert r["priced"] == r["actual"], r
