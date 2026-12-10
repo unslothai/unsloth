@@ -23732,13 +23732,14 @@ def _fit_result_to_room(text, name = None):
             return _zero_room_stub(len(body), None, True) + suffix
         return BROWSER_CONTENT_OPEN + page[:limit] + tail + suffix
     read_on = _PAGE_READ_ON_RE.search(body) if name == "web_search" else None
-    if read_on and len(body) > _dense_char_limit(body, cap):
+    nudge = _appended_by_the_loop(body) if read_on else 0.0
+    if read_on and len(body) > _dense_char_limit(body, cap, reserve_tokens = nudge):
         # The cut comes off the page, not the notice that says where to read on.
         page = body[: read_on.start()]
         limit = _dense_char_limit(
             page,
             cap,
-            reserve_tokens = _text_token_cost(read_on.group(0), _window_context_tokens()),
+            reserve_tokens = _text_token_cost(read_on.group(0), _window_context_tokens()) + nudge,
         )
         total, next_start = int(read_on.group(1)), int(read_on.group(2))
         if limit:

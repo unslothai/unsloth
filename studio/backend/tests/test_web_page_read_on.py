@@ -161,3 +161,15 @@ def test_start_is_offered_and_kept_in_the_call_key():
         "start": 16000,
     }
     assert tools.canonicalize_web_search_arguments({"url": URL, "start": 0}) == {"url": URL}
+
+
+
+def test_a_continued_error_page_leaves_room_for_the_error_nudge(monkeypatch):
+    from core.inference.tool_call_parser import TOOL_ERROR_NUDGE
+
+    body = "Error: " + "x" * 60_000
+    monkeypatch.setattr(tools, "_download_page", lambda *_a, **_kw: ("text", URL, body))
+    monkeypatch.setattr(tools, "_loaded_token_counter", lambda ctx: (lambda chunk, token_budget = 0.0: len(chunk) // 3))
+    out = _read({"url": URL}, context_tokens = 4096, result_budget_tokens = 400)
+    assert _next_start(out) > 0
+    assert len(out + TOOL_ERROR_NUDGE) // 3 <= 400
