@@ -36,6 +36,10 @@ export interface SidebarDragItem {
   scope: string;
   /** For a chat, the folder it is filed in. Null outside every folder, and for a folder or page. */
   projectId: string | null;
+  /** A saved single chat, which can also be dropped on the chat page to open it in a split view. */
+  splittable?: boolean;
+  /** The row's title, for the split pane header. */
+  title?: string;
 }
 
 export interface SidebarDropZone {
