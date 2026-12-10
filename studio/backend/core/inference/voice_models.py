@@ -1023,7 +1023,6 @@ class VoiceModels:
 
     def _configured(self) -> bool:
         from core.inference import voice_decisions
-
         if voice_decisions.checkpoint_name() or self.hub:
             return True
         return self.root is not None and self.root.is_dir()
@@ -1039,7 +1038,9 @@ class VoiceModels:
         out["dir"] = str(self.root) if self.root is not None else None
         out["hub"] = self.hub
         out["dirs"] = {name: str(path) for name, path in self._dirs.items()}
-        out["backends"] = {name: getattr(self._models.get(name), "backend", None) for name in MODELS}
+        out["backends"] = {
+            name: getattr(self._models.get(name), "backend", None) for name in MODELS
+        }
         filler = self._models.get("filler")
         out["backends"]["filler_echo"] = getattr(filler, "echo_backend", None)
         out["errors"] = dict(self._errors)

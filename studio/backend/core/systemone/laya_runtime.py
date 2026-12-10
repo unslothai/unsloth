@@ -2810,7 +2810,10 @@ def unload(reload_after_training: bool = False, only: str | None = None) -> bool
     global _agent, _loaded, _device_name, _failure, _generation, _unloads
     # _state_lock too: a load publishes under it, so it can never land just after this unload.
     with _run_lock, _state_lock:
-        if only is not None and only not in (getattr(_loaded, "name", None), getattr(_loading, "name", None)):
+        if only is not None and only not in (
+            getattr(_loaded, "name", None),
+            getattr(_loading, "name", None),
+        ):
             return False
         agent, was_loaded, checkpoint = _agent, _agent is not None, _loaded
         _agent = _loaded = _device_name = None

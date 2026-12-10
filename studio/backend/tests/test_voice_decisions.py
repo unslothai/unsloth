@@ -153,7 +153,14 @@ def _laya_tokenizer():
     tokenizers = pytest.importorskip("tokenizers")
     # The suite points HF_HOME at a temp dir, so the user's cache is looked up by path.
     pinned = os.environ.get("UNSLOTH_LAYA_TOKENIZER")
-    hub = Path.home() / ".cache" / "huggingface" / "hub" / "models--convaiinnovations--laya" / "snapshots"
+    hub = (
+        Path.home()
+        / ".cache"
+        / "huggingface"
+        / "hub"
+        / "models--convaiinnovations--laya"
+        / "snapshots"
+    )
     found = [Path(pinned)] if pinned else sorted(hub.glob("*/tokenizer/tokenizer.json"))
     if not found or not found[0].is_file():
         pytest.skip("no convaiinnovations/laya tokenizer.json (set UNSLOTH_LAYA_TOKENIZER to one)")
@@ -170,7 +177,9 @@ def test_the_laya_filler_question_fits_its_budget_and_matches_what_training_saw(
 
     def measure(question):
         q = question["filler"]
-        sizes = [1 + min(lr._LAYA_OPTION_TOKENS, len(count(f" {o}"))) for o in lr._export_options(q)]
+        sizes = [
+            1 + min(lr._LAYA_OPTION_TOKENS, len(count(f" {o}"))) for o in lr._export_options(q)
+        ]
         head = count(f"{q['type']} question: {q['instructions']}")
         return sizes, head
 

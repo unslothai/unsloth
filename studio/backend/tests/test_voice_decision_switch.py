@@ -447,14 +447,20 @@ def test_a_pick_made_while_the_last_one_loads_waits_then_loads(checkpoints, monk
     from core.systemone import laya_runtime
     from routes import inference
 
-    runtime = {"loaded_model": None, "loading_model": "laya-ft:v3", "error_model": None, "error": None}
+    runtime = {
+        "loaded_model": None,
+        "loading_model": "laya-ft:v3",
+        "error_model": None,
+        "error": None,
+    }
     asks = []
 
     def ask(self, state, question):
         asks.append(self.checkpoint.name)
         if runtime["loading_model"] == "laya-ft:v3":
             raise vd.DecisionUnavailable(
-                "Decision model unavailable: laya-ft:v4 loads once laya-ft:v3 has finished loading", 5
+                "Decision model unavailable: laya-ft:v4 loads once laya-ft:v3 has finished loading",
+                5,
             )
         return {"type": "noul", "noul": 0.9, "confidence": 0.9}
 
