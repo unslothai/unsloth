@@ -623,7 +623,9 @@ test("an appearance edit uploads only that change, keeping newer values from oth
   assert.equal(app.saves.length, 1);
   assert.deepEqual(app.saves[0], {
     version: 6,
-    appearance: { customization: { uiFont: "Arial" } },
+    appearance: {
+      customization: { uiFont: "Arial", headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
+    },
   });
   app.host.unmount();
 });
@@ -664,7 +666,9 @@ test("an edit queued behind a pending save is diffed against what that save stor
   assert.equal(app.saves.length, 2);
   assert.deepEqual(app.saves[1], {
     version: 6,
-    appearance: { customization: { uiFont: null, codeLineNumbers: true } },
+    appearance: {
+      customization: { uiFont: null, codeLineNumbers: true, headingFont: null, chatFont: null, codeFont: null, importedFonts: [] },
+    },
   });
   app.host.unmount();
 });
@@ -722,5 +726,33 @@ test("the first save over a legacy record uploads every field so its saved marke
     version: 6,
     profile: { displayName: "Ada L" },
   });
+  app.host.unmount();
+});
+
+test("a font choice also uploads the imported font list it depends on", async () => {
+  const remote = remotePersonalization("auto");
+  const font = { name: "Inter Local", dataUrl: "data:font/woff2;base64,AAAA" };
+  const app = setup("stalled", {
+    remote: {
+      ...remote,
+      version: 6,
+      appearance: { ...remote.appearance, customization: { importedFonts: [font] } },
+    },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.edit({ codeFont: "Inter Local" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  const saved = app.saves[0].appearance.customization;
+  assert.equal(saved.codeFont, "Inter Local");
+  assert.equal((saved.importedFonts as unknown[]).length, 1);
+  assert.deepEqual(saved.importedFonts, app.customization().importedFonts);
+  assert.equal(saved.codeLineNumbers, undefined);
   app.host.unmount();
 });

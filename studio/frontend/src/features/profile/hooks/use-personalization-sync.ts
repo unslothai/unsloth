@@ -67,6 +67,10 @@ const CUSTOM_GREETING_KEYS = [
   "greetingText",
   "greetingImageDataUrl",
 ] as const;
+const LINKED_CUSTOMIZATION_KEYS = [
+  ["uiFont", "headingFont", "chatFont", "codeFont", "importedFonts"],
+  ["sidebarNav", "sidebarNavAuto"],
+] as const satisfies readonly (readonly (keyof AppearanceCustomization)[])[];
 type CustomGreeting = Pick<
   GreetingSettings,
   (typeof CUSTOM_GREETING_KEYS)[number]
@@ -230,10 +234,37 @@ function changedPayload(
   if (!lastSaved) return data;
   const saved = JSON.parse(lastSaved) as PersonalizationWrite;
   if (saved.version !== data.version) return data;
-  return {
-    ...(changedFields(data, saved) as Omit<PersonalizationUpdate, "version">),
-    version: data.version,
-  };
+  const changed = (changedFields(data, saved) ?? {}) as Omit<
+    PersonalizationUpdate,
+    "version"
+  >;
+  if (changed.profile) {
+    changed.profile = withWholeGroups(changed.profile, data.profile, [
+      CUSTOM_GREETING_KEYS,
+    ]);
+  }
+  if (changed.appearance?.customization) {
+    changed.appearance.customization = withWholeGroups(
+      changed.appearance.customization,
+      data.appearance.customization,
+      LINKED_CUSTOMIZATION_KEYS,
+    );
+  }
+  return { ...changed, version: data.version };
+}
+
+function withWholeGroups<C extends object, T extends object>(
+  changed: C,
+  current: T,
+  groups: readonly (readonly (keyof T)[])[],
+): C {
+  const out = { ...changed } as Record<PropertyKey, unknown>;
+  for (const group of groups) {
+    if (group.some((key) => key in out)) {
+      for (const key of group) out[key] = current[key];
+    }
+  }
+  return out as C;
 }
 
 // v1 wrote language on every save, so a legacy "en" maps to auto; v2 payloads are trusted verbatim.
