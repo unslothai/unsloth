@@ -1016,7 +1016,6 @@ def _new_head_depth(tmp_path, monkeypatch):
         ("unified", True, NEW_N),
         ("unified", False, QWEN4_N),
         ("metal", True, QWEN4_N),
-        # Vulkan reads its own device list, never the ROCm torch view.
         ("vulkan", True, QWEN4_N),
     ],
 )
