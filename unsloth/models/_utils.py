@@ -12458,11 +12458,7 @@ _AUTO_OFFLOAD_BATCH_SIZE = 2
 
 
 def _optimizer_state_bytes_per_param(optim):
-    """GPU bytes of optimizer state per trainable parameter, beyond the weight (its grad is the weight's size).
-    torch AdamW and anything unknown: 12 (two fp32 moments plus the foreach step's temporary). 8-bit: 2 (two 8-bit
-    moments, AdEMAMix three); 4-bit / fp8 AdamW: 1 / 2. One fp32 buffer plus the step temporary: 8 (Muon's momentum,
-    SGD / RMSprop / Adagrad / Lion); Adafactor and LOMO: 4. bitsandbytes paged 32-bit states page out under memory
-    pressure, but are charged as resident (8, Lion 4, AdEMAMix's three buffers 12)."""
+    """Optimizer state bytes per trainable parameter, grad excluded; paged 32-bit states are charged as resident."""
     name = str(getattr(optim, "value", optim) or "").lower()
     if "8bit" in name or "8_bit" in name:
         return 3 if "ademamix" in name else 2
@@ -12495,9 +12491,7 @@ def _optimizer_state_bytes(
     args = None,
     options = None,
 ):
-    """Optimizer state bytes for `params`. 4-bit / fp8 AdamW and Muon's 8-bit momentum keep full-precision state
-    for tensors under their size floor or off their block size (and embeddings / AdamW-routed weights), so
-    state_size prices them per tensor, with optim_args and optimizer_cls_and_kwargs' kwargs (`options`)."""
+    """4-bit / fp8 AdamW and Muon are priced per tensor by state_size: small or unaligned tensors keep fp32 state."""
     name = str(getattr(optim, "value", optim) or "").strip().lower()
     muon = name in ("muon", "muon_8bit")
     if "4bit" in name or "fp8" in name or muon:
@@ -12524,8 +12518,6 @@ def _optimizer_outgrows_load_plan(
     args = None,
     options = None,
 ):
-    """from_pretrained(offload_layers = "auto") priced adamw_8bit: re-plan when the trainer's optimizer needs more
-    state for the trainable parameters (torch AdamW, Muon, SGD, a 4-bit AdamW on small tensors, ...)."""
     name = str(getattr(optim, "value", optim) or "").strip().lower()
     if not name:
         return False
@@ -14650,15 +14642,12 @@ def _trainer_batch(trainer):
 
 
 def _trainer_optim_name(trainer):
-    """The optimizer the trainer will build, lowercased: optimizer_cls_and_kwargs' class (bitsandbytes ones keep
-    their 8bit marker), Muon / 4-bit AdamW chosen through optim_args, else TrainingArguments.optim."""
     args = getattr(trainer, "args", None)
     pair = getattr(trainer, "optimizer_cls_and_kwargs", None)
     if isinstance(pair, (tuple, list)) and pair and pair[0] is not None:
         cls = pair[0]
         module = str(getattr(cls, "__module__", "")).lower()
         cls_name = str(getattr(cls, "__name__", "")).lower()
-        # Unsloth's and torchao's low-bit classes by the names state_size prices per tensor.
         if getattr(cls, "_unsloth_muon_sr", False):
             return "muon"
         if module.startswith("unsloth.optimizers.adamw_4bit") and cls_name.startswith("adamw4bit"):
@@ -14676,7 +14665,6 @@ def _trainer_optim_name(trainer):
     optim_args = "," + str(getattr(args, "optim_args", None) or "").replace(" ", "").lower()
     if name in ("adamw_torch", "adamw_torch_fused"):
         if ",unsloth_muon=" in optim_args:
-            # state_size reads momentum_8bit from optim_args and keeps small tensors' momentum full precision.
             return "muon"
         # adamw_4bit.is_adamw_4bit_marked: the fused placeholder counts only on the CPU backend.
         if ",unsloth_adamw_4bit=" in optim_args and (
@@ -14687,7 +14675,6 @@ def _trainer_optim_name(trainer):
 
 
 def _trainer_optim_options(trainer):
-    """optimizer_cls_and_kwargs' kwargs (precision options such as min_4bit_numel), or None."""
     pair = getattr(trainer, "optimizer_cls_and_kwargs", None)
     if isinstance(pair, (tuple, list)) and len(pair) > 1 and isinstance(pair[1], dict):
         return pair[1]
@@ -14741,7 +14728,6 @@ def replan_auto_offload_for_trainer(trainer):
     prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
     optim_only = False
     if prefetch_depth is None:
-        # A load-time plan sized for adamw_8bit: re-plan only for an optimizer known to hold more state.
         prefetch_depth = getattr(model, "_unsloth_offload_layers_optim", None)
         optim_only = prefetch_depth is not None
     if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
