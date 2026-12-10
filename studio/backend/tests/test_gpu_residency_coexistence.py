@@ -961,6 +961,53 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertGreaterEqual(need.weights_mib, 6000 + 4000 + 100)
         self.assertLess(need.weights_mib, 6000 + 4000 + 100 + 2000, need.weights_mib)
 
+    def test_a_flux3_partial_transformer_without_a_root_checkpoint_is_unpriced(self):
+        import json
+
+        # With the root text encoder cached but no root transformer checkpoint, an interrupted
+        # transformer/ download prices at nothing: the partial folder total must not stand in.
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
+        (root / "transformer" / "diffusion_pytorch_model.safetensors").unlink()
+        (root / "transformer" / "diffusion_pytorch_model.safetensors.index.json").write_text(
+            json.dumps(
+                {
+                    "weight_map": {
+                        "a": "diffusion_pytorch_model-00001-of-00002.safetensors",
+                        "b": "diffusion_pytorch_model-00002-of-00002.safetensors",
+                    }
+                }
+            )
+        )
+        _sparse(root / "transformer" / "diffusion_pytorch_model-00001-of-00002.safetensors", 128)
+        fam.prequant_repos = (("int8", str(root)),)
+        source = SimpleNamespace(
+            kind = "repo",
+            location = str(root),
+            candidate_filenames = ("flux-3-image-klein-transformer-INT8.safetensors",),
+        )
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+            patch(
+                "core.inference.diffusion_prequant.resolve_prequant_source",
+                return_value = source,
+            ),
+        ):
+            self.assertIsNone(self._need(text_encoder_quant = "int8", transformer_quant = "int8"))
+
     def test_a_flux3_fp8_only_root_cache_does_not_price_an_int8_source(self):
         # An automatic int8 pick resolves to the int8 file alone (the fp8 fallbacks are dropped), so a
         # cache holding only the fp8 root checkpoint is not the encoder this request loads.

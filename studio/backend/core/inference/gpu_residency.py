@@ -421,7 +421,7 @@ def _prequant_transformer_bytes(
     root_bytes = max((size for rel, size in sizes.items() if rel in names), default = 0)
     if folder and folder_complete:
         return folder
-    return root_bytes or folder or None
+    return root_bytes or None
 
 
 def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int, int]]:
