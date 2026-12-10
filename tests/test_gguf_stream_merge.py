@@ -303,6 +303,10 @@ def test_tokenizer_edits_take_the_16bit_route(tmp_path):
     assert plan is None and "vocabulary" in reason
     values = {"tokenizer.ggml.tokens": tokens, "tokenizer.ggml.eos_token_id": 2}
     assert sm._tokenizer_mismatch(_Tokenizer(tokens, eos_token_id = 2), values) is None
+    named = _Tokenizer(tokens)
+    named.chat_template = {"default": "{{ messages }}", "tool_use": "{{ tools }}"}
+    plan, reason = sm.plan_stream_merge(model, named, "q4_k_m")
+    assert plan is None and "variants" in reason
     assert "eos_token_id" in sm._tokenizer_mismatch(_Tokenizer(tokens, eos_token_id = 7), values)
 
 

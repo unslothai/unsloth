@@ -273,6 +273,11 @@ def _llama_row_orders(rows, config):
 
 def _tokenizer_mismatch(tokenizer, values):
     """Why the tokenizer differs from the GGUF's vocabulary, or None; renames keep the size, so compare tokens."""
+    for owner in (tokenizer, getattr(tokenizer, "tokenizer", None)):
+        template = getattr(owner, "chat_template", None)
+        # Named variants (default, tool_use) need their own header keys; only one string is rewritten here.
+        if template is not None and not isinstance(template, str):
+            return "the chat template has named variants"
     tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     tokens = values.get(_TOKENS_KEY)
     if not isinstance(tokens, list):
