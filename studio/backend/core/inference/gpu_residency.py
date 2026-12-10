@@ -252,14 +252,16 @@ def _pipeline_complete(
     root: Any,
     *,
     without_transformer: bool = False,
+    root_text_encoder: bool = False,
 ) -> bool:
     """The loader's own completeness check, with the family's manifest (FLUX.3 and Anima ship a modular one)."""
     from core.inference.diffusion import _base_manifest_name, _fixed_component_folders
     from core.inference.diffusion_families import local_pipeline_components_are_complete
 
     excluded = ("transformer",) if without_transformer else ()
-    # Pricing only: a pre-cast root encoder stands in for the text_encoder/ shards its download skips.
-    if _root_text_encoder_bytes(fam, root):
+    # Pricing only: a pre-cast root encoder stands in for the text_encoder/ shards its download skips, and only
+    # when the request will actually load a pre-cast encoder. A dense request loads the folder shards instead.
+    if root_text_encoder and _root_text_encoder_bytes(fam, root):
         excluded += ("text_encoder",)
     return local_pipeline_components_are_complete(
         root,
@@ -267,6 +269,21 @@ def _pipeline_complete(
         excluded_components = excluded,
         fixed_component_folders = _fixed_component_folders(fam),
     )
+
+
+def _planned_root_text_encoder(fam: Any, request: Any) -> bool:
+    """Whether the request's resolved text_encoder_quant loads from a pre-cast fp8 or int8 source."""
+    from core.inference.diffusion_precision import resolve_te_quant_request
+    from core.inference.diffusion_te_prequant import TE_PREQUANT_SCHEMES
+
+    try:
+        planned, _auto = resolve_te_quant_request(
+            getattr(request, "text_encoder_quant", None),
+            getattr(fam, "te_quant_auto", None),
+        )
+    except Exception:  # noqa: BLE001 - an unresolvable request stays unpriced on the dense side
+        return False
+    return planned in TE_PREQUANT_SCHEMES
 
 
 def _root_text_encoder_bytes(fam: Any, root: Any) -> int:
@@ -308,7 +325,12 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
     repos = dict(getattr(fam, "prequant_repos", ()) or ())
     if quant not in ("auto", "int8", "fp8") or not repos or getattr(request, "loras", None):
         return None
-    if not any(_pipeline_complete(fam, d, without_transformer = True) for d in dirs):
+    if not any(
+        _pipeline_complete(
+            fam, d, without_transformer = True, root_text_encoder = _planned_root_text_encoder(fam, request)
+        )
+        for d in dirs
+    ):
         return None
     from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
 
@@ -412,7 +434,8 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         DB._union_over_cached_revs(prefer_ungated_mirror(repo), grab)
         # A partial download would be priced as the whole pipeline.
         prequant = 0
-        if not any(_pipeline_complete(fam, d) for d in dirs):
+        root_te = _planned_root_text_encoder(fam, request)
+        if not any(_pipeline_complete(fam, d, root_text_encoder = root_te) for d in dirs):
             prequant = _prequant_transformer_bytes(fam, request, dirs)
             if prequant is None:
                 logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
@@ -422,6 +445,11 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         if not any(rel.startswith("text_encoder/") for rel in files):
             # The loader reads one pre-cast root encoder; other root checkpoints are priced above or unread.
             te_root = max((_root_text_encoder_bytes(fam, d) for d in dirs), default = 0)
+            if te_root and not root_te:
+                # A dense request loads the folder encoder, which is not cached here: stay unpriced rather
+                # than pricing the pre-cast root checkpoint this request will not read.
+                logger.info("gpu_residency: %s has no cached dense text encoder; unpriced", repo)
+                return None
             if te_root:
                 files = {rel: size for rel, size in files.items() if "/" in rel}
                 prequant += te_root

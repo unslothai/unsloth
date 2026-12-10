@@ -731,8 +731,8 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self._tmp.cleanup()
         super().tearDown()
 
-    def _need(self):
-        request = _image_request(self.root, None, model_kind = "pipeline")
+    def _need(self, **kw):
+        request = _image_request(self.root, None, model_kind = "pipeline", **kw)
         with _parent_ids((0,)):
             return gr.media_load_need_mib(arb.DIFFUSION, request, 0)
 
@@ -855,10 +855,15 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
     def test_a_flux3_fp8_repo_with_a_root_text_encoder_is_priced(self):
         fam = self._flux3_snapshot(text_encoder_weights = False)
         with patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam):
-            need = self._need()
+            need = self._need(text_encoder_quant = "int8")
         self.assertIsNotNone(need)
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 4000)
         self.assertLess(need.weights_mib, 6000 + 100 + 4000 + 8000)
+
+    def test_a_flux3_root_text_encoder_does_not_price_a_dense_request(self):
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        with patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam):
+            self.assertIsNone(self._need(text_encoder_quant = "none"))
 
     def test_a_flux3_folder_text_encoder_is_still_priced_from_its_folder(self):
         fam = self._flux3_snapshot(text_encoder_weights = True)
