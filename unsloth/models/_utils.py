@@ -14896,6 +14896,66 @@ def _host_first_picks(
     return sorted(picks)
 
 
+def eval_generate_state(model):
+    """Before an eval-mode generate() on a model that checkpoints (an eval callback): what for_inference will change
+    and training needs back, read cheaply (the cached flag holders, the tokenizers on the wrapper chain), or None when
+    only the full for_training can restore it (tensor / pipeline parallel, fp8 LoRA bases)."""
+    if _is_unsloth_pipeline_parallel(model) or _is_unsloth_tensor_parallel(model):
+        return None
+    try:
+        from .float8_training import _fp8_lora_owner
+        owner = _fp8_lora_owner(model).__dict__
+        if any(
+            owner.get(key)
+            for key in (
+                "_unsloth_fp8_lora_bases",
+                "_unsloth_fp8_lora_kernel_forwards",
+                "_unsloth_fp8_lora_loss_forwards",
+            )
+        ):
+            return None
+    except Exception:
+        return None
+    generation_checkpointing_mode(model)
+    holders = [
+        (m, m.gradient_checkpointing) for _, m in model.__dict__["_unsloth_checkpointing_holders"]
+    ]
+    chain, m = [], model
+    while m is not None and m not in [c for c, _ in chain]:
+        tokenizer = m.__dict__.get("_saved_temp_tokenizer")
+        chain.append((m, getattr(tokenizer, "padding_side", None)))
+        m = getattr(m, "model", None)
+    return holders, chain
+
+
+def restore_eval_generate_state(
+    model,
+    state,
+    release_decode = True,
+):
+    """After that generate(): checkpointing flags, use_cache off, tokenizer padding side and no generation flag, as
+    before it. Each module keeps its eval / train mode; nothing else for_inference touched needs undoing for training
+    (the GGUF int8 codes stay through keep_gguf_int8_codes). `release_decode`: free the decode graphs and buffers
+    for training; a caller that knows the generate left none skips its module walks."""
+    holders, chain = state
+    for module, flag in holders:
+        module.gradient_checkpointing = flag
+    for m, side in chain:
+        m.__dict__.pop("_flag_for_generation", None)
+        tokenizer = m.__dict__.get("_saved_temp_tokenizer")
+        if side is not None and tokenizer is not None:
+            tokenizer.padding_side = side
+    try:
+        from unsloth_zoo.training_utils import disable_use_cache
+        disable_use_cache(model)
+    except ImportError:
+        pass
+    if release_decode:
+        # Decode buffers and graphs make way for training, as for_training does (each call walks the modules).
+        from . import _decode_graphs
+        _decode_graphs.release_for_training(model)
+
+
 def replan_auto_offload_for_trainer(trainer):
     model = getattr(trainer, "model", None)
     prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
