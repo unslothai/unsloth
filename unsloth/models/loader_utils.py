@@ -13,6 +13,7 @@ from ..device_type import DEVICE_TYPE_TORCH, clean_gpu_cache
 from ..fsdp2_launch import fsdp_version_from_env
 from ._cache_kwarg import get_cache_kwarg
 import hashlib
+import json
 import importlib
 import os
 import torch
@@ -2898,10 +2899,67 @@ def _fp8_load_as_is(
         # Unreadable here (a Mistral-format checkpoint, say): leave it to the loader's own fallbacks.
         return True
     text_config = getattr(config, "text_config", None)
-    return bool(
-        getattr(config, "quantization_config", None)
-        or getattr(text_config, "quantization_config", None)
+    quant = getattr(config, "quantization_config", None) or getattr(
+        text_config, "quantization_config", None
     )
+    if quant and not _is_fp8_weight_quant_config(quant):
+        # Nothing converts these to FP8: the load ran in their own format (NVFP4 / MXFP4 experts dequantized to
+        # 16 bit) and load_in_fp8 silently did nothing.
+        raise ValueError(
+            f"Unsloth: load_in_fp8 cannot apply to `{model_name}`: it is already quantized as "
+            f"{_describe_quant_config(quant)}, and only 16-bit checkpoints are converted to FP8, so it would load "
+            "in its own format (or dequantized to 16 bit) with no FP8 at all.\n"
+            "Load its 16-bit (bf16) checkpoint with load_in_fp8 = True for FP8, or drop load_in_fp8 to load "
+            "this checkpoint as it is."
+        )
+    return bool(quant)
+
+
+def _quant_config_dict(quant):
+    if isinstance(quant, dict):
+        return quant
+    to_dict = getattr(quant, "to_dict", None)
+    if callable(to_dict):
+        try:
+            return to_dict()
+        except Exception:
+            pass
+    return {"quant_method": getattr(quant, "quant_method", None)}
+
+
+def _quant_method_name(quant):
+    method = quant.get("quant_method")
+    return str(getattr(method, "value", method) or "").lower()
+
+
+def _describe_quant_config(quant):
+    quant = _quant_config_dict(quant)
+    method = _quant_method_name(quant) or "unknown"
+    algo = quant.get("quant_algo") or (quant.get("quantization") or {}).get("quant_algo")
+    return f"{method} ({algo})" if algo else method
+
+
+def _is_fp8_weight_quant_config(quant):
+    """True when a checkpoint's quantization_config stores FP8 weights, which load_in_fp8 loads as they are."""
+    quant = _quant_config_dict(quant)
+    method = _quant_method_name(quant)
+    if method in ("fp8", "fbgemm_fp8"):
+        return True
+    if method == "modelopt":
+        algo = quant.get("quant_algo") or (quant.get("quantization") or {}).get("quant_algo")
+        return str(algo or "").upper().startswith("FP8")
+    if method == "compressed-tensors":
+        groups = quant.get("config_groups") or {}
+        weights = [g.get("weights") for g in groups.values() if isinstance(g, dict)]
+        return bool(weights) and all(
+            isinstance(w, dict)
+            and str(w.get("type", "")).lower() == "float"
+            and int(w.get("num_bits") or 0) == 8
+            for w in weights
+        )
+    if method == "torchao":
+        return "float8" in json.dumps(quant, default = str).lower()
+    return False
 
 
 class _Float8TensorLinear(torch.autograd.Function):
