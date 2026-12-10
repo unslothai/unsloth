@@ -20474,6 +20474,7 @@ async def load_model_gated(
         start = len(evicted_slots)
         note_evictions(reports)
         keyed.update(range(start, len(evicted_slots)))
+        _record_unloads(reports, "evicted")
 
     sink_token = None
     attempt = _begin_load_attempt(request, current_subject)
@@ -20987,9 +20988,9 @@ async def _retire_kept_models(request: LoadRequest) -> None:
         lambda: {slot: _kept_slot_reports(slot) for slot in list(model_slots.slots)}
     )
     await asyncio.to_thread(model_slots.unload_extra_models, strict = True)
-    note_evictions(
-        [r for slot, found in kept.items() if slot not in model_slots.slots for r in found]
-    )
+    retired = [r for slot, found in kept.items() if slot not in model_slots.slots for r in found]
+    note_evictions(retired)
+    _record_unloads(retired, "evicted")
 
 
 def _unload_primary() -> None:
@@ -21049,7 +21050,12 @@ def _orchestrator_chat_report(backend, account) -> Optional[dict]:
         return None
     entry = (getattr(backend, "models", None) or {}).get(name) or {}
     kind = "audio" if entry.get("audio_type") in NATIVE_AUDIO_TYPES else "chat"
-    return {"kind": kind, "model": _orchestrator_public_model_id(backend) or "", "account": account}
+    return {
+        "kind": kind,
+        "model": _orchestrator_public_model_id(backend) or "",
+        "account": account,
+        "identity": ("orchestrator", name),
+    }
 
 
 def _primary_chat_reports() -> list[dict]:
@@ -21062,7 +21068,13 @@ def _primary_chat_reports() -> list[dict]:
     llama = get_llama_cpp_backend()
     if getattr(llama, "is_loaded", False):
         found.append(
-            {"kind": "chat", "model": _llama_status_model_ids(llama)[0] or "", "account": account}
+            {
+                "kind": "chat",
+                "model": _llama_status_model_ids(llama)[0] or "",
+                "account": account,
+                "variant": getattr(llama, "hf_variant", None),
+                "identity": _llama_report_identity(llama),
+            }
         )
     report = _orchestrator_chat_report(_peek_inference_backend(), account)
     if report is not None:
@@ -21070,8 +21082,19 @@ def _primary_chat_reports() -> list[dict]:
     npu = peek_npu_backend()
     npu_model = npu.loaded_model if npu is not None else None
     if npu_model is not None:
-        found.append({"kind": "chat", "model": npu_model.id or "", "account": account})
+        found.append(
+            {
+                "kind": "chat",
+                "model": npu_model.id or "",
+                "account": account,
+                "identity": ("npu", getattr(npu_model, "model_path", None) or npu_model.id),
+            }
+        )
     return found
+
+
+def _llama_report_identity(llama) -> tuple:
+    return ("llama", getattr(llama, "model_identifier", None), getattr(llama, "hf_variant", None))
 
 
 def _kept_slot_reports(slot) -> list[dict]:
@@ -21081,7 +21104,15 @@ def _kept_slot_reports(slot) -> list[dict]:
         found = []
         if getattr(slot.llama, "is_loaded", False):
             model = _llama_public_model_id(slot.llama) or ""
-            found.append({"kind": "chat", "model": model, "account": slot.account})
+            found.append(
+                {
+                    "kind": "chat",
+                    "model": model,
+                    "account": slot.account,
+                    "variant": getattr(slot.llama, "hf_variant", None),
+                    "identity": _llama_report_identity(slot.llama),
+                }
+            )
         report = _orchestrator_chat_report(slot.orchestrator, slot.account)
         if report is not None:
             found.append(report)
@@ -21092,6 +21123,49 @@ def _kept_slot_reports(slot) -> list[dict]:
     except Exception as exc:  # noqa: BLE001 - a report never blocks an eviction
         logger.warning("Could not list a model kept alongside: %s", exc)
         return []
+
+
+def _record_unloads(reports, reason: str) -> None:
+    from core.inference.gpu_arbiter import public_slots
+    labels = dict.fromkeys(
+        _lifecycle_model_label(shown["model"], report.get("variant"))
+        for report, shown in zip(reports, public_slots(reports))
+        if shown["model"]
+    )
+    for label in labels:
+        api_monitor.record_lifecycle(event = "unload", model = label, reason = reason)
+
+
+_replaced_unloads: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar(
+    "replaced_unloads", default = None
+)
+
+
+def _record_replaced_unloads(replaced: list[dict], slot) -> None:
+    try:
+        current = model_slots.in_slot(None, _primary_chat_reports)
+        if slot is not None and slot in model_slots.slots:
+            current += _kept_slot_reports(slot)
+        still = {report.get("identity") for report in current}
+        _record_unloads([r for r in replaced if r.get("identity") not in still], "replaced")
+    except Exception as exc:  # noqa: BLE001 - a monitor row never fails a load
+        logger.debug("Could not record the replaced model's unload: %s", exc)
+
+
+def _records_replaced_unloads(load):
+    @functools.wraps(load)
+    async def run(*args, **kwargs):
+        slot = routed_slot.get()
+        replaced = await asyncio.to_thread(_kept_slot_reports, slot) if slot is not None else []
+        token = _replaced_unloads.set(replaced)
+        try:
+            return await load(*args, **kwargs)
+        finally:
+            _replaced_unloads.reset(token)
+            if replaced:
+                await asyncio.to_thread(_record_replaced_unloads, replaced, slot)
+
+    return run
 
 
 def chat_eviction_reports() -> list[dict]:
@@ -21136,8 +21210,6 @@ async def _guard_primary_replacement(request: LoadRequest, names) -> None:
 
     always = await asyncio.to_thread(get_multi_model_mode) == "always"
     sink = _replaced_primary_sink.get()
-    if not always and sink is None:
-        return
     if always and request.engine != "auto":
         for slot in list(model_slots.slots):
             if model_slots.in_use(slot):
@@ -21160,6 +21232,9 @@ async def _guard_primary_replacement(request: LoadRequest, names) -> None:
     candidates = dict.fromkeys(
         ref for name in names if name for ref in (split_model_ref(name)[0], name) if ref
     )
+    replaced = _replaced_unloads.get()
+    if replaced is not None:
+        replaced.extend(reports)
     for ref in candidates:
         if await asyncio.to_thread(
             model_slots.in_slot, None, functools.partial(_loaded_satisfies, ref)
@@ -21167,7 +21242,8 @@ async def _guard_primary_replacement(request: LoadRequest, names) -> None:
             return
     if always:
         raise refusal_for(reports)
-    sink.extend(public_slots(reports))
+    if sink is not None:
+        sink.extend(public_slots(reports))
 
 
 def _primary_respawning() -> bool:
@@ -21225,9 +21301,11 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
                 lambda: {slot: _kept_slot_reports(slot) for slot in list(model_slots.slots)}
             )
             await asyncio.to_thread(model_slots.unload_idle)
-            note_evictions(
-                [r for slot, found in kept.items() if slot not in model_slots.slots for r in found]
-            )
+            unloaded = [
+                r for slot, found in kept.items() if slot not in model_slots.slots for r in found
+            ]
+            note_evictions(unloaded)
+            _record_unloads(unloaded, "evicted")
         return None
     if not request.alongside:
         return None
@@ -21629,6 +21707,7 @@ async def _load_npu_model(
     return _npu_load_response(resident, "loaded", resident.flm_args)
 
 
+@_records_replaced_unloads
 async def _load_model_impl(
     request: LoadRequest,
     fastapi_request: Request,
