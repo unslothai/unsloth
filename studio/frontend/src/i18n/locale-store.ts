@@ -10,12 +10,16 @@ import {
   isSupportedLocale,
   loadLocaleMessages,
 } from "./messages";
+import { systemLanguages } from "./system-languages";
+
+export {
+  SYSTEM_LANGUAGES_STORAGE_KEY,
+  setSystemLanguages,
+} from "./system-languages";
 
 export const DEFAULT_LOCALE: Locale = "en";
 export const AUTO_LOCALE = "auto";
 export const LOCALE_STORAGE_KEY = "unsloth_locale";
-/** The system languages Auto reads, saved because a picked spell check language (`--lang`) replaces `navigator.languages` on Windows. */
-export const SYSTEM_LANGUAGES_STORAGE_KEY = "unsloth_system_languages";
 export const LOCALE_INITIALIZATION_TIMEOUT_MS = 2_000;
 /** Without a bound, a request that never completes leaves the menu spinning for the session. */
 export const LOCALE_SELECTION_TIMEOUT_MS = 10_000;
@@ -59,46 +63,8 @@ function matchLocale(tag: string): Locale | null {
   return matchLocaleTag(tag, Object.keys(LOCALES)) as Locale | null;
 }
 
-function readSystemLanguages(): readonly string[] | null {
-  try {
-    const stored: unknown = JSON.parse(
-      globalThis.localStorage?.getItem(SYSTEM_LANGUAGES_STORAGE_KEY) ?? "null",
-    );
-    return Array.isArray(stored) &&
-      stored.length > 0 &&
-      stored.every((tag) => typeof tag === "string")
-      ? stored
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-export function setSystemLanguages(tags: readonly string[] | null): void {
-  try {
-    if (tags?.length) {
-      globalThis.localStorage?.setItem(
-        SYSTEM_LANGUAGES_STORAGE_KEY,
-        JSON.stringify(tags),
-      );
-    } else {
-      globalThis.localStorage?.removeItem(SYSTEM_LANGUAGES_STORAGE_KEY);
-    }
-  } catch {
-    // Without storage Auto follows navigator.languages.
-  }
-}
-
 function detectLocale(): Locale {
-  const navigatorRef = globalThis.navigator;
-  const tags =
-    readSystemLanguages() ??
-    (navigatorRef?.languages?.length
-      ? navigatorRef.languages
-      : navigatorRef?.language
-        ? [navigatorRef.language]
-        : []);
-  for (const tag of tags) {
+  for (const tag of systemLanguages()) {
     const match = matchLocale(tag);
     if (match) return match;
   }

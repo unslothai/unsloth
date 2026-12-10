@@ -28,6 +28,7 @@ import * as sttModelCatalog from "../src/features/settings/stores/stt-model-cata
 import * as sttContext from "../src/features/settings/stores/stt-context.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import * as systemLanguagesModule from "../src/i18n/system-languages.ts";
 
 const { store } = installLocalStorageFake();
 const KEY = "unsloth_voice_settings";
@@ -37,6 +38,7 @@ const { useVoiceSettingsStore } = loadWithStubs<
 >(
   new URL("../src/features/settings/stores/voice-settings-store.ts", import.meta.url),
   {
+    "@/i18n/system-languages": systemLanguagesModule,
     "@/lib/api-base": { isTauri: false },
     "../../audio/audio-cpp-catalog": audioCppCatalog,
     zustand,

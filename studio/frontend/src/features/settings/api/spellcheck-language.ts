@@ -12,7 +12,9 @@ export interface SpellCheckLanguageStatus {
 export function autoLocaleLanguages(
   status: SpellCheckLanguageStatus,
 ): string[] | null {
-  return status.language && status.systemLanguages?.length
+  // Until the restart Windows still runs with the launch-time language.
+  return (status.language || status.restartRequired) &&
+    status.systemLanguages?.length
     ? status.systemLanguages
     : null;
 }

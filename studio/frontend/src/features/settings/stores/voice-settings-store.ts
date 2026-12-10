@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { systemLanguage } from "@/i18n/system-languages";
 import { isTauri } from "@/lib/api-base";
 import { isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
 import { create } from "zustand";
@@ -503,9 +504,7 @@ function clampNumber(
 export function resolveDictationLanguage(setting?: string): string {
   const value = setting ?? useVoiceSettingsStore.getState().dictationLanguage;
   if (value && value !== "auto") return value;
-  return typeof navigator !== "undefined" && navigator.language
-    ? navigator.language
-    : "en-US";
+  return systemLanguage() || "en-US";
 }
 
 // transformers `LANGUAGES` plus stt_sidecar.py `_WHISPER_LANGUAGE_ALIASES`. Keep in sync with

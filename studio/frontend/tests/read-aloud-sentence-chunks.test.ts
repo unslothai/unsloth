@@ -12,6 +12,7 @@ import * as ttsChunkPlan from "../src/features/chat/voice/tts-chunk-plan.ts";
 import * as modelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
 import * as formatError from "../src/lib/format-fastapi-error.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import * as systemLanguagesModule from "../src/i18n/system-languages.ts";
 
 type Utterance = { status: { type: string }; cancel: () => void };
 type Adapter = {
@@ -51,6 +52,7 @@ function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { can
   const adapter = loadWithStubs<Adapter>(
     new URL("../src/features/chat/adapters/studio-speech-synthesis-adapter.ts", import.meta.url),
     {
+      "@/i18n/system-languages": systemLanguagesModule,
       "@/features/auth": {
         authFetch: async (input: string, init?: { body?: string }) => {
           if (input === "/api/inference/loaded-models" || input === "/v1/models") return { ok: true, status: 200, json: async () => ({ data: [] }) };

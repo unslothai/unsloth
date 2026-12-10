@@ -132,7 +132,19 @@ test("the row sits under Spell check, on desktop only, and is searchable", () =>
 test("Auto reads the system's languages only while a picked one replaces them", () => {
   const windows = { ...STATUS, systemLanguages: ["de-DE", "en-US"] };
   assert.deepEqual(autoLocaleLanguages(windows), ["de-DE", "en-US"]);
-  assert.equal(autoLocaleLanguages({ ...windows, language: null }), null);
+  // Going back to the system language keeps them until the restart applies it.
+  assert.deepEqual(autoLocaleLanguages({ ...windows, language: null }), [
+    "de-DE",
+    "en-US",
+  ]);
+  assert.equal(
+    autoLocaleLanguages({
+      ...windows,
+      language: null,
+      restartRequired: false,
+    }),
+    null,
+  );
   assert.equal(autoLocaleLanguages({ ...STATUS, systemLanguages: [] }), null);
   assert.equal(autoLocaleLanguages(STATUS), null);
 });

@@ -11,6 +11,7 @@ import * as ttsChunkPlan from "../src/features/chat/voice/tts-chunk-plan.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 import { readSrc } from "./helpers/kit.ts";
+import * as systemLanguagesModule from "../src/i18n/system-languages.ts";
 
 type Adapter = {
   StudioSpeechSynthesisAdapter: new () => { speak: (text: string) => unknown };
@@ -71,6 +72,7 @@ function load(
       import.meta.url,
     ),
     {
+      "@/i18n/system-languages": systemLanguagesModule,
       "@/features/auth": {
         authFetch: async (
           input: string,
@@ -299,6 +301,7 @@ test("authFetch invokes its policy guard after refresh and before retry", async 
     const authApi = loadWithStubs<AuthApi>(
       new URL("../src/features/auth/api.ts", import.meta.url),
       {
+        "@/i18n/system-languages": systemLanguagesModule,
         "@/lib/api-base": { apiUrl: (path: string) => path, isTauri: false },
         "@/lib/account-transition": { accountTransitionPending: () => false },
         "./session": {

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import * as systemLanguagesModule from "../src/i18n/system-languages.ts";
 
 type Voice = { name: string; lang: string; default: boolean; voiceURI: string; localService: boolean };
 type Spoken = { text: string; voice?: Voice; lang?: string };
@@ -53,6 +54,7 @@ function speakWith(
     const adapter = loadWithStubs<Adapter>(
       new URL("../src/features/chat/adapters/studio-speech-synthesis-adapter.ts", import.meta.url),
       {
+        "@/i18n/system-languages": systemLanguagesModule,
         "@/features/auth": { authFetch: async () => ({ ok: false }) },
         "../../settings/api/openai-model-catalog": {},
         "@/lib/format-fastapi-error": {},
