@@ -374,6 +374,10 @@ def _prequant_transformer_bytes(
     repos = dict(getattr(fam, "prequant_repos", ()) or ())
     if quant not in ("auto", "int8", "fp8") or not repos or getattr(request, "loras", None):
         return None
+    # The loader declines an automatic seed at speed=off and reads the dense base transformer
+    # instead, so a root-only cache must stay unpriced for that request.
+    if quant == "auto" and str(getattr(request, "speed_mode", "") or "").strip().lower() == "off":
+        return None
     planned_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
     if not any(
         _pipeline_complete(
