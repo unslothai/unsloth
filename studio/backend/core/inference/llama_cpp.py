@@ -7488,11 +7488,17 @@ def _extra_args_set_mmproj_offload(extra_args: Optional[Sequence[str]]) -> bool:
     return _extra_args_set_any_flag(extra_args, _MMPROJ_OFFLOAD_FLAGS)
 
 
+# "unknown pre-tokenizer type: 'qwen4'" (tokenizer.ggml.pre) or "unknown tokenizer: 'mmbert'" (tokenizer.ggml.model).
+_UNKNOWN_TOKENIZER_RE = re.compile(
+    r"unknown (pre-)?tokenizer(?: type)?:\s*'([^']+)'", re.IGNORECASE
+)
+
+
 def _spec_start_failure(output: str) -> tuple[str, str]:
     """(log reason, spec_fallback_reason) for a llama-server that died with a drafter attached."""
     lo = output.lower()
-    # Only an unknown arch proves the binary is outdated; a context that could not be created is usually memory.
-    if "unknown model architecture" in lo:
+    # Only an unknown arch or tokenizer proves the binary is outdated; a context that could not be created is usually memory.
+    if "unknown model architecture" in lo or _UNKNOWN_TOKENIZER_RE.search(output):
         return (
             "the prebuilt may predate it; retrying without speculative decoding -- run "
             "`unsloth studio update` for this drafter",
@@ -27676,6 +27682,25 @@ class LlamaCppBackend:
                 "add support; a model requiring a custom runtime may still be incompatible."
             )
 
+        # #21397: b12858 refused Qwen4's 'qwen4' pre-tokenizer; only a newer llama.cpp loads it.
+        tokenizer_match = _UNKNOWN_TOKENIZER_RE.search(output or "")
+        if tokenizer_match and not is_ollama:
+            kind = "pre-tokenizer" if tokenizer_match.group(1) else "tokenizer"
+            build = LlamaCppBackend._installed_release_tag(binary)
+            installed = f"llama.cpp ({_short(build)})" if build else "llama.cpp"
+            remedy = (
+                "Update llama.cpp in Settings > About > Engines, or run `unsloth studio update`."
+                if LlamaCppBackend._is_unsloth_managed_binary(binary)
+                else "Update or rebuild that custom llama.cpp, or switch back to the bundled runtime."
+            )
+            # Usually a newer model, but a fork's converter can write a name upstream never adds.
+            return (
+                f"The installed {installed} does not recognise this GGUF's {kind} "
+                f"('{_short(tokenizer_match.group(2))}'), usually because the model is newer "
+                f"than this llama.cpp build. {remedy} If that does not help, check the model "
+                "card for its required runtime."
+            )
+
         # Other Ollama compat failures, only when the output shows a GGUF compat issue.
         if is_ollama:
             gguf_compat_hints = (
@@ -28323,10 +28348,23 @@ class LlamaCppBackend:
         )
 
     @staticmethod
+    def _installed_release_tag(binary: Optional[str]) -> Optional[str]:
+        """Install-marker release tag (e.g. 'b12858-mix-86f7dbf'); None for a source build or on error."""
+        if not binary:
+            return None
+        try:
+            from utils.llama_cpp_freshness import read_install_marker
+            marker = read_install_marker(binary) or {}
+            tag = marker.get("release_tag") or marker.get("tag")
+        except Exception:
+            return None
+        return tag.strip() if isinstance(tag, str) and tag.strip() else None
+
+    @staticmethod
     def _output_has_nonprojector_diagnostic(output: str) -> bool:
         """Output naming a real non-projector cause, like OOM, must surface instead of a text-only retry."""
         text = (output or "").lower()
-        return any(
+        return bool(_UNKNOWN_TOKENIZER_RE.search(text)) or any(
             m in text
             for m in (
                 "out of memory",
