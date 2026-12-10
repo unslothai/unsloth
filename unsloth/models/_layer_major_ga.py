@@ -425,7 +425,9 @@ def _compile_step_begin(trainer):
 
 
 def _timing_step_begin(trainer):
-    """At each step's start: the previous step's wall time, filed as windowed or standard when it compiled nothing."""
+    """At each step's start: the previous step's training time (its start to its last training_step's return, so not
+    the optimizer, logging, evaluation or checkpoint saving after it), filed as windowed or standard when it compiled
+    nothing."""
     state = trainer.__dict__.setdefault(
         "_unsloth_layer_major_timing",
         {
@@ -437,16 +439,23 @@ def _timing_step_begin(trainer):
             "controls": 0,
             "decided": False,
             "warm": False,
+            "end": None,
         },
     )
     now = time.perf_counter()
     epoch = compile_epoch() if compile_epoch is not None else None
-    if state["t"] is not None and epoch == state["epoch"]:
+    if state["t"] is not None and state["end"] is not None and epoch == state["epoch"]:
         # The first step pays one-time costs (CUDA and kernel warm-up, cold page cache), so it is not a baseline.
         if state["warm"]:
-            state["win" if state["kind"] == "win" else "std"].append(now - state["t"])
+            state["win" if state["kind"] == "win" else "std"].append(state["end"] - state["t"])
         state["warm"] = True
-    state["t"], state["epoch"], state["kind"] = now, epoch, "std"
+    state["t"], state["epoch"], state["kind"], state["end"] = now, epoch, "std", None
+
+
+def _timing_step_end(trainer):
+    state = trainer.__dict__.get("_unsloth_layer_major_timing")
+    if state is not None:
+        state["end"] = time.perf_counter()
 
 
 def _timing_hold(trainer):
@@ -1732,11 +1741,13 @@ def patch_layer_major_gradient_accumulation(Trainer):
             return training_step(self, model, inputs, num_items_in_batch, *args, **kwargs)
         loss = _layer_major_step(self, model, inputs, num_items_in_batch, args, kwargs)
         if loss is not None:
+            _timing_step_end(self)
             return loss
         before = rng_snapshot() if _rng_recording(self) else None
         loss = training_step(self, model, inputs, num_items_in_batch, *args, **kwargs)
         if before is not None:
             _rng_state(self)["records"].append((_signature(inputs), before, rng_snapshot()))
+        _timing_step_end(self)
         return loss
 
     _get_batch_samples._unsloth_layer_major = True
