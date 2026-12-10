@@ -361,10 +361,11 @@ def _tensor_fingerprint(
         return method, zlib.crc32(value.cpu().numpy().reshape(-1).view("u1"))
     if method != "weighted":
         raise ValueError(f"unknown fingerprint {method!r}")
-    # Per-row and per-column sums of the bit patterns, each element weighted by a pseudo-random odd multiplier of
-    # its column (row sums) or row (column sums). Plain sums miss a balanced edit (+d, -d / -d, +d in a 2 x 2
-    # block); weighted ones change unless the edit cancels against these multipliers. int64 wraps the same on
-    # every device, so chunking and the reduction order do not change the result.
+    # Column sums of the bit patterns, and row sums with each element weighted by a pseudo-random odd multiplier
+    # of its column. Plain row and column sums both miss a balanced edit (+d, -d / -d, +d in a 2 x 2 block); the
+    # weighted row sums change unless an edit cancels against these 64-bit multipliers. int64 wraps the same on
+    # every device, so chunking and the reduction order do not change the result. One in-place multiply over the
+    # plain sums: about the same memory traffic.
     value = value.reshape(value.shape[0], -1) if value.dim() > 1 else value.reshape(1, -1)
     step = max(1, (1 << 22) // max(1, value.shape[1]))
     column_weights = _fingerprint_weights(0, value.shape[1], value.device)
@@ -372,9 +373,9 @@ def _tensor_fingerprint(
     rows = []
     for start in range(0, value.shape[0], step):
         part = value[start : start + step].to(torch.int64)
-        rows.append((part * column_weights).sum(1))
-        part *= _fingerprint_weights(start, part.shape[0], value.device)[:, None]
         columns += part.sum(0)
+        part *= column_weights
+        rows.append(part.sum(1))
         del part
     return method, (columns.cpu(), torch.cat(rows).cpu())
 

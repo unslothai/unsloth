@@ -720,16 +720,15 @@ def test_empty_placeholders_fingerprint_and_fall_back(tmp_path):
 
 
 def test_sum_fingerprint_is_chunked_and_exact():
-    # 3000 x 2048 is past the 4M-element chunk: chunks must add up to the whole-tensor weighted sums.
+    # 3000 x 2048 is past the 4M-element chunk: chunks must add up to the whole-tensor sums.
     weight = torch.randn(3000, 2048).to(torch.bfloat16)
     method, (columns, rows) = sm._tensor_fingerprint(weight, torch.bfloat16, "weighted")
     bits = weight.view(torch.int16).to(torch.int64)
-    row_weights = sm._fingerprint_weights(0, 3000, "cpu")
     column_weights = sm._fingerprint_weights(0, 2048, "cpu")
+    assert torch.equal(columns, bits.sum(0))
     assert torch.equal(rows, (bits * column_weights).sum(1))
-    assert torch.equal(columns, (bits * row_weights[:, None]).sum(0))
-    assert torch.equal(row_weights[1000:1500], sm._fingerprint_weights(1000, 500, "cpu"))
-    assert bool((row_weights % 2 != 0).all()) and len(set(row_weights.tolist())) == 3000
+    assert torch.equal(column_weights[1000:1500], sm._fingerprint_weights(1000, 500, "cpu"))
+    assert bool((column_weights % 2 != 0).all()) and len(set(column_weights.tolist())) == 2048
 
 
 def test_accelerator_fingerprint_sees_a_balanced_edit():
