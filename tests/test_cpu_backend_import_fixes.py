@@ -22,12 +22,20 @@ import importlib.util, json
 import unsloth
 import trl.import_utils as tiu
 flags = {k: v for k, v in vars(tiu).items() if k.startswith("_") and k.endswith("_available")}
+trainers = {}
+for name in ("DPOTrainer", "GRPOTrainer"):
+    try:
+        getattr(__import__("trl"), name)
+        trainers[name] = "ok"
+    except Exception as error:
+        trainers[name] = f"{type(error).__name__}: {error}"[:300]
 print("PROBE " + json.dumps({
     "device_type": unsloth.DEVICE_TYPE,
     "tuples": sorted(k for k, v in flags.items() if isinstance(v, tuple)),
     "mergekit": [bool(tiu.is_mergekit_available()), importlib.util.find_spec("mergekit") is not None],
     "torchao_guard": bool(getattr(__import__("peft.import_utils", fromlist = ["x"]).is_torchao_available,
                                   "__unsloth_patched__", False)),
+    "trainers": trainers,
 }))
 """
 
@@ -85,9 +93,11 @@ def test_cpu_backend_installs_trl_and_peft_import_fixes():
     pytest.importorskip("trl")
     probe = _run(_TRL_PROBE)
     if probe["device_type"] != "cpu":
-        pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
+        pytest.skip(reason = f"this host does not select the CPU backend ({probe['device_type']})")
     assert probe["tuples"] == [], probe
     assert probe["mergekit"][0] == probe["mergekit"][1], probe
+    # trl 0.25-0.28: importing either trainer raised "No module named 'mergekit'" / "'weave'".
+    assert probe["trainers"] == {"DPOTrainer": "ok", "GRPOTrainer": "ok"}, probe
     # peft 0.19-0.21 + torchao < their minimum: get_peft_model raised "Found an incompatible version of torchao".
     assert probe["torchao_guard"], probe
 
@@ -136,7 +146,7 @@ def test_cpu_backend_inkling2_lora_targets_the_inner_linears(tmp_path):
     model_dir = _tiny_inkling2_text(tmp_path / "inkling2")
     probe = _run(_INKLING2_PROBE, model_dir)
     if probe["device_type"] != "cpu":
-        pytest.skip(f"this host does not select the CPU backend ({probe['device_type']})")
+        pytest.skip(reason = f"this host does not select the CPU backend ({probe['device_type']})")
     assert probe["ok"], probe
     lora = probe["lora"]
     for leaf in (
