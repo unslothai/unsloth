@@ -203,7 +203,10 @@ def _allowed_destination_roots(
 
 
 def _validate_destination_dir(
-    destination_dir: str, custom_folders: list[dict], *, allow_hf_cache: bool = True
+    destination_dir: str,
+    custom_folders: list[dict],
+    *,
+    allow_hf_cache: bool = True,
 ) -> Path:
     if not destination_dir or not destination_dir.strip():
         raise HTTPException(status_code = 400, detail = "destination_dir is required")
