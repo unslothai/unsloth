@@ -845,7 +845,6 @@ class _ToolSteps:
             if not isinstance(event, dict):
                 yield line
                 continue
-            # The local loop sends standalone events; a provider running its own tools nests them.
             nested = event.get("_toolEvent")
             if isinstance(event.get("type"), str):
                 self._tool_event(event)
@@ -869,7 +868,6 @@ class _ToolSteps:
                 _merge_provenance(call, event.get("provenance"))
                 call["result"] = _tool_result(call["toolName"], event.get("result") or "")
         elif kind == "tool_model_note":
-            # Model-only feedback folded into a result after tool_end; a follow-up replays it.
             call = self._calls.get(event.get("tool_call_id"))
             suffix = event.get("suffix")
             if call is not None and isinstance(suffix, str) and suffix:
@@ -887,7 +885,6 @@ class _ToolSteps:
         for call in delta.get("tool_calls") or []:
             if not isinstance(call, dict):
                 continue
-            # Gemini sends a call's thought signature only here; the follow-up must replay it.
             call_id = call.get("id") or self._indexed.get(call.get("index"))
             if call.get("id"):
                 self._indexed[call.get("index")] = call["id"]
@@ -942,7 +939,6 @@ class _ToolSteps:
         }
         call = self._active.get(call_id) if call_id else None
         if call is not None:
-            # A provisional start (arguments still streaming) is completed, not repeated.
             call.update(fields)
             _merge_provenance(call, event.get("provenance"))
             return
@@ -978,7 +974,6 @@ _REPLAY_LEDGERS = {
 
 
 def _merge_provenance(call: dict, incoming: Any) -> None:
-    # Chat replays a local tool round apart from the next by provenance.round_id.
     if not isinstance(incoming, dict):
         return
     existing = call.get("provenance") or {}
@@ -1006,7 +1001,6 @@ def _tool_result(name: str, result: str) -> Any:
 
 
 def _split_mcp_ui(result: str) -> tuple[str, Optional[dict]]:
-    # Mirrors Chat's extractMcpUiEnvelope: the widget payload stays out of the replayed text.
     marker = "\n__MCP_UI__:"
     start = result.rfind(marker)
     if start == -1:
@@ -1194,7 +1188,6 @@ async def generate_answer(
             mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
             tool_fields = _tool_fields(bool(task.get("webSearch")), bool(mcp_server_ids))
             if tool_fields.get("tool_choice") != "none":
-                # The tool calls arrive only as Studio's stream events, as Chat receives them.
                 request.state.ui_stream_events = True
             if history and history[-1]["role"] == "user":
                 # Strict chat templates need alternating roles; the task prompt is a user turn.
@@ -1359,7 +1352,6 @@ async def generate_answer(
     message = choices[0].get("message") or {}
     content = steps.text if steps.parts else message.get("content") or ""
     if steps.parts:
-        # Each round keeps its own thinking, so a follow-up replays it with the call it led to.
         steps.flush_reasoning()
     if not content.strip() and not any(part["type"] == "text" for part in steps.parts):
         raise RunFailed("empty")

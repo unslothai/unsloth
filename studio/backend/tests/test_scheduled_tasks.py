@@ -1097,8 +1097,6 @@ def test_a_web_search_task_may_search_and_run_nothing_else(monkeypatch):
 
 
 class SearchesTheWeb(FakeProducer):
-    """Chat's tool loop: its stream carries the tool calls only as Studio's UI events."""
-
     async def __call__(self, payload, request, current_subject, *, cancel_on_disconnect):
         from fastapi.responses import StreamingResponse
 
@@ -1246,7 +1244,6 @@ class EndsOnAToolResult(SearchesTheWeb):
         frames = []
         async for chunk in response.body_iterator:
             frames.append(chunk)
-        # Drop the answer that follows the search.
         del frames[-2]
 
         async def chunks():
