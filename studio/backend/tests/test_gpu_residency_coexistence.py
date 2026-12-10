@@ -1375,6 +1375,93 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                 )
             )
 
+    def _flux3_root_only_int8(self):
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
+        (root / "transformer" / "diffusion_pytorch_model.safetensors").unlink()
+        _sparse(root / "flux-3-image-klein-transformer-INT8.safetensors", 6000)
+        fam.prequant_repos = (("int8", str(root)),)
+        source = SimpleNamespace(
+            kind = "repo",
+            location = str(root),
+            candidate_filenames = ("flux-3-image-klein-transformer-INT8.safetensors",),
+        )
+        patches = [
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = SimpleNamespace(device = "cuda"),
+            ),
+            patch(
+                "core.inference.diffusion_transformer_quant.dense_transformer_supported",
+                return_value = True,
+            ),
+            patch("core.inference.diffusion_speed.compile_eligible", return_value = True),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+            patch(
+                "core.inference.diffusion_prequant.resolve_prequant_source",
+                return_value = source,
+            ),
+        ]
+        return patches
+
+    def test_a_flux3_root_int8_is_not_priced_when_native_offload_takes_the_rung(self):
+        # Under forced offload an explicit int8 pick yields to the native torchao-free
+        # rung built from dense shards, so a root-only cache must stay unpriced.
+        patches = self._flux3_root_only_int8()
+        patches.append(
+            patch(
+                "core.inference.diffusion_transformer_quant.native_quant_scheme",
+                return_value = "int8",
+            )
+        )
+        for patcher in patches:
+            patcher.start()
+        self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
+        self.assertIsNone(
+            self._need(
+                text_encoder_quant = "int8",
+                transformer_quant = "int8",
+                memory_mode = "low_vram",
+            )
+        )
+
+    def test_a_flux3_root_int8_is_not_priced_when_the_cached_probe_failed(self):
+        # An automatic pick whose only rung already failed its smoke probe declines
+        # the seed, so root bytes must not price the dense denoiser load.
+        patches = self._flux3_root_only_int8()
+        patches.append(
+            patch(
+                "core.inference.diffusion_transformer_quant._probed_unusable",
+                return_value = True,
+            )
+        )
+        for patcher in patches:
+            patcher.start()
+        self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
+        self.assertIsNone(self._need(text_encoder_quant = "int8"))
+
+    def test_an_explicit_flux3_root_int8_is_not_priced_when_the_cached_probe_failed(self):
+        patches = self._flux3_root_only_int8()
+        patches.append(
+            patch(
+                "core.inference.diffusion_transformer_quant.explicit_scheme_cached_ok",
+                return_value = False,
+            )
+        )
+        for patcher in patches:
+            patcher.start()
+        self.addCleanup(lambda: [p.stop() for p in reversed(patches)])
+        self.assertIsNone(self._need(text_encoder_quant = "int8", transformer_quant = "int8"))
+
     def test_a_standard_pipeline_root_encoder_without_its_config_is_unpriced(self):
         # A cached root encoder substitutes the weights, not the config the loader
         # still reads from text_encoder/: without it the cache cannot assemble.

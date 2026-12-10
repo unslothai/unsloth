@@ -401,6 +401,7 @@ def _prequant_transformer_bytes(
 
     if normalize_memory_mode(getattr(request, "memory_mode", None)) == MEMORY_MODE_BALANCED:
         return None
+    scheme = "int8" if quant == "auto" else quant
     # The loader seeds a root checkpoint only when its planned scheme accepts it: an
     # automatic pick needs a dense-supported target (CUDA bf16 without ROCm or a torchao
     # stub), and on any other target only an explicit int8 pick may seed, through the
@@ -441,6 +442,35 @@ def _prequant_transformer_bytes(
                 return None
             if not compile_eligible(target, is_gguf = False, family = fam, probe = False):
                 return None
+            if quant != "auto":
+                # An explicit pick under forced offload yields to the native torchao-free
+                # rung, and a scheme a cached smoke probe already failed is declined.
+                from core.inference.diffusion import _memory_request_forces_offload
+                from core.inference.diffusion_transformer_quant import (
+                    explicit_scheme_cached_ok,
+                    native_quant_scheme,
+                )
+
+                if (
+                    _memory_request_forces_offload(
+                        getattr(request, "memory_mode", None),
+                        bool(getattr(request, "cpu_offload", False)),
+                    )
+                    and native_quant_scheme(
+                        target, scheme, family = getattr(fam, "name", None), offload = True
+                    )
+                    is not None
+                ):
+                    return None
+                if not explicit_scheme_cached_ok(target, scheme, family = getattr(fam, "name", None)):
+                    return None
+            else:
+                from core.inference.diffusion_transformer_quant import (
+                    _probed_unusable,
+                    _smoke_cache_device_key,
+                )
+                if _probed_unusable(scheme, _smoke_cache_device_key(str(device), gpu_ordinal)):
+                    return None
     except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing
         pass
     planned_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
