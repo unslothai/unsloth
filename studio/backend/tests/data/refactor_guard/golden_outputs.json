@@ -138,6 +138,7 @@
     "_strip_closed_blocks_outside_gemma": "5f18155025ca106f40763708d5d8da0a01a416347ee2ba736c57f4f2776bf955",
     "_strip_gemma_native_spans": "d647ddc2e21f837cd91c8524a4b9cd2e4e6d09ea98eae0ca97ca97b657347654",
     "_strip_markup_segment": "d226d027d8467811a30e4b810650e27efddde25499d8700e4b7f136eb33155cf",
+    "_strip_param_close": "caf99fa309e19a148a3fc5e867835520553dd7adb22c43ba4454be5e079a5e9b",
     "_think_spans_outside_tool_markup": "220931c26425554b50641898e247bbf6fa9668099ccaa1093a4b429daf61d9f5",
     "_tool_call_markup_spans": "6513be48032ae3fe62c9cb313e918b7c4c7da91e59fb36d0deb96be1e25cf6f4",
     "_trim_param_value": "4504a59e48c27d93fc39964837259c434f601efda3ee46ccac2d84c998aee344",

@@ -195,8 +195,6 @@ _TC_GEMMA_END_TAG_RE = re.compile(r"<tool_call\|>")
 _TC_FUNC_CLOSE_RE = re.compile(r"\s*</function>\s*$")
 # Horizontal-whitespace trailing class keeps the wrapping newline; _trim_param_value trims it.
 _TC_PARAM_START_RE = re.compile(r"<parameter=([\w-]+)>[^\S\n]*")
-# The lookbehind starts the match only at a padding run's first char, so a long space-only line stays linear.
-_TC_PARAM_CLOSE_RE = re.compile(r"(?<![^\S\n])[^\S\n]*</parameter>\s*$")
 _GEMMA_QUOTE = '<|"|>'
 _PARAM_CLOSE_TAG = "</parameter>"
 _FUNC_CLOSE_TAG = "</function>"
@@ -836,6 +834,20 @@ def _func_close_index(
     return -1
 
 
+def _strip_param_close(val: str, tags: tuple[str, ...] = (_PARAM_CLOSE_TAG,)) -> str:
+    """Drops a terminal close tag and its same-line padding; cost scales with trailing whitespace, not the value."""
+    s = val.rstrip()
+    for tag in tags:
+        if s.endswith(tag):
+            s = s[: -len(tag)]
+            break
+    else:
+        return val
+    body = s.rstrip()
+    nl = s.rfind("\n", len(body))
+    return s[: nl + 1] if nl >= 0 else body
+
+
 def _trim_param_value(val: str) -> str:
     """Trims only the one wrapping newline; strip() would destroy code and diff indentation."""
     if val.startswith("\n"):
@@ -1189,8 +1201,7 @@ def parse_tool_calls_from_text(
                     continue
                 val = stripped_val[: -len(_PARAM_CLOSE_TAG)]
             else:
-                if val.rstrip().endswith(_PARAM_CLOSE_TAG):
-                    val = _TC_PARAM_CLOSE_RE.sub("", val)
+                val = _strip_param_close(val)
             arguments[pm.group(1)] = _trim_param_value(val)
         else:
             valid_params = True
@@ -1208,8 +1219,7 @@ def parse_tool_calls_from_text(
                         break
                     val = stripped_val[: -len(_PARAM_CLOSE_TAG)]
                 else:
-                    if val.rstrip().endswith(_PARAM_CLOSE_TAG):
-                        val = _TC_PARAM_CLOSE_RE.sub("", val)
+                    val = _strip_param_close(val)
                 arguments[param_name] = _trim_param_value(val)
             if not valid_params:
                 continue
