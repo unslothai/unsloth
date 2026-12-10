@@ -3181,18 +3181,41 @@ def plan_diffusion_memory(
     plan = _plan_diffusion_memory_one(
         target = target, device_memory = device_memory, requested_mode = requested_mode, **kwargs
     )
-    if plan.requested_mode != MEMORY_MODE_FAST or plan.offload_policy == OFFLOAD_NONE:
+    if plan.requested_mode != MEMORY_MODE_FAST:
         return plan
+    single = plan.fallback_plan if plan.offload_policy == OFFLOAD_NONE else plan
+    if single is None or single.offload_policy == OFFLOAD_NONE:
+        return plan  # resident on one card (or a split whose fallback is resident too)
     auto = _plan_diffusion_memory_one(
         target = target, device_memory = device_memory, requested_mode = MEMORY_MODE_AUTO, **kwargs
     )
-    fast_reasons = tuple(r for r in plan.reasons if r.startswith("fast requested"))
-    return replace(
-        auto,
-        # only a marker: every sizing estimate stays auto's, so the later auto-only steps price it the same way
-        estimates = {**auto.estimates, FAST_FELL_BACK_TO_AUTO: 1},
-        reasons = fast_reasons + ("fast falls back to the automatic placement",) + auto.reasons,
-    )
+    fast_reasons = tuple(r for r in single.reasons if r.startswith("fast requested"))
+
+    def _as_fast(auto_plan: MemoryPlan) -> MemoryPlan:
+        return replace(
+            auto_plan,
+            # only a marker: every sizing estimate stays auto's, so the later auto-only steps price it the same way
+            estimates = {**auto_plan.estimates, FAST_FELL_BACK_TO_AUTO: 1},
+            reasons = fast_reasons
+            + ("fast falls back to the automatic placement",)
+            + auto_plan.reasons,
+            fallback_plan = None
+            if auto_plan.fallback_plan is None
+            else _as_fast(auto_plan.fallback_plan),
+        )
+
+    auto_single = auto.fallback_plan if auto.fallback_plan is not None else auto
+    if plan.offload_policy == OFFLOAD_NONE:
+        # fast's resident split stays; the one-card plan a failed split falls back to is auto's, not the flat tier
+        return replace(plan, fallback_plan = _as_fast(auto_single))
+    return _as_fast(auto)
+
+
+def plan_memory_mode(plan: Any) -> Optional[str]:
+    """The memory mode the user chose for ``plan``: ``fast`` for a fast load placed by auto's plan, else the plan's."""
+    if bool((getattr(plan, "estimates", None) or {}).get(FAST_FELL_BACK_TO_AUTO)):
+        return MEMORY_MODE_FAST
+    return getattr(plan, "requested_mode", None)
 
 
 def _plan_diffusion_memory_one(

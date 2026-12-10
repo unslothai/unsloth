@@ -135,3 +135,66 @@ def test_video_resolution_still_reports_the_fast_fallback():
     plan = _plan(12, KLEIN_INT8, MEMORY_MODE_FAST)
     resolved = _memory_mode_resolved("fast", plan, plan.offload_policy)
     assert resolved[1] == plan.offload_policy and len(resolved) == 4
+
+
+def test_a_fast_fallback_is_still_reported_as_fast():
+    # the load state's memory_mode (status, generate results) is the user's choice, not the plan's auto label
+    fast = _plan(12, KLEIN_INT8, MEMORY_MODE_FAST)
+    assert fast.requested_mode == MEMORY_MODE_AUTO
+    assert dm.plan_memory_mode(fast) == MEMORY_MODE_FAST
+    assert dm.plan_memory_mode(_plan(24, SMALL, MEMORY_MODE_FAST)) == MEMORY_MODE_FAST
+    assert dm.plan_memory_mode(_plan(12, KLEIN_INT8, None)) == MEMORY_MODE_AUTO
+    assert dm.plan_memory_mode(_plan(12, KLEIN_INT8, MEMORY_MODE_BALANCED)) == MEMORY_MODE_BALANCED
+
+
+def test_load_states_record_the_user_mode():
+    import inspect
+
+    from core.inference import diffusion, video
+    for mod in (diffusion, video):
+        src = inspect.getsource(mod)
+        assert "memory_mode = plan_memory_mode(plan)" in src
+        assert "memory_mode = plan.requested_mode," not in src
+
+
+def _fake_split(monkeypatch, modes):
+    split = types.SimpleNamespace(
+        primary_required_mib = 1,
+        secondary_required_mib = 1,
+        secondary_headroom_mib = 1,
+        reason = "companions on cuda:1",
+        secondary_ordinal = 1,
+        components = ("text_encoder",),
+    )
+    monkeypatch.setattr(
+        dm, "_multigpu_companion_split", lambda **kw: split if kw["mode"] in modes else None
+    )
+
+
+@pytest.mark.parametrize("modes", [("fast",), ("auto",), ("fast", "auto")])
+def test_a_split_falls_back_to_auto_one_card_plan_marked_fast(monkeypatch, modes):
+    # whichever pass placed the split, the one-card plan a rejected split falls back to is auto's, still marked fast
+    _fake_split(monkeypatch, modes)
+    plan = _plan(12, KLEIN_INT8, MEMORY_MODE_FAST)
+    assert plan.offload_policy == OFFLOAD_NONE and plan.secondary_ordinal == 1
+    assert dm.plan_memory_mode(plan) == MEMORY_MODE_FAST
+    one = plan.fallback_plan
+    assert one is not None and one.offload_policy != OFFLOAD_NONE
+    assert one.requested_mode == MEMORY_MODE_AUTO and dm.plan_memory_mode(one) == MEMORY_MODE_FAST
+    monkeypatch.setattr(dm, "_multigpu_companion_split", lambda **kw: None)
+    auto = _plan(12, KLEIN_INT8, None)
+    assert one.estimates == {**auto.estimates, FAST_FELL_BACK_TO_AUTO: 1}
+    assert (one.offload_policy, one.stream_transformer, one.vae_tiling) == (
+        auto.offload_policy,
+        auto.stream_transformer,
+        auto.vae_tiling,
+    )
+
+
+def test_tp2_auto_still_declines_an_explicit_fast():
+    from core.inference.diffusion_tp2 import _streams_denoiser
+
+    fast = dm.torchao_streaming_plan(_plan(12, KLEIN_INT8, MEMORY_MODE_FAST))
+    auto = dm.torchao_streaming_plan(_plan(12, KLEIN_INT8, None))
+    assert _streams_denoiser(auto) is True
+    assert _streams_denoiser(fast) is False
