@@ -5319,3 +5319,58 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(strict_lower, "torchao") == "0.16.0"
     assert nv.rule_inst_003_peft_torchao(strict_lower, colab, "nb.ipynb", 0) == []
+
+    # Mutually exclusive install branches merge their outcomes instead of sequencing.
+    mutual = "\n".join(
+        [
+            "legacy = True",
+            "if legacy:",
+            '    req = "torchao==0.10.0"',
+            '    !pip install --no-deps "{req}"',
+            "else:",
+            '    req = "torchao>=0.16.0"',
+            '    !pip install --no-deps --upgrade "{req}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(mutual, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(mutual, colab, "nb.ipynb", 0) != []
+
+    # A helper replays at every reaching call, each with the bindings live at that call.
+    per_call = "\n".join(
+        [
+            'good = "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "{good}"',
+            "def install_req():",
+            '    !pip install --no-deps "{req}"',
+            'req = "torchao==0.10.0"',
+            "install_req()",
+            'req = "tqdm"',
+            "install_req()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(per_call, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(per_call, colab, "nb.ipynb", 0) != []
+
+    # A sibling floor equal to the previous floor still constrains every alternative.
+    sibling_equal = "\n".join(
+        [
+            '!pip install --no-deps "torchao>=0.16.0"',
+            'req = "torchao>=0.10.0" if legacy else "torchao>=0.11.0"',
+            '!pip install --force-reinstall "{req}" "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(sibling_equal, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(sibling_equal, colab, "nb.ipynb", 0) == []
+
+    # A later non-Python cell does not hide an earlier helper call from the order scan.
+    fallback_calls = "\n".join(
+        [
+            "def setup():",
+            '    !pip install --no-deps "torchao>=0.16.0"',
+            "setup()",
+            "%%bash",
+            "printf 'hello'",
+        ]
+    )
+    assert nv._install_cell_lower_bound(fallback_calls, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(fallback_calls, colab, "nb.ipynb", 0) == []

@@ -2384,27 +2384,42 @@ def _string_literal_lines(install_cell: str) -> set[int]:
     return covered
 
 
+def _parse_python_stream(python_lines: list[str]):
+    """Parse the Python stream, blanking offending non-Python lines to `pass` in place.
+
+    Replacing only the line the parser rejects keeps every later line (and its line
+    number) reachable, unlike truncating the stream at the first bad cell.
+    """
+    lines = list(python_lines)
+    for _attempt in range(len(lines) + 1):
+        try:
+            return ast.parse("\n".join(lines))
+        except SyntaxError as exc:
+            if exc.lineno is None or not 1 <= exc.lineno <= len(lines):
+                return None
+            index = exc.lineno - 1
+            indent = lines[index][: len(lines[index]) - len(lines[index].lstrip())]
+            if lines[index].strip() == "pass":
+                return None
+            lines[index] = indent + "pass"
+    return None
+
+
 def _execution_order_by_line(
     install_cell: str, lines: list[int]
-) -> dict[int, tuple[int, ...] | None]:
-    """The execution-order key each pip line runs at, or None when it never runs.
+) -> dict[int, list[tuple[int, ...]] | None]:
+    """Every execution-order path each pip line runs at, or None when it never runs.
 
-    A module-level line runs at its own line. A line inside a helper body runs along
-    the call-site path that reaches it (module call, then each inner call), so replaying
+    A module-level line runs at its own line. A line inside a helper body runs once per
+    call-site path that reaches it (module call, then each inner call), so replaying
     invocations in lexicographic path order matches runtime order; a helper whose only
     calls are dead or absent never runs its installs at all. Unparseable cells keep
     source order.
     """
     python = _python_stream(install_cell)
-    tree = None
-    for candidate in ("\n".join(python), "\n".join(python[: max(lines, default = 0)])):
-        try:
-            tree = ast.parse(candidate)
-            break
-        except SyntaxError:
-            continue
+    tree = _parse_python_stream(python)
     if tree is None:
-        return {line: (line,) for line in lines}
+        return {line: [(line,)] for line in lines}
     dead_lines = _dead_code_lines(install_cell)
 
     def call_sites(stmts: list) -> list[tuple[str, int]]:
@@ -2452,7 +2467,7 @@ def _execution_order_by_line(
                     continue
                 known.append(next_path)
                 work.append((callee, next_path, chain + (callee,)))
-    orders: dict[int, tuple[int, ...] | None] = {}
+    orders: dict[int, list[tuple[int, ...]] | None] = {}
     for line in lines:
         enclosing = None
         for node in functions:
@@ -2463,12 +2478,71 @@ def _execution_order_by_line(
             ):
                 enclosing = node
         if enclosing is None:
-            orders[line] = (line,)
+            orders[line] = [(line,)]
         elif enclosing.name in paths_by_name:
-            orders[line] = max(paths_by_name[enclosing.name]) + (line,)
+            orders[line] = [path + (line,) for path in paths_by_name[enclosing.name]]
         else:
             orders[line] = None
     return orders
+
+
+def _line_guard_map(install_cell: str) -> dict[int, frozenset]:
+    """Branch guards enclosing each line, as (node id, branch) pairs like the binding scan."""
+    tree = _parse_python_stream(_python_stream(install_cell))
+    if tree is None:
+        return {}
+    try_types = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
+    guards_by_line: dict[int, frozenset] = {}
+
+    def visit(node, guards: frozenset) -> None:
+        lineno = getattr(node, "lineno", None)
+        if lineno is not None:
+            guards_by_line.setdefault(lineno, guards)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for stmt in node.body:
+                visit(stmt, frozenset())  # guards inside a helper are relative to its body
+            return
+        if isinstance(node, ast.Lambda):
+            return
+        if isinstance(node, ast.If):
+            visit(node.test, guards)
+            for stmt in node.body:
+                visit(stmt, guards | {(id(node), "body")})
+            for stmt in node.orelse:
+                visit(stmt, guards | {(id(node), "orelse")})
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            visit(node.target, guards)
+            visit(node.iter, guards)
+            for stmt in node.body:
+                visit(stmt, guards | {(id(node), "body")})
+            for stmt in node.orelse:
+                visit(stmt, guards | {(id(node), "orelse")})
+        elif isinstance(node, ast.While):
+            visit(node.test, guards)
+            for stmt in node.body:
+                visit(stmt, guards | {(id(node), "body")})
+            for stmt in node.orelse:
+                visit(stmt, guards | {(id(node), "orelse")})
+        elif isinstance(node, try_types):
+            for stmt in node.body:
+                visit(stmt, guards | {(id(node), "body")})
+            for handler in node.handlers:
+                visit(handler, guards | {(id(handler), "handler")})
+            for stmt in node.orelse:
+                visit(stmt, guards | {(id(node), "orelse")})
+            for stmt in node.finalbody:
+                visit(stmt, guards | {(id(node), "final")})
+        elif isinstance(node, ast.Match):
+            visit(node.subject, guards)
+            for case in node.cases:
+                visit(case, guards | {(id(case), "case")})
+        else:
+            for child in ast.iter_child_nodes(node):
+                visit(child, guards)
+
+    for stmt in tree.body:
+        visit(stmt, frozenset())
+    return guards_by_line
 
 
 def _install_cell_lower_bound(
@@ -2483,14 +2557,37 @@ def _install_cell_lower_bound(
     source_lines = install_cell.splitlines()
     invocations = list(unconditional_pip_invocations(install_cell))
     orders = _execution_order_by_line(install_cell, [inv.line_no for inv in invocations])
-    sequenced = sorted(
-        (
-            (orders.get(inv.line_no, (inv.line_no,)), inv.line_no, inv)
-            for inv in invocations
-            if orders.get(inv.line_no, (inv.line_no,)) is not None
-        ),
-        key = lambda item: (item[0], item[1]),
-    )
+    sequenced = []
+    for inv in invocations:
+        paths = orders.get(inv.line_no, [(inv.line_no,)])
+        if paths is None:
+            continue  # inside a helper nothing calls, so this install never runs
+        for path in paths:
+            sequenced.append((path, inv.line_no, inv))
+    sequenced.sort(key = lambda item: (item[0], item[1]))
+    guard_map = _line_guard_map(install_cell)
+
+    def _entry_guard(path: tuple[int, ...], line: int) -> frozenset:
+        guards: set = set()
+        for call_line in path[:-1]:
+            guards |= guard_map.get(call_line, frozenset())
+        guards |= guard_map.get(line, frozenset())
+        return frozenset(guards)
+
+    def _guards_conflict(first: frozenset, second: frozenset) -> bool:
+        return any(
+            node_id == other_id and branch != other_branch
+            for node_id, branch in first
+            for other_id, other_branch in second
+        )
+
+    # Invocations in mutually exclusive branches are alternative outcomes of one
+    # decision, not sequential installs: replay each branch from the same base and
+    # merge its outcomes instead of letting the last suite overwrite the first.
+    branch_base: str | None = None
+    branch_outcomes: list[str | None] = []
+    branch_guard: frozenset | None = None
+    group_active = False
     for _order, _line, inv in sequenced:
         if inv.line_no in dead_lines:
             continue  # Python always skips this branch, so the install never executes
@@ -2500,6 +2597,30 @@ def _install_cell_lower_bound(
             continue  # the "command" sits inside a Python string; nothing executed it
         if _is_dry_run(inv):
             continue  # pip makes no environment changes, so it places no floor on anything
+        entry_guard = _entry_guard(_order, inv.line_no)
+        if group_active:
+            if not entry_guard:
+                outcomes = branch_outcomes + [best]
+                best = (
+                    None
+                    if any(outcome is None for outcome in outcomes)
+                    else min(outcomes, key = functools.cmp_to_key(cmp_versions))
+                )
+                group_active = False
+                branch_outcomes = []
+                branch_guard = None
+                branch_base = None
+            elif _guards_conflict(branch_guard or frozenset(), entry_guard):
+                branch_outcomes.append(best)
+                best = branch_base
+                branch_guard = entry_guard
+            else:
+                branch_guard = entry_guard
+        elif entry_guard:
+            group_active = True
+            branch_base = best
+            branch_outcomes = []
+            branch_guard = entry_guard
         if inv.action == "uninstall":
             # The cell removed it, so no earlier line still floors it. An interpolation that
             # resolves to the target removes it just the same, quoted or (when the value is a
@@ -2511,7 +2632,12 @@ def _install_cell_lower_bound(
                 variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}?", raw.strip())
                 if variable is not None:
                     quoted = _placeholder_is_quoted(inv.raw, variable.group(1))
-                    literals = _interpolated_literals(install_cell, variable.group(1), inv.line_no)
+                    literals = _interpolated_literals(
+                        install_cell,
+                        variable.group(1),
+                        inv.line_no,
+                        at_line = _order[0] if len(_order) > 1 else None,
+                    )
                     if literals and any(
                         (named := parse_spec(literal)) is not None
                         and named.name == target
@@ -2540,7 +2666,12 @@ def _install_cell_lower_bound(
                 # unquoted expansion can still replace one: resolve it too, invalidating on any
                 # alternative the shell would not pass through as a single clean argument.
                 quoted = _placeholder_is_quoted(inv.raw, variable.group(1))
-                literals = _interpolated_literals(install_cell, variable.group(1), inv.line_no)
+                literals = _interpolated_literals(
+                    install_cell,
+                    variable.group(1),
+                    inv.line_no,
+                    at_line = _order[0] if len(_order) > 1 else None,
+                )
                 if literals is None or not literals:
                     unknown = True  # installs an unknown spec, which may be the target
                     continue
@@ -2702,8 +2833,9 @@ def _install_cell_lower_bound(
             aggregated = None
         else:
             aggregated = inv_best
+        sibling_constraints = bool(floors or exacts)
         for outcomes in alt_outcomes:
-            if aggregated == inv_best:
+            if aggregated == inv_best and not sibling_constraints:
                 aggregated = (
                     None
                     if any(outcome is None for outcome in outcomes)
@@ -2726,6 +2858,14 @@ def _install_cell_lower_bound(
                     else min(combined, key = functools.cmp_to_key(cmp_versions))
                 )
         best = aggregated
+    if group_active:
+        outcomes = branch_outcomes + [best]
+        if len(outcomes) > 1:
+            best = (
+                None
+                if any(outcome is None for outcome in outcomes)
+                else min(outcomes, key = functools.cmp_to_key(cmp_versions))
+            )
     return best
 
 
@@ -2794,7 +2934,12 @@ def _placeholder_is_quoted(raw_line: str, variable: str) -> bool:
     return True
 
 
-def _interpolated_literals(install_cell: str, variable: str, before_line: int) -> list[str] | None:
+def _interpolated_literals(
+    install_cell: str,
+    variable: str,
+    before_line: int,
+    at_line: int | None = None,
+) -> list[str] | None:
     """The string literals `pip install "{_torchao}"` can expand to, or None when they cannot be read.
 
     Every binding before the install must be a plain assignment of a string literal, or a conditional choosing
@@ -2804,9 +2949,8 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
     onward can reach it, since that assignment overwrites every earlier one. An empty list means no binding
     in the merged stream reaches the install at all."""
     python = _python_stream(install_cell)
-    try:
-        tree = ast.parse("\n".join(python))
-    except SyntaxError:
+    tree = _parse_python_stream(python)
+    if tree is None:
         # A later non-Python cell (%%file and friends) must not invalidate bindings that were
         # already readable at an earlier install, so retry on the stream up to that install.
         try:
@@ -3037,12 +3181,14 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
         ]
         if not function_values and not declares_global and call_lines:
             # A helper reads the global at call time, so bindings after its definition and
-            # before (or at) its last reaching call in this stream reach the install, not
-            # just the ones above the definition line.
+            # before (or at) the reaching call being replayed reach the install, not just
+            # the ones above the definition line.
             values, module_stores = scoped_bindings(
                 tree.body,
                 line_guards(tree.body),
-                upto_line = max([before_line] + call_lines),
+                upto_line = max(
+                    [before_line, at_line] if at_line is not None else [before_line] + call_lines
+                ),
             )
             stores = module_stores + function_stores
 
