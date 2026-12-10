@@ -1934,17 +1934,19 @@ def _spells_one_language(high: set[int], code_page: str) -> bool:
 def _in_machine_code_page(data: bytes, code_page: str) -> bool:
     """Whether a Latin file reads as one of this code page's languages, not one of cp1252's."""
     high = set(data.translate(None, _ASCII_BYTES))
-    if not _spells_one_language(high, code_page):
+    try:
+        bytes(high).decode(code_page)
+    except UnicodeDecodeError:
         return False
-    if not _spells_one_language(high, "cp1252"):
-        return True
-    # Both readings fit a language; cp1252 putting signs inside words ("zosta³o") settles it.
+    # cp1252 putting signs inside words ("zosta³o") settles it, even beside a quoted "Müller".
     signs = sum(
         1
         for match in _HIGH_IN_WORD.findall(data)
         if _latin_letter(match[0], code_page) and not _latin_letter(match[0], "cp1252")
     )
-    return signs >= 2
+    if signs >= 2:
+        return True
+    return _spells_one_language(high, code_page) and not _spells_one_language(high, "cp1252")
 
 
 def _decode_text(data: bytes, *, html: bool = False) -> str:

@@ -180,6 +180,8 @@ def test_a_chinese_japanese_korean_or_russian_text_file_is_read_in_its_own_encod
         ("cp1250", "Zamówienie zostało wysłane w środę. Proszę potwierdzić odbiór.\n"),
         # Read in cp1252 its only letter is "ê", which is French; "wzros³y" gives it away.
         ("cp1250", "Ceny wzrosły w zeszłym miesiącu, więc firma ograniczyła zużycie.\n"),
+        # "ü" is no Polish letter, yet "odby³o" still gives the cp1252 reading away.
+        ("cp1250", "Spotkanie z dr. Müllerem odbyło się w środę i zostało nagrane.\n"),
         ("cp1250", "Objednávka byla odeslána ve středu. Potvrďte přijetí zásilky.\n"),
         ("cp1250", "A csomagot szerdán küldtük el. Kérjük, erősítse meg az átvételt.\n"),
         ("cp1254", "Sipariş çarşamba günü gönderildi. Teslim aldığınızı onaylayın.\n"),
