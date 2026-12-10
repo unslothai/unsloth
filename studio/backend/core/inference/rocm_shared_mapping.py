@@ -114,9 +114,15 @@ def _dirty_ranges(smaps_path: str = "/proc/self/smaps") -> Optional[list]:
                 if "-" in key and not key.endswith(":"):
                     lo, _, hi = key.partition("-")
                     span = (int(lo, 16), int(hi, 16))
-                elif key in ("Anonymous:", "Swap:", "Private_Hugetlb:") and span is not None:
-                    if int(rest.split()[0]) != 0 and (not dirty or dirty[-1] != span):
+                elif span is None or (dirty and dirty[-1] == span):
+                    continue
+                elif key in ("Anonymous:", "Swap:"):
+                    if int(rest.split()[0]) != 0:
                         dirty.append(span)
+                elif key == "VmFlags:" and "ht" in rest.split():
+                    dirty.append(
+                        span
+                    )  # HugeTLB copy-on-write pages are counted under *_Hugetlb, not Anonymous
     except (OSError, ValueError, IndexError):
         return None
     dirty.sort()
