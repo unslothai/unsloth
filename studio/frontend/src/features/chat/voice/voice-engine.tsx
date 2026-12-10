@@ -126,7 +126,7 @@ import { pauseOutputSpectrum } from "@/features/chat/voice/voice-spectrum";
 import { voiceTrace } from "@/features/chat/voice/voice-trace";
 import { ChatMessageProtectedError } from "../api/chat-api";
 import { setThreadMessageVoiceHeard } from "../utils/update-thread-message";
-import { type PlayedChunk, heardCut, joinTextParts, laterCut, savedHeardCut } from "./heard-cut";
+import { type PlayedChunk, heardCut, joinTextParts, laterCut, playedOffset, savedHeardCut } from "./heard-cut";
 import { splitSpoken } from "./speech-text";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
@@ -799,7 +799,12 @@ export const VoiceEngine: FC = () => {
   }, []);
 
   useEffect(() => {
-    registerVoiceReplyText(() => latestAssistantText());
+    // Unspoken text is not echo: matching it would throw away a real interruption.
+    registerVoiceReplyText(() => {
+      const text = latestAssistantText();
+      const played = playedLogRef.current();
+      return played ? text.slice(0, playedOffset(played.log, playbackPositionRef.current(), played.base)) : text;
+    });
     registerVoiceParkedText(() => pendingForVoiceRef.current.join(" "));
     return () => {
       registerVoiceReplyText(null);

@@ -63,6 +63,20 @@ export function heardCut(
   return { offset };
 }
 
+/** End of the reply text whose audio has started playing: only that much can leak back into the mic. */
+export function playedOffset(log: readonly PlayedChunk[], position: number, base: number): number {
+  let offset = 0;
+  for (const chunk of log) {
+    const total = chunk.entries.reduce((n, e) => n + e.chars, 0);
+    let at = chunk.start;
+    for (const entry of chunk.entries) {
+      if (position >= at) offset = Math.max(offset, base + entry.to);
+      at += total > 0 ? (chunk.duration * entry.chars) / total : 0;
+    }
+  }
+  return offset;
+}
+
 export function laterCut(a: HeardCut | null, b: HeardCut | null): HeardCut | null {
   if (!a) return b;
   if (!b) return a;

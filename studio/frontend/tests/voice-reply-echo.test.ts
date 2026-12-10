@@ -49,3 +49,26 @@ test("a noise word that answers the reply's closing question is the user's answe
   assert.equal(answersClosingQuestion("thank you", "Here is your summary."), false);
   assert.equal(answersClosingQuestion("bye", "Anything else I can help with?"), false);
 });
+
+test("only the reply's played text can echo, so talking over an unspoken line is a barge", async () => {
+  const { playedOffset } = await import("../src/features/chat/voice/heard-cut.ts");
+  const text = "The capital is Paris. It sits on the Seine. Want more facts?";
+  const first = text.indexOf(" It");
+  const second = text.indexOf(" Want");
+  const log = [
+    { entries: [{ source: 0, from: 0, to: first, chars: first }], start: 10, duration: 1.5 },
+    { entries: [{ source: 1, from: first, to: second, chars: second - first }], start: 11.5, duration: 1.5 },
+  ];
+  const played = (at: number) => text.slice(0, playedOffset(log, at, 0));
+  assert.equal(played(9), "");
+  assert.equal(played(10.2), "The capital is Paris.");
+  assert.equal(isReplyEcho("it sits on the seine", played(10.2)), false);
+  assert.equal(isReplyEcho("it sits on the seine", played(11.6)), true);
+  assert.equal(isReplyEcho("want more facts", played(11.6)), false);
+});
+
+test("the engine matches echoes against the played text, not the whole reply", async () => {
+  const { readFileSync } = await import("node:fs");
+  const engine = readFileSync(new URL("../src/features/chat/voice/voice-engine.tsx", import.meta.url), "utf8");
+  assert.match(engine, /registerVoiceReplyText\(\(\) => \{[\s\S]{0,300}playedOffset\(/);
+});
