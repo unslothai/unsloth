@@ -530,7 +530,6 @@ def _header_merges(layout):
 def _header_strings_match(layout, key, strings):
     """Whether the header's array starts with exactly `strings`, compared as bytes: lengths first, then the
     concatenated UTF-8 (the header's length prefixes masked out with numpy, no per-string decode)."""
-    import numpy as np
     return _header_bytes_match(layout, key, [text.encode("utf-8") for text in strings])
 
 
