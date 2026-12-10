@@ -15,7 +15,7 @@ GIB = 1 << 30
 
 
 class Params4bit(torch.nn.Parameter):
-    """Stand-in for bitsandbytes' Params4bit (matched by class name): packed uint8 codes plus a quant_state."""
+    """Stand-in for bitsandbytes' Params4bit, matched by class name."""
 
 
 def _nf4_linear(out = 256, inp = 256):

@@ -1401,17 +1401,14 @@ class Int8NF4BaseState(Int8LoRABaseState):
         key = self._weight_key(weight)
         if key == self._key:
             return self
-        # merge / unmerge replace the packed weight together with its scales.
         self.quant_state = getattr(weight, "quant_state", None) or self.quant_state
         if not self.offloaded and weight.device != self.device:
-            # The module moved (.to / .cpu): codes and proxy follow it.
             self.device = weight.device
             N, K = self.shape
             self.proxy = torch.zeros((K,), dtype = self.dtype, device = self.device).as_strided(
                 (N, K), (0, 1)
             )
         if self.device.type != "cuda":
-            # The int8 kernels are CUDA only: the 4-bit path runs until the base is back on a GPU.
             self.wq = self.ws = self.wqt = None
             self._key = key
             return self
@@ -1426,7 +1423,6 @@ class Int8NF4BaseState(Int8LoRABaseState):
         return self
 
     def _dense(self, W):
-        # From the int8 codes, not the packed 4-bit master, which may sit in host RAM.
         dense = dequantize_weight(self.wq, self.ws, self.dtype if W is None else W.dtype)
         return dense.t() if W is not None and _is_transposed(W) else dense
 
@@ -1441,7 +1437,6 @@ class Int8NF4BaseState(Int8LoRABaseState):
         return self._use_fp8(dY)
 
     def _use_fp8(self, X):
-        # The 16-bit path would rebuild the dense weight every call, so any row count runs int8.
         return X.dtype in (torch.bfloat16, torch.float16)
 
     def resident_bytes(self, module = None):
@@ -1474,7 +1469,6 @@ def _int8_nf4_base_forward(self, x):
 
 
 def nf4_eligible_base(module) -> Optional[str]:
-    """Why a bitsandbytes 4-bit LoRA base cannot run on the int8 kernels, else None."""
     weight = getattr(module, "weight", None)
     if not _is_bnb_4bit_weight(weight):
         return "not a bitsandbytes 4-bit weight"

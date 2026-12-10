@@ -792,7 +792,6 @@ def _linear_master_bytes(model, from_fp8 = False):
     return total
 
 
-# PENDING until the first training step settles it to ON (int8) or OFF (4-bit).
 INT8_LORA_NF4_PENDING = "pending"
 INT8_LORA_NF4_ON = "int8"
 INT8_LORA_NF4_OFF = "4bit"
@@ -1186,7 +1185,6 @@ def settle_int8_lora_auto(model, inputs):
 
 
 def _nf4_int8_candidates(model):
-    """A superset of the 4-bit bases enable_fp8_lora converts, so the memory estimate never under-counts."""
     from ..kernels import int8_lora
 
     out = []
@@ -1200,7 +1198,6 @@ def _nf4_int8_candidates(model):
 
 
 def _nf4_int8_16bit_peak(model):
-    """Peak only: a 16-bit base's int8 codes replace its 16-bit weight, which moves to host RAM."""
     peak = 0
     for module in model.modules():
         base = getattr(module, "base_layer", None)
@@ -1220,7 +1217,6 @@ def _nf4_int8_16bit_peak(model):
 
 
 def _nf4_int8_growth(bases):
-    """(GPU bytes the int8 codes add once the packed 4-bit weights leave, largest one-layer conversion peak)."""
     from ..kernels import int8_lora
 
     codes = 2 if int8_lora._CACHE_T else 1
@@ -1229,7 +1225,6 @@ def _nf4_int8_growth(bases):
         weight = base.weight
         N, K = (int(x) for x in weight.quant_state.shape)
         grow += codes * N * K + 4 * N - weight.numel() * weight.element_size()
-        # 16-bit dense weight, int8 codes, and quantize_weight's fp32 row-chunk temporaries.
         peak = max(peak, (2 + codes) * N * K + 16 * min(N, 4096) * K)
     return grow, peak
 
@@ -1294,8 +1289,7 @@ def _settle_int8_lora_nf4(model, inputs):
         if not converted:
             return _stay(None)
         return INT8_LORA_NF4_ON
-    # Outside the except block, so the traceback no longer holds the failed layer's temporaries. Drop every int8
-    # code before the masters come back to the GPU, then undo (the owner's base list is only written after the loop).
+    # Outside the except block (the traceback would pin temporaries); drop int8 codes before the masters return.
     attached = tuple(m for m in model.modules() if "_unsloth_fp8_lora" in m.__dict__)
     for module in attached:
         state = module.__dict__["_unsloth_fp8_lora"]
@@ -2439,7 +2433,6 @@ def enable_fp8_lora(
     int8 = is_int8_lora_recipe(recipe)
     nf4 = _model_attr(model, "_unsloth_int8_lora_nf4", str) if int8 else None
     if nf4 is not None and nf4 != INT8_LORA_NF4_ON:
-        # Pending 4-bit bases convert at the first training step (settle_int8_lora_auto), not here.
         _fp8_lora_owner(model).__dict__.setdefault("_unsloth_fp8_lora_bases", ())
         return []
     small_batch = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_auto_small_batch")
@@ -2535,7 +2528,6 @@ def enable_fp8_lora(
             skipped[name] = "its 16-bit master cannot move to host RAM (automatic int8 base)"
             continue
         if base_nf4 and reads_raw:
-            # The packed 4-bit master leaves the GPU; a direct weight reader must keep it.
             skipped[name] = "its 4-bit weight is read directly (automatic int8 base)"
             continue
         if base_nf4:
