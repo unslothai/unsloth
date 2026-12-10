@@ -165,10 +165,13 @@ def _launched_and_priced(
     model_id,
     header_names = (),
     n_ctx = 8192,
+    amd_apu = False,
     **load_kwargs,
 ):
     """The launched --spec-draft-n-max (last wins) and the MTP reserve the fit was asked to hold back."""
     backend, gguf = _qwen4_reserve_backend(tmp_path, header_names)
+    # The placement harness pins a non-APU host on the instance.
+    backend._amd_apu_wants_unified_memory = lambda *_a, **_kw: amd_apu
     launched = {}
     import test_llama_cpp_placement as placement
 
@@ -207,9 +210,14 @@ def _priced_at(
     model_id,
     n,
     n_ctx = 8192,
+    amd_apu = False,
 ):
     depth, charged = _launched_and_priced(
-        tmp_path / f"pin{n}_{n_ctx}", model_id, n_ctx = n_ctx, spec_draft_n_max = n
+        tmp_path / f"pin{n}_{n_ctx}",
+        model_id,
+        n_ctx = n_ctx,
+        amd_apu = amd_apu,
+        spec_draft_n_max = n,
     )
     assert depth == n
     return charged
@@ -464,12 +472,21 @@ def _draft_on(monkeypatch, family):
     )
 
 
+def _amd_apu(monkeypatch, present):
+    monkeypatch.setattr(
+        lc.LlamaCppBackend,
+        "_amd_apu_wants_unified_memory",
+        staticmethod(lambda gpu_indices = None: present),
+    )
+
+
 @pytest.fixture(autouse = True)
 def _fresh_head_cache(monkeypatch):
     monkeypatch.delenv(lc._QWEN4_MTP_NEW_HEAD_ENV, raising = False)
     monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, str(NEW_N))
-    # A discrete CUDA card unless a test names another GPU family.
+    # A discrete CUDA card unless a test names another GPU family, and no AMD APU whatever the host has.
     _draft_on(monkeypatch, "cuda")
+    _amd_apu(monkeypatch, False)
     cached = lc._qwen4_mtp_head_sha256
     cached.cache_clear()
     yield
@@ -963,9 +980,7 @@ def test_an_amd_apu_drafts_deeper_with_the_new_head_on_rocm_and_vulkan(
     tmp_path, monkeypatch, family, amd_apu, expected
 ):
     _draft_on(monkeypatch, family)
-    monkeypatch.setattr(
-        lc.LlamaCppBackend, "_amd_apu_wants_unified_memory", staticmethod(lambda g = None: amd_apu)
-    )
+    _amd_apu(monkeypatch, amd_apu)
     gguf = _head_gguf(tmp_path / "Qwen4-test.gguf")
     backend = _flags_backend(monkeypatch)
     backend._architecture = "qwen4exp"
@@ -980,6 +995,16 @@ def test_an_amd_apu_drafts_deeper_with_the_new_head_on_rocm_and_vulkan(
         binary = "/fake/llama-server",
     )
     assert _depth(flags) == expected
+
+
+@pytest.mark.parametrize("family", ["unified", "vulkan"])
+def test_an_amd_apu_launches_and_prices_the_new_head_depth(tmp_path, monkeypatch, family):
+    monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
+    _draft_on(monkeypatch, family)
+    _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
+    depth, charged = _launched_and_priced(tmp_path / "default", Q4, amd_apu = True)
+    assert depth == NEW_N
+    assert charged == _priced_at(tmp_path, Q4, NEW_N, amd_apu = True)
 
 
 @pytest.mark.parametrize("family", ["metal", "unified"])

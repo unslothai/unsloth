@@ -7128,7 +7128,7 @@ def _mtp_default_draft_n_max(
     new_head: bool = False,
     planned_ctx: Optional[int] = None,
 ) -> int:
-    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU)."""
+    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU or an AMD APU)."""
     if _is_qwen4_family(model_names, header_names):
         if new_head and has_gpu:
             return _qwen4_new_head_draft_n_max(planned_ctx)
@@ -14299,9 +14299,9 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]] = None,
     ) -> bool:
         """A Qwen4 whose MTP drafter is the 12-07 update, drafting on a GPU family in
-        _QWEN4_NEW_HEAD_DEEPER_BACKENDS, or on an AMD APU (ROCm or Vulkan). The drafter is the launch's: an extras draft (a repo id is never
-        proven new), else Studio's sidecar (skipped when the model embeds a head or extras own --spec-type),
-        else an env draft the child keeps (_child_spec_env), else the model."""
+        _QWEN4_NEW_HEAD_DEEPER_BACKENDS or on an AMD APU (ROCm or Vulkan). The drafter is the launch's: an
+        extras draft (a repo id is never proven new), else Studio's sidecar (skipped when the model embeds a
+        head or extras own --spec-type), else an env draft the child keeps (_child_spec_env), else the model."""
         if not _is_qwen4_family(model_names, getattr(self, "_gguf_general_names", ())):
             return False
         sidecar = (
