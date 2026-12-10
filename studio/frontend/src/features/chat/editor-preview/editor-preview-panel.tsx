@@ -235,7 +235,6 @@ export function EditorPreviewPanel({ onClose, threadId }: { onClose: () => void;
             bitmap.close();
             return;
           }
-          // Hold at most one extra refresh of decoded frames to absorb arrival jitter.
           if (bitmaps.length === 2) bitmaps.shift()?.close();
           bitmaps.push(bitmap);
           if (!animation) animation = window.requestAnimationFrame(present);

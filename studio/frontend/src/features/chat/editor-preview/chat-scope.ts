@@ -3,7 +3,7 @@
 
 type Scope = { key: string; threadId: string | null };
 
-/** A local editor pairs with the open chat, which can acquire a saved ID after its first message. */
+/** Keeps the preview key stable when the open chat gains a saved thread ID after its first message. */
 export function editorPreviewScope(
   previous: Scope | null,
   draft: string | undefined,

@@ -777,7 +777,6 @@ const SingleContent = memo(function SingleContent({
   const showResearchPanel = researchMatchesThread && !showEditorPreview && !isMobile;
   const browserOverlaid = useContext(BrowserOverlaidContext);
   const showBrowserPanel = !showEditorPreview && !showResearchPanel && !isMobile && !browserOverlaid && browserOpen;
-  // A newly opened card or link takes over the side pane.
   const handledBrowserOpenRef = useRef(browserOpenSequence);
   useEffect(() => {
     if (handledBrowserOpenRef.current === browserOpenSequence) return;
