@@ -60,7 +60,6 @@ def pread_wanted(integrated_cuda: bool = False) -> bool:
 
 
 def host_memory() -> Optional[tuple[int, int]]:
-    """(available, total) bytes, each capped by an enforcing cgroup (meminfo shows the host); None if unknown."""
     memory = _system_memory()
     if memory is None:
         return None

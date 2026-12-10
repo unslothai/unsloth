@@ -2929,7 +2929,7 @@ CGROUP_LIMIT_BASIS = "cgroup_limit"
 
 
 def _cgroup_capped_capacity(memory: DeviceMemory) -> DeviceMemory:
-    """Caps a unified pool at an enforcing cgroup limit the driver total misses; uses the limit, not the remainder."""
+    """Capacity is the cgroup limit itself, not the limit minus usage."""
     if memory.total_mib is None:
         return memory
     limit_mib = _cgroup_memory_limit_mib()

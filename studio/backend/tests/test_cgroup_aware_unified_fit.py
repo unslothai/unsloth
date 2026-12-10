@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cgroup limits cap the unified-memory fit check and safetensors host reading (regression: OOM in a 2 GiB container)."""
-
 from __future__ import annotations
 
 import sys
@@ -200,7 +198,7 @@ def test_pread_host_memory_without_a_binding_cgroup_is_the_host_reading(cgroup, 
     setup(cgroup)
     assert sp.host_memory() == (HOST_AVAILABLE, HOST_TOTAL)
     use_pread, _reason = sp.pressure_decision(15 * GIB)
-    assert not use_pread  # 41 - 15 = 26 GiB >= 16 GiB headroom: mmap
+    assert not use_pread
 
 
 def test_pread_reads_proc_meminfo_on_linux_and_caps_it(cgroup, tmp_path, monkeypatch):
