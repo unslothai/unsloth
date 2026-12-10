@@ -280,7 +280,7 @@ def _planned_root_text_encoder(
     """Whether the request's resolved text_encoder_quant loads from a pre-cast fp8 or int8 source on this target."""
     from core.inference.diffusion_device import resolve_diffusion_device_target
     from core.inference.diffusion_precision import resolve_te_quant_request
-    from core.inference.diffusion_te_prequant import TE_PREQUANT_SCHEMES, te_prequant_sources
+    from core.inference.diffusion_te_prequant import TE_PREQUANT_SCHEMES, te_prequant_sources_for_base
 
     try:
         planned, _auto = resolve_te_quant_request(
@@ -294,7 +294,9 @@ def _planned_root_text_encoder(
             if gpu_ordinal is not None
             else resolve_diffusion_device_target()
         )
-        return bool(te_prequant_sources(fam, te_quant_mode = planned, target = target, base = base))
+        return bool(
+            te_prequant_sources_for_base(fam, base, te_quant_mode = planned, target = target)
+        )
     except Exception:  # noqa: BLE001 - an unresolvable request stays unpriced on the dense side
         return False
 

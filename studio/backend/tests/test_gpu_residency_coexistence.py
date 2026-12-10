@@ -861,7 +861,7 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                 return_value = object(),
             ),
             patch(
-                "core.inference.diffusion_te_prequant.te_prequant_sources",
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
                 return_value = {"text_encoder": object()},
             ),
         ):
@@ -878,7 +878,7 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                 "core.inference.diffusion_device.resolve_diffusion_device_target",
                 return_value = object(),
             ),
-            patch("core.inference.diffusion_te_prequant.te_prequant_sources", return_value = {}),
+            patch("core.inference.diffusion_te_prequant.te_prequant_sources_for_base", return_value = {}),
         ):
             self.assertIsNone(self._need(text_encoder_quant = "int8"))
 
