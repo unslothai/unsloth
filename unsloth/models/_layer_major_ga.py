@@ -34,6 +34,7 @@ Every rank votes before and inside each window, so all issue the same collective
 
 import copy
 import functools
+import time
 import inspect
 import os
 import sys
@@ -89,6 +90,12 @@ _AUTO_STALL = 0.05
 _AUTO_PROBE_STEPS = 2
 _COMPILE_ABORT_MAX = 2
 _COMPILE_RETRY_STEPS = 50
+# auto: after this many windowed steps, this many standard (control) steps, then windows stay only if their median
+# step time is not above the standard steps' median by more than _TIMING_MARGIN. A disk tier the page cache serves
+# (or a fast drive) can make the window's extra work cost more than the reads it saves.
+_TIMING_WINDOWS = 3
+_TIMING_CONTROLS = 2
+_TIMING_MARGIN = 0.05
 _DROPOUT_KEYS = (
     "attention_dropout",
     "hidden_dropout",
@@ -412,6 +419,55 @@ def _compile_step_begin(trainer):
         state["settled"] = epoch == state["epoch"]
     state["epoch"] = epoch
     state["steps"] += 1
+
+
+def _timing_step_begin(trainer):
+    """At each step's start: the previous step's wall time, filed as windowed or standard when it compiled nothing."""
+    state = trainer.__dict__.setdefault(
+        "_unsloth_layer_major_timing",
+        {
+            "t": None,
+            "epoch": None,
+            "kind": "std",
+            "std": [],
+            "win": [],
+            "controls": 0,
+            "decided": False,
+        },
+    )
+    now = time.perf_counter()
+    epoch = compile_epoch() if compile_epoch is not None else None
+    if state["t"] is not None and epoch == state["epoch"]:
+        state["win" if state["kind"] == "win" else "std"].append(now - state["t"])
+    state["t"], state["epoch"], state["kind"] = now, epoch, "std"
+
+
+def _timing_hold(trainer):
+    """auto, once windows ran: True for the standard control steps, then decides once whether windows stay (they
+    must not make steps slower than standard accumulation)."""
+    state = trainer.__dict__.get("_unsloth_layer_major_timing")
+    if state is None or state["decided"] or len(state["win"]) < _TIMING_WINDOWS:
+        return False
+    if state["controls"] < _TIMING_CONTROLS:
+        state["controls"] += 1
+        return True
+    state["decided"] = True
+    std = sorted(state["std"])
+    win = sorted(state["win"])
+    if not std:
+        return False
+    std_mid, win_mid = std[len(std) // 2], win[len(win) // 2]
+    if win_mid > std_mid * (1 + _TIMING_MARGIN):
+        _say_once(
+            trainer,
+            "timing-off",
+            f"Unsloth: offload_layers layer-major steps took {win_mid:.2f}s against {std_mid:.2f}s for steps run "
+            "one after another (the swapped layers are fetched fast enough here), so micro-batches run one after "
+            "another from here on. UNSLOTH_OFFLOAD_LAYER_MAJOR = 1 keeps layer-major on.",
+        )
+        trainer._unsloth_layer_major_off = True
+        return True
+    return False
 
 
 def _compile_paused(trainer):
@@ -1434,6 +1490,8 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
             layers = swapper = None
     if layers is not None and _compile_paused(trainer):
         layers = swapper = None
+    if layers is not None and mode == "auto" and fsdp is None and _timing_hold(trainer):
+        layers = swapper = None
     if layers is not None and not _compile_settled(trainer, layers):
         _say_once(
             trainer,
@@ -1587,6 +1645,9 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
     if state is not None:
         state["aborts"] = 0
         state["retry"] = False
+    timing = trainer.__dict__.get("_unsloth_layer_major_timing")
+    if timing is not None:
+        timing["kind"] = "win"
     trainer._unsloth_layer_major_window = (samples, losses, 1)
     return losses[0]
 
@@ -1618,6 +1679,7 @@ def patch_layer_major_gradient_accumulation(Trainer):
     def _get_batch_samples(self, *args, **kwargs):
         out = get_batch_samples(self, *args, **kwargs)
         _compile_step_begin(self)
+        _timing_step_begin(self)
         if "_unsloth_layer_major_rng" in self.__dict__:
             _rng_flush(
                 self
