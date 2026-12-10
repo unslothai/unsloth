@@ -352,6 +352,37 @@ def test_rotation_without_gemm_never_reaches_an_arch_the_gemm_skips(monkeypatch,
     assert count == 0 and armed == []
 
 
+def test_rotation_without_gemm_archs_are_the_measured_ones():
+    """Only sm86 was measured (RTX 3060 and 3090); widening this set needs a measurement on the new arch."""
+    assert g8.ROTQ_WITHOUT_GEMM_ARCHS == frozenset({(8, 6)})
+
+
+@pytest.mark.parametrize(
+    "cap, armed",
+    [((8, 6), True), ((8, 7), False), ((9, 0), False), ((12, 1), False), ((10, 0), False)],
+)
+def test_rotation_without_gemm_reaches_only_sm86(monkeypatch, cap, armed):
+    """sm87 / sm90 / sm121 race the Triton GEMM too but keep today's route (unmeasured); sm100 skips the race."""
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    lins, groups = _model()
+    lins.__dict__[g8.ROTQ_WITHOUT_GEMM_ATTR] = True
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
+    monkeypatch.setattr(
+        g8, "_eligible", lambda m: ("v2", groups[m], None, m.weight) if m in groups else None
+    )
+    monkeypatch.setattr(g8, "_split_cards", lambda t: ())
+    monkeypatch.setattr(g8, "_sm100_route", lambda index, transformer, logger: False)
+    monkeypatch.setattr(g8, "device_config", lambda index: None)
+    monkeypatch.setattr(cq, "rotquant_device_config", lambda index: None)
+    calls = []
+    monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: calls.append(index) or True)
+    monkeypatch.setattr(g8, "_op", lambda: "op")
+    g8._UNLISTED_CARDS.add(0)
+    count = g8._swap_on(lins, None, 0)
+    g8.uninstall(lins)
+    assert (count == 2) is armed and bool(calls) is armed
+
+
 def test_opt_in_leaves_the_passing_gemm_route_unchanged(monkeypatch):
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
 

@@ -4682,6 +4682,9 @@ def _gates(capability: Optional[tuple]) -> tuple:
 # separate Hadamard pass and act quant, as before).
 ROTQ_WITHOUT_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQ_WITHOUT_GEMM"
 ROTQ_WITHOUT_GEMM_ATTR = "_unsloth_rotq_without_gemm"
+# Measured archs only (RTX 3060 / 3090): sm87, sm90 and sm121 also race the Triton GEMM, but keep today's route
+# until measured.
+ROTQ_WITHOUT_GEMM_ARCHS = frozenset({(8, 6)})
 
 
 def rotq_without_gemm_wanted(transformer: Any) -> bool:
@@ -5197,10 +5200,11 @@ def _swap_on(
         and rotated
         and not rotq
         and index in _UNLISTED_CARDS
+        and tuple(torch.cuda.get_device_capability(index)) in ROTQ_WITHOUT_GEMM_ARCHS
         and unlisted_wanted(torch.cuda.get_device_capability(index))
         and rotq_without_gemm_wanted(transformer)
     ):
-        # unlisted card whose Triton GEMM was raced and lost its latency check (2% either way on an RTX 3060):
+        # sm86 card whose Triton GEMM was raced and lost its latency check (2% either way on an RTX 3060):
         # the rotation + act quant kernel has its own probe and latency check, and the GEMM after it is the
         # CUTLASS race winner or cuBLAS, so the rotated Linears still skip the separate Hadamard pass
         rotq = _unlisted_rotated(index)
