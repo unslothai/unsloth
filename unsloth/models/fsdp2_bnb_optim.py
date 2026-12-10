@@ -446,7 +446,12 @@ class _LocalShardMixin:
                 value = _local_grad(value, DTensor)
             if value is not None and value.numel() == raw[key].numel():
                 raw[key].copy_(value.reshape(raw[key].shape).to(raw[key].device, raw[key].dtype))
-            elif key == "gnorm_vec":
+                restored = key != "gnorm_vec" or bool(raw[key].any())
+            else:
+                restored = False
+            # An all-zero history is no history: torch's full-state load template (a zero-gradient step)
+            # and a save made before the first seeded step both hand back zeros. Seed it, don't clip to it.
+            if key == "gnorm_vec" and not restored:
                 raw[_GNORM_UNSEEDED] = True
 
     def load_state_dict(self, state_dict, *args, **kwargs):
