@@ -1190,7 +1190,11 @@ def test_strata_switching_back_finds_the_build_in_the_original_root(tmp_path, mo
 
 
 WHOLE_GPU = {"physical_index": "0", "uuid": "GPU-dddddddd-0000-0000-0000-000000000000"}
-MIG_INSTANCE = {"physical_index": "1", "uuid": "MIG-aaaaaaaa-0000-0000-0000-000000000000", "mig": "1"}
+MIG_INSTANCE = {
+    "physical_index": "1",
+    "uuid": "MIG-aaaaaaaa-0000-0000-0000-000000000000",
+    "mig": "1",
+}
 
 
 @pytest.mark.parametrize(

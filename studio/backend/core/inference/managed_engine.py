@@ -117,7 +117,6 @@ def _mig_cards() -> set[int] | None:
     """Cards ``nvidia-smi -L`` lists with MIG partitions; None when the listing failed."""
     try:
         from utils.hardware import nvidia
-
         return nvidia.get_mig_gpu_indices_or_none()
     except Exception:
         return None
