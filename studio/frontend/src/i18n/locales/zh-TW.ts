@@ -3042,6 +3042,10 @@ export const zhTW = {
         noResults: "沒有符合的語言",
         spellCheck: "拼字檢查",
         spellCheckDescription: "輸入時在拼錯的字詞下方加上底線。",
+        spellCheckLanguage: "拼字檢查語言",
+        spellCheckLanguageDescription: "用來在拼錯的字詞下方加上底線的字典。",
+        spellCheckLanguageSystem: "系統語言",
+        spellCheckLanguageSaveError: "無法儲存拼字檢查語言。",
       },
       layout: {
         title: "版面配置",

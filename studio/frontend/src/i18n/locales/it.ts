@@ -2861,6 +2861,10 @@ export const it = {
         noResults: "Nessuna lingua corrispondente",
         spellCheck: "Controllo ortografico",
         spellCheckDescription: "Sottolinea le parole errate mentre scrivi.",
+        spellCheckLanguage: "Lingua del controllo ortografico",
+        spellCheckLanguageDescription: "Il dizionario usato per sottolineare le parole scritte in modo errato.",
+        spellCheckLanguageSystem: "Lingua di sistema",
+        spellCheckLanguageSaveError: "Impossibile salvare la lingua del controllo ortografico.",
       },
       layout: {
         title: "Layout",

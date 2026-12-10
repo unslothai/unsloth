@@ -2987,6 +2987,10 @@ export const hi = {
         noResults: "कोई मेल खाती भाषा नहीं",
         spellCheck: "वर्तनी जाँच",
         spellCheckDescription: "टाइप करते समय गलत वर्तनी वाले शब्दों को रेखांकित करें।",
+        spellCheckLanguage: "वर्तनी जाँच की भाषा",
+        spellCheckLanguageDescription: "वह शब्दकोश जिससे गलत वर्तनी वाले शब्दों को रेखांकित किया जाता है।",
+        spellCheckLanguageSystem: "सिस्टम की भाषा",
+        spellCheckLanguageSaveError: "वर्तनी जाँच की भाषा सहेजी नहीं जा सकी।",
       },
       layout: {
         title: "लेआउट",

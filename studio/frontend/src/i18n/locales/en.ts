@@ -2999,6 +2999,10 @@ export const en = {
         noResults: "No matching languages",
         spellCheck: "Spell check",
         spellCheckDescription: "Underline misspelled words as you type.",
+        spellCheckLanguage: "Spell check language",
+        spellCheckLanguageDescription: "The dictionary used to underline misspelled words.",
+        spellCheckLanguageSystem: "System language",
+        spellCheckLanguageSaveError: "Couldn't save the spell check language.",
       },
       layout: {
         title: "Layout",

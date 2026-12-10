@@ -3016,6 +3016,10 @@ export const de = {
         noResults: "Keine passenden Sprachen",
         spellCheck: "Rechtschreibprüfung",
         spellCheckDescription: "Falsch geschriebene Wörter beim Tippen unterstreichen.",
+        spellCheckLanguage: "Sprache der Rechtschreibprüfung",
+        spellCheckLanguageDescription: "Das Wörterbuch, mit dem falsch geschriebene Wörter unterstrichen werden.",
+        spellCheckLanguageSystem: "Systemsprache",
+        spellCheckLanguageSaveError: "Die Sprache der Rechtschreibprüfung konnte nicht gespeichert werden.",
       },
       layout: {
         title: "Layout",

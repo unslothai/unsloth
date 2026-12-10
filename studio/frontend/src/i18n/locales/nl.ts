@@ -3216,6 +3216,10 @@ export const nl = {
         spellCheck: "Spellingcontrole",
         spellCheckDescription:
           "Verkeerd gespelde woorden onderstrepen terwijl je typt.",
+        spellCheckLanguage: "Taal van spellingcontrole",
+        spellCheckLanguageDescription: "Het woordenboek waarmee verkeerd gespelde woorden worden onderstreept.",
+        spellCheckLanguageSystem: "Systeemtaal",
+        spellCheckLanguageSaveError: "De taal van de spellingcontrole kon niet worden opgeslagen.",
       },
       layout: {
         title: "Indeling",
