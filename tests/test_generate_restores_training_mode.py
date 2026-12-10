@@ -529,3 +529,32 @@ def test_llama_eval_generate_keeps_held_decode_graphs():
     assert "restore_eval_generate_state(self, eval_state, release_decode = False)" in llama
     assert "restore_eval_generate_state(self, eval_state)\n" not in llama
     assert "_decode_graphs.release_if_training(self)" in llama
+
+
+def test_real_eval_generate_state_keeps_mixed_module_modes():
+    """A child left in training mode under an eval root (dropout on for sampling) is in training mode again after
+    the targeted restore, as the full restore's mode snapshot left it."""
+    try:
+        from unsloth.models.vision import FastBaseModel
+        from unsloth.models._utils import eval_generate_state, restore_eval_generate_state
+        from transformers import LlamaConfig, LlamaForCausalLM
+    except Exception as e:
+        pytest.skip(f"unsloth not importable: {e}")
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+    )
+    model = LlamaForCausalLM(config)
+    model.gradient_checkpointing_enable()
+    model.eval()
+    model.model.layers[0].train()
+    before = {name: m.training for name, m in model.named_modules()}
+    state = eval_generate_state(model)
+    FastBaseModel.for_inference(model)
+    assert not any(m.training for m in model.modules())
+    restore_eval_generate_state(model, state, release_decode = False)
+    assert {name: m.training for name, m in model.named_modules()} == before

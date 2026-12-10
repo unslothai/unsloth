@@ -14925,7 +14925,10 @@ def eval_generate_state(model):
         tokenizer = m.__dict__.get("_saved_temp_tokenizer")
         chain.append((m, getattr(tokenizer, "padding_side", None)))
         m = getattr(m, "model", None)
-    return holders, chain
+    # for_inference sets every module to eval: children still training under an eval root (dropout on for sampling)
+    # get their mode back.
+    training = [m for m in model.modules() if m.training]
+    return holders, chain, training
 
 
 def restore_eval_generate_state(
@@ -14933,13 +14936,15 @@ def restore_eval_generate_state(
     state,
     release_decode = True,
 ):
-    """After that generate(): checkpointing flags, use_cache off, tokenizer padding side and no generation flag, as
-    before it. Each module keeps its eval / train mode; nothing else for_inference touched needs undoing for training
+    """After that generate(): checkpointing flags, module modes, use_cache off, tokenizer padding side and no
+    generation flag, as before it; nothing else for_inference touched needs undoing for training
     (the GGUF int8 codes stay through keep_gguf_int8_codes). `release_decode`: free the decode graphs and buffers
     for training; a caller that knows the generate left none skips its module walks."""
-    holders, chain = state
+    holders, chain, training = state
     for module, flag in holders:
         module.gradient_checkpointing = flag
+    for module in training:
+        module.training = True
     for m, side in chain:
         m.__dict__.pop("_flag_for_generation", None)
         tokenizer = m.__dict__.get("_saved_temp_tokenizer")
