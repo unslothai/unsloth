@@ -854,11 +854,33 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
 
     def test_a_flux3_fp8_repo_with_a_root_text_encoder_is_priced(self):
         fam = self._flux3_snapshot(text_encoder_weights = False)
-        with patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam):
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources",
+                return_value = {"text_encoder": object()},
+            ),
+        ):
             need = self._need(text_encoder_quant = "int8")
         self.assertIsNotNone(need)
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 4000)
         self.assertLess(need.weights_mib, 6000 + 100 + 4000 + 8000)
+
+    def test_a_flux3_root_text_encoder_does_not_price_when_the_target_cannot_load_it(self):
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch("core.inference.diffusion_te_prequant.te_prequant_sources", return_value = {}),
+        ):
+            self.assertIsNone(self._need(text_encoder_quant = "int8"))
 
     def test_a_flux3_root_text_encoder_does_not_price_a_dense_request(self):
         fam = self._flux3_snapshot(text_encoder_weights = False)

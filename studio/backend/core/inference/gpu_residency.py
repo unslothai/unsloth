@@ -271,19 +271,29 @@ def _pipeline_complete(
     )
 
 
-def _planned_root_text_encoder(fam: Any, request: Any) -> bool:
-    """Whether the request's resolved text_encoder_quant loads from a pre-cast fp8 or int8 source."""
+def _planned_root_text_encoder(
+    fam: Any, request: Any, gpu_ordinal: Any = None, base: Any = None
+) -> bool:
+    """Whether the request's resolved text_encoder_quant loads from a pre-cast fp8 or int8 source on this target."""
+    from core.inference.diffusion_device import resolve_diffusion_device_target
     from core.inference.diffusion_precision import resolve_te_quant_request
-    from core.inference.diffusion_te_prequant import TE_PREQUANT_SCHEMES
+    from core.inference.diffusion_te_prequant import TE_PREQUANT_SCHEMES, te_prequant_sources
 
     try:
         planned, _auto = resolve_te_quant_request(
             getattr(request, "text_encoder_quant", None),
             getattr(fam, "te_quant_auto", None),
         )
+        if planned not in TE_PREQUANT_SCHEMES:
+            return False
+        target = (
+            resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            if gpu_ordinal is not None
+            else resolve_diffusion_device_target()
+        )
+        return bool(te_prequant_sources(fam, te_quant_mode = planned, target = target, base = base))
     except Exception:  # noqa: BLE001 - an unresolvable request stays unpriced on the dense side
         return False
-    return planned in TE_PREQUANT_SCHEMES
 
 
 def _root_text_encoder_bytes(fam: Any, root: Any) -> int:
@@ -316,7 +326,9 @@ def _root_text_encoder_bytes(fam: Any, root: Any) -> int:
         return 0
 
 
-def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[int]:
+def _prequant_transformer_bytes(
+    fam: Any, request: Any, dirs: list, gpu_ordinal: Any = None, base: Any = None
+) -> Optional[int]:
     """Bytes of the cached prequantized transformer an int8 or fp8 load seeds from, for a base pipeline without
     its own transformer. None when the load reads the base transformer (bf16, a LoRA) or either side is not on disk."""
     from core.inference.diffusion import DiffusionBackend as DB
@@ -330,7 +342,7 @@ def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[
             fam,
             d,
             without_transformer = True,
-            root_text_encoder = _planned_root_text_encoder(fam, request),
+            root_text_encoder = _planned_root_text_encoder(fam, request, gpu_ordinal, base),
         )
         for d in dirs
     ):
@@ -437,9 +449,9 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         DB._union_over_cached_revs(prefer_ungated_mirror(repo), grab)
         # A partial download would be priced as the whole pipeline.
         prequant = 0
-        root_te = _planned_root_text_encoder(fam, request)
+        root_te = _planned_root_text_encoder(fam, request, gpu_ordinal, base)
         if not any(_pipeline_complete(fam, d, root_text_encoder = root_te) for d in dirs):
-            prequant = _prequant_transformer_bytes(fam, request, dirs)
+            prequant = _prequant_transformer_bytes(fam, request, dirs, gpu_ordinal, base)
             if prequant is None:
                 logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
                 return None
