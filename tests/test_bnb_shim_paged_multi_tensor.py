@@ -2,8 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """An installed bitsandbytes' paged state (CUDA managed memory behind a CPU-typed tensor marked is_paged) is accepted
-by the multi-tensor launch only on the weight's own device and only while free memory holds all of it plus a margin
-(else bitsandbytes' own paged step runs), and is prefetched through bitsandbytes before the launch."""
+by the multi-tensor launch only on the weight's own device and only while free memory holds the part of it not
+known to be on the card plus a margin (else bitsandbytes' own paged step runs), and is prefetched through
+bitsandbytes before the launch."""
 
 import os
 import subprocess
@@ -52,30 +53,50 @@ del F.prefetch_tensor
 O._prefetch([a])  # a bitsandbytes without prefetch_tensor: nothing to do
 sys.modules["bitsandbytes.functional"] = real
 
-# fit gate: free memory alone must hold all paged state plus a margin; nothing on the card is credited to it
+# fit gate: free memory holds the paged state not known to be on the card plus a margin. Known on the card: state
+# created in this step (bitsandbytes fills it on the device) and state a fitting step left there, less any later drop
+# of free memory. Device-wide usage alone is never credited.
 GB = 1 << 30
-mem = dict(free = 10 * GB, total = 16 * GB, reserved = 4 * GB)
+mem = dict(free = 10 * GB, total = 16 * GB)
 torch.cuda.mem_get_info = lambda device = None: (mem["free"], mem["total"])
-torch.cuda.memory_reserved = lambda device = None: mem["reserved"]
+def fits(opt, state, free, fresh = 0):
+    mem["free"] = free
+    return O._paged_fits(opt, state, fresh, cuda0)
+new = lambda: types.SimpleNamespace()
 big = torch.zeros(1, dtype = torch.uint8).expand(2 * GB)  # nbytes 2 GiB, no memory behind it
 assert O._paged_margin(16 * GB) == 16 * GB // 10 and O._paged_margin(4 * GB) == GB
-assert O._paged_fits([big], cuda0)                 # 10 GiB free: no pressure
-mem.update(free = GB // 2, reserved = 14 * GB)
-assert not O._paged_fits([big], cuda0)
-mem.update(free = 2 * GB, reserved = 10 * GB)      # 4 GiB held, maybe this state's pages: not credited
-assert not O._paged_fits([big], cuda0)
-mem.update(free = 2 * GB + 16 * GB // 10, reserved = 10 * GB)
-assert O._paged_fits([big], cuda0)                 # exactly need + margin
-# a later allocation by another process (13 GiB free, then 3 GiB free) never admits an 8 GiB state
+assert fits(new(), [big], 10 * GB)                    # no pressure
+assert not fits(new(), [big], GB // 2)
+assert not fits(new(), [big], 2 * GB)                 # 14 GiB used, maybe this state's pages: not credited
+assert fits(new(), [big], 2 * GB + 16 * GB // 10)     # exactly need + margin
+# 8 GiB state: 13 GiB free, the launch brings it on the card (5 GiB free): resident, stays batched near capacity
 eight = torch.zeros(1, dtype = torch.uint8).expand(8 * GB)
-mem.update(free = 13 * GB, reserved = 2 * GB)
-assert O._paged_fits([eight], cuda0)              # 13 GiB free: fits
-mem.update(free = 3 * GB, reserved = 2 * GB)       # another process took 10 GiB since
-assert not O._paged_fits([eight], cuda0)
+opt = new()
+assert fits(opt, [eight], 13 * GB)
+assert fits(opt, [eight], 5 * GB) and fits(opt, [eight], 5 * GB)
+assert not fits(opt, [eight], GB)                     # below the margin whatever is resident
+# another process took 2 GiB since: up to 2 GiB of the state may be off the card, 3 GiB free is short of 2 + 1.6
+opt = new()
+assert fits(opt, [eight], 13 * GB) and fits(opt, [eight], 5 * GB)
+assert not fits(opt, [eight], 3 * GB)
+# a later allocation by another process (13 GiB free, then 3 GiB free) never admits it
+opt = new()
+assert fits(opt, [eight], 13 * GB) and not fits(opt, [eight], 3 * GB)
+# state bitsandbytes created this step is on the card: free memory needs only the margin
+assert fits(new(), [eight], 2 * GB, fresh = 8 * GB)
+assert not fits(new(), [eight], GB, fresh = 8 * GB)
+assert not fits(new(), [eight], 2 * GB, fresh = 4 * GB)  # 4 GiB of it not known to be on the card
+# a state larger than the card is never admitted, however free memory moves afterwards
+huge = torch.zeros(1, dtype = torch.uint8).expand(20 * GB)
+opt = new()
+assert not fits(opt, [huge], 13 * GB) and not fits(opt, [huge], 0) and not fits(opt, [huge], 3 * GB)
+# other tensors than the resident ones: not credited
+opt = new()
+assert fits(opt, [eight], 13 * GB) and not fits(opt, [big, eight], 5 * GB)
 def boom(device = None):
     raise RuntimeError("no device")
 torch.cuda.mem_get_info = boom
-assert not O._paged_fits([big], cuda0)             # cannot tell: bitsandbytes' paged step
+assert not O._paged_fits(new(), [big], 0, cuda0)      # cannot tell: bitsandbytes' paged step
 
 # concurrent managed access (0 on native Windows and WSL2): queried once per device, platform check without it
 import platform

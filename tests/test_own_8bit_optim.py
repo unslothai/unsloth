@@ -408,6 +408,69 @@ def test_paged_step_fences_the_device_it_launched_on(env, monkeypatch):
     assert synced == [launched]
 
 
+class _GradProbe:
+    """A CUDA weight stand-in that records every read of its gradient."""
+
+    is_cuda = True
+
+    def __init__(
+        self,
+        index,
+        reads,
+        grad = None,
+    ):
+        self.device, self._reads, self._grad = torch.device("cuda", index), reads, grad
+
+    @property
+    def grad(self):
+        self._reads.append(self.device.index)
+        return self._grad
+
+
+def test_declined_paged_step_fences_the_weights_device(env, monkeypatch):
+    """bitsandbytes' own paged step (the launch declined, e.g. by the fit gate) fences the current device only: the
+    wrapper also fences the device its weights stepped on when another one is current, and adds nothing otherwise."""
+    monkeypatch.setattr(env.own._stand_in(), "_multi_tensor_step", lambda o, base2, base8: False)
+    monkeypatch.setattr(env.own, "match_installed_decay_order", lambda device: True)
+    synced = []
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: synced.append(device))
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    current = {"index": 0}
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: current["index"])
+    two = env.opt.Optimizer2State([torch.nn.Parameter(torch.zeros(4))], {"lr": 1e-3})
+    two.initialized, two.optimizer_name, two.is_paged = True, "adam", True
+    reads = []
+    two.param_groups[0]["params"] = [_GradProbe(0, reads), _GradProbe(1, reads, grad = object())]
+    two.step()
+    assert env.calls[-1] == ("bnb_step", "Optimizer2State") and synced == [torch.device("cuda", 1)]
+    current["index"] = 1  # bitsandbytes' own fence covers it
+    two.step()
+    assert synced == [torch.device("cuda", 1)]
+    two.is_paged = False  # not paged: no fence, as before
+    current["index"] = 0
+    two.step()
+    assert synced == [torch.device("cuda", 1)]
+
+
+def test_unpaged_step_does_not_read_gradients_for_the_device(env, monkeypatch):
+    """Unpaged optimizers take the first CUDA weight's device without reading gradients (a compiled caller would
+    guard on gradient presence and recompile); paged ones take the device of the weights with gradients."""
+    probed = []
+    monkeypatch.setattr(
+        env.own, "match_installed_decay_order", lambda device: probed.append(device.index) or True
+    )
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: None)
+    two = env.opt.Optimizer2State([torch.nn.Parameter(torch.zeros(4))], {"lr": 1e-3})
+    two.initialized, two.optimizer_name, two.is_paged = True, "adam", False
+    reads = []
+    two.param_groups[0]["params"] = [_GradProbe(0, reads), _GradProbe(1, reads, grad = object())]
+    two.step()
+    assert reads == [] and probed == [0]
+    two.is_paged = True
+    two.step()
+    assert reads[:2] == [0, 1] and probed == [0, 1]
+
+
 def test_paged_step_under_compile_goes_straight_to_bnb(env, monkeypatch):
     """While compiling, a paged optimizer delegates before any device lookup (no new graph break); unpaged ones keep
     their routing."""
