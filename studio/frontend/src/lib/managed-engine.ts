@@ -68,6 +68,14 @@ export function ggufOnManagedEngine(isGguf: boolean, engine: unknown): boolean {
   return isGguf && engineForModel(engine, true) !== "auto";
 }
 
+/** A GGUF pick is checked against llama.cpp's cards, which a Vulkan build numbers differently. */
+export function engineGpusPickable(
+  isGguf: boolean,
+  system: { inference_gpu?: { backend?: string | null } | null },
+): boolean {
+  return !isGguf || system.inference_gpu?.backend !== "vulkan";
+}
+
 export function templateOverrideForEngine(
   engine: unknown,
   override: string | null,
