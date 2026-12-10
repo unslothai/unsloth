@@ -25,6 +25,7 @@ _markerless_execution_class = _tool_healing._markerless_execution_class
 # Flip the streaming buffer STREAMING->DRAINING so partial markup never leaks.
 TOOL_XML_SIGNALS = (
     "<tool_call>",
+    "<seed:tool_call>",
     "<function=",
     '<function name="',
     "<|python_tag|>",
@@ -1341,6 +1342,21 @@ def _strip_minimax_calls(text: str, *, final: bool) -> str:
     return "".join(out)
 
 
+def _strip_seed_calls(text: str, *, final: bool) -> str:
+    """Seed-OSS wraps its <function=...> calls in <seed:tool_call>; the wrapper goes with them.
+    A linear scan: an unclosed opener ends the scan (dropped with its tail when ``final``)."""
+    out, pos = [], 0
+    while (start := text.find("<seed:tool_call>", pos)) >= 0:
+        end = text.find("</seed:tool_call>", start)
+        if end < 0:
+            out.append(text[pos:start] if final else text[pos:])
+            return "".join(out)
+        out.append(text[pos:start])
+        pos = end + len("</seed:tool_call>")
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def strip_segment(
     segment: str,
     *,
@@ -1360,6 +1376,7 @@ def strip_segment(
     seg = _strip_function_xml_calls(seg, final = seg_final)
     # GLM 4.x: scan to the real </tool_call> so a literal one inside a value is data; Qwen <tool_call>{json} is left to the regex arms.
     seg = _strip_glm_calls(seg, final = seg_final)
+    seg = _strip_seed_calls(seg, final = seg_final)
     pats = _TOOL_ALL_PATS if seg_final else _TOOL_CLOSED_PATS
     required_pairs = (
         ("</tool_call>", "<tool_call>"),
@@ -1446,6 +1463,7 @@ _STRIP_SENTINELS = (
     "<|python_tag|>",  # Llama-3 built-in tools
     "<|content_invoke_tool_json|>",
     "<minimax:tool_call>",
+    "<seed:tool_call>",
     "<｜",  # DeepSeek's full-width pipe opens every one of its markers
     "<think",  # reasoning segmentation
     "</think",
@@ -1469,6 +1487,7 @@ _OPEN_CALL_TRIGGERS = (
     "[TOOL_CALLS]",
     "[ARGS]",
     "<minimax:tool_call>",
+    "<seed:tool_call>",
     "<｜",
     "<think",
     "</think",

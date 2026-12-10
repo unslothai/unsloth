@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from models.inference import ChatCompletionRequest, ChatMessage
-from routes.inference import openai_chat_completions
+from routes.inference import _client_catalog_keeps_passthrough as _keeps, openai_chat_completions
 from core.inference.api_monitor import ApiMonitor
 from core.inference.mcp_images import count_image_parts
 
@@ -1506,16 +1506,6 @@ def test_unparseable_arguments_string_left_untouched(monkeypatch):
     assert assistant["tool_calls"][0]["function"]["arguments"] == "not json {"
 
 
-def test_mcp_enabled_without_server_tools_uses_passthrough(monkeypatch):
-    backend = _ScriptedBackend(_fixed(_CALL_XML))
-    payload = _request(tools = [LOOKUP_TOOL], stream = False, mcp_enabled = True)
-    body = _json_body(_call(payload, monkeypatch, backend))
-    choice = body["choices"][0]
-    assert choice["finish_reason"] == "tool_calls"
-    assert choice["message"]["tool_calls"][0]["function"]["name"] == "lookup"
-    assert backend.calls[0]["tools"] == [LOOKUP_TOOL]
-
-
 def _fold(*turns):
     """Run the tool loop's fold over turns in order, as the orchestrator does."""
     from core.inference.orchestrator import _summed_tool_loop_stats
@@ -2274,35 +2264,6 @@ def test_the_image_tool_loop_is_gated_on_the_body_that_renders(monkeypatch):
     ), "the tool loop was driven from a template the image render never selects"
 
 
-def test_a_client_catalog_keeps_an_image_out_of_the_server_loop(monkeypatch):
-    """Image-plus-tools requests go to passthrough (issue 10092) so the schemas the caller sent are
-    the ones rendered; the server loop must not claim them."""
-    backend = _VisionToolLoopBackend(_fixed("a plain answer"))
-    payload = _request(
-        messages = [
-            ChatMessage(
-                role = "user",
-                content = [
-                    {"type": "text", "text": "what is in this picture"},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/png;base64,{_PNG_B64}"},
-                    },
-                ],
-            )
-        ],
-        tools = [LOOKUP_TOOL],
-        enable_tools = True,
-        stream = False,
-    )
-
-    _call(payload, monkeypatch, backend)
-
-    assert backend.calls, "generation never ran"
-    assert backend.calls[0]["tools"] == [LOOKUP_TOOL]
-    assert "images" not in backend.calls[0] or not backend.calls[0].get("images")
-
-
 def test_a_replayed_picture_sits_beside_the_result_that_produced_it(monkeypatch):
     """Promote replayed pictures after the passthrough flatten so each picture sits beside its result."""
     import base64
@@ -2370,9 +2331,6 @@ def test_a_replayed_picture_sits_beside_the_result_that_produced_it(monkeypatch)
 
 
 def test_a_replay_only_image_turn_also_keeps_the_client_catalog(monkeypatch):
-    """The gate read `image is None`, so a resumed chat whose only pictures are
-    replayed MCP ones looked image-free and the loop took the request -- swapping the
-    caller's schemas for Unsloth's on exactly the path this change adds."""
     import base64
     import io
     import json
@@ -2417,7 +2375,7 @@ def test_a_replay_only_image_turn_also_keeps_the_client_catalog(monkeypatch):
     _call(payload, monkeypatch, backend)
 
     assert backend.calls, "generation never ran"
-    assert backend.calls[0]["tools"] == [LOOKUP_TOOL]
+    assert backend.calls[0]["tools"][-1] == LOOKUP_TOOL and len(backend.calls[0]["tools"]) > 1
 
 
 def test_the_plain_route_leaves_the_attachment_marker_to_the_backend(monkeypatch):
@@ -2653,7 +2611,6 @@ class _LoopBackend(_ScriptedBackend):
     compact_chat_context = _Orchestrator.compact_chat_context
 
 
-# With no Unsloth tool left, the client's own catalog still reaches the model (the passthrough).
 @pytest.mark.parametrize(
     "studio, offered",
     [([SEARCH_TOOL], ["search", "lookup"]), ([], ["lookup"])],
@@ -2697,4 +2654,24 @@ def test_enable_tools_offers_client_tools_and_hands_their_calls_back(
         assert choice["message"]["reasoning_content"] == "need it"
     assert call["function"] == {"name": "lookup", "arguments": '{"q": "cats"}'}
     assert [t["function"]["name"] for t in backend.calls[0]["tools"]] == offered
-    assert ran == ["search"] * bool(studio)
+    assert ran == ["search"] * bool(studio) and "forced_tools" in backend.calls[-1]
+
+
+def test_a_client_catalog_keeps_the_passthrough_only_where_it_serves_it_better():
+    k = lambda s = (), e = True, **kw: _keeps(_request(tools = [LOOKUP_TOOL], **kw), s, e)  # noqa: E731
+    assert not (k() or k(permission_mode = "ask") or k(["s"], tool_choice = {"name": "s"}))
+    assert k(n = 2) and k(tool_choice = "required") and k(["s"], tool_choice = {"name": "lookup"})
+    assert k(response_format = {"type": "json_object"}) and k(["s"], 0, permission_mode = "ask")
+
+
+@pytest.mark.parametrize("stream", [False, True], ids = ["unhealed-json", "healed-sse"])
+def test_a_seed_oss_call_never_shows_its_wrapper(monkeypatch, stream):
+    call = "<seed:tool_call>\n<function=lookup>\n<parameter=q>{}</parameter>\n</function>\n</seed:tool_call>"
+    reply = call.format("cats") + call.format("dogs")
+    backend = _LoopBackend(lambda messages, tools: [reply[:k] for k in range(1, len(reply) + 1)])
+    backend.models["sf-model"]["chat_template_info"] = {"template": "{{ tools }}<seed:tool_call>"}
+    heal = dict(stream = stream, auto_heal_tool_calls = stream)
+    response = _call(_request(tools = [LOOKUP_TOOL], enable_tools = True, **heal), monkeypatch, backend)
+    raw = json.dumps(_sse_objects(_collect_sse(response)) if stream else _json_body(response))
+    assert not "".join(re.findall(r'"content": ?"((?:[^"\\]|\\.)*)"', raw))
+    assert "forced_tools" in backend.calls[-1] and "cats" in raw and "dogs" in raw

@@ -5212,6 +5212,31 @@ def _passthrough_client_tools(payload):
     return payload.tools or None
 
 
+def _client_catalog_keeps_passthrough(
+    payload,
+    studio_names,
+    ui_events = None,
+) -> bool:
+    """Where the loop would refuse a client catalog, or the passthrough's call prefill forces a client
+    call on more models than the loop's grammar. ``ui_events`` None (a count) skips the confirm gate."""
+    from core.inference.chat_template_helpers import forced_tool_name
+
+    tool_choice = getattr(payload, "tool_choice", None)
+    forced = forced_tool_name(tool_choice)
+    return bool(
+        (getattr(payload, "n", None) or 1) > 1
+        or _response_format_constrains_decoding(payload)
+        or tool_choice == "required"
+        # Only the loop offers an Unsloth tool, so only the loop can make the call to one.
+        or (forced and forced not in studio_names)
+        or (
+            ui_events is not None
+            and studio_names
+            and _confirm_gate_has_no_channel(payload, ui_events, studio_names)
+        )
+    )
+
+
 def _client_tools_beside_studio_tools(payload, studio_tools) -> list[dict]:
     """The request's function tools for the tool loop; Unsloth's win shared names (#19593)."""
     if getattr(payload, "tool_choice", None) == "none":
@@ -7451,6 +7476,7 @@ def _strip_tool_xml_for_display(
         and _DISPLAY_GEMMA_CALL_RE.search(text) is None
     ):
         return text
+    from core.inference.tool_call_parser import _strip_seed_calls
     from core.tool_healing import _strip_bracket_tag_calls, strip_outside_think
 
     def _strip_segment(seg: str, is_last: bool) -> str:
@@ -7464,6 +7490,7 @@ def _strip_tool_xml_for_display(
             seg = _strip_gemma_wrapperless_calls(seg, enabled_tool_names)
         seg = _strip_glm_calls(seg, final = is_last)
         seg = _strip_function_xml_calls(seg, final = is_last)
+        seg = _strip_seed_calls(seg, final = is_last)
         if is_last:
             return _strip_tool_xml_keeping_examples(seg, enabled_tool_names, source)
         return _TOOL_XML_CLOSED_RE.sub("", seg)
@@ -7487,6 +7514,7 @@ def _strip_tool_xml_for_display(
 # none and is caught by ``_DISPLAY_GEMMA_CALL_RE``, a superset of ``_GEMMA_BARE_TC_RE``.
 _DISPLAY_STRIP_SENTINELS = (
     "<minimax:tool_call>",
+    "<seed:tool_call>",
     "<tool_call",
     "</tool_call",
     "<|tool_call",
@@ -39580,9 +39608,7 @@ async def produce_openai_chat_completions(
     _sf_use_tools = (
         (_sf_tools_on or _sf_mcp_allowed or _sf_recall_reopens_loop)
         and _sf_features.get("supports_tools", False)
-        # Images stay in the loop only for vision models without a client catalog, so client
-        # tools are not swapped for built-ins. Replayed MCP images count too.
-        and (not _sf_has_any_image or (bool(_sf_model_info.get("is_vision")) and not payload.tools))
+        and (not _sf_has_any_image or bool(_sf_model_info.get("is_vision")))
         # A video clip stays out of the loop, as on main.
         and not _video_clips
         and not _sf_is_gptoss
@@ -39615,8 +39641,14 @@ async def produce_openai_chat_completions(
         _sf_client_beside = _client_tools_beside_studio_tools(payload, _sf_tools_to_use)
         _reject_missing_forced_tool(payload.tool_choice, _sf_tools_to_use + _sf_client_beside)
         # Refuse the loop when nothing survived so built-in calls can't use the empty allow-list;
-        # client tools alone take the passthrough below.
-        if not _sf_tools_to_use:
+        # a client-only or image-turn client catalog keeps the passthrough where it serves better.
+        if not (_sf_tools_to_use or _sf_client_beside) or (
+            payload.tools
+            and (not _sf_tools_to_use or _sf_has_any_image)
+            and _client_catalog_keeps_passthrough(
+                payload, _catalog_names(_sf_tools_to_use), _ui_events
+            )
+        ):
             _sf_use_tools = False
             _sf_none_survived = True
 
@@ -39643,7 +39675,10 @@ async def produce_openai_chat_completions(
         # Derive confirm from permission_mode for CLI-forced loops (matches GGUF).
         _sf_effective_confirm = _permission_mode_confirm(payload)
         # Bypass, or auto with only always-safe tools, never prompts, so no stream is required.
-        if _confirm_gate_has_no_channel(payload, _ui_events, _catalog_names(_sf_tools_to_use)):
+        # A client-only catalogue runs nothing here, so there is nothing to approve.
+        if _sf_tools_to_use and _confirm_gate_has_no_channel(
+            payload, _ui_events, _catalog_names(_sf_tools_to_use)
+        ):
             raise _reject(
                 400,
                 openai_error_body(
@@ -48348,10 +48383,15 @@ async def _mlx_count_chat_tokens(
         ) + _mcp_tools
         _count_studio_tools = _tools_to_use
         # The loop renders the request's own tools after Unsloth's; the nudge names Unsloth's only.
-        if _tools_to_use:
-            _tools_to_use = _tools_to_use + _client_tools_beside_studio_tools(
-                payload, _tools_to_use
-            )
+        _count_client_tools = _client_tools_beside_studio_tools(payload, _tools_to_use)
+        # Only the client-only case: a count refuses images, bar replayed ones a text-only model drops.
+        if (
+            payload.tools
+            and not _tools_to_use
+            and _client_catalog_keeps_passthrough(payload, _catalog_names(_tools_to_use))
+        ):
+            _tools_to_use, _count_client_tools = [], []
+        _tools_to_use = _tools_to_use + _count_client_tools
         # With no tools left the completion skips the loop, so use the plain render, not an empty catalog.
         if not _tools_to_use:
             _tools_to_use = None
