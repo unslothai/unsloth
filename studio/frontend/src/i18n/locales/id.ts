@@ -1148,6 +1148,7 @@ export const id = {
       reset: "Atur ulang",
       announce: "Zoom {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

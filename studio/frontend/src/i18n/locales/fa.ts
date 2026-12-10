@@ -1140,6 +1140,7 @@ export const fa = {
       reset: "بازنشانی",
       announce: "بزرگ‌نمایی {percent}%",
     },
+    alpha: "آلفا",
     beta: "بتا",
     brand: "unsloth",
     product: "Unsloth",

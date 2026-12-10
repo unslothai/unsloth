@@ -1046,6 +1046,7 @@ export const ar = {
       reset: "إعادة تعيين",
       announce: "التكبير {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

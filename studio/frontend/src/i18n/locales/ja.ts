@@ -1047,6 +1047,7 @@ export const ja = {
       reset: "リセット",
       announce: "ズーム {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

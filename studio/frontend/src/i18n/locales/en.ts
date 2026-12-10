@@ -1050,6 +1050,7 @@ export const en = {
       reset: "Reset",
       announce: "Zoom {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

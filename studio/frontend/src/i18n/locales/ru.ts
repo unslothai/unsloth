@@ -1050,6 +1050,7 @@ export const ru = {
       reset: "Сбросить",
       announce: "Масштаб {percent} %",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

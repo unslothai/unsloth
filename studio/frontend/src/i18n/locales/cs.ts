@@ -1149,6 +1149,7 @@ export const cs = {
       reset: "Obnovit",
       announce: "Lupa {percent} %",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

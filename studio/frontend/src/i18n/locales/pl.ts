@@ -1155,6 +1155,7 @@ export const pl = {
       reset: "Resetuj",
       announce: "Powiększenie {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

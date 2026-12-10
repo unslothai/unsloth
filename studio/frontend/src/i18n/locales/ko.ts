@@ -1045,6 +1045,7 @@ export const ko = {
       reset: "재설정",
       announce: "확대/축소 {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

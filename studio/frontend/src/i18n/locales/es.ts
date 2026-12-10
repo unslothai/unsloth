@@ -1051,6 +1051,7 @@ export const es = {
       reset: "Restablecer",
       announce: "Zoom {percent} %",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
