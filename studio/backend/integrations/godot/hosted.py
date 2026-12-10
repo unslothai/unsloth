@@ -3,6 +3,8 @@
 
 """Scene tools on the Godot editor running on a hosted Studio installation."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import os

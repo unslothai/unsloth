@@ -3,6 +3,8 @@
 
 """The scene tools exposed to an authenticated Studio owner on a hosted Unreal project."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 import os
