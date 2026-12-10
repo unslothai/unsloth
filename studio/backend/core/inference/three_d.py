@@ -389,7 +389,11 @@ class StableFast3DEngine:
                 import torch
                 if prev_device == "cuda" and torch.cuda.is_available():
                     torch.cuda.empty_cache()
-                elif prev_device == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
+                elif (
+                    prev_device == "mps"
+                    and hasattr(torch, "mps")
+                    and hasattr(torch.mps, "empty_cache")
+                ):
                     torch.mps.empty_cache()
             except Exception as exc:  # noqa: BLE001 - unload must never raise
                 logger.warning("Stable Fast 3D: could not free cached GPU memory: %s", exc)
@@ -526,6 +530,7 @@ class StableFast3DEngine:
                     GpuBusyForAnotherAccountError,
                     MultiModelAlwaysRefusal,
                 )
+
                 if isinstance(
                     error, (HTTPException, GpuBusyForAnotherAccountError, MultiModelAlwaysRefusal)
                 ):

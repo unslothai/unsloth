@@ -565,6 +565,5 @@ def test_gpu_arbiter_registers_three_d_evictor() -> None:
     # The engine's unload() and the arbiter's THREE_D owner keep 3D generation out of
     # training's way; THREE_D stays evictable under Always until full residency wiring lands.
     from core.inference import gpu_arbiter
-
     assert gpu_arbiter.THREE_D in gpu_arbiter._EVICTORS
     assert gpu_arbiter.THREE_D not in gpu_arbiter._KEPT_UNDER_ALWAYS
