@@ -288,12 +288,17 @@ def test_windows_server_engine_sets_utf8_stdio(monkeypatch, tmp_path):
     monkeypatch.setattr(
         runner,
         "_server_command",
-        lambda *args, **kwargs: (["stub-server"], {"EXISTING": "1", "PYTHONIOENCODING": "cp932"}, None),
+        lambda *args, **kwargs: (
+            ["stub-server"],
+            {"EXISTING": "1", "PYTHONIOENCODING": "cp932"},
+            None,
+        ),
     )
 
     class DummyStdout:
         def __iter__(self):
             return iter(())
+
         def close(self):
             return None
 
@@ -301,9 +306,11 @@ def test_windows_server_engine_sets_utf8_stdio(monkeypatch, tmp_path):
         pid = 12345
         stdin = None
         stdout = DummyStdout()
+
         def poll(self):
             return None
-        def wait(self, timeout=None):
+
+        def wait(self, timeout = None):
             return 0
 
     def fake_popen(command, **kwargs):
@@ -318,8 +325,8 @@ def test_windows_server_engine_sets_utf8_stdio(monkeypatch, tmp_path):
     monkeypatch.setattr(managed_engine, "STARTUP_STALL_S", 0)
     monkeypatch.setattr(managed_engine, "STARTUP_LIMIT_S", 0)
 
-    with pytest.raises(RuntimeError, match="Engine startup timed out"):
-        runner.start("model", 1024, [0], dict(os.environ), options={})
+    with pytest.raises(RuntimeError, match = "Engine startup timed out"):
+        runner.start("model", 1024, [0], dict(os.environ), options = {})
 
     assert captured["command"] == ["stub-server"]
     assert captured["env"]["EXISTING"] == "1"
