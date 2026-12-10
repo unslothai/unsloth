@@ -1276,12 +1276,29 @@ def test_each_round_keeps_its_own_reasoning_and_thought_signature():
     steps = _relayed_steps(
         [
             {"choices": [{"delta": {"reasoning_content": "Search first."}}]},
-            {"choices": [{"delta": {"tool_calls": [
-                {"index": 0, "id": "call_a", "function": {"name": "web_search", "arguments": ""}},
-            ]}}]},
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_a",
+                                    "function": {"name": "web_search", "arguments": ""},
+                                },
+                            ]
+                        }
+                    }
+                ]
+            },
             {"choices": [{"delta": {"tool_calls": [{"index": 0, "extra_content": signature}]}}]},
             {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_a"},
-            {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "call_a", "result": "r"},
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_a",
+                "result": "r",
+            },
             {"choices": [{"delta": {"reasoning_content": "Now answer."}}]},
             {"choices": [{"delta": {"content": "Done."}}]},
         ]
