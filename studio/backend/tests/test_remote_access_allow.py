@@ -195,7 +195,6 @@ def _refusal(route, *args, **kwargs) -> tuple[int, str]:
 
 def _tool_routes():
     from routes import mcp_servers, research_runs
-
     return [
         lambda: _refusal(research_runs.create_research_run, None, None, current_subject = "alice"),
         lambda: _refusal(mcp_servers.call_mcp_ui_tool, "server", None, current_subject = "alice"),
@@ -232,7 +231,12 @@ def test_remote_access_status_reports_the_pause_until_allowed(store, monkeypatch
     monkeypatch.setattr(
         cloudflare_tunnel,
         "get_studio_tunnel_status",
-        lambda: {"state": "online", "url": "https://x.trycloudflare.com", "error": None, "managed_by": "settings"},
+        lambda: {
+            "state": "online",
+            "url": "https://x.trycloudflare.com",
+            "error": None,
+            "managed_by": "settings",
+        },
     )
     monkeypatch.setattr(cloudflare_tunnel, "get_studio_tunnel_control_token", lambda: (1, 0))
     monkeypatch.setattr(ras, "get_remote_access_auto_start", lambda: False)
@@ -275,7 +279,10 @@ def test_computer_use_names_the_tunnel_not_the_operators_flag(store, monkeypatch
     problem = computer_policy.host_problem()
     assert "Remote Access" in problem and "Tools are disabled" not in problem
     monkeypatch.setattr(tool_policy, "_tool_policy", False)
-    assert computer_policy.host_problem() == "Tools are disabled on this server, so computer use is off."
+    assert (
+        computer_policy.host_problem()
+        == "Tools are disabled on this server, so computer use is off."
+    )
 
 
 @pytest.fixture()
