@@ -287,3 +287,54 @@ def test_header_rewrite_keeps_every_other_byte(tmp_path):
         changed[layout["tensor_info_start"] - len(layout["header"]) :]
         == layout["header"][layout["tensor_info_start"] - len(layout["header"]) :]
     )
+
+
+def test_gguf_export_passes_no_stray_local_to_the_merge():
+    """unsloth_save_pretrained_gguf hands `dict(locals())` to the 16-bit merge as save kwargs: every name bound
+    before that snapshot (outside branches that return) must be a parameter or removed again."""
+    import ast
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parent.parent / "unsloth" / "save.py").read_text(
+        encoding = "utf-8"
+    )
+    function = next(
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.FunctionDef) and node.name == "unsloth_save_pretrained_gguf"
+    )
+    parameters = {arg.arg for arg in function.args.args + function.args.kwonlyargs}
+    bound, deleted = set(), set()
+
+    def visit(statements):
+        for statement in statements:
+            if isinstance(statement, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "arguments" for t in statement.targets
+            ):
+                return True
+            if isinstance(statement, ast.If):
+                for body in (statement.body, statement.orelse):
+                    if not (body and isinstance(body[-1], (ast.Return, ast.Raise))):
+                        if visit(body):
+                            return True
+                    elif any(isinstance(s, ast.If) for s in body):
+                        visit([s for s in body if isinstance(s, ast.If)])
+                continue
+            if isinstance(statement, ast.Delete):
+                deleted.update(t.id for t in statement.targets if isinstance(t, ast.Name))
+                continue
+            for node in ast.walk(statement):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                    bound.add(node.id)
+        return False
+
+    assert visit(function.body)
+    removed = {
+        target.slice.value
+        for node in ast.walk(function)
+        if isinstance(node, ast.Delete)
+        for target in node.targets
+        if isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
+    }
+    stray = bound - parameters - deleted - removed
+    assert not stray, stray

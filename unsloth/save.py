@@ -5603,6 +5603,8 @@ def unsloth_save_pretrained_gguf(
         )
         if streamed is not None:
             return streamed
+        # `arguments` below snapshots locals() as save kwargs.
+        del streamed
 
     # Will this fit? Ask before the merge. Runs here because `arguments` below snapshots locals(), so a redirected save_directory must be in place first. gpt-oss takes the mxfp4 route, not the merge/convert/quantize one this sizes.
     _gguf_prewarm_ok = True
