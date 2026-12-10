@@ -60,9 +60,13 @@ del fix_transformers_tokenizer_config_vocab_file_override
 
 # TRL's cached availability checks are (bool, version) tuples on transformers >= 5.3, always truthy: importing
 # DPOTrainer / GRPOTrainer then imports absent mergekit / vllm_ascend. The GPU route installs it in _gpu_init.
+# Optional here: trl is not a default dependency on Apple Silicon, and only building a trainer asks for it.
 from .import_fixes import fix_trl_vllm_ascend
 
-fix_trl_vllm_ascend()
+try:
+    fix_trl_vllm_ascend()
+except Exception:
+    pass
 del fix_trl_vllm_ascend
 
 # peft 0.19-0.21 raise on an installed torchao older than their minimum for every LoRA layer, so get_peft_model
