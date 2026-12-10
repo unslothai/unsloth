@@ -959,7 +959,7 @@ def adam_8bit_blockwise_step(
         BLOCK = BLOCKSIZE,
         EXACT = _EXACT,
         V_FLOOR = v_floor,
-        **({"SCALE_PTR": True} if scale_ptr else {}),
+        SCALE_PTR = scale_ptr,  # always passed: the launcher tail needs every constexpr
     )
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, blocks)
@@ -1030,7 +1030,7 @@ def adam_32bit_step(
         CAPTURABLE = capturable,
         BLOCK = _ELEMS_32,
         EXACT = _EXACT,
-        **({"SCALE_PTR": True} if scale_ptr else {}),
+        SCALE_PTR = scale_ptr,  # always passed: the launcher tail needs every constexpr
     )
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, None)

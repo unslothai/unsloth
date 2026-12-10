@@ -191,3 +191,42 @@ def test_invalid_percentile_override_refused_before_any_step(out):
 
 def test_route_never_branches_on_a_tensor_scale(out):
     assert out["route"] == "ok", out["route"]
+
+
+TAIL_BODY = f"""
+import importlib.machinery as M, json, sys, types
+for name, path in (("unsloth", {ROOT!r}), ("unsloth.kernels", {os.path.join(ROOT, "kernels")!r})):
+    pkg = types.ModuleType(name); pkg.__path__ = [path]
+    pkg.__spec__ = M.ModuleSpec(name, None, is_package = True); pkg.__spec__.submodule_search_locations = [path]
+    sys.modules[name] = pkg
+import torch
+import unsloth.kernels.adam8bit_blockwise as K
+missing = []
+def run_on(device, kernel, grid, args, **constexprs):
+    missing.append([n for n in kernel.arg_names[len(args):] if n not in constexprs])
+K._run_on, K._fused_decay, K._check = run_on, lambda *a: False, lambda *a, **k: None
+g, code = torch.ones(512), torch.linspace(-1, 1, 256)
+K.adam_32bit_step(torch.zeros(512), g, torch.zeros(512), torch.zeros(512), 1, 1e-3, 0.9, 0.999, 1e-8, 0.0)
+K.adam_8bit_blockwise_step(torch.zeros(512), g, torch.zeros(512, dtype = torch.uint8),
+                           torch.zeros(512, dtype = torch.uint8), code, code.abs(), torch.zeros(2),
+                           torch.zeros(2), 1, 1e-3, 0.9, 0.999, 1e-8, 0.0)
+print("OUT " + json.dumps(missing))
+"""
+
+
+def test_unclipped_launches_pass_every_constexpr():
+    # the cached launcher's constexpr tail is built only when every trailing constexpr is passed
+    pytest.importorskip("triton")
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES = "")
+    env.pop("PYTHONPATH", None)
+    proc = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(TAIL_BODY)],
+        capture_output = True,
+        text = True,
+        env = env,
+        timeout = 300,
+        cwd = REPO,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    missing = json.loads([l for l in proc.stdout.splitlines() if l.startswith("OUT ")][-1][4:])
+    assert missing == [[], []], missing
