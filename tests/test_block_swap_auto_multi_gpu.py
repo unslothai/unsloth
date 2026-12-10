@@ -216,6 +216,54 @@ def test_a_tail_plan_still_leaves_its_host_layers_out(monkeypatch, zoo_planner):
     assert present == set(range(12 - layers))
 
 
+def _bnb_config():
+    from transformers import LlamaConfig
+    return LlamaConfig(
+        hidden_size = 4096,
+        intermediate_size = 16384,
+        num_hidden_layers = 12,
+        num_attention_heads = 32,
+        num_key_value_heads = 8,
+        vocab_size = 8192,
+        tie_word_embeddings = False,
+        torch_dtype = torch.float16,
+    )
+
+
+def _plan(ns, budget, **config):
+    return ns["resolve_auto_block_swap"](
+        "unsloth",
+        "m",
+        max_seq_length = 512,
+        planner_kwargs = {"max_memory": {0: budget, 1: budget}, "reserve_bytes": 1 << 27},
+        placement = "spread",
+        **config,
+    )
+
+
+def test_two_gpus_plan_a_bnb_4bit_load_the_same_way(monkeypatch, zoo_planner):
+    """A prequantized or load_in_4bit checkpoint: the planner sizes the layers at 4-bit (fewer go to host RAM than
+    a 16-bit plan at the same budget), and the host layers are in the map on the head's card like a GGUF's."""
+    pytest.importorskip("bitsandbytes")
+    _, swap_indices = zoo_planner
+    ns = _loader_namespace(monkeypatch)
+    layers, device_map, _ = _plan(ns, _GiB, config = _bnb_config(), load_in_4bit = True)
+    assert 0 < layers < 12
+    swapped = swap_indices(12, layers, "spread")
+    layer_cards = {
+        int(key.rsplit(".", 1)[1]): card
+        for key, card in device_map.items()
+        if key.startswith("model.layers.") and key.count(".") == 2
+    }
+    assert sorted(layer_cards) == list(range(12))
+    assert {layer_cards[i] for i in swapped} == {device_map["lm_head"]}
+    assert set(device_map.values()) == {0, 1}
+    # Room for 4-bit layers on two 3 GiB cards: nothing moves, and the map planner gets the request back.
+    assert _plan(ns, 3 * _GiB, config = _bnb_config(), load_in_4bit = True)[:2] == (0, "unsloth")
+    # The same model at 16-bit does not fit those cards: the plan above did size the layers at 4-bit.
+    assert _plan(ns, 3 * _GiB, config = _bnb_config())[0] > 0
+
+
 @pytest.mark.parametrize(
     "device_map, count, distributed, max_memory, expected",
     [
@@ -246,7 +294,8 @@ def test_vision_loader_plans_the_swap_before_resolving_a_multi_gpu_map():
     start = src.index("_auto_offload_multi_gpu = (")
     end = src.index("_block_swap_device = block_swap_load_device(device_map)", start)
     body = src[start:end]
-    assert "_gguf_packed_load" in body.split("auto_block_swap_spans_gpus(")[0]
+    # Every load kind: packed GGUF and bnb-4bit go through the same plan.
+    assert "_gguf_packed_load" not in body.split("auto_block_swap_spans_gpus(")[0]
     first = body.index(
         "if not _auto_offload_multi_gpu:\n            device_map = _resolve_device_map(device_map)"
     )

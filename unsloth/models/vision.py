@@ -5304,15 +5304,11 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             local_files_only = local_files_only or None,
         )
-        # A packed GGUF with offload_layers = "auto" over two or more GPUs: the block swap plan below places the
-        # resident layers on every card first; a load it leaves whole goes through the map planner after it.
-        _auto_offload_multi_gpu = (
-            _offload_layers == "auto"
-            and _gguf_packed_load
-            and auto_block_swap_spans_gpus(
-                requested_device_map(device_map),
-                planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
-            )
+        # offload_layers = "auto" over two or more GPUs (packed GGUF, bnb-4bit, 16-bit): the block swap plan below
+        # places the resident layers on every card first; a load it leaves whole goes through the map planner after.
+        _auto_offload_multi_gpu = _offload_layers == "auto" and auto_block_swap_spans_gpus(
+            requested_device_map(device_map),
+            planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
         )
 
         # A no-op unless the caller asked for "unsloth" (or set UNSLOTH_AUTO_DEVICE_MAP); an already-planned map comes back unchanged.
