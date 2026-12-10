@@ -5588,7 +5588,8 @@ def unsloth_save_pretrained_gguf(
         )
         is_gpt_oss = False
 
-    if not is_gpt_oss and not is_vlm:
+    # merge_is_disposable=False: the caller keeps the 16-bit merge (SentenceTransformer export), which this skips.
+    if not is_gpt_oss and not is_vlm and merge_is_disposable:
         streamed = _stream_merged_gguf_export(
             self,
             tokenizer,

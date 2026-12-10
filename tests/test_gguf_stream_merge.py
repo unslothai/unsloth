@@ -415,3 +415,27 @@ def test_gguf_export_passes_no_stray_local_to_the_merge():
     }
     stray = bound - parameters - deleted - removed
     assert not stray, stray
+
+
+def test_kept_merge_takes_the_16bit_route():
+    """merge_is_disposable = False (SentenceTransformer export) keeps the 16-bit merge, which the streamed route
+    never writes."""
+    import ast
+    import inspect
+
+    import unsloth.save as save
+
+    tree = ast.parse(inspect.getsource(save.unsloth_save_pretrained_gguf))
+    guards = [
+        node.test
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If)
+        and any(
+            isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_stream_merged_gguf_export"
+            for n in ast.walk(node)
+        )
+    ]
+    assert guards and all(
+        any(isinstance(n, ast.Name) and n.id == "merge_is_disposable" for n in ast.walk(g))
+        for g in guards
+    )
