@@ -278,7 +278,20 @@ The same run returned HTTP 200 for:
 `GET /api/settings/memory/records`, `PUT /api/settings/memory/settings`,
 `PUT /api/settings/memory/records`, and `POST /api/auth/login`.
 
-A live model generation was not run: no local model server was listening on
+Manual isolated run:
+
+```powershell
+$env:UNSLOTH_STUDIO_HOME="$env:TEMP\studio-memory-home"
+$env:UNSLOTH_STUDIO_PASSWORD="memorytest123"
+cd studio/backend
+python run.py --port 8888 --api-only --no-cloudflare
+# second terminal
+cd studio/frontend
+npm run dev -- --port 5173
+```
+
+The test home was temporary and was not the user's Studio data. A live model
+generation was not run: no local model server was listening on
 `127.0.0.1:8090` at verification time, and starting a 35B model was out of scope
 for the memory change. The existing `update_memory` tool tests still cover the
 model-to-backend contract. To verify with a model, run Studio with a model, say
