@@ -243,13 +243,40 @@ def _source_gguf_path(model):
     identity = base.__dict__.get("_unsloth_gguf_base") or {}
     if not path or not os.path.isfile(path):
         return None, "the source GGUF file is not on disk"
-    if identity.get("size") is not None and os.path.getsize(path) != identity["size"]:
-        return None, "the source GGUF file changed since the load"
     mtime = base.__dict__.get("_unsloth_gguf_source_mtime")
     # Untargeted tensors are copied from disk unchecked: any rewrite since the load, same size or not, falls back.
     if mtime is None or os.stat(path).st_mtime_ns != mtime:
         return None, "the source GGUF file changed since the load"
+    shards = base.__dict__.get("_unsloth_gguf_shard_identities")
+    if shards is not None:
+        for shard, recorded in shards:
+            if not os.path.isfile(shard) or _file_identity(os.stat(shard)) != recorded:
+                return None, "the source GGUF file changed since the load"
+        size = sum(recorded[2] for _, recorded in shards)
+    else:
+        size = os.path.getsize(path)
+    if identity.get("size") is not None and size != identity["size"]:
+        return None, "the source GGUF file changed since the load"
     return path, None
+
+
+_SPLIT_KEY_PREFIX = "split."
+
+
+def _read_source_layout(paths):
+    """One layout over every shard of a split GGUF: the first shard's metadata (split keys dropped when written),
+    every shard's tensors in order, each tensor knowing its shard. A single file is its own layout."""
+    if len(paths) == 1:
+        return read_gguf_layout(paths[0])
+    shards = [read_gguf_layout(path) for path in paths]
+    first = shards[0]
+    tensors = []
+    for index, shard in enumerate(shards):
+        if shard["alignment"] != first["alignment"]:
+            raise StreamMergeFallback("the GGUF shards use different alignments")
+        for info in shard["tensors"]:
+            tensors.append(dict(info, shard = index))
+    return dict(first, tensors = tensors, shards = shards)
 
 
 def _file_identity(st):
@@ -484,6 +511,8 @@ def _llama3_rope_factors(params, theta, dim):
 
 
 def _read_f32_tensor(layout, info):
+    if "shard" in info:
+        layout = layout["shards"][info["shard"]]
     count = 1
     for dim in info["ne"]:
         count *= int(dim)
@@ -586,9 +615,7 @@ def plan_stream_merge(
     path, reason = _source_gguf_path(model)
     if path is None:
         return None, reason
-    if len(gguf_split_paths(path)) != 1:
-        return None, "split GGUF source"
-    layout = read_gguf_layout(path)
+    layout = _read_source_layout(gguf_split_paths(path))
     values = layout["values"]
     methods = _normalized_methods(quantization_method)
     if len(methods) != 1:
@@ -691,6 +718,9 @@ def plan_stream_merge(
         "targets": sorted(targets, key = lambda t: t[0]["offset"]),
         "config": base.config,
         "source_identity": base.__dict__.get("_unsloth_gguf_source_identity"),
+        "shard_identities": [
+            recorded for _, recorded in base.__dict__.get("_unsloth_gguf_shard_identities") or ()
+        ],
         "deferred_checks": deferred,
     }, None
 
@@ -816,12 +846,103 @@ def _merged_tensor_bytes(src, info, layer, adapters, config):
     return blocks.cpu().numpy().tobytes()
 
 
+def _pad(n, alignment):
+    return -(-n // alignment) * alignment
+
+
+def _gguf_string(value):
+    data = value.encode("utf-8")
+    return struct.pack("<Q", len(data)) + data
+
+
+def _unsplit_header(layout, chat_template):
+    """One file's header for a split source: the first shard's metadata without the split keys, every shard's
+    tensor infos with offsets laid out back to back (each tensor padded to the alignment, as llama.cpp writes)."""
+    header = layout["header"]
+    kvs = []
+    seen_template = False
+    for key, _, start, end in layout["kvs"]:
+        if key.startswith(_SPLIT_KEY_PREFIX):
+            continue
+        if key == _CHAT_TEMPLATE_KEY and chat_template is not None:
+            seen_template = True
+            if layout["values"].get(key) != chat_template:
+                kvs.append(_string_kv(key, chat_template))
+                continue
+        kvs.append(header[start:end])
+    if chat_template is not None and not seen_template:
+        kvs.append(_string_kv(_CHAT_TEMPLATE_KEY, chat_template))
+    infos = []
+    offsets = []
+    offset = 0
+    for info in layout["tensors"]:
+        infos.append(
+            _gguf_string(info["name"])
+            + struct.pack("<I", len(info["ne"]))
+            + b"".join(struct.pack("<Q", int(d)) for d in info["ne"])
+            + struct.pack("<IQ", info["type"], offset)
+        )
+        offsets.append(offset)
+        offset += _pad(_tensor_nbytes(info), layout["alignment"])
+    head = b"GGUF" + struct.pack("<IQQ", layout["version"], len(infos), len(kvs))
+    return head + b"".join(kvs) + b"".join(infos), offsets
+
+
+def _write_split_source(plan, output_path, chat_template):
+    layout = plan["layout"]
+    shards = layout["shards"]
+    alignment = layout["alignment"]
+    header, offsets = _unsplit_header(layout, chat_template)
+    targets = {
+        info["name"]: (info, layer, adapters) for info, _, layer, adapters in plan["targets"]
+    }
+    identities = plan.get("shard_identities") or [None] * len(shards)
+    handles = []
+    try:
+        for shard, identity in zip(shards, identities):
+            handles.append(open(shard["path"], "rb"))
+            _check_open_source(handles[-1], identity)
+        with open(output_path, "wb") as dst, torch.no_grad():
+            dst.write(header)
+            dst.write(b"\0" * (_pad(len(header), alignment) - len(header)))
+            for info, offset in zip(layout["tensors"], offsets):
+                shard = shards[info["shard"]]
+                src = handles[info["shard"]]
+                nbytes = _tensor_nbytes(info)
+                start = shard["data_start"] + info["offset"]
+                if start + nbytes > shard["file_size"]:
+                    raise StreamMergeFallback(f"{info['name']} is cut short in its GGUF shard")
+                target = targets.get(info["name"])
+                if target is None:
+                    _copy_range(src, dst, start, nbytes)
+                else:
+                    payload = _merged_tensor_bytes(
+                        src, dict(info, offset = start), target[1], target[2], plan["config"]
+                    )
+                    if len(payload) != nbytes:
+                        raise StreamMergeFallback(f"{info['name']} requantized to a different size")
+                    dst.write(payload)
+                dst.write(b"\0" * (_pad(nbytes, alignment) - nbytes))
+        for handle, identity in zip(handles, identities):
+            _check_open_source(handle, identity)
+    finally:
+        for handle in handles:
+            handle.close()
+
+
 def write_stream_merged_gguf(
     plan,
     output_path,
     chat_template = None,
 ):
     layout = plan["layout"]
+    if layout.get("shards"):
+        _write_split_source(plan, output_path, chat_template)
+        for check in plan.get("deferred_checks", ()):
+            reason = check.result()
+            if reason is not None:
+                raise StreamMergeFallback(reason)
+        return output_path
     header = _rewritten_header(layout, chat_template)
     alignment = layout["alignment"]
     data_start = -(-len(header) // alignment) * alignment

@@ -3402,6 +3402,23 @@ def _record_gguf_base(
         st = os.stat(path)
         model._unsloth_gguf_source_mtime = st.st_mtime_ns
         model._unsloth_gguf_source_identity = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        shards = gguf_split_paths(path)
+        if len(shards) > 1:
+            identities = []
+            for shard in shards:
+                shard_stat = os.stat(shard)
+                identities.append(
+                    (
+                        os.path.abspath(shard),
+                        (
+                            shard_stat.st_dev,
+                            shard_stat.st_ino,
+                            shard_stat.st_size,
+                            shard_stat.st_mtime_ns,
+                        ),
+                    )
+                )
+            model._unsloth_gguf_shard_identities = identities
     except OSError:
         pass
     try:

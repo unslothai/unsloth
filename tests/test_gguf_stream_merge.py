@@ -85,6 +85,8 @@ def _write_gguf(
     zero_q = False,
     add_bos = None,
     merges = None,
+    keep = None,
+    shard = None,
 ):
     gguf = pytest.importorskip("gguf")
     writer = gguf.GGUFWriter(str(path), "llama")
@@ -105,20 +107,26 @@ def _write_gguf(
         writer.add_bool("tokenizer.ggml.add_bos_token", add_bos)
     if merges is not None:
         writer.add_token_merges(merges)
+    if shard is not None:
+        writer.add_uint16("split.no", shard[0])
+        writer.add_uint16("split.count", shard[1])
+        writer.add_int32("split.tensors.count", shard[2])
     rng = np.random.default_rng(0)
+
+    def add_tensor(name, *args, **kwargs):
+        if keep is None or keep(name):
+            writer.add_tensor(name, *args, **kwargs)
 
     def quantized(name, rows, cols, type_name, seed):
         t = getattr(gguf.GGMLQuantizationType, type_name)
         blocks = _blocks(type_name, rows, cols, seed)
         if zero_q and name.endswith("attn_q.weight"):
             blocks = rq.quantize_rows(torch.zeros(rows, cols), ref.GGML_TYPE_IDS[type_name])
-        writer.add_tensor(name, blocks.numpy(), raw_dtype = t)
+        add_tensor(name, blocks.numpy(), raw_dtype = t)
 
     quantized("token_embd.weight", _VOCAB, _HIDDEN, "Q8_0", 1)
     quantized("output.weight", _VOCAB, _HIDDEN, "Q6_K", 2)
-    writer.add_tensor(
-        "output_norm.weight", (1 + 0.1 * rng.standard_normal(_HIDDEN)).astype(np.float32)
-    )
+    add_tensor("output_norm.weight", (1 + 0.1 * rng.standard_normal(_HIDDEN)).astype(np.float32))
     shapes = {
         "attn_q": (_HEADS * _HEAD_DIM, _HIDDEN),
         "attn_k": (_KV * _HEAD_DIM, _HIDDEN),
@@ -134,7 +142,7 @@ def _write_gguf(
                 f"blk.{layer}.{leaf}.weight", rows, cols, _TYPES[leaf], 10 * layer + len(leaf)
             )
         for norm in ("attn_norm", "ffn_norm"):
-            writer.add_tensor(
+            add_tensor(
                 f"blk.{layer}.{norm}.weight",
                 (1 + 0.1 * rng.standard_normal(_HIDDEN)).astype(np.float32),
             )
@@ -144,9 +152,14 @@ def _write_gguf(
     writer.close()
 
 
+def _first_shard(name):
+    return not name.startswith("blk.1.")
+
+
 def _packed_lora(
     tmp_path,
     file_type = 15,
+    split = False,
     **source,
 ):
     if gp.gguf_packed_supported() is not None:
@@ -156,11 +169,25 @@ def _packed_lora(
     peft = pytest.importorskip("peft")
     from transformers import AutoModelForCausalLM
 
-    _write_gguf(tmp_path / "tiny.gguf", file_type, **source)
+    name = "tiny.gguf"
+    if split:
+        # llama.cpp's split layout: all metadata in the first shard, the tensors spread over both.
+        total = 3 + _LAYERS * 9
+        name = "tiny-00001-of-00002.gguf"
+        _write_gguf(tmp_path / name, file_type, keep = _first_shard, shard = (0, 2, total), **source)
+        _write_gguf(
+            tmp_path / "tiny-00002-of-00002.gguf",
+            file_type,
+            keep = lambda n: not _first_shard(n),
+            shard = (1, 2, total),
+            **source,
+        )
+    else:
+        _write_gguf(tmp_path / name, file_type, **source)
     with gp.gguf_packed_load():
         packed = AutoModelForCausalLM.from_pretrained(
             tmp_path,
-            gguf_file = "tiny.gguf",
+            gguf_file = name,
             dtype = torch.float32,
             attn_implementation = "eager",
             quantization_config = gp.gguf_packed_quantization_config(),
@@ -657,3 +684,29 @@ def test_fingerprints_see_value_and_position_edits(method):
     edited = weight.clone()
     edited[3, 4] += 1
     assert not sm._same_fingerprint(sm._tensor_fingerprint(edited, torch.bfloat16, method), before)
+
+
+def test_split_source_streams_to_the_unsplit_result(tmp_path):
+    (tmp_path / "single").mkdir()
+    (tmp_path / "split").mkdir()
+    single = _packed_lora(tmp_path / "single")
+    split = _packed_lora(tmp_path / "split", split = True)
+    plans = []
+    for model in (single, split):
+        plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+        assert plan is not None, reason
+        plans.append(plan)
+    assert plans[1]["layout"].get("shards") and len(plans[1]["layout"]["shards"]) == 2
+    want = _write(plans[0], tmp_path / "single.gguf")
+    assert _write(plans[1], tmp_path / "split.gguf") == want
+    sm.write_stream_merged_gguf(plans[0], tmp_path / "t1.gguf", chat_template = "{{ x }}")
+    sm.write_stream_merged_gguf(plans[1], tmp_path / "t2.gguf", chat_template = "{{ x }}")
+    assert (tmp_path / "t1.gguf").read_bytes() == (tmp_path / "t2.gguf").read_bytes()
+    # A rewritten second shard is seen at planning and on the open descriptors.
+    second = tmp_path / "split" / "tiny-00002-of-00002.gguf"
+    stat = os.stat(second)
+    os.utime(second, ns = (stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    plan, reason = sm.plan_stream_merge(split, None, "q4_k_m")
+    assert plan is None and "changed" in reason
+    with pytest.raises(sm.StreamMergeFallback, match = "changed"):
+        sm.write_stream_merged_gguf(plans[1], tmp_path / "stale.gguf")
