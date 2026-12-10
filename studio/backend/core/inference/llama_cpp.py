@@ -5267,8 +5267,10 @@ _QWEN4_KV_F16_ENOUGH_CTX = 131072
 _FLASHNEXT_CACHE_KV_ENV = "UNSLOTH_FLASHNEXT_CACHE_KV"
 _FLASHNEXT_CACHE_KV_TYPE = "q8_0"
 # unslothai/llama.cpp#501 (first shipped in b13029-mix-3d14997): CUDA sparse FA decode over a q8_0 KV
-# cache converts only the selected rows, so q8_0 decodes within ~1-4% of f16 at depth on sm_75+ and
-# the floor above is dropped there. Not ROCm / Vulkan / Metal / CPU, nor unknown or custom builds.
+# cache converts only the selected rows. Not ROCm / Vulkan / Metal / CPU, nor unknown or custom builds.
+# The floor above still holds there unless this switch is "on": on an RTX 5090 (b13121, Studio's 4-slot
+# launch, 3 rounds) q8_0 at 187K decoded 5-7% slower than f16 at 137K with no drafter (d0 / 8K / 32K / chat),
+# up to 7-8% at 32K with MTP 3 or DFlash2, and 6-14% on follow-up chat turns on a slower host.
 _QWEN4_KV_CUDA_STEP_ENV = "UNSLOTH_QWEN4_KV_CUDA_STEP"
 _CUDA_SPARSE_QUANT_KV_BUILD = 13029
 _CUDA_SPARSE_QUANT_KV_REPO = "unslothai/llama.cpp"
@@ -34126,6 +34128,8 @@ class LlamaCppBackend:
                                     planned_kv_unified
                                     or max(n_parallel, _extra_args_n_parallel(extra_args) or 1) <= 1
                                 )
+                                # Opt-in: f16 past the floor decodes faster than the q8_0 step buys.
+                                and _moe_switch(_QWEN4_KV_CUDA_STEP_ENV) == "on"
                                 and self._cuda_quant_kv_decodes_near_f16(
                                     binary, gpu_ids = [g[0] for g in gpus]
                                 )
