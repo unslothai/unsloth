@@ -591,15 +591,25 @@ def _sole_kept_model() -> Optional[str]:
 def _chat_checkpoint(kept: Optional[str]) -> Optional[str]:
     from core.inference import model_slots
     from core.inference.llama_keepwarm import get_last_unloaded_model
-    from routes.inference import _llama_status_checkpoint_id, _loaded_slot_ident, get_llama_cpp_backend
+    from routes.inference import (
+        _llama_status_checkpoint_id,
+        _loaded_slot_ident,
+        get_llama_cpp_backend,
+    )
     from utils.native_path_leases import display_label_for_native_path
 
     name = kept
     if name:
-        llama = next((slot.llama for slot in model_slots.visible() if _slot_model(slot) == name), None)
+        llama = next(
+            (slot.llama for slot in model_slots.visible() if _slot_model(slot) == name), None
+        )
     else:
         name, llama = _loaded_slot_ident(), get_llama_cpp_backend()
-    if name and getattr(llama, "is_loaded", False) and getattr(llama, "model_identifier", None) == name:
+    if (
+        name
+        and getattr(llama, "is_loaded", False)
+        and getattr(llama, "model_identifier", None) == name
+    ):
         return _llama_status_checkpoint_id(llama)
     if name:
         return name
