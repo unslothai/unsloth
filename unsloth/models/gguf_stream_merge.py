@@ -74,7 +74,8 @@ def read_gguf_layout(path):
         version, n_tensors, n_kv = struct.unpack_from("<IQQ", head, 4)
         if version < 2:
             raise StreamMergeFallback(f"GGUF version {version} is not supported")
-        buffer = bytearray(head)
+        # Most headers (vocabulary included) fit in the first read; `need` grows it otherwise.
+        buffer = bytearray(head + f.read(32 << 20))
         position = [24]
 
         def need(n):
@@ -98,14 +99,22 @@ def read_gguf_layout(path):
             position[0] += n
             return value.decode("utf-8", errors = "replace")
 
-        def string_array():
-            element = take("<I")
-            count = take("<Q")
-            if element != _GGUF_STRING:
-                need(_SCALAR_SIZE[element] * count)
-                position[0] += _SCALAR_SIZE[element] * count
-                return None
-            return [string() for _ in range(count)]
+        def skip_strings(count):
+            # A vocabulary is 100k+ strings: one tight loop over the lengths, no per-string decode.
+            pos = position[0]
+            unpack = struct.unpack_from
+            lengths = []
+            add = lengths.append
+            for _ in range(count):
+                if pos + 8 > len(buffer):
+                    position[0] = pos
+                    need(8)
+                (n,) = unpack("<Q", buffer, pos)
+                add(n)
+                pos += 8 + n
+            position[0] = pos
+            need(0)
+            return lengths
 
         def skip_value(kind):
             if kind == _GGUF_STRING:
@@ -117,10 +126,9 @@ def read_gguf_layout(path):
                 element = take("<I")
                 count = take("<Q")
                 if element == _GGUF_STRING:
-                    for _ in range(count):
-                        n = take("<Q")
-                        need(n)
-                        position[0] += n
+                    start = position[0]
+                    lengths = skip_strings(count)
+                    arrays[current_key[0]] = (count, start, position[0], lengths)
                 else:
                     size = _SCALAR_SIZE[element] * count
                     need(size)
@@ -147,14 +155,15 @@ def read_gguf_layout(path):
 
         kvs = []
         values = {}
+        arrays = {}
+        current_key = [None]
         for _ in range(n_kv):
             start = position[0]
             key = string()
+            current_key[0] = key
             kind = take("<I")
             if kind == _GGUF_STRING:
                 value = string()
-            elif kind == _GGUF_ARRAY and key == _TOKENS_KEY:
-                value = string_array()
             else:
                 value = skip_value(kind)
             kvs.append((key, kind, start, position[0]))
@@ -183,6 +192,7 @@ def read_gguf_layout(path):
         "tensor_info_end": tensor_info_end,
         "data_start": data_start,
         "header": header,
+        "arrays": arrays,
         "file_size": os.path.getsize(path),
     }
 
@@ -413,7 +423,11 @@ def _llama_row_orders(rows, config):
     return orders
 
 
-def _tokenizer_mismatch(tokenizer, values):
+def _tokenizer_mismatch(
+    tokenizer,
+    values,
+    layout = None,
+):
     """Why the tokenizer differs from the GGUF's vocabulary, or None; renames keep the size, so compare tokens."""
     for owner in (tokenizer, getattr(tokenizer, "tokenizer", None)):
         template = getattr(owner, "chat_template", None)
@@ -422,17 +436,23 @@ def _tokenizer_mismatch(tokenizer, values):
             return "the chat template has named variants"
     tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
     tokens = values.get(_TOKENS_KEY)
-    if not isinstance(tokens, list):
+    span = None if layout is None else layout.get("arrays", {}).get(_TOKENS_KEY)
+    if not isinstance(tokens, list) and span is None:
         return "the source GGUF has no vocabulary to compare the tokenizer with"
     n = len(tokenizer)
-    if n > len(tokens):
+    if n > (len(tokens) if isinstance(tokens, list) else span[0]):
         return "the tokenizer has tokens the GGUF does not"
     try:
-        live = tokenizer.convert_ids_to_tokens(list(range(n)))
+        live = [str(t) for t in tokenizer.convert_ids_to_tokens(list(range(n)))]
     except Exception as error:
         return f"the tokenizer's vocabulary could not be read ({type(error).__name__})"
-    # The GGUF may spell SentencePiece's "\u2581" as a space (Gemma's runs of spaces).
-    if [str(t).replace("\u2581", " ") for t in live] != [
+    # Byte equality with the header first; the slow path decodes it and allows the GGUF's spelling of
+    # SentencePiece's "\u2581" as a space (Gemma's runs of spaces).
+    if tokens is None and _header_strings_match(layout, _TOKENS_KEY, live):
+        tokens = live
+    elif tokens is None:
+        tokens = _header_strings(layout, _TOKENS_KEY, n)
+    if live is not tokens and [t.replace("\u2581", " ") for t in live] != [
         t.replace("\u2581", " ") for t in tokens[:n]
     ]:
         return "the tokenizer's vocabulary differs from the source GGUF's"
@@ -472,34 +492,93 @@ def _tokenizer_mismatch(tokenizer, values):
     merges = values.get(_MERGES_KEY)
     if merges is not None and _bpe_merges(tokenizer) != merges:
         return "the tokenizer's BPE merges differ from the source GGUF's"
+    span = None if layout is None else layout.get("arrays", {}).get(_MERGES_KEY)
+    if merges is None and span is not None:
+        lines = _bpe_merge_lines(tokenizer)
+        if (
+            lines is None
+            or len(lines) != span[0]
+            or not _header_bytes_match(layout, _MERGES_KEY, lines)
+        ):
+            return "the tokenizer's BPE merges differ from the source GGUF's"
     return None
+
+
+def _header_strings(
+    layout,
+    key,
+    limit = None,
+):
+    """A string array of the source header, decoded (100k+ strings: only on the slow path)."""
+    span = layout.get("arrays", {}).get(key)
+    if span is None:
+        return None
+    count, position = span[0], span[1]
+    header = layout["header"]
+    out = []
+    for _ in range(count if limit is None else min(limit, count)):
+        (n,) = struct.unpack_from("<Q", header, position)
+        out.append(header[position + 8 : position + 8 + n].decode("utf-8", errors = "replace"))
+        position += 8 + n
+    return out
 
 
 def _header_merges(layout):
-    """The source header's BPE merges (parsed on demand: 100k+ strings), or None when it stores none."""
-    for key, kind, start, end in layout["kvs"]:
-        if key != _MERGES_KEY or kind != _GGUF_ARRAY:
-            continue
-        header = layout["header"]
-        position = start + 8 + len(key.encode("utf-8")) + 4
-        element, count = struct.unpack_from("<IQ", header, position)
-        position += 12
-        if element != _GGUF_STRING:
-            return []
-        merges = []
-        for _ in range(count):
-            (n,) = struct.unpack_from("<Q", header, position)
-            merges.append(header[position + 8 : position + 8 + n].decode("utf-8", errors = "replace"))
-            position += 8 + n
-        return merges
-    return None
+    return _header_strings(layout, _MERGES_KEY)
 
 
-def _merges_mismatch(tokenizer, layout):
-    merges = _header_merges(layout)
-    if merges is not None and _bpe_merges(getattr(tokenizer, "tokenizer", tokenizer)) != merges:
-        return "the tokenizer's BPE merges differ from the source GGUF's"
-    return None
+def _header_strings_match(layout, key, strings):
+    """Whether the header's array starts with exactly `strings`, compared as bytes: lengths first, then the
+    concatenated UTF-8 (the header's length prefixes masked out with numpy, no per-string decode)."""
+    import numpy as np
+    return _header_bytes_match(layout, key, [text.encode("utf-8") for text in strings])
+
+
+def _header_bytes_match(layout, key, encoded):
+    import numpy as np
+
+    span = layout.get("arrays", {}).get(key)
+    if span is None or len(encoded) > span[0]:
+        return False
+    count, start, _, lengths = span
+    k = len(encoded)
+    if [len(e) for e in encoded] != lengths[:k]:
+        return False
+    if k == 0:
+        return True
+    sizes = np.asarray(lengths[:k], dtype = np.int64) + 8
+    total = int(sizes.sum())
+    region = np.frombuffer(layout["header"], dtype = np.uint8, count = total, offset = start)
+    prefixes = np.concatenate(([0], np.cumsum(sizes)[:-1]))[:, None] + np.arange(8)
+    keep = np.ones(total, dtype = bool)
+    keep[prefixes.ravel()] = False
+    return region[keep].tobytes() == b"".join(encoded)
+
+
+def _bpe_merge_lines(tokenizer):
+    """The BPE merges as UTF-8 "a b" lines, written by the tokenizers library itself (merges.txt) into a
+    RAM-backed temporary folder where there is one: far cheaper than serializing the whole tokenizer to JSON."""
+    import tempfile
+
+    backend = getattr(tokenizer, "backend_tokenizer", None)
+    model = getattr(backend, "model", None)
+    if model is None or type(model).__name__ != "BPE":
+        return None
+    shm = "/dev/shm"
+    folder = shm if os.path.isdir(shm) and os.access(shm, os.W_OK) else None
+    try:
+        with tempfile.TemporaryDirectory(dir = folder) as directory:
+            model.save(directory)
+            with open(os.path.join(directory, "merges.txt"), "rb") as f:
+                data = f.read()
+    except Exception:
+        return None
+    lines = data.split(b"\n")
+    if lines and lines[0].startswith(b"#version"):
+        lines = lines[1:]
+    if lines and lines[-1] == b"":
+        lines = lines[:-1]
+    return lines
 
 
 def _bpe_merges(tokenizer):
@@ -728,7 +807,7 @@ def plan_stream_merge(
     if tokenizer is not None and embed is not None and len(tokenizer) > int(embed["ne"][-1]):
         return None, "the tokenizer has tokens the GGUF does not"
     if tokenizer is not None:
-        reason = _tokenizer_mismatch(tokenizer, values)
+        reason = _tokenizer_mismatch(tokenizer, values, layout)
         if reason is not None:
             return None, reason
     reason = _rope_mismatch(base.config, layout)
@@ -737,14 +816,6 @@ def plan_stream_merge(
     edited = _dense_edit(base)
     if edited is not None:
         return None, f"{edited} changed since the load (the GGUF copy would drop the edit)"
-    deferred = []
-    if tokenizer is not None and any(key == _MERGES_KEY for key, *_ in layout["kvs"]):
-        # Reading 100k+ merges costs a few tenths of a second: checked beside the copy, joined before it is used.
-        import concurrent.futures
-
-        pool = concurrent.futures.ThreadPoolExecutor(max_workers = 1)
-        deferred.append(pool.submit(_merges_mismatch, tokenizer, layout))
-        pool.shutdown(wait = False)
     return {
         "layout": layout,
         "method": method,
@@ -755,7 +826,6 @@ def plan_stream_merge(
         "shard_identities": [
             recorded for _, recorded in base.__dict__.get("_unsloth_gguf_shard_identities") or ()
         ],
-        "deferred_checks": deferred,
     }, None
 
 
@@ -1001,10 +1071,6 @@ def write_stream_merged_gguf(
     layout = plan["layout"]
     if layout.get("shards"):
         _write_split_source(plan, output_path, chat_template)
-        for check in plan.get("deferred_checks", ()):
-            reason = check.result()
-            if reason is not None:
-                raise StreamMergeFallback(reason)
         return output_path
     header = _rewritten_header(layout, chat_template)
     alignment = layout["alignment"]
@@ -1015,10 +1081,6 @@ def write_stream_merged_gguf(
         if resident is not None:
             stack.callback(resident.close)
         _write_single_source(plan, layout, header, data_start, identity, output_path, resident)
-    for check in plan.get("deferred_checks", ()):
-        reason = check.result()
-        if reason is not None:
-            raise StreamMergeFallback(reason)
     return output_path
 
 

@@ -604,6 +604,7 @@ def test_bpe_merges_are_compared():
     assert sm._tokenizer_mismatch(tokenizer, values) is None
     values["tokenizer.ggml.merges"] = ["b a"]
     assert "merges" in sm._tokenizer_mismatch(tokenizer, values)
+    assert sm._bpe_merge_lines(tokenizer) == [b"a b"]
 
 
 def test_source_rewritten_after_planning_falls_back(tmp_path):
@@ -660,16 +661,17 @@ def test_stream_export_removes_a_stale_checkpoint(tmp_path):
     assert (out / "notes.txt").read_text() == "mine"
 
 
-def test_header_merges_are_checked_before_the_export_is_used(tmp_path):
+def test_header_merges_are_checked_against_the_tokenizer(tmp_path):
     model = _packed_lora(tmp_path, merges = ["t 0", "t1 0"])
     tokens = [f"t{i}" for i in range(_VOCAB)]
     plan, reason = sm.plan_stream_merge(model, _SpecialTokenizer(tokens), "q4_k_m")
-    assert plan is not None, reason
-    assert sm._header_merges(plan["layout"]) == ["t 0", "t1 0"]
-    with pytest.raises(sm.StreamMergeFallback, match = "merges"):
-        sm.write_stream_merged_gguf(plan, tmp_path / "merges.gguf")
-    plan, _ = sm.plan_stream_merge(model, None, "q4_k_m")
-    assert plan["deferred_checks"] == []
+    assert plan is None and "merges" in reason
+    layout = sm.read_gguf_layout(tmp_path / "tiny.gguf")
+    assert sm._header_merges(layout) == ["t 0", "t1 0"]
+    assert sm._header_strings_match(layout, sm._MERGES_KEY, ["t 0", "t1 0"])
+    assert not sm._header_strings_match(layout, sm._MERGES_KEY, ["t 0", "t1 1"])
+    assert sm._header_strings(layout, sm._TOKENS_KEY) == tokens
+    assert sm.plan_stream_merge(model, None, "q4_k_m")[0] is not None
 
 
 @pytest.mark.parametrize("method", ("crc32", "sums"))
