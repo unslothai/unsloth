@@ -511,6 +511,22 @@ _AUTO_FREE_TIE_BYTES = 256 * 1024**2
 _PINNED_AWAY_FROM_ZERO = False
 
 
+def _rocm_first_covered_ordinal(hw) -> Optional[int]:
+    """None (current device) unless ordinal 0 has no torch kernels; then the first ordinal that has them."""
+    try:
+        uncovered = hw.rocm_gpu_ids_without_torch_kernels()
+        if not uncovered:
+            return None
+        import torch
+
+        physical = hw._torch_ordinal_physical_ids(torch.cuda.device_count())
+    except Exception:  # noqa: BLE001 -- keep the current device
+        return None
+    if not physical or physical[0] not in uncovered:
+        return None
+    return next((o for o, pid in enumerate(physical) if pid not in uncovered), None)
+
+
 def resolve_auto_cuda_ordinal() -> Optional[int]:
     """The torch ordinal an AUTOMATIC diffusion load should run on, or None to keep the current device.
 
@@ -535,7 +551,7 @@ def resolve_auto_cuda_ordinal() -> Optional[int]:
         from utils.hardware import hardware as hw
 
         if hw.IS_ROCM:
-            return None
+            return _rocm_first_covered_ordinal(hw)
         visible = hw.get_parent_visible_gpu_ids()
         if len(visible) < 2:
             return None
