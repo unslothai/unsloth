@@ -1969,7 +1969,10 @@ class UnslothMuon(torch.optim.Optimizer):
             if key not in meshes:
                 meshes[key] = []
             meshes[key].append((p, g, buf))
-        for (mesh, dim, host), items in meshes.items():
+        for j, ((mesh, dim, host), items) in enumerate(meshes.items()):
+            if j and deferred is not None:
+                # Only the last mesh's reply stays in flight: the local estimate prices one.
+                deferred.flush()
             self._owner_ns_mesh(group, mesh, dim, host, items, lr, sr_steps, deferred)
 
     def _owner_ns_mesh(

@@ -344,3 +344,26 @@ def test_distributed_ns_keeps_the_serial_reply_order():
         assert r["calls"]["deferred_replies"] == 0, r["calls"]
         for whole, sharded in zip(r["whole"], r["sharded"]):
             assert (whole - sharded).norm() <= 1e-5 * whole.norm()
+
+
+def test_earlier_mesh_replies_land_before_the_next_mesh():
+    # Several owner meshes (or CPU-offloaded shards): only the last reply may stay in flight.
+    M = _load()
+
+    class Shard:
+        def __init__(self, device):
+            self.device = device
+
+        def to_local(self):
+            return torch.empty(0, device = self.device)
+
+    seen, deferred = [], M._Deferred()
+
+    class Fake:
+        def _owner_ns_mesh(self, group, mesh, dim, host, items, lr, sr_steps, deferred):
+            seen.append(len(deferred))
+            deferred.append(lambda: None)
+
+    members = [(Shard("cpu"), None, None, (mesh, 0)) for mesh in ("a", "b", "c")]
+    M.UnslothMuon._owner_ns(Fake(), {}, members, 0.1, {}, deferred)
+    assert seen == [0, 0, 0] and len(deferred) == 1
