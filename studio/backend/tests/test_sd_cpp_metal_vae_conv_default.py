@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Metal VAE direct conv is the default on Apple Silicon for the families whose VAE was measured there (the FLUX.2 VAE
-the FLUX.1 ``ae`` and the Qwen-Image-2.1 VAE), in every speed mode. ``UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT=0`` turns it off. CUDA, Vulkan,
-ROCm, CPU, Intel Macs, macOS VMs and every other family keep their argv."""
+"""Metal VAE direct conv is the default on Apple Silicon for the families whose VAE was measured there (the FLUX.2 VAE,
+the FLUX.1 ``ae`` and the Qwen-Image-2.1 VAE), in every speed mode. ``UNSLOTH_SD_CPP_METAL_VAE_CONV_DIRECT=0`` turns it
+off. CUDA, Vulkan, ROCm, CPU, Intel Macs, macOS VMs and every other family keep their argv."""
 
 from __future__ import annotations
 
@@ -42,7 +42,6 @@ _MEASURED_VAES = {
     # FLUX.3 Klein / Klein Base ship the FLUX.2 VAE byte for byte (sha256 d64f3a68...) in their own FP8 repos.
     ("unsloth/flux-3-image-klein-FP8", "vae/diffusion_pytorch_model.safetensors"),
     ("unsloth/flux-3-image-klein-base-FP8", "vae/diffusion_pytorch_model.safetensors"),
-    # Qwen-Image-2.1 and Turbo (measured on an M5 Max: decode 7.1 -> 4.3 s, 96.3 dB).
     ("unsloth/Qwen-Image-2.1-FP8", "vae/qwen_image_2.1_vae_bf16.safetensors"),
 }
 _DEFAULT_FAMILIES = {
@@ -332,7 +331,6 @@ def test_qwen_image_21_takes_the_metal_vae_default(tmp_path, monkeypatch, repo):
         "unsloth/Qwen-Image-2.1-FP8",
         "vae/qwen_image_2.1_vae_bf16.safetensors",
     )
-    # Off macOS the kwargs and the server argv stay exactly as before.
     assert _family_start_kwargs(fam) == {}
     linux = _server_cmd(_binary(tmp_path, GEMM_TAG, "sd-server"), "cuda", "off", False)
     assert "--conv-direct" not in linux
@@ -346,7 +344,6 @@ def test_qwen_image_21_takes_the_metal_vae_default(tmp_path, monkeypatch, repo):
         "--diffusion-fa",
         *_VAE_ON,
     ]
-    # Kill switch, a VAE on the CPU and a build without the implicit GEMM kernel keep the old argv.
     monkeypatch.setenv(_ENV, "0")
     assert native_speed_flags("off", [], "metal", _binary(tmp_path, GEMM_TAG), **kwargs) == []
     monkeypatch.delenv(_ENV)
