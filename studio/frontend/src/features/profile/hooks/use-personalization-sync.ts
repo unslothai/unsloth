@@ -67,6 +67,7 @@ const CUSTOM_GREETING_KEYS = [
   "greetingText",
   "greetingImageDataUrl",
 ] as const;
+const GREETING_KEYS = [...CUSTOM_GREETING_KEYS, "showGreetingSloth"] as const;
 const LINKED_CUSTOMIZATION_KEYS = [
   ["uiFont", "headingFont", "chatFont", "codeFont", "importedFonts"],
   ["sidebarNav", "sidebarNavAuto"],
@@ -96,6 +97,7 @@ type QueuedSave = {
   data: PersonalizationWrite;
   generation: number;
   serialized: string;
+  replacedRevision: number;
 };
 type RefValue<T> = { current: T };
 
@@ -129,23 +131,27 @@ function drainQueuedSave(
   authGenerationRef: RefValue<number>,
   lastSavedRef: RefValue<string>,
   baselineSavedRef: RefValue<boolean>,
+  savedRevisionRef: RefValue<number>,
 ): void {
   if (saveInFlightRef.current) return;
   const next = queuedSaveRef.current;
   if (!next) return;
   queuedSaveRef.current = null;
-  if (next.serialized === lastSavedRef.current) return;
+  const replaced = next.replacedRevision !== savedRevisionRef.current;
+  if (next.serialized === lastSavedRef.current && !replaced) return;
   saveInFlightRef.current = true;
   void savePersonalization(
     changedPayload(
       next.data,
       baselineSavedRef.current ? lastSavedRef.current : "",
+      replaced,
     ),
   )
     .then(() => {
       if (authGenerationRef.current === next.generation) {
         lastSavedRef.current = next.serialized;
         baselineSavedRef.current = true;
+        savedRevisionRef.current = next.replacedRevision;
       }
     })
     .catch(() => {
@@ -163,6 +169,7 @@ function drainQueuedSave(
           authGenerationRef,
           lastSavedRef,
           baselineSavedRef,
+          savedRevisionRef,
         );
       }
     });
@@ -230,6 +237,7 @@ function changedFields(current: unknown, saved: unknown): unknown {
 function changedPayload(
   data: PersonalizationWrite,
   lastSaved: string,
+  replaced = false,
 ): PersonalizationUpdate {
   if (!lastSaved) return data;
   const saved = JSON.parse(lastSaved) as PersonalizationWrite;
@@ -240,10 +248,17 @@ function changedPayload(
   >;
   if (changed.profile) {
     changed.profile = withWholeGroups(changed.profile, data.profile, [
-      CUSTOM_GREETING_KEYS,
+      GREETING_KEYS,
     ]);
   }
-  if (
+  // A theme import replaces the whole look, including values equal to this window's baseline.
+  if (replaced) {
+    changed.appearance = {
+      ...changed.appearance,
+      palette: data.appearance.palette,
+      customization: data.appearance.customization,
+    };
+  } else if (
     changed.appearance?.customization &&
     isDefaultCustomization(data.appearance.customization)
   ) {
@@ -328,6 +343,7 @@ export function usePersonalizationSync(enabled: boolean): void {
   const latestLanguageRef = useRef(language);
   const lastSavedRef = useRef("");
   const baselineSavedRef = useRef(true);
+  const savedRevisionRef = useRef(0);
   const saveInFlightRef = useRef(false);
   const queuedSaveRef = useRef<QueuedSave | null>(null);
 
@@ -338,6 +354,7 @@ export function usePersonalizationSync(enabled: boolean): void {
       authGenerationRef,
       lastSavedRef,
       baselineSavedRef,
+      savedRevisionRef,
     );
   }, []);
 
@@ -362,6 +379,8 @@ export function usePersonalizationSync(enabled: boolean): void {
     const generation = authGenerationRef.current;
     lastSavedRef.current = "";
     baselineSavedRef.current = true;
+    savedRevisionRef.current =
+      useAppearanceCustomStore.getState().replacedRevision;
     queuedSaveRef.current = null;
     if (!enabled) {
       return;
@@ -466,6 +485,8 @@ export function usePersonalizationSync(enabled: boolean): void {
               JSON.stringify(latestCustomizationRef.current)
           ) {
             useAppearanceCustomStore.getState().replaceAll(nextCustomization);
+            savedRevisionRef.current =
+              useAppearanceCustomStore.getState().replacedRevision;
           }
           if (nextLanguage !== latestLanguageRef.current) {
             const localeResult = await setLocale(nextLanguage, {
@@ -584,12 +605,20 @@ export function usePersonalizationSync(enabled: boolean): void {
       language,
     );
     const currentSerialized = serialized(current);
-    if (currentSerialized === lastSavedRef.current) return;
+    const replacedRevision =
+      useAppearanceCustomStore.getState().replacedRevision;
+    if (
+      currentSerialized === lastSavedRef.current &&
+      replacedRevision === savedRevisionRef.current
+    ) {
+      return;
+    }
     const id = window.setTimeout(() => {
       queuedSaveRef.current = {
         data: current,
         generation: authGenerationRef.current,
         serialized: currentSerialized,
+        replacedRevision,
       };
       drainSaveQueue();
     }, PUSH_DEBOUNCE_MS);

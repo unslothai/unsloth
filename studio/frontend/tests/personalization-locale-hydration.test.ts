@@ -202,15 +202,16 @@ function setup(
   const saves: SavedPayload[] = [];
   const localeCalls: unknown[] = [];
   let customization = sanitizeCustomization(options.localCustomization);
+  let replacedRevision = 0;
+  let palette = "standard";
+  const replaceAll = (next: unknown) => {
+    customization = sanitizeCustomization(next);
+    replacedRevision += 1;
+  };
   const appearanceStore = Object.assign(
     (select: (state: unknown) => unknown) => select({ customization }),
     {
-      getState: () => ({
-        customization,
-        replaceAll: (next: unknown) => {
-          customization = sanitizeCustomization(next);
-        },
-      }),
+      getState: () => ({ customization, replacedRevision, replaceAll }),
     },
   );
   let profile: Profile = {
@@ -254,10 +255,12 @@ function setup(
       saves.push(data);
       return options.saveGate?.() ?? Promise.resolve();
     },
-    setPalette: () => undefined,
+    setPalette: (next: string) => {
+      palette = next;
+    },
     setTheme: () => undefined,
     useAppearanceCustomStore: appearanceStore,
-    usePalette: () => ({ palette: "standard" }),
+    usePalette: () => ({ palette }),
     useTheme: () => ({ theme: "system" }),
   };
   const { usePersonalizationSync } = loadWithStubs<{
@@ -309,6 +312,14 @@ function setup(
     },
     reset() {
       customization = sanitizeCustomization({});
+    },
+    // What a theme import does: replace the whole customization and set the palette.
+    importTheme(next: Record<string, unknown>, nextPalette: string) {
+      replaceAll(next);
+      palette = nextPalette;
+    },
+    setGreeting(next: Partial<Profile>) {
+      profile = { ...profile, ...next };
     },
     rename(displayName: string) {
       profile = { ...profile, displayName };
@@ -783,5 +794,131 @@ test("resetting customization uploads every default so another device's edits ar
     app.saves[0].appearance.customization,
     sanitizeCustomization({}),
   );
+  app.host.unmount();
+});
+
+test("choosing a greeting mode also uploads the visibility flag it sets", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, greetingCustomSaved: true },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.setGreeting({ showGreetingSloth: true, greetingStyle: "image" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.equal(app.saves[0].profile.greetingStyle, "image");
+  assert.equal(app.saves[0].profile.showGreetingSloth, true);
+  assert.equal(app.saves[0].profile.displayName, undefined);
+  app.host.unmount();
+});
+
+test("turning the greeting off also uploads the custom greeting it hides", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, greetingCustomSaved: true },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.setGreeting({ showGreetingSloth: false });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.equal(app.saves[0].profile.showGreetingSloth, false);
+  assert.equal(
+    app.saves[0].profile.greetingStyle,
+    greeting.DEFAULT_GREETING.greetingStyle,
+  );
+  app.host.unmount();
+});
+
+test("importing a theme uploads its whole look, including values equal to the baseline", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, greetingCustomSaved: true },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.importTheme({ codeLineNumbers: false, uiFont: "Arial" }, "standard");
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.deepEqual(
+    app.saves[0].appearance.customization,
+    app.customization(),
+  );
+  assert.equal(app.saves[0].appearance.palette, "standard");
+  assert.equal(app.saves[0].profile, undefined);
+
+  app.edit({ chatFont: "Arial" });
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 2);
+  assert.equal(app.saves[1].appearance.palette, undefined);
+  assert.equal(app.saves[1].appearance.customization.codeLineNumbers, undefined);
+  app.host.unmount();
+});
+
+test("importing a theme identical to the baseline still uploads it", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, greetingCustomSaved: true },
+  });
+  app.render();
+  await settle();
+  app.render();
+
+  app.importTheme(app.customization(), "standard");
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 1);
+  assert.deepEqual(app.saves[0].appearance.customization, app.customization());
+
+  app.render();
+  app.runTimers();
+  await settle();
+  assert.equal(app.saves.length, 1);
+  app.host.unmount();
+});
+
+test("hydrating the server customization is not treated as a theme import", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: {
+      ...remote,
+      version: 6,
+      greetingCustomSaved: true,
+      appearance: { ...remote.appearance, customization: { uiFont: "Arial" } },
+    },
+  });
+  app.render();
+  await settle();
+  app.render();
+  app.runTimers();
+  await settle();
+  assert.equal(app.saves.length, 0);
+
+  app.rename("Ada");
+  app.render();
+  app.runTimers();
+  await settle();
+  assert.deepEqual(app.saves[0], { version: 6, profile: { displayName: "Ada" } });
   app.host.unmount();
 });
