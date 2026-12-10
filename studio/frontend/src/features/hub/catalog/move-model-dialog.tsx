@@ -109,11 +109,46 @@ export function eligibleMoveDestinations(
   return result;
 }
 
+export function canMoveToHfCache(
+  source?: string,
+  sourcePath?: string,
+): boolean {
+  if (source) {
+    return source === "hf_cache";
+  }
+  return Boolean(
+    sourcePath && /(?:^|[\\/])models--[^\\/]+(?:[\\/]|$)/.test(sourcePath),
+  );
+}
+
+export function buildMoveDestinationOptions(
+  sourcePath: string,
+  folders: ReadonlyArray<{ path: string; label?: string; status?: string }>,
+  options?: { source?: string; hfCacheDir?: string | null },
+): MoveDestinationOption[] {
+  const candidates: Array<{ path: string; label?: string; status?: string }> =
+    [];
+  if (
+    options?.hfCacheDir &&
+    canMoveToHfCache(options.source, sourcePath)
+  ) {
+    candidates.push({
+      path: options.hfCacheDir,
+      label: "Hugging Face cache",
+    });
+  }
+  for (const folder of folders) {
+    candidates.push(folder);
+  }
+  return eligibleMoveDestinations(sourcePath, candidates);
+}
+
 export function MoveModelDialog({
   open,
   onOpenChange,
   modelLabel,
   sourcePath,
+  source,
   modelId,
   onMoved,
 }: {
@@ -121,6 +156,7 @@ export function MoveModelDialog({
   onOpenChange: (open: boolean) => void;
   modelLabel: string;
   sourcePath: string;
+  source?: string;
   modelId?: string;
   onMoved?: (result: MoveLocalModelResult) => void;
 }) {
@@ -129,9 +165,10 @@ export function MoveModelDialog({
   const [selectedDir, setSelectedDir] = useState("");
   const [leaveSymlink, setLeaveSymlink] = useState(false);
   const [moving, setMoving] = useState(false);
+  const allowHfCache = canMoveToHfCache(source, sourcePath);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !allowHfCache) return;
     let cancelled = false;
     getModelsFolder()
       .then((path) => {
@@ -143,19 +180,16 @@ export function MoveModelDialog({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [allowHfCache, open]);
 
-  const destinations = useMemo(() => {
-    const candidates: Array<{ path: string; label?: string; status?: string }> =
-      [];
-    if (modelsFolder) {
-      candidates.push({ path: modelsFolder, label: "Hugging Face cache" });
-    }
-    for (const folder of folders) {
-      candidates.push({ path: folder.path, status: folder.status });
-    }
-    return eligibleMoveDestinations(sourcePath, candidates);
-  }, [folders, modelsFolder, sourcePath]);
+  const destinations = useMemo(
+    () =>
+      buildMoveDestinationOptions(sourcePath, folders, {
+        source,
+        hfCacheDir: allowHfCache ? modelsFolder : null,
+      }),
+    [allowHfCache, folders, modelsFolder, source, sourcePath],
+  );
 
   const effectiveDestination = destinations.some((d) => d.path === selectedDir)
     ? selectedDir

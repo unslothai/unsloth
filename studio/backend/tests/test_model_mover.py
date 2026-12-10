@@ -512,3 +512,44 @@ def test_move_holds_load_gates_across_final_check_and_commit(move_env, monkeypat
     assert hf_repo.is_dir()
     assert not (folder_b / "models--org--race").exists()
     assert not any(p.name.startswith(".unsloth-move-") for p in folder_b.iterdir())
+
+
+def test_non_hf_model_cannot_move_into_unregistered_hf_cache_root(move_env):
+    hf_cache = move_env["hf_cache"]
+    folder_a = move_env["folder_a"]
+
+    custom_file = folder_a / "local-weights.gguf"
+    custom_file.write_bytes(b"weights")
+    move_env["rows"].append(_row(custom_file, "custom"))
+
+    custom_dir = folder_a / "local-safetensors"
+    custom_dir.mkdir()
+    (custom_dir / "config.json").write_text("{}")
+    move_env["rows"].append(_row(custom_dir, "models_dir"))
+
+    # Moving non-HF rows into hf_cache is rejected unless hf_cache is a registered custom folder.
+    for target in (custom_file, custom_dir):
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(model_mover.move_local_model_response(str(target), str(hf_cache)))
+        assert exc.value.status_code == 400
+    assert custom_file.is_file()
+    assert custom_dir.is_dir()
+    assert not (hf_cache / custom_file.name).exists()
+    assert not (hf_cache / custom_dir.name).exists()
+
+    # An hf_cache repo currently living inside a custom folder can still move back to hf_cache.
+    relocated_hf, _ = _write_hf_repo(folder_a, "models--org--back")
+    move_env["rows"].append(
+        _row(relocated_hf, "hf_cache", model_id = "org/back", load_id = str(relocated_hf))
+    )
+    res_hf = asyncio.run(model_mover.move_local_model_response(str(relocated_hf), str(hf_cache)))
+    assert res_hf.status == "moved"
+    assert (hf_cache / "models--org--back").is_dir()
+
+    # If the user explicitly registers hf_cache as a custom folder, non-HF moves into it work too.
+    move_env["folders"].append({"id": 99, "path": str(hf_cache), "recursive": False})
+    res_registered = asyncio.run(
+        model_mover.move_local_model_response(str(custom_file), str(hf_cache))
+    )
+    assert res_registered.status == "moved"
+    assert (hf_cache / "local-weights.gguf").read_bytes() == b"weights"
