@@ -130,7 +130,7 @@ def pick_device() -> str:
 
 
 def build_colored_glb(vertices: Any, faces: Any, vertex_colors: Any) -> bytes:
-    """Assembles a binary glTF from raw arrays. Pure, so tests run it without torch or a GPU."""
+    """Assembles a binary glTF from raw SF3D mesh arrays. Pure, so tests run it without torch or a GPU."""
     import numpy as np
     import trimesh
 
@@ -140,6 +140,15 @@ def build_colored_glb(vertices: Any, faces: Any, vertex_colors: Any) -> bytes:
         vertex_colors = np.asarray(vertex_colors, dtype = np.uint8),
         process = False,
     )
+    # Match upstream sf3d/system.py: convert from SF3D's Z-up frame to glTF Y-up
+    # and flip MarchingTetrahedraHelper's inward-facing triangle winding outward.
+    mesh.apply_transform(
+        trimesh.transformations.rotation_matrix(np.radians(-90), [1, 0, 0])
+    )
+    mesh.apply_transform(
+        trimesh.transformations.rotation_matrix(np.radians(90), [0, 1, 0])
+    )
+    mesh.invert()
     data = mesh.export(file_type = "glb")
     if not isinstance(data, (bytes, bytearray)):
         raise ThreeDGenerationError("trimesh returned a non-binary GLB export")

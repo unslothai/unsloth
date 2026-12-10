@@ -195,7 +195,8 @@ def test_build_colored_glb_roundtrip() -> None:
     import numpy as np
 
     vertices = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
-    faces = np.array([[0, 2, 1], [0, 1, 3], [0, 2, 3], [1, 2, 3]])
+    # Inward-facing tetrahedron matching MarchingTetrahedraHelper output (negative signed volume).
+    faces = np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])
     colors = np.array([[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0]], dtype = np.uint8)
 
     data = three_d.build_colored_glb(vertices, faces, colors)
@@ -205,6 +206,10 @@ def test_build_colored_glb_roundtrip() -> None:
     assert reloaded.vertices.shape[0] == 4
     assert reloaded.faces.shape[0] == 4
     assert reloaded.visual.vertex_colors is not None
+    # Outward-facing winding after mesh.invert() gives positive signed volume.
+    assert reloaded.volume > 0
+    # SF3D +Z up (0, 0, 1) rotates to glTF +Y up (0, 1, 0).
+    assert np.any(np.all(np.isclose(reloaded.vertices, [0.0, 1.0, 0.0], atol = 1e-5), axis = 1))
 
 
 def _fake_transformers(monkeypatch, *, with_pruning: bool, with_head_mask: bool):
