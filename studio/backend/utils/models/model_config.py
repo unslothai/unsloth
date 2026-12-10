@@ -4099,7 +4099,6 @@ def _is_eagle3_drafter_child(
 def _classify_export_dir(
     directory: Path, *, require_complete_merged: bool = False
 ) -> Tuple[Optional[str], Optional[str], Optional[List[Path]]]:
-    """(export_type, base_model, gguf_files) of an export folder, or (None, None, None)."""
     from core.inference.diffusion_lora import is_image_lora_file
 
     if not directory.is_dir() or not within_account(directory):

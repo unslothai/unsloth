@@ -104,14 +104,11 @@ def test_one_level_sharded_merged_requires_all_shards():
     }
     (merged / "model.safetensors.index.json").write_text(json.dumps(index), encoding = "utf-8")
 
-    # Missing second shard: must not be listed yet.
     assert run_as(OWNER, model_config.scan_exported_models) == []
 
-    # Malformed index JSON: must not be listed.
     (merged / "model.safetensors.index.json").write_text("{not-json", encoding = "utf-8")
     assert run_as(OWNER, model_config.scan_exported_models) == []
 
-    # Restore valid index and write the missing shard: now listed.
     (merged / "model.safetensors.index.json").write_text(json.dumps(index), encoding = "utf-8")
     (merged / "model-00002-of-00002.safetensors").write_bytes(b"weights-2")
 
