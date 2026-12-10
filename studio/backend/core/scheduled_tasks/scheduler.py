@@ -197,7 +197,11 @@ def _resolve_prompt_variables(prompt: str, variables_raw: Any, task: dict, now_m
     return _PROMPT_VARIABLE.sub(replace, prompt)
 
 
-def _run_instructions(task: dict, now_ms: int, chat_settings: Optional[dict] = None) -> str:
+def _run_instructions(
+    task: dict,
+    now_ms: int,
+    chat_settings: Optional[dict] = None,
+) -> str:
     from core.agents_md import agents_md_text
     from storage import studio_db
     from utils.device_sync_settings import get_client_preferences

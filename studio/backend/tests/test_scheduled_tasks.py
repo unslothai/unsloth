@@ -3802,9 +3802,7 @@ def test_a_scheduled_seed_reaches_only_a_model_that_takes_one(monkeypatch, on_np
 
     monkeypatch.setattr(inference_routes, "_npu_chat_completions", npu_chat)
     monkeypatch.setattr(inference_routes, "_normalize_chat_reasoning_controls", local_chat)
-    payload = ChatCompletionRequest(
-        stream = True, messages = [{"role": "user", "content": "Hi"}]
-    )
+    payload = ChatCompletionRequest(stream = True, messages = [{"role": "user", "content": "Hi"}])
     payload._scheduled_seed = 7
     request = SimpleNamespace(headers = {}, scope = {}, state = SimpleNamespace())
     with pytest.raises(Captured):
