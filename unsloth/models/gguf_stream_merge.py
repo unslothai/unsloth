@@ -362,9 +362,12 @@ def _rope_mismatch(config, layout):
     if theta is not None and base is not None and not _f32_equal(theta, base):
         return "rope_theta differs from the source GGUF's"
     rope_type = str(params.get("rope_type") or params.get("type") or "default").lower()
-    if rope_type == "default":
-        return None
     scaling = str(values.get(f"{arch}.rope.scaling.type") or "none").lower()
+    if rope_type == "default":
+        has_freqs = any(t["name"] == "rope_freqs.weight" for t in layout["tensors"])
+        if scaling != "none" or has_freqs:
+            return "the source GGUF scales RoPE and the model does not"
+        return None
     if rope_type in ("linear", "yarn"):
         factor = values.get(f"{arch}.rope.scaling.factor")
         if (

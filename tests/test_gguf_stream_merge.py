@@ -323,6 +323,8 @@ def test_rope_changed_at_load_takes_the_16bit_route(tmp_path):
     assert "rope_theta" in sm._rope_mismatch(text, layout)
     text.rope_parameters = {"rope_type": "default", "rope_theta": 10000.0}
     assert sm._rope_mismatch(text, layout) is None
+    layout["values"]["llama.rope.scaling.type"] = "linear"
+    assert "scales RoPE" in sm._rope_mismatch(text, layout)
 
 
 def test_llama3_rope_factors_are_checked_against_rope_freqs(tmp_path):
