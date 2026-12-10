@@ -142,12 +142,8 @@ def build_colored_glb(vertices: Any, faces: Any, vertex_colors: Any) -> bytes:
     )
     # Match upstream sf3d/system.py: convert from SF3D's Z-up frame to glTF Y-up
     # and flip MarchingTetrahedraHelper's inward-facing triangle winding outward.
-    mesh.apply_transform(
-        trimesh.transformations.rotation_matrix(np.radians(-90), [1, 0, 0])
-    )
-    mesh.apply_transform(
-        trimesh.transformations.rotation_matrix(np.radians(90), [0, 1, 0])
-    )
+    mesh.apply_transform(trimesh.transformations.rotation_matrix(np.radians(-90), [1, 0, 0]))
+    mesh.apply_transform(trimesh.transformations.rotation_matrix(np.radians(90), [0, 1, 0]))
     mesh.invert()
     data = mesh.export(file_type = "glb")
     if not isinstance(data, (bytes, bytearray)):
