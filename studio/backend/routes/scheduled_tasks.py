@@ -51,6 +51,8 @@ ThreadId = Annotated[str, Field(max_length = 128), AfterValidator(_not_blank)]
 # Chat's tools: web search, the Code group (Python, Terminal, file edits) and computer use.
 Tool = Literal["web_search", "code", "computer"]
 Tools = Annotated[list[Tool], Field(max_length = 3), AfterValidator(_unique)]
+
+
 # Chat's skill name rule (SKILL_NAME_PATTERN in skills-api.ts).
 def _no_double_hyphen(value: str) -> str:
     if "--" in value:
@@ -294,7 +296,6 @@ def _check_tool_grants(stored: Optional[dict], changes: dict) -> None:
 def _computer_unavailable() -> Optional[str]:
     """Why this caller's scheduled tasks can't use the computer, or None when they can."""
     from core.inference.computer_use import policy as computer_policy
-
     try:
         return computer_policy.scheduled_unavailable_reason()
     except Exception:  # noqa: BLE001 - an unreadable desktop reads as unavailable
@@ -438,7 +439,6 @@ def delete_scheduled_task(
         # Its own folder, once its last run lets go. Also with a projectId: a deleted project leaves
         # the id behind and runs fall back to this folder. A project's folder is never touched.
         from core.scheduled_tasks.scheduler import remove_task_folder_when_idle
-
         remove_task_folder_when_idle(task_id)
     return Response(status_code = 204)
 

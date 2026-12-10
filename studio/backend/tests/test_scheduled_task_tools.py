@@ -27,10 +27,16 @@ from test_scheduled_tasks import make_task  # noqa: E402
 _NOT_IN_SCOPE = "Skill 'beta' is not one of this task's skills"
 
 
-def _generate(monkeypatch, producer, task = None):
+def _generate(
+    monkeypatch,
+    producer,
+    task = None,
+):
     monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
     app = SimpleNamespace(state = SimpleNamespace())
-    return asyncio.run(generate_answer(app, task or make_task(), {"id": "run-1"}, threading.Event()))
+    return asyncio.run(
+        generate_answer(app, task or make_task(), {"id": "run-1"}, threading.Event())
+    )
 
 
 def _fake_gguf(monkeypatch, tool_loop):
@@ -187,7 +193,9 @@ def test_skill_subset_mentions_load_only_the_chosen_skill_and_never_ask_for_the_
 
 
 @pytest.mark.parametrize(
-    ("task_skills", "beta_visible"), [(["alpha"], False), ("*", True)], ids = ["subset", "every-skill"]
+    ("task_skills", "beta_visible"),
+    [(["alpha"], False), ("*", True)],
+    ids = ["subset", "every-skill"],
 )
 def test_skill_subset_scopes_the_scheduled_run_and_not_the_scheduler(
     monkeypatch, skill_subset_root, task_skills, beta_visible
@@ -203,7 +211,9 @@ def test_skill_subset_scopes_the_scheduled_run_and_not_the_scheduler(
     assert skills.skill_in_scope("beta")
 
 
-def test_skill_subset_streamed_run_keeps_the_scope_while_its_body_runs(monkeypatch, skill_subset_root):
+def test_skill_subset_streamed_run_keeps_the_scope_while_its_body_runs(
+    monkeypatch, skill_subset_root
+):
     seen = []
 
     async def body():

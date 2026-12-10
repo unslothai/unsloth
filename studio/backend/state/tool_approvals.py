@@ -84,7 +84,6 @@ def denied_tool_message(reason) -> str:
 def _is_unattended() -> bool:
     # Lazy: keeps state/ free of an import-time dependency on core.inference.
     from core.inference.llama_keepwarm import is_unattended
-
     return is_unattended()
 
 
