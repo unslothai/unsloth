@@ -537,6 +537,12 @@ _PAD_HOOKED = "_unsloth_ep_pad_mask_hook"
 EP_PADDING_STATS = {"masked_calls": 0, "pairs_sent": 0, "pad_rows": 0, "replayed": 0}
 _LIVE_MASKS = threading.local()
 _PAD_KEEP = weakref.WeakKeyDictionary()
+# (send, recv) row counts of each first-pass experts call of a checkpoint routing frame, by entry: its replay routes
+# the same rows to the same ranks, so it skips the count all_to_all and both host syncs. Every rank records and
+# replays the same calls (the frame entries follow the model's call order), so all issue the same collectives.
+_SPLIT_COUNTS = weakref.WeakKeyDictionary()
+_REPLAY_COUNTS_ENV = "UNSLOTH_EP_REPLAY_COUNTS"
+EP_REPLAY_STATS = {"counts_stored": 0, "counts_reused": 0}
 # Plain reentrant checkpoint: its no_grad first pass stores kept rows under that call's autograd node, which runs the
 # recompute; two outstanding forwards cannot read each other's rows. No checkpoint function is rebound.
 _PAD_PENDING = "_unsloth_ep_pad_pending"
@@ -816,10 +822,26 @@ def _ep_experts(shard, prior, hidden, index, weights):
         EP_PADDING_STATS["masked_calls"] += 1
         EP_PADDING_STATS["pad_rows"] = EP_PADDING_STATS["pad_rows"] + (~keep).sum()
     dest, token = need.t().nonzero(as_tuple = True)  # grouped by destination rank
-    send = torch.bincount(dest, minlength = ep)
-    counts = torch.empty_like(send)
-    dist.all_to_all_single(counts, send, group = group)
-    send, recv = send.tolist(), counts.tolist()
+    call = _routing_call() if os.environ.get(_REPLAY_COUNTS_ENV, "1") != "0" else None
+    split = None
+    if call is not None and call[0].replaying:
+        split = _SPLIT_COUNTS.get(call[0], {}).get(call[1])
+        if split is not None and sum(split[0]) != dest.numel():
+            raise RuntimeError(
+                "Unsloth: an expert parallel checkpoint replay routed a different number of rows than its first "
+                f"pass ({dest.numel()} vs {sum(split[0])}); set {_REPLAY_COUNTS_ENV}=0 and report this."
+            )
+    if split is not None:
+        send, recv = split
+        EP_REPLAY_STATS["counts_reused"] += 1
+    else:
+        send = torch.bincount(dest, minlength = ep)
+        counts = torch.empty_like(send)
+        dist.all_to_all_single(counts, send, group = group)
+        send, recv = send.tolist(), counts.tolist()
+        if call is not None and not call[0].replaying:
+            _SPLIT_COUNTS.setdefault(call[0], {})[call[1]] = (send, recv)
+            EP_REPLAY_STATS["counts_stored"] += 1
     EP_PADDING_STATS["pairs_sent"] += sum(send)
     (got_index,) = _Exchange.apply(send, recv, group, index.index_select(0, token))
     got_x, got_w = _Exchange.apply(
