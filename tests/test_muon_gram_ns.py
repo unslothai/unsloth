@@ -816,7 +816,9 @@ def test_float16_gram_keeps_near_zero_matrices(monkeypatch, norm):
             err,
         )  # float16 Gram: ~4e-3 on gaussians, the direct bfloat16 path ~1e-2
     # kappa = 1 for the normalized matrix: identical to scaling by the constant alone
-    monkeypatch.setattr(kernel, "_kappa", lambda X, growth = 1.0: torch.ones(X.size(0), 1, 1))
+    monkeypatch.setattr(
+        kernel, "_kappa", lambda X, growth = 1.0, buf = None: torch.ones(X.size(0), 1, 1)
+    )
     plain = kernel.gram_newton_schulz_sym([Xb.clone()], CO, (2, 2, 1)).double()
     assert torch.equal(plain[0], out[0])
 
@@ -835,7 +837,7 @@ def test_kappa_is_one_for_normalized_and_a_power_of_two_otherwise():
     assert torch.equal(torch.log2(k), torch.round(torch.log2(k)))
 
 
-@pytest.mark.parametrize("norm", [1e-2, 3e-3, 1e-3, 1e-4, 1e-9, 1e-30])
+@pytest.mark.parametrize("norm", [1e-2, 3e-3, 1e-3, 1e-4, 1e-9, 1e-22, 1e-25, 1e-28, 1e-30, 1e-35])
 @pytest.mark.parametrize("kind", ["single_entry", "outlier_column"])
 def test_float16_gram_keeps_concentrated_near_zero_matrices_finite(monkeypatch, norm, kind):
     """A near-zero matrix grows by |a| per step until it saturates: lifted to norm 1 with its mass in one entry (or
@@ -863,3 +865,15 @@ def test_kappa_cap_follows_the_iteration_growth():
     assert k[0] == 1  # normalized: unchanged
     peak = torch.clamp(X.flatten(1).norm(dim = 1) * k * 3.4445**5, max = kernel._KAPPA_SATURATION * k)
     assert (peak <= kernel._KAPPA_HEADROOM).all(), peak
+
+
+@pytest.mark.parametrize("norm", [1.0, 1e-3, 1e-20, 1e-25, 1e-29])
+def test_kappa_reads_the_norm_below_float32_square_underflow(norm):
+    """Squares of entries below ~1e-19 underflow in float32: kappa still lifts the matrix to norm ~1."""
+    kernel = _kernel_module()
+    X = torch.zeros(1, 8, 16, dtype = torch.float64)
+    X[0, 2, 3], X[0, 5, 9] = 0.6, 0.8
+    Xb = (X * norm).to(torch.bfloat16)
+    true = torch.linalg.vector_norm(Xb.double()).item()
+    scaled = true * kernel._kappa(Xb).item()
+    assert 2**-0.6 < scaled < 2**0.6, (norm, scaled)
