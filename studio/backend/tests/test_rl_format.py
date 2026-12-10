@@ -253,42 +253,6 @@ def test_warmup_reports_step_n_of_m_and_stops_on_cancel():
     assert seen[-1] == (8, 20) and control.should_training_stop
 
 
-def test_the_run_shows_warmup_progress_as_step_n_of_m():
-    import inspect
-
-    from core.training import trainer
-
-    source = inspect.getsource(trainer)
-    assert 'status_message = f"Format warm-up: step {step} of {steps}..."' in source
-
-
-def test_the_run_fits_the_warmup_to_its_grpo_completion_cap():
-    import inspect
-
-    from core.training import trainer
-
-    source = inspect.getsource(trainer)
-    call = source[source.index("run_format_warmup(\n") :]
-    call = call[: call.index("\n                    )\n")]
-    assert "max_completion_length = rl_lengths(" in call and "rl_settings" in call
-
-
-def test_the_tool_refusal_and_the_offline_skip_come_before_the_warmup():
-    # A refused dataset costs no SFT steps, and an offline run without the warm-up set still trains.
-    import inspect
-
-    from core.training import trainer
-
-    src = inspect.getsource(trainer)
-    refuse = src.index("for rows in (rl_train, eval_dataset):\n")
-    load = src.index("warmup_source = load_warmup_source()")
-    run = src.index("run_format_warmup(\n")
-    assert refuse < load < run
-    assert "if not hf_env_offline():\n" in src[load:run]
-    assert "self._record_warning(warmup_offline_warning())" in src[load:run]
-    assert rl_format.WARMUP_DATASET in rl_format.warmup_offline_warning()
-
-
 def test_the_warmup_reads_the_source_it_was_handed(monkeypatch):
     monkeypatch.setattr(rl_format, "load_warmup_source", lambda: pytest.fail("loaded again"))
     assert len(build_warmup_dataset(_tok(), 400, rows = 10, dataset = ROWS)) > 0
@@ -336,23 +300,6 @@ def test_the_reasoning_format_refuses_eval_rows_it_would_drop_turns_from(monkeyp
         )
 
 
-def test_the_python_reward_worker_starts_before_the_warmup_and_is_handed_on():
-    # A Python reward that can't load fails the run before any SFT step, not after the warm-up.
-    import inspect
-
-    from core.training import trainer
-
-    src = inspect.getsource(trainer)
-    start = src.index("reward_worker = start_reward_worker(")
-    run = src.index("run_format_warmup(\n")
-    build = src.index("self.trainer = build_rl_trainer(")
-    assert start < run < build
-    assert "reward_worker = reward_worker," in src[build:]
-    # A failed warm-up or trainer build closes the worker; only a built trainer owns it.
-    failed = src.index("except BaseException:", build)
-    assert "reward_worker.close()" in src[failed : failed + 300]
-
-
 def test_start_reward_worker_skips_rule_only_runs_and_uses_the_one_handed_in():
     from core.training import rl
 
@@ -374,3 +321,322 @@ def test_start_reward_worker_skips_rule_only_runs_and_uses_the_one_handed_in():
     assert worker.mode == "auto" and Worker.started == 1
     funcs = rl._reward_funcs(py, Worker, lambda specs, w: [w], lambda s: None, worker = worker)
     assert funcs == [worker] and Worker.started == 1
+
+
+@pytest.mark.parametrize(
+    "reply, reference, numeric",
+    [
+        ("<end_working_out><SOLUTION>72 apples</SOLUTION>", "#### 72", 3.5),
+        ("<end_working_out><SOLUTION>\\boxed{72}</SOLUTION>", "#### 72", 3.5),
+        ("<end_working_out><SOLUTION>$72</SOLUTION>", "#### 72", 3.5),
+        ("<end_working_out><SOLUTION>71</SOLUTION>", "#### 72", -1.5),
+        ("<end_working_out><SOLUTION>-3 degrees</SOLUTION>", "#### -3", 3.5),
+        ("<end_working_out><SOLUTION>1,234.5</SOLUTION>", "#### 1234.5", 3.5),
+        ("<SOLUTION>9</SOLUTION> then <SOLUTION>72</SOLUTION>", "#### 72", 3.5),
+        ("<SOLUTION>none</SOLUTION> 72", "#### 72", -2.5),
+    ],
+)
+def test_solution_numeric_reads_the_leading_number_like_the_notebooks(reply, reference, numeric):
+    # A correct answer with a unit or a box scores full, above a wrong bare number.
+    from core.training.rewards import get_reward, make_reward_func
+
+    reward = make_reward_func(get_reward("solution-numeric"))
+    question = "Natalia sold 48 clips in April and 24 in May. How many?\n"
+    assert reward(completions = [reply], answer = [question + reference]) == [numeric]
+
+
+@pytest.mark.parametrize(
+    "reply, score",
+    [("$72", 3.0), ("$ 72", 3.0), ("72", 3.0), ("71", 0.0), ("72 apples", 0.0)],
+)
+def test_solution_exact_ignores_a_currency_sign(reply, score):
+    from core.training.rewards import get_reward, make_reward_func
+    reward = make_reward_func(get_reward("solution-exact"))
+    assert reward(completions = [f"<SOLUTION>{reply}</SOLUTION>"], answer = ["#### 72"]) == [score]
+
+
+def _no_eos_tokenizer():
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    inner = Tokenizer(models.WordLevel({"[UNK]": 0, "q": 1}, unk_token = "[UNK]"))
+    inner.pre_tokenizer = pre_tokenizers.Whitespace()
+    return PreTrainedTokenizerFast(tokenizer_object = inner, unk_token = "[UNK]")
+
+
+def test_a_tokenizer_with_no_eos_renders_the_template_without_one():
+    tok = _no_eos_tokenizer()
+    assert tok.eos_token is None
+    apply_reasoning_template(tok)
+    text = tok.apply_chat_template(
+        [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}],
+        tokenize = False,
+    )
+    assert text == SYSTEM_PROMPT + "qa"
+    prompt = tok.apply_chat_template(
+        [{"role": "user", "content": "q"}], tokenize = False, add_generation_prompt = True
+    )
+    assert prompt == SYSTEM_PROMPT + "q" + REASONING_START
+
+
+@pytest.fixture
+def real_trl(monkeypatch):
+    # On a Mac, importing unsloth elsewhere in the session swaps trl's SFT names for MLX shims.
+    trl = pytest.importorskip("trl")
+    from trl.trainer.sft_config import SFTConfig
+    from trl.trainer.sft_trainer import SFTTrainer
+
+    monkeypatch.setattr(trl, "SFTConfig", SFTConfig)
+    monkeypatch.setattr(trl, "SFTTrainer", SFTTrainer)
+    return trl
+
+
+class _FakeSFTTrainer:
+    seen: dict = {}
+
+    def __init__(self, **kw):
+        _FakeSFTTrainer.seen = kw
+
+    def train(self):
+        from types import SimpleNamespace
+        return SimpleNamespace(metrics = {"train_loss": 1.0})
+
+
+def test_the_warmup_runs_one_example_per_step_whatever_the_grpo_batch(
+    monkeypatch, tmp_path, real_trl
+):
+    # The notebooks pre fine-tune at batch 1, accumulation 1; GRPO's batch is sized for generations.
+    monkeypatch.setattr(real_trl, "SFTTrainer", _FakeSFTTrainer)
+    monkeypatch.setattr(rl_format, "_warmup_optimizer", lambda device_backend = None: "adamw_torch")
+    config = {
+        "output_dir": str(tmp_path),
+        "max_seq_length": 400,
+        "per_device_train_batch_size": 8,
+        "gradient_accumulation_steps": 4,
+        "report_to": "none",
+    }
+    metrics = rl_format.run_format_warmup(None, _tok(), config, 30, dataset = ROWS * 40)
+    args = _FakeSFTTrainer.seen["args"]
+    assert (args.per_device_train_batch_size, args.gradient_accumulation_steps) == (1, 1)
+    assert args.max_steps == 30 and args.max_length == 400
+    # Two examples per step are tokenized, not batch x accumulation x 2.
+    assert len(_FakeSFTTrainer.seen["train_dataset"]) == 64
+    assert metrics == {"train_loss": 1.0}
+
+
+def test_the_warmup_trains_a_tiny_model_for_real(monkeypatch, tmp_path, real_trl):
+    # Built from a config, so nothing is downloaded; the rows stand in for OpenMathReasoning.
+    torch = pytest.importorskip("torch")
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+    words = "<pad> </s> [UNK] 1+1? 2+2? add four 2 4".split()
+    words += [REASONING_START, "<end_working_out>", "<SOLUTION>", "</SOLUTION>"]
+    inner = Tokenizer(models.WordLevel({w: i for i, w in enumerate(words)}, unk_token = "[UNK]"))
+    inner.pre_tokenizer = pre_tokenizers.Whitespace()
+    tok = PreTrainedTokenizerFast(
+        tokenizer_object = inner, unk_token = "[UNK]", eos_token = "</s>", pad_token = "<pad>"
+    )
+    apply_reasoning_template(tok)
+    torch.manual_seed(0)
+    model = LlamaForCausalLM(
+        LlamaConfig(
+            vocab_size = len(words),
+            hidden_size = 16,
+            intermediate_size = 32,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+            num_key_value_heads = 2,
+            max_position_embeddings = 2048,
+        )
+    )
+    monkeypatch.setattr(rl_format, "_warmup_optimizer", lambda device_backend = None: "adamw_torch")
+    monkeypatch.setattr(rl_format, "load_warmup_source", lambda: pytest.fail("downloaded"))
+    before = [p.detach().cpu().clone() for p in model.parameters()]
+    rows = [ROWS[0], ROWS[3]] * 4
+    seen = []
+    metrics = rl_format.run_format_warmup(
+        model,
+        tok,
+        {
+            "output_dir": str(tmp_path),
+            "max_seq_length": 2048,
+            "report_to": "none",
+            "per_device_train_batch_size": 4,
+            "gradient_accumulation_steps": 2,
+        },
+        3,
+        dataset = rows,
+        on_step = lambda step, steps: seen.append((step, steps)),
+    )
+    assert seen == [(1, 3), (2, 3), (3, 3)]
+    assert metrics["train_loss"] > 0
+    # Three single-example steps over eight rows.
+    assert metrics["epoch"] == pytest.approx(3 / 8)
+    assert any(not torch.equal(a, b.detach().cpu()) for a, b in zip(before, model.parameters()))
+
+
+class _Worker:
+    def __init__(self, log):
+        self.log = log
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+        self.log.append("close")
+
+
+def _wire(
+    monkeypatch,
+    *,
+    offline = False,
+    load = None,
+    warmup = None,
+):
+    from core.training import rl
+    import utils.utils
+
+    log, calls = [], {}
+    worker = _Worker(log)
+
+    def start(specs, settings):
+        log.append("worker")
+        calls["worker"] = (specs, settings)
+        return worker
+
+    def source():
+        log.append("load")
+        return load() if load else ROWS
+
+    def run(model, tokenizer, config_args, steps, **kw):
+        log.append("warmup")
+        calls["warmup"] = dict(kw, steps = steps, tokenizer = tokenizer)
+        kw["on_step"](3, steps)
+        if warmup:
+            warmup()
+
+    monkeypatch.setattr(rl, "start_reward_worker", start)
+    monkeypatch.setattr(rl_format, "load_warmup_source", source)
+    monkeypatch.setattr(rl_format, "run_format_warmup", run)
+    monkeypatch.setattr(utils.utils, "hf_env_offline", lambda: offline)
+    return log, calls, worker
+
+
+def _build(**kw):
+    from datasets import Dataset
+
+    statuses, warnings = [], []
+    log = kw.pop("log")
+    settings = kw.pop("settings", {"reasoning_format": True, "format_warmup_steps": 30})
+    fail_build = kw.pop("fail_build", False)
+
+    def build(worker):
+        log.append("build")
+        if fail_build:
+            raise RuntimeError("build failed")
+        return ("trainer", worker)
+
+    args = dict(
+        objective = "grpo",
+        rl_settings = settings,
+        resuming = False,
+        model = None,
+        tokenizer = "tok",
+        train_dataset = Dataset.from_list([{"prompt": [{"role": "user", "content": "q"}]}]),
+        eval_dataset = None,
+        config_args = {"max_seq_length": 2048},
+        reward_specs = [{"name": "p", "kind": "python"}],
+        build = build,
+        should_stop = lambda: False,
+        on_status = statuses.append,
+        on_warning = warnings.append,
+    )
+    args.update(kw)
+    return rl_format.warmup_then_build(**args), statuses, warnings
+
+
+def test_the_worker_and_the_warmup_come_before_the_trainer_which_gets_the_worker(monkeypatch):
+    # A Python reward that can't load fails the run before any SFT step, not after the warm-up.
+    from core.training.rl import rl_lengths
+
+    log, calls, worker = _wire(monkeypatch)
+    settings = {"reasoning_format": True, "format_warmup_steps": 30, "max_completion_length": 512}
+    trainer, statuses, warnings = _build(log = log, settings = settings)
+    assert log == ["worker", "load", "warmup", "build"]
+    assert trainer == ("trainer", worker) and not worker.closed
+    assert calls["worker"] == ([{"name": "p", "kind": "python"}], settings)
+    assert calls["warmup"]["steps"] == 30 and calls["warmup"]["dataset"] == ROWS
+    # Fitted to the GRPO completion cap, so it never teaches answers GRPO cuts off.
+    assert calls["warmup"]["max_completion_length"] == rl_lengths("grpo", 2048, settings)[1]
+    assert statuses == ["Format warm-up: step 0 of 30...", "Format warm-up: step 3 of 30..."]
+    assert warnings == []
+
+
+def test_rows_the_format_refuses_cost_no_worker_and_no_warmup(monkeypatch):
+    from datasets import Dataset
+
+    log, _, _ = _wire(monkeypatch)
+    turns = [{"role": "user", "content": "q"}, {"role": "tool", "content": "4"}]
+    with pytest.raises(ValueError, match = "tool"):
+        _build(log = log, eval_dataset = Dataset.from_list([{"prompt": turns}]))
+    assert log == []
+
+
+def test_offline_without_the_warmup_set_skips_it_and_still_trains(monkeypatch):
+    def missing():
+        raise OSError("not cached")
+
+    log, _, worker = _wire(monkeypatch, offline = True, load = missing)
+    trainer, statuses, warnings = _build(log = log)
+    assert log == ["worker", "load", "build"] and trainer == ("trainer", worker)
+    assert warnings == [rl_format.warmup_offline_warning()] and statuses == []
+    assert rl_format.WARMUP_DATASET in warnings[0]
+
+
+def test_online_a_failed_warmup_load_fails_the_run_and_closes_the_worker(monkeypatch):
+    def missing():
+        raise OSError("not cached")
+
+    log, _, worker = _wire(monkeypatch, load = missing)
+    with pytest.raises(OSError):
+        _build(log = log)
+    assert log == ["worker", "load", "close"] and worker.closed
+
+
+@pytest.mark.parametrize("where", ["warmup", "build"])
+def test_a_failed_warmup_or_build_closes_the_worker(monkeypatch, where):
+    def boom():
+        raise RuntimeError("warm-up failed")
+
+    log, _, worker = _wire(monkeypatch, warmup = boom if where == "warmup" else None)
+    with pytest.raises(RuntimeError):
+        _build(log = log, fail_build = where == "build")
+    assert worker.closed and log[-1] == "close"
+
+
+def test_a_cancel_during_the_warmup_returns_no_trainer(monkeypatch):
+    log, _, worker = _wire(monkeypatch)
+    trainer, _, _ = _build(log = log, should_stop = lambda: True)
+    assert trainer is None and log == ["worker", "load", "warmup", "close"]
+
+
+def test_a_resume_skips_the_warmup_and_leaves_the_worker_to_the_trainer(monkeypatch):
+    log, _, _ = _wire(monkeypatch)
+    trainer, statuses, _ = _build(log = log, resuming = True)
+    assert log == ["build"] and trainer == ("trainer", None) and statuses == []
+
+
+@pytest.mark.parametrize(
+    "beta, peft, warned",
+    [(0.04, True, True), (0.0, True, False), (None, True, False), (0.04, False, False)],
+)
+def test_a_lora_run_with_kl_beta_is_warned_the_reference_predates_the_warmup(
+    monkeypatch, beta, peft, warned
+):
+    from types import SimpleNamespace
+
+    log, _, _ = _wire(monkeypatch)
+    model = SimpleNamespace(peft_config = {"default": object()} if peft else None)
+    settings = {"reasoning_format": True, "format_warmup_steps": 30, "beta": beta}
+    _, _, warnings = _build(log = log, settings = settings, model = model)
+    assert warnings == ([rl_format.warmup_beta_warning()] if warned else [])

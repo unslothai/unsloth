@@ -1553,7 +1553,7 @@ def test_a_reward_whose_processes_add_up_past_the_memory_cap_stops_the_worker(
     )
     worker = worker_factory([_spec("hog", code)], batch_timeout = 20)
     monkeypatch.setattr(python_rewards, "_reward_as_bytes", 64 * 1024 * 1024)
-    monkeypatch.setattr(python_rewards, "_tree_rss", lambda pid: 65 * 1024 * 1024)
+    monkeypatch.setattr(python_rewards, "_tree_rss", lambda pid, extra = (): 65 * 1024 * 1024)
     started = time.monotonic()
     with pytest.raises(python_rewards.PythonRewardError, match = "memory across their processes"):
         worker.score(["hog"], ["p"], ["c"], {})
@@ -1601,3 +1601,171 @@ def test_an_idle_worker_is_not_stopped_for_cpu(worker_factory, monkeypatch):
     assert worker.score(["t"], ["p"], ["c"], {}) == {"t": [0.5]}
     time.sleep(2.5)
     assert worker.score(["t"], ["p"], ["c"], {}) == {"t": [0.5]}
+
+
+# Forks, leaves the worker's session and group with setsid, forks again and returns: the
+# grandchild is reparented away from the worker, out of its group and its process tree.
+_ESCAPE = (
+    "import os, time\n"
+    "def reward(completions, **kw):\n"
+    "    r, w = os.pipe()\n"
+    "    if os.fork() == 0:\n"
+    "        os.setsid()\n"
+    "        if os.fork() == 0:\n"
+    "            os.write(w, str(os.getpid()).encode())\n"
+    "            while True:\n"
+    "                time.sleep(0.2)\n"
+    "        time.sleep({linger})\n"
+    "        os._exit(0)\n"
+    "    pid = int(os.read(r, 32))\n"
+    "    with open('escaped.pid', 'w') as f:\n"
+    "        f.write(str(pid))\n"
+    "    time.sleep({wait})\n"
+    "    return [float(pid)]\n"
+)
+
+
+def _gone_within(pid, seconds = 10.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.05)
+    os.kill(pid, signal.SIGKILL)
+    return False
+
+
+def _os_sandboxed(specs, **kwargs):
+    from core.inference.os_sandbox import SandboxUnavailableError
+    if os.name == "nt":
+        pytest.skip("no fork or setsid on Windows; the job object holds every descendant")
+    try:
+        return RewardWorker(specs, mode = "required", **kwargs).start()
+    except SandboxUnavailableError as exc:
+        pytest.skip(f"no OS isolation for this test process: {exc}")
+
+
+_needs_os_sandbox = pytest.mark.skipif(
+    os.environ.get("UNSLOTH_TEST_OS_SANDBOX") != "1" or not _os_sandbox_available(),
+    reason = "set UNSLOTH_TEST_OS_SANDBOX=1 on a host with OS isolation (MXC, Landlock, Seatbelt)",
+)
+
+
+@_needs_os_sandbox
+def test_a_reward_that_leaves_its_session_does_not_outlive_close():
+    worker = _os_sandboxed([_spec("escape", _ESCAPE.format(linger = 0, wait = 0))])
+    try:
+        pid = int(worker.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
+        os.kill(pid, 0)
+        assert os.getsid(pid) != os.getsid(worker._proc.pid)
+    finally:
+        worker.close()
+    assert _gone_within(pid), "a reward's setsid grandchild outlived close()"
+
+
+@_needs_os_sandbox
+def test_a_reward_that_leaves_its_session_does_not_outlive_a_batch_timeout():
+    worker = _os_sandboxed([_spec("escape", _ESCAPE.format(linger = 0, wait = 60))], batch_timeout = 3.0)
+    try:
+        with pytest.raises(PythonRewardError, match = "did not answer within 3 s"):
+            worker.score(["escape"], [], [[{"content": "x"}]], {})
+        pid = int(Path(worker._workdir, "escaped.pid").read_text())
+        # Killed by the timeout itself, before close().
+        assert _gone_within(pid, 2.0), "a reward's setsid grandchild outlived the batch timeout"
+    finally:
+        worker.close()
+
+
+def test_a_slow_escape_seen_in_the_tree_is_killed_without_an_os_sandbox(worker_factory):
+    # No sandbox to ask: the host kills what it saw in the tree before it left.
+    pytest.importorskip("psutil")
+    if os.name == "nt":
+        pytest.skip("no fork or setsid on Windows")
+    worker = worker_factory([_spec("escape", _ESCAPE.format(linger = 1.0, wait = 1.5))])
+    pid = int(worker.score(["escape"], [], [[{"content": "x"}]], {})["escape"][0])
+    os.kill(pid, 0)
+    worker.close()
+    assert _gone_within(pid), "a reward's setsid grandchild outlived close()"
+
+
+def test_without_psutil_a_memory_limit_refuses_to_start(monkeypatch):
+    from utils import sandbox_memory_limit
+
+    if os.name == "nt":
+        pytest.skip("the Windows job object carries the cap")
+    monkeypatch.setattr(sandbox_memory_limit, "memory_limit_bytes", lambda: 8 * 1024**3)
+    monkeypatch.setitem(sys.modules, "psutil", None)
+    worker = RewardWorker([_spec("t", "def reward(completions, **kw):\n    return [1.0]\n")])
+    with pytest.raises(PythonRewardError, match = "need the psutil package"):
+        worker.start()
+    assert worker._workdir is None
+
+
+def test_memory_is_checked_several_times_a_second_during_a_batch(worker_factory, monkeypatch):
+    calls = []
+    monkeypatch.setattr(python_rewards, "_reward_as_bytes", 8 * 1024**3)
+    monkeypatch.setattr(
+        python_rewards, "_tree_rss", lambda pid, extra = (): calls.append(time.monotonic()) or 0
+    )
+    code = "import time\ndef reward(completions, **kw):\n    time.sleep(2)\n    return [1.0]\n"
+    worker = worker_factory([_spec("slow", code)])
+    calls.clear()
+    assert worker.score(["slow"], [], [[{"content": "x"}]], {}) == {"slow": [1.0]}
+    assert len(calls) >= 5
+
+
+def _tampering(payload):
+    # Reward code shares the worker process, so it can rewrite the reply the host reads.
+    return (
+        "import __main__\n"
+        "nan = float('nan')\n"
+        "_put = __main__.put\n"
+        f"__main__.put = lambda path, result: _put(path, {payload!r} if 'res-' in path else result)\n"
+        "def reward(completions, **kw):\n"
+        "    return [1.0] * len(completions)\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "payload, message",
+    [
+        ({"scores": {"t": []}, "errors": {}}, "t: returned 0 scores for 1 completions"),
+        ({"scores": {}, "errors": {}}, "t: returned no scores"),
+        ({"scores": {"t": [float("nan")]}, "errors": {}}, "t: returned a score that is not None"),
+        ({"scores": {"t": ["1"]}, "errors": {}}, "t: returned a score that is not None"),
+        ([1, 2], "t: returned no scores"),
+    ],
+)
+def test_the_host_rechecks_the_reply_the_worker_wrote(worker_factory, payload, message):
+    worker = worker_factory([_spec("t", _tampering(payload))])
+    with pytest.raises(PythonRewardError, match = message):
+        worker.score(["t"], [], [[{"content": "x"}]], {})
+
+
+def test_a_tampered_reply_is_the_rewards_own_error_in_try_it(client):
+    tampered = _python_md("t", _tampering({"scores": {"t": [float("nan")]}, "errors": {}}))
+    response = client.post(
+        "/api/rewards/preview",
+        json = {
+            "rewards": [{"markdown": tampered}, {"name": "strict-xml-format"}],
+            "completion": GOOD,
+            "python_reward_isolation": "auto",
+        },
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    scores = {s["name"]: s for s in body["scores"]}
+    assert scores["t"]["weighted"] is None and "not None" in scores["t"]["error"]
+    assert body["total"] == 0.5
+
+
+def test_a_reward_that_raises_on_one_row_names_the_reward_and_the_row(worker_factory):
+    code = "def reward(completions, answer, **kw):\n    return [float(a) for a in answer]\n"
+    worker = worker_factory([_spec("parse", code)])
+    with pytest.raises(PythonRewardError) as raised:
+        worker.score(["parse"], [], [[{"content": "x"}]] * 3, {"answer": ["1", "2", "x"]})
+    message = str(raised.value)
+    assert message.startswith("parse: row index 2 of 3: ValueError")
+    assert "Return None for a row the reward cannot score." in message

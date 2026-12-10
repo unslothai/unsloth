@@ -206,6 +206,7 @@ export function parseYamlRlSettings(
   return parseRlSection(
     parsed?.rl,
     training?.max_seq_length ?? currentContext,
+    false,
   );
 }
 
@@ -224,7 +225,12 @@ export function parseRunConfigRlSettings(
   );
 }
 
-function parseRlSection(rl: unknown, context?: unknown): YamlRlSettings {
+// An imported file may raise Python reward isolation to "required", never lower it to "auto".
+function parseRlSection(
+  rl: unknown,
+  context?: unknown,
+  allowAutoIsolation = true,
+): YamlRlSettings {
   if (rl == null || typeof rl !== "object" || Array.isArray(rl)) {
     return { trainingObjective: "sft" };
   }
@@ -298,7 +304,7 @@ function parseRlSection(rl: unknown, context?: unknown): YamlRlSettings {
   }
   if (
     r.python_reward_isolation === "required" ||
-    r.python_reward_isolation === "auto"
+    (allowAutoIsolation && r.python_reward_isolation === "auto")
   ) {
     out.grpoPythonRewardIsolation = r.python_reward_isolation;
   }
