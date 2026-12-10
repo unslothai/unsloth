@@ -4911,3 +4911,59 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(conditional_alt, "torchao") == "0.10.0"
     assert nv.rule_inst_003_peft_torchao(conditional_alt, colab, "nb.ipynb", 0) != []
+
+    # A later ~= spec ceilings the range at its compatible-release bound, so an earlier
+    # >=0.16.0 floor no longer stands; ~=0.16.0 admits that floor and keeps it.
+    tilde_ceiling = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "!pip install --no-deps --force-reinstall torchao~=0.10.0",
+        ]
+    )
+    assert nv._install_cell_lower_bound(tilde_ceiling, "torchao") is None
+    tilde_compatible = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "!pip install --no-deps --force-reinstall torchao~=0.16.0",
+        ]
+    )
+    assert nv._install_cell_lower_bound(tilde_compatible, "torchao") == "0.16.0"
+
+    # A helper reads globals at call time: a rebinding between its definition and its call
+    # reaches the install inside it.
+    late_global = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "def install_torchao():",
+            '    !pip install --no-deps --force-reinstall "{_torchao}"',
+            '_torchao = "torchao==0.10.0"',
+            "install_torchao()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(late_global, "torchao") == "0.10.0"
+
+    # A binding in the branch opposite the install cannot reach it, so the >=0.16.0 spec the
+    # else branch installs keeps the floor.
+    exclusive_branches = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '_torchao = "torchao>=0.16.0"',
+            "legacy = True",
+            "if legacy:",
+            '    _torchao = "torchao==0.10.0"',
+            "else:",
+            '    !pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(exclusive_branches, "torchao") == "0.16.0"
+
+    # `; pip install ...` inside a Python string is text, not a command the replay may execute.
+    string_contents = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "setup_script = '''",
+            "true; pip install torchao==0.10.0",
+            "'''",
+        ]
+    )
+    assert nv._install_cell_lower_bound(string_contents, "torchao") == "0.16.0"

@@ -2318,6 +2318,35 @@ def rule_inst_002_no_deps_transitive(
     return findings
 
 
+def _python_stream(install_cell: str) -> list[str]:
+    """The install cell read as Python: shell and magic lines become `pass` at their indent."""
+    python, continued = [], False
+    for line in install_cell.splitlines():
+        # Shell and magic lines become `pass` at their indent; their continuations disappear.
+        if continued:
+            python.append("")
+        elif line.lstrip().startswith(("!", "%")):
+            python.append(line[: len(line) - len(line.lstrip())] + "pass")
+        else:
+            python.append(line)
+            continue
+        continued = line.rstrip().endswith("\\")
+    return python
+
+
+def _string_literal_lines(install_cell: str) -> set[int]:
+    """Lines covered by a Python string literal, where `; pip install ...` is text, not a command."""
+    try:
+        tree = ast.parse("\n".join(_python_stream(install_cell)))
+    except SyntaxError:
+        return set()
+    covered: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            covered.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+    return covered
+
+
 def _install_cell_lower_bound(
     install_cell: str,
     target: str,
@@ -2325,7 +2354,13 @@ def _install_cell_lower_bound(
 ) -> str | None:
     """Return the highest lower bound any install line places on `target` (treating `==V` as both bounds), or None. Used by R-INST-003 so a `torchao>=0.16.0` line satisfies the floor without a `==` pin."""
     best: str | None = None
+    covered_by_string = _string_literal_lines(install_cell)
+    source_lines = install_cell.splitlines()
     for inv in unconditional_pip_invocations(install_cell):
+        if inv.line_no in covered_by_string and not source_lines[
+            inv.line_no - 1
+        ].lstrip().startswith(("!", "%")):
+            continue  # the "command" sits inside a Python string; nothing executed it
         if _is_dry_run(inv):
             continue  # pip makes no environment changes, so it places no floor on anything
         if inv.action == "uninstall":
@@ -2461,6 +2496,13 @@ def _spec_upper_bound(
     if sp is None or sp.name != target or not _requirement_applies(raw, environment):
         return None
     caps = [(ver, op == "<=") for op, ver in sp.pins if op in ("<=", "<")]
+    for op, ver in sp.pins:
+        if op == "~=":
+            # A compatible release also ceilings: ~=0.10.0 admits 0.10.x only, so it excludes
+            # whatever an earlier floor installed above that range.
+            implied = _compatible_release_ceiling(ver)
+            if implied is not None:
+                caps.append((implied, False))
     if not caps:
         return None
 
@@ -2501,17 +2543,7 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
     assignment leaves whatever an earlier cell bound), and only bindings from the last guaranteed assignment
     onward can reach it, since that assignment overwrites every earlier one. An empty list means no binding
     in the merged stream reaches the install at all."""
-    python, continued = [], False
-    for line in install_cell.splitlines():
-        # Shell and magic lines become `pass` at their indent; their continuations disappear.
-        if continued:
-            python.append("")
-        elif line.lstrip().startswith(("!", "%")):
-            python.append(line[: len(line) - len(line.lstrip())] + "pass")
-        else:
-            python.append(line)
-            continue
-        continued = line.rstrip().endswith("\\")
+    python = _python_stream(install_cell)
     try:
         tree = ast.parse("\n".join(python))
     except SyntaxError:
@@ -2563,7 +2595,12 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
             visit(stmt)
         return frozenset(guards)
 
-    def scoped_bindings(body: list, install_guards: frozenset) -> tuple[list, int]:
+    def scoped_bindings(
+        body: list,
+        install_guards: frozenset,
+        upto_line: int | None = None,
+    ) -> tuple[list, int]:
+        upto = before_line if upto_line is None else upto_line
         found: list = []
         store_count = 0
 
@@ -2571,7 +2608,7 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
             nonlocal store_count
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                 return  # a nested scope's assignments do not reach the install
-            if isinstance(node, (ast.Import, ast.ImportFrom)) and node.lineno <= before_line:
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and node.lineno <= upto:
                 for alias in node.names:
                     bound = alias.asname or alias.name.split(".")[0]
                     if bound == variable or bound == "*":
@@ -2581,7 +2618,7 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
                 store_count += 1
             if (
                 isinstance(node, ast.Assign)
-                and node.lineno <= before_line
+                and node.lineno <= upto
                 and len(node.targets) == 1
                 and isinstance(node.targets[0], ast.Name)
                 and node.targets[0].id == variable
@@ -2591,7 +2628,7 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
                 isinstance(node, ast.Name)
                 and node.id == variable
                 and isinstance(node.ctx, (ast.Store, ast.Del))
-                and node.lineno <= before_line
+                and node.lineno <= upto
             ):
                 store_count += 1
             if isinstance(node, ast.If):
@@ -2645,14 +2682,52 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
             < (innermost_function.end_lineno or before_line) - innermost_function.lineno
         ):
             innermost_function = node
+    function_values: list = []
     if innermost_function is not None:
         function_values, function_stores = scoped_bindings(
             innermost_function.body, line_guards(innermost_function.body)
         )
         values += function_values
         stores += function_stores
+        declares_global = any(
+            isinstance(node, ast.Global) and variable in node.names
+            for node in ast.walk(innermost_function)
+        )
+        if not function_values and not declares_global:
+            # A helper reads the global at call time, so bindings after its definition and
+            # before (or at) its last call in this stream reach the install, not just the
+            # ones above the definition line.
+            call_lines = [
+                node.lineno
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == innermost_function.name
+                and not (
+                    innermost_function.lineno
+                    <= node.lineno
+                    <= (innermost_function.end_lineno or innermost_function.lineno)
+                )
+            ]
+            if call_lines:
+                values, stores = scoped_bindings(
+                    tree.body,
+                    line_guards(tree.body),
+                    upto_line = max([before_line] + call_lines),
+                )
     if stores != len(values):
         return None  # bound some other way too, such as `+=`, a loop or an unpacking
+
+    def conflicts(guards: frozenset, install_guards: frozenset) -> bool:
+        opposed = {
+            (nid, "orelse" if branch == "body" else "body")
+            for nid, branch in install_guards
+            if branch in ("body", "orelse")
+        }
+        return bool(guards & opposed)
+
+    # A binding in the branch opposite the install's own branch can never reach it.
+    values = [entry for entry in values if not conflicts(entry[1], entry[2])]
     guaranteed = [line for _, guards, install_guards, line in values if guards <= install_guards]
     if values and not guaranteed:
         return None  # every known binding can be skipped, so an earlier cell's value may reach the install
