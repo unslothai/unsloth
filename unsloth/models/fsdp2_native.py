@@ -5868,8 +5868,7 @@ def _match_saved_optimizer_keys(
     metadata = _read_dcp_metadata(directory)
     per_param = state.setdefault("state", {})
     unstepped = []
-    # bitsandbytes clipping history is one vector per rank (global length world * n): saved on another
-    # world size it cannot be resharded, so it is not read and the loader starts the history fresh.
+    # History is one vector per rank: saved at another world size it can't be resharded, so it's dropped.
     resized = set()
     for fqn, entry in per_param.items():
         for name in _AUX_KEYS:

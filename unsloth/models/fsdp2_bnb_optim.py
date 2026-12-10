@@ -449,8 +449,7 @@ class _LocalShardMixin:
                 restored = key != "gnorm_vec" or bool(raw[key].any())
             else:
                 restored = False
-            # An all-zero history is no history: torch's full-state load template (a zero-gradient step)
-            # and a save made before the first seeded step both hand back zeros. Seed it, don't clip to it.
+            # An all-zero history is no history (torch's load template and early saves hand back zeros): seed it.
             if key == "gnorm_vec" and not restored:
                 raw[_GNORM_UNSEEDED] = True
 
