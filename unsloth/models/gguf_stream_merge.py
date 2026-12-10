@@ -68,6 +68,8 @@ _GGUF_STRING = 8
 _GGUF_ARRAY = 9
 _GGUF_UINT32 = 4
 _CHAT_TEMPLATE_KEY = "tokenizer.chat_template"
+# String arrays read in full; every other array is skipped.
+_TOKENS_KEY = "tokenizer.ggml.tokens"
 
 
 class StreamMergeFallback(RuntimeError):
@@ -116,6 +118,15 @@ def read_gguf_layout(path):
             position[0] += n
             return value.decode("utf-8", errors = "replace")
 
+        def string_array():
+            element = take("<I")
+            count = take("<Q")
+            if element != _GGUF_STRING:
+                need(_SCALAR_SIZE[element] * count)
+                position[0] += _SCALAR_SIZE[element] * count
+                return None
+            return [string() for _ in range(count)]
+
         def skip_value(kind):
             if kind == _GGUF_STRING:
                 n = take("<Q")
@@ -162,6 +173,8 @@ def read_gguf_layout(path):
             kind = take("<I")
             if kind == _GGUF_STRING:
                 value = string()
+            elif kind == _GGUF_ARRAY and key == _TOKENS_KEY:
+                value = string_array()
             else:
                 value = skip_value(kind)
             kvs.append((key, kind, start, position[0]))
@@ -288,6 +301,121 @@ def _llama_row_orders(rows, config):
     return orders
 
 
+def _tokenizer_mismatch(tokenizer, values):
+    """Why the tokenizer is not the source GGUF's vocabulary (the copied header keeps that), or None. Chat template
+    edits such as `map_eos_token` rename tokens without changing the vocabulary size."""
+    tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    tokens = values.get(_TOKENS_KEY)
+    if not isinstance(tokens, list):
+        return "the source GGUF has no vocabulary to compare the tokenizer with"
+    n = len(tokenizer)
+    if n > len(tokens):
+        return "the tokenizer has tokens the GGUF does not"
+    try:
+        live = tokenizer.convert_ids_to_tokens(list(range(n)))
+    except Exception as error:
+        return f"the tokenizer's vocabulary could not be read ({type(error).__name__})"
+    # SentencePiece pieces: the GGUF may spell the word boundary "\u2581" as a space (Gemma's runs of spaces).
+    if [str(t).replace("\u2581", " ") for t in live] != [
+        t.replace("\u2581", " ") for t in tokens[:n]
+    ]:
+        return "the tokenizer's vocabulary differs from the source GGUF's"
+    for key, attribute in (
+        ("bos", "bos_token_id"),
+        ("eos", "eos_token_id"),
+        ("padding", "pad_token_id"),
+    ):
+        source = values.get(f"tokenizer.ggml.{key}_token_id")
+        current = getattr(tokenizer, attribute, None)
+        if source is not None and current is not None and int(source) != int(current):
+            return f"the tokenizer's {attribute} differs from the source GGUF's"
+    return None
+
+
+def _f32_equal(a, b):
+    return struct.pack("<f", float(a)) == struct.pack("<f", float(b))
+
+
+def _llama3_rope_factors(params, theta, dim):
+    """The rope_freqs llama.cpp's converter writes for a llama3 rope configuration."""
+    import math
+
+    factor = params.get("factor", 8.0)
+    low = params.get("low_freq_factor", 1.0)
+    high = params.get("high_freq_factor", 4.0)
+    old_context = params.get("original_max_position_embeddings", 8192)
+    freqs = 1.0 / (theta ** (torch.arange(0, dim, 2, dtype = torch.float32) / dim))
+    factors = []
+    for freq in freqs:
+        wavelen = 2 * math.pi / freq
+        if wavelen < old_context / high:
+            factors.append(1)
+        elif wavelen > old_context / low:
+            factors.append(factor)
+        else:
+            smooth = (old_context / wavelen - low) / (high - low)
+            factors.append(1 / ((1 - smooth) / factor + smooth))
+    return torch.tensor(factors, dtype = torch.float32)
+
+
+def _read_f32_tensor(layout, info):
+    count = 1
+    for dim in info["ne"]:
+        count *= int(dim)
+    with open(layout["path"], "rb") as f:
+        f.seek(layout["data_start"] + info["offset"])
+        raw = f.read(4 * count)
+    if len(raw) != 4 * count:
+        return None
+    return torch.frombuffer(bytearray(raw), dtype = torch.float32)
+
+
+def _rope_mismatch(config, layout):
+    """Why the model's context length or RoPE differs from the source GGUF's (the copied header keeps the source's),
+    or None. A `rope_scaling` or a `max_seq_length` past the native window changes them at load."""
+    values = layout["values"]
+    arch = values.get("general.architecture")
+    text = config.get_text_config() if hasattr(config, "get_text_config") else config
+    context = values.get(f"{arch}.context_length")
+    live_context = getattr(text, "max_position_embeddings", None)
+    if context is not None and live_context is not None and int(context) != int(live_context):
+        return "the context length differs from the source GGUF's"
+    params = getattr(text, "rope_parameters", None) or getattr(text, "rope_scaling", None) or {}
+    params = dict(params) if isinstance(params, dict) else {}
+    if isinstance(params.get("full_attention"), dict):
+        params = dict(params["full_attention"])
+    theta = params.get("rope_theta", getattr(text, "rope_theta", None))
+    base = values.get(f"{arch}.rope.freq_base")
+    if theta is not None and base is not None and not _f32_equal(theta, base):
+        return "rope_theta differs from the source GGUF's"
+    rope_type = str(params.get("rope_type") or params.get("type") or "default").lower()
+    if rope_type == "default":
+        return None
+    scaling = str(values.get(f"{arch}.rope.scaling.type") or "none").lower()
+    if rope_type in ("linear", "yarn"):
+        factor = values.get(f"{arch}.rope.scaling.factor")
+        if (
+            scaling != rope_type
+            or factor is None
+            or not _f32_equal(params.get("factor", 1.0), factor)
+        ):
+            return f"the {rope_type} RoPE scaling differs from the source GGUF's"
+        original = params.get("original_max_position_embeddings")
+        source_original = values.get(f"{arch}.rope.scaling.original_context_length")
+        if rope_type == "yarn" and original is not None and source_original != original:
+            return "the yarn RoPE window differs from the source GGUF's"
+        return None
+    if rope_type == "llama3" and theta is not None:
+        info = next((t for t in layout["tensors"] if t["name"] == "rope_freqs.weight"), None)
+        dim = getattr(text, "head_dim", None) or text.hidden_size // text.num_attention_heads
+        stored = None if info is None or info["type"] != 0 else _read_f32_tensor(layout, info)
+        expected = _llama3_rope_factors(params, float(theta), int(dim))
+        if stored is not None and stored.shape == expected.shape and torch.equal(stored, expected):
+            return None
+        return "the llama3 RoPE factors differ from the source GGUF's"
+    return f"{rope_type} RoPE is not checked against the source GGUF"
+
+
 def plan_stream_merge(
     model,
     tokenizer,
@@ -400,6 +528,13 @@ def plan_stream_merge(
             return None, "the embedding was resized"
     if tokenizer is not None and embed is not None and len(tokenizer) > int(embed["ne"][-1]):
         return None, "the tokenizer has tokens the GGUF does not"
+    if tokenizer is not None:
+        reason = _tokenizer_mismatch(tokenizer, values)
+        if reason is not None:
+            return None, reason
+    reason = _rope_mismatch(base.config, layout)
+    if reason is not None:
+        return None, reason
     return {
         "layout": layout,
         "method": method,
@@ -419,10 +554,10 @@ def _copy_range(src, dst, offset, count):
     remaining = count
     copy_file_range = getattr(os, "copy_file_range", None)
     if copy_file_range is not None:
+        dst.flush()
+        out_position = dst.tell()
         try:
-            dst.flush()
             out_fd, in_fd = dst.fileno(), src.fileno()
-            out_position = dst.tell()
             while remaining:
                 done = copy_file_range(in_fd, out_fd, min(remaining, 1 << 30), offset, out_position)
                 if done <= 0:
@@ -430,10 +565,11 @@ def _copy_range(src, dst, offset, count):
                 offset += done
                 out_position += done
                 remaining -= done
-            dst.seek(out_position)
-            src.seek(offset)
         except OSError:
             pass
+        # copy_file_range leaves both file positions alone; the loop below resumes after what it copied.
+        dst.seek(out_position)
+        src.seek(offset)
     while remaining:
         chunk = src.read(min(remaining, 64 << 20))
         if not chunk:

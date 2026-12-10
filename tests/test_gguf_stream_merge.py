@@ -141,7 +141,9 @@ def _write_gguf(path, file_type = 15):
 
 def _packed_lora(tmp_path, file_type = 15):
     if gp.gguf_packed_supported() is not None:
-        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+        pytest.skip(
+            reason = f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}"
+        )
     peft = pytest.importorskip("peft")
     from transformers import AutoModelForCausalLM
 
@@ -274,6 +276,81 @@ def test_moved_source_or_changed_blocks_fall_back(tmp_path):
     os.rename(tmp_path / "tiny.gguf", tmp_path / "moved.gguf")
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
     assert plan is None and "not on disk" in reason
+
+
+class _Tokenizer:
+    """The parts of a tokenizer the plan reads: the tiny GGUF's vocabulary, optionally edited."""
+
+    def __init__(
+        self,
+        tokens,
+        eos_token_id = None,
+    ):
+        self.tokens, self.eos_token_id = list(tokens), eos_token_id
+
+    def __len__(self):
+        return len(self.tokens)
+
+    def convert_ids_to_tokens(self, ids):
+        return [self.tokens[i] for i in ids]
+
+
+def test_tokenizer_edits_take_the_16bit_route(tmp_path):
+    model = _packed_lora(tmp_path)
+    tokens = [f"t{i}" for i in range(_VOCAB)]
+    assert sm.plan_stream_merge(model, _Tokenizer(tokens), "q4_k_m")[0] is not None
+    # A chat template mapping its end of turn onto an existing id renames that token: same length, new vocabulary.
+    renamed = list(tokens)
+    renamed[7] = "<|im_end|>"
+    plan, reason = sm.plan_stream_merge(model, _Tokenizer(renamed), "q4_k_m")
+    assert plan is None and "vocabulary" in reason
+    values = {"tokenizer.ggml.tokens": tokens, "tokenizer.ggml.eos_token_id": 2}
+    assert sm._tokenizer_mismatch(_Tokenizer(tokens, eos_token_id = 2), values) is None
+    assert "eos_token_id" in sm._tokenizer_mismatch(_Tokenizer(tokens, eos_token_id = 7), values)
+
+
+def test_rope_changed_at_load_takes_the_16bit_route(tmp_path):
+    model = _packed_lora(tmp_path)
+    config = model.get_base_model().config
+    assert sm.plan_stream_merge(model, None, "q4_k_m")[0] is not None
+    config.max_position_embeddings = 512
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is None and "context length" in reason
+    config.max_position_embeddings = 256
+    layout = sm.read_gguf_layout(tmp_path / "tiny.gguf")
+    text = type("C", (), {"max_position_embeddings": 256, "head_dim": _HEAD_DIM})
+    text.rope_parameters = {"rope_type": "linear", "factor": 2.0, "rope_theta": 10000.0}
+    assert "linear" in sm._rope_mismatch(text, layout)
+    text.rope_parameters = {"rope_type": "default", "rope_theta": 500000.0}
+    assert "rope_theta" in sm._rope_mismatch(text, layout)
+    text.rope_parameters = {"rope_type": "default", "rope_theta": 10000.0}
+    assert sm._rope_mismatch(text, layout) is None
+
+
+def test_llama3_rope_factors_are_checked_against_rope_freqs(tmp_path):
+    gguf = pytest.importorskip("gguf")
+    llama3 = {
+        "rope_type": "llama3",
+        "factor": 8.0,
+        "original_max_position_embeddings": 64,
+        "rope_theta": 10000.0,
+    }
+    factors = sm._llama3_rope_factors(llama3, 10000.0, _HEAD_DIM)
+    assert factors.min() == 1 and factors.max() == 8  # both ends and the smooth band are exercised
+    writer = gguf.GGUFWriter(str(tmp_path / "r.gguf"), "llama")
+    writer.add_uint32("llama.context_length", 256)
+    writer.add_float32("llama.rope.freq_base", 10000.0)
+    writer.add_tensor("rope_freqs.weight", factors.numpy())
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+    layout = sm.read_gguf_layout(tmp_path / "r.gguf")
+    text = type("C", (), {"max_position_embeddings": 256, "head_dim": _HEAD_DIM})
+    text.rope_parameters = llama3
+    assert sm._rope_mismatch(text, layout) is None
+    text.rope_parameters = dict(llama3, factor = 16.0)
+    assert "llama3" in sm._rope_mismatch(text, layout)
 
 
 def test_header_rewrite_keeps_every_other_byte(tmp_path):
