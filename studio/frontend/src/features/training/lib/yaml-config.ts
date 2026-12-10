@@ -186,7 +186,7 @@ const numOrNull = (v: unknown): number | null | undefined =>
 /** Objective and RL settings from a saved YAML (no rl section = SFT; mistyped fields dropped). */
 export function parseYamlRlSettings(text: string): YamlRlSettings {
   const parsed = yaml.load(text) as Record<string, unknown> | null;
-  return parseRlSection(parsed?.rl);
+  return parseRlSection(parsed?.rl, false);
 }
 
 /** A saved run's objective, `rl_settings` and `reward_specs`. */
@@ -201,7 +201,8 @@ export function parseRunConfigRlSettings(
   });
 }
 
-function parseRlSection(rl: unknown): YamlRlSettings {
+// An imported file may raise Python reward isolation to "required", never lower it to "auto".
+function parseRlSection(rl: unknown, allowAutoIsolation = true): YamlRlSettings {
   if (rl == null || typeof rl !== "object" || Array.isArray(rl)) {
     return { trainingObjective: "sft" };
   }
@@ -257,7 +258,7 @@ function parseRlSection(rl: unknown): YamlRlSettings {
   }
   if (
     r.python_reward_isolation === "required" ||
-    r.python_reward_isolation === "auto"
+    (allowAutoIsolation && r.python_reward_isolation === "auto")
   ) {
     out.grpoPythonRewardIsolation = r.python_reward_isolation;
   }

@@ -5021,6 +5021,7 @@ export const zhTW = {
       uploadConfigTooltip: "載入已儲存的 YAML 設定",
       saveConfigTooltip: "將目前設定下載為 YAML",
       resetConfigTooltip: "重設為模型預設值",
+      rlObjectiveDropped: "{objective} 訓練不適用於此模型，因此檔案已以 SFT 載入，並使用 SFT 學習率。",
       rlLoadedAsSft:
         "Apple Silicon 尚不支援 {objective} 訓練，因此已改以 SFT 載入並使用 SFT 學習率。",
       configLoaded: "已載入設定",
@@ -6083,7 +6084,7 @@ export const zhTW = {
       python: "Python",
       viewCode: "檢視程式碼",
       codeTitle: "{name}：Python 獎勵",
-      codeDescription: "呼叫時會帶入提示、回答，以及資料集的每一欄，就像 TRL 的獎勵函式一樣。",
+      codeDescription: "呼叫時會帶入提示、回答，以及資料集的每一欄，就像 TRL 的獎勵函式一樣。每個回答回傳一個分數；回傳 None 表示該列不計分。",
       isolationOs: "Python 獎勵在系統沙盒（{backend}）中執行",
       isolationSoftware: "此處沒有系統沙盒：Python 獎勵只以軟體防護機制執行",
       scoreError: "錯誤",

@@ -5341,6 +5341,7 @@ export const pl = {
       uploadConfigTooltip: "Wczytaj zapisaną konfigurację YAML",
       saveConfigTooltip: "Pobierz bieżącą konfigurację jako YAML",
       resetConfigTooltip: "Przywróć domyślne ustawienia modelu",
+      rlObjectiveDropped: "Trenowanie {objective} nie dotyczy tego modelu, więc plik został wczytany jako SFT ze współczynnikiem uczenia SFT.",
       rlLoadedAsSft:
         "Trening {objective} nie jest jeszcze dostępny na Apple Silicon, więc wczytano go jako SFT ze współczynnikiem uczenia SFT.",
       configLoaded: "Wczytano konfigurację",
@@ -6458,7 +6459,7 @@ export const pl = {
       python: "Python",
       viewCode: "Zobacz kod",
       codeTitle: "{name}: nagroda w Pythonie",
-      codeDescription: "Wywoływana z poleceniami, dokończeniami i każdą kolumną zbioru danych, jak funkcja nagrody TRL.",
+      codeDescription: "Wywoływana z poleceniami, dokończeniami i każdą kolumną zbioru danych, jak funkcja nagrody TRL. Zwróć jeden wynik na każde dokończenie; None pozostawia ten wiersz bez wyniku.",
       isolationOs: "Nagrody Python działały w piaskownicy systemu ({backend})",
       isolationSoftware: "Tu nie ma piaskownicy systemu: nagrody Python działały tylko z programowymi zabezpieczeniami",
       scoreError: "błąd",

@@ -41,7 +41,7 @@ test("GRPO settings round-trip through the YAML file", () => {
     grpoTemperature: 0.9,
     grpoEpsilonHigh: 0.28,
     grpoMaskTruncatedCompletions: true,
-    grpoPythonRewardIsolation: "auto",
+    grpoPythonRewardIsolation: "required",
     grpoEnableThinking: false,
     grpoSystemPrompt: "Answer in <answer> tags.",
     grpoRewards: [{ name: "exact-answer", weight: 2 }],
@@ -57,11 +57,35 @@ test("GRPO settings round-trip through the YAML file", () => {
     grpoTemperature: 0.9,
     grpoEpsilonHigh: 0.28,
     grpoMaskTruncatedCompletions: true,
-    grpoPythonRewardIsolation: "auto",
+    grpoPythonRewardIsolation: "required",
     grpoEnableThinking: false,
     grpoSystemPrompt: "Answer in <answer> tags.",
     grpoRewards: [{ name: "exact-answer", weight: 2 }],
   });
+});
+
+test("an imported file can raise Python reward isolation but never lower it", () => {
+  const imported = (isolation: string) =>
+    parseYamlRlSettings(
+      serializeConfigToYaml(
+        {
+          ...base,
+          trainingObjective: "grpo",
+          grpoPythonRewardIsolation: isolation,
+        } as never,
+        false,
+      ),
+    );
+  // The import is merged over the current settings, as config-actions does.
+  const apply = (current: string, isolation: string) => {
+    const { trainingObjective: _objective, ...rl } = imported(isolation);
+    return { grpoPythonRewardIsolation: current, ...rl }
+      .grpoPythonRewardIsolation;
+  };
+  assert.equal(apply("required", "auto"), "required");
+  assert.equal(apply("auto", "auto"), "auto");
+  assert.equal(apply("auto", "required"), "required");
+  assert.equal(imported("auto").grpoPythonRewardIsolation, undefined);
 });
 
 test("DPO writes only the preference settings", () => {

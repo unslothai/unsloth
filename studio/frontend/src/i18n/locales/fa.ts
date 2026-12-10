@@ -5268,6 +5268,7 @@ export const fa = {
       uploadConfigTooltip: "بارگذاری یک پیکربندی YAML ذخیره‌شده",
       saveConfigTooltip: "دانلود پیکربندی فعلی به‌صورت YAML",
       resetConfigTooltip: "بازنشانی به پیش‌فرض‌های مدل",
+      rlObjectiveDropped: "آموزش {objective} برای این مدل کاربرد ندارد، بنابراین فایل به‌صورت SFT با نرخ یادگیری SFT بارگذاری شد.",
       rlLoadedAsSft:
         "آموزش {objective} هنوز روی Apple Silicon در دسترس نیست، بنابراین به‌صورت SFT با نرخ یادگیری SFT بارگذاری شد.",
       configLoaded: "پیکربندی بارگذاری شد",
@@ -6378,7 +6379,7 @@ export const fa = {
       python: "Python",
       viewCode: "نمایش کد",
       codeTitle: "{name}: reward به زبان Python",
-      codeDescription: "با پرامپت‌ها، completion‌ها و همهٔ ستون‌های دیتاست فراخوانی می‌شود، مثل یک تابع reward در TRL.",
+      codeDescription: "با پرامپت‌ها، completion‌ها و همهٔ ستون‌های دیتاست فراخوانی می‌شود، مثل یک تابع reward در TRL. برای هر completion یک امتیاز برگردانید؛ None آن ردیف را بدون امتیاز می‌گذارد.",
       isolationOs: "reward‌های Python در sandbox سیستم‌عامل اجرا شدند ({backend})",
       isolationSoftware: "اینجا sandbox سیستم‌عامل وجود ندارد: reward‌های Python فقط با محافظ‌های نرم‌افزاری اجرا شدند",
       scoreError: "خطا",

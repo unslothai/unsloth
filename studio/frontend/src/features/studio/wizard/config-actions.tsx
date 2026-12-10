@@ -8,7 +8,10 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { sftLearningRate, useTrainingConfigStore } from "@/features/training";
+import {
+  loadYamlTrainingConfig,
+  useTrainingConfigStore,
+} from "@/features/training";
 // eslint-disable-next-line no-restricted-imports -- through the barrel, js-yaml would load at startup.
 import {
   parseYamlConfig,
@@ -44,28 +47,20 @@ export function ConfigActions() {
   const applyYamlConfig = (content: string, filename: string) => {
     try {
       const config = parseYamlConfig(content);
-      const { trainingObjective, ...rl } = parseYamlRlSettings(content);
-      const store = useTrainingConfigStore.getState();
+      const rl = parseYamlRlSettings(content);
       // MLX has no RL trainer: an RL file loads its other settings for SFT.
       const isMac = usePlatformStore.getState().deviceType === "mac";
-      // Objective first: it swaps in the RL learning rate, which the file's own value then overrides.
-      store.setTrainingObjective(isMac ? "sft" : trainingObjective);
-      store.applyConfigPatch(config);
-      if (isMac && trainingObjective !== "sft") {
-        // The file's learning rate is the RL one, far too low for SFT.
-        useTrainingConfigStore.setState({
-          learningRate: sftLearningRate(useTrainingConfigStore.getState()),
-        });
+      const outcome = loadYamlTrainingConfig(config, rl, isMac);
+      if (outcome !== "loaded") {
+        const key =
+          outcome === "loadedAsSft"
+            ? "studio.training.rlLoadedAsSft"
+            : "studio.training.rlObjectiveDropped";
         toast.warning(
-          t("studio.training.rlLoadedAsSft", {
-            objective: trainingObjective.toUpperCase(),
-          }),
+          t(key, { objective: rl.trainingObjective.toUpperCase() }),
           { description: filename },
         );
         return;
-      }
-      if (!isMac && Object.keys(rl).length > 0) {
-        useTrainingConfigStore.setState(rl);
       }
       toast.success(t("studio.training.configLoaded"), {
         description: filename,

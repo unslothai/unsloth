@@ -5369,6 +5369,7 @@ export const es419 = {
       uploadConfigTooltip: "Carga una configuración YAML guardada",
       saveConfigTooltip: "Descarga la configuración actual como YAML",
       resetConfigTooltip: "Restablece a los valores predeterminados del modelo",
+      rlObjectiveDropped: "El entrenamiento {objective} no aplica a este modelo, así que el archivo se cargó como SFT con la tasa de aprendizaje de SFT.",
       rlLoadedAsSft:
         "El entrenamiento {objective} todavía no está disponible en Apple Silicon, así que se cargó como SFT con la tasa de aprendizaje de SFT.",
       configLoaded: "Configuración cargada",
@@ -6496,7 +6497,7 @@ export const es419 = {
       python: "Python",
       viewCode: "Ver código",
       codeTitle: "{name}: recompensa de Python",
-      codeDescription: "Se llama con los prompts, las respuestas y cada columna del dataset, igual que una función de recompensa de TRL.",
+      codeDescription: "Se llama con los prompts, las respuestas y cada columna del dataset, igual que una función de recompensa de TRL. Devuelve una puntuación por respuesta; None deja esa fila sin puntuar.",
       isolationOs: "Las recompensas de Python se ejecutaron en el sandbox del sistema operativo ({backend})",
       isolationSoftware: "No hay sandbox del sistema operativo aquí: las recompensas de Python se ejecutaron solo con protecciones de software",
       scoreError: "error",

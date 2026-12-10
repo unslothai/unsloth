@@ -5308,6 +5308,7 @@ export const cs = {
       uploadConfigTooltip: "Načíst uloženou konfiguraci YAML",
       saveConfigTooltip: "Stáhnout aktuální konfiguraci jako YAML",
       resetConfigTooltip: "Obnovit výchozí hodnoty modelu",
+      rlObjectiveDropped: "Trénování {objective} se na tento model nevztahuje, proto byl soubor načten jako SFT s rychlostí učení SFT.",
       rlLoadedAsSft:
         "Trénování {objective} zatím není na Apple Silicon dostupné, proto bylo načteno jako SFT s učící rychlostí SFT.",
       configLoaded: "Konfigurace byla načtena",
@@ -6427,7 +6428,7 @@ export const cs = {
       python: "Python",
       viewCode: "Zobrazit kód",
       codeTitle: "{name}: Python reward",
-      codeDescription: "Volá se s prompty, completions a všemi sloupci datasetu, stejně jako reward funkce v TRL.",
+      codeDescription: "Volá se s prompty, completions a všemi sloupci datasetu, stejně jako reward funkce v TRL. Vraťte jedno skóre pro každou completion; None nechá daný řádek bez skóre.",
       isolationOs: "Python rewards běžely v OS sandboxu ({backend})",
       isolationSoftware: "Tady není OS sandbox: Python rewards běžely jen se softwarovými pojistkami",
       scoreError: "chyba",

@@ -5076,6 +5076,7 @@ export const th = {
       uploadConfigTooltip: "โหลดการกำหนดค่า YAML ที่บันทึกไว้",
       saveConfigTooltip: "ดาวน์โหลดการกำหนดค่าปัจจุบันเป็น YAML",
       resetConfigTooltip: "รีเซ็ตเป็นค่าเริ่มต้นของโมเดล",
+      rlObjectiveDropped: "การฝึก {objective} ใช้กับโมเดลนี้ไม่ได้ จึงโหลดไฟล์เป็น SFT ด้วยอัตราการเรียนรู้ของ SFT",
       rlLoadedAsSft:
         "การเทรน {objective} ยังไม่พร้อมใช้งานบน Apple Silicon จึงโหลดเป็น SFT พร้อมอัตราการเรียนรู้ของ SFT",
       configLoaded: "โหลดการกำหนดค่าแล้ว",
@@ -6140,7 +6141,7 @@ export const th = {
       python: "Python",
       viewCode: "ดูโค้ด",
       codeTitle: "{name}: รางวัล Python",
-      codeDescription: "ถูกเรียกด้วยพรอมป์ คำตอบ และทุกคอลัมน์ของชุดข้อมูล เหมือนฟังก์ชันรางวัลของ TRL",
+      codeDescription: "ถูกเรียกด้วยพรอมป์ คำตอบ และทุกคอลัมน์ของชุดข้อมูล เหมือนฟังก์ชันรางวัลของ TRL คืนคะแนนหนึ่งค่าต่อหนึ่งคำตอบ ส่งคืน None เพื่อไม่ให้คะแนนแถวนั้น",
       isolationOs: "รางวัล Python รันในแซนด์บ็อกซ์ของระบบปฏิบัติการ ({backend})",
       isolationSoftware: "ไม่มีแซนด์บ็อกซ์ของระบบปฏิบัติการที่นี่: รางวัล Python รันด้วยมาตรการป้องกันทางซอฟต์แวร์เท่านั้น",
       scoreError: "ผิดพลาด",

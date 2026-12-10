@@ -5288,6 +5288,7 @@ export const vi = {
       uploadConfigTooltip: "Tải cấu hình YAML đã lưu",
       saveConfigTooltip: "Tải xuống cấu hình hiện tại dưới dạng YAML",
       resetConfigTooltip: "Đặt lại về mặc định của mô hình",
+      rlObjectiveDropped: "Huấn luyện {objective} không áp dụng cho mô hình này, nên tệp đã được tải dưới dạng SFT với tốc độ học của SFT.",
       rlLoadedAsSft:
         "Huấn luyện {objective} chưa khả dụng trên Apple Silicon, nên đã được tải dưới dạng SFT với tốc độ học của SFT.",
       configLoaded: "Đã tải cấu hình",
@@ -6402,7 +6403,7 @@ export const vi = {
       python: "Python",
       viewCode: "Xem mã",
       codeTitle: "{name}: reward Python",
-      codeDescription: "Được gọi với các prompt, các completion và mọi cột của tập dữ liệu, giống một hàm reward của TRL.",
+      codeDescription: "Được gọi với các prompt, các completion và mọi cột của tập dữ liệu, giống một hàm reward của TRL. Trả về một điểm cho mỗi completion; None để hàng đó không được chấm điểm.",
       isolationOs: "Reward Python đã chạy trong sandbox của hệ điều hành ({backend})",
       isolationSoftware: "Không có sandbox hệ điều hành ở đây: reward Python đã chạy chỉ với các biện pháp bảo vệ bằng phần mềm",
       scoreError: "lỗi",

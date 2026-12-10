@@ -5293,6 +5293,7 @@ export const id = {
       uploadConfigTooltip: "Muat konfigurasi YAML yang tersimpan",
       saveConfigTooltip: "Unduh konfigurasi saat ini sebagai YAML",
       resetConfigTooltip: "Atur ulang ke default model",
+      rlObjectiveDropped: "Pelatihan {objective} tidak berlaku untuk model ini, jadi file dimuat sebagai SFT dengan laju pembelajaran SFT.",
       rlLoadedAsSft:
         "Pelatihan {objective} belum tersedia di Apple Silicon, jadi dimuat sebagai SFT dengan learning rate SFT.",
       configLoaded: "Konfigurasi dimuat",
@@ -6403,7 +6404,7 @@ export const id = {
       python: "Python",
       viewCode: "Lihat kode",
       codeTitle: "{name}: reward Python",
-      codeDescription: "Dipanggil dengan prompt, completion, dan setiap kolom dataset, seperti fungsi reward TRL.",
+      codeDescription: "Dipanggil dengan prompt, completion, dan setiap kolom dataset, seperti fungsi reward TRL. Kembalikan satu skor per completion; None membuat baris itu tidak diberi skor.",
       isolationOs: "Reward Python dijalankan di sandbox OS ({backend})",
       isolationSoftware: "Tidak ada sandbox OS di sini: reward Python dijalankan dengan pengaman software saja",
       scoreError: "error",

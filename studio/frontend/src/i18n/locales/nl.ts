@@ -5340,6 +5340,7 @@ export const nl = {
       uploadConfigTooltip: "Een opgeslagen YAML-configuratie laden",
       saveConfigTooltip: "Huidige configuratie downloaden als YAML",
       resetConfigTooltip: "Terugzetten naar modelstandaarden",
+      rlObjectiveDropped: "{objective}-training is niet van toepassing op dit model, dus het bestand is geladen als SFT met de SFT-leersnelheid.",
       rlLoadedAsSft:
         "{objective}-training is nog niet beschikbaar op Apple Silicon, dus het is geladen als SFT met de SFT-leersnelheid.",
       configLoaded: "Configuratie geladen",
@@ -6458,7 +6459,7 @@ export const nl = {
       python: "Python",
       viewCode: "Code bekijken",
       codeTitle: "{name}: Python-reward",
-      codeDescription: "Wordt aangeroepen met prompts, completions en elke datasetkolom, zoals een TRL-rewardfunctie.",
+      codeDescription: "Wordt aangeroepen met prompts, completions en elke datasetkolom, zoals een TRL-rewardfunctie. Geef per completion één score terug; None laat die rij zonder score.",
       isolationOs: "Python-rewards draaiden in de OS-sandbox ({backend})",
       isolationSoftware: "Geen OS-sandbox hier: Python-rewards draaiden alleen met software-beveiligingen",
       scoreError: "fout",
