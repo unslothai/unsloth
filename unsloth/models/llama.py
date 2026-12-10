@@ -6070,10 +6070,8 @@ class FastLlamaModel:
         bias = model.peft_config[active_adapter].bias
 
         # Parallel blocks feed one normed input to two branches. The branch that runs later in the forward
-        # has its backward run first, so only that branch must leave the input intact. Cohere runs attention
-        # first, then the MLP: the MLP runs with inplace = False and QKV, whose backward comes last, stays
-        # in place. FalconH1 runs its Mamba mixer first, then attention: _QKV_INPUT_SHARED below keeps QKV
-        # out of place. Prefix match as the Cohere decoder does (IS_COHERE): Cohere2 shares the input too.
+        # has its backward first, so it must not write dX into the input: Cohere's MLP uses inplace = False.
+        # FalconH1's QKV gets _QKV_INPUT_SHARED. Prefix match as IS_COHERE: Cohere2 shares the input too.
         _parallel_mlp = model_type.startswith("cohere")
         _qkv_input_shared = model_type.startswith("falcon_h1")
         _apply_lora_mlp = (

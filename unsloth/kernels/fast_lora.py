@@ -198,9 +198,7 @@ def _autocast_dtype_mismatch(X):
 # only under bfloat16 autocast (cast as below), and float32 training keeps PEFT's own forward.
 _BF16_AUTOCAST_ONLY = "_unsloth_fused_lora_bf16_autocast_only"
 
-# Set by patch_peft_model on attention modules whose QKV input is also read by a sibling branch that runs
-# earlier in the forward (FalconH1's Mamba mixer), so its backward runs after LoRA_QKV's. LoRA_QKV's backward
-# then leaves X intact instead of writing dX into it, which autograd would report as an in-place error.
+# Set when an earlier sibling branch also reads this QKV input (FalconH1 Mamba); QKV must not write dX into X.
 _QKV_INPUT_SHARED = "_unsloth_fused_lora_qkv_input_shared"
 
 
@@ -1128,7 +1126,6 @@ class LoRA_MLP(torch.autograd.Function):
         ) = ctx.saved_tensors
         gate_p, up_p, down_p = ctx.dropout_p
 
-        # [batch, seq_len, hd], or [N, hd] for routed tokens; dX is returned in X's shape.
         x_shape = X.shape
         hd = x_shape[-1]
         dY = dY.reshape(-1, dY.shape[-1])
@@ -1857,7 +1854,6 @@ class LoRA_QKV(torch.autograd.Function):
         ) = ctx.saved_tensors
         Q_p, K_p, V_p = ctx.dropout_p
 
-        # [batch, seq_len, hd], or [N, hd] for routed tokens; dX is returned in X's shape.
         x_shape = X.shape
         hd = x_shape[-1]
         dQ = dQ.reshape(-1, dQ.shape[-1])
@@ -2159,10 +2155,10 @@ class LoRA_W(torch.autograd.Function):
         W, W_quant, S = ctx.custom_saved_tensors
         A, B, X, mask = ctx.saved_tensors
 
-        x_shape = X.shape  # [batch, seq_len, hd], or [N, hd] for routed tokens
+        x_shape = X.shape
         hd = x_shape[-1]
         dY = dY.reshape(-1, dY.shape[-1])  # Must be reshape
-        X = X.reshape(-1, hd)  # Must be reshape
+        X = X.reshape(-1, hd)
         if mask is not None:
             mask = mask.reshape(-1, hd)
         dtype = X.dtype

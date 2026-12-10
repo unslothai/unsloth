@@ -1,17 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fused LoRA QKV / O on inputs other than a contiguous [batch, seq_len, hidden] tensor (#21869).
-
-- A 2D [N, hidden] input (routed MoE tokens) passed the forward and failed the backward, which unpacked
-  three dims from X.
-- A sliced or transposed 3D input failed the forward's flattening .view().
-- A QKV input that an earlier sibling branch of the same layer also reads (FalconH1's Mamba mixer) was
-  overwritten by LoRA_QKV's in-place dX, and the sibling's backward then failed. Cohere's MLP runs after
-  its attention, so the MLP stays out of place there and QKV, whose backward runs last, stays in place.
-
-Each case is checked against PEFT's own forward in float64 on CPU (the QKV and O kernels are not Triton).
-"""
+"""Fused LoRA QKV / O on non-contiguous and 2D inputs, and inputs shared with a sibling branch (#21869)."""
 
 from __future__ import annotations
 
@@ -67,8 +57,7 @@ def _grads(
     select,
     seed = 1,
 ):
-    """Runs fn on select(x0 * 1) (a non-leaf, as a decoder layer's normed input is) and backprops a
-    fixed random cotangent; returns the outputs, dL/dx0 and every LoRA gradient."""
+    """Seeded backprop through fn(select(x0 * 1)); the *1 makes a non-leaf input, as in a decoder layer."""
     model.zero_grad(set_to_none = True)
     x = x0.clone().requires_grad_()
     outputs = fn(select(x * 1))
@@ -119,8 +108,7 @@ def test_fused_matches_peft_for_input_layout(path, kind, inplace):
 
 
 class _SiblingBranch(torch.nn.Module):
-    """Stands in for FalconH1's Mamba mixer: reads the same hidden states as the attention, before it,
-    and keeps them for its own backward."""
+    """Stands in for FalconH1's Mamba mixer: runs before attention and saves X for its backward."""
 
     def __init__(self):
         super().__init__()
@@ -128,12 +116,12 @@ class _SiblingBranch(torch.nn.Module):
         self.weight = torch.nn.Parameter(torch.randn(H, H, dtype = DTYPE) * 0.1)
 
     def forward(self, X):
-        return torch.tanh(X @ self.weight)  # the matmul saves X for the weight gradient
+        return torch.tanh(X @ self.weight)
 
 
 def _parallel_block(block, sibling, qkv):
     def run(hidden_states):
-        side = sibling(hidden_states)  # runs first, as FalconH1's mamba does
+        side = sibling(hidden_states)
         Q, K, V = qkv(hidden_states)
         return side, Q, K, V
 
@@ -162,7 +150,6 @@ def test_shared_qkv_input_is_left_for_the_sibling_branch(kind):
 
 
 def test_unshared_qkv_input_still_takes_the_inplace_path():
-    # The flag is opt-in: without it, a sibling that saved X sees the in-place dX, as before.
     model, block = _peft_block("cpu", DTYPE, 0.0)
     x0, select = _inputs("contiguous")
     with pytest.raises(RuntimeError, match = "inplace operation"):
@@ -170,8 +157,6 @@ def test_unshared_qkv_input_still_takes_the_inplace_path():
 
 
 def test_qkv_before_its_sibling_stays_in_place():
-    # Cohere: the MLP runs after the attention, so its backward runs first and LoRA_QKV, whose backward
-    # comes last, may still write dX into X. No flag is needed there.
     model, block = _peft_block("cpu", DTYPE, 0.0)
     sibling = _SiblingBranch()
     x0, select = _inputs("contiguous")
@@ -252,7 +237,7 @@ def test_fused_mlp_matches_peft_for_input_layout_cuda(kind, inplace):
 
 @pytest.mark.parametrize("kind", ["sliced", "transposed"])
 def test_unflagged_strided_shared_input_is_not_overwritten(kind):
-    # A strided X is flattened into a copy, so the in-place dX lands in the copy, never in the caller's tensor.
+    # A strided X is reshaped into a copy, so the in-place dX never reaches the caller's tensor.
     model, block = _peft_block("cpu", DTYPE, 0.0)
     sibling = _SiblingBranch()
     x0, select = _inputs(kind)
@@ -268,7 +253,6 @@ def test_unflagged_strided_shared_input_is_not_overwritten(kind):
 
 
 def test_shared_flag_keeps_apply_qkv_identity():
-    # Callers find patched layers with `apply_qkv is apply_lora_qkv`; the flag must not wrap the function.
     model, block = _peft_block("cpu", DTYPE, 0.0)
     block.apply_qkv = fast_lora.apply_lora_qkv
     block.__dict__[fast_lora._QKV_INPUT_SHARED] = True
@@ -323,7 +307,7 @@ def test_patch_peft_model_marks_parallel_blocks(monkeypatch, model_type, shared)
     from transformers.trainer import Trainer
     from unsloth.models.llama import FastLlamaModel
 
-    def _fast_inner_training_loop(*args, **kwargs):  # what Unsloth's Trainer patch installs
+    def _fast_inner_training_loop(*args, **kwargs):
         raise AssertionError("not called")
 
     monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
