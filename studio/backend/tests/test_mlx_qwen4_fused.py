@@ -90,6 +90,31 @@ def test_served_by_default_and_opt_out_restores_mlx_vlm(monkeypatch):
     assert _serve(monkeypatch, True) is fused
 
 
+def test_studio_skips_the_fused_runtime_the_bare_patch_serves(monkeypatch, packs):
+    import mlx_vlm.utils as V
+    from core.inference.mlx_model_support import install_mlx_model_aliases
+
+    monkeypatch.delenv(Q.FUSED_ENV, raising = False)
+    install_mlx_model_aliases()
+    assert not Q._is_fused(sys.modules[_PACKAGE])
+    for value, fused in (("1", True), ("0", False)):
+        monkeypatch.setenv(Q.FUSED_ENV, value)
+        install_mlx_model_aliases()
+        assert Q._is_fused(sys.modules[_PACKAGE]) is fused
+    # A model card's patch_qwen4_moe(), on an mlx-vlm without its own qwen4_moe.
+    monkeypatch.delenv(Q.FUSED_ENV)
+    monkeypatch.setattr(
+        V, "MODEL_REMAPPING", {k: v for k, v in V.MODEL_REMAPPING.items() if k != "qwen4_moe"}
+    )
+    for name in Q._NATIVE_MODULES:
+        monkeypatch.setitem(sys.modules, name, None)
+    assert not Q._has_native_qwen4_moe()
+    assert Q.patch_qwen4_moe()["mlx_vlm"] is True
+    assert Q._is_fused(sys.modules[_PACKAGE])
+    loaded = sys.modules[type(V.load_model(packs / "vlm")).__module__]
+    assert Path(loaded.__file__).resolve().is_relative_to(Q._FUSED_DIR)
+
+
 def test_native_families_stay_on_mlx_vlm_qwen4_exp_while_fused_is_served(monkeypatch):
     import mlx_vlm.utils as V
 
