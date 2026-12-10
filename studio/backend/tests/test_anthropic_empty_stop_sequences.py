@@ -200,8 +200,7 @@ def test_an_in_process_model_is_handed_no_empty_stop_sequence(monkeypatch):
     assert handed == [_KEPT]
 
 
-# The Connection hand-off sends no stop list: the Messages relay cuts the reply and names the sequence.
-def test_a_connection_model_is_cut_at_the_first_non_empty_stop_sequence(monkeypatch):
+def test_a_connection_model_is_handed_no_empty_stop_sequence(monkeypatch):
     handed: list = []
 
     async def fake_produce(chat_payload, request, subject, *, cancel_on_disconnect):
@@ -213,9 +212,6 @@ def test_a_connection_model_is_cut_at_the_first_non_empty_stop_sequence(monkeypa
     monkeypatch.setattr(inf_mod, "_connection_model_ref", lambda model: ("provider-1", "remote"))
     monkeypatch.setattr(inf_mod, "produce_openai_chat_completions", fake_produce)
 
-    message = _serve(_MIXED, model = "remote")
+    _serve(_MIXED, model = "remote")
 
-    assert handed == [None]
-    assert _text(message) == "one,two,"
-    assert message["stop_reason"] == "stop_sequence"
-    assert message["stop_sequence"] == "END"
+    assert handed == [_KEPT]

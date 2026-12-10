@@ -351,7 +351,7 @@ export async function refreshContextUsage(
     };
 
     const payloadThreadId = threadId ?? undefined;
-    const { rolling, ...countHistory } = await buildLocalTokenCountHistory(
+    const countHistory = await buildLocalTokenCountHistory(
       runMessages,
       payloadThreadId,
     );
@@ -359,7 +359,6 @@ export async function refreshContextUsage(
     const countExtras = await buildLocalTokenCountExtras(
       payloadThreadId,
       countHistory.messages,
-      rolling,
     );
     if (!canPublish()) return;
 

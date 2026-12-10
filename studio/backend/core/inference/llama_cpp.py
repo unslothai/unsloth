@@ -32,7 +32,6 @@ import os
 import re
 import struct
 from core.inference.inference_gate import holds_inference
-from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
@@ -988,18 +987,6 @@ def _apply_seeded_llama_request(
     # Compared as uint32: the schemas also accept 4294967295, the same "pick at random".
     if (seed & 0xFFFFFFFF) != _LLAMA_RANDOM_SEED:
         payload["cache_prompt"] = False
-
-
-# Marks a chunk this module wrote from text AnswerStops held back, so it is not fed through again.
-_ANSWER_STOPS_RELEASED = "_studio_answer_stops_released"
-
-
-def _answer_stops_release(answer_stops: AnswerStops) -> str:
-    chunk = {
-        "choices": [{"index": 0, "delta": {"content": answer_stops.flush()}}],
-        _ANSWER_STOPS_RELEASED: True,
-    }
-    return f"data: {json.dumps(chunk)}"
 
 
 def _report_stopping_word(payload: dict) -> None:
@@ -12026,14 +12013,6 @@ class LlamaCppBackend:
     @property
     def reasoning_always_on(self) -> bool:
         return self._reasoning_always_on
-
-    def _answer_stops(self, stop, enable_thinking) -> Optional[AnswerStops]:
-        """Stops this reply applies to its answer itself: llama-server would also match them in reasoning."""
-        if not stop or not self._supports_reasoning:
-            return None
-        if enable_thinking is False and not self._reasoning_always_on:
-            return None
-        return AnswerStops(stop)
 
     @property
     def reasoning_style(self) -> str:
@@ -47639,11 +47618,7 @@ class LlamaCppBackend:
         )
         if _budget is not None:
             payload["thinking_budget_tokens"] = _budget
-        answer_stops = self._answer_stops(stop, enable_thinking)
-        if answer_stops is not None:
-            # Live timings price the reply if the stop closes the stream before the usage chunk.
-            payload["timings_per_token"] = True
-        elif stop:
+        if stop:
             payload["stop"] = stop
             _report_stopping_word(payload)
         _apply_seeded_llama_request(payload, seed)
@@ -47734,13 +47709,6 @@ class LlamaCppBackend:
 
                         if not line:
                             continue
-                        if (
-                            line == "data: [DONE]"
-                            and answer_stops is not None
-                            and answer_stops.held
-                        ):
-                            buffer = f"{_answer_stops_release(answer_stops)}\n{line}\n{buffer}"
-                            continue
                         if line == "data: [DONE]":
                             if in_thinking:
                                 if has_content_tokens:
@@ -47825,20 +47793,6 @@ class LlamaCppBackend:
                                     yield cumulative
 
                                 token = delta.get("content", "")
-                                if (
-                                    token
-                                    and answer_stops is not None
-                                    and not data.get(_ANSWER_STOPS_RELEASED)
-                                ):
-                                    token = answer_stops.feed(token)
-                                    if answer_stops.hit is not None:
-                                        _metadata_finish_reason = "stop"
-                                        _metadata_stop_sequence = answer_stops.hit
-                                        _metadata_usage = usage_at_answer_stop(
-                                            _metadata_usage, _metadata_timings
-                                        )
-                                        # Ends the reply here; leaving the stream stops llama-server.
-                                        buffer = "data: [DONE]\n"
                                 if token:
                                     has_content_tokens = True
                                     answer_text += token
@@ -49159,10 +49113,7 @@ class LlamaCppBackend:
             if _continuation_max_tokens is not None:
                 payload["max_tokens"] = _continuation_max_tokens
                 _continuation_max_tokens = None
-            answer_stops = self._answer_stops(stop, enable_thinking)
-            if answer_stops is not None:
-                payload["timings_per_token"] = True
-            elif stop:
+            if stop:
                 payload["stop"] = stop
                 _report_stopping_word(payload)
             _apply_seeded_llama_request(payload, seed, reuse_prompt_cache = _prompt_sent)
@@ -49393,15 +49344,6 @@ class LlamaCppBackend:
 
                             if not line:
                                 continue
-                            if (
-                                line == "data: [DONE]"
-                                and answer_stops is not None
-                                and answer_stops.held
-                            ):
-                                raw_buf = (
-                                    f"{_answer_stops_release(answer_stops)}\n{line}\n{raw_buf}"
-                                )
-                                continue
                             if line == "data: [DONE]":
                                 if detect_state == _S_STREAMING and in_thinking:
                                     if has_content_tokens:
@@ -49483,12 +49425,6 @@ class LlamaCppBackend:
 
                                 # ── Structured tool_calls ──
                                 tc_deltas = delta.get("tool_calls")
-                                if tc_deltas and answer_stops is not None and answer_stops.held:
-                                    # Held text goes out before the call, where the model wrote it.
-                                    raw_buf = (
-                                        f"{_answer_stops_release(answer_stops)}\n{line}\n{raw_buf}"
-                                    )
-                                    continue
                                 if tc_deltas:
                                     # Keep visible preface before draining the structured call.
                                     has_structured_tc = True
@@ -49684,19 +49620,6 @@ class LlamaCppBackend:
 
                                 # ── Content tokens ──
                                 token = delta.get("content", "")
-                                if (
-                                    token
-                                    and answer_stops is not None
-                                    and not chunk_data.get(_ANSWER_STOPS_RELEASED)
-                                ):
-                                    token = answer_stops.feed(token)
-                                    if answer_stops.hit is not None:
-                                        _iter_finish_reason = "stop"
-                                        _stop_sequence = answer_stops.hit
-                                        _iter_usage = usage_at_answer_stop(
-                                            _iter_usage, _iter_timings
-                                        )
-                                        raw_buf = "data: [DONE]\n"
                                 if token:
                                     if (
                                         _reasoning_started_at is not None
@@ -51982,10 +51905,7 @@ class LlamaCppBackend:
         if _budget is not None:
             stream_payload["thinking_budget_tokens"] = _budget
         stream_payload["max_tokens"] = _final_max_tokens
-        answer_stops = self._answer_stops(stop, enable_thinking)
-        if answer_stops is not None:
-            stream_payload["timings_per_token"] = True
-        elif stop:
+        if stop:
             stream_payload["stop"] = stop
             _report_stopping_word(stream_payload)
         _apply_seeded_llama_request(stream_payload, seed, reuse_prompt_cache = _prompt_sent)
@@ -52238,13 +52158,6 @@ class LlamaCppBackend:
 
                             if not line:
                                 continue
-                            if (
-                                line == "data: [DONE]"
-                                and answer_stops is not None
-                                and answer_stops.held
-                            ):
-                                buffer = f"{_answer_stops_release(answer_stops)}\n{line}\n{buffer}"
-                                continue
                             if line == "data: [DONE]":
                                 if in_thinking:
                                     if (
@@ -52331,19 +52244,6 @@ class LlamaCppBackend:
                                         yield {"type": "content", "text": cumulative}
 
                                     token = delta.get("content", "")
-                                    if (
-                                        token
-                                        and answer_stops is not None
-                                        and not chunk_data.get(_ANSWER_STOPS_RELEASED)
-                                    ):
-                                        token = answer_stops.feed(token)
-                                        if answer_stops.hit is not None:
-                                            _metadata_finish_reason = "stop"
-                                            _stop_sequence = answer_stops.hit
-                                            _metadata_usage = usage_at_answer_stop(
-                                                _metadata_usage, _metadata_timings
-                                            )
-                                            buffer = "data: [DONE]\n"
                                     if token:
                                         if (
                                             _final_reasoning_started_at is not None
