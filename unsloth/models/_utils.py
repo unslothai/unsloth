@@ -12546,6 +12546,11 @@ def _optimizer_state_bytes(
     return sum(p.numel() for p in params) * per
 
 
+def _load_plan_left_out_expert_lora(model):
+    """True when the load found no count that fits expert-stack LoRA, so it priced only dense-linear adapters."""
+    return any(getattr(m, EXPERT_LORA_NOTE_ATTR, None) for m in _wrapper_chain(model))
+
+
 def _optimizer_outgrows_load_plan(
     model,
     optim,
@@ -14139,7 +14144,7 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     for m in chain:
         m.__dict__.pop("_unsloth_offload_layers_load_auto", None)
     if depth is not None and not getattr(model, "_unsloth_offload_layers_auto_ddp", False):
-        # The load priced adamw_8bit: the trainer re-plans if its optimizer holds more state per parameter.
+        # The load priced adamw_8bit: the trainer re-plans for a heavier optimizer or for adapters the load left out.
         model._unsloth_offload_layers_optim = depth
     if (
         depth is None
@@ -14270,7 +14275,12 @@ def _layer_devices(layers):
     return devices
 
 
-def _attach_block_swap(model, offload_layers, prefetch_depth):
+def _attach_block_swap(
+    model,
+    offload_layers,
+    prefetch_depth,
+    device = None,
+):
     layers = find_decoder_layers(model)
     # The swapper takes over the weights it swaps: GGUF blocks held in host RAM next to int8 codes come back first.
     # Known indices (a re-plan): only those layers, codes freed before their blocks return; the rest stay in host RAM.
@@ -14298,7 +14308,10 @@ def _attach_block_swap(model, offload_layers, prefetch_depth):
         pass
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
     try:
-        swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
+        extra = {} if device is None else {"device": device}
+        swapper = _new_block_swap(
+            layers, offload_layers, prefetch_depth, placement = "spread", **extra
+        )
     except BaseException:
         if restored:
             # No swap after all (host RAM, a bad index): the restored blocks go back to host RAM.
@@ -14780,6 +14793,109 @@ def generation_checkpointing_mode(model, refresh = False):
     return next((m.gradient_checkpointing for _, m in cached if m.gradient_checkpointing), False)
 
 
+def _shared_layer_param_ids(layers):
+    """ids of frozen weights more than one decoder layer holds: BlockSwap leaves those on the card."""
+    owners = {}
+    for li, layer in enumerate(layers):
+        for p in _host_first_params(layer):
+            owners.setdefault(id(p), set()).add(li)
+    return {pid for pid, o in owners.items() if len(o) > 1}
+
+
+def _host_first_params(layer, shared = frozenset()):
+    if _block_swap_swappable is not None:
+        params = [p for _, p in _block_swap_swappable(layer)]
+    else:
+        params = [
+            p for n, p in layer.named_parameters() if not p.requires_grad and "lora_" not in n
+        ]
+    return [p for p in params if id(p) not in shared]
+
+
+def _layer_offload_home_bytes(layer, shared = frozenset()):
+    on_card = [p for p in _host_first_params(layer, shared) if p.device.type == "cuda"]
+    if not on_card:
+        return None, 0
+    return on_card[0].device, sum(p.nbytes for p in on_card)
+
+
+def _move_layers_to_host(layers, picks):
+    """{layer index: [(param, its card)]} of the weights moved, so an undo touches only those."""
+    homes = {}
+    shared = _shared_layer_param_ids(layers)
+    with torch.no_grad():
+        for i in picks:
+            for p in _host_first_params(layers[i], shared):
+                if p.device.type == "cuda":
+                    device = p.device
+                    try:
+                        p.data = p.data.to("cpu")
+                    except BaseException:
+                        # A failed copy midway: the moves so far go back, or the old swapper misses them.
+                        _move_layers_back(layers, homes)
+                        raise
+                    homes.setdefault(i, []).append((p, device))
+    return homes
+
+
+def _move_layers_back(layers, homes):
+    with torch.no_grad():
+        for moved in homes.values():
+            for p, device in moved:
+                if p.device.type == "cpu":
+                    p.data = p.data.to(device)
+
+
+_HOST_FIRST_MARGIN = 256 * 1024**2
+
+
+def _host_first_picks(
+    layers,
+    old,
+    restore,
+    free,
+    reserve,
+    margin = None,
+    home = None,
+    max_bytes = None,
+):
+    """Resident layers to move to host RAM so the restore and the reserve fit each card, keeping one layer per card.
+    None if no such set exists. `home`: host-RAM weights get the swapper's card, so only that card may be short.
+    `max_bytes`: the largest swapped block; a bigger pick would grow the slot pool past what was priced."""
+    if margin is None:
+        margin = globals().get("_HOST_FIRST_MARGIN", 256 * 1024**2)
+    shared = _shared_layer_param_ids(layers)
+    sizes = {
+        i: _layer_offload_home_bytes(layers[i], shared = shared)
+        for i in range(len(layers))
+        if i not in set(old)
+    }
+    sizes = {i: (str(d), b) for i, (d, b) in sizes.items() if d is not None and b > 0}
+    need = {}
+    for device, f in free.items():
+        need[str(device)] = max(restore.get(device, 0) - f, reserve - f, 0)
+    need = {d: n + margin for d, n in need.items() if n > 0}
+    if not need or home is None or set(need) != {str(home)}:
+        return None
+    swapped, picks = set(old), []
+    while need:
+        device = max(need, key = need.get)
+        resident = [i for i, (d, _) in sizes.items() if d == device and i not in swapped]
+        candidates = [i for i in resident if max_bytes is None or sizes[i][1] <= max_bytes]
+        if len(resident) <= 1 or not candidates:
+            return None
+        # Spread: the candidate farthest from every swapped layer.
+        i = max(
+            candidates, key = lambda c: (min((abs(c - j) for j in swapped), default = len(layers)), c)
+        )
+        swapped.add(i)
+        picks.append(i)
+        need[device] -= sizes[i][1]
+        if need[device] <= 0:
+            del need[device]
+    return sorted(picks)
+
+
 def replan_auto_offload_for_trainer(trainer):
     model = getattr(trainer, "model", None)
     prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
@@ -14792,7 +14908,10 @@ def replan_auto_offload_for_trainer(trainer):
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
     args = getattr(trainer, "args", None)
     options = _trainer_optim_options(trainer)
-    if optim_only and not _optimizer_outgrows_load_plan(model, optim, args, options):
+    if optim_only and not (
+        _optimizer_outgrows_load_plan(model, optim, args, options)
+        or _load_plan_left_out_expert_lora(model)
+    ):
         return getattr(model, "_unsloth_block_swap", None)
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = rows, optim = optim, args = args, options = options
@@ -14800,6 +14919,7 @@ def replan_auto_offload_for_trainer(trainer):
     swapper = getattr(model, "_unsloth_block_swap", None)
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
+    picks = home = None
     if old:
         # Every card with a decoder layer needs the reserve (swapped layers already left it).
         free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
@@ -14809,6 +14929,28 @@ def replan_auto_offload_for_trainer(trainer):
         # Let remove() reclaim the idle buffers before restoring weights.
         restore = _offload_restore_bytes(swapper)
         if any(need > free.get(device, 0) for device, need in restore.items()):
+            home = getattr(swapper, "device", None)
+            picks = (
+                _host_first_picks(
+                    layers,
+                    old,
+                    restore,
+                    free,
+                    reserve,
+                    home = home,
+                    max_bytes = max((b.nbytes() for b in swapper.blocks), default = None),
+                )
+                if optim_only
+                else None
+            )
+            budget = (
+                host_offload_budget_bytes()
+                if picks and host_offload_budget_bytes is not None
+                else None
+            )
+            if budget is not None and _auto_offload_host_bytes(layers, picks) > budget:
+                picks = None
+        if picks is None and any(need > free.get(device, 0) for device, need in restore.items()):
             per_layer = max(1, swapper.host_bytes() // len(old))
             want = min(len(layers) - 1, len(old) + -(-short // per_layer))
             print(
@@ -14824,31 +14966,39 @@ def replan_auto_offload_for_trainer(trainer):
             planned = auto_swap_indices(layers, reserve, auto_plan_depth(prefetch_depth))[0]
         if not planned:
             return swapper
+    homes = _move_layers_to_host(layers, picks) if picks else {}
     if swapper is not None:
         swapper.remove()
         layers._unsloth_block_swap = None
         model._unsloth_block_swap = None
     try:
-        indices = _auto_block_swap_indices(
-            model,
-            auto_plan_depth(prefetch_depth),
-            batch_size = rows,
-            seq_len = seq_len,
-            # The load-time plan's runs never refused: a shortfall left after the re-plan only warns.
-            strict = not optim_only,
-            optim = optim,
-            args = args,
-            options = options,
-        )
-        # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest), new picks kept.
-        indices = sorted(set(old) | set(indices))
+        if picks:
+            indices = sorted(set(old) | set(picks))
+        else:
+            indices = _auto_block_swap_indices(
+                model,
+                auto_plan_depth(prefetch_depth),
+                batch_size = rows,
+                seq_len = seq_len,
+                # The load-time plan never refused: a re-plan shortfall only warns.
+                strict = not optim_only,
+                optim = optim,
+                args = args,
+                options = options,
+            )
+            # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest).
+            indices = sorted(set(old) | set(indices))
         if not indices:
             return None
-        swapper = _attach_block_swap(model, indices, prefetch_depth)
+        # Picks in host RAM take the swapper's card as home: the card they left.
+        extra = {"device": home} if picks else {}
+        swapper = _attach_block_swap(model, indices, prefetch_depth, **extra)
     except Exception:
-        # remove() already brought the old plan's layers back: put that plan back before failing.
+        # Re-attach the old plan first: it takes its layers off the card again, so the picks fit back.
         if old:
             _attach_block_swap(model, old, prefetch_depth)
+        if homes:
+            _move_layers_back(layers, homes)
         raise
     # A swapped layer must recompute in backward, else its weights stay on the card.
     for i in swapper.indices:
