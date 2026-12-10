@@ -49027,6 +49027,8 @@ async def anthropic_count_tokens(
             _in_process_refusal is not None or await asyncio.to_thread(get_device) != DeviceType.MLX
         ),
         gguf_only_reason = _in_process_refusal,
+        # The Messages count refuses a server engine resident (_refuse_resident_count).
+        managed_engine_ok = False,
     )
 
     llama_backend = get_llama_cpp_backend()

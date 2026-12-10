@@ -5833,6 +5833,7 @@ def test_count_tokens_forwards_vision_guard_to_switch(
         asyncio.run(inference_route.anthropic_count_tokens(payload, object(), "tester"))
     assert captured["require_vision"] is (image is True)
     assert captured["claim_resident"] is False
+    assert captured["managed_engine_ok"] is False
     assert captured["gguf_only"] is gguf_only
     assert (
         reason in captured["gguf_only_reason"] if reason else captured["gguf_only_reason"] is None
