@@ -572,3 +572,94 @@ def test_gpu_arbiter_registers_three_d_evictor() -> None:
     from core.inference import gpu_arbiter
     assert gpu_arbiter.THREE_D in gpu_arbiter._EVICTORS
     assert gpu_arbiter.THREE_D not in gpu_arbiter._KEPT_UNDER_ALWAYS
+
+
+def test_srgb_to_linear_darkens_midtones() -> None:
+    np = pytest.importorskip("numpy")
+
+    linear = three_d._srgb_to_linear(np.array([0.0, 0.5, 1.0], dtype = np.float32))
+    assert np.isclose(linear[0], 0.0, atol = 1e-6)
+    assert np.isclose(linear[1], 0.214041, atol = 1e-4)
+    assert np.isclose(linear[2], 1.0, atol = 1e-6)
+
+
+def test_subdivide_mesh_midpoint_quadruples_faces() -> None:
+    pytest.importorskip("trimesh")
+    np = pytest.importorskip("numpy")
+
+    vertices = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    faces = np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])
+    sub_verts, sub_faces = three_d._subdivide_mesh_midpoint(vertices, faces)
+    assert sub_faces.shape == (16, 3)
+    assert sub_verts.shape[0] > vertices.shape[0]
+
+
+def test_rasterize_uv_triangles_and_dilate_seams() -> None:
+    np = pytest.importorskip("numpy")
+
+    uvs = np.array([[0.1, 0.1], [0.9, 0.1], [0.1, 0.9]], dtype = np.float32)
+    faces = np.array([[0, 1, 2]], dtype = np.int64)
+    tri_idx, bary = three_d._rasterize_uv_triangles(uvs, faces, resolution = 32)
+    mask = tri_idx >= 0
+    assert mask.any()
+    assert not mask.all()
+    assert np.allclose(bary[mask].sum(axis = -1), 1.0, atol = 1e-4)
+
+    img = np.zeros((32, 32, 3), dtype = np.float32)
+    img[mask] = np.array([1.0, 0.5, 0.25], dtype = np.float32)
+    padded = three_d._dilate_uv_seams(img, mask, iterations = 2)
+    assert (padded.sum(axis = -1) > 0).sum() > mask.sum()
+
+
+def test_build_colored_glb_with_normals_and_pbr() -> None:
+    trimesh = pytest.importorskip("trimesh")
+    np = pytest.importorskip("numpy")
+
+    vertices = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    faces = np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])
+    colors = np.array([[200, 40, 20], [20, 200, 40], [20, 40, 200], [200, 200, 40]], dtype = np.uint8)
+    normals = three_d._compute_vertex_normals(vertices, faces)
+
+    data = three_d.build_colored_glb(
+        vertices,
+        faces,
+        colors,
+        vertex_normals = normals,
+        metallic = 0.2,
+        roughness = 0.4,
+    )
+    assert data[:4] == b"glTF"
+    reloaded = trimesh.load(io.BytesIO(data), file_type = "glb", force = "mesh")
+    assert reloaded.volume > 0
+    assert reloaded.vertex_normals.shape == (4, 3)
+
+
+def test_build_textured_glb_roundtrip() -> None:
+    trimesh = pytest.importorskip("trimesh")
+    np = pytest.importorskip("numpy")
+
+    vertices = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    faces = np.array([[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]])
+    uvs = np.array([[0.1, 0.1], [0.9, 0.1], [0.1, 0.9], [0.9, 0.9]], dtype = np.float32)
+    albedo = np.full((16, 16, 3), 180, dtype = np.uint8)
+    normal = np.zeros((16, 16, 3), dtype = np.uint8)
+    normal[..., 0] = 128
+    normal[..., 1] = 128
+    normal[..., 2] = 255
+
+    data = three_d.build_textured_glb(
+        vertices,
+        faces,
+        uvs,
+        albedo,
+        normal_image = normal,
+        metallic = 0.1,
+        roughness = 0.35,
+    )
+    assert data[:4] == b"glTF"
+    reloaded = trimesh.load(io.BytesIO(data), file_type = "glb", force = "mesh")
+    assert reloaded.vertices.shape[0] == 4
+    assert reloaded.faces.shape[0] == 4
+    assert reloaded.volume > 0
+    assert reloaded.visual.material.baseColorTexture is not None
+    assert reloaded.visual.material.normalTexture is not None

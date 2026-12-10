@@ -9,14 +9,13 @@ backend for Studio. The model code is consumed as a pinned source (SF3D_SOURCE i
 utils/third_party_source.py) so the import cannot run whatever main holds, and the weights
 come from the gated Hub repo stabilityai/stable-fast-3d, which the user accepts once.
 
-Deliberate MVP scope: the output is a vertex-coloured GLB. The triplane is queried at each
-mesh vertex and the decoder's albedo head supplies the colour, the same head upstream's
-texture baker consumes. Upstream's full path runs two compiled C++ extensions
-(texture_baker, uv_unwrapper for UV unwrapping and rasterised texture baking; this module
-never calls them, so the pipeline stays pure Python on top of torch and works on CUDA,
-ROCm, MPS and CPU alike. Both are stubbed when the extensions are absent, because the sf3d
-modules import them at load time even though the vertex-colour path does not use them.
-Textured-mesh export can layer on later without changing the route shape.
+Export path: upstream SF3D uses two compiled C++ extensions (texture_baker, uv_unwrapper)
+for UV unwrapping and rasterised texture baking; this module stubs them at load time so
+the pipeline works on CUDA, ROCm, MPS and CPU without a C++ build toolchain. When xatlas
+is installed, Studio unwraps UVs with xatlas and bakes a 1024x1024 PBR albedo and normal
+map in pure NumPy/PyTorch. When xatlas is absent, it falls back cleanly to a midpoint-
+subdivided vertex-coloured GLB with sRGB-to-linear colour conversion, neural vertex
+normals and estimated PBR roughness/metallic.
 
 Two more adaptations the pinned runtime needs:
 
@@ -56,6 +55,9 @@ SF3D_WEIGHT_NAME = "model.safetensors"
 
 # Foreground fraction of the frame after background removal, matching upstream's run.py default.
 SF3D_FOREGROUND_RATIO = 0.85
+SF3D_TEXTURE_RESOLUTION = 1024
+SF3D_DECODE_CHUNK_SIZE = 65536
+SF3D_SUBDIVIDE_VERTEX_LIMIT = 40000
 
 # The pinned revision ships exactly one marching-tetrahedra grid. config.yaml must ask for
 # this resolution or model construction fails with a clear error from below.
@@ -129,21 +131,286 @@ def pick_device() -> str:
     return "cpu"
 
 
-def build_colored_glb(vertices: Any, faces: Any, vertex_colors: Any) -> bytes:
+def _sf3d_to_gltf_matrix() -> Any:
+    """Returns the 4x4 transform converting SF3D's Z-up frame to glTF's Y-up front-facing frame."""
+    import numpy as np
+    import trimesh
+
+    rot_x = trimesh.transformations.rotation_matrix(np.radians(-90), [1, 0, 0])
+    rot_y = trimesh.transformations.rotation_matrix(np.radians(90), [0, 1, 0])
+    return rot_y @ rot_x
+
+
+def _normalize_vectors(vectors: Any) -> Any:
+    """Unit-normalizes (..., 3) float32 vectors safely without dividing by zero."""
+    import numpy as np
+
+    arr = np.asarray(vectors, dtype = np.float32)
+    norm = np.linalg.norm(arr, axis = -1, keepdims = True)
+    safe = np.where(norm > 1e-8, norm, 1.0)
+    return np.where(norm > 1e-8, arr / safe, 0.0)
+
+
+def _srgb_to_linear(rgb: Any) -> Any:
+    """Converts [0, 1] sRGB values to linear RGB for glTF COLOR_0 vertex colours."""
+    import numpy as np
+
+    arr = np.clip(np.asarray(rgb, dtype = np.float32), 0.0, 1.0)
+    return np.where(
+        arr <= 0.04045,
+        arr / 12.92,
+        np.power((arr + 0.055) / 1.055, 2.4),
+    )
+
+
+def _compute_vertex_normals(vertices: Any, faces: Any) -> Any:
+    """Computes smooth area-weighted vertex normals in pure NumPy."""
+    import numpy as np
+
+    verts = np.asarray(vertices, dtype = np.float32)
+    tris = np.asarray(faces, dtype = np.int64)
+    v0 = verts[tris[:, 0]]
+    v1 = verts[tris[:, 1]]
+    v2 = verts[tris[:, 2]]
+    face_nrm = np.cross(v1 - v0, v2 - v0)
+    v_nrm = np.zeros_like(verts, dtype = np.float32)
+    for k in range(3):
+        np.add.at(v_nrm, tris[:, k], face_nrm)
+    return _normalize_vectors(v_nrm)
+
+
+def _compute_vertex_tangents(vertices: Any, faces: Any, uvs: Any, normals: Any) -> Any:
+    """Computes Gram-Schmidt orthogonalized per-vertex tangents for tangent-space normal maps."""
+    import numpy as np
+
+    verts = np.asarray(vertices, dtype = np.float32)
+    tris = np.asarray(faces, dtype = np.int64)
+    uv = np.asarray(uvs, dtype = np.float32)
+    nrm = _normalize_vectors(normals)
+
+    v0 = verts[tris[:, 0]]
+    v1 = verts[tris[:, 1]]
+    v2 = verts[tris[:, 2]]
+    e1 = v1 - v0
+    e2 = v2 - v0
+
+    uv0 = uv[tris[:, 0]]
+    uv1 = uv[tris[:, 1]]
+    uv2 = uv[tris[:, 2]]
+    du1 = uv1[:, 0] - uv0[:, 0]
+    dv1 = uv1[:, 1] - uv0[:, 1]
+    du2 = uv2[:, 0] - uv0[:, 0]
+    dv2 = uv2[:, 1] - uv0[:, 1]
+
+    det = du1 * dv2 - du2 * dv1
+    valid_det = np.abs(det) > 1e-10
+    inv_det = np.where(valid_det, 1.0 / np.where(valid_det, det, 1.0), 0.0)
+    tri_tng = (dv2[:, None] * e1 - dv1[:, None] * e2) * inv_det[:, None]
+
+    v_tng = np.zeros_like(verts, dtype = np.float32)
+    for k in range(3):
+        np.add.at(v_tng, tris[:, k], tri_tng)
+
+    # Gram-Schmidt orthogonalize against vertex normal and fall back for degenerate UVs.
+    v_tng = v_tng - np.sum(v_tng * nrm, axis = -1, keepdims = True) * nrm
+    tng_len = np.linalg.norm(v_tng, axis = -1, keepdims = True)
+    fallback_axis = np.where(
+        np.abs(nrm[:, 0:1]) < 0.9,
+        np.array([1.0, 0.0, 0.0], dtype = np.float32),
+        np.array([0.0, 1.0, 0.0], dtype = np.float32),
+    )
+    fallback = _normalize_vectors(np.cross(nrm, fallback_axis))
+    return np.where(tng_len > 1e-8, v_tng / np.where(tng_len > 1e-8, tng_len, 1.0), fallback)
+
+
+def _rasterize_uv_triangles(uvs: Any, faces: Any, resolution: int) -> tuple[Any, Any]:
+    """Rasterizes UV triangles onto a (resolution, resolution) grid in pure NumPy.
+
+    Uses OpenGL/trimesh UV origin: u=0 left, u=1 right, v=0 bottom row, v=1 top row.
+    Returns (tri_idx, bary) where tri_idx is -1 for uncovered texels.
+    """
+    import numpy as np
+
+    res = int(resolution)
+    uv = np.asarray(uvs, dtype = np.float32)
+    tris = np.asarray(faces, dtype = np.int64)
+
+    px = uv[:, 0] * res
+    py = (1.0 - uv[:, 1]) * res
+
+    x0 = px[tris[:, 0]]
+    y0 = py[tris[:, 0]]
+    x1 = px[tris[:, 1]]
+    y1 = py[tris[:, 1]]
+    x2 = px[tris[:, 2]]
+    y2 = py[tris[:, 2]]
+
+    denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2)
+    col0 = np.clip(np.floor(np.minimum(np.minimum(x0, x1), x2)).astype(np.int32), 0, res - 1)
+    col1 = np.clip(np.ceil(np.maximum(np.maximum(x0, x1), x2)).astype(np.int32), 0, res - 1)
+    row0 = np.clip(np.floor(np.minimum(np.minimum(y0, y1), y2)).astype(np.int32), 0, res - 1)
+    row1 = np.clip(np.ceil(np.maximum(np.maximum(y0, y1), y2)).astype(np.int32), 0, res - 1)
+
+    tri_idx = np.full((res, res), -1, dtype = np.int32)
+    bary = np.zeros((res, res, 3), dtype = np.float32)
+    centers = np.arange(res, dtype = np.float32) + 0.5
+
+    for idx in range(tris.shape[0]):
+        d = float(denom[idx])
+        if abs(d) < 1e-10:
+            continue
+        r0 = int(row0[idx])
+        r1 = int(row1[idx]) + 1
+        c0 = int(col0[idx])
+        c1 = int(col1[idx]) + 1
+        if r0 >= r1 or c0 >= c1:
+            continue
+
+        inv_d = 1.0 / d
+        xs = centers[c0:c1][None, :]
+        ys = centers[r0:r1][:, None]
+        w0 = ((y1[idx] - y2[idx]) * (xs - x2[idx]) + (x2[idx] - x1[idx]) * (ys - y2[idx])) * inv_d
+        w1 = ((y2[idx] - y0[idx]) * (xs - x2[idx]) + (x0[idx] - x2[idx]) * (ys - y2[idx])) * inv_d
+        w2 = 1.0 - w0 - w1
+        inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        if not inside.any():
+            continue
+
+        tri_slice = tri_idx[r0:r1, c0:c1]
+        bary_slice = bary[r0:r1, c0:c1]
+        tri_slice[inside] = idx
+        bary_slice[inside, 0] = w0[inside]
+        bary_slice[inside, 1] = w1[inside]
+        bary_slice[inside, 2] = w2[inside]
+
+    return tri_idx, bary
+
+
+def _dilate_uv_seams(image: Any, mask: Any, iterations: int) -> Any:
+    """Extends valid UV island texels into neighbouring background pixels to avoid dark seams."""
+    import numpy as np
+
+    out = np.asarray(image, dtype = np.float32).copy()
+    valid = np.asarray(mask, dtype = bool).copy()
+    for _ in range(max(0, int(iterations))):
+        if valid.all():
+            break
+        acc = np.zeros_like(out, dtype = np.float32)
+        count = np.zeros(valid.shape, dtype = np.float32)
+        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+            src_y = slice(max(0, -dy), out.shape[0] - max(0, dy))
+            src_x = slice(max(0, -dx), out.shape[1] - max(0, dx))
+            dst_y = slice(max(0, dy), out.shape[0] - max(0, -dy))
+            dst_x = slice(max(0, dx), out.shape[1] - max(0, -dx))
+            nbr_valid = valid[src_y, src_x]
+            acc[dst_y, dst_x] += out[src_y, src_x] * nbr_valid[..., None]
+            count[dst_y, dst_x] += nbr_valid
+        fill = (~valid) & (count > 0)
+        if not fill.any():
+            break
+        out[fill] = acc[fill] / count[fill, None]
+        valid[fill] = True
+    return out
+
+
+def _subdivide_mesh_midpoint(vertices: Any, faces: Any) -> tuple[Any, Any]:
+    """Applies one midpoint triangle subdivision pass to increase vertex colour and normal density."""
+    import numpy as np
+    import trimesh
+
+    sub_verts, sub_faces = trimesh.remesh.subdivide(
+        np.asarray(vertices, dtype = np.float64),
+        np.asarray(faces, dtype = np.int64),
+    )
+    return np.asarray(sub_verts, dtype = np.float32), np.asarray(sub_faces, dtype = np.int64)
+
+
+def build_colored_glb(
+    vertices: Any,
+    faces: Any,
+    vertex_colors: Any,
+    *,
+    vertex_normals: Any = None,
+    metallic: Optional[float] = None,
+    roughness: Optional[float] = None,
+) -> bytes:
     """Assembles a binary glTF from raw SF3D mesh arrays. Pure, so tests run it without torch or a GPU."""
     import numpy as np
     import trimesh
 
+    transform = _sf3d_to_gltf_matrix()
+    rot3 = transform[:3, :3]
+    verts = np.asarray(vertices, dtype = np.float64) @ rot3.T
+    # Flip MarchingTetrahedraHelper's inward-facing triangle winding outward.
+    outward_faces = np.asarray(faces, dtype = np.int64)[:, ::-1].copy()
+    colors = np.asarray(vertex_colors, dtype = np.uint8)
+
+    normals_arg = None
+    if vertex_normals is not None:
+        geom_nrm = _compute_vertex_normals(verts, outward_faces)
+        rot_nrm = _normalize_vectors(np.asarray(vertex_normals, dtype = np.float32) @ rot3.T)
+        if float(np.mean(np.sum(rot_nrm * geom_nrm, axis = -1))) < 0.0:
+            rot_nrm = -rot_nrm
+        normals_arg = rot_nrm.astype(np.float64)
+
+    mesh = trimesh.Trimesh(
+        vertices = verts,
+        faces = outward_faces,
+        vertex_normals = normals_arg,
+        vertex_colors = colors,
+        process = False,
+    )
+    if metallic is not None or roughness is not None:
+        mesh.visual.material = trimesh.visual.material.PBRMaterial(
+            metallicFactor = float(metallic) if metallic is not None else 0.0,
+            roughnessFactor = float(roughness) if roughness is not None else 0.5,
+        )
+    data = mesh.export(file_type = "glb")
+    if not isinstance(data, (bytes, bytearray)):
+        raise ThreeDGenerationError("trimesh returned a non-binary GLB export")
+    return bytes(data)
+
+
+def build_textured_glb(
+    vertices: Any,
+    faces: Any,
+    uvs: Any,
+    albedo_image: Any,
+    *,
+    normal_image: Any = None,
+    metallic: float = 0.0,
+    roughness: float = 0.5,
+) -> bytes:
+    """Assembles a UV-textured PBR binary glTF from SF3D arrays and baked textures."""
+    import numpy as np
+    import trimesh
+    from PIL import Image
+
+    basecolor_tex = Image.fromarray(np.asarray(albedo_image, dtype = np.uint8)).convert("RGB")
+    basecolor_tex.format = "JPEG"
+    normal_tex = None
+    if normal_image is not None:
+        normal_tex = Image.fromarray(np.asarray(normal_image, dtype = np.uint8)).convert("RGB")
+        normal_tex.format = "JPEG"
+
+    material = trimesh.visual.material.PBRMaterial(
+        baseColorTexture = basecolor_tex,
+        roughnessFactor = float(roughness),
+        metallicFactor = float(metallic),
+        normalTexture = normal_tex,
+    )
     mesh = trimesh.Trimesh(
         vertices = np.asarray(vertices, dtype = np.float64),
         faces = np.asarray(faces, dtype = np.int64),
-        vertex_colors = np.asarray(vertex_colors, dtype = np.uint8),
+        visual = trimesh.visual.texture.TextureVisuals(
+            uv = np.asarray(uvs, dtype = np.float32),
+            material = material,
+        ),
         process = False,
     )
     # Match upstream sf3d/system.py: convert from SF3D's Z-up frame to glTF Y-up
     # and flip MarchingTetrahedraHelper's inward-facing triangle winding outward.
-    mesh.apply_transform(trimesh.transformations.rotation_matrix(np.radians(-90), [1, 0, 0]))
-    mesh.apply_transform(trimesh.transformations.rotation_matrix(np.radians(90), [0, 1, 0]))
+    mesh.apply_transform(_sf3d_to_gltf_matrix())
     mesh.invert()
     data = mesh.export(file_type = "glb")
     if not isinstance(data, (bytes, bytearray)):
@@ -152,9 +419,8 @@ def build_colored_glb(vertices: Any, faces: Any, vertex_colors: Any) -> bytes:
 
 
 def _vertex_colors_from_albedo(albedo: Any, vertex_count: int) -> Any:
-    """Clamps decoded albedo to sRGB bytes. The decoder head output range is not contractual,
-    so anything outside [0, 1] is clamped rather than wrapped."""
-    import torch
+    """Converts decoded sRGB albedo to linear uint8 bytes for glTF COLOR_0."""
+    import numpy as np
 
     rgb = albedo[..., :3]
     if rgb.shape[0] == 1 and vertex_count > 1:
@@ -165,8 +431,9 @@ def _vertex_colors_from_albedo(albedo: Any, vertex_count: int) -> Any:
             f"{vertex_count} mesh vertices; the pinned weights and code do not match. "
             "Report this as a Studio bug."
         )
-    rgb = rgb.detach().float().clamp(0.0, 1.0)
-    return (rgb * 255.0).round().to(torch.uint8).cpu().numpy()
+    srgb = rgb.detach().float().clamp(0.0, 1.0).cpu().numpy()
+    linear = _srgb_to_linear(srgb)
+    return np.clip(np.rint(linear * 255.0), 0.0, 255.0).astype(np.uint8)
 
 
 def _tets_override_path(runtime: Path, resolution: int) -> Path:
@@ -545,11 +812,189 @@ class StableFast3DEngine:
                     f"Stable Fast 3D failed while generating the mesh: {type(error).__name__}: {error}"
                 ) from error
 
+    @staticmethod
+    def _decode_points_chunked(
+        model: Any,
+        scene_code: Any,
+        points_np: Any,
+        chunk_size: int = SF3D_DECODE_CHUNK_SIZE,
+    ) -> tuple[Any, Optional[Any]]:
+        """Queries the triplane and decoder in fixed-size chunks to bound VRAM usage."""
+        import numpy as np
+        import torch
+        from contextlib import nullcontext
+
+        total = int(points_np.shape[0])
+        albedo_chunks: list[Any] = []
+        normal_chunks: list[Any] = []
+        has_normals = True
+
+        with torch.no_grad():
+            context = (
+                torch.autocast(device_type = "cuda", enabled = False)
+                if "cuda" in str(model.device)
+                else nullcontext()
+            )
+            with context:
+                for start in range(0, total, chunk_size):
+                    end = min(start + chunk_size, total)
+                    pts = torch.from_numpy(
+                        np.ascontiguousarray(points_np[start:end], dtype = np.float32)
+                    ).to(model.device)
+                    tri_query = model.query_triplane(pts, scene_code)[0]
+                    decoded = model.decoder(tri_query, exclude = ["density", "vertex_offset"])
+                    if "features" not in decoded:
+                        raise ThreeDGenerationError(
+                            "The Stable Fast 3D decoder returned no albedo head; the pinned "
+                            "weights and code do not match. Report this as a Studio bug."
+                        )
+                    feat = decoded["features"][..., :3]
+                    if feat.shape[0] == 1 and (end - start) > 1:
+                        feat = feat.expand(end - start, -1)
+                    albedo_chunks.append(feat.detach().float().clamp(0.0, 1.0).cpu().numpy())
+                    if has_normals and "perturb_normal" in decoded:
+                        p_nrm = decoded["perturb_normal"][..., :3]
+                        if p_nrm.shape[0] == 1 and (end - start) > 1:
+                            p_nrm = p_nrm.expand(end - start, -1)
+                        normal_chunks.append(p_nrm.detach().float().cpu().numpy())
+                    else:
+                        has_normals = False
+
+        albedo = np.concatenate(albedo_chunks, axis = 0)
+        normals = np.concatenate(normal_chunks, axis = 0) if has_normals and normal_chunks else None
+        return albedo, normals
+
+    @staticmethod
+    def _estimate_pbr_factors(model: Any, batch: dict[str, Any]) -> tuple[float, float]:
+        """Runs SF3D's image estimator to predict scalar metallic and roughness factors."""
+        import torch
+        from contextlib import nullcontext
+
+        metallic = 0.0
+        roughness = 0.5
+        estimator = getattr(model, "image_estimator", None)
+        if estimator is None:
+            return metallic, roughness
+        with torch.no_grad():
+            context = (
+                torch.autocast(device_type = "cuda", enabled = False)
+                if "cuda" in str(model.device)
+                else nullcontext()
+            )
+            with context:
+                estimated = estimator(batch["rgb_cond"] * batch["mask_cond"])
+        if isinstance(estimated, dict):
+            if "decoder_metallic" in estimated:
+                metallic = float(
+                    estimated["decoder_metallic"][0].detach().float().mean().clamp(0.0, 1.0).cpu().item()
+                )
+            if "decoder_roughness" in estimated:
+                roughness = float(
+                    estimated["decoder_roughness"][0].detach().float().mean().clamp(0.0, 1.0).cpu().item()
+                )
+        return metallic, roughness
+
+    def _generate_textured_glb(
+        self,
+        model: Any,
+        scene_code: Any,
+        mesh: Any,
+        metallic: float,
+        roughness: float,
+        resolution: int = SF3D_TEXTURE_RESOLUTION,
+    ) -> bytes:
+        """Unwraps UVs with xatlas and bakes albedo and tangent-space normal maps in pure NumPy."""
+        import numpy as np
+        import xatlas
+
+        v_pos = np.asarray(mesh.v_pos.detach().cpu().numpy(), dtype = np.float32)
+        t_pos_idx = np.asarray(mesh.t_pos_idx.detach().cpu().numpy(), dtype = np.int64)
+        if getattr(mesh, "v_nrm", None) is not None:
+            v_nrm = np.asarray(mesh.v_nrm.detach().cpu().numpy(), dtype = np.float32)
+        else:
+            v_nrm = _compute_vertex_normals(v_pos, t_pos_idx)
+
+        vmapping, uv_faces, uvs = xatlas.parametrize(v_pos, t_pos_idx)
+        vmapping = np.asarray(vmapping, dtype = np.int64)
+        uv_faces = np.asarray(uv_faces, dtype = np.int64)
+        uvs = np.asarray(uvs, dtype = np.float32)
+
+        v_pos_uv = v_pos[vmapping]
+        v_nrm_uv = _normalize_vectors(v_nrm[vmapping])
+        v_tng_uv = _compute_vertex_tangents(v_pos_uv, uv_faces, uvs, v_nrm_uv)
+
+        tri_idx, bary = _rasterize_uv_triangles(uvs, uv_faces, resolution)
+        mask = tri_idx >= 0
+        if not mask.any():
+            raise ThreeDGenerationError("UV rasterization produced no covered texels")
+
+        hit_tris = uv_faces[tri_idx[mask]]
+        w = bary[mask]
+        gb_pos = (
+            w[:, 0:1] * v_pos_uv[hit_tris[:, 0]]
+            + w[:, 1:2] * v_pos_uv[hit_tris[:, 1]]
+            + w[:, 2:3] * v_pos_uv[hit_tris[:, 2]]
+        )
+        gb_nrm = _normalize_vectors(
+            w[:, 0:1] * v_nrm_uv[hit_tris[:, 0]]
+            + w[:, 1:2] * v_nrm_uv[hit_tris[:, 1]]
+            + w[:, 2:3] * v_nrm_uv[hit_tris[:, 2]]
+        )
+        gb_tng = _normalize_vectors(
+            w[:, 0:1] * v_tng_uv[hit_tris[:, 0]]
+            + w[:, 1:2] * v_tng_uv[hit_tris[:, 1]]
+            + w[:, 2:3] * v_tng_uv[hit_tris[:, 2]]
+        )
+
+        albedo_pts, perturb_pts = self._decode_points_chunked(model, scene_code, gb_pos)
+        pad_iters = max(1, resolution // 150)
+
+        albedo_tex = np.zeros((resolution, resolution, 3), dtype = np.float32)
+        albedo_tex[mask] = albedo_pts
+        albedo_tex = _dilate_uv_seams(albedo_tex, mask, pad_iters)
+        albedo_u8 = np.clip(np.rint(albedo_tex * 255.0), 0.0, 255.0).astype(np.uint8)
+
+        normal_u8 = None
+        if perturb_pts is not None:
+            pred_nrm = _normalize_vectors(perturb_pts)
+            if float(np.mean(np.sum(pred_nrm * gb_nrm, axis = -1))) < 0.0:
+                gb_nrm = -gb_nrm
+            gb_btng = _normalize_vectors(np.cross(gb_nrm, gb_tng))
+            # Tangent-space coordinates: (dot(tng, n), dot(btng, n), dot(nrm, n)).
+            n_tan = np.stack(
+                (
+                    np.sum(gb_tng * pred_nrm, axis = -1),
+                    np.sum(gb_btng * pred_nrm, axis = -1),
+                    np.sum(gb_nrm * pred_nrm, axis = -1),
+                ),
+                axis = -1,
+            )
+            n_tan = np.clip(n_tan * 0.5 + 0.5, 0.0, 1.0)
+            bump_tex = np.zeros((resolution, resolution, 3), dtype = np.float32)
+            bump_tex[..., 0] = 0.5
+            bump_tex[..., 1] = 0.5
+            bump_tex[..., 2] = 1.0
+            bump_tex[mask] = n_tan
+            bump_tex = _dilate_uv_seams(bump_tex, mask, pad_iters)
+            normal_u8 = np.clip(np.rint(bump_tex * 255.0), 0.0, 255.0).astype(np.uint8)
+
+        return build_textured_glb(
+            v_pos_uv,
+            uv_faces,
+            uvs,
+            albedo_u8,
+            normal_image = normal_u8,
+            metallic = metallic,
+            roughness = roughness,
+        )
+
     def _generate_glb(
         self,
         image: Image.Image,
         hf_token: HfTokenArg = None,
     ) -> bytes:
+        import importlib.util
+        import numpy as np
         import torch
         from contextlib import nullcontext
 
@@ -598,19 +1043,31 @@ class StableFast3DEngine:
                 "clear single subject on an uncluttered background."
             )
 
-        vertex_count = int(mesh.v_pos.shape[0])
-        tri_query = model.query_triplane(mesh.v_pos, scene_codes[0])[0]
-        decoded = model.decoder(tri_query, exclude = ["density", "vertex_offset"])
-        if "features" not in decoded:
-            raise ThreeDGenerationError(
-                "The Stable Fast 3D decoder returned no albedo head; the pinned weights and "
-                "code do not match. Report this as a Studio bug."
-            )
-        colors = _vertex_colors_from_albedo(decoded["features"], vertex_count)
+        metallic, roughness = self._estimate_pbr_factors(model, batch)
+
+        if importlib.util.find_spec("xatlas") is not None:
+            return self._generate_textured_glb(model, scene_codes[0], mesh, metallic, roughness)
+
+        logger.info(
+            "Stable Fast 3D: xatlas is not installed; exporting subdivided vertex-coloured GLB "
+            "(install xatlas for UV-baked textures and normal maps)."
+        )
+        verts_np = np.asarray(mesh.v_pos.detach().cpu().numpy(), dtype = np.float32)
+        faces_np = np.asarray(mesh.t_pos_idx.detach().cpu().numpy(), dtype = np.int64)
+        if verts_np.shape[0] <= SF3D_SUBDIVIDE_VERTEX_LIMIT:
+            verts_np, faces_np = _subdivide_mesh_midpoint(verts_np, faces_np)
+
+        albedo_np, normals_np = self._decode_points_chunked(model, scene_codes[0], verts_np)
+        linear_colors = np.clip(
+            np.rint(_srgb_to_linear(albedo_np) * 255.0), 0.0, 255.0
+        ).astype(np.uint8)
         return build_colored_glb(
-            mesh.v_pos.detach().cpu().numpy(),
-            mesh.t_pos_idx.detach().cpu().numpy(),
-            colors,
+            verts_np,
+            faces_np,
+            linear_colors,
+            vertex_normals = normals_np,
+            metallic = metallic,
+            roughness = roughness,
         )
 
 
