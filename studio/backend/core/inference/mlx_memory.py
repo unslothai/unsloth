@@ -889,6 +889,9 @@ def _entries(cache, quantized = None) -> list:
 
 _DEFERRED_EVAL = threading.local()
 _DEFERRABLE_LOCK = threading.Lock()
+_EVALUATORS = ("eval", "async_eval")
+# Weightless forwards open in any thread, and what each evaluator was before they wrapped it.
+_DEFERRING = {"active": 0, "installed": []}
 
 
 def _deferrable(evaluate):
@@ -897,23 +900,34 @@ def _deferrable(evaluate):
             return None
         return evaluate(*args, **kwargs)
 
-    call._unsloth_deferrable = True
     return call
 
 
 @contextlib.contextmanager
 def weightless_forward():
-    """Defers mx.eval and async_eval during weightless towers, which would materialize random weights."""
+    """Defers mx.eval and async_eval in this thread during weightless towers, which would materialize random
+    weights. Other threads evaluate as normal, and the originals are back once no weightless forward is open."""
     import mlx.core as mx
 
     with _DEFERRABLE_LOCK:
-        if not getattr(mx.eval, "_unsloth_deferrable", False):
-            mx.eval, mx.async_eval = _deferrable(mx.eval), _deferrable(mx.async_eval)
+        if not _DEFERRING["active"]:
+            originals = [(name, getattr(mx, name)) for name in _EVALUATORS]
+            _DEFERRING["installed"] = [(n, f, _deferrable(f)) for n, f in originals]
+            for name, _, wrapper in _DEFERRING["installed"]:
+                setattr(mx, name, wrapper)
+        _DEFERRING["active"] += 1
     _DEFERRED_EVAL.depth = getattr(_DEFERRED_EVAL, "depth", 0) + 1
     try:
         yield
     finally:
         _DEFERRED_EVAL.depth -= 1
+        with _DEFERRABLE_LOCK:
+            _DEFERRING["active"] -= 1
+            if not _DEFERRING["active"]:
+                for name, original, wrapper in _DEFERRING["installed"]:
+                    if getattr(mx, name) is wrapper:
+                        setattr(mx, name, original)
+                _DEFERRING["installed"] = []
 
 
 def _turboquant_runs(model, make_prompt_cache, kv_bits) -> bool:
