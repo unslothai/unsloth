@@ -2463,6 +2463,11 @@ def _dead_code_lines(install_cell: str) -> set[int]:
             return None
         return name, bool(value.value) if isinstance(value, ast.Constant) else None
 
+    def invalidate(node, env: dict[str, bool]) -> None:
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                env.pop(sub.id, None)
+
     def visit_block(stmts: list, env: dict[str, bool]) -> None:
         for stmt in stmts:
             visit_stmt(stmt, env)
@@ -2476,7 +2481,15 @@ def _dead_code_lines(install_cell: str) -> set[int]:
             else:
                 env[name] = settled
             return
+        if isinstance(stmt, ast.AugAssign):
+            invalidate(stmt.target, env)  # `legacy |= True` rewrites the cached value
+            return
+        if isinstance(stmt, (ast.Assign, ast.Delete)):
+            for target in stmt.targets:  # unpacking writes settle nothing here
+                invalidate(target, env)
+            return
         if isinstance(stmt, ast.If):
+            invalidate(stmt.test, env)
             settled = truth(stmt.test, env)
             if settled is True:
                 mark(stmt.orelse)
@@ -2489,6 +2502,7 @@ def _dead_code_lines(install_cell: str) -> set[int]:
                 visit_block(stmt.orelse, dict(env))
             return
         if isinstance(stmt, ast.While):
+            invalidate(stmt.test, env)
             settled = truth(stmt.test, env)
             if settled is False:
                 mark(stmt.body)
@@ -2499,10 +2513,8 @@ def _dead_code_lines(install_cell: str) -> set[int]:
                 visit_block(stmt.orelse, dict(env))
             return
         if isinstance(stmt, (ast.For, ast.AsyncFor)):
-            body_env = dict(env)
-            if isinstance(stmt.target, ast.Name):
-                body_env.pop(stmt.target.id, None)
-            visit_block(stmt.body, body_env)
+            invalidate(stmt.target, env)  # the loop variable holds the last item, if any ran
+            visit_block(stmt.body, dict(env))
             visit_block(stmt.orelse, dict(env))
             return
         if isinstance(stmt, try_types):
@@ -2566,6 +2578,21 @@ def _parse_python_stream(python_lines: list[str]):
     return None
 
 
+def _is_lazy_function(node) -> bool:
+    """A generator or coroutine body runs nothing on a bare call: creation only."""
+    if isinstance(node, ast.AsyncFunctionDef):
+        return True
+    stack = list(node.body)
+    while stack:
+        child = stack.pop()
+        if isinstance(child, (ast.Yield, ast.YieldFrom)):
+            return True
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue  # a nested body's yields belong to that body, not this one
+        stack.extend(ast.iter_child_nodes(child))
+    return False
+
+
 def _execution_order_by_line(
     install_cell: str, lines: list[int]
 ) -> dict[int, list[tuple[int, ...]] | None]:
@@ -2609,8 +2636,10 @@ def _execution_order_by_line(
     for node in functions:
         by_name.setdefault(node.name, []).append(node)
     # A name defined twice reaches only the definition in force at each call, which a
-    # name-only lookup cannot tell apart, so installs in either body credit nothing.
+    # name-only lookup cannot tell apart, and a generator or coroutine body runs nothing
+    # on a bare call, so installs in either sort of body credit nothing here.
     ambiguous = {name for name, defs in by_name.items() if len(defs) > 1}
+    ambiguous.update(node.name for node in functions if _is_lazy_function(node))
     paths_by_name: dict[str, list[tuple[int, ...]]] = {}
     work: list[tuple[str, tuple[int, ...], tuple[str, ...]]] = []
     for name, line in call_sites(tree.body):
@@ -2761,6 +2790,11 @@ def _install_cell_lower_bound(
             for other_id, other_branch in second
         )
 
+    def _independent_guards(first: frozenset, second: frozenset) -> bool:
+        first_ids = {node_id for node_id, _branch in first if node_id in if_ids}
+        second_ids = {node_id for node_id, _branch in second if node_id in if_ids}
+        return bool(first_ids and second_ids and first_ids.isdisjoint(second_ids))
+
     # Invocations in mutually exclusive branches are alternative outcomes of one
     # decision, not sequential installs: replay each branch from the same base and
     # merge its outcomes instead of letting the last suite overwrite the first.
@@ -2795,6 +2829,18 @@ def _install_cell_lower_bound(
             elif _guards_conflict(branch_guard or frozenset(), entry_guard):
                 branch_outcomes.append(best)
                 best = branch_base
+                branch_guard = entry_guard
+            elif _independent_guards(branch_guard or frozenset(), entry_guard):
+                # A second, unrelated decision supersedes the first one's outcomes:
+                # merge and close that group before replaying this invocation's branch.
+                outcomes = branch_outcomes + [best]
+                best = (
+                    None
+                    if any(outcome is None for outcome in outcomes)
+                    else min(outcomes, key = functools.cmp_to_key(cmp_versions))
+                )
+                branch_base = best
+                branch_outcomes = []
                 branch_guard = entry_guard
             else:
                 branch_guard = entry_guard
@@ -2944,9 +2990,9 @@ def _install_cell_lower_bound(
                     floor_ver = _spec_lower_bound(literal, target, environment)
                     cap = _spec_upper_bound(literal, target, environment)
                     if floor_ver is not None:
-                        if _forces_resolution(inv.flags):
-                            # A forced resolution re-picks from wherever pip looks now, so
-                            # only this spec's own floor is guaranteed, not an earlier one.
+                        if _discards_installed(inv.flags):
+                            # Discarding the installed candidate re-picks from wherever pip
+                            # looks now, so only this spec's own floor is guaranteed.
                             outcomes.append(floor_ver)
                         elif (
                             cap is not None
@@ -2961,7 +3007,7 @@ def _install_cell_lower_bound(
                     elif cap is not None:
                         outcomes.append(
                             None
-                            if _forces_resolution(inv.flags)
+                            if _discards_installed(inv.flags)
                             or (inv_best is not None and _cap_excludes(cap, inv_best))
                             else inv_best
                         )
@@ -2998,9 +3044,10 @@ def _install_cell_lower_bound(
             # An exact pin in this resolution replaces whatever an earlier line installed.
             aggregated = exacts[-1]
         elif floors or caps:
-            if _forces_resolution(inv.flags):
-                # A forced resolution re-picks from wherever pip looks now (e.g. a
-                # --no-index wheelhouse), so an earlier floor no longer stands.
+            if _discards_installed(inv.flags):
+                # Discarding the installed candidate re-picks from wherever pip looks
+                # now (e.g. a --no-index wheelhouse), so an earlier floor no longer
+                # stands. An ordinary --upgrade keeps a satisfying install instead.
                 aggregated = max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
             elif inv_best is not None and any(_cap_excludes(cap, inv_best) for cap in caps):
                 aggregated = max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
@@ -3313,6 +3360,8 @@ def _interpolated_literals(
             > 1
         ):
             return []  # redefined before the call, so this body may never be the one that runs
+        if _is_lazy_function(innermost_function):
+            return []  # a bare call creates the generator or coroutine without running it
 
         dead_lines = _dead_code_lines(install_cell)
 
@@ -3623,6 +3672,22 @@ def _forces_resolution(flags: set[str]) -> bool:
         return True
     return any(
         not flag.startswith("--") and flag.startswith("-") and set(flag[1:]) & _RESOLVE_ANYWAY_SHORT
+        for flag in flags
+    )
+
+
+_DISCARD_INSTALLED_LONG = frozenset({"--force-reinstall", "--ignore-installed"})
+
+
+def _discards_installed(flags: set[str]) -> bool:
+    """Flags that throw the installed candidate away before resolving. An ordinary
+    `--upgrade` keeps it when it still satisfies the requirement (a wheelhouse holding
+    only an older release leaves a satisfying install unchanged), so only these
+    replace an earlier floor with the new spec's own bound."""
+    if flags & _DISCARD_INSTALLED_LONG:
+        return True
+    return any(
+        not flag.startswith("--") and flag.startswith("-") and "I" in set(flag[1:])
         for flag in flags
     )
 

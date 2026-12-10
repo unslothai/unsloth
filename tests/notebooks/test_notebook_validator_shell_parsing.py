@@ -5522,3 +5522,56 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(writefile_replay, "torchao") is None
     assert nv.rule_inst_003_peft_torchao(writefile_replay, colab, "nb.ipynb", 0) != []
+
+    # An augmented write settles nothing, so the cached False cannot mark the branch dead.
+    augassign_guard = "\n".join(
+        [
+            "legacy = False",
+            "legacy |= True",
+            "if legacy:",
+            '    !pip install "torchao==0.10.0"',
+            "else:",
+            '    !pip install "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(augassign_guard, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(augassign_guard, colab, "nb.ipynb", 0) != []
+
+    # Creating a generator runs none of its body, so its install credits nothing.
+    generator_helper = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def setup():",
+            '    !pip install "{req}"',
+            "    yield",
+            "steps = setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(generator_helper, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(generator_helper, colab, "nb.ipynb", 0) != []
+
+    # A second, independent decision closes the first group's outcomes before merging.
+    successive = "\n".join(
+        [
+            "if first:",
+            '    !pip install "torchao==0.10.0"',
+            "else:",
+            '    !pip install "torchao==0.11.0"',
+            "if second:",
+            '    !pip install "torchao>=0.16.0"',
+            "else:",
+            '    !pip install "torchao>=0.17.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(successive, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(successive, colab, "nb.ipynb", 0) == []
+
+    # An ordinary --upgrade keeps a satisfying install; only a discarded candidate re-picks.
+    ordinary_upgrade = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "torchao>=0.10.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(ordinary_upgrade, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(ordinary_upgrade, colab, "nb.ipynb", 0) == []
