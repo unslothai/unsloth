@@ -941,8 +941,7 @@ def _router_logits_off_for_generate(model, kwargs):
 
 
 def _forward_takes_transformers_kwarg(model, key):
-    """Output-capturing models (Qwen4-MoE) read output_router_logits from forward's **kwargs, which generate's
-    validation admits through TransformersKwargs, so it is in no signature."""
+    """Qwen4-MoE reads output_router_logits only from forward's **kwargs, so no signature names it."""
     try:
         from transformers.utils.generic import TransformersKwargs
         params = inspect.signature(model.forward).parameters.values()

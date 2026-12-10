@@ -106,8 +106,6 @@ def test_model_without_the_kwarg_is_left_alone():
 
 
 class _CapturedOutputs(_MoE):
-    """Qwen4-MoE style: output_router_logits arrives through forward's **kwargs (TransformersKwargs) only."""
-
     def forward(
         self,
         input_ids = None,
