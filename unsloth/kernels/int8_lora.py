@@ -1401,6 +1401,8 @@ class Int8NF4BaseState(Int8LoRABaseState):
         key = self._weight_key(weight)
         if key == self._key:
             return self
+        # merge / unmerge replace the packed weight together with its scales.
+        self.quant_state = getattr(weight, "quant_state", None) or self.quant_state
         with torch.inference_mode(False), torch.no_grad():
             dense = _nf4_dense(weight.detach(), self.quant_state, self.device)
             self.wq, self.ws = quantize_weight(dense)

@@ -1221,13 +1221,16 @@ def _nf4_int8_16bit_peak(model):
 
 def _nf4_int8_growth(bases):
     """(GPU bytes the int8 codes add once the packed 4-bit weights leave, largest one-layer conversion peak)."""
+    from ..kernels import int8_lora
+
+    codes = 2 if int8_lora._CACHE_T else 1
     grow = peak = 0
     for base in bases:
         weight = base.weight
         N, K = (int(x) for x in weight.quant_state.shape)
-        grow += N * K + 4 * N - weight.numel() * weight.element_size()
+        grow += codes * N * K + 4 * N - weight.numel() * weight.element_size()
         # 16-bit dense weight, int8 codes, and quantize_weight's fp32 row-chunk temporaries.
-        peak = max(peak, 3 * N * K + 16 * min(N, 4096) * K)
+        peak = max(peak, (2 + codes) * N * K + 16 * min(N, 4096) * K)
     return grow, peak
 
 
@@ -1286,17 +1289,24 @@ def _settle_int8_lora_nf4(model, inputs):
     try:
         converted = enable_fp8_lora(model, INT8_LORA_RECIPE)
     except torch.cuda.OutOfMemoryError as error:
-        # The owner's base list is only written after the loop, so collect the attached layers here for the undo.
-        owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(
-            m for m in model.modules() if "_unsloth_fp8_lora" in m.__dict__
-        )
-        restore_fp8_lora_for_inference(model)
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        return _stay(f"converting ran out of GPU memory: {error}")
-    if not converted:
-        return _stay(None)
-    return INT8_LORA_NF4_ON
+        failure = str(error)
+    else:
+        if not converted:
+            return _stay(None)
+        return INT8_LORA_NF4_ON
+    # Outside the except block, so the traceback no longer holds the failed layer's temporaries. Drop every int8
+    # code before the masters come back to the GPU, then undo (the owner's base list is only written after the loop).
+    attached = tuple(m for m in model.modules() if "_unsloth_fp8_lora" in m.__dict__)
+    for module in attached:
+        state = module.__dict__["_unsloth_fp8_lora"]
+        for name in ("wq", "ws", "wqt", "_key"):
+            if hasattr(state, name):
+                setattr(state, name, None)
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    owner.__dict__["_unsloth_fp8_lora_bases"] = attached
+    restore_fp8_lora_for_inference(model)
+    return _stay(f"converting ran out of GPU memory: {failure}")
 
 
 def int8_lora_auto_expected(

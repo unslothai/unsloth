@@ -231,6 +231,45 @@ def test_out_of_memory_while_converting_goes_back_to_4bit(settle, monkeypatch):
     assert model._unsloth_int8_lora_nf4 == f8t.INT8_LORA_NF4_OFF
 
 
+def test_out_of_memory_drops_int8_codes_before_the_masters_return(settle, monkeypatch):
+    model, state, calls = settle
+    state["oom"] = True
+    first = model[0].base_layer
+    held = types.SimpleNamespace(wq = torch.zeros(4), ws = torch.zeros(1), wqt = None, _key = "k")
+    first.__dict__["_unsloth_fp8_lora"] = held
+    seen = []
+    monkeypatch.setattr(
+        f8t,
+        "restore_fp8_lora_for_inference",
+        lambda model: seen.append((held.wq, held.ws, held._key)),
+    )
+    assert f8t.settle_int8_lora_auto(model, _ids(4, 2048)) == f8t.INT8_LORA_NF4_OFF
+    assert seen == [(None, None, None)]
+
+
+def test_growth_counts_a_cached_transpose(monkeypatch):
+    base = _nf4_linear(out = 512, inp = 256)
+    plain, plain_peak = f8t._nf4_int8_growth([base])
+    monkeypatch.setattr(int8_lora, "_CACHE_T", True)
+    grow, peak = f8t._nf4_int8_growth([base])
+    assert grow == plain + 512 * 256
+    assert peak == plain_peak + 512 * 256
+
+
+def test_refresh_decodes_a_replaced_weight_with_its_own_quant_state(monkeypatch):
+    state = _nf4_state(torch.randn(256, 256, dtype = torch.bfloat16))
+    state.quant_state = "old"
+    seen = []
+    monkeypatch.setattr(
+        int8_lora,
+        "_nf4_dense",
+        lambda weight, qs, device: seen.append(qs) or torch.randn(256, 256, dtype = torch.bfloat16),
+    )
+    merged = _nf4_linear().weight
+    state.refresh(merged)
+    assert seen == [merged.quant_state] and state.quant_state is merged.quant_state
+
+
 def test_growth_counts_codes_minus_the_packed_weight():
     base = _nf4_linear(out = 512, inp = 256)
     grow, peak = f8t._nf4_int8_growth([base])
@@ -248,6 +287,7 @@ def _nf4_state(dense):
     state.wqt = None
     state.offloaded = True
     state._key = None
+    state.quantizations = 0
     state.proxy = torch.zeros((K,), dtype = dense.dtype).as_strided((N, K), (0, 1))
     return state
 
