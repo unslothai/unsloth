@@ -602,7 +602,10 @@ def make_dataset_task(
         "fewshot_delimiter": max(stop, "\n\n", key = len),
         "output_type": "generate_until",
         "doc_to_text": _doc_column(input_key),
-        "generation_kwargs": {"until": [stop]},
+        # few-shot shows CRLF golds as written, so a model may answer with CRLF runs
+        "generation_kwargs": {
+            "until": [stop] if stop == "\n" else [stop, stop.replace("\n", "\r\n")]
+        },
         # process_results strips and compares; the filter keeps its name for the exact_match,strip key
         "filter_list": [{"name": "strip", "filter": [{"function": "take_first"}]}],
         "metric_list": [{"metric": "exact_match", "aggregation": "mean", "higher_is_better": True}],

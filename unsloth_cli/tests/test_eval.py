@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import runpy
 import sys
 import types
 from pathlib import Path
@@ -253,13 +254,12 @@ def test_local_dataset_scores_multiline_answers(tmp_path, answer, generation, sc
         ("red\r\nblue", "red\nblue", "\n\n"),
         ("red\nblue", "red\r\nblue", "\n\n"),
         ("def f():\r\n\r\n    return 1", "def f():\n\n    return 1", "\n\n\n"),
+        ("red\r\nblue", "red\r\nblue", "\r\n\r\n"),
     ],
 )
 def test_local_dataset_matches_windows_and_unix_line_endings(
     tmp_path, answer, response, expected_stop
 ):
-    import runpy
-
     data = tmp_path / "qa.jsonl"
     row = {"question": "Write the answer", "answer": answer}
     data.write_text(json.dumps(row) + "\n", encoding = "utf-8")
@@ -267,9 +267,10 @@ def test_local_dataset_matches_windows_and_unix_line_endings(
     evalmod.make_dataset_task(data, "question", "answer", out, "qa")
 
     spec = _read_dataset_task(out / "qa.yaml")
-    (stop,) = spec["generation_kwargs"]["until"]
+    stops = spec["generation_kwargs"]["until"]
     scorer = runpy.run_path(str(next(out.glob("_target_*.py"))))
-    assert stop == expected_stop
+    assert expected_stop in stops
+    stop = expected_stop
     generated = (response + stop + "extra text").split(stop, 1)[0]
     assert scorer["process_results"](row, [generated])["exact_match"] == 1.0
     assert scorer["doc_to_target"](row) == answer
@@ -295,7 +296,7 @@ def test_fewshot_examples_end_on_the_stop_sequence(tmp_path):
     task = manager.load_task_or_group(names)["qa"]
     task.set_fewshot_seed(0)
     context = task.fewshot_context(task.test_docs()[1], num_fewshot = 1)
-    (stop,) = task.config.generation_kwargs["until"]
+    stop = task.config.generation_kwargs["until"][0]
     assert context == f"First? def f():\n\n    return 1{stop}Second?"
 
 
