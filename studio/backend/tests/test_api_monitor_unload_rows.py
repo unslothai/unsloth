@@ -78,7 +78,34 @@ def test_kept_models_a_load_retires_are_listed_as_unloaded(backends, monkeypatch
     _loads(monkeypatch, inf._retire_kept_models)
     asyncio.run(inf.load_model_gated(LoadRequest(model_path = "org/C", engine = "vllm"), None, "s"))
     assert model_slots.slots == []
-    assert rows == [{"event": "unload", "model": "org/B-GGUF", "reason": "evicted"}]
+    assert rows == [{"event": "unload", "model": "org/B-GGUF:Q8_0", "reason": "evicted"}]
+
+
+def test_two_quants_of_one_repo_are_two_unload_rows(backends, monkeypatch, rows):
+    model_slots.slots.append(
+        model_slots.ExtraSlot(FakeLlama("org/B-GGUF", "Q4_K_M"), FakeOrchestrator(), "owner")
+    )
+    monkeypatch.setattr(inf, "_gate_kept_models", lambda *args, **kwargs: None)
+    _loads(monkeypatch, inf._retire_kept_models)
+    asyncio.run(inf.load_model_gated(LoadRequest(model_path = "org/C", engine = "vllm"), None, "s"))
+    assert sorted(row["model"] for row in rows) == ["org/B-GGUF:Q4_K_M", "org/B-GGUF:Q8_0"]
+
+
+def test_a_managed_account_never_sees_another_accounts_unloaded_model(backends, monkeypatch, rows):
+    from hub.services.models import account_access
+    from utils import account_context
+
+    model_slots.slots[0].account = "other"
+    model_slots.slots.append(
+        model_slots.ExtraSlot(FakeLlama("org/Mine-GGUF", "Q4_K_M"), FakeOrchestrator(), "me")
+    )
+    monkeypatch.setattr(account_access, "managed_account", lambda: True)
+    monkeypatch.setattr(account_context, "current_account_id", lambda: "me")
+    monkeypatch.setattr(inf, "_gate_kept_models", lambda *args, **kwargs: None)
+    _loads(monkeypatch, inf._retire_kept_models)
+    asyncio.run(inf.load_model_gated(LoadRequest(model_path = "org/C", engine = "vllm"), None, "s"))
+    assert model_slots.slots == []
+    assert [row["model"] for row in rows] == ["org/Mine-GGUF:Q4_K_M"]
 
 
 def test_idle_unload_lists_every_model_it_frees(monkeypatch, rows):

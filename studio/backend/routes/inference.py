@@ -20972,7 +20972,12 @@ def _primary_chat_reports() -> list[dict]:
     llama = get_llama_cpp_backend()
     if getattr(llama, "is_loaded", False):
         found.append(
-            {"kind": "chat", "model": _llama_status_model_ids(llama)[0] or "", "account": account}
+            {
+                "kind": "chat",
+                "model": _llama_status_model_ids(llama)[0] or "",
+                "account": account,
+                "variant": getattr(llama, "hf_variant", None),
+            }
         )
     report = _orchestrator_chat_report(_peek_inference_backend(), account)
     if report is not None:
@@ -20991,7 +20996,10 @@ def _kept_slot_reports(slot) -> list[dict]:
         found = []
         if getattr(slot.llama, "is_loaded", False):
             model = _llama_public_model_id(slot.llama) or ""
-            found.append({"kind": "chat", "model": model, "account": slot.account})
+            variant = getattr(slot.llama, "hf_variant", None)
+            found.append(
+                {"kind": "chat", "model": model, "account": slot.account, "variant": variant}
+            )
         report = _orchestrator_chat_report(slot.orchestrator, slot.account)
         if report is not None:
             found.append(report)
@@ -21005,11 +21013,15 @@ def _kept_slot_reports(slot) -> list[dict]:
 
 
 def _record_unloads(reports, reason: str) -> None:
-    for model in dict.fromkeys(report.get("model") for report in reports):
-        if model:
-            api_monitor.record_lifecycle(
-                event = "unload", model = _lifecycle_model_label(model), reason = reason
-            )
+    from core.inference.gpu_arbiter import public_slots
+
+    labels = dict.fromkeys(
+        _lifecycle_model_label(shown["model"], report.get("variant"))
+        for report, shown in zip(reports, public_slots(reports))
+        if shown["model"]
+    )
+    for label in labels:
+        api_monitor.record_lifecycle(event = "unload", model = label, reason = reason)
 
 
 def chat_eviction_reports() -> list[dict]:
@@ -21083,10 +21095,9 @@ async def _guard_primary_replacement(request: LoadRequest, names) -> list[dict]:
             return []
     if always:
         raise refusal_for(reports)
-    replaced = public_slots(reports)
     if sink is not None:
-        sink.extend(replaced)
-    return replaced
+        sink.extend(public_slots(reports))
+    return reports
 
 
 def _primary_respawning() -> bool:
