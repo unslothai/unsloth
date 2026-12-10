@@ -1619,6 +1619,22 @@ class TestProseCloseTagAfterClosedFunctionCall:
                 {"old_text": "<function=foo><parameter=x>", "new_text": "</parameter>"},
                 id = "incomplete_quoted_call_stays_in_its_own_parameter",
             ),
+            pytest.param(
+                "<tool_call>\n"
+                "<function=write_file>\n"
+                '<parameter=content>a = "<tool_call>1</tool_call> <parameter=x>1</parameter>"\n'
+                'b = "<tool_call>2</tool_call> <parameter=y>2</parameter> </function>"</parameter>\n'
+                "<parameter=path>t.py</parameter>\n"
+                "</function>\n"
+                "</tool_call>",
+                "write_file",
+                {
+                    "content": 'a = "<tool_call>1</tool_call> <parameter=x>1</parameter>"\n'
+                    'b = "<tool_call>2</tool_call> <parameter=y>2</parameter> </function>"',
+                    "path": "t.py",
+                },
+                id = "literal_tags_on_several_lines_stay_data",
+            ),
         ],
     )
     def test_literal_wrapper_close_and_param_tag_inside_open_parameter(

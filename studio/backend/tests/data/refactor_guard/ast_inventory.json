@@ -2897,6 +2897,55 @@
             "signature": "self, pos: int"
           }
         }
+      },
+      "_GapInside": {
+        "bases": [],
+        "decorators": [],
+        "kind": "class",
+        "methods": {
+          "__call__": {
+            "decorators": [],
+            "signature": "self, pos: int"
+          },
+          "__init__": {
+            "decorators": [],
+            "signature": "self, content: str, start: int, inside"
+          }
+        }
+      },
+      "_Nesting": {
+        "bases": [],
+        "decorators": [],
+        "kind": "class",
+        "methods": {
+          "__init__": {
+            "decorators": [],
+            "signature": "self, opens: list, closes: list"
+          },
+          "at_line_start": {
+            "decorators": [
+              "staticmethod"
+            ],
+            "signature": "text: str, pos: int"
+          },
+          "depth": {
+            "decorators": [],
+            "signature": "self, pos: int"
+          },
+          "literal": {
+            "decorators": [],
+            "signature": "self, pos: int, limit: int"
+          },
+          "of": {
+            "decorators": [
+              "classmethod"
+            ],
+            "signature": "cls, content: str, start: int, end: int"
+          }
+        }
+      },
+      "_QUOTED_WALK_BUDGET": {
+        "kind": "assign"
       }
     }
   }
