@@ -157,3 +157,65 @@ def test_embedding_lr_without_embeddings_is_still_fine_off_the_delayed_path():
     groups = optimizer.param_groups
     assert [p for group in groups for p in group["params"]] == [plain.weight]
     assert all(group["lr"] == 1e-3 for group in groups), groups
+
+
+def _fake_trainer(optim, **args):
+    import torch.nn as nn
+    from types import SimpleNamespace
+
+    model = nn.Linear(8, 8, bias = False)
+    args = SimpleNamespace(
+        optim = optim,
+        learning_rate = 1e-3,
+        weight_decay = 0.0,
+        embedding_learning_rate = None,
+        loraplus_lr_ratio = None,
+        **args,
+    )
+    return SimpleNamespace(
+        args = args,
+        model = model,
+        optimizer = None,
+        get_decay_parameter_names = lambda m: [n for n, _ in m.named_parameters()],
+    )
+
+
+def test_galore_with_embedding_lr_fails_with_a_clear_error(monkeypatch):
+    """transformers needs the model for GaLore and returns its own params, which our groups collide with."""
+    import torch
+    from unsloth import trainer as unsloth_trainer
+
+    def get_optimizer_cls_and_kwargs(args, model = None):
+        if model is None:
+            raise ValueError("You need to pass a model to initialize GaLore optimizer.")
+        return torch.optim.AdamW, {"lr": args.learning_rate, "params": []}
+
+    monkeypatch.setattr(
+        unsloth_trainer.SFTTrainer,
+        "get_optimizer_cls_and_kwargs",
+        staticmethod(get_optimizer_cls_and_kwargs),
+    )
+    trainer = _fake_trainer("galore_adamw", embedding_learning_rate = 5e-5)
+    with pytest.raises(ValueError, match = "cannot be combined with optim = 'galore_adamw'"):
+        UnslothTrainer.create_optimizer(trainer)
+
+
+def test_embedding_lr_passes_the_model_to_get_optimizer_cls_and_kwargs(monkeypatch):
+    import torch
+    from unsloth import trainer as unsloth_trainer
+
+    seen = []
+
+    def get_optimizer_cls_and_kwargs(args, model = None):
+        seen.append(model)
+        return torch.optim.AdamW, {"lr": args.learning_rate}
+
+    monkeypatch.setattr(
+        unsloth_trainer.SFTTrainer,
+        "get_optimizer_cls_and_kwargs",
+        staticmethod(get_optimizer_cls_and_kwargs),
+    )
+    trainer = _fake_trainer("adamw_torch", embedding_learning_rate = 5e-5)
+    optimizer = UnslothTrainer.create_optimizer(trainer)
+    assert seen == [trainer.model]
+    assert isinstance(optimizer, torch.optim.AdamW)
