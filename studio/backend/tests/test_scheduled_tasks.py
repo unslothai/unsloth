@@ -1442,6 +1442,9 @@ def test_a_model_note_after_tool_end_is_kept_for_replay():
 def test_a_source_with_an_unparseable_url_is_skipped():
     result = (
         "Title: Bad\nURL: https://[bad\nSnippet: x\n---\n"
+        "Title: Relative\nURL: https:evil.example\nSnippet: x\n---\n"
+        "Title: Tab\nURL: https:\t//evil.example\nSnippet: x\n---\n"
+        "Title: Script\nURL: javascript:alert(1)\nSnippet: x\n---\n"
         "Title: Good\nURL: https://example.com/\nSnippet: y"
     )
     parts = [{"type": "tool-call", "toolName": "web_search", "result": result}]

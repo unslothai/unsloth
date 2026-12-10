@@ -1022,6 +1022,9 @@ def _split_mcp_ui(result: str) -> tuple[str, Optional[dict]]:
     return result[:start] + result[end:], ui
 
 
+_ABSOLUTE_WEB_URL = re.compile(r"https?://[^\x00-\x20\x7f]+\Z", re.IGNORECASE)
+
+
 def _search_sources(parts: list[dict]) -> list[dict]:
     from urllib.parse import urlparse
 
@@ -1036,18 +1039,21 @@ def _search_sources(parts: list[dict]) -> list[dict]:
             url = re.search(r"URL:\s*(.+)", block)
             if not title or not url:
                 continue
-            try:
-                scheme = urlparse(url[1].strip()).scheme
-            except ValueError:
+            href = url[1].strip()
+            # Chat's isSafeNavigableSourceUrl: `https:evil.example` would open as a relative link.
+            if not _ABSOLUTE_WEB_URL.match(href):
                 continue
-            if scheme not in ("http", "https"):
+            try:
+                if not urlparse(href).hostname:
+                    continue
+            except ValueError:
                 continue
             snippet = re.search(r"Snippet:\s*(.+)", block)
             source = {
                 "type": "source",
                 "sourceType": "url",
-                "id": url[1].strip(),
-                "url": url[1].strip(),
+                "id": href,
+                "url": href,
                 "title": title[1].strip(),
             }
             if snippet and snippet[1].strip():
