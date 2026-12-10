@@ -54,10 +54,9 @@ def _exact_forward_kernel(
 
 
 def geglu_exact_forward_kernel(gate, up):
-    batch, seq_len, hd = gate.shape
     n_elements = gate.numel()
     device = gate.device
-    out = torch.empty((batch, seq_len, hd), dtype = gate.dtype, device = device)
+    out = torch.empty(gate.shape, dtype = gate.dtype, device = device)
     grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
     with torch_gpu_device(device):
         _exact_forward_kernel[grid](
@@ -179,10 +178,9 @@ def _approx_forward_kernel(
 
 
 def geglu_approx_forward_kernel(gate, up):
-    batch, seq_len, hd = gate.shape
     n_elements = gate.numel()
     device = gate.device
-    out = torch.empty((batch, seq_len, hd), dtype = gate.dtype, device = device)
+    out = torch.empty(gate.shape, dtype = gate.dtype, device = device)
     grid = lambda meta: (triton.cdiv(n_elements, meta["BLOCK_SIZE"]),)
     with torch_gpu_device(device):
         _approx_forward_kernel[grid](
