@@ -9488,12 +9488,8 @@ _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
 _MOE_CACHE_ALL_MIN_MIB = 3072
 # gpt-oss-20b decoded 0.88x with the cache on an 8 GB card.
 _MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
-# Draft depth for the same models when their routed experts spill. 2 since 12-10: Qwen4-35B-A3B UD-Q4_K_XL through
-# Studio's own spilled launch (expert cache on, 2 slots, b13121), decode geomean over five prompt kinds / a two-turn
-# coding chat vs depth 1: RTX 3090 depth 2 1.04 / 1.09, RTX 4090 1.08 / 1.14 (3 rounds); depth 3 ties or beats 2 on
-# the 4090 but lost the 3090's story prompt (97 vs 123 tok/s), so 2. Depth 2 vs 1 does not move with context (d0 / 16K /
-# 32K: 4090 0.98 / 1.00 / 1.01, 3090 0.93 / 0.94 / 0.90 on low-acceptance prose, the worst case); the 12-08 '16K loss'
-# was that prose prompt. UNSLOTH_SPILLED_MOE_MTP_DRAFT_N_MAX overrides.
+# Draft depth for the same models when their routed experts spill (#22618): 2 beats 1 on chat and code on every
+# spilled card measured, flat in context; 3 lost low-acceptance prose on a 3090.
 _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT = 2
 _SPILLED_MOE_MTP_DRAFT_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_MTP_DRAFT_N_MAX"
 

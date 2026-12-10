@@ -812,8 +812,6 @@ def _spilled_qwen4_launch(
 def test_auto_on_a_spilled_qwen4_drafts_the_spilled_depth_with_either_head(
     tmp_path, _moe_cache_host, monkeypatch, digest, family
 ):
-    # Spilled Qwen4 drafts at _SPILLED_MOE_MTP_DRAFT_N_MAX: depth 2 vs 1 is flat in context (d0/16K/32K) and set by
-    # acceptance: chat and code +4 to +24%, low-acceptance prose -6% at worst on a 3090 (12-10, b13121).
     from test_spilled_moe_auto_context import _flag
 
     _draft_on(monkeypatch, family)
@@ -1178,3 +1176,20 @@ def test_the_estimate_env_drops_what_manual_and_a_pin_own(monkeypatch):
     assert "LLAMA_ARG_N_GPU_LAYERS" in ri._estimate_placement_env(None, False)
     assert "LLAMA_ARG_N_GPU_LAYERS" not in ri._estimate_placement_env("manual", False)
     assert "LLAMA_ARG_DEVICE" not in ri._estimate_placement_env(None, True)
+
+
+def test_spilled_moe_drafts_deeper_than_a_spilled_dense_hybrid():
+    assert lc._SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT == 2
+    assert lc._SPILLED_DENSE_MTP_DRAFT_N_MAX == 1
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [(None, 2), ("", 2), ("3", 3), (" 1 ", 1), ("0", 2), ("17", 2), ("two", 2)],
+)
+def test_spilled_moe_draft_depth_env_override(monkeypatch, raw, expected):
+    if raw is None:
+        monkeypatch.delenv(lc._SPILLED_MOE_MTP_DRAFT_N_MAX_ENV, raising = False)
+    else:
+        monkeypatch.setenv(lc._SPILLED_MOE_MTP_DRAFT_N_MAX_ENV, raw)
+    assert lc._spilled_moe_mtp_draft_n_max_from_env() == expected
