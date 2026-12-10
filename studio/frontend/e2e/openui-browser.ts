@@ -26,7 +26,27 @@ export const isGenerationStart = (url: string) =>
 export const isGenerationStream = (url: string) =>
   /^(\/v1\/chat\/completions|\/api\/inference\/chat-runs\/[^/]+\/events)$/.test(new URL(url).pathname);
 
+const baseURL = process.env.UNSLOTH_E2E_BASE_URL ?? "http://127.0.0.1:8889";
+
+// The app syncs a saved profile theme over localStorage, so a fixture that only
+// writes localStorage is dark or light depending on the test home. Set the saved
+// theme first; the tests then assert the same theme they requested.
+async function setSavedTheme(page: Page, theme: "light" | "dark") {
+  const headers = { Authorization: `Bearer ${token}` };
+  const current = await page.request.get(`${baseURL}/api/settings/personalization`, { headers });
+  if (!current.ok()) return;
+  const profile = (await current.json()) as { appearance?: { theme?: string } };
+  if (!profile.appearance || profile.appearance.theme === theme) return;
+  profile.appearance.theme = theme;
+  const saved = await page.request.put(`${baseURL}/api/settings/personalization`, {
+    headers,
+    data: profile,
+  });
+  expect(saved.ok(), `save the test theme (${saved.status()})`).toBe(true);
+}
+
 export async function openChat(page: Page, theme: "light" | "dark" = "light") {
+  await setSavedTheme(page, theme);
   await page.addInitScript(([token, model, theme, reasoning]) => {
     localStorage.setItem("unsloth_auth_token", token);
     localStorage.setItem("unsloth_chat_last_external_checkpoint", model);
