@@ -347,3 +347,46 @@ def test_a_transformer_h_stack_maps_its_host_layers(monkeypatch, zoo_planner):
         "transformer.h.1": 1,
         "transformer.h.3": 1,
     }
+
+
+def test_multi_card_dispatch_leaves_host_layers_in_host_ram():
+    """accelerate's dispatch of a map over several cards must not pull the layers already in host RAM back."""
+    accelerate_hooks = pytest.importorskip(
+        "accelerate.hooks", reason = "the dispatch hooks under test come from accelerate"
+    )
+    import contextlib
+    import functools
+
+    src = open(os.path.join(MODELS, "_utils.py"), encoding = "utf-8").read()
+    names = ("begin_block_swap_load", "_hold_host_layers_through_dispatch")
+    nodes = [n for n in ast.parse(src).body if isinstance(n, ast.FunctionDef) and n.name in names]
+    assert sorted(n.name for n in nodes) == sorted(names)
+    layers = torch.nn.ModuleList(torch.nn.Linear(4, 4) for _ in range(3))
+    state = types.SimpleNamespace(layers = layers, done = {1}, embeddings = [])
+    ns = {
+        "contextlib": contextlib,
+        "functools": functools,
+        "load_layers_to_host": lambda n, **kw: contextlib.nullcontext(state),
+    }
+    lines = src.splitlines()
+    for node in nodes:
+        start = min([node.lineno] + [d.lineno for d in node.decorator_list])
+        exec("\n".join(lines[start - 1 : node.end_lineno]), ns)
+    original = accelerate_hooks.AlignDevicesHook.init_hook
+
+    def dispatch():
+        for layer in layers:
+            hook = accelerate_hooks.AlignDevicesHook(
+                execution_device = torch.device("meta"), place_submodules = True
+            )
+            hook.init_hook(layer)
+
+    with ns["begin_block_swap_load"](1, {"model.layers.0": 0, "model.layers.1": 1}) as got:
+        assert got is state
+        dispatch()
+    assert accelerate_hooks.AlignDevicesHook.init_hook is original
+    assert [layer.weight.device.type for layer in layers] == ["meta", "cpu", "meta"]
+    # A one-card map keeps the zoo's own handling: the context is returned as is.
+    with ns["begin_block_swap_load"](1, {"": 0}) as got:
+        assert got is state
+        assert accelerate_hooks.AlignDevicesHook.init_hook is original
