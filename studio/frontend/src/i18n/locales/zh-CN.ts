@@ -1064,6 +1064,13 @@ export const zhCN = {
       chatOptions: "聊天选项",
       runOptions: "训练选项",
     },
+    splitView: {
+      open: "在分屏视图中打开",
+      close: "关闭分屏视图",
+      closeWhileGenerating: "停止回复后才能关闭此窗格",
+      paneLabel: "分屏视图聊天",
+      dropHere: "拖放到此处，在此聊天旁打开",
+    },
     navigation: {
       newChat: "新聊天",
       returnToChat: "返回聊天",

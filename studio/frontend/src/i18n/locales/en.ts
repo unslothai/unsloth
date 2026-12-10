@@ -1071,6 +1071,13 @@ export const en = {
       chatOptions: "Chat options",
       runOptions: "Run options",
     },
+    splitView: {
+      open: "Open in split view",
+      close: "Close split view",
+      closeWhileGenerating: "Stop the reply to close this pane",
+      paneLabel: "Split view chat",
+      dropHere: "Drop to open beside this chat",
+    },
     navigation: {
       newChat: "New chat",
       returnToChat: "Return to Chat",

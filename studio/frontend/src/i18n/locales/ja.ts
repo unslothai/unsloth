@@ -1068,6 +1068,13 @@ export const ja = {
       chatOptions: "チャットオプション",
       runOptions: "実行オプション",
     },
+    splitView: {
+      open: "分割ビューで開く",
+      close: "分割ビューを閉じる",
+      closeWhileGenerating: "このペインを閉じるには応答を停止してください",
+      paneLabel: "分割ビューのチャット",
+      dropHere: "ドロップしてこのチャットの横に開く",
+    },
     navigation: {
       newChat: "新規チャット",
       returnToChat: "チャットに戻る",

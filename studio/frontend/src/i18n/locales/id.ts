@@ -1169,6 +1169,13 @@ export const id = {
       chatOptions: "Opsi chat",
       runOptions: "Opsi jalankan",
     },
+    splitView: {
+      open: "Buka dalam tampilan terpisah",
+      close: "Tutup tampilan terpisah",
+      closeWhileGenerating: "Hentikan balasan untuk menutup panel ini",
+      paneLabel: "Obrolan tampilan terpisah",
+      dropHere: "Lepaskan untuk membuka di samping obrolan ini",
+    },
     navigation: {
       newChat: "Chat baru",
       returnToChat: "Kembali ke Chat",

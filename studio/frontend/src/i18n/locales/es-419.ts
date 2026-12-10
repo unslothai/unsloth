@@ -1175,6 +1175,13 @@ export const es419 = {
       chatOptions: "Opciones del chat",
       runOptions: "Opciones de ejecución",
     },
+    splitView: {
+      open: "Abrir en vista dividida",
+      close: "Cerrar vista dividida",
+      closeWhileGenerating: "Detén la respuesta para cerrar este panel",
+      paneLabel: "Chat en vista dividida",
+      dropHere: "Suelta para abrir junto a este chat",
+    },
     navigation: {
       newChat: "Nuevo chat",
       returnToChat: "Volver al chat",

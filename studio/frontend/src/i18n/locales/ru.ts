@@ -1071,6 +1071,13 @@ export const ru = {
       chatOptions: "Параметры чата",
       runOptions: "Параметры запуска",
     },
+    splitView: {
+      open: "Открыть в разделённом виде",
+      close: "Закрыть разделённый вид",
+      closeWhileGenerating: "Остановите ответ, чтобы закрыть эту панель",
+      paneLabel: "Чат в разделённом виде",
+      dropHere: "Отпустите, чтобы открыть рядом с этим чатом",
+    },
     navigation: {
       newChat: "Новый чат",
       returnToChat: "Вернуться к чату",

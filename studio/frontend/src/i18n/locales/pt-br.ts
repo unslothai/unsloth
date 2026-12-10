@@ -1071,6 +1071,13 @@ export const ptBR = {
       chatOptions: "Opções de chat",
       runOptions: "Opções de execução",
     },
+    splitView: {
+      open: "Abrir em tela dividida",
+      close: "Fechar tela dividida",
+      closeWhileGenerating: "Pare a resposta para fechar este painel",
+      paneLabel: "Chat em tela dividida",
+      dropHere: "Solte para abrir ao lado deste chat",
+    },
     navigation: {
       newChat: "Novo chat",
       returnToChat: "Voltar ao chat",

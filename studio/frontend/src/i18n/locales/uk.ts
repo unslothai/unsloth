@@ -1175,6 +1175,13 @@ export const uk = {
       chatOptions: "Параметри чату",
       runOptions: "Параметри запуску",
     },
+    splitView: {
+      open: "Відкрити в розділеному вигляді",
+      close: "Закрити розділений вигляд",
+      closeWhileGenerating: "Зупиніть відповідь, щоб закрити цю панель",
+      paneLabel: "Чат у розділеному вигляді",
+      dropHere: "Відпустіть, щоб відкрити поруч із цим чатом",
+    },
     navigation: {
       newChat: "Новий чат",
       returnToChat: "Повернутися до чату",

@@ -1073,6 +1073,13 @@ export const de = {
       chatOptions: "Chat-Optionen",
       runOptions: "Trainingslauf-Optionen",
     },
+    splitView: {
+      open: "In geteilter Ansicht öffnen",
+      close: "Geteilte Ansicht schließen",
+      closeWhileGenerating: "Antwort stoppen, um diesen Bereich zu schließen",
+      paneLabel: "Chat in geteilter Ansicht",
+      dropHere: "Hier ablegen, um neben diesem Chat zu öffnen",
+    },
     navigation: {
       newChat: "Neuer Chat",
       returnToChat: "Zurück zum Chat",

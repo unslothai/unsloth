@@ -917,6 +917,13 @@ export const it = {
       chatOptions: "Opzioni della chat",
       runOptions: "Opzioni del run",
     },
+    splitView: {
+      open: "Apri in vista divisa",
+      close: "Chiudi vista divisa",
+      closeWhileGenerating: "Interrompi la risposta per chiudere questo riquadro",
+      paneLabel: "Chat in vista divisa",
+      dropHere: "Rilascia per aprire accanto a questa chat",
+    },
     navigation: {
       newChat: "Nuova chat",
       returnToChat: "Torna alla chat",

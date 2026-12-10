@@ -1073,6 +1073,13 @@ export const fr = {
       chatOptions: "Options de discussion",
       runOptions: "Options d'exécution",
     },
+    splitView: {
+      open: "Ouvrir en vue partagée",
+      close: "Fermer la vue partagée",
+      closeWhileGenerating: "Arrêtez la réponse pour fermer ce volet",
+      paneLabel: "Discussion en vue partagée",
+      dropHere: "Déposez pour ouvrir à côté de cette discussion",
+    },
     navigation: {
       newChat: "Nouvelle discussion",
       returnToChat: "Retour à la discussion",

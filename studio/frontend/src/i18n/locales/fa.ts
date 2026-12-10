@@ -1161,6 +1161,13 @@ export const fa = {
       chatOptions: "گزینه‌های گفتگو",
       runOptions: "گزینه‌های اجرا",
     },
+    splitView: {
+      open: "باز کردن در نمای دوتکه",
+      close: "بستن نمای دوتکه",
+      closeWhileGenerating: "برای بستن این پنل، پاسخ را متوقف کنید",
+      paneLabel: "گفتگو در نمای دوتکه",
+      dropHere: "رها کنید تا کنار این گفتگو باز شود",
+    },
     navigation: {
       newChat: "گفتگوی جدید",
       returnToChat: "بازگشت به گفتگو",
