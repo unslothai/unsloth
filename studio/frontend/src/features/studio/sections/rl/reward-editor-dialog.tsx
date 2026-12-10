@@ -44,6 +44,7 @@ import {
   normalizeRewardName,
   parseKeyList,
   rewardDraftMarkdown,
+  withJsonType,
 } from "@/features/training/lib/reward-editor";
 import { type TranslationKey, useT } from "@/i18n";
 import { type ReactElement, type ReactNode, useState } from "react";
@@ -259,7 +260,7 @@ export function RewardEditorDialog({
       // With a row the backend reads the raw cell (as training does) unless it was edited;
       // with none, this reference is what the draft compares against. Empty is missing.
       reference: row ? referenceEdit : reference || null,
-      row: row && rowWithReference(row, referenceEdit, [rule.compare_to]),
+      row: row && rowWithReference(row, referenceEdit, [column]),
       mapping,
     },
     completion,
@@ -452,12 +453,7 @@ export function RewardEditorDialog({
                     (type) => ({ value: type, label: type }),
                   )}
                   onChange={(type) =>
-                    setRule({
-                      schema: {
-                        type,
-                        required: type === "object" ? schema.required : [],
-                      },
-                    })
+                    setRule({ schema: withJsonType(schema, type) })
                   }
                 />
                 {schema.type === "object" && (

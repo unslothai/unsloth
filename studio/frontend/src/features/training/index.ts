@@ -104,6 +104,7 @@ export {
   rowWithReference,
   tryItReferenceColumn,
   withAddedRewards,
+  withSavedReward,
   withoutDeletedReward,
   streamingBlockersClearChoice,
   resolveRlMapping,

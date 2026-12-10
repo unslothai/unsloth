@@ -158,9 +158,12 @@ export function rowWithReference(
   compareTo: readonly unknown[],
 ): Record<string, unknown> {
   if (reference === null) return row;
-  const cells = compareTo.filter(
-    (c): c is string => typeof c === "string" && c !== "answer" && Object.hasOwn(row, c),
-  );
+  // Saved rules trim compare_to, so an editor draft's " total " reads column "total".
+  const cells = compareTo
+    .map((c) => (typeof c === "string" ? c.trim() : c))
+    .filter(
+      (c): c is string => typeof c === "string" && c !== "answer" && Object.hasOwn(row, c),
+    );
   return { ...row, ...Object.fromEntries(cells.map((c) => [c, reference])) };
 }
 
@@ -178,6 +181,22 @@ export function withAddedRewards<T extends { name: string; weight: number }>(
     .slice(0, room)
     .map((name) => ({ name, weight: 1 }));
   return [...current, ...added];
+}
+
+/** The selection after saving ``saved`` from the editor opened on ``original`` (a bundled
+ * reward's copy, or a rename): it takes the original's place and weight when that was selected. */
+export function withSavedReward<T extends { name: string; weight: number }>(
+  current: readonly T[],
+  original: string | undefined,
+  saved: string,
+  max: number,
+): (T | { name: string; weight: number })[] {
+  if (!original || original === saved || !current.some((r) => r.name === original)) {
+    return withAddedRewards(current, [saved], max);
+  }
+  return current
+    .filter((r) => r.name !== saved)
+    .map((r) => (r.name === original ? { ...r, name: saved } : r));
 }
 
 /** The selection after deleting user reward ``name``: it stays when a bundled reward of that

@@ -113,7 +113,7 @@ def test_sizes_are_bounded_while_inflating(user_root, monkeypatch):
 
 def test_duplicates_aliases_and_junk_are_refused(user_root):
     with pytest.raises(rewards.RewardError, match = "twice"):
-        rewards.import_reward_zip(_zip(("a/REWARD.md", _md("a")), ("x/REWARD.md", _md("a"))))
+        rewards.import_reward_zip(_zip(("a/REWARD.md", _md("a")), ("more/a/REWARD.md", _md("a"))))
     alias = "---\nname: a\nkind: rule\n---\ntype: length\nmax_chars: &n 10\nx: *n"
     with pytest.raises(rewards.RewardError, match = "aliases"):
         rewards.import_reward_zip(_zip(("a/REWARD.md", alias)))
@@ -183,3 +183,49 @@ def test_a_zip_that_understates_its_entry_count_is_still_refused(monkeypatch):
     )
     with pytest.raises(rewards.RewardError, match = "more than 2000 files"):
         rewards.import_reward_zip(bytes(data))
+
+
+def test_an_exported_bundled_reward_imports_back_without_shadowing_it(client, user_root):
+    data = _zip(
+        ("exact-answer/REWARD.md", rewards.export_reward("exact-answer")),
+        ("mine/REWARD.md", _md("mine")),
+    )
+    response = client.post("/api/rewards/import-zip", content = data)
+    assert response.status_code == 201, response.text
+    assert [(r["name"], r["source"]) for r in response.json()] == [
+        ("exact-answer", "bundled"),
+        ("mine", "user"),
+    ]
+    assert sorted(p.name for p in user_root.iterdir()) == ["mine"]
+    # A changed copy of a bundled reward still needs overwrite.
+    edited = rewards.export_reward("exact-answer").replace("match: 2.0", "match: 3.0")
+    with pytest.raises(rewards.RewardExistsError, match = "exact-answer"):
+        rewards.import_reward_zip(_zip(("exact-answer/REWARD.md", edited)))
+
+
+def test_a_reward_one_folder_deep_takes_its_folder_name(user_root):
+    nameless = "---\nkind: rule\n---\ntype: length\nmax_chars: 10"
+    [record] = rewards.import_reward_zip(_zip(("short/REWARD.md", nameless)))
+    assert record["name"] == "short"
+    with pytest.raises(rewards.RewardError, match = "does not match folder"):
+        rewards.import_reward_zip(_zip(("other/REWARD.md", _md("a"))))
+
+
+def test_a_member_whose_header_understates_its_size_is_cut_off(user_root):
+    limit = rewards.MAX_REWARD_MD_BYTES
+    big = _md("a", "type: length\nmax_chars: 10\n" + "#" * (4 * limit))
+
+    def lying(size):
+        # Uncompressed size sits at offset 22 of the local header and 24 of the central record.
+        data = bytearray(_zip(("a/REWARD.md", big)))
+        local, central = data.index(b"PK\x03\x04"), data.index(b"PK\x01\x02")
+        data[local + 22 : local + 26] = size.to_bytes(4, "little")
+        data[central + 24 : central + 28] = size.to_bytes(4, "little")
+        return bytes(data)
+
+    # Under the limit: inflation stops at the stated size and the CRC check refuses the member.
+    with pytest.raises(rewards.RewardError, match = "could not be read"):
+        rewards.import_reward_zip(lying(10))
+    # Over it but far below the real size: the read cap stops at limit + 1 bytes.
+    with pytest.raises(rewards.RewardError, match = "64 KB"):
+        rewards.import_reward_zip(lying(limit + 50))

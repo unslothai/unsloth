@@ -18,6 +18,7 @@ const {
   normalizeRewardName,
   parseKeyList,
   rewardDraftMarkdown,
+  withJsonType,
 } = await import("../src/features/training/lib/reward-editor.ts");
 const { canEditReward, RULE_TYPES } = await import(
   "../src/features/training/lib/reward-summary.ts"
@@ -204,10 +205,26 @@ test("the reward editor scores a loaded row raw, as training reads a structured 
   );
   // A dict cell is str()-ed in training; JSON text from the editor would not match it.
   assert.match(dialog, /reference: row \? referenceEdit : reference \|\| null,/);
-  assert.match(dialog, /row: row && rowWithReference\(row, referenceEdit, \[rule\.compare_to\]\)/);
+  assert.match(dialog, /row: row && rowWithReference\(row, referenceEdit, \[column\]\)/);
   const section = readFileSync(
     new URL("../src/features/studio/sections/rl/rewards-section.tsx", import.meta.url),
     "utf8",
   );
   assert.match(section, /row=\{previewRow\}\s+mapping=\{mapping\}/);
+});
+
+test("a JSON schema keeps its required keys through a switch to array and back", () => {
+  const object = { type: "object", required: ["a", "b"] };
+  const array = withJsonType(object, "array");
+  const draft = (schema: typeof object) => ({
+    name: "json",
+    description: "",
+    rule: { type: "json_schema", schema, score: { match: 1, miss: 0 } } as DraftRule,
+  });
+  const saved = (schema: typeof object) =>
+    (yaml.load(rewardDraftMarkdown(draft(schema)).split("---\n")[2]) as {
+      schema: unknown;
+    }).schema;
+  assert.deepEqual(saved(array), { type: "array", required: [] });
+  assert.deepEqual(saved(withJsonType(array, "object")), object);
 });

@@ -46,6 +46,7 @@ import {
   rowWithReference,
   tryItReferenceColumn,
   withAddedRewards,
+  withSavedReward,
   withoutDeletedReward,
   summarizeRule,
   useRewardPreview,
@@ -751,7 +752,15 @@ export function RewardsSection(): ReactElement {
             onClose={() => setEditor(null)}
             onSaved={(record) => {
               refreshLibrary();
-              addToRun([record.name]);
+              // Read now, not when the dialog opened: edits made meanwhile must survive.
+              setRewards(
+                withSavedReward(
+                  useTrainingConfigStore.getState().grpoRewards,
+                  editor.record?.name,
+                  record.name,
+                  MAX_GRPO_REWARDS,
+                ),
+              );
             }}
           />
         </Suspense>

@@ -496,8 +496,9 @@ def import_reward(raw: str, *, overwrite: bool = False) -> dict:
 _MAX_ZIP_ENTRIES = 4 * MAX_REWARDS_PER_ROOT
 
 
-def _zip_markdowns(data: bytes) -> list[str]:
-    """Every REWARD.md in a ZIP, bounded in count and inflated size."""
+def _zip_markdowns(data: bytes) -> list[tuple[str, Optional[str]]]:
+    """Every REWARD.md in a ZIP, bounded in count and inflated size, with its folder name when
+    it sits one folder deep (``name/REWARD.md``)."""
     if len(data) > MAX_REWARD_ZIP_BYTES:
         raise RewardError(f"The ZIP is larger than {MAX_REWARD_ZIP_BYTES // (1024 * 1024)} MB.")
     # ZipFile reads the whole central directory up front: bound it from the end record first.
@@ -524,7 +525,7 @@ def _zip_markdowns(data: bytes) -> list[str]:
         entries = archive.infolist()
     except (zipfile.BadZipFile, NotImplementedError, ValueError) as exc:
         raise RewardError("The file is not a valid ZIP archive.") from exc
-    out: list[str] = []
+    out: list[tuple[str, Optional[str]]] = []
     total = 0
     with archive:
         for info in entries:
@@ -550,7 +551,7 @@ def _zip_markdowns(data: bytes) -> list[str]:
             total += len(raw)
             if len(raw) > MAX_REWARD_MD_BYTES or total > MAX_REWARD_ZIP_BYTES:
                 raise RewardError(f"'{info.filename}' exceeds the 64 KB limit.")
-            out.append(text)
+            out.append((text, path.parts[0] if len(path.parts) == 2 else None))
     if not out:
         raise RewardError("The ZIP contains no REWARD.md files.")
     return out
@@ -559,11 +560,29 @@ def _zip_markdowns(data: bytes) -> list[str]:
 def import_reward_zip(data: bytes, *, overwrite: bool = False) -> list[dict]:
     """Import every reward in a ZIP, or none: each one is parsed and checked before any write."""
     specs = []
-    for text in _zip_markdowns(data):
-        spec = parse_reward_markdown(text)
+    for text, folder in _zip_markdowns(data):
+        spec = parse_reward_markdown(text, folder)
         if any(s["name"] == spec["name"] for s in specs):
             raise RewardError(f"The ZIP holds '{spec['name']}' twice.")
         specs.append(spec)
+    with _LOCK:
+        # A reward identical to the one in use (a bundled one exported with the rest) is left
+        # alone: writing it would only shadow the bundled copy.
+        unchanged = {s["name"]: same for s in specs if (same := _same_as_saved(s)) is not None}
+        written = _write_imported_specs([s for s in specs if s["name"] not in unchanged], overwrite)
+        by_name = {**unchanged, **{r["name"]: r for r in written}}
+        return [by_name[s["name"]] for s in specs]
+
+
+def _same_as_saved(spec: dict) -> Optional[dict]:
+    try:
+        current = get_reward(spec["name"])
+    except RewardError:
+        return None
+    return current if render_reward_markdown(current) == render_reward_markdown(spec) else None
+
+
+def _write_imported_specs(specs: list[dict], overwrite: bool) -> list[dict]:
     with _LOCK:
         root = _user_root()
         clashes = [s["name"] for s in specs if _name_taken(s["name"])]
@@ -754,10 +773,11 @@ def _score_rule(rule: dict, text: str, reference: Any, explanation: Optional[dic
                 return done(rule["score"]["miss"], "missing_response", response = None)
         if rule["mode"] == "fullmatch":
             # Stripped as a fallback only: a pattern may require boundary whitespace itself.
-            hit = _match(rule["pattern"], text, fullmatch = True, explanation = explanation) or (
-                text != text.strip()
-                and _match(rule["pattern"], text.strip(), fullmatch = True, explanation = explanation)
-            )
+            hit = _match(rule["pattern"], text, fullmatch = True, explanation = explanation)
+            if not hit and text != text.strip():
+                hit = _match(rule["pattern"], text.strip(), fullmatch = True, explanation = explanation)
+                if hit:
+                    text = text.strip()  # the explanation shows the text that matched
         else:
             hit = _match(rule["pattern"], text, explanation = explanation)
         if hit and explanation is not None:
