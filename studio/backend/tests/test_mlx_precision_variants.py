@@ -873,6 +873,13 @@ def test_a_precision_folder_whose_second_shard_changed_offers_an_update(monkeypa
     assert rows(_B)["6-bit"] == (True, False)
     upstream.append(up(f"6-bit/{_SHARDS[1]}"))
     assert rows(_B) == {"6-bit": (True, True), "8-bit": (False, False)}
+    _hub_files(monkeypatch, {"8-bit/config.json": _C, "8-bit/model.safetensors": _C})
+    dropped = asyncio.run(gguf_variants.get_gguf_variants_answer(_REPO)).response.variants
+    # A cached folder the Hub no longer lists stays downloaded, unflagged even by the upstream hashes above.
+    assert {v.quant: (v.downloaded, v.update_available) for v in dropped} == {
+        "6-bit": (True, False),
+        "8-bit": (False, False),
+    }
     monkeypatch.setattr(gguf_variants, "hf_env_offline", lambda: True)
     assert rows(_C)["6-bit"] == (True, False)
 

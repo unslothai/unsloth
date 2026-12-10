@@ -1475,6 +1475,24 @@ async def _mlx_precision_variants_answer(
         folded: dict[str, Path] = {}
         for name, path in admitted.items():
             folded.setdefault(name.lower(), path)
+        # A complete cached folder the Hub no longer lists still loads, as a cached GGUF quant does.
+        dropped: set[str] = set()
+        listed = {folder.lower() for folder in folders}
+        for name, path in admitted.items():
+            if name.lower() in listed:
+                continue
+            try:
+                local = {
+                    f"{name}/{child.name}": child.stat().st_size
+                    for child in path.iterdir()
+                    if child.is_file()
+                }
+            except OSError:
+                continue
+            sizes.update(local)
+            folders[name] = list(local)
+            listed.add(name.lower())
+            dropped.add(name)
 
         def _weights(names) -> Optional[tuple[str, ...]]:
             # Content hashes: two folders of one architecture and dtype can match in size alone.
@@ -1506,6 +1524,7 @@ async def _mlx_precision_variants_answer(
                 and not hf_env_offline()
                 and complete is not None
                 and bool(hashes)
+                and folder not in dropped
             )
             local = (
                 commit_hashes(repo_id, complete.parent, hf_token, f"{folder}/") if checked else None
