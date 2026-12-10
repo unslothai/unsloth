@@ -16,6 +16,7 @@ from unsloth.kernels import fast_lora
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_fused_lora_dropout_bias import H, _peft_block  # noqa: E402
+from real_accelerator import has_real_cuda  # noqa: E402  tests/_shared, on sys.path via tests/conftest.py
 
 DTYPE = torch.float64
 
@@ -191,7 +192,7 @@ def test_qkv_before_its_sibling_stays_in_place():
         torch.testing.assert_close(got[2][name], want[2][name], msg = name)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason = "the fused MLP runs Triton kernels")
+@pytest.mark.skipif(not has_real_cuda(), reason = "the fused MLP runs Triton kernels")
 @pytest.mark.parametrize("kind", ["contiguous", "2d", "sliced", "transposed"])
 @pytest.mark.parametrize("inplace", [True, False])
 def test_fused_mlp_matches_peft_for_input_layout_cuda(kind, inplace):
