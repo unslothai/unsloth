@@ -421,6 +421,29 @@ def _compile_step_begin(trainer):
     state["steps"] += 1
 
 
+def _timing_live(trainer, state):
+    """auto with block swap engaged and the timing decision still open: only then do the timing boundaries sync."""
+    if state["decided"] or trainer.__dict__.get("_unsloth_layer_major_off") or _mode() != "auto":
+        return False
+    auto = trainer.__dict__.get("_unsloth_layer_major_auto")
+    return auto is not None and auto["steps"] > 0 and auto["on"] is not False
+
+
+def _timing_sync():
+    # training_step returns with kernels still queued: wait for them so each timed step holds its own device work.
+    if torch.cuda.is_available():
+        for i in range(torch.cuda.device_count()):
+            torch.cuda.synchronize(i)
+        return
+    accelerator = getattr(torch, "accelerator", None)
+    if (
+        accelerator is not None
+        and hasattr(accelerator, "synchronize")
+        and accelerator.is_available()
+    ):
+        accelerator.synchronize()
+
+
 def _timing_step_begin(trainer, samples = None):
     """Files the previous step's training_step time unless torch.compile ran since that step began or it was an
     epoch's short remainder step (fewer micro-batches, so not comparable)."""
@@ -439,6 +462,8 @@ def _timing_step_begin(trainer, samples = None):
             "full": True,
         },
     )
+    if _timing_live(trainer, state):
+        _timing_sync()
     now = time.perf_counter()
     epoch = compile_epoch() if compile_epoch is not None else None
     if (
@@ -454,11 +479,16 @@ def _timing_step_begin(trainer, samples = None):
     state["t"], state["epoch"], state["kind"], state["end"] = now, epoch, "std", None
     ga = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None)
     state["full"] = not isinstance(samples, list) or not isinstance(ga, int) or len(samples) >= ga
+    state["n"], state["calls"] = len(samples) if isinstance(samples, list) else 1, 0
 
 
 def _timing_step_end(trainer):
     state = trainer.__dict__.get("_unsloth_layer_major_timing")
     if state is not None:
+        state["calls"] += 1
+        # Only after the step's last micro-batch: a sync per micro-batch would serialise the standard steps' overlap.
+        if state["calls"] >= state["n"] and _timing_live(trainer, state):
+            _timing_sync()
         state["end"] = time.perf_counter()
 
 
@@ -1470,6 +1500,10 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         return None
     ddp = _ddp_of(model) if _world_size() > 1 else None
     fsdp = _fsdp2_root(model) if _world_size() > 1 and ddp is None else None
+    if fsdp is not None and "_unsloth_layer_major_timing" in trainer.__dict__:
+        trainer._unsloth_layer_major_timing["decided"] = (
+            True  # FSDP2 keeps its windows: nothing to time
+        )
     if fsdp is not None:
         mode = _fsdp2_mode() if _engine_provider() else "off"
     else:

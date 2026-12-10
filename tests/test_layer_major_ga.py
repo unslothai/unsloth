@@ -1700,11 +1700,18 @@ def test_auto_keeps_windows_only_when_they_are_not_slower(
         return clock[0]
 
     monkeypatch.setattr(mod, "time", types.SimpleNamespace(perf_counter = perf_counter))
+    synced = []
+    monkeypatch.setattr(
+        mod,
+        "_timing_sync",
+        lambda: synced.append(_LAST[0].__dict__["_unsloth_layer_major_timing"]["decided"]),
+    )
     capsys.readouterr()
     engine.layer_major_stats(reset = True)
     run = _train(mod, tmp_path, monkeypatch, "auto", steps = 10, stall = 50.0)
     out = capsys.readouterr().out
     assert _windows(engine) == windows, out
+    assert synced and not any(synced), synced  # device syncs only while the decision is open
     assert ("layer-major steps took" in out) == (window_s > 1.0)
     _same(base, run)
 
@@ -1738,3 +1745,19 @@ def test_auto_timing_skips_short_remainder_steps(ga, tmp_path, monkeypatch, caps
     assert "layer-major steps took" not in out, out
     assert _windows(engine) > 3, out
     _same(base, run)
+
+
+@pytest.mark.parametrize(
+    "mode, swap, stall, most",
+    [("auto", False, 50.0, 0), ("0", True, 50.0, 0), ("auto", True, None, 4)],
+)
+def test_timing_syncs_only_while_auto_can_decide(
+    ga, tmp_path, monkeypatch, mode, swap, stall, most
+):
+    """No block swap, layer-major off, or auto already off after its probe (copies hide behind compute): the timing
+    boundaries add no device syncs beyond the probe steps (one at each end of steps 1-2, one at step 3's start)."""
+    mod, _ = ga
+    synced = []
+    monkeypatch.setattr(mod, "_timing_sync", lambda: synced.append(1))
+    _train(mod, tmp_path, monkeypatch, mode, swap = swap, steps = 8, stall = stall)
+    assert len(synced) <= most, len(synced)
