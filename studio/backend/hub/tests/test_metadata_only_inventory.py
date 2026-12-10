@@ -11,30 +11,33 @@ REPO_ID = "Org/Text-Model"
 REV = "a" * 40
 
 
-def _repo(cache_dir, *, direct_files=False):
+def _repo(cache_dir, *, direct_files = False):
     repo = cache_dir / "models--Org--Text-Model"
     snapshot = repo / "snapshots" / REV
-    snapshot.mkdir(parents=True)
+    snapshot.mkdir(parents = True)
     refs = repo / "refs"
     refs.mkdir()
-    (refs / "main").write_text(REV, encoding="utf-8")
+    (refs / "main").write_text(REV, encoding = "utf-8")
     if direct_files:
-        (snapshot / "tokenizer.json").write_text("{}", encoding="utf-8")
+        (snapshot / "tokenizer.json").write_text("{}", encoding = "utf-8")
     else:
         blobs = repo / "blobs"
         blobs.mkdir()
-        (blobs / "tokenizer-blob").write_text("{}", encoding="utf-8")
+        (blobs / "tokenizer-blob").write_text("{}", encoding = "utf-8")
         (snapshot / "tokenizer.json").symlink_to("../../blobs/tokenizer-blob")
     return repo, snapshot
 
 
-@pytest.mark.parametrize("direct_files", [False, True], ids=["linked", "direct"])
-@pytest.mark.parametrize("with_config", [False, True], ids=["tokenizer-only", "with-config"])
-def test_hf_inventory_omits_metadata_only_cache(tmp_path, direct_files, with_config):
-    repo, snapshot = _repo(tmp_path, direct_files=direct_files)
-    if with_config:
-        (snapshot / "config.json").write_text('{"model_type":"llama"}', encoding="utf-8")
-        (snapshot / "tokenizer_config.json").write_text("{}", encoding="utf-8")
+@pytest.mark.parametrize("direct_files", [False, True], ids = ["linked", "direct"])
+@pytest.mark.parametrize("extra", ["tokenizer-only", "with-config", "sentencepiece-card"])
+def test_hf_inventory_omits_metadata_only_cache(tmp_path, direct_files, extra):
+    repo, snapshot = _repo(tmp_path, direct_files = direct_files)
+    if extra == "with-config":
+        (snapshot / "config.json").write_text('{"model_type":"llama"}', encoding = "utf-8")
+        (snapshot / "tokenizer_config.json").write_text("{}", encoding = "utf-8")
+    elif extra == "sentencepiece-card":
+        (snapshot / "spiece.model").write_bytes(b"sp")
+        (snapshot / "README.md").write_text("# card", encoding = "utf-8")
 
     assert local_inventory._scan_hf_cache(tmp_path) == []
     assert (snapshot / "tokenizer.json").is_file()
@@ -62,7 +65,7 @@ def test_hf_inventory_preserves_metadata_with_possible_model_download(tmp_path, 
         (repo / "blobs" / "model-blob.incomplete").write_bytes(b"partial")
     elif evidence == "cancel-marker":
         assert download_manifest.write_cancel_marker(
-            "model", REPO_ID, None, "http", hub_cache=tmp_path
+            "model", REPO_ID, None, "http", hub_cache = tmp_path
         )
     elif evidence in {"manifest", "variant"}:
         variant = "Q4_K_M" if evidence == "variant" else None
@@ -71,11 +74,11 @@ def test_hf_inventory_preserves_metadata_with_possible_model_download(tmp_path, 
             "model",
             REPO_ID,
             variant,
-            [download_manifest.ExpectedFile(path=weight, size=32)],
-            hub_cache=tmp_path,
+            [download_manifest.ExpectedFile(path = weight, size = 32)],
+            hub_cache = tmp_path,
         )
     elif evidence == "index":
-        (snapshot / "model.safetensors.index.json").write_text("{}", encoding="utf-8")
+        (snapshot / "model.safetensors.index.json").write_text("{}", encoding = "utf-8")
     elif evidence == "shard":
         (snapshot / "model-00001-of-00002.safetensors").write_bytes(b"weights")
     elif evidence == "broken-link":
@@ -87,7 +90,7 @@ def test_hf_inventory_preserves_metadata_with_possible_model_download(tmp_path, 
         older.mkdir()
         (older / "model.safetensors").write_bytes(b"weights")
     else:
-        (repo / "refs" / "other").write_text("c" * 40, encoding="utf-8")
+        (repo / "refs" / "other").write_text("c" * 40, encoding = "utf-8")
 
     rows = local_inventory._scan_hf_cache(tmp_path)
 

@@ -652,8 +652,10 @@ def _discover_hf_cache(
 
 _HF_METADATA_ONLY_FILENAMES = frozenset(
     {
+        "README.md",
         "added_tokens.json",
         "chat_template.jinja",
+        "chat_template.json",
         "config.json",
         "feature_extractor_config.json",
         "generation_config.json",
@@ -662,6 +664,8 @@ _HF_METADATA_ONLY_FILENAMES = frozenset(
         "processor_config.json",
         "sentencepiece.bpe.model",
         "special_tokens_map.json",
+        "spiece.model",
+        "tekken.json",
         "tokenizer.json",
         "tokenizer.model",
         "tokenizer_config.json",
