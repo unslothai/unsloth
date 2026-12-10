@@ -1407,14 +1407,36 @@ def _plan(trainer, model, ddp, samples, mode):
     if mode == "auto" and not _auto_ready(trainer, swapper, model):
         return None, None, None
     peak = _auto_state(trainer)["peak"] if mode == "auto" else None
-    ok, need = _fits(model, layers, samples, peak, _requests_router_logits(trainer, samples))
+    router = _requests_router_logits(trainer, samples)
+    ok, need = _fits(model, layers, samples, peak, router)
+    trainer.__dict__.pop("_unsloth_layer_major_group", None)
     if not ok:
-        return (
-            None,
-            "fit",
-            f"Unsloth: offload_layers runs micro-batches one after another this step: {need}.",
-        )
+        group = _fitting_group(model, layers, samples, peak, router) if ddp is None else None
+        if group is None:
+            return (
+                None,
+                "fit",
+                f"Unsloth: offload_layers runs micro-batches one after another this step: {need}.",
+            )
+        group, need = group
+        trainer._unsloth_layer_major_group = group
     return layers, swapper, need
+
+
+def _fitting_group(model, layers, samples, peak, router):
+    """(size, bytes) of the largest group of consecutive micro-batches (at least 2) whose layer inputs fit, every
+    group of that size (the last may be shorter) checked; None when not even pairs fit. Windows over groups still
+    fetch each swapped layer once per group instead of once per micro-batch."""
+    for size in range(len(samples) - 1, 1, -1):
+        need = 0
+        for i in range(0, len(samples), size):
+            ok, n = _fits(model, layers, samples[i : i + size], peak, router)
+            if not ok:
+                break
+            need = max(need, n)
+        else:
+            return size, need
+    return None
 
 
 _FSDP2_PREFIX = "Unsloth: FSDP2 runs micro-batches one after another"
@@ -1617,17 +1639,62 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         if k in trainer.__dict__
     }
     rng_trace = []
-    try:
-        vote = {"agree": agree} if agree is not None else {}
-        if rng_plan is not None:
-            vote.update(rng_plan = rng_plan, rng_trace = rng_trace)
-        if provider is not None:
-            vote["provider"] = provider
-        losses, why = run_layer_major(layers, fns, swapper = swapper, model = inner, **vote)
-    except BaseException:
-        trainer.__dict__.update(counters)  # the engine already put back gradients and RNG
-        _restore_buffers(buffers)
-        raise
+    group = trainer.__dict__.pop("_unsloth_layer_major_group", None)
+    if group is None or ddp is not None or fsdp is not None:
+        group = len(fns)
+    losses, why, rolled_back = [], None, False
+    for start in range(0, len(fns), group):
+        end = min(start + group, len(fns))
+        if start and end - start < 2:
+            break  # a lone last micro-batch runs the standard way: a window over one saves no fetch
+        if start:
+            # A later group that rolls back puts back only its own loss parts' metrics.
+            counters = {
+                k: copy.deepcopy(trainer.__dict__[k])
+                for k in ("_metrics", "_total_train_tokens")
+                if k in trainer.__dict__
+            }
+        try:
+            vote = {"agree": agree} if agree is not None else {}
+            if rng_plan is not None:
+                # Each group starts where the previous one ended, as standard accumulation would.
+                vote.update(
+                    rng_plan = rng_plan[start : end - 1],
+                    rng_trace = rng_trace if end == len(fns) else [],
+                )
+            if provider is not None:
+                vote["provider"] = provider
+            part, why = run_layer_major(
+                layers, fns[start:end], swapper = swapper, model = inner, **vote
+            )
+        except BaseException:
+            trainer.__dict__.update(counters)  # the engine already put back gradients and RNG
+            _restore_buffers(buffers)
+            raise
+        if part is None:
+            rolled_back = True
+            break
+        losses += part
+    if losses and len(losses) < len(fns):
+        # The groups that ran stand; the rest run the standard way. A group that rolled back put back its own
+        # gradients and generators (the engine) and its loss parts' metrics (here).
+        if rolled_back:
+            trainer.__dict__.update(counters)
+            _restore_buffers(buffers)
+        timing = trainer.__dict__.get("_unsloth_layer_major_timing")
+        if timing is not None:
+            timing["full"] = False  # part windowed, part standard: neither timing sample
+        trainer._unsloth_layer_major_window = (samples[: len(losses)], losses, 1)
+        return losses[0]
+    if not losses:
+        losses = None
+    elif group < len(fns):
+        _say_once(
+            trainer,
+            "group",
+            f"Unsloth: offload_layers runs layer-major windows over groups of {group} micro-batches on steps whose "
+            f"{len(fns)} micro-batches' layer inputs do not fit the card together.",
+        )
     if losses is None:
         trainer.__dict__.update(counters)
         _restore_buffers(buffers)
