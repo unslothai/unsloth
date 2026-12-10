@@ -303,8 +303,8 @@ def _grouped_gemm_forward_impl(
     use_fast_accum is currently unused.
     """
 
-    assert X.device.type in _GPU_DEVICE_TYPES, "X and W must be on the GPU (CUDA / XPU)"
-    assert m_sizes.device.type in _GPU_DEVICE_TYPES, "m_sizes must be on the GPU (CUDA / XPU)"
+    assert X.device.type in _GPU_DEVICE_TYPES, "X and W must be on CUDA or XPU"
+    assert m_sizes.device.type in _GPU_DEVICE_TYPES, "m_sizes must be on CUDA or XPU"
 
     X = X.contiguous()
     W = W.contiguous()
