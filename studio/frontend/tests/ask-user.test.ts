@@ -86,6 +86,8 @@ test("only a question that was shown takes an answer", () => {
     card,
     /const answerable =\s+!isRunning &&\s+askUserShown\(result\) &&/,
   );
+  assert.match(card, /thread\.composer\.dictation != null/);
+  assert.match(card, /!threadRunning &&\s+!dictating &&/);
 });
 
 test("a chosen option is sent once as a reply, never as a command", () => {

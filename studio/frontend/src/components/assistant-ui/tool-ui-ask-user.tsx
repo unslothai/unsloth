@@ -46,6 +46,9 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
   const options = askUserOptions((args as { options?: unknown })?.options);
   const isRunning = status?.type === "running";
   const threadRunning = useAuiState(({ thread }) => thread.isRunning);
+  const dictating = useAuiState(
+    ({ thread }) => thread.composer.dictation != null,
+  );
   // The user's reply to this question: the next message on this branch, when it is theirs.
   const answer = useAuiState(({ thread, message }) => {
     const index = thread.messages.findIndex((m) => m.id === message.id);
@@ -74,6 +77,7 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
     askUserShown(result) &&
     isLast &&
     !threadRunning &&
+    !dictating &&
     answer === null &&
     sent === null;
   const chosen = askUserChosen(options, answer ?? sent);
