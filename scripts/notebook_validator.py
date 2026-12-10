@@ -2338,12 +2338,20 @@ def _install_cell_lower_bound(
         for raw in inv.packages:
             variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}", raw.strip())
             if variable is not None and _placeholder_is_quoted(inv.raw, variable.group(1)):
-                ver = _interpolated_lower_bound(
+                interpolated = _interpolated_lower_bound(
                     install_cell, variable.group(1), target, environment, inv.line_no
                 )
+                ver, exact = interpolated if interpolated is not None else (None, False)
             else:
                 ver = _spec_lower_bound(raw, target, environment)
-            if ver is not None and (best is None or cmp_versions(ver, best) > 0):
+                exact = ver is not None and _spec_is_exact_pin(raw, target, environment)
+            if ver is None:
+                continue
+            if exact:
+                # A later exact pin replaces whatever an earlier line installed, so it
+                # floors the cell on its own instead of feeding the maximum so far.
+                best = ver
+            elif best is None or cmp_versions(ver, best) > 0:
                 best = ver
     return best
 
@@ -2354,6 +2362,16 @@ def _spec_lower_bound(raw: str, target: str, environment: dict[str, str] | None)
         return None  # pip skips an excluded requirement, so it satisfies no floor
     floors = [ver for op, ver in sp.pins if op in ("==", ">=")]
     return max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
+
+
+def _spec_is_exact_pin(raw: str, target: str, environment: dict[str, str] | None) -> bool:
+    sp = parse_spec(raw)
+    return (
+        sp is not None
+        and sp.name == target
+        and explicit_pin(sp) is not None
+        and _requirement_applies(raw, environment)
+    )
 
 
 def _placeholder_is_quoted(raw_line: str, variable: str) -> bool:
@@ -2375,12 +2393,14 @@ def _interpolated_lower_bound(
     target: str,
     environment: dict[str, str] | None,
     before_line: int,
-) -> str | None:
+) -> tuple[str, bool] | None:
     """Floor of `pip install "{_torchao}"`: the lowest floor among the literals assigned to it before the install.
 
     Every binding before the install must be a plain assignment of a string literal, or a conditional choosing
-    between literals, that floors `target`; anything else, a parameter binding included, could hold any value,
-    so it guarantees nothing."""
+    between literals, that floors `target`; anything else, a parameter or import binding included, could hold
+    any value, so it guarantees nothing. At least one binding must be guaranteed to reach the install (a skipped
+    conditional assignment leaves whatever an earlier cell bound). Returns the floor and whether every literal
+    is an exact pin, so a later interpolated pin can replace an earlier floor like a literal one."""
     python, continued = [], False
     for line in install_cell.splitlines():
         # Shell and magic lines become `pass` at their indent; their continuations disappear.
@@ -2399,14 +2419,61 @@ def _interpolated_lower_bound(
     if any(isinstance(node, ast.arg) and node.arg == variable for node in ast.walk(tree)):
         return None  # a helper parameter shadows any global literal at the call site
 
-    def scoped_bindings(body: list) -> tuple[list, int]:
+    try_types = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
+
+    def line_guards(body: list) -> frozenset:
+        """Conditions that must hold for the install line to run within `body`, as (node id, branch) pairs."""
+        guards: set = set()
+
+        def contains(section: list) -> bool:
+            return any(s.lineno <= before_line <= (s.end_lineno or s.lineno) for s in section)
+
+        def visit(node) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                return  # a nested scope's lines are judged in that scope, not this one
+            sections: list[tuple[tuple, list]] = []
+            if isinstance(node, (ast.If, ast.For, ast.AsyncFor, ast.While)):
+                sections = [
+                    ((id(node), "body"), node.body),
+                    ((id(node), "orelse"), node.orelse),
+                ]
+            elif isinstance(node, try_types):
+                sections = [
+                    ((id(node), "body"), node.body),
+                    ((id(node), "orelse"), node.orelse),
+                    ((id(node), "final"), node.finalbody),
+                ] + [((id(handler), "handler"), handler.body) for handler in node.handlers]
+            elif isinstance(node, ast.Match):
+                sections = [((id(case), "case"), case.body) for case in node.cases]
+            for key, section in sections:
+                if contains(section):
+                    guards.add(key)
+                    for stmt in section:
+                        visit(stmt)
+                    return
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+
+        for stmt in body:
+            visit(stmt)
+        return frozenset(guards)
+
+    def scoped_bindings(body: list, install_guards: frozenset) -> tuple[list, int]:
         found: list = []
         store_count = 0
-        pending = list(body)
-        while pending:
-            node = pending.pop()
+
+        def visit(node, guards: frozenset) -> None:
+            nonlocal store_count
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
-                continue  # a nested scope's assignments do not reach the install
+                return  # a nested scope's assignments do not reach the install
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and node.lineno <= before_line:
+                for alias in node.names:
+                    bound = alias.asname or alias.name.split(".")[0]
+                    if bound == variable or bound == "*":
+                        store_count += 1  # an import can rebind it to a value no literal here names
+                return
+            if isinstance(node, ast.ExceptHandler) and node.name == variable:
+                store_count += 1
             if (
                 isinstance(node, ast.Assign)
                 and node.lineno <= before_line
@@ -2414,18 +2481,55 @@ def _interpolated_lower_bound(
                 and isinstance(node.targets[0], ast.Name)
                 and node.targets[0].id == variable
             ):
-                found.append(node.value)
+                found.append((node.value, guards, install_guards))
             if (
                 isinstance(node, ast.Name)
                 and node.id == variable
-                and isinstance(node.ctx, ast.Store)
+                and isinstance(node.ctx, (ast.Store, ast.Del))
                 and node.lineno <= before_line
             ):
                 store_count += 1
-            pending.extend(ast.iter_child_nodes(node))
+            if isinstance(node, ast.If):
+                visit(node.test, guards)
+                for stmt in node.body:
+                    visit(stmt, guards | {(id(node), "body")})
+                for stmt in node.orelse:
+                    visit(stmt, guards | {(id(node), "orelse")})
+            elif isinstance(node, (ast.For, ast.AsyncFor)):
+                visit(node.target, guards)
+                visit(node.iter, guards)
+                for stmt in node.body:
+                    visit(stmt, guards | {(id(node), "body")})
+                for stmt in node.orelse:
+                    visit(stmt, guards | {(id(node), "orelse")})
+            elif isinstance(node, ast.While):
+                visit(node.test, guards)
+                for stmt in node.body:
+                    visit(stmt, guards | {(id(node), "body")})
+                for stmt in node.orelse:
+                    visit(stmt, guards | {(id(node), "orelse")})
+            elif isinstance(node, try_types):
+                for stmt in node.body:
+                    visit(stmt, guards | {(id(node), "body")})
+                for handler in node.handlers:
+                    visit(handler, guards | {(id(handler), "handler")})
+                for stmt in node.orelse:
+                    visit(stmt, guards | {(id(node), "orelse")})
+                for stmt in node.finalbody:
+                    visit(stmt, guards | {(id(node), "final")})
+            elif isinstance(node, ast.Match):
+                visit(node.subject, guards)
+                for case in node.cases:
+                    visit(case, guards | {(id(case), "case")})
+            else:
+                for child in ast.iter_child_nodes(node):
+                    visit(child, guards)
+
+        for stmt in body:
+            visit(stmt, frozenset())
         return found, store_count
 
-    values, stores = scoped_bindings(tree.body)
+    values, stores = scoped_bindings(tree.body, line_guards(tree.body))
     innermost_function = None
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -2437,16 +2541,21 @@ def _interpolated_lower_bound(
         ):
             innermost_function = node
     if innermost_function is not None:
-        function_values, function_stores = scoped_bindings(innermost_function.body)
+        function_values, function_stores = scoped_bindings(
+            innermost_function.body, line_guards(innermost_function.body)
+        )
         values += function_values
         stores += function_stores
     if stores != len(values):
         return None  # bound some other way too, such as `+=`, a loop or an unpacking
+    if values and not any(guards <= install_guards for _, guards, install_guards in values):
+        return None  # every known binding can be skipped, so an earlier cell's value may reach the install
     literals: list[str] = []
-    while values:
-        node = values.pop()
+    pending = [entry[0] for entry in values]
+    while pending:
+        node = pending.pop()
         if isinstance(node, ast.IfExp):
-            values += [node.body, node.orelse]
+            pending += [node.body, node.orelse]
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             literals.append(node.value)
         else:
@@ -2458,7 +2567,14 @@ def _interpolated_lower_bound(
     floors = [_spec_lower_bound(literal, target, environment) for literal in literals]
     if not floors or None in floors:
         return None
-    return min(floors, key = functools.cmp_to_key(cmp_versions))
+    exact = all(
+        (sp := parse_spec(literal)) is not None
+        and sp.name == target
+        and explicit_pin(sp) is not None
+        and _requirement_applies(literal, environment)
+        for literal in literals
+    )
+    return min(floors, key = functools.cmp_to_key(cmp_versions)), exact
 
 
 def _compatible_release_ceiling(version: str) -> str | None:

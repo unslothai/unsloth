@@ -4729,3 +4729,59 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(nested, "torchao") is None
     assert nv.rule_inst_003_peft_torchao(nested, colab, "nb.ipynb", 0) != []
+
+    # A later exact pin replaces an earlier interpolated floor instead of feeding its maximum.
+    repin = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '!pip install --no-deps --force-reinstall "torchao==0.10.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(repin, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(repin, colab, "nb.ipynb", 0) != []
+    assert (
+        nv._install_cell_lower_bound(
+            '!pip install "torchao>=0.16.0"\n!pip install "torchao==0.10.0"', "torchao"
+        )
+        == "0.10.0"
+    )
+    assert (
+        nv._install_cell_lower_bound(
+            '!pip install "torchao==0.10.0"\n!pip install "torchao>=0.17.0"', "torchao"
+        )
+        == "0.17.0"
+    )
+
+    # A conditional assignment that can be skipped leaves an earlier cell's value, so it floors
+    # nothing on its own; an unconditional binding underneath it still floors at the lower value.
+    conditional = "\n".join(
+        [
+            "if upgrade_torchao:",
+            '    _torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(conditional, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(conditional, colab, "nb.ipynb", 0) != []
+    fallback = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "if upgrade_torchao:",
+            '    _torchao = "torchao>=0.17.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(fallback, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(fallback, colab, "nb.ipynb", 0) == []
+
+    # An import that rebinds the interpolated name hides the literal assigned before it.
+    imported = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "from notebook_config import torchao_requirement as _torchao",
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(imported, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(imported, colab, "nb.ipynb", 0) != []
