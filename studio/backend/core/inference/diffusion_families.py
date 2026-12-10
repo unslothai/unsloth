@@ -257,7 +257,8 @@ class DiffusionFamily:
     # VAE latent-format override for sd-cli (--vae-format): "flux2" for FLUX.2, None otherwise
     sd_cpp_vae_format: Optional[str] = None
     # True: on Apple Silicon Metal this family's VAE takes direct conv by default (``--conv-direct off,vae=on``). Set
-    # only for VAEs measured there: the FLUX.2 VAE and the FLUX.1 ``ae`` (sd_cpp_args.metal_vae_conv_direct_decision).
+    # only for VAEs measured there: the FLUX.2 VAE, the FLUX.1 ``ae`` and the Qwen-Image-2.1 VAE
+    # (sd_cpp_args.metal_vae_conv_direct_decision).
     sd_cpp_metal_vae_conv_direct: bool = False
     sd_cpp_text_encoders: tuple[tuple[str, str, str], ...] = field(default_factory = tuple)
     # (repo_id, filename) of a tokenizer.json for sd-cli --tokenizer (MOSS-Image requires it).
@@ -1273,6 +1274,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         # 2.1 has its own VAE class, so the qwen-image or Wan 2.2 file decodes to noise here
         # rather than failing.
         sd_cpp_vae = ("unsloth/Qwen-Image-2.1-FP8", "vae/qwen_image_2.1_vae_bf16.safetensors"),
+        # Metal direct conv for this VAE, measured on an M5 Max (Turbo Q4_K_M, 1024 px, 8 steps): decode
+        # 7.1 -> 4.3 s, wall -3.9%, same peak footprint, 96.3 dB vs im2col (48 px off by 1/255).
+        sd_cpp_metal_vae_conv_direct = True,
         # Bit-identical to the fp32 vae/ cast to bf16, so a bf16 render cannot change. Turbo's vae/ is already bf16.
         hosted_bf16_vae = (
             (
