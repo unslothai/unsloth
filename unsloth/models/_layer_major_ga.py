@@ -96,6 +96,8 @@ _COMPILE_RETRY_STEPS = 50
 _TIMING_WINDOWS = 3
 _TIMING_CONTROLS = 2
 _TIMING_MARGIN = 0.05
+# Windowed steps this much faster than the standard steps timed so far keep windows with no control steps.
+_TIMING_CLEAR = 0.25
 _DROPOUT_KEYS = (
     "attention_dropout",
     "hidden_dropout",
@@ -448,6 +450,13 @@ def _timing_hold(trainer):
     state = trainer.__dict__.get("_unsloth_layer_major_timing")
     if state is None or state["decided"] or len(state["win"]) < _TIMING_WINDOWS:
         return False
+    if state["controls"] == 0 and state["std"]:
+        # Clearly faster than the standard steps already timed (a disk tier on a real drive): keep windows without
+        # spending control steps on it.
+        std, win = sorted(state["std"]), sorted(state["win"])
+        if win[len(win) // 2] < std[len(std) // 2] * (1 - _TIMING_CLEAR):
+            state["decided"] = True
+            return False
     if state["controls"] < _TIMING_CONTROLS:
         state["controls"] += 1
         return True

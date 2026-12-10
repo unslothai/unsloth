@@ -1664,13 +1664,14 @@ def test_collective_device_follows_the_backend(ga, monkeypatch, backend, cuda, a
     assert mod._collective_device(None) == expected
 
 
-@pytest.mark.parametrize("window_s, windows", [(1.3, 3), (0.5, 6)])
+@pytest.mark.parametrize("window_s, windows", [(1.3, 3), (0.9, 6), (0.5, 8)])
 def test_auto_keeps_windows_only_when_they_are_not_slower(
     ga, tmp_path, monkeypatch, capsys, window_s, windows
 ):
     """auto times its windowed steps against standard ones (the probe steps and two control steps after three
     windows): windows slower beyond the margin (a disk tier the page cache serves) turn off for the run, faster ones
-    stay. Either way the run trains exactly like standard accumulation."""
+    stay; windows far faster than the standard steps already timed stay without control steps (8 of 10 steps
+    windowed). Either way the run trains exactly like standard accumulation."""
     import types
 
     mod, engine = ga
