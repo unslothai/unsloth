@@ -2949,6 +2949,8 @@ export const ja = {
         noResults: "一致する言語がありません",
         spellCheck: "スペルチェック",
         spellCheckDescription: "入力中にスペルミスのある単語に下線を引きます。",
+        spellCheckLanguage: "スペルチェックの言語",
+        spellCheckLanguageSystem: "システムの言語",
       },
       layout: {
         title: "レイアウト",

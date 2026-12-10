@@ -3000,6 +3000,8 @@ export const en = {
         noResults: "No matching languages",
         spellCheck: "Spell check",
         spellCheckDescription: "Underline misspelled words as you type.",
+        spellCheckLanguage: "Spell check language",
+        spellCheckLanguageSystem: "System language",
       },
       layout: {
         title: "Layout",

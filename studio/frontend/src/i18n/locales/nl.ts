@@ -3217,6 +3217,8 @@ export const nl = {
         spellCheck: "Spellingcontrole",
         spellCheckDescription:
           "Verkeerd gespelde woorden onderstrepen terwijl je typt.",
+        spellCheckLanguage: "Taal van spellingcontrole",
+        spellCheckLanguageSystem: "Systeemtaal",
       },
       layout: {
         title: "Indeling",

@@ -8097,6 +8097,10 @@ def apply_memory_plan(
         pipe._unsloth_applied_plan = None
     except Exception:  # noqa: BLE001
         pass
+    # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
+    from .rocm_shared_mapping import share_pipeline_mapped_weights
+
+    share_pipeline_mapped_weights(pipe, logger)
     tiling_engaged = False
     if plan.vae_tiling:
         tiling_engaged = _enable_vae_saver(pipe, "enable_vae_tiling", "enable_tiling", logger)

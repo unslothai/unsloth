@@ -3167,6 +3167,8 @@ export const fa = {
         noResults: "هیچ زبان منطبقی وجود ندارد",
         spellCheck: "بررسی املا",
         spellCheckDescription: "هنگام تایپ، زیر واژه‌های غلط خط کشیده شود.",
+        spellCheckLanguage: "زبان بررسی املا",
+        spellCheckLanguageSystem: "زبان سیستم",
       },
       layout: {
         title: "چیدمان",

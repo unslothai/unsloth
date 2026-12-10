@@ -3175,6 +3175,8 @@ export const tr = {
         spellCheck: "Yazım denetimi",
         spellCheckDescription:
           "Yazarken yanlış yazılmış sözcüklerin altını çizin.",
+        spellCheckLanguage: "Yazım denetimi dili",
+        spellCheckLanguageSystem: "Sistem dili",
       },
       layout: {
         title: "Düzen",

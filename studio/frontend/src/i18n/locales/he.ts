@@ -3030,6 +3030,8 @@ export const he = {
         noResults: "לא נמצאו שפות תואמות",
         spellCheck: "בדיקת איות",
         spellCheckDescription: "סימון בקו תחתון של מילים עם שגיאות כתיב בזמן ההקלדה.",
+        spellCheckLanguage: "שפת בדיקת האיות",
+        spellCheckLanguageSystem: "שפת המערכת",
       },
       layout: {
         title: "פריסה",

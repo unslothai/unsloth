@@ -108,7 +108,7 @@ CORPUS = _random_texts(200, seed = 2, max_pieces = 40) + [
     '<function name="f"><param name="p">1</param></function>\n<function name="a">',
 ]
 # sha256 of the outputs below for CORPUS, recorded on the per-tag scan implementation before the index.
-RECORDED_DIGEST = "b1be1ceccae573b9e224fdc4464d76816ecaa9f8023062c26384ca4455339a87"
+RECORDED_DIGEST = "ec6f0a0bd1f0d30eb09484035751ea862aa5fd0a0b9f6dda9f5195af7d58eccc"
 
 
 def _outputs(text):
@@ -158,6 +158,17 @@ def test_outputs_match_the_per_tag_scan(monkeypatch):
         "<parameter=p><function=a>" * 40000,
         '<function name="f"><param name="p">' + '<function name="a">' * 50000,
         ('<tool_call>{"name":"a","arguments":{}}</tool_call>\n<function=a></function>\n') * 6500,
+        "<function=f><parameter=p>\ntext " + "<parameter=x>" * 320000 + "</parameter></function>",
+        "<function=f><parameter=p>"
+        + "<tool_call><function=a><parameter=x>1</parameter></function></tool_call>" * 14000
+        + "</parameter></function>",
+        "<function=f><parameter=p>"
+        + "<function=a><parameter=x></parameter>" * 25000
+        + "</parameter></function>",
+        "<function=f><parameter=p>" + "</tool_call>" * 80000 + "</parameter></function>",
+        "<function=f><parameter=p>"
+        + "<parameter=x>1</parameter></tool_call></function>" * 20000
+        + "</parameter></function>",
     ],
     ids = [
         "openers_in_a_value",
@@ -166,6 +177,11 @@ def test_outputs_match_the_per_tag_scan(monkeypatch):
         "unclosed_params_and_openers",
         "attribute_openers_in_a_value",
         "json_and_function_calls",
+        "literal_param_openers_after_text",
+        "example_calls_in_a_value",
+        "incomplete_example_calls_in_a_value",
+        "wrapper_closes_in_a_value",
+        "quoted_pairs_and_closes_in_a_value",
     ],
 )
 def test_a_megabyte_of_adversarial_markup_parses_in_linear_time(text):

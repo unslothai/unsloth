@@ -3222,6 +3222,8 @@ export const es419 = {
         spellCheck: "Corrector ortográfico",
         spellCheckDescription:
           "Subraya las palabras mal escritas mientras escribes.",
+        spellCheckLanguage: "Idioma del corrector ortográfico",
+        spellCheckLanguageSystem: "Idioma del sistema",
       },
       layout: {
         title: "Diseño",

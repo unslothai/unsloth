@@ -3016,6 +3016,8 @@ export const fr = {
         noResults: "Aucune langue correspondante",
         spellCheck: "Correcteur orthographique",
         spellCheckDescription: "Souligner les mots mal orthographiés pendant la saisie.",
+        spellCheckLanguage: "Langue du correcteur orthographique",
+        spellCheckLanguageSystem: "Langue du système",
       },
       layout: {
         title: "Disposition",

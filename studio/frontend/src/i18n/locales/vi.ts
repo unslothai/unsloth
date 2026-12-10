@@ -3183,6 +3183,8 @@ export const vi = {
         noResults: "Không có ngôn ngữ phù hợp",
         spellCheck: "Kiểm tra chính tả",
         spellCheckDescription: "Gạch chân các từ sai chính tả khi bạn nhập.",
+        spellCheckLanguage: "Ngôn ngữ kiểm tra chính tả",
+        spellCheckLanguageSystem: "Ngôn ngữ hệ thống",
       },
       layout: {
         title: "Bố cục",

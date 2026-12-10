@@ -11205,10 +11205,11 @@ def approval_sandbox_paths(
         capability = os_sandbox.cached_tool_capability(name)
         if not capability or not capability[0]:
             return None
-        # A chosen project folder runs approved calls with software safeguards, not in the jail.
+        # A chosen project folder runs approved calls on the host unless the project keeps the sandbox.
         project = bool(session_id) and session_id.startswith(_PROJECT_SESSION_PREFIX)
         workdir = _tool_workdir_for_guard(session_id) if project else None
-        if workdir and _is_user_project_folder(session_id, workdir):
+        chosen = _chosen_project(session_id, workdir) if workdir else None
+        if chosen is not None and not chosen.get("sandboxWorkingFolder"):
             return None
         reads, writes, _dropped = _approved_host_grants(name, text)
         if sys.platform == "win32":
@@ -11270,8 +11271,14 @@ def _prepare_tool_launch(
         host_access_approved = False
         if not user_folder:
             plan = dataclasses.replace(plan, requested_mode = "required")
-    if host_access_approved and plan.requested_mode == "auto" and user_folder:
+    if (
+        host_access_approved
+        and plan.requested_mode == "auto"
+        and user_folder
+        and not folder_sandboxed
+    ):
         # A chosen project folder is never a sandbox workdir in auto, so its calls keep importing from it.
+        # A project that keeps the sandbox stays jailed: approval only grants the named paths below.
         return _software_safeguards_launch(plan, "user_approved_host_access")
     granted = None
     if host_access_approved and grantable:

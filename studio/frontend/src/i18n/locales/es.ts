@@ -3010,6 +3010,8 @@ export const es = {
         noResults: "No hay idiomas que coincidan",
         spellCheck: "Corrector ortográfico",
         spellCheckDescription: "Subrayar las palabras mal escritas mientras escribes.",
+        spellCheckLanguage: "Idioma del corrector ortográfico",
+        spellCheckLanguageSystem: "Idioma del sistema",
       },
       layout: {
         title: "Diseño",
