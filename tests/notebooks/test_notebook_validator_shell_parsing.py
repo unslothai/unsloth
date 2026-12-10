@@ -5145,3 +5145,44 @@ def test_torchao_floor_reads_an_interpolated_literal():
         ]
     )
     assert nv._install_cell_lower_bound(unquoted_uninstall, "torchao") is None
+
+    # An unknown binding overwritten by a later guaranteed literal cannot reach the install.
+    overwritten_import = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "from sys import version as _torchao",
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(overwritten_import, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(overwritten_import, colab, "nb.ipynb", 0) == []
+
+    # A helper that is never called credits no install from its body.
+    uncalled_helper = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "def setup():",
+            '    !pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(uncalled_helper, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(uncalled_helper, colab, "nb.ipynb", 0) != []
+
+    # A forced bounded reinstall re-resolves, so only its own floor is guaranteed.
+    bounded_forced = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '!pip install --no-deps --force-reinstall --no-index --find-links /tmp/legacy "torchao>=0.10.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(bounded_forced, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(bounded_forced, colab, "nb.ipynb", 0) != []
+    bounded_forced_interp = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '_torchao = "torchao>=0.10.0"',
+            '!pip install --no-deps --force-reinstall --no-index --find-links /tmp/legacy "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(bounded_forced_interp, "torchao") == "0.10.0"

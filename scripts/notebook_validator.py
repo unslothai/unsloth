@@ -2477,7 +2477,11 @@ def _install_cell_lower_bound(
                     floor_ver = _spec_lower_bound(literal, target, environment)
                     cap = _spec_upper_bound(literal, target, environment)
                     if floor_ver is not None:
-                        if cap is not None and best is not None and _cap_excludes(cap, best):
+                        if _forces_resolution(inv.flags):
+                            # A forced resolution re-picks from wherever pip looks now, so
+                            # only this spec's own floor is guaranteed, not an earlier one.
+                            outcomes.append(floor_ver)
+                        elif cap is not None and best is not None and _cap_excludes(cap, best):
                             outcomes.append(floor_ver)
                         elif best is None or cmp_versions(floor_ver, best) > 0:
                             outcomes.append(floor_ver)
@@ -2485,7 +2489,10 @@ def _install_cell_lower_bound(
                             outcomes.append(best)
                     elif cap is not None:
                         outcomes.append(
-                            None if best is not None and _cap_excludes(cap, best) else best
+                            None
+                            if _forces_resolution(inv.flags)
+                            or (best is not None and _cap_excludes(cap, best))
+                            else best
                         )
                     else:
                         outcomes.append(best)
@@ -2524,7 +2531,11 @@ def _install_cell_lower_bound(
             # An exact pin in this resolution replaces whatever an earlier line installed.
             best = exacts[-1]
         elif floors or caps:
-            if best is not None and any(_cap_excludes(cap, best) for cap in caps):
+            if _forces_resolution(inv.flags):
+                # A forced resolution re-picks from wherever pip looks now (e.g. a
+                # --no-index wheelhouse), so an earlier floor no longer stands.
+                best = max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
+            elif best is not None and any(_cap_excludes(cap, best) for cap in caps):
                 best = max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
             elif floors:
                 ver = max(floors, key = functools.cmp_to_key(cmp_versions))
@@ -2682,23 +2693,23 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
         body: list,
         install_guards: frozenset,
         upto_line: int | None = None,
-    ) -> tuple[list, int]:
+    ) -> tuple[list, list]:
         upto = before_line if upto_line is None else upto_line
         found: list = []
-        store_count = 0
+        stores: list = []
 
         def visit(node, guards: frozenset) -> None:
-            nonlocal store_count
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                 return  # a nested scope's assignments do not reach the install
             if isinstance(node, (ast.Import, ast.ImportFrom)) and node.lineno <= upto:
                 for alias in node.names:
                     bound = alias.asname or alias.name.split(".")[0]
                     if bound == variable or bound == "*":
-                        store_count += 1  # an import can rebind it to a value no literal here names
+                        # An import can rebind it to a value no literal here names.
+                        stores.append((node.lineno, guards, install_guards))
                 return
             if isinstance(node, ast.ExceptHandler) and node.name == variable:
-                store_count += 1
+                stores.append((node.lineno, guards, install_guards))
             if (
                 isinstance(node, ast.Assign)
                 and node.lineno <= upto
@@ -2713,7 +2724,7 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
                 and isinstance(node.ctx, (ast.Store, ast.Del))
                 and node.lineno <= upto
             ):
-                store_count += 1
+                stores.append((node.lineno, guards, install_guards))
             if isinstance(node, ast.If):
                 visit(node.test, guards)
                 for stmt in node.body:
@@ -2752,7 +2763,7 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
 
         for stmt in body:
             visit(stmt, frozenset())
-        return found, store_count
+        return found, stores
 
     values, stores = scoped_bindings(tree.body, line_guards(tree.body))
     innermost_function = None
@@ -2781,41 +2792,59 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
             for node in ast.walk(innermost_function)
         ):
             return None  # reads an enclosing binding this lookup does not name
-        if not function_values and not declares_global:
+
+        def call_sites(stmts: list) -> list[tuple[str, int]]:
+            sites: list[tuple[str, int]] = []
+
+            def visit(node) -> None:
+                if isinstance(
+                    node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+                ):
+                    return
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    sites.append((node.func.id, node.lineno))
+                for child in ast.iter_child_nodes(node):
+                    visit(child)
+
+            for stmt in stmts:
+                visit(stmt)
+            return sites
+
+        # A helper body runs only when called. It is reachable when a module-level call
+        # names it, or a call from an already reachable helper does; a call inside an
+        # uncalled body never executes. An unreached helper credits no install at all.
+        reached_sites = call_sites(tree.body)
+        reached = {name for name, _line in reached_sites}
+        seen_defs: set[int] = set()
+        queue = list(reached)
+        while queue:
+            callee = queue.pop()
+            for node in ast.walk(tree):
+                if (
+                    not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    or node.name != callee
+                    or id(node) in seen_defs
+                ):
+                    continue
+                seen_defs.add(id(node))
+                for name, line in call_sites(node.body):
+                    reached_sites.append((name, line))
+                    if name not in reached:
+                        reached.add(name)
+                        queue.append(name)
+        if innermost_function.name not in reached:
+            return []
+        call_lines = [line for name, line in reached_sites if name == innermost_function.name]
+        if not function_values and not declares_global and call_lines:
             # A helper reads the global at call time, so bindings after its definition and
-            # before (or at) its last call in this stream reach the install, not just the
-            # ones above the definition line. Only module-level calls count: a call inside
-            # another function's body may never execute.
-            def module_calls(stmts: list) -> list[int]:
-                lines: list[int] = []
-
-                def visit(node) -> None:
-                    if isinstance(
-                        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-                    ):
-                        return
-                    if (
-                        isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Name)
-                        and node.func.id == innermost_function.name
-                    ):
-                        lines.append(node.lineno)
-                    for child in ast.iter_child_nodes(node):
-                        visit(child)
-
-                for stmt in stmts:
-                    visit(stmt)
-                return lines
-
-            call_lines = module_calls(tree.body)
-            if call_lines:
-                values, stores = scoped_bindings(
-                    tree.body,
-                    line_guards(tree.body),
-                    upto_line = max([before_line] + call_lines),
-                )
-    if stores != len(values):
-        return None  # bound some other way too, such as `+=`, a loop or an unpacking
+            # before (or at) its last reaching call in this stream reach the install, not
+            # just the ones above the definition line.
+            values, module_stores = scoped_bindings(
+                tree.body,
+                line_guards(tree.body),
+                upto_line = max([before_line] + call_lines),
+            )
+            stores = module_stores + function_stores
 
     if_ids = {id(node) for node in ast.walk(tree) if isinstance(node, ast.If)}
 
@@ -2874,6 +2903,15 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
     if values and not covering:
         return None  # every known binding can be skipped, so an earlier cell's value may reach the install
     cutoff = max(covering) if covering else 0
+    # An unknown write (an import, `+=`, a loop target) only reaches the install when no
+    # guaranteed literal assignment at or after it overwrites the name first: writes before
+    # the cutoff are superseded by that assignment, writes from it onward are not.
+    reaching_stores = [
+        entry for entry in stores if entry[0] >= cutoff and not conflicts(entry[1], entry[2])
+    ]
+    reaching_values = [entry for entry in values if entry[3] >= cutoff]
+    if len(reaching_stores) > len(reaching_values):
+        return None  # bound some other way too, such as `+=`, a loop or an unpacking
     literals: list[str] = []
     pending = [value for value, _, _, line in values if line >= cutoff]
     while pending:
