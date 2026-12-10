@@ -1769,3 +1769,32 @@ def test_a_reward_that_raises_on_one_row_names_the_reward_and_the_row(worker_fac
     message = str(raised.value)
     assert message.startswith("parse: row index 2 of 3: ValueError")
     assert "Return None for a row the reward cannot score." in message
+
+
+def _raw_reply(body):
+    # Writes the reply file's bytes itself instead of letting put() encode a payload.
+    return (
+        "import __main__, os\n"
+        "_put = __main__.put\n"
+        "def _raw(path, result):\n"
+        "    if 'res-' not in path:\n"
+        "        return _put(path, result)\n"
+        "    with open(path + '.w', 'w') as f:\n"
+        f"        f.write({body})\n"
+        "    os.replace(path + '.w', path)\n"
+        "__main__.put = _raw\n"
+        "def reward(completions, **kw):\n"
+        "    return [1.0] * len(completions)\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "body, message",
+    [("'{not json'", "unreadable res-0.json"), ("'[' + '0,' * 400 + '0]'", "is over 64 bytes")],
+)
+def test_an_unreadable_or_oversized_reply_is_a_worker_error(worker_factory, monkeypatch, body, message):
+    monkeypatch.setattr(python_rewards, "_REPLY_LIMIT_BYTES", 64)
+    worker = worker_factory([_spec("t", _raw_reply(body))])
+    with pytest.raises(PythonRewardError, match = message):
+        worker.score(["t"], [], [[{"content": "x"}]], {})
+    assert not os.path.exists(os.path.join(worker._workdir, "res-0.json"))
