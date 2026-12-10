@@ -75,13 +75,26 @@ _UNSPACED_OR_SELECTOR = re.compile(
     "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u1980-\u19df\u1a00-\u1aaf\u1b00-\u1b7f\ua980-\ua9ff"
     "\uaa60-\uaadf\ufe00-\ufe0f]"
 )
-_MARKS = "".join(
+
+
+def _class(chars) -> str:
+    # Ranges, not ~2000 literals: sre scans a literal list per non-word character.
+    runs = []
+    for c in sorted(map(ord, chars)):
+        if runs and runs[-1][1] == c - 1:
+            runs[-1][1] = c
+        else:
+            runs.append([c, c])
+    return "".join(re.escape(chr(a)) + ("-" + re.escape(chr(b)) if b > a else "") for a, b in runs)
+
+
+_MARKS = [
     c
     for c in map(chr, range(0x20000))
     if unicodedata.category(c) in ("Mn", "Mc") and not _UNSPACED_OR_SELECTOR.match(c)
-)
-_TOKEN = re.compile(f"\\w[\\w{_MARKS}]*", re.UNICODE)
-_NON_LATIN_MARK = re.compile("[%s]" % re.sub("[\u0300-\u036f]", "", _MARKS))
+]
+_TOKEN = re.compile(f"\\w[\\w{_class(_MARKS)}]*", re.UNICODE)
+_NON_LATIN_MARK = re.compile("[%s]" % _class(c for c in _MARKS if not "\u0300" <= c <= "\u036f"))
 # NFC leaves these decomposed (e.g. nukta letters), so an index may hold either spelling.
 _EXCLUDED = {
     unicodedata.normalize("NFD", c): c
@@ -95,6 +108,8 @@ _QUOTED = re.compile(r"\"([^\"\n]+)\"|\u201c([^\u201d\n]+)\u201d|'([^'\n]+)'|`([
 
 
 def _spellings(word: str) -> list[str]:
+    if word.isascii():
+        return [word]
     nfd = unicodedata.normalize("NFD", word)
     if not _NON_LATIN_MARK.search(nfd):
         return [word]
