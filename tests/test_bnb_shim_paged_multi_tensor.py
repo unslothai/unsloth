@@ -2,8 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 """An installed bitsandbytes' paged state (CUDA managed memory behind a CPU-typed tensor marked is_paged) is accepted
-by the multi-tensor launch only on the weight's own device and only while all of it fits on the card (else bitsandbytes'
-own paged step runs), and is prefetched through bitsandbytes before the launch."""
+by the multi-tensor launch only on the weight's own device and only while free memory holds all of it plus a margin
+(else bitsandbytes' own paged step runs), and is prefetched through bitsandbytes before the launch."""
 
 import os
 import subprocess
@@ -52,7 +52,7 @@ del F.prefetch_tensor
 O._prefetch([a])  # a bitsandbytes without prefetch_tensor: nothing to do
 sys.modules["bitsandbytes.functional"] = real
 
-# fit gate: all paged state must fit beside the caching allocator's reservation plus a margin
+# fit gate: free memory alone must hold all paged state plus a margin; nothing on the card is credited to it
 GB = 1 << 30
 mem = dict(free = 10 * GB, total = 16 * GB, reserved = 4 * GB)
 torch.cuda.mem_get_info = lambda device = None: (mem["free"], mem["total"])
@@ -60,19 +60,18 @@ torch.cuda.memory_reserved = lambda device = None: mem["reserved"]
 big = torch.zeros(1, dtype = torch.uint8).expand(2 * GB)  # nbytes 2 GiB, no memory behind it
 assert O._paged_margin(16 * GB) == 16 * GB // 10 and O._paged_margin(4 * GB) == GB
 assert O._paged_fits([big], cuda0)                 # 10 GiB free: no pressure
-mem.update(free = GB // 2, reserved = 14 * GB)     # 1.5 GiB held (context + resident pages): 2 GiB will not fit
+mem.update(free = GB // 2, reserved = 14 * GB)
 assert not O._paged_fits([big], cuda0)
-mem.update(free = 2 * GB, reserved = 10 * GB)      # 4 GiB held: the 2 GiB already on the card count once
-assert O._paged_fits([big], cuda0)
-mem.update(free = GB, reserved = 10 * GB)          # 5 GiB held but only 2 GiB of it is this state
+mem.update(free = 2 * GB, reserved = 10 * GB)      # 4 GiB held, maybe this state's pages: not credited
 assert not O._paged_fits([big], cuda0)
-# another process holds 11 GiB from the first step: never credited as this state's resident pages
-O._PAGED_HELD_FLOOR.clear()
-mem.update(free = 3 * GB, reserved = 2 * GB)
+mem.update(free = 2 * GB + 16 * GB // 10, reserved = 10 * GB)
+assert O._paged_fits([big], cuda0)                 # exactly need + margin
+# a later allocation by another process (13 GiB free, then 3 GiB free) never admits an 8 GiB state
 eight = torch.zeros(1, dtype = torch.uint8).expand(8 * GB)
+mem.update(free = 13 * GB, reserved = 2 * GB)
+assert O._paged_fits([eight], cuda0)              # 13 GiB free: fits
+mem.update(free = 3 * GB, reserved = 2 * GB)       # another process took 10 GiB since
 assert not O._paged_fits([eight], cuda0)
-mem.update(free = 11 * GB, reserved = 2 * GB)      # the other process left: 3 GiB held, 8 GiB state fits
-assert O._paged_fits([eight], cuda0)
 def boom(device = None):
     raise RuntimeError("no device")
 torch.cuda.mem_get_info = boom

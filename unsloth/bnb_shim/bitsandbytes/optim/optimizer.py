@@ -402,6 +402,10 @@ def _multi_tensor_step(
         # rounding the weight as the per-tensor V_FLOOR kernel does
         floor = eight and floored is not None and floored(p)
         parts.setdefault((p.dtype, eight, floor), []).append((gindex, p, st))
+    # Before any plan is built: a declined step runs bitsandbytes' own, which advances the step counts the plans
+    # check, so a plan built here would be rebuilt on every declined step.
+    if paged and not _paged_fits(paged, device):
+        return False
     plans = optimizer.__dict__.setdefault(_PLANS, {})
     if any(
         plan.members_ids != _active_ids(parts.get(key, ())) for key, plan in plans.items()
@@ -439,11 +443,11 @@ def _multi_tensor_step(
         launches.append((plan, members))
         key_of[id(plan)] = key[2]
     if paged:
-        if not _paged_fits(paged, device):
-            return False
         _prefetch(paged)
     seed_for = _stochastic_seeds(optimizer)
     rounded = False
+    # Before the first launch: a later failed launch still returns True via _finish_rest, which needs the fence too.
+    optimizer.__dict__[_LAUNCH_DEVICE] = device
     for plan, members in launches:
         try:
             plan.set_grads([p.grad for _, p, _ in members])
@@ -472,6 +476,8 @@ def _multi_tensor_step(
 
 
 _SR_STEPS = "_unsloth_sr_multi_tensor_steps"
+# The device the last routed multi-tensor step launched on (its weights with gradients), for the caller's fence.
+_LAUNCH_DEVICE = "_unsloth_multi_tensor_device"
 
 
 def _paged_on(t, device):
@@ -539,26 +545,21 @@ def _paged_declined(optimizer, base2, device):
     )
 
 
-_PAGED_HELD_FLOOR = {}
-
-
 def _paged_margin(total):
     return max(1 << 30, total // 10)
 
 
 def _paged_fits(paged, device):
-    """Paged state must fit beside torch's reserved memory, else pages thrash (2.6-3.3x slower on a T4 at 50% spill)."""
+    """One launch touches every paged buffer at once: only while free memory alone holds all of it plus a margin
+    (max(1 GiB, 10% of the card)). Pages of it already on the card are not credited: device-wide usage cannot be told
+    apart from another process's allocation, so a state that is resident on a full card takes bitsandbytes' per-weight
+    step (no slower than before). Otherwise pages would thrash (2.6-3.3x slower steps on a T4 at 50% spill)."""
     need = sum(t.numel() * t.element_size() for t in paged)
     try:
         free, total = torch.cuda.mem_get_info(device)
     except Exception:
         return False
-    # held (context, other processes, resident pages): only the rise above its lowest reading so far is this state's
-    held = max(0, total - free - torch.cuda.memory_reserved(device))
-    index = torch.cuda.current_device() if device.index is None else device.index
-    floor = min(_PAGED_HELD_FLOOR.get(index, held), held)
-    _PAGED_HELD_FLOOR[index] = floor
-    return free + min(held - floor, need) >= need + _paged_margin(total)
+    return free >= need + _paged_margin(total)
 
 
 def _prefetch(paged):
