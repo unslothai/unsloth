@@ -87,6 +87,8 @@ _DEFAULT_MODE = "auto"
 _TRUSTED_HOOK_PACKAGES = ("unsloth", "unsloth_zoo", "transformers", "peft", "accelerate", "torch")
 _AUTO_STALL = 0.05
 _AUTO_PROBE_STEPS = 2
+_COMPILE_ABORT_MAX = 2
+_COMPILE_RETRY_STEPS = 50
 _DROPOUT_KEYS = (
     "attention_dropout",
     "hidden_dropout",
@@ -410,6 +412,36 @@ def _compile_step_begin(trainer):
         state["settled"] = epoch == state["epoch"]
     state["epoch"] = epoch
     state["steps"] += 1
+
+
+def _compile_paused(trainer):
+    state = trainer.__dict__.get("_unsloth_layer_major_compile")
+    return state is not None and state.get("steps", 0) <= state.get("pause_until", -1)
+
+
+def _compile_abort(trainer, state, why):
+    if state.get("retry"):
+        _say_once(
+            trainer,
+            "compile-off",
+            f"Unsloth: offload_layers layer-major gradient accumulation stopped ({why}, again after a pause): its "
+            "windows need torch.compile graphs that standard steps do not build, so micro-batches run one after "
+            "another from here on.",
+        )
+        trainer._unsloth_layer_major_off = True
+        return
+    state["aborts"] = state.get("aborts", 0) + 1
+    if state["aborts"] >= _COMPILE_ABORT_MAX:
+        state["aborts"] = 0
+        state["retry"] = True
+        state["pause_until"] = state.get("steps", 0) + _COMPILE_RETRY_STEPS
+        _say_once(
+            trainer,
+            "compile-pause",
+            f"Unsloth: offload_layers layer-major windows rolled back {_COMPILE_ABORT_MAX} steps in a row because "
+            f"they would compile ({why}); micro-batches run one after another for the next {_COMPILE_RETRY_STEPS} "
+            "steps, then windows get one more try.",
+        )
 
 
 def _compiled(module):
@@ -1395,6 +1427,8 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
             if message is not None:
                 _say_once(trainer, "rng-learn", message)
             layers = swapper = None
+    if layers is not None and _compile_paused(trainer):
+        layers = swapper = None
     if layers is not None and not _compile_settled(trainer, layers):
         _say_once(
             trainer,
@@ -1488,9 +1522,11 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
                 f"Unsloth: offload_layers ran this step's micro-batches one after another: {why}. Layer-major "
                 "windows resume once torch.compile has the graphs.",
             )
-            trainer.__dict__.setdefault(
+            state = trainer.__dict__.setdefault(
                 "_unsloth_layer_major_compile", {"epoch": None, "settled": None, "steps": 0}
-            )["settled"] = False
+            )
+            state["settled"] = False
+            _compile_abort(trainer, state, why)
             return None
         if why.startswith("random draws"):
             # The plan was wrong for this step (data-dependent draws, or a shape seen with other draws): this step's
@@ -1542,6 +1578,10 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
             f"swapped layer is fetched once per step instead of {len(samples)} times "
             f"({need / 2**30:.2f} GiB of layer inputs held). UNSLOTH_OFFLOAD_LAYER_MAJOR = 0 turns it off.",
         )
+    state = trainer.__dict__.get("_unsloth_layer_major_compile")
+    if state is not None:
+        state["aborts"] = 0
+        state["retry"] = False
     trainer._unsloth_layer_major_window = (samples, losses, 1)
     return losses[0]
 
