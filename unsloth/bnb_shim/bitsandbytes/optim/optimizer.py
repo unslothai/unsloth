@@ -545,6 +545,9 @@ def _paged_declined(optimizer, base2, device):
     )
 
 
+_PAGED_HELD_FLOOR = {}
+
+
 def _paged_margin(total):
     return max(1 << 30, total // 10)
 
@@ -559,9 +562,13 @@ def _paged_fits(paged, device):
         free, total = torch.cuda.mem_get_info(device)
     except Exception:
         return False
-    # memory neither free nor torch's is the CUDA context, other processes and paged pages already on the card
+    # memory neither free nor torch's: the CUDA context, other processes and paged pages already on the card. Only
+    # the part above the lowest such reading counts as resident state, so other processes' memory never does.
     held = max(0, total - free - torch.cuda.memory_reserved(device))
-    return free + min(held, need) >= need + _paged_margin(total)
+    index = torch.cuda.current_device() if device.index is None else device.index
+    floor = min(_PAGED_HELD_FLOOR.get(index, held), held)
+    _PAGED_HELD_FLOOR[index] = floor
+    return free + min(held - floor, need) >= need + _paged_margin(total)
 
 
 def _prefetch(paged):

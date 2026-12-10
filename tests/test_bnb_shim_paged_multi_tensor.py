@@ -66,6 +66,13 @@ mem.update(free = 2 * GB, reserved = 10 * GB)      # 4 GiB held: the 2 GiB alrea
 assert O._paged_fits([big], cuda0)
 mem.update(free = GB, reserved = 10 * GB)          # 5 GiB held but only 2 GiB of it is this state
 assert not O._paged_fits([big], cuda0)
+# another process holds 11 GiB from the first step: never credited as this state's resident pages
+O._PAGED_HELD_FLOOR.clear()
+mem.update(free = 3 * GB, reserved = 2 * GB)
+eight = torch.zeros(1, dtype = torch.uint8).expand(8 * GB)
+assert not O._paged_fits([eight], cuda0)
+mem.update(free = 11 * GB, reserved = 2 * GB)      # the other process left: 3 GiB held, 8 GiB state fits
+assert O._paged_fits([eight], cuda0)
 def boom(device = None):
     raise RuntimeError("no device")
 torch.cuda.mem_get_info = boom
