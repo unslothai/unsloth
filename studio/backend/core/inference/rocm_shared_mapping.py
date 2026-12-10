@@ -105,11 +105,6 @@ def _pages_clean(fd: int, start: int, end: int) -> bool:
 
 
 def _dirty_ranges(smaps_path: str = "/proc/self/smaps") -> Optional[list]:
-    """Sorted ``(start, end)`` of the mappings holding any anonymous (written copy-on-write) or swapped-out page, or None.
-
-    The per-mapping fallback for an unreadable ``/proc/self/pagemap``: coarser (one written page keeps every tensor of
-    that mapping private) but never moves a page that may differ from the file. Matched by overlap, not by start
-    address, so a mapping split or merged after ``/proc/self/maps`` was read cannot hide its dirty pages."""
     dirty: list = []
     span = None
     try:
@@ -129,7 +124,7 @@ def _dirty_ranges(smaps_path: str = "/proc/self/smaps") -> Optional[list]:
 
 
 def _overlaps(ranges: list, start: int, end: int) -> bool:
-    """Whether ``[start, end)`` meets any of the sorted, disjoint ``ranges`` (the last one starting below ``end``)."""
+    """Overlap, not start match: smaps may split or merge mappings maps showed. ``ranges`` is sorted and disjoint."""
     import bisect
 
     i = bisect.bisect_left(ranges, (end,))
@@ -227,8 +222,7 @@ def share_mapped_weights(
         try:
             fd = os.open("/proc/self/pagemap", os.O_RDONLY)
         except OSError:
-            # A non-dumpable process (tools.py clears PR_SET_DUMPABLE before the first tool call) owns /proc/self as
-            # root and pagemap is 0400, so this is EACCES for the rest of the server's life; smaps stays readable.
+            # tools.py clears PR_SET_DUMPABLE: pagemap then turns root-owned (0400), smaps stays readable.
             dirty = _dirty_ranges()
             if dirty is None:
                 return 0, 0

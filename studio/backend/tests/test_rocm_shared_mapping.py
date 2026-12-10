@@ -47,8 +47,7 @@ def _prctl(*args):
 
 @pytest.fixture(autouse = True)
 def dumpable():
-    """Pin the worker dumpable: a tool-execution test run earlier in it clears PR_SET_DUMPABLE (tools.py hardening),
-    after which /proc/self/pagemap is unreadable and the per-page tests below would silently take the fallback."""
+    """Pin dumpable: a tool test clears PR_SET_DUMPABLE; then the per-page tests silently take the fallback."""
     before = _prctl(_PR_GET_DUMPABLE)
     _prctl(_PR_SET_DUMPABLE, 1)
     yield
@@ -59,7 +58,7 @@ def dumpable():
 def forced(monkeypatch):
     monkeypatch.setenv("UNSLOTH_ROCM_SHARED_MAPPING", "1")
     with open("/proc/self/pagemap", "rb"):
-        pass  # the per-page path must be the one under test
+        pass
 
 
 def test_safetensors_style_private_storage_moves_to_shared_view(tmp_path, forced):
@@ -213,9 +212,9 @@ def test_non_dumpable_process_falls_back_to_per_mapping_check(tmp_path, forced):
     dirty_path = tmp_path / "dirty.bin"
     data.tofile(dirty_path)
     written = torch.from_numpy(np.memmap(dirty_path, dtype = np.float32, mode = "c"))
-    written[7] = -1.0  # one anonymous page keeps every tensor of this mapping private
+    written[7] = -1.0
     edited = _Net(written[:4096], written[1 << 18 : (1 << 18) + 4096])
-    _prctl(_PR_SET_DUMPABLE, 0)  # what tools.py does before the first tool call
+    _prctl(_PR_SET_DUMPABLE, 0)
     with pytest.raises(PermissionError):
         open("/proc/self/pagemap", "rb")
     moved, _ = share_mapped_weights([clean, edited])
@@ -239,7 +238,6 @@ def test_dirty_ranges_match_by_overlap_not_start(tmp_path):
     )
     dirty = _dirty_ranges(str(smaps))
     assert dirty == [(0x3000, 0x5000), (0x6000, 0x7000)]
-    # A tensor read from /proc/self/maps as one mapping 1000-5000 before it split still sees the dirty half.
     assert _overlaps(dirty, 0x1000, 0x5000)
     assert not _overlaps(dirty, 0x1000, 0x3000)
     assert not _overlaps(dirty, 0x5000, 0x6000)
