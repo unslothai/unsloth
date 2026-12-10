@@ -173,14 +173,28 @@ def test_4bit_adamw_prices_its_fp32_fallback_tensors():
     assert price(small, "adamw_8bit") == 2 * 16 * 64  # the 8-bit pricing is unchanged
 
 
-def test_4bit_adamw_on_small_adapters_re_plans():
+def test_4bit_adamw_fp32_fallback_re_plans():
+    # Tensors under min_4bit_numel keep fp32 moments (8 bytes, above adamw_8bit's 2), so the plan grows. The floor
+    # is raised past every adapter: the tiny adapters' shapes differ across transformers / PEFT versions, and
+    # block-aligned ones rightly price below 8-bit.
     ns, state, model, loaded, n = _setup()
     ns["_state_size_module"] = _state_size
     trainer = _trainer(model, "adamw_torch")
-    trainer.args.optim_args = "unsloth_adamw_4bit=True"
+    trainer.args.optim_args = "unsloth_adamw_4bit=True,min_4bit_numel=1000000000"
     swapper = ns["_replan_auto_offload_safely"](trainer)
-    # The tiny model's adapters are all under the 4-bit floor: fp32 moments, so the plan grows.
     assert state.removed == [loaded] and len(swapper.indices) > LOAD_SWAPPED
+
+
+def test_4bit_adamw_that_quantizes_prices_below_8bit():
+    # Block-aligned tensors over the floor quantize: 4-bit state prices below adamw_8bit, so no re-plan.
+    ns, _ = base._harness(1, 0)
+    ns["_state_size_module"] = _state_size
+    price = ns["_optimizer_state_bytes"]
+    big = [torch.zeros(64, 4096, requires_grad = True)]
+    args = types.SimpleNamespace(
+        optim = "adamw_torch", optim_args = "unsloth_adamw_4bit=True,min_4bit_numel=0"
+    )
+    assert price(big, "adamw_4bit_unsloth", args = args) < price(big, "adamw_8bit")
 
 
 def test_trainer_optim_name():
