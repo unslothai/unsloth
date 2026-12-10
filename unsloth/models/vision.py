@@ -2854,16 +2854,13 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
 
 
 def _generate_restoring_training_mode(generate):
-    """generate() switches the model to inference (FastBaseModel.for_inference: no gradient checkpointing, eval
-    modules, use_cache on). Called while the model trains (an eval or sampling callback, an RL rollout), the model
-    must be back in its training state when generate returns, or the next training step runs without gradient
-    checkpointing and can run out of memory. Outside training it is generate itself, untouched."""
+    """Run generate, then restore the training state (gradient checkpointing included) that for_inference clears."""
 
     @functools.wraps(generate)
     def restoring(self, *args, **kwargs):
         if getattr(self, "training", False) is not True:
             return generate(self, *args, **kwargs)
-        # The real mode (e.g. "unsloth"), read before for_inference clears it, as unsloth_fast_generate does.
+        # Read before for_inference clears it, as unsloth_fast_generate does.
         use_gradient_checkpointing = next(
             (v for v in (getattr(m, "gradient_checkpointing", False) for m in self.modules()) if v),
             False,

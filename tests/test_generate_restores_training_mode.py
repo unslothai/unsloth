@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""generate() called while the model trains (an eval or sampling callback, an RL rollout) must hand the model back
-in its training state: FastBaseModel.for_inference turns gradient checkpointing off and the modules to eval, and a
-training step after that runs without checkpointing (out of memory on a 15 GB card where it fit before)."""
-
 import ast, functools, os, types
 
 import pytest
@@ -41,7 +37,6 @@ class _Model(torch.nn.Module):
 
 
 def _for_inference(model):
-    # What FastBaseModel.for_inference does to the state that matters here.
     for m in model.modules():
         m.training = False
         if hasattr(m, "gradient_checkpointing"):
@@ -80,7 +75,7 @@ def test_generate_during_training_hands_back_the_training_state(mode):
         layer.gradient_checkpointing = mode
     before = _state(model)
     assert wrapped(generate)(model, input_ids = None) == "tokens"
-    assert calls == [mode]  # the real mode, read before for_inference cleared it
+    assert calls == [mode]
     assert _state(model) == before
 
 
@@ -111,8 +106,8 @@ def test_generate_outside_training_is_left_alone():
         return "tokens"
 
     assert wrapped(generate)(model) == "tokens"
-    assert calls == []  # inference stays inference: no for_training, nothing read
-    assert wrapped(generate).__name__ == "generate"  # wraps keeps the name the install check reads
+    assert calls == []
+    assert wrapped(generate).__name__ == "generate"
 
 
 def test_the_installed_generate_is_the_restoring_one():
@@ -130,7 +125,6 @@ def test_the_installed_generate_is_the_restoring_one():
 
 
 def test_real_for_inference_then_for_training_round_trip():
-    """With Unsloth importable: the real FastBaseModel.for_inference inside generate, on a tiny Llama."""
     try:
         from unsloth.models.vision import FastBaseModel, _generate_restoring_training_mode
         from transformers import LlamaConfig, LlamaForCausalLM
@@ -168,7 +162,7 @@ def test_real_for_inference_then_for_training_round_trip():
         return "tokens"
 
     generate(model)
-    assert state() == (False, ["False"])  # what training resumed with before the fix
+    assert state() == (False, ["False"])
     model.gradient_checkpointing_enable()
     model.train()
     assert _generate_restoring_training_mode(generate)(model) == "tokens"
