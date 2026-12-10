@@ -933,6 +933,8 @@ def _wrap_cpu_offload_hook(
                     pinned / 2**30,
                     type(mod).__name__,
                 )
+            if pinned:
+                trim_host_heap_after_pin(pinned, type(mod).__name__, logger)
         layout = state.get("pin_layout") if onload and _fast_upload_enabled() else None
         prior_to = mod.__dict__.get("to")
         if layout and prior_to is not None and not getattr(prior_to, _DTYPE_ONLY_TO_ATTR, False):
@@ -1098,6 +1100,45 @@ def _rss_anon_mib() -> Optional[int]:
     except Exception:  # noqa: BLE001 - not Linux, or no procfs
         return None
     return None
+
+
+# "0": the pageable copies a first-onload pin replaced stay in the heap until the render's end trim.
+PIN_HEAP_TRIM_ENV = "UNSLOTH_DIFFUSION_PIN_HEAP_TRIM"
+# Below this a pin freed too little heap to be worth a trim inside the render.
+_PIN_HEAP_TRIM_MIN_BYTES = 256 << 20
+
+
+def trim_host_heap_after_pin(
+    pinned_bytes: int,
+    label: str,
+    logger: Any = None,
+) -> bool:
+    """Return the pageable host copies a first-onload pin just replaced to the OS. glibc keeps them (most weights
+    are under its mmap threshold) until the render's end trim: Wan 2.2 5B held its 4.6 GiB int8 DiT twice, pageable and
+    pinned, beside Inductor's workers through the first render. Tensors untouched; never raises."""
+    if _env_off(PIN_HEAP_TRIM_ENV) or int(pinned_bytes or 0) < _PIN_HEAP_TRIM_MIN_BYTES:
+        return False
+    try:
+        reclaim = _resolve_host_memory_reclaimer()
+        if reclaim is None:
+            return False
+        import time
+
+        before = _rss_anon_mib()
+        began = time.perf_counter()
+        reclaim()
+        took = time.perf_counter() - began
+        after = _rss_anon_mib()
+        if logger is not None and before is not None and after is not None:
+            logger.info(
+                "diffusion.memory: returned %d MiB of heap to the OS after pinning %s (%.0f ms)",
+                before - after,
+                label,
+                took * 1000,
+            )
+        return True
+    except Exception:  # noqa: BLE001 - a trim never fails a render
+        return False
 
 
 def trim_host_heap_after_load(logger: Any = None) -> bool:
