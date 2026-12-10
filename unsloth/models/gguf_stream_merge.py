@@ -243,6 +243,10 @@ def _source_gguf_path(model):
         return None, "the source GGUF file is not on disk"
     if identity.get("size") is not None and os.path.getsize(path) != identity["size"]:
         return None, "the source GGUF file changed since the load"
+    mtime = base.__dict__.get("_unsloth_gguf_source_mtime")
+    # Untargeted tensors are copied from disk unchecked: any rewrite since the load, same size or not, falls back.
+    if mtime is None or os.stat(path).st_mtime_ns != mtime:
+        return None, "the source GGUF file changed since the load"
     return path, None
 
 

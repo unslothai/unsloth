@@ -270,6 +270,13 @@ def test_moved_source_or_changed_blocks_fall_back(tmp_path):
         sm.write_stream_merged_gguf(plan, tmp_path / "bad.gguf")
     with torch.no_grad():
         packed[0, 0] ^= 0xFF
+    # Rewritten in place at the same size: the copied, unchecked tensors could differ from what was loaded.
+    stat = os.stat(tmp_path / "tiny.gguf")
+    os.utime(tmp_path / "tiny.gguf", ns = (stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is None and "changed" in reason
+    os.utime(tmp_path / "tiny.gguf", ns = (stat.st_atime_ns, stat.st_mtime_ns))
+    assert sm.plan_stream_merge(model, None, "q4_k_m")[0] is not None
     os.rename(tmp_path / "tiny.gguf", tmp_path / "moved.gguf")
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
     assert plan is None and "not on disk" in reason
