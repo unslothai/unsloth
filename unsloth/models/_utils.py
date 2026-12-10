@@ -12511,7 +12511,11 @@ def _optimizer_state_bytes(
             total = None
         if total is not None:
             return int(total)
-    return sum(p.numel() for p in params) * _optimizer_state_bytes_per_param(name)
+    per = _optimizer_state_bytes_per_param(name)
+    if "rmsprop" in name and per == 8 and options:
+        # torch RMSprop: momentum_buffer with momentum > 0, grad_avg when centered (fp32 each).
+        per += 4 * bool(options.get("momentum", 0)) + 4 * bool(options.get("centered", False))
+    return sum(p.numel() for p in params) * per
 
 
 def _optimizer_outgrows_load_plan(

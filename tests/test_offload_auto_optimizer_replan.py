@@ -262,3 +262,16 @@ def test_4bit_marker_on_fused_adamw_follows_the_optimizer_hook():
         "adamw_4bit_unsloth"
     )
     assert name(args(optim = "adamw_torch", optim_args = marked)) == "adamw_4bit_unsloth"
+
+
+def test_rmsprop_options_add_their_buffers():
+    ns, _ = base._harness(1, 0)
+    price = ns["_optimizer_state_bytes"]
+    p = [torch.zeros(16, 64, requires_grad = True)]
+    n = 16 * 64
+    assert price(p, "torch.optim.rmsprop.rmsprop") == 8 * n
+    assert price(p, "torch.optim.rmsprop.rmsprop", options = {"momentum": 0.9}) == 12 * n
+    assert (
+        price(p, "torch.optim.rmsprop.rmsprop", options = {"momentum": 0.9, "centered": True})
+        == 16 * n
+    )
