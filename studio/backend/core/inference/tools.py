@@ -13931,6 +13931,10 @@ WEB_SEARCH_TOOL = {
                     "type": "string",
                     "description": "A URL to fetch full page content from (instead of searching). Use this to read a page found in search results.",
                 },
+                "start": {
+                    "type": "integer",
+                    "description": "Character offset to read the url's page from, to continue a page that was cut off.",
+                },
             },
             "required": [],
         },
@@ -13959,12 +13963,21 @@ def _resolve_web_search_args(arguments) -> tuple[str, str]:
     )
 
 
+def _web_search_start(arguments) -> int:
+    start = arguments.get("start") if isinstance(arguments, dict) else None
+    try:
+        return max(0, int(start or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def canonicalize_web_search_arguments(arguments) -> dict:
     # URL mode returns before _web_search reads query or image_queries, so they are dropped from the key.
     args = dict(arguments) if isinstance(arguments, dict) else {}
     query, url = _resolve_web_search_args(args)
     if url:
-        return {"url": url}
+        start = _web_search_start(args)
+        return {"url": url, "start": start} if start else {"url": url}
     canonical: dict = {}
     if query:
         canonical["query"] = query
@@ -16086,8 +16099,9 @@ def execute_tool(
         image_queries = arguments.get("image_queries") if isinstance(arguments, dict) else None
         if not query and not url and not _clean_image_queries(image_queries):
             return "No query provided."
+        start = _web_search_start(arguments)
         if started_read is not None:
-            return _fit_result_to_room(started_read.result(), name)
+            return _fit_result_to_room(started_read.result(start), name)
         return _fit_result_to_room(
             _web_search(
                 query,
@@ -16097,6 +16111,7 @@ def execute_tool(
                 website_policy = website_policy,
                 include_images = search_images,
                 image_queries = image_queries,
+                start = start,
             ),
             name,
         )
@@ -17386,7 +17401,7 @@ def _meta_refresh_target(body: bytes, page_url: str) -> str | None:
     return None
 
 
-def _extract_pdf_text(data: bytes) -> str:
+def _extract_pdf_text(data: bytes, max_chars: int = _MAX_PAGE_CHARS) -> str:
     """Extract page-delimited text with the same parser used by RAG ingestion."""
     from ..rag.parsers import parse_pdf_bytes
 
@@ -17401,7 +17416,7 @@ def _extract_pdf_text(data: bytes) -> str:
             continue
         section = f"## Page {page.page_number}\n\n{page_text}"
         piece = ("\n\n" if parts else "") + section
-        remaining = _MAX_PAGE_CHARS - length
+        remaining = max_chars - length
         if len(piece) > remaining:
             parts.append(piece[:remaining])
             text_limited = True
@@ -17416,12 +17431,12 @@ def _extract_pdf_text(data: bytes) -> str:
         return ""
     limits = []
     if text_limited:
-        limits.append(f"text limited to {_MAX_PAGE_CHARS:,} characters")
+        limits.append(f"text limited to {max_chars:,} characters")
     if page_limit_reached:
         limits.append(f"page processing capped at {_MAX_WEB_PDF_PAGES} pages")
     if limits:
         marker = f"\n\n... (PDF extraction {'; '.join(limits)})"
-        text = text[: _MAX_PAGE_CHARS - len(marker)].rstrip() + marker
+        text = text[: max_chars - len(marker)].rstrip() + marker
     return text
 
 
@@ -18502,7 +18517,7 @@ def _fetch_url_raw(
                 # Time queued behind another PDF is not spent on this read.
                 if deadline is not None:
                     deadline += time.monotonic() - queued_at
-                pdf_text = _extract_pdf_text(raw_bytes)
+                pdf_text = _extract_pdf_text(raw_bytes, _MAX_FETCH_BYTES)
             except Exception as exc:
                 logger.debug("web PDF text extraction failed (%s)", type(exc).__name__)
                 return "(PDF content could not be read as text)", "", content_type
@@ -19083,13 +19098,24 @@ def _dense_char_limit(
     return min(max_chars, max(floor, fitted))
 
 
-def _truncate_page_text(text: str, max_chars: int) -> str:
+_PAGE_READ_ON_NOTICE = '\n\n... (truncated, {} chars total. To read the rest, call web_search again with the same url and "start": {}.)'
+_PAGE_READ_ON_RE = re.compile(re.escape(_PAGE_READ_ON_NOTICE).replace(r"\{\}", r"(\d+)") + r"\Z")
+
+
+def _truncate_page_text(
+    text: str,
+    max_chars: int,
+    start: int = 0,
+) -> str:
     if not text:
         return EMPTY_PAGE_TEXT
-    max_chars = _dense_char_limit(text, max_chars)
-    if len(text) > max_chars:
-        return text[:max_chars] + f"\n\n... (truncated, {len(text)} chars total)"
-    return text
+    if start >= len(text):
+        return f"(start {start} is past the end of this page, which has {len(text)} chars)"
+    window = text[start:]
+    cut = _dense_char_limit(window, max_chars)
+    if len(window) <= cut:
+        return window
+    return window[:cut] + _PAGE_READ_ON_NOTICE.format(len(text), start + cut)
 
 
 def _fetch_page_text(
@@ -19099,12 +19125,13 @@ def _fetch_page_text(
     timeout: int = 30,
     cancel_event = None,
     website_policy: dict | None = None,
+    start: int = 0,
 ) -> str:
     """Fetches a URL as readable text (HTML to Markdown); blocks private, loopback and link-local hosts"""
     page = _download_page(
         url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
     )
-    return _render_page(page, max_chars)
+    return _render_page(page, max_chars, start)
 
 
 def _download_page(
@@ -19177,14 +19204,18 @@ def _download_page(
 
 
 # Reads the call's budget context vars: run inside execute_tool, never on a prefetch thread.
-def _render_page(page, max_chars: int | None = None) -> str:
+def _render_page(
+    page,
+    max_chars: int | None = None,
+    start: int = 0,
+) -> str:
     if isinstance(page, str):
         return page
     if max_chars is None:
         max_chars = _page_char_budget()
     kind, url, body = page
     if kind == "text":
-        return _truncate_page_text(body, max_chars)
+        return _truncate_page_text(body, max_chars, start)
     from ._html_to_md import SiteLinks, html_to_markdown
 
     if kind == "readme":
@@ -19196,6 +19227,7 @@ def _render_page(page, max_chars: int | None = None) -> str:
         return _truncate_page_text(
             f"README of {url} (fetched via the GitHub README API):\n\n" + readme_body,
             max_chars,
+            start,
         )
 
     site_links = SiteLinks(url)
@@ -19204,9 +19236,14 @@ def _render_page(page, max_chars: int | None = None) -> str:
         body, main_content = True, site_links = site_links, max_span_chars = max_chars // 2
     )
     # a page that fits keeps same-site links so the model can follow them.
-    if text and len(text) <= max_chars and len(text) <= _dense_char_limit(text, max_chars):
+    if (
+        not start
+        and text
+        and len(text) <= max_chars
+        and len(text) <= _dense_char_limit(text, max_chars)
+    ):
         return text
-    return _truncate_page_text(site_links.strip(text), max_chars)
+    return _truncate_page_text(site_links.strip(text), max_chars, start)
 
 
 def _is_ddgs_servfail(exc: BaseException) -> bool:
@@ -19559,11 +19596,11 @@ class StartedUrlRead:
         finally:
             self._done.set()
 
-    def result(self) -> str:
+    def result(self, start: int = 0) -> str:
         self._done.wait()
         if self._error is not None:
             raise self._error
-        return _render_page(self._value)
+        return _render_page(self._value, start = start)
 
 
 def _url_read_timeout(timeout):
@@ -19750,6 +19787,7 @@ def _web_search(
     website_policy: dict | None = None,
     include_images: bool = False,
     image_queries = None,
+    start: int = 0,
 ) -> str:
     """search approved tiers, fetch a URL, or return registered ``[[img:<id>]]`` images alone."""
     if url and url.strip():
@@ -19758,6 +19796,7 @@ def _web_search(
             timeout = _url_read_timeout(timeout),
             cancel_event = cancel_event,
             website_policy = website_policy,
+            start = start,
         )
 
     subjects = _clean_image_queries(image_queries)
@@ -23716,6 +23755,23 @@ def _fit_result_to_room(text, name = None):
         if not limit:
             return _zero_room_stub(len(body), None, True) + suffix
         return BROWSER_CONTENT_OPEN + page[:limit] + tail + suffix
+    read_on = _PAGE_READ_ON_RE.search(body) if name == "web_search" else None
+    nudge = _appended_by_the_loop(body) if read_on else 0.0
+    if read_on and len(body) > _dense_char_limit(body, cap, reserve_tokens = nudge):
+        # The cut comes off the page, not the notice that says where to read on.
+        page = body[: read_on.start()]
+        limit = _dense_char_limit(
+            page,
+            cap,
+            reserve_tokens = _text_token_cost(read_on.group(0), _window_context_tokens()) + nudge,
+        )
+        total, next_start = int(read_on.group(1)), int(read_on.group(2))
+        if limit:
+            next_start = max(0, next_start - (len(page) - min(limit, len(page))))
+            return page[:limit] + _PAGE_READ_ON_NOTICE.format(total, next_start) + suffix
+        # No room for the notice: the short form, cut as any other result.
+        body = page + f"\n\n... (truncated, {total} chars total)"
+        text = body + suffix
     fitted = _truncate(body, cap)
     return fitted + suffix if fitted is not body else text
 
