@@ -69,10 +69,11 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-# Combining marks stay inside the word; FTS5 reads the quoted word as its fragments in order. Unspaced Thai,
-# Lao, Myanmar and Khmer stay split: their index tokens run across word boundaries, so a whole word never lines up.
+# Combining marks stay inside the word; FTS5 reads the quoted word as its fragments in order. Unspaced scripts
+# (Thai, Lao, Myanmar, Khmer, Tai, Javanese, Balinese) stay split: their index tokens run across word boundaries.
 _UNSPACED_OR_SELECTOR = re.compile(
-    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\ua9e0-\ua9ff\uaa60-\uaa7f\ufe00-\ufe0f]"
+    "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u1980-\u19df\u1a00-\u1aaf\u1b00-\u1b7f\ua980-\ua9ff"
+    "\uaa60-\uaadf\ufe00-\ufe0f]"
 )
 _MARKS = "".join(
     c

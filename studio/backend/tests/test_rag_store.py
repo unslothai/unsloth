@@ -94,9 +94,8 @@ def test_lexical_finds_words_in_unspaced_cjk_text(rag_conn):
             "I said no to plan i.",
             unicodedata.normalize("NFD", "Nội"),
         ),
-        ("ꦲꦏ꧀ꦱꦫ ꦗꦮ", "ꦲꦏ꧀ꦏꦸ ꦩꦁꦤ꧀", "ꦲꦏ꧀ꦱꦫ"),
     ],
-    ids = ["hindi", "bengali", "tamil", "arabic-harakat", "hebrew-niqqud", "nfd-latin", "javanese"],
+    ids = ["hindi", "bengali", "tamil", "arabic-harakat", "hebrew-niqqud", "nfd-latin"],
 )
 def test_a_word_with_combining_marks_matches_whole_not_its_letters(rag_conn, target, other, word):
     _add_doc(rag_conn, "kb_a", "target", "t.txt", "h1", [target])
@@ -144,6 +143,7 @@ def test_latin_cjk_and_unspaced_scripts_search_as_before(rag_conn):
     _add_doc(rag_conn, "kb_a", "en", "en.txt", "h1", ["Our refund policy covers e-mail orders."])
     _add_doc(rag_conn, "kb_a", "zh", "zh.txt", "h2", ["我们的退款政策：购买后30天内可以退款。"])
     _add_doc(rag_conn, "kb_a", "th", "th.txt", "h3", ["เราจะไปเชียงใหม่เดือนหน้า"])
+    _add_doc(rag_conn, "kb_a", "jv", "jv.txt", "h4", ["ꦲꦏ꧀ꦱꦫꦗꦮ"])
 
     def hits(query):
         return [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", query, 10)]
@@ -154,6 +154,9 @@ def test_latin_cjk_and_unspaced_scripts_search_as_before(rag_conn):
     assert hits("refund policy") == ["en:0"]
     assert hits("退款") == ["zh:0"]
     assert hits("เชียงใหม่") == ["th:0"]
+    assert hits("ꦲꦏ꧀ꦱꦫ") == ["jv:0"]
+    (expression,) = store.conversation_match_queries("ꦲꦏ꧀ꦱꦫ")
+    assert store.lexical_matching_ids(rag_conn, ["jv:0"], expression) == {"jv:0"}
 
 
 def test_focused_query_keeps_a_cjk_identifier_whole(rag_conn):
