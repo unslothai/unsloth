@@ -1887,7 +1887,8 @@ export function SharedComposer({
           resolvedIsDiffusion
             ? 0
             : (ownConfig.nCpuMoe ?? compareLoadKnobs.nCpuMoe);
-        const llamaGguf = targetIsGguf && !ggufOnManagedEngine(true, ownConfig.engine);
+        const llamaGguf =
+          targetIsGguf && !diffusionUnknown && !ggufOnManagedEngine(true, ownConfig.engine);
         const effectiveSelectedGpuIds =
           ownConfig.selectedGpuIds !== undefined
             ? reconcilePersistedGpuIds(

@@ -444,14 +444,8 @@ function reconcileConfigGpuSelection(
   config: PerModelConfig,
   isDiffusion: boolean,
   gpuDevices?: SystemGpuDevice[],
-  isGguf = false,
 ): PerModelConfig {
-  // A managed engine (Strata) brings its own binary, so llama.cpp coverage does not apply.
-  const context = cachedPinnableGpuContext(
-    isDiffusion,
-    gpuDevices,
-    isGguf && !ggufOnManagedEngine(true, config.engine),
-  );
+  const context = cachedPinnableGpuContext(isDiffusion, gpuDevices);
   const supported = isDiffusion
     ? withoutUnsupportedDiffusionSettings(config, context.indexKind ?? null)
     : config;
@@ -791,8 +785,12 @@ function GpuMemorySettings({
   const showMoeSlider =
     isManual && moeCpuOffloadApplies(gpuLayers) && moeLayersMax > 0;
   const selectedGpuIds = config.selectedGpuIds ?? null;
-  const llamaGguf = !ggufOnManagedEngine(true, config.engine);
-  const gpuContext = pinnableGpuContext(gpuDevices, isDiffusion, llamaGguf);
+  // Hidden only for Studio's llama.cpp; the load drops a saved pick of it once the runtime is known.
+  const gpuContext = pinnableGpuContext(
+    gpuDevices,
+    isDiffusion,
+    !ggufOnManagedEngine(true, config.engine),
+  );
   const pinnableDevices = gpuContext.devices ?? [];
   const gpuIndexKind = gpuContext.indexKind ?? null;
   const singleGpuInUse = (selectedGpuIds ?? gpuContext.ids ?? []).length <= 1;
@@ -2958,7 +2956,6 @@ export function ModelConfigPage({
           resolved.config,
           isDiffusion,
           gpuDevices,
-          target.isGguf === true,
         ),
         remembered: resolved.remembered,
       },
@@ -2975,12 +2972,7 @@ export function ModelConfigPage({
   );
   const configState =
     draftSnapshot?.config ??
-    reconcileConfigGpuSelection(
-      initialFallback.config,
-      isDiffusion,
-      gpuDevices,
-      target.isGguf === true,
-    );
+    reconcileConfigGpuSelection(initialFallback.config, isDiffusion, gpuDevices);
   const remember = draftSnapshot?.remember ?? initialFallback.remembered;
   const savedRemember =
     draftSnapshot?.savedRemember ?? initialFallback.remembered;
@@ -3525,7 +3517,6 @@ export function ModelConfigPage({
     configState,
     resolvedIsDiffusion,
     gpuDevices,
-    target.isGguf === true,
   );
   const [budgetSettling, setBudgetSettling] = useState(false);
   // The budget is not a per-model field, so track its reload requirement separately.
@@ -3555,12 +3546,7 @@ export function ModelConfigPage({
     // Hydration writes go through setConfig; marking those would make the read refuse its result.
     markModelConfigDraftEdited(draftKey);
     setConfig((current) => ({
-      ...reconcileConfigGpuSelection(
-        current,
-        resolvedIsDiffusion,
-        gpuDevices,
-        target.isGguf === true,
-      ),
+      ...reconcileConfigGpuSelection(current, resolvedIsDiffusion, gpuDevices),
       ...patch,
     }));
   };
@@ -4092,12 +4078,7 @@ export function ModelConfigPage({
     // The peer's focused input commits into the shared draft during this click.
     const liveDraftConfig = readModelConfigDraft(draftKey)?.config;
     const baseConfig = liveDraftConfig
-      ? reconcileConfigGpuSelection(
-          liveDraftConfig,
-          resolvedIsDiffusion,
-          gpuDevices,
-          target.isGguf === true,
-        )
+      ? reconcileConfigGpuSelection(liveDraftConfig, resolvedIsDiffusion, gpuDevices)
       : config;
     const peerChanged = !perModelConfigsEqual(baseConfig, config);
     const committedConfig =
