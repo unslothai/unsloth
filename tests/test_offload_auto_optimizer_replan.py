@@ -18,20 +18,27 @@ import test_offload_auto_adapter_replan as base  # noqa: E402
 LOAD_SWAPPED = 2
 
 
-def _setup():
+def _setup(
+    layer_n = 4,
+    free_n = 9,
+    expert_note = None,
+):
     model = base._tiny_moe(targets_experts = True)
     n = sum(p.numel() for p in model.parameters() if p.requires_grad)
     assert all(p.element_size() == 4 for p in model.parameters() if p.requires_grad)
-    # Reserve = trainable * (4-byte grad + state): adamw_8bit 6n, torch AdamW 16n. Each layer frees 4n; after the
-    # load-time plan (2 layers out) 9n is free, so adamw_8bit fits and torch AdamW is 7n short.
-    layer_bytes = 4 * n
-    ns, state = base._harness(layer_bytes, 9 * n - LOAD_SWAPPED * layer_bytes)
+    # Reserve = trainable * (4-byte grad + state): adamw_8bit 6n, torch AdamW 16n. By default each layer frees 4n;
+    # after the load-time plan (2 layers out) 9n is free, so adamw_8bit fits and torch AdamW is 7n short.
+    layer_bytes = layer_n * n
+    ns, state = base._harness(layer_bytes, free_n * n - LOAD_SWAPPED * layer_bytes)
     swapper = ns["_new_block_swap"](base._layers(model), LOAD_SWAPPED, 2)
     base._layers(model)._unsloth_block_swap = swapper
     hf_model = model.base_model.model
     hf_model._unsloth_block_swap = swapper
     hf_model._unsloth_offload_layers_load_auto = 2
-    assert state.free == 9 * n
+    if expert_note is not None:
+        # The load found no count for adapters on every expert stack and priced dense-linear adapters only.
+        hf_model._unsloth_auto_offload_expert_lora_note = expert_note
+    assert state.free == free_n * n
     # get_peft_model (no count named): expert adapters keep the load-time plan.
     assert ns["install_block_swap"](model, 0) is swapper and not state.removed
     return ns, state, model, swapper, n
@@ -198,3 +205,29 @@ def test_trainer_optim_name():
         == "adamw_4bit_unsloth"
     )
     assert name(args()) == ""
+
+
+def test_expert_adapters_the_load_left_out_re_plan_even_with_adamw_8bit(capsys):
+    # Each layer frees 2n, 5n is free: adamw_8bit's 6n reserve is n short once the expert adapters exist.
+    note = "LoRA on every expert stack would need 9.36 GiB more"
+    ns, state, model, loaded, n = _setup(layer_n = 2, free_n = 5, expert_note = note)
+    swapper = ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
+    assert state.removed == [loaded]
+    # After the 4n restore 1n is free, 6n is needed: ceil(5n / 2n) = 3 more layers.
+    assert sorted(swapper.indices) == [0, 1, 5, 6, 7] and state.free >= 6 * n
+    assert "re-planned" in capsys.readouterr().out
+
+
+def test_same_shortfall_without_the_note_keeps_the_plan():
+    # The load priced these adapters: an adamw_8bit trainer keeps its plan exactly.
+    ns, state, model, loaded, n = _setup(layer_n = 2, free_n = 5)
+    ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
+    assert model._unsloth_block_swap is loaded and loaded.indices == [0, 1] and not state.removed
+
+
+def test_expert_note_with_room_to_spare_keeps_the_plan():
+    ns, state, model, loaded, n = _setup(
+        expert_note = "LoRA on every expert stack would need 1 GiB more"
+    )
+    ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
+    assert model._unsloth_block_swap is loaded and loaded.indices == [0, 1] and not state.removed

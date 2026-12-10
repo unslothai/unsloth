@@ -12483,6 +12483,12 @@ def _optimizer_state_bytes_per_param(optim):
     return 12
 
 
+def _load_plan_left_out_expert_lora(model):
+    """from_pretrained(offload_layers = "auto") found no count that fits LoRA on the expert stacks, so it priced
+    adapters on the attention / dense linears only: expert adapters' weights, grads and state are not in its reserve."""
+    return any(getattr(m, EXPERT_LORA_NOTE_ATTR, None) for m in _wrapper_chain(model))
+
+
 def _state_size_module():
     from ..optimizers import state_size
     return state_size
@@ -14099,7 +14105,8 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     for m in chain:
         m.__dict__.pop("_unsloth_offload_layers_load_auto", None)
     if depth is not None and not getattr(model, "_unsloth_offload_layers_auto_ddp", False):
-        # The load priced adamw_8bit: the trainer re-plans if its optimizer holds more state per parameter.
+        # The load priced adamw_8bit (and, on a MoE it could not fit, dense-linear adapters only): the trainer
+        # re-plans for an optimizer with more state per parameter, or adapters the load left out.
         model._unsloth_offload_layers_optim = depth
     if (
         depth is None
@@ -14705,7 +14712,9 @@ def replan_auto_offload_for_trainer(trainer):
         return None
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
     args = getattr(trainer, "args", None)
-    if optim_only and not _optimizer_outgrows_load_plan(model, optim, args):
+    if optim_only and not (
+        _optimizer_outgrows_load_plan(model, optim, args) or _load_plan_left_out_expert_lora(model)
+    ):
         return getattr(model, "_unsloth_block_swap", None)
     reserve, seq_len = _training_reserve_bytes(
         model, seq_len, batch_size = rows, optim = optim, args = args
