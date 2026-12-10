@@ -262,6 +262,7 @@ def test_unknown_time_zones_are_refused(zone):
 def test_weekdays_are_deduplicated_and_sorted():
     assert parse_schedule({"kind": "weekly", "time": "09:00", "days": [5, 1, 5]}).days == [1, 5]
 
+
 def test_a_claim_runs_an_occurrence_once_and_skips_the_ones_studio_missed():
     due = ms("2026-10-11T09:00:00+00:00")
     make_task(nextRunAt = due)

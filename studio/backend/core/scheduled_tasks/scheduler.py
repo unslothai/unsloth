@@ -782,9 +782,13 @@ def remove_task_folder_when_idle(task_id: str, timeout: float = 600.0) -> thread
             wait_for_sessions_idle([session], timeout = timeout)
             remove_session_sandbox(session, delete_files = True)
         except Exception:  # noqa: BLE001 - a leftover folder must not break a delete
-            logger.warning("Could not remove the folder of scheduled task %s", task_id, exc_info = True)
+            logger.warning(
+                "Could not remove the folder of scheduled task %s", task_id, exc_info = True
+            )
 
-    thread = account_thread(target = _wait_and_remove, name = "scheduled-task-folder-delete", daemon = True)
+    thread = account_thread(
+        target = _wait_and_remove, name = "scheduled-task-folder-delete", daemon = True
+    )
     thread.start()
     return thread
 
@@ -831,7 +835,9 @@ def _tool_fields(task: dict) -> dict:
         fields.update({"permission_mode": "full", "bypass_permissions": True})
     else:
         # "off" asks only for a risky call outside the OS sandbox, and an unattended run denies that.
-        fields.update({"permission_mode": "off", "sandbox_level": task.get("sandboxLevel") or "high"})
+        fields.update(
+            {"permission_mode": "off", "sandbox_level": task.get("sandboxLevel") or "high"}
+        )
     if tools & {"code", "computer"}:
         fields["session_id"] = task_session_id(task)
     return fields
