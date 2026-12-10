@@ -5741,7 +5741,11 @@ class ClientPreferencesPayload(BaseModel):
             # A null entry tombstones the action: resetting it on one device deletes it everywhere.
             if entry is None:
                 continue
-            if not isinstance(entry, dict) or not entry or set(entry) - {"primary", "alternate", "disabled"}:
+            if (
+                not isinstance(entry, dict)
+                or not entry
+                or set(entry) - {"primary", "alternate", "disabled"}
+            ):
                 raise ValueError("invalid keyboard shortcut override")
             for slot in ("primary", "alternate"):
                 binding = entry.get(slot)
