@@ -342,6 +342,26 @@ def test_expert_adapters_re_plan_without_room_to_restore_moves_layers_out_first(
     assert "1 -> " not in capsys.readouterr().out
 
 
+def test_host_first_attach_failure_restores_the_old_plan_before_the_picks(capsys):
+    # The picks only fit back on the card once the old plan's layers left it again.
+    note = "LoRA on every expert stack would need 9.36 GiB more"
+    ns, state, model, loaded, n = _setup(layer_n = 4, free_n = 5, expert_note = note)
+    _host_first(ns, state, n, 4)
+    events, attach = [], ns["_attach_block_swap"]
+
+    def failing_attach(model, indices, depth, **kw):
+        events.append(("attach", sorted(indices)))
+        if kw.get("device") is not None:
+            raise RuntimeError("host RAM")
+        return attach(model, indices, depth)
+
+    ns["_attach_block_swap"] = failing_attach
+    ns["_move_layers_back"] = lambda layers, homes: events.append(("back", sorted(homes)))
+    ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
+    assert events == [("attach", [0, 1, 7]), ("attach", [0, 1]), ("back", [7])]
+    assert sorted(model._unsloth_block_swap.indices) == [0, 1]
+
+
 def test_host_first_picks_spread_and_keep_a_layer_per_card():
     ns, state, model, loaded, n = _setup()
     _host_first(ns, state, n, 1)

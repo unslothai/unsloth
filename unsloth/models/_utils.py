@@ -14979,11 +14979,12 @@ def replan_auto_offload_for_trainer(trainer):
         extra = {"device": home} if picks else {}
         swapper = _attach_block_swap(model, indices, prefetch_depth, **extra)
     except Exception:
-        # remove() already brought the old plan's layers back: put that plan back before failing.
-        if homes:
-            _move_layers_back(layers, homes)
+        # remove() already brought the old plan's layers back: put that plan back before failing, then the
+        # host-first picks (they only fit once the old layers left the card again).
         if old:
             _attach_block_swap(model, old, prefetch_depth)
+        if homes:
+            _move_layers_back(layers, homes)
         raise
     # A swapped layer must recompute in backward, else its weights stay on the card.
     for i in swapper.indices:
