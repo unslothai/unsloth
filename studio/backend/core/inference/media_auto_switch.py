@@ -15,7 +15,7 @@ from typing import Any, Callable, Optional
 
 from core.inference.gpu_arbiter import DIFFUSION, MULTI_MODEL_REFUSAL_HEADERS, VIDEO
 from core.inference import media_locality
-from core.inference.media_locality import cached_build, is_edit_only, missing_download_bytes
+from core.inference.media_locality import cached_build, is_edit_only
 from core.inference.media_model_index import (
     IMAGE_TASK,
     VIDEO_TASK,
@@ -566,7 +566,6 @@ __all__ = [
     "available_media_model_ids",
     "invalidate_index",
     "maybe_auto_switch_media_model",
-    "missing_download_bytes",
     "resident_answers_media_request",
     "resolve_local_media_model",
 ]

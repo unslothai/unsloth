@@ -814,7 +814,7 @@ def test_the_download_plan_asks_the_engine_that_will_load_the_pick(cached_gguf, 
 
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
 
-    assert mas.missing_download_bytes(arb.DIFFUSION, pick) == 7
+    assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 7
     assert [model_path for model_path, _kwargs in asked] == [pick.model_path]
     # The probe stays on so bytes are counted over the same file list the load will fetch.
     assert asked[0][1]["memory_verdict"] is False
@@ -958,7 +958,7 @@ def test_a_bare_single_file_directory_is_planned_as_the_load_reads_it(
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
     monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
 
-    assert mas.missing_download_bytes(arb.DIFFUSION, pick) == 0
+    assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 0
     assert seen == [("model.safetensors", "single_file")]
 
 
@@ -1010,7 +1010,7 @@ def test_a_native_prediction_also_verifies_the_diffusers_fallback(cached_gguf, m
 
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner(0), _Planner(9_000)])
 
-    assert mas.missing_download_bytes(arb.DIFFUSION, pick) == 9_000
+    assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 9_000
 
 
 def test_a_cache_tree_inside_a_scan_folder_still_loads_by_repo_id(catalog, tmp_path):
