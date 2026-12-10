@@ -199,9 +199,9 @@ def test_a_retry_that_matches_after_a_timeout_is_reported_as_a_match(monkeypatch
 
 def test_a_fullmatch_on_the_trimmed_reply_explains_the_trimmed_text():
     reward = spec("type: regex\npattern: 'a+'\nscore: {match: 1, miss: -1}")
-    [hit] = rewards.preview_scores([reward], " aa \n", explain = True)
+    [hit], _ = rewards.preview_scores([reward], " aa \n", explain = True)
     assert (hit["score"], hit["explanation"]["response"]) == (1, "aa")
-    [miss] = rewards.preview_scores([reward], " ab ", explain = True)
+    [miss], _ = rewards.preview_scores([reward], " ab ", explain = True)
     assert (miss["score"], miss["explanation"]["response"]) == (-1, " ab ")
 
 
