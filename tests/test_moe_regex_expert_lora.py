@@ -1,0 +1,131 @@
+"""A regex target_modules naming gate/up/down_proj must reach the routed experts exactly like the
+equivalent leaf list, on real (tiny) MoE architectures. Before the fix a regex without an
+``mlp``/``experts`` path segment resolved no expert parameters, so only shared-expert Linears
+trained, with no warning."""
+
+import copy
+import logging
+
+import pytest
+import torch
+
+transformers = pytest.importorskip("transformers")
+peft = pytest.importorskip("peft")
+
+try:
+    from tests._tiny_fixture_revisions import REVISIONS as _REVISIONS
+except Exception:
+    _REVISIONS = {}
+
+TINY_MOE_REPOS = [
+    "trl-internal-testing/tiny-Qwen3MoeForCausalLM",
+    "trl-internal-testing/tiny-Qwen3_5MoeForConditionalGeneration-3.6",
+    "hf-internal-testing/tiny-random-Qwen3NextForCausalLM",
+    "trl-internal-testing/tiny-GptOssForCausalLM",
+    "hf-internal-testing/tiny-random-MixtralForCausalLM",
+]
+
+ALL_LEAVES = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
+USER_REGEX = (
+    r"^(?!.*(visual|vision|mtp)).*\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)$"
+)
+ALTERNATION_REGEX = r".*\.(gate|up|down)_proj"
+ATTENTION_ONLY_REGEXES = [
+    r".*\.(q_proj|k_proj|v_proj|o_proj)",
+    r"^(?!.*(visual|vision)).*\.(q_proj|k_proj|v_proj|o_proj)$",
+    r".*self_attn\.(q_proj|k_proj|v_proj|o_proj|gate_proj|up_proj|down_proj)",
+]
+
+
+_MODELS = {}
+
+
+def _tiny_moe(repo):
+    if repo not in _MODELS:
+        try:
+            config = transformers.AutoConfig.from_pretrained(repo, revision = _REVISIONS.get(repo))
+        except Exception as exc:  # offline runner
+            pytest.skip(f"cannot fetch config for {repo}: {exc}")
+        torch.manual_seed(0)
+        try:
+            _MODELS[repo] = transformers.AutoModelForCausalLM.from_config(config)
+        except Exception as exc:
+            pytest.skip(f"{repo} not buildable with transformers {transformers.__version__}: {exc}")
+    return _MODELS[repo]
+
+
+def _trainable(model, target_modules, target_parameters):
+    config = peft.LoraConfig(
+        r = 4,
+        lora_alpha = 4,
+        target_modules = target_modules,
+        target_parameters = target_parameters,
+    )
+    peft_model = peft.get_peft_model(copy.deepcopy(model), config)
+    return sum(p.numel() for p in peft_model.parameters() if p.requires_grad)
+
+
+@pytest.mark.parametrize("repo", TINY_MOE_REPOS)
+def test_regex_naming_mlp_leaves_matches_list(repo):
+    from unsloth.models._utils import get_moe_target_parameters
+
+    model = _tiny_moe(repo)
+    from_list = get_moe_target_parameters(model, ALL_LEAVES)
+    assert from_list, "list must reach the experts on this architecture"
+    assert get_moe_target_parameters(model, USER_REGEX) == from_list
+    assert get_moe_target_parameters(model, ALTERNATION_REGEX) == from_list
+
+    # End to end through PEFT: same trainable count as the list.
+    list_count = _trainable(model, ALL_LEAVES, from_list)
+    regex_count = _trainable(model, USER_REGEX, get_moe_target_parameters(model, USER_REGEX))
+    assert regex_count == list_count
+
+
+@pytest.mark.parametrize("repo", TINY_MOE_REPOS)
+@pytest.mark.parametrize("regex", ATTENTION_ONLY_REGEXES)
+def test_attention_only_regex_gets_no_expert_lora(repo, regex):
+    from unsloth.models._utils import get_moe_target_parameters
+    model = _tiny_moe(repo)
+    assert get_moe_target_parameters(model, regex) is None
+
+
+@pytest.mark.parametrize("repo", TINY_MOE_REPOS[:1])
+def test_lookahead_exclusion_is_respected(repo):
+    from unsloth.models._utils import get_moe_target_parameters
+
+    model = _tiny_moe(repo)
+    down_only = get_moe_target_parameters(model, ["down_proj"])
+    regex = r"^(?!.*(gate_proj|up_proj)).*\.(q_proj|gate_proj|up_proj|down_proj)$"
+    assert get_moe_target_parameters(model, regex) == down_only
+    gate_only = get_moe_target_parameters(model, ["gate_proj"])
+    assert get_moe_target_parameters(model, r".*\.(q_proj|gate_proj)") == gate_only
+
+
+@pytest.mark.parametrize("repo", TINY_MOE_REPOS[:1])
+def test_default_calls_unchanged(repo):
+    from unsloth.models._utils import get_moe_target_parameters
+
+    model = _tiny_moe(repo)
+    assert get_moe_target_parameters(model, None) is None
+    assert get_moe_target_parameters(model, ["q_proj", "v_proj"]) is None
+    assert get_moe_target_parameters(model, "gate_proj") == get_moe_target_parameters(
+        model, ["gate_proj"]
+    )
+    # Path-tagged regexes keep their previous resolution.
+    assert get_moe_target_parameters(model, ".*mlp.*proj") == get_moe_target_parameters(
+        model, ["gate_proj", "up_proj", "down_proj"]
+    )
+
+
+def test_regex_naming_mlp_leaf_on_attention_path_warns(caplog):
+    from unsloth.models import _utils
+
+    model = _tiny_moe(TINY_MOE_REPOS[0])
+    with caplog.at_level(logging.WARNING):
+        _utils.logger.propagate = True
+        assert _utils.get_moe_target_parameters(model, ATTENTION_ONLY_REGEXES[2]) is None
+    assert "will NOT be trained" in caplog.text
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert _utils.get_moe_target_parameters(model, ATTENTION_ONLY_REGEXES[0]) is None
+    assert "will NOT be trained" not in caplog.text
