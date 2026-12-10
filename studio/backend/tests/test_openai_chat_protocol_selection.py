@@ -106,13 +106,18 @@ def test_effective_api_type(provider_type, base_url, api_type, expected):
 @pytest.mark.parametrize(
     "base_url,api_type,expected",
     [
-        # Global and the documented data-residency hosts keep the managed Responses path.
+        # Global and every documented data-residency host keep the managed Responses path.
         ("https://api.openai.com/v1", "chat_completions", "responses"),
         ("https://eu.api.openai.com/v1", "chat_completions", "responses"),
         ("https://us.api.openai.com/v1", "chat_completions", "responses"),
         ("https://au.api.openai.com/v1", "chat_completions", "responses"),
         ("https://in.api.openai.com/v1", "chat_completions", "responses"),
         ("https://jp.api.openai.com/v1", "chat_completions", "responses"),
+        ("https://ca.api.openai.com/v1", "chat_completions", "responses"),
+        ("https://sg.api.openai.com/v1", "chat_completions", "responses"),
+        ("https://kr.api.openai.com/v1", "chat_completions", "responses"),
+        ("https://gb.api.openai.com/v1", "chat_completions", "responses"),
+        ("https://ae.api.openai.com/v1", "chat_completions", "responses"),
         # Case and the DNS root dot normalize; the default HTTPS port is not part of the host.
         ("https://API.OPENAI.COM/v1", "chat_completions", "responses"),
         ("https://api.openai.com./v1", "chat_completions", "responses"),
@@ -129,7 +134,7 @@ def test_effective_api_type(provider_type, base_url, api_type, expected):
         # Self-hosted custom domains are not cloud.
         ("https://gateway.example/v1", "chat_completions", "chat_completions"),
         ("https://llm.internal.corp/v1", "chat_completions", "chat_completions"),
-        # Exact hostname matching: no suffix, substring or userinfo lookalike passes.
+        # Anchored hostname matching: no suffix, substring, path, fragment or userinfo lookalike passes.
         ("https://notapi.openai.com/v1", "chat_completions", "chat_completions"),
         ("https://api.openai.com.evil.example/v1", "chat_completions", "chat_completions"),
         ("https://eu.api.openai.com.evil.example/v1", "chat_completions", "chat_completions"),
@@ -137,6 +142,9 @@ def test_effective_api_type(provider_type, base_url, api_type, expected):
         ("https://api.openai.co/v1", "chat_completions", "chat_completions"),
         ("https://openai.com/v1", "chat_completions", "chat_completions"),
         ("https://api.openai.com@evil.example/v1", "chat_completions", "chat_completions"),
+        ("https://evil.example#@api.openai.com/v1", "chat_completions", "chat_completions"),
+        ("https://evil.example/api.openai.com/v1", "chat_completions", "chat_completions"),
+        ("https://eu.api.openai.com.evil.example:443/v1", "chat_completions", "chat_completions"),
         # An explicit opt-in never depends on the host.
         ("http://127.0.0.1:8090/v1", "responses", "responses"),
         ("https://gateway.example/v1", "responses", "responses"),
@@ -159,6 +167,11 @@ def test_cloud_host_detection_is_exact(base_url, api_type, expected):
         "https://au.api.openai.com/v1",
         "https://in.api.openai.com/v1",
         "https://jp.api.openai.com/v1",
+        "https://ca.api.openai.com/v1",
+        "https://sg.api.openai.com/v1",
+        "https://kr.api.openai.com/v1",
+        "https://gb.api.openai.com/v1",
+        "https://ae.api.openai.com/v1",
     ],
 )
 def test_regional_openai_hosts_keep_responses_wire_behavior(base_url):
@@ -208,6 +221,11 @@ def test_saved_openai_responses_opt_in_survives_the_configuration_pipeline(tmp_p
         "https://au.api.openai.com/v1",
         "https://in.api.openai.com/v1",
         "https://jp.api.openai.com/v1",
+        "https://ca.api.openai.com/v1",
+        "https://sg.api.openai.com/v1",
+        "https://kr.api.openai.com/v1",
+        "https://gb.api.openai.com/v1",
+        "https://ae.api.openai.com/v1",
     ],
 )
 def test_saved_regional_provider_keeps_responses(tmp_path, monkeypatch, base_url):

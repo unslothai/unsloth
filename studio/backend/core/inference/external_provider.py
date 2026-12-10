@@ -268,19 +268,11 @@ def caches_at_the_last_block(
     )
 
 
-# OpenAI API data-residency hosts, documented at
-# developers.openai.com/api/docs/guides/data-residency. Exact hosts only: a subdomain,
-# suffix or userinfo lookalike must keep the self-hosted Chat Completions path.
-_OPENAI_CLOUD_HOSTS = frozenset(
-    {
-        "api.openai.com",
-        "eu.api.openai.com",
-        "us.api.openai.com",
-        "au.api.openai.com",
-        "in.api.openai.com",
-        "jp.api.openai.com",
-    }
-)
+# api.openai.com plus one region label for data residency (us., eu., jp., gb., ae., ...;
+# developers.openai.com/api/docs/guides/data-residency). OpenAI owns the zone, so new regions
+# need no list update. Anchored at both ends: a suffix lookalike such as api.openai.com.evil.test
+# or evil-api.openai.com stays on the self-hosted Chat Completions path.
+_OPENAI_CLOUD_HOST = re.compile(r"(?:[a-z0-9-]+\.)?api\.openai\.com")
 
 
 def _is_azure_openai_host(host: str) -> bool:
@@ -297,7 +289,7 @@ def _is_openai_family_cloud(base_url: Optional[str]) -> bool:
         return False
     if not host:
         return False
-    return host in _OPENAI_CLOUD_HOSTS or _is_azure_openai_host(host)
+    return bool(_OPENAI_CLOUD_HOST.fullmatch(host)) or _is_azure_openai_host(host)
 
 
 def resolve_provider_api_type(
