@@ -348,6 +348,7 @@ from .loader_utils import (
     raise_if_bnb_cpu_spill,
     requested_device_map,
     resolve_auto_block_swap,
+    auto_block_swap_spans_gpus,
     auto_plan_expert_lora_note,
     ddp_auto_block_swap_launch,
     auto_offload_for_launch,
@@ -5303,58 +5304,77 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             local_files_only = local_files_only or None,
         )
-        # A no-op unless the caller asked for "unsloth" (or set UNSLOTH_AUTO_DEVICE_MAP); an already-planned map comes back unchanged.
-        device_map = resolve_unsloth_device_map(
-            requested_device_map(device_map),
-            model_name,
-            fast_inference = fast_inference,
-            full_finetuning = full_finetuning,
-            planner_kwargs = planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
-            skip_reason = _planner_skip_reason,
-            planner_config = _planner_config,
-            planner_config_reason = _planner_config_reason,
-            # Packed GGUF layers stay GGUF blocks; a model rebuilt from the config would size them dense.
-            planner_inputs = (
-                lambda: gguf_packed_planner_inputs(
-                    model_name,
-                    kwargs.get("gguf_file"),
-                    auto_config,
-                    torch_dtype if isinstance(torch_dtype, torch.dtype) else None,
-                    _gguf_hub_kwargs,
-                )
+        # A packed GGUF with offload_layers = "auto" over two or more GPUs: the block swap plan below places the
+        # resident layers on every card first; a load it leaves whole goes through the map planner after it.
+        _auto_offload_multi_gpu = (
+            _offload_layers == "auto"
+            and _gguf_packed_load
+            and auto_block_swap_spans_gpus(
+                requested_device_map(device_map),
+                planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
             )
-            if _gguf_packed_load
-            else None,
-            **planner_config_overrides(kwargs),
-            token = token,
-            trust_remote_code = trust_remote_code,
-            **planner_hub_kwargs(kwargs),
-            # The pin the config and weights below use; the default branch would size a different checkpoint than the one being loaded.
-            revision = _revision,
-            # The dtype the load below is given: from_pretrained overrides config.json, so planning the checkpoint's own mis-sizes by 2x whenever it changed.
-            **add_dtype_kwargs(torch_dtype),
-            # A caller-supplied config overrides the flags: loader.py clears them when it forwards one, so the flags alone would size a 4bit load at full precision.
-            **planner_quantization_kwargs(
-                **compressed_tensors_planner_quantization(
-                    auto_config, load_in_4bit, load_in_8bit, user_quantization_config
-                ),
-                rewritten_quantization_config = modelopt_planner_quantization_config(
-                    auto_config, dequantize = load_in_16bit
-                )
-                if _modelopt_rewritten
-                else fp8_to_nf4_planner_quantization_config(
-                    auto_config,
-                    SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
-                ),
-                extra_skip_modules = _architecture_skip_modules(model_types) or None,
-            ),
         )
+
+        # A no-op unless the caller asked for "unsloth" (or set UNSLOTH_AUTO_DEVICE_MAP); an already-planned map comes back unchanged.
+        def _resolve_device_map(device_map):
+            return resolve_unsloth_device_map(
+                requested_device_map(device_map),
+                model_name,
+                fast_inference = fast_inference,
+                full_finetuning = full_finetuning,
+                planner_kwargs = planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
+                skip_reason = _planner_skip_reason,
+                planner_config = _planner_config,
+                planner_config_reason = _planner_config_reason,
+                # Packed GGUF layers stay GGUF blocks; a model rebuilt from the config would size them dense.
+                planner_inputs = (
+                    lambda: gguf_packed_planner_inputs(
+                        model_name,
+                        kwargs.get("gguf_file"),
+                        auto_config,
+                        torch_dtype if isinstance(torch_dtype, torch.dtype) else None,
+                        _gguf_hub_kwargs,
+                    )
+                )
+                if _gguf_packed_load
+                else None,
+                **planner_config_overrides(kwargs),
+                token = token,
+                trust_remote_code = trust_remote_code,
+                **planner_hub_kwargs(kwargs),
+                # The pin the config and weights below use; the default branch would size a different checkpoint than the one being loaded.
+                revision = _revision,
+                # The dtype the load below is given: from_pretrained overrides config.json, so planning the checkpoint's own mis-sizes by 2x whenever it changed.
+                **add_dtype_kwargs(torch_dtype),
+                # A caller-supplied config overrides the flags: loader.py clears them when it forwards one, so the flags alone would size a 4bit load at full precision.
+                **planner_quantization_kwargs(
+                    **compressed_tensors_planner_quantization(
+                        auto_config, load_in_4bit, load_in_8bit, user_quantization_config
+                    ),
+                    rewritten_quantization_config = modelopt_planner_quantization_config(
+                        auto_config, dequantize = load_in_16bit
+                    )
+                    if _modelopt_rewritten
+                    else fp8_to_nf4_planner_quantization_config(
+                        auto_config,
+                        SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
+                    ),
+                    extra_skip_modules = _architecture_skip_modules(model_types) or None,
+                ),
+            )
+
+        if not _auto_offload_multi_gpu:
+            device_map = _resolve_device_map(device_map)
 
         if int(load_in_4bit) + int(load_in_8bit) + int(load_in_16bit) >= 2:
             raise RuntimeError(
                 "Unsloth: Can only load in 4bit or 8bit or 16bit, not a combination!"
             )
-        if _offload_layers and block_swap_load_device(device_map) is None:
+        if (
+            _offload_layers
+            and not _auto_offload_multi_gpu
+            and block_swap_load_device(device_map) is None
+        ):
             _offload_layers = refuse_block_swap_load(
                 _offload_layers,
                 "needs every layer on one GPU; pass offload_layers to get_peft_model instead.",
@@ -5413,6 +5433,9 @@ class FastBaseModel:
                 **_gguf_plan_kwargs,
             )
             _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)
+            if _auto_offload_multi_gpu and not _offload_layers:
+                # Nothing goes to host RAM: the map planner places the whole model (on one card when it fits).
+                device_map = _resolve_device_map(device_map)
             _ddp_auto_swap = _ddp_auto_swap and _embedding_needed is not None
             _expert_lora_note = auto_plan_expert_lora_note()
             if _ddp_auto_swap:

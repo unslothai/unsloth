@@ -1322,7 +1322,7 @@ def resolve_auto_block_swap(
         planner_parameters = {}
     if offload_embedding and not multi and "offload_embedding" in planner_parameters:
         options["offload_embedding"] = True
-    if placement != "tail" and not multi:
+    if placement != "tail":
         if "placement" not in planner_parameters:
             return _none("this unsloth_zoo plans only trailing layers")
         options["placement"] = placement
@@ -1351,8 +1351,51 @@ def resolve_auto_block_swap(
         return 0, device_map, embedding
     if multi and plan.device_plan is not None:
         print(_placement_report(plan.device_plan))
-        return plan.layers, plan.device_plan.device_map, embedding
+        device_map = plan.device_plan.device_map
+        if placement != "tail":
+            # These layers are built and moved to host RAM as they load: they load on the card their slots live on.
+            device_map = _map_swapped_layers(
+                device_map, plan.total_layers, plan.layers, placement, plan.device_plan.head_device
+            )
+        return plan.layers, device_map, embedding
     return plan.layers, {"": target}, embedding
+
+
+def auto_block_swap_spans_gpus(device_map, planner_kwargs = None):
+    """offload_layers = "auto" with a planned map (the default, "unsloth", "unsloth_balanced") in one process that
+    sees two or more GPUs: resolve_auto_block_swap places the resident layers over every card and keeps only the
+    rest in host RAM, so the plan has to run before the map is resolved."""
+    if not isinstance(device_map, str) or device_map not in _PLANNED_DEVICE_MAPS:
+        return False
+    if DEVICE_TYPE_TORCH != "cuda" or not torch.cuda.is_available() or is_distributed():
+        return False
+    requested = (planner_kwargs or {}).get("max_memory")
+    if requested:
+        devices = [d for d in requested if isinstance(d, int) and not isinstance(d, bool)]
+    else:
+        devices = range(torch.cuda.device_count())
+    return len(devices) > 1
+
+
+def _map_swapped_layers(device_map, total, count, placement, device):
+    """A multi-GPU block swap plan leaves its host RAM layers out of the map. A load that builds them first
+    (load_layers_to_host) needs them in it: they go on `device`, where the swap streams them during training."""
+    from unsloth_zoo.block_swap import swap_indices
+
+    want = set(swap_indices(total, count, placement))
+    seen = {}
+    for key in device_map:
+        match = re.match(r"^(.*\.layers)\.(\d+)(?:\.|$)", key)
+        if match is not None:
+            seen.setdefault(match.group(1), set()).add(int(match.group(2)))
+    for prefix, present in seen.items():
+        if not (present & want) and (present | want) == set(range(total)):
+            out = dict(device_map)
+            out.update({f"{prefix}.{i}": device for i in sorted(want)})
+            return out
+    raise ValueError(
+        "Unsloth: offload_layers = 'auto' could not find the decoder layers of its multi-GPU plan in the device map."
+    )
 
 
 def __get_model_name(
