@@ -132,6 +132,7 @@ class _ShutdownMixin:
             self._flash_attn_enabled = True
             self._effective_cache_types = ("f16", "f16")
             self._requested_cache_types = ("f16", "f16")
+            self._requested_cache_type_kv = None
             self._kv_cache_context_total = None
             self._chat_template = None
             self._markup_tokens = []

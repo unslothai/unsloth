@@ -3,6 +3,7 @@
 
 """LlamaCppBackend: tool-calling agentic loop."""
 
+from core.inference.answer_stops import usage_at_answer_stop
 import hashlib
 import httpx
 import json
@@ -136,6 +137,8 @@ from .compaction import (
     _with_transcript_link,
 )
 from .core_types import (
+    _ANSWER_STOPS_RELEASED,
+    _answer_stops_release,
     _LlamaStreamCancelled,
     _apply_seeded_llama_request,
     _report_stopping_word,
@@ -731,6 +734,8 @@ class _ToolLoopMixin:
         _last_tool_result_key: list = [None]
         _identical_result_runs: list = [0]
         _starved_call: list = [False]
+        # Batch of the latest rescue; later calls are priced the same way, or the room it left lands them just above the floor.
+        _turn_rescued: list = [None]
 
         # Re-prompts don't use the caller's tool budget; only when tool iterations are allowed.
         _extra = _MAX_REPROMPTS + 1 if max_tool_iterations > 0 else 0
@@ -1259,7 +1264,10 @@ class _ToolLoopMixin:
             if _continuation_max_tokens is not None:
                 payload["max_tokens"] = _continuation_max_tokens
                 _continuation_max_tokens = None
-            if stop:
+            answer_stops = self._answer_stops(stop, enable_thinking)
+            if answer_stops is not None:
+                payload["timings_per_token"] = True
+            elif stop:
                 payload["stop"] = stop
                 _report_stopping_word(payload)
             _apply_seeded_llama_request(payload, seed, reuse_prompt_cache = _prompt_sent)
@@ -1490,6 +1498,15 @@ class _ToolLoopMixin:
 
                             if not line:
                                 continue
+                            if (
+                                line == "data: [DONE]"
+                                and answer_stops is not None
+                                and answer_stops.held
+                            ):
+                                raw_buf = (
+                                    f"{_answer_stops_release(answer_stops)}\n{line}\n{raw_buf}"
+                                )
+                                continue
                             if line == "data: [DONE]":
                                 if detect_state == _S_STREAMING and in_thinking:
                                     if has_content_tokens:
@@ -1571,6 +1588,12 @@ class _ToolLoopMixin:
 
                                 # ── Structured tool_calls ──
                                 tc_deltas = delta.get("tool_calls")
+                                if tc_deltas and answer_stops is not None and answer_stops.held:
+                                    # Held text goes out before the call, where the model wrote it.
+                                    raw_buf = (
+                                        f"{_answer_stops_release(answer_stops)}\n{line}\n{raw_buf}"
+                                    )
+                                    continue
                                 if tc_deltas:
                                     # Keep visible preface before draining the structured call.
                                     has_structured_tc = True
@@ -1766,6 +1789,19 @@ class _ToolLoopMixin:
 
                                 # ── Content tokens ──
                                 token = delta.get("content", "")
+                                if (
+                                    token
+                                    and answer_stops is not None
+                                    and not chunk_data.get(_ANSWER_STOPS_RELEASED)
+                                ):
+                                    token = answer_stops.feed(token)
+                                    if answer_stops.hit is not None:
+                                        _iter_finish_reason = "stop"
+                                        _stop_sequence = answer_stops.hit
+                                        _iter_usage = usage_at_answer_stop(
+                                            _iter_usage, _iter_timings
+                                        )
+                                        raw_buf = "data: [DONE]\n"
                                 if token:
                                     if (
                                         _reasoning_started_at is not None
@@ -2694,6 +2730,7 @@ class _ToolLoopMixin:
                 deferred_noop_tools: set = set()
                 # Per result, so a parallel batch is not squeezed into one result's worth of images.
                 batch_mcp_images: list = []
+                _batch_marker = object()
                 # Where this batch's results start, for the image turn\'s wording.
                 batch_conversation_start = len(conversation)
 
@@ -3361,8 +3398,9 @@ class _ToolLoopMixin:
                                     # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                     if (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                        and self._effective_context_length
-                                    ):
+                                        or _turn_rescued[0] is not None
+                                    ) and self._effective_context_length:
+                                        _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         _every, _n_every = compact_completed_tool_arguments(
                                             conversation, protect_last = 1
                                         )
@@ -3388,6 +3426,13 @@ class _ToolLoopMixin:
                                                 _result_max_tokens,
                                                 _spent_every + _pending_args,
                                             ) // (len(_pending) + 1)
+                                            if (
+                                                _rescued > _result_budget
+                                                and not _compact_after
+                                                and _turn_rescued[0] is not _batch_marker
+                                            ):
+                                                # A later call leaves half the extra room to the call after it, which one greedy result would starve.
+                                                _rescued = (_result_budget + _rescued) // 2
                                             if _rescued > _result_budget:
                                                 logger.info(
                                                     "Result budget for %s was %d; it is %d against "
@@ -3401,11 +3446,15 @@ class _ToolLoopMixin:
                                                     _spent_every,
                                                 )
                                                 _result_budget = _rescued
-                                                _rescue_ceiling[0] = tool_result_budget(
-                                                    self._effective_context_length,
-                                                    _result_max_tokens,
-                                                    _pending_args,
-                                                )
+                                                _compact_after = True
+                                        # Armed even when no room is won or the count fails; otherwise the next fit drops turns instead of compacting.
+                                        if _n_every and _compact_after:
+                                            _rescue_ceiling[0] = tool_result_budget(
+                                                self._effective_context_length,
+                                                _result_max_tokens,
+                                                _pending_args,
+                                            )
+                                            _turn_rescued[0] = _batch_marker
                                     if (
                                         _read_host is not None
                                         and _preflight_succeeded
@@ -4051,7 +4100,10 @@ class _ToolLoopMixin:
         if _budget is not None:
             stream_payload["thinking_budget_tokens"] = _budget
         stream_payload["max_tokens"] = _final_max_tokens
-        if stop:
+        answer_stops = self._answer_stops(stop, enable_thinking)
+        if answer_stops is not None:
+            stream_payload["timings_per_token"] = True
+        elif stop:
             stream_payload["stop"] = stop
             _report_stopping_word(stream_payload)
         _apply_seeded_llama_request(stream_payload, seed, reuse_prompt_cache = _prompt_sent)
@@ -4304,6 +4356,13 @@ class _ToolLoopMixin:
 
                             if not line:
                                 continue
+                            if (
+                                line == "data: [DONE]"
+                                and answer_stops is not None
+                                and answer_stops.held
+                            ):
+                                buffer = f"{_answer_stops_release(answer_stops)}\n{line}\n{buffer}"
+                                continue
                             if line == "data: [DONE]":
                                 if in_thinking:
                                     if (
@@ -4390,6 +4449,19 @@ class _ToolLoopMixin:
                                         yield {"type": "content", "text": cumulative}
 
                                     token = delta.get("content", "")
+                                    if (
+                                        token
+                                        and answer_stops is not None
+                                        and not chunk_data.get(_ANSWER_STOPS_RELEASED)
+                                    ):
+                                        token = answer_stops.feed(token)
+                                        if answer_stops.hit is not None:
+                                            _metadata_finish_reason = "stop"
+                                            _stop_sequence = answer_stops.hit
+                                            _metadata_usage = usage_at_answer_stop(
+                                                _metadata_usage, _metadata_timings
+                                            )
+                                            buffer = "data: [DONE]\n"
                                     if token:
                                         if (
                                             _final_reasoning_started_at is not None

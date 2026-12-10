@@ -1109,6 +1109,23 @@ def _argv_places_by_device_position(cmd: Iterable[str], env: Mapping[str, str]) 
     )
 
 
+_VULKAN_BUFFER_NAME_RE = re.compile(r"Vulkan\d", re.IGNORECASE)
+
+
+def _vulkan_args_pin_a_gpu(extra_args: Optional[Iterable[str]], env: Mapping[str, str]) -> bool:
+    for flags in _COMPANION_DEVICE_FLAG_GROUPS:
+        value = _extra_args_device(extra_args or (), flags) or ""
+        if any(t.strip().lower() not in ("", "cpu", "none") for t in value.split(",")):
+            return True
+    args = [str(a) for a in extra_args or ()]
+    values = [str(env.get("LLAMA_ARG_OVERRIDE_TENSOR", ""))]
+    for i, raw in enumerate(args):
+        if _flag_name(raw) in _OVERRIDE_TENSOR_FLAGS:
+            _, eq, inline = raw.partition("=")
+            values.append(inline if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    return any(_VULKAN_BUFFER_NAME_RE.search(v) for v in values)
+
+
 def _extra_args_draft_device_pin(extra_args: Optional[Iterable[str]]) -> Optional[str]:
     """Return a GPU draft-device override; cpu/none do not conflict with a pin."""
     last_dev = _extra_args_draft_device(extra_args)

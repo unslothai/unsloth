@@ -1,0 +1,173 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Host RAM a video load leaves for its first render: the host weights its first onloads pin and Inductor's compile
+workers. On Wan 2.2 5B (int8, whole-module offload, 16 GB card) the pins, the pageable copies they replaced (kept by
+glibc until the render's end trim) and 32 compile workers stacked to ~35 GiB of anonymous + pinned memory through the
+first render, so a 32 GB host swaps. The workers are sized here to what the pins leave; the pin path trims its heap.
+
+``UNSLOTH_VIDEO_COMPILE_POOL_HOST_RAM=0`` keeps Inductor's own compile worker count.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any, Optional
+
+COMPILE_POOL_HOST_RAM_ENV = "UNSLOTH_VIDEO_COMPILE_POOL_HOST_RAM"
+# RssAnon of one Inductor compile worker (a fresh interpreter importing torch + Triton): 32 workers held 12 GiB on a
+# 192-CPU host (torch 2.13), ~375 MiB each; rounded up.
+COMPILE_WORKER_MIB = 400
+_MIB = 1 << 20
+_capped_to: Optional[int] = None
+# Inductor's compile_threads before the first cap (None = decided at its first compile), restored when a load fits.
+_original_threads: Any = None
+
+
+def _env_off(name: str) -> bool:
+    return (os.environ.get(name) or "").strip().lower() in ("0", "off", "false", "no")
+
+
+def _file_mapped_ranges() -> list:
+    """Sorted (start, end) of this process's regular-file mappings (mmapped checkpoints); [] off Linux."""
+    out = []
+    try:
+        with open("/proc/self/maps", "r", encoding = "utf-8", errors = "replace") as fh:
+            for line in fh:
+                parts = line.split(None, 5)
+                if len(parts) < 6:
+                    continue
+                path = parts[5].strip()
+                # pinned chunks map /dev/nvidia* or /dev/zero; memfd / SysV segments are shared memory, not a file
+                if not path.startswith("/") or path.startswith(("/dev/", "/memfd:", "/SYSV")):
+                    continue
+                start, end = parts[0].split("-", 1)
+                out.append((int(start, 16), int(end, 16)))
+    except Exception:  # noqa: BLE001 - not Linux, or no procfs
+        return []
+    out.sort()
+    return out
+
+
+def mapped_host_mib(modules: Any) -> int:
+    """MiB of ``modules``' host weights read from a file mapping (a checkpoint mmap): page cache the dense load
+    needs beside it that ``MemAvailable`` still counts as free. Weights already in anonymous memory are 0 here (the
+    available reading has them); each storage once; 0 off Linux."""
+    import bisect
+
+    ranges = _file_mapped_ranges()
+    if not ranges:
+        return 0
+    starts = [r[0] for r in ranges]
+    seen: set = set()
+    total = 0
+    values = modules.values() if isinstance(modules, dict) else (modules or ())
+    for module in values:
+        try:
+            tensors = list(module.parameters()) + list(module.buffers())
+        except Exception:  # noqa: BLE001 - a path, a config, None
+            continue
+        for tensor in tensors:
+            try:
+                if tensor.device.type != "cpu":
+                    continue
+                storage = tensor.untyped_storage()
+                ptr = storage.data_ptr()
+                if not ptr or ptr in seen:
+                    continue
+                seen.add(ptr)
+                i = bisect.bisect_right(starts, ptr) - 1
+                if i >= 0 and ptr < ranges[i][1]:
+                    total += int(storage.nbytes())
+            except Exception:  # noqa: BLE001
+                continue
+    return total // _MIB
+
+
+def compile_workers_for_host(
+    current: Any,
+    *,
+    available_mib: Optional[int],
+    pending_mib: int,
+    reserve_mib: int,
+    worker_mib: int = COMPILE_WORKER_MIB,
+) -> Optional[int]:
+    """Compile workers that fit beside the pins still to come and the reserve, when fewer than ``current``; None keeps
+    Inductor's count (it fits, or the host or the count is unreadable). 1 = compile in-process, no pool."""
+    try:
+        current = int(current)
+    except Exception:  # noqa: BLE001
+        return None
+    if current <= 1 or available_mib is None:
+        return None
+    room = int(available_mib) - max(0, int(pending_mib)) - max(0, int(reserve_mib))
+    fit = max(1, room // max(1, int(worker_mib)))
+    return fit if fit < current else None
+
+
+def _inductor_default_threads() -> Optional[int]:
+    try:
+        import torch
+
+        from .diffusion_rocm_compile import _inductor_compile_threads
+
+        found = _inductor_compile_threads(torch._inductor.config)
+        return None if found is None else int(found)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def cap_compile_workers(pipe: Any, logger: Any = None) -> Optional[int]:
+    """Cap Inductor's compile workers to the host RAM the loaded pipeline leaves (after its pins); returns the cap
+    set, or None when Inductor's count fits (a cap an earlier load set is lifted then). Never raises."""
+    global _capped_to, _original_threads
+    try:
+        if _env_off(COMPILE_POOL_HOST_RAM_ENV):
+            return None
+        if (os.environ.get("TORCHINDUCTOR_COMPILE_THREADS") or "").strip():
+            return None
+        from . import diffusion_compile_config
+        from . import diffusion_small_host as small_host
+
+        if _capped_to is not None:
+            # Inductor's own count again before it is re-judged.
+            diffusion_compile_config.set_knob(
+                "torch._inductor.config", "compile_threads", _original_threads
+            )
+            _capped_to = None
+        current = _inductor_default_threads()
+        total, available = small_host.host_ram_mib()
+        components = getattr(pipe, "components", None)
+        # A pin of a mapped weight adds a pinned copy the page cache did not count; one of an anonymous weight frees
+        # the pageable copy it replaces (trimmed after the pin), so only the mapped ones are still to come.
+        pending = mapped_host_mib(components if isinstance(components, dict) else {})
+        cap = compile_workers_for_host(
+            current,
+            available_mib = available,
+            pending_mib = pending,
+            reserve_mib = small_host.host_reserve_mib(total),
+        )
+        if cap is None:
+            return None
+        _original_threads = diffusion_compile_config.get_knob(
+            "torch._inductor.config", "compile_threads"
+        )
+        diffusion_compile_config.set_knob("torch._inductor.config", "compile_threads", int(cap))
+        _capped_to = int(cap)
+        if logger is not None:
+            logger.info(
+                "video.host_ram: %d Inductor compile worker(s) instead of %d (~%d MiB each): %s MiB available "
+                "host RAM, %d MiB of mapped host weights still to pin (%s=0 keeps %d)",
+                cap,
+                current,
+                COMPILE_WORKER_MIB,
+                available,
+                pending,
+                COMPILE_POOL_HOST_RAM_ENV,
+                current,
+            )
+        return int(cap)
+    except Exception as exc:  # noqa: BLE001 - sizing only: Inductor's count, as before
+        if logger is not None:
+            logger.debug("video.host_ram: compile worker cap skipped (%s)", exc)
+        return None

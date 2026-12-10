@@ -3,6 +3,7 @@
 
 """LlamaCppBackend: message building and generation."""
 
+from core.inference.answer_stops import usage_at_answer_stop
 import contextlib
 import httpx
 import json
@@ -59,6 +60,8 @@ from .compaction import (
     _sticky_compaction_details,
 )
 from .core_types import (
+    _ANSWER_STOPS_RELEASED,
+    _answer_stops_release,
     _DEVICE_LOST_LOG_GRACE_S,
     _GPU_OOM_HEADROOM_MAX_STRIKES,
     _GPU_OOM_HEADROOM_STEP_MIB,
@@ -1298,7 +1301,11 @@ class _GenerationMixin:
         )
         if _budget is not None:
             payload["thinking_budget_tokens"] = _budget
-        if stop:
+        answer_stops = self._answer_stops(stop, enable_thinking)
+        if answer_stops is not None:
+            # Live timings price the reply if the stop closes the stream before the usage chunk.
+            payload["timings_per_token"] = True
+        elif stop:
             payload["stop"] = stop
             _report_stopping_word(payload)
         _apply_seeded_llama_request(payload, seed)
@@ -1389,6 +1396,13 @@ class _GenerationMixin:
 
                         if not line:
                             continue
+                        if (
+                            line == "data: [DONE]"
+                            and answer_stops is not None
+                            and answer_stops.held
+                        ):
+                            buffer = f"{_answer_stops_release(answer_stops)}\n{line}\n{buffer}"
+                            continue
                         if line == "data: [DONE]":
                             if in_thinking:
                                 if has_content_tokens:
@@ -1473,6 +1487,20 @@ class _GenerationMixin:
                                     yield cumulative
 
                                 token = delta.get("content", "")
+                                if (
+                                    token
+                                    and answer_stops is not None
+                                    and not data.get(_ANSWER_STOPS_RELEASED)
+                                ):
+                                    token = answer_stops.feed(token)
+                                    if answer_stops.hit is not None:
+                                        _metadata_finish_reason = "stop"
+                                        _metadata_stop_sequence = answer_stops.hit
+                                        _metadata_usage = usage_at_answer_stop(
+                                            _metadata_usage, _metadata_timings
+                                        )
+                                        # Ends the reply here; leaving the stream stops llama-server.
+                                        buffer = "data: [DONE]\n"
                                 if token:
                                     has_content_tokens = True
                                     answer_text += token

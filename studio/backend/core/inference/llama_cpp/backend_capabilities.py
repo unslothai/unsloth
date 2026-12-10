@@ -279,6 +279,7 @@ class _CapabilityProbeMixin:
                 "supports_kv_unified": False,
                 "supports_split_mode_tensor": False,
                 "supports_spec_draft_sampling": False,
+                "supports_spec_draft_adaptive": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
                 "supports_no_context_shift": True,
                 "supports_jinja": True,
@@ -359,6 +360,7 @@ class _CapabilityProbeMixin:
         supports_kv_unified = False
         supports_split_mode_tensor = False
         supports_spec_draft_sampling = False
+        supports_spec_draft_adaptive = False
         supports_trace_verbosity = False
         # See the fallback dict: these fail open.
         supports_no_context_shift = True
@@ -566,6 +568,7 @@ class _CapabilityProbeMixin:
                     (blocks.get("--spec-draft-sampling") or "").lower(),
                 )
             )
+            supports_spec_draft_adaptive = bool(probe_ok and _is_real("--spec-draft-adaptive"))
             # Fails closed: an older build's level 4 may be per-token debug on the decode path.
             supports_trace_verbosity = bool(
                 probe_ok
@@ -716,6 +719,7 @@ class _CapabilityProbeMixin:
             "supports_kv_unified": supports_kv_unified,
             "supports_split_mode_tensor": supports_split_mode_tensor,
             "supports_spec_draft_sampling": supports_spec_draft_sampling,
+            "supports_spec_draft_adaptive": supports_spec_draft_adaptive,
             "supports_no_context_shift": supports_no_context_shift,
             "supports_jinja": supports_jinja,
             "supports_api_key_file": supports_api_key_file,

@@ -3,6 +3,7 @@
 
 """LlamaCppBackend: properties."""
 
+from core.inference.answer_stops import AnswerStops
 import base64
 import httpx
 import io
@@ -66,6 +67,7 @@ from .log import (
     logger,
 )
 from .memory_policy import (
+    _requested_kv_type,
     _extra_args_set_spec_type,
     _planned_main_cache_types,
 )
@@ -832,6 +834,14 @@ class _PropertiesMixin:
     def reasoning_always_on(self) -> bool:
         return self._reasoning_always_on
 
+    def _answer_stops(self, stop, enable_thinking) -> Optional[AnswerStops]:
+        """Stops this reply applies to its answer itself: llama-server would also match them in reasoning."""
+        if not stop or not self._supports_reasoning:
+            return None
+        if enable_thinking is False and not self._reasoning_always_on:
+            return None
+        return AnswerStops(stop)
+
     @property
     def reasoning_style(self) -> str:
         return self._reasoning_style
@@ -1333,6 +1343,11 @@ class _PropertiesMixin:
         # Requested against requested per axis; the scalar _cache_type_kv misses extras/env.
         if self._requested_cache_types != _planned_main_cache_types(
             intent.cache_type_kv, _invoked_extras
+        ):
+            return False
+        # Auto and a pinned f16 plan the same pair, but only Auto may step; diffusion records no ask.
+        if not self._is_diffusion and self._requested_cache_type_kv != _requested_kv_type(
+            intent.cache_type_kv
         ):
             return False
         # Virtualised Metal never launches a tensor split, so judge the normalized request, else an extras -sm tensor the pin leaves in place would never match.

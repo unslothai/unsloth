@@ -263,6 +263,29 @@ from unsloth_zoo.training_utils import (
 )
 
 
+def _set_generate_param(
+    kwargs,
+    name,
+    value,
+    overwrite = True,
+    force = False,
+):
+    # transformers 5 warns on a GenerationConfig field passed beside generation_config (TRL rollouts): set ours on
+    # a copy (TRL reuses the config). A caller's own kwarg stays a kwarg unless force: the model-default merge would
+    # refill a default-valued one (None, False) on the config. overwrite = False keeps the config's value.
+    config = kwargs.get("generation_config")
+    if config is None:
+        kwargs[name] = value
+        return
+    if name in kwargs:
+        if not force:
+            return
+        kwargs.pop(name)
+    config = kwargs["generation_config"] = copy.copy(config)
+    if overwrite or getattr(config, name, None) is None:
+        setattr(config, name, value)
+
+
 def _iter_wrapped_models(model):
     seen = set()
     current = model
@@ -13969,6 +13992,32 @@ def raise_if_expert_lora_shortfall(model, error):
     ) from error
 
 
+def _promote_disk_layers_to_spare_vram(
+    swapper,
+    reserve,
+    free,
+    margin = 2 * 1024**3,
+):
+    promote = getattr(swapper, "promote_disk_to_vram", None)
+    if promote is None or os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return 0
+    keep = reserve + max(margin, reserve // 4)
+    budgets = {device: f - keep for device, f in free.items() if f > keep}
+    if not budgets:
+        return 0
+    try:
+        moved, _ = promote(budgets)
+    except Exception as e:
+        print(f"Unsloth: offload_layers kept its disk layers on disk ({e}).")
+        return 0
+    return moved
+
+
 def _replan_load_auto_offload_for_adapters(model, swapper):
     """from_pretrained(offload_layers = "auto") plans before any adapter exists, so it reserves room for LoRA on
     every linear and expert stack. Once get_peft_model attached the real adapters (often attention / dense linears
@@ -14005,6 +14054,8 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     restore = _offload_restore_bytes(swapper)
     free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
     if not free or any(need > free.get(device, 0) for device, need in restore.items()):
+        # Keep the load-time plan; _promote_disk_layers_for_trainer spends the room the real batch leaves.
+        model._unsloth_offload_disk_to_vram = True
         return swapper
     # Swapped layers are 0-element placeholders on the card: estimate the count from their host copies first.
     per_layer = max(1, swapper.host_bytes() // len(old))
@@ -14295,7 +14346,9 @@ _MULTI_FORWARD_TRAINERS = ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDP
 def _replan_auto_offload_safely(trainer):
     global _REPLAN_FAILED_PRINTED
     try:
-        return replan_auto_offload_for_trainer(trainer)
+        swapper = replan_auto_offload_for_trainer(trainer)
+        _promote_disk_layers_for_trainer(trainer)
+        return swapper
     except AutoOffloadDoesNotFit:
         raise
     except Exception as e:
@@ -14501,12 +14554,9 @@ def _offload_restore_bytes(swapper):
     return restore
 
 
-def replan_auto_offload_for_trainer(trainer):
-    """Swap more layers when the trainer's real batch does not fit the attach-time "auto" plan; never fewer."""
+def _trainer_batch(trainer):
+    """(per_device_train_batch_size, rows per forward, seq_len, optim) the trainer runs with."""
     model = getattr(trainer, "model", None)
-    prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
-    if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
-        return None
     args = getattr(trainer, "args", None)
     batch_size = getattr(args, "per_device_train_batch_size", None) or _AUTO_OFFLOAD_BATCH_SIZE
     seq_len = (
@@ -14516,8 +14566,50 @@ def replan_auto_offload_for_trainer(trainer):
     )
     # DPO / ORPO / CPO forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
-    rows = batch_size * (2 if pairs else 1)
-    optim = getattr(args, "optim", None)
+    return batch_size, batch_size * (2 if pairs else 1), seq_len, getattr(args, "optim", None)
+
+
+def _promote_disk_layers_for_trainer(trainer):
+    """Disk-tier layers get the room the real batch leaves; generating trainers skip it (generation isn't reserved)."""
+    model = getattr(trainer, "model", None)
+    if model is None or not getattr(model, "_unsloth_offload_disk_to_vram", False):
+        return 0
+    for m in _wrapper_chain(model):
+        m.__dict__.pop("_unsloth_offload_disk_to_vram", None)
+    swapper = getattr(model, "_unsloth_block_swap", None)
+    if (
+        swapper is None
+        or _trainer_offload_replan_skip(trainer) not in (None, "optimizer")
+        or any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
+    ):
+        return 0
+    batch, rows, seq_len, optim = _trainer_batch(trainer)
+    args = getattr(trainer, "args", None)
+    strategy = getattr(args, "eval_strategy", None)
+    if (
+        getattr(trainer, "eval_dataset", None) is not None
+        and str(getattr(strategy, "value", strategy) or "no") != "no"
+    ):
+        # Eval keeps no grads, but its larger batch must still fit beside the promoted layers.
+        eval_batch = getattr(args, "per_device_eval_batch_size", None) or 0
+        rows = max(rows, eval_batch * (rows // batch))
+    # Floor at get_peft_model's batch-2 pricing: a shorter trainer seq_len must not overfill the card.
+    reserve = max(
+        _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)[0],
+        _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0],
+    )
+    free = {
+        device: usable_cuda_bytes(device) for device in _layer_devices(find_decoder_layers(model))
+    }
+    return _promote_disk_layers_to_spare_vram(swapper, reserve, free)
+
+
+def replan_auto_offload_for_trainer(trainer):
+    model = getattr(trainer, "model", None)
+    prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
+    if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
+        return None
+    batch_size, rows, seq_len, optim = _trainer_batch(trainer)
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
     swapper = getattr(model, "_unsloth_block_swap", None)
     old = list(getattr(swapper, "indices", None) or ())
@@ -14813,7 +14905,55 @@ def _resolve_moe_parameter_name(
 _MOE_BROAD_MLP_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj"))
 
 
-def _moe_target_set_from_string(target_modules: str) -> set[str]:
+# Fallback expert paths (decoder, VLM text cores) when the model cannot be walked.
+_MOE_FALLBACK_EXPERT_PATHS = tuple(
+    f"{base}{index}.mlp.experts."
+    for base in ("model.layers.", "model.language_model.layers.", "language_model.model.layers.")
+    for index in (0, 1)
+)
+# <stack>layers.<i>.<block>experts. with "experts" a whole segment, so shared_experts is not a routed path.
+_MOE_EXPERT_PATH = re.compile(r"^(.*?layers\.)(\d+)\.((?:[^.]+\.)*?experts\.)")
+
+
+def _moe_expert_paths(model) -> tuple:
+    """``<stack>layers.<i>.<block>experts.`` of every routed expert layer of the loaded model's main
+    decoder stack (most expert layers, so an MTP head or vision tower does not decide)."""
+    stacks = {}
+    for name in (_moe_parameter_names(model) if model is not None else None) or ():
+        matched = _MOE_EXPERT_PATH.match(name)
+        if matched is not None:
+            stacks.setdefault(matched.group(1), set()).add(
+                f"{matched.group(1)}{matched.group(2)}.{matched.group(3)}"
+            )
+    if not stacks:
+        return _MOE_FALLBACK_EXPERT_PATHS
+    return tuple(sorted(max(stacks.values(), key = len)))
+
+
+@functools.lru_cache(maxsize = 64)
+def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> frozenset:
+    """Leaves the regex fullmatches, as PEFT would, on EVERY routed expert path of this model.
+    Expert target_parameters reach all layers, so a regex scoped to some layers, to another
+    model's paths or away from the expert block (``(?!.*mixer)``) must not widen to them."""
+    try:
+        pattern = re.compile(target_modules)
+    except re.error:
+        return frozenset()
+    return frozenset(
+        leaf
+        for leaf in _MOE_BROAD_MLP_TARGETS
+        if all(pattern.fullmatch(path + leaf) for path in expert_paths)
+    )
+
+
+def _moe_regex_names_mlp_leaf(target_modules) -> bool:
+    return isinstance(target_modules, str) and any(
+        re.search(rf"(?<![A-Za-z0-9]){leaf}(?![A-Za-z0-9_])", target_modules)
+        for leaf in _MOE_BROAD_MLP_TARGETS
+    )
+
+
+def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
     if target_modules in _MOE_BROAD_MLP_TARGETS:
         return {target_modules}
 
@@ -14822,8 +14962,11 @@ def _moe_target_set_from_string(target_modules: str) -> set[str]:
     targets_mlp_path = any(
         tag in target_modules for tag in ("mlp", "ffn", "feed_forward", "experts")
     )
-    if not is_regex or not targets_mlp_path:
+    if not is_regex:
         return set()
+    if not targets_mlp_path:
+        # No path tag ("^(?!.*vision).*\.(q_proj|gate_proj|down_proj)$"): MLP intent only for the leaves the regex itself matches on an MLP path, so lookahead exclusions and attention-only paths stay out, as for the equivalent list.
+        return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model)))
     named = {name for name in _MOE_BROAD_MLP_TARGETS if name in target_modules}
     if named:
         return named
@@ -14868,7 +15011,7 @@ def get_moe_target_parameters(
     if target_modules is None:
         return None
     elif isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target
@@ -14925,6 +15068,19 @@ def get_moe_target_parameters(
         )
         return moe_params
 
+    # A regex naming gate/up/down_proj that resolved no MLP leaf: say so instead of silently training no experts.
+    if (
+        not target_set
+        and _moe_regex_names_mlp_leaf(target_modules)
+        and target_modules not in _MOE_BROAD_MLP_TARGETS
+        # transformers 4.x per-expert Linears: PEFT itself fullmatches the regex against them.
+        and not _moe_experts_reachable_by_module_name(model, target_set, target_modules)
+    ):
+        logger.warning(
+            f"Unsloth: MoE model regex {target_modules = } names MLP projections but does not match "
+            "them in every decoder layer, so the routed expert weights will NOT be trained. Pass a "
+            "list of leaf names (with layers_to_transform to pick layers) to train them."
+        )
     # Warn only when no route reaches the experts: the silent no-experts-trained case.
     if target_set & _MOE_BROAD_MLP_TARGETS:
         if moe_module_targets is None:
@@ -15009,7 +15165,7 @@ def get_moe_target_modules(model, target_modules = None) -> List[str]:
     if target_modules is None:
         return []
     if isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target
@@ -15088,7 +15244,7 @@ def get_moe_expert_submodule_leaves(model, target_modules = None) -> List[str]:
     if target_modules is None or not hasattr(model, "named_modules"):
         return []
     if isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target

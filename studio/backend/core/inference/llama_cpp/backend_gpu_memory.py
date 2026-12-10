@@ -41,6 +41,7 @@ from utils.native_path_leases import child_env_without_native_path_secret
 from utils.child_stdio import utf8_child_env
 
 from .batch_args import (
+    _expert_spill_places_tensors_on_cpu,
     _extra_args_n_ubatch,
 )
 from .binary_runtime import (
@@ -78,6 +79,8 @@ from .core_types import (
     _APPLE_UNIFIED_MEMORY_FRACTION,
 )
 from .draft_args import (
+    _argv_places_by_device_position,
+    _vulkan_args_pin_a_gpu,
     _METAL_FIT_PROBE_TIMEOUT_S,
     _fit_target_values,
     _parse_metal_memory_breakdown,
@@ -85,6 +88,7 @@ from .draft_args import (
     _split_mode_confines_to_one_device,
 )
 from .gguf_cache import (
+    _VULKAN_LARGE_APU_NAME_RE,
     _info_once_per_load,
 )
 from .launch_flags import (
@@ -109,6 +113,8 @@ from .log import (
     logger,
 )
 from .memory_policy import (
+    _active_vram_fraction,
+    _vram_usable_mib,
     _AMD_SMI_TOTAL_TOLERANCE,
     _FIT_MIN_CTX,
     _IGPU_PAGED_FIT_HEADROOM_MIB,
@@ -123,6 +129,7 @@ from .memory_policy import (
     _windows_host_commit_headroom_mib,
 )
 from .moe_cache import (
+    _host_pinned_input_bytes,
     _GPU_MEMORY_SKIP_TORCH,
     _LAZY_MODE_SPELLINGS,
 )
@@ -1802,11 +1809,47 @@ class _GpuMemoryMixin:
                 _hip_inventory_cache.pop(binary, None)
         return rows
 
-    @staticmethod
-    def _vulkan_auto_gpu_memory(gpus: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
-        """Prefer discrete devices for automatic Vulkan placement."""
+    def _vulkan_auto_gpu_memory(
+        self,
+        gpus: list[tuple[int, int, int]],
+        model_path: Optional[str],
+        extra_args: Optional[list[str]],
+        binary: Optional[str] = None,
+    ) -> list[tuple[int, int, int]]:
         discrete = [gpu for gpu in gpus if gpu[2] > 0]
-        return discrete or gpus
+        if not discrete or len(discrete) == len(gpus) or not model_path:
+            return discrete or gpus
+
+        if (
+            _argv_places_by_device_position(extra_args or (), os.environ)
+            or _expert_spill_places_tensors_on_cpu(extra_args)
+            or _vulkan_args_pin_a_gpu(extra_args, os.environ)
+        ):
+            return discrete
+
+        # Capacity, not free memory: evicting the resident model before load would flip the pool.
+        discrete_bytes = sum(total for _, _, total in discrete) * 1024**2
+        weights = self._gguf_read_bytes(model_path, lenient = True)
+        if weights <= discrete_bytes:
+            return discrete
+        host_bytes = _host_pinned_input_bytes(self._gguf_tensor_scan(model_path), lazy_mode = "on")
+        if weights - host_bytes <= discrete_bytes:
+            return discrete
+
+        # Name-gated: a desktop iGPU shares host RAM too but runs slower than discrete + CPU spill.
+        names = {row["index"]: row.get("name") or "" for row in self._run_vulkan_probe(binary)}
+        candidates = [
+            gpu
+            for gpu in gpus
+            if gpu[2] <= 0 and _VULKAN_LARGE_APU_NAME_RE.search(names.get(gpu[0], ""))
+        ]
+        if not candidates:
+            return discrete
+        integrated = max(candidates, key = lambda gpu: gpu[1])
+        backed = self._igpu_backed_usable_mib(integrated[1])
+        if weights <= _vram_usable_mib(backed, 0, _active_vram_fraction()) * 1024**2:
+            return [(integrated[0], backed, 0)]
+        return discrete
 
     @staticmethod
     def _run_vulkan_probe(binary: Optional[str] = None) -> list[dict]:

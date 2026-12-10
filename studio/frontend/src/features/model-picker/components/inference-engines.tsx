@@ -3,6 +3,7 @@
 
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
@@ -24,7 +25,11 @@ import { formatGiB } from "@/lib/memory/format";
 import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import { type Ref, useEffect, useRef, useState } from "react";
-import { engineDisplayName, isStackEngine } from "@/lib/managed-engine";
+import {
+  engineDisplayName,
+  engineStage,
+  isStackEngine,
+} from "@/lib/managed-engine";
 import {
   type EngineStatus,
   hasPrecisionChoice,
@@ -348,6 +353,26 @@ function StrataFullInstallNotice({
   );
 }
 
+function EngineStageBadge({
+  engine,
+  className,
+}: {
+  engine: string;
+  className?: string;
+}) {
+  const t = useT();
+  const stage = engineStage(engine);
+  if (!stage) return null;
+  return (
+    <Badge
+      variant="secondary"
+      className={cn("h-4 px-1.5 text-ui-10 text-muted-foreground", className)}
+    >
+      {t(stage === "alpha" ? "shell.alpha" : "shell.beta")}
+    </Badge>
+  );
+}
+
 export function InferenceEnginesSection({
   ref,
 }: { ref?: Ref<HTMLElement> } = {}) {
@@ -382,6 +407,7 @@ export function InferenceEnginesSection({
         <SettingsRow
           key={engine.engine}
           label={nameOf(engine)}
+          badge={<EngineStageBadge engine={engine.engine} />}
           description={engineNote(engine)}
         >
           <EngineInstall engine={engine} management={true} />
@@ -511,6 +537,10 @@ export function InferenceEnginePicker({
                   disabled={!!engine.unsupported_reason}
                 >
                   {nameOf(engine)}
+                  <EngineStageBadge
+                    engine={engine.engine}
+                    className="in-data-[slot=select-trigger]:hidden"
+                  />
                   {engine.installed
                     ? ""
                     : ` (${t("managedEngines.installRequired")})`}

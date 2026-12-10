@@ -724,26 +724,164 @@ ROCM_CONTIGUOUS_KV_ENV = "UNSLOTH_DIFFUSION_ROCM_CONTIGUOUS_KV"
 ROCM_CONTIGUOUS_KV_ARCHES = ("gfx1151",)
 ROCM_CONTIGUOUS_KV_ATTR = "_unsloth_rocm_contiguous_kv"
 _ROCM_CONTIGUOUS_KV_L2: dict[int, int] = {}  # device index -> L2 bytes, gfx1151 cards only
+# gfx1201 (R9700): strided k/v is slower only at a power-of-two token stride >= 8 KiB (32 / 64 heads of 128 bf16),
+# 1.7x-4x from 144 MiB of k + v, none at 128 MiB; other head counts never gain, so the L2 rule would only cost.
+ROCM_CONTIGUOUS_KV_MIN_BYTES: dict[str, tuple[int, int]] = {"gfx1201": (136 * 1024**2, 8 * 1024)}
+_ROCM_CONTIGUOUS_KV_BYTES: dict[
+    int, tuple[int, int]
+] = {}  # device index -> (k + v byte floor, stride floor)
 
 
 def _rocm_contiguous_kv_wanted(key: Any, value: Any) -> bool:
-    """True when one head of the strided ``[B, S, H, D]`` k/v exceeds L2."""
+    """True when one head of the strided ``[B, S, H, D]`` k/v exceeds L2 (gfx1151), or k + v reach the card's byte
+    floor with a qualifying token stride (discrete RDNA)."""
     try:
         if key.dim() != 4 or value.dim() != 4:
             return False
-        l2 = _ROCM_CONTIGUOUS_KV_L2.get(key.device.index)
-        if not l2:
-            return False
+        index = key.device.index
         strided = [t for t in (key, value) if not t.permute(0, 2, 1, 3).is_contiguous()]
-        return sum(t.shape[1] * t.shape[3] for t in strided) * key.element_size() > l2
+        l2 = _ROCM_CONTIGUOUS_KV_L2.get(index)
+        if l2:
+            return sum(t.shape[1] * t.shape[3] for t in strided) * key.element_size() > l2
+        floors = _ROCM_CONTIGUOUS_KV_BYTES.get(index)
+        if not floors or not strided:
+            return False
+        min_bytes, min_stride = floors
+        if min_stride:
+            stride = key.stride(1) * key.element_size()
+            if stride < min_stride or stride & (stride - 1):
+                return False
+        return (key.numel() + value.numel()) * key.element_size() >= min_bytes
     except Exception:  # noqa: BLE001
         return False
+
+
+ROCM_HEADS_MAJOR_COPY_ENV = "UNSLOTH_DIFFUSION_ROCM_HEADS_MAJOR_COPY"
+_HM_ROWS = 64
+_HM_FAILED = [False]  # a launch / JIT failure (not an OOM): the stock copy from then on
+HM_STATS = {"fast": 0}
+
+
+@functools.lru_cache(maxsize = None)
+def _heads_major_kernel() -> Any:
+    import triton
+    import triton.language as tl
+
+    from .triton_closure_globals import publish
+
+    # S / H vary per request and model; specialising them only multiplies JIT variants (D keeps rows aligned)
+    @triton.jit(do_not_specialize = ["S", "H"])
+    def _heads_major_copy(src_ptr, dst_ptr, S, H, sb, ss, sh, D: tl.constexpr, ROWS: tl.constexpr):
+        # one (batch, head) x ROWS tokens per program; each token row is D contiguous elements on both sides
+        bh = tl.program_id(0).to(tl.int64)
+        b = bh // H
+        h = bh - b * H
+        rows = tl.program_id(1) * ROWS + tl.arange(0, ROWS)
+        cols = tl.arange(0, D)
+        mask = rows[:, None] < S
+        src = src_ptr + b * sb + h * sh + rows.to(tl.int64)[:, None] * ss + cols[None, :]
+        dst = dst_ptr + bh * S * D + rows.to(tl.int64)[:, None] * D + cols[None, :]
+        tl.store(dst, tl.load(src, mask = mask), mask = mask)
+
+    return publish(_heads_major_copy)
+
+
+def _hm_enabled() -> bool:
+    return not _HM_FAILED[0] and os.environ.get(
+        ROCM_HEADS_MAJOR_COPY_ENV, ""
+    ).strip().lower() not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+
+
+def _wrapped_or_traced(torch: Any, t: Any) -> bool:
+    """True for tensors the raw-pointer copy must not see: functorch wrappers (vmap / jvp), forward-AD duals, zero
+    tensors / no storage, or any active dispatch mode (make_fx and friends). Unknown: True (stock copy)."""
+    try:
+        functorch = getattr(
+            getattr(torch._C, "_functorch", None), "is_functorch_wrapped_tensor", None
+        )
+        if functorch is not None and functorch(t):
+            return True
+        if torch.autograd.forward_ad.unpack_dual(t)[1] is not None:
+            return True
+        if getattr(torch, "_is_zerotensor", lambda x: False)(t) or (t.numel() and not t.data_ptr()):
+            return True
+        from torch.utils._python_dispatch import _get_current_dispatch_mode
+
+        return _get_current_dispatch_mode() is not None
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _fast_heads_major(t: Any) -> Any:
+    """``t.permute(0, 2, 1, 3).contiguous()`` for a ``[B, S, H, D]`` tensor with dense token rows, as one Triton copy
+    (bytes moved unchanged, so bit-identical); None when the tensor does not qualify. ROCm only (the only caller)."""
+    try:
+        compiling = _thread_compiling()
+    except Exception:  # noqa: BLE001
+        compiling = True
+    if compiling or not _hm_enabled():
+        return None
+    import torch
+
+    if (
+        type(t) is not torch.Tensor  # FakeTensor and other Python subclasses
+        or t.layout != torch.strided
+        or not t.is_cuda
+        or t.requires_grad
+        or t.is_neg()
+        or t.is_conj()
+        or t.dim() != 4
+        or t.dtype not in (torch.bfloat16, torch.float16, torch.float32)
+        or t.stride(3) != 1
+        or t.shape[3] not in (64, 128, 256)
+        or t.shape[1] > 65535 * _HM_ROWS
+    ):
+        return None
+    if _wrapped_or_traced(torch, t):
+        return None
+    B, S, H, D = t.shape
+    try:
+        import triton
+    except Exception:  # noqa: BLE001
+        return None
+    if not callable(getattr(triton, "jit", None)):
+        return None
+    with torch.cuda.device(t.device):
+        # the capture query reads the current device: ask on the operand's card
+        if torch.cuda.is_current_stream_capturing():
+            return None
+        out = torch.empty(
+            (B, H, S, D), dtype = t.dtype, device = t.device
+        )  # an OOM propagates as for the stock copy
+        try:
+            _heads_major_kernel()[(B * H, triton.cdiv(S, _HM_ROWS))](
+                t, out, S, H, t.stride(0), t.stride(1), t.stride(2), D = D, ROWS = _HM_ROWS, num_warps = 4
+            )
+        except torch.OutOfMemoryError:
+            raise
+        except Exception:  # noqa: BLE001 - a launch / JIT problem keeps the stock copy
+            _HM_FAILED[0] = True
+            # a failed HIP launch leaves its error pending; the stock copy's launch would raise it
+            from .host_pinning import consume_cuda_error
+
+            consume_cuda_error()
+            return None
+    HM_STATS["fast"] += 1
+    return out
 
 
 def _heads_major(t: Any) -> Any:
     """``[B, H, S, D]`` memory so the native backend's permute hands SDPA a dense tensor."""
     if t.permute(0, 2, 1, 3).is_contiguous():
         return t
+    fast = _fast_heads_major(t)
+    if fast is not None:
+        return fast.permute(0, 2, 1, 3)
     return t.permute(0, 2, 1, 3).contiguous().permute(0, 2, 1, 3)
 
 
@@ -755,7 +893,7 @@ def _set_arg(args: list, kwargs: dict, index: int, name: str, value: Any) -> Non
 
 
 def _contiguous_native(native_fn: Any) -> Any:
-    """The native backend with the gfx1151 layout fixes: q/k/v during training (token floor), else k/v over L2."""
+    """The native backend with the ROCm layout fixes: q/k/v during training (token floor), else large k/v."""
 
     def _contiguous_kv(*args: Any, **kwargs: Any) -> Any:
         if kwargs.get("_parallel_config") is None:
@@ -800,10 +938,15 @@ def _install_contiguous_native() -> bool:
 
 
 def install_rocm_contiguous_kv(target: Any) -> bool:
-    """gfx1151 only: k/v over L2 reach SDPA contiguous (q is not copied). False elsewhere: other GPUs untouched."""
+    """gfx1151: k/v over L2 reach SDPA contiguous (q is not copied); gfx1201: large k/v with a power-of-two
+    token stride. False elsewhere: other GPUs untouched."""
     if os.environ.get(ROCM_CONTIGUOUS_KV_ENV, "").strip().lower() in ("0", "false", "no", "off"):
         return False
-    if not _is_cuda_rocm(target) or _rocm_gfx_arch(target) not in ROCM_CONTIGUOUS_KV_ARCHES:
+    if not _is_cuda_rocm(target):
+        return False
+    arch = _rocm_gfx_arch(target)
+    floor = ROCM_CONTIGUOUS_KV_MIN_BYTES.get(arch)
+    if arch not in ROCM_CONTIGUOUS_KV_ARCHES and floor is None:
         return False
     try:
         import torch
@@ -821,6 +964,9 @@ def install_rocm_contiguous_kv(target: Any) -> bool:
         l2 = int(getattr(torch.cuda.get_device_properties(index), "L2_cache_size", 0) or 0)
     except Exception:  # noqa: BLE001
         return False
+    if floor is not None:
+        _ROCM_CONTIGUOUS_KV_BYTES[index] = floor
+        return _install_contiguous_native()
     if l2 <= 0:
         return False
     _ROCM_CONTIGUOUS_KV_L2[index] = l2
@@ -2022,6 +2168,25 @@ def _rocm_flash_probe_bytes(
     return weights + batch * (tokens * per_query + kv_tokens * per_key) + scores
 
 
+def _rocm_flash_attention_share(geometry: tuple, tokens: int, kv_tokens: int) -> float:
+    """Upper bound on attention's share of the block's FLOPs over a bucket pair, at the top length (2 * tokens - 1)."""
+    try:
+        hidden, heads, head_dim = (int(v) for v in tuple(geometry)[:3])
+        width = int(geometry[3]) if len(geometry) > 3 else hidden
+        inner = heads * head_dim
+        q = 2 * int(tokens) - 1
+        kv = 2 * int(kv_tokens) - 1
+        if min(hidden, inner, width, q, kv) <= 0:
+            return 1.0
+        cross = len(geometry) > 3 or int(kv_tokens) != int(tokens)
+        linear = 2 * q * (2 * inner * hidden + 8 * hidden * hidden)
+        linear += 2 * kv * 2 * inner * width if cross else 2 * q * 2 * inner * hidden
+        attention = 4 * q * kv * inner
+        return attention / (attention + linear)
+    except Exception:  # noqa: BLE001 - unknown geometry: never skip the timing
+        return 1.0
+
+
 def _rocm_flash_probe_fits(device: str, need: int) -> bool:
     """Probe room: free plus idle cache, less 25% + 256 MiB and the VRAM Budget reserve; unknown is none"""
     try:
@@ -2059,6 +2224,26 @@ def _rocm_flash_geometry_admitted(
     cached = ROCM_FLASH_ADMISSIONS.get(key)
     if cached is not None:
         return bool(cached.get("admitted"))
+    share = _rocm_flash_attention_share(geometry, tokens, kv)
+    if share < ROCM_FLASH_MIN_GAIN and _native_sdpa_fused_serves(
+        device, dtype, int(geometry[1]), int(geometry[2]), tokens, kv, batch
+    ):
+        # Under the gain a timed win is noise (verdicts flipped across processes): route untimed, ignore stored timings.
+        rec = {"admitted": False, "untimed": True, "attention_share": share, "tokens": tokens}
+        if kv != tokens:
+            rec["kv_tokens"] = kv
+        ROCM_FLASH_ADMISSIONS[key] = rec
+        _module_logger().info(
+            "diffusion.attention: ROCm flash at %s query x %s key tokens (hidden %s, heads %s, head_dim %s) "
+            "stays on fused native SDPA untimed: attention is at most %.1f%% of the block, under the %.0f%% "
+            "gain flash must show",
+            tokens,
+            kv,
+            *(str(g) for g in tuple(geometry)[:3]),
+            share * 100.0,
+            ROCM_FLASH_MIN_GAIN * 100.0,
+        )
+        return False
     if stored_only and key in _ROCM_FLASH_STORED_MISSES:
         return (
             None  # traced segments ask for every bucket on every call: read the store once per slot

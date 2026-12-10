@@ -545,3 +545,146 @@ async def test_roblox_studio_launches_its_batch_file_on_windows(monkeypatch, tmp
 def test_figma_row_points_at_the_desktop_server():
     row = editors.resolve_server({"builtin_id": "figma", "builtin_config_json": "{}"})
     assert row["url"] == "http://127.0.0.1:3845/mcp"
+
+
+@pytest.mark.asyncio
+async def test_hosted_unreal_requires_owner_consent_and_uses_only_its_native_scene_tools(
+    monkeypatch,
+):
+    from dataclasses import replace
+
+    from core.inference import tools
+    from integrations.unreal import hosted
+    from utils.account_context import OWNER, arun_as
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOSTED_UNREAL_MCP", "1")
+    private_route = "/mcp-" + ("a" * 48)
+    monkeypatch.setenv(hosted.ROUTE_ENV, private_route)
+    monkeypatch.setattr(hosted, "loopback_bind_active", lambda: True)
+    monkeypatch.setattr(hosted, "tunnel_connector_active", lambda: True)
+    monkeypatch.setattr(hosted, "get_tool_policy", lambda: True)
+    for module in (routes, editors, tools):
+        monkeypatch.setattr(module, "stdio_mcp_enabled", lambda: False)
+    native = Mock(return_value = '{"returnValue":"unsloth-hosted-unreal"}')
+    monkeypatch.setattr(hosted, "call_tool_sync", native)
+    owner = replace(OWNER, credential_gen = "signed-in")
+    setup = EditorSetup(is_enabled = True, consent = True, port = 9070, project_path = "/other/project")
+
+    with pytest.raises(HTTPException, match = "owner session"):
+        await routes.setup_editor("unreal", setup)
+    with pytest.raises(HTTPException, match = "only be configured"):
+        await arun_as(owner, routes.setup_editor("unreal", setup, via_api_key = True))
+    with pytest.raises(HTTPException, match = "consent"):
+        await arun_as(owner, routes.setup_editor("unreal", EditorSetup(is_enabled = True)))
+    native.assert_not_called()
+
+    item = await arun_as(owner, routes.setup_editor("unreal", setup))
+    assert item.hosted and item.available and item.is_enabled
+    assert item.port == 8000 and not item.project_path
+    row = db.get_server_for_tool("unreal")
+    assert row["url"] == hosted.ADDRESS and row["headers_json"] is None
+    native.assert_called_once()
+    assert native.call_args.args == (
+        hosted.ORIGIN + private_route,
+        None,
+        "call_tool",
+        {"toolset_name": hosted.TOOLSET, "tool_name": "connection", "arguments": {}},
+    )
+    assert [tool["name"] for tool in tools._catalog_tools(row)] == [
+        "get_scene",
+        "add_actors",
+        "update_actors",
+    ]
+    assert not tools._mcp_server_allowed(row)
+
+
+@pytest.mark.asyncio
+async def test_hosted_godot_tests_only_the_operator_configured_loopback_server(monkeypatch):
+    from dataclasses import replace
+
+    from integrations.godot import hosted
+    from utils.account_context import OWNER, arun_as
+
+    monkeypatch.setenv(hosted.TOKEN_ENV, TOKEN)
+    monkeypatch.setattr(hosted, "loopback_bind_active", lambda: True)
+    monkeypatch.setattr(hosted, "tunnel_connector_active", lambda: True)
+    monkeypatch.setattr(hosted, "get_tool_policy", lambda: True)
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: False)
+    native = Mock(return_value = '{"connection":"unsloth-hosted-godot"}')
+    monkeypatch.setattr(hosted, "call_tool_sync", native)
+    owner = replace(OWNER, credential_gen = "signed-in")
+
+    with pytest.raises(HTTPException, match = "owner session"):
+        await routes.test_editor("godot", EditorTest(consent = True))
+    native.assert_not_called()
+    item = await arun_as(
+        owner, routes.setup_editor("godot", EditorSetup(is_enabled = True, consent = True, port = 3000))
+    )
+    assert item.hosted and item.is_enabled and item.port == 9080
+    native.assert_called_once()
+    assert native.call_args.args == (
+        hosted.ENDPOINT,
+        {"Authorization": f"Bearer {TOKEN}"},
+        "unsloth_chat_scene",
+        {"action": "connection"},
+    )
+    row = db.get_server_for_tool("godot")
+    assert row["url"] == hosted.ADDRESS and row["headers_json"] is None
+
+
+@pytest.mark.asyncio
+async def test_hosted_unity_can_use_the_operator_pinned_cli_while_stdio_is_disabled(
+    tmp_path, monkeypatch
+):
+    from dataclasses import replace
+
+    from integrations.unity import hosted
+    from utils.account_context import OWNER, arun_as
+
+    cli = tmp_path / "unity"
+    cli.touch(mode = 0o700)
+    project = tmp_path / "project"
+    (project / "Packages").mkdir(parents = True)
+    (project / "Packages" / "manifest.json").write_text('{"dependencies": {}}')
+    monkeypatch.setenv(hosted.CLI_ENV, str(cli))
+    monkeypatch.setenv(hosted.PROJECT_ENV, str(project))
+    monkeypatch.setattr(hosted, "loopback_bind_active", lambda: True)
+    monkeypatch.setattr(hosted, "tunnel_connector_active", lambda: True)
+    monkeypatch.setattr(hosted, "get_tool_policy", lambda: True)
+    monkeypatch.setattr(routes, "stdio_mcp_enabled", lambda: False)
+    backend = AsyncMock(return_value = '{"connection":"unsloth-hosted-unity"}')
+    monkeypatch.setattr(hosted, "_invoke", backend)
+    owner = replace(OWNER, credential_gen = "signed-in")
+
+    with pytest.raises(HTTPException, match = "owner session"):
+        await routes.test_editor("unity", EditorTest(consent = True))
+    backend.assert_not_awaited()
+    result = await arun_as(
+        owner, routes.setup_editor("unity", EditorSetup(is_enabled = True, consent = True))
+    )
+    assert result.hosted and result.is_enabled
+    backend.assert_awaited_once_with("connection", "probe", {})
+    assert db.get_server_for_tool("unity")["url"] == hosted.ADDRESS
+
+
+@pytest.mark.parametrize("builtin_id", ["blender", "godot", "unity", "unreal"])
+def test_a_row_saved_before_hosted_mode_keeps_its_state(builtin_id, monkeypatch):
+    # Rows written by older builds carry no "hosted" key; they must stay enabled and consented.
+    monkeypatch.delenv("UNSLOTH_STUDIO_HOSTED_BLENDER_MCP", raising = False)
+    for env in ("GODOT", "UNITY", "UNREAL"):
+        monkeypatch.delenv(f"UNSLOTH_STUDIO_HOSTED_{env}_MCP_TOKEN", raising = False)
+    row = {
+        "id": "legacy",
+        "builtin_id": builtin_id,
+        "is_enabled": 1,
+        "builtin_config_json": json.dumps({"port": 9876, "consent": True}),
+    }
+    if builtin_id == "blender":
+        assert blender.enabled_for_mode(row)
+        assert blender.catalog_item(row, detect = False).is_enabled
+        assert not blender.catalog_item(row, detect = False).hosted
+    else:
+        item = editors.catalog_item(builtin_id, row, detect = False)
+        assert item.is_enabled and not item.hosted
+        assert routes._consented(row, hosted = False)
+        assert not routes._consented(row, hosted = True)

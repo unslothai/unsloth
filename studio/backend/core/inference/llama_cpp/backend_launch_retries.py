@@ -94,6 +94,7 @@ from .moe_cache import (
     _MOE_CACHE_USER_OWNED_FLAGS,
 )
 from .placement_args import (
+    _UNKNOWN_TOKENIZER_RE,
     _MMPROJ_OFFLOAD_ENV_VAR,
     _paravirtual_draft_ngl_flag,
     _paravirtual_mmproj_pinnable,
@@ -439,10 +440,23 @@ class _LaunchRetryMixin:
         )
 
     @staticmethod
+    def _installed_release_tag(binary: Optional[str]) -> Optional[str]:
+        """Install-marker release tag (e.g. 'b12858-mix-86f7dbf'); None for a source build or on error."""
+        if not binary:
+            return None
+        try:
+            from utils.llama_cpp_freshness import read_install_marker
+            marker = read_install_marker(binary) or {}
+            tag = marker.get("release_tag") or marker.get("tag")
+        except Exception:
+            return None
+        return tag.strip() if isinstance(tag, str) and tag.strip() else None
+
+    @staticmethod
     def _output_has_nonprojector_diagnostic(output: str) -> bool:
         """Output naming a real non-projector cause, like OOM, must surface instead of a text-only retry."""
         text = (output or "").lower()
-        return any(
+        return bool(_UNKNOWN_TOKENIZER_RE.search(text)) or any(
             m in text
             for m in (
                 "out of memory",

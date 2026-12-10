@@ -201,6 +201,9 @@ from .hf_offline import (
     _hf_offline_if_unreachable,
 )
 from .launch_flags import (
+    _AUTO_DFLASH_ENV,
+    _auto_dflash_enabled,
+    _dflash_wants_adaptive,
     _CPU_DEVICE_VALUES,
     _DEFAULT_LLAMA_N_UBATCH,
     _DFLASH2_TAP_FIX_ENV,
@@ -266,6 +269,7 @@ from .log import (
     logger,
 )
 from .memory_policy import (
+    _requested_kv_type,
     _APPLE_AUTO_CTX,
     _AUTO_OFFLOAD_CTX,
     _CPU_AUTO_RAM_SHARE,
@@ -1008,7 +1012,10 @@ class _LoadMixin:
                         # capability-aware 'resolved'. An explicit 'dflash' still fetches.
                         if (
                             not dflash_draft_path
-                            and _spec_canon in ("auto", "dflash")
+                            and (
+                                _spec_canon == "dflash"
+                                or (_spec_canon == "auto" and _auto_dflash_enabled())
+                            )
                             and not _auto_dflash_blocked_by_tensor()
                             and not self._dspark_wins_auto(
                                 binary = binary,
@@ -1131,6 +1138,18 @@ class _LoadMixin:
 
             # DSpark keeps first refusal, matching llama.cpp's own downloader.
             if (
+                _spec_canon == "auto"
+                and dflash_draft_path
+                and not _extra_args_set_spec_type(extra_args)
+                and not _auto_dflash_enabled()
+            ):
+                logger.info(
+                    "Auto: keeping MTP; DFlash sidecar %s is used only when DFlash is chosen in the "
+                    "Speculative Decoding dropdown (or %s=1).",
+                    dflash_draft_path,
+                    _AUTO_DFLASH_ENV,
+                )
+            elif (
                 _spec_canon == "auto"
                 and dflash_draft_path
                 and not _extra_args_set_spec_type(extra_args)
@@ -1424,6 +1443,7 @@ class _LoadMixin:
                 )
                 cache_override = parse_cache_override(extra_args)
                 _kv_step_user_type = _kv_step_user_owned(cache_type_kv, extra_args)
+                _requested_kv = _requested_kv_type(cache_type_kv)
                 # Budget the heavier of asymmetric K/V extras; this only affects the reserve.
                 _extras_cache = _extra_args_main_cache_type_for_budget(extra_args)
                 cache_type_kv = _extras_cache if _extras_cache is not None else cache_type_kv
@@ -1847,7 +1867,12 @@ class _LoadMixin:
                         else frozenset()
                     )
                     if is_vulkan_backend and not gpu_ids and gpu_memory_mode != "manual":
-                        _gpu_mem = self._vulkan_auto_gpu_memory(_gpu_mem)
+                        _gpu_mem = self._vulkan_auto_gpu_memory(
+                            _gpu_mem,
+                            None if tensor_parallel or n_cpu_moe else model_path,
+                            extra_args,
+                            binary,
+                        )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     # Fail-open if none match so a stale UI choice can't strand the load on CPU.
                     if gpu_ids:
@@ -1941,7 +1966,6 @@ class _LoadMixin:
                         n_parallel = 1  # allow-slot-clamp: weights spill to host RAM
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
                         planned_kv_unified = _kv_unified_from_args(extra_args, default = False)
-                    # Auto placement only; Vulkan auto already dropped its iGPUs above.
                     if not gpu_ids and not is_vulkan_backend and len(gpus) > 1:
                         _unified = self._rocm_unified_memory_gpu_ids()
                         # CUDA ids are ordinals; nvidia-smi rows are PCI indices. Join only
@@ -2444,6 +2468,11 @@ class _LoadMixin:
                                 backend = self._dflash_draft_gpu_backend(binary),
                                 spilled = False,
                                 qwen4 = self._is_qwen4_model(model_path),
+                                adaptive = bool(
+                                    (self.probe_server_capabilities(binary) or {}).get(
+                                        "supports_spec_draft_adaptive"
+                                    )
+                                ),
                             )
                             if _mtp_effective == "dflash" and _detected_gpus
                             else _mtp_default_draft_n_max(
@@ -8181,7 +8210,6 @@ class _LoadMixin:
                     gpu_indices, tp_tensor_split = self._picker_ordered_gpu_indices(
                         gpu_ids, gpu_indices, tp_tensor_split
                     )
-                # Auto Vulkan fit prefers discrete GPUs and keeps that pool pinned.
                 elif (
                     is_vulkan_backend
                     and gpu_memory_mode != "manual"
@@ -8834,8 +8862,10 @@ class _LoadMixin:
                         cmd.extend(["--cache-type-k", cache_type_kv])
                     if not _extra_args_set_any_flag(extra_args, _CACHE_TYPE_V_FLAGS):
                         cmd.extend(["--cache-type-v", cache_type_kv])
-                    # A stepped type is the fit's pick, not the user's: report the request (Auto).
-                    self._cache_type_kv = None if _kv_step_chosen is not None else cache_type_kv
+                    # The ask, not a stepped or extras type: a client saving that back would turn Auto into a pin.
+                    self._cache_type_kv = (
+                        _requested_kv if _requested_kv in _valid_cache_types else None
+                    )
                     self._effective_cache_type_kv = cache_type_kv
                     self._cache_type_kv_auto_stepped = _kv_step_chosen is not None
                     if _kv_step_chosen is not None and explicit_ctx:
@@ -9794,13 +9824,12 @@ class _LoadMixin:
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
                     # Measured on NVIDIA CUDA only.
-                    _cpu_share = (
-                        _moe_cache_cpu_share_tokens(
-                            cmd, server_caps, link_gbps = self._nvidia_max_link_gbps()
+                    _cpu_share = []
+                    if self._mtp_draft_gpu_backend(binary) == "cuda":
+                        _link_gbps, _link_gen = self._nvidia_host_link() or (None, None)
+                        _cpu_share = _moe_cache_cpu_share_tokens(
+                            cmd, server_caps, link_gbps = _link_gbps, link_gen = _link_gen
                         )
-                        if self._mtp_draft_gpu_backend(binary) == "cuda"
-                        else []
-                    )
                     self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
@@ -13276,6 +13305,7 @@ class _LoadMixin:
                 # flash-attn crash recovery) reset quantized V to f16, so the matcher needs it or
                 # repeat loads are rejected.
                 self._requested_cache_types = _planned_cache_pair
+                self._requested_cache_type_kv = _requested_kv
                 self._slot_ctx_checkpoints = effective_ctx_checkpoints_for_caps(
                     server_caps, _last_spawn_cmd, None, env = env
                 )
@@ -13711,6 +13741,7 @@ class _LoadMixin:
                     spilled = spilled,
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
+                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
                 )
             if (
                 split_across_gpus
@@ -13809,6 +13840,21 @@ class _LoadMixin:
                     str(draft_n_max),
                 ]
             )
+            if (
+                gpus
+                and spec_draft_n_max is None
+                and spill_draft_n_max is None
+                and _extra_args_spec_draft_n_max(extra_args) is None
+                and "--spec-draft-adaptive" not in (extra_args or [])
+                and _dflash_wants_adaptive(
+                    backend = self._dflash_draft_gpu_backend(binary),
+                    spilled = spilled,
+                    split = split_across_gpus,
+                    qwen4 = self._is_qwen4_model(model_path),
+                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
+                )
+            ):
+                flags.append("--spec-draft-adaptive")
             if draft_device:
                 # Check capability first, as DSpark does: a missing sidecar is usually the binary's fault.
                 flags.extend(["--spec-draft-device", draft_device])

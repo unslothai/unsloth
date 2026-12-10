@@ -55,6 +55,11 @@ _SHARD_FULL_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _SHARD_RE = re.compile(r"^(.*)-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 
 
+_VULKAN_LARGE_APU_NAME_RE = re.compile(
+    r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|gfx1151", re.IGNORECASE
+)
+
+
 def _gguf_set_bytes(path: Path) -> int:
     """Size of a GGUF plus, when it is a split one, its sibling shards: llama-server opens the whole set."""
     total = 0

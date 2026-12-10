@@ -45,6 +45,7 @@ import re
 import struct
 
 from core.inference.inference_gate import holds_inference
+from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
@@ -434,6 +435,8 @@ from .log import (
     logger,
 )
 from .core_types import (
+    _ANSWER_STOPS_RELEASED,
+    _answer_stops_release,
     _GGUF_AUDIO_READ_TIMEOUT,
     LlamaServerNotFoundError,
     _gpu_short_message,
@@ -677,6 +680,7 @@ from .tool_loop_text import (
     client_tool_calls_in,
 )
 from .gguf_cache import (
+    _VULKAN_LARGE_APU_NAME_RE,
     _SHARD_FULL_RE,
     _SHARD_RE,
     _gguf_set_bytes,
@@ -816,6 +820,7 @@ from .load_markers import (
     _retry_failed_auto_tensor_split,
 )
 from .memory_policy import (
+    _requested_kv_type,
     _MTP_MIN_SIZE_B,
     _CTX_FIT_VRAM_FRACTION,
     _FIT_MIN_CTX,
@@ -945,6 +950,11 @@ from .memory_policy import (
     _spilled_moe_auto_ctx,
 )
 from .launch_flags import (
+    _AUTO_DFLASH_ENV,
+    _DFLASH_ADAPTIVE_BACKENDS,
+    _DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA,
+    _auto_dflash_enabled,
+    _dflash_wants_adaptive,
     _linux_math_core_count,
     _studio_cpu_thread_cap,
     _spilled_decode_threads,
@@ -1054,6 +1064,8 @@ from .launch_flags import (
     _device_selection_is_cpu,
 )
 from .draft_args import (
+    _VULKAN_BUFFER_NAME_RE,
+    _vulkan_args_pin_a_gpu,
     _CUDA_LIKE_DEVICE_RE,
     _spawn_draft_on_target,
     _sidecar_borrows_output,
@@ -1130,6 +1142,7 @@ from .draft_args import (
     _extra_args_draft_device_pin,
 )
 from .placement_args import (
+    _UNKNOWN_TOKENIZER_RE,
     _paravirtual_metal_allowed,
     _USE_ALL_GPUS_ENV,
     _gguf_use_all_gpus,
@@ -1215,6 +1228,7 @@ from .batch_args import (
     _expert_spill_places_tensors_on_cpu,
 )
 from .moe_cache import (
+    _MOE_CACHE_CPU_SHARE_MAX_LINK_GEN,
     _MOE_CACHE_AUTO_TOKENS,
     _MOE_CACHE_MIN_RESIDENT_SHARE,
     _MOE_CACHE_MAX_RESIDENT_SHARE,

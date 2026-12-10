@@ -3,6 +3,7 @@
 
 """LlamaCppBackend: lifecycle, start failure classification."""
 
+from .placement_args import _UNKNOWN_TOKENIZER_RE
 import os
 import re
 import sys
@@ -659,6 +660,25 @@ class _StartFailureMixin:
                 f"architecture ('{arch}'). Check the model card for its required runtime. "
                 "If the model is newer than this llama.cpp build, updating llama.cpp may "
                 "add support; a model requiring a custom runtime may still be incompatible."
+            )
+
+        # #21397: b12858 refused Qwen4's 'qwen4' pre-tokenizer; only a newer llama.cpp loads it.
+        tokenizer_match = _UNKNOWN_TOKENIZER_RE.search(output or "")
+        if tokenizer_match and not is_ollama:
+            kind = "pre-tokenizer" if tokenizer_match.group(1) else "tokenizer"
+            build = LlamaCppBackend._installed_release_tag(binary)
+            installed = f"llama.cpp ({_short(build)})" if build else "llama.cpp"
+            remedy = (
+                "Update llama.cpp in Settings > About > Engines, or run `unsloth studio update`."
+                if LlamaCppBackend._is_unsloth_managed_binary(binary)
+                else "Update or rebuild that custom llama.cpp, or switch back to the bundled runtime."
+            )
+            # Usually a newer model, but a fork's converter can write a name upstream never adds.
+            return (
+                f"The installed {installed} does not recognise this GGUF's {kind} "
+                f"('{_short(tokenizer_match.group(2))}'), usually because the model is newer "
+                f"than this llama.cpp build. {remedy} If that does not help, check the model "
+                "card for its required runtime."
             )
 
         # Other Ollama compat failures, only when the output shows a GGUF compat issue.

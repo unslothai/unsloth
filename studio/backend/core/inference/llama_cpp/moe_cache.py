@@ -79,8 +79,9 @@ _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 _MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
 _MOE_CACHE_CPU_SHARE_DEFAULT = "1"
-# Default share only on links up to 16 GB/s (PCIe 3 x16 / 4 x8); a B200 on PCIe 5 x16 decoded 35% slower at share 1.
+# Gen cap as well as GB/s: PCIe 4 x8 (15.75 GB/s) lost decode at share 1 on every host measured.
 _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS = 16.0
+_MOE_CACHE_CPU_SHARE_MAX_LINK_GEN = 3
 _PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
@@ -172,6 +173,7 @@ def _moe_cache_cpu_share_tokens(
     caps: Optional[Mapping[str, Any]],
     env: Optional[Mapping[str, str]] = None,
     link_gbps: Optional[float] = None,
+    link_gen: Optional[int] = None,
 ) -> list[str]:
     if not (caps or {}).get("supports_moe_cache_cpu_share"):
         return []
@@ -187,7 +189,12 @@ def _moe_cache_cpu_share_tokens(
     if raw in _MOE_SWITCH_OFF:
         return []
     if raw in ("", "auto"):
-        if link_gbps is None or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS:
+        if (
+            link_gbps is None
+            or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS
+            or link_gen is None
+            or link_gen > _MOE_CACHE_CPU_SHARE_MAX_LINK_GEN
+        ):
             return []
         raw = _MOE_CACHE_CPU_SHARE_DEFAULT
     elif raw in _MOE_SWITCH_ON:

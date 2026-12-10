@@ -2321,6 +2321,39 @@ def _account_owned_load(method):
     return wrapped
 
 
+_REPLICA_PRIMARY = threading.local()
+
+
+def _card_replica_dispatch(method):
+    """Through the card-replica line when this load has one; else a plain render, measured once on an Automatic load."""
+
+    @functools.wraps(method)
+    def wrapped(self, *args, **kwargs):
+        if (
+            args
+            or getattr(_REPLICA_PRIMARY, "active", False)
+            or kwargs.get("_hires_pass") is not None
+        ):
+            return method(self, *args, **kwargs)
+
+        def primary(**call):
+            _REPLICA_PRIMARY.active = True
+            try:
+                return method(self, **call)
+            finally:
+                _REPLICA_PRIMARY.active = False
+
+        pool = self._live_card_replica_pool(primary)
+        if pool is None:
+            self._open_card_replica_measure()
+            result = method(self, **kwargs)
+            self._note_card_replica_measure()
+            return result
+        return pool.run_request(kwargs)
+
+    return wrapped
+
+
 def _release_render_on_unload(method):
     """Cancelled-render traceback pins pipe past teardown's clear; drop frames and clear again."""
 
@@ -5785,6 +5818,11 @@ class DiffusionBackend:
         self._unload_waiters = 0
         # _generate_lock serialises generations and is the ONLY lock the denoise holds.
         self._generate_lock = threading.Lock()
+        self._card_replicas_lock = threading.Lock()
+        self._card_replicas_next: Any = None
+        self._card_replica_pool: Any = None
+        # Cancel event -> account of each render running on a replica: Stop reaches them like the primary's.
+        self._replica_generate_cancels: dict[threading.Event, Optional[str]] = {}
         # Waiting generations in arrival order: only the head competes for _generate_lock.
         self._slot_turns: collections.deque = collections.deque()
         self._slot_turn_changed = threading.Condition(threading.Lock())
@@ -7391,6 +7429,7 @@ class DiffusionBackend:
         ``int8_attention``: ``auto`` / ``on`` / ``off`` for Studio's INT8 attention kernel on this load (None: auto),
         resolved once here into the load's ``Int8Policy``.
         ``lora_fuse``: ``auto`` / ``on`` / ``off`` LoRA fold on this load (None / auto: the env switch, else off)."""
+        replica_args = {k: v for k, v in locals().items() if k != "self"}
         from .diffusion_int8_attention import normalize_int8_attention, resolve_policy
         from .diffusion_lora_fuse import normalize_lora_fuse
 
@@ -7476,6 +7515,11 @@ class DiffusionBackend:
         if auto_ordinal:
             # Automatic, after validation: one GPU, Apple, CPU and ROCm skip every probe here.
             gpu_ordinal = auto_cuda_ordinal_for_load()
+        card_replicas = None
+        if gpu_ordinals == AUTOMATIC_ORDINALS:
+            card_replicas, gpu_ordinals = self._plan_card_replicas(
+                replica_args, gpu_ordinal, gpu_ordinals
+            )
         # Refuse an EXPLICIT precision this host can never honor before the load starts (409, no
         # eviction or download); footprint declines surface mid-load via load-progress.
         self.assert_precision_available(
@@ -7502,6 +7546,10 @@ class DiffusionBackend:
                 raise RuntimeError("A diffusion load is already in progress.")
             self._load_token += 1
             token = self._load_token
+            if card_replicas is not None:
+                card_replicas.token = token
+            with self._card_replicas_lock:
+                self._card_replicas_next = card_replicas
             # New event per load, never clear(): unload() sets the event the running worker holds, so clearing would un-cancel it. The token is the commit guard.
             cancel_event = threading.Event()
             self._cancel_event = cancel_event
@@ -7551,6 +7599,205 @@ class DiffusionBackend:
             daemon = True,
         ).start()
         return self.status()
+
+    def _plan_card_replicas(
+        self, begin_args: dict[str, Any], primary: Optional[int], ordinals: Any
+    ) -> tuple[Any, Any]:
+        try:
+            from . import diffusion_card_replicas as card_replicas
+            from .diffusion_multigpu import (
+                automatic_selection,
+                models_kept_loaded,
+                same_model_secondaries,
+            )
+
+            if card_replicas.replica_mode() == card_replicas.MODE_OFF:
+                return None, ordinals
+            if resolve_diffusion_device_target().device != "cuda":
+                return None, ordinals
+            selection = automatic_selection(primary)
+            if selection is None or not selection.secondaries:
+                return None, ordinals
+            plan, key, note = card_replicas.plan_for_load(
+                begin_args,
+                selection,
+                kept_loaded = models_kept_loaded(),
+                same_model = same_model_secondaries,
+            )
+            measure_cards = (int(selection.primary), *map(int, same_model_secondaries(selection)))
+        except Exception as exc:  # noqa: BLE001 -- today's Automatic placement
+            logger.debug("diffusion.replicas: planning skipped (%s)", exc)
+            return None, ordinals
+        if note:
+            logger.info("diffusion.replicas: %s", note)
+        if plan is None and key is None:
+            return None, ordinals
+        record = card_replicas.LoadReplicas(
+            token = -1,
+            child_kwargs = card_replicas.child_load_kwargs(begin_args),
+            plan = plan,
+            measure_key = key,
+            note = note,
+            measure_cards = measure_cards,
+        )
+        # Automatic placement stays as it is; a replica takes its card back only when one starts.
+        return record, ordinals
+
+    def _live_card_replica_pool(self, primary: Callable[..., Any]) -> Any:
+        stale = None
+        with self._card_replicas_lock:
+            pool = self._card_replica_pool
+            state = self._state
+            if pool is not None and (pool.closed or pool.state is not state):
+                stale, pool = pool, None
+                self._card_replica_pool = None
+            record = self._card_replicas_next
+            if (
+                pool is None
+                and record is not None
+                and record.plan is not None
+                and state is not None
+                and record.token == self._load_token
+                and self._loading is None
+            ):
+                from .diffusion_card_replicas import ImageReplicaPool
+                pool = ImageReplicaPool(
+                    primary,
+                    state,
+                    record.plan,
+                    record.child_kwargs,
+                    record.token,
+                    free_card = functools.partial(self._free_card_for_replica, state = state),
+                    track_cancel = self._track_replica_cancel,
+                )
+                self._card_replica_pool = pool
+        if stale is not None:
+            from .diffusion_card_replicas import stop_pool
+            stop_pool(stale)
+        return pool
+
+    def _track_replica_cancel(self, cancel: threading.Event) -> Callable[[], None]:
+        """A replica render is this process' generation too: Stop, progress and the account holder guards see it."""
+        from utils.account_context import current_account_id
+
+        from contextlib import ExitStack
+
+        holder = ExitStack()
+        try:
+            from hub.services.models.account_access import media_generation_slot
+            holder.enter_context(media_generation_slot("diffusion"))
+        except ImportError:
+            pass
+        with self._generation_cancel_lock:
+            self._replica_generate_cancels[cancel] = current_account_id()
+
+        def untrack() -> None:
+            with self._generation_cancel_lock:
+                self._replica_generate_cancels.pop(cancel, None)
+            holder.close()
+
+        return untrack
+
+    def _free_card_for_replica(
+        self,
+        ordinal: int,
+        state: Any = None,
+    ) -> list[str]:
+        """Runs with the primary held by the replica line (no render); raises if ``state`` is no longer the current load."""
+        from .diffusion_card_replicas import collapse_split_onto_primary
+        with self._generate_lock, self._lock:
+            current = self._state
+            if current is None:
+                raise RuntimeError(DIFFUSION_NOT_LOADED_MSG)
+            if state is not None and current is not state:
+                raise RuntimeError("the load changed before the replica started")
+            return collapse_split_onto_primary(current.pipe, ordinal)
+
+    def _open_card_replica_measure(self) -> None:
+        with self._card_replicas_lock:
+            record = self._card_replicas_next
+            if (
+                record is None
+                or record.measure_key is None
+                or record.measured is not None
+                or record.token != self._load_token
+            ):
+                return
+        try:
+            from .diffusion_card_replicas import reset_card_peaks
+            reset_card_peaks()
+        except Exception as exc:  # noqa: BLE001 -- measurement only
+            logger.debug("diffusion.replicas: peak reset skipped (%s)", exc)
+
+    def _note_card_replica_measure(self) -> None:
+        with self._card_replicas_lock:
+            record = self._card_replicas_next
+            state = self._state
+            if (
+                record is None
+                or record.measure_key is None
+                or record.measured is not None
+                or record.token != self._load_token
+                or state is None
+            ):
+                return
+            # Once per load, even if the measure fails.
+            record.measured = False
+        try:
+            from . import diffusion_card_replicas as card_replicas
+            from .diffusion_multigpu import placement_decision
+
+            verdict = card_replicas.measure_verdict(
+                state.pipe, placement_decision, multigpu_placement_status, record.measure_cards
+            )
+            if verdict is None:
+                return
+            card_replicas.write_verdict(record.measure_key, verdict)
+            record.measured = verdict
+            logger.info(
+                "diffusion.replicas: measured %s: %s",
+                "eligible" if verdict.eligible else "not eligible",
+                verdict.reason,
+            )
+        except Exception as exc:  # noqa: BLE001 -- measurement only
+            logger.debug("diffusion.replicas: measurement skipped (%s)", exc)
+
+    def card_replicas_serving(self) -> bool:
+        """This load plans one-card copies on other cards: requests are not coalesced into one call."""
+        with self._card_replicas_lock:
+            record = self._card_replicas_next
+            return bool(
+                record is not None and record.plan is not None and record.token == self._load_token
+            )
+
+    def _stop_card_replicas(self) -> None:
+        with self._card_replicas_lock:
+            pool, self._card_replica_pool = self._card_replica_pool, None
+        if pool is not None:
+            from .diffusion_card_replicas import stop_pool
+            stop_pool(pool)
+
+    def _card_replicas_status(self) -> Optional[dict[str, Any]]:
+        with self._card_replicas_lock:
+            pool = self._card_replica_pool
+            record = self._card_replicas_next
+            if record is not None and record.token != self._load_token:
+                record = None
+        if pool is not None and not pool.closed:
+            return {**pool.describe(), "summary": pool.plan.reason}
+        if record is None:
+            return None
+        from .diffusion_card_replicas import replica_mode
+
+        out: dict[str, Any] = {"mode": replica_mode(), "active": False, "servers": 1}
+        if record.plan is not None:
+            out["summary"] = record.plan.reason
+            out["status"] = "planned: another card starts a copy once a request waits"
+        else:
+            out["summary"] = record.note
+            if record.measured:
+                out["measured"] = record.measured.as_dict()
+        return out
 
     def _bg_compile_running(self) -> bool:
         state = self._state
@@ -18202,6 +18449,7 @@ class DiffusionBackend:
         except Exception:  # noqa: BLE001 - no seeds, main's compile
             return None
 
+    @_card_replica_dispatch
     @_release_render_on_unload
     @keeps_system_awake
     @holds_inference
@@ -20622,7 +20870,8 @@ class DiffusionBackend:
         gen = self._gen
         if gen is None or gen.total_steps <= 0:
             return {
-                "active": False,
+                # A render on a card replica has no step feed here but still runs.
+                "active": bool(getattr(self, "_replica_generate_cancels", None)),
                 "step": 0,
                 "total_steps": 0,
                 "fraction": 0.0,
@@ -20652,6 +20901,10 @@ class DiffusionBackend:
             ):
                 active.set()
                 hit = True
+            for cancel, account in list(getattr(self, "_replica_generate_cancels", {}).items()):
+                if expected_account is None or account in (None, expected_account):
+                    cancel.set()
+                    hit = True
             if self._stop_waiting_locked(expected_account):
                 hit = True
             if hit:
@@ -20794,6 +21047,8 @@ class DiffusionBackend:
         return self.status()
 
     def _unload_locked(self) -> None:
+        # The one-card copies leave their cards before anything is freed or replanned.
+        self._stop_card_replicas()
         release_load_budget_fraction("image")
         int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
         if int8_gemm_mod is not None:
@@ -20880,6 +21135,17 @@ class DiffusionBackend:
         """(owner, ``transformer_cache_stats``) from one read; the owner is never part of status()."""
         state = self._state
         return static_skip_view(state.pipe) if state is not None else (None, None)
+
+    def _multi_gpu_status(self, pipe: Any) -> Optional[dict[str, Any]]:
+        out = multigpu_placement_status(pipe)
+        try:
+            replicas = self._card_replicas_status()
+        except Exception as exc:  # noqa: BLE001 -- status never fails on it
+            logger.debug("diffusion.replicas: status skipped (%s)", exc)
+            replicas = None
+        if replicas is None:
+            return out
+        return {**(out or {}), "replicas": replicas}
 
     def status(self) -> dict[str, Any]:
         state = self._state
@@ -21007,7 +21273,7 @@ class DiffusionBackend:
             "baked_lora_specs": _baked_lora_specs(state.pipe),
             "lora_fuse": lora_fuse_status(state.pipe),
             "load_lora_specs": _load_lora_specs(state.pipe),
-            "multi_gpu": multigpu_placement_status(state.pipe),
+            "multi_gpu": self._multi_gpu_status(state.pipe),
             # What an explicit Precision pick would be refused for on this family and card, so the UI disables it.
             "precision_options": precision_options(
                 state.family.name,
@@ -21793,12 +22059,16 @@ def _progress(
 
 
 _diffusion_backend: Optional[DiffusionBackend] = None
+_diffusion_backend_lock = threading.RLock()
 
 
 def get_diffusion_backend() -> DiffusionBackend:
     global _diffusion_backend
     if _diffusion_backend is None:
-        _diffusion_backend = DiffusionBackend()
+        # Polls build it from worker threads; two cold callers must not each construct one.
+        with _diffusion_backend_lock:
+            if _diffusion_backend is None:
+                _diffusion_backend = DiffusionBackend()
     return _diffusion_backend
 
 

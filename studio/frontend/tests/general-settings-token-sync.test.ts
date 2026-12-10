@@ -224,6 +224,7 @@ function generalTab(initialToken: string) {
     "../components/notification-frequency-select": componentStub,
     "../components/settings-row": componentStub,
     "../components/settings-section": componentStub,
+    "../components/spellcheck-language-row": componentStub,
     "../components/studio-version-section": componentStub,
     "../use-desktop-app-version": { useDesktopAppVersion: noop },
     "../hooks/use-desktop-boolean-setting": {

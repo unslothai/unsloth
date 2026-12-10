@@ -6770,12 +6770,16 @@ def _progress(
 
 
 _sd_cpp_backend: Optional[SdCppDiffusionBackend] = None
+_sd_cpp_backend_lock = threading.RLock()
 
 
 def get_sd_cpp_backend() -> SdCppDiffusionBackend:
     global _sd_cpp_backend
     if _sd_cpp_backend is None:
-        _sd_cpp_backend = SdCppDiffusionBackend()
+        # Polls build it from worker threads; two cold callers must not each construct one.
+        with _sd_cpp_backend_lock:
+            if _sd_cpp_backend is None:
+                _sd_cpp_backend = SdCppDiffusionBackend()
     return _sd_cpp_backend
 
 

@@ -90,7 +90,16 @@ def verdict_key(state: Any, width: Any, height: Any, steps: Any, size: int) -> s
     except Exception:  # noqa: BLE001
         stock = not qk_rope_enabled()
     qk = "#qkstock" if stock else ""
-    return f"{load_key(state)}#{shape_key(width, height, steps)}#k{int(size)}{rows}{qk}"
+    # the per-row AdaLN kernels switched off (UNSLOTH_H3_ROW_MOD=0, or UNSLOTH_H3_ROW_MOD_ROCM=0 on ROCm): own verdict
+    from .video_minimax_h3_rowmod import rocm_refused as row_mod_rocm_refused, row_mod_enabled
+
+    try:
+        import torch
+        rm_stock = not row_mod_enabled() or row_mod_rocm_refused(torch)
+    except Exception:  # noqa: BLE001
+        rm_stock = not row_mod_enabled()
+    rm = "#rmstock" if rm_stock else ""
+    return f"{load_key(state)}#{shape_key(width, height, steps)}#k{int(size)}{rows}{qk}{rm}"
 
 
 def lookup(state: Any, width: Any, height: Any, steps: Any, size: int) -> Optional[dict]:

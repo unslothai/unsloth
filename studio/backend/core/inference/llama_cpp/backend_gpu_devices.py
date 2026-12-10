@@ -291,14 +291,14 @@ class _GpuDevicesMixin:
         return "cuda"
 
     @staticmethod
-    def _nvidia_max_link_gbps() -> Optional[float]:
-        """Fastest NVIDIA host link in GB/s from max gen/width (current gen downshifts at idle); None on failure."""
+    def _nvidia_host_link() -> Optional[tuple[float, int]]:
+        """Fastest link (GB/s, PCIe gen): max gen (current drops at idle), current width (width.max reads x16 on x8)."""
         try:
             from utils.hardware import gpu_query
             result = gpu_query.run_nvidia_smi(
                 [
                     "nvidia-smi",
-                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max",
+                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current",
                     "--format=csv,noheader,nounits",
                 ],
                 capture_output = True,
@@ -314,14 +314,18 @@ class _GpuDevicesMixin:
             return None
         if result.returncode != 0:
             return None
-        best: Optional[float] = None
+        best: Optional[tuple[float, int]] = None
         for line in (result.stdout or "").strip().splitlines():
             parts = [p.strip() for p in line.split(",")]
             try:
-                gbps = _PCIE_LANE_GBPS[int(parts[0])] * int(parts[1])
+                lanes = int(parts[1])
+                if len(parts) > 2 and parts[2].isdigit() and 0 < int(parts[2]) < lanes:
+                    lanes = int(parts[2])
+                gen = int(parts[0])
+                gbps = _PCIE_LANE_GBPS[gen] * lanes
             except (IndexError, KeyError, ValueError):
                 return None
-            best = gbps if best is None else max(best, gbps)
+            best = (gbps, gen) if best is None else max(best, (gbps, gen))
         return best
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:

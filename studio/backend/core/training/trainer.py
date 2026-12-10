@@ -200,12 +200,13 @@ def _embedding_module_path(model, name: str):
 
 def _block_swap_engaged(trainer) -> Any:
     """The run's offload_layers as the fork veto reads it. "auto" offloads nothing when the model fits, so it
-    counts only once a swapper is attached; a fixed count stands as asked."""
+    counts only once a swapper is attached; a fixed count stands as asked. Core attaches one on its own too: a
+    packed GGUF too big for the card defaults to auto (discrete ROCm included) when the run resolved Off."""
     layers = getattr(trainer, "_offload_layers", 0)
-    if layers != "auto":
+    if layers and layers != "auto":
         return layers
     swapper = getattr(getattr(trainer, "model", None), "_unsloth_block_swap", None)
-    return layers if swapper is not None else 0
+    return "auto" if swapper is not None else 0
 
 
 def _tokenizer_blocks_map_workers(tokenizer) -> bool:
@@ -1215,7 +1216,12 @@ class UnslothTrainer:
     def _create_progress_callback(self):
         """Create a TrainerCallback for progress tracking. Reused by all training branches."""
         from transformers import TrainerCallback
-        from core.training.startup_progress import CheckpointKeepStatus, TrainingStartupProgress
+        from core.training.startup_progress import (
+            CheckpointKeepStatus,
+            TrainingStartupProgress,
+            restore_substep_hook,
+            retire_substep_hook,
+        )
 
         trainer_ref = self
         startup = TrainingStartupProgress()
@@ -1227,6 +1233,7 @@ class UnslothTrainer:
             _eval_last_report = 0.0
 
             def on_train_begin(self, args, state, control, **kwargs):
+                restore_substep_hook(self)
                 trainer_ref.session_start_step = state.global_step
                 trainer_ref._session_eta.reset()
                 if state.global_step > 0:
@@ -1367,6 +1374,8 @@ class UnslothTrainer:
                     return control
                 if message := startup.step_end(state):
                     trainer_ref._update_progress(status_message = message)
+                if startup.step_finished:
+                    retire_substep_hook(self)
 
         if not trainer_ref.gguf_file:
             # No on_save: UNSLOTH_ASYNC_CHECKPOINT saves synchronously while any callback overrides it.
