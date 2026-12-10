@@ -433,6 +433,16 @@ test("a quant still resolving never overrides a newer pick", () => {
   assert.match(picker, /const seq = supersede\(\);/);
 });
 
+test("arrow keys step over disabled lookup-table quants in both pickers", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /"\[data-row-index\], \[data-quant-option\]:not\(:disabled\)"/);
+  const pickers = readSrc("features/model-picker/components/model-selector/pickers.tsx");
+  assert.match(pickers, /return el instanceof HTMLButtonElement && el\.disabled;/);
+  assert.match(pickers, /while \(isDisabledOption\(optionKeys\[nextIndex\]\)\) \{/);
+});
+
 test("composer search keeps Mac-native repos, as the header picker did", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",

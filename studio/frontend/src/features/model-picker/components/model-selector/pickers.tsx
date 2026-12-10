@@ -500,6 +500,15 @@ function useRovingModelList({
     [getOptionDomId],
   );
 
+  const isDisabledOption = useCallback(
+    (optionKey: string) => {
+      const id = getOptionDomId(optionKey);
+      const el = id ? document.getElementById(id) : null;
+      return el instanceof HTMLButtonElement && el.disabled;
+    },
+    [getOptionDomId],
+  );
+
   const moveFocus = useCallback(
     (
       fromOptionKey: string,
@@ -529,11 +538,24 @@ function useRovingModelList({
         nextIndex = optionKeys.length - 1;
       }
 
+      const step = direction === "next" || direction === "first" ? 1 : -1;
+      while (isDisabledOption(optionKeys[nextIndex])) {
+        nextIndex += step;
+        if (nextIndex < 0) {
+          if (direction === "previous") onNavigatePastStart?.();
+          return;
+        }
+        if (nextIndex >= optionKeys.length) {
+          if (direction === "next") onNavigatePastEnd?.();
+          return;
+        }
+      }
+
       const nextOptionKey = optionKeys[nextIndex];
       setRovingOptionKey(nextOptionKey);
       focusOption(nextOptionKey);
     },
-    [focusOption, onNavigatePastEnd, onNavigatePastStart, optionIndexByKey, optionKeys],
+    [focusOption, isDisabledOption, onNavigatePastEnd, onNavigatePastStart, optionIndexByKey, optionKeys],
   );
 
   const getOptionProps = useCallback(

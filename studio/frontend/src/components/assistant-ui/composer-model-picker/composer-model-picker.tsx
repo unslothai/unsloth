@@ -4070,7 +4070,7 @@ export function ComposerModelPicker({
   const navNeighbour = (from: Element | null | undefined, dir: 1 | -1) => {
     const items = Array.from(
       listRef.current?.querySelectorAll<HTMLElement>(
-        "[data-row-index], [data-quant-option]",
+        "[data-row-index], [data-quant-option]:not(:disabled)",
       ) ?? [],
     );
     const at = from ? items.indexOf(from as HTMLElement) : -1;
