@@ -256,6 +256,9 @@ def plan_for_load(
         return None, None, None
     if not getattr(selection, "automatic", False):
         return None, None, None
+    if _rocm() and os.environ.get("GPU_DEVICE_ORDINAL", "").strip():
+        # It renumbers HIP devices after the masks, so no one mask entry names a card for the child.
+        return None, None, "one pipeline: GPU_DEVICE_ORDINAL renumbers the ROCm cards"
     if kept_loaded:
         return None, None, "one pipeline: Keep multiple models loaded shares the other cards"
     cards = tuple(int(o) for o in same_model(selection))
@@ -408,6 +411,31 @@ def backend_dir() -> Path:
     return Path(__file__).resolve().parent.parent.parent
 
 
+def _rocm() -> bool:
+    try:
+        from .diffusion_multigpu import _rocm_torch
+        return bool(_rocm_torch())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def card_mask_env(ordinal: int) -> dict[str, str]:
+    """The visibility variables that pin a replica child to the parent's torch ordinal ``ordinal``.
+
+    CUDA: the parent's CUDA_VISIBLE_DEVICES entry. ROCm: HIP reads HIP_VISIBLE_DEVICES ahead of CUDA_VISIBLE_DEVICES,
+    so an inherited HIP mask would win over a narrowed CUDA one and every child would land on the parent's first card;
+    both are set to the entry of the mask HIP applies (HIP_VISIBLE_DEVICES, else CUDA_VISIBLE_DEVICES). Those index the
+    agents ROCR_VISIBLE_DEVICES leaves, which the child inherits unchanged (narrowing ROCr too hides the device)."""
+    if not _rocm():
+        return {"CUDA_VISIBLE_DEVICES": cuda_mask_entry(ordinal)}
+    hip = os.environ.get("HIP_VISIBLE_DEVICES")
+    layer = hip if hip is not None else os.environ.get("CUDA_VISIBLE_DEVICES")
+    entries = [e.strip() for e in (layer or "").split(",") if e.strip()]
+    o = int(ordinal)
+    entry = entries[o] if 0 <= o < len(entries) else str(o)
+    return {"HIP_VISIBLE_DEVICES": entry, "CUDA_VISIBLE_DEVICES": entry}
+
+
 class ReplicaFailure(RuntimeError):
     """The replica itself failed (process exit, out of memory, a crash in its render): retried on another server."""
 
@@ -433,7 +461,7 @@ class ReplicaProcess:
             env = get_hf_cache_paths().child_env()
         except Exception:  # noqa: BLE001 -- the parent's environment
             env = dict(os.environ)
-        env["CUDA_VISIBLE_DEVICES"] = cuda_mask_entry(self.ordinal)
+        env.update(card_mask_env(self.ordinal))
         env[REPLICAS_ENV] = MODE_OFF
         env[WORKER_ADDRESS_ENV] = f"{address[0]}:{address[1]}"
         env[WORKER_KEY_ENV] = key.hex()
