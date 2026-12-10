@@ -995,7 +995,6 @@ _ANSWER_STOPS_RELEASED = "_studio_answer_stops_released"
 
 
 def _answer_stops_release(answer_stops: AnswerStops) -> str:
-    """An SSE line carrying the held text as content, to run through the stream loop as the model's."""
     chunk = {
         "choices": [{"index": 0, "delta": {"content": answer_stops.flush()}}],
         _ANSWER_STOPS_RELEASED: True,
@@ -47648,7 +47647,6 @@ class LlamaCppBackend:
                             and answer_stops is not None
                             and answer_stops.held
                         ):
-                            # Text held as a possible stop is answer after all.
                             buffer = f"{_answer_stops_release(answer_stops)}\n{line}\n{buffer}"
                             continue
                         if line == "data: [DONE]":

@@ -666,7 +666,6 @@ class _StopSequenceStreamer:
         start = self.scan_from
         answer = _mlx_answer_start(self.text.rstrip("\ufffd"), self.sequences)
         if answer is None:
-            # Still in the reply's reasoning, where a quoted stop does not end it.
             cut, matched = max(len(self.text.rstrip("\ufffd")) - start, 0), False
         else:
             start = max(start, answer)

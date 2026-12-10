@@ -11,8 +11,6 @@ from typing import Iterable, Optional
 
 
 class AnswerStops:
-    """Streaming cut at the first stop sequence, holding back only a tail that could start one."""
-
     __slots__ = ("stops", "held", "hit")
 
     def __init__(self, stops: Iterable[str]) -> None:
@@ -39,7 +37,6 @@ class AnswerStops:
 
 
 def partial_stop_len(text: str, stops: Iterable[str]) -> int:
-    """Length of the longest tail of ``text`` that is a proper prefix of a stop sequence."""
     held = 0
     for stop in stops:
         for size in range(min(len(stop) - 1, len(text)), held, -1):

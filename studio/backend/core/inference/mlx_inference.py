@@ -2848,8 +2848,7 @@ class _StopSequences(list):
     """Stop strings, plus the reasoning block a reply may open with: they never match inside it."""
 
     thought = None
-    # How far the closer search got, and the text just before that point: a token-by-token caller
-    # rescans only new text, while a re-decoded or cleaned-up reply misses the tail and rescans.
+    # Where the closer search stopped; a re-decoded or cleaned-up reply no longer ends in the tail.
     scanned = 0
     scanned_tail = ""
 
@@ -2857,7 +2856,7 @@ class _StopSequences(list):
 def _mlx_stop_sequences(stop, thought = None):
     """The sequences a request asked to stop on, as a list. An empty one is dropped rather than
     matched: it is found at position 0 of every reply and would end each turn before its first
-    token. ``thought`` is ``_mlx_reply_thought``'s."""
+    token."""
     sequences = _StopSequences(x for x in ([stop] if isinstance(stop, str) else stop or []) if x)
     sequences.thought = thought
     return sequences
@@ -2869,12 +2868,8 @@ def _mlx_reply_thought(
     prompt = None,
     continued = False,
 ):
-    """(opener, closer, already open) of the reasoning a sampled reply may start with.
-
-    A stop string quoted in a thought (a speaker label in a character chat) must not end the reply.
-    """
+    """(opener, closer, already open) of the reasoning a reply may start with, where stops never match."""
     if think_prefix and think_prefix.rfind("<think>") > think_prefix.rfind("</think>"):
-        # The prompt opened the block, so sampling starts inside it.
         return "<think>", "</think>", True
     if markers:
         if markers[0] == _ATEM_REASONING_RECIPIENT:
@@ -2887,10 +2882,7 @@ def _mlx_reply_thought(
 
 
 def _mlx_answer_start(text: str, stops) -> Optional[int]:
-    """Where the answer begins in sampled text: past a leading reasoning block, None while inside one.
-
-    Only a block the reply opens with counts, so a literal tag later in an answer is still answer.
-    """
+    """Where the answer starts: past a leading reasoning block (a later literal tag is answer), None inside one."""
     thought = getattr(stops, "thought", None)
     if not thought:
         return 0
