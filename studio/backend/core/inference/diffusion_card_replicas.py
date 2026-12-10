@@ -185,7 +185,7 @@ def _store_path() -> Path:
 def read_verdict(key: str) -> Optional[Verdict]:
     try:
         with _STORE_LOCK:
-            data = json.loads(_store_path().read_text())
+            data = json.loads(_store_path().read_text(encoding = "utf-8"))
         entry = data.get(key)
         if not isinstance(entry, dict):
             return None
@@ -206,14 +206,14 @@ def write_verdict(key: str, verdict: Verdict) -> None:
         with _STORE_LOCK:
             path.parent.mkdir(parents = True, exist_ok = True)
             try:
-                data = json.loads(path.read_text())
+                data = json.loads(path.read_text(encoding = "utf-8"))
                 if not isinstance(data, dict):
                     data = {}
             except Exception:  # noqa: BLE001
                 data = {}
             data[key] = {**verdict.as_dict(), "measured_at": time.time()}
             tmp = path.with_suffix(f".{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(data, indent = 1, sort_keys = True))
+            tmp.write_text(json.dumps(data, indent = 1, sort_keys = True), encoding = "utf-8")
             os.replace(tmp, path)
     except Exception as exc:  # noqa: BLE001 -- a lost verdict only means another measured load
         logger.debug("%s: verdict not stored (%s)", LOG_NAME, exc)
@@ -463,6 +463,10 @@ class ReplicaProcess:
                 popen_kwargs = child_popen_kwargs()
             except Exception:  # noqa: BLE001
                 popen_kwargs, spawn_on_lifetime_thread = {}, None
+            try:
+                from utils.process_lifetime import adopt_pid, is_process_shutting_down
+            except Exception:  # noqa: BLE001
+                adopt_pid, is_process_shutting_down = None, lambda: False
 
             def _spawn() -> subprocess.Popen:
                 return subprocess.Popen(
@@ -477,14 +481,25 @@ class ReplicaProcess:
             with self._spawn_lock:
                 if self._stopped.is_set():
                     raise ReplicaFailure("the replica was stopped")
+                # The shutdown sweep reaps adopted children only; a replica started after it began is never reaped.
+                if is_process_shutting_down():
+                    raise ReplicaFailure("Unsloth is shutting down; not starting an image replica")
                 self.process = (
                     spawn_on_lifetime_thread(_spawn) if spawn_on_lifetime_thread else _spawn()
                 )
             try:
-                from utils.process_lifetime import adopt_pid
-                adopt_pid(self.process.pid)
+                if adopt_pid is not None:
+                    adopt_pid(self.process.pid)
             except Exception:  # noqa: BLE001 -- PDEATHSIG still ends it with Studio
                 pass
+            # Recheck after adopting: covers a shutdown that began between the gate and adopt_pid.
+            if is_process_shutting_down():
+                try:
+                    self.process.kill()
+                    self.process.wait(timeout = 5)
+                except Exception:  # noqa: BLE001 -- the reap is best-effort; PDEATHSIG backs it up
+                    pass
+                raise ReplicaFailure("Unsloth began shutting down while an image replica started")
             accepted: dict[str, Any] = {}
 
             def _accept() -> None:
