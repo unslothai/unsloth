@@ -3143,10 +3143,10 @@ export function ComposerModelPicker({
         return !isOverBudget(fit) || (fit === "ram" && noGpu);
       });
     }
-    if (viewed === CONNECTED_TAB || viewed.startsWith(EXT_PREFIX)) {
-      return sortConnectedRows(found, isFavorite);
-    }
     const lastLoaded = (row: Row) => loadedAt(loadTimes, row.id);
+    if (viewed === CONNECTED_TAB || viewed.startsWith(EXT_PREFIX)) {
+      return sortConnectedRows(found, isFavorite, lastLoaded);
+    }
     const favoritesFirst = (list: Row[]) =>
       [...list].sort((a, b) => Number(isFavorite(b)) - Number(isFavorite(a)));
     // A maker's tab reads like On Device's default: favorites, then last loaded or downloaded.

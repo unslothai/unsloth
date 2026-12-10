@@ -230,10 +230,11 @@ export function modelVersion(id: string): number[] {
   return run ? run[0].split(/[.-]/).map(Number) : [];
 }
 
-/** Each connection's favorites first, then newest version first; ties keep the provider's order. */
+/** Each connection's favorites first, then last used, then newest version; ties keep the provider's order. */
 export function sortConnectedRows<T extends PickerRow>(
   rows: readonly T[],
   isFavorite: (row: T) => boolean = () => false,
+  lastUsed: (row: T) => number = () => -1,
 ): T[] {
   const at = new Map(rows.map((row, index) => [row, index]));
   const newer = (a: T, b: T) => {
@@ -252,6 +253,7 @@ export function sortConnectedRows<T extends PickerRow>(
       (a.providerName ?? "").localeCompare(b.providerName ?? "") ||
       a.tab.localeCompare(b.tab) ||
       Number(isFavorite(b)) - Number(isFavorite(a)) ||
+      lastUsed(b) - lastUsed(a) ||
       newer(a, b) ||
       (at.get(a) ?? 0) - (at.get(b) ?? 0),
   );
