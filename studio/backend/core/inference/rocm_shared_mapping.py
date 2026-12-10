@@ -49,7 +49,7 @@ def _private_file_maps(maps_path: str = "/proc/self/maps") -> list:
     """``(start, end, file_offset, path)`` of every private mapping of a regular file, sorted by start."""
     out = []
     try:
-        with open(maps_path, "r", encoding = "utf-8", errors = "replace") as fh:
+        with open(maps_path, "r", encoding = "utf-8", errors = "replace", newline = "\n") as fh:
             for line in fh:
                 fields = line.split(None, 5)
                 if len(fields) < 6:
@@ -108,7 +108,7 @@ def _dirty_ranges(smaps_path: str = "/proc/self/smaps") -> Optional[list]:
     dirty: list = []
     span = None
     try:
-        with open(smaps_path, "r", encoding = "utf-8", errors = "replace") as fh:
+        with open(smaps_path, "r", encoding = "utf-8", errors = "replace", newline = "\n") as fh:
             for line in fh:
                 key, _, rest = line.partition(" ")
                 if "-" in key and not key.endswith(":"):
