@@ -26,7 +26,6 @@ const SYSTEM = "system";
 const NOTE_CLASS =
   "max-w-[calc(280px*var(--ui-space-scale,1))] text-right text-xs";
 
-/** Desktop only: the dictionary the web view underlines words with. Hidden where it can't change. */
 export function SpellCheckLanguageRow({ disabled }: { disabled: boolean }) {
   const t = useT();
   const locale = useLocale();
@@ -58,7 +57,6 @@ export function SpellCheckLanguageRow({ disabled }: { disabled: boolean }) {
       const saved = await updateSpellCheckLanguage(
         value === SYSTEM ? null : value,
       );
-      // On Windows a picked language also replaces navigator.languages after the restart.
       setSystemLanguages(autoLocaleLanguages(saved));
       setStatus(saved);
     } catch (cause) {
@@ -76,7 +74,6 @@ export function SpellCheckLanguageRow({ disabled }: { disabled: boolean }) {
     setBusy(true);
     setError(null);
     try {
-      // False means a quit is already pending and its dialog is showing.
       await relaunchToApplyGpuRendering();
     } catch (cause) {
       setError(

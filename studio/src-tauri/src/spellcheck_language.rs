@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-//! The "Spell check language" desktop setting. Without it the web view checks spelling in the
-//! system language, which is often not the language people write to their models in.
-//!
 //! WebView2 only takes the language as a browser argument (`--lang`), so on Windows a change
-//! applies on the next launch. WebKitGTK takes it at any time, so Linux applies it right away.
-//! WKWebView has no such switch; macOS picks the language per field from the context menu.
+//! applies on the next launch. WebKitGTK applies it at once; WKWebView has no such switch.
 
 use log::{info, warn};
 use serde::Serialize;
@@ -16,10 +12,8 @@ use tauri::Manager;
 
 const SETTING_FILE: &str = "spellcheck-language-v1";
 
-/// Windows and Linux can change it; macOS has no public switch.
 pub const PLATFORM_CONFIGURABLE: bool = cfg!(any(target_os = "windows", target_os = "linux"));
 
-/// A language tag such as `en`, `en-US` or `pt-BR`, in the casing Chromium and enchant expect.
 /// Anything else is rejected, so nothing but a tag ever reaches a browser argument.
 pub fn normalize(text: &str) -> Option<String> {
     let text = text.trim().replace('_', "-");
@@ -37,7 +31,6 @@ pub fn normalize(text: &str) -> Option<String> {
             return None;
         }
         tag.push('-');
-        // Regions are written upper case (en-US), scripts title case (zh-Hant).
         if part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()) {
             tag.push_str(&part.to_ascii_uppercase());
         } else if part.len() == 4 && part.bytes().all(|b| b.is_ascii_alphabetic()) {
@@ -54,7 +47,6 @@ fn setting_path(config_dir: &Path) -> PathBuf {
     config_dir.join(SETTING_FILE)
 }
 
-/// None is the system language: a missing, empty, unreadable or invalid file.
 pub fn read_setting(config_dir: &Path) -> Option<String> {
     let path = setting_path(config_dir);
     match fs::read_to_string(&path) {
@@ -77,7 +69,6 @@ pub fn read_setting(config_dir: &Path) -> Option<String> {
     }
 }
 
-/// The language the next launch applies; macOS has nothing to apply.
 pub fn launch_setting(config_dir: Option<&Path>) -> Option<String> {
     match config_dir {
         Some(dir) if PLATFORM_CONFIGURABLE => read_setting(dir),
@@ -85,7 +76,6 @@ pub fn launch_setting(config_dir: Option<&Path>) -> Option<String> {
     }
 }
 
-/// None (the system language) removes the file.
 pub fn write_setting(config_dir: &Path, language: Option<&str>) -> Result<(), String> {
     let path = setting_path(config_dir);
     let result = match language {
@@ -103,8 +93,7 @@ pub fn write_setting(config_dir: &Path, language: Option<&str>) -> Result<(), St
     })
 }
 
-/// Adds `--lang` to the main window's WebView2 arguments. Any explicit value replaces wry's
-/// defaults, so they are repeated when nothing else set the arguments.
+/// Explicit args replace wry's WebView2 defaults, so the defaults are repeated when there are none.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn with_windows_lang(args: Option<String>, language: Option<&str>) -> Option<String> {
     let Some(language) = language else {
@@ -114,7 +103,6 @@ pub fn with_windows_lang(args: Option<String>, language: Option<&str>) -> Option
     Some(format!("{base} --lang={language}"))
 }
 
-/// What WebKitGTK (enchant) expects: `en_US`, or an empty list for the locale's dictionary.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn webkit_languages(language: Option<&str>) -> Vec<String> {
     language
@@ -122,22 +110,17 @@ pub fn webkit_languages(language: Option<&str>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// What this launch applied, so the UI can tell a pending change from the running one.
 pub struct LaunchState {
     pub language: Option<String>,
-    /// False where the web view does no spell checking of its own (macOS, a bundled AppImage).
     pub configurable: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpellCheckLanguageStatus {
-    /// None is the system language.
     pub language: Option<String>,
     pub configurable: bool,
     pub restart_required: bool,
-    /// The Windows display languages, which `--lang` replaces in `navigator.languages`; empty
-    /// elsewhere. The display language's Auto setting follows these instead.
     pub system_languages: Vec<String>,
 }
 
@@ -150,7 +133,6 @@ fn status(launch: &LaunchState, stored: Option<String>) -> SpellCheckLanguageSta
             system_languages: Vec::new(),
         };
     }
-    // Linux applies a change at once, so only Windows ever waits for a restart.
     let restart_required = cfg!(windows) && stored != launch.language;
     SpellCheckLanguageStatus {
         language: stored,
@@ -216,7 +198,6 @@ pub fn get_spellcheck_language(
     Ok(status(&launch, stored))
 }
 
-/// An empty or missing language goes back to the system language.
 #[tauri::command]
 pub fn set_spellcheck_language(
     app: tauri::AppHandle,
@@ -309,7 +290,6 @@ mod tests {
         write_setting(dir.path(), None).unwrap();
         assert!(!setting_path(dir.path()).exists());
         assert_eq!(read_setting(dir.path()), None);
-        // Going back to the system language twice is not an error.
         write_setting(dir.path(), None).unwrap();
     }
 

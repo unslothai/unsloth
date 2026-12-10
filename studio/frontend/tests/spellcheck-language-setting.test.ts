@@ -78,7 +78,6 @@ test("languages are named in the display language and sorted by name", () => {
   assert.match(spellCheckLanguageLabel("en-US", "en"), /English/);
   assert.match(spellCheckLanguageLabel("de-DE", "de"), /^Deutsch/);
   assert.match(spellCheckLanguageLabel("en-US", "de"), /Englisch/);
-  // A tag Intl can't name, or a bad display locale, falls back to the tag.
   assert.equal(spellCheckLanguageLabel("not a tag", "en"), "not a tag");
 
   const options = spellCheckLanguageOptions("en", null);
@@ -94,7 +93,6 @@ test("a stored language outside the list stays pickable", () => {
   const options = spellCheckLanguageOptions("en", "ca-ES");
   assert.equal(options.length, SPELLCHECK_LANGUAGES.length + 1);
   assert.ok(options.some((option) => option.value === "ca-ES"));
-  // A listed one is not added twice.
   assert.equal(
     spellCheckLanguageOptions("en", "en-US").length,
     SPELLCHECK_LANGUAGES.length,
@@ -112,14 +110,12 @@ test("the row sits under Spell check, on desktop only, and is searchable", () =>
   assert.ok(spellCheck > 0 && row > spellCheck);
 
   const source = readFileSync(ROW, "utf8");
-  // Hidden on macOS, in a bundled AppImage, and with an older shell that lacks the command.
   assert.match(source, /if \(!status\?\.configurable\) return null;/);
   assert.match(source, /relaunchToApplyGpuRendering\(\)/);
   assert.match(
     source,
     /updateSpellCheckLanguage\(\s*value === SYSTEM \? null : value,?\s*\)/,
   );
-  // Both the loaded and the saved status keep the Auto display language off --lang.
   assert.equal(
     source.match(/setSystemLanguages\(autoLocaleLanguages\((loaded|saved)\)\)/g)
       ?.length,
@@ -137,7 +133,6 @@ test("Auto reads the system's languages only while a picked one replaces them", 
   const windows = { ...STATUS, systemLanguages: ["de-DE", "en-US"] };
   assert.deepEqual(autoLocaleLanguages(windows), ["de-DE", "en-US"]);
   assert.equal(autoLocaleLanguages({ ...windows, language: null }), null);
-  // Linux and macOS report none; an older shell lacks the field.
   assert.equal(autoLocaleLanguages({ ...STATUS, systemLanguages: [] }), null);
   assert.equal(autoLocaleLanguages(STATUS), null);
 });

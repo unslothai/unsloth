@@ -14,8 +14,7 @@ import {
 export const DEFAULT_LOCALE: Locale = "en";
 export const AUTO_LOCALE = "auto";
 export const LOCALE_STORAGE_KEY = "unsloth_locale";
-/** Windows sets a picked spell check language through WebView2's `--lang`, which also replaces
- * `navigator.languages`; Auto keeps following the system's languages, saved here. */
+/** The system languages Auto reads, saved because a picked spell check language (`--lang`) replaces `navigator.languages` on Windows. */
 export const SYSTEM_LANGUAGES_STORAGE_KEY = "unsloth_system_languages";
 export const LOCALE_INITIALIZATION_TIMEOUT_MS = 2_000;
 /** Without a bound, a request that never completes leaves the menu spinning for the session. */
@@ -75,7 +74,6 @@ function readSystemLanguages(): readonly string[] | null {
   }
 }
 
-/** Empty or null clears it, so Auto reads `navigator.languages` again. */
 export function setSystemLanguages(tags: readonly string[] | null): void {
   try {
     if (tags?.length) {

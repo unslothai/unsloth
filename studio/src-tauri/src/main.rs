@@ -1119,7 +1119,6 @@ fn setup_linux_media_permissions(app: &tauri::App) -> Result<(), Box<dyn std::er
         let bundled = crate::appimage_webkit::bundled_runtime(|name| std::env::var_os(name));
         if let Some(context) = webview.context().filter(|_| !bundled) {
             context.set_spell_checking_enabled(true);
-            // Settings > Spell check language, or the locale's dictionary when unset.
             let languages = spellcheck_language::webkit_languages(
                 handle
                     .state::<spellcheck_language::LaunchState>()
@@ -1640,8 +1639,7 @@ fn renderer_ready() {
     linux_gpu_supervisor::note_window_shown();
 }
 
-/// Restart to apply a setting read at launch (GPU rendering, spell check language), through the
-/// same confirmations as Quit.
+/// Restart to apply a launch-time setting, through the same confirmations as Quit.
 /// False when a quit is already waiting for an answer.
 #[tauri::command]
 fn relaunch_to_apply_gpu_rendering(app: tauri::AppHandle) -> bool {
@@ -2442,7 +2440,6 @@ fn main() {
     }
     let spellcheck_launch = spellcheck_language::LaunchState {
         language: spellcheck_language.clone(),
-        // A bundled AppImage leaves WebKit's spell checker off (see setup_linux_media_permissions).
         configurable: spellcheck_language::PLATFORM_CONFIGURABLE
             && !(cfg!(target_os = "linux")
                 && appimage_webkit::bundled_runtime(|name| std::env::var_os(name))),

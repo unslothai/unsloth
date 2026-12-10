@@ -74,7 +74,6 @@ test("other new languages match by their base subtag", () => {
 });
 
 test("a Windows spell check language keeps Auto on the system's languages", () => {
-  // WebView2's --lang replaced navigator.languages; the shell reported the system's.
   setSystemLanguages(["de-DE", "en-US"]);
   try {
     assert.equal(detect("en-US"), "de");
