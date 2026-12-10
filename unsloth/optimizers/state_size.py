@@ -238,12 +238,23 @@ def state_bytes_fn(
             explicit = False  # kwargs-built optimizer without the flag: class default
         eight_bit = muon.resolve_momentum_8bit(args, model, explicit, sharded = sharded or world > 1)
         floor = muon._muon_8bit_min_numel() if eight_bit else 0
+        off = ("0", "false", "no", "off")
+        owner_2d = os.environ.get(muon._ROW_SHARD_ENV, "1").strip().lower() not in off
+        rounding = (
+            os.environ.get("UNSLOTH_BF16_STOCHASTIC_ROUNDING", "1").strip().lower() not in off
+        )
+
+        def sharded_q8(p, shape):
+            # Mirrors muon._q8_eligible for DTensors: stochastically rounded bf16 shards, and 2-D weights without
+            # the owner gather or with rows not whole 256-value blocks, keep full momentum.
+            if rounding and p.dtype == torch.bfloat16 and p.requires_grad:
+                return False
+            return len(shape) != 2 or (owner_2d and shape[-1] % 256 == 0)
 
         def per_shard(p, shape, n):
             if p.ndim in (2, 3) and id(p) not in adamw_ids:
-                # Sharded 2-D weights quantize per shard only when rows are whole 256-value blocks.
-                aligned = world == 1 or len(shape) != 2 or shape[-1] % 256 == 0
-                if eight_bit and p.numel() >= floor and aligned:
+                q8 = (world == 1 and not sharded) or sharded_q8(p, shape)
+                if eight_bit and p.numel() >= floor and q8:
                     matrices = shape[0] if len(shape) == 3 else 1
                     per = n // max(1, matrices)
                     return n + 4 * matrices * (-(-per // 256))
