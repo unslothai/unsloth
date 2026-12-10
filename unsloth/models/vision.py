@@ -348,6 +348,7 @@ from .loader_utils import (
     raise_if_bnb_cpu_spill,
     requested_device_map,
     resolve_auto_block_swap,
+    auto_block_swap_last_plan,
     auto_block_swap_spans_gpus,
     auto_plan_expert_lora_note,
     ddp_auto_block_swap_launch,
@@ -438,6 +439,7 @@ except:
 from .._gc_passes import collect_garbage
 from .nf4_hybrid import (
     nf4_hybrid_auto_offload_decision,
+    nf4_hybrid_auto_resident_fits,
     nf4_hybrid_experts_only_fits,
     nf4_hybrid_experts_only_mode,
     nf4_hybrid_load_skip_modules,
@@ -5355,11 +5357,11 @@ class FastBaseModel:
         )
         _nf4_hybrid_extra = None
 
-        def _nf4_hybrid_fits():
+        def _nf4_hybrid_fits(hybrid = None):
             return nf4_hybrid_experts_only_fits(
                 model_name,
                 SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
-                _nf4_hybrid_skip,
+                _nf4_hybrid_skip if hybrid is None else hybrid,
                 requested_device_map(device_map),
                 token = token,
                 revision = _revision,
@@ -5525,19 +5527,45 @@ class FastBaseModel:
                     **_gguf_plan_kwargs,
                 )
 
+            # A hybrid MoE NF4 load plans once, for the old NF4 list: the 16-bit modules are added only when that
+            # plan offloads nothing and the safetensors headers fit them in the planner's own budgets, so the
+            # offload plan and the load time stay what they were.
+            _nf4_hybrid_check = bool(_nf4_hybrid_skip) and nf4_hybrid_experts_only_mode() != "force"
+            _nf4_hybrid_wanted, _nf4_hybrid_skip = (
+                _nf4_hybrid_skip,
+                ([] if _nf4_hybrid_check else _nf4_hybrid_skip),
+            )
             _offload_layers, device_map, _embedding_needed = _plan_auto_block_swap()
-            if _nf4_hybrid_skip and nf4_hybrid_experts_only_mode() != "force":
-                # Keep the 16-bit modules only if the plan with them offloads nothing; else plan the old NF4
-                # load, so the offloaded layer count never goes up.
+            if _nf4_hybrid_check:
                 _nf4_hybrid_keep, _nf4_hybrid_reason = nf4_hybrid_auto_offload_decision(
                     (_offload_layers, device_map, _embedding_needed)
                 )
-                if _nf4_hybrid_keep and _auto_offload_multi_gpu:
-                    _nf4_hybrid_keep, _nf4_hybrid_extra, _nf4_hybrid_reason = _nf4_hybrid_fits()
-                if not _nf4_hybrid_keep:
-                    _nf4_hybrid_skip = _nf4_hybrid_not_kept(_nf4_hybrid_reason)
-                    if _offload_layers or _embedding_needed:
-                        _offload_layers, device_map, _embedding_needed = _plan_auto_block_swap()
+                _plan = auto_block_swap_last_plan()
+                if _nf4_hybrid_keep and _plan is None:
+                    # The planner declined (every layer loads onto the GPU): size it as a plain load.
+                    _nf4_hybrid_keep, _nf4_hybrid_extra, _nf4_hybrid_reason = _nf4_hybrid_fits(
+                        _nf4_hybrid_wanted
+                    )
+                elif _nf4_hybrid_keep:
+                    _nf4_hybrid_keep, _nf4_hybrid_extra, _nf4_hybrid_reason = (
+                        nf4_hybrid_auto_resident_fits(
+                            model_name,
+                            SKIP_QUANTIZATION_MODULES + _architecture_skip_modules(model_types),
+                            _nf4_hybrid_wanted,
+                            getattr(_plan, "budgets", None),
+                            getattr(_plan, "reserve_bytes", 0),
+                            token = token,
+                            revision = _revision,
+                            subfolder = kwargs.get("subfolder"),
+                            cache_dir = kwargs.get("cache_dir"),
+                            local_files_only = local_files_only,
+                            variant = kwargs.get("variant"),
+                        )
+                    )
+                if _nf4_hybrid_keep:
+                    _nf4_hybrid_skip = _nf4_hybrid_wanted
+                else:
+                    _nf4_hybrid_not_kept(_nf4_hybrid_reason)
             if _nf4_hybrid_skip:
                 _nf4_hybrid_kept()
             _gguf_packed_offload = bool(_offload_layers and _gguf_packed_load)

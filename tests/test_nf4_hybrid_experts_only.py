@@ -391,32 +391,86 @@ def test_fit_guard_unknowns_fall_back(env, monkeypatch):
     assert nf4_hybrid_experts_only_fits("m", [], hybrid, "unsloth")[0]
 
 
-# offload_layers = "auto": decided from the block swap planner's own plans (layers, device_map, embedding).
+# offload_layers = "auto": one planner pass, for the old NF4 list. Its plan (layers, device_map, embedding) first:
 @pytest.mark.parametrize(
-    "new_plan, old_plan, keep, why",
+    "old_plan, keep, why",
     [
-        ((0, "unsloth", False), None, True, None),  # fits resident
+        ((0, "unsloth", False), True, None),  # old load resident: the headers decide next
         (
-            (3, {"": 0}, False),
-            None,
+            (26, {"": 0}, True),
             False,
-            "3 decoder layers",
-        ),  # old resident, new offloads 3 layers
-        ((9, {"": 0}, False), (6, {"": 0}, False), False, "9 decoder layers"),  # neither fits
-        (
-            (0, {"": 0}, True),
-            None,
-            False,
-            "input embedding",
-        ),  # new would move the embedding to host RAM
-        ((0, {"a": 0, "b": 1}, False), (0, {"a": 0, "b": 0}, False), False, "2 GPUs instead of 1"),
-        ((0, {"a": 0, "b": 1}, False), (0, {"a": 0, "b": 1}, False), True, None),
+            "26 decoder layers",
+        ),  # old load offloads (neither fits): old list, same plan
+        ((0, {"": 0}, True), False, "input embedding"),  # old load moves the embedding to host RAM
     ],
 )
-def test_auto_offload_decision(new_plan, old_plan, keep, why):
-    got, reason = nf4_hybrid_auto_offload_decision(new_plan, old_plan)
+def test_auto_offload_decision(old_plan, keep, why):
+    got, reason = nf4_hybrid_auto_offload_decision(old_plan)
     assert got == keep
     assert (reason is None) if keep else (why in reason)
+
+
+# then, when the old plan is resident, the headers of both lists against the planner's budgets and reserve.
+@pytest.mark.parametrize(
+    "budgets, reserve, old, new, keep, why",
+    [
+        ({0: 40 * GIB}, 3 * GIB, 20 * GIB, 22 * GIB, True, None),  # fits resident
+        (
+            {0: 24 * GIB},
+            3 * GIB,
+            19 * GIB,
+            21.5 * GIB,
+            False,
+            "offload part",
+        ),  # old fits, new does not
+        (
+            {0: 24 * GIB, 1: 24 * GIB},
+            3 * GIB,
+            17 * GIB,
+            21 * GIB,
+            False,
+            "2 GPUs instead of 1",
+        ),  # new needs 2
+        (
+            {0: 24 * GIB, 1: 24 * GIB},
+            3 * GIB,
+            30 * GIB,
+            33 * GIB,
+            True,
+            None,
+        ),  # same 2 cards, resident
+    ],
+)
+def test_auto_resident_fits(monkeypatch, budgets, reserve, old, new, keep, why):
+    from unsloth.models.nf4_hybrid import nf4_hybrid_auto_resident_fits
+
+    _mock_sizes(monkeypatch, [0], int(old), int(new))
+    hybrid = nf4_hybrid_skip_modules(["qwen4_moe"])
+    got, extra, reason = nf4_hybrid_auto_resident_fits("m", ["lm_head"], hybrid, budgets, reserve)
+    assert (got, extra) == (keep, int(new) - int(old))
+    assert (reason is None) if keep else (why in reason)
+    # No budget from the planner, or an unreadable checkpoint: the old list.
+    assert not nf4_hybrid_auto_resident_fits("m", [], hybrid, None, reserve)[0]
+    import unsloth.parallel_auto as pa
+
+    monkeypatch.setattr(pa, "_checkpoint_tensors", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    assert not nf4_hybrid_auto_resident_fits("m", [], hybrid, budgets, reserve)[0]
+
+
+def test_auto_path_plans_once():
+    """vision.py runs the block swap planner once per load (no second pass when the default falls back)."""
+    import ast
+    import inspect
+
+    from unsloth.models import vision
+
+    tree = ast.parse(inspect.getsource(vision))
+    calls = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "_plan_auto_block_swap"
+    ]
+    assert len(calls) == 1
 
 
 def test_resident_decision_never_adds_offload_or_cards():

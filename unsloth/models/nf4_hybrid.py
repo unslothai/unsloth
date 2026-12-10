@@ -26,6 +26,7 @@ __all__ = [
     "nf4_hybrid_experts_only_fits",
     "nf4_hybrid_resident_decision",
     "nf4_hybrid_auto_offload_decision",
+    "nf4_hybrid_auto_resident_fits",
 ]
 
 NF4_HYBRID_EXPERTS_ONLY_ENV = "UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"
@@ -232,20 +233,63 @@ def nf4_hybrid_experts_only_fits(
     return keep, max(0, new - old), reason
 
 
-def nf4_hybrid_auto_offload_decision(new_plan, old_plan = None):
-    """(keep, reason) for offload_layers = "auto", from the block swap planner's own plans `(layers, device_map,
-    embedding)`: keep only when the plan with the 16-bit modules offloads nothing (no layer, not the embedding)
-    and, when the old plan is known, places the model on no more cards than it."""
-    layers, device_map, embedding = new_plan
+def nf4_hybrid_auto_offload_decision(old_plan):
+    """offload_layers = "auto", from the block swap planner's plan of the old NF4 load `(layers, device_map,
+    embedding)`: (False, reason) when it already offloads anything (a layer or the embedding), else (True, None)
+    and the 16-bit modules still need nf4_hybrid_auto_resident_fits."""
+    layers, _, embedding = old_plan
     if layers or embedding:
         what = f"{layers} decoder layers" if layers else "the input embedding"
-        return False, f'offload_layers = "auto" would offload {what} to host RAM'
-    if old_plan is not None and _map_cards(device_map) > _map_cards(old_plan[1]):
-        return (
-            False,
-            f"they would need {_map_cards(device_map)} GPUs instead of {_map_cards(old_plan[1])}",
-        )
+        return False, f'offload_layers = "auto" already offloads {what} to host RAM'
     return True, None
+
+
+def nf4_hybrid_auto_resident_fits(
+    model_name,
+    base_skip_modules,
+    hybrid_skip_modules,
+    budgets,
+    reserve_bytes,
+    token = None,
+    revision = None,
+    subfolder = "",
+    cache_dir = None,
+    local_files_only = False,
+    variant = None,
+):
+    """(keep, extra_bytes, reason) once the planner placed the old NF4 load fully resident: no second planning
+    pass, only the safetensors headers of both lists against the planner's own per-card budgets and training
+    reserve. One card: the new weights, a quarter of the added bytes as margin and the reserve must fit its
+    budget. More cards: the same card count as the old load (nf4_hybrid_resident_decision on the budgets)."""
+    try:
+        if not budgets:
+            return False, None, "the planner reported no GPU budget"
+        from ..parallel_auto import _checkpoint_tensors, checkpoint_estimate
+
+        tensors = _checkpoint_tensors(
+            model_name,
+            token = token,
+            revision = revision,
+            subfolder = subfolder or "",
+            cache_dir = cache_dir,
+            local_files_only = bool(local_files_only),
+            variant = variant,
+        )
+        base = list(base_skip_modules)
+        old, _ = checkpoint_estimate(tensors, load_in_4bit = True, skip_modules = base)
+        new, _ = checkpoint_estimate(
+            tensors, load_in_4bit = True, skip_modules = base + list(hybrid_skip_modules)
+        )
+    except Exception as error:
+        return False, None, f"their size could not be checked ({type(error).__name__})"
+    extra = max(0, new - old)
+    cards = [int(budgets[d]) for d in sorted(budgets)]
+    if len(cards) == 1:
+        if new + extra // 4 + int(reserve_bytes or 0) <= cards[0]:
+            return True, extra, None
+        return False, extra, 'offload_layers = "auto" would then have to offload part of the model'
+    keep, reason = nf4_hybrid_resident_decision(old, new, cards)
+    return keep, extra, reason
 
 
 def _map_cards(device_map):
