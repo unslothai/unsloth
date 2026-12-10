@@ -352,3 +352,15 @@ def test_first_step_routes_4bit_and_kept_16bit_bases(monkeypatch):
     assert len(converted) == 3
     assert [kind for kind, _ in routed] == ["nf4", "nf4", "16bit"]
     assert routed[2][1] is plain
+
+
+def test_standalone_forward_requantizes_a_reloaded_weight(monkeypatch):
+    base = _nf4_linear()
+    state = _nf4_state(torch.randn(256, 256, dtype = torch.bfloat16))
+    base.__dict__["_unsloth_fp8_lora"] = state
+    seen = []
+    monkeypatch.setattr(
+        int8_lora.Int8NF4BaseState, "refresh", lambda self, weight: seen.append(weight) or self
+    )
+    out = int8_lora._int8_nf4_base_forward(base, torch.randn(2, 256, dtype = torch.float32))
+    assert seen == [base.weight] and out.shape == (2, 256)

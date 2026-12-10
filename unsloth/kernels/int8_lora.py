@@ -1445,7 +1445,7 @@ class Int8NF4BaseState(Int8LoRABaseState):
 
 
 def _int8_nf4_base_forward(self, x):
-    state = self.__dict__.get("_unsloth_fp8_lora")
+    state = self.__dict__.get("_unsloth_fp8_lora").refresh(self.weight)
     if x.is_floating_point() and torch.is_autocast_enabled(x.device.type):
         dtype = torch.get_autocast_dtype(x.device.type)
         x = x if x.dtype == dtype else x.to(dtype)
