@@ -199,8 +199,9 @@ NEUTRAL_PLAIN_HELPERS = {
     "layer_taps_served": lambda *_args, **_kwargs: False,
 }
 
-# Private context managers zoo imports (unsloth_zoo #3040 `with _defer_gdn_replay(store)`).
-PRIVATE_SCOPES = {"_defer_gdn_replay": _neutral_scope}
+# Private context managers zoo imports (unsloth_zoo #3040 `with _defer_gdn_replay(store)`; generate.py's
+# deferred-flush drain enters `_on_stream(stream)` to evaluate on the stream that queued the work).
+PRIVATE_SCOPES = {"_defer_gdn_replay": _neutral_scope, "_on_stream": _neutral_scope}
 
 
 def _neutral_zoo_helper(name):
