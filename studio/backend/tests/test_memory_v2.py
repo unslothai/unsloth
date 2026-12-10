@@ -76,14 +76,21 @@ def test_schema_migrates_legacy_entries_once(db):
         "INSERT INTO learned_memory(scope, project_id, revision, entries) VALUES(?,?,?,?)",
         ("personal", None, 1, json.dumps({"language": {"value": "Python", "updated_at": 1}})),
     )
+    conn.execute(
+        "INSERT INTO learned_memory(scope, project_id, revision, entries) VALUES(?,?,?,?)",
+        ("project:p", "p", 1, json.dumps({"stack": {"value": "Rust", "updated_at": 2}})),
+    )
     conn.commit()
     store.ensure_schema(conn)
     rows = store.list_records(conn, scopes = [("personal", None)])
     assert [row["fact"] for row in rows] == ["Python"]
     assert rows[0]["provenance"] == "legacy"
-    # A second schema check must not duplicate the imported row.
+    project_rows = store.list_records(conn, scopes = [("project", "p")])
+    assert [row["fact"] for row in project_rows] == ["Rust"]
+    # A second schema check must not duplicate the imported rows.
     store.ensure_schema(conn)
     assert len(store.list_records(conn, scopes = [("personal", None)])) == 1
+    assert len(store.list_records(conn, scopes = [("project", "p")])) == 1
     conn.close()
 
 

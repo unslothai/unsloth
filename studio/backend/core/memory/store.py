@@ -258,6 +258,9 @@ def _migrate_legacy(conn: sqlite3.Connection) -> None:
     rows = conn.execute("SELECT scope, project_id, entries FROM learned_memory").fetchall()
     for row in rows:
         scope, project_id, raw = row[0], row[1], row[2]
+        if scope and scope.startswith("project:"):
+            # learned_memory.scope is "project:<id>", not "project".
+            scope, project_id = "project", scope[len("project:") :]
         try:
             entries = json.loads(raw or "{}")
         except (TypeError, ValueError):
