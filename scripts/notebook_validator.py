@@ -2383,9 +2383,7 @@ def _interpolated_lower_bound(
         tree = ast.parse("\n".join(python))
     except SyntaxError:
         return None
-    if any(
-        isinstance(node, ast.arg) and node.arg == variable for node in ast.walk(tree)
-    ):
+    if any(isinstance(node, ast.arg) and node.arg == variable for node in ast.walk(tree)):
         return None  # a helper parameter shadows any global literal at the call site
     values = [
         node.value

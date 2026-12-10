@@ -4680,7 +4680,9 @@ def test_torchao_floor_reads_an_interpolated_literal():
     for variant in (
         unconditional,
         cell.replace('"torchao>=0.17.0"', "pick()"),
-        cell.replace("!uv pip install -qqq --no-deps", '_torchao += ""\n    !uv pip install -qqq --no-deps'),
+        cell.replace(
+            "!uv pip install -qqq --no-deps", '_torchao += ""\n    !uv pip install -qqq --no-deps'
+        ),
         cell.replace('"torchao>=0.17.0"', '"numpy>=2.0"'),
     ):
         assert nv._install_cell_lower_bound(variant, "torchao") is None, variant
