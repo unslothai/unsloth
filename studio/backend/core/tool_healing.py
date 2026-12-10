@@ -833,6 +833,18 @@ class _Nesting:
 
     @classmethod
     def of(cls, content: str, start: int, end: int):
+        # Exact gate: if a closer separates every pair of "<parameter=" strings (a superset of the
+        # openers), no value holds another opener.
+        prev = content.find("<parameter=", start, end)
+        if prev < 0:
+            return None
+        while True:
+            nxt = content.find("<parameter=", prev + 1, end)
+            if nxt < 0:
+                return None
+            if content.find(_PARAM_CLOSE_TAG, prev, nxt) < 0:
+                break
+            prev = nxt
         opens = [m.start() for m in _TC_PARAM_START_RE.finditer(content, start, end)]
         if len(opens) < 2:
             return None
@@ -1482,13 +1494,13 @@ def parse_tool_calls_from_text(
                 pm
                 for pm in param_starts
                 if not (quoted is not None and quoted.in_example(body_start + pm.start()))
-                and not body_inside(pm.start())
                 # A mid-line opener deeper than the call's own values is quoted; line-start ones stay peers.
                 and not (
                     nest is not None
                     and nest.depth(body_start + pm.start()) > 0
                     and not _Nesting.at_line_start(body, pm.start())
                 )
+                and not body_inside(pm.start())
             ]
         if len(outer) < len(param_starts):
             outer_at = {pm.start() for pm in outer}
