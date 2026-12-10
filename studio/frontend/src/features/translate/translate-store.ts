@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { systemLanguages } from "@/i18n/system-languages";
 import { create } from "zustand";
 import {
   BROWSER_ACCOUNT_FENCE_KEY,
@@ -9,7 +10,6 @@ import {
   sameBrowserAccount,
 } from "@/lib/account-transition";
 import {
-  DEFAULT_TARGET_LANGUAGE,
   findTranslateLanguage,
   suggestedTargetLanguage,
   translatesLanguage,
@@ -168,10 +168,7 @@ export function translatesWithDedicated(
   );
 }
 
-const suggestedTarget = () =>
-  typeof navigator === "undefined"
-    ? DEFAULT_TARGET_LANGUAGE
-    : suggestedTargetLanguage(navigator.languages ?? []);
+const suggestedTarget = () => suggestedTargetLanguage(systemLanguages());
 
 /** Switching to Hy-MT drops a chat-only pick; the recent tabs keep it for the next chat model. */
 function fitLanguages(prefs: TranslatePrefs): TranslatePrefs {
