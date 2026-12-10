@@ -2046,6 +2046,25 @@ def _rocm_flash_probe_bytes(
     return weights + batch * (tokens * per_query + kv_tokens * per_key) + scores
 
 
+def _rocm_flash_attention_share(geometry: tuple, tokens: int, kv_tokens: int) -> float:
+    """Upper bound on attention's share of the block's FLOPs over a bucket pair, at the top length (2 * tokens - 1)."""
+    try:
+        hidden, heads, head_dim = (int(v) for v in tuple(geometry)[:3])
+        width = int(geometry[3]) if len(geometry) > 3 else hidden
+        inner = heads * head_dim
+        q = 2 * int(tokens) - 1
+        kv = 2 * int(kv_tokens) - 1
+        if min(hidden, inner, width, q, kv) <= 0:
+            return 1.0
+        cross = len(geometry) > 3 or int(kv_tokens) != int(tokens)
+        linear = 2 * q * (2 * inner * hidden + 8 * hidden * hidden)
+        linear += 2 * kv * 2 * inner * width if cross else 2 * q * 2 * inner * hidden
+        attention = 4 * q * kv * inner
+        return attention / (attention + linear)
+    except Exception:  # noqa: BLE001 - unknown geometry: never skip the timing
+        return 1.0
+
+
 def _rocm_flash_probe_fits(device: str, need: int) -> bool:
     """Probe room: free plus idle cache, less 25% + 256 MiB and the VRAM Budget reserve; unknown is none"""
     try:
@@ -2083,6 +2102,26 @@ def _rocm_flash_geometry_admitted(
     cached = ROCM_FLASH_ADMISSIONS.get(key)
     if cached is not None:
         return bool(cached.get("admitted"))
+    share = _rocm_flash_attention_share(geometry, tokens, kv)
+    if share < ROCM_FLASH_MIN_GAIN and _native_sdpa_fused_serves(
+        device, dtype, int(geometry[1]), int(geometry[2]), tokens, kv, batch
+    ):
+        # Under the gain a timed win is noise (verdicts flipped across processes): route untimed, ignore stored timings.
+        rec = {"admitted": False, "untimed": True, "attention_share": share, "tokens": tokens}
+        if kv != tokens:
+            rec["kv_tokens"] = kv
+        ROCM_FLASH_ADMISSIONS[key] = rec
+        _module_logger().info(
+            "diffusion.attention: ROCm flash at %s query x %s key tokens (hidden %s, heads %s, head_dim %s) "
+            "stays on fused native SDPA untimed: attention is at most %.1f%% of the block, under the %.0f%% "
+            "gain flash must show",
+            tokens,
+            kv,
+            *(str(g) for g in tuple(geometry)[:3]),
+            share * 100.0,
+            ROCM_FLASH_MIN_GAIN * 100.0,
+        )
+        return False
     if stored_only and key in _ROCM_FLASH_STORED_MISSES:
         return (
             None  # traced segments ask for every bucket on every call: read the store once per slot

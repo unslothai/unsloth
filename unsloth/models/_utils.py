@@ -13969,6 +13969,32 @@ def raise_if_expert_lora_shortfall(model, error):
     ) from error
 
 
+def _promote_disk_layers_to_spare_vram(
+    swapper,
+    reserve,
+    free,
+    margin = 2 * 1024**3,
+):
+    promote = getattr(swapper, "promote_disk_to_vram", None)
+    if promote is None or os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
+        "0",
+        "false",
+        "no",
+        "off",
+    ):
+        return 0
+    keep = reserve + max(margin, reserve // 4)
+    budgets = {device: f - keep for device, f in free.items() if f > keep}
+    if not budgets:
+        return 0
+    try:
+        moved, _ = promote(budgets)
+    except Exception as e:
+        print(f"Unsloth: offload_layers kept its disk layers on disk ({e}).")
+        return 0
+    return moved
+
+
 def _replan_load_auto_offload_for_adapters(model, swapper):
     """from_pretrained(offload_layers = "auto") plans before any adapter exists, so it reserves room for LoRA on
     every linear and expert stack. Once get_peft_model attached the real adapters (often attention / dense linears
@@ -14005,6 +14031,8 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     restore = _offload_restore_bytes(swapper)
     free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
     if not free or any(need > free.get(device, 0) for device, need in restore.items()):
+        # Keep the load-time plan; _promote_disk_layers_for_trainer spends the room the real batch leaves.
+        model._unsloth_offload_disk_to_vram = True
         return swapper
     # Swapped layers are 0-element placeholders on the card: estimate the count from their host copies first.
     per_layer = max(1, swapper.host_bytes() // len(old))
@@ -14295,7 +14323,9 @@ _MULTI_FORWARD_TRAINERS = ("GRPOTrainer", "RLOOTrainer", "PPOTrainer", "OnlineDP
 def _replan_auto_offload_safely(trainer):
     global _REPLAN_FAILED_PRINTED
     try:
-        return replan_auto_offload_for_trainer(trainer)
+        swapper = replan_auto_offload_for_trainer(trainer)
+        _promote_disk_layers_for_trainer(trainer)
+        return swapper
     except AutoOffloadDoesNotFit:
         raise
     except Exception as e:
@@ -14501,12 +14531,9 @@ def _offload_restore_bytes(swapper):
     return restore
 
 
-def replan_auto_offload_for_trainer(trainer):
-    """Swap more layers when the trainer's real batch does not fit the attach-time "auto" plan; never fewer."""
+def _trainer_batch(trainer):
+    """(per_device_train_batch_size, rows per forward, seq_len, optim) the trainer runs with."""
     model = getattr(trainer, "model", None)
-    prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
-    if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
-        return None
     args = getattr(trainer, "args", None)
     batch_size = getattr(args, "per_device_train_batch_size", None) or _AUTO_OFFLOAD_BATCH_SIZE
     seq_len = (
@@ -14516,8 +14543,50 @@ def replan_auto_offload_for_trainer(trainer):
     )
     # DPO / ORPO / CPO forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
-    rows = batch_size * (2 if pairs else 1)
-    optim = getattr(args, "optim", None)
+    return batch_size, batch_size * (2 if pairs else 1), seq_len, getattr(args, "optim", None)
+
+
+def _promote_disk_layers_for_trainer(trainer):
+    """Disk-tier layers get the room the real batch leaves; generating trainers skip it (generation isn't reserved)."""
+    model = getattr(trainer, "model", None)
+    if model is None or not getattr(model, "_unsloth_offload_disk_to_vram", False):
+        return 0
+    for m in _wrapper_chain(model):
+        m.__dict__.pop("_unsloth_offload_disk_to_vram", None)
+    swapper = getattr(model, "_unsloth_block_swap", None)
+    if (
+        swapper is None
+        or _trainer_offload_replan_skip(trainer) not in (None, "optimizer")
+        or any(c.__name__.endswith(_MULTI_FORWARD_TRAINERS) for c in type(trainer).__mro__)
+    ):
+        return 0
+    batch, rows, seq_len, optim = _trainer_batch(trainer)
+    args = getattr(trainer, "args", None)
+    strategy = getattr(args, "eval_strategy", None)
+    if (
+        getattr(trainer, "eval_dataset", None) is not None
+        and str(getattr(strategy, "value", strategy) or "no") != "no"
+    ):
+        # Eval keeps no grads, but its larger batch must still fit beside the promoted layers.
+        eval_batch = getattr(args, "per_device_eval_batch_size", None) or 0
+        rows = max(rows, eval_batch * (rows // batch))
+    # Floor at get_peft_model's batch-2 pricing: a shorter trainer seq_len must not overfill the card.
+    reserve = max(
+        _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)[0],
+        _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0],
+    )
+    free = {
+        device: usable_cuda_bytes(device) for device in _layer_devices(find_decoder_layers(model))
+    }
+    return _promote_disk_layers_to_spare_vram(swapper, reserve, free)
+
+
+def replan_auto_offload_for_trainer(trainer):
+    model = getattr(trainer, "model", None)
+    prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
+    if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
+        return None
+    batch_size, rows, seq_len, optim = _trainer_batch(trainer)
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
     swapper = getattr(model, "_unsloth_block_swap", None)
     old = list(getattr(swapper, "indices", None) or ())
