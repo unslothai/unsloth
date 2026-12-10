@@ -460,6 +460,10 @@ def import_reward(raw: str, *, overwrite: bool = False) -> dict:
     spec = parse_reward_markdown(raw)
     target = _user_root() / spec["name"]
     with _LOCK:
+        # Re-importing the reward in use (an exported bundled one) changes nothing: writing it
+        # would only shadow the bundled copy.
+        if (same := _same_as_saved(spec)) is not None:
+            return same
         if target.is_symlink() or (target / "REWARD.md").is_symlink():
             raise RewardError(f"'{spec['name']}' is a link; remove it before importing.")
         if not overwrite and _name_taken(spec["name"]):
@@ -566,8 +570,7 @@ def import_reward_zip(data: bytes, *, overwrite: bool = False) -> list[dict]:
             raise RewardError(f"The ZIP holds '{spec['name']}' twice.")
         specs.append(spec)
     with _LOCK:
-        # A reward identical to the one in use (a bundled one exported with the rest) is left
-        # alone: writing it would only shadow the bundled copy.
+        # Identical to the one in use: left alone, as import_reward does.
         unchanged = {s["name"]: same for s in specs if (same := _same_as_saved(s)) is not None}
         written = _write_imported_specs([s for s in specs if s["name"] not in unchanged], overwrite)
         by_name = {**unchanged, **{r["name"]: r for r in written}}

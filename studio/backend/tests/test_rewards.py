@@ -172,7 +172,9 @@ def test_import_export_roundtrip_and_shadowing(client, user_root):
     created = client.post("/api/rewards", json = {"markdown": raw, "overwrite": True})
     assert created.status_code == 201, created.text
     assert (user_root / "exact-answer" / "REWARD.md").is_file()
-    assert client.post("/api/rewards", json = {"markdown": raw}).status_code == 409
+    # The same markdown again is a no-op, not a clash.
+    again = client.post("/api/rewards", json = {"markdown": raw})
+    assert (again.status_code, again.json()["source"]) == (201, "user")
 
     listed = [r for r in client.get("/api/rewards").json() if r["name"] == "exact-answer"]
     assert [(r["source"], r["shadowed"]) for r in listed] == [("user", False), ("bundled", True)]

@@ -229,3 +229,14 @@ def test_a_member_whose_header_understates_its_size_is_cut_off(user_root):
     # Over it but far below the real size: the read cap stops at limit + 1 bytes.
     with pytest.raises(rewards.RewardError, match = "64 KB"):
         rewards.import_reward_zip(lying(limit + 50))
+
+
+def test_an_exported_bundled_reward_md_imports_back_without_shadowing_it(client, user_root):
+    markdown = rewards.export_reward("exact-answer")
+    response = client.post("/api/rewards", json = {"markdown": markdown})
+    assert response.status_code in (200, 201), response.text
+    assert (response.json()["name"], response.json()["source"]) == ("exact-answer", "bundled")
+    assert not user_root.exists() or not any(user_root.iterdir())
+    edited = markdown.replace("match: 2.0", "match: 3.0")
+    with pytest.raises(rewards.RewardExistsError):
+        rewards.import_reward(edited)
