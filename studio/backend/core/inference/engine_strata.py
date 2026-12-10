@@ -12,7 +12,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from .engine_specs import Command, Launch, ServerEngine, register
+from .engine_specs import Command, INSTALLED_MARKER, Launch, ServerEngine, register
 
 _LISTENER_FILE = "listener.json"
 
@@ -110,6 +110,25 @@ def _original_data_dir(env_path: Path, windows: bool) -> Path:
     return env_path / "models" if windows else env_path / "share" / "strata"
 
 
+def _has_model_data(data: Path) -> bool:
+    # Strata's setup.DATA_ITEMS. These may contain prepared files or partial downloads.
+    for name in ("models", "packs", "mtp"):
+        try:
+            if next((data / name).iterdir(), None) is not None:
+                return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
+def has_install_model_data(env_path: Path) -> bool:
+    try:
+        return _has_model_data(_original_data_dir(env_path, platform.system() == "Windows"))
+    except OSError:
+        # A transient read error must not authorize pruning a model library.
+        return True
+
+
 def _prepared_in(data: Path, env_path: Path, build: str) -> bool:
     # A prepared profile can outlive its download.
     profile = env_path / "share/strata/install" / f"strata-{_FAMILY}-{build.lower()}.json"
@@ -138,7 +157,7 @@ def _has_legacy_model(
             if any((folder / (n + s)).is_file() for n in names for s in ("", ".part")):
                 return True
             return any(_prepared_in(data, env_path, b) for b in builds)
-        return models.is_dir() and next(models.iterdir(), None) is not None
+        return _has_model_data(data)
     except OSError:
         return False
 
@@ -323,14 +342,28 @@ class Strata(ServerEngine):
         catalog = build and not launch.model_path
         # Links must live on the cache's volume; they outlive the HF snapshot they came from.
         linked = launch.hub_cache / STRATA_CACHE_DIR if catalog and launch.hub_cache else None
-        roots = (legacy, saved, original, linked) if catalog else (legacy,)
-        roots = [d for d in dict.fromkeys(roots) if d]
+        current_roots = (legacy, saved, original, linked) if catalog else (legacy,)
+        roots = [(d, launch.env_path) for d in current_roots if d]
+        # Old installs may own weights at absolute paths used by their rollback profiles.
+        # Prefer this install's files, then an older copy of the selected build.
+        if launch.env_path.name.startswith("env-"):
+            for prior in sorted(launch.env_path.parent.glob("env-*")):
+                if (
+                    prior == launch.env_path
+                    or prior.is_symlink()
+                    or not (prior / INSTALLED_MARKER).is_file()
+                ):
+                    continue
+                for d in (_saved_data_dir(prior), _original_data_dir(prior, windows)):
+                    if d:
+                        roots.append((d, prior))
+        roots = list(dict.fromkeys(roots))
         keep = next(
             (
                 d
                 for shared in (False, True)
-                for d in roots
-                if _has_legacy_model(d, build, launch.env_path, shared)
+                for d, owner in roots
+                if _has_legacy_model(d, build if catalog else None, owner, shared)
             ),
             None,
         )

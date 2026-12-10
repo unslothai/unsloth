@@ -1338,3 +1338,37 @@ def test_strata_checks_selected_local_shard_before_unload(tmp_path, monkeypatch)
     config.path = config.identifier = "unsloth/Qwen4-35B-A3B-GGUF"
     assert validate_model(config, engine = "strata")["model_format"] == "gguf"
     assert len(checks) == 2
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_repair_preserves_legacy_strata_weights_and_prunes_empty_envs(
+    tmp_path, monkeypatch, windows
+):
+    from core.inference import engine_strata
+    from core.inference.engine_specs import INSTALLED_MARKER
+
+    monkeypatch.setattr(engine_strata.platform, "system", lambda: "Windows" if windows else "Linux")
+    root = tmp_path / "strata"
+    prior, empty, current = (root / name for name in ("env-old", "env-empty", "env-current"))
+    for env in (prior, empty, current):
+        env.mkdir(parents = True)
+        (env / INSTALLED_MARKER).touch()
+    data = prior / ("models" if windows else "share/strata")
+    build = "UD-IQ3_XXS"
+    name = f"Qwen4-35B-A3B-{build}-00001-of-00002.gguf"
+    partial = data / "models/qwen4-35b-a3b" / (name + ".part")
+    partial.parent.mkdir(parents = True)
+    partial.write_bytes(b"progress")
+    engine_install._prune_native_installs(root, (current.name,))
+    launch = _launch(
+        tmp_path,
+        env_path = current,
+        model_path = None,
+        model_data_dir = tmp_path / "new",
+        served_name = "unsloth/Qwen4-35B-A3B-GGUF",
+        options = {"gguf_file": f"{build}/{name}"},
+    )
+    argv = engine_specs.SERVER_ENGINES["strata"].command(launch).argv
+    assert argv[argv.index("--data-dir") + 1] == data
+    assert partial.read_bytes() == b"progress"
+    assert not empty.exists()
