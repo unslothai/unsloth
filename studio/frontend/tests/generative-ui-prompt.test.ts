@@ -82,7 +82,7 @@ test("prompt selects interfaces from intent and forbids ASCII substitutes", () =
     "key results first",
     "One label per control",
     "zero-denominator branch",
-    "Label estimates and assumptions",
+    "Label calculator estimates and assumptions",
     "Do not use Query, Mutation, Image",
   ]) {
     assert.ok(prompt.includes(expected), `prompt is missing ${expected}`);

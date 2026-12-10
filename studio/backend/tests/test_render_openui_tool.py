@@ -159,7 +159,7 @@ def _submit_program(controller, ui):
 
 
 def test_openui_repair_gets_one_retry_after_backend_rejection():
-    controller = ToolLoopController(tools=[tools.RENDER_OPENUI_TOOL])
+    controller = ToolLoopController(tools = [tools.RENDER_OPENUI_TOOL])
     first = _submit_program(controller, "root = Stack([missing])")
     assert first.is_error
     assert "undefined statement missing" in first.model_message()["content"]
@@ -182,14 +182,14 @@ def test_openui_repair_gets_one_retry_after_backend_rejection():
 
 
 def test_openui_accepts_a_corrected_program_and_then_closes():
-    controller = ToolLoopController(tools=[tools.RENDER_OPENUI_TOOL])
+    controller = ToolLoopController(tools = [tools.RENDER_OPENUI_TOOL])
     assert _submit_program(controller, "root = MadeUp()").is_error
     assert not _submit_program(controller, "root = Stack([])").is_error
     assert controller.active_tools() == []
 
 
 def test_openui_call_cannot_run_when_schema_is_absent():
-    controller = ToolLoopController(tools=[])
+    controller = ToolLoopController(tools = [])
     call = controller.prepare_call(
         {
             "id": "openui",
@@ -207,3 +207,65 @@ def test_render_openui_is_safe_and_one_shot():
         {"ui": 'root = Stack([Button("go", @OpenUrl("https://example.com"))])'},
     )
     assert "render_openui" in _ONE_SHOT_TOOLS
+
+
+# Fixture: January 30, February missing, March 40, April missing, May 35.
+_OBSERVED_LABELS = '["2026-01", "2026-03", "2026-05"]'
+
+
+def _chart_result(ui: str) -> str:
+    return tools.execute_tool("render_openui", {"ui": ui})
+
+
+def test_observed_only_chart_and_table_pass_without_filling_gaps():
+    result = _chart_result(
+        "root = Stack([chart, table, high, note])\n"
+        f"labels = {_OBSERVED_LABELS}\n"
+        "observed = [30, 40, 35]\n"
+        'chart = BarChart(labels, [Series("Close (USD)", observed)])\n'
+        'table = Table([Col("Date", labels), Col("Close (USD)", observed, "number")])\n'
+        'high = MetricIndicatorInline("$" + @Max(observed), "Highest observed close")\n'
+        'note = Callout("info", "Partial data", "3 of 5 months found")'
+    )
+    assert result.startswith("OpenUI program passed")
+
+
+def test_missing_observation_placeholders_are_rejected_for_repair():
+    for values in ("[30, null, 40, null, 35]", "[30, NaN, 40]", "[30, Infinity, 40]"):
+        inline = _chart_result(
+            f'root = Stack([LineChart(["Jan", "Feb", "Mar", "Apr", "May"], [Series("Close", {values})])])'
+        )
+        assert inline.startswith("Error: render_openui program rejected: chart Series values")
+        assert "Never fill a gap with an estimate or zero" in inline
+        assert inline.endswith("Call render_openui again with a corrected ui argument.")
+
+    indirect = _chart_result(
+        "root = Stack([chart])\n"
+        "observed = [30, null, 40]\n"
+        "complete = [1, 2, 3]\n"
+        'chart = LineChart(["Jan", "Feb", "Mar"], [Series("A", complete), Series("B", observed)])'
+    )
+    assert "chart Series values must be observed numbers" in indirect
+
+
+def test_gap_check_ignores_null_outside_series_data():
+    # LineChart's own optional arguments and quoted text may say null.
+    result = _chart_result(
+        'root = Stack([LineChart(["2026-01", "2026-03"], [Series("Close", [30, 40])], null, "Month", "USD"), '
+        'TextContent("null values were not found")])'
+    )
+    assert result.startswith("OpenUI program passed")
+
+
+def test_prompt_forbids_invented_or_zero_filled_observations():
+    text = OPENUI_TOOL_INSTRUCTIONS
+    assert (
+        "Never invent, estimate, interpolate or zero-fill a missing observation unless asked"
+        in text
+    )
+    assert "charts cannot show gaps, so omit unobserved labels" in text
+    assert "Compute highs, lows and changes from observed values only" in text
+    assert "Keep forecasts and estimates in their own labelled Series or table" in text
+    # Calculators and requested sample data keep their own rules.
+    assert "Label sample data as hypothetical" in text
+    assert "Label calculator estimates and assumptions in one Callout" in text

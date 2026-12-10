@@ -15966,6 +15966,33 @@ def _openui_form_fields_error(code: str) -> "str | None":
     return None
 
 
+_OPENUI_STATEMENT_RE = re.compile(r"(?m)^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*(.*)$")
+_OPENUI_MISSING_VALUE_RE = re.compile(r"\b(?:null|undefined|NaN|Infinity)\b")
+
+
+def _openui_chart_gap_error(code: str) -> "str | None":
+    """Series values are numbers only and OpenUI draws an absent value as 0, so a
+    placeholder for a missing observation must not reach the chart."""
+    statements = dict(_OPENUI_STATEMENT_RE.findall(code))
+    for match in re.finditer(r"\bSeries[ \t]*\(", code):
+        depth, end = 0, len(code)
+        for index in range(match.end() - 1, len(code)):
+            depth += {"(": 1, ")": -1}.get(code[index], 0)
+            if depth == 0:
+                end = index
+                break
+        args = code[match.end() : end]
+        # One level of indirection covers the usual `values = [...]` statement.
+        texts = [args] + [statements.get(name, "") for name in re.findall(r"\b[A-Za-z_]\w*", args)]
+        if any(_OPENUI_MISSING_VALUE_RE.search(text) for text in texts):
+            return (
+                "chart Series values must be observed numbers; null, NaN and Infinity are not "
+                "allowed and charts cannot show missing values. Leave unobserved labels out, or "
+                "use a Table of the observed dates. Never fill a gap with an estimate or zero"
+            )
+    return None
+
+
 def _openui_program_error(ui: str) -> "str | None":
     """Cheap declarative check, not a second parser: rejects invented helpers early."""
     if "\x00" in ui:
@@ -15996,6 +16023,9 @@ def _openui_program_error(ui: str) -> "str | None":
     form_problem = _openui_form_fields_error(code)
     if form_problem:
         return form_problem
+    gap_problem = _openui_chart_gap_error(code)
+    if gap_problem:
+        return gap_problem
     for match in _OPENUI_AT_RE.finditer(code):
         name = match.group(1)
         if name not in _OPENUI_BUILTINS:

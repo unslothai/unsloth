@@ -69,6 +69,37 @@ const picked = Object.fromEntries(
   PICKED_COMPONENTS.map((name) => [name, pick(name)]),
 ) as Record<(typeof PICKED_COMPONENTS)[number], DefinedComponent>;
 
+/**
+ * OpenUI charts have no missing-value form: Series values are numbers only and the
+ * chart transform reads an absent value as 0. Refuse ragged, non-finite or duplicate
+ * data instead of drawing a gap as zero or a guessed point.
+ */
+export function checkChartData(
+  labels: unknown,
+  series: unknown,
+): { valid: boolean; validSeries: unknown[] } {
+  const validLabels = Array.isArray(labels) && labels.length > 0 &&
+    labels.every((label: unknown) => typeof label === "string" || Number.isFinite(label)) &&
+    new Set(labels.map(String)).size === labels.length;
+  const names = new Set<string>();
+  const validSeries = validLabels && Array.isArray(series)
+    ? series.filter((item) => {
+        const { category, values } = item?.props ?? {};
+        if (
+          typeof category !== "string" || !category.trim() || names.has(category) ||
+          !Array.isArray(values) || values.length !== labels.length ||
+          !values.every(Number.isFinite)
+        ) return false;
+        names.add(category);
+        return true;
+      })
+    : [];
+  return {
+    valid: validSeries.length > 0 && validSeries.length === (series as unknown[]).length,
+    validSeries,
+  };
+}
+
 function checkedChart(chart: DefinedComponent): DefinedComponent {
   const Chart = chart.component as React.ComponentType<ComponentRenderProps>;
   return defineComponent({
@@ -76,7 +107,7 @@ function checkedChart(chart: DefinedComponent): DefinedComponent {
     props: (chart.props as z.ZodObject).extend({
       labels: z.array(z.union([z.string(), z.number()])),
     }),
-    description: `${chart.description}. Each Series needs one finite number per text or numeric label.`,
+    description: `${chart.description}. Labels are unique; each Series has one finite number per label. Charts cannot show missing values`,
     component: function CheckedChart(args: ComponentRenderProps) {
       const streaming = useIsStreaming();
       const { labels, series } = args.props;
@@ -86,31 +117,15 @@ function checkedChart(chart: DefinedComponent): DefinedComponent {
       };
       if (streaming) return React.createElement(Chart, { ...args, props: chartProps });
 
-      const validLabels = Array.isArray(labels) && labels.length > 0 &&
-        labels.every((label: unknown) => typeof label === "string" || Number.isFinite(label));
-      const names = new Set<string>();
-      const validSeries = validLabels && Array.isArray(series)
-        ? series.filter((item) => {
-            const { category, values } = item?.props ?? {};
-            if (
-              typeof category !== "string" || !category.trim() || names.has(category) ||
-              !Array.isArray(values) || values.length !== labels.length ||
-              !values.every(Number.isFinite)
-            ) return false;
-            names.add(category);
-            return true;
-          })
-        : [];
-      if (validSeries.length > 0 && validSeries.length === (series as unknown[]).length) {
-        return React.createElement(Chart, { ...args, props: chartProps });
-      }
+      const { valid, validSeries } = checkChartData(labels, series);
+      if (valid) return React.createElement(Chart, { ...args, props: chartProps });
       return React.createElement(
         React.Fragment,
         null,
         React.createElement(
           "p",
           { role: "status", className: "unsloth-openui-diagnostic" },
-          "Chart data is incomplete or invalid. Each series needs one finite value per label.",
+          "Chart data is incomplete or invalid; invalid series are not drawn. Charts cannot show missing values: labels must be unique and every series needs an observed number for each label.",
         ),
         validSeries.length > 0
           ? React.createElement(Chart, { ...args, props: { ...chartProps, series: validSeries } })
