@@ -30,8 +30,8 @@ KIND_LABELS = {
     DECISIONS: "decisions",
     THREE_D: "3d",
 }
-# Residents that "always" protects; a Decision API server is still evicted as before.
-_KEPT_UNDER_ALWAYS = frozenset({CHAT, DIFFUSION, VIDEO, THREE_D})
+# Residents that "always" protects; Decision API and 3D engines are evicted as before.
+_KEPT_UNDER_ALWAYS = frozenset({CHAT, DIFFUSION, VIDEO})
 
 _lock = threading.Lock()
 _owner: Optional[str] = None

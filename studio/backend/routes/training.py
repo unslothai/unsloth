@@ -4245,6 +4245,17 @@ def _free_gpu_for_diffusion_training() -> None:
         logger.warning("Could not unload Video pipeline for diffusion training: %s", e)
 
     try:
+        from core.inference import gpu_arbiter
+        from core.inference.three_d import get_engine
+
+        if get_engine().is_loaded:
+            logger.info("Unloading the 3D model to free GPU memory for diffusion training")
+        get_engine().unload()
+        gpu_arbiter.release(gpu_arbiter.THREE_D)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Could not unload the 3D model for diffusion training: %s", e)
+
+    try:
         # The SDXL trainer footprint cannot be sized against resident chat, so always free chat.
         from routes.training_vram import free_chat_models_for_training, summarize_resident_chat
         if summarize_resident_chat()["any"]:

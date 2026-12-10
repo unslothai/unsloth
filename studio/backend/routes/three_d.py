@@ -21,6 +21,15 @@ from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFil
 from pydantic import BaseModel
 
 
+from auth.authentication import get_current_subject
+from hub.dependencies import get_request_hf_token
+from hub.services.models import account_access
+from hub.utils.hf_tokens import HfTokenArg
+from utils.upload_limits import THREE_D_INPUT_IMAGE_MAX_BYTES
+
+router = APIRouter()
+
+
 class _ThreeDDecodeError(ValueError):
     """Raised when an uploaded image cannot be decoded."""
 
@@ -38,14 +47,6 @@ def _decode_image(data: bytes) -> Any:
         raise _ThreeDDecodeError(
             "The uploaded image could not be decoded. It may be truncated or corrupt."
         )
-
-
-from auth.authentication import get_current_subject
-from hub.dependencies import get_request_hf_token
-from hub.utils.hf_tokens import HfTokenArg
-from utils.upload_limits import THREE_D_INPUT_IMAGE_MAX_BYTES
-
-router = APIRouter()
 
 
 class ThreeDDependencyMissing(BaseModel):
@@ -87,19 +88,27 @@ def three_d_status(current_subject: str = Depends(get_current_subject)) -> Three
 
 
 @router.post("/three-d/generate")
+@account_access.gpu_busy_route
 async def three_d_generate(
     file: UploadFile = File(...),
     current_subject: str = Depends(get_current_subject),
     hf_token: HfTokenArg = Depends(get_request_hf_token),
 ) -> Response:
     from core.inference import three_d
-    from hub.services.models import account_access
+    from core.inference.gpu_arbiter import (
+        GpuBusyForAnotherAccountError,
+        MultiModelAlwaysRefusal,
+    )
 
     # Authorize every caller against the weights repo before reusing the resident model:
     # on multi-account installs a managed account whose allowlist excludes the repo must
     # not generate just because someone already loaded it.
     if account_access.managed_account():
-        await asyncio.to_thread(account_access.require_model_access, three_d.SF3D_REPOSITORY)
+        await asyncio.to_thread(
+            account_access.require_model_access,
+            three_d.SF3D_REPOSITORY,
+            hf_token = hf_token,
+        )
 
     data = await file.read(THREE_D_INPUT_IMAGE_MAX_BYTES + 1)
     if not data:
@@ -118,6 +127,12 @@ async def three_d_generate(
 
     try:
         glb = await asyncio.to_thread(_engine().generate_glb, image, hf_token)
+    except HTTPException:
+        raise
+    except GpuBusyForAnotherAccountError as error:
+        raise account_access.gpu_busy_error() from error
+    except MultiModelAlwaysRefusal as error:
+        raise error.as_http_exception() from error
     except three_d.ThreeDSetupError as error:
         raise HTTPException(status_code = 503, detail = error.detail) from error
     except three_d.ThreeDModelAccessError as error:

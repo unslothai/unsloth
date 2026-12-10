@@ -312,8 +312,8 @@ def test_generate_passes_request_hf_token(monkeypatch) -> None:
 
 
 def test_generate_authorizes_managed_accounts(monkeypatch) -> None:
-    # On multi-account installs every managed caller is checked against the weights repo,
-    # even when the model is already resident.
+    # On multi-account installs every managed caller is checked against the weights repo
+    # with their request-scoped HF token, even when the model is already resident.
     from fastapi import HTTPException
     from hub.services.models import account_access
 
@@ -324,16 +324,18 @@ def test_generate_authorizes_managed_accounts(monkeypatch) -> None:
     calls: list = []
     monkeypatch.setattr(account_access, "managed_account", lambda: True)
     monkeypatch.setattr(
-        account_access, "require_model_access", lambda reference: calls.append(reference)
+        account_access,
+        "require_model_access",
+        lambda reference, hf_token = None: calls.append((reference, hf_token)),
     )
     client = _client()
     response = client.post(
         "/three-d/generate", files = {"file": ("a.png", _png_bytes(), "image/png")}
     )
     assert response.status_code == 200
-    assert calls == [three_d.SF3D_REPOSITORY]
+    assert calls == [(three_d.SF3D_REPOSITORY, "test-hf-token")]
 
-    def deny(reference) -> None:
+    def deny(reference, hf_token = None) -> None:
         raise HTTPException(status_code = 403, detail = "not visible to this account")
 
     monkeypatch.setattr(account_access, "require_model_access", deny)
@@ -345,12 +347,51 @@ def test_generate_authorizes_managed_accounts(monkeypatch) -> None:
     # Owner installs skip the check entirely.
     monkeypatch.setattr(account_access, "managed_account", lambda: False)
     monkeypatch.setattr(
-        account_access, "require_model_access", lambda reference: calls.append(reference)
+        account_access,
+        "require_model_access",
+        lambda reference, hf_token = None: calls.append((reference, hf_token)),
     )
     response = client.post(
         "/three-d/generate", files = {"file": ("a.png", _png_bytes(), "image/png")}
     )
     assert response.status_code == 200
+    assert len(calls) == 1
+
+
+def test_generate_preserves_409_arbiter_refusals(monkeypatch) -> None:
+    from fastapi import HTTPException
+    from core.inference.gpu_arbiter import (
+        GpuBusyForAnotherAccountError,
+        MultiModelAlwaysRefusal,
+    )
+
+    busy_http = HTTPException(
+        status_code = 409,
+        detail = {"error": "gpu_busy", "message": "busy", "retry_after": 15},
+        headers = {"Retry-After": "15"},
+    )
+    fake = _FakeEngine(error = busy_http)
+    monkeypatch.setattr(three_d, "get_engine", lambda: fake)
+    response = _client().post(
+        "/three-d/generate", files = {"file": ("a.png", _png_bytes(), "image/png")}
+    )
+    assert response.status_code == 409
+    assert response.headers.get("retry-after") == "15"
+
+    fake = _FakeEngine(error = MultiModelAlwaysRefusal("always", kind = "chat"))
+    monkeypatch.setattr(three_d, "get_engine", lambda: fake)
+    response = _client().post(
+        "/three-d/generate", files = {"file": ("a.png", _png_bytes(), "image/png")}
+    )
+    assert response.status_code == 409
+    assert response.headers.get("x-unsloth-refusal") == "multi-model-always"
+
+    fake = _FakeEngine(error = GpuBusyForAnotherAccountError("chat", 1))
+    monkeypatch.setattr(three_d, "get_engine", lambda: fake)
+    response = _client().post(
+        "/three-d/generate", files = {"file": ("a.png", _png_bytes(), "image/png")}
+    )
+    assert response.status_code == 409
 
 
 def test_decode_image_rejects_non_image() -> None:
@@ -372,31 +413,38 @@ def test_decode_image_rejects_truncated_data() -> None:
 def test_generate_serializes_concurrent_calls(monkeypatch) -> None:
     # Two callers must queue on the shared engine instead of overlapping their GPU work.
     import threading
-    import time
 
     engine = three_d.StableFast3DEngine()
     state = {"active": 0, "max_active": 0}
     lock = threading.Lock()
+    first_entered = threading.Event()
+    release_first = threading.Event()
 
     def slow_generate(image, hf_token = None):
         with lock:
             state["active"] += 1
             state["max_active"] = max(state["max_active"], state["active"])
-        time.sleep(0.05)
+            is_first = not first_entered.is_set()
+        if is_first:
+            first_entered.set()
+            release_first.wait(timeout = 2.0)
         with lock:
             state["active"] -= 1
         return b"glTF-fake"
 
     monkeypatch.setattr(engine, "_generate_glb", slow_generate)
     results: list = []
-    threads = [
-        threading.Thread(target = lambda: results.append(engine.generate_glb(object())))
-        for _ in range(2)
-    ]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
+    first = threading.Thread(target = lambda: results.append(engine.generate_glb(object())))
+    second = threading.Thread(target = lambda: results.append(engine.generate_glb(object())))
+    first.start()
+    assert first_entered.wait(timeout = 2.0)
+    second.start()
+    # Give thread 2 a moment to block on _generate_lock before releasing thread 1.
+    second.join(timeout = 0.05)
+    assert second.is_alive()
+    release_first.set()
+    first.join(timeout = 2.0)
+    second.join(timeout = 2.0)
 
     assert state["max_active"] == 1
     assert len(results) == 2
@@ -418,12 +466,105 @@ def test_unload_drops_a_loaded_model() -> None:
     assert engine.device is None
 
 
+def test_download_weights_preserves_anonymous_false_sentinel(monkeypatch) -> None:
+    import huggingface_hub
+
+    captured: list = []
+
+    def fake_snapshot_download(repo_id, **kwargs):
+        captured.append((repo_id, kwargs))
+        return "/tmp/fake-weights"
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
+    assert three_d._download_weights(False) == "/tmp/fake-weights"
+    assert captured == [
+        (
+            three_d.SF3D_REPOSITORY,
+            {
+                "allow_patterns": [three_d.SF3D_CONFIG_NAME, three_d.SF3D_WEIGHT_NAME],
+                "token": False,
+            },
+        )
+    ]
+
+
+def test_load_claims_gpu_on_non_cpu_and_releases_on_to_failure(monkeypatch, tmp_path) -> None:
+    import sys
+    import types
+    from core.inference import gpu_arbiter
+    from utils import third_party_source
+
+    class _FakeModel:
+        def __init__(self, fail_to: bool = False) -> None:
+            self._fail_to = fail_to
+            self.moved_to = None
+            self.eval_called = False
+
+        def to(self, device: str):
+            if self._fail_to:
+                raise RuntimeError("CUDA out of memory")
+            self.moved_to = device
+            return self
+
+        def eval(self):
+            self.eval_called = True
+            return self
+
+    monkeypatch.setattr(three_d, "missing_three_d_dependencies", lambda: [])
+    monkeypatch.setattr(third_party_source, "ensure_stable_fast_3d_source", lambda: tmp_path)
+    monkeypatch.setattr(three_d, "_stub_missing_compiled_extensions", lambda: None)
+    monkeypatch.setattr(three_d, "_shim_transformers_pruning_helper", lambda: None)
+    monkeypatch.setattr(three_d, "_shim_transformers_head_mask", lambda: None)
+    monkeypatch.setattr(three_d, "_patch_marching_tets", lambda system, runtime: None)
+    monkeypatch.setattr(three_d, "_download_weights", lambda token: str(tmp_path))
+    monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
+
+    events: list = []
+    monkeypatch.setattr(
+        gpu_arbiter, "acquire_for_request", lambda owner: events.append(("acquire", owner))
+    )
+    monkeypatch.setattr(gpu_arbiter, "release", lambda owner: events.append(("release", owner)))
+
+    def _install_system(model):
+        fake_system = types.SimpleNamespace(
+            SF3D = types.SimpleNamespace(from_pretrained = lambda *a, **k: model)
+        )
+        monkeypatch.setattr(
+            third_party_source, "import_sf3d_module", lambda name, runtime: fake_system
+        )
+
+    # MPS claims THREE_D just like CUDA.
+    _install_system(_FakeModel(fail_to = False))
+    monkeypatch.setattr(three_d, "pick_device", lambda: "mps")
+    engine = three_d.StableFast3DEngine()
+    loaded = engine._load(None)
+    assert loaded.moved_to == "mps"
+    assert loaded.eval_called is True
+    assert events == [("acquire", gpu_arbiter.THREE_D)]
+
+    # Failure in model.to(device) releases THREE_D and maps to ThreeDSetupError (503).
+    events.clear()
+    _install_system(_FakeModel(fail_to = True))
+    monkeypatch.setattr(three_d, "pick_device", lambda: "cuda")
+    engine = three_d.StableFast3DEngine()
+    with pytest.raises(three_d.ThreeDSetupError) as caught:
+        engine._load(None)
+    assert "CUDA out of memory" in caught.value.detail
+    assert events == [("acquire", gpu_arbiter.THREE_D), ("release", gpu_arbiter.THREE_D)]
+
+    # CPU skips the arbiter claim.
+    events.clear()
+    _install_system(_FakeModel(fail_to = False))
+    monkeypatch.setattr(three_d, "pick_device", lambda: "cpu")
+    engine = three_d.StableFast3DEngine()
+    engine._load(None)
+    assert events == []
+
+
 def test_gpu_arbiter_registers_three_d_evictor() -> None:
     # The engine's unload() and the arbiter's THREE_D owner keep 3D generation out of
-    # training's way; both halves must exist.
+    # training's way; THREE_D stays evictable under Always until full residency wiring lands.
     from core.inference import gpu_arbiter
 
-    if not hasattr(gpu_arbiter, "THREE_D"):
-        pytest.skip("gpu_arbiter THREE_D owner not present")
     assert gpu_arbiter.THREE_D in gpu_arbiter._EVICTORS
-    assert gpu_arbiter.THREE_D in gpu_arbiter._KEPT_UNDER_ALWAYS
+    assert gpu_arbiter.THREE_D not in gpu_arbiter._KEPT_UNDER_ALWAYS

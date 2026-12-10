@@ -378,14 +378,19 @@ class StableFast3DEngine:
         The arbiter owner is released separately: gpu_arbiter._EVICTORS calls this on
         eviction, and routes/training.py calls it plus release() before training starts.
         """
-        had_gpu = self._device == "cuda"
-        self._model = None
-        self._device = None
-        if had_gpu:
+        if self._model is None and self._device is None:
+            return
+        with self._generate_lock, self._lock:
+            prev_device = self._device
+            self._model = None
+            self._device = None
+        if prev_device in ("cuda", "mps"):
             try:
                 import torch
-                if torch.cuda.is_available():
+                if prev_device == "cuda" and torch.cuda.is_available():
                     torch.cuda.empty_cache()
+                elif prev_device == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
+                    torch.mps.empty_cache()
             except Exception as exc:  # noqa: BLE001 - unload must never raise
                 logger.warning("Stable Fast 3D: could not free cached GPU memory: %s", exc)
 
@@ -429,27 +434,37 @@ class StableFast3DEngine:
 
         device = pick_device()
         # Claim the GPU before the weights move onto it, so the arbiter evicts other residents
-        # and refuses while another account is generating. The CPU path takes no claim.
+        # and refuses while another account is generating. Non-CPU covers both CUDA and MPS.
         # Training release and eviction are handled by routes/training.py and
         # gpu_arbiter._EVICTORS, which call unload() and release() for this owner.
         reserved = False
-        if device == "cuda":
-            from core.inference.gpu_arbiter import THREE_D, acquire_for_request
+        if device != "cpu":
+            from fastapi import HTTPException
+            from core.inference.gpu_arbiter import (
+                GpuBusyForAnotherAccountError,
+                MultiModelAlwaysRefusal,
+                THREE_D,
+                acquire_for_request,
+            )
             try:
                 acquire_for_request(THREE_D)
                 reserved = True
-            except Exception as error:  # noqa: BLE001 - a busy GPU is a setup failure for us
+            except (HTTPException, GpuBusyForAnotherAccountError, MultiModelAlwaysRefusal):
+                raise
+            except Exception as error:  # noqa: BLE001 - unexpected arbiter failure is a setup error
                 raise ThreeDSetupError(
                     f"The GPU could not be reserved for Stable Fast 3D: {error}"
                 ) from error
         try:
             model.to(device)
             model.eval()
-        except Exception:
+        except Exception as error:  # noqa: BLE001 - device placement or OOM is a setup failure
             if reserved:
                 from core.inference.gpu_arbiter import release
                 release(THREE_D)
-            raise
+            raise ThreeDSetupError(
+                f"Stable Fast 3D could not move weights to {device}: {type(error).__name__}: {error}"
+            ) from error
         self._device = device
         return model
 
@@ -506,6 +521,15 @@ class StableFast3DEngine:
             except ThreeDError:
                 raise
             except Exception as error:  # noqa: BLE001 - upstream model code can raise anything
+                from fastapi import HTTPException
+                from core.inference.gpu_arbiter import (
+                    GpuBusyForAnotherAccountError,
+                    MultiModelAlwaysRefusal,
+                )
+                if isinstance(
+                    error, (HTTPException, GpuBusyForAnotherAccountError, MultiModelAlwaysRefusal)
+                ):
+                    raise
                 logger.exception("Stable Fast 3D generation failed")
                 raise ThreeDGenerationError(
                     f"Stable Fast 3D failed while generating the mesh: {type(error).__name__}: {error}"
@@ -514,7 +538,7 @@ class StableFast3DEngine:
     def _generate_glb(
         self,
         image: Image.Image,
-        hf_token: Optional[str] = None,
+        hf_token: HfTokenArg = None,
     ) -> bytes:
         import torch
         from contextlib import nullcontext
