@@ -4019,6 +4019,15 @@
       "evidence": "Obfusc: L299:             exec(compile(cached_bytes, cache_file, \"exec\"), module.__dict__)\nExec: L299:             exec(compile(cached_bytes, cache_file, \"exec\"), module.__dict__)",
       "evidence_hash": "ef22a4fe0d8ec7e2b0e4afc6e6a3d997cd94c981bf59790562217d4f9dd70732",
       "file_sha256": "9f39cbb818b635c0ceac642232e59b21b91b9b40e96e904d8a4122ae0c5dfc28"
+    },
+    {
+      "package": "opentelemetry-api",
+      "file": "opentelemetry/util/_compat.py",
+      "check": "Advanced obfuscation (marshal/compile/zlib) + exec/eval",
+      "severity": "HIGH",
+      "evidence": "Obfusc: L82:         compile(src, filename, \"exec\"),\nExec: L81:     exec(\nL82:         compile(src, filename, \"exec\"),\nL83:         {\"__builtins__\": {}, fn_name: fn},\nL84:         namespace,\nL85:     )",
+      "evidence_hash": "54b36d3d9686f56830fd04df3cc765e5d98109a97790d29edcd8721c8d4aa50f",
+      "file_sha256": "c9053a5aa526a156944915a549f28f8b4bbe0e4ff8414d62c0504b53f4fedee7"
     }
   ]
 }
