@@ -277,10 +277,17 @@ def _nf4_hybrid_kept_elements(text_config) -> int:
 
 
 def _nf4_experts_only_default(hf_config, text_config, quantization_config) -> bool:
-    """True when a 4-bit load of this checkpoint quantizes only its routed experts: a hybrid MoE in 16 bit
-    (a pre-quantized checkpoint brings its own skip list) with UNSLOTH_NF4_HYBRID_EXPERTS_ONLY not set to 0."""
+    """True when a 4-bit load of this checkpoint quantizes only its routed experts: a hybrid MoE in 16 bit with
+    UNSLOTH_NF4_HYBRID_EXPERTS_ONLY not set to 0, or its block-FP8 release, whose FP8 -> NF4 load keeps the
+    checkpoint's 16-bit linears (the same modules) unless UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT=1. Another
+    pre-quantized checkpoint brings its own skip list."""
     if quantization_config:
-        return False
+        if quantization_config.get("quant_method") != "fp8":
+            return False
+        quantize_all = os.environ.get("UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT", "0").strip().lower()
+        return quantize_all not in ("1", "true", "on", "yes") and _nf4_experts_only_default(
+            hf_config, text_config, None
+        )
     value = os.environ.get("UNSLOTH_NF4_HYBRID_EXPERTS_ONLY", "").strip().lower()
     if value in ("0", "off", "false", "no", "none"):
         return False

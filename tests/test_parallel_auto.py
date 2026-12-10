@@ -75,10 +75,23 @@ def _architecture_skip_modules():
     return ns["_architecture_skip_modules"]
 
 
-def _real_quant_skip_modules(model_types):
+def _nf4_hybrid_skip_modules(model_types):
+    """unsloth/models/nf4_hybrid.py's list, loaded by path (the package import needs the GPU package)."""
+    import importlib.util
+
+    path = os.path.join(REPO, "unsloth", "models", "nf4_hybrid.py")
+    spec = importlib.util.spec_from_file_location("_nf4_hybrid_under_test", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.nf4_hybrid_skip_modules(model_types)
+
+
+def _real_quant_skip_modules(model_types, load_in_4bit = False):
     """parallel_auto._quant_skip_modules with the real lists: unsloth_zoo's and vision.py's (from source)."""
     from unsloth_zoo.peft_utils import SKIP_QUANTIZATION_MODULES
-    return list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules()(model_types))
+
+    skip = list(SKIP_QUANTIZATION_MODULES) + list(_architecture_skip_modules()(model_types))
+    return skip + (_nf4_hybrid_skip_modules(model_types) if load_in_4bit else [])
 
 
 def _stub_loader_facts(

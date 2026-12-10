@@ -385,3 +385,9 @@ def test_studio_estimator_counts_the_kept_linears(env, monkeypatch):
         # A pre-quantized checkpoint brings its own skip list.
         config.quantization_config = {"quant_method": "bitsandbytes", "load_in_4bit": True}
         assert ve.extract_arch_config(config).nf4_kept_16bit_elements == 0
+        # The block-FP8 release's FP8 -> NF4 load keeps the checkpoint's 16-bit linears: the same modules.
+        config.quantization_config = {"quant_method": "fp8", "weight_block_size": [128, 128]}
+        assert ve.extract_arch_config(config).nf4_kept_16bit_elements == kept
+        monkeypatch.setenv("UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT", "1")
+        assert ve.extract_arch_config(config).nf4_kept_16bit_elements == 0
+        monkeypatch.delenv("UNSLOTH_FP8_TO_NF4_QUANTIZE_16BIT")
