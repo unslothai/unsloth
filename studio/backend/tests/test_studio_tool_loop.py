@@ -1038,7 +1038,14 @@ def test_timings_on_the_finish_chunk_reach_the_usage_summary(executed):
     """Strata sends llama.cpp's timings on the finish chunk and usage on its own chunk after it."""
     timings = {"predicted_n": 7, "predicted_ms": 70.0, "predicted_per_second": 100.0}
     transport = FakeTransport(
-        [[_sse({"content": "done"}), _sse(finish = "stop", timings = timings), _usage_line(20, 7), _DONE]]
+        [
+            [
+                _sse({"content": "done"}),
+                _sse(finish = "stop", timings = timings),
+                _usage_line(20, 7),
+                _DONE,
+            ]
+        ]
     )
     summary = [
         json.loads(line[6:])

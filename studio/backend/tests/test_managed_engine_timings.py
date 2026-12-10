@@ -40,13 +40,17 @@ def ticks(monkeypatch):
 
 def _generate(monkeypatch, events):
     monkeypatch.setattr(
-        engine_transport, "stream_chat_events", lambda url, headers, payload, cancelled: iter(events)
+        engine_transport,
+        "stream_chat_events",
+        lambda url, headers, payload, cancelled: iter(events),
     )
     engine = ManagedEngine("vllm")
     engine.base_url, engine.model, engine.context = "http://engine", "m", 4096
     engine.count_tokens = lambda *a, **k: (10, "m")
     holder = {}
-    text = "".join(engine.generate(messages = [{"role": "user", "content": "hi"}], stats_holder = holder))
+    text = "".join(
+        engine.generate(messages = [{"role": "user", "content": "hi"}], stats_holder = holder)
+    )
     return text, holder["stats"]
 
 
@@ -54,7 +58,10 @@ def test_plain_chat_keeps_timings_sent_on_the_finish_chunk(monkeypatch, ticks):
     # Strata: timings ride the finish chunk, usage follows on its own chunk.
     events = [
         _delta("Hello there"),
-        {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "timings": _STRATA_TIMINGS},
+        {
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "timings": _STRATA_TIMINGS,
+        },
         {"choices": [], "usage": _USAGE},
     ]
     text, stats = _generate(monkeypatch, events)
@@ -164,7 +171,10 @@ def test_tool_transport_carries_the_engine_timings_onto_usage(ticks):
             "data: " + json.dumps(_delta("Hello")),
             "data: "
             + json.dumps(
-                {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "timings": _STRATA_TIMINGS}
+                {
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    "timings": _STRATA_TIMINGS,
+                }
             ),
             "data: " + json.dumps({"choices": [], "usage": _USAGE}),
         ]
@@ -183,7 +193,10 @@ def test_tool_transport_puts_the_latest_engine_timings_on_usage(ticks, early):
             "data: " + json.dumps(_delta(" there")),
             "data: "
             + json.dumps(
-                {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "timings": _STRATA_TIMINGS}
+                {
+                    "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                    "timings": _STRATA_TIMINGS,
+                }
             ),
             "data: " + json.dumps({"choices": [], "usage": _USAGE}),
         ]
