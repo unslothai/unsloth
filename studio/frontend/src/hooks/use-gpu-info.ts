@@ -315,16 +315,16 @@ function toGpuDevices(
       pcieLinkWidth: d.pcie_link_width,
       pcieLinkGen: d.pcie_link_gen,
       unifiedMemory: d.unified_memory === true,
+      noLlamaKernels: d.no_llama_kernels === true,
+      noTorchKernels: d.no_torch_kernels === true,
       // The XPU ban covers torch-xpu ordinals, not Vulkan ones.
       pinnable:
         pinnableBackend &&
-        d.no_llama_kernels !== true &&
         (d.index_kind === "vulkan" ||
           (data?.device_backend !== "xpu" &&
             (d.index_kind === "physical" || d.index_kind === "cuda_device"))),
       diffusionPinnable:
         diffusionBackend &&
-        d.no_torch_kernels !== true &&
         (d.index_kind === "physical" || d.index_kind === "cuda_device"),
     }));
 }

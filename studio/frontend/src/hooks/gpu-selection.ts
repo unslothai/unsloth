@@ -22,6 +22,9 @@ export interface SystemGpuDevice {
   unifiedMemory?: boolean;
   pinnable: boolean;
   diffusionPinnable: boolean;
+  /** ROCm: Studio's llama.cpp prebuilt / PyTorch wheel has no kernels for it. Managed engines bring their own. */
+  noLlamaKernels?: boolean;
+  noTorchKernels?: boolean;
 }
 
 export interface ReconciledGpuSelection {
@@ -51,12 +54,15 @@ export interface PinnableGpuContext {
 export function pinnableGpuContext(
   devices: SystemGpuDevice[] | null,
   forDiffusion = false,
+  forGguf = false,
 ): PinnableGpuContext {
   if (devices === null) {
     return { devices: null, ids: null, indexKind: undefined };
   }
   const pinnable = devices.filter((device) =>
-    forDiffusion ? device.diffusionPinnable : device.pinnable,
+    forDiffusion
+      ? device.diffusionPinnable && device.noTorchKernels !== true
+      : device.pinnable && !(forGguf && device.noLlamaKernels === true),
   );
   const indexKind = pinnable[0]?.indexKind ?? null;
   if (

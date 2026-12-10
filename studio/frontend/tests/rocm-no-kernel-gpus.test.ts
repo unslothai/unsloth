@@ -7,6 +7,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { pinnableGpuContext } from "../src/hooks/gpu-selection.ts";
 import { type MemoryTotalDevice } from "../src/hooks/gpu-vram.ts";
 import type * as GpuHooks from "../src/hooks/use-gpu-info.ts";
 import { normalizeDenseQuantSchemes } from "../src/lib/dense-quant-schemes.ts";
@@ -40,7 +41,11 @@ const hooks = loadWithStubs<typeof GpuHooks>(
   { relativePassthrough: true },
 );
 
-test("a GPU the engine has no kernels for is never offered", () => {
+function pickerIds(forDiffusion: boolean, forGguf = false): number[] | null {
+  return pinnableGpuContext(hooks.useGpuDevices(forDiffusion), forDiffusion, forGguf).ids;
+}
+
+test("a GPU Studio's engines have no kernels for is never offered", () => {
   const gpu = {
     available: true,
     backend: "rocm",
@@ -57,10 +62,10 @@ test("a GPU the engine has no kernels for is never offered", () => {
     ],
   };
   snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu };
-  assert.deepEqual(hooks.cachedPinnableGpuIndices(), [0, 1]);
-  assert.deepEqual(hooks.cachedPinnableGpuIndices(true), [0, 1]);
-  // A pick saved before the card was flagged loses it instead of failing the load.
-  assert.deepEqual(hooks.reconcileCachedGpuSelection([0, 2], "physical"), {
+  assert.deepEqual(pickerIds(false, true), [0, 1]);
+  assert.deepEqual(pickerIds(true), [0, 1]);
+  // A saved diffusion pick loses it instead of failing the load.
+  assert.deepEqual(hooks.reconcileCachedGpuSelection([0, 2], "physical", true), {
     ids: [0],
     indexKind: "physical",
   });
@@ -77,9 +82,18 @@ test("each picker drops only the cards its own engine cannot run", () => {
     ],
   };
   snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu };
-  // GGUF runs on llama.cpp; diffusion and the optional engines run on torch.
-  assert.deepEqual(hooks.cachedPinnableGpuIndices(), [0, 2]);
-  assert.deepEqual(hooks.cachedPinnableGpuIndices(true), [0, 1]);
+  assert.deepEqual(pickerIds(false, true), [0, 2]);
+  assert.deepEqual(pickerIds(true), [0, 1]);
+  // Managed engines bring their own torch and are not GGUF: neither flag narrows their picks.
+  assert.deepEqual(pickerIds(false), [0, 1, 2]);
+  assert.deepEqual(
+    hooks.useGpuDevices(true).filter(hooks.isEngineGpuDevice).map((d) => d.index),
+    [0, 1, 2],
+  );
+  assert.deepEqual(hooks.reconcileCachedGpuSelection([1, 2], "physical"), {
+    ids: [1, 2],
+    indexKind: "physical",
+  });
 });
 
 test("a shared-memory GPU llama.cpp can run stays offered; Automatic stays unpinned", () => {
@@ -93,7 +107,7 @@ test("a shared-memory GPU llama.cpp can run stays offered; Automatic stays unpin
     ],
   };
   snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu };
-  assert.deepEqual(hooks.cachedPinnableGpuIndices(), [0, 1, 2]);
+  assert.deepEqual(pickerIds(false, true), [0, 1, 2]);
   // The backend places discrete cards first and spills onto the iGPU only when needed.
   assert.deepEqual(hooks.reconcileCachedGpuSelection(null), { ids: null, indexKind: null });
 });
