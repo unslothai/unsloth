@@ -1111,6 +1111,10 @@ def context_block(
             room -= cost
         else:
             omitted += 1
+    if query.strip():
+        omitted += max(
+            0, count_active(conn, scopes = scopes, profile = profile) - len(selected_pool)
+        )
     facts = []
     for record, _ in selected:
         facts.append(
@@ -1350,14 +1354,15 @@ def resolve_conflict(
             "AND scope=? AND IFNULL(project_id, '')=IFNULL(?, '') AND profile=? LIMIT 1",
             (fact_hash(row["fact"]), row["scope"], row["project_id"], row["profile"]),
         ).fetchone()
+        if proposal is None:
+            return False
         if record is not None:
-            _supersede(conn, record, proposal["id"] if proposal else "", actor)
-        if proposal is not None:
-            conn.execute(
-                "UPDATE memory_records SET status='active', superseded_by=NULL, "
-                "confirmed_at=?, updated_at=?, revision=revision+1 WHERE id=?",
-                (now_ns(), now_ns(), proposal["id"]),
-            )
+            _supersede(conn, record, proposal["id"], actor)
+        conn.execute(
+            "UPDATE memory_records SET status='active', superseded_by=NULL, "
+            "confirmed_at=?, updated_at=?, revision=revision+1 WHERE id=?",
+            (now_ns(), now_ns(), proposal["id"]),
+        )
     else:
         conn.execute(
             "INSERT INTO memory_tombstones(fact_hash, scope, project_id, profile, fact, reason, created_at) "
