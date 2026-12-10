@@ -2,7 +2,20 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
-import { characterOutbound, prepareCharacterCountRun, prepareCharacterRun } from "@/features/characters/chat-runtime";
+import {
+  characterOutbound,
+  prepareCharacterCountRun,
+  prepareCharacterRun,
+  resolveCharacterTurn,
+  type CharacterTurn,
+} from "@/features/characters/chat-runtime";
+import {
+  absentSpeakerNotice,
+  noteBoundRunFailed,
+  noteBoundRunStarted,
+  noteBoundRunSucceeded,
+  speakerPresenceForRun,
+} from "@/features/characters/bound-run";
 import { estimateTokenCount } from "@/lib/estimate-tokens";
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
@@ -153,6 +166,7 @@ import {
   releasePreStreamRunReservation,
 } from "../utils/pre-stream-run-reservation";
 import { readThreadCreationClaim } from "../utils/chat-thread-creation-claim";
+import { withBoundModel } from "../utils/bound-model-runtime";
 import { withRunThreadScopedSettings } from "../utils/thread-scoped-settings";
 import { contextUsageMarkers, threadBranchRecords } from "../utils/saved-context-usage";
 import { contextUsageReasoningKey } from "../utils/context-usage-reasoning";
@@ -5385,10 +5399,38 @@ export function createOpenAIStreamAdapter(
           store.clearPendingImageEditReference();
         }
       };
+      // A character bound to its own model speaks through it whatever the chat has selected, so who
+      // speaks is settled before the model is. A compare pane keeps its pane's model.
+      let characterTurn: CharacterTurn | null = null;
+      if (!options.pairId) {
+        try {
+          characterTurn = await resolveCharacterTurn({
+            threadId: resolvedThreadId,
+            messages: rawMessages,
+            runConfig,
+            revalidate: true,
+          });
+        } catch (error) {
+          clearSelectedImageEditReference();
+          throw error;
+        }
+      }
+      const speakerPresence = characterTurn
+        ? speakerPresenceForRun(characterTurn.character)
+        : null;
+      if (characterTurn && speakerPresence?.kind === "absent") {
+        // Nobody else's model answers for them: the turn is refused and says why.
+        const notice = absentSpeakerNotice(characterTurn.character, speakerPresence);
+        toast.error(notice.title, { description: notice.description });
+        clearSelectedImageEditReference();
+        throw new Error(notice.title);
+      }
+      const boundModel = speakerPresence?.kind === "bound" ? speakerPresence : null;
       // The waits below let the user open another chat, whose settings then fill the store.
       const runtimeAtSend = runtime;
       const chatOwnedAtSend = withChatOwnedSettings(runtime);
-      if (runtime.modelLoading) {
+      // A bound speaker needs neither a loaded local model nor a selected one.
+      if (runtime.modelLoading && !boundModel) {
         toast.info("Waiting for model to finish loading…");
         try {
           await waitForModelReady(abortSignal);
@@ -5398,7 +5440,7 @@ export function createOpenAIStreamAdapter(
         }
       }
 
-      if (!runtime.params.checkpoint) {
+      if (!runtime.params.checkpoint && !boundModel) {
         let resolution: Awaited<
           ReturnType<typeof resolveQueuedEmptyLocalModel>
         >;
@@ -5516,6 +5558,19 @@ export function createOpenAIStreamAdapter(
         withComparePaneReasoning(runtime, comparePane),
         comparePane,
       );
+      if (boundModel && characterTurn && boundModel.checkpoint !== runtime.params.checkpoint) {
+        const bound = resolveExternalRouting(boundModel.checkpoint);
+        runtime = withBoundModel(
+          runtime,
+          boundModel.checkpoint,
+          bound.kind === "external" ? bound.provider : null,
+        );
+        // The chat keeps its own model: this one belongs to the speaker, not to the conversation.
+        runModelPersisted = true;
+      }
+      if (boundModel && characterTurn) {
+        noteBoundRunStarted(abortSignal, characterTurn.character, boundModel.checkpoint);
+      }
       const { params } = runtime;
       if (
         options.pairId &&
@@ -5717,6 +5772,9 @@ export function createOpenAIStreamAdapter(
         messages: survivingMessages,
         runConfig,
         revalidate: true,
+        // Settled above, so the prompt names the speaker whose model this run was routed to.
+        ...(options.pairId ? {} : { turn: characterTurn }),
+        servedBy: boundModel?.binding ?? null,
       });
       const roleplayCustom = characterRun ? { roleplay: characterRun.replyMeta } : {};
       const isGgufForCompaction = isServedByLlamaCpp({
@@ -9839,8 +9897,11 @@ export function createOpenAIStreamAdapter(
       }
       try {
         yield* adapter.run(args);
+        noteBoundRunSucceeded(args.abortSignal);
       } catch (error) {
         if (!args.abortSignal.aborted) {
+          // A bound character whose own model did not answer sits out the next rounds.
+          noteBoundRunFailed(args.abortSignal);
           notifyPromptQueueRunFailed(
             args.unstable_threadId ?? preStreamThreadIds[0] ?? null,
           );

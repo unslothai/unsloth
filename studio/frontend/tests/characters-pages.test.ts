@@ -32,7 +32,7 @@ function character(id: string, extra: Partial<Character> = {}): Character {
     mesExample: "", systemPrompt: "", postHistoryInstructions: "", creatorNotes: "", creator: "",
     characterVersion: "", tags: [], talkativeness: 0.5, favorite: false, depthPrompt: null, characterBook: null,
     extensions: {}, hasAvatar: false, avatarType: null, avatarRev: 0, createdAt: 1, updatedAt: 1, lastChatAt: null,
-    chatCount: 0, cardSpec: null, ...extra,
+    chatCount: 0, cardSpec: null, modelBinding: null, ...extra,
   };
 }
 
@@ -63,7 +63,7 @@ test("the save body clears an empty note and book and drops blank alternate gree
   assert.equal(fields.name, "Mara");
   assert.deepEqual(fields.alternateGreetings, ["hi"]);
   assert.equal("depthPrompt" in fields, false);
-  assert.deepEqual(clear, ["depthPrompt", "characterBook"]);
+  assert.deepEqual(clear, ["depthPrompt", "characterBook", "modelBinding"]);
 });
 
 test("the token estimate counts every field sent each turn", () => {

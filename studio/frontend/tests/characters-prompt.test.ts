@@ -232,7 +232,7 @@ function member(id: string, name: string): Character {
     id, name, talkativeness: 0.5, description: "", personality: "", scenario: "", firstMes: "", alternateGreetings: [],
     mesExample: "", systemPrompt: "", postHistoryInstructions: "", creatorNotes: "", creator: "", characterVersion: "",
     tags: [], favorite: false, depthPrompt: null, characterBook: null, extensions: {}, hasAvatar: false, avatarType: null,
-    avatarRev: 0, createdAt: 0, updatedAt: 0, lastChatAt: null, chatCount: 0, cardSpec: null,
+    avatarRev: 0, createdAt: 0, updatedAt: 0, lastChatAt: null, chatCount: 0, cardSpec: null, modelBinding: null,
   };
 }
 

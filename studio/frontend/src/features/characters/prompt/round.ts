@@ -45,8 +45,11 @@ export function resolveSpeaker(input: {
   cast: Character[];
   messages: readonly RoundMessage[];
   requested?: string | null;
+  /** Members whose own model is not available: a round is planned without them, but one asked by name is still tried. */
+  absent?: ReadonlySet<string>;
 }): { speakerId: string; plan?: string[] } | null {
   const { scene, cast, messages } = input;
+  const absent = input.absent ?? new Set<string>();
   if (cast.length === 0) return null;
   const ids = new Set(cast.map((c) => c.id));
   if (input.requested && ids.has(input.requested)) return { speakerId: input.requested };
@@ -56,20 +59,26 @@ export function resolveSpeaker(input: {
   // Only the first member's greeting hangs under the opening; retrying it keeps it theirs.
   if (cast.length === 1 || lastMeta?.kind === "opening") return { speakerId: cast[0].id };
   const muted = new Set(scene.cast.filter((m) => m.muted).map((m) => m.characterId));
+  // Absent counts as muted here; if nobody at all can answer, the first choice is tried and says why it cannot.
+  const away = (id: string) => muted.has(id) || absent.has(id);
   const plan = planReplies({
-    cast: cast.map((c) => ({ id: c.id, name: c.name, talkativeness: c.talkativeness, muted: muted.has(c.id) })),
+    cast: cast.map((c) => ({ id: c.id, name: c.name, talkativeness: c.talkativeness, muted: away(c.id) })),
     order: scene.settings.replyOrder ?? "natural",
     userText: last ? textOf(last) : "",
     lastSpeakerId: lastSpeakerId(messages),
     allowSelfReplies: scene.settings.allowSelfReplies,
     seed: last?.id ?? "",
   });
-  const speakerId = plan[0] ?? cast.find((c) => !muted.has(c.id))?.id ?? cast[0].id;
+  const speakerId = plan[0] ?? cast.find((c) => !away(c.id))?.id ?? cast.find((c) => !muted.has(c.id))?.id ?? cast[0].id;
   return { speakerId, plan: plan.length ? plan : [speakerId] };
 }
 
 /** The next group speaker after a finished reply, or null when the round is over. */
-export function nextInRound(messages: readonly RoundMessage[], scene: ChatScene): string | null {
+export function nextInRound(
+  messages: readonly RoundMessage[],
+  scene: ChatScene,
+  absent: ReadonlySet<string> = new Set(),
+): string | null {
   if (scene.cast.length < 2) return null;
   let start = messages.length - 1;
   while (start >= 0) {
@@ -89,6 +98,8 @@ export function nextInRound(messages: readonly RoundMessage[], scene: ChatScene)
     const meta = roleplayMetaOf(message);
     if (meta?.kind === "reply") spoken.add(meta.speakerId);
   }
-  const present = new Set(scene.cast.filter((m) => !m.muted).map((m) => m.characterId));
+  const present = new Set(
+    scene.cast.filter((m) => !m.muted && !absent.has(m.characterId)).map((m) => m.characterId),
+  );
   return plan.find((id) => !spoken.has(id) && present.has(id)) ?? null;
 }

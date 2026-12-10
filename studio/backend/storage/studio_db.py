@@ -1447,10 +1447,15 @@ def _ensure_character_schema(conn: sqlite3.Connection) -> None:
             avatar_rev INTEGER NOT NULL DEFAULT 0,
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL,
-            last_chat_at INTEGER
+            last_chat_at INTEGER,
+            model_binding_json TEXT
         )
         """
     )
+    # The connection and model that speak for a character; local to this install, never in a card.
+    character_cols = {row[1] for row in conn.execute("PRAGMA table_info(characters)").fetchall()}
+    if "model_binding_json" not in character_cols:
+        conn.execute("ALTER TABLE characters ADD COLUMN model_binding_json TEXT")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS personas (

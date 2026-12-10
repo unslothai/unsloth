@@ -45,6 +45,15 @@ class DepthPrompt(BaseModel):
     role: Literal["system", "user", "assistant"] = "system"
 
 
+class ModelBinding(BaseModel):
+    """The connection and model that speak for a character, instead of the chat's own model."""
+
+    model_config = ConfigDict(extra = "forbid")
+
+    connectionId: Annotated[str, Field(max_length = 200), NotBlank]
+    modelId: Annotated[str, Field(max_length = 500), NotBlank]
+
+
 class CharacterFields(BaseModel):
     model_config = ConfigDict(extra = "forbid")
 
@@ -66,6 +75,7 @@ class CharacterFields(BaseModel):
     favorite: Optional[bool] = None
     depthPrompt: Optional[DepthPrompt] = None
     characterBook: Optional[dict[str, Any]] = None
+    modelBinding: Optional[ModelBinding] = None
 
 
 class CharacterCreate(CharacterFields):
@@ -75,7 +85,9 @@ class CharacterCreate(CharacterFields):
 class CharacterUpdate(CharacterFields):
     name: Optional[Name] = None
     # Fields set to null here are cleared; elsewhere null means unchanged.
-    clear: list[Literal["depthPrompt", "characterBook"]] = Field(default_factory = list)
+    clear: list[Literal["depthPrompt", "characterBook", "modelBinding"]] = Field(
+        default_factory = list
+    )
 
 
 class PersonaCreate(BaseModel):

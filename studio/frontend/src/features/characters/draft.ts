@@ -37,17 +37,18 @@ export function blankDraft(): CharacterDraft {
     favorite: false,
     depthPrompt: null,
     characterBook: null,
+    modelBinding: null,
   };
 }
 
 export function draftOf(character: Character): CharacterDraft {
   const { name, description, personality, scenario, firstMes, alternateGreetings, mesExample, systemPrompt,
     postHistoryInstructions, creatorNotes, creator, characterVersion, tags, talkativeness, favorite, depthPrompt,
-    characterBook } = character;
+    characterBook, modelBinding } = character;
   return {
     name, description, personality, scenario, firstMes, alternateGreetings: [...alternateGreetings], mesExample,
     systemPrompt, postHistoryInstructions, creatorNotes, creator, characterVersion, tags: [...tags], talkativeness,
-    favorite, depthPrompt, characterBook,
+    favorite, depthPrompt, characterBook, modelBinding: modelBinding ?? null,
   };
 }
 
@@ -89,9 +90,10 @@ export function toSavePayload(draft: CharacterDraft): {
   fields: CharacterPatch & { name: string };
   clear: NonNullable<CharacterPatch["clear"]>;
 } {
-  const { depthPrompt, characterBook, ...rest } = draft;
+  const { depthPrompt, characterBook, modelBinding, ...rest } = draft;
   const keepNote = Boolean(depthPrompt?.prompt.trim());
   const keepBook = Boolean(characterBook?.entries.length);
+  const keepBinding = Boolean(modelBinding?.connectionId && modelBinding.modelId);
   return {
     fields: {
       ...rest,
@@ -99,8 +101,13 @@ export function toSavePayload(draft: CharacterDraft): {
       alternateGreetings: draft.alternateGreetings.filter((g) => g.trim()),
       ...(keepNote ? { depthPrompt } : {}),
       ...(keepBook ? { characterBook } : {}),
+      ...(keepBinding ? { modelBinding } : {}),
     },
-    clear: [...(keepNote ? [] : (["depthPrompt"] as const)), ...(keepBook ? [] : (["characterBook"] as const))],
+    clear: [
+      ...(keepNote ? [] : (["depthPrompt"] as const)),
+      ...(keepBook ? [] : (["characterBook"] as const)),
+      ...(keepBinding ? [] : (["modelBinding"] as const)),
+    ],
   };
 }
 

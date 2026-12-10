@@ -94,6 +94,12 @@ _ENVELOPE_MAX_NODES = 20_000
 _ENVELOPE_MAX_JSON_CHARS = 1_000_000
 
 
+class ServedBy(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    connectionId: str = Field(min_length = 1, max_length = 200)
+    modelId: str = Field(min_length = 1, max_length = 500)
+
+
 class AssistantRoleplay(BaseModel):
     model_config = ConfigDict(extra = "forbid")
     kind: Literal["reply"] = "reply"
@@ -102,6 +108,8 @@ class AssistantRoleplay(BaseModel):
     plan: Optional[list[Annotated[str, Field(max_length = characters_db.MAX_ID_CHARS)]]] = Field(
         default = None, max_length = characters_db.MAX_CAST
     )
+    # The connection and model the character's own binding sent this reply to.
+    servedBy: Optional[ServedBy] = None
 
 
 class CreateChatGenerationRun(BaseModel):

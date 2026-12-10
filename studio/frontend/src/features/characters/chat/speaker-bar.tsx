@@ -12,15 +12,30 @@ import { PencilEdit02Icon, PlayIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { useEffect, useRef, useState } from "react";
+import { absentReasonText } from "../bound-run";
 import { Portrait } from "../components/portrait";
 import { roleplayMetaOf } from "../meta";
+import type { Presence } from "../model-binding";
+import { connectionNameOf, useCastPresence } from "../model-presence";
 import { shortName } from "../prompt/speakers";
 import { writeMyReply } from "./write-my-reply";
 import { useAskToReply } from "./ask-bridge";
 import { useCharacterChat } from "./character-chat-context";
 
+/** Which model a character's replies come from, or why they cannot speak right now. */
+function presenceLine(name: string, presence: Presence | undefined, t: ReturnType<typeof useT>): string {
+  if (!presence || presence.kind === "chat-model") return t("characters.chat.speaksThroughChat");
+  if (presence.kind === "absent") return absentReasonText(name, presence.reason);
+  return t("characters.chat.speaksThrough", {
+    model: presence.binding.modelId,
+    connection: connectionNameOf(presence.checkpoint) ?? presence.binding.connectionId,
+  });
+}
+
 const CHIP =
   "flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-muted py-0.5 text-ui-13 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-60 dark:bg-card";
+
+const NO_CAST: never[] = [];
 
 /** Above the composer in a character chat: who replies next, and a draft of your own reply. */
 export function CharacterSpeakerBar() {
@@ -40,6 +55,7 @@ export function CharacterSpeakerBar() {
     return meta?.kind === "reply" ? meta.speakerId : null;
   });
   const ask = useAskToReply();
+  const presence = useCastPresence(thread?.cast ?? NO_CAST);
   const [writing, setWriting] = useState(false);
   const abort = useRef<AbortController | null>(null);
   // The bar stays mounted across chat switches, so a draft still running belongs to the chat it started in.
@@ -86,8 +102,9 @@ export function CharacterSpeakerBar() {
           type="button"
           disabled={running}
           onClick={() => ask(solo.id, solo.name)}
-          className={cn(CHIP, "pl-1 pr-3")}
-          title={t("characters.chat.continueScene", { name: shortName(solo.name) })}
+          className={cn(CHIP, "pl-1 pr-3", presence.get(solo.id)?.kind === "absent" && "opacity-55")}
+          title={`${t("characters.chat.continueScene", { name: shortName(solo.name) })}\n${presenceLine(solo.name, presence.get(solo.id), t)}`}
+          data-presence={presence.get(solo.id)?.kind}
         >
           <Portrait subject={solo} className="size-7 rounded-full text-[0.7rem]" />
           <HugeiconsIcon icon={PlayIcon} strokeWidth={1.8} className="size-3.5 text-muted-foreground" />
@@ -101,6 +118,8 @@ export function CharacterSpeakerBar() {
           {thread.cast.map((character) => {
             const speaking = runningSpeakerId === character.id;
             const isMuted = muted.has(character.id);
+            const here = presence.get(character.id);
+            const isAbsent = here?.kind === "absent";
             return (
               <Tooltip key={character.id}>
                 <TooltipTrigger asChild={true}>
@@ -113,8 +132,9 @@ export function CharacterSpeakerBar() {
                       CHIP,
                       "pl-0.5 pr-3",
                       speaking && "bg-primary/15 ring-1 ring-primary/40 disabled:opacity-100",
-                      isMuted && "opacity-55",
+                      (isMuted || isAbsent) && "opacity-55",
                     )}
+                    data-presence={here?.kind}
                   >
                     <Portrait
                       subject={character}
@@ -125,6 +145,9 @@ export function CharacterSpeakerBar() {
                 </TooltipTrigger>
                 <TooltipContent side="top" className="tooltip-compact">
                   {speaking ? t("characters.chat.speaking", { name: character.name }) : t("characters.chat.replyNow", { name: character.name })}
+                  <span className={cn("block font-normal", isAbsent ? "text-destructive" : "opacity-70")}>
+                    {presenceLine(character.name, here, t)}
+                  </span>
                 </TooltipContent>
               </Tooltip>
             );

@@ -20,6 +20,7 @@ import { EditorCard, EditorField, EditorSection } from "../components/editor/edi
 import { GreetingsEditor } from "../components/editor/greetings-editor";
 import { PortraitPicker } from "../components/editor/portrait-picker";
 import { LorebookEditor } from "../components/editor/lorebook-editor";
+import { ModelBindingEditor } from "../components/editor/model-binding-editor";
 import { addTags, MAX_TAG_CHARS, permanentPromptText } from "../draft";
 import { DEFAULT_NOTE_DEPTH } from "../prompt/defaults";
 import { useCharacterDraft } from "../hooks/use-character-draft";
@@ -191,6 +192,10 @@ export function CharacterEditorPage({ characterId }: { characterId: string | nul
               : undefined}
           >
             <LorebookEditor book={draft.characterBook} onChange={(book) => set("characterBook", book)} />
+          </EditorSection>
+
+          <EditorSection title={t("characters.editor.modelSection")} defaultOpen={Boolean(draft.modelBinding)}>
+            <ModelBindingEditor binding={draft.modelBinding} onChange={(binding) => set("modelBinding", binding)} />
           </EditorSection>
 
           <EditorSection title={t("characters.editor.groupSection")}>

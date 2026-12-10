@@ -86,7 +86,7 @@ _CHARACTER_JSON_COLUMNS = {
     for field, fallback in (("alternate_greetings", []), ("tags", []), ("extensions", {}))
 }
 _CHARACTER_NULLABLE_JSON = {
-    camel(field): f"{field}_json" for field in ("depth_prompt", "character_book")
+    camel(field): f"{field}_json" for field in ("depth_prompt", "character_book", "model_binding")
 }
 
 

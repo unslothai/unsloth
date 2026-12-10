@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { Character, ChatScene, Persona, RoleplayMessageMeta } from "./types";
+import type { Character, ChatScene, ModelBinding, Persona, RoleplayMessageMeta } from "./types";
 
 /** A new chat takes the default persona; a saved chat keeps its pick (null = the account), so a later default doesn't rename it. */
 export function pickPersona(scene: ChatScene | null, personas: Persona[]): Persona | null {
@@ -65,6 +65,14 @@ export function alternatingTurns<M extends MessageLike>(messages: readonly M[], 
       messages[index + 1]?.role === "assistant" ||
       (keepLast && index === messages.length - 1),
   );
+}
+
+/** The connection and model a bound character's reply was sent to; null when the chat's own model wrote it. */
+export function servedByOf(message: MessageLike | null | undefined): ModelBinding | null {
+  const served = roleplayRecordOf(message)?.servedBy as Record<string, unknown> | undefined;
+  return served && typeof served.connectionId === "string" && typeof served.modelId === "string"
+    ? { connectionId: served.connectionId, modelId: served.modelId }
+    : null;
 }
 
 /** The planned speakers for a group round, stamped on its first reply. */

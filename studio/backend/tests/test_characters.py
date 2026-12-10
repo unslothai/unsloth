@@ -1328,3 +1328,40 @@ def test_a_character_chat_list_says_when_older_chats_were_left_out(client):
     assert len(chats) == 2 and has_more
     assert characters_db.chats_for_character(character["id"], limit = 3)[1] is False
     assert client.get(f"/api/characters/{character['id']}/chats").json()["hasMore"] is False
+
+
+def test_a_character_keeps_the_model_that_speaks_for_it(client):
+    binding = {"connectionId": "conn-1", "modelId": "qwen/qwen3-8b:free"}
+    created = client.post("/api/characters", json = {"name": "Sage", "modelBinding": binding})
+    assert created.status_code == 201, created.text
+    character_id = created.json()["id"]
+    assert created.json()["modelBinding"] == binding
+    listed = client.get("/api/characters").json()["characters"]
+    assert next(c for c in listed if c["id"] == character_id)["modelBinding"] == binding
+
+    # Another edit leaves it alone; a copy speaks through the same model.
+    renamed = client.patch(f"/api/characters/{character_id}", json = {"name": "Sage II"})
+    assert renamed.json()["modelBinding"] == binding
+    copy = client.post(f"/api/characters/{character_id}/duplicate").json()
+    assert copy["modelBinding"] == binding
+
+    # A connection belongs to this install, so a card never carries it.
+    exported = client.get(f"/api/characters/{character_id}/export?format=json").text
+    assert "conn-1" not in exported and "modelBinding" not in exported
+
+    for bad in ({"connectionId": "conn-1"}, {"connectionId": " ", "modelId": "m"}):
+        refused = client.patch(f"/api/characters/{character_id}", json = {"modelBinding": bad})
+        assert refused.status_code == 422
+
+    cleared = client.patch(f"/api/characters/{character_id}", json = {"clear": ["modelBinding"]})
+    assert cleared.status_code == 200 and cleared.json()["modelBinding"] is None
+
+
+def test_an_older_characters_table_gains_the_model_binding_column(client):
+    created = client.post("/api/characters", json = {"name": "Ann"}).json()
+    with studio_db.get_connection() as conn:
+        conn.execute("ALTER TABLE characters DROP COLUMN model_binding_json")
+        conn.commit()
+    studio_db.reset_schema_state_for_tests()
+    kept = client.get(f"/api/characters/{created['id']}")
+    assert kept.status_code == 200 and kept.json()["modelBinding"] is None

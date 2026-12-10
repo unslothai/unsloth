@@ -43,6 +43,12 @@ export interface DepthPrompt {
   role: "system" | "user" | "assistant";
 }
 
+/** The connection and model that speak for a character, instead of the chat's own model. */
+export interface ModelBinding {
+  connectionId: string;
+  modelId: string;
+}
+
 export interface Character {
   id: string;
   name: string;
@@ -64,6 +70,8 @@ export interface Character {
   favorite: boolean;
   depthPrompt: DepthPrompt | null;
   characterBook: Lorebook | null;
+  /** Null speaks through whichever model the chat has selected. */
+  modelBinding: ModelBinding | null;
   extensions: Record<string, unknown>;
   hasAvatar: boolean;
   avatarType: string | null;
@@ -142,7 +150,15 @@ export interface CharacterChatSummary {
 export type RoleplayMessageMeta =
   | { kind: "opening" }
   | { kind: "turn"; speakerId: string }
-  | { kind: "reply"; speakerId: string; speakerName: string; greeting?: number; plan?: string[] };
+  | {
+      kind: "reply";
+      speakerId: string;
+      speakerName: string;
+      greeting?: number;
+      plan?: string[];
+      /** The character's own connection and model, when its binding sent this reply there. */
+      servedBy?: ModelBinding;
+    };
 
 export type CharacterReplyMeta = Extract<RoleplayMessageMeta, { kind: "reply" }>;
 

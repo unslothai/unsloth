@@ -15,7 +15,7 @@ function character(id: string, updatedAt = 1): Character {
     mesExample: "", systemPrompt: "", postHistoryInstructions: "", creatorNotes: "", creator: "",
     characterVersion: "", tags: [], talkativeness: 0.5, favorite: false, depthPrompt: null, characterBook: null,
     extensions: {}, hasAvatar: false, avatarType: null, avatarRev: 0, createdAt: 1, updatedAt, lastChatAt: null,
-    chatCount: 0, cardSpec: null,
+    chatCount: 0, cardSpec: null, modelBinding: null,
   };
 }
 

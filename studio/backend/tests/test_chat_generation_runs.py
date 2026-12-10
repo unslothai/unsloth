@@ -1142,6 +1142,17 @@ def test_a_speaker_record_is_validated():
         **fields, assistantRoleplay = {"kind": "reply", "speakerId": "mira", "speakerName": "Mira"}
     )
     assert model.assistantRoleplay.speakerId == "mira"
+    # A character bound to its own model: the reply keeps which connection and model wrote it.
+    served = {"connectionId": "box-a", "modelId": "org/mira-8b"}
+    bound = CreateChatGenerationRun(
+        **fields, assistantRoleplay = {"kind": "reply", "speakerId": "mira", "servedBy": served}
+    )
+    assert bound.assistantRoleplay.model_dump(exclude_none = True)["servedBy"] == served
+    with pytest.raises(ValueError):
+        CreateChatGenerationRun(
+            **fields,
+            assistantRoleplay = {"kind": "reply", "speakerId": "mira", "servedBy": {"modelId": "m"}},
+        )
 
 
 def _speaker_client():

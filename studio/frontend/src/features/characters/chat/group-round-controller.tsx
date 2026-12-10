@@ -3,6 +3,7 @@
 
 import { useAui, useAuiState } from "@assistant-ui/react";
 import { useEffect, useRef } from "react";
+import { absentCast } from "../model-presence";
 import { nextInRound } from "../prompt/round";
 import { useCharactersStore } from "../store";
 import { registerAsk, useAskToReply } from "./ask-bridge";
@@ -39,7 +40,10 @@ export function GroupRoundController() {
     if (!scene || scene.cast.length < 2) return;
     const messages = aui.thread().getState().messages;
     if (messages[messages.length - 1]?.role !== "assistant") return;
-    const next = nextInRound(messages, scene);
+    const characters = useCharactersStore.getState().characters;
+    // A member whose own model is not there is passed over; the round goes on with the others.
+    const cast = scene.cast.flatMap((member) => characters[member.characterId] ?? []);
+    const next = nextInRound(messages, scene, absentCast(cast));
     if (!next) return;
     // Let the finished reply settle into history before the next run reads it.
     const name = useCharactersStore.getState().characters[next]?.name ?? "";

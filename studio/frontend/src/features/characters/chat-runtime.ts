@@ -5,6 +5,7 @@ import type { ThreadMessage } from "@assistant-ui/react";
 import { getLocale, translate } from "@/i18n";
 import { getCharacter } from "./api";
 import { isCharacterChat } from "./chat-gate";
+import { absentCast } from "./model-presence";
 import { alternatingTurns, roleplayMetaOf, type MessageLike } from "./meta";
 import { resolvePersona } from "./persona";
 import {
@@ -17,7 +18,7 @@ import {
 } from "./prompt/build";
 import { castOf, resolveSpeaker, textOf } from "./prompt/round";
 import { useCharactersStore } from "./store";
-import type { Character, CharacterReplyMeta, ChatScene, ResolvedPersona } from "./types";
+import type { Character, CharacterReplyMeta, ChatScene, ModelBinding, ResolvedPersona } from "./types";
 
 export const CHARACTER_SPEAKER_RUN_KEY = "roleplaySpeakerId";
 
@@ -139,13 +140,24 @@ export function promptHistoryOf(threadId: string, messages: readonly ThreadMessa
   };
 }
 
-/** A character chat's run: the transformed history, its system prompt and stop strings; null for ordinary chats. */
-export async function prepareCharacterRun(args: {
+/** Who speaks in a character chat's run, settled before the prompt is built: the run's model follows from it. */
+export interface CharacterTurn {
+  scene: ChatScene;
+  cast: Character[];
+  persona: ResolvedPersona;
+  speaker: { speakerId: string; plan?: string[] };
+  character: Character;
+}
+
+interface TurnArgs {
   threadId: string | undefined;
   messages: readonly ThreadMessage[];
   runConfig?: { custom?: Record<string, unknown> } | null;
   revalidate?: boolean;
-}): Promise<CharacterRun | null> {
+}
+
+/** This run's speaker and the scene they speak in; null for ordinary chats. */
+export async function resolveCharacterTurn(args: TurnArgs): Promise<CharacterTurn | null> {
   const { threadId, messages } = args;
   if (!threadId) return null;
   const store = useCharactersStore.getState();
@@ -175,8 +187,27 @@ export async function prepareCharacterRun(args: {
     cast,
     messages,
     requested: typeof requested === "string" ? requested : null,
+    // A member whose own model is not there sits the round out; nobody else's model speaks for them.
+    absent: absentCast(cast),
   });
   if (!speaker) return null;
+  const character = cast.find((member) => member.id === speaker.speakerId);
+  return character ? { scene, cast, persona, speaker, character } : null;
+}
+
+/** A character chat's run: the transformed history, its system prompt and stop strings; null for ordinary chats.
+ *  `turn` is the speaker already settled for this run, so the prompt and the model it is sent to agree. */
+export async function prepareCharacterRun(
+  args: TurnArgs & {
+    turn?: CharacterTurn | null;
+    /** The speaker's own connection and model, when this run is sent there; recorded on the reply. */
+    servedBy?: ModelBinding | null;
+  },
+): Promise<CharacterRun | null> {
+  const { threadId, messages } = args;
+  const turn = args.turn !== undefined ? args.turn : await resolveCharacterTurn(args);
+  if (!turn || !threadId) return null;
+  const { scene, cast, persona, speaker } = turn;
   const { chat, input } = promptHistoryOf(threadId, messages);
   const built = buildCharacterPrompt({
     cast: cast.map(toPromptCharacter),
@@ -209,6 +240,7 @@ export async function prepareCharacterRun(args: {
       speakerId: built.speaker.id,
       speakerName: built.speaker.name,
       ...(speaker.plan && cast.length > 1 ? { plan: speaker.plan } : {}),
+      ...(args.servedBy ? { servedBy: args.servedBy } : {}),
     },
     built,
   };
