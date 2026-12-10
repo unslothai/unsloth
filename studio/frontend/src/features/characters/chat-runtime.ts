@@ -219,21 +219,35 @@ export function characterOutbound<M extends MessageLike & { id: string }>(run: C
   return run ? messages.filter((m) => run.sends(m.id)).map(run.shape) : alternatingTurns(messages, true);
 }
 
-const countRuns = new WeakMap<object, { threadId: string | undefined; run: Promise<CharacterRun | null> }>();
+type CountRun = { threadId: string | undefined; inputs: readonly unknown[] | null; run: Promise<CharacterRun | null> };
+const countRuns = new WeakMap<object, CountRun>();
 
-/** prepareCharacterRun for a token count, cached per raw branch; only a built run is reused. */
+/** The store objects a run's prompt is built from; an edit to a card, persona or scene replaces one. */
+function countInputs(threadId: string | undefined): readonly unknown[] {
+  const { characters, personas, scenes } = useCharactersStore.getState();
+  return [characters, personas, threadId ? scenes[threadId] : undefined];
+}
+
+/** prepareCharacterRun for a token count, cached per raw branch and prompt inputs; only a built run is reused. */
 export function prepareCharacterCountRun(
   rawMessages: object,
   threadId: string | undefined,
   messages: readonly ThreadMessage[],
 ): Promise<CharacterRun | null> {
   const cached = countRuns.get(rawMessages);
-  if (cached && cached.threadId === threadId) return cached.run;
+  if (cached && cached.threadId === threadId) {
+    const inputs = countInputs(threadId);
+    if (cached.inputs === null || cached.inputs.every((value, index) => value === inputs[index])) return cached.run;
+  }
   const run = prepareCharacterRun({ threadId, messages }).catch(() => null);
-  countRuns.set(rawMessages, { threadId, run });
-  // An ordinary or not-yet-loaded chat is asked again next count.
+  const entry: CountRun = { threadId, inputs: null, run };
+  countRuns.set(rawMessages, entry);
+  // Read once built, since building loads the scene and cast into the store.
   void run.then((built) => {
-    if (!built && countRuns.get(rawMessages)?.run === run) countRuns.delete(rawMessages);
+    if (countRuns.get(rawMessages) !== entry) return;
+    // An ordinary or not-yet-loaded chat is asked again next count.
+    if (!built) countRuns.delete(rawMessages);
+    else entry.inputs = countInputs(threadId);
   });
   return run;
 }

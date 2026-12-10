@@ -137,3 +137,11 @@ test("Write my reply carries the project block the reply would", () => {
   assert.match(draft, /const system = await projectInstructionsFor\(threadId, prompt\.system\);/);
   assert.match(draft, /messages: \[\{ role: "system", content: system \}, \.\.\.prompt\.messages\]/);
 });
+
+test("a token count rebuilds its character run after a card, persona or scene edit", () => {
+  const runtime = read("features/characters/chat-runtime.ts");
+  const count = runtime.slice(runtime.indexOf("function countInputs"), runtime.indexOf("return run;\n}", runtime.indexOf("export function prepareCharacterCountRun")));
+  assert.match(count, /const \{ characters, personas, scenes \} = useCharactersStore\.getState\(\);/);
+  assert.match(count, /cached\.inputs\.every\(\(value, index\) => value === inputs\[index\]\)/);
+  assert.match(count, /else entry\.inputs = countInputs\(threadId\);/);
+});
