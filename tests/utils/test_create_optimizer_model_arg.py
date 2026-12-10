@@ -159,19 +159,20 @@ def test_embedding_lr_without_embeddings_is_still_fine_off_the_delayed_path():
     assert all(group["lr"] == 1e-3 for group in groups), groups
 
 
-def _fake_trainer(optim, **args):
+def _fake_trainer(optim, **overrides):
     import torch.nn as nn
     from types import SimpleNamespace
 
     model = nn.Linear(8, 8, bias = False)
-    args = SimpleNamespace(
-        optim = optim,
-        learning_rate = 1e-3,
-        weight_decay = 0.0,
-        embedding_learning_rate = None,
-        loraplus_lr_ratio = None,
-        **args,
-    )
+    values = {
+        "optim": optim,
+        "learning_rate": 1e-3,
+        "weight_decay": 0.0,
+        "embedding_learning_rate": None,
+        "loraplus_lr_ratio": None,
+    }
+    values.update(overrides)
+    args = SimpleNamespace(**values)
     return SimpleNamespace(
         args = args,
         model = model,
