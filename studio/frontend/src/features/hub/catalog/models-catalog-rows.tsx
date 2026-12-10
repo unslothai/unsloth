@@ -791,6 +791,11 @@ export const InventoryRow = memo(function InventoryRow({
         ? row.path
         : null;
   const moveModelId = row.kind === "local" ? (row.loadId ?? undefined) : undefined;
+  const moveSource = isDataset
+    ? undefined
+    : row.kind === "cache"
+      ? "hf_cache"
+      : row.source;
   const moveMenuItems = movePath
     ? [
         {
@@ -814,6 +819,7 @@ export const InventoryRow = memo(function InventoryRow({
       onOpenChange={setMoveOpen}
       modelLabel={rowModelId || title}
       sourcePath={movePath}
+      source={moveSource}
       modelId={moveModelId}
       onMoved={() => onChange?.()}
     />

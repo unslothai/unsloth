@@ -180,20 +180,31 @@ async def _listed_row_for_move(
     return chosen, Path(chosen.path)
 
 
-def _allowed_destination_roots(custom_folders: list[dict]) -> list[Path]:
+def _hf_cache_destination_roots() -> list[Path]:
     sources = local_inventory._local_inventory_sources()
     roots: list[Path] = []
-    for folder in custom_folders:
-        raw = str(folder.get("path") or "").strip()
-        if raw:
-            roots.append(Path(normalize_path(raw)).expanduser())
     for hf_root in (sources.hf_cache_dir, *sources.known_hf_caches):
         if hf_root is not None and str(hf_root):
             roots.append(Path(hf_root).expanduser())
     return roots
 
 
-def _validate_destination_dir(destination_dir: str, custom_folders: list[dict]) -> Path:
+def _allowed_destination_roots(
+    custom_folders: list[dict], *, allow_hf_cache: bool = True
+) -> list[Path]:
+    roots: list[Path] = []
+    for folder in custom_folders:
+        raw = str(folder.get("path") or "").strip()
+        if raw:
+            roots.append(Path(normalize_path(raw)).expanduser())
+    if allow_hf_cache:
+        roots.extend(_hf_cache_destination_roots())
+    return roots
+
+
+def _validate_destination_dir(
+    destination_dir: str, custom_folders: list[dict], *, allow_hf_cache: bool = True
+) -> Path:
     if not destination_dir or not destination_dir.strip():
         raise HTTPException(status_code = 400, detail = "destination_dir is required")
     normalized = os.path.realpath(os.path.expanduser(normalize_path(destination_dir.strip())))
@@ -205,9 +216,24 @@ def _validate_destination_dir(destination_dir: str, custom_folders: list[dict]) 
         raise HTTPException(
             status_code = 400, detail = "Credential or configuration directories are not allowed"
         )
-    allowed_ids = {_identity(root) for root in _allowed_destination_roots(custom_folders)}
+    allowed_ids = {
+        _identity(root)
+        for root in _allowed_destination_roots(custom_folders, allow_hf_cache = allow_hf_cache)
+    }
     dst = Path(normalized)
-    if _identity(dst) not in allowed_ids:
+    dst_id = _identity(dst)
+    if dst_id not in allowed_ids:
+        if not allow_hf_cache:
+            hf_ids = {_identity(root) for root in _hf_cache_destination_roots()}
+            if dst_id in hf_ids:
+                raise HTTPException(
+                    status_code = 400,
+                    detail = "Only Hugging Face cache models can be moved into the Hugging Face cache folder; choose a custom model folder instead",
+                )
+            raise HTTPException(
+                status_code = 400,
+                detail = "Destination must be a registered custom folder",
+            )
         raise HTTPException(
             status_code = 400,
             detail = "Destination must be a registered custom folder or Hugging Face cache folder",
@@ -793,7 +819,12 @@ async def move_local_model_response(
         logger.warning("Could not read scan folders for model move: %s", scrub_paths(e))
         raise HTTPException(status_code = 503, detail = "Could not read the scanned folders; try again")
 
-    dst_parent = await asyncio.to_thread(_validate_destination_dir, destination_dir, custom_folders)
+    dst_parent = await asyncio.to_thread(
+        _validate_destination_dir,
+        destination_dir,
+        custom_folders,
+        allow_hf_cache = row.source == "hf_cache",
+    )
     protected = await asyncio.to_thread(local_model_actions._protected_roots, custom_folders)
     plan = await asyncio.to_thread(_prepare_move_plan, row, source_target, dst_parent, protected)
 

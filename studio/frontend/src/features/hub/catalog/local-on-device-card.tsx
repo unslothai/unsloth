@@ -933,6 +933,7 @@ export function LocalOnDeviceCard({
           onOpenChange={setMoveOpen}
           modelLabel={isCacheRow ? (repoId ?? displayName) : displayName}
           sourcePath={path}
+          source={source}
           modelId={modelId}
           onMoved={() => onChange?.()}
         />
