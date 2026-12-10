@@ -2848,9 +2848,9 @@ class _StopSequences(list):
     """Stop strings, plus the reasoning block a reply may open with: they never match inside it."""
 
     thought = None
-    # Where the closer search stopped; a re-decoded or cleaned-up reply no longer ends in the tail.
-    scanned = 0
-    scanned_tail = ""
+    # The longest text searched for the closer, and where the closer ended in it (None: not there).
+    seen = ""
+    seen_answer = None
 
 
 def _mlx_stop_sequences(stop, thought = None):
@@ -2896,19 +2896,26 @@ def _mlx_answer_start(text: str, stops) -> Optional[int]:
             partial = lead < len(text) and len(text) - lead < len(opener)
             return None if partial and opener.startswith(text[lead:]) else 0
         position = lead + len(opener)
-    tail = stops.scanned_tail if isinstance(stops, _StopSequences) else ""
-    resume = stops.scanned - len(tail) if tail else 0
-    if tail and resume >= position and text.startswith(tail, resume):
-        # A closer straddling the old end is found again: the tail is longer than any marker.
-        position = resume
+    if not isinstance(stops, _StopSequences):
+        end = text.find(closer, position)
+        return None if end < 0 else end + len(closer)
+    seen, answer = stops.seen, stops.seen_answer
+    shared = min(len(text), len(seen))
+    check = max(shared - _SEEN_CHECK_CHARS, 0)
+    # A re-decoded or cleaned-up reply no longer agrees with what was searched: search it whole.
+    if seen and text[check:shared] == seen[check:shared]:
+        if answer is not None:
+            return answer if answer <= len(text) else None
+        if len(text) <= len(seen):
+            return None
+        # A closer straddling the old end is found again: the check span outlasts any marker.
+        position = max(position, check)
     end = text.find(closer, position)
-    if isinstance(stops, _StopSequences):
-        stops.scanned = len(text)
-        stops.scanned_tail = text[-_SCANNED_TAIL_CHARS:]
-    return None if end < 0 else end + len(closer)
+    stops.seen, stops.seen_answer = text, None if end < 0 else end + len(closer)
+    return stops.seen_answer
 
 
-_SCANNED_TAIL_CHARS = 64
+_SEEN_CHECK_CHARS = 64
 
 
 def _rebuilt_detokenizer(detokenizer):

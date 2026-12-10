@@ -281,18 +281,31 @@ def test_mlx_row_stream_shows_the_whole_thought_and_cuts_the_answer():
     assert snapshots[-1] == "<think>\nLeo might add:\nLeo: hi\n</think>\n\nSure."
 
 
-def test_the_reasoning_scan_survives_token_by_token_growth_and_a_rebuilt_reply():
-    sequences = mlx._mlx_stop_sequences(STOPS, mlx._mlx_reply_thought())
-    text = "<think>\n" + "word " * 200 + "\nLeo: x"
-    for end in range(1, len(text) + 1):
-        assert mlx._mlx_stop_cut(text[:end], sequences) == (end, False)
-    # A cleanup rebuild shortens text already scanned; the closer it now holds is still found.
-    rebuilt = "<think>\n" + "word " * 150 + "</think>Sure.\nAlex: hi"
-    assert mlx._mlx_stop_cut(rebuilt, sequences) == (rebuilt.index("\nAlex:"), True)
-    # A closer split across two calls is found once it completes.
-    sequences = mlx._mlx_stop_sequences(STOPS, mlx._mlx_reply_thought())
-    assert mlx._mlx_stop_cut("<think>a</th", sequences)[1] is False
-    assert mlx._mlx_stop_cut("<think>a</think>b\nLeo: c", sequences) == (
-        len("<think>a</think>b"),
-        True,
-    )
+def test_a_long_answer_after_the_thought_still_stops():
+    row = mlx._RowStream(sequences = mlx._mlx_stop_sequences(STOPS, mlx._mlx_reply_thought()))
+    for piece in ["<think>plan</think>", *["word "] * 40, "\nAlex:", " hi"]:
+        row.feed(text = piece)
+    assert row.stopped
+
+
+@pytest.mark.parametrize("prefill", ["", "<think>\n"])
+def test_the_cached_reasoning_scan_matches_a_fresh_one(prefill):
+    # One request's sequences see growing text, a shorter stable prefix of it, and rebuilt text.
+    rng = random.Random(3407)
+    pieces = ["w ", "\n", "Le", "o:", "\nAl", "ex:", "</think>", "<think>", "  ", "x" * 70]
+    for _ in range(300):
+        thought = mlx._mlx_reply_thought(prefill)
+        cached = mlx._mlx_stop_sequences(STOPS, thought)
+        text = "" if prefill else rng.choice(["<think>", " <think>", "", "<th"])
+        for _ in range(rng.randint(1, 40)):
+            if rng.random() < 0.1 and text:
+                cut = rng.randrange(len(text))
+                text = text[:cut] + text[cut + 1 :]
+            text += rng.choice(pieces)
+            stable = text[: rng.randint(0, len(text))]
+            for probe in (text, stable):
+                fresh = mlx._mlx_stop_sequences(STOPS, thought)
+                assert mlx._mlx_stop_cut(probe, cached) == mlx._mlx_stop_cut(probe, fresh)
+                assert mlx._mlx_stable_stop_cut(probe, cached, False) == mlx._mlx_stable_stop_cut(
+                    probe, mlx._mlx_stop_sequences(STOPS, thought), False
+                )
