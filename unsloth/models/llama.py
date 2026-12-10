@@ -4829,7 +4829,7 @@ class FastLlamaModel:
                     dtype = dtype,
                 )
                 _prepare_compressed_tensors_model(model)
-                quantize_moe_experts_if_requested(model)
+                quantize_moe_experts_if_requested(model, load_in_fp8 = load_in_fp8)
             elif not fast_inference:
                 # Re-quantized packed checkpoint: use model_config (quant config dropped), not config.json.
                 from .compressed_tensors_bnb import UNSLOTH_COMPRESSED_TENSORS_ATTR
@@ -4934,7 +4934,7 @@ class FastLlamaModel:
                     dtype = dtype,
                 )
                 _prepare_compressed_tensors_model(model)
-                quantize_moe_experts_if_requested(model)
+                quantize_moe_experts_if_requested(model, load_in_fp8 = load_in_fp8)
                 if fsdp2_requested():
                     prepare_fsdp2_qlora(model, dtype)
                 model.fast_generate = make_fast_generate_wrapper(model.generate)

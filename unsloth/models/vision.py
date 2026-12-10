@@ -5671,7 +5671,7 @@ class FastBaseModel:
                 offload_embedding = False
             if not fast_inference:
                 # Prevent load_in_fp8 from being forwarded into HF internal model loading.
-                load_in_fp8 = kwargs.pop("load_in_fp8", None)
+                load_in_fp8 = kwargs.pop("load_in_fp8", load_in_fp8)
                 # Transformers 5.x @strict config classes reject unexpected kwargs, so move config-level attributes onto the config object directly.
                 _num_labels = kwargs.pop("num_labels", None)
                 if _num_labels is not None:
@@ -5794,7 +5794,9 @@ class FastBaseModel:
                         "Unsloth: dequantized 4-bit nn.MultiheadAttention out_proj weights."
                     )
                 _prepare_compressed_tensors_model(model, full_finetuning = full_finetuning)
-                quantize_moe_experts_if_requested(model, full_finetuning = full_finetuning)
+                quantize_moe_experts_if_requested(
+                    model, full_finetuning = full_finetuning, load_in_fp8 = load_in_fp8
+                )
                 if full_finetuning:
                     _dequantize_bitsandbytes_for_full_finetuning(model, torch_dtype, model_name)
                 elif fsdp2_requested():

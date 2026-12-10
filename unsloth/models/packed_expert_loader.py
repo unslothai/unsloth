@@ -733,19 +733,52 @@ def _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary):
     return reverted
 
 
-def quantize_moe_experts_if_requested(model, full_finetuning = False) -> int:
-    """UNSLOTH_MOE_EXPERTS_QUANTIZE=nvfp4|mxfp4|nf4: round-to-nearest the 16-bit routed-expert stacks after load."""
+def _fp8_converted_from_16bit(model) -> bool:
+    """The load_in_fp8 conversion of a 16-bit checkpoint ran: its torchao float8 config is on the loaded model."""
+    from .loader_utils import _is_fp8_weight_quant_config, _quant_config_dict, _quant_method_name
+
+    config = getattr(model, "config", None)
+    quant = getattr(config, "quantization_config", None) or getattr(
+        getattr(config, "text_config", None), "quantization_config", None
+    )
+    if not quant:
+        return False
+    try:
+        return _quant_method_name(
+            _quant_config_dict(quant)
+        ) == "torchao" and _is_fp8_weight_quant_config(quant)
+    except Exception:
+        return False
+
+
+def quantize_moe_experts_if_requested(
+    model,
+    full_finetuning = False,
+    load_in_fp8 = False,
+) -> int:
+    """UNSLOTH_MOE_EXPERTS_QUANTIZE=nvfp4|mxfp4|nf4|fp8_block: round-to-nearest the 16-bit routed-expert stacks after
+    load. load_in_fp8 on a 16-bit checkpoint converts only nn.Linear, so its routed-expert stacks (most of an MoE's
+    weights) take block FP8 here, the layout block-FP8 checkpoints ship, unless the variable says otherwise."""
     pe = _zoo()
+    env = os.environ.get("UNSLOTH_MOE_EXPERTS_QUANTIZE", "").strip()
+    fp8_default = (
+        load_in_fp8 not in (False, None) and env == "" and _fp8_converted_from_16bit(model)
+    )
     if pe is None or not hasattr(pe, "experts_quantize_format"):
-        if os.environ.get("UNSLOTH_MOE_EXPERTS_QUANTIZE", "").strip() not in ("", "0"):
+        if env not in ("", "0"):
             print(
                 "Unsloth: UNSLOTH_MOE_EXPERTS_QUANTIZE needs a newer unsloth_zoo; experts stay 16 bit."
             )
         return 0
-    fmt = pe.experts_quantize_format()
+    if fp8_default:
+        fmt = "fp8_block" if "fp8_block" in getattr(pe, "EXPERTS_QUANTIZE_FORMATS", ()) else None
+    else:
+        fmt = pe.experts_quantize_format()
     if fmt is None:
         return 0
     if full_finetuning or os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
+        if fp8_default:
+            return 0  # the experts train: they stay 16 bit, as before
         print(
             "Unsloth: UNSLOTH_MOE_EXPERTS_QUANTIZE is ignored for full finetuning (the experts train)."
         )
