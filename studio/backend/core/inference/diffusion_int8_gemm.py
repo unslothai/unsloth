@@ -4690,10 +4690,8 @@ ROTQ_WITHOUT_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQ_WITHOUT_GEMM"
 ROTQ_WITHOUT_GEMM_ATTR = "_unsloth_rotq_without_gemm"
 # Only sm86 is measured (RTX 3060 / 3090); sm87/sm90/sm121 also race the Triton GEMM but keep today's route.
 ROTQ_WITHOUT_GEMM_ARCHS = frozenset({(8, 6)})
-# Denoisers the generic speed layer swaps (no family install to set the attribute) opt in by class. Each measured on
-# an RTX 3060 with the check lost (s/step base -> head): FLUX.3 klein 0.694 -> 0.621, Qwen-Image-2.1-Turbo 0.999 ->
-# 0.934, FLUX.2 klein 4B 0.576 -> 0.563, each rendering the bytes of its passing-check route. Z-Image-Turbo (0.866 ->
-# 0.805) is left out: its images differ from both existing routes.
+# Generic speed layer denoisers opt in by class: each measured faster on sm86 with the passing-check route's bytes.
+# Z-Image-Turbo is out: its images differ from both routes.
 ROTQ_WITHOUT_GEMM_CLASSES = frozenset(
     {"Flux3Transformer2DModel", "Flux2Transformer2DModel", "QwenImage21Transformer2DModel"}
 )

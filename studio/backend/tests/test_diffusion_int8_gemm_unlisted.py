@@ -276,7 +276,6 @@ def _swap(
 ):
     lins, groups = _model()
     if cls is not None:
-        # the denoiser class the generic speed layer swaps (FLUX.3, Qwen-Image-2.1, ...)
         lins.__class__ = type(cls, (torch.nn.ModuleList,), {})
     if opt_in:
         lins.__dict__[g8.ROTQ_WITHOUT_GEMM_ATTR] = True
@@ -438,9 +437,7 @@ _MEASURED = ("Flux3Transformer2DModel", "Flux2Transformer2DModel", "QwenImage21T
 
 @pytest.mark.parametrize("cls", _MEASURED)
 def test_measured_families_keep_the_fused_rotation_after_a_lost_gemm_check(monkeypatch, cls):
-    """RTX 3060, FLUX.3 klein: the Triton GEMM lost its check (6086 vs 5874 us), which turned off ``rotq_h16`` and with
-    it every FLUX.3 ConvRot fusion (0 swapped rotated Linears, Q / K / V as one GEMM on 0 attention modules). These
-    families go through the generic speed layer (no family attribute), so they opt in by class."""
+    """Lost sm86 check: generic speed layer families keep rotq_h16 by class (no family attribute)."""
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
     count, recs = _swap(monkeypatch, gemm = False, rot = True, cls = cls)
     assert count == 2 and recs[0] is None
@@ -467,7 +464,6 @@ def test_family_opt_in_keeps_eager_installs_exact(monkeypatch):
     "cls",
     [
         "FluxTransformer2DModel",
-        # measured faster on a 3060, but its images differ from both existing routes
         "ZImageTransformer2DModel",
         "Krea2Transformer2DModel",
         "QwenImageTransformer2DModel",
@@ -481,8 +477,7 @@ def test_unmeasured_families_keep_the_old_route_after_a_lost_check(monkeypatch, 
 
 
 def test_rotation_without_gemm_classes_are_the_measured_ones():
-    """Widening this set needs an sm86 measurement with the check lost: s/step base vs head, and head bytes equal to
-    the passing-check route."""
+    """Widening needs an sm86 lost-check measurement: faster, and bytes equal to the passing-check route."""
     assert g8.ROTQ_WITHOUT_GEMM_CLASSES == frozenset(_MEASURED)
 
 
