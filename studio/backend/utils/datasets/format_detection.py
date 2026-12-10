@@ -161,7 +161,7 @@ def _detect_conversation_column(
 
 
 def is_plain_text_dataset(dataset) -> bool:
-    """Detect one text column with at least one non-blank string in the sample."""
+    """One string column, any name; blank and null cells are skipped as prepare_raw_text_dataset drops them."""
     column_names = getattr(dataset, "column_names", None)
     if column_names is not None and len(list(column_names)) != 1:
         return False
@@ -172,9 +172,9 @@ def is_plain_text_dataset(dataset) -> bool:
         value = next(iter(row.values()))
         if value is not None and not isinstance(value, str):
             return False
-        text = value.strip() if value is not None else ""
+        text = (value or "").strip()
         if not text:
-            # CSV features identify numeric columns that the loader exposes as strings.
+            # A numeric CSV column with a missing cell stays unknown, as before.
             if typed_csv_columns(dataset):
                 return False
             continue
