@@ -1149,6 +1149,7 @@ export const cs = {
       reset: "Obnovit",
       announce: "Lupa {percent} %",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
@@ -3197,6 +3198,8 @@ export const cs = {
         noResults: "Žádné odpovídající jazyky",
         spellCheck: "Kontrola pravopisu",
         spellCheckDescription: "Podtrhávat chybně napsaná slova při psaní.",
+        spellCheckLanguage: "Jazyk kontroly pravopisu",
+        spellCheckLanguageSystem: "Jazyk systému",
       },
       layout: {
         title: "Rozložení",

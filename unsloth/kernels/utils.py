@@ -2752,7 +2752,7 @@ def matmul_lora(
 
     if X.dim() == 3:
         batch, seq_len, d = X.shape
-        X = X.view(-1, X.shape[-1])
+        X = X.reshape(-1, X.shape[-1])
         reshape = True
     else:
         reshape = False

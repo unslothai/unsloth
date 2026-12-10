@@ -1043,6 +1043,7 @@ export const zhCN = {
       reset: "重置",
       announce: "缩放 {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
@@ -2791,6 +2792,8 @@ export const zhCN = {
         noResults: "没有匹配的语言",
         spellCheck: "拼写检查",
         spellCheckDescription: "输入时在拼写错误的单词下方显示下划线。",
+        spellCheckLanguage: "拼写检查语言",
+        spellCheckLanguageSystem: "系统语言",
       },
       gpuRendering: {
         sectionTitle: "渲染",

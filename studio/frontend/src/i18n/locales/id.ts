@@ -1148,6 +1148,7 @@ export const id = {
       reset: "Atur ulang",
       announce: "Zoom {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
@@ -3182,6 +3183,8 @@ export const id = {
         spellCheck: "Pemeriksa ejaan",
         spellCheckDescription:
           "Garis bawahi kata yang salah eja saat Anda mengetik.",
+        spellCheckLanguage: "Bahasa pemeriksa ejaan",
+        spellCheckLanguageSystem: "Bahasa sistem",
       },
       layout: {
         title: "Tata letak",

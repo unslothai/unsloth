@@ -799,7 +799,12 @@ function GpuMemorySettings({
   const showMoeSlider =
     isManual && moeCpuOffloadApplies(gpuLayers) && moeLayersMax > 0;
   const selectedGpuIds = config.selectedGpuIds ?? null;
-  const gpuContext = pinnableGpuContext(gpuDevices, isDiffusion);
+  // Hidden only for Studio's llama.cpp; the load drops a saved pick of it once the runtime is known.
+  const gpuContext = pinnableGpuContext(
+    gpuDevices,
+    isDiffusion,
+    !ggufOnManagedEngine(true, config.engine),
+  );
   const pinnableDevices = gpuContext.devices ?? [];
   const gpuIndexKind = gpuContext.indexKind ?? null;
   const singleGpuInUse = (selectedGpuIds ?? gpuContext.ids ?? []).length <= 1;
@@ -2273,7 +2278,11 @@ function GgufAdvancedSettings({
   const ubatchExceedsBatch =
     config.nUbatch != null && config.nUbatch > effectiveBatch;
   const showGpuPicker =
-    (pinnableGpuContext(gpuDevices, isDiffusion).ids?.length ?? 0) > 1;
+    (pinnableGpuContext(
+      gpuDevices,
+      isDiffusion,
+      !ggufOnManagedEngine(true, config.engine),
+    ).ids?.length ?? 0) > 1;
   return (
     <>
       {(!isDiffusion || showGpuPicker) && (

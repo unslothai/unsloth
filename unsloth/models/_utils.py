@@ -12282,8 +12282,42 @@ def begin_block_swap_load(
     if not offload_layers and not embeddings:
         return contextlib.nullcontext()
     if embeddings:
-        return load_layers_to_host(offload_layers, placement = "spread", embeddings = True)
-    return load_layers_to_host(offload_layers, placement = "spread")
+        context = load_layers_to_host(offload_layers, placement = "spread", embeddings = True)
+    else:
+        context = load_layers_to_host(offload_layers, placement = "spread")
+    if isinstance(device_map, dict) and len(set(device_map.values())) > 1:
+        return _hold_host_layers_through_dispatch(context)
+    return context
+
+
+@contextlib.contextmanager
+def _hold_host_layers_through_dispatch(context):
+    """A map over several cards is dispatched by accelerate after the load, and its AlignDevicesHook.init_hook would
+    move the layers already in host RAM back onto their mapped card (the swap's home card). Skip only that move: the
+    hook still routes their inputs to that card, where the swap streams the weights."""
+    with context as state:
+        try:
+            from accelerate.hooks import AlignDevicesHook
+        except ImportError:
+            yield state
+            return
+        original = AlignDevicesHook.init_hook
+
+        @functools.wraps(original)
+        def init_hook(self, module):
+            layers = getattr(state, "layers", None)
+            if not self.offload and layers is not None:
+                held = [layers[i] for i in getattr(state, "done", ())]
+                held += list(getattr(state, "embeddings", None) or ())
+                if any(module is sub for owner in held for sub in owner.modules()):
+                    return module
+            return original(self, module)
+
+        AlignDevicesHook.init_hook = init_hook
+        try:
+            yield state
+        finally:
+            AlignDevicesHook.init_hook = original
 
 
 def auto_plan_depth(prefetch_depth):
@@ -12458,9 +12492,73 @@ _AUTO_OFFLOAD_BATCH_SIZE = 2
 
 
 def _optimizer_state_bytes_per_param(optim):
-    """2 bytes for 8-bit optimizers, else 12 (AdamW's two fp32 moments plus the foreach temp)."""
+    """Optimizer state bytes per trainable parameter, grad excluded; paged 32-bit states are charged as resident."""
     name = str(getattr(optim, "value", optim) or "").lower()
-    return 2 if "8bit" in name else 12
+    if "8bit" in name or "8_bit" in name:
+        return 3 if "ademamix" in name else 2
+    if "4bit" in name:
+        return 1
+    if "fp8" in name:
+        return 2
+    if "galore" in name or "apollo" in name:
+        return 12
+    if "paged" in name:
+        return 12 if "ademamix" in name else 4 if "lion" in name else 8
+    if "ademamix" in name:
+        return 16
+    if "lomo" in name or "adafactor" in name:
+        return 4
+    if any(k in name for k in ("muon", "sgd", "rmsprop", "adagrad", "lion")):
+        return 8
+    return 12
+
+
+def _state_size_module():
+    from ..optimizers import state_size
+    return state_size
+
+
+def _optimizer_state_bytes(
+    params,
+    optim,
+    model = None,
+    args = None,
+    options = None,
+):
+    """4-bit / fp8 AdamW and Muon are priced per tensor by state_size: small or unaligned tensors keep fp32 state."""
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    muon = name in ("muon", "muon_8bit")
+    if "4bit" in name or "fp8" in name or muon:
+        try:
+            state_size = _state_size_module()
+            kw = dict(model = model, args = args, options = options)
+            total = state_size.total_state_bytes("muon" if muon else name, params, **kw)
+            if total is not None and muon:
+                total += state_size.muon_workspace_bytes(params, **kw)
+        except Exception:
+            total = None
+        if total is not None:
+            return int(total)
+    per = _optimizer_state_bytes_per_param(name)
+    if "rmsprop" in name and per == 8 and options:
+        # torch RMSprop: momentum_buffer with momentum > 0, grad_avg when centered (fp32 each).
+        per += 4 * bool(options.get("momentum", 0)) + 4 * bool(options.get("centered", False))
+    return sum(p.numel() for p in params) * per
+
+
+def _optimizer_outgrows_load_plan(
+    model,
+    optim,
+    args = None,
+    options = None,
+):
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    if not name:
+        return False
+    params = [p for p in model.parameters() if p.requires_grad]
+    return _optimizer_state_bytes(params, name, model, args, options) > _optimizer_state_bytes(
+        params, "adamw_8bit"
+    )
 
 
 def _training_reserve_bytes(
@@ -12469,14 +12567,15 @@ def _training_reserve_bytes(
     trainable = True,
     batch_size = None,
     optim = None,
+    args = None,
+    options = None,
 ):
     # Before get_peft_model every param still says requires_grad.
     extra = 0
     if trainable:
-        state = _optimizer_state_bytes_per_param(optim)
-        extra = sum(
-            p.numel() * (p.element_size() + state) for p in model.parameters() if p.requires_grad
-        )
+        params = [p for p in model.parameters() if p.requires_grad]
+        extra = sum(p.numel() * p.element_size() for p in params)
+        extra += _optimizer_state_bytes(params, optim, model, args, options)
     seq_len = seq_len or getattr(model, "max_seq_length", None) or 2048
     reserve = estimate_training_reserve_bytes(
         model.config, seq_len, batch_size = batch_size or 1, extra_bytes = extra
@@ -13892,6 +13991,8 @@ def _auto_block_swap_indices(
     seq_len = None,
     strict = False,
     optim = None,
+    args = None,
+    options = None,
 ):
     if auto_swap_indices is None:
         raise ImportError(
@@ -13901,7 +14002,9 @@ def _auto_block_swap_indices(
     layers = find_decoder_layers(model)
     strict = strict and _reserve_is_measured()
     rows = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
-    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
+    reserve, seq_len = _training_reserve_bytes(
+        model, seq_len, batch_size = rows, optim = optim, args = args, options = options
+    )
     with _gguf_planner_view(model):
         indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
@@ -14035,6 +14138,9 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     )
     for m in chain:
         m.__dict__.pop("_unsloth_offload_layers_load_auto", None)
+    if depth is not None and not getattr(model, "_unsloth_offload_layers_auto_ddp", False):
+        # The load priced adamw_8bit: the trainer re-plans if its optimizer holds more state per parameter.
+        model._unsloth_offload_layers_optim = depth
     if (
         depth is None
         # Under DDP each rank keeps its load-time plan (the ignore list follows the request).
@@ -14566,7 +14672,47 @@ def _trainer_batch(trainer):
     )
     # DPO / ORPO / CPO forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
-    return batch_size, batch_size * (2 if pairs else 1), seq_len, getattr(args, "optim", None)
+    return batch_size, batch_size * (2 if pairs else 1), seq_len, _trainer_optim_name(trainer)
+
+
+def _trainer_optim_name(trainer):
+    args = getattr(trainer, "args", None)
+    pair = getattr(trainer, "optimizer_cls_and_kwargs", None)
+    if isinstance(pair, (tuple, list)) and pair and pair[0] is not None:
+        cls = pair[0]
+        module = str(getattr(cls, "__module__", "")).lower()
+        cls_name = str(getattr(cls, "__name__", "")).lower()
+        if getattr(cls, "_unsloth_muon_sr", False):
+            return "muon"
+        if module.startswith("unsloth.optimizers.adamw_4bit") and cls_name.startswith("adamw4bit"):
+            return "adamw_4bit_unsloth"
+        if module.startswith("torchao."):
+            try:
+                layout = _state_size_module().torchao_layout_name(cls)
+            except Exception:
+                layout = None
+            if layout:
+                return layout
+        return f"{module}.{cls_name}"
+    optim = getattr(args, "optim", None)
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    optim_args = "," + str(getattr(args, "optim_args", None) or "").replace(" ", "").lower()
+    if name in ("adamw_torch", "adamw_torch_fused"):
+        if ",unsloth_muon=" in optim_args:
+            return "muon"
+        # adamw_4bit.is_adamw_4bit_marked: the fused placeholder counts only on the CPU backend.
+        if ",unsloth_adamw_4bit=" in optim_args and (
+            name == "adamw_torch" or getattr(args, "use_cpu", False) is True
+        ):
+            return "adamw_4bit_unsloth"
+    return name
+
+
+def _trainer_optim_options(trainer):
+    pair = getattr(trainer, "optimizer_cls_and_kwargs", None)
+    if isinstance(pair, (tuple, list)) and len(pair) > 1 and isinstance(pair[1], dict):
+        return pair[1]
+    return None
 
 
 def _promote_disk_layers_for_trainer(trainer):
@@ -14595,7 +14741,14 @@ def _promote_disk_layers_for_trainer(trainer):
         rows = max(rows, eval_batch * (rows // batch))
     # Floor at get_peft_model's batch-2 pricing: a shorter trainer seq_len must not overfill the card.
     reserve = max(
-        _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)[0],
+        _training_reserve_bytes(
+            model,
+            seq_len,
+            batch_size = rows,
+            optim = optim,
+            args = args,
+            options = _trainer_optim_options(trainer),
+        )[0],
         _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0],
     )
     free = {
@@ -14604,13 +14757,46 @@ def _promote_disk_layers_for_trainer(trainer):
     return _promote_disk_layers_to_spare_vram(swapper, reserve, free)
 
 
+def generation_checkpointing_mode(model, refresh = False):
+    """The gradient checkpointing mode set on `model`'s modules (e.g. "unsloth" or True), else False. generate() reads
+    it on every call, so the modules that carry the flag are found once and kept on the model (the object generate is
+    bound to) with their paths: later calls check each path still leads to the same module (a few dictionary lookups;
+    a block replaced by offload or by hand is noticed) and read those few flags instead of walking every module (pure
+    inference loops call generate many times). `refresh` walks regardless (a training model whose holders show none:
+    a module may have gained the flag elsewhere)."""
+    cached = None if refresh else model.__dict__.get("_unsloth_checkpointing_holders")
+    if cached is not None:
+        try:
+            current = all(model.get_submodule(path) is module for path, module in cached)
+        except AttributeError:
+            current = False
+        if not current:
+            cached = None
+    if cached is None:
+        cached = [
+            (path, m) for path, m in model.named_modules() if hasattr(m, "gradient_checkpointing")
+        ]
+        model.__dict__["_unsloth_checkpointing_holders"] = cached
+    return next((m.gradient_checkpointing for _, m in cached if m.gradient_checkpointing), False)
+
+
 def replan_auto_offload_for_trainer(trainer):
     model = getattr(trainer, "model", None)
     prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
+    optim_only = False
+    if prefetch_depth is None:
+        prefetch_depth = getattr(model, "_unsloth_offload_layers_optim", None)
+        optim_only = prefetch_depth is not None
     if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
         return None
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
-    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
+    args = getattr(trainer, "args", None)
+    options = _trainer_optim_options(trainer)
+    if optim_only and not _optimizer_outgrows_load_plan(model, optim, args, options):
+        return getattr(model, "_unsloth_block_swap", None)
+    reserve, seq_len = _training_reserve_bytes(
+        model, seq_len, batch_size = rows, optim = optim, args = args, options = options
+    )
     swapper = getattr(model, "_unsloth_block_swap", None)
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
@@ -14648,8 +14834,11 @@ def replan_auto_offload_for_trainer(trainer):
             auto_plan_depth(prefetch_depth),
             batch_size = rows,
             seq_len = seq_len,
-            strict = True,
+            # The load-time plan's runs never refused: a shortfall left after the re-plan only warns.
+            strict = not optim_only,
             optim = optim,
+            args = args,
+            options = options,
         )
         # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest), new picks kept.
         indices = sorted(set(old) | set(indices))
@@ -14666,7 +14855,9 @@ def replan_auto_offload_for_trainer(trainer):
         layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
     print(
         f"Unsloth: offload_layers = 'auto' re-planned for per_device_train_batch_size = "
-        f"{batch_size}: {len(old)} -> {len(indices)} decoder layers in host RAM."
+        f"{batch_size}"
+        + (f" and optim = '{optim}'" if optim_only else "")
+        + f": {len(old)} -> {len(indices)} decoder layers in host RAM."
     )
     return swapper
 
@@ -14905,7 +15096,55 @@ def _resolve_moe_parameter_name(
 _MOE_BROAD_MLP_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj"))
 
 
-def _moe_target_set_from_string(target_modules: str) -> set[str]:
+# Fallback expert paths (decoder, VLM text cores) when the model cannot be walked.
+_MOE_FALLBACK_EXPERT_PATHS = tuple(
+    f"{base}{index}.mlp.experts."
+    for base in ("model.layers.", "model.language_model.layers.", "language_model.model.layers.")
+    for index in (0, 1)
+)
+# <stack>layers.<i>.<block>experts. with "experts" a whole segment, so shared_experts is not a routed path.
+_MOE_EXPERT_PATH = re.compile(r"^(.*?layers\.)(\d+)\.((?:[^.]+\.)*?experts\.)")
+
+
+def _moe_expert_paths(model) -> tuple:
+    """``<stack>layers.<i>.<block>experts.`` of every routed expert layer of the loaded model's main
+    decoder stack (most expert layers, so an MTP head or vision tower does not decide)."""
+    stacks = {}
+    for name in (_moe_parameter_names(model) if model is not None else None) or ():
+        matched = _MOE_EXPERT_PATH.match(name)
+        if matched is not None:
+            stacks.setdefault(matched.group(1), set()).add(
+                f"{matched.group(1)}{matched.group(2)}.{matched.group(3)}"
+            )
+    if not stacks:
+        return _MOE_FALLBACK_EXPERT_PATHS
+    return tuple(sorted(max(stacks.values(), key = len)))
+
+
+@functools.lru_cache(maxsize = 64)
+def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> frozenset:
+    """Leaves the regex fullmatches, as PEFT would, on EVERY routed expert path of this model.
+    Expert target_parameters reach all layers, so a regex scoped to some layers, to another
+    model's paths or away from the expert block (``(?!.*mixer)``) must not widen to them."""
+    try:
+        pattern = re.compile(target_modules)
+    except re.error:
+        return frozenset()
+    return frozenset(
+        leaf
+        for leaf in _MOE_BROAD_MLP_TARGETS
+        if all(pattern.fullmatch(path + leaf) for path in expert_paths)
+    )
+
+
+def _moe_regex_names_mlp_leaf(target_modules) -> bool:
+    return isinstance(target_modules, str) and any(
+        re.search(rf"(?<![A-Za-z0-9]){leaf}(?![A-Za-z0-9_])", target_modules)
+        for leaf in _MOE_BROAD_MLP_TARGETS
+    )
+
+
+def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
     if target_modules in _MOE_BROAD_MLP_TARGETS:
         return {target_modules}
 
@@ -14914,8 +15153,11 @@ def _moe_target_set_from_string(target_modules: str) -> set[str]:
     targets_mlp_path = any(
         tag in target_modules for tag in ("mlp", "ffn", "feed_forward", "experts")
     )
-    if not is_regex or not targets_mlp_path:
+    if not is_regex:
         return set()
+    if not targets_mlp_path:
+        # No path tag ("^(?!.*vision).*\.(q_proj|gate_proj|down_proj)$"): MLP intent only for the leaves the regex itself matches on an MLP path, so lookahead exclusions and attention-only paths stay out, as for the equivalent list.
+        return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model)))
     named = {name for name in _MOE_BROAD_MLP_TARGETS if name in target_modules}
     if named:
         return named
@@ -14960,7 +15202,7 @@ def get_moe_target_parameters(
     if target_modules is None:
         return None
     elif isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target
@@ -15017,6 +15259,19 @@ def get_moe_target_parameters(
         )
         return moe_params
 
+    # A regex naming gate/up/down_proj that resolved no MLP leaf: say so instead of silently training no experts.
+    if (
+        not target_set
+        and _moe_regex_names_mlp_leaf(target_modules)
+        and target_modules not in _MOE_BROAD_MLP_TARGETS
+        # transformers 4.x per-expert Linears: PEFT itself fullmatches the regex against them.
+        and not _moe_experts_reachable_by_module_name(model, target_set, target_modules)
+    ):
+        logger.warning(
+            f"Unsloth: MoE model regex {target_modules = } names MLP projections but does not match "
+            "them in every decoder layer, so the routed expert weights will NOT be trained. Pass a "
+            "list of leaf names (with layers_to_transform to pick layers) to train them."
+        )
     # Warn only when no route reaches the experts: the silent no-experts-trained case.
     if target_set & _MOE_BROAD_MLP_TARGETS:
         if moe_module_targets is None:
@@ -15101,7 +15356,7 @@ def get_moe_target_modules(model, target_modules = None) -> List[str]:
     if target_modules is None:
         return []
     if isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target
@@ -15180,7 +15435,7 @@ def get_moe_expert_submodule_leaves(model, target_modules = None) -> List[str]:
     if target_modules is None or not hasattr(model, "named_modules"):
         return []
     if isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target

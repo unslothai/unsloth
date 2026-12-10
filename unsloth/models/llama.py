@@ -27,6 +27,7 @@ from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
 from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
+from ._utils import generation_checkpointing_mode
 from ._utils import __version__, importlib_version
 from ._utils import move_to_device
 from ._utils import per_layer_device, refresh_moved_layer_devices
@@ -3403,9 +3404,16 @@ def unsloth_fast_generate(self, *args, **kwargs):
                     self.__dict__.pop("_unsloth_fsdp2_generate", None)
     restore_training_mode = self.training
     # Snapshot the real GC mode (e.g. unsloth) before for_inference clears it, so restore does not collapse it to a bool
-    use_gradient_checkpointing = next(
-        (v for v in (getattr(m, "gradient_checkpointing", False) for m in self.modules()) if v),
-        False,
+    use_gradient_checkpointing = generation_checkpointing_mode(self)
+    if restore_training_mode and not use_gradient_checkpointing:
+        # Restoring the wrong mode would turn checkpointing off for training: confirm on every module.
+        use_gradient_checkpointing = generation_checkpointing_mode(self, refresh = True)
+    # model.eval() before generate() (an eval callback) keeps checkpointing on: restore it and use_cache after, but
+    # leave every module in the eval / train mode it had.
+    eval_modes = (
+        [(m, m.training) for m in self.modules()]
+        if not restore_training_mode and use_gradient_checkpointing
+        else None
     )
 
     from .gguf_packed import keep_gguf_int8_codes
@@ -3551,11 +3559,14 @@ def unsloth_fast_generate(self, *args, **kwargs):
         _decode_graphs.keep_only(self, expected)
         self.__dict__[_decode_graphs.HELD] = True
 
-    if restore_training_mode:
+    if restore_training_mode or eval_modes is not None:
         FastLlamaModel.for_training(
             self,
             use_gradient_checkpointing = use_gradient_checkpointing,
         )
+    if eval_modes is not None:
+        for m, mode in eval_modes:
+            m.training = mode
 
     return output
 
@@ -6140,11 +6151,13 @@ class FastLlamaModel:
         lora_dropout = model.peft_config[active_adapter].lora_dropout
         bias = model.peft_config[active_adapter].bias
 
-        # QKV is not inplace-edited for Cohere.
+        # Parallel blocks feed one normed input to two branches. The branch that runs later in the forward
+        # has its backward first, so it must not write dX into the input: Cohere's MLP uses inplace = False.
+        # FalconH1's QKV gets _QKV_INPUT_SHARED. Prefix match as IS_COHERE: Cohere2 shares the input too.
+        _parallel_mlp = model_type.startswith("cohere")
+        _qkv_input_shared = model_type.startswith("falcon_h1")
         _apply_lora_mlp = (
-            functools.partial(apply_lora_mlp, inplace = False)
-            if model_type == "cohere"
-            else apply_lora_mlp
+            functools.partial(apply_lora_mlp, inplace = False) if _parallel_mlp else apply_lora_mlp
         )
 
         # float32 bases fuse only under bfloat16 autocast, with X and the bases cast as autocast would; float32
@@ -6217,6 +6230,8 @@ class FastLlamaModel:
                     and not _fast_lora.lora_bias_blocks_fused(v_proj)
                 ):
                     layer.self_attn.apply_qkv = apply_lora_qkv
+                    if _qkv_input_shared:
+                        layer.self_attn.__dict__[_fast_lora._QKV_INPUT_SHARED] = True
                     if float32_base:
                         layer.self_attn.__dict__[_fast_lora._BF16_AUTOCAST_ONLY] = True
                     n_qkv += 1

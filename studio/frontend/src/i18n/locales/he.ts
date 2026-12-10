@@ -1081,6 +1081,7 @@ export const he = {
       reset: "איפוס",
       announce: "זום {percent}%",
     },
+    alpha: "אלפא",
     beta: "בטא",
     brand: "unsloth",
     product: "Unsloth",
@@ -3030,6 +3031,8 @@ export const he = {
         noResults: "לא נמצאו שפות תואמות",
         spellCheck: "בדיקת איות",
         spellCheckDescription: "סימון בקו תחתון של מילים עם שגיאות כתיב בזמן ההקלדה.",
+        spellCheckLanguage: "שפת בדיקת האיות",
+        spellCheckLanguageSystem: "שפת המערכת",
       },
       layout: {
         title: "פריסה",

@@ -1050,6 +1050,7 @@ export const hi = {
       reset: "रीसेट करें",
       announce: "ज़ूम {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
@@ -2988,6 +2989,8 @@ export const hi = {
         noResults: "कोई मेल खाती भाषा नहीं",
         spellCheck: "वर्तनी जाँच",
         spellCheckDescription: "टाइप करते समय गलत वर्तनी वाले शब्दों को रेखांकित करें।",
+        spellCheckLanguage: "वर्तनी जाँच की भाषा",
+        spellCheckLanguageSystem: "सिस्टम की भाषा",
       },
       layout: {
         title: "लेआउट",

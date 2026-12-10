@@ -251,6 +251,97 @@ def test_console_on_a_pipe_stays_synchronous():
         assert console_out is pipe_out and console_err is pipe_out
 
 
+@pytest.mark.parametrize("value", [b"", b"x\n", bytearray(b"x\n"), 7], ids = repr)
+def test_async_console_rejects_what_a_text_file_rejects(tmp_path, value):
+    """The async console stands in for a text file, so it must refuse the same writes. click.echo calls
+    write(b"") to decide whether a stream is binary; a wrapper that swallowed it got encoded bytes next,
+    and the writer thread died on them, taking every later console line (the API key banner) with it."""
+    path = tmp_path / "console.log"
+    with open(path, "w", encoding = "utf-8") as out:
+        with pytest.raises(TypeError):
+            out.write(value)
+        console_out, _console_err, writers = run_mod._async_console_streams(out, out)
+        assert isinstance(console_out, run_mod._AsyncConsole) and len(writers) == 1
+        with pytest.raises(TypeError):
+            console_out.write(value)
+        with pytest.raises(TypeError):
+            writers[0].write(value)
+        console_out.write("after\n")
+        assert writers[0].drain(timeout = 10)
+        assert writers[0]._worker.is_alive()
+        assert writers[0].close(timeout = 10)
+    assert path.read_text(encoding = "utf-8") == "after\n"
+
+
+def test_click_echo_on_a_console_redirected_to_a_file_reaches_the_file(tmp_path):
+    """`unsloth run ... > log`: the CLI prints its banner (and the API key CI parses) with typer.echo after
+    the session log is set up. Every line must reach the redirected console and the session log."""
+    script = textwrap.dedent(
+        f"""
+        import sys
+        sys.path.insert(0, {_BACKEND_DIR!r})
+        import run as run_mod
+        path = run_mod._setup_server_disk_logging()
+        print("LOG", path, file=sys.__stderr__, flush=True)
+        import click, typer
+        click.echo("click line")
+        typer.echo("API Key: sk-unsloth-probe")
+        click.echo("err line", err=True)
+        print("print line")
+        print("ALIVE", all(w._worker.is_alive() for w in run_mod._async_log_writers), file=sys.__stderr__, flush=True)
+        """
+    )
+    env = dict(os.environ, UNSLOTH_STUDIO_HOME = str(tmp_path), CUDA_VISIBLE_DEVICES = "")
+    env.pop("UNSLOTH_STUDIO_NO_FILE_LOG", None)
+    env.pop("UNSLOTH_STUDIO_SYNC_FILE_LOG", None)
+    console_path = tmp_path / "console.log"
+    with open(console_path, "w") as console:
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            env = env,
+            stdout = console,
+            stderr = subprocess.PIPE,
+            text = True,
+            timeout = 120,
+            cwd = _BACKEND_DIR,
+        )
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert "ALIVE True" in proc.stderr, proc.stderr[-2000:]
+    expected = ["click line", "API Key: sk-unsloth-probe", "print line"]
+    console_lines = console_path.read_text(encoding = "utf-8").splitlines()
+    assert [line for line in console_lines if line in expected] == expected
+    log_line = next(line for line in proc.stderr.splitlines() if line.startswith("LOG "))
+    log_lines = Path(log_line.split(" ", 1)[1]).read_text(encoding = "utf-8").splitlines()
+    assert [line for line in log_lines if line in expected] == expected
+    assert "err line" in log_lines
+
+
+def test_writer_survives_a_batch_it_cannot_join():
+    """Whatever ends up queued, the writer thread must keep running: once it dies, every later write is lost."""
+    lines = []
+
+    class Sink:
+        def write(self, data):
+            lines.append(data)
+
+        def flush(self):
+            pass
+
+    writer = run_mod._AsyncLogFile(Sink())
+    try:
+        with writer._cond:
+            writer._queue.append(b"not text")
+            writer._cond.notify()
+        writer.write("next\n")
+        assert writer.drain(timeout = 10)
+        assert writer._worker.is_alive()
+        text = "".join(lines)
+        assert text.endswith("next\n") and "dropped" in text
+        assert writer.dropped >= 1
+    finally:
+        writer.close()
+
+
 def test_full_queue_drops_with_a_counter_instead_of_blocking():
     gate = threading.Event()
     sink = []

@@ -896,6 +896,7 @@ export const it = {
       reset: "Reimposta",
       announce: "Zoom {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
@@ -2862,6 +2863,8 @@ export const it = {
         noResults: "Nessuna lingua corrispondente",
         spellCheck: "Controllo ortografico",
         spellCheckDescription: "Sottolinea le parole errate mentre scrivi.",
+        spellCheckLanguage: "Lingua del controllo ortografico",
+        spellCheckLanguageSystem: "Lingua di sistema",
       },
       layout: {
         title: "Layout",

@@ -933,6 +933,8 @@ def _wrap_cpu_offload_hook(
                     pinned / 2**30,
                     type(mod).__name__,
                 )
+            if pinned:
+                trim_host_heap_after_pin(pinned, type(mod).__name__, logger)
         layout = state.get("pin_layout") if onload and _fast_upload_enabled() else None
         prior_to = mod.__dict__.get("to")
         if layout and prior_to is not None and not getattr(prior_to, _DTYPE_ONLY_TO_ATTR, False):
@@ -1100,6 +1102,55 @@ def _rss_anon_mib() -> Optional[int]:
     return None
 
 
+def _is_denoiser_class(name: str) -> bool:
+    """A diffusers denoiser class name (``WanTransformer3DModel``, ``UNet2DConditionModel``); encoders and VAEs not."""
+    name = str(name or "")
+    return name.startswith("UNet") or ("Transformer" in name and name.endswith("Model"))
+
+
+# "0": the pageable copies a first-onload pin replaced stay in the heap until the render's end trim.
+PIN_HEAP_TRIM_ENV = "UNSLOTH_DIFFUSION_PIN_HEAP_TRIM"
+# Below this a pin freed too little heap to be worth a trim inside the render.
+_PIN_HEAP_TRIM_MIN_BYTES = 256 << 20
+
+
+def trim_host_heap_after_pin(
+    pinned_bytes: int,
+    label: str,
+    logger: Any = None,
+) -> bool:
+    """Return the pageable host copies a first-onload pin just replaced to the OS. glibc keeps them (most weights
+    are under its mmap threshold) until the render's end trim: Wan 2.2 5B held its 4.6 GiB int8 DiT twice, pageable and
+    pinned, beside Inductor's workers through the first render. Tensors untouched; never raises."""
+    if _env_off(PIN_HEAP_TRIM_ENV) or int(pinned_bytes or 0) < _PIN_HEAP_TRIM_MIN_BYTES:
+        return False
+    if _is_denoiser_class(label):
+        # Its first onload opens the first step, where the CUDA-graph race times eager against replay; its large
+        # weights were mmapped chunks glibc already returned (a trim there freed 4-6 MiB on Wan 2.2 5B).
+        return False
+    try:
+        reclaim = _resolve_host_memory_reclaimer()
+        if reclaim is None:
+            return False
+        import time
+
+        before = _rss_anon_mib()
+        began = time.perf_counter()
+        reclaim()
+        took = time.perf_counter() - began
+        after = _rss_anon_mib()
+        if logger is not None and before is not None and after is not None:
+            logger.info(
+                "diffusion.memory: returned %d MiB of heap to the OS after pinning %s (%.0f ms)",
+                before - after,
+                label,
+                took * 1000,
+            )
+        return True
+    except Exception:  # noqa: BLE001 - a trim never fails a render
+        return False
+
+
 def trim_host_heap_after_load(logger: Any = None) -> bool:
     """Return heap freed by a load to OS (glibc keeps it); tensors and pinned caches untouched."""
     if _env_off(LOAD_HEAP_TRIM_ENV):
@@ -1242,7 +1293,7 @@ class MemoryPlan:
 
     def as_public_dict(self) -> dict[str, Any]:
         return {
-            "requested_mode": self.requested_mode,
+            "requested_mode": plan_memory_mode(self),
             "offload_policy": self.offload_policy,
             "vae_tiling": self.vae_tiling,
             "vae_slicing": self.vae_slicing,
@@ -3112,7 +3163,59 @@ _UNPRICED_REFERENCE_RESIDENT_REASON = (
 )
 
 
+FAST_FELL_BACK_TO_AUTO = "fast_fell_back_to_auto"
+
+
 def plan_diffusion_memory(
+    *,
+    target: Any,
+    device_memory: DeviceMemory,
+    requested_mode: Optional[str] = None,
+    **kwargs: Any,
+) -> MemoryPlan:
+    """A ``fast`` that cannot stay resident on one card takes ``auto``'s plan (marked), so it is never placed slower
+    than ``auto``: the auto-only post-load refinement applies to it too."""
+    plan = _plan_diffusion_memory_one(
+        target = target, device_memory = device_memory, requested_mode = requested_mode, **kwargs
+    )
+    if plan.requested_mode != MEMORY_MODE_FAST:
+        return plan
+    single = plan.fallback_plan if plan.offload_policy == OFFLOAD_NONE else plan
+    if single is None or single.offload_policy == OFFLOAD_NONE:
+        return plan
+    auto = _plan_diffusion_memory_one(
+        target = target, device_memory = device_memory, requested_mode = MEMORY_MODE_AUTO, **kwargs
+    )
+    fast_reasons = tuple(
+        r.replace("; offloading", "") for r in single.reasons if r.startswith("fast requested")
+    )
+
+    def _as_fast(auto_plan: MemoryPlan) -> MemoryPlan:
+        return replace(
+            auto_plan,
+            estimates = {**auto_plan.estimates, FAST_FELL_BACK_TO_AUTO: 1},
+            reasons = fast_reasons
+            + ("fast falls back to the automatic placement",)
+            + auto_plan.reasons,
+            fallback_plan = None
+            if auto_plan.fallback_plan is None
+            else _as_fast(auto_plan.fallback_plan),
+        )
+
+    auto_single = auto.fallback_plan if auto.fallback_plan is not None else auto
+    if plan.offload_policy == OFFLOAD_NONE:
+        return replace(plan, fallback_plan = _as_fast(auto_single))
+    return _as_fast(auto)
+
+
+def plan_memory_mode(plan: Any) -> Optional[str]:
+    """The memory mode the user chose for ``plan``."""
+    if bool((getattr(plan, "estimates", None) or {}).get(FAST_FELL_BACK_TO_AUTO)):
+        return MEMORY_MODE_FAST
+    return getattr(plan, "requested_mode", None)
+
+
+def _plan_diffusion_memory_one(
     *,
     target: Any,
     device_memory: DeviceMemory,
@@ -6111,6 +6214,14 @@ def _keep_groups_resident(
             return 0
         top = [g for g in groups if getattr(g, "offload_leader", None) is module]
         ordered = top + [g for g in groups if getattr(g, "offload_leader", None) is not module]
+        if last is None:
+            # a restore re-pins in the order the placement chose
+            last = getattr(module, "_unsloth_resident_last", None)
+        else:
+            try:
+                module._unsloth_resident_last = last
+            except AttributeError:
+                pass
         if last is not None:
             ordered = [g for g in ordered if not last(g)] + [g for g in ordered if last(g)]
         from . import diffusion_go_compat as go_compat
@@ -6260,8 +6371,14 @@ def _keep_groups_resident(
 _VISION_SUBMODULES = ("visual", "vision_tower", "vision_model")
 
 
+# ``0`` keeps a streamed text encoder's groups resident in registration order (Qwen-VL: vision tower first).
+TE_VISION_LAST_ENV = "UNSLOTH_DIFFUSION_TE_VISION_LAST"
+
+
 def _vision_group_test(module: Any) -> Optional[Callable[[Any], bool]]:
     """Predicate for offload groups under a vision tower (placed last: text prompts never run them); None if absent."""
+    if _env_off(TE_VISION_LAST_ENV):
+        return None
     try:
         vision: set = set()
         for name, sub in module.named_modules():
@@ -8046,6 +8163,10 @@ def apply_memory_plan(
         pipe._unsloth_applied_plan = None
     except Exception:  # noqa: BLE001
         pass
+    # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
+    from .rocm_shared_mapping import share_pipeline_mapped_weights
+
+    share_pipeline_mapped_weights(pipe, logger)
     tiling_engaged = False
     if plan.vae_tiling:
         tiling_engaged = _enable_vae_saver(pipe, "enable_vae_tiling", "enable_tiling", logger)
@@ -8731,13 +8852,19 @@ def _pin_available_mib(available_mib: int) -> int:
         "no",
     ):
         return available_mib
+    limit = _cgroup_memory_limit_mib()
+    if limit is None:
+        # No enforcing limit: the caller's reading already is MemAvailable, which counts this page cache.
+        return available_mib
     try:
         from utils import host_memory
 
         headroom = host_memory.credited_cgroup_headroom_mib()
         if headroom is None:
             return available_mib
-        return int(host_memory.usable_mib(host_memory.system_available_mib(), headroom))
+        # Never above the limit the capacity reads (a looser ancestor level cannot lend more than that).
+        headroom = min(int(headroom), int(limit))
+        return int(host_memory.usable_mib(_system_memory_mib()[1], headroom))
     except Exception:  # noqa: BLE001 - the uncredited reading still stands
         return available_mib
 
@@ -10978,7 +11105,10 @@ def _apply_group_offload(
                 installed += 1
                 _pin_vision_embedding_device(module)
                 if te_room > 0:
-                    te_room -= _keep_groups_resident(module, te_room, onload, logger)
+                    # vision tower last, as on the streaming tier: a text prompt never runs it, an edit streams it once
+                    te_room -= _keep_groups_resident(
+                        module, te_room, onload, logger, last = _vision_group_test(module)
+                    )
                 if getattr(pipe, "_unsloth_small_host", None):
                     from .diffusion_small_host import install_encoder_prefetch
                     install_encoder_prefetch(module, onload, logger)

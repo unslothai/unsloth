@@ -3044,6 +3044,11 @@ _SHARD_FULL_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _SHARD_RE = re.compile(r"^(.*)-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 
 
+_VULKAN_LARGE_APU_NAME_RE = re.compile(
+    r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|gfx1151", re.IGNORECASE
+)
+
+
 def _gguf_set_bytes(path: Path) -> int:
     """Size of a GGUF plus, when it is a split one, its sibling shards: llama-server opens the whole set."""
     total = 0
@@ -5262,8 +5267,8 @@ _QWEN4_KV_F16_ENOUGH_CTX = 131072
 _FLASHNEXT_CACHE_KV_ENV = "UNSLOTH_FLASHNEXT_CACHE_KV"
 _FLASHNEXT_CACHE_KV_TYPE = "q8_0"
 # unslothai/llama.cpp#501 (first shipped in b13029-mix-3d14997): CUDA sparse FA decode over a q8_0 KV
-# cache converts only the selected rows, so q8_0 decodes within ~1-4% of f16 at depth on sm_75+ and
-# the floor above is dropped there. Not ROCm / Vulkan / Metal / CPU, nor unknown or custom builds.
+# cache converts only the selected rows. Not ROCm / Vulkan / Metal / CPU, nor unknown or custom builds.
+# The floor still holds there unless this switch is "on": q8_0 decodes slower than f16 (#22628).
 _QWEN4_KV_CUDA_STEP_ENV = "UNSLOTH_QWEN4_KV_CUDA_STEP"
 _CUDA_SPARSE_QUANT_KV_BUILD = 13029
 _CUDA_SPARSE_QUANT_KV_REPO = "unslothai/llama.cpp"
@@ -6908,13 +6913,17 @@ def _dspark_default_draft_n_max(architecture: Optional[str]) -> int:
 
 # Qwen4 MTP draft depth on every platform (see _mtp_default_draft_n_max).
 _QWEN4_MTP_DRAFT_N_MAX = 2
-# Not 3: 3 wins ~1-6% at d0 but loses 2-11% at 16K on every device measured (PR #22210).
-_QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 2
+# 3 again (12-10): with Auto back on MTP, 2 decoded slower than 3 in a real two-turn coding chat on a Windows
+# RTX 5090. PR #22210 measured 3 winning ~1-6% at d0 and losing 2-11% at 16K;
+# UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX=2 restores 2.
+_QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 3
 # Conservative: nothing between d0 and 16K is measured.
 _QWEN4_NEW_HEAD_SHORT_CTX_MAX = 8192
 _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX = 3
 _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
-_QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
+# Metal measured on an M5 Max: depth 3 beats 2 on decode, as on CUDA / ROCm (#22619).
+_QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm", "metal"})
+# AMD APUs draft deeper on ROCm and Vulkan (#22613); an integrated CUDA SoC (RTX Spark) stays at 2, where 3 lost.
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # DFlash2 sidecar draft depth when nothing names one, for Qwen4-35B-A3B + the RadixArk DFlash2 drafter (Q8_0), decode
@@ -6926,7 +6935,8 @@ _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
 # Only Qwen4 was measured at 5: every other DFlash target keeps the earlier table (resident CUDA 3).
 # Fixed 5 is 5-12% slower than 3 (12-09, 5090/4090).
-_DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 = {"cuda": 5, "unified": 5, "apu": 3}
+# Metal also peaks at 5 (M5 Max, 12-10); 2 was the slowest arm.
+_DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 = {"cuda": 5, "unified": 5, "apu": 3, "metal": 5}
 _DFLASH_ADAPTIVE_BACKENDS = frozenset({"cuda"})
 _DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA = 3
 _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
@@ -6935,6 +6945,14 @@ _DFLASH_DRAFT_N_MAX_SPLIT = 3
 _DFLASH_DRAFT_N_MAX_FALLBACK = 3
 # Qwen4 only: a positive integer here replaces the class default above (not an explicit depth, which always wins).
 _DFLASH_DRAFT_N_MAX_ENV = "UNSLOTH_DFLASH_DRAFT_N_MAX"
+# Auto no longer promotes a DFlash sidecar (12-10): on a Windows RTX 5090, DFlash2 decoded slower than MTP depth 3
+# in a real two-turn coding chat. Choosing DFlash in the Speculative Decoding dropdown still uses it, and
+# UNSLOTH_AUTO_DFLASH=1 restores the previous Auto behaviour (fetch the sidecar and prefer it).
+_AUTO_DFLASH_ENV = "UNSLOTH_AUTO_DFLASH"
+
+
+def _auto_dflash_enabled() -> bool:
+    return str(os.environ.get(_AUTO_DFLASH_ENV) or "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _dflash_block_size(path: Optional[str]) -> Optional[int]:
@@ -7109,9 +7127,10 @@ def _mtp_default_draft_n_max(
     new_head: bool = False,
     planned_ctx: Optional[int] = None,
 ) -> int:
-    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU)."""
+    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU,
+    Metal or an AMD APU). Apple Silicon enumerates no GPU, so Metal counts as one here only."""
     if _is_qwen4_family(model_names, header_names):
-        if new_head and has_gpu:
+        if new_head and (has_gpu or _metal_capable_host()):
             return _qwen4_new_head_draft_n_max(planned_ctx)
         return _QWEN4_MTP_DRAFT_N_MAX
     return 2 if has_gpu else 3
@@ -8765,6 +8784,23 @@ def _argv_places_by_device_position(cmd: Iterable[str], env: Mapping[str, str]) 
     )
 
 
+_VULKAN_BUFFER_NAME_RE = re.compile(r"Vulkan\d", re.IGNORECASE)
+
+
+def _vulkan_args_pin_a_gpu(extra_args: Optional[Iterable[str]], env: Mapping[str, str]) -> bool:
+    for flags in _COMPANION_DEVICE_FLAG_GROUPS:
+        value = _extra_args_device(extra_args or (), flags) or ""
+        if any(t.strip().lower() not in ("", "cpu", "none") for t in value.split(",")):
+            return True
+    args = [str(a) for a in extra_args or ()]
+    values = [str(env.get("LLAMA_ARG_OVERRIDE_TENSOR", ""))]
+    for i, raw in enumerate(args):
+        if _flag_name(raw) in _OVERRIDE_TENSOR_FLAGS:
+            _, eq, inline = raw.partition("=")
+            values.append(inline if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    return any(_VULKAN_BUFFER_NAME_RE.search(v) for v in values)
+
+
 def _extra_args_draft_device_pin(extra_args: Optional[Iterable[str]]) -> Optional[str]:
     """Return a GPU draft-device override; cpu/none do not conflict with a pin."""
     last_dev = _extra_args_draft_device(extra_args)
@@ -9456,8 +9492,24 @@ _MOE_CACHE_ALL_MIN_TOKEN_SETS = 2.0
 _MOE_CACHE_ALL_MIN_MIB = 3072
 # gpt-oss-20b decoded 0.88x with the cache on an 8 GB card.
 _MOE_CACHE_ALL_EXCLUDED_ARCHS = frozenset({"gpt-oss"})
-# Draft depth for the same models when their experts spill: one drafted token gains, two lose.
-_SPILLED_MOE_MTP_DRAFT_N_MAX = 1
+# Draft depth for the same models when their routed experts spill (#22618): 2 beats 1 on chat and code on every
+# spilled card measured, flat in context; 3 lost low-acceptance prose on a 3090.
+_SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT = 2
+_SPILLED_MOE_MTP_DRAFT_N_MAX_ENV = "UNSLOTH_SPILLED_MOE_MTP_DRAFT_N_MAX"
+
+
+def _spilled_moe_mtp_draft_n_max_from_env() -> int:
+    raw = str(os.environ.get(_SPILLED_MOE_MTP_DRAFT_N_MAX_ENV) or "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT
+    return value if 1 <= value <= 16 else _SPILLED_MOE_MTP_DRAFT_N_MAX_DEFAULT
+
+
+_SPILLED_MOE_MTP_DRAFT_N_MAX = _spilled_moe_mtp_draft_n_max_from_env()
+# A dense hybrid whose KV stepped to spill fewer layers keeps one drafted token (deeper lost decode at 12 GB).
+_SPILLED_DENSE_MTP_DRAFT_N_MAX = 1
 # Device memory their draft context takes beyond what the fitter projects (its CUDA scratch pool and
 # kernels, mostly grown after the first prompt); measured flat in context, slots and draft depth.
 _SPILLED_MOE_MTP_SCRATCH_MIB = 480
@@ -14263,9 +14315,9 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]] = None,
     ) -> bool:
         """A Qwen4 whose MTP drafter is the 12-07 update, drafting on a GPU family in
-        _QWEN4_NEW_HEAD_DEEPER_BACKENDS. The drafter is the launch's: an extras draft (a repo id is never
-        proven new), else Studio's sidecar (skipped when the model embeds a head or extras own --spec-type),
-        else an env draft the child keeps (_child_spec_env), else the model."""
+        _QWEN4_NEW_HEAD_DEEPER_BACKENDS or on an AMD APU (ROCm or Vulkan). The drafter is the launch's: an
+        extras draft (a repo id is never proven new), else Studio's sidecar (skipped when the model embeds a
+        head or extras own --spec-type), else an env draft the child keeps (_child_spec_env), else the model."""
         if not _is_qwen4_family(model_names, getattr(self, "_gguf_general_names", ())):
             return False
         sidecar = (
@@ -14283,8 +14335,14 @@ class LlamaCppBackend:
         if user_remote:
             return False
         drafter = user_draft or sidecar or model_path
-        return _qwen4_mtp_head_updated(drafter) and (
-            self._mtp_draft_gpu_backend(binary) in _QWEN4_NEW_HEAD_DEEPER_BACKENDS
+        if not _qwen4_mtp_head_updated(drafter):
+            return False
+        family = self._mtp_draft_gpu_backend(binary)
+        if family == "vulkan":
+            # Vulkan needs no ROCm torch, so its own device list names the APU.
+            return self._vulkan_targets_are_amd_igpus(binary)
+        return family in _QWEN4_NEW_HEAD_DEEPER_BACKENDS or (
+            family == "unified" and self._amd_apu_wants_unified_memory()
         )
 
     def _mtp_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
@@ -18824,11 +18882,47 @@ class LlamaCppBackend:
                 _hip_inventory_cache.pop(binary, None)
         return rows
 
-    @staticmethod
-    def _vulkan_auto_gpu_memory(gpus: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
-        """Prefer discrete devices for automatic Vulkan placement."""
+    def _vulkan_auto_gpu_memory(
+        self,
+        gpus: list[tuple[int, int, int]],
+        model_path: Optional[str],
+        extra_args: Optional[list[str]],
+        binary: Optional[str] = None,
+    ) -> list[tuple[int, int, int]]:
         discrete = [gpu for gpu in gpus if gpu[2] > 0]
-        return discrete or gpus
+        if not discrete or len(discrete) == len(gpus) or not model_path:
+            return discrete or gpus
+
+        if (
+            _argv_places_by_device_position(extra_args or (), os.environ)
+            or _expert_spill_places_tensors_on_cpu(extra_args)
+            or _vulkan_args_pin_a_gpu(extra_args, os.environ)
+        ):
+            return discrete
+
+        # Capacity, not free memory: evicting the resident model before load would flip the pool.
+        discrete_bytes = sum(total for _, _, total in discrete) * 1024**2
+        weights = self._gguf_read_bytes(model_path, lenient = True)
+        if weights <= discrete_bytes:
+            return discrete
+        host_bytes = _host_pinned_input_bytes(self._gguf_tensor_scan(model_path), lazy_mode = "on")
+        if weights - host_bytes <= discrete_bytes:
+            return discrete
+
+        # Name-gated: a desktop iGPU shares host RAM too but runs slower than discrete + CPU spill.
+        names = {row["index"]: row.get("name") or "" for row in self._run_vulkan_probe(binary)}
+        candidates = [
+            gpu
+            for gpu in gpus
+            if gpu[2] <= 0 and _VULKAN_LARGE_APU_NAME_RE.search(names.get(gpu[0], ""))
+        ]
+        if not candidates:
+            return discrete
+        integrated = max(candidates, key = lambda gpu: gpu[1])
+        backed = self._igpu_backed_usable_mib(integrated[1])
+        if weights <= _vram_usable_mib(backed, 0, _active_vram_fraction()) * 1024**2:
+            return [(integrated[0], backed, 0)]
+        return discrete
 
     @staticmethod
     def _run_vulkan_probe(binary: Optional[str] = None) -> list[dict]:
@@ -24713,7 +24807,8 @@ class LlamaCppBackend:
                 return None
             if self._host_offload_fits_without_gpus(argv, total_ram_mib):
                 return None
-            probed = self._get_gpu_memory(binary)
+            # Only the GPUs llama-server can run: an uncovered iGPU's total-0 row would void the check.
+            probed = self._get_gpu_memory(binary, for_llama_server = True)
             # an igpu and a MIG/vGPU line report total 0, leaving the ceiling unknown
             if any(total <= 0 for _idx, _free, total in probed):
                 return None
@@ -28678,6 +28773,21 @@ class LlamaCppBackend:
         names = [str(r.get("name") or "") for r in rows if wanted is None or r["index"] in wanted]
         return bool(names) and all(re.search(r"\b(?:amd|radeon)\b", n, re.I) for n in names)
 
+    @staticmethod
+    def _vulkan_targets_are_amd_igpus(binary: Optional[str]) -> bool:
+        """Every Vulkan device ggml lists is an AMD iGPU (a listed discrete card takes the work); an unread
+        type or name declines."""
+        try:
+            rows = LlamaCppBackend._run_vulkan_probe(binary)
+        except Exception:
+            return False
+        return bool(rows) and all(
+            r.get("type_known")
+            and r.get("is_igpu")
+            and re.search(r"\b(?:amd|radeon)\b", str(r.get("name") or ""), re.I)
+            for r in rows
+        )
+
     def _vulkan_ckpt_crash_key(self, proc) -> Optional[tuple[str, str]]:
         """Key for a one-time --ctx-checkpoints 0 respawn: a Windows Vulkan discrete AMD child
         with checkpoints on that hit an access violation before finishing a request, else None."""
@@ -30408,7 +30518,10 @@ class LlamaCppBackend:
                         # capability-aware 'resolved'. An explicit 'dflash' still fetches.
                         if (
                             not dflash_draft_path
-                            and _spec_canon in ("auto", "dflash")
+                            and (
+                                _spec_canon == "dflash"
+                                or (_spec_canon == "auto" and _auto_dflash_enabled())
+                            )
                             and not _auto_dflash_blocked_by_tensor()
                             and not self._dspark_wins_auto(
                                 binary = binary,
@@ -30531,6 +30644,18 @@ class LlamaCppBackend:
 
             # DSpark keeps first refusal, matching llama.cpp's own downloader.
             if (
+                _spec_canon == "auto"
+                and dflash_draft_path
+                and not _extra_args_set_spec_type(extra_args)
+                and not _auto_dflash_enabled()
+            ):
+                logger.info(
+                    "Auto: keeping MTP; DFlash sidecar %s is used only when DFlash is chosen in the "
+                    "Speculative Decoding dropdown (or %s=1).",
+                    dflash_draft_path,
+                    _AUTO_DFLASH_ENV,
+                )
+            elif (
                 _spec_canon == "auto"
                 and dflash_draft_path
                 and not _extra_args_set_spec_type(extra_args)
@@ -31248,7 +31373,12 @@ class LlamaCppBackend:
                         else frozenset()
                     )
                     if is_vulkan_backend and not gpu_ids and gpu_memory_mode != "manual":
-                        _gpu_mem = self._vulkan_auto_gpu_memory(_gpu_mem)
+                        _gpu_mem = self._vulkan_auto_gpu_memory(
+                            _gpu_mem,
+                            None if tensor_parallel or n_cpu_moe else model_path,
+                            extra_args,
+                            binary,
+                        )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     # Fail-open if none match so a stale UI choice can't strand the load on CPU.
                     if gpu_ids:
@@ -31342,7 +31472,6 @@ class LlamaCppBackend:
                         n_parallel = 1  # allow-slot-clamp: weights spill to host RAM
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
                         planned_kv_unified = _kv_unified_from_args(extra_args, default = False)
-                    # Auto placement only; Vulkan auto already dropped its iGPUs above.
                     if not gpu_ids and not is_vulkan_backend and len(gpus) > 1:
                         _unified = self._rocm_unified_memory_gpu_ids()
                         # CUDA ids are ordinals; nvidia-smi rows are PCI indices. Join only
@@ -31851,7 +31980,8 @@ class LlamaCppBackend:
                                     )
                                 ),
                             )
-                            if _mtp_effective == "dflash" and _detected_gpus
+                            if _mtp_effective == "dflash"
+                            and (_detected_gpus or _metal_capable_host())
                             else _mtp_default_draft_n_max(
                                 bool(_detected_gpus),
                                 (model_identifier, hf_repo, self._gguf_path),
@@ -33733,7 +33863,7 @@ class LlamaCppBackend:
                                         )
                                         if _spill_scratch_mib:
                                             # A spilled Qwen4 keeps MTP (_build_speculative_flags): price its draft
-                                            # context's scratch; Auto drafts one token unless a depth is named.
+                                            # context's scratch at Auto's spilled depth unless a depth is named.
                                             if (
                                                 _spec_canon == "auto"
                                                 and spec_draft_n_max is None
@@ -34000,6 +34130,7 @@ class LlamaCppBackend:
                                     planned_kv_unified
                                     or max(n_parallel, _extra_args_n_parallel(extra_args) or 1) <= 1
                                 )
+                                and _moe_switch(_QWEN4_KV_CUDA_STEP_ENV) == "on"
                                 and self._cuda_quant_kv_decodes_near_f16(
                                     binary, gpu_ids = [g[0] for g in gpus]
                                 )
@@ -34048,10 +34179,9 @@ class LlamaCppBackend:
                             ):
                                 logger.info(
                                     f"KV cache: f16 plans {_kv_step_reaches[0][1]:,} tokens, past the "
-                                    f"{_QWEN4_KV_F16_ENOUGH_CTX:,} f16 floor, but this CUDA build "
-                                    "(unslothai/llama.cpp#501) decodes q8_0 near f16 speed on sm_75+, "
-                                    f"so the step aims at {_kv_step_target:,} "
-                                    f"({_QWEN4_KV_CUDA_STEP_ENV}=off keeps the floor)."
+                                    f"{_QWEN4_KV_F16_ENOUGH_CTX:,} f16 floor, but "
+                                    f"{_QWEN4_KV_CUDA_STEP_ENV}=on, so the step aims at "
+                                    f"{_kv_step_target:,} (unset it to keep the faster f16 cache)."
                                 )
                             if (
                                 _qwen4_ctx_policy
@@ -37587,7 +37717,6 @@ class LlamaCppBackend:
                     gpu_indices, tp_tensor_split = self._picker_ordered_gpu_indices(
                         gpu_ids, gpu_indices, tp_tensor_split
                     )
-                # Auto Vulkan fit prefers discrete GPUs and keeps that pool pinned.
                 elif (
                     is_vulkan_backend
                     and gpu_memory_mode != "manual"
@@ -43110,9 +43239,10 @@ class LlamaCppBackend:
                 return spill_draft_n_max
             if mtp_trained and trained_steps and self._spec_drafter_kind == "mtp":
                 return trained_steps  # the depth the exported head was trained for
-            if self._spec_drafter_kind == "dflash" and gpus:
+            if self._spec_drafter_kind == "dflash" and (gpus or _metal_capable_host()):
                 # The MTP depth rules below were tuned for MTP heads; DFlash2 drafts a whole block per pass.
                 # CPU only is unmeasured and _mtp_draft_gpu_backend would call it "cuda", so it keeps the MTP rule.
+                # Metal: the CUDA / HIP probe leaves gpus empty.
                 return _dflash_default_draft_n_max(
                     dflash_draft_path,
                     backend = self._dflash_draft_gpu_backend(binary),
@@ -43131,7 +43261,7 @@ class LlamaCppBackend:
                 return _QWEN4_SPLIT_MTP_DRAFT_N_MAX
             names = (model_identifier, model_path)
             headers = getattr(self, "_gguf_general_names", ())
-            new_head = bool(gpus) and not spilled and _qwen4_new_head()
+            new_head = (bool(gpus) or _metal_capable_host()) and not spilled and _qwen4_new_head()
             return _note_new_head(
                 _mtp_default_draft_n_max(
                     bool(gpus), names, headers, new_head = new_head, planned_ctx = planned_ctx
@@ -43411,10 +43541,14 @@ class LlamaCppBackend:
             and caps.get("mtp_token")
             and not drafter_no_vram
         ):
-            # Qwen4 spills routed experts only, so its rollback state stays small and one drafted token
-            # still pays; deeper drafts lose to the extra expert reads on the host. A dense hybrid
-            # whose KV stepped to spill fewer layers drafts at the same depth (deeper lost decode at 12 GB).
-            spill_draft_n_max = _SPILLED_MOE_MTP_DRAFT_N_MAX
+            # Qwen4 spills routed experts only, so its rollback state stays small and a short draft still
+            # pays (_SPILLED_MOE_MTP_DRAFT_N_MAX). A dense hybrid whose KV stepped to spill fewer layers
+            # keeps one drafted token (deeper lost decode at 12 GB).
+            spill_draft_n_max = (
+                _SPILLED_MOE_MTP_DRAFT_N_MAX
+                if self.n_moe_layers > 0
+                else _SPILLED_DENSE_MTP_DRAFT_N_MAX
+            )
             logger.info(
                 "Auto: keeping embedded MTP at --spec-draft-n-max %d while %s spill to host RAM.",
                 _resolved_draft_n_max(),

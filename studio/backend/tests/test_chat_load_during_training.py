@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
 from fastapi import HTTPException
 
 from utils.hardware import DeviceType
@@ -28,6 +29,12 @@ _spec = importlib.util.spec_from_file_location(
 )
 tv = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(tv)
+
+
+@pytest.fixture(autouse = True)
+def _auto_dflash_opt_in(monkeypatch):
+    # Auto stopped promoting DFlash sidecars by default (12-10); these tests cover the opted-in Auto path.
+    monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", "1")
 
 
 def _gguf_cfg(**overrides):
@@ -762,6 +769,37 @@ class TestChatLoadGuardRoute(unittest.TestCase):
                 decision = (True, {"mode": "gguf_vulkan"}),
             )
         self.assertEqual(captured[0]["vulkan_free_vram_gb"], {1: 2.0})
+
+    def test_auto_vulkan_budgets_the_large_igpu_selected_for_chat(self):
+        captured = []
+        backend = self.route.LlamaCppBackend
+        config = SimpleNamespace(is_gguf = True, gguf_file = "large.gguf")
+        with (
+            patch.object(self.route, "_classify_diffusion_gguf", return_value = False),
+            patch.object(self.route, "_estimate_gguf_required_gb", return_value = 40.0),
+            patch.object(backend, "_find_llama_server_binary", return_value = "/tmp/llama-server"),
+            patch.object(backend, "_is_vulkan_backend", return_value = True),
+            patch.object(
+                backend,
+                "_get_gpu_memory",
+                return_value = [(0, 23 * 1024, 24 * 1024), (1, 99 * 1024, 0)],
+            ),
+            patch.object(backend, "_gguf_read_bytes", return_value = 34 * 1024**3),
+            patch.object(backend, "_gguf_tensor_scan", return_value = None),
+            patch.object(backend, "_igpu_backed_usable_mib", return_value = 80 * 1024),
+            patch.object(
+                backend,
+                "_run_vulkan_probe",
+                return_value = [{"index": 1, "name": "AMD Radeon(TM) 8060S Graphics"}],
+            ),
+        ):
+            self._guard(
+                config = config,
+                captured = captured,
+                training_active = True,
+                decision = (True, {"mode": "gguf_vulkan"}),
+            )
+        self.assertEqual(captured[0]["vulkan_free_vram_gb"], {1: 80.0})
 
     def test_unclassified_gguf_budget_depends_on_the_pin(self):
         # An unclassifiable remote GGUF may be the CUDA-only diffusion runner.
@@ -1823,6 +1861,63 @@ class TestEstimateGgufRequiredGb(unittest.TestCase):
         self.assertAlmostEqual(no_mtp_binary, 5000 / (1024**3), places = 9)
         self.assertAlmostEqual(resident_tensor, 7000 / (1024**3), places = 9)
         self.assertAlmostEqual(resident_layer, 5000 / (1024**3), places = 9)
+
+    def test_auto_prices_the_mtp_sidecar_without_the_dflash_opt_in(self):
+        """Auto keeps MTP unless UNSLOTH_AUTO_DFLASH is set, so the guard charges MTP, not the cached DFlash."""
+        import os
+
+        import core.inference.llama_cpp as llama_cpp_module
+        from core.inference.llama_cpp import LlamaCppBackend
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            target = p / "model.gguf"
+            sidecar = p / "dflash-kquant.gguf"
+            mtp = p / "MTP" / "mtp-model.gguf"
+            mtp.parent.mkdir()
+            target.write_bytes(b"x" * 2000)
+            sidecar.write_bytes(b"y" * 3000)
+            mtp.write_bytes(b"z" * 5000)
+            cfg = _gguf_cfg(
+                gguf_file = str(target),
+                gguf_dflash_file = str(sidecar),
+                gguf_mtp_file = str(mtp),
+                gguf_hf_repo = None,
+                gguf_variant = None,
+            )
+
+            def _estimate(opt_in, **kw):
+                env = {"UNSLOTH_AUTO_DFLASH": opt_in} if opt_in is not None else {}
+                with (
+                    patch.dict(os.environ, env),
+                    patch.object(self.route, "_estimate_gguf_kv_gb", return_value = 0.0),
+                    patch.object(self.route, "_remote_gguf_compute_reserve_gb", return_value = 0.0),
+                    patch.object(
+                        llama_cpp_module, "_mtp_drafter_loads_standalone", lambda _p: True
+                    ),
+                    patch.object(
+                        LlamaCppBackend,
+                        "probe_server_capabilities",
+                        classmethod(
+                            lambda cls, binary = None: {
+                                "supports_dflash": True,
+                                "mtp_token": "draft-mtp",
+                            }
+                        ),
+                    ),
+                ):
+                    if opt_in is None:
+                        os.environ.pop("UNSLOTH_AUTO_DFLASH", None)
+                    return self.route._estimate_gguf_required_gb(cfg, **kw)
+
+            unset = _estimate(None, speculative_type = "auto")
+            off = _estimate("0", speculative_type = "auto")
+            opted_in = _estimate("1", speculative_type = "auto")
+            forced = _estimate(None, speculative_type = "dflash")
+        self.assertAlmostEqual(unset, 7000 / (1024**3), places = 9)
+        self.assertAlmostEqual(off, 7000 / (1024**3), places = 9)
+        self.assertAlmostEqual(opted_in, 5000 / (1024**3), places = 9)
+        self.assertAlmostEqual(forced, 5000 / (1024**3), places = 9)
 
     def test_auto_drops_a_neox_dflash_charge_on_an_mrope_vision_load(self):
         """#13511: Auto launches no DFlash drafter that an image would break, so none is charged."""

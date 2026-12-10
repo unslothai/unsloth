@@ -63,6 +63,7 @@ from core.training.low_precision import (
     full_finetuning_precision_load_kwargs,
     LORA_BASE_PRECISION_LOAD_KWARGS as _LORA_BASE_PRECISION_LOAD_KWARGS,
     fp8_lora_gemm_summary,
+    fp8_not_applied_warning,
     low_precision_module_counts,
 )
 from utils.datasets.audio_decode import ensure_audio_decoding
@@ -1114,7 +1115,11 @@ class UnslothTrainer:
         counts = low_precision_module_counts(self.model)
         summary = ", ".join(f"{name} x{count}" for name, count in sorted(counts.items())) or "none"
         logger.info(f"{chosen}: low-precision layers {summary}")
-        if not counts:
+        fp8_warning = fp8_not_applied_warning(self.lora_base_precision, self.model, counts)
+        if fp8_warning:
+            # Core prints this only to the log; the run panel would otherwise still read FP8.
+            self._record_warning(fp8_warning)
+        elif not counts:
             logger.warning(f"{chosen}: Unsloth converted no layer of this model.")
 
     def _report_fp8_lora_gemms(self) -> None:
@@ -1216,7 +1221,12 @@ class UnslothTrainer:
     def _create_progress_callback(self):
         """Create a TrainerCallback for progress tracking. Reused by all training branches."""
         from transformers import TrainerCallback
-        from core.training.startup_progress import CheckpointKeepStatus, TrainingStartupProgress
+        from core.training.startup_progress import (
+            CheckpointKeepStatus,
+            TrainingStartupProgress,
+            restore_substep_hook,
+            retire_substep_hook,
+        )
 
         trainer_ref = self
         startup = TrainingStartupProgress()
@@ -1228,6 +1238,7 @@ class UnslothTrainer:
             _eval_last_report = 0.0
 
             def on_train_begin(self, args, state, control, **kwargs):
+                restore_substep_hook(self)
                 trainer_ref.session_start_step = state.global_step
                 trainer_ref._session_eta.reset()
                 if state.global_step > 0:
@@ -1368,6 +1379,8 @@ class UnslothTrainer:
                     return control
                 if message := startup.step_end(state):
                     trainer_ref._update_progress(status_message = message)
+                if startup.step_finished:
+                    retire_substep_hook(self)
 
         if not trainer_ref.gguf_file:
             # No on_save: UNSLOTH_ASYNC_CHECKPOINT saves synchronously while any callback overrides it.

@@ -203,7 +203,16 @@ def _load(config: dict) -> tuple[Any, Any]:
         raise RuntimeError(f"unsupported text encoder precision '{config.get('te_quant')}'")
     if config.get("resident"):
         model.to(config["device"])
+    else:
+        # ROCm: each onload from the checkpoint's private mapping would leave an anonymous copy of the encoder.
+        from core.inference.rocm_shared_mapping import share_mapped_weights
+        share_mapped_weights([model], _StderrLog(), "video.ltx25_te")
     return tokenizer, model
+
+
+class _StderrLog:
+    def info(self, msg: str, *args: Any) -> None:
+        print(msg % args if args else msg, file = sys.stderr, flush = True)
 
 
 # Matches ComfyUI's gemma4 int8-convrot encoder.

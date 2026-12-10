@@ -1100,6 +1100,7 @@ export const sv = {
       reset: "Återställ",
       announce: "Zoom {percent} %",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
@@ -3110,6 +3111,8 @@ export const sv = {
         noResults: "Inga matchande språk",
         spellCheck: "Stavningskontroll",
         spellCheckDescription: "Stryk under felstavade ord medan du skriver.",
+        spellCheckLanguage: "Språk för stavningskontroll",
+        spellCheckLanguageSystem: "Systemspråk",
       },
       layout: {
         title: "Layout",

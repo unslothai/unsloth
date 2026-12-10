@@ -1050,6 +1050,7 @@ export const en = {
       reset: "Reset",
       announce: "Zoom {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
@@ -3000,6 +3001,8 @@ export const en = {
         noResults: "No matching languages",
         spellCheck: "Spell check",
         spellCheckDescription: "Underline misspelled words as you type.",
+        spellCheckLanguage: "Spell check language",
+        spellCheckLanguageSystem: "System language",
       },
       layout: {
         title: "Layout",

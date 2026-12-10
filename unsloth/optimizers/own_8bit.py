@@ -549,6 +549,10 @@ def _route_8bit_blockwise(original):
     return optimizer_update_8bit_blockwise
 
 
+def _unit_scale(scale):
+    return type(scale) in (int, float) and scale == 1.0
+
+
 def _route_32bit(original):
     bind = _binder(original)
     if not _ORIGINAL_32BIT:
@@ -561,6 +565,8 @@ def _route_32bit(original):
             a is not None
             and not a.get("skip_zeros", False)
             and (a.get("unorm_vec") is None or not a.get("max_unorm", 0.0) > 0.0)
+            # half-precision grads: unit scale only (bnb rounds clipped ones); tensor scales are never read on host
+            and (a["g"].dtype is torch.float32 or _unit_scale(a.get("gnorm_scale", 1.0)))
         ):
             step, counter = _ROUTES_32BIT.get(a.get("optimizer_name"), (None, None))
             if step is not None and step(a):
@@ -575,11 +581,7 @@ def _route_32bit(original):
 def _route_step(base2, base8):
     # Not on Optimizer8bit: unsloth_zoo and import_fixes replace its step later, dropping this wrapper.
     def step(self, closure = None):
-        if (
-            not own_8bit_enabled()
-            or getattr(self, "is_paged", False)
-            or _stand_in()._is_rocm_torch(torch)
-        ):
+        if not own_8bit_enabled() or _stand_in()._is_rocm_torch(torch):
             return base8.step(self, closure)
         loss = None
         if closure is not None:
@@ -597,6 +599,9 @@ def _route_step(base2, base8):
                 device is None or match_installed_decay_order(device)
             ) and _stand_in()._multi_tensor_step(self, base2 = base2, base8 = base8):
                 ROUTED["multi_tensor"] += 1
+                if device is not None and getattr(self, "is_paged", False):
+                    # as bitsandbytes' paged step: the host may read managed state right after step()
+                    torch.cuda.synchronize(device)
                 return loss
         base8.step(self)
         return loss

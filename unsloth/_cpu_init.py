@@ -263,6 +263,27 @@ def _raise_if_transformers_too_old(error, handling = None):
     minimum.raise_if_transformers_too_old_in_chain(error, handling)
 
 
+def _drop_cpu_offload_kwargs(kwargs, where):
+    """offload_layers (and its old name block_swap_layers) keeps layers in host RAM and streams them to the GPU;
+    on CPU every layer already lives in host RAM, so there is nothing to offload. Validated as on GPU, then
+    dropped: transformers would hand it to the model constructor, which refuses it."""
+    offload = kwargs.pop("offload_layers", None)
+    legacy = kwargs.pop("block_swap_layers", None)
+    if offload is None:
+        offload = legacy
+    kwargs.pop("prefetch_depth", None)
+    if offload is None or offload is False or offload == 0 or offload == "auto":
+        return
+    if isinstance(offload, bool) or not isinstance(offload, int) or offload < 0:
+        raise ValueError(
+            f"Unsloth: offload_layers must be a layer count (0 = off) or 'auto', not {offload!r}."
+        )
+    print(
+        f"Unsloth (CPU): {where}(offload_layers = {offload}) is ignored: on CPU every layer is "
+        "already in host RAM."
+    )
+
+
 class FastLanguageModel(FastCPUModel):
     @staticmethod
     def from_pretrained(
@@ -271,6 +292,7 @@ class FastLanguageModel(FastCPUModel):
         **kwargs,
     ):
         handling = sys.exc_info()[1]  # a caller's in-flight error is not this load's
+        _drop_cpu_offload_kwargs(kwargs, "from_pretrained")
         try:
             return _cpu_load(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **kwargs)
         except Exception as error:
@@ -280,6 +302,7 @@ class FastLanguageModel(FastCPUModel):
     @staticmethod
     @functools.wraps(FastCPUModel.get_peft_model)
     def get_peft_model(*args, **kwargs):
+        _drop_cpu_offload_kwargs(kwargs, "get_peft_model")
         lora_init = _cpu_lora_init()
         with lora_init.fast_lora_init() as fast:
             model = FastCPUModel.get_peft_model(*args, **kwargs)
@@ -323,6 +346,17 @@ def _cpu_load(
     return _cpu_from_pretrained(*args, unsloth_tiled_mlp = unsloth_tiled_mlp, **packed)
 
 
+@functools.lru_cache(maxsize = None)
+def _zoo_takes_architecture_skip_modules():
+    # An older unsloth_zoo would hand the kwarg to transformers, which refuses it.
+    import inspect
+    from unsloth_zoo.cpu import loader
+    return (
+        "architecture_skip_modules"
+        in inspect.signature(loader.FastCPUModel.from_pretrained).parameters
+    )
+
+
 def _cpu_from_pretrained(
     *args,
     unsloth_tiled_mlp = False,
@@ -348,6 +382,12 @@ def _cpu_from_pretrained(
         if packed_load is None and kwargs.get("gguf_file")
         else contextlib.nullcontext()
     )
+    if _zoo_takes_architecture_skip_modules() and "architecture_skip_modules" not in kwargs:
+        # The GPU loaders' per-architecture skip list (Qwen4 hyper-connections, Mamba projections, ...), so a
+        # CPU NF4 load keeps the same modules 16-bit.
+        kwargs["architecture_skip_modules"] = _load_by_file(
+            "_quantization_skip", "models", "_quantization_skip.py"
+        )._architecture_skip_modules
     with packed_load or contextlib.nullcontext(), tokenizer_overrides, pissa_init:
         model, tokenizer = FastCPUModel.from_pretrained(*args, **kwargs)
     if packed_load is not None:

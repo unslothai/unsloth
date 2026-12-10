@@ -14248,14 +14248,9 @@ def test_a_speech_switch_keeps_the_chat_model_loaded(monkeypatch, mode):
     assert backend.model_identifier == "org/A-GGUF"
 
 
-@pytest.mark.parametrize(
-    "mode,primary_speaks",
-    [("off", False), ("fit", True), ("always", True)],
-)
-def test_a_speech_switch_still_replaces_under_off_or_another_speech_model(
-    monkeypatch, mode, primary_speaks
-):
-    backend, recorder, _slot, gated = _beside_case(monkeypatch, mode, primary_speaks)
+@pytest.mark.parametrize("primary_speaks", [False, True])
+def test_a_speech_switch_still_replaces_under_off(monkeypatch, primary_speaks):
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, "off", primary_speaks)
     asyncio.run(
         inference_route._maybe_auto_switch_model(
             "org/B-GGUF", object(), "tester", require_speech = True
@@ -14273,16 +14268,29 @@ def test_a_chat_switch_keeps_a_loaded_speech_model(monkeypatch):
     assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
 
 
-@pytest.mark.parametrize("primary_speaks", [False, True])
-def test_a_chat_request_naming_a_speech_model_is_classified_by_its_target(
-    monkeypatch, primary_speaks
+@pytest.mark.parametrize(
+    "mode,primary_speaks,audio_type",
+    [
+        ("fit", False, None),
+        ("always", False, None),
+        ("fit", True, "snac"),
+        ("always", True, "snac"),
+    ],
+)
+def test_a_request_naming_another_model_loads_it_beside_under_multiple_models(
+    monkeypatch, mode, primary_speaks, audio_type
 ):
-    _backend, recorder, _slot, gated = _beside_case(monkeypatch, "fit", primary_speaks)
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, mode, primary_speaks, audio_type)
     asyncio.run(inference_route._maybe_auto_switch_model("org/B-GGUF", object(), "tester"))
-    if primary_speaks:
-        assert gated == [] and len(recorder.calls) == 1
-    else:
-        assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
+    assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
+    assert backend.model_identifier == "org/A-GGUF"
+
+
+def test_a_request_naming_another_model_replaces_it_under_off(monkeypatch):
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, "off", False, None)
+    asyncio.run(inference_route._maybe_auto_switch_model("org/B-GGUF", object(), "tester"))
+    assert gated == [] and len(recorder.calls) == 1
+    assert not recorder.calls[0].alongside
 
 
 def test_a_kept_slot_unloaded_before_it_is_reserved_refuses_the_request(monkeypatch):
@@ -14346,6 +14354,7 @@ def test_an_unattended_switch_beside_rechecks_after_the_load_gate_before_replaci
     from contextlib import asynccontextmanager
     from starlette.requests import Request
     from core.scheduled_tasks import scheduler
+    from utils import multi_model_settings
 
     _reset_keepwarm()
     monkeypatch.setattr(kw, "_inflight", 1)
@@ -14354,7 +14363,7 @@ def test_an_unattended_switch_beside_rechecks_after_the_load_gate_before_replaci
     loads = []
     backend, _ = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("org/B-GGUF", None, "org/B-GGUF"))
     monkeypatch.setattr(kw, "attended_stamp", lambda: stamp[0])
-    monkeypatch.setattr(inference_route, "_switch_loads_beside", lambda *_: True)
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "fit")
     monkeypatch.setattr(inference_route, "_raise_if_sidecar_swap_in_progress", lambda: None)
 
     @asynccontextmanager
