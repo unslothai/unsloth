@@ -100,12 +100,11 @@ test("the scan's gguf_adapter reaches the chat store", () => {
   );
 });
 
-test("GGUF run settings offer a LoRA Adapter row outside Advanced", () => {
+test("GGUF run settings offer the LoRA manager outside Advanced", () => {
   const page = readSrc(
     "features/model-picker/components/model-config-page.tsx",
   );
-  assert.match(page, /function LoraAdapterRow\(/);
-  const row = page.indexOf("<LoraAdapterRow");
+  const row = page.indexOf("<LoraManager");
   const toggle = page.indexOf("<AdvancedSettingsToggle", row);
   assert.ok(
     row > 0 && toggle > row,
@@ -113,11 +112,13 @@ test("GGUF run settings offer a LoRA Adapter row outside Advanced", () => {
   );
   assert.match(
     page,
-    /\{isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
+    /\{isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraManager config=\{config\} update=\{update\} modelKey=\{target\.id\}/,
     "managed accounts are refused --lora, so only the owner sees the row",
   );
-  assert.match(page, /withLoraAdapter\(config\.llamaExtraArgs/);
-  assert.match(page, /withoutLoraAdapter\(config\.llamaExtraArgs/);
+  const manager = readSrc("features/model-picker/components/lora-manager.tsx");
+  assert.match(manager, /withLoraAdapter\(config\.llamaExtraArgs/);
+  assert.match(manager, /withoutLoraAdapter\(config\.llamaExtraArgs/);
+  assert.match(manager, /withLoraScale\(config\.llamaExtraArgs/);
 });
 
 test("the composer model chip shows an attached adapter", () => {
@@ -149,13 +150,10 @@ test("a --lora-scaled comma list is one adapter per entry, and detaching keeps t
 });
 
 test("the LoRA row has one control: the dropdown ends in Other path to LoRA, and with nothing to pick it is the path field", () => {
-  const page = readSrc(
-    "features/model-picker/components/model-config-page.tsx",
-  );
-  const row = page.slice(page.indexOf("function LoraAdapterRow("));
+  const row = readSrc("features/model-picker/components/lora-manager.tsx");
   assert.match(row, /<SelectItem value=\{OTHER_LORA_PATH\}>Other path to LoRA<\/SelectItem>/);
-  assert.match(row, /const pathMode = available\.length === 0 \|\| otherOpen;/);
-  assert.match(row, /hasChoices \? "Other path to LoRA" : "Path to LoRA"/);
+  assert.match(row, /const pathMode = available === 0 \|\| otherOpen;/);
+  assert.match(row, /choices\.length > 0 \? "Other path to LoRA" : "Path to LoRA"/);
   // The field no longer sits beside the dropdown; it replaces it.
   assert.match(row, /\{pathMode \? \(/);
 });

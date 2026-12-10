@@ -175,14 +175,7 @@ import {
   parseExtraArgs,
   sanitizeStoredExtraArgs,
 } from "../model-config/llama-extra-args";
-import {
-  attachedLoraAdapters,
-  loraAdapterChoices,
-  loraAdapterLabel,
-  loraAdapterPathPlaceholder,
-  withLoraAdapter,
-  withoutLoraAdapter,
-} from "../model-config/lora-adapter-args";
+import { LoraManager } from "./lora-manager";
 import {
   useDefaultChatTemplate,
   useModelMaxPositionEmbeddings,
@@ -2693,159 +2686,6 @@ function GgufAdvancedSettings({
   );
 }
 
-// A Select value no adapter path can equal.
-const OTHER_LORA_PATH = "__other_lora_path__";
-
-const LORA_ADAPTER_HINT = "A LoRA adapter GGUF from this base model, applied with --lora.";
-
-/** Edits the same extra args the load sends, so reload and saved settings follow. */
-function LoraAdapterRow({
-  config,
-  update,
-}: {
-  config: PerModelConfig;
-  update: (patch: Partial<PerModelConfig>) => void;
-}) {
-  const loras = useChatRuntimeStore((s) => s.loras);
-  const deviceType = usePlatformStore((s) => s.deviceType);
-  const choices = useMemo(() => loraAdapterChoices(loras), [loras]);
-  const attached = attachedLoraAdapters(config.llamaExtraArgs);
-  const attachedPaths = new Set(attached.map((a) => a.path));
-  const available = choices.filter((c) => !attachedPaths.has(c.path));
-  const [pathDraft, setPathDraft] = useState("");
-  const [pickEpoch, setPickEpoch] = useState(0);
-  // The dropdown's "Other path to LoRA" swaps it for the path field.
-  const [otherOpen, setOtherOpen] = useState(false);
-  const hasChoices = choices.length > 0;
-  // Nothing left to pick from: the field stands in for the dropdown, whose only entry would be this one.
-  const pathMode = available.length === 0 || otherOpen;
-  const pathPlaceholder = hasChoices ? "Other path to LoRA" : "Path to LoRA";
-  const attach = (path: string) => {
-    const trimmed = path.trim();
-    if (!trimmed) {
-      return;
-    }
-    update({ llamaExtraArgs: withLoraAdapter(config.llamaExtraArgs, trimmed) });
-  };
-  const attachDraft = () => {
-    attach(pathDraft);
-    setPathDraft("");
-    setOtherOpen(false);
-  };
-  return (
-    <div className="space-y-2" data-lora-adapter-row="">
-      <div className={`${ROW_CLASS} gap-2`}>
-        <div className="flex shrink-0 items-center gap-1.5">
-          <span className={LABEL_CLASS_WRAP}>LoRA Adapter</span>
-          <InfoHint>{LORA_ADAPTER_HINT}</InfoHint>
-        </div>
-        <div className="flex min-w-0 flex-1 items-center justify-end gap-2">
-          {pathMode ? (
-            <>
-              <input
-                type="text"
-                value={pathDraft}
-                spellCheck={false}
-                // The dropdown's last entry opens this field, so a focus here is always a request to type.
-                autoFocus={otherOpen}
-                placeholder={pathPlaceholder}
-                title={loraAdapterPathPlaceholder(deviceType)}
-                aria-label="LoRA adapter GGUF path"
-                onChange={(event) => setPathDraft(event.target.value)}
-                onBlur={() => {
-                  if (!pathDraft.trim()) {
-                    setOtherOpen(false);
-                  }
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    attachDraft();
-                  } else if (event.key === "Escape" && hasChoices) {
-                    event.preventDefault();
-                    setPathDraft("");
-                    setOtherOpen(false);
-                  }
-                }}
-                className="panel-field h-8 min-w-0 flex-1 truncate font-mono text-ui-12"
-              />
-              {pathDraft.trim() ? (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  onClick={attachDraft}
-                >
-                  Attach
-                </Button>
-              ) : null}
-            </>
-          ) : (
-            <Select
-              key={pickEpoch}
-              onValueChange={(value) => {
-                if (value === OTHER_LORA_PATH) {
-                  setOtherOpen(true);
-                } else {
-                  attach(value);
-                }
-                setPickEpoch((epoch) => epoch + 1);
-              }}
-            >
-              <SelectTrigger
-                animateRadius={false}
-                icon={ChevronDownStandardIcon}
-                iconClassName="size-3.5"
-                className={SELECT_TRIGGER_CLASS}
-                aria-label="Add a LoRA adapter GGUF"
-              >
-                <SelectValue placeholder="Add adapter" />
-              </SelectTrigger>
-              <SelectContent className="menu-soft-surface ring-0 border-0 rounded-lg">
-                {available.map((choice) => (
-                  <SelectItem key={choice.path} value={choice.path} title={choice.path}>
-                    {choice.label}
-                  </SelectItem>
-                ))}
-                <SelectItem value={OTHER_LORA_PATH}>Other path to LoRA</SelectItem>
-              </SelectContent>
-            </Select>
-          )}
-        </div>
-      </div>
-      {attached.length > 0 && (
-        <ul className="flex flex-wrap gap-1.5" aria-label="Attached LoRA adapters">
-          {attached.map((adapter) => (
-            <li
-              key={`${adapter.start}:${adapter.path}`}
-              title={adapter.path}
-              data-attached-lora=""
-              className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full bg-primary/10 py-0.5 pl-2.5 pr-1 text-ui-12 text-primary"
-            >
-              <span className="min-w-0 truncate">
-                {loraAdapterLabel(adapter.path)}
-                {adapter.scale != null ? ` x${adapter.scale}` : ""}
-              </span>
-              <button
-                type="button"
-                aria-label={`Detach ${loraAdapterLabel(adapter.path)}`}
-                className="grid size-5 shrink-0 place-items-center rounded-full hover:bg-primary/15"
-                onClick={() =>
-                  update({
-                    llamaExtraArgs: withoutLoraAdapter(config.llamaExtraArgs, adapter.path),
-                  })
-                }
-              >
-                <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  );
-}
-
 /** The long tail of llama-server flags; validate_extra_args is the real boundary. */
 function ExtraArgsRow({
   config,
@@ -4863,7 +4703,7 @@ export function ModelConfigPage({
 
             {/* --lora is owner-only; a LoRA run already gets its own adapter from Studio, so a second copy would apply twice. */}
             {isAccountOwner && !target.meta.isLora && !resolvedIsDiffusion && !onManagedEngine && (
-              <LoraAdapterRow config={config} update={update} />
+              <LoraManager config={config} update={update} modelKey={target.id} />
             )}
 
             <AdvancedSettingsToggle

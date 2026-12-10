@@ -198,3 +198,61 @@ export function loraAdapterChoices(
   }
   return choices;
 }
+
+/** llama.cpp splits a --lora-scaled entry on every ':' (common/arg.cpp), so a drive-lettered path can't carry a scale. */
+export function loraScaleSupported(path: string): boolean {
+  return !path.includes(":");
+}
+
+/** Re-attaches PATH: --lora at scale 1, --lora-scaled PATH:SCALE otherwise. */
+export function withLoraScale(
+  tokens: readonly string[] | null | undefined,
+  path: string,
+  scale: number,
+): string[] {
+  const trimmed = path.trim();
+  if (!trimmed) {
+    return [...(tokens ?? [])];
+  }
+  const rest = withoutLoraAdapter(tokens, trimmed) ?? [];
+  if (scale === 1 || !loraScaleSupported(trimmed)) {
+    return [...rest, "--lora", trimmed];
+  }
+  return [...rest, "--lora-scaled", `${trimmed}:${scale}`];
+}
+
+/** Repo or file name reduced to the model it was trained from, for matching an adapter to the loaded base. */
+export function loraBaseKey(id: string | null | undefined): string | null {
+  if (!id) {
+    return null;
+  }
+  const name = id.split(/[\\/]/).filter(Boolean).at(-1);
+  if (!name) {
+    return null;
+  }
+  const key = name
+    .toLowerCase()
+    .replace(/:[^:]*$/, "")
+    .replace(/\.gguf$/, "")
+    .replace(/-gguf$/, "")
+    .replace(/-(?:unsloth-)?bnb-4bit$/, "")
+    .replace(/-unsloth$/, "");
+  return key || null;
+}
+
+export function splitLoraChoicesByBase(
+  choices: readonly LoraAdapterChoice[],
+  targetId: string | null | undefined,
+): { matching: LoraAdapterChoice[]; other: LoraAdapterChoice[] } {
+  const base = loraBaseKey(targetId);
+  const matching: LoraAdapterChoice[] = [];
+  const other: LoraAdapterChoice[] = [];
+  for (const choice of choices) {
+    if (base && loraBaseKey(choice.baseModel) === base) {
+      matching.push(choice);
+    } else {
+      other.push(choice);
+    }
+  }
+  return { matching, other };
+}
