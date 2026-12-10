@@ -604,6 +604,23 @@ def test_the_call_after_a_rescued_result_is_rescued_too(monkeypatch):
     assert budgets[1] >= 1_000, budgets
 
 
+def test_a_later_rescue_leaves_the_next_call_room(monkeypatch):
+    """A later call that already had room must not take all that compaction frees and starve the call after it."""
+    thread = _thread_with_completed_calls(4)
+    newest = _thread_with_completed_calls(1, body_chars = 40_000)[1:]
+    newest[0]["tool_calls"][0]["id"] = newest[1]["tool_call_id"] = "c9"
+    monkeypatch.setattr(
+        sys.modules[__name__], "_thread_with_completed_calls", lambda *_a, **_k: thread + newest
+    )
+    budgets, _, _ = _rescued_turn(
+        monkeypatch,
+        [["first"], ["second"], ["third"]],
+        {"first": 400, "second": 10**7, "third": 10**7},
+    )
+
+    assert budgets[2] >= 4_000, budgets
+
+
 def test_compacting_for_a_result_keeps_the_rest_of_its_batch(monkeypatch):
     """Compaction rebuilds the batch's message; later calls must join the live one, or their results are sent without them."""
 

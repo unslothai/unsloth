@@ -48164,8 +48164,8 @@ class LlamaCppBackend:
         _last_tool_result_key: list = [None]
         _identical_result_runs: list = [0]
         _starved_call: list = [False]
-        # After one rescue, later calls are priced the same way, or the room it left lands them just above the floor.
-        _turn_rescued: list = [False]
+        # Batch of the latest rescue; later calls are priced the same way, or the room it left lands them just above the floor.
+        _turn_rescued: list = [None]
 
         # Re-prompts don't use the caller's tool budget; only when tool iterations are allowed.
         _extra = _MAX_REPROMPTS + 1 if max_tool_iterations > 0 else 0
@@ -50129,6 +50129,7 @@ class LlamaCppBackend:
                 deferred_noop_tools: set = set()
                 # Per result, so a parallel batch is not squeezed into one result's worth of images.
                 batch_mcp_images: list = []
+                _batch_marker = object()
                 # Where this batch's results start, for the image turn\'s wording.
                 batch_conversation_start = len(conversation)
 
@@ -50796,7 +50797,7 @@ class LlamaCppBackend:
                                     # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                     if (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                        or _turn_rescued[0]
+                                        or _turn_rescued[0] is not None
                                     ) and self._effective_context_length:
                                         _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         _every, _n_every = compact_completed_tool_arguments(
@@ -50824,6 +50825,13 @@ class LlamaCppBackend:
                                                 _result_max_tokens,
                                                 _spent_every + _pending_args,
                                             ) // (len(_pending) + 1)
+                                            if (
+                                                _rescued > _result_budget
+                                                and not _compact_after
+                                                and _turn_rescued[0] is not _batch_marker
+                                            ):
+                                                # A later call leaves half the extra room to the call after it, which one greedy result would starve.
+                                                _rescued = (_result_budget + _rescued) // 2
                                             if _rescued > _result_budget:
                                                 logger.info(
                                                     "Result budget for %s was %d; it is %d against "
@@ -50845,7 +50853,7 @@ class LlamaCppBackend:
                                                 _result_max_tokens,
                                                 _pending_args,
                                             )
-                                            _turn_rescued[0] = True
+                                            _turn_rescued[0] = _batch_marker
                                     if (
                                         _read_host is not None
                                         and _preflight_succeeded
