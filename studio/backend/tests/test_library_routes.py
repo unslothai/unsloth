@@ -855,6 +855,47 @@ def test_delete_reports_chat_copy_left_on_disk(client, monkeypatch):
     assert not Path(copy).exists()
 
 
+def test_gallery_unfavorite_before_library_listing(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("Cold start")
+    gallery = f"image:{image}"
+    sandbox = f"sandbox:t-lib:{os.path.basename(copy)}"
+    for item_id in (gallery, sandbox):
+        library_db.update_entry(item_id, favorite = True, fingerprint = library.fingerprint(item_id))
+    assert gallery in _favorites(client)
+    _patch(client, id = gallery, favorite = False)
+    assert not _items(client)[0][gallery]["favorite"]
+    assert not library_db.list_entries()[sandbox]["favorite"]
+
+
+def test_unrelated_offline_project_allows_gallery_delete(client, tmp_path):
+    from storage import studio_db
+
+    project = studio_db.upsert_chat_project(
+        {"id": "offline", "name": "Offline", "createdAt": 1, "updatedAt": 1}
+    )
+    root = Path(project["rootPath"])
+    root.rename(tmp_path / "disconnected")
+    image, copy = _chat_image("Available")
+    assert _delete(client, f"image:{image}") == 200
+    assert not Path(copy).exists()
+    assert not root.exists()
+
+
+def test_replaced_chat_file_does_not_import_old_overlay(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
+    image, copy = _chat_image("New copy")
+    path = Path(copy)
+    sandbox = f"sandbox:t-lib:{path.name}"
+    _patch(client, id = sandbox, favorite = True, name = "Old name")
+    replacement = path.with_suffix(".tmp")
+    replacement.write_bytes(path.read_bytes())
+    replacement.replace(path)
+    item = _items(client)[0][f"image:{image}"]
+    assert (item["favorite"], item["name"]) == (False, "New copy.png")
+    assert sandbox not in library_db.list_entries()
+
+
 def test_deleting_a_chat_image_in_the_library_deletes_the_chat_copy(client, monkeypatch):
     monkeypatch.setattr(library, "_SOURCES", (library._image_items, library._sandbox_items))
     image, copy = _chat_image("A red cat")
