@@ -45,12 +45,14 @@ def _torch_sym_gram(
     alpha = 1.0,
     beta = 0.0,
     W = None,
+    scale = None,
 ):
     """The kernel's contract: float32 accumulate and epilogue (float64 stays float64), stored in X's dtype."""
     W = X if W is None else W
     acc = torch.float64 if X.dtype == torch.float64 else torch.float32
     out = alpha * torch.bmm(X.to(acc), W.to(acc).mT)
     out = out if Y is None else out + beta * Y.to(acc)
+    out = out if scale is None else out * scale.to(acc).view(-1, 1, 1)
     return out.to(X.dtype)
 
 
@@ -108,9 +110,7 @@ def test_dispatch(monkeypatch):
     _cuda_like(monkeypatch, M)
     wide = torch.empty(1, 2048, 6144, dtype = torch.bfloat16)
     with torch.no_grad():
-        assert not M._use_gram_gpu(
-            wide, torch.bfloat16, 5
-        )  # opt-in: off unless UNSLOTH_MUON_GRAM_NS=1
+        assert M._use_gram_gpu(wide, torch.bfloat16, 5)  # on by default
         monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
         assert M._use_gram_gpu(wide, torch.bfloat16, 5)
         assert M._use_gram_gpu(torch.empty(2048, 3072, dtype = torch.bfloat16), torch.bfloat16, 5)
@@ -214,8 +214,8 @@ def test_gram_stack_cap(monkeypatch):
         assert per(768, 2048) == 2
         monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
         monkeypatch.delenv("UNSLOTH_MUON_HALF_GRAM", raising = False)
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")  # opt-in: unset keeps the usual cap
-    assert per(768, 2048) == 2
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")  # on by default: unset takes the Gram cap
+    assert per(768, 2048) == M._GRAM_GPU_STACK_BYTES // (768 * 2048 * 2)
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     # A full Gram-cap stack of an eligible shape clears the small card's work gate.
     for m in (256, 512, 768, 1024, 1536):
@@ -280,7 +280,9 @@ def test_planner_prices_work_gated_shapes(monkeypatch):
     M._HALF_GRAM_ROWS_BY_DEVICE.clear()
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda index = None: "NVIDIA H100 80GB HBM3")
     assert M._gram_gpu_planned_rows(cuda) == M._half_gram_rows(cuda)
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")  # on by default
+    assert M._gram_gpu_planned_rows(cuda) == M._half_gram_rows(cuda)
+    monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "0")
     assert M._gram_gpu_planned_rows(cuda) is None
 
 
@@ -519,10 +521,11 @@ def test_tall_input_enters_the_gram_iteration_row_major(monkeypatch):
         alpha = 1.0,
         beta = 0.0,
         W = None,
+        scale = None,
     ):
         if Y is None:
             strides.append(X.stride())
-        return _torch_sym_gram(X, Y, alpha, beta, W)
+        return _torch_sym_gram(X, Y, alpha, beta, W, scale)
 
     monkeypatch.setattr(kernel, "sym_gram", gram)
     X = torch.randn(2, 40, 16, dtype = torch.bfloat16).mT
@@ -565,8 +568,8 @@ def test_owner_round_planner_prices_the_direct_path_where_the_gram_space_cannot_
         monkeypatch.setenv(env, "0")
         assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) is None
         monkeypatch.setenv(env, on)
-    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")  # opt-in: unset prices the direct path
-    assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) is None
+    monkeypatch.delenv("UNSLOTH_MUON_GRAM_NS")  # on by default: unset prices the Gram-space path
+    assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) == M._GRAM_GPU_MIN_SIDE
     monkeypatch.setenv("UNSLOTH_MUON_GRAM_NS", "1")
     monkeypatch.setenv("UNSLOTH_MUON_HALF_GRAM", "force")
     assert M._gram_gpu_planned_rows(torch.device("cuda", 0)) == 0
@@ -637,22 +640,57 @@ def test_out_of_memory_in_the_first_block_hands_the_input_back(monkeypatch, at):
     assert M._HALF_GRAM_OOM_SHAPES
 
 
-def test_out_of_memory_after_the_first_block_propagates(monkeypatch):
+def test_out_of_memory_after_the_first_block_hands_back_the_partial_iterate(monkeypatch):
+    """A later block failing hands back the iterate of the completed blocks (GramPartial) instead of raising."""
     kernel = _kernel_module()
     calls = []
 
     def gram(*args, **kwargs):
         calls.append(1)
-        if len(calls) == 11:  # the second block's first Gram (the first block makes 10)
+        if len(calls) == 11:  # the second block's first Gram (the first, 3-step block makes 10)
             raise torch.cuda.OutOfMemoryError("injected")
         return _torch_sym_gram(*args, **kwargs)
 
     monkeypatch.setattr(kernel, "sym_gram", gram)
     X = torch.randn(1, 16, 40, dtype = torch.bfloat16)
-    box = [X / torch.linalg.vector_norm(X.float()).to(X.dtype)]
-    with pytest.raises(torch.cuda.OutOfMemoryError):
+    X = X / torch.linalg.vector_norm(X.float()).to(X.dtype)
+    box = [X.clone()]
+    with pytest.raises(kernel.GramPartial) as info:
         kernel.gram_newton_schulz_sym(box, CO, (3, 2))
-    assert box == []
+    assert info.value.steps_done == 3 and info.value.oom
+    assert len(box) == 1 and box[0].shape == X.shape and box[0].dtype == X.dtype
+    ref = _ns64_raw(X, 3)
+    assert (box[0].double() - ref).norm() / ref.norm() < 2e-2
+
+
+@pytest.mark.parametrize("at", [7, 8, 11, 13])  # second block (calls 7-12), third block (13)
+def test_out_of_memory_in_a_later_block_finishes_on_the_direct_path(monkeypatch, at):
+    """Through zeropower_via_newtonschulz: the remaining steps run on the direct path, the shape is remembered, and
+    the result matches the fp64 iteration to the Gram path's own precision."""
+    M = _load()
+    kernel = _kernel_module()
+    calls = []
+
+    def gram(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == at:
+            raise torch.cuda.OutOfMemoryError("injected")
+        return _torch_sym_gram(*args, **kwargs)
+
+    _on_cpu(monkeypatch, M, kernel, gram)
+    monkeypatch.setattr(M, "_HALF_GRAM_OOM_SHAPES", set())
+    X = torch.randn(16, 40, dtype = torch.bfloat16, generator = torch.Generator().manual_seed(5))
+    with torch.no_grad():
+        out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)  # the shape is now out: cuBLAS finishes
+    assert M._HALF_GRAM_OOM_SHAPES
+    done = 4 if at >= 13 else 2  # blocks (2, 2, 1)
+    err = lambda k: ((out.double() - _ns64(X, k)).norm() / _ns64(X, k).norm()).item()  # noqa: E731
+    # 5 steps in all: not the partial iterate alone, nor 5 more steps on top of it
+    assert err(5) < 3e-2 and err(5) < 0.5 * min(err(done), err(done + 5)), (
+        err(5),
+        err(done),
+        err(done + 5),
+    )
 
 
 def test_more_steps_than_validated_take_the_direct_path(monkeypatch):
@@ -744,3 +782,54 @@ def test_first_block_kernel_failure_hands_the_input_back(monkeypatch):
         out = M.zeropower_via_newtonschulz(X, CO, 5, 1e-7)
     assert torch.equal(out, expected)
     assert M._HALF_GRAM_BROKEN
+
+
+def _ns64_raw(X, steps = 5):
+    """The iteration on X as given (already normalized by the caller, clamped for near-zero norms)."""
+    Y = X.double()
+    for _ in range(steps):
+        A = Y @ Y.mT
+        Y = CO[0] * Y + (CO[1] * A + CO[2] * A @ A) @ Y
+    return Y
+
+
+@pytest.mark.parametrize("norm", [1.0, 0.3, 1e-4, 1e-12, 1e-30, 0.0])
+def test_float16_gram_keeps_near_zero_matrices(monkeypatch, norm):
+    """A matrix whose norm was under Muon's eps reaches the Gram path below norm 1: per-matrix power-of-two scaling
+    keeps it out of float16's subnormals (main flushed a 1e-30 matrix to zero: error 1.0). Mixed in one stack with a
+    normalized matrix, whose result stays bitwise what it was without the scaling."""
+    kernel = _kernel_module()
+    monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
+    g = torch.Generator().manual_seed(0)
+    X = torch.randn(2, 64, 160, generator = g, dtype = torch.float64)
+    X = X / torch.linalg.vector_norm(X, dim = (-2, -1), keepdim = True)
+    X[1] *= norm
+    Xb = X.to(torch.bfloat16)
+    out = kernel.gram_newton_schulz_sym([Xb.clone()], CO, (2, 2, 1)).double()
+    ref = _ns64_raw(Xb)
+    for i in range(2):
+        denom = ref[i].norm()
+        err = ((out[i] - ref[i]).norm() / denom).item() if denom > 0 else out[i].abs().max().item()
+        assert err < 2e-2, (
+            norm,
+            i,
+            err,
+        )  # float16 Gram: ~4e-3 on gaussians, the direct bfloat16 path ~1e-2
+    # kappa = 1 for the normalized matrix: identical to scaling by the constant alone
+    monkeypatch.setattr(kernel, "_kappa", lambda X: torch.ones(X.size(0), 1, 1))
+    plain = kernel.gram_newton_schulz_sym([Xb.clone()], CO, (2, 2, 1)).double()
+    assert torch.equal(plain[0], out[0])
+
+
+def test_kappa_is_one_for_normalized_and_a_power_of_two_otherwise():
+    kernel = _kernel_module()
+    X = torch.randn(4, 8, 16, dtype = torch.bfloat16)
+    X = X / torch.linalg.vector_norm(X.float(), dim = (-2, -1), keepdim = True).to(torch.bfloat16)
+    X[1] *= 1e-20
+    X[2] *= 0.0
+    X[3] *= 0.75
+    k = kernel._kappa(X).view(-1)
+    assert k[0] == 1 and k[3] == 1  # within a factor 1.41 of norm 1
+    assert k[1] == 2.0 ** round(-torch.log2(torch.tensor(1e-20)).item())
+    assert k[2] == 2.0**kernel._KAPPA_LOG2_MAX  # zero matrix: capped, result stays 0
+    assert torch.equal(torch.log2(k), torch.round(torch.log2(k)))
