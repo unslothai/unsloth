@@ -288,7 +288,7 @@ _BACKEND_IDS_PROBE = (
     "Hello world! def f(x): return x**2  # code\n你好 éè Αβγ 12345.678 नमस्ते दुनिया open(path):\n"
 )
 # v5 __init__ overwrites tokenizer.json's pre-tokenizer: text round-trips but ids differ (tiny-aya;
-# Qwen3.5+ on 5.6-5.17, which load as Qwen2Tokenizer and lose the \p{M} letter class, #21115).
+# Qwen3.5+ loaded as Qwen2Tokenizer loses the \p{M} letter class, #21115).
 _V5_REBUILT_PRETOKENIZER_CLASSES = frozenset(("CohereTokenizer", "Qwen2Tokenizer"))
 
 
@@ -359,7 +359,7 @@ def _inferred_tokenizer_max_length(
 
 @functools.lru_cache(maxsize = 32)
 def _reference_probe(path, mtime_ns, size):
-    # Keyed on mtime and size so a rewritten file is re-read; a matching tokenizer skips the parse.
+    # mtime and size in the key: a rewritten file is re-read.
     from tokenizers import Tokenizer
 
     reference = Tokenizer.from_file(path)

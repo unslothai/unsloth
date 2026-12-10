@@ -291,7 +291,7 @@ def test_cohere_matching_tokenizer_json_is_untouched(tmp_path):
     assert _ids(fixed, COHERE_PROBE) == _reference_ids(path, COHERE_PROBE)
 
 
-# Qwen3.5+ (#21115): v5.6-5.17 load these as Qwen2Tokenizer, which swaps [\p{L}\p{M}]+ for \p{L}+.
+# Qwen3.5+ (#21115): v5 loads these as Qwen2Tokenizer, which swaps [\p{L}\p{M}]+ for \p{L}+.
 QWEN2_REGEX = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*"
     r"|\s*[\r\n]+|\s+(?!\S)|\s+"
