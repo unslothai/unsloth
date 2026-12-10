@@ -5307,6 +5307,7 @@ export const cs = {
       uploadConfigTooltip: "Načíst uloženou konfiguraci YAML",
       saveConfigTooltip: "Stáhnout aktuální konfiguraci jako YAML",
       resetConfigTooltip: "Obnovit výchozí hodnoty modelu",
+      rlObjectiveDropped: "Trénování {objective} se na tento model nevztahuje, proto byl soubor načten jako SFT s rychlostí učení SFT.",
       rlLoadedAsSft:
         "Trénování {objective} zatím není na Apple Silicon dostupné, proto bylo načteno jako SFT s učící rychlostí SFT.",
       configLoaded: "Konfigurace byla načtena",

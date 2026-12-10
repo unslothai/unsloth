@@ -43,6 +43,7 @@ import {
   rowWithReference,
   tryItReferenceColumn,
   withAddedRewards,
+  withoutDeletedReward,
   summarizeRule,
   useRlWorkspaceStore,
   useTrainingConfigStore,
@@ -404,12 +405,16 @@ export function RewardsSection(): ReactElement {
 
   const removeFromLibrary = async (name: string) => {
     try {
+      // Read before deleting: a user reward hides a bundled one of the same name.
+      const before = useRlWorkspaceStore.getState().library;
       await deleteReward(name);
       // The selection may have changed while the request ran: filter the latest one.
       setRewards(
-        useTrainingConfigStore
-          .getState()
-          .grpoRewards.filter((r) => r.name !== name),
+        withoutDeletedReward(
+          useTrainingConfigStore.getState().grpoRewards,
+          name,
+          before,
+        ),
       );
       await refreshLibrary();
     } catch (err) {

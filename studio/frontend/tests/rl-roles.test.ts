@@ -15,6 +15,7 @@ const {
   rowWithReference,
   tryItReferenceColumn,
   withAddedRewards,
+  withoutDeletedReward,
   syncRlMapping,
 } = await import("../src/features/training/lib/rl-roles.ts");
 
@@ -218,4 +219,20 @@ test("Try it shows the column the first selected reward compares against", () =>
   assert.equal(tryItReferenceColumn([undefined], "solution", row), "solution");
   assert.equal(tryItReferenceColumn(["gold"], undefined, null), undefined);
   assert.equal(tryItReferenceColumn(["missing"], "solution", row), "solution");
+});
+
+test("deleting a user reward keeps it selected when a bundled one of that name remains", () => {
+  const selected = [
+    { name: "exact-answer", weight: 2 },
+    { name: "mine", weight: 1 },
+  ];
+  const library = [
+    { name: "exact-answer", source: "user" },
+    { name: "mine", source: "user" },
+    { name: "exact-answer", source: "bundled" },
+  ];
+  assert.deepEqual(withoutDeletedReward(selected, "exact-answer", library), selected);
+  assert.deepEqual(withoutDeletedReward(selected, "mine", library), [
+    { name: "exact-answer", weight: 2 },
+  ]);
 });

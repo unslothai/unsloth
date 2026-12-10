@@ -5034,6 +5034,7 @@ export const he = {
       uploadConfigTooltip: "טען תצורת YAML שמורה",
       saveConfigTooltip: "הורד תצורה נוכחית כ-YAML",
       resetConfigTooltip: "אפס לברירות המחדל של המודל",
+      rlObjectiveDropped: "אימון {objective} אינו חל על מודל זה, ולכן הקובץ נטען כ-SFT עם קצב הלמידה של SFT.",
       rlLoadedAsSft: "אימון {objective} עדיין אינו זמין ב-Apple Silicon, ולכן נטען כ-SFT עם קצב הלמידה של SFT.",
       configLoaded: "התצורה נטענה",
       failedToLoadConfig: "טעינת התצורה נכשלה",

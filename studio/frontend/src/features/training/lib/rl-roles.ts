@@ -180,6 +180,19 @@ export function withAddedRewards<T extends { name: string; weight: number }>(
   return [...current, ...added];
 }
 
+/** The selection after deleting user reward ``name``: it stays when a bundled reward of that
+ * name exists, since the run then uses the bundled one. */
+export function withoutDeletedReward<T extends { name: string }>(
+  selected: readonly T[],
+  name: string,
+  library: readonly { name: string; source: string }[],
+): T[] {
+  if (library.some((r) => r.name === name && r.source === "bundled")) {
+    return [...selected];
+  }
+  return selected.filter((r) => r.name !== name);
+}
+
 /** The row column Try it shows as the reference: the first selected reward's compare_to
  * column ("answer" is the mapped answer role), else the answer role. */
 export function tryItReferenceColumn(

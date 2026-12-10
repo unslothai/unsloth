@@ -5169,6 +5169,7 @@ export const sv = {
       uploadConfigTooltip: "Läs in en sparad YAML-konfiguration",
       saveConfigTooltip: "Hämta aktuell konfiguration som YAML",
       resetConfigTooltip: "Återställ till modellens standardvärden",
+      rlObjectiveDropped: "{objective}-träning gäller inte för den här modellen, så filen lästes in som SFT med SFT-inlärningstakten.",
       rlLoadedAsSft: "{objective}-träning är ännu inte tillgänglig på Apple Silicon, så den lästes in som SFT med SFT:s inlärningstakt.",
       configLoaded: "Konfigurationen har lästs in",
       failedToLoadConfig: "Det gick inte att läsa in konfigurationen",

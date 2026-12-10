@@ -5042,6 +5042,7 @@ export const de = {
       uploadConfigTooltip: "Eine gespeicherte YAML-Konfiguration laden",
       saveConfigTooltip: "Aktuelle Konfiguration als YAML herunterladen",
       resetConfigTooltip: "Auf Modellstandardwerte zurücksetzen",
+      rlObjectiveDropped: "{objective}-Training ist für dieses Modell nicht möglich, daher wurde die Datei als SFT mit der SFT-Lernrate geladen.",
       rlLoadedAsSft: "{objective}-Training ist auf Apple Silicon noch nicht verfügbar, daher wurde es als SFT mit der SFT-Lernrate geladen.",
       configLoaded: "Konfiguration geladen",
       failedToLoadConfig: "Konfiguration konnte nicht geladen werden",

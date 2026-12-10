@@ -3,6 +3,8 @@
 
 from pathlib import Path
 
+import time
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -674,3 +676,50 @@ def test_try_it_without_a_row_compares_every_column_to_the_reference(client):
     response = client.post("/api/rewards/preview", json = body)
     assert response.status_code == 200, response.text
     assert response.json()["scores"][0]["score"] == 1.0
+
+
+def test_a_float_answer_column_scores_like_its_whole_number():
+    # A decimal anywhere in the column makes it float64, so 72 arrives as 72.0.
+    from datasets import Dataset
+
+    from core.training.rl import format_rl_dataset
+    from core.training.rl import reward_keep_columns as rewards_keep
+
+    spec = rewards.get_reward("exact-answer")
+    rows = Dataset.from_list(
+        [
+            {"question": "48 + 24?", "answer": 72.0, "total": 72.0},
+            {"question": "3 / 2?", "answer": 1.5, "total": None},
+        ]
+    )
+    out, _ = format_rl_dataset(rows, "grpo", keep_columns = (*rewards_keep([spec]), "total"))
+    assert [r["answer"] for r in out] == ["72", "1.5"]
+    assert [r["total"] for r in out] == ["72", None]
+    [score] = rewards.preview_scores(
+        [spec], "<answer>72</answer>", {"question": "q", "answer": 72.0}
+    )
+    assert score["score"] == 2.0
+    assert rewards.reference_text(float("nan")) is None and rewards.reference_text(7.25) == "7.25"
+
+
+def test_strip_runs_after_currency_removal_in_any_order():
+    spec = rewards.get_reward("exact-answer")
+    [score] = rewards.preview_scores(
+        [spec], "<answer>$ 72</answer>", {"question": "q", "answer": "72"}
+    )
+    assert score["score"] == 2.0
+    assert rewards._normalize(" $ 1,000 ", ["strip", "remove_currency", "remove_commas"]) == "1000"
+
+
+def test_one_score_shares_one_regex_time_budget(monkeypatch):
+    # Catastrophic backtracking; the padded text also triggers the stripped fullmatch retry.
+    monkeypatch.setattr(rewards, "MATCH_TIMEOUT_S", 0.5)
+    rule = {
+        "type": "regex",
+        "pattern": r"\s*(a|aa)+$",
+        "mode": "fullmatch",
+        "score": {"match": 1.0, "miss": 0.0},
+    }
+    start = time.monotonic()
+    assert rewards.score_rule(rule, " " + "a" * 60 + "b ") == 0.0
+    assert time.monotonic() - start < 0.85  # two separate 0.5 s timeouts took ~1.1 s
