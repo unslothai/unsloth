@@ -216,3 +216,46 @@ def test_rocm_device_ordinal_renumbering_refuses_replicas(monkeypatch):
         verdict_of = lambda k: None,
     )
     assert plan is None and key is None and note is not None and "GPU_DEVICE_ORDINAL" in note
+
+
+def test_rocm_replica_card_room_comes_from_sysfs(monkeypatch):
+    # nvidia-smi has no ROCm rows: before, every ROCm replica was refused as "free memory of cuda:1 is unknown".
+    from core.inference import sd_cpp_multigpu
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(sd_cpp_multigpu, "card_limit_mib", lambda o: None)
+    monkeypatch.setattr(mg, "_rocm_torch", lambda: True)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda o: type("P", (), {"total_memory": 32624 << 20})(),
+    )
+    seen = {}
+
+    def _free(
+        device,
+        total_bytes = None,
+        **_,
+    ):
+        seen["call"] = (device, total_bytes)
+        return 31000
+
+    monkeypatch.setattr(hw, "rocm_linux_kernel_free_mib", _free)
+    assert cr.replica_card_limit_mib(1) == 31000 - sd_cpp_multigpu.CARD_RESERVE_MIB
+    assert seen["call"] == (1, 32624 << 20)
+    monkeypatch.setattr(hw, "rocm_linux_kernel_free_mib", lambda *a, **k: None)
+    assert cr.replica_card_limit_mib(1) is None
+
+
+def test_nvidia_replica_card_room_is_nvidia_smi_only(monkeypatch):
+    from core.inference import sd_cpp_multigpu
+    from utils.hardware import hardware as hw
+
+    monkeypatch.setattr(sd_cpp_multigpu, "card_limit_mib", lambda o: None)
+    monkeypatch.setattr(mg, "_rocm_torch", lambda: False)
+    monkeypatch.setattr(
+        hw, "rocm_linux_kernel_free_mib", lambda *a, **k: pytest.fail("sysfs read on NVIDIA")
+    )
+    assert cr.replica_card_limit_mib(1) is None
+    monkeypatch.setattr(sd_cpp_multigpu, "card_limit_mib", lambda o: 9000)
+    assert cr.replica_card_limit_mib(1) == 9000

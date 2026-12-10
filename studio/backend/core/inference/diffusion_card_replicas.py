@@ -436,6 +436,32 @@ def card_mask_env(ordinal: int) -> dict[str, str]:
     return {"HIP_VISIBLE_DEVICES": entry, "CUDA_VISIBLE_DEVICES": entry}
 
 
+def replica_card_limit_mib(ordinal: int) -> Optional[int]:
+    """Free MiB of ``ordinal`` after the card reserve, without a context on it: nvidia-smi's rows, or on ROCm (which
+    nvidia-smi does not cover) the amdgpu DRM sysfs reading matched to the card by PCI address. None when unreadable
+    (Windows ROCm, a partitioned card), which keeps the load on one pipeline."""
+    from .sd_cpp_multigpu import CARD_RESERVE_MIB, card_limit_mib
+
+    limit = card_limit_mib(int(ordinal))
+    if limit is not None or not _rocm():
+        return limit
+    try:
+        import torch
+
+        from utils.hardware.hardware import rocm_linux_kernel_free_mib
+
+        from .diffusion_memory import _user_budget_reserve_mib
+
+        total = int(torch.cuda.get_device_properties(int(ordinal)).total_memory)
+        free = rocm_linux_kernel_free_mib(int(ordinal), total_bytes = total)
+        if free is None:
+            return None
+        reserve = max(CARD_RESERVE_MIB, int(_user_budget_reserve_mib(total >> 20) or 0))
+        return max(0, int(free) - reserve)
+    except Exception:  # noqa: BLE001 -- unreadable: one pipeline
+        return None
+
+
 class ReplicaFailure(RuntimeError):
     """The replica itself failed (process exit, out of memory, a crash in its render): retried on another server."""
 
@@ -705,8 +731,7 @@ class _PrimaryOwner:
                 )
         need = pool.plan.need_mib
         if need is not None:
-            from .sd_cpp_multigpu import card_limit_mib
-            limit = card_limit_mib(lane.ordinal)
+            limit = replica_card_limit_mib(lane.ordinal)
             if limit is None or int(need) > int(limit):
                 raise RuntimeError(
                     f"cuda:{lane.ordinal}: {limit} MiB free after the reserve, the copy needs {need} MiB"
@@ -827,12 +852,10 @@ class ImageReplicaPool(ReplicaPool):
         return server is not None and not server.is_alive()
 
     def _price_lane(self, lane: Any, host_room: Optional[int]) -> ReplicaPrice:
-        from .sd_cpp_multigpu import card_limit_mib
-
         card = f"cuda:{lane.ordinal}"
         need = self.plan.need_mib
         # The card may still hold Automatic's companions; its memory is checked once they left (_start_replica).
-        if need is not None and card_limit_mib(lane.ordinal) is None:
+        if need is not None and replica_card_limit_mib(lane.ordinal) is None:
             return ReplicaPrice(lane.ordinal, False, reason = f"free memory of {card} is unknown")
         if host_room is not None and host_room < REPLICA_HOST_MIB:
             return ReplicaPrice(
