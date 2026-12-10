@@ -4,7 +4,8 @@
 /** Saved because a picked spell check language (`--lang`) replaces `navigator.languages` on Windows. */
 export const SYSTEM_LANGUAGES_STORAGE_KEY = "unsloth_system_languages";
 
-function stored(): readonly string[] | null {
+/** Null unless a picked spell check language replaced the navigator's languages. */
+export function savedSystemLanguages(): readonly string[] | null {
   try {
     const value: unknown = JSON.parse(
       globalThis.localStorage?.getItem(SYSTEM_LANGUAGES_STORAGE_KEY) ?? "null",
@@ -38,7 +39,7 @@ export function setSystemLanguages(tags: readonly string[] | null): void {
 export function systemLanguages(): readonly string[] {
   const navigatorRef = globalThis.navigator;
   return (
-    stored() ??
+    savedSystemLanguages() ??
     (navigatorRef?.languages?.length
       ? navigatorRef.languages
       : navigatorRef?.language
@@ -48,5 +49,5 @@ export function systemLanguages(): readonly string[] {
 }
 
 export function systemLanguage(): string | undefined {
-  return stored()?.[0] ?? globalThis.navigator?.language ?? undefined;
+  return savedSystemLanguages()?.[0] ?? globalThis.navigator?.language ?? undefined;
 }

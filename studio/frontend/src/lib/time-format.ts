@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useSyncExternalStore } from "react";
+import { savedSystemLanguages } from "../i18n/system-languages.ts";
 
 export const TIME_FORMAT_STORAGE_KEY = "unsloth_time_format";
 export const TIME_ZONE_STORAGE_KEY = "unsloth_time_zone";
@@ -121,7 +122,8 @@ let browserClock: { language: string; hourCycle: HourCycle } | null | undefined;
 function getBrowserClock(): { language: string; hourCycle: HourCycle } | null {
   if (browserClock === undefined) {
     try {
-      const browser = new Intl.DateTimeFormat(undefined, {
+      // A Windows spell check language (`--lang`) also replaces Intl's default locale.
+      const browser = new Intl.DateTimeFormat(savedSystemLanguages()?.[0], {
         hour: "numeric",
       }).resolvedOptions();
       browserClock = {
