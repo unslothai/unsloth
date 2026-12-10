@@ -198,9 +198,9 @@ def _autocast_dtype_mismatch(X):
 # only under bfloat16 autocast (cast as below), and float32 training keeps PEFT's own forward.
 _BF16_AUTOCAST_ONLY = "_unsloth_fused_lora_bf16_autocast_only"
 
-# Set by patch_peft_model on attention modules whose QKV input is also read by a sibling branch of the same
-# layer (Cohere's parallel MLP, FalconH1's Mamba mixer). LoRA_QKV's backward then leaves X intact instead of
-# writing dX into it: the sibling's backward may still need X, which autograd reports as an in-place error.
+# Set by patch_peft_model on attention modules whose QKV input is also read by a sibling branch that runs
+# earlier in the forward (FalconH1's Mamba mixer), so its backward runs after LoRA_QKV's. LoRA_QKV's backward
+# then leaves X intact instead of writing dX into it, which autograd would report as an in-place error.
 _QKV_INPUT_SHARED = "_unsloth_fused_lora_qkv_input_shared"
 
 
