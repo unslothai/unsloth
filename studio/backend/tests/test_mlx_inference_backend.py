@@ -197,6 +197,13 @@ NEUTRAL_PLAIN_HELPERS = {
     "release_layer_taps": _no_replay,
     "recorded_layer_taps": _no_replay,
     "layer_taps_served": lambda *_args, **_kwargs: False,
+    # zoo's speculative.py chain acceptance (unsloth_zoo #3510) answers None off the GPU, so the plain
+    # acceptance runs; matmul.py and repack.py read staged disk rows first and settle a verdict after.
+    "_checked_draft_chain_accept": _no_replay,
+    "_staged_ready": _no_replay,
+    "_settled": lambda verdict, *_args, **_kwargs: verdict,
+    # speculative.py's SIMD-group round width check: the stub has no Metal GPU.
+    "_simd_matrix_gpu": lambda *_args, **_kwargs: False,
 }
 
 # Private context managers zoo imports (unsloth_zoo #3040 `with _defer_gdn_replay(store)`; generate.py's
