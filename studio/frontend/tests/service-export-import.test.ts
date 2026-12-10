@@ -2,11 +2,37 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
-import test from "node:test";
+import { after, before, test } from "node:test";
 
 import { strToU8, zipSync } from "fflate";
+import { type ViteDevServer, createServer } from "vite";
+import type { ParsedConversation } from "../src/features/chat/types.ts";
 import { serviceExportToRecord } from "../src/features/chat/utils/service-export-import.ts";
 import { zipEntries } from "../src/features/chat/utils/zip-entries.ts";
+
+let vite: ViteDevServer;
+let parseImportText: (text: string, filename: string) => ParsedConversation[];
+
+before(async () => {
+  vite = await createServer({
+    appType: "custom",
+    server: { middlewareMode: true },
+  });
+  const loaded = await vite.ssrLoadModule("/src/features/chat/utils/chat-import.ts");
+  parseImportText = loaded.parseImportText as typeof parseImportText;
+});
+
+after(async () => {
+  await vite.close();
+});
+
+const importedTimes = (record: unknown) => {
+  const [conversation] = parseImportText(JSON.stringify(record), "conversations.json");
+  return conversation.messages.map(({ createdAt, metadata }) => [
+    createdAt,
+    metadata?.createdAtEstimated === true ? "estimated" : "real",
+  ]);
+};
 
 const node = (id: string, parent: string | null, message: unknown) => ({
   id,
@@ -120,6 +146,112 @@ test("a Claude export reads thinking, tools, attachments and the latest branch",
     },
     { role: "tool", tool_call_id: "t1", content: "3 hits" },
     { role: "assistant", content: [{ type: "text", text: "Here is the summary." }] },
+  ]);
+});
+
+test("an imported ChatGPT chat keeps the time of each message", () => {
+  const text = (value: string) => ({ content_type: "text", parts: [value] });
+  const march = Date.UTC(2025, 2, 10, 9) / 1000;
+  const november = Date.UTC(2025, 10, 25, 18, 30) / 1000;
+  const times = importedTimes({
+    title: "Kyoto",
+    create_time: march + 2,
+    current_node: "a3",
+    mapping: {
+      u1: node("u1", null, { author: { role: "user" }, create_time: march, content: text("Plan a trip") }),
+      think: node("think", "u1", {
+        author: { role: "assistant" },
+        create_time: march + 1,
+        content: { content_type: "thoughts", thoughts: [{ content: "Check the weather" }] },
+      }),
+      call: node("call", "think", {
+        id: "call",
+        author: { role: "assistant" },
+        recipient: "python",
+        create_time: march + 4.25,
+        content: { content_type: "code", text: "weather()" },
+      }),
+      out: node("out", "call", {
+        author: { role: "tool" },
+        create_time: march + 6,
+        content: { content_type: "execution_output", text: "mild" },
+      }),
+      a1: node("a1", "out", { author: { role: "assistant" }, create_time: march + 9, content: text("Go in March") }),
+      u2: node("u2", "a1", { author: { role: "user" }, create_time: november, content: text("And in winter?") }),
+      a2: node("a2", "u2", { author: { role: "assistant" }, create_time: null, content: text("Pack layers") }),
+      u3: node("u3", "a2", { author: { role: "user" }, create_time: november - 60, content: text("Thanks") }),
+      a3: node("a3", "u3", { author: { role: "assistant" }, create_time: november + 90, content: text("Enjoy") }),
+    },
+  });
+  assert.deepEqual(times, [
+    [march * 1000, "real"],
+    [march * 1000 + 4250, "real"],
+    [march * 1000 + 9000, "real"],
+    [november * 1000, "real"],
+    [november * 1000 + 1, "estimated"],
+    [november * 1000 + 2, "estimated"],
+    [november * 1000 + 90_000, "real"],
+  ]);
+});
+
+test("an imported Claude chat keeps the time of each message", () => {
+  const february = Date.parse("2025-02-02T08:00:00Z");
+  const december = Date.parse("2025-12-01T16:45:00Z");
+  const at = (ms: number) => new Date(ms).toISOString();
+  const times = importedTimes({
+    uuid: "c1",
+    name: "Thesis",
+    created_at: at(february),
+    chat_messages: [
+      { uuid: "m1", sender: "human", text: "Outline it", created_at: at(february) },
+      {
+        uuid: "m2",
+        sender: "assistant",
+        created_at: at(february + 1000),
+        content: [
+          { type: "thinking", thinking: "Search first", stop_timestamp: at(february + 3000) },
+          { type: "tool_use", id: "t1", name: "web_search", input: {}, stop_timestamp: at(february + 5000) },
+          { type: "tool_result", tool_use_id: "t1", content: "3 hits", stop_timestamp: at(february + 8000) },
+          { type: "text", text: "Three chapters", stop_timestamp: at(february + 12_000) },
+        ],
+      },
+      { uuid: "m3", sender: "human", text: "Add policy", created_at: at(december) },
+      {
+        uuid: "m4",
+        sender: "assistant",
+        created_at: at(december + 2000),
+        content: [
+          { type: "tool_use", id: "t2", name: "web_search", input: {} },
+          { type: "tool_result", tool_use_id: "t2", content: "1 hit" },
+          { type: "text", text: "Chapter four" },
+        ],
+      },
+      { uuid: "m5", sender: "human", text: "Good", created_at: "not a date" },
+    ],
+  });
+  assert.deepEqual(times, [
+    [february, "real"],
+    [february + 5000, "real"],
+    [february + 12_000, "real"],
+    [december, "real"],
+    [december + 2000, "real"],
+    [december + 2001, "estimated"],
+    [december + 2002, "estimated"],
+  ]);
+});
+
+test("time keys written into a plain messages file do not set message times", () => {
+  const times = importedTimes({
+    title: "Plain",
+    created_at: 1_750_000_000_000,
+    messages: [
+      { role: "user", content: "hi", create_time: 1_700_000_000, created_at: "2024-01-01T00:00:00Z" },
+      { role: "assistant", content: "hello", create_time: 1_700_000_500, created_at: "2024-01-02T00:00:00Z" },
+    ],
+  });
+  assert.deepEqual(times, [
+    [1_750_000_000_000, "estimated"],
+    [1_750_000_000_001, "estimated"],
   ]);
 });
 

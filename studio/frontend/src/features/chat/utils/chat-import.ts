@@ -43,7 +43,7 @@ import {
 } from "./studio-backup-import";
 import { parseConversationMarkdownDocument } from "./conversation-markdown-import";
 import { isChatImportName } from "./chat-import-names";
-import { serviceExportToRecord } from "./service-export-import";
+import { SOURCE_TIME, serviceExportToRecord } from "./service-export-import";
 
 const WHOLE_FILE_MAX_BYTES = 64 * 1024 * 1024;
 
@@ -206,6 +206,8 @@ function oaiMessagesToRecords(
   const records: MessageRecord[] = [];
   let prevId: string | null = null;
   let idx = 0;
+  // Stored messages sort by createdAt, so timestamps must strictly increase.
+  let previousTs = 0;
 
   for (const m of oaiMsgs) {
     if (m === null || typeof m !== "object") continue;
@@ -314,14 +316,20 @@ function oaiMessagesToRecords(
 
     if (content.length === 0) continue;
 
+    const sourceTs = (msg as { [SOURCE_TIME]?: number })[SOURCE_TIME];
+    const ts =
+      idx === 0
+        ? (sourceTs ?? baseTs)
+        : Math.max(previousTs + 1, sourceTs ?? 0);
+    previousTs = ts;
     records.push({
       id,
       threadId,
       parentId: prevId,
       role: (role === "developer" ? "system" : role) as MessageRecord["role"],
       content: content as MessageRecord["content"],
-      createdAt: baseTs + idx,
-      metadata: { createdAtEstimated: true },
+      createdAt: ts,
+      ...(ts !== sourceTs && { metadata: { createdAtEstimated: true } }),
     });
     prevId = id;
     idx++;
