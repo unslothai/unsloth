@@ -421,8 +421,12 @@ _CONTEXT_BYTES = 1 * 2**30
 
 
 def _resident_weight_bytes(pipe: Any, device: Any) -> int:
-    """Parameter and buffer bytes of the pipe's modules that sit on ``device`` now (the placement's resident set)."""
+    """Parameter and buffer bytes of the pipe's modules that sit on ``device`` (the placement's resident set). A module
+    other than the VAE under an accelerate / diffusers offload hook is room: the model offload moves it off before the
+    decode (its stable arena can still report device tensors at the gate) and group offload streams it."""
     import torch
+
+    from .diffusion_vae_oom import _hooked  # noqa: PLC0415
 
     seen: set = set()
     total = 0
@@ -433,8 +437,11 @@ def _resident_weight_bytes(pipe: Any, device: Any) -> int:
         if mod is not None and all(mod is not m for m in modules):
             modules.append(mod)
     index = getattr(device, "index", None)
+    vae = getattr(pipe, "vae", None)
     for mod in modules:
         if not isinstance(mod, torch.nn.Module):
+            continue
+        if mod is not vae and _hooked(mod):
             continue
         for t in (*mod.parameters(), *mod.buffers()):
             dev = getattr(t, "device", None)

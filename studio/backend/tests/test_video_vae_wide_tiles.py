@@ -309,3 +309,40 @@ def test_card_budget_counts_resident_weights_not_free_memory(monkeypatch):
     device = torch.device("cuda", 0)
     assert U._plan_budget(types.SimpleNamespace(), device) == 22 * GiB - 6 * GiB - U._CONTEXT_BYTES
     assert U._plan_budget(types.SimpleNamespace(), torch.device("cpu")) is None
+
+
+def test_resident_weights_skip_offload_hooked_modules_but_keep_the_vae(monkeypatch):
+    """L4 model offload: the int8 transformer (9.3 GiB) still reported device tensors at the decode gate, so the card
+    budget came out 10.1 GiB and latched 704x704 where main decodes untiled. A hooked non-VAE module is room."""
+
+    class _Dev:
+        type = "cuda"
+        index = 0
+
+    class _T:
+        def __init__(self, n):
+            self.device, self.n = _Dev(), n
+
+        def untyped_storage(self):
+            return types.SimpleNamespace(data_ptr = lambda: id(self), nbytes = lambda: self.n)
+
+    class _M(torch.nn.Module):
+        def __init__(
+            self,
+            n,
+            hooked = False,
+        ):
+            super().__init__()
+            self.n = n
+            if hooked:
+                self._hf_hook = object()
+
+        def parameters(self, recurse = True):
+            return iter([_T(self.n)])
+
+        def buffers(self, recurse = True):
+            return iter([])
+
+    vae, transformer, te = _M(1 * GiB, hooked = True), _M(9 * GiB, hooked = True), _M(7 * GiB)
+    pipe = types.SimpleNamespace(vae = vae, transformer = transformer, text_encoder = te)
+    assert U._resident_weight_bytes(pipe, torch.device("cuda", 0)) == 8 * GiB
