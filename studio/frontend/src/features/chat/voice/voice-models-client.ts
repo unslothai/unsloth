@@ -18,12 +18,17 @@ const TIMEOUT_MS = 400;
 // Asked while the chat model generates on the same GPU, where a cold call took 500 ms.
 const INTERJECT_TIMEOUT_MS = 1500;
 
-// A 503 means the model is not installed; rest that path.
+// A 503 means the model is not installed; rest that path. A loading model sends Retry-After instead.
 const UNAVAILABLE_REST_MS = 60_000;
 const unavailableUntil = new Map<string, number>();
 
 export function clearVoiceModelRest(): void {
   unavailableUntil.clear();
+}
+
+function restAfter503(res: Response): number {
+  const seconds = Number(res.headers.get("Retry-After"));
+  return seconds > 0 ? Math.min(seconds * 1000, UNAVAILABLE_REST_MS) : UNAVAILABLE_REST_MS;
 }
 
 async function post<T>(path: string, body: unknown, timeoutMs = TIMEOUT_MS): Promise<T | null> {
@@ -38,7 +43,7 @@ async function post<T>(path: string, body: unknown, timeoutMs = TIMEOUT_MS): Pro
         body: JSON.stringify(body),
         signal: ctl.signal,
       });
-      if (res.status === 503) unavailableUntil.set(path, Date.now() + UNAVAILABLE_REST_MS);
+      if (res.status === 503) unavailableUntil.set(path, Date.now() + restAfter503(res));
       if (!res.ok) return null;
       return (await res.json()) as T;
     } catch {

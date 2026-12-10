@@ -8,10 +8,6 @@ export const TURN_ASK_AFTER_MS = 250;
 // Ending at ~350 ms split 4 of 5 turns at a 570 ms comma pause.
 export const TURN_END_AFTER_MS = 700;
 
-/** A question mark ends the turn even when the model disagrees. */
-export function readsAsQuestion(text: string): boolean {
-  return /[?？؟]["”’)\]]*$/.test(text.trim());
-}
 // Grace after quiet: a reply in this gap answers half a sentence.
 export const TURN_CONTINUE_GRACE_MS = 1200;
 // The model reads at most this many seconds, from the end.
@@ -52,6 +48,23 @@ const CLOSING_MARK = /[.?!。？！؟।]["'”’)\]]*$/u;
 
 export function hasClosingMark(transcript: string): boolean {
   return CLOSING_MARK.test(transcript.trim());
+}
+
+// The ASR puts "?" on half sentences ("can you just?", "what does?"), so these never end a question.
+const QUESTION_OPEN = new Set([
+  ...OPEN_ENDINGS,
+  ..."do does did can could will would shall should may might must have has had just what which whose".split(" "),
+]);
+// One or two words with a "?" are as often a cut as a question.
+const QUESTION_MIN_WORDS = 3;
+let wordSegmenter: Intl.Segmenter | undefined;
+
+/** A whole question ends the turn even when the model disagrees. */
+export function readsAsQuestion(text: string): boolean {
+  if (!/[?？؟]["”’)\]]*$/.test(text.trim())) return false;
+  wordSegmenter ??= new Intl.Segmenter(undefined, { granularity: "word" });
+  const words = [...wordSegmenter.segment(text)].filter((w) => w.isWordLike).map((w) => w.segment.toLowerCase());
+  return words.length >= QUESTION_MIN_WORDS && !QUESTION_OPEN.has(words[words.length - 1]!);
 }
 
 /** A false here does not mean finished. */
