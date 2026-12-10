@@ -317,6 +317,35 @@ def flux3_seeded_cache_repo(path: Any) -> Optional[str]:
         return None
 
 
+def _main_snapshot_repo(path: Any) -> Optional[str]:
+    """Repo id of the HF cache snapshot refs/main points at, else None."""
+    try:
+        snapshot = Path(path)
+        repo_dir = snapshot.parent.parent
+        if snapshot.parent.name != "snapshots" or not repo_dir.name.startswith("models--"):
+            return None
+        if (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip() != snapshot.name:
+            return None
+    except (OSError, ValueError):
+        return None
+    owner, _, name = repo_dir.name[len("models--") :].partition("--")
+    return f"{owner}/{name}" if owner and name else None
+
+
+def snapshot_load_repo(owner: str, path: Any) -> Optional[str]:
+    """Repo id an HF cache snapshot plans and loads by, or None to use the directory.
+
+    A scoped download (hosted DiT or encoder) leaves model_index components empty, so the
+    directory alone looks partial while a load by repo id reads only cached files."""
+    if owner == DIFFUSION:
+        repo = flux3_seeded_cache_repo(path)
+        if repo is not None:
+            return repo
+    if _pipeline_components_present(Path(path)):
+        return None
+    return _main_snapshot_repo(path)
+
+
 def seeded_family_override(local_path: Any, repo_id: str) -> Optional[str]:
     """The family a seeded snapshot's modular_model_index.json declares, when its repo id alone would not name it
     (an opaquely named repo), else None. Planning and loading by the repo id both need it."""
@@ -458,17 +487,18 @@ def missing_download_bytes(
     owner: str,
     pick: MediaModelPick,
     hf_token: Optional[str] = None,
+    transformer_quant: Optional[str] = None,
 ) -> Optional[int]:
     """None when locality is unproven, since zero bytes is not evidence of a complete cache."""
     target = normalized_pick(pick)
     family_override = None
     local_pipeline = not target.gguf_filename and Path(target.model_path).is_dir()
     if local_pipeline and not _pipeline_components_present(Path(target.model_path)):
-        repo = flux3_seeded_cache_repo(target.model_path) if owner == DIFFUSION else None
+        repo = snapshot_load_repo(owner, target.model_path)
         if repo is None:
             return UNSIZED_MISSING
-        # FLUX.3 seed snapshots have no dense shards: plan the cached repo, not dense weights.
-        family_override = seeded_family_override(target.model_path, repo)
+        if owner == DIFFUSION:
+            family_override = seeded_family_override(target.model_path, repo)
         target = replace(target, model_path = repo)
         local_pipeline = False
     if owner == DIFFUSION:
@@ -490,12 +520,13 @@ def missing_download_bytes(
                 # Verdict only, not the probe: must count the same files the load will fetch
                 memory_verdict = False,
                 **({"family_override": family_override} if family_override else {}),
+                **({"transformer_quant": transformer_quant} if transformer_quant else {}),
             )
             or {}
             for planner in planners_for(owner, target)
         ]
     except Exception as exc:  # noqa: BLE001 -- see the docstring
-        logger.debug("media auto-switch: download plan for %s failed: %s", pick.model_id, exc)
+        logger.warning("media auto-switch: download plan for %s failed: %s", pick.model_id, exc)
         return None
     if any(plan.get("plan_failed") for plan in plans):
         return None
@@ -511,13 +542,37 @@ def missing_download_bytes(
     return missing
 
 
+# Explicit builds a user can load from the Images / Video page; quantized first, dense last.
+_CACHED_QUANT_CANDIDATES = ("fp8", "int8", "mxfp8", "nvfp4", "none")
+
+
+def cached_build(
+    owner: str,
+    pick: MediaModelPick,
+    hf_token: Optional[str] = None,
+) -> tuple[Optional[int], Optional[str]]:
+    """(missing bytes, transformer_quant to load with). An auto load the cache cannot serve
+    falls back to the first explicit build already downloaded, e.g. an fp8 load where auto is int8."""
+    token = {"hf_token": hf_token} if hf_token else {}
+    missing = missing_download_bytes(owner, pick, **token)
+    # None: the planner did not answer, and each candidate would wait on it again.
+    if not missing or normalized_pick(pick).gguf_filename:
+        return missing, None
+    for quant in _CACHED_QUANT_CANDIDATES:
+        if missing_download_bytes(owner, pick, transformer_quant = quant, **token) == 0:
+            return 0, quant
+    return missing, None
+
+
 __all__ = [
+    "cached_build",
     "detected_image_family",
     "encoder_repo_complete",
     "hidden_ltx23_extras",
     "is_edit_only",
     "flux3_seeded_cache_repo",
     "seeded_family_override",
+    "snapshot_load_repo",
     "missing_download_bytes",
     "normalized_pick",
     "pin_planned_gpu_ordinal",
