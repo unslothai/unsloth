@@ -3751,14 +3751,14 @@ async def get_kv_cache_estimate(
                     # Import here: these names are local to _resolve_mtp_drafter.
                     from core.inference.llama_cpp import (
                         _companion_snapshot_sibling,
-                        _is_dflash_drafter_path,
+                        _pick_dflash_sidecar,
                         _pick_dspark,
                         _snapshot_dir_of,
                     )
 
+                    # Same pick as the launch (root, or MTP/ for Qwen4, Q8_0 first), so estimate and load agree.
                     def _pick_dflash(candidates: list[str]) -> Optional[str]:
-                        hits = sorted(f for f in candidates if _is_dflash_drafter_path(f))
-                        return hits[0] if hits else None
+                        return _pick_dflash_sidecar(candidates, Path(path).name, [repo_id, path])
 
                     _caps = be.probe_server_capabilities() or {}
                     if _snapshot_dir_of(path) is not None:

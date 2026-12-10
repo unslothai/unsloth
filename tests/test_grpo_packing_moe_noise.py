@@ -323,6 +323,7 @@ def _boundary_namespace(
         (model, trainer)
     )
     packing.set_relayout_min_rows = lambda model, dataset_packed: None
+    packing._install_packed_mask_position_ids = lambda model: None
     # The helpers swallow import errors, so a name they import that this stub lacks would silently turn the
     # varlen enable into a no-op: require the stub to cover every name they import from unsloth.utils.packing.
     imported = {
