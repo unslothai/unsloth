@@ -35,14 +35,21 @@ class DeviceProperties:
 _DEVICE_PROPERTIES: dict = {}
 
 
+def _gpu_module():
+    if not torch.cuda.is_available() and hasattr(torch, "xpu") and torch.xpu.is_available():
+        return torch.xpu
+    return torch.cuda
+
+
 def get_device_properties():
-    device = torch.cuda.current_device()
+    device = _gpu_module().current_device()
     if device not in _DEVICE_PROPERTIES:
         properties = triton.runtime.driver.active.utils.get_device_properties(device)
         NUM_SM = properties["multiprocessor_count"]
-        NUM_REGS = properties["max_num_regs"]
+        # Triton's XPU driver reports no register count or warp size (XPU has sub-groups of 16 / 32)
+        NUM_REGS = properties.get("max_num_regs", 0)
         SIZE_SMEM = properties["max_shared_mem"]
-        WARP_SIZE = properties["warpSize"]
+        WARP_SIZE = properties.get("warpSize", 32)
         _DEVICE_PROPERTIES[device] = DeviceProperties(NUM_SM, NUM_REGS, SIZE_SMEM, WARP_SIZE)
     return _DEVICE_PROPERTIES[device]
 
