@@ -726,3 +726,11 @@ def test_empty_placeholders_fingerprint_and_fall_back(tmp_path):
     with pytest.raises(sm.StreamMergeFallback, match = "shape"):
         sm.write_stream_merged_gguf(plan, tmp_path / "placeholder.gguf")
     packed.data = saved
+
+
+def test_sum_fingerprint_is_chunked_and_exact():
+    # 3000 x 2048 is past the 4M-element chunk: chunks must add up to the whole-tensor sums.
+    weight = torch.randn(3000, 2048).to(torch.bfloat16)
+    method, (columns, rows) = sm._tensor_fingerprint(weight, torch.bfloat16, "sums")
+    bits = weight.view(torch.int16).to(torch.int64)
+    assert torch.equal(columns, bits.sum(0)) and torch.equal(rows, bits.sum(1))

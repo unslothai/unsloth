@@ -311,10 +311,15 @@ def _tensor_fingerprint(
         import zlib
         return method, zlib.crc32(value.cpu().numpy().reshape(-1).view("u1"))
     value = value.reshape(value.shape[0], -1) if value.dim() > 1 else value.reshape(1, -1)
-    return method, (
-        value.sum(0, dtype = torch.int64).cpu(),
-        value.sum(1, dtype = torch.int64).cpu(),
-    )
+    # In row chunks: an int64 copy of a whole embedding would need 4x its size in free memory.
+    step = max(1, (1 << 22) // max(1, value.shape[1]))
+    columns = torch.zeros(value.shape[1], dtype = torch.int64, device = value.device)
+    rows = []
+    for start in range(0, value.shape[0], step):
+        part = value[start : start + step].to(torch.int64)
+        columns += part.sum(0)
+        rows.append(part.sum(1))
+    return method, (columns.cpu(), torch.cat(rows).cpu())
 
 
 def _same_fingerprint(a, b):
