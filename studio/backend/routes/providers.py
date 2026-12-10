@@ -261,9 +261,7 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         request_usage = bool(row.get("request_usage")),
         shared_by_owner = bool(row.get("shared_by_owner")),
         mesh_node_id = (
-            f"studio-node:{row['id']}"
-            if nodes_db.get_registration(row["id"]) is not None
-            else None
+            f"studio-node:{row['id']}" if nodes_db.get_registration(row["id"]) is not None else None
         ),
         created_at = row["created_at"],
         updated_at = row["updated_at"],

@@ -13,14 +13,21 @@ def _run(coro):
     return asyncio.new_event_loop().run_until_complete(coro)
 
 
-def _client(monkeypatch, handler, *, api_key = ""):
+def _client(
+    monkeypatch,
+    handler,
+    *,
+    api_key = "",
+):
     requests = []
 
     def record(request):
         requests.append(request)
         return handler(request)
 
-    monkeypatch.setattr(ep, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(record)))
+    monkeypatch.setattr(
+        ep, "_http_client", httpx.AsyncClient(transport = httpx.MockTransport(record))
+    )
     client = ExternalProviderClient("custom", "http://studio.example/v1", api_key)
     return client, requests
 

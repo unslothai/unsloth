@@ -12,9 +12,7 @@ MESH_PROTOCOL_VERSION = 1
 
 # These provider types describe servers the user operates. Hosted cloud providers
 # are connections too, but they are not machines in the user's mesh.
-EXTERNAL_PROVIDER_TYPES = frozenset(
-    {"custom", "llama_cpp", "ollama", "sglang", "vllm"}
-)
+EXTERNAL_PROVIDER_TYPES = frozenset({"custom", "llama_cpp", "ollama", "sglang", "vllm"})
 
 EXTERNAL_CAPABILITIES = ("models.list", "inference.chat")
 STUDIO_CAPABILITIES = (
@@ -94,18 +92,14 @@ def external_node_from_provider(
 
 
 def external_nodes(
-    rows: Iterable[dict[str, Any]],
-    registrations: dict[str, dict[str, Any]] | None = None,
+    rows: Iterable[dict[str, Any]], registrations: dict[str, dict[str, Any]] | None = None
 ) -> list[dict[str, Any]]:
     registered = registrations or {}
     return [
         node
         for row in rows
-        if (
-            node := external_node_from_provider(
-                row, registered.get(str(row.get("id") or ""))
-            )
-        ) is not None
+        if (node := external_node_from_provider(row, registered.get(str(row.get("id") or ""))))
+        is not None
     ]
 
 
@@ -137,8 +131,7 @@ def current_studio_node() -> dict[str, Any]:
     """Resolve process-owned identity lazily, after main has finished importing."""
 
     from main import STUDIO_VERSION, _studio_root_id
-
     return local_studio_node(
-        install_id=_studio_root_id(),
-        studio_version=STUDIO_VERSION,
+        install_id = _studio_root_id(),
+        studio_version = STUDIO_VERSION,
     )
