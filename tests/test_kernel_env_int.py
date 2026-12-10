@@ -31,6 +31,9 @@ CASES = [
 
 def _read(module, attr, var, value):
     env = dict(os.environ)
+    # conftest sets this process-wide; a fresh interpreter must take the CPU
+    # fallback route instead of inheriting the refusal.
+    env.pop("UNSLOTH_DISABLE_CPU_FALLBACK", None)
     env[var] = value
     code = f"import importlib; print(getattr(importlib.import_module({module!r}), {attr!r}))"
     p = subprocess.run(
