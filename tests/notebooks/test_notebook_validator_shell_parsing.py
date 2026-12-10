@@ -4680,8 +4680,27 @@ def test_torchao_floor_reads_an_interpolated_literal():
     for variant in (
         unconditional,
         cell.replace('"torchao>=0.17.0"', "pick()"),
-        cell + '\n_torchao += ""',
+        cell.replace("!uv pip install -qqq --no-deps", '_torchao += ""\n    !uv pip install -qqq --no-deps'),
         cell.replace('"torchao>=0.17.0"', '"numpy>=2.0"'),
     ):
         assert nv._install_cell_lower_bound(variant, "torchao") is None, variant
         assert nv.rule_inst_003_peft_torchao(variant, colab, "nb.ipynb", 0) != [], variant
+
+    # An assignment after the install does not reach it, and a helper parameter shadows a global literal.
+    after = "\n".join(
+        [
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '_torchao = "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(after, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(after, colab, "nb.ipynb", 0) != []
+    helper = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "def install(_torchao):",
+            '    !uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(helper, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(helper, colab, "nb.ipynb", 0) != []

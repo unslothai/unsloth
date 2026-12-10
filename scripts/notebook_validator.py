@@ -2339,7 +2339,7 @@ def _install_cell_lower_bound(
             variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}", raw.strip())
             if variable is not None:
                 ver = _interpolated_lower_bound(
-                    install_cell, variable.group(1), target, environment
+                    install_cell, variable.group(1), target, environment, inv.line_no
                 )
             else:
                 ver = _spec_lower_bound(raw, target, environment)
@@ -2357,12 +2357,17 @@ def _spec_lower_bound(raw: str, target: str, environment: dict[str, str] | None)
 
 
 def _interpolated_lower_bound(
-    install_cell: str, variable: str, target: str, environment: dict[str, str] | None
+    install_cell: str,
+    variable: str,
+    target: str,
+    environment: dict[str, str] | None,
+    before_line: int,
 ) -> str | None:
-    """Floor of `pip install "{_torchao}"`: the lowest floor among the literals assigned to it.
+    """Floor of `pip install "{_torchao}"`: the lowest floor among the literals assigned to it before the install.
 
-    Every binding must be a plain assignment of a string literal, or a conditional choosing between
-    literals, that floors `target`; anything else could hold any value, so it guarantees nothing."""
+    Every binding before the install must be a plain assignment of a string literal, or a conditional choosing
+    between literals, that floors `target`; anything else, a parameter binding included, could hold any value,
+    so it guarantees nothing."""
     python, continued = [], False
     for line in install_cell.splitlines():
         # Shell and magic lines become `pass` at their indent; their continuations disappear.
@@ -2378,16 +2383,24 @@ def _interpolated_lower_bound(
         tree = ast.parse("\n".join(python))
     except SyntaxError:
         return None
+    if any(
+        isinstance(node, ast.arg) and node.arg == variable for node in ast.walk(tree)
+    ):
+        return None  # a helper parameter shadows any global literal at the call site
     values = [
         node.value
         for node in ast.walk(tree)
         if isinstance(node, ast.Assign)
+        and node.lineno <= before_line
         and len(node.targets) == 1
         and isinstance(node.targets[0], ast.Name)
         and node.targets[0].id == variable
     ]
     stores = sum(
-        isinstance(node, ast.Name) and node.id == variable and isinstance(node.ctx, ast.Store)
+        isinstance(node, ast.Name)
+        and node.id == variable
+        and isinstance(node.ctx, ast.Store)
+        and node.lineno <= before_line
         for node in ast.walk(tree)
     )
     if stores != len(values):
