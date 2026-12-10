@@ -520,3 +520,12 @@ def test_parallel_or_fp8_models_take_the_full_restore():
     model = _Model().eval()
     model.__dict__["_unsloth_fp8_lora_bases"] = (object(),)
     assert utils.eval_generate_state(model) is None
+
+
+def test_llama_eval_generate_keeps_held_decode_graphs():
+    """The FastLlamaModel path keeps an eval-mode generate's decode graphs (HELD) for the loop's next generate, as
+    before the eval restore existed; the training forward's release_if_training frees them when training resumes."""
+    llama = open(os.path.join(os.path.dirname(VISION), "llama.py"), encoding = "utf-8").read()
+    assert "restore_eval_generate_state(self, eval_state, release_decode = False)" in llama
+    assert "restore_eval_generate_state(self, eval_state)\n" not in llama
+    assert "_decode_graphs.release_if_training(self)" in llama

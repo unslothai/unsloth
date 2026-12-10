@@ -3568,7 +3568,8 @@ def unsloth_fast_generate(self, *args, **kwargs):
         self.__dict__[_decode_graphs.HELD] = True
 
     if eval_state is not None:
-        restore_eval_generate_state(self, eval_state)
+        # Graphs kept above (HELD) stay for the eval loop's next generate; the next training forward frees them.
+        restore_eval_generate_state(self, eval_state, release_decode = False)
     if restore_training_mode or eval_modes is not None:
         FastLlamaModel.for_training(
             self,
