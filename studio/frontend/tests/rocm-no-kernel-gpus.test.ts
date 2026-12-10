@@ -179,3 +179,17 @@ test("training capacity keeps a shared-memory GPU torch can run", () => {
   gpu.devices[0] = { ...gpu.devices[0], no_torch_kernels: true } as (typeof gpu.devices)[number];
   assert.equal(hooks.useGpuInfo().memoryTotalGb, 0);
 });
+
+test("native sd.cpp image picks ignore Studio's torch coverage", () => {
+  const gpu = {
+    available: true,
+    backend: "rocm",
+    devices: [
+      { index: 0, index_kind: "physical", ...R9700 },
+      { index: 1, index_kind: "physical", ...R9700, no_torch_kernels: true },
+    ],
+  };
+  snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu };
+  assert.deepEqual(hooks.useDiffusionGpuChoices().map((d) => d.index), []);
+  assert.deepEqual(hooks.useDiffusionGpuChoices(false).map((d) => d.index), [0, 1]);
+});

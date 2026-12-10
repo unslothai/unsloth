@@ -2205,7 +2205,7 @@ export function ImagesPage({
     "unsloth_image_gpu_choice",
     "auto",
   );
-  const gpuChoices = useDiffusionGpuChoices();
+  const gpuChoices = useDiffusionGpuChoices(engineChoice !== "sd_cpp");
   const imageGpuDevices = useGpuDevices(true);
   const [transformerCache, setTransformerCache] = useState<"auto" | "off" | "fbcache" | "static">("auto");
   const [cpuOffload, setCpuOffload] = useState(false);

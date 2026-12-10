@@ -472,13 +472,17 @@ export function useGpuDevices(forDiffusion = false): SystemGpuDevice[] {
 }
 
 /** Empty when there is nothing to choose; diffusion checkpoints are never sharded. */
-export function useDiffusionGpuChoices(): SystemGpuDevice[] {
+export function useDiffusionGpuChoices(torchEngine = true): SystemGpuDevice[] {
   const devices = useGpuDevices(true);
   // Memoized: fresh arrays each render made the GGUF picker re-POST download plans every poll.
   return useMemo(() => {
-    const context = pinnableGpuContext(devices, true);
+    // Native sd.cpp ships its own kernels, so Studio's torch coverage does not apply.
+    const eligible = torchEngine
+      ? devices
+      : devices.map((device) => ({ ...device, noTorchKernels: false }));
+    const context = pinnableGpuContext(eligible, true);
     return (context.ids?.length ?? 0) > 1 ? (context.devices ?? []) : [];
-  }, [devices]);
+  }, [devices, torchEngine]);
 }
 
 export function gpuDeviceCacheReady(): boolean {
