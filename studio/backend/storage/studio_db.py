@@ -1398,6 +1398,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         END
         """
     )
+    _ensure_character_schema(conn)
     inventory_state = conn.execute(
         """
         SELECT inventory_version, dirty
@@ -1414,6 +1415,89 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         _rebuild_chat_attachment_inventory(conn)
         _mark_chat_attachment_inventory_clean(conn)
     conn.commit()
+
+
+def _ensure_character_schema(conn: sqlite3.Connection) -> None:
+    """Characters, personas, and which characters take part in which chat (storage/characters_db.py)."""
+    # card_json keeps the imported card as it came, so an export round-trips fields Studio does not edit.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS characters (
+            id TEXT NOT NULL PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            personality TEXT NOT NULL DEFAULT '',
+            scenario TEXT NOT NULL DEFAULT '',
+            first_mes TEXT NOT NULL DEFAULT '',
+            alternate_greetings_json TEXT NOT NULL DEFAULT '[]',
+            mes_example TEXT NOT NULL DEFAULT '',
+            system_prompt TEXT NOT NULL DEFAULT '',
+            post_history_instructions TEXT NOT NULL DEFAULT '',
+            creator_notes TEXT NOT NULL DEFAULT '',
+            creator TEXT NOT NULL DEFAULT '',
+            character_version TEXT NOT NULL DEFAULT '',
+            tags_json TEXT NOT NULL DEFAULT '[]',
+            talkativeness REAL NOT NULL DEFAULT 0.5,
+            favorite INTEGER NOT NULL DEFAULT 0,
+            depth_prompt_json TEXT,
+            character_book_json TEXT,
+            extensions_json TEXT NOT NULL DEFAULT '{}',
+            card_json TEXT,
+            avatar_type TEXT,
+            avatar_rev INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL,
+            last_chat_at INTEGER
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS personas (
+            id TEXT NOT NULL PRIMARY KEY,
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            avatar_type TEXT,
+            avatar_rev INTEGER NOT NULL DEFAULT 0,
+            is_default INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_cast (
+            thread_id TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+            character_id TEXT NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+            position INTEGER NOT NULL DEFAULT 0,
+            muted INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (thread_id, character_id)
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_cast_character ON chat_cast(character_id)")
+    # One row per character chat; it outlives its cast, so a chat whose characters were deleted stays one.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS chat_scene (
+            thread_id TEXT NOT NULL PRIMARY KEY REFERENCES chat_threads(id) ON DELETE CASCADE,
+            persona_id TEXT REFERENCES personas(id) ON DELETE SET NULL,
+            settings_json TEXT NOT NULL DEFAULT '{}',
+            updated_at INTEGER NOT NULL
+        )
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_chat_scene_persona ON chat_scene(persona_id)")
+    # Which bundled starter characters an account has received, so a deleted one stays deleted.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS character_starters (
+            starter_id TEXT NOT NULL PRIMARY KEY,
+            seeded_at INTEGER NOT NULL
+        )
+        """
+    )
 
 
 def _prompt_entry_from_row(row: sqlite3.Row) -> dict:
@@ -1639,6 +1723,27 @@ def get_connection(
             conn.close()
             raise
     return conn
+
+
+def now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+@contextmanager
+def connection(begin: Optional[str] = None) -> Iterator[sqlite3.Connection]:
+    """One connection: commits what the block wrote, rolls back on any exception."""
+    conn = get_connection()
+    try:
+        if begin:
+            conn.execute(begin)
+        yield conn
+        if conn.in_transaction:
+            conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 _get_connection = get_connection  # the real factory: only its connections are cached
@@ -4634,6 +4739,37 @@ def _reconcile_chat_message_uploads(
     return reconciled
 
 
+def _keep_stored_attachment_originals(
+    message: dict, stored_attachments_json: Optional[str]
+) -> dict:
+    """Keep a stored original on a same-id incoming attachment without one, so the sweep keeps the file."""
+    attachments = message.get("attachments")
+    if not isinstance(attachments, list) or not stored_attachments_json:
+        return message
+    if '"original"' not in stored_attachments_json:
+        return message
+    stored = {
+        str(attachment["id"]): attachment["original"]
+        for attachment in _json_loads(stored_attachments_json, [])
+        if isinstance(attachment, dict)
+        and attachment.get("id")
+        and chat_originals.attachment_sha256(attachment) is not None
+    }
+    if not stored:
+        return message
+    kept = [
+        {**attachment, "original": stored[str(attachment.get("id"))]}
+        if isinstance(attachment, dict)
+        and chat_originals.attachment_sha256(attachment) is None
+        and str(attachment.get("id") or "") in stored
+        else attachment
+        for attachment in attachments
+    ]
+    if all(new is old for new, old in zip(kept, attachments)):
+        return message
+    return {**message, "attachments": kept}
+
+
 def _chat_attachment_metadata_text(value, fallback: Optional[str] = None) -> Optional[str]:
     """Keep untyped legacy/import metadata safe for SQLite binding."""
     if value is None:
@@ -4936,6 +5072,13 @@ def upsert_chat_message(
             message,
             *deletions.get(message["id"], (set(), 0)),
         )
+        if isinstance(reconciled.get("attachments"), list):
+            stored_attachments = conn.execute(
+                "SELECT attachments_json FROM chat_messages WHERE thread_id = ? AND id = ?",
+                (message["threadId"], message["id"]),
+            ).fetchone()
+            if stored_attachments is not None:
+                reconciled = _keep_stored_attachment_originals(reconciled, stored_attachments[0])
         if allow_generation_edit and prior is not None and saved_revision:
             metadata = reconciled.get("metadata")
             if saved_revision >= _chat_message_revision(metadata):
@@ -5190,32 +5333,26 @@ def sync_chat_messages(
             _reconcile_chat_message_uploads(m, *deletions.get(m["id"], (set(), 0)))
             for m in messages
         ]
-        serialized_messages = [
-            (
-                original,
-                m,
-                json.dumps(m.get("content", [])),
-                json.dumps(m.get("attachments")) if m.get("attachments") is not None else None,
-            )
-            for original, m in zip(messages, reconciled_messages)
-        ]
         # The client resends the whole thread per run start/end: skip rows stored unchanged (O(thread) rewrite + media hashing).
         current_rows = _stored_chat_message_values(
             conn, thread_id, [m["id"] for m in reconciled_messages]
         )
         changed_rows = []
         accepted_ids = set()
-        for original, m, content_json, attachments_json in serialized_messages:
+        for original, m in zip(messages, reconciled_messages):
             message_id = m["id"]
+            prior = current_rows.get(message_id)
+            attachments = _keep_stored_attachment_originals(m, prior[3] if prior else None).get(
+                "attachments"
+            )
             values = (
                 m.get("parentId"),
                 m["role"],
-                content_json,
-                attachments_json,
+                json.dumps(m.get("content", [])),
+                json.dumps(attachments) if attachments is not None else None,
                 json.dumps(m.get("metadata")) if m.get("metadata") is not None else None,
                 int(m["createdAt"]),
             )
-            prior = current_rows.get(message_id)
             if prior == values:
                 accepted_ids.add(message_id)
                 continue
@@ -5621,12 +5758,29 @@ def fork_chat_thread(
             """,
             fork_messages,
         )
+        # A character chat's fork keeps its cast and scene, or its hidden turns would reach the
+        # model as plain text with no cards.
+        conn.execute(
+            "INSERT INTO chat_cast (thread_id, character_id, position, muted)"
+            " SELECT ?, character_id, position, muted FROM chat_cast WHERE thread_id = ?",
+            (new_thread_id, source_thread_id),
+        )
+        conn.execute(
+            "INSERT INTO chat_scene (thread_id, persona_id, settings_json, updated_at)"
+            " SELECT ?, persona_id, settings_json, ? FROM chat_scene WHERE thread_id = ?",
+            (new_thread_id, int(created_at), source_thread_id),
+        )
         conn.execute(
             "INSERT INTO chat_thread_summaries "
             "(thread_id, covered_digest, covered_messages, summary, model, manual, created_at) "
             "SELECT ?, covered_digest, covered_messages, summary, model, manual, created_at "
             "FROM chat_thread_summaries WHERE thread_id = ?",
             (new_thread_id, source_thread_id),
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO app_settings (key, value_json, updated_at) "
+            "SELECT ?, value_json, updated_at FROM app_settings WHERE key = ?",
+            ("memory_disabled:" + new_thread_id, "memory_disabled:" + source_thread_id),
         )
         for row in ancestry:
             _replace_chat_attachment_inventory(

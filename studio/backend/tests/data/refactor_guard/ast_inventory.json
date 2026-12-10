@@ -1158,7 +1158,6 @@
       "_TC_FUNC_CLOSE_RE": "'\\\\s*</function>\\\\s*$' flags=32",
       "_TC_FUNC_START_RE": "'<function(?:=([\\\\w\\\\.\\\\-]+)|\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\")>\\\\s*' flags=32",
       "_TC_JSON_START_RE": "'<tool_call>\\\\s*\\\\{' flags=32",
-      "_TC_PARAM_CLOSE_RE": "'\\\\s*</(?:parameter|param)>\\\\s*$' flags=32",
       "_TC_PARAM_START_RE": "'<(?:parameter|param)(?:=([\\\\w\\\\.\\\\-]+)|\\\\s+name=\"([\\\\w\\\\.\\\\-]+)\")>[^\\\\S\\\\n]*' flags=32",
       "_TOOL_ALL_PATS[0]": "'<tool_call>.*?</tool_call>' flags=48",
       "_TOOL_ALL_PATS[10]": "'<\\\\|tool_call>(?=\\\\s*call\\\\s*:|\\\\s*$).*$' flags=48",
@@ -1241,7 +1240,6 @@
       "re.compile('\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*')": 1,
       "re.compile('\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*\\\\.\\\\s*call\\\\s*\\\\(')": 1,
       "re.compile('\\\\s*;\\\\s*([\\\\w\\\\.\\\\-]+)\\\\s*\\\\.\\\\s*call\\\\s*\\\\(')": 1,
-      "re.compile('\\\\s*</(?:parameter|param)>\\\\s*$')": 1,
       "re.compile('\\\\w+')": 1,
       "re.compile('\\ue000+')": 1,
       "re.compile('^(?:functions\\\\.)?([\\\\w\\\\.\\\\-]+)(?::(\\\\d+))?$')": 1,
@@ -1710,6 +1708,9 @@
       "_OUTER_ENVELOPE_OPEN_RE": {
         "kind": "assign"
       },
+      "_PARAM_CLOSE_TAGS": {
+        "kind": "assign"
+      },
       "_REPEAT_LEAD_PUNCT": {
         "kind": "assign"
       },
@@ -1741,9 +1742,6 @@
         "kind": "assign"
       },
       "_TC_JSON_START_RE": {
-        "kind": "assign"
-      },
-      "_TC_PARAM_CLOSE_RE": {
         "kind": "assign"
       },
       "_TC_PARAM_START_RE": {
@@ -2216,6 +2214,9 @@
         "kind": "def",
         "signature": "content: str"
       },
+      "_strip_param_close": {
+        "kind": "assign"
+      },
       "_top_level_args_values": {
         "decorators": [],
         "kind": "def",
@@ -2380,7 +2381,10 @@
     "compiled": {
       "_BRACE_SKIP_GEMMA_RE": "'[^\"{}<]*(?:<(?!\\\\|\"\\\\|>)[^\"{}<]*)*' flags=32",
       "_BRACE_SKIP_RE": "'[^\"{}]*' flags=32",
+      "_CALL_CLOSE_RE": "'</function>|</tool_call>|<\\\\|end_message\\\\|>' flags=32",
       "_CODE_SPAN_RE": "'^[ \\\\t]*(?:>[ \\\\t]*)*(?:(?P<bt>```+)[^`\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=bt)`*[ \\\\t\\\\r]*$|\\\\Z)|(?P<tl>~~~+)[^\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=tl)~*[ \\\\t\\\\r]*$|\\\\Z))|``(?:[^`]|`(?!`))*?``|`[^`\\\\n]*`' flags=56",
+      "_EXAMPLE_CLOSE_RE": "'\\\\s*(?:</tool_call>|<\\\\|end_message\\\\|>)' flags=32",
+      "_EXAMPLE_TAG_RE": "'(<parameter=[\\\\w-]+>)|(</parameter>)|(</function>)' flags=32",
       "_GEMMA_NEXT_KEY_RE": "'\\\\s*[A-Za-z_][\\\\w.\\\\-]*\\\\s*:' flags=32",
       "_JSON_STRING_BODY_RE": "'[^\"\\\\\\\\]*(?:\\\\\\\\.[^\"\\\\\\\\]*)*' flags=48",
       "_MISTRAL_ARRAY_RE": "'\\\\[TOOL_CALLS\\\\]\\\\s*(?=\\\\[)' flags=32",
@@ -2398,7 +2402,6 @@
       "_TC_GEMMA_START_RE": "'<\\\\|tool_call>\\\\s*call\\\\s*:\\\\s*([\\\\w.\\\\-]+)\\\\s*\\\\{' flags=32",
       "_TC_JSON_CLOSED_PAT": "'<tool_call>.*?</tool_call>' flags=48",
       "_TC_JSON_START_RE": "'(?:<tool_call>|<\\\\|content_invoke_tool_json\\\\|>)\\\\s*\\\\{' flags=32",
-      "_TC_PARAM_CLOSE_RE": "'\\\\s*</parameter>\\\\s*$' flags=32",
       "_TC_PARAM_START_RE": "'<parameter=([\\\\w-]+)>[^\\\\S\\\\n]*' flags=32",
       "_THINK_CLOSE_RE": "'</think>|\\\\[/THINK\\\\]' flags=32",
       "_THINK_OPEN_RE": "'<think>|\\\\[THINK\\\\]' flags=32",
@@ -2432,12 +2435,14 @@
       "_WRAP_OPEN_RE": "'<tool_call>\\\\s*$' flags=32"
     },
     "regexes": {
+      "re.compile('(<parameter=[\\\\w-]+>)|(</parameter>)|(</function>)')": 1,
       "re.compile('(?:<tool_call>|<\\\\|content_invoke_tool_json\\\\|>)\\\\s*\\\\{')": 1,
       "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*' + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL)": 1,
       "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*(?:\\\\{.*)?$', re.DOTALL)": 1,
       "re.compile('(?<!\\\\[CALL_ID\\\\])\\\\b([\\\\w-]+)\\\\[ARGS\\\\]\\\\s*(?=\\\\{)')": 1,
       "re.compile('(?<!`)(``?)[ \\\\t]*(<(?!/?think(?:ing)?>)[^<>`\\\\n]+>[\\\\w.\\\\-]*|\\\\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\\\\][\\\\w.\\\\-]*)[ \\\\t]*\\\\1')": 1,
       "re.compile('</?(?:tool|function|param|arg_|minimax:)|<[|｜]|\\\\[/?(?:TOOL_CALLS|ARGS|CALL_ID)\\\\]')": 1,
+      "re.compile('</function>|</tool_call>|<\\\\|end_message\\\\|>')": 1,
       "re.compile('</think>|\\\\[/THINK\\\\]')": 1,
       "re.compile('</tool_call>|<\\\\|end_message\\\\|>')": 1,
       "re.compile('<\\\\|tool_call>.*$', re.DOTALL)": 1,
@@ -2461,8 +2466,8 @@
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*(?=\\\\[)')": 1,
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*([\\\\w-]+)(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*(?=\\\\{)')": 1,
       "re.compile('\\\\[TOOL_CALLS\\\\]\\\\s*[\\\\w-]+(?:\\\\[CALL_ID\\\\][\\\\w-]+)?(?:\\\\[ARGS\\\\])?\\\\s*' + _BRACKETED_JSON_ONE_LEVEL, re.DOTALL)": 1,
+      "re.compile('\\\\s*(?:</tool_call>|<\\\\|end_message\\\\|>)')": 1,
       "re.compile('\\\\s*</function>\\\\s*$')": 1,
-      "re.compile('\\\\s*</parameter>\\\\s*$')": 1,
       "re.compile('\\\\s*</tool_call>')": 1,
       "re.compile('\\\\s*[A-Za-z_][\\\\w.\\\\-]*\\\\s*:')": 1,
       "re.compile('^[ \\\\t]*(?:>[ \\\\t]*)*(?:(?P<bt>```+)[^`\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=bt)`*[ \\\\t\\\\r]*$|\\\\Z)|(?P<tl>~~~+)[^\\\\n]*$.*?(?:^[ \\\\t]*(?:>[ \\\\t]*)*(?P=tl)~*[ \\\\t\\\\r]*$|\\\\Z))|``(?:[^`]|`(?!`))*?``|`[^`\\\\n]*`', re.DOTALL | re.MULTILINE)": 1,
@@ -2481,7 +2486,16 @@
       "_BRACKETED_JSON_ONE_LEVEL": {
         "kind": "assign"
       },
+      "_CALL_CLOSE_RE": {
+        "kind": "assign"
+      },
       "_CODE_SPAN_RE": {
+        "kind": "assign"
+      },
+      "_EXAMPLE_CLOSE_RE": {
+        "kind": "assign"
+      },
+      "_EXAMPLE_TAG_RE": {
         "kind": "assign"
       },
       "_FUNC_CLOSE_TAG": {
@@ -2582,9 +2596,6 @@
         "kind": "assign"
       },
       "_TC_JSON_START_RE": {
-        "kind": "assign"
-      },
-      "_TC_PARAM_CLOSE_RE": {
         "kind": "assign"
       },
       "_TC_PARAM_START_RE": {
@@ -2783,6 +2794,11 @@
         "kind": "def",
         "signature": "text: str, *, final: bool, enabled_tool_names=None"
       },
+      "_strip_param_close": {
+        "decorators": [],
+        "kind": "def",
+        "signature": "val: str, tags: tuple[str, ...]=(_PARAM_CLOSE_TAG,)"
+      },
       "_think_spans_outside_tool_markup": {
         "decorators": [],
         "kind": "def",
@@ -2837,6 +2853,100 @@
         "decorators": [],
         "kind": "def",
         "signature": "text: str"
+      },
+      "_QuotedTags": {
+        "bases": [],
+        "decorators": [],
+        "kind": "class",
+        "methods": {
+          "__init__": {
+            "decorators": [],
+            "signature": "self, content: str, inside"
+          },
+          "_add_example": {
+            "decorators": [],
+            "signature": "self, start: int"
+          },
+          "_build": {
+            "decorators": [],
+            "signature": "self"
+          },
+          "_closes_call": {
+            "decorators": [],
+            "signature": "self, cm"
+          },
+          "closed_before": {
+            "decorators": [
+              "staticmethod"
+            ],
+            "signature": "content: str, lo: int, pos: int"
+          },
+          "in_example": {
+            "decorators": [],
+            "signature": "self, pos: int"
+          },
+          "note_opener": {
+            "decorators": [],
+            "signature": "self, start: int, scan_from: int"
+          },
+          "unclosed_within": {
+            "decorators": [],
+            "signature": "self, lo: int, hi: int"
+          },
+          "value_closes_later": {
+            "decorators": [],
+            "signature": "self, pos: int"
+          }
+        }
+      },
+      "_GapInside": {
+        "bases": [],
+        "decorators": [],
+        "kind": "class",
+        "methods": {
+          "__call__": {
+            "decorators": [],
+            "signature": "self, pos: int"
+          },
+          "__init__": {
+            "decorators": [],
+            "signature": "self, content: str, start: int, inside"
+          }
+        }
+      },
+      "_Nesting": {
+        "bases": [],
+        "decorators": [],
+        "kind": "class",
+        "methods": {
+          "__init__": {
+            "decorators": [],
+            "signature": "self, opens: list, closes: list"
+          },
+          "at_line_start": {
+            "decorators": [
+              "staticmethod"
+            ],
+            "signature": "text: str, pos: int"
+          },
+          "depth": {
+            "decorators": [],
+            "signature": "self, pos: int"
+          },
+          "literal": {
+            "decorators": [],
+            "signature": "self, pos: int, limit: int"
+          },
+          "of": {
+            "decorators": [
+              "classmethod"
+            ],
+            "signature": "cls, content: str, start: int, end: int"
+          }
+        }
+      },
+      "_QUOTED_WALK_BUDGET": {
+        "kind": "assign"
       }
     }
   }

@@ -2708,6 +2708,7 @@ def fork_thread(
     """
     import uuid
 
+    from core.inference.tools import session_sandbox_has_files
     from hub.services.models import account_access
     from state import active_generations
 
@@ -2740,9 +2741,12 @@ def fork_thread(
     if forked is None:
         # Source can be deleted concurrently; report 404, not 500.
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} or fork message not found")
-    # Stub: v1 always starts a fresh container and surfaces the same warning for every provider.
     warning: Optional[str] = None
-    if source.get("openaiCodeExecContainerId") or source.get("anthropicCodeExecContainerId"):
+    if (
+        source.get("openaiCodeExecContainerId")
+        or source.get("anthropicCodeExecContainerId")
+        or (not source.get("projectId") and session_sandbox_has_files(thread_id))
+    ):
         warning = "Sandbox starts fresh in fork; files from parent are not carried over."
     created_before = _fork_document_cutoff(
         thread_id, forked.get("forkedFromMessageId"), payload.createdAt

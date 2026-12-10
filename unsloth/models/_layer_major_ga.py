@@ -36,7 +36,9 @@ import copy
 import functools
 import inspect
 import os
+import statistics
 import sys
+import time
 import threading
 from collections.abc import Mapping
 
@@ -87,6 +89,13 @@ _DEFAULT_MODE = "auto"
 _TRUSTED_HOOK_PACKAGES = ("unsloth", "unsloth_zoo", "transformers", "peft", "accelerate", "torch")
 _AUTO_STALL = 0.05
 _AUTO_PROBE_STEPS = 2
+_COMPILE_ABORT_MAX = 2
+_COMPILE_RETRY_STEPS = 50
+# Windows can cost more than the reads they save (page cache, fast drive), so auto times them against standard steps.
+_TIMING_WINDOWS = 3
+_TIMING_CONTROLS = 2
+_TIMING_MARGIN = 0.05
+_TIMING_CLEAR = 0.25
 _DROPOUT_KEYS = (
     "attention_dropout",
     "hidden_dropout",
@@ -410,6 +419,145 @@ def _compile_step_begin(trainer):
         state["settled"] = epoch == state["epoch"]
     state["epoch"] = epoch
     state["steps"] += 1
+
+
+def _timing_live(trainer, state):
+    """auto with block swap engaged and the timing decision still open: only then do the timing boundaries sync."""
+    if state["decided"] or trainer.__dict__.get("_unsloth_layer_major_off") or _mode() != "auto":
+        return False
+    auto = trainer.__dict__.get("_unsloth_layer_major_auto")
+    return auto is not None and auto["steps"] > 0 and auto["on"] is not False
+
+
+def _timing_devices(trainer):
+    """The accelerator devices the model's parameters and buffers live on (swapped layers' host copies excluded)."""
+    model = getattr(trainer, "model", None)
+    if model is None:
+        return ()
+    tensors = list(model.parameters()) + list(model.buffers())
+    return tuple(
+        sorted(
+            {t.device for t in tensors if t.device.type not in ("cpu", "meta")},
+            key = lambda d: (d.type, d.index if d.index is not None else -1),
+        )
+    )
+
+
+def _timing_sync(trainer, state):
+    # training_step returns with kernels still queued: wait for them so each timed step holds its own device work.
+    # Only the model's devices: synchronizing another visible card would create a context (memory) on it.
+    if state.get("devices") is None:
+        state["devices"] = _timing_devices(trainer)
+    for device in state["devices"]:
+        module = getattr(torch, device.type, None)
+        if module is not None and hasattr(module, "synchronize"):
+            module.synchronize(device)
+
+
+def _timing_step_begin(trainer, samples = None):
+    """Files the previous step's training_step time unless torch.compile ran since that step began or it was an
+    epoch's short remainder step (fewer micro-batches, so not comparable)."""
+    state = trainer.__dict__.setdefault(
+        "_unsloth_layer_major_timing",
+        {
+            "t": None,
+            "epoch": None,
+            "kind": "std",
+            "std": [],
+            "win": [],
+            "controls": 0,
+            "decided": False,
+            "warm": False,
+            "end": None,
+            "full": True,
+        },
+    )
+    if _timing_live(trainer, state):
+        _timing_sync(trainer, state)
+    now = time.perf_counter()
+    epoch = compile_epoch() if compile_epoch is not None else None
+    if (
+        state["t"] is not None
+        and state["end"] is not None
+        and state["full"]
+        and epoch == state["epoch"]
+    ):
+        # The first step pays one-time costs (CUDA and kernel warm-up, cold page cache), so it is not a baseline.
+        if state["warm"]:
+            state["win" if state["kind"] == "win" else "std"].append(state["end"] - state["t"])
+        state["warm"] = True
+    state["t"], state["epoch"], state["kind"], state["end"] = now, epoch, "std", None
+    ga = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None)
+    state["full"] = not isinstance(samples, list) or not isinstance(ga, int) or len(samples) >= ga
+    state["n"], state["calls"] = len(samples) if isinstance(samples, list) else 1, 0
+
+
+def _timing_step_end(trainer):
+    state = trainer.__dict__.get("_unsloth_layer_major_timing")
+    if state is not None:
+        state["calls"] += 1
+        # Only after the step's last micro-batch: a sync per micro-batch would serialise the standard steps' overlap.
+        if state["calls"] >= state["n"] and _timing_live(trainer, state):
+            _timing_sync(trainer, state)
+        state["end"] = time.perf_counter()
+
+
+def _timing_hold(trainer):
+    state = trainer.__dict__.get("_unsloth_layer_major_timing")
+    if state is None or state["decided"] or len(state["win"]) < _TIMING_WINDOWS:
+        return False
+    if state["controls"] == 0 and state["std"]:
+        if statistics.median(state["win"]) < statistics.median(state["std"]) * (1 - _TIMING_CLEAR):
+            state["decided"] = True
+            return False
+    if state["controls"] < _TIMING_CONTROLS:
+        state["controls"] += 1
+        return True
+    state["decided"] = True
+    if not state["std"]:
+        return False
+    std_mid, win_mid = statistics.median(state["std"]), statistics.median(state["win"])
+    if win_mid > std_mid * (1 + _TIMING_MARGIN):
+        _say_once(
+            trainer,
+            "timing-off",
+            f"Unsloth: offload_layers layer-major steps took {win_mid:.2f}s against {std_mid:.2f}s for steps run "
+            "one after another (the swapped layers are fetched fast enough here), so micro-batches run one after "
+            "another from here on. UNSLOTH_OFFLOAD_LAYER_MAJOR = 1 keeps layer-major on.",
+        )
+        trainer._unsloth_layer_major_off = True
+        return True
+    return False
+
+
+def _compile_paused(trainer):
+    state = trainer.__dict__.get("_unsloth_layer_major_compile")
+    return state is not None and state.get("steps", 0) <= state.get("pause_until", -1)
+
+
+def _compile_abort(trainer, state, why):
+    if state.get("retry"):
+        _say_once(
+            trainer,
+            "compile-off",
+            f"Unsloth: offload_layers layer-major gradient accumulation stopped ({why}, again after a pause): its "
+            "windows need torch.compile graphs that standard steps do not build, so micro-batches run one after "
+            "another from here on.",
+        )
+        trainer._unsloth_layer_major_off = True
+        return
+    state["aborts"] = state.get("aborts", 0) + 1
+    if state["aborts"] >= _COMPILE_ABORT_MAX:
+        state["aborts"] = 0
+        state["retry"] = True
+        state["pause_until"] = state.get("steps", 0) + _COMPILE_RETRY_STEPS
+        _say_once(
+            trainer,
+            "compile-pause",
+            f"Unsloth: offload_layers layer-major windows rolled back {_COMPILE_ABORT_MAX} steps in a row because "
+            f"they would compile ({why}); micro-batches run one after another for the next {_COMPILE_RETRY_STEPS} "
+            "steps, then windows get one more try.",
+        )
 
 
 def _compiled(module):
@@ -1134,6 +1282,11 @@ def _collective_device(group):
         return torch.device("cpu")
     if torch.cuda.is_available():
         return torch.device("cuda", torch.cuda.current_device())
+    # xccl / hccl groups take no CPU tensors: use the current accelerator.
+    accel = getattr(torch, "accelerator", None)
+    current = accel.current_accelerator() if accel is not None and accel.is_available() else None
+    if current is not None:
+        return torch.device(current.type, torch.get_device_module(current.type).current_device())
     return torch.device("cpu")
 
 
@@ -1357,6 +1510,10 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         return None
     ddp = _ddp_of(model) if _world_size() > 1 else None
     fsdp = _fsdp2_root(model) if _world_size() > 1 and ddp is None else None
+    if fsdp is not None and "_unsloth_layer_major_timing" in trainer.__dict__:
+        trainer._unsloth_layer_major_timing["decided"] = (
+            True  # FSDP2 keeps its windows: nothing to time
+        )
     if fsdp is not None:
         mode = _fsdp2_mode() if _engine_provider() else "off"
     else:
@@ -1395,6 +1552,10 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
             if message is not None:
                 _say_once(trainer, "rng-learn", message)
             layers = swapper = None
+    if layers is not None and _compile_paused(trainer):
+        layers = swapper = None
+    if layers is not None and mode == "auto" and fsdp is None and _timing_hold(trainer):
+        layers = swapper = None
     if layers is not None and not _compile_settled(trainer, layers):
         _say_once(
             trainer,
@@ -1488,9 +1649,11 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
                 f"Unsloth: offload_layers ran this step's micro-batches one after another: {why}. Layer-major "
                 "windows resume once torch.compile has the graphs.",
             )
-            trainer.__dict__.setdefault(
+            state = trainer.__dict__.setdefault(
                 "_unsloth_layer_major_compile", {"epoch": None, "settled": None, "steps": 0}
-            )["settled"] = False
+            )
+            state["settled"] = False
+            _compile_abort(trainer, state, why)
             return None
         if why.startswith("random draws"):
             # The plan was wrong for this step (data-dependent draws, or a shape seen with other draws): this step's
@@ -1542,6 +1705,13 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
             f"swapped layer is fetched once per step instead of {len(samples)} times "
             f"({need / 2**30:.2f} GiB of layer inputs held). UNSLOTH_OFFLOAD_LAYER_MAJOR = 0 turns it off.",
         )
+    state = trainer.__dict__.get("_unsloth_layer_major_compile")
+    if state is not None:
+        state["aborts"] = 0
+        state["retry"] = False
+    timing = trainer.__dict__.get("_unsloth_layer_major_timing")
+    if timing is not None:
+        timing["kind"] = "win"
     trainer._unsloth_layer_major_window = (samples, losses, 1)
     return losses[0]
 
@@ -1573,6 +1743,7 @@ def patch_layer_major_gradient_accumulation(Trainer):
     def _get_batch_samples(self, *args, **kwargs):
         out = get_batch_samples(self, *args, **kwargs)
         _compile_step_begin(self)
+        _timing_step_begin(self, out[0] if isinstance(out, tuple) and out else None)
         if "_unsloth_layer_major_rng" in self.__dict__:
             _rng_flush(
                 self
@@ -1614,11 +1785,13 @@ def patch_layer_major_gradient_accumulation(Trainer):
             return training_step(self, model, inputs, num_items_in_batch, *args, **kwargs)
         loss = _layer_major_step(self, model, inputs, num_items_in_batch, args, kwargs)
         if loss is not None:
+            _timing_step_end(self)
             return loss
         before = rng_snapshot() if _rng_recording(self) else None
         loss = training_step(self, model, inputs, num_items_in_batch, *args, **kwargs)
         if before is not None:
             _rng_state(self)["records"].append((_signature(inputs), before, rng_snapshot()))
+        _timing_step_end(self)
         return loss
 
     _get_batch_samples._unsloth_layer_major = True

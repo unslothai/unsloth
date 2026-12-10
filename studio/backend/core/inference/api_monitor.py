@@ -437,6 +437,7 @@ class ApiMonitor:
         running: bool = False,
         via_api_key: bool = False,
         subject: Optional[str] = None,
+        account_id: Optional[str] = None,
     ) -> str:
         """Pass subject whenever via_api_key is set or attribution reaches nobody; it does not narrow visibility, since rows are shared with every subject"""
         if not self._enabled:
@@ -461,6 +462,7 @@ class ApiMonitor:
             # Refused switches skip api_monitor.start, so this row is the sole trace; attribution opens overlay
             via_api_key = via_api_key,
             subject = subject,
+            account_id = account_id or current_account_id(),
         )
         with self._lock:
             self._entries.appendleft(entry)

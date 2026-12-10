@@ -10,9 +10,10 @@ import contextlib
 import json
 import re
 import threading
+import time
 import uuid
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -79,6 +80,9 @@ class Answer:
     provider: Optional[dict] = None
     # The task chat's message the history ended on; the answer is saved under it.
     chat_parent_id: Optional[str] = None
+    steps: list[dict] = field(default_factory = list)
+    reasoning_durations: list[int] = field(default_factory = list)
+    replay: dict = field(default_factory = dict)
 
 
 @dataclass
@@ -197,7 +201,11 @@ def _resolve_prompt_variables(prompt: str, variables_raw: Any, task: dict, now_m
     return _PROMPT_VARIABLE.sub(replace, prompt)
 
 
-def _run_instructions(task: dict, now_ms: int) -> str:
+def _run_instructions(
+    task: dict,
+    now_ms: int,
+    chat_settings: Optional[dict] = None,
+) -> str:
     from core.agents_md import agents_md_text
     from storage import studio_db
     from utils.device_sync_settings import get_client_preferences
@@ -205,9 +213,7 @@ def _run_instructions(task: dict, now_ms: int) -> str:
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
     instructions = project["instructions"].strip() if project and not project["archived"] else ""
-    chat_settings = (_target_chat(task) or {}).get("settings")
-    # Read as Chat does: a snapshot or prompt of the wrong type is absent.
-    chat_settings = chat_settings if isinstance(chat_settings, dict) else {}
+    chat_settings = chat_settings or {}
     chat_prompt = chat_settings.get("systemPrompt")
     global_prompt = get_client_preferences().get("globalSystemPrompt")
     global_prompt = global_prompt if isinstance(global_prompt, dict) else {}
@@ -263,6 +269,76 @@ def _connection_memory_limit(config: dict, model: str) -> Optional[int]:
         threshold = min(2_000_000, int(window * 0.75)) if window else None
     requested = threshold or window
     return min(requested, window) if window and requested else requested
+
+
+_CHAT_SAMPLING_FIELDS = {
+    "temperature": "temperature",
+    "topP": "top_p",
+    "topK": "top_k",
+    "minP": "min_p",
+    "repetitionPenalty": "repetition_penalty",
+    "presencePenalty": "presence_penalty",
+    "seed": "seed",
+}
+
+
+def _chat_setting_readable(key: str, value: Any) -> bool:
+    if key in ("systemPrompt", "systemVariables"):
+        return isinstance(value, str)
+    if key not in _CHAT_SAMPLING_FIELDS:
+        return False
+    if key == "seed":
+        return value is None or (isinstance(value, int) and not isinstance(value, bool))
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+_PATH_WITH_QUANT = re.compile(r"^(.*[\\/].*):([\w.-]+)$")
+
+
+def _remembered_model_entry(by_model: Any, model: Optional[str]) -> Any:
+    from core.inference.model_identity import is_local, split_variant
+
+    if not isinstance(by_model, dict) or not model:
+        return None
+    if model in by_model:
+        return by_model[model]
+    if is_local(model):
+        match = _PATH_WITH_QUANT.match(model)
+        base = match.group(1) if match else model
+    else:
+        base = split_variant(model)[0]
+    return by_model.get(base)
+
+
+def _chat_settings(task: dict, model: Optional[str]) -> dict:
+    from storage import studio_db
+
+    thread = _target_chat(task)
+    if thread is None:
+        return {}
+    saved = studio_db.list_chat_settings()
+    defaults = saved.get("inferenceParams")
+    sources = [defaults if isinstance(defaults, dict) else {}]
+    if saved.get("rememberParamsPerModel") is not False:
+        # Per model, unedited sampling follows each model's recommendation, so only the prompt is shared.
+        sources[0] = {key: sources[0].get(key) for key in ("systemPrompt", "systemVariables")}
+        entry = _remembered_model_entry(saved.get("inferenceParamsByModel"), model)
+        sources.append(entry if isinstance(entry, dict) else {})
+    sources.append(thread.get("settings") if isinstance(thread.get("settings"), dict) else {})
+    settings: dict = {}
+    for source in sources:
+        settings.update(
+            (key, value) for key, value in source.items() if _chat_setting_readable(key, value)
+        )
+    return settings
+
+
+def _chat_sampling(settings: dict) -> dict:
+    return {
+        field: settings[key]
+        for key, field in _CHAT_SAMPLING_FIELDS.items()
+        if key != "seed" and settings.get(key) is not None
+    }
 
 
 _HISTORY_TURNS = 40
@@ -516,6 +592,35 @@ def _sole_kept_model() -> Optional[str]:
     return names[0] if len(names) == 1 else None
 
 
+def _chat_checkpoint(kept: Optional[str]) -> Optional[str]:
+    from core.inference import model_slots
+    from core.inference.llama_keepwarm import get_last_unloaded_model
+    from routes.inference import (
+        _llama_status_checkpoint_id,
+        _loaded_slot_ident,
+        get_llama_cpp_backend,
+    )
+    from utils.native_path_leases import display_label_for_native_path
+
+    name = kept
+    if name:
+        llama = next(
+            (slot.llama for slot in model_slots.visible() if _slot_model(slot) == name), None
+        )
+    else:
+        name, llama = _loaded_slot_ident(), get_llama_cpp_backend()
+    if (
+        name
+        and getattr(llama, "is_loaded", False)
+        and getattr(llama, "model_identifier", None) == name
+    ):
+        return _llama_status_checkpoint_id(llama)
+    if name:
+        return name
+    stash = get_last_unloaded_model()
+    return display_label_for_native_path(str(stash[0])) if stash and stash[0] else None
+
+
 def _primary_serves(model: str) -> bool:
     from routes.inference import _loaded_identity_satisfies, _loaded_satisfies
     return _loaded_satisfies(model) or _loaded_identity_satisfies(model)
@@ -753,12 +858,16 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
 
 def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
     """Use only tools explicitly enabled on the task, with no interactive approval."""
-    from state.tool_policy import get_tool_policy
+    from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, get_tool_policy, tool_calls_paused
 
     # --disable-tools also covers a connection's hosted search, which the local loop's veto would not reach.
     if get_tool_policy() is False:
         if mcp_enabled:
-            raise RunFailed(message = "MCP tools are disabled in Unsloth.")
+            raise RunFailed(
+                message = TOOL_CALLS_PAUSED_MESSAGE
+                if tool_calls_paused()
+                else "MCP tools are disabled in Unsloth."
+            )
         web_search = False
     if not web_search and not mcp_enabled:
         # Both opt-outs: --enable-tools overrides enable_tools, and an omitted enabled_tools
@@ -769,6 +878,7 @@ def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
         "enabled_tools": ["web_search"] if web_search else [],
         "mcp_enabled": mcp_enabled,
         "permission_mode": "off",
+        "confirm_tool_calls": False,
         # Studio's search, not a provider's hosted one, as Chat sends it.
         "run_tools_locally": True,
         "nudge_tool_calls": False,
@@ -815,6 +925,256 @@ async def _stamping_progress(
             await aclose()
 
 
+class _ToolSteps:
+    def __init__(self) -> None:
+        self.parts: list[dict] = []
+        self.text = ""
+        self.reasoning = ""
+        self.reasoning_durations: list[int] = []
+        self._thought: list[float] = []
+        self._active: dict[Any, dict] = {}
+        self._extra: dict[Any, dict] = {}
+        self._indexed: dict[Any, Any] = {}
+        self._round: list[Any] = []
+        self._held: dict[Any, dict[str, list]] = {}
+        self._saved: dict[Any, str] = {}
+        self._calls: dict[Any, dict] = {}
+        self.replay: dict[str, dict] = {}
+
+    async def relay(self, lines: Any):
+        async for line in lines:
+            try:
+                event = json.loads(line[len("data:") :]) if line.startswith("data:") else None
+            except ValueError:
+                event = None
+            if not isinstance(event, dict):
+                yield line
+                continue
+            nested = event.get("_toolEvent")
+            if isinstance(event.get("type"), str):
+                self._tool_event(event)
+                if event["type"] in ("tool_start", "tool_end"):
+                    continue
+            elif isinstance(nested, dict):
+                self._tool_event(nested)
+            stripped = False
+            for choice in event.get("choices") or []:
+                delta = choice.get("delta") or {}
+                self._delta(delta)
+                if choice.get("finish_reason"):
+                    self._round = []
+                # Studio ran these calls; the string-only collector chokes on decoded-object arguments.
+                if isinstance(delta, dict) and delta.pop("tool_calls", None) is not None:
+                    stripped = True
+            yield "data: " + json.dumps(event) if stripped else line
+
+    def _tool_event(self, event: dict) -> None:
+        kind = event.get("type")
+        if kind == "tool_start":
+            self._start(event)
+        elif kind == "tool_end":
+            call = self._active.pop(event.get("tool_call_id"), None)
+            if call is not None:
+                _merge_provenance(call, event.get("provenance"))
+                call["result"] = _tool_result(call["toolName"], event.get("result") or "")
+        elif kind == "tool_model_note":
+            call = self._calls.get(event.get("tool_call_id"))
+            suffix = event.get("suffix")
+            if call is not None and isinstance(suffix, str) and suffix:
+                provenance = call.get("provenance") or {}
+                previous = provenance.get("model_suffix")
+                previous = previous if isinstance(previous, str) else ""
+                if not previous.endswith(suffix):
+                    call["provenance"] = {**provenance, "model_suffix": previous + suffix}
+
+    def _delta(self, delta: dict) -> None:
+        self.text += delta.get("content") or ""
+        if delta.get("reasoning_content"):
+            self.reasoning += delta["reasoning_content"]
+            self._thought = [*self._thought[:1], time.monotonic()]
+        for call in delta.get("tool_calls") or []:
+            if not isinstance(call, dict):
+                continue
+            call_id = call.get("id") or self._indexed.get(call.get("index"))
+            if call.get("id"):
+                self._indexed[call.get("index")] = call["id"]
+                if call["id"] not in self._round:
+                    self._round.append(call["id"])
+                    self._saved.pop(call["id"], None)
+            extra = call.get("extra_content")
+            if not call_id or not isinstance(extra, dict):
+                continue
+            target = self._active.get(call_id)
+            if target is not None:
+                target["extra_content"] = {**target.get("extra_content", {}), **extra}
+            else:
+                self._extra[call_id] = {**self._extra.get(call_id, {}), **extra}
+        self._reasoning_items(delta.get("extra_content"))
+
+    def _reasoning_items(self, extra: Any) -> None:
+        # OpenAI and Codex send a round's encrypted reasoning once, keyed to its first call as Chat keeps it.
+        if not isinstance(extra, dict):
+            return
+        for key, ledger in _REPLAY_LEDGERS.items():
+            items = extra.get(key)
+            if not isinstance(items, list) or not items:
+                continue
+            if not self._round:
+                self.replay.setdefault(ledger, {"byToolCall": {}})["final"] = items
+                continue
+            first = self._round[0]
+            if first in self._saved:
+                self._ledger(ledger)[self._saved[first]] = items
+            else:
+                self._held.setdefault(first, {})[ledger] = items
+
+    def _ledger(self, name: str) -> dict:
+        return self.replay.setdefault(name, {"byToolCall": {}})["byToolCall"]
+
+    def flush_reasoning(self) -> None:
+        if self.reasoning.strip():
+            self.parts.append({"type": "reasoning", "text": self.reasoning})
+            self.reasoning_durations.append(max(0, round(self._thought[-1] - self._thought[0])))
+        self.reasoning = ""
+        self._thought = []
+
+    def _start(self, event: dict) -> None:
+        name = str(event.get("tool_name") or "tool")
+        call_id = event.get("tool_call_id")
+        args = event.get("arguments") if isinstance(event.get("arguments"), dict) else {}
+        fields = {
+            "toolName": name,
+            "args": args,
+            "argsText": event.get("arguments_text") or json.dumps(args, ensure_ascii = False),
+        }
+        call = self._active.get(call_id) if call_id else None
+        if call is not None:
+            call.update(fields)
+            _merge_provenance(call, event.get("provenance"))
+            return
+        self.flush_reasoning()
+        if self.text.strip():
+            self.parts.append({"type": "text", "text": self.text})
+        self.text = ""
+        # Backend ids like call_0 restart each round; GGUF replay strips the uuid back off.
+        call = {
+            "type": "tool-call",
+            "toolCallId": f"{call_id or name}:{uuid.uuid4()}",
+            **fields,
+        }
+        _merge_provenance(call, event.get("provenance"))
+        extra = self._extra.pop(call_id, None) if call_id else None
+        if extra:
+            call["extra_content"] = extra
+        if call_id:
+            self._saved[call_id] = call["toolCallId"]
+            self._calls[call_id] = call
+        for ledger, items in (self._held.pop(call_id, None) or {}).items():
+            self._ledger(ledger)[call["toolCallId"]] = items
+        self._indexed.clear()
+        if call_id:
+            self._active[call_id] = call
+        self.parts.append(call)
+
+
+_REPLAY_LEDGERS = {
+    "openai_responses_reasoning": "openaiResponsesReasoning",
+    "openai_codex_reasoning": "openaiCodexReasoning",
+}
+
+
+def _merge_provenance(call: dict, incoming: Any) -> None:
+    if not isinstance(incoming, dict):
+        return
+    existing = call.get("provenance") or {}
+    merged = {**existing, **incoming}
+    for key in ("healed", "forced", "provisional", "duplicate"):
+        if existing.get(key) is True or incoming.get(key) is True:
+            merged[key] = True
+    call["provenance"] = merged
+
+
+def _tool_result(name: str, result: str) -> Any:
+    from core.inference import mcp_images, search_images
+
+    if name == "web_search":
+        text, images = search_images.split_images_envelope(result)
+        return {"text": text, "webImages": images} if images else result
+    if name.startswith(mcp_images.MCP_TOOL_PREFIX):
+        result, ui = _split_mcp_ui(result)
+        text, images = mcp_images.split_images(result)
+        shaped: dict = {"text": text, "images": images} if images else {"text": result}
+        if ui is not None:
+            shaped["ui"] = ui
+        return shaped if len(shaped) > 1 else result
+    return result
+
+
+def _split_mcp_ui(result: str) -> tuple[str, Optional[dict]]:
+    marker = "\n__MCP_UI__:"
+    start = result.rfind(marker)
+    if start == -1:
+        return result, None
+    end = result.find("\n", start + len(marker))
+    end = len(result) if end == -1 else end
+    try:
+        ui = json.loads(result[start + len(marker) : end])
+    except (ValueError, RecursionError):
+        return result, None
+    if not isinstance(ui, dict) or not isinstance(ui.get("resourceUri"), str):
+        return result, None
+    return result[:start] + result[end:], ui
+
+
+_ABSOLUTE_WEB_URL = re.compile(r"https?://[^\x00-\x20\x7f]+\Z", re.IGNORECASE)
+
+
+def _search_sources(parts: list[dict]) -> list[dict]:
+    from urllib.parse import urlparse
+
+    sources = []
+    for part in parts:
+        result = part.get("result")
+        if part.get("toolName") not in ("web_search", "web_fetch") or not result:
+            continue
+        text = result if isinstance(result, str) else result.get("text") or ""
+        for block in text.split("\n---\n"):
+            title = re.search(r"Title:\s*(.+)", block)
+            url = re.search(r"URL:\s*(.+)", block)
+            if not title or not url:
+                continue
+            href = url[1].strip()
+            # Chat's isSafeNavigableSourceUrl: `https:evil.example` would open as a relative link.
+            if not _ABSOLUTE_WEB_URL.match(href):
+                continue
+            try:
+                if not urlparse(href).hostname:
+                    continue
+            except ValueError:
+                continue
+            snippet = re.search(r"Snippet:\s*(.+)", block)
+            source = {
+                "type": "source",
+                "sourceType": "url",
+                "id": href,
+                "url": href,
+                "title": title[1].strip(),
+            }
+            if snippet and snippet[1].strip():
+                source["metadata"] = {"description": snippet[1].strip()}
+            sources.append(source)
+    return sources
+
+
+async def _collected_reply(response: Any, model: str, steps: _ToolSteps) -> Any:
+    from routes.inference import _collect_chat_completion, _sse_data_lines
+    lines = _sse_data_lines(response.body_iterator)
+    try:
+        return await _collect_chat_completion(steps.relay(lines), model)
+    finally:
+        await lines.aclose()
+
+
 def _pins_local_model(model: Optional[str]) -> bool:
     from routes.inference import _connection_model_ref
     return bool(model) and _connection_model_ref(model) is None
@@ -840,13 +1200,11 @@ async def generate_answer(
 
     from models.inference import ChatCompletionRequest
     from routes.inference import (
-        _chat_completion_from_connection_stream,
         _loaded_slot_ident,
         _relay_split_thinking,
         _responses_should_parse_think_markers,
         allow_model_switch_for_request,
         get_llama_cpp_backend,
-        load_alongside_for_request,
         produce_openai_chat_completions,
         require_for_model_switch,
     )
@@ -878,8 +1236,6 @@ async def generate_answer(
     )
     if allow_switch:
         allow_model_switch_for_request(request.scope)
-        # Keep multiple models loaded: the task model goes beside the user's when it fits, as from Chat's picker.
-        load_alongside_for_request(request.scope)
     away_swap = swap if unattended else None
     refused: list[bool] = []
     if away_swap is not None:
@@ -915,9 +1271,11 @@ async def generate_answer(
                 model_fields = {"model": kept}
             elif not task.get("model") and _translation_only(_loaded_slot_ident()):
                 raise RunFailed("no_model")
+            settings_model = task.get("model") or _chat_checkpoint(model_fields.get("model"))
             # A project folder on a stalled mount must not keep the scheduler from every other task.
             try:
                 (
+                    chat_settings,
                     instructions,
                     (history, chat_parent_id),
                     memory,
@@ -925,7 +1283,8 @@ async def generate_answer(
                 ) = await asyncio.wait_for(
                     asyncio.to_thread(
                         lambda: (
-                            _run_instructions(task, db.now_ms()),
+                            settings := _chat_settings(task, settings_model),
+                            _run_instructions(task, db.now_ms(), settings),
                             _chat_history(task),
                             _run_memory(task),
                             provider
@@ -938,6 +1297,8 @@ async def generate_answer(
                 raise RunFailed("timeout") from None
             mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
             tool_fields = _tool_fields(bool(task.get("webSearch")), bool(mcp_server_ids))
+            if tool_fields.get("tool_choice") != "none":
+                request.state.ui_stream_events = True
             if history and history[-1]["role"] == "user":
                 # Strict chat templates need alternating roles; the task prompt is a user turn.
                 history.append(
@@ -964,6 +1325,7 @@ async def generate_answer(
                     ),
                     **tool_fields,
                     **model_fields,
+                    **(_chat_sampling(chat_settings) if provider is None else {}),
                     **(
                         _reasoning_fields(task.get("reasoningEffort"), True)
                         if provider is not None
@@ -976,6 +1338,7 @@ async def generate_answer(
             if provider is None:
                 # Resolved by the chat route against the model that serves the run, once loaded or routed.
                 payload._scheduled_reasoning_effort = task.get("reasoningEffort")
+                payload._scheduled_seed = chat_settings.get("seed")
 
             if mcp_server_ids:
                 payload._scheduled_mcp_server_ids = mcp_server_ids
@@ -983,6 +1346,7 @@ async def generate_answer(
                 payload.thread_id = mcp_thread = run["id"]
 
             serving: dict = {}
+            steps = _ToolSteps()
 
             async def produce() -> Any:
                 # Settled in this task: slot routing lives in its context, which the caller never sees.
@@ -1014,7 +1378,7 @@ async def generate_answer(
                             ),
                         )
                         cancelled = cancel_event.is_set()
-                        reply = await _chat_completion_from_connection_stream(reply, payload.model)
+                        reply = await _collected_reply(reply, payload.model, steps)
                         # The route sets the cancel event when an in-band error ends the stream.
                         serving["failed"] = not cancelled and int(reply.status_code) >= 400
                     if provider is None:
@@ -1098,17 +1462,22 @@ async def generate_answer(
         raise RunFailed(None, _error_text(data))
     choices = data.get("choices") or [{}]
     message = choices[0].get("message") or {}
-    content = message.get("content") or ""
-    if not content.strip():
+    content = steps.text if steps.parts else message.get("content") or ""
+    if steps.parts:
+        steps.flush_reasoning()
+    if not content.strip() and not any(part["type"] == "text" for part in steps.parts):
         raise RunFailed("empty")
     return Answer(
         content = content,
-        reasoning = message.get("reasoning_content") or "",
+        reasoning = "" if steps.parts else message.get("reasoning_content") or "",
         model = serving.get("model") or data.get("model") or None,
         checkpoint = serving.get("checkpoint"),
         gguf_variant = serving.get("gguf_variant"),
         provider = provider,
         chat_parent_id = chat_parent_id,
+        steps = steps.parts,
+        reasoning_durations = steps.reasoning_durations,
+        replay = steps.replay,
     )
 
 
@@ -1234,14 +1603,23 @@ def _answer_parts(
             "startedAt": started_at,
             "finishedAt": answered_at,
             "durationMs": answered_at - started_at,
-            "toolCalls": [],
+            "toolCalls": [part["toolName"] for part in answer.steps if part["type"] == "tool-call"],
         },
     }
     if answer.reasoning.strip():
         parts.append({"type": "reasoning", "text": answer.reasoning})
         seconds = max(0, round((answered_at - started_at) / 1000))
         metadata.update(reasoningDuration = seconds, reasoningDurations = [seconds])
-    parts.append({"type": "text", "text": answer.content})
+    elif answer.reasoning_durations:
+        metadata.update(
+            reasoningDuration = sum(answer.reasoning_durations),
+            reasoningDurations = answer.reasoning_durations,
+        )
+    metadata.update(answer.replay)
+    parts.extend(answer.steps)
+    if answer.content.strip() or not answer.steps:
+        parts.append({"type": "text", "text": answer.content})
+    parts.extend(_search_sources(answer.steps))
     return parts, metadata
 
 

@@ -557,6 +557,46 @@ def test_a_blank_alias_field_keeps_the_flags_a_reload_would_inherit(monkeypatch)
     assert rec.calls == []
 
 
+@pytest.mark.parametrize("pinned, reloads", [(False, True), (True, False)])
+def test_an_f16_alias_reloads_an_auto_load_but_not_a_pinned_f16_one(monkeypatch, pinned, reloads):
+    # Auto plans the same (f16, f16) pair as a pinned f16 but may have stepped the cache to q8_0.
+    rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
+    rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+        "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16" if pinned else None
+    )
+    alias = {**_FAST, "load_settings": {**_FAST_ALIAS, "kv_cache_dtype": "f16"}}
+    _run_alias_hook(monkeypatch, alias = alias)
+    _run_alias_hook(monkeypatch, alias = alias)
+    assert [c.cache_type_kv for c in rec.calls] == (["f16"] if reloads else [])
+
+
+def test_a_context_only_alias_reloads_a_model_another_alias_pinned_to_f16(monkeypatch):
+    rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
+    rec.backend.last_load_intent = llama_cpp_mod.GgufLoadIntent(
+        "unsloth/a-gguf", n_ctx = 4096, cache_type_kv = "f16"
+    )
+    alias = {**_FAST, "load_settings": {"max_seq_length": 4096}}
+    _run_alias_hook(monkeypatch, alias = alias)
+    _run_alias_hook(monkeypatch, alias = alias)
+    assert [(c.max_seq_length, c.cache_type_kv) for c in rec.calls] == [(4096, None)]
+
+
+def test_a_context_only_alias_is_not_met_by_an_auto_load_the_saved_flags_would_pin(monkeypatch):
+    rec = _loaded_like_the_fast_alias(monkeypatch, flags = [], cache_types = ("f16", "f16"))
+    backend = rec.backend
+    backend.last_load_intent = llama_cpp_mod.GgufLoadIntent("unsloth/a-gguf", n_ctx = 4096)
+    context_only = {"max_seq_length": 4096}
+    monkeypatch.setattr(settings, "get_model_override", lambda model_id: {})
+    assert inference_route._launched_with(backend, context_only) is True
+    saved_flags = ["--cache-type-k", "f16", "--cache-type-v", "f16"]
+    monkeypatch.setattr(
+        settings, "get_model_override", lambda model_id: {"llama_extra_args": saved_flags}
+    )
+    assert inference_route._launched_with(backend, context_only) is False
+    backend.requested_extra_args = saved_flags
+    assert inference_route._launched_with(backend, context_only) is True
+
+
 def _alias_request(
     path,
     alias = _FAST,
@@ -5833,6 +5873,7 @@ def test_count_tokens_forwards_vision_guard_to_switch(
         asyncio.run(inference_route.anthropic_count_tokens(payload, object(), "tester"))
     assert captured["require_vision"] is (image is True)
     assert captured["claim_resident"] is False
+    assert captured["managed_engine_ok"] is False
     assert captured["gguf_only"] is gguf_only
     assert (
         reason in captured["gguf_only_reason"] if reason else captured["gguf_only_reason"] is None
@@ -13559,6 +13600,186 @@ def test_a_saved_managed_engine_target_skips_the_default_image_preflight(
     assert calls and calls[0].engine == "vllm"
 
 
+_STRATA_REPO = "unsloth/Qwen3.8-Flash-Next-GGUF"
+_STRATA_SNAPSHOT = "/cache/models--unsloth--Qwen3.8-Flash-Next-GGUF/snapshots/abc"
+
+
+class _ServerEngine:
+    def __init__(self, alive = True):
+        self._alive = alive
+
+    def alive(self):
+        return self._alive
+
+
+class _StrataOrchestrator:
+    _loaded_by_user_action = True
+
+    def __init__(
+        self,
+        active = _STRATA_REPO,
+        variant = "UD-Q4_K_XL",
+        alive = True,
+    ):
+        self.active_model_name = active
+        self._openai_advertised_id = None
+        self._managed_engine = _ServerEngine(alive)
+        self.models = {
+            active: {"engine": "strata", "gguf_variant": variant, "gguf_hf_repo": _STRATA_REPO}
+        }
+
+
+def _wire_strata(monkeypatch, orchestrator):
+    backend, rec = _wired(
+        monkeypatch, _FakeBackend(None), (_STRATA_SNAPSHOT, "UD-Q4_K_XL", _STRATA_REPO)
+    )
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: orchestrator)
+    monkeypatch.setattr(inference_route, "_peek_inference_backend", lambda: orchestrator)
+    monkeypatch.setattr(resolver, "local_target_is_gguf", lambda *_a, **_kw: True)
+    return rec
+
+
+@pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
+def test_a_gguf_a_server_engine_serves_is_not_reloaded_per_request(monkeypatch, name):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
+    _run_hook(name)
+    _run_hook(name)
+    assert rec.calls == []
+
+
+def test_a_server_engine_gguf_loaded_by_path_answers_its_repo_and_quant(monkeypatch):
+    orchestrator = _StrataOrchestrator(active = _STRATA_SNAPSHOT)
+    rec = _wire_strata(monkeypatch, orchestrator)
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    assert rec.calls == []
+    assert orchestrator._openai_advertised_id == _STRATA_REPO
+    assert inference_route._loaded_identity_satisfies(_STRATA_REPO)
+    assert inference_route._loaded_identity_satisfies(_STRATA_REPO + ":UD-Q4_K_XL")
+
+
+def test_another_quant_than_the_server_engine_serves_still_switches(monkeypatch):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator(variant = "Q8_0"))
+    assert not inference_route._loaded_satisfies(_STRATA_REPO + ":UD-Q4_K_XL")
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    assert len(rec.calls) == 1
+
+
+@pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
+@pytest.mark.parametrize("active", [_STRATA_REPO, _STRATA_SNAPSHOT])
+def test_a_dead_server_engine_does_not_count_as_serving(monkeypatch, name, active):
+    orchestrator = _StrataOrchestrator(active = active, alive = False)
+    orchestrator._openai_advertised_id = _STRATA_REPO
+    rec = _wire_strata(monkeypatch, orchestrator)
+    assert not inference_route._loaded_identity_satisfies(name)
+    _run_hook(name)
+    assert len(rec.calls) == 1
+
+
+def test_a_switch_a_server_engine_served_records_the_alias_on_the_orchestrator(monkeypatch):
+    orchestrator = _StrataOrchestrator()
+    orchestrator.active_model_name = None
+    orchestrator.models = {}
+    rec = _wire_strata(monkeypatch, orchestrator)
+
+    async def _load(request, *_args, **_kwargs):
+        rec.calls.append(request)
+        orchestrator.active_model_name = request.model_path
+        orchestrator.models = {
+            request.model_path: {"engine": "strata", "gguf_variant": "UD-Q4_K_XL"}
+        }
+
+    monkeypatch.setattr(inference_route, "_load_model_impl", _load)
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    assert len(rec.calls) == 1
+    assert orchestrator._openai_advertised_id == _STRATA_REPO
+    assert orchestrator._loaded_by_user_action is False
+    assert rec.backend._openai_advertised_id is None
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    assert len(rec.calls) == 1
+
+
+def test_a_path_named_request_reloads_a_server_engine_gguf_loaded_by_repo_id(monkeypatch):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    _run_hook(_STRATA_SNAPSHOT)
+    assert [c.model_path for c in rec.calls] == [_STRATA_SNAPSHOT]
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    assert len(rec.calls) == 1
+
+
+def test_a_pinned_build_alias_loads_past_a_server_engine_gguf(monkeypatch):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator(variant = "F16"))
+    monkeypatch.setattr(resolver, "local_gguf_pinned_variant", lambda *_a, **_kw: "F16")
+    monkeypatch.setattr(
+        resolver, "resolve_local_gguf", lambda *_a, **_kw: (_STRATA_SNAPSHOT, "F16", _STRATA_REPO)
+    )
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    _run_hook(_STRATA_REPO + ":beta-F16")
+    assert len(rec.calls) == 1
+
+
+def test_a_base_alias_loads_past_a_server_engine_gguf(monkeypatch):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    _run_hook("Qwen3.8-Flash-Next-GGUF:UD-Q4_K_XL")
+    assert len(rec.calls) == 1
+
+
+@pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
+def test_an_endpoint_without_an_engine_relay_does_not_use_a_server_engine_gguf(monkeypatch, name):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    _run_hook(name, gguf_only = True, managed_engine_ok = False)
+    assert len(rec.calls) == 1
+
+
+@pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
+def test_raw_completions_reuse_a_server_engine_gguf(monkeypatch, name):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
+    _run_hook(name, gguf_only = True)
+    assert rec.calls == []
+
+
+def test_a_legacy_quant_alias_loads_past_a_server_engine_gguf(monkeypatch):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator(variant = "Q4_K_M"))
+    monkeypatch.setattr(
+        resolver,
+        "resolve_local_gguf",
+        lambda *_a, **_kw: (_STRATA_SNAPSHOT, "Q4_K_M", _STRATA_REPO),
+    )
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    _run_hook(_STRATA_REPO + ":BF16")
+    assert len(rec.calls) == 1
+
+
+@pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
+def test_an_alias_with_load_settings_loads_past_a_server_engine_gguf(monkeypatch, name):
+    from utils.keyless_api_access import KEYLESS_ADMISSION_STATE_KEY
+
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    alias = {**_FAST, "model": name}
+    monkeypatch.setattr("utils.model_aliases.get_model_aliases", lambda: [alias])
+    request = SimpleNamespace(
+        scope = {"_unsloth_model_alias": alias},
+        state = SimpleNamespace(**{KEYLESS_ADMISSION_STATE_KEY: False}),
+        url = SimpleNamespace(path = "/v1/chat/completions"),
+    )
+    asyncio.run(inference_route._maybe_auto_switch_model(name, request, "tester"))
+    assert len(rec.calls) == 1
+
+
+def test_a_server_engine_gguf_does_not_answer_for_another_root_sharing_its_alias(monkeypatch):
+    orchestrator = _StrataOrchestrator(active = "/root1/model")
+    orchestrator._openai_advertised_id = "model"
+    backend, rec = _wired(monkeypatch, _FakeBackend(None), ("/root2/model", "UD-Q4_K_XL", "model"))
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: orchestrator)
+    monkeypatch.setattr(inference_route, "_peek_inference_backend", lambda: orchestrator)
+    monkeypatch.setattr(resolver, "local_target_is_gguf", lambda *_a, **_kw: True)
+    _run_hook("/root2/model")
+    assert [c.model_path for c in rec.calls] == ["/root2/model"]
+
+
 def test_the_legacy_bare_delete_clears_a_managed_engine_choice(override_store):
     settings.set_model_override("org/Model", engine = "vllm", engine_precision = "int4")
 
@@ -14027,14 +14248,9 @@ def test_a_speech_switch_keeps_the_chat_model_loaded(monkeypatch, mode):
     assert backend.model_identifier == "org/A-GGUF"
 
 
-@pytest.mark.parametrize(
-    "mode,primary_speaks",
-    [("off", False), ("fit", True), ("always", True)],
-)
-def test_a_speech_switch_still_replaces_under_off_or_another_speech_model(
-    monkeypatch, mode, primary_speaks
-):
-    backend, recorder, _slot, gated = _beside_case(monkeypatch, mode, primary_speaks)
+@pytest.mark.parametrize("primary_speaks", [False, True])
+def test_a_speech_switch_still_replaces_under_off(monkeypatch, primary_speaks):
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, "off", primary_speaks)
     asyncio.run(
         inference_route._maybe_auto_switch_model(
             "org/B-GGUF", object(), "tester", require_speech = True
@@ -14052,16 +14268,29 @@ def test_a_chat_switch_keeps_a_loaded_speech_model(monkeypatch):
     assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
 
 
-@pytest.mark.parametrize("primary_speaks", [False, True])
-def test_a_chat_request_naming_a_speech_model_is_classified_by_its_target(
-    monkeypatch, primary_speaks
+@pytest.mark.parametrize(
+    "mode,primary_speaks,audio_type",
+    [
+        ("fit", False, None),
+        ("always", False, None),
+        ("fit", True, "snac"),
+        ("always", True, "snac"),
+    ],
+)
+def test_a_request_naming_another_model_loads_it_beside_under_multiple_models(
+    monkeypatch, mode, primary_speaks, audio_type
 ):
-    _backend, recorder, _slot, gated = _beside_case(monkeypatch, "fit", primary_speaks)
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, mode, primary_speaks, audio_type)
     asyncio.run(inference_route._maybe_auto_switch_model("org/B-GGUF", object(), "tester"))
-    if primary_speaks:
-        assert gated == [] and len(recorder.calls) == 1
-    else:
-        assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
+    assert recorder.calls == [] and len(gated) == 1 and gated[0][0].alongside
+    assert backend.model_identifier == "org/A-GGUF"
+
+
+def test_a_request_naming_another_model_replaces_it_under_off(monkeypatch):
+    backend, recorder, _slot, gated = _beside_case(monkeypatch, "off", False, None)
+    asyncio.run(inference_route._maybe_auto_switch_model("org/B-GGUF", object(), "tester"))
+    assert gated == [] and len(recorder.calls) == 1
+    assert not recorder.calls[0].alongside
 
 
 def test_a_kept_slot_unloaded_before_it_is_reserved_refuses_the_request(monkeypatch):
@@ -14125,6 +14354,7 @@ def test_an_unattended_switch_beside_rechecks_after_the_load_gate_before_replaci
     from contextlib import asynccontextmanager
     from starlette.requests import Request
     from core.scheduled_tasks import scheduler
+    from utils import multi_model_settings
 
     _reset_keepwarm()
     monkeypatch.setattr(kw, "_inflight", 1)
@@ -14133,7 +14363,7 @@ def test_an_unattended_switch_beside_rechecks_after_the_load_gate_before_replaci
     loads = []
     backend, _ = _wired(monkeypatch, _FakeBackend("org/A-GGUF"), ("org/B-GGUF", None, "org/B-GGUF"))
     monkeypatch.setattr(kw, "attended_stamp", lambda: stamp[0])
-    monkeypatch.setattr(inference_route, "_switch_loads_beside", lambda *_: True)
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "fit")
     monkeypatch.setattr(inference_route, "_raise_if_sidecar_swap_in_progress", lambda: None)
 
     @asynccontextmanager

@@ -473,3 +473,56 @@ def test_embedding_eta_leaves_out_the_first_step_warmup():
     _drive_warmup(callback)
 
     assert event_queue.events[-1]["eta_seconds"] == pytest.approx(30 * 55)
+
+
+def _substep_hook_is_trainer_default(callback):
+    # The test Core's layer-major windows apply to every callback (unsloth/models/_layer_major_ga.py, _window_blocker):
+    # the on_substep_end Transformers dispatches must be TrainerCallback's own no-op.
+    from transformers import TrainerCallback
+    fn = getattr(callback, "on_substep_end")
+    return getattr(fn, "__func__", fn) is TrainerCallback.on_substep_end
+
+
+@pytest.mark.parametrize("kind", ["sft", "sft_gguf", "embedding"])
+def test_substep_hook_retires_after_the_first_step_and_returns_on_the_next_train(kind):
+    event_queue = _FakeQueue()
+    if kind == "embedding":
+        callback = _make_embedding_callback(event_queue)
+    else:
+        owner = _make_owner()
+        if kind == "sft_gguf":
+            owner.gguf_file = "/models/base.Q4_K_M.gguf"
+        owner.add_progress_callback(_create_trainer_progress_callback(event_queue))
+        callback = owner._create_progress_callback()
+    args = SimpleNamespace(gradient_accumulation_steps = 4)
+    control = SimpleNamespace(should_training_stop = False)
+    for run in range(2):
+        state = _state()
+        callback.on_train_begin(args, state, control)
+        # The first step reports each micro-batch, so its hook is the callback's own.
+        assert not _substep_hook_is_trainer_default(callback)
+        callback.on_step_begin(args, state, control)
+        before = len(event_queue.events)
+        callback.on_substep_end(args, state, control)
+        assert len(event_queue.events) == before + 1
+        state.global_step = 1
+        callback.on_step_end(args, state, control)
+        # From the second step on it has nothing to report, and layer-major windows may run.
+        assert _substep_hook_is_trainer_default(callback)
+        before = len(event_queue.events)
+        callback.on_substep_end(args, state, control)
+        assert len(event_queue.events) == before
+        state.global_step = 2
+        callback.on_step_end(args, state, control)
+        assert _substep_hook_is_trainer_default(callback)
+
+
+def test_substep_hook_stays_until_the_first_step_ends():
+    owner = _make_owner()
+    callback = owner._create_progress_callback()
+    args = SimpleNamespace(gradient_accumulation_steps = 2)
+    state, control = _state(), SimpleNamespace(should_training_stop = False)
+    callback.on_train_begin(args, state, control)
+    # A step_end before any optimizer step (a resumed run's first callback) leaves the first-step reports on.
+    callback.on_step_end(args, state, control)
+    assert not _substep_hook_is_trainer_default(callback)

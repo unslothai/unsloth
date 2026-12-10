@@ -2334,7 +2334,7 @@ _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
     (AUDIO_PAGE, "[&>button]:", "h", "34px", 1),
     (VIDEO_PAGE, "!", "h", "34px", 1),
     (CHAT_PAGE, "!", "size", "30px", 1),
-    (CHAT_PAGE, "", "size", "30px", 2),
+    (CHAT_PAGE, "", "size", "30px", 3),
     (CHAT_HEADER_MENU, "", "size", "30px", 2),
     (BROWSER_TOGGLE, "", "size", "30px", 1),
 )

@@ -1491,8 +1491,9 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
   return null;
 }
 
-/** With a repo default, keep it wherever it loads, else step down. Without one, the largest
- *  comfortable quant, else the largest that runs, else the smallest. Null when nothing is sized. */
+/** With a repo default, keep it wherever it loads, else the largest smaller quant that runs.
+ *  Without one, the largest comfortable quant, else the largest that runs, else the smallest.
+ *  Null when nothing is sized. */
 export function recommendedQuantForDevice<T extends GgufVariantSizes>(
   variants: readonly T[],
   fitOf: (sizeBytes: number) => GgufFitClass,
@@ -1515,9 +1516,10 @@ export function recommendedQuantForDevice<T extends GgufVariantSizes>(
       ? variant
       : best,
   );
+  const hasDefault = preferred !== null && variants.includes(preferred);
   // Step down from the default when it cannot load, never up past it.
   const candidates =
-    preferred && variants.includes(preferred)
+    hasDefault
       ? ggufVariantFitSizeBytes(preferred) <= 0 ||
         fitOfVariant(preferred) !== "oom"
         ? [preferred]
@@ -1526,7 +1528,12 @@ export function recommendedQuantForDevice<T extends GgufVariantSizes>(
           )
       : bySizeDesc;
   return (
-    candidates.find((variant) => ggufFitIsComfortable(fitOfVariant(variant))) ??
+    candidates.find((variant) => {
+      const fit = fitOfVariant(variant);
+      return hasDefault
+        ? fit !== "oom" && fit !== "streamed"
+        : ggufFitIsComfortable(fit);
+    }) ??
     candidates.find((variant) => fitOfVariant(variant) !== "oom") ??
     smallestFootprint
   );

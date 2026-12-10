@@ -191,11 +191,13 @@ _TC_JSON_START_RE = re.compile(r"(?:<tool_call>|<\|content_invoke_tool_json\|>)\
 _TC_GEMMA_START_RE = re.compile(r"<\|tool_call>\s*call\s*:\s*([\w.\-]+)\s*\{")
 _TC_FUNC_START_RE = re.compile(r"<function=([\w-]+)>\s*")
 _TC_END_TAG_RE = re.compile(r"</tool_call>|<\|end_message\|>")
+_EXAMPLE_TAG_RE = re.compile(r"(<parameter=[\w-]+>)|(</parameter>)|(</function>)")
+_EXAMPLE_CLOSE_RE = re.compile(r"\s*(?:</tool_call>|<\|end_message\|>)")
+_CALL_CLOSE_RE = re.compile(r"</function>|</tool_call>|<\|end_message\|>")
 _TC_GEMMA_END_TAG_RE = re.compile(r"<tool_call\|>")
 _TC_FUNC_CLOSE_RE = re.compile(r"\s*</function>\s*$")
 # Horizontal-whitespace trailing class keeps the wrapping newline; _trim_param_value trims it.
 _TC_PARAM_START_RE = re.compile(r"<parameter=([\w-]+)>[^\S\n]*")
-_TC_PARAM_CLOSE_RE = re.compile(r"\s*</parameter>\s*$")
 _GEMMA_QUOTE = '<|"|>'
 _PARAM_CLOSE_TAG = "</parameter>"
 _FUNC_CLOSE_TAG = "</function>"
@@ -817,6 +819,243 @@ class _OpenParameterIndex:
         return not (i < len(closers) and closers[i] <= pos)
 
 
+class _Nesting:
+    """Parameter nesting in one call, used only when its tags balance (as many ``</parameter>`` as
+    openers) and some value holds another opener. A tag at depth > 0 then sits in a value that a
+    later closer in the call still closes, so it is data even after a quoted pair closed."""
+
+    __slots__ = ("_opens", "_closes")
+
+    def __init__(self, opens: list, closes: list) -> None:
+        self._opens = opens
+        self._closes = closes
+
+    @classmethod
+    def of(cls, content: str, start: int, end: int):
+        # Exact gate: if a closer separates every pair of "<parameter=" strings (a superset of the
+        # openers), no value holds another opener.
+        prev = content.find("<parameter=", start, end)
+        if prev < 0:
+            return None
+        while True:
+            nxt = content.find("<parameter=", prev + 1, end)
+            if nxt < 0:
+                return None
+            if content.find(_PARAM_CLOSE_TAG, prev, nxt) < 0:
+                break
+            prev = nxt
+        opens = [m.start() for m in _TC_PARAM_START_RE.finditer(content, start, end)]
+        if len(opens) < 2:
+            return None
+        closes = []
+        at = content.find(_PARAM_CLOSE_TAG, start, end)
+        while at >= 0:
+            closes.append(at)
+            at = content.find(_PARAM_CLOSE_TAG, at + 1, end)
+        if len(closes) < len(opens):
+            return None
+        bl = bisect.bisect_left
+        if all(bl(closes, a) != bl(closes, b) for a, b in zip(opens, opens[1:])):
+            return None
+        return cls(opens, closes)
+
+    @staticmethod
+    def at_line_start(text: str, pos: int) -> bool:
+        """Only spaces or tabs between pos and the previous newline (bounded by that run, not the line)."""
+        j = pos - 1
+        while j >= 0 and text[j] in " \t":
+            j -= 1
+        return j < 0 or text[j] == "\n"
+
+    def depth(self, pos: int) -> int:
+        return bisect.bisect_left(self._opens, pos) - bisect.bisect_left(self._closes, pos)
+
+    def literal(self, pos: int, limit: int) -> bool:
+        d = self.depth(pos)
+        closes = self._closes
+        return d > 0 and bisect.bisect_left(closes, limit) - bisect.bisect_left(closes, pos) >= d
+
+
+class _GapInside:
+    """``inside(pos)`` for increasing positions after start, settled from the gap since the previous
+    query when it can be (each gap is scanned once, so a body costs linear time overall)."""
+
+    __slots__ = ("_content", "_inside", "_prev", "_prev_inside")
+
+    def __init__(self, content: str, start: int, inside) -> None:
+        self._content = content
+        self._inside = inside
+        self._prev = start
+        self._prev_inside = False
+
+    def __call__(self, pos: int) -> bool:
+        content = self._content
+        # The last opener before pos is in the gap, or else it is the one the previous query was inside.
+        opener = content.rfind("<parameter=", self._prev, pos)
+        if opener >= 0:
+            closed = content.find(_PARAM_CLOSE_TAG, opener, pos) >= 0
+        else:
+            closed = self._prev_inside and content.find(_PARAM_CLOSE_TAG, self._prev, pos) >= 0
+        result = not closed and self._inside(pos)
+        self._prev, self._prev_inside = pos, result
+        return result
+
+
+# Forward-walk steps per text before value_closes_later builds its table (keeps the parse linear).
+_QUOTED_WALK_BUDGET = 16
+
+
+class _QuotedTags:
+    """Tags quoted inside parameter values for one text: whether an open value still closes, and
+    complete calls quoted in one (data up to their close, and the value after them up to its next
+    parameter tag). Every lookup bisects tables built once, keeping the parse linear."""
+
+    __slots__ = (
+        "_content",
+        "_inside",
+        "_param_tags",
+        "_walk_budget",
+        "_closes_from",
+        "_closes_until",
+        "_balance",
+        "_suffix_max",
+        "_last_close",
+        "_scanned_to",
+        "example_starts",
+        "example_ends",
+        "unclosed",
+        "call_closed",
+    )
+
+    @staticmethod
+    def closed_before(content: str, lo: int, pos: int) -> bool:
+        """Exact shortcut for ``not inside(pos)``: a ``</parameter>`` follows the last opener in [lo, pos)."""
+        opener = content.rfind("<parameter=", lo, pos)
+        return opener >= 0 and content.find(_PARAM_CLOSE_TAG, opener, pos) >= 0
+
+    def __init__(self, content: str, inside) -> None:
+        self._content = content
+        self._inside = inside
+        self._param_tags = None
+        self._walk_budget = _QUOTED_WALK_BUDGET
+        # Positions in [from, until) are known to sit in a value that closes later.
+        self._closes_from = self._closes_until = -1
+        self._last_close = -1
+        # A failed example scan is not repeated by later openers.
+        self._scanned_to = 0
+        self.example_starts: list = []
+        self.example_ends: list = []
+        # Quoted openers whose value had not closed yet (mid-stream): the call cannot be complete.
+        self.unclosed: list = []
+        self.call_closed = False
+
+    def _build(self) -> None:
+        content = self._content
+        closes = []
+        at = content.find(_PARAM_CLOSE_TAG)
+        while at >= 0:
+            closes.append(at)
+            at = content.find(_PARAM_CLOSE_TAG, at + 1)
+        tags = [m.start() for m in _TC_PARAM_START_RE.finditer(content)]
+        tags += closes
+        tags.sort()
+        close_at = set(closes)
+        self._param_tags = tags
+        self._balance = list(itertools.accumulate(1 if at in close_at else -1 for at in tags))
+        suffix_max = list(itertools.accumulate(reversed(self._balance), max))
+        suffix_max.reverse()
+        self._suffix_max = suffix_max
+        self._last_close = closes[-1] if closes else -1
+
+    def value_closes_later(self, pos: int) -> bool:
+        """A value open at pos closes later iff the closers-minus-openers count from pos ever goes positive."""
+        if self._closes_from <= pos < self._closes_until:
+            return True
+        if self._param_tags is None:
+            # Walk forward a few tags (usually one: the value's own close); the table is the linear fallback.
+            content = self._content
+            at, level = pos, 0
+            while self._walk_budget > 0:
+                self._walk_budget -= 1
+                close = content.find(_PARAM_CLOSE_TAG, at)
+                if close < 0:
+                    return False
+                opener = _TC_PARAM_START_RE.search(content, at, close)
+                if opener is None:
+                    if level == 0:
+                        # Every position up to this close sees the same positive count.
+                        self._closes_from, self._closes_until = pos, close
+                        return True
+                    level += 1
+                    at = close + len(_PARAM_CLOSE_TAG)
+                else:
+                    level -= 1
+                    at = opener.end()
+            self._build()
+        i = bisect.bisect_left(self._param_tags, pos)
+        level = self._balance[i - 1] if i else 0
+        return i < len(self._param_tags) and self._suffix_max[i] > level
+
+    def in_example(self, pos: int) -> bool:
+        i = bisect.bisect_right(self.example_starts, pos) - 1
+        if i < 0:
+            return False
+        end = self.example_ends[i]
+        if pos < end:
+            return True
+        tags = self._param_tags
+        j = bisect.bisect_left(tags, end)
+        return not (j < len(tags) and tags[j] < pos) and self._last_close > pos
+
+    def _closes_call(self, cm) -> bool:
+        if self.in_example(cm.start()):
+            return False
+        if not self._inside(cm.start()):
+            return True
+        return cm.group() != _FUNC_CLOSE_TAG and not self.value_closes_later(cm.start())
+
+    def note_opener(self, start: int, scan_from: int) -> None:
+        """A quoted ``<function=`` at start; sets call_closed if a real closer since scan_from ended the call."""
+        content = self._content
+        self.call_closed = any(
+            map(self._closes_call, _CALL_CLOSE_RE.finditer(content, scan_from, start))
+        )
+        if self.call_closed:
+            return
+        if not self.value_closes_later(start):
+            self.unclosed.append(start)
+        elif not self.example_ends or start >= self.example_ends[-1]:
+            self._add_example(start)
+
+    def unclosed_within(self, lo: int, hi: int) -> bool:
+        i = bisect.bisect_left(self.unclosed, lo)
+        return i < len(self.unclosed) and self.unclosed[i] < hi
+
+    def _add_example(self, start: int) -> None:
+        if start < self._scanned_to:
+            return
+        if self._param_tags is None:
+            self._build()
+        content = self._content
+        depth = 0
+        m = None
+        for m in _EXAMPLE_TAG_RE.finditer(content, start):
+            if m.group(1):
+                depth += 1
+            elif m.group(2):
+                if not depth:
+                    break
+                depth -= 1
+            else:
+                if not depth:
+                    close = _EXAMPLE_CLOSE_RE.match(content, m.end())
+                    self.example_starts.append(start)
+                    self.example_ends.append(close.end() if close else m.end())
+                    return
+                break
+        self._scanned_to = m.end() if m else len(content)
+
+
 def _func_close_index(
     content: str,
     body_start: int,
@@ -835,11 +1074,27 @@ def _func_close_index(
     return -1
 
 
+def _strip_param_close(val: str, tags: tuple[str, ...] = (_PARAM_CLOSE_TAG,)) -> str:
+    """Drops a terminal close tag and its same-line padding; cost scales with trailing whitespace, not the value."""
+    s = val.rstrip()
+    for tag in tags:
+        if s.endswith(tag):
+            s = s[: -len(tag)]
+            break
+    else:
+        return val
+    body = s.rstrip()
+    nl = s.rfind("\n", len(body))
+    return s[: nl + 1] if nl >= 0 else body
+
+
 def _trim_param_value(val: str) -> str:
     """Trims only the one wrapping newline; strip() would destroy code and diff indentation."""
     if val.startswith("\n"):
         val = val[1:]
-    if val.endswith("\n"):
+    if val.endswith("\r\n"):
+        val = val[:-2]
+    elif val.endswith("\n"):
         val = val[:-1]
     return val
 
@@ -1132,7 +1387,10 @@ def parse_tool_calls_from_text(
             continue
         parsed_items.append((start, span_end, name, arguments))
 
-    inside = _OpenParameterIndex(content).inside
+    inside = _OpenParameterIndex(
+        content,
+        func_closers = (_FUNC_CLOSE_TAG, "</tool_call>", "<|end_message|>"),
+    ).inside
     # Coverage is start-sorted: a running max of ends answers each opener by bisect.
     coverage_starts = [s for s, _e in coverage]
     coverage_max_ends = list(itertools.accumulate((e for _s, e in coverage), max))
@@ -1142,32 +1400,87 @@ def parse_tool_calls_from_text(
         return i >= 0 and pos < coverage_max_ends[i]
 
     mention_spans = tag_mention_spans(content) if "<function" in content else []
-    func_starts = [
-        fm
-        for fm in _TC_FUNC_START_RE.finditer(content)
-        if not inside(fm.start())
-        # `<function=NAME>` alone in backticks names the format; the display keeps it, so it must not run.
-        and not in_tag_mention(mention_spans, fm.start())
-        and not _in_think(fm.start())
-        and not _in_blocked(fm.start())
-        and not _covered(fm.start())
-    ]
+
+    # Built the first time a tag sits inside a value; plain calls never pay for it.
+    quoted = None
+    func_starts = []
+    open_scan = None
+    for fm in _TC_FUNC_START_RE.finditer(content):
+        if inside(fm.start()) or (quoted is not None and quoted.in_example(fm.start())):
+            if open_scan is not None:
+                if quoted is None:
+                    quoted = _QuotedTags(content, inside)
+                quoted.note_opener(fm.start(), open_scan)
+                open_scan = None if quoted.call_closed else fm.start()
+            continue
+        if (
+            # `<function=NAME>` alone in backticks names the format; the display keeps it, so it must not run.
+            in_tag_mention(mention_spans, fm.start())
+            or _in_think(fm.start())
+            or _in_blocked(fm.start())
+            or _covered(fm.start())
+        ):
+            continue
+        func_starts.append(fm)
+        open_scan = fm.end()
     for idx, fm in enumerate(func_starts):
         func_name = fm.group(1)
         body_start = fm.end()
         next_func = func_starts[idx + 1].start() if idx + 1 < len(func_starts) else len(content)
         # Bounded at the next opener, where body_end is capped anyway.
+        nest = _Nesting.of(content, body_start, next_func)
         end_tag = _TC_END_TAG_RE.search(content, body_start, next_func)
+        if not (
+            end_tag is None
+            or (
+                quoted is None
+                and nest is None
+                and _QuotedTags.closed_before(content, body_start, end_tag.start())
+            )
+        ):
+            end_tag = None
+            gap_inside = _GapInside(content, body_start, inside)
+            for cm in _TC_END_TAG_RE.finditer(content, body_start, next_func):
+                pos = cm.start()
+                if (quoted is not None and quoted.in_example(pos)) or (
+                    nest is not None and nest.literal(pos, next_func)
+                ):
+                    continue
+                if gap_inside(pos):
+                    if quoted is None:
+                        quoted = _QuotedTags(content, inside)
+                    if quoted.value_closes_later(pos):
+                        continue
+                end_tag = cm
+                break
         if end_tag:
             body_end = end_tag.start()
         else:
             body_end = len(content)
         body_end = min(body_end, next_func)
         body = content[body_start:body_end]
-        close_idx = _func_close_index(content, body_start, body, inside = inside)
+        func_inside = inside
+        if quoted is not None:
+            gap = _GapInside(content, body_start, inside)
+            func_inside = (
+                (lambda pos, q = quoted, g = gap: q.in_example(pos) or g(pos))
+                if quoted.example_starts
+                else gap
+            )
+        if nest is not None:
+            func_inside = lambda pos, f = func_inside, n = nest, lim = body_end: n.literal(  # noqa: E731
+                pos, lim
+            ) or f(pos)
+        close_idx = _func_close_index(content, body_start, body, inside = func_inside)
         if close_idx >= 0:
             span_end = body_start + close_idx + len(_FUNC_CLOSE_TAG)
             body = body[:close_idx]
+            if (
+                not allow_incomplete
+                and quoted is not None
+                and quoted.unclosed_within(body_start, span_end)
+            ):
+                continue
         elif not allow_incomplete:
             continue
         else:
@@ -1176,7 +1489,60 @@ def parse_tool_calls_from_text(
             span_end = body_end
 
         arguments: dict = {}
+        # Openers inside an open value are literal, unless a line-start one sits in a value missing its own close (dropped </parameter>).
         param_starts = list(_TC_PARAM_START_RE.finditer(body))
+        if (
+            nest is None
+            and (quoted is None or not quoted.example_starts)
+            and (
+                len(param_starts) < 2
+                or all(
+                    body.find(_PARAM_CLOSE_TAG, prev.end(), pm.start()) >= 0
+                    for prev, pm in zip(param_starts, param_starts[1:])
+                )
+            )
+        ):
+            outer = param_starts
+        else:
+            body_inside = _OpenParameterIndex(body).inside
+            outer = [
+                pm
+                for pm in param_starts
+                if not (quoted is not None and quoted.in_example(body_start + pm.start()))
+                # A mid-line opener deeper than the call's own values is quoted; line-start ones stay peers.
+                and not (
+                    nest is not None
+                    and nest.depth(body_start + pm.start()) > 0
+                    and not _Nesting.at_line_start(body, pm.start())
+                )
+                and not body_inside(pm.start())
+            ]
+        if len(outer) < len(param_starts):
+            outer_at = {pm.start() for pm in outer}
+            inner_count = [0] * len(outer)
+            line_start = [False] * len(outer)
+            vidx = -1
+            for pidx, pm in enumerate(param_starts):
+                if pm.start() in outer_at:
+                    vidx += 1
+                    continue
+                inner_count[vidx] += 1
+                nl = body.rfind("\n", param_starts[pidx - 1].end(), pm.start())
+                if nl >= 0 and not body[nl + 1 : pm.start()].strip(" \t"):
+                    line_start[vidx] = True
+            if not any(
+                line_start[vidx]
+                and inner_count[vidx]
+                >= body.count(
+                    _PARAM_CLOSE_TAG,
+                    pm.end(),
+                    outer[vidx + 1].start() if vidx + 1 < len(outer) else len(body),
+                )
+                for vidx, pm in enumerate(outer)
+            ):
+                param_starts = outer
+        else:
+            param_starts = outer
         if len(param_starts) == 1:
             pm = param_starts[0]
             val = body[pm.end() :]
@@ -1186,8 +1552,7 @@ def parse_tool_calls_from_text(
                     continue
                 val = stripped_val[: -len(_PARAM_CLOSE_TAG)]
             else:
-                if val.rstrip().endswith(_PARAM_CLOSE_TAG):
-                    val = _TC_PARAM_CLOSE_RE.sub("", val)
+                val = _strip_param_close(val)
             arguments[pm.group(1)] = _trim_param_value(val)
         else:
             valid_params = True
@@ -1205,8 +1570,7 @@ def parse_tool_calls_from_text(
                         break
                     val = stripped_val[: -len(_PARAM_CLOSE_TAG)]
                 else:
-                    if val.rstrip().endswith(_PARAM_CLOSE_TAG):
-                        val = _TC_PARAM_CLOSE_RE.sub("", val)
+                    val = _strip_param_close(val)
                 arguments[param_name] = _trim_param_value(val)
             if not valid_params:
                 continue
