@@ -751,9 +751,11 @@ def _fp8_converted_from_16bit(model) -> bool:
         return False
 
 
-# GPU classes (compute capability) where load_in_fp8's block-FP8 experts were measured no slower per step than the
-# bf16 grouped GEMM they replace; elsewhere they stay 16 bit unless UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block asks.
-_FP8_EXPERTS_MEASURED = ((12, 0),)
+# GPU classes (compute capability) where load_in_fp8's block-FP8 experts are measured no slower per step than the
+# bf16 grouped GEMM they replace. None yet: on an RTX PRO 6000 (sm120, OLMoE-1B-7B, 512 tokens) a LoRA step took
+# 0.057 s against 0.044 s, for 40% less training memory. So the experts stay 16 bit by default and one line names
+# UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block, which quantizes them anywhere.
+_FP8_EXPERTS_MEASURED = ()
 
 
 def _fp8_experts_keep_16bit_reason(pe, model):
@@ -771,7 +773,7 @@ def _fp8_experts_keep_16bit_reason(pe, model):
         return "the fused FP8 expert GEMM is CUDA only"
     capability = tuple(torch.cuda.get_device_capability(device))
     if capability not in _FP8_EXPERTS_MEASURED:
-        return f"not measured on sm{capability[0]}{capability[1]}"
+        return f"slower per step than bf16 experts, or not measured, on sm{capability[0]}{capability[1]}"
     try:
         from unsloth_zoo.temporary_patches.moe_fp8_grouped import fp8_fused_enabled
         if not fp8_fused_enabled(device):
@@ -808,8 +810,9 @@ def quantize_moe_experts_if_requested(
             reason = _fp8_experts_keep_16bit_reason(pe, model)
             if reason is not None:
                 print(
-                    f"Unsloth: load_in_fp8 keeps the routed experts in 16 bit on this GPU ({reason}). "
-                    "UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block quantizes them to block FP8 (about half their memory)."
+                    f"Unsloth: load_in_fp8 keeps the routed experts in 16 bit ({reason}). "
+                    "Set UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block to store them in block FP8: about half their "
+                    "memory, at some step time."
                 )
                 return 0
     else:

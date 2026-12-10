@@ -146,11 +146,14 @@ def test_keep_16bit_reason_by_device(monkeypatch):
         ((8, 9), "sm89"),
         ((9, 0), "sm90"),
         ((10, 0), "sm100"),
+        ((12, 0), "sm120"),
     ):
         monkeypatch.setattr(
             torch.cuda, "get_device_capability", lambda device = None, c = capability: c
         )
         assert want in loader._fp8_experts_keep_16bit_reason(_stacks_on(cuda), None)
+    assert loader._FP8_EXPERTS_MEASURED == ()  # measured slower on sm120: opt-in everywhere for now
+    monkeypatch.setattr(loader, "_FP8_EXPERTS_MEASURED", ((12, 0),))
     for capability in loader._FP8_EXPERTS_MEASURED:
         monkeypatch.setattr(
             torch.cuda, "get_device_capability", lambda device = None, c = capability: c
