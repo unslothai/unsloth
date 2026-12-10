@@ -32925,6 +32925,18 @@ async def _proxy_to_external_provider(
         )
     # Resolve once so routing, message shape, reasoning and usage all agree with the client.
     api_type = resolve_provider_api_type(provider_type, base_url, api_type)
+    if api_type == "chat_completions" and provider_type == "openai":
+        # Chat Completions has no portable document part. Fail loudly instead of silently
+        # dropping user content; the same request works on a Responses connection.
+        for message in payload.messages:
+            content = message.content
+            if isinstance(content, list) and any(
+                getattr(part, "type", None) == "input_document" for part in content
+            ):
+                raise HTTPException(
+                    status_code = 400,
+                    detail = "This OpenAI-compatible connection uses Chat Completions, which cannot carry document parts. Use a Responses connection or send the document as text.",
+                )
     _refuse_decision_connection(provider_type, api_type)
     if _request_has_video(payload):
         if provider_type not in _VIDEO_URL_PROVIDER_TYPES or (

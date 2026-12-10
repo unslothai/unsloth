@@ -7,13 +7,14 @@ same decision."""
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from core.inference import external_provider as ep
 from core.inference.external_provider import ExternalProviderClient
-from models.inference import ChatMessage
+from models.inference import ChatCompletionRequest, ChatMessage
 from routes.inference import _build_external_messages
 
 
@@ -215,6 +216,30 @@ def test_the_wire_body_follows_the_resolved_protocol():
     assert captured["body"]["stream_options"] == {"include_usage": True}
 
 
+def test_openai_chat_rejects_documents_instead_of_dropping_them():
+    from fastapi import HTTPException
+    from routes import inference
+
+    payload = ChatCompletionRequest(
+        messages = [_user_with_document()],
+        stream = False,
+        provider_type = "openai",
+        provider_base_url = "http://127.0.0.1:8090/v1",
+        external_model = "qwen4",
+    )
+    request = SimpleNamespace(
+        headers = {},
+        state = SimpleNamespace(skip_api_monitor = True),
+        url = SimpleNamespace(path = "/v1/chat/completions"),
+        method = "POST",
+        is_disconnected = lambda: asyncio.sleep(0, result = False),
+    )
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(inference._proxy_to_external_provider(payload, request))
+    assert exc.value.status_code == 400
+    assert "cannot carry document parts" in exc.value.detail
+
+
 def test_responses_keeps_native_openai_parts_and_documents():
     cloud = _build_external_messages(
         [_assistant_with_reasoning_part()],
@@ -291,6 +316,36 @@ def test_chat_completions_leaves_default_reasoning_alone():
 def test_chat_completions_requests_streamed_usage():
     body = _exchange("openai", "http://127.0.0.1:8090/v1")["body"]
     assert body["stream_options"] == {"include_usage": True}
+
+
+def test_unsupported_reasoning_control_surfaces_the_upstream_error():
+    lines: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400, json = {"error": {"message": "unknown field reasoning_effort"}}
+        )
+
+    async def run() -> None:
+        transport = httpx.AsyncClient(transport = httpx.MockTransport(handler))
+        client = _client("openai", "http://127.0.0.1:8090/v1")
+        previous = ep._http_client
+        ep._http_client = transport
+        try:
+            async for line in client.stream_chat_completion(
+                messages = [{"role": "user", "content": "hi"}],
+                model = "m",
+                reasoning_effort = "high",
+            ):
+                lines.append(line)
+        finally:
+            await client.close()
+            await transport.aclose()
+            ep._http_client = previous
+
+    asyncio.run(run())
+    assert any("unknown field reasoning_effort" in line for line in lines)
+    assert any('"error"' in line for line in lines)
 
 
 def test_non_streaming_and_custom_requests_do_not_force_usage():
