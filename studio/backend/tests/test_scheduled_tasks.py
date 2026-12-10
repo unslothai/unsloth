@@ -1205,6 +1205,55 @@ def test_tool_rounds_reusing_a_backend_id_get_distinct_saved_ids():
     assert first["result"] == second["result"] == "r"
 
 
+def test_each_saved_tool_call_keeps_its_round_provenance():
+    def round_(n):
+        provenance = {"source": "local", "round_id": n}
+        return [
+            {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_0",
+             "provenance": {**provenance, "provisional": True}},
+            {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_0",
+             "provenance": provenance},
+            {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "call_0", "result": "r"},
+        ]
+
+    first, second = _relayed_steps(round_(1) + round_(2)).parts
+    assert first["provenance"] == {"source": "local", "round_id": 1, "provisional": True}
+    assert second["provenance"]["round_id"] == 2
+
+
+class EndsOnAToolResult(SearchesTheWeb):
+    async def __call__(self, payload, request, current_subject, *, cancel_on_disconnect):
+        response = await super().__call__(
+            payload, request, current_subject, cancel_on_disconnect = cancel_on_disconnect
+        )
+        frames = []
+        async for chunk in response.body_iterator:
+            frames.append(chunk)
+        # Drop the answer that follows the search.
+        del frames[-2]
+
+        async def chunks():
+            for frame in frames:
+                yield frame
+
+        response.body_iterator = chunks()
+        return response
+
+
+def test_a_run_whose_text_came_before_its_last_tool_call_is_still_saved(monkeypatch):
+    task, run = claim_manual_run(webSearch = True)
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", EndsOnAToolResult())
+    app = SimpleNamespace(state = SimpleNamespace())
+
+    answer = asyncio.run(generate_answer(app, task, run, threading.Event()))
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+
+    _user, assistant = studio_db.list_chat_messages(thread_id)
+    preamble, search, _source = assistant["content"]
+    assert preamble == {"type": "text", "text": "Let me check."}
+    assert search["toolName"] == "web_search" and search["result"]
+
+
 def test_an_mcp_app_result_keeps_its_widget_out_of_the_replayed_text():
     ui = {"resourceUri": "ui://docs/view", "_meta": {"secret": "app-only"}}
     images = '\n__MCP_IMAGES__:[{"data": "aGk=", "mimeType": "image/png"}]'

@@ -838,6 +838,7 @@ class _ToolSteps:
             if kind == "tool_end":
                 call = self._active.pop(event.get("tool_call_id"), None)
                 if call is not None:
+                    _merge_provenance(call, event.get("provenance"))
                     call["result"] = _tool_result(call["toolName"], event.get("result") or "")
                 continue
             if isinstance(event, dict):
@@ -858,6 +859,7 @@ class _ToolSteps:
         if call is not None:
             # A provisional start (arguments still streaming) is completed, not repeated.
             call.update(fields)
+            _merge_provenance(call, event.get("provenance"))
             return
         if self.text.strip():
             self.parts.append({"type": "text", "text": self.text})
@@ -869,9 +871,22 @@ class _ToolSteps:
             "toolCallId": f"{call_id or name}:{self.run_id}:{self._count}",
             **fields,
         }
+        _merge_provenance(call, event.get("provenance"))
         if call_id:
             self._active[call_id] = call
         self.parts.append(call)
+
+
+def _merge_provenance(call: dict, incoming: Any) -> None:
+    # Chat replays a local tool round apart from the next by provenance.round_id.
+    if not isinstance(incoming, dict):
+        return
+    existing = call.get("provenance") or {}
+    merged = {**existing, **incoming}
+    for key in ("healed", "forced", "provisional", "duplicate"):
+        if existing.get(key) is True or incoming.get(key) is True:
+            merged[key] = True
+    call["provenance"] = merged
 
 
 def _tool_result(name: str, result: str) -> Any:
@@ -1231,7 +1246,7 @@ async def generate_answer(
     choices = data.get("choices") or [{}]
     message = choices[0].get("message") or {}
     content = steps.text if steps.parts else message.get("content") or ""
-    if not content.strip():
+    if not content.strip() and not any(part["type"] == "text" for part in steps.parts):
         raise RunFailed("empty")
     return Answer(
         content = content,
@@ -1375,7 +1390,8 @@ def _answer_parts(
         seconds = max(0, round((answered_at - started_at) / 1000))
         metadata.update(reasoningDuration = seconds, reasoningDurations = [seconds])
     parts.extend(answer.steps)
-    parts.append({"type": "text", "text": answer.content})
+    if answer.content.strip() or not answer.steps:
+        parts.append({"type": "text", "text": answer.content})
     parts.extend(_search_sources(answer.steps))
     return parts, metadata
 
