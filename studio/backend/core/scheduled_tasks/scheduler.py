@@ -833,6 +833,7 @@ class _ToolSteps:
         self._round: list[Any] = []
         self._held: dict[Any, dict[str, list]] = {}
         self._saved: dict[Any, str] = {}
+        self._calls: dict[Any, dict] = {}
         self.replay: dict[str, dict] = {}
 
     async def relay(self, lines: Any):
@@ -841,22 +842,42 @@ class _ToolSteps:
                 event = json.loads(line[len("data:") :]) if line.startswith("data:") else None
             except ValueError:
                 event = None
-            kind = event.get("type") if isinstance(event, dict) else None
-            if kind == "tool_start":
-                self._start(event)
+            if not isinstance(event, dict):
+                yield line
                 continue
-            if kind == "tool_end":
-                call = self._active.pop(event.get("tool_call_id"), None)
-                if call is not None:
-                    _merge_provenance(call, event.get("provenance"))
-                    call["result"] = _tool_result(call["toolName"], event.get("result") or "")
-                continue
-            if isinstance(event, dict):
-                for choice in event.get("choices") or []:
-                    self._delta(choice.get("delta") or {})
-                    if choice.get("finish_reason"):
-                        self._round = []
+            # The local loop sends standalone events; a provider running its own tools nests them.
+            nested = event.get("_toolEvent")
+            if isinstance(event.get("type"), str):
+                self._tool_event(event)
+                if event["type"] in ("tool_start", "tool_end"):
+                    continue
+            elif isinstance(nested, dict):
+                self._tool_event(nested)
+            for choice in event.get("choices") or []:
+                self._delta(choice.get("delta") or {})
+                if choice.get("finish_reason"):
+                    self._round = []
             yield line
+
+    def _tool_event(self, event: dict) -> None:
+        kind = event.get("type")
+        if kind == "tool_start":
+            self._start(event)
+        elif kind == "tool_end":
+            call = self._active.pop(event.get("tool_call_id"), None)
+            if call is not None:
+                _merge_provenance(call, event.get("provenance"))
+                call["result"] = _tool_result(call["toolName"], event.get("result") or "")
+        elif kind == "tool_model_note":
+            # Model-only feedback folded into a result after tool_end; a follow-up replays it.
+            call = self._calls.get(event.get("tool_call_id"))
+            suffix = event.get("suffix")
+            if call is not None and isinstance(suffix, str) and suffix:
+                provenance = call.get("provenance") or {}
+                previous = provenance.get("model_suffix")
+                previous = previous if isinstance(previous, str) else ""
+                if not previous.endswith(suffix):
+                    call["provenance"] = {**provenance, "model_suffix": previous + suffix}
 
     def _delta(self, delta: dict) -> None:
         self.text += delta.get("content") or ""
@@ -941,6 +962,7 @@ class _ToolSteps:
             call["extra_content"] = extra
         if call_id:
             self._saved[call_id] = call["toolCallId"]
+            self._calls[call_id] = call
         for ledger, items in (self._held.pop(call_id, None) or {}).items():
             self._ledger(ledger)[call["toolCallId"]] = items
         self._indexed.clear()

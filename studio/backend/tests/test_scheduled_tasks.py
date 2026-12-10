@@ -1386,6 +1386,54 @@ def test_each_round_keeps_its_provider_reasoning_items_by_saved_call(key, ledger
     assert metadata[ledger] == steps.replay[ledger]
 
 
+def test_tool_events_nested_in_a_provider_chunk_are_saved():
+    def chunk(event, content = ""):
+        return {"choices": [{"index": 0, "delta": {"content": content}}], "_toolEvent": event}
+
+    steps = _relayed_steps(
+        [
+            chunk({"type": "tool_start", "tool_name": "web_search", "tool_call_id": "gs_0"}),
+            chunk(
+                {
+                    "type": "tool_end",
+                    "tool_name": "web_search",
+                    "tool_call_id": "gs_0",
+                    "result": "r",
+                }
+            ),
+            {"choices": [{"index": 0, "delta": {"content": "Done."}}]},
+        ]
+    )
+
+    (call,) = steps.parts
+    assert call["toolName"] == "web_search" and call["result"] == "r"
+    assert steps.text == "Done."
+
+
+def test_a_model_note_after_tool_end_is_kept_for_replay():
+    note = {"type": "tool_model_note", "tool_call_id": "call_0", "suffix": "\n\nStop searching."}
+    steps = _relayed_steps(
+        [
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "provenance": {"source": "local", "round_id": 1},
+            },
+            {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "call_0", "result": "r"},
+            note,
+            note,
+        ]
+    )
+
+    (call,) = steps.parts
+    assert call["provenance"] == {
+        "source": "local",
+        "round_id": 1,
+        "model_suffix": "\n\nStop searching.",
+    }
+
+
 def test_a_source_with_an_unparseable_url_is_skipped():
     result = (
         "Title: Bad\nURL: https://[bad\nSnippet: x\n---\n"
