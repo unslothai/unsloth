@@ -18842,6 +18842,7 @@ class LlamaCppBackend:
         if weights - host_bytes <= discrete_bytes:
             return discrete
 
+        # Name-gated: a desktop iGPU shares host RAM too but runs slower than discrete + CPU spill.
         names = {row["index"]: row.get("name") or "" for row in self._run_vulkan_probe(binary)}
         candidates = [
             gpu
