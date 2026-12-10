@@ -145,12 +145,27 @@ def _zoo_cpu_nf4():
     return loader.cpu_bnb_4bit_supported()
 
 
+def _zoo_takes_architecture_skip_modules():
+    import inspect
+
+    try:
+        from unsloth_zoo.cpu import loader
+    except Exception:
+        return False
+    params = inspect.signature(loader.FastCPUModel.from_pretrained).parameters
+    return "architecture_skip_modules" in params
+
+
 def _leaf(name):
     return name.rsplit(".", 1)[-1]
 
 
 @pytest.mark.skipif(
     not _zoo_cpu_nf4(), reason = "no unsloth_zoo CPU backend or no bitsandbytes CPU NF4"
+)
+@pytest.mark.skipif(
+    not _zoo_takes_architecture_skip_modules(),
+    reason = "unsloth_zoo predates the CPU loader's architecture_skip_modules (unsloth-zoo#3565)",
 )
 def test_cpu_nf4_load_keeps_architecture_and_caller_skip_modules_16bit(tmp_path):
     qwen4 = _tiny_qwen4(tmp_path / "qwen4")
