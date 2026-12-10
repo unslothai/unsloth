@@ -4694,6 +4694,21 @@ def rotq_without_gemm_wanted(transformer: Any) -> bool:
     return bool(getattr(transformer, "__dict__", {}).get(ROTQ_WITHOUT_GEMM_ATTR))
 
 
+def gemm_lost_latency(index: int) -> bool:
+    """The unlisted card's Triton GEMM passed its probe and then lost a completed (or stored) latency check to cuBLAS.
+    A failed probe, a timer that raised, or force mode leave no such verdict: those keep the old route."""
+    import math
+
+    if not _UNLISTED_PROBE.get(index):
+        return False
+    timing = _UNLISTED_TIMING.get(index) or {}
+    try:
+        fused, stock = float(timing["fused"]), float(timing["stock"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return math.isfinite(fused) and math.isfinite(stock) and fused > stock > 0
+
+
 def _unlisted_rotated(index: int) -> bool:
     """Unlisted card: ``rotq_h16`` armed for it (probe + its own latency check). Takes no ``diffusion_int8_fused``
     lock: its SwiGLU fusion reaches this through ``rotated_ff`` while holding it."""
@@ -5202,6 +5217,7 @@ def _swap_on(
         and index in _UNLISTED_CARDS
         and tuple(torch.cuda.get_device_capability(index)) in ROTQ_WITHOUT_GEMM_ARCHS
         and unlisted_wanted(torch.cuda.get_device_capability(index))
+        and gemm_lost_latency(index)
         and rotq_without_gemm_wanted(transformer)
     ):
         # sm86 card whose Triton GEMM was raced and lost its latency check (2% either way on an RTX 3060):

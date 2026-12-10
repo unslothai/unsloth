@@ -275,6 +275,10 @@ def _swap(
     monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: rot)
     monkeypatch.setattr(g8, "_op", lambda: "op")
     g8._UNLISTED_CARDS.add(0)
+    if not gemm:
+        # the verdict a lost latency check leaves behind (probe passed, Triton slower than cuBLAS)
+        g8._UNLISTED_PROBE[0] = True
+        g8._UNLISTED_TIMING[0] = {"fused": 6086.0, "stock": 5956.0}
     count = g8._swap_on(lins, None, 0)
     recs = [m.__dict__.get(g8._REC) for m in lins]
     g8.uninstall(lins)
@@ -347,6 +351,8 @@ def test_rotation_without_gemm_never_reaches_an_arch_the_gemm_skips(monkeypatch,
     monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: armed.append(index) or True)
     monkeypatch.setattr(g8, "_op", lambda: "op")
     g8._UNLISTED_CARDS.add(0)
+    g8._UNLISTED_PROBE[0] = True
+    g8._UNLISTED_TIMING[0] = {"fused": 6086.0, "stock": 5956.0}
     count = g8._swap_on(lins, None, 0)
     g8.uninstall(lins)
     assert count == 0 and armed == []
@@ -378,9 +384,49 @@ def test_rotation_without_gemm_reaches_only_sm86(monkeypatch, cap, armed):
     monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: calls.append(index) or True)
     monkeypatch.setattr(g8, "_op", lambda: "op")
     g8._UNLISTED_CARDS.add(0)
+    g8._UNLISTED_PROBE[0] = True
+    g8._UNLISTED_TIMING[0] = {"fused": 6086.0, "stock": 5956.0}
     count = g8._swap_on(lins, None, 0)
     g8.uninstall(lins)
     assert (count == 2) is armed and bool(calls) is armed
+
+
+@pytest.mark.parametrize(
+    "label, probe, timing, armed",
+    [
+        ("lost the latency check", True, {"fused": 11.0, "stock": 10.0}, True),
+        ("failed probe", False, None, False),
+        ("timer raised", True, RuntimeError("timer"), False),
+        ("tie passes the check", True, {"fused": 10.0, "stock": 10.0}, False),
+    ],
+)
+def test_rotation_without_gemm_needs_a_lost_latency_verdict(
+    monkeypatch, label, probe, timing, armed
+):
+    """Through the real ``device_config`` / ``unlisted_config``: only a completed latency loss arms the rotation; a
+    failed probe or a timer that raised keeps the old route (``device_config`` is None in all three)."""
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    _Fake(monkeypatch, (8, 6), probe = probe, timing = timing)
+    cfg = g8.device_config(0)
+    assert (cfg is None) is (label != "tie passes the check"), label
+    assert g8.gemm_lost_latency(0) is armed, label
+
+
+@pytest.mark.parametrize("env", ["1", "force"])
+def test_force_mode_with_a_failed_probe_is_not_a_lost_verdict(monkeypatch, env):
+    monkeypatch.setenv(g8.INT8_GEMM_UNLISTED_ENV, env)
+    _Fake(monkeypatch, (8, 6), probe = False)
+    assert g8.device_config(0) is None
+    assert g8.gemm_lost_latency(0) is False
+
+
+def test_stored_loss_counts_as_a_lost_verdict(monkeypatch):
+    monkeypatch.setattr(
+        g8, "_stored_latency", lambda index, slot: (False, {"fused": 12.0, "stock": 10.0})
+    )
+    fake = _Fake(monkeypatch, (8, 6))
+    assert g8.device_config(0) is None
+    assert fake.timed == [] and g8.gemm_lost_latency(0) is True
 
 
 def test_opt_in_leaves_the_passing_gemm_route_unchanged(monkeypatch):
