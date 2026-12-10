@@ -2424,8 +2424,13 @@ def _install_cell_lower_bound(
         caps: list[tuple[str, bool]] = []
         unknown = False
         for raw in inv.packages:
-            variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}", raw.strip())
-            if variable is not None and _placeholder_is_quoted(inv.raw, variable.group(1)):
+            # The closing brace is optional: the tokeniser eats it as brace expansion when unquoted.
+            variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}?", raw.strip())
+            if variable is not None:
+                # Quoting is required to establish a floor (an unquoted `>=` redirects), but an
+                # unquoted expansion can still replace one: resolve it too, invalidating on any
+                # alternative the shell would not pass through as a single clean argument.
+                quoted = _placeholder_is_quoted(inv.raw, variable.group(1))
                 literals = _interpolated_literals(install_cell, variable.group(1), inv.line_no)
                 if literals is None or not literals:
                     unknown = True  # installs an unknown spec, which may be the target
@@ -2448,6 +2453,9 @@ def _install_cell_lower_bound(
                         or not _requirement_applies(literal, environment)
                     ):
                         outcomes.append(best)
+                        continue
+                    if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
+                        outcomes.append(None)  # unquoted, the shell redirects or splits it
                         continue
                     exact_ver = explicit_pin(sp)
                     if exact_ver is not None:
@@ -2766,10 +2774,49 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
 
     # A binding in the branch opposite the install's own branch can never reach it.
     values = [entry for entry in values if not conflicts(entry[1], entry[2])]
+    # A helper called before the install that writes the variable as a global replaces its
+    # value with one no literal here names.
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        if not any(
+            isinstance(inner, ast.Global) and variable in inner.names for inner in ast.walk(node)
+        ):
+            continue
+        if not any(
+            isinstance(inner, ast.Name)
+            and inner.id == variable
+            and isinstance(inner.ctx, ast.Store)
+            for inner in ast.walk(node)
+        ):
+            continue
+        if any(
+            isinstance(inner, ast.Call)
+            and isinstance(inner.func, ast.Name)
+            and inner.func.id == node.name
+            and inner.lineno <= before_line
+            and not (node.lineno <= inner.lineno <= (node.end_lineno or node.lineno))
+            for inner in ast.walk(tree)
+        ):
+            return None
     guaranteed = [line for _, guards, install_guards, line in values if guards <= install_guards]
-    if values and not guaranteed:
+    # An if/else whose suites both assign also reaches the install on every path, from the
+    # earlier of its two branch assignments onward.
+    branch_first: dict[tuple[int, str], int] = {}
+    for _, guards, entry_guards, line in values:
+        for nid, branch in guards:
+            if nid in if_ids and guards - {(nid, branch)} <= entry_guards:
+                key = (nid, branch)
+                branch_first[key] = min(line, branch_first.get(key, line))
+    exhaustive = [
+        min(branch_first[(nid, "body")], branch_first[(nid, "orelse")])
+        for nid, _branch in branch_first
+        if (nid, "body") in branch_first and (nid, "orelse") in branch_first
+    ]
+    covering = guaranteed + exhaustive
+    if values and not covering:
         return None  # every known binding can be skipped, so an earlier cell's value may reach the install
-    cutoff = max(guaranteed) if guaranteed else 0
+    cutoff = max(covering) if covering else 0
     literals: list[str] = []
     pending = [value for value, _, _, line in values if line >= cutoff]
     while pending:

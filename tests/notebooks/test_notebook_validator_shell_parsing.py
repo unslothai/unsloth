@@ -4999,3 +4999,51 @@ def test_torchao_floor_reads_an_interpolated_literal():
         ]
     )
     assert nv._install_cell_lower_bound(try_else, "torchao") == "0.10.0"
+
+    # An unquoted interpolation can replace a floor (a clean exact pin does), even though it
+    # cannot establish one (an unquoted >= redirects in the shell and invalidates instead).
+    unquoted_pin = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "{_torchao}"',
+            '_legacy = "torchao==0.10.0"',
+            "!pip install --no-deps --force-reinstall {_legacy}",
+        ]
+    )
+    assert nv._install_cell_lower_bound(unquoted_pin, "torchao") == "0.10.0"
+    unquoted_floor = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "{_torchao}"',
+            '_legacy = "torchao>=0.17.0"',
+            "!pip install --no-deps --force-reinstall {_legacy}",
+        ]
+    )
+    assert nv._install_cell_lower_bound(unquoted_floor, "torchao") is None
+
+    # A called helper that writes the variable as a global replaces its value before the install.
+    global_write = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "def downgrade():",
+            "    global _torchao",
+            '    _torchao = "torchao==0.10.0"',
+            "downgrade()",
+            '!pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(global_write, "torchao") is None
+
+    # An if/else assigning on both suites reaches the install on every path.
+    exhaustive = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            "legacy = True",
+            "if legacy:",
+            '    _torchao = "torchao>=0.16.0"',
+            "else:",
+            '    _torchao = "torchao>=0.16.0,<0.18.0"',
+            '!pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(exhaustive, "torchao") == "0.16.0"
