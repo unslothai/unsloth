@@ -1495,6 +1495,11 @@ def load_flux3_pipeline(
     import diffusers
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
+    # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+    from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+    _guard_tokenizer_hub_probe()
+
     token = hf_token or None
     common: dict[str, Any] = {"local_files_only": local_files_only, "cache_dir": _live_cache_dir()}
     if token:

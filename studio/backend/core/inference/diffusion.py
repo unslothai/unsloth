@@ -8071,8 +8071,12 @@ class DiffusionBackend:
             # A cancelled/superseded load raised below; don't log/stamp it onto the current load.
             if self._load_token != token:
                 return
-            # exc_info: clients only get str(exc), so the traceback is only available here.
-            logger.error("diffusion.load_failed: %s", exc, exc_info = True)
+            # exc_info: clients only get str(exc), so the traceback is only available here. Guarded: a console
+            # that cannot encode the record (cp1252 on Windows) must not lose the error the client polls for.
+            try:
+                logger.error("diffusion.load_failed: %s", exc, exc_info = True)
+            except Exception:  # noqa: BLE001
+                pass
             if self._state is not None:
                 from .gpu_arbiter import DIFFUSION, restore_media_need, restore_owner_account
                 from hub.services.models.account_access import restore_resident_metadata
@@ -10984,6 +10988,11 @@ class DiffusionBackend:
             logger.debug("dynamo pre-import skipped: %r", exc)
 
         import diffusers
+
+        # A Hub 429 / offline answer in transformers' Mistral regex probe must not fail a cached tokenizer load.
+        from .tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+        _guard_tokenizer_hub_probe()
 
         # diffusers hard-codes _tqdm_active = True and ignores env vars; silence it so it cannot corrupt logs.
         from loggers.config import quiet_third_party_progress_bars
