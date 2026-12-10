@@ -7686,6 +7686,9 @@ class MLXInferenceBackend:
 
         # Freed before the replacement weights are allocated, for headroom.
         self._model_fusion.close()
+        import gc
+
+        gc.unfreeze()  # a held model, frozen at its load, is only freed by the cycle collector
         self._prompt_cache_mib = (
             prompt_cache_mib if prompt_cache_mib is not None and prompt_cache_mib >= 0 else None
         )
@@ -8111,6 +8114,9 @@ class MLXInferenceBackend:
         self._media_splices = bool(use_vlm and is_vision and not is_distributed) and (
             self._measure_media_splice()
         )
+        # Out of full collections, which over a loaded model stall a reply ~100 ms; unload and the next load unfreeze.
+        gc.collect()
+        gc.freeze()
         logger.info("Model %s loaded successfully", model_name)
         return True
 
@@ -8379,6 +8385,7 @@ class MLXInferenceBackend:
         if self.active_model_name == model_name:
             self.active_model_name = None
         self._clear_prompt_cache()
+        gc.unfreeze()
         gc.collect()
         _drain_generation_streams(mx)
         mx.clear_cache()

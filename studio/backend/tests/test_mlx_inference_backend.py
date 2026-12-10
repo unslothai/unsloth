@@ -384,6 +384,43 @@ def test_mlx_fusion_failure_at_load_still_loads_the_model(monkeypatch, mlx_moe):
     assert (backend._template_reasons, backend._thought_close) == (False, "")
 
 
+def test_a_loaded_model_is_frozen_out_of_full_collections_until_it_is_released(
+    monkeypatch, mlx_moe
+):
+    import gc
+
+    backend = _install_fake_text_stack(monkeypatch, {"p": [1, 2], "generated": [7, 8]}, [])
+    _install_fake_fast_mlx(monkeypatch, [])
+    sys.modules["mlx.core"].clear_cache = lambda: None
+    events = []
+    monkeypatch.setattr(gc, "freeze", lambda: events.append(("freeze", backend._model)))
+    monkeypatch.setattr(gc, "unfreeze", lambda: events.append(("unfreeze", backend._model)))
+    collect = gc.collect
+    monkeypatch.setattr(
+        gc, "collect", lambda *a: events.append(("collect", backend._model)) or collect(*a)
+    )
+    config = SimpleNamespace(identifier = "fake/text", is_vision = False, is_lora = False)
+    held = backend._model
+    assert backend.load_model(config)
+    first = backend._model
+    assert backend.load_model(config)  # a load over a held model unfreezes it before loading
+    second = backend._model
+    assert backend.unload_model("fake/text")
+    # Each freeze follows a collection, and the unload's collection follows its unfreeze.
+    assert [e for e in events if e[0] != "collect"] == [
+        ("unfreeze", held),
+        ("freeze", first),
+        ("unfreeze", first),
+        ("freeze", second),
+        ("unfreeze", None),
+    ]
+    assert [events[i - 1][0] for i, e in enumerate(events) if e[0] == "freeze"] == [
+        "collect",
+        "collect",
+    ]
+    assert events[-2:] == [("unfreeze", None), ("collect", None)]
+
+
 @pytest.mark.parametrize(
     "outcome", ["warmed", "int8", "ane", "failed", "dead_queue", "distributed"]
 )
