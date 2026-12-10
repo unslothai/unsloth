@@ -14820,8 +14820,15 @@ def _move_layers_to_host(layers, picks):
                 ]
             for p in params:
                 if p.device.type == "cuda":
-                    homes.setdefault(i, p.device)
-                    p.data = p.data.to("cpu")
+                    device = p.device
+                    try:
+                        p.data = p.data.to("cpu")
+                    except BaseException:
+                        # A failed copy midway: the moves so far go back, or the old swapper misses them.
+                        homes.setdefault(i, device)
+                        _move_layers_back(layers, homes)
+                        raise
+                    homes.setdefault(i, device)
     return homes
 
 
@@ -14852,9 +14859,11 @@ def _host_first_picks(
     reserve,
     margin = None,
     home = None,
+    max_bytes = None,
 ):
     """Resident layers to move to host RAM so the restore and the reserve fit each card, keeping one layer per card.
-    None if no such set exists. `home`: host-RAM weights get the swapper's card, so only that card may be short."""
+    None if no such set exists. `home`: host-RAM weights get the swapper's card, so only that card may be short.
+    `max_bytes`: the largest swapped block; a bigger pick would grow the slot pool past what was priced."""
     if margin is None:
         margin = globals().get("_HOST_FIRST_MARGIN", 256 * 1024**2)
     sizes = {
@@ -14870,8 +14879,9 @@ def _host_first_picks(
     swapped, picks = set(old), []
     while need:
         device = max(need, key = need.get)
-        candidates = [i for i, (d, _) in sizes.items() if d == device and i not in swapped]
-        if len(candidates) <= 1:
+        resident = [i for i, (d, _) in sizes.items() if d == device and i not in swapped]
+        candidates = [i for i in resident if max_bytes is None or sizes[i][1] <= max_bytes]
+        if len(resident) <= 1 or not candidates:
             return None
         # Spread: the candidate farthest from every swapped layer.
         i = max(
@@ -14920,7 +14930,15 @@ def replan_auto_offload_for_trainer(trainer):
         if any(need > free.get(device, 0) for device, need in restore.items()):
             home = getattr(swapper, "device", None)
             picks = (
-                _host_first_picks(layers, old, restore, free, reserve, home = home)
+                _host_first_picks(
+                    layers,
+                    old,
+                    restore,
+                    free,
+                    reserve,
+                    home = home,
+                    max_bytes = max((b.nbytes() for b in swapper.blocks), default = None),
+                )
                 if optim_only
                 else None
             )

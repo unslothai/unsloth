@@ -381,6 +381,74 @@ def test_host_first_picks_spread_and_keep_a_layer_per_card():
     assert picks(layers, [0, 1], {"cuda:0": 4}, {"cuda:0": 2}, 0, margin = 0) is None
 
 
+def test_host_first_picks_never_grow_the_slot_pool():
+    # A layer bigger than every swapped block would need a bigger slot than the pool priced.
+    ns, state, model, loaded, n = _setup()
+    sizes = {i: ("cuda:0", 2 * n if i in (6, 7) else n) for i in range(8)}
+    ns["_layer_offload_home_bytes"] = lambda layer: sizes[layer]
+    picks = ns["_host_first_picks"]
+    got = picks(
+        list(range(8)),
+        [0, 1],
+        {"cuda:0": 2 * n},
+        {"cuda:0": n},
+        0,
+        margin = 0,
+        home = "cuda:0",
+        max_bytes = n,
+    )
+    assert got and not set(got) & {6, 7}
+    sizes.update({i: ("cuda:0", 2 * n) for i in range(2, 8)})
+    assert (
+        picks(
+            list(range(8)),
+            [0, 1],
+            {"cuda:0": 2 * n},
+            {"cuda:0": n},
+            0,
+            margin = 0,
+            home = "cuda:0",
+            max_bytes = n,
+        )
+        is None
+    )
+
+
+def test_failed_host_copy_puts_the_moved_weights_back():
+    ns, _ = base._harness(1, 0)
+    ns["torch"] = torch
+    calls = []
+
+    class P:
+        def __init__(self, fail):
+            self.fail, self.where = fail, "cuda"
+
+        @property
+        def device(self):
+            return types.SimpleNamespace(type = self.where)
+
+        @property
+        def data(self):
+            return self
+
+        @data.setter
+        def data(self, value):
+            pass
+
+        def to(self, target):
+            if target == "cpu" and self.fail:
+                raise RuntimeError("host OOM")
+            calls.append(target)
+            self.where = "cpu" if target == "cpu" else "cuda"
+            return self
+
+    layers = {3: [P(False), P(True)]}
+    ns["_block_swap_swappable"] = lambda layer: [(str(k), p) for k, p in enumerate(layer)]
+    with pytest.raises(RuntimeError):
+        ns["_move_layers_to_host"](layers, [3])
+    assert layers[3][0].where == "cuda" and calls[0] == "cpu" and len(calls) == 2
+
+
 def test_host_first_picks_only_help_the_swappers_card():
     ns, state, model, loaded, n = _setup()
     sizes = {i: ("cuda:0" if i < 4 else "cuda:1", n) for i in range(8)}
