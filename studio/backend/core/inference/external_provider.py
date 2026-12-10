@@ -268,6 +268,21 @@ def caches_at_the_last_block(
     )
 
 
+# OpenAI API data-residency hosts, documented at
+# developers.openai.com/api/docs/guides/data-residency. Exact hosts only: a subdomain,
+# suffix or userinfo lookalike must keep the self-hosted Chat Completions path.
+_OPENAI_CLOUD_HOSTS = frozenset(
+    {
+        "api.openai.com",
+        "eu.api.openai.com",
+        "us.api.openai.com",
+        "au.api.openai.com",
+        "in.api.openai.com",
+        "jp.api.openai.com",
+    }
+)
+
+
 def _is_azure_openai_host(host: str) -> bool:
     return host.endswith((".openai.azure.com", ".services.ai.azure.com"))
 
@@ -277,12 +292,12 @@ def _is_openai_family_cloud(base_url: Optional[str]) -> bool:
     if not base_url:
         return False
     try:
-        host = (urlparse(base_url).hostname or "").lower()
+        host = (urlparse(base_url).hostname or "").lower().rstrip(".")
     except Exception:
         return False
     if not host:
         return False
-    return host == "api.openai.com" or _is_azure_openai_host(host)
+    return host in _OPENAI_CLOUD_HOSTS or _is_azure_openai_host(host)
 
 
 def resolve_provider_api_type(
@@ -2020,12 +2035,16 @@ class ExternalProviderClient:
         max_temperature = provider_info.get("max_temperature")
         if max_temperature is not None and temperature is not None:
             temperature = min(temperature, max_temperature)
+        # Studio's external proxy answers SSE even when the caller asked stream=false; the OpenAI
+        # Responses path always streamed upstream for the same reason. Keep the Chat Completions
+        # path streaming too, or a JSON completion reaches the SSE frame as bare, undeliverable text.
+        upstream_stream = True if self.provider_type == "openai" else stream
         body: dict[str, Any] = {
             "model": model,
             "messages": _vllm_reasoning_turns(messages)
             if self.provider_type == "vllm"
             else messages,
-            "stream": stream,
+            "stream": upstream_stream,
             "presence_penalty": presence_penalty,
             **_continue_body,
         }
@@ -2035,7 +2054,7 @@ class ExternalProviderClient:
         if top_p is not None:
             body["top_p"] = top_p
         # Only alongside stream=True: the field is rejected on a non-streaming request.
-        if stream and (
+        if upstream_stream and (
             self.provider_type in _USAGE_STREAM_OPTION_PROVIDERS
             # A custom server that reports a window is a llama-server or vLLM, which take the option.
             or self.request_usage

@@ -103,6 +103,80 @@ def test_effective_api_type(provider_type, base_url, api_type, expected):
         asyncio.run(client.close())
 
 
+@pytest.mark.parametrize(
+    "base_url,api_type,expected",
+    [
+        # Global and the documented data-residency hosts keep the managed Responses path.
+        ("https://api.openai.com/v1", "chat_completions", "responses"),
+        ("https://eu.api.openai.com/v1", "chat_completions", "responses"),
+        ("https://us.api.openai.com/v1", "chat_completions", "responses"),
+        ("https://au.api.openai.com/v1", "chat_completions", "responses"),
+        ("https://in.api.openai.com/v1", "chat_completions", "responses"),
+        ("https://jp.api.openai.com/v1", "chat_completions", "responses"),
+        # Case and the DNS root dot normalize; the default HTTPS port is not part of the host.
+        ("https://API.OPENAI.COM/v1", "chat_completions", "responses"),
+        ("https://api.openai.com./v1", "chat_completions", "responses"),
+        ("https://api.openai.com:443/v1", "chat_completions", "responses"),
+        ("https://EU.API.OPENAI.COM./v1", "chat_completions", "responses"),
+        # Existing Azure hosts stay supported.
+        ("https://my.openai.azure.com/openai/v1", "chat_completions", "responses"),
+        ("https://my.services.ai.azure.com/openai/v1", "chat_completions", "responses"),
+        # Local and private endpoints serve Chat Completions.
+        ("http://127.0.0.1:8090/v1", "chat_completions", "chat_completions"),
+        ("http://localhost:8090/v1", "chat_completions", "chat_completions"),
+        ("http://192.168.1.5:8090/v1", "chat_completions", "chat_completions"),
+        ("http://10.0.0.5:8090/v1", "chat_completions", "chat_completions"),
+        # Self-hosted custom domains are not cloud.
+        ("https://gateway.example/v1", "chat_completions", "chat_completions"),
+        ("https://llm.internal.corp/v1", "chat_completions", "chat_completions"),
+        # Exact hostname matching: no suffix, substring or userinfo lookalike passes.
+        ("https://notapi.openai.com/v1", "chat_completions", "chat_completions"),
+        ("https://api.openai.com.evil.example/v1", "chat_completions", "chat_completions"),
+        ("https://eu.api.openai.com.evil.example/v1", "chat_completions", "chat_completions"),
+        ("https://eu-api.openai.com/v1", "chat_completions", "chat_completions"),
+        ("https://api.openai.co/v1", "chat_completions", "chat_completions"),
+        ("https://openai.com/v1", "chat_completions", "chat_completions"),
+        ("https://api.openai.com@evil.example/v1", "chat_completions", "chat_completions"),
+        # An explicit opt-in never depends on the host.
+        ("http://127.0.0.1:8090/v1", "responses", "responses"),
+        ("https://gateway.example/v1", "responses", "responses"),
+        ("https://api.openai.com.evil.example/v1", "responses", "responses"),
+    ],
+)
+def test_cloud_host_detection_is_exact(base_url, api_type, expected):
+    client = _client("openai", base_url, api_type)
+    try:
+        assert client.api_type == expected
+    finally:
+        asyncio.run(client.close())
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://eu.api.openai.com/v1",
+        "https://us.api.openai.com/v1",
+        "https://au.api.openai.com/v1",
+        "https://in.api.openai.com/v1",
+        "https://jp.api.openai.com/v1",
+    ],
+)
+def test_regional_openai_hosts_keep_responses_wire_behavior(base_url):
+    captured = _exchange("openai", base_url)
+    assert captured["path"] == "/v1/responses"
+    assert "messages" not in captured["body"]
+
+    built = _build_external_messages(
+        [_assistant_with_reasoning_part(), _user_with_document()],
+        supports_vision = True,
+        provider_type = "openai",
+        base_url = base_url,
+        api_type = "chat_completions",
+    )
+    assert [part["type"] for part in built[0]["content"]] == ["text", "reasoning"]
+    assert [part["type"] for part in built[1]["content"]] == ["text", "input_document"]
+
+
 def test_saved_openai_responses_opt_in_survives_the_configuration_pipeline(tmp_path, monkeypatch):
     from models.providers import ProviderCreate
     from storage import providers_db
@@ -117,6 +191,39 @@ def test_saved_openai_responses_opt_in_survives_the_configuration_pipeline(tmp_p
     )
     providers_db.create_provider(id = "gateway", **payload.model_dump(exclude = {"encrypted_api_key"}))
     config = providers_db.get_provider("gateway")
+
+    client = _client(config["provider_type"], config["base_url"], config["api_type"])
+    try:
+        assert client.api_type == "responses"
+    finally:
+        asyncio.run(client.close())
+    providers_db.reset_schema_state_for_tests()
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://eu.api.openai.com/v1",
+        "https://us.api.openai.com/v1",
+        "https://au.api.openai.com/v1",
+        "https://in.api.openai.com/v1",
+        "https://jp.api.openai.com/v1",
+    ],
+)
+def test_saved_regional_provider_keeps_responses(tmp_path, monkeypatch, base_url):
+    from models.providers import ProviderCreate
+    from storage import providers_db
+
+    monkeypatch.setattr(providers_db, "studio_db_path", lambda: tmp_path / "studio.db")
+    providers_db.reset_schema_state_for_tests()
+    payload = ProviderCreate(
+        provider_type = "openai",
+        display_name = "Regional",
+        base_url = base_url,
+        api_type = "chat_completions",
+    )
+    providers_db.create_provider(id = "regional", **payload.model_dump(exclude = {"encrypted_api_key"}))
+    config = providers_db.get_provider("regional")
 
     client = _client(config["provider_type"], config["base_url"], config["api_type"])
     try:
@@ -349,17 +456,200 @@ def test_unsupported_reasoning_control_surfaces_the_upstream_error():
     assert any('"error"' in line for line in lines)
 
 
-def test_non_streaming_and_custom_requests_do_not_force_usage():
-    assert (
-        "stream_options"
-        not in _exchange("openai", "http://127.0.0.1:8090/v1", stream = False)["body"]
+def test_non_streaming_openai_chat_keeps_upstream_streaming():
+    # Studio frames external replies as SSE, so the OpenAI chat path always streams upstream.
+    body = _exchange("openai", "http://127.0.0.1:8090/v1", stream = False)["body"]
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+    # Custom keeps the caller's non-streaming request; some gateways reject the usage option.
+    custom = _exchange(
+        "custom",
+        "https://gateway.example/v1",
+        client_kwargs = {"request_usage": False},
+        stream = False,
+    )["body"]
+    assert custom["stream"] is False
+    assert "stream_options" not in custom
+
+
+
+def _route_request():
+    return SimpleNamespace(
+        headers = {},
+        state = SimpleNamespace(skip_api_monitor = True),
+        url = SimpleNamespace(path = "/v1/chat/completions"),
+        method = "POST",
+        is_disconnected = lambda: asyncio.sleep(0, result = False),
     )
-    # Custom still opts in through request_usage because some gateways reject the field.
-    assert (
-        "stream_options"
-        not in _exchange(
-            "custom",
-            "https://gateway.example/v1",
-            client_kwargs = {"request_usage": False},
-        )["body"]
+
+
+def _route_stream(handler, *, stream = False, base_url = "http://127.0.0.1:8090/v1"):
+    """Call the real external proxy route and collect the response body it produces."""
+    from routes import inference
+
+    payload = ChatCompletionRequest(
+        messages = [ChatMessage(role = "user", content = "hi")],
+        stream = stream,
+        provider_type = "openai",
+        provider_base_url = base_url,
+        external_model = "qwen4",
     )
+
+    async def run():
+        transport = httpx.AsyncClient(transport = httpx.MockTransport(handler))
+        previous = ep._http_client
+        ep._http_client = transport
+        try:
+            response = await inference._proxy_to_external_provider(payload, _route_request())
+            chunks = [chunk async for chunk in response.body_iterator]
+            return response, "".join(
+                chunk if isinstance(chunk, str) else chunk.decode("utf-8") for chunk in chunks
+            )
+        finally:
+            await transport.aclose()
+            ep._http_client = previous
+
+    return asyncio.run(run())
+
+
+TEXT_CHUNK_SSE = (
+    b'data: {"id":"chatcmpl-1","object":"chat.completion.chunk",'
+    b'"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
+    b"data: [DONE]\n\n"
+)
+TOOL_CALL_SSE = (
+    b'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[{"index":0,'
+    b'"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function",'
+    b'"function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":null}]}\n\n'
+    b"data: [DONE]\n\n"
+)
+USAGE_ONLY_THEN_TEXT_SSE = (
+    b'data: {"id":"chatcmpl-1","object":"chat.completion.chunk",'
+    b'"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
+    b'data: {"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[],'
+    b'"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}\n\n'
+    b"data: [DONE]\n\n"
+)
+EMPTY_SSE = b"data: [DONE]\n\n"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize(
+    "upstream_sse,expect_content,expect_tool",
+    [
+        (TEXT_CHUNK_SSE, True, False),
+        (TOOL_CALL_SSE, False, True),
+        (EMPTY_SSE, False, False),
+    ],
+)
+def test_openai_chat_sse_framing_matrix(stream, upstream_sse, expect_content, expect_tool):
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200, content = upstream_sse, headers = {"content-type": "text/event-stream"}
+        )
+
+    response, body = _route_stream(handler, stream = stream)
+    assert captured["body"]["stream"] is True
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = [event for event in body.split("\n\n") if event.strip()]
+    assert all(event.startswith("data: ") for event in events)
+    assert events[-1] == "data: [DONE]"
+    parsed = [json.loads(event.removeprefix("data: ")) for event in events[:-1]]
+    delta = parsed[0]["choices"][0]["delta"] if parsed else {}
+    assert ("content" in delta) is expect_content
+    assert ("tool_calls" in delta) is expect_tool
+
+
+def test_openai_chat_non_streaming_hides_usage_unless_requested():
+    response, body = _route_stream(lambda request: httpx.Response(
+        200, content = USAGE_ONLY_THEN_TEXT_SSE, headers = {"content-type": "text/event-stream"}
+    ), stream = False)
+    assert response.headers["content-type"].startswith("text/event-stream")
+    assert '"usage"' not in body
+    assert body.rstrip().endswith("data: [DONE]")
+
+
+def test_openai_chat_upstream_error_stays_sse_framed():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json = {"error": {"message": "bad request"}})
+
+    response, body = _route_stream(handler, stream = False)
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = [event for event in body.split("\n\n") if event.strip()]
+    assert events[0].startswith("data: ")
+    assert json.loads(events[0].removeprefix("data: "))["error"]["message"] == "bad request"
+    assert events[-1] == "data: [DONE]"
+
+
+def test_official_regional_hosts_keep_responses_framing_through_the_route():
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["path"] = request.url.path
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            content = (
+                b'event: response.completed\n'
+                b'data: {"type":"response.completed","response":{"output":[],'
+                b'"usage":{"input_tokens":1,"output_tokens":1}}}\n\n'
+            ),
+            headers = {"content-type": "text/event-stream"},
+        )
+
+    response, body = _route_stream(
+        handler, stream = False, base_url = "https://eu.api.openai.com/v1"
+    )
+    assert captured["path"] == "/v1/responses"
+    assert "input" in captured["body"] and "messages" not in captured["body"]
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = [event for event in body.split("\n\n") if event.strip()]
+    assert all(event.startswith("data: ") for event in events)
+    assert events[-1] == "data: [DONE]"
+
+
+
+def test_non_streaming_openai_chat_keeps_the_sse_contract():
+    captured: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content.decode("utf-8"))
+        # A real upstream answers JSON to stream=false and SSE to stream=true.
+        if captured["body"]["stream"]:
+            return httpx.Response(
+                200,
+                content = (
+                    b'data: {"id":"chatcmpl-1","object":"chat.completion.chunk",'
+                    b'"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":null}]}\n\n'
+                    b"data: [DONE]\n\n"
+                ),
+                headers = {"content-type": "text/event-stream"},
+            )
+        return httpx.Response(
+            200,
+            json = {
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    response, body = _route_stream(handler)
+    # Studio's external proxy answers SSE even when the caller asked stream=false, as the
+    # Responses path always did. The upstream turn must therefore stream too.
+    assert captured["body"]["stream"] is True
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = [event for event in body.split("\n\n") if event.strip()]
+    assert events[0].startswith("data: {")
+    assert json.loads(events[0].removeprefix("data: "))["choices"][0]["delta"]["content"] == "ok"
+    assert events[-1] == "data: [DONE]"
+    assert not body.lstrip().startswith("{")
