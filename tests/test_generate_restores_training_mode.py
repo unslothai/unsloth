@@ -134,8 +134,8 @@ def test_real_for_inference_then_for_training_round_trip():
     try:
         from unsloth.models.vision import FastBaseModel, _generate_restoring_training_mode
         from transformers import LlamaConfig, LlamaForCausalLM
-    except Exception as e:  # no GPU stack here
-        pytest.skip(f"unsloth not importable: {e}")
+    except Exception as e:
+        pytest.skip(reason = f"needs an importable unsloth (GPU stack or CPU backend): {e}")
     config = LlamaConfig(
         vocab_size = 64,
         hidden_size = 32,
