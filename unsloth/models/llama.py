@@ -5195,6 +5195,10 @@ class FastLlamaModel:
             "    try:\n"
             "        from unsloth.models._utils import _unsloth_non_blocking_batches\n"
             "        _unsloth_non_blocking_batches(self)\n"
+            "    except Exception: pass\n"
+            "    try:\n"
+            "        from unsloth.models._utils import _unsloth_resume_data_guard\n"
+            "        _unsloth_resume_data_guard(self, resume_from_checkpoint)\n"
             "    except Exception: pass",
             1,
         )

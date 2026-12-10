@@ -478,6 +478,183 @@ def _unsloth_non_blocking_batches(self):
     return True
 
 
+_DATA_PROGRESS_NAME = "UnslothDataProgress"
+_DATA_PROGRESS_CLASS = None
+# id(trainer.args) -> weakref(trainer): a rebuilt callback gets no ctor args; a ref on args breaks pickling.
+_DATA_PROGRESS_TRAINERS = {}
+
+
+def _updates_per_epoch(
+    args,
+    trainer = None,
+    dataloader = None,
+):
+    try:
+        n = len(dataloader)
+    except Exception:
+        return None
+    if not n:
+        return None
+    get_sp = getattr(trainer, "get_sp_size", None)
+    if callable(get_sp):
+        try:
+            n *= max(1, int(get_sp()))
+        except Exception:
+            pass
+    accumulation = int(args.gradient_accumulation_steps)
+    return max(n // accumulation + int(n % accumulation > 0), 1)
+
+
+def _batch_layout(
+    args,
+    trainer = None,
+    dataloader = None,
+):
+    """Samples per optimizer step from the Trainer's total: effective batch, data-parallel ranks only."""
+    try:
+        per_device = int(getattr(trainer, "_train_batch_size", None) or args.train_batch_size)
+        accumulation = int(args.gradient_accumulation_steps)
+        total = None
+        get_total = getattr(trainer, "get_total_train_batch_size", None)
+        if callable(get_total):
+            try:
+                total = int(get_total(args))
+            except Exception:
+                total = None
+        if not total:
+            total = per_device * accumulation * max(1, int(args.world_size))
+        # split_batches: ranks share one batch, so the step size does not grow with world size.
+        split = getattr(getattr(trainer, "accelerator", None), "split_batches", None)
+        if split is None:
+            split = getattr(getattr(args, "accelerator_config", None), "split_batches", False)
+        if split is True:
+            total = per_device * accumulation
+        return {
+            "rows_per_step": total,
+            "per_device_train_batch_size": per_device,
+            "gradient_accumulation_steps": accumulation,
+            "data_parallel_size": max(1, total // max(1, per_device * accumulation)),
+            "updates_per_epoch": _updates_per_epoch(args, trainer, dataloader),
+        }
+    except Exception:
+        return None
+
+
+def _data_progress_callback():
+    global _DATA_PROGRESS_CLASS
+    if _DATA_PROGRESS_CLASS is not None:
+        return _DATA_PROGRESS_CLASS
+    from transformers import TrainerCallback
+    from transformers.trainer_callback import ExportableState
+
+    class UnslothDataProgress(TrainerCallback, ExportableState):
+        def __init__(self):
+            self.layout = None
+            self.last_warning = None
+
+        def on_train_begin(self, args, state, control, **kwargs):
+            # Runs after the checkpoint's TrainerState is restored and the effective batch is set.
+            callbacks = getattr(state, "stateful_callbacks", None)
+            saved = callbacks.get(_DATA_PROGRESS_NAME) if isinstance(callbacks, dict) else None
+            if isinstance(saved, list):
+                saved = saved[0] if saved else None
+            saved = (saved or {}).get("attributes") if isinstance(saved, dict) else None
+            ref = _DATA_PROGRESS_TRAINERS.get(id(args))
+            trainer = ref() if ref is not None else None
+            if trainer is not None and getattr(trainer, "args", None) is not args:
+                trainer = None
+            self.layout = _batch_layout(args, trainer, kwargs.get("train_dataloader"))
+            self.last_warning = None
+            if state.global_step and not getattr(args, "ignore_data_skip", False):
+                self.last_warning = _resume_data_skip_mismatch(
+                    (saved or {}).get("layout"), self.layout, state.global_step
+                )
+                if self.last_warning is not None:
+                    logger.warning(self.last_warning)
+            # A checkpoint from before this callback has no entry, and the Trainer's save indexes it.
+            if isinstance(callbacks, dict):
+                callbacks.setdefault(_DATA_PROGRESS_NAME, self.state())
+
+        def state(self):
+            return {"args": {}, "attributes": {"layout": self.layout}}
+
+    UnslothDataProgress.__qualname__ = _DATA_PROGRESS_NAME
+    _DATA_PROGRESS_CLASS = UnslothDataProgress
+    return UnslothDataProgress
+
+
+def _data_position(layout, global_step):
+    rows, per_epoch = layout.get("rows_per_step"), layout.get("updates_per_epoch")
+    if per_epoch:
+        return global_step // per_epoch, (global_step % per_epoch) * rows
+    return 0, global_step * rows
+
+
+def _resume_data_skip_mismatch(saved, current, global_step):
+    if not isinstance(saved, dict) or not isinstance(current, dict) or not global_step:
+        return None
+    old, new = saved.get("rows_per_step"), current.get("rows_per_step")
+    if not old or not new:
+        return None
+    (old_epoch, old_at), (new_epoch, new_at) = (
+        _data_position(saved, global_step),
+        _data_position(current, global_step),
+    )
+    if (old_epoch, old_at) == (new_epoch, new_at):
+        return None
+
+    def split(layout):
+        return (
+            f"per-device {layout.get('per_device_train_batch_size')} x accumulation "
+            f"{layout.get('gradient_accumulation_steps')} x {layout.get('data_parallel_size')} "
+            "data-parallel processes"
+        )
+
+    if old_epoch == new_epoch:
+        what = "skips" if new_at > old_at else "replays"
+        effect = (
+            f"this resume {what} {abs(new_at - old_at)} samples (it starts at sample {new_at} of "
+            f"epoch {new_epoch + 1}, the checkpoint stopped at sample {old_at})"
+        )
+    else:
+        effect = (
+            f"this resume starts at sample {new_at} of epoch {new_epoch + 1}, but the checkpoint "
+            f"stopped at sample {old_at} of epoch {old_epoch + 1}"
+        )
+    if old == new:
+        return (
+            f"Unsloth: resuming at step {global_step} with {saved.get('updates_per_epoch')} "
+            f"optimizer steps per epoch in the checkpoint but {current.get('updates_per_epoch')} now "
+            f"({split(current)}; the dataset size or dataloader_drop_last changed), so {effect}."
+        )
+    return (
+        f"Unsloth: resuming at step {global_step} with {new} samples per optimizer step "
+        f"({split(current)}), but the checkpoint was trained with {old} ({split(saved)}). "
+        f"The data skip counts optimizer steps, so {effect}. Keep per-device batch size x "
+        f"gradient accumulation x data-parallel processes at {old} to resume on the exact next "
+        "sample."
+    )
+
+
+def _unsloth_resume_data_guard(self, resume_from_checkpoint = None):
+    import weakref
+
+    callbacks = getattr(getattr(self, "callback_handler", None), "callbacks", None)
+    if callbacks is None:
+        return None
+    args = getattr(self, "args", None)
+    if args is not None:
+        for key in [k for k, ref in _DATA_PROGRESS_TRAINERS.items() if ref() is None]:
+            _DATA_PROGRESS_TRAINERS.pop(key, None)
+        _DATA_PROGRESS_TRAINERS[id(args)] = weakref.ref(self)
+    for cb in callbacks:
+        if type(cb).__name__ == _DATA_PROGRESS_NAME:
+            return cb
+    cb = _data_progress_callback()()
+    self.add_callback(cb)
+    return cb
+
+
 def _unsloth_reset_stray_compile_cache(self):
     # A manual forward/backward under torch.compile BEFORE trainer.train() caches a forward plus AOTAutograd backward graph in a one-off context, and reusing it poisons training with NaN/zero gradients, so drop the cache. Module-level, so the SFT auto-packing wrapper and the plain-Trainer loop can run it too.
     import os
