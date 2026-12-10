@@ -13097,8 +13097,10 @@ async def _maybe_auto_switch_model(
             ]
             if not _matches_any(target_id, loaded_keys):
                 # A shared alias cannot vouch for a different path.
-                if _looks_like_local_path(target_id) and _looks_like_local_path(
-                    orchestrator.active_model_name
+                # A path-named request reloads, so the path is what the resident then answers to.
+                if _looks_like_local_path(target_id) and (
+                    _looks_like_local_path(orchestrator.active_model_name)
+                    or _looks_like_local_path(requested_model)
                 ):
                     return False
                 if not _matches_any(override_id, loaded_keys):

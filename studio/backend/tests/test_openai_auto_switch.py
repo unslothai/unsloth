@@ -13657,6 +13657,15 @@ def test_a_switch_a_server_engine_served_records_the_alias_on_the_orchestrator(m
     assert len(rec.calls) == 1
 
 
+def test_a_path_named_request_reloads_a_server_engine_gguf_loaded_by_repo_id(monkeypatch):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    _run_hook(_STRATA_SNAPSHOT)
+    assert [c.model_path for c in rec.calls] == [_STRATA_SNAPSHOT]
+    _run_hook(_STRATA_REPO + ":UD-Q4_K_XL")
+    assert len(rec.calls) == 1
+
+
 def test_a_server_engine_gguf_does_not_answer_for_another_root_sharing_its_alias(monkeypatch):
     orchestrator = _StrataOrchestrator(active = "/root1/model")
     orchestrator._openai_advertised_id = "model"
