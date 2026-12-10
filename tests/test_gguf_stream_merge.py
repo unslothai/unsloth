@@ -252,6 +252,15 @@ def test_kill_switch_and_unsupported_requests_take_the_16bit_route(tmp_path, mon
     assert sm.plan_stream_merge(model, None, ["Q4_K_M", "quantized"])[0] is not None
 
 
+def test_trained_base_biases_take_the_16bit_route(tmp_path):
+    model = _packed_lora(tmp_path)
+    model.requires_grad_(False)
+    for config in model.peft_config.values():
+        config.bias = "all"
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is None and "bias" in reason
+
+
 def test_moved_source_or_changed_blocks_fall_back(tmp_path):
     model = _packed_lora(tmp_path)
     plan, _ = sm.plan_stream_merge(model, None, "q4_k_m")

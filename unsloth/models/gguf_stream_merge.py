@@ -440,6 +440,9 @@ def plan_stream_merge(
             return None, "modules_to_save / trainable tokens"
         if getattr(config, "use_dora", False) or getattr(config, "lora_bias", False):
             return None, "DoRA / LoRA bias"
+        # bias = "all" / "lora_only" trains the base biases, frozen or not later; the copied GGUF biases would drop it.
+        if str(getattr(config, "bias", "none") or "none") != "none":
+            return None, f"bias = {config.bias!r} trains the base biases"
     for name, parameter in model.named_parameters():
         if parameter.requires_grad and "lora_" not in name:
             return None, f"trainable non-LoRA parameter {name}"
