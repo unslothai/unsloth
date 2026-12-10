@@ -425,6 +425,7 @@ def _prequant_transformer_bytes(
     if normalize_memory_mode(getattr(request, "memory_mode", None)) == MEMORY_MODE_BALANCED:
         return None
     scheme = "int8" if quant == "auto" else quant
+    rocm_hosted = False
     # The loader seeds a root checkpoint only when its planned scheme accepts it: an
     # automatic pick needs a dense-supported target (CUDA bf16 without ROCm or a torchao
     # stub), and on any other target only an explicit int8 pick may seed, through the
@@ -445,6 +446,7 @@ def _prequant_transformer_bytes(
             if quant == "auto":
                 return None
             from core.inference.diffusion import _rocm_hosted_int8_route_reason
+
             if (
                 _rocm_hosted_int8_route_reason(
                     fam,
@@ -458,6 +460,7 @@ def _prequant_transformer_bytes(
                 is None
             ):
                 return None
+            rocm_hosted = True
         elif device == "cuda":
             # An uncompilable CUDA target also declines the seed: the loader keeps the
             # dense weights rather than run an uncompiled quantised transformer.
@@ -540,8 +543,13 @@ def _prequant_transformer_bytes(
                         and released
                     ):
                         return None
-                if _probed_unusable(scheme, _smoke_cache_device_key(str(device), gpu_ordinal)):
-                    return None
+                device_key = _smoke_cache_device_key(str(device), gpu_ordinal)
+                if _probed_unusable(scheme, device_key):
+                    # AUTO walks past a failed INT8 smoke rung to FP8, like the loader
+                    # ladder; only a failed FP8 probe too leaves the seed unpriced.
+                    if "fp8" not in repos or _probed_unusable("fp8", device_key):
+                        return None
+                    scheme = "fp8"
     except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing
         pass
     planned_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
@@ -557,13 +565,17 @@ def _prequant_transformer_bytes(
         return None
     from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
 
-    scheme = "int8" if quant == "auto" else quant
     try:
         source = resolve_prequant_source(
             fam, scheme, base_repo = getattr(request, "model_path", None)
         )
     except Exception:  # noqa: BLE001 - unresolved: unpriced, as before
         source = None
+    if rocm_hosted and source is not None:
+        # The ROCm hosted route reads only the ConvRot checkpoint, so a plain int8
+        # file beside it must not stand in for the denoiser.
+        from core.inference.diffusion_rocm_hosted_int8 import rocm_convrot_source
+        source = rocm_convrot_source(source)
     location = (
         getattr(source, "location", None) if getattr(source, "kind", None) == "repo" else None
     )
