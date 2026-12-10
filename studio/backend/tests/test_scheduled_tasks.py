@@ -1150,7 +1150,9 @@ def test_a_web_search_run_saves_the_searches_it_made_with_the_answer(monkeypatch
     assert search["args"] == {"query": "latest python release"}
     assert "https://www.python.org/downloads/latest/" in search["result"]
     assert reply == {"type": "text", "text": "Python 3.15.2 is the latest release."}
-    assert source["type"] == "source" and source["url"] == "https://www.python.org/downloads/latest/"
+    assert (
+        source["type"] == "source" and source["url"] == "https://www.python.org/downloads/latest/"
+    )
     assert assistant["metadata"]["responseDetails"]["toolCalls"] == ["web_search"]
 
 

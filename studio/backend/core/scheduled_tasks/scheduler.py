@@ -904,7 +904,6 @@ def _search_sources(parts: list[dict]) -> list[dict]:
 
 async def _collected_reply(response: Any, model: str, steps: _ToolSteps) -> Any:
     from routes.inference import _collect_chat_completion, _sse_data_lines
-
     lines = _sse_data_lines(response.body_iterator)
     try:
         return await _collect_chat_completion(steps.relay(lines), model)
@@ -1335,9 +1334,7 @@ def _answer_parts(
             "startedAt": started_at,
             "finishedAt": answered_at,
             "durationMs": answered_at - started_at,
-            "toolCalls": [
-                part["toolName"] for part in answer.steps if part["type"] == "tool-call"
-            ],
+            "toolCalls": [part["toolName"] for part in answer.steps if part["type"] == "tool-call"],
         },
     }
     if answer.reasoning.strip():
