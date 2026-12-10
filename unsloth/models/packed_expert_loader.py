@@ -70,7 +70,7 @@ def _scan(checkpoint_files) -> dict:
         path = str(path)
         if not path.endswith(".safetensors"):
             return {}
-        with safe_open(path, framework="pt") as f:
+        with safe_open(path, framework = "pt") as f:
             for key in f.keys():
                 m = _EXPERT_KEY.match(key)
                 if m is None:
@@ -235,7 +235,7 @@ def _ep_cut(model, module):
     return cut(model, module) if callable(cut) else None
 
 
-def _swap_in_placeholders(plan, model=None):
+def _swap_in_placeholders(plan, model = None):
     for item in plan:
         module = item["module"]
         # Under expert parallel loading the placeholders and the fill hold this rank's experts only.
@@ -254,15 +254,15 @@ def _swap_in_placeholders(plan, model=None):
                 module.register_parameter(
                     f"{_PLACEHOLDER}{stack}_{kind}",
                     torch.nn.Parameter(
-                        torch.empty(shape, dtype=dtype, device=param.device), requires_grad=False
+                        torch.empty(shape, dtype = dtype, device = param.device), requires_grad = False
                     ),
                 )
-            module.__dict__[stack] = torch.empty(0, dtype=param.dtype, device="meta")
+            module.__dict__[stack] = torch.empty(0, dtype = param.dtype, device = "meta")
         item["originals"] = originals
         item["dtype"] = originals["gate_up_proj"].dtype
 
 
-def _restore(plan, model=None):
+def _restore(plan, model = None):
     if model is not None:
         for attr, value in model.__dict__.pop("_unsloth_packed_ignore_backup", {}).items():
             if value is _UNSET:
@@ -354,7 +354,7 @@ class _Shards:
         if path not in self.files:
             # each expert is read once into a preallocated buffer: pread where mmap -> GPU is slow
             self.files[path] = safe_open(
-                path, framework="pt", device="cpu", **pread_backend_kwargs()
+                path, framework = "pt", device = "cpu", **pread_backend_kwargs()
             )
         return self.files[path].get_tensor(key)
 
@@ -382,10 +382,10 @@ def _fill(item, shards):
                 "need a GPU or CPU device map. Load with an explicit device_map that keeps the experts off disk."
             )
         # Fresh buffers in the storage dtypes: a load-time cast of the placeholders must not round the scales.
-        codes = torch.empty(tuple(holders["codes"].shape), dtype=torch.uint8, device=device)
-        scales = torch.empty(tuple(holders["scales"].shape), dtype=torch.uint8, device=device)
+        codes = torch.empty(tuple(holders["codes"].shape), dtype = torch.uint8, device = device)
+        scales = torch.empty(tuple(holders["scales"].shape), dtype = torch.uint8, device = device)
         glob = (
-            torch.empty(tuple(holders["global"].shape), dtype=torch.float32, device=device)
+            torch.empty(tuple(holders["global"].shape), dtype = torch.float32, device = device)
             if "global" in holders
             else None
         )
@@ -430,25 +430,25 @@ def _fill(item, shards):
         if fmt == "mxfp8":
             param = pe.Mxfp8ExpertParam(
                 codes,
-                packed_scales=scales,
-                packed_dtype=dtype,
-                packed_transposed=transposed,
+                packed_scales = scales,
+                packed_dtype = dtype,
+                packed_transposed = transposed,
             )
         else:
             param = pe.Nvfp4ExpertParam(
                 codes,
-                packed_scales=scales,
-                packed_global=glob,
-                packed_dtype=dtype,
-                packed_global_mode="multiply" if fmt == "nvfp4_modelopt" else "divide",
-                packed_transposed=transposed,
+                packed_scales = scales,
+                packed_global = glob,
+                packed_dtype = dtype,
+                packed_global_mode = "multiply" if fmt == "nvfp4_modelopt" else "divide",
+                packed_transposed = transposed,
             )
         module.__dict__.pop(stack, None)
         if keep:
             module._parameters[stack] = param
         else:
             module._parameters[stack] = torch.nn.Parameter(
-                param.dequantize(dtype), requires_grad=False
+                param.dequantize(dtype), requires_grad = False
             )
         if cut is not None:
             _mark_cut(module, stack, param, cut)
@@ -552,7 +552,7 @@ def _before_loading(
     quantizer,
     model,
     checkpoint_files,
-    device_map=None,
+    device_map = None,
 ):
     # dequantize=True asks transformers for 16-bit experts; its own (lossy) path is left as it is.
     if getattr(getattr(quantizer, "quantization_config", None), "dequantize", False):
@@ -774,7 +774,6 @@ def _fp8_experts_keep_16bit_reason(pe, model):
         return f"not measured on sm{capability[0]}{capability[1]}"
     try:
         from unsloth_zoo.temporary_patches.moe_fp8_grouped import fp8_fused_enabled
-
         if not fp8_fused_enabled(device):
             return "the fused FP8 expert GEMM is unavailable here"
     except Exception as exc:
@@ -784,8 +783,8 @@ def _fp8_experts_keep_16bit_reason(pe, model):
 
 def quantize_moe_experts_if_requested(
     model,
-    full_finetuning=False,
-    load_in_fp8=False,
+    full_finetuning = False,
+    load_in_fp8 = False,
 ) -> int:
     """UNSLOTH_MOE_EXPERTS_QUANTIZE=nvfp4|mxfp4|nf4|fp8_block: round-to-nearest the 16-bit routed-expert stacks after
     load. load_in_fp8 on a 16-bit checkpoint converts only nn.Linear, so its routed-expert stacks (most of an MoE's
@@ -835,7 +834,7 @@ def quantize_moe_experts_if_requested(
     if summary is None:
         count = pe.quantize_moe_expert_stacks(model, fmt)
     else:
-        count = pe.quantize_moe_expert_stacks(model, fmt, summary=summary)
+        count = pe.quantize_moe_expert_stacks(model, fmt, summary = summary)
     count -= _keep_one_expert_preloads_dense(one_expert, had_quant_state, summary)
     _restore_expert_preloads(preloaded)
     for line in _quantize_summary_lines(fmt, count, summary):
