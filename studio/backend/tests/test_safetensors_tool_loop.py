@@ -5981,8 +5981,16 @@ def test_a_caller_tool_neither_runs_in_a_forced_turn_nor_loads_skills(monkeypatc
     assert not [e for e in events if e["type"] == "client_tool_calls"]
 
 
-@pytest.mark.parametrize("pages, turns_left, raised", [(1, 5, True), (2, 5, False), (1, 1, False)])
-def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(pages, turns_left, raised):
+# A forced tool the template dropped forces nothing (lookup), one it renders does (web_search).
+@pytest.mark.parametrize("clients", [True, False])
+@pytest.mark.parametrize(
+    "pages, turns_left, forced, raised",
+    [(1, 5, None, True), (2, 5, None, False), (1, 1, None, False)]
+    + [(1, 5, "lookup", True), (1, 5, "web_search", False)],
+)
+def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(
+    pages, turns_left, forced, raised, clients
+):
     from core.inference.context_window import tool_result_budget
 
     read = (
@@ -5995,7 +6003,10 @@ def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(pages, tu
         run_safetensors_tool_loop(
             single_turn = lambda _m, **_k: iter(next(turns, [])),
             messages = [{"role": "user", "content": "old turn " * 5_000}],
-            tools = [{"type": "function", "function": {"name": "web_search"}}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("web_search", "lookup")],
+            renderable_tools = [{"type": "function", "function": {"name": "web_search"}}],
+            client_tool_names = frozenset({"lookup"} if clients else ()),
+            tool_choice = forced and {"type": "function", "function": {"name": forced}},
             execute_tool = lambda *_a, **k: budgets.append(k.get("result_budget_tokens")) or "page",
             context_length = 8_192,
             max_tokens = 1_024,
@@ -6005,4 +6016,4 @@ def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(pages, tu
     )
     # Only the batch's last read sees no call still to come, as on llama-server.
     assert (budgets[0] == tool_result_budget(8_192, 1_024, 100)) is raised
-    assert [p["role"] for p in previewed] == ["tool"] * (turns_left > 1)
+    assert [p["role"] for p in previewed] == ["tool"] * (turns_left > 1 and forced != "web_search")

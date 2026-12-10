@@ -158,6 +158,25 @@ def test_a_picture_is_priced_into_the_fit_and_leaves_with_its_turn(archive_calls
     assert truncation["prompt_tokens_after"] == _count(result["messages"])[0] + 300 * kept
 
 
+# A picture with no marker cannot be priced as the real fit prices it, so nothing is previewed.
+@pytest.mark.parametrize("marked", [True, False])
+def test_a_page_read_previews_a_reset_that_drops_a_pictured_turn(
+    monkeypatch, archive_calls, marked
+):
+    backend = _backend()
+    backend.models["mlx-test"].update(context_length = 4_000, is_vision = True)
+    backend.count_chat_tokens = _count_pictures
+    preview = _loop_preview(
+        monkeypatch, backend, images = [PICTURE], context_overflow = "truncate_oldest"
+    )
+    prompt = [*_thread(), {"role": "tool", "name": "web_search", "content": ""}]
+    if marked:
+        prompt[2] = _pictured(prompt[2]["content"])
+        assert preview(prompt, [WEB]) < _count_pictures(prompt, images = [PICTURE])[0]
+    else:
+        assert preview(prompt, [WEB]) is None
+
+
 def test_a_picture_without_its_marker_leaves_the_prompt_unfitted():
     messages = _thread()
 

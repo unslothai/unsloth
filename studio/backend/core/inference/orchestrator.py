@@ -4042,9 +4042,13 @@ class InferenceOrchestrator:
                 _memory_tool_withheld,
                 _request_uses_checkpoint,
             )
+            from core.inference.mcp_images import image_marker_parts
 
+            # One picture per marker, priced only while its marker survives, as the real fit does.
+            pictures = _encoded_images(loop_images, self._pil_to_base64)
+            markers = image_marker_parts(conversation) if pictures else []
             if (
-                loop_images
+                len(markers) != len(pictures)
                 or messages_without_unpriced_media(conversation) is not conversation
                 or not _request_uses_checkpoint(context_policy)
                 or not _can_reset_epoch(
@@ -4054,6 +4058,11 @@ class InferenceOrchestrator:
                 )
             ):
                 return None
+
+            def _shown(fitted):
+                kept = {id(part) for part in image_marker_parts(fitted)}
+                return [picture for picture, marker in zip(pictures, markers) if id(marker) in kept]
+
             try:
                 _, preview = fit_checkpoint_context(
                     conversation,
@@ -4062,6 +4071,7 @@ class InferenceOrchestrator:
                     count_tokens = lambda fitted: self.count_chat_tokens(
                         fitted,
                         "",
+                        images = _shown(fitted),
                         tools = active_tools,
                         enable_thinking = enable_thinking,
                         reasoning_effort = reasoning_effort,

@@ -1580,8 +1580,8 @@ def run_safetensors_tool_loop(
                 _next += 1
 
         # A forced turn offers one tool, so no other name runs; a dropped forced tool forces nothing.
-        _forced = forced_tool_name(tool_choice) if client_tool_names and _forced_turn else None
-        _turn_allowed = {_forced} & _offered or None
+        _forced = {forced_tool_name(tool_choice)} & _offered if _forced_turn else set()
+        _turn_allowed = (_forced or None) if client_tool_names else None
         tool_controller.begin_batch()
         for _call_index, tc in enumerate(tool_calls or []):
             func = tc.get("function", {}) or {}
@@ -1882,7 +1882,7 @@ def run_safetensors_tool_loop(
                             and not pending_args
                             and not batch_mcp_images
                             and not deferred_noop_msgs
-                            and not _forced_turn
+                            and not _forced
                             # The last tool turn's next fit has no tools, so it cannot reset.
                             and _executed_tool_iters + 1 < max_tool_iterations
                             and kwargs["result_budget_tokens"]
