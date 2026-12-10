@@ -172,9 +172,10 @@ _QUERY_URL_PASSWORD = re.compile(
     r"(?<=://)([\w.~%!$*+-]*):(?P<password>[\w.~%!$*+=:-]*)@(?=[^\s/?#@]*(?:[\s/?#]|$))"
 )
 # Userinfo scans stop at "/" or "%2F" so repeated URL candidates stay linear.
-_USERINFO_CHAR = r"""(?:(?!%2[Ff])[^/?#@"'”’])"""
-_USERINFO_WORD = r"""(?:(?!%2[Ff])[^\s/?#@"'”’])"""
-_USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’]|['’](?=\w))"""
+# Backticks and Markdown brackets close a URL, so a scan never runs past them.
+_USERINFO_CHAR = r"""(?:(?!%2[Ff])[^/?#@"'”’`)\]>])"""
+_USERINFO_WORD = r"""(?:(?!%2[Ff])[^\s/?#@"'”’`)\]>])"""
+_USERNAME_WORD = r"""(?:(?!%2[Ff])[^\s/?#@:"'”’`)\]>]|['’](?=\w))"""
 # curl -u / --user / --proxy-user / -U take "user:password" (docker -u uid:gid does not);
 # --oauth2-bearer takes a token.
 _CURL_USER = re.compile(
@@ -195,7 +196,7 @@ _CURL_USER = re.compile(
 _SUBSCRIPT_LABEL = re.compile(
     r"""\[\s*\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*\]\s*(?::|=(?!=))"""
     # ... and so does a header setter call: headers.set("X-API-Key", "...").
-    r"""|\.(?i:set|append|add|put|header|set_?request_?header|set_?header|add_?header|put_?header)\s*\(\s*"""
+    r"""|\.(?i:set|append|add|put|\w*header|\w*request_?property)\s*\(\s*"""
     r"""\\?["']([A-Za-z][\w-]{0,100})\\?["']\s*,"""
 )
 # A credential passed as its own CLI argument ("--api-key VALUE"), checked for a key shape.
