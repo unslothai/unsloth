@@ -9353,10 +9353,11 @@ _PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
 # The expert cache on routed experts left in pageable host memory: a memory-mapped load on a HIP
-# build, or on a CUDA build that cannot map them (toolkit before 12.8, or RAM too short for llama.cpp
-# to copy them into host memory). A prompt micro-batch then reuses the cache only on a libllama with
-# the prompt reuse change (LLAMA_MOE_CACHE_PROMPT_REUSE); older builds re-upload every routed expert
-# of every prompt micro-batch. R9700 ROCm, Qwen4-35B-A3B UD-Q4_K_XL, 30 GB RAM, Studio's mmap plan:
+# build (no fallback copy, _skip_rocm_mapped_experts_copy), or on a CUDA build that cannot map
+# them (toolkit before 12.8, or RAM too short for llama.cpp to copy them into host memory). A
+# prompt micro-batch then reuses the cache only on a libllama with the prompt reuse change
+# (LLAMA_MOE_CACHE_PROMPT_REUSE); older builds re-upload every routed expert of every prompt
+# micro-batch. R9700 ROCm, Qwen4-35B-A3B UD-Q4_K_XL, 30 GB RAM, Studio's mmap plan:
 # no cache 16K prompt 10.2 s, decode 33.9 tok/s; + cache, reuse build 7.0 s, 64.6 tok/s;
 # + cache, older build 12.7 s. "on" admits it on any build, "off" never, else auto (reuse builds).
 _MOE_CACHE_PAGEABLE_ENV = "UNSLOTH_MOE_CACHE_PAGEABLE"
@@ -9369,7 +9370,8 @@ _MOE_CACHE_MATERIALIZE_MIN_MARGIN = 2 * 1024**3
 # cudaMemcpyBatchAsync (CUDA 12.8) is what lets mapped host memory join the batched copy.
 _CUDA_BATCH_COPY_TOOLKIT = (12, 8)
 # =0 on either leaves the mapped experts pageable on CUDA too (no device lookup, or no host copy).
-_MOE_CACHE_MAPPING_ENVS = ("LLAMA_MOE_CACHE_DEVICE", "LLAMA_MOE_CACHE_MATERIALIZE")
+_MOE_CACHE_MATERIALIZE_ENV = "LLAMA_MOE_CACHE_MATERIALIZE"
+_MOE_CACHE_MAPPING_ENVS = ("LLAMA_MOE_CACHE_DEVICE", _MOE_CACHE_MATERIALIZE_ENV)
 # "on" prices the rollback copies for a dense / hybrid in-file MTP head again.
 _MTP_ROLLBACK_RESERVE_ENV = "UNSLOTH_MTP_ROLLBACK_RESERVE"
 _MTP_SLOTS_CTX_FIRST_ENV = "UNSLOTH_MTP_SLOTS_CTX_FIRST"
@@ -9444,6 +9446,31 @@ def _guard_moe_cache_direct_io(
         "%s=off to skip.",
         _MOE_CACHE_DIRECT_IO_ENV,
         _MOE_CACHE_DIRECT_IO_GUARD_ENV,
+    )
+    return True
+
+
+def _skip_rocm_mapped_experts_copy(cmd: Sequence[str], env: dict, planned: bool) -> bool:
+    """Set LLAMA_MOE_CACHE_MATERIALIZE=0 when ``planned`` (the planner admitted the expert cache on
+    a memory-mapped load as ROCm, whose experts it treats as pageable, and llama-server lists only
+    ROCm GPUs) and cmd carries the cache, so the launch keeps the experts the planner priced.
+    llama.cpp first
+    registers the mapping for the device lookup; only when that fails (6900 XT on Windows:
+    "failed to map 20400.00 MiB of host memory") does materialize_mapped make an anonymous host
+    copy of every routed expert (20928 MiB there) and then try to register that copy. Studio had
+    refused to pin those same experts and never priced the copy. The variable skips that fallback
+    copy and leaves a successful registration alone. Any value the user set, an empty one
+    included, is left as it is."""
+    if not planned or _MOE_CACHE_MATERIALIZE_ENV in env:
+        return False
+    if not any(a == "--moe-cache-mib" or str(a).startswith("--moe-cache-mib=") for a in cmd):
+        return False
+    env[_MOE_CACHE_MATERIALIZE_ENV] = "0"
+    logger.info(
+        "MoE cache: launching with %s=0; if ROCm cannot register the memory-mapped experts for "
+        "the device lookup, llama.cpp serves them from the mapping instead of copying them into "
+        "system RAM.",
+        _MOE_CACHE_MATERIALIZE_ENV,
     )
     return True
 
@@ -11115,6 +11142,8 @@ class LlamaCppBackend:
         self._moe_cache_follow_main = False
         self._moe_spill_batch_tokens: Optional[tuple[list[str], list[str]]] = None
         self._moe_cache_flags: List[str] = []
+        # The planner added the cache to a mapped load as ROCm (_skip_rocm_mapped_experts_copy).
+        self._moe_cache_on_rocm_mmap = False
         # -ub value pair (raised, fallback) to swap when the cache that kept the raise is dropped.
         self._moe_cache_ubatch_swap: Optional[tuple[str, str]] = None
         # Tuning group the last load asked for, not what ran: none = defaults or extras/env; Model
@@ -15341,6 +15370,19 @@ class LlamaCppBackend:
         return any(
             cls._device_backend(d) == "vulkan" for d in cls._selected_devices(devices, gpu_indices)
         )
+
+    @classmethod
+    def _lists_only_rocm_gpus(
+        cls, binary: Optional[str], env: Optional[Mapping[str, str]] = None
+    ) -> bool:
+        """Whether llama-server's --list-devices shows GPUs and every one is a ROCm device; CUDA,
+        mixed, none listed or an unreadable probe answer no."""
+        try:
+            gpus = cls._selected_devices(cls._enumerated_gpu_devices(binary, env), None)
+        except Exception as e:  # noqa: BLE001 -- unidentified devices: not a confirmed ROCm launch
+            logger.debug(f"llama-server device probe failed: {e}")
+            return False
+        return bool(gpus) and all(cls._device_backend(d) == "rocm" for d in gpus)
 
     @classmethod
     def _enumerated_gpu_devices(
@@ -25746,6 +25788,7 @@ class LlamaCppBackend:
         self._memory_mlock_applicable = True
         self._fit_load_mode_flags = []
         self._lazy_mode_flags = []
+        self._moe_cache_on_rocm_mmap = False
         self._apple_lazy_flags = []
         self._mixed_split_flags = []
         self._memory_pending_launch = None
@@ -29896,6 +29939,7 @@ class LlamaCppBackend:
             self._llama_log_path = None
 
         _guard_moe_cache_direct_io(cmd, env)
+        _skip_rocm_mapped_experts_copy(cmd, env, self._moe_cache_on_rocm_mmap)
         # Log argv per attempt, API key redacted; the text-only mmproj retry re-enters here.
         logger.info(f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(cmd))}")
 
@@ -31243,6 +31287,8 @@ class LlamaCppBackend:
                 _pin_for_cache_kwargs: Optional[dict] = None
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = False
+                # The mapped cache was admitted on ROCm's terms: its experts must stay pageable.
+                _moe_cache_on_mmap_rocm = False
                 _walk_floor_spill_mib: Optional[float] = None
                 # Dense hybrid NextN Auto load whose KV stepped to spill fewer layers; keeps embedded MTP.
                 _dense_spill_kv_stepped = False
@@ -37344,6 +37390,11 @@ class LlamaCppBackend:
                             _moe_cache_ram_ok = True
                             _moe_cache_lazy_table = False
                             _moe_cache_on_mmap = True
+                            # Confirmed by the devices llama-server lists: a CUDA server misread as
+                            # ROCm keeps its fallback copy (_skip_rocm_mapped_experts_copy).
+                            _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
+                                binary, _fit_env
+                            )
                             _pin_cache_ram_cap = True
                             logger.info(
                                 "MoE cache: pinning is refused, but system RAM holds the "
@@ -37673,7 +37724,7 @@ class LlamaCppBackend:
                     _placement_unpriced = True
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
-                    _moe_cache_on_mmap = False
+                    _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = False
                     _raise_rides_cache = False
                     # A half-built snapshot is no price: a throw can leave a partial footprint.
                     _spill_inputs = None
@@ -39379,6 +39430,7 @@ class LlamaCppBackend:
                 # Pinned loads only: under mmap the cache measured slower than none.
                 self._moe_cache_flags = []
                 self._moe_cache_ubatch_swap = None
+                self._moe_cache_on_rocm_mmap = False
                 if (
                     _moe_cache_candidate
                     and _moe_cache_ram_ok
@@ -39405,6 +39457,7 @@ class LlamaCppBackend:
                         )
                     self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
+                    self._moe_cache_on_rocm_mmap = _moe_cache_on_mmap and _moe_cache_on_mmap_rocm
                     if _raise_rides_cache and n_ubatch is not None:
                         # Priced now, at the final plan, for a retry that drops the cache.
                         _held = (
@@ -40757,6 +40810,9 @@ class LlamaCppBackend:
                                 _ckpt_flag,
                             )
                         _guard_moe_cache_direct_io(run_cmd, env, binary)
+                        _skip_rocm_mapped_experts_copy(
+                            run_cmd, env, self._moe_cache_on_rocm_mmap
+                        )
                         logger.info(
                             f"Starting llama-server: {' '.join(self._redacted_cmd_for_log(run_cmd))}"
                         )

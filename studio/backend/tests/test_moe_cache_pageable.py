@@ -102,6 +102,122 @@ def test_rocm_keeps_the_mapped_cache_off_switch(tmp_path, _moe_cache_host, monke
     assert not placement._has_moe_cache(cmd), cmd
 
 
+def _child_env(monkeypatch):
+    """The env of the last placement._launch, which _spilled_qwen4 drops."""
+    seen = {}
+    real = placement._launch
+
+    def launch(*a, **k):
+        got = real(*a, **k)
+        seen.update(got.get("env") or {})
+        return got
+
+    monkeypatch.setattr(placement, "_launch", launch)
+    return seen
+
+
+def _lists(monkeypatch, *gpus):
+    """What llama-server --list-devices reports; None stands for a failed probe."""
+    listed = None if gpus == (None,) else ["CPU", *gpus]
+    monkeypatch.setattr(
+        LlamaCppBackend, "_enumerated_gpu_devices", classmethod(lambda cls, *a, **k: listed)
+    )
+
+
+@pytest.mark.parametrize("signal", ["hip_lib", "rocm_marker", "amd_host"])
+def test_rocm_mapped_cache_skips_the_fallback_copy_of_the_experts(
+    tmp_path, _moe_cache_host, monkeypatch, signal
+):
+    # A 6900 XT could not register the read-only file mapping, so llama.cpp's materialize_mapped
+    # made an anonymous host copy of every routed expert (20.9 GB) after Studio refused the pin.
+    monkeypatch.delenv(lc._MOE_CACHE_MATERIALIZE_ENV, raising = False)
+    _refuse_pin(monkeypatch)
+    _rocm_without_torch(monkeypatch, signal)
+    _reuse_build(monkeypatch, True)
+    _lists(monkeypatch, "ROCm0")
+    env = _child_env(monkeypatch)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd), cmd
+    assert env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == "0", env.get(lc._MOE_CACHE_MATERIALIZE_ENV)
+
+
+@pytest.mark.parametrize(
+    "planner_rocm, gpus, expected",
+    [
+        (True, ("ROCm0",), "0"),
+        # A CUDA server the planner misreads as ROCm (a ROCm torch beside it) keeps its copy.
+        (True, ("CUDA0",), None),
+        (True, ("CUDA0", "ROCm0"), None),
+        (True, (None,), None),
+        (False, ("CUDA0",), None),
+    ],
+    ids = ["rocm", "cuda_misread", "mixed", "probe_failed", "read_as_cuda"],
+)
+def test_only_a_confirmed_rocm_launch_skips_the_copy(
+    tmp_path, _moe_cache_host, monkeypatch, planner_rocm, gpus, expected
+):
+    monkeypatch.delenv(lc._MOE_CACHE_MATERIALIZE_ENV, raising = False)
+    _refuse_pin(monkeypatch)
+    _rocm_without_torch(monkeypatch, "cuda_lib")
+    _reuse_build(monkeypatch, True)
+    monkeypatch.setattr(lc, "_ggml_cuda_toolkit", lambda *a, **k: (13, 1))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_llama_server_runs_on_rocm", staticmethod(lambda *a: planner_rocm)
+    )
+    _lists(monkeypatch, *gpus)
+    env = _child_env(monkeypatch)
+    _backend, cmd = _spilled_qwen4(tmp_path)
+    assert placement._has_moe_cache(cmd), cmd
+    assert env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == expected, env.get(
+        lc._MOE_CACHE_MATERIALIZE_ENV
+    )
+
+
+@pytest.mark.parametrize("case", ["user_value", "rocm_pinned", "user_cache"])
+def test_the_experts_copy_is_left_alone_outside_studios_rocm_mapped_cache(
+    tmp_path, _moe_cache_host, monkeypatch, case
+):
+    monkeypatch.delenv(lc._MOE_CACHE_MATERIALIZE_ENV, raising = False)
+    _reuse_build(monkeypatch, True)
+    _rocm_without_torch(monkeypatch, "hip_lib")
+    _lists(monkeypatch, "ROCm0")
+    extra = {}
+    if case == "user_value":
+        monkeypatch.setenv(lc._MOE_CACHE_MATERIALIZE_ENV, "1")
+    if case == "rocm_pinned":
+        monkeypatch.setattr(LlamaCppBackend, "_pinned_load_mode_keeps", lambda self, *a, **k: True)
+    else:
+        _refuse_pin(monkeypatch)
+    if case == "user_cache":
+        extra = {"extra_args": ["--moe-cache-mib", "4096"]}
+    env = _child_env(monkeypatch)
+    _backend, cmd = _spilled_qwen4(tmp_path, **extra)
+    assert placement._has_moe_cache(cmd) or _flag(cmd, "--moe-cache-mib"), cmd
+    expected = "1" if case == "user_value" else None
+    assert env.get(lc._MOE_CACHE_MATERIALIZE_ENV) == expected, case
+
+
+def test_the_pageable_guard_truth_table():
+    guard = lc._skip_rocm_mapped_experts_copy
+    cache = ["llama-server", "--moe-cache-mib", "auto"]
+    env = {}
+    assert guard(cache, env, True) and env == {lc._MOE_CACHE_MATERIALIZE_ENV: "0"}
+    env = {}
+    assert guard(["x", "--moe-cache-mib=auto"], env, True)
+    assert env[lc._MOE_CACHE_MATERIALIZE_ENV] == "0"
+    for args, planned, env in (
+        (cache, False, {}),
+        # A retry without the cache sets nothing; a value an earlier attempt left is inert there.
+        (["llama-server"], True, {}),
+        (cache, True, {lc._MOE_CACHE_MATERIALIZE_ENV: "1"}),
+        # Any value the user set is theirs, an empty one included.
+        (cache, True, {lc._MOE_CACHE_MATERIALIZE_ENV: ""}),
+    ):
+        before = dict(env)
+        assert not guard(args, env, planned)
+        assert env == before
+
+
 @pytest.mark.parametrize("reuse", [True, False], ids = ["reuse_build", "older_build"])
 @pytest.mark.parametrize(
     "cause", ["mapped", "toolkit_12_4", "device_lookup_off", "materialize_off"]
