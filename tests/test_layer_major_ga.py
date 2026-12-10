@@ -1801,9 +1801,6 @@ def test_fitting_group_picks_the_largest_group_whose_inputs_fit(ga, monkeypatch)
 def test_steps_whose_inputs_do_not_fit_together_window_over_groups(
     ga, tmp_path, monkeypatch, capsys
 ):
-    """A step whose micro-batches' layer inputs do not fit the card together runs a window over the largest group
-    that fits (here 2 of 3) instead of every micro-batch the standard way; a lone last micro-batch runs the standard
-    way. Bitwise like standard accumulation."""
     mod, engine = ga
     base = _train(mod, tmp_path, monkeypatch, "0", steps = 2)
     real = mod._fits
@@ -1823,8 +1820,6 @@ def test_steps_whose_inputs_do_not_fit_together_window_over_groups(
 
 
 def test_groups_with_dropout_continue_the_generators_bitwise(ga, tmp_path, monkeypatch):
-    """Each group starts its draws where the group before it stopped: 4 micro-batches as 2 + 2 with lora_dropout
-    stay bitwise those of standard accumulation."""
     mod, engine = ga
     _needs_rng_plans(mod)
     kw = {"collate": _fixed_collate, "steps": 3, "ga": 4, "dropout": 0.1}
@@ -1875,7 +1870,6 @@ def test_a_later_group_that_rolls_back_leaves_the_earlier_group_and_runs_the_res
     filed = []
 
     def begin(trainer, samples = None):
-        # Each step start sees whether the step before it is fit to be a timing sample.
         state = trainer.__dict__.get("_unsloth_layer_major_timing")
         if state is not None and state["t"] is not None:
             filed.append(state["full"])
@@ -1884,9 +1878,7 @@ def test_a_later_group_that_rolls_back_leaves_the_earlier_group_and_runs_the_res
     monkeypatch.setattr(mod, "_timing_step_begin", begin)
     engine.layer_major_stats(reset = True)
     run = _train(mod, tmp_path, monkeypatch, "1", steps = 2, ga = 4)
-    # Per step: the first group of 2 runs as a window, the second rolls back and runs the standard way.
     assert calls == [2, 2, 2, 2], calls
     assert engine.layer_major_stats()["windows"] == 2
-    # Part windowed, part standard: not a timing sample of either kind.
     assert filed and not any(filed), filed
     _same(base, run)

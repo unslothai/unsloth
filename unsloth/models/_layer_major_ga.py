@@ -1424,9 +1424,7 @@ def _plan(trainer, model, ddp, samples, mode):
 
 
 def _fitting_group(model, layers, samples, peak, router):
-    """(size, bytes) of the largest group of consecutive micro-batches (at least 2) whose layer inputs fit, every
-    group of that size (the last may be shorter) checked; None when not even pairs fit. Windows over groups still
-    fetch each swapped layer once per group instead of once per micro-batch."""
+    """(size, bytes) of the largest group size (>= 2) where every group of that size fits; None if no pair fits."""
     for size in range(len(samples) - 1, 1, -1):
         need = 0
         for i in range(0, len(samples), size):
@@ -1646,7 +1644,7 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
     for start in range(0, len(fns), group):
         end = min(start + group, len(fns))
         if start and end - start < 2:
-            break  # a lone last micro-batch runs the standard way: a window over one saves no fetch
+            break
         if start:
             # A later group that rolls back puts back only its own loss parts' metrics.
             counters = {
@@ -1676,8 +1674,6 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
             break
         losses += part
     if losses and len(losses) < len(fns):
-        # The groups that ran stand; the rest run the standard way. A group that rolled back put back its own
-        # gradients and generators (the engine) and its loss parts' metrics (here).
         if rolled_back:
             trainer.__dict__.update(counters)
             _restore_buffers(buffers)
