@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Each fast path in the tool-call parsers must give exactly what the slower form it replaced gave."""
-
 from __future__ import annotations
 
 import bisect
@@ -16,7 +14,7 @@ from core.inference import tool_call_parser
 
 try:
     from re import _parser as sre_parse
-except ImportError:  # Python < 3.11
+except ImportError:
     import sre_parse
 
 _ALPHABET = [
@@ -95,7 +93,6 @@ def _first_items(pattern: re.Pattern) -> list:
     "pattern", [tool_call_parser._ATTR_FUNC_OPEN_RE, tool_call_parser._EMBEDDED_MARKER_RE]
 )
 def test_foreign_signal_patterns_open_with_angle_bracket(pattern):
-    # _first_foreign_tool_signal skips these searches when no "<" precedes the first literal signal.
     for op, arg in _first_items(pattern):
         assert (op, arg) == (sre_parse.LITERAL, ord("<"))
 

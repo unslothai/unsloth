@@ -2195,7 +2195,6 @@ def _inside_leading_markerless_body(
     cursor = 0
     while True:
         gem = _GEMMA_BARE_TC_RE.search(content, cursor)
-        # Every match holds the literal; the regex's leading name class is slow over long text.
         reh = (
             _tool_healing._REHEARSAL_RE.search(content, cursor)
             if content.find("[ARGS]", cursor) >= 0

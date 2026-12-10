@@ -195,7 +195,6 @@ _TC_FUNC_START_RE = re.compile(r"<function=([\w-]+)>\s*")
 _TC_END_TAG_RE = re.compile(r"</tool_call>|<\|end_message\|>")
 _EXAMPLE_TAG_RE = re.compile(r"(<parameter=[\w-]+>)|(</parameter>)|(</function>)")
 _EXAMPLE_CLOSE_RE = re.compile(r"\s*(?:</tool_call>|<\|end_message\|>)")
-# A quoted call with "<"-free values: the tag walk in _QuotedTags._add_example ends at its </function>.
 _SIMPLE_EXAMPLE_RE = re.compile(
     r"<function=[\w-]+>[^<]*(?:<parameter=[\w-]+>[^<]*</parameter>[^<]*)*</function>"
     r"(?:\s*(?:</tool_call>|<\|end_message\|>))?"
@@ -205,7 +204,6 @@ _TC_GEMMA_END_TAG_RE = re.compile(r"<tool_call\|>")
 _TC_FUNC_CLOSE_RE = re.compile(r"\s*</function>\s*$")
 # Horizontal-whitespace trailing class keeps the wrapping newline; _trim_param_value trims it.
 _TC_PARAM_START_RE = re.compile(r"<parameter=([\w-]+)>[^\S\n]*")
-# A "<parameter=" with only spaces or tabs before it on its line.
 _LINE_START_PARAM_RE = re.compile(r"^[ \t]*<parameter=", re.MULTILINE)
 _match_start = re.Match.start
 _GEMMA_QUOTE = '<|"|>'
@@ -804,7 +802,6 @@ class _OpenParameterIndex:
         return sorted(found)
 
     def param_tags(self) -> tuple[list[int], list[int]]:
-        """``(</parameter> offsets, opener offsets)`` for the default tag spelling, built once."""
         assert self._param_start_re is _TC_PARAM_START_RE
         assert self._param_closer_tags == (_PARAM_CLOSE_TAG,)
         if self._param_starts is None:
@@ -879,18 +876,15 @@ class _Nesting:
         return cls(opens, closes)
 
     def _counts(self, positions: list) -> tuple:
-        """Closers and openers before each position (C-level bisects, no Python call per tag)."""
         closes = map(functools.partial(bisect.bisect_left, self._closes), positions)
         opens = map(functools.partial(bisect.bisect_left, self._opens), positions)
         return closes, opens
 
     def deeper(self, positions: list) -> list:
-        """Per position: depth > 0, i.e. more openers than closers before it."""
         return list(map(operator.lt, *self._counts(positions)))
 
     def literal(self, positions: list, limit: int) -> list:
-        """Per position: depth d > 0 and at least d closers in [pos, limit). With c and o the closers and
-        openers before pos, that is c < o <= closers before limit."""
+        """Per position: depth d > 0 and at least d closers in [pos, limit)."""
         limit_closes = bisect.bisect_left(self._closes, limit)
         return [c < o <= limit_closes for c, o in zip(*self._counts(positions))]
 
@@ -1502,7 +1496,6 @@ def parse_tool_calls_from_text(
         if nest is None:
             close_idx = _func_close_index(content, body_start, body, inside = func_inside)
         else:
-            # _func_close_index with the nesting test run for every candidate at once.
             offsets = list(map(_match_start, _FUNC_CLOSE_TAG_RE.finditer(body)))
             literal = nest.literal([body_start + at for at in offsets], body_end)
             close_idx = next(
@@ -1771,8 +1764,7 @@ def _tool_call_markup_spans(text: str) -> list[tuple[int, int]]:
 
 
 def _remember_last(fn):
-    """One-entry cache for a pure span helper the parsers ask about the same text in turn (mask, then
-    parse). Keyed on the str object (immutable) and a set argument's contents; returns a fresh list."""
+    """One-entry cache for a pure span helper, keyed on text identity and set-argument contents."""
     last = None
 
     @functools.wraps(fn)
