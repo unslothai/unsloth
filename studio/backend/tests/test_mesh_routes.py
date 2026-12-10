@@ -18,9 +18,7 @@ def _isolated_mesh_registrations(monkeypatch):
 
 
 def test_main_registers_the_mesh_router_without_changing_provider_registration():
-    tree = ast.parse(
-        (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding = "utf-8")
-    )
+    tree = ast.parse((Path(__file__).resolve().parents[1] / "main.py").read_text(encoding = "utf-8"))
     imported = any(
         isinstance(node, ast.ImportFrom)
         and node.module == "routes.mesh"

@@ -35,10 +35,7 @@ def test_external_node_is_read_only_and_keeps_model_identity_scoped():
     assert "models.load" not in node["capabilities"]
     assert "models.unload" not in node["capabilities"]
     assert node["health"] == "unknown"
-    assert node["models"] == {
-        "selected": ["qwen3", "llama"],
-        "available": ["qwen3", "llama"],
-    }
+    assert node["models"] == {"selected": ["qwen3", "llama"], "available": ["qwen3", "llama"]}
 
 
 def test_duplicate_model_ids_on_different_nodes_are_not_merged():
