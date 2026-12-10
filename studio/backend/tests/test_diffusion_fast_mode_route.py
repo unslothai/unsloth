@@ -198,3 +198,38 @@ def test_tp2_auto_still_declines_an_explicit_fast():
     auto = dm.torchao_streaming_plan(_plan(12, KLEIN_INT8, None))
     assert _streams_denoiser(auto) is True
     assert _streams_denoiser(fast) is False
+
+
+def test_video_reports_a_resident_split_of_a_fast_load_as_fast():
+    from core.inference.video import _memory_mode_resolved
+
+    fast = _plan(12, KLEIN_INT8, MEMORY_MODE_FAST)
+    # refine_plan_for_multigpu can turn the marked offloading plan into a resident split after load
+    split = replace(fast, offload_policy = OFFLOAD_NONE, secondary_ordinal = 1)
+    resolved = _memory_mode_resolved("fast", split, OFFLOAD_NONE)
+    assert resolved[:2] == ("fast", MEMORY_MODE_FAST)
+    auto = _plan(12, KLEIN_INT8, None)
+    assert _memory_mode_resolved(None, auto, auto.offload_policy)[1] == MEMORY_MODE_AUTO
+
+
+def test_public_plan_keeps_the_requested_fast():
+    assert (
+        _plan(12, KLEIN_INT8, MEMORY_MODE_FAST).as_public_dict()["requested_mode"]
+        == MEMORY_MODE_FAST
+    )
+    assert _plan(12, KLEIN_INT8, None).as_public_dict()["requested_mode"] == MEMORY_MODE_AUTO
+
+
+def test_fast_reason_names_the_flat_estimate_not_the_placement():
+    fast = _plan(12, KLEIN_INT8, MEMORY_MODE_FAST)
+    assert fast.reasons[0].startswith("fast requested but weights do not fit resident")
+    assert "offloading" not in fast.reasons[0]
+
+
+def test_ltx25_sidecar_split_check_uses_the_user_mode():
+    import inspect
+
+    from core.inference import video
+
+    src = inspect.getsource(video)
+    assert "secondary_resident_limit_mib(int(secondary), plan_memory_mode(plan))" in src

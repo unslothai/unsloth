@@ -163,7 +163,6 @@ from .diffusion_memory import (
     DEFAULT_GROUP_BLOCKS,
     MEMORY_MODE_AUTO,
     MEMORY_MODE_FAST,
-    FAST_FELL_BACK_TO_AUTO,
     OFFLOAD_GROUP,
     OFFLOAD_MODEL,
     OFFLOAD_NONE,
@@ -1219,14 +1218,12 @@ def _decodes_untiled_when_fits(family: str, offload_policy: str, device: str, sp
 
 def _memory_mode_resolved(memory_mode: Any, plan: Any, offload_policy: str) -> tuple:
     """A ``fast`` that had to offload is a fallback valued at the engaged policy ("FAST -> GROUP", not "FAST -> FAST")."""
-    fast = plan.requested_mode == MEMORY_MODE_FAST or bool(
-        (getattr(plan, "estimates", None) or {}).get(FAST_FELL_BACK_TO_AUTO)
-    )
+    fast = plan_memory_mode(plan) == MEMORY_MODE_FAST
     if fast and offload_policy != OFFLOAD_NONE:
         return (memory_mode, offload_policy, "; ".join(plan.reasons), RESOLVED_FELL_BACK)
     return (
         memory_mode,
-        plan.requested_mode,
+        plan_memory_mode(plan),
         f"planned '{plan.offload_policy}' offload ({_video_plan_label(plan)}) from the family size table",
     )
 
@@ -6575,7 +6572,7 @@ def _video_single_card_for_sidecar(
         from .video_ltx25 import LTX25_WORKER_RESIDENT_GB
 
         need = (getattr(plan, "estimates", None) or {}).get("multigpu_secondary_required_mib")
-        limit = secondary_resident_limit_mib(int(secondary), getattr(plan, "requested_mode", None))
+        limit = secondary_resident_limit_mib(int(secondary), plan_memory_mode(plan))
         context = int(LTX25_WORKER_RESIDENT_GB * 1024)
         if need is not None and limit is not None and int(need) + context <= int(limit):
             if logger is not None:

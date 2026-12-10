@@ -1293,7 +1293,7 @@ class MemoryPlan:
 
     def as_public_dict(self) -> dict[str, Any]:
         return {
-            "requested_mode": self.requested_mode,
+            "requested_mode": plan_memory_mode(self),
             "offload_policy": self.offload_policy,
             "vae_tiling": self.vae_tiling,
             "vae_slicing": self.vae_slicing,
@@ -3189,7 +3189,10 @@ def plan_diffusion_memory(
     auto = _plan_diffusion_memory_one(
         target = target, device_memory = device_memory, requested_mode = MEMORY_MODE_AUTO, **kwargs
     )
-    fast_reasons = tuple(r for r in single.reasons if r.startswith("fast requested"))
+    # the flat estimate is what did not fit; auto's reasons then say how the load is placed
+    fast_reasons = tuple(
+        r.replace("; offloading", "") for r in single.reasons if r.startswith("fast requested")
+    )
 
     def _as_fast(auto_plan: MemoryPlan) -> MemoryPlan:
         return replace(
