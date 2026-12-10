@@ -34,7 +34,6 @@ def _clean(text: str) -> str:
 
 
 def _sections(body: str) -> tuple[str, dict[str, str]]:
-    """Split notes into the text before the first heading and {heading: text}."""
     matches = list(_HEADING.finditer(body))
     intro = body[: matches[0].start()] if matches else body
     sections = {}
@@ -59,7 +58,6 @@ def build_description(release: dict) -> str:
     if highlights:
         parts.append("**Highlights**\n" + highlights)
     elif not intro and sections:
-        # No intro and no Highlights: fall back to the first section.
         parts.append(next(iter(sections.values())))
     text = _truncate("\n\n".join(parts), DESCRIPTION_BUDGET)
     link = f"[Read the full release notes]({release['html_url']})"
