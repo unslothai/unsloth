@@ -64,7 +64,12 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
   }
 
   const answerable =
-    !isRunning && isLast && !threadRunning && answer === null && sent === null;
+    !isRunning &&
+    askUserShown(result) &&
+    isLast &&
+    !threadRunning &&
+    answer === null &&
+    sent === null;
   const chosen = askUserChosen(options, answer ?? sent);
 
   const choose = (option: string) => {

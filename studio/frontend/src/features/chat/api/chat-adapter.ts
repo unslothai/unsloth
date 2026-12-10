@@ -533,9 +533,9 @@ import {
   offloadWarning,
 } from "../lib/partial-offload";
 
-/** Off in Settings > Chat: the model is never offered the question card. */
-function askUserTool(): string[] {
-  return useChatPreferencesStore.getState().followUpQuestions
+/** Off in Settings > Chat, and in Compare, whose shared composer cannot send the answer. */
+function askUserTool(pairId?: string): string[] {
+  return !pairId && useChatPreferencesStore.getState().followUpQuestions
     ? [ASK_USER_TOOL_NAME]
     : [];
 }
@@ -7333,7 +7333,7 @@ export function createOpenAIStreamAdapter(
                         : []),
                       ...(webFetchEnabledForThisTurn ? ["web_fetch"] : []),
                       ...hostedCodeToolsForThisTurn,
-                      ...askUserTool(),
+                      ...askUserTool(options.pairId),
                     ],
                     mcp_enabled: mcpEnabledForChat,
                     permission_mode: permissionMode,
@@ -7574,7 +7574,7 @@ export function createOpenAIStreamAdapter(
                     ...browserTools,
                     ...computerTools,
                     ...localMediaTools,
-                    ...askUserTool(),
+                    ...askUserTool(options.pairId),
                   ],
                   mcp_enabled: mcpEnabledForChat,
                   ...(ragEnabled || projectRagEnabled

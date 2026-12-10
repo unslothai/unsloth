@@ -60,10 +60,28 @@ test("the Settings switch decides whether the chat asks for ask_user", () => {
     new URL("../src/features/chat/api/chat-adapter.ts", import.meta.url),
     "utf8",
   );
-  assert.equal(adapter.match(/\.\.\.askUserTool\(\),/g)?.length, 3);
+  assert.equal(adapter.match(/\.\.\.askUserTool\(\),/g)?.length, 1);
+  assert.equal(
+    adapter.match(/\.\.\.askUserTool\(options\.pairId\),/g)?.length,
+    2,
+  );
   assert.match(
     adapter,
-    /useChatPreferencesStore\.getState\(\)\.followUpQuestions\s+\? \[ASK_USER_TOOL_NAME\]\s+: \[\]/,
+    /!pairId && useChatPreferencesStore\.getState\(\)\.followUpQuestions\s+\? \[ASK_USER_TOOL_NAME\]\s+: \[\]/,
   );
   assert.doesNotMatch(adapter, /^\s+ASK_USER_TOOL_NAME,$/m);
+});
+
+test("only a question that was shown takes an answer", () => {
+  const card = readFileSync(
+    new URL(
+      "../src/components/assistant-ui/tool-ui-ask-user.tsx",
+      import.meta.url,
+    ),
+    "utf8",
+  );
+  assert.match(
+    card,
+    /const answerable =\s+!isRunning &&\s+askUserShown\(result\) &&/,
+  );
 });

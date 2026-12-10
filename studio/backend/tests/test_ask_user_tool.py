@@ -182,6 +182,25 @@ def test_the_gguf_loop_ends_the_turn_after_asking(monkeypatch):
     assert events[-1]["finish_reason"] == "stop"
 
 
+def test_the_gguf_loop_keeps_the_question_pass_in_context_usage(monkeypatch):
+    import test_llama_cpp_tool_loop as harness
+
+    stream = [
+        harness._tool_call_sse("ask_user", QUESTION, "call_ask"),
+        harness._usage_done({"prompt_tokens": 1000, "completion_tokens": 600}, "tool_calls"),
+    ]
+    backend, _ = harness._backend_and_payloads(monkeypatch, [stream])
+    monkeypatch.setattr("core.inference.tools.execute_tool", _ask_result)
+
+    events = harness._run_tool_loop(
+        backend, [{"role": "user", "content": "hi"}], [ASK_USER_TOOL], max_tool_iterations = 5
+    )
+
+    usage = events[-1]["usage"]
+    assert usage["completion_tokens"] == 600
+    assert usage["context_tokens"] == 1600
+
+
 def test_the_gguf_loop_still_continues_after_a_bad_question(monkeypatch):
     import test_llama_cpp_tool_loop as harness
 
