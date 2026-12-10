@@ -36102,6 +36102,8 @@ async def produce_openai_chat_completions(
 
     _npu = peek_npu_backend()
     _using_npu = _npu is not None and _npu.is_loaded and routed_slot.get() is None
+    if payload._scheduled_seed is not None and not _using_npu:
+        payload.seed = payload._scheduled_seed
     # Auto-switching also selects kept slots: budget facts against the serving model.
     _messages_before_memory = payload.messages
     apply_to_request(

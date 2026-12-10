@@ -197,7 +197,7 @@ def _resolve_prompt_variables(prompt: str, variables_raw: Any, task: dict, now_m
     return _PROMPT_VARIABLE.sub(replace, prompt)
 
 
-def _run_instructions(task: dict, now_ms: int) -> str:
+def _run_instructions(task: dict, now_ms: int, chat_settings: Optional[dict] = None) -> str:
     from core.agents_md import agents_md_text
     from storage import studio_db
     from utils.device_sync_settings import get_client_preferences
@@ -205,7 +205,7 @@ def _run_instructions(task: dict, now_ms: int) -> str:
     project = studio_db.get_chat_project(task["projectId"]) if task.get("projectId") else None
     agents_md = agents_md_text(project).strip()
     instructions = project["instructions"].strip() if project and not project["archived"] else ""
-    chat_settings = _chat_settings(task)
+    chat_settings = chat_settings or {}
     chat_prompt = chat_settings.get("systemPrompt")
     global_prompt = get_client_preferences().get("globalSystemPrompt")
     global_prompt = global_prompt if isinstance(global_prompt, dict) else {}
@@ -284,8 +284,25 @@ def _chat_setting_readable(key: str, value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _chat_settings(task: dict) -> dict:
-    from routes.inference import _loaded_slot_ident
+_PATH_WITH_QUANT = re.compile(r"^(.*[\\/].*):([\w.-]+)$")
+
+
+def _remembered_model_entry(by_model: Any, model: Optional[str]) -> Any:
+    from core.inference.model_identity import is_local, split_variant
+
+    if not isinstance(by_model, dict) or not model:
+        return None
+    if model in by_model:
+        return by_model[model]
+    if is_local(model):
+        match = _PATH_WITH_QUANT.match(model)
+        base = match.group(1) if match else model
+    else:
+        base = split_variant(model)[0]
+    return by_model.get(base)
+
+
+def _chat_settings(task: dict, model: Optional[str]) -> dict:
     from storage import studio_db
 
     thread = _target_chat(task)
@@ -297,9 +314,7 @@ def _chat_settings(task: dict) -> dict:
     if saved.get("rememberParamsPerModel") is not False:
         # Per model, unedited sampling follows each model's recommendation, so only the prompt is shared.
         sources[0] = {key: sources[0].get(key) for key in ("systemPrompt", "systemVariables")}
-        by_model = saved.get("inferenceParamsByModel")
-        model = task.get("model") or _sole_kept_model() or _loaded_slot_ident()
-        entry = by_model.get(model) if isinstance(by_model, dict) and model else None
+        entry = _remembered_model_entry(saved.get("inferenceParamsByModel"), model)
         sources.append(entry if isinstance(entry, dict) else {})
     sources.append(thread.get("settings") if isinstance(thread.get("settings"), dict) else {})
     settings: dict = {}
@@ -310,12 +325,11 @@ def _chat_settings(task: dict) -> dict:
     return settings
 
 
-def _chat_sampling(task: dict) -> dict:
-    settings = _chat_settings(task)
+def _chat_sampling(settings: dict) -> dict:
     return {
         field: settings[key]
         for key, field in _CHAT_SAMPLING_FIELDS.items()
-        if settings.get(key) is not None
+        if key != "seed" and settings.get(key) is not None
     }
 
 
@@ -969,9 +983,11 @@ async def generate_answer(
                 model_fields = {"model": kept}
             elif not task.get("model") and _translation_only(_loaded_slot_ident()):
                 raise RunFailed("no_model")
+            settings_model = model_fields.get("model") or _loaded_slot_ident()
             # A project folder on a stalled mount must not keep the scheduler from every other task.
             try:
                 (
+                    chat_settings,
                     instructions,
                     (history, chat_parent_id),
                     memory,
@@ -979,7 +995,8 @@ async def generate_answer(
                 ) = await asyncio.wait_for(
                     asyncio.to_thread(
                         lambda: (
-                            _run_instructions(task, db.now_ms()),
+                            settings := _chat_settings(task, settings_model),
+                            _run_instructions(task, db.now_ms(), settings),
                             _chat_history(task),
                             _run_memory(task),
                             provider
@@ -1018,7 +1035,7 @@ async def generate_answer(
                     ),
                     **tool_fields,
                     **model_fields,
-                    **(_chat_sampling(task) if provider is None else {}),
+                    **(_chat_sampling(chat_settings) if provider is None else {}),
                     **(
                         _reasoning_fields(task.get("reasoningEffort"), True)
                         if provider is not None
@@ -1031,6 +1048,7 @@ async def generate_answer(
             if provider is None:
                 # Resolved by the chat route against the model that serves the run, once loaded or routed.
                 payload._scheduled_reasoning_effort = task.get("reasoningEffort")
+                payload._scheduled_seed = chat_settings.get("seed")
 
             if mcp_server_ids:
                 payload._scheduled_mcp_server_ids = mcp_server_ids
