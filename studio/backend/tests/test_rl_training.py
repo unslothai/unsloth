@@ -811,10 +811,15 @@ def test_long_prompts_are_dropped_when_trl_has_no_prompt_budget():
             {"prompt": "x " * 2},
         ]
     )
-    assert drop_long_prompts(rows, _Tok(), 3)["prompt"] == ["one two three", "x x "]
+    warnings = []
+    kept = drop_long_prompts(rows, _Tok(), 3, on_warning = warnings.append)
+    assert kept["prompt"] == ["one two three", "x x "]
+    assert warnings == [
+        "Skipped 1 of 3 training rows whose prompt is longer than the prompt budget (3 tokens)."
+    ]
     chat = Dataset.from_list([{"prompt": [{"role": "user", "content": "a b c d"}]}])
-    with pytest.raises(ValueError, match = "prompt budget"):
-        drop_long_prompts(chat, _Tok(), 3)
+    with pytest.raises(ValueError, match = "Every eval prompt is longer"):
+        drop_long_prompts(chat, _Tok(), 3, "eval")
 
 
 def test_system_turn_is_folded_for_templates_that_reject_it():

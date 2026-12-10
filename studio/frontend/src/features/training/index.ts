@@ -3,6 +3,7 @@
 
 export {
   hasSeparateStreamingEvalSplit,
+  loadYamlTrainingConfig,
   sftLearningRate,
   useTrainingConfigStore,
 } from "./stores/training-config-store";
@@ -103,6 +104,7 @@ export {
   rowWithReference,
   tryItReferenceColumn,
   withAddedRewards,
+  withoutDeletedReward,
   streamingBlockersClearChoice,
   resolveRlMapping,
   syncRlMapping,

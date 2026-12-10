@@ -17,8 +17,10 @@ import shutil
 import stat
 import struct
 import threading
+import time
 import unicodedata
 import zipfile
+from contextvars import ContextVar
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Optional
 
@@ -156,6 +158,8 @@ _TRL_REWARD_ARGS = frozenset(
 )
 
 MATCH_TIMEOUT_S = 1.0
+# One score's regex calls (extract, match, stripped retry) share MATCH_TIMEOUT_S between them.
+_MATCH_DEADLINE: ContextVar[Optional[float]] = ContextVar("reward_match_deadline", default = None)
 
 
 def _expanded_size(parsed) -> int:
@@ -198,11 +202,17 @@ def _match(
     if _rx is None:
         raise RewardError(_NO_REGEX_MODULE)
     _check_expansion(pattern)
+    deadline = _MATCH_DEADLINE.get()
+    timeout = MATCH_TIMEOUT_S if deadline is None else deadline - time.monotonic()
+    if timeout <= 0:
+        if explanation is not None:
+            explanation["reason"] = "regex_timeout"
+        return None
     try:
         compiled = _rx.compile(pattern, _rx.DOTALL | _rx.MULTILINE)
         if fullmatch:
-            return compiled.fullmatch(text, timeout = MATCH_TIMEOUT_S)
-        return compiled.search(text, timeout = MATCH_TIMEOUT_S)
+            return compiled.fullmatch(text, timeout = timeout)
+        return compiled.search(text, timeout = timeout)
     except TimeoutError:
         if explanation is not None:
             explanation["reason"] = "regex_timeout"
@@ -649,10 +659,9 @@ def _extract(
 
 
 def _normalize(value: str, norms: list[str]) -> str:
+    # strip runs last whatever its position: removing "$" from "$ 72" leaves a space behind.
     for norm in norms:
-        if norm == "strip":
-            value = value.strip()
-        elif norm == "lower":
+        if norm == "lower":
             value = value.lower()
         elif norm == "remove_commas":
             value = value.replace(",", "")
@@ -660,7 +669,7 @@ def _normalize(value: str, norms: list[str]) -> str:
             value = _CURRENCY_RE.sub("", value)
         elif norm == "collapse_spaces":
             value = " ".join(value.split())
-    return value
+    return value.strip() if "strip" in norms else value
 
 
 def _to_float(value: Any) -> Optional[float]:
@@ -704,6 +713,16 @@ def _explain(explanation: Optional[dict], **values: Any) -> None:
         explanation.update(values)
 
 
+def reference_text(value: Any) -> Optional[str]:
+    """A dataset cell as reward reference text. A float column (any decimal in it, or a blank
+    read as NaN) stores 72 as 72.0, so whole floats print as ints and NaN is missing."""
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 def score_rule(
     rule: dict,
     text: str,
@@ -712,7 +731,14 @@ def score_rule(
     explanation: Optional[dict] = None,
 ) -> float:
     """Score one reply; ``explanation`` (if given) collects the values this evaluation used."""
+    token = _MATCH_DEADLINE.set(time.monotonic() + MATCH_TIMEOUT_S)
+    try:
+        return _score_rule(rule, text, reference, explanation)
+    finally:
+        _MATCH_DEADLINE.reset(token)
 
+
+def _score_rule(rule: dict, text: str, reference: Any, explanation: Optional[dict]) -> float:
     def done(score: float, reason: str, **values: Any) -> float:
         if explanation is not None:
             # A deeper cause (regex_timeout, missing_json_keys) set during the evaluation wins.
@@ -763,10 +789,10 @@ def score_rule(
             required_keys = rule["schema"]["required"],
         )
     part = _extract(text, rule["extract"], explanation)
+    reference = reference_text(reference)
     _explain(explanation, response = part, comparison_column = rule["compare_to"])
     if part is None or reference is None:
         return done(rule["missing"], "missing_response" if part is None else "missing_reference")
-    reference = str(reference)
     if rule.get("reference_extract"):
         had_reason = explanation is not None and "reason" in explanation
         extracted = _extract(reference, rule["reference_extract"], explanation)
