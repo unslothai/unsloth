@@ -6921,8 +6921,7 @@ _QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 3
 _QWEN4_NEW_HEAD_SHORT_CTX_MAX = 8192
 _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX = 3
 _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
-# Metal too (12-10, M5 Max, b13121): depth 3 beat 2 by 4.0% (1 slot) / 4.2% (Studio's 4-slot launch) / 4.5% (IQ4_XS)
-# on a 7-prompt decode geomean, two-turn coding chats +11-13%, only creative prose lost (-12%).
+# Metal measured on an M5 Max: depth 3 beats 2 on decode, as on CUDA / ROCm (#22619).
 _QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm", "metal"})
 # AMD APUs draft deeper on ROCm and Vulkan (#22613); an integrated CUDA SoC (RTX Spark) stays at 2, where 3 lost.
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
