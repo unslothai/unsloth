@@ -373,13 +373,9 @@ def factored_dora_weight_norm(
         B = lora_B_weight.to(acc)
         WA = _cross_term_fp32(weight, lora_A_weight).to(acc)
         if base_norm is None:
-            base = (
-                torch.linalg.vector_norm(weight, ord = 2, dim = 1, dtype = torch.float32)
-                .to(acc)
-                .square_()
-            )
-        else:
-            base = base_norm.to(acc).square()
+            base_norm = torch.linalg.vector_norm(weight, ord = 2, dim = 1, dtype = torch.float32)
+        # Out of place: base_norm may be a cached tensor.
+        base = base_norm.to(acc).square()
         cross = (WA.t() * B).sum(1).mul_(2.0 * scaling)
         quad = ((B @ (A @ A.t())) * B).sum(1).mul_(scaling * scaling)
         norm_sq = base + cross + quad
@@ -547,7 +543,7 @@ def _peek_cached_norm(
 
 
 def _cached_base_norm(weight, base_weight, scales):
-    """Frozen base weight row L2 norm (fp32 [d_out]), reused across optimizer steps until base or scales change."""
+    # Row norm of a frozen base, kept across optimizer steps; a trainable base can change without a version bump.
     if (
         not _BASE_NORM_CACHE
         or base_weight.requires_grad

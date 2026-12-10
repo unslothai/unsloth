@@ -794,7 +794,7 @@ def _dora_norm(
         if _is_compiling():
             return None
         w_raw = getattr(base_layer, "weight", None)
-        w_quant = _base_quant_state(base_layer)
+        w_quant = _base_quant_state(base_layer, w_raw)
         if w_raw is not None and w_raw.is_cuda and w_quant is not None and _dq._is_bnb_nf4(w_quant):
             weight = _dq.dequantize(
                 w_raw,

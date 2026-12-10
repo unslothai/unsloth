@@ -200,8 +200,6 @@ def test_frozen_base_norm_reused_across_optimizer_steps_and_evicted(dora_mod, mo
         assert torch.equal(got, ref)
     assert calls == 1
 
-    # Cached base_norm must not be mutated in place (e.g. under float32 accumulation),
-    # and must be auto-evicted once base.weight is collected.
     bw_id = id(base.weight)
     assert bw_id in mod._BASE_NORM_ENTRIES
     cached_copy = mod._BASE_NORM_ENTRIES[bw_id][3].clone()
@@ -234,7 +232,7 @@ def test_unfrozen_base_weight_bypasses_base_norm_cache(dora_mod, monkeypatch):
     monkeypatch.setattr(torch.linalg, "vector_norm", counting_vnorm)
     for _ in range(3):
         mod._OPTIMIZER_STEPS += 1
-        base.weight.data.mul_(1.1)  # unversioned write (as fused optimizers do)
+        base.weight.data.mul_(1.1)
         got = mod._dora_weight_norm(base.weight, lora_a, lora_b, base, 1.0, torch.bfloat16)
         monkeypatch.setattr(torch.linalg, "vector_norm", orig_vnorm)
         ref = mod.factored_dora_weight_norm(base.weight, lora_a, lora_b, 1.0, torch.bfloat16)
@@ -254,21 +252,18 @@ def test_base_norm_cache_invalidation_and_kill_switch(dora_mod, monkeypatch):
     lora_b = torch.nn.Parameter(torch.randn(16, 4, dtype = torch.bfloat16))
 
     _ = mod._dora_weight_norm(base.weight, lora_a, lora_b, base, 1.0, torch.bfloat16)
-    # 1. Version bump invalidates
     base.weight.mul_(1.5)
     mod._OPTIMIZER_STEPS += 1
     assert torch.equal(
         mod._dora_weight_norm(base.weight, lora_a, lora_b, base, 1.0, torch.bfloat16),
         mod.factored_dora_weight_norm(base.weight, lora_a, lora_b, 1.0, torch.bfloat16),
     )
-    # 2. Scale reload invalidates
     base.weight_scale_inv.mul_(2.0)
     mod._OPTIMIZER_STEPS += 1
     assert torch.equal(
         mod._dora_weight_norm(base.weight, lora_a, lora_b, base, 1.0, torch.bfloat16),
         mod.factored_dora_weight_norm(base.weight, lora_a, lora_b, 1.0, torch.bfloat16),
     )
-    # 3. .data write + explicit invalidation
     ver = base.weight._version
     base.weight.data.mul_(0.5)
     assert base.weight._version == ver
@@ -278,7 +273,6 @@ def test_base_norm_cache_invalidation_and_kill_switch(dora_mod, monkeypatch):
         mod._dora_weight_norm(base.weight, lora_a, lora_b, base, 1.0, torch.bfloat16),
         mod.factored_dora_weight_norm(base.weight, lora_a, lora_b, 1.0, torch.bfloat16),
     )
-    # 4. Kill switch
     monkeypatch.setenv("UNSLOTH_DORA_BASE_NORM_CACHE", "0")
     off = _load("_unsloth_kernels_dora_base_norm_off")
     assert off._BASE_NORM_CACHE is False
