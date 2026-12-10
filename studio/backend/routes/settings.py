@@ -6848,6 +6848,455 @@ def put_learned_memory(
     return get_learned_memory(project_id, thread_id, current_subject)
 
 
+class MemoryRecordPatch(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    id: Optional[str] = None
+    scope: Literal["personal", "project"] = "personal"
+    project_id: Optional[str] = None
+    fact: Optional[StrictStr] = None
+    key: Optional[StrictStr] = None
+    category: Optional[StrictStr] = None
+    pinned: Optional[StrictBool] = None
+    importance: Optional[float] = Field(default = None, ge = 0.0, le = 1.0)
+    confidence: Optional[float] = Field(default = None, ge = 0.0, le = 1.0)
+    expires_at: Optional[StrictInt] = None
+    revision: Optional[StrictInt] = None
+
+
+class MemoryActionPatch(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    action: Literal["pin", "unpin", "archive", "restore"]
+
+
+class MemoryClearPatch(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    scope: Literal["personal", "project", "all"] = "personal"
+    project_id: Optional[str] = None
+
+
+class MemorySummaryPatch(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    text: StrictStr
+    scope: Literal["personal", "project"] = "personal"
+    project_id: Optional[str] = None
+
+
+class MemorySettingsPatch(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    enabled: Optional[StrictBool] = None
+    auto_capture: Optional[StrictBool] = None
+    dreaming: Optional[StrictBool] = None
+    semantic: Optional[StrictBool] = None
+    retrieval: Optional[StrictBool] = None
+    profile: Optional[StrictStr] = None
+    context_bytes: Optional[StrictInt] = Field(default = None, ge = 512, le = 65536)
+
+
+def _memory_project_id(project_id: Optional[str]) -> Optional[str]:
+    if not project_id:
+        return None
+    from storage import studio_db
+
+    project = studio_db.get_chat_project(project_id)
+    if not project or project.get("archived"):
+        raise HTTPException(status_code = 404, detail = "Project is unavailable.")
+    return project_id
+
+
+def _memory_scopes(project_id: Optional[str]) -> list[tuple[str, Optional[str]]]:
+    return [("personal", None)] + ([("project", project_id)] if project_id else [])
+
+
+def _memory_profile(conn, *, thread_id: Optional[str], requested: Optional[str]) -> str:
+    from core.memory import store
+
+    settings = store.settings()
+    profile = requested or settings.get("profile") or store.DEFAULT_PROFILE
+    if thread_id:
+        binding = store.get_binding(conn, subject_type = "thread", subject_id = thread_id)
+        if binding:
+            # The backend owns profile selection: a request cannot switch it.
+            profile = binding["profile_id"]
+    return profile
+
+
+@_account_settings_router.get("/memory/records")
+def get_memory_records(
+    project_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    profile: Optional[str] = None,
+    q: str = "",
+    status: Optional[str] = "active",
+    category: Optional[str] = None,
+    include_archived: bool = False,
+    limit: int = 100,
+    offset: int = 0,
+    current_subject: str = Depends(get_current_subject),
+):
+    from core.memory import dreaming, store
+    from storage import studio_db
+
+    project_id = _memory_project_id(project_id)
+    conn = studio_db.get_connection()
+    try:
+        store.ensure_schema(conn)
+        active_profile = _memory_profile(conn, thread_id = thread_id, requested = profile)
+        scopes = _memory_scopes(project_id)
+        records = store.list_records(
+            conn,
+            scopes = scopes,
+            profile = active_profile,
+            query = q,
+            status = status if not include_archived else None,
+            category = category,
+            limit = limit,
+            offset = offset,
+            include_archived = include_archived,
+        )
+        summary = store.summary(
+            conn,
+            scope = "project" if project_id else "personal",
+            project_id = project_id,
+            profile = active_profile,
+        )
+        last_dream = conn.execute(
+            "SELECT value FROM memory_meta WHERE key='last_dream_at'"
+        ).fetchone()
+        return dict(
+            records = records,
+            profile = active_profile,
+            profiles = store.list_profiles(conn),
+            summary = summary,
+            conflicts = store.list_conflicts(conn),
+            status = store.status(conn),
+            maintenance = dict(
+                last_dream_at = int(last_dream[0]) if last_dream else None,
+                worker_running = bool(dreaming._worker and dreaming._worker.is_alive()),
+            ),
+            settings = store.settings(),
+        )
+    finally:
+        conn.close()
+
+
+@_account_settings_router.put("/memory/records")
+def put_memory_record(
+    payload: MemoryRecordPatch,
+    thread_id: Optional[str] = None,
+    profile: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+):
+    from core.memory import store
+    from storage import studio_db
+
+    project_id = _memory_project_id(payload.project_id)
+    conn = studio_db.get_connection()
+    try:
+        store.ensure_schema(conn)
+        active_profile = _memory_profile(conn, thread_id = thread_id, requested = profile)
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        if payload.id:
+            patch = {
+                key: value
+                for key, value in dict(
+                    fact = payload.fact,
+                    key = payload.key,
+                    category = payload.category,
+                    pinned = payload.pinned,
+                    importance = payload.importance,
+                    confidence = payload.confidence,
+                    expires_at = payload.expires_at,
+                ).items()
+                if value is not None
+            }
+            record = store.update_record(
+                conn, payload.id, patch, revision = payload.revision
+            )
+        else:
+            if not payload.fact:
+                raise ValueError("Provide a fact to remember.")
+            record, _ = store.add(
+                conn,
+                scope = payload.scope,
+                project_id = project_id,
+                fact = payload.fact,
+                key = payload.key,
+                category = payload.category or ("preference" if payload.scope == "personal" else "project"),
+                profile = active_profile,
+                thread_id = thread_id,
+                confidence = payload.confidence if payload.confidence is not None else 0.95,
+                importance = payload.importance if payload.importance is not None else 0.7,
+                pinned = bool(payload.pinned),
+                expires_at = payload.expires_at,
+                provenance = "user",
+                allow_forgotten = True,
+                actor = "user",
+            )
+            store.semantic_store(conn, record["id"], record["fact"])
+        conn.commit()
+        return record
+    except ValueError as exc:
+        conn.rollback()
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+@_account_settings_router.delete("/memory/records/{record_id}")
+def delete_memory_record(
+    record_id: str,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+):
+    from core.memory import store
+    from storage import studio_db
+
+    conn = studio_db.get_connection()
+    try:
+        store.ensure_schema(conn)
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        if not store.forget_record(conn, record_id, permanent = True, actor = "user"):
+            raise HTTPException(status_code = 404, detail = "Memory not found.")
+        conn.commit()
+        return dict(deleted = True)
+    finally:
+        conn.close()
+
+
+@_account_settings_router.post("/memory/clear")
+def clear_memory_scope(
+    payload: MemoryClearPatch,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+):
+    from core.memory import store
+    from storage import studio_db
+
+    project_id = _memory_project_id(payload.project_id)
+    conn = studio_db.get_connection()
+    try:
+        store.ensure_schema(conn)
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        if payload.scope == "all":
+            removed = store.clear_scope(conn, scope = "personal")
+            projects = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT DISTINCT project_id FROM memory_records "
+                    "WHERE scope='project' AND project_id IS NOT NULL"
+                ).fetchall()
+            ]
+            for saved_project in projects:
+                removed += store.clear_scope(
+                    conn, scope = "project", project_id = saved_project
+                )
+        else:
+            removed = store.clear_scope(
+                conn,
+                scope = payload.scope,
+                project_id = project_id if payload.scope == "project" else None,
+            )
+        conn.commit()
+        return dict(deleted = removed)
+    finally:
+        conn.close()
+
+
+@_account_settings_router.post("/memory/records/{record_id}/action")
+def memory_record_action(
+    record_id: str,
+    payload: MemoryActionPatch,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+):
+    from core.memory import store
+    from storage import studio_db
+
+    conn = studio_db.get_connection()
+    try:
+        store.ensure_schema(conn)
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        if payload.action in ("pin", "unpin"):
+            record = store.set_pinned(conn, record_id, payload.action == "pin", actor = "user")
+        elif payload.action == "archive":
+            record = store.archive_record(conn, record_id, actor = "user")
+        else:
+            record = store.restore_record(conn, record_id, actor = "user")
+        conn.commit()
+        return record
+    except ValueError as exc:
+        conn.rollback()
+        raise HTTPException(status_code = 404, detail = str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@_account_settings_router.get("/memory/summary")
+def get_memory_summary(
+    project_id: Optional[str] = None,
+    profile: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+):
+    from core.memory import store
+    from storage import studio_db
+
+    project_id = _memory_project_id(project_id)
+    conn = studio_db.get_connection()
+    try:
+        active_profile = _memory_profile(conn, thread_id = thread_id, requested = profile)
+        return store.summary(
+            conn,
+            scope = "project" if project_id else "personal",
+            project_id = project_id,
+            profile = active_profile,
+        )
+    finally:
+        conn.close()
+
+
+@_account_settings_router.put("/memory/summary")
+def put_memory_summary(
+    payload: MemorySummaryPatch,
+    profile: Optional[str] = None,
+    thread_id: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+):
+    from core.memory import store
+    from storage import studio_db
+
+    project_id = _memory_project_id(payload.project_id)
+    conn = studio_db.get_connection()
+    try:
+        active_profile = _memory_profile(conn, thread_id = thread_id, requested = profile)
+        conn.execute("BEGIN IMMEDIATE")
+        summary = store.set_summary(
+            conn,
+            scope = payload.scope,
+            project_id = project_id,
+            text = payload.text,
+            profile = active_profile,
+        )
+        conn.commit()
+        return summary
+    except ValueError as exc:
+        conn.rollback()
+        raise HTTPException(status_code = 409, detail = str(exc)) from exc
+    finally:
+        conn.close()
+
+
+@_account_settings_router.get("/memory/maintenance")
+def get_memory_maintenance(
+    current_subject: str = Depends(get_current_subject),
+):
+    from core.memory import dreaming
+
+    return dreaming.maintenance_status()
+
+
+@_account_settings_router.post("/memory/maintenance/run")
+def run_memory_maintenance(
+    limit: int = 4,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+):
+    from core.memory import dreaming
+
+    dream = dreaming.ensure_worker()
+    return dict(started = dream, **dreaming.run_once(limit = max(1, min(8, limit)), force = True))
+
+
+@_account_settings_router.get("/memory/settings")
+def get_memory_settings(current_subject: str = Depends(get_current_subject)):
+    from core.memory import dreaming, store
+
+    settings = store.settings()
+    if settings.get("enabled") and (settings.get("dreaming") or settings.get("auto_capture")):
+        # Opening the manager resumes a worker left off by a restart. The
+        # checkpoint table makes this idempotent.
+        dreaming.ensure_worker()
+    return dict(settings = settings, status = dreaming.maintenance_status())
+
+
+@_account_settings_router.put("/memory/settings")
+def put_memory_settings(
+    payload: MemorySettingsPatch,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+):
+    from core.memory import dreaming, store
+
+    saved = store.save_settings(payload.model_dump(exclude_none = True))
+    if saved.get("dreaming") or saved.get("auto_capture"):
+        dreaming.ensure_worker()
+        dreaming.wake()
+    return saved
+
+
+@_account_settings_router.get("/memory/profiles")
+def get_memory_profiles(current_subject: str = Depends(get_current_subject)):
+    from core.memory import store
+    from storage import studio_db
+
+    conn = studio_db.get_connection()
+    try:
+        return dict(profiles = store.list_profiles(conn))
+    finally:
+        conn.close()
+
+
+@_account_settings_router.put("/memory/profiles/{profile_id}")
+def put_memory_profile(
+    profile_id: str,
+    name: str = "",
+    shared: bool = False,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+):
+    from core.memory import store
+    from storage import studio_db
+
+    conn = studio_db.get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        profile = store.upsert_profile(conn, profile_id, name or profile_id, shared = shared)
+        conn.commit()
+        return profile
+    finally:
+        conn.close()
+
+
+@_account_settings_router.post("/memory/conflicts/{conflict_id}/resolve")
+def resolve_memory_conflict(
+    conflict_id: int,
+    accept: bool = False,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+):
+    from core.memory import store
+    from storage import studio_db
+
+    conn = studio_db.get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        if not store.resolve_conflict(conn, conflict_id, accept = accept, actor = "user"):
+            raise HTTPException(status_code = 404, detail = "Conflict not found.")
+        conn.commit()
+        return dict(resolved = True)
+    finally:
+        conn.close()
+
+
 router.include_router(_account_settings_router)
 router.include_router(_shared_settings_router)
 router.include_router(_owner_settings_router)
