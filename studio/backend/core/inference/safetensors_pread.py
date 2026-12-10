@@ -17,6 +17,7 @@ import threading
 from typing import Any, Iterable, Iterator, Optional
 
 PREAD_ENV = "UNSLOTH_SAFETENSORS_PREAD"
+MEMINFO = "/proc/meminfo"
 FADVISE_ENV = "UNSLOTH_SAFETENSORS_FADVISE"
 GiB = 1 << 30
 # ROCm iGPU: pread when MemAvailable - checkpoint bytes < max(16 GiB, 25% RAM) (gfx1151 mmap peak RSS 30.3 vs 17.5 GiB)
@@ -59,11 +60,30 @@ def pread_wanted(integrated_cuda: bool = False) -> bool:
 
 
 def host_memory() -> Optional[tuple[int, int]]:
-    """(available, total) bytes: /proc/meminfo MemAvailable / MemTotal on Linux, psutil elsewhere. None if unknown."""
+    """(available, total) bytes: /proc/meminfo MemAvailable / MemTotal on Linux, psutil elsewhere, each capped by an
+    enforcing cgroup's headroom / limit (/proc/meminfo shows the whole host inside a container). None if unknown."""
+    memory = _system_memory()
+    if memory is None:
+        return None
+    available, total = memory
+    try:
+        from .diffusion_memory import _cgroup_available_memory_mib, _cgroup_memory_limit_mib
+        headroom_mib = _cgroup_available_memory_mib()
+        limit_mib = _cgroup_memory_limit_mib()
+    except Exception:  # noqa: BLE001 - no cgroup reading: the host figures stand
+        return available, total
+    if headroom_mib is not None:
+        available = min(available, int(headroom_mib) * 1024 * 1024)
+    if limit_mib is not None:
+        total = min(total, int(limit_mib) * 1024 * 1024)
+    return available, total
+
+
+def _system_memory() -> Optional[tuple[int, int]]:
     try:
         if sys.platform.startswith("linux"):
             fields = {}
-            with open("/proc/meminfo", encoding = "ascii") as fh:
+            with open(MEMINFO, encoding = "ascii") as fh:
                 for line in fh:
                     name, _, rest = line.partition(":")
                     if name in ("MemAvailable", "MemTotal"):
@@ -107,14 +127,14 @@ def pressure_decision(
     load_bytes: int, memory: Optional[tuple[int, int]] = None
 ) -> tuple[bool, str]:
     """(use pread, reason) for a ROCm integrated GPU under ``auto``: pread when MemAvailable minus the bytes this load
-    maps is under max(16 GiB, 25% of RAM)."""
+    maps is under max(16 GiB, 25% of RAM); both cgroup-capped (``host_memory``)."""
     memory = host_memory() if memory is None else memory
     if memory is None:
         return False, "host memory unreadable"
     available, total = memory
     headroom = max(PRESSURE_FLOOR_BYTES, int(total * PRESSURE_FRACTION))
     left = available - int(load_bytes)
-    numbers = f"MemAvailable {available / GiB:.1f} GiB - load {load_bytes / GiB:.1f} GiB = {left / GiB:.1f} GiB"
+    numbers = f"available {available / GiB:.1f} GiB - load {load_bytes / GiB:.1f} GiB = {left / GiB:.1f} GiB"
     if left < headroom:
         return True, f"{numbers} < headroom {headroom / GiB:.1f} GiB"
     return False, f"{numbers} >= headroom {headroom / GiB:.1f} GiB"
