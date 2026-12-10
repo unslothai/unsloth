@@ -2366,13 +2366,44 @@ def _install_cell_lower_bound(
                     for literal in literals
                 ):
                     continue  # the interpolated packages are not the target
-                floored = _literal_floor(literals, target, environment)
-                if floored is not None:
-                    ver, exact = floored
-                    (exacts if exact else floors).append(ver)
-                cap = _literal_cap(literals, target, environment)
-                if cap is not None:
-                    caps.append(cap)
+                # Replay each alternative against the previous installation, then merge: an
+                # exact-pin branch replaces the old floor on its path even when a sibling
+                # branch only floors it, and a branch installing something else (or nothing,
+                # by marker) leaves the previous installation standing.
+                outcomes: list[str | None] = []
+                for literal in literals:
+                    sp = parse_spec(literal)
+                    if (
+                        sp is None
+                        or sp.name != target
+                        or not _requirement_applies(literal, environment)
+                    ):
+                        outcomes.append(best)
+                        continue
+                    exact_ver = explicit_pin(sp)
+                    if exact_ver is not None:
+                        outcomes.append(exact_ver)
+                        continue
+                    floor_ver = _spec_lower_bound(literal, target, environment)
+                    cap = _spec_upper_bound(literal, target, environment)
+                    if floor_ver is not None:
+                        if cap is not None and best is not None and _cap_excludes(cap, best):
+                            outcomes.append(floor_ver)
+                        elif best is None or cmp_versions(floor_ver, best) > 0:
+                            outcomes.append(floor_ver)
+                        else:
+                            outcomes.append(best)
+                    elif cap is not None:
+                        outcomes.append(
+                            None if best is not None and _cap_excludes(cap, best) else best
+                        )
+                    else:
+                        outcomes.append(best)
+                best = (
+                    None
+                    if any(outcome is None for outcome in outcomes)
+                    else min(outcomes, key = functools.cmp_to_key(cmp_versions))
+                )
                 continue
             ver = _spec_lower_bound(raw, target, environment)
             if ver is not None:
@@ -2641,44 +2672,6 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
         if len(head.split()) != 1:
             return None  # expands to several requirements; a later pin may not belong to the target
     return literals
-
-
-def _literal_floor(
-    literals: list[str], target: str, environment: dict[str, str] | None
-) -> tuple[str, bool] | None:
-    """(Floor, all-exact-pins) over interpolated literals, or None when any literal floors nothing."""
-    floors = [_spec_lower_bound(literal, target, environment) for literal in literals]
-    if not floors or None in floors:
-        return None
-    exact = all(
-        (sp := parse_spec(literal)) is not None
-        and sp.name == target
-        and explicit_pin(sp) is not None
-        and _requirement_applies(literal, environment)
-        for literal in literals
-    )
-    return min(floors, key = functools.cmp_to_key(cmp_versions)), exact
-
-
-def _literal_cap(
-    literals: list[str], target: str, environment: dict[str, str] | None
-) -> tuple[str, bool] | None:
-    """The ceiling every interpolated literal guarantees, as (version, inclusive), or None.
-
-    The install expands to one literal, so the version sits under that literal's cap; the loosest
-    such cap (the highest version, inclusive when any literal at that version is inclusive) bounds
-    every outcome."""
-    if not literals:
-        return None
-    caps = []
-    for literal in literals:
-        cap = _spec_upper_bound(literal, target, environment)
-        if cap is None:
-            return None
-        caps.append(cap)
-    version = max((ver for ver, _ in caps), key = functools.cmp_to_key(cmp_versions))
-    inclusive = any(inc for ver, inc in caps if cmp_versions(ver, version) == 0)
-    return version, inclusive
 
 
 def _compatible_release_ceiling(version: str) -> str | None:

@@ -4897,3 +4897,17 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(wheel, "torchao") == "0.10.0"
     assert nv.rule_inst_003_peft_torchao(wheel, colab, "nb.ipynb", 0) != []
+
+    # Conditional alternatives replay against the previous installation before merging: the
+    # exact-pin branch replaces the earlier floor on its path, so the merged floor follows it.
+    conditional_alt = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            "legacy = True",
+            '_torchao = "torchao==0.10.0" if legacy else "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(conditional_alt, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(conditional_alt, colab, "nb.ipynb", 0) != []
