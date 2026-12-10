@@ -191,6 +191,19 @@ def test_core_without_prequantized_support_keeps_16bit_sizing(estimate, monkeypa
     assert sized == pytest.approx(dense)
 
 
+def test_bnb_config_nested_under_text_config_keeps_its_skip_list(estimate):
+    # Skipping the routed experts leaves most weights 16-bit; the QLoRA sizing must still see that list.
+    skip_experts = dict(
+        BNB_MOE_ONLY, llm_int8_skip_modules = BNB_MOE_ONLY["llm_int8_skip_modules"] + ["experts"]
+    )
+    root, _ = estimate(_config(skip_experts), load_in_4bit = False)
+    nested_cfg = _config()
+    nested_cfg.text_config.quantization_config = _ns(skip_experts)
+    nested, meta = estimate(nested_cfg, load_in_4bit = False)
+    assert meta["prequantized_bnb_4bit"] is True
+    assert nested == pytest.approx(root)
+
+
 @pytest.mark.parametrize(
     "rocm, installed, version, four_bit",
     [
