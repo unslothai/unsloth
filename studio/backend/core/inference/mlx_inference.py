@@ -2848,6 +2848,10 @@ class _StopSequences(list):
     """Stop strings, plus the reasoning block a reply may open with: they never match inside it."""
 
     thought = None
+    # How far the closer search got, and the text just before that point: a token-by-token caller
+    # rescans only new text, while a re-decoded or cleaned-up reply misses the tail and rescans.
+    scanned = 0
+    scanned_tail = ""
 
 
 def _mlx_stop_sequences(stop, thought = None):
@@ -2900,8 +2904,19 @@ def _mlx_answer_start(text: str, stops) -> Optional[int]:
             partial = lead < len(text) and len(text) - lead < len(opener)
             return None if partial and opener.startswith(text[lead:]) else 0
         position = lead + len(opener)
+    tail = stops.scanned_tail if isinstance(stops, _StopSequences) else ""
+    resume = stops.scanned - len(tail) if tail else 0
+    if tail and resume >= position and text.startswith(tail, resume):
+        # A closer straddling the old end is found again: the tail is longer than any marker.
+        position = resume
     end = text.find(closer, position)
+    if isinstance(stops, _StopSequences):
+        stops.scanned = len(text)
+        stops.scanned_tail = text[-_SCANNED_TAIL_CHARS:]
     return None if end < 0 else end + len(closer)
+
+
+_SCANNED_TAIL_CHARS = 64
 
 
 def _rebuilt_detokenizer(detokenizer):
