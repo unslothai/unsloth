@@ -84,6 +84,7 @@ def _write_gguf(
     file_type = 15,
     zero_q = False,
     add_bos = None,
+    merges = None,
 ):
     gguf = pytest.importorskip("gguf")
     writer = gguf.GGUFWriter(str(path), "llama")
@@ -102,6 +103,8 @@ def _write_gguf(
     writer.add_string("tokenizer.chat_template", "{{ messages }}")
     if add_bos is not None:
         writer.add_bool("tokenizer.ggml.add_bos_token", add_bos)
+    if merges is not None:
+        writer.add_token_merges(merges)
     rng = np.random.default_rng(0)
 
     def quantized(name, rows, cols, type_name, seed):
@@ -628,3 +631,29 @@ def test_stream_export_removes_a_stale_checkpoint(tmp_path):
     assert result is not None and os.path.isfile(result["gguf_files"][0])
     assert sorted(p.name for p in out.glob("model*")) == []
     assert (out / "notes.txt").read_text() == "mine"
+
+
+def test_header_merges_are_checked_before_the_export_is_used(tmp_path):
+    model = _packed_lora(tmp_path, merges = ["t 0", "t1 0"])
+    tokens = [f"t{i}" for i in range(_VOCAB)]
+    plan, reason = sm.plan_stream_merge(model, _SpecialTokenizer(tokens), "q4_k_m")
+    assert plan is not None, reason
+    assert sm._header_merges(plan["layout"]) == ["t 0", "t1 0"]
+    with pytest.raises(sm.StreamMergeFallback, match = "merges"):
+        sm.write_stream_merged_gguf(plan, tmp_path / "merges.gguf")
+    plan, _ = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan["deferred_checks"] == []
+
+
+@pytest.mark.parametrize("method", ("crc32", "sums"))
+def test_fingerprints_see_value_and_position_edits(method):
+    weight = torch.randn(16, 8).to(torch.bfloat16)
+    before = sm._tensor_fingerprint(weight, torch.bfloat16, method)
+    assert sm._same_fingerprint(
+        sm._tensor_fingerprint(weight.float(), torch.bfloat16, method), before
+    )
+    swapped = weight[[1, 0, *range(2, 16)]]
+    assert not sm._same_fingerprint(sm._tensor_fingerprint(swapped, torch.bfloat16, method), before)
+    edited = weight.clone()
+    edited[3, 4] += 1
+    assert not sm._same_fingerprint(sm._tensor_fingerprint(edited, torch.bfloat16, method), before)

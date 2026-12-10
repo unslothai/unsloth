@@ -153,7 +153,7 @@ def read_gguf_layout(path):
             kind = take("<I")
             if kind == _GGUF_STRING:
                 value = string()
-            elif kind == _GGUF_ARRAY and key in (_TOKENS_KEY, _MERGES_KEY):
+            elif kind == _GGUF_ARRAY and key == _TOKENS_KEY:
                 value = string_array()
             else:
                 value = skip_value(kind)
@@ -265,17 +265,35 @@ def _check_open_source(handle, identity):
 
 # Dense (decoded at load) floating point parameters are copied from the source GGUF, not from the model: a
 # fingerprint taken at load tells whether one was edited since (an in place write, `.data` included).
-def _tensor_fingerprint(tensor, dtype):
+def _tensor_fingerprint(
+    tensor,
+    dtype,
+    method = None,
+):
+    """("crc32", value) for host tensors (zlib over the bytes, no copy) or ("sums", row and column sums of the
+    bits) on an accelerator; `method` forces the one recorded at load."""
     value = tensor.detach()
     if value.dtype != dtype:
         value = value.to(dtype)
+    method = method or ("crc32" if value.device.type == "cpu" else "sums")
     bits = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}[value.element_size()]
     value = value.contiguous().view(bits)
+    if method == "crc32":
+        import zlib
+        return method, zlib.crc32(value.cpu().numpy().reshape(-1).view("u1"))
     value = value.reshape(value.shape[0], -1) if value.dim() > 1 else value.reshape(1, -1)
-    return (
+    return method, (
         value.sum(0, dtype = torch.int64).cpu(),
         value.sum(1, dtype = torch.int64).cpu(),
     )
+
+
+def _same_fingerprint(a, b):
+    if a[0] != b[0]:
+        return False
+    if a[0] == "crc32":
+        return a[1] == b[1]
+    return all(torch.equal(x, y) for x, y in zip(a[1], b[1]))
 
 
 def _dense_parameters(base):
@@ -303,8 +321,9 @@ def _dense_edit(base):
         parameter = live.get(name)
         if parameter is None or tuple(parameter.shape) != shape:
             return name
-        current = _tensor_fingerprint(parameter, dtype)
-        if not all(torch.equal(a, b) for a, b in zip(current, fingerprint)):
+        if not _same_fingerprint(
+            _tensor_fingerprint(parameter, dtype, fingerprint[0]), fingerprint
+        ):
             return name
     return None
 
@@ -391,10 +410,35 @@ def _tokenizer_mismatch(tokenizer, values):
         elif bool(source) != adds[key]:
             return f"the tokenizer's automatic {key.upper()} differs from the source GGUF's"
     merges = values.get(_MERGES_KEY)
-    if merges is not None:
-        live_merges = _bpe_merges(tokenizer)
-        if live_merges is None or live_merges != merges:
-            return "the tokenizer's BPE merges differ from the source GGUF's"
+    if merges is not None and _bpe_merges(tokenizer) != merges:
+        return "the tokenizer's BPE merges differ from the source GGUF's"
+    return None
+
+
+def _header_merges(layout):
+    """The source header's BPE merges (parsed on demand: 100k+ strings), or None when it stores none."""
+    for key, kind, start, end in layout["kvs"]:
+        if key != _MERGES_KEY or kind != _GGUF_ARRAY:
+            continue
+        header = layout["header"]
+        position = start + 8 + len(key.encode("utf-8")) + 4
+        element, count = struct.unpack_from("<IQ", header, position)
+        position += 12
+        if element != _GGUF_STRING:
+            return []
+        merges = []
+        for _ in range(count):
+            (n,) = struct.unpack_from("<Q", header, position)
+            merges.append(header[position + 8 : position + 8 + n].decode("utf-8", errors = "replace"))
+            position += 8 + n
+        return merges
+    return None
+
+
+def _merges_mismatch(tokenizer, layout):
+    merges = _header_merges(layout)
+    if merges is not None and _bpe_merges(getattr(tokenizer, "tokenizer", tokenizer)) != merges:
+        return "the tokenizer's BPE merges differ from the source GGUF's"
     return None
 
 
@@ -633,12 +677,21 @@ def plan_stream_merge(
     edited = _dense_edit(base)
     if edited is not None:
         return None, f"{edited} changed since the load (the GGUF copy would drop the edit)"
+    deferred = []
+    if tokenizer is not None and any(key == _MERGES_KEY for key, *_ in layout["kvs"]):
+        # Reading 100k+ merges costs a few tenths of a second: checked beside the copy, joined before it is used.
+        import concurrent.futures
+
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers = 1)
+        deferred.append(pool.submit(_merges_mismatch, tokenizer, layout))
+        pool.shutdown(wait = False)
     return {
         "layout": layout,
         "method": method,
         "targets": sorted(targets, key = lambda t: t[0]["offset"]),
         "config": base.config,
         "source_identity": base.__dict__.get("_unsloth_gguf_source_identity"),
+        "deferred_checks": deferred,
     }, None
 
 
@@ -707,7 +760,9 @@ def _row_order(packed, source, rows, config, name):
     (an all-zero tensor) matches several orders while the LoRA delta's rows differ, so the order is unknown."""
     matches = []
     seen = []
-    for candidate in _llama_row_orders(rows, config):
+    # llama.cpp's converters reorder only the query and key rows; every other tensor is stored in model order.
+    rotary = name.endswith(("attn_q.weight", "attn_k.weight"))
+    for candidate in _llama_row_orders(rows, config) if rotary else [None]:
         key = None if candidate is None else candidate.tolist()
         if key == list(range(rows)):
             key = None
@@ -796,4 +851,8 @@ def write_stream_merged_gguf(
                 cursor = offset + len(payload)
         _copy_range(src, dst, layout["data_start"] + cursor, data_size - cursor)
         _check_open_source(src, identity)
+    for check in plan.get("deferred_checks", ()):
+        reason = check.result()
+        if reason is not None:
+            raise StreamMergeFallback(reason)
     return output_path
