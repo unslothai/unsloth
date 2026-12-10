@@ -256,8 +256,15 @@ def _model():
     return lins, {lins[0]: None, lins[1]: 256, lins[2]: 256}  # one plain, two rotated
 
 
-def _swap(monkeypatch, gemm, rot):
+def _swap(
+    monkeypatch,
+    gemm,
+    rot,
+    opt_in = False,
+):
     lins, groups = _model()
+    if opt_in:
+        lins.__dict__[g8.ROTQ_WITHOUT_GEMM_ATTR] = True
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: (8, 6))
     monkeypatch.setattr(
         g8, "_eligible", lambda m: ("v2", groups[m], None, m.weight) if m in groups else None
@@ -294,6 +301,68 @@ def test_swap_unlisted_without_rotq_h16_leaves_rotated_linears_to_main(monkeypat
 def test_swap_unlisted_slower_gemm_swaps_nothing(monkeypatch):
     count, recs = _swap(monkeypatch, gemm = False, rot = True)
     assert count == 0 and recs == [None, None, None]
+
+
+def test_slower_gemm_keeps_the_fused_rotation_where_the_family_opts_in(monkeypatch):
+    """RTX 3060, MiniMax-H3-Image: the Triton GEMM lost its latency check by 2% (6086 vs 5956 us), which also turned
+    off the rotation + act quant kernel (its own probe and check passed), so every rotated Linear paid a separate
+    Hadamard pass: 3.78 s/step against 2.79 where the check passed. An opted-in family keeps the rotation on and runs
+    the GEMM after it on cuBLAS (or the CUTLASS race winner); the plain Linear stays stock."""
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, opt_in = True)
+    assert count == 2
+    assert recs[0] is None
+    assert [r[2] for r in recs[1:]] == [True, True]  # rotation fused into the act quant
+    assert not any(r[4] for r in recs[1:])  # no Triton GEMM: cuBLAS after the fused act quant
+
+
+def test_slower_gemm_without_the_rotation_kernel_still_swaps_nothing(monkeypatch):
+    count, recs = _swap(monkeypatch, gemm = False, rot = False, opt_in = True)
+    assert count == 0 and recs == [None, None, None]
+
+
+@pytest.mark.parametrize("raw", ["0", "off"])
+def test_rotation_without_gemm_kill_switch(monkeypatch, raw):
+    """``UNSLOTH_DIFFUSION_INT8_ROTQ_WITHOUT_GEMM=0`` restores the old route (separate Hadamard pass)."""
+    monkeypatch.setenv(g8.ROTQ_WITHOUT_GEMM_ENV, raw)
+    count, recs = _swap(monkeypatch, gemm = False, rot = True, opt_in = True)
+    assert count == 0 and recs == [None, None, None]
+
+
+@pytest.mark.parametrize("cap", [(10, 0), (10, 3)])
+def test_rotation_without_gemm_never_reaches_an_arch_the_gemm_skips(monkeypatch, cap):
+    """B200-class cards skip the Triton GEMM on purpose (``_UNLISTED_SKIP``): no latency check lost, nothing new."""
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+    lins, groups = _model()
+    lins.__dict__[g8.ROTQ_WITHOUT_GEMM_ATTR] = True
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: cap)
+    monkeypatch.setattr(
+        g8, "_eligible", lambda m: ("v2", groups[m], None, m.weight) if m in groups else None
+    )
+    monkeypatch.setattr(g8, "_split_cards", lambda t: ())
+    monkeypatch.setattr(g8, "_sm100_route", lambda index, transformer, logger: False)
+    monkeypatch.setattr(g8, "device_config", lambda index: None)
+    monkeypatch.setattr(cq, "rotquant_device_config", lambda index: None)
+    armed = []
+    monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: armed.append(index) or True)
+    monkeypatch.setattr(g8, "_op", lambda: "op")
+    g8._UNLISTED_CARDS.add(0)
+    count = g8._swap_on(lins, None, 0)
+    g8.uninstall(lins)
+    assert count == 0 and armed == []
+
+
+def test_opt_in_leaves_the_passing_gemm_route_unchanged(monkeypatch):
+    monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
+
+    def flags(out):
+        count, recs = out
+        return count, [None if r is None else (r[0], r[1], r[2], r[4]) for r in recs]
+
+    for rot in (True, False):
+        assert flags(_swap(monkeypatch, gemm = True, rot = rot, opt_in = True)) == flags(
+            _swap(monkeypatch, gemm = True, rot = rot)
+        )
 
 
 @pytest.mark.parametrize("env, deferred", [(None, True), ("0", False)])

@@ -4677,6 +4677,20 @@ def _gates(capability: Optional[tuple]) -> tuple:
     return gemm, rotq
 
 
+# Families whose speed install opts in (the attribute on the transformer) arm ``rotq_h16`` on an unlisted card even
+# when the Triton fused-dequant GEMM lost its latency check; "0" turns it off (the rotated Linears then pay a
+# separate Hadamard pass and act quant, as before).
+ROTQ_WITHOUT_GEMM_ENV = "UNSLOTH_DIFFUSION_INT8_ROTQ_WITHOUT_GEMM"
+ROTQ_WITHOUT_GEMM_ATTR = "_unsloth_rotq_without_gemm"
+
+
+def rotq_without_gemm_wanted(transformer: Any) -> bool:
+    raw = (os.environ.get(ROTQ_WITHOUT_GEMM_ENV) or "").strip().lower()
+    if raw in ("0", "off", "false", "no"):
+        return False
+    return bool(getattr(transformer, "__dict__", {}).get(ROTQ_WITHOUT_GEMM_ATTR))
+
+
 def _unlisted_rotated(index: int) -> bool:
     """Unlisted card: ``rotq_h16`` armed for it (probe + its own latency check). Takes no ``diffusion_int8_fused``
     lock: its SwiGLU fusion reaches this through ``rotated_ff`` while holding it."""
@@ -5178,6 +5192,18 @@ def _swap_on(
         if not exact:
             from .diffusion_convrot_quant import sm100_arm
             rotq = sm100_arm(index)
+    elif (
+        not gemm
+        and rotated
+        and not rotq
+        and index in _UNLISTED_CARDS
+        and unlisted_wanted(torch.cuda.get_device_capability(index))
+        and rotq_without_gemm_wanted(transformer)
+    ):
+        # unlisted card whose Triton GEMM was raced and lost its latency check (2% either way on an RTX 3060):
+        # the rotation + act quant kernel has its own probe and latency check, and the GEMM after it is the
+        # CUTLASS race winner or cuBLAS, so the rotated Linears still skip the separate Hadamard pass
+        rotq = _unlisted_rotated(index)
     elif gemm and rotated and not rotq and index in _UNLISTED_CARDS:
         # unlisted card: rotated Linears only with rotq_h16; else the stock fusions keep them, as on main
         rotq = _unlisted_rotated(index)
