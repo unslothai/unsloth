@@ -5577,7 +5577,9 @@ def unsloth_save_pretrained_gguf(
 
     # The merged export writes a full model's config (and any 16-bit merge) into save_directory; before a byte is
     # written, an adapter saved there earlier moves to a subfolder so a reload does not apply it a second time.
-    _move_aside_lora_adapter(save_directory)
+    # FSDP1 brings every rank here; only the main one writes, so only it moves the files.
+    if is_main_process or not _is_fsdp1(self):
+        _move_aside_lora_adapter(save_directory)
 
     is_vlm = _is_vlm(self)
 

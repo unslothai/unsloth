@@ -879,6 +879,31 @@ def test_encodable_bound_keeps_the_requantized_weight_finite(ggml_type):
     assert torch.isfinite(ref.dequantize_gguf(blocks, ggml_type, (2, 256), torch.float32)).all()
 
 
+def test_fsdp1_non_main_rank_leaves_the_adapter_in_place(tmp_path, monkeypatch):
+    save = pytest.importorskip("unsloth.save")
+
+    class Stop(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Stop
+
+    (tmp_path / "adapter_config.json").write_text("{}")
+    monkeypatch.setattr(save, "_is_fsdp1", lambda model: True)
+    monkeypatch.setattr(save, "_is_vlm", stop)
+    model = torch.nn.Linear(2, 2)
+    with pytest.raises(Stop):
+        save.unsloth_save_pretrained_gguf(
+            model, str(tmp_path), tokenizer = object(), is_main_process = False
+        )
+    assert (tmp_path / "adapter_config.json").is_file()
+    with pytest.raises(Stop):
+        save.unsloth_save_pretrained_gguf(
+            model, str(tmp_path), tokenizer = object(), is_main_process = True
+        )
+    assert (tmp_path / "lora_adapter_before_merge" / "adapter_config.json").is_file()
+
+
 def test_merged_export_moves_an_earlier_adapter_aside(tmp_path):
     save = pytest.importorskip("unsloth.save")
     tokenizers = pytest.importorskip("tokenizers")
