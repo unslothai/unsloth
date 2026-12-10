@@ -11814,6 +11814,9 @@ def _loaded_satisfies(requested: str) -> bool:
         matches = trained is not None and _norm_path(trained) == _norm_path(active)
     if not matches:
         return False
+    pack_pin = _strata_pack_pin_matches(_managed_engine_gguf_entry(backend), variant)
+    if pack_pin is not None:
+        return pack_pin
     if looks_like_quant(variant):
         served = _managed_engine_gguf_variant(backend)
         return bool(served) and served.lower() == variant.lower()
@@ -13162,6 +13165,8 @@ async def _maybe_auto_switch_model(
                 return False
             if bare or not variant:
                 return True
+            if (pack_pin := _strata_pack_pin_matches(entry, _requested_variant)) is not None:
+                return pack_pin and variant.lower() == _requested_variant.lower()
             # A pinned build alias (local/model:beta-F16) only matches a llama.cpp resident: load it.
             if not looks_like_quant(_requested_variant):
                 return False
@@ -42949,6 +42954,15 @@ def _managed_engine_gguf_entry(backend) -> Optional[dict]:
     if not (entry.get("gguf_variant") or entry.get("gguf_hf_repo")):
         return None
     return entry if _managed_engine_alive(backend) else None
+
+
+def _strata_pack_pin_matches(entry, variant) -> Optional[bool]:
+    """A Strata pack pin (repo:Balanced) is no quant label: it matches only the pack being served."""
+    from core.inference.openai_auto_download import looks_like_quant
+
+    if not variant or (entry or {}).get("engine") != "strata" or looks_like_quant(variant):
+        return None
+    return (entry.get("gguf_variant") or "").lower() == variant.lower()
 
 
 def _managed_engine_gguf_variant(backend) -> Optional[str]:

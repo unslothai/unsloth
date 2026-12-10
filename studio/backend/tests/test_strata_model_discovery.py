@@ -803,3 +803,31 @@ def test_custom_folder_keeps_an_hf_cache_strata_repo(tmp_path):
     rows = local_inventory._scan_custom_folder(tmp_path)
 
     assert [(r.source, r.model_format) for r in rows] == [("hf_cache", "gguf")]
+
+
+@pytest.mark.parametrize("indexed", [True, False])
+def test_an_openai_pack_pin_matches_only_the_served_pack(monkeypatch, indexed):
+    import routes.inference as inference_route
+
+    repo = "strata-engine/Qwen4-35B-A3B-Strata"
+    idle = SimpleNamespace(is_loaded = False, model_identifier = None, hf_variant = None)
+    backend = SimpleNamespace(
+        active_model_name = repo,
+        _managed_engine = object(),
+        models = {repo: {"engine": "strata", "gguf_variant": "Balanced", "gguf_hf_repo": repo}},
+    )
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: idle)
+    monkeypatch.setattr(inference_route, "get_inference_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_managed_engine_alive", lambda _b: True)
+    monkeypatch.setattr(inference_route, "_unindexed_build_stem", lambda _v: False)
+    monkeypatch.setattr(
+        "core.inference.local_model_resolver.local_gguf_pinned_variant",
+        lambda name, **_kw: name.rsplit(":", 1)[-1] if indexed else None,
+    )
+    monkeypatch.setattr(
+        "core.inference.local_model_resolver.local_gguf_withheld", lambda _name: False
+    )
+
+    assert inference_route._loaded_satisfies(f"{repo}:Balanced") is True
+    assert inference_route._loaded_satisfies(f"{repo}:Compact") is False
+    assert inference_route._loaded_satisfies(repo) is True
