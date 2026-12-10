@@ -468,8 +468,6 @@ def test_recorded_fraction_applies_to_the_current_device(monkeypatch):
 
 
 def _per_block_swapped(model):
-    # unsloth_zoo's BlockSwap marks the model it packed one block at a time (Windows, host-loaded layers that
-    # one buffer would hold twice); the mark is an instance attribute on the owning model.
     model.__dict__["_unsloth_block_swap_per_block"] = True
     return model
 
@@ -480,13 +478,11 @@ def test_per_block_block_swap_keeps_the_automatic_int8_base_off(geforce, capsys)
     assert f8t.int8_lora_from_env(model) is None
     out = capsys.readouterr().out
     assert "automatic int8 LoRA base is off" in out and "UNSLOTH_LORA_BASE_INT8=1" in out
-    # Seen through the PEFT wrappers too.
     wrapper = types.SimpleNamespace(base_model = types.SimpleNamespace(model = model))
     assert f8t.int8_lora_auto_reason(wrapper) == f8t.INT8_LORA_AUTO_PER_BLOCK_SWAP
 
 
 def test_single_buffer_block_swap_keeps_the_automatic_int8_decision(geforce):
-    # No mark (single buffer, or no block swap): the automatic pick is exactly what it was.
     assert f8t.int8_lora_auto_reason(_model()) is None
     assert f8t.int8_lora_from_env(_model()) == "int8_lora_rotated"
     model = _model()

@@ -790,8 +790,7 @@ def _linear_master_bytes(model, from_fp8 = False):
     return total
 
 
-# offload_layers packed the host-loaded layers one block at a time (where one buffer for all of them would not fit,
-# on Windows). The automatic int8 base then fails its first checkpointed step at long sequences, so it stays off.
+# Here the automatic int8 base fails its first checkpointed step at long sequences, so it stays off.
 INT8_LORA_AUTO_PER_BLOCK_SWAP = "offload_layers packed the layers in host RAM one block at a time, where the int8 base is not supported yet"
 
 
