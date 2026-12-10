@@ -14283,23 +14283,35 @@ def _promote_disk_layers_to_spare_vram(
     free,
     margin = 2 * 1024**3,
 ):
-    promote = getattr(swapper, "promote_disk_to_vram", None)
-    if promote is None or os.environ.get("UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1").strip().lower() in (
-        "0",
-        "false",
-        "no",
-        "off",
-    ):
-        return 0
     keep = reserve + max(margin, reserve // 4)
     budgets = {device: f - keep for device, f in free.items() if f > keep}
     if not budgets:
         return 0
-    try:
-        moved, _ = promote(budgets)
-    except Exception as e:
-        print(f"Unsloth: offload_layers kept its disk layers on disk ({e}).")
-        return 0
+    moved = 0
+    promote = getattr(swapper, "promote_disk_to_vram", None)
+    if promote is not None and os.environ.get(
+        "UNSLOTH_OFFLOAD_DISK_TO_VRAM", "1"
+    ).strip().lower() not in ("0", "false", "no", "off"):
+        try:
+            moved, _ = promote(budgets)
+        except Exception as e:
+            print(f"Unsloth: offload_layers kept its disk layers on disk ({e}).")
+            return 0
+        if moved:
+            # What the disk layers took is gone from the budget.
+            free = {device: usable_cuda_bytes(device) for device in budgets}
+            budgets = {device: f - keep for device, f in free.items() if f > keep}
+    # The load planned room for LoRA on every linear and expert stack; with the real adapters and batch the rest of
+    # the card serves host RAM layers too (Qwen4-35B-A3B on a 22 GB L4 with attention LoRA: the load kept 13.2 GiB free
+    # for a step that peaks 4.5 GiB above the weights, while 29 of 40 layers crossed PCIe twice per micro-batch).
+    promote_host = getattr(swapper, "promote_host_to_vram", None)
+    if promote_host is not None and budgets:
+        try:
+            host_moved, _ = promote_host(budgets)
+        except Exception as e:
+            print(f"Unsloth: offload_layers kept its host RAM layers in host RAM ({e}).")
+            host_moved = 0
+        moved += host_moved
     return moved
 
 
