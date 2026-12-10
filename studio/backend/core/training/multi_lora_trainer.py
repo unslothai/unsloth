@@ -1108,7 +1108,6 @@ def _restart_after_first_step_oom(event_queue, config: dict, members: list, sess
 
     from core.training.worker import _send_status
 
-    started = time.time()
     trainer = session["trainer"]
     trainer.model = None
     trainer.tokenizer = None
@@ -1128,7 +1127,6 @@ def _restart_after_first_step_oom(event_queue, config: dict, members: list, sess
     logger.warning(message)
     event_queue.put({"type": "warning", "message": message, "ts": time.time()})
     _send_status(event_queue, "Reloading the model with more layers in system RAM...")
-    session["restart_started"] = started
     # Same output folders; a member whose dataset already failed stays failed.
     return [
         m if m.done else _Member(slot = -1, run_id = m.run_id, config = m.config, output_dir = m.output_dir)
@@ -1245,6 +1243,9 @@ def _run(
 
     datasets = {}
     for i, member in enumerate(members):
+        if member.done:
+            # A retry keeps a member whose dataset already failed as failed.
+            continue
         _send_status(event_queue, f"Loading and formatting dataset {i + 1}/{len(members)}...")
         try:
             member.row_bound = _member_row_bound(trainer, member.config)

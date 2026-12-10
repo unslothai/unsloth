@@ -230,3 +230,40 @@ def test_unset_and_bad_values_fall_back_to_defaults():
         "batch_members": [{"run_id": "a", "config": {"batch_size": 0, "lora_r": None}}],
     }
     assert mlt._batched_offload_plan_shape(config) == {"batch_size": 1, "lora_rank": 16}
+
+
+def test_a_member_whose_dataset_failed_is_not_reloaded_on_the_retry(monkeypatch):
+    import sys
+    import types
+
+    config = _batch_config(model_name = "m")
+    formatted = []
+
+    def format_dataset(trainer, cfg, hf_token, *a):
+        run_id = next(m["run_id"] for m in config["batch_members"] if m["config"] is cfg)
+        formatted.append(run_id)
+        if run_id == "r1":
+            raise ValueError("bad dataset")
+        return {"dataset": [], "final_format": ""}
+
+    def load_base(trainer, cfg, hf_token, event_queue):
+        raise _oom()
+
+    trainer = types.SimpleNamespace(should_stop = False, model = None, tokenizer = None)
+    monkeypatch.setitem(
+        sys.modules, "unsloth.kernels.multi_lora", types.SimpleNamespace(inject_multi_lora = None)
+    )
+    monkeypatch.setattr("core.import_guards.ensure_real_packages", lambda *a: None)
+    monkeypatch.setattr("core.training.worker._send_status", lambda q, m: None)
+    monkeypatch.setattr("core.training.worker._worker_hf_token", lambda cfg: None)
+    monkeypatch.setattr(mlt, "_new_trainer", lambda: trainer)
+    monkeypatch.setattr(mlt, "_start_stop_reader", lambda *a: None)
+    monkeypatch.setattr(mlt, "_detect_model", lambda *a: None)
+    monkeypatch.setattr(mlt, "_member_row_bound", lambda *a: None)
+    monkeypatch.setattr(mlt, "_format_dataset", format_dataset)
+    monkeypatch.setattr(mlt, "_load_base", load_base)
+    events = _Events()
+    mlt.run_multi_lora_training(events, None, config)
+    assert formatted == ["r0", "r1", "r2", "r0", "r2"]
+    r1_errors = [e for e in events.items if e["type"] == "error" and e.get("member_run_id") == "r1"]
+    assert len(r1_errors) == 1 and r1_errors[0]["error"] == "bad dataset"
