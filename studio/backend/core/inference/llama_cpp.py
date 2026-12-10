@@ -18817,7 +18817,9 @@ class LlamaCppBackend:
         ) or _expert_spill_places_tensors_on_cpu(extra_args):
             return discrete
 
-        discrete_bytes = sum(free for _, free, _ in discrete) * 1024**2
+        # Capacity, not free memory: evicting the resident model between the training guard and
+        # the load raises free memory, and the pool must not flip between the two.
+        discrete_bytes = sum(total for _, _, total in discrete) * 1024**2
         weights = self._gguf_read_bytes(model_path, lenient = True)
         if weights <= discrete_bytes:
             return discrete

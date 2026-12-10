@@ -7176,6 +7176,18 @@ def test_vulkan_auto_keeps_the_discrete_pool(
     assert backend._vulkan_auto_gpu_memory(rows, str(gguf), extra_args) == discrete
 
 
+def test_vulkan_auto_pool_does_not_flip_with_free_dgpu_memory(tmp_path):
+    """The training guard runs before the resident model is evicted and the loader after, so the
+    choice reads the discrete card's capacity: a 14 GiB model on a 24 GiB card stays discrete."""
+    for free_gib in (10, 23):
+        rows = [(0, free_gib * 1024, 24 * 1024), (1, 99 * 1024, 0)]
+        backend, gguf = _backend(tmp_path, vulkan = True, memory = rows)
+        backend._gguf_read_bytes = lambda _path, **_kw: 14 * 1024**3
+        backend._run_vulkan_probe = lambda _binary = None: _VK_ROWS_STRIX_HALO
+        backend._igpu_backed_usable_mib = lambda free: free
+        assert backend._vulkan_auto_gpu_memory(rows, str(gguf), []) == rows[:1]
+
+
 def test_a_device_list_still_sees_an_auto_filtered_vulkan_igpu(monkeypatch):
     """An explicit device list can still name an iGPU outside the automatic placement pool."""
     import inspect
