@@ -16,7 +16,7 @@ torch = pytest.importorskip("torch")
 pytestmark = [
     pytest.mark.gpu,
     pytest.mark.skipif(
-        not torch.cuda.is_available() or torch.version.hip is not None, reason="needs an NVIDIA GPU"
+        not torch.cuda.is_available() or torch.version.hip is not None, reason = "needs an NVIDIA GPU"
     ),
 ]
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -66,7 +66,7 @@ print("OUT " + json.dumps(out))
 
 def test_partial_launch_fallback_still_fences():
     pytest.importorskip("bitsandbytes")
-    env = dict(os.environ, UNSLOTH_BNB_SHIM="0")
+    env = dict(os.environ, UNSLOTH_BNB_SHIM = "0")
     proc = subprocess.run(
         [sys.executable, "-c", textwrap.dedent(BODY)],
         capture_output = True, text = True, env = env, timeout = 900, cwd = REPO,
