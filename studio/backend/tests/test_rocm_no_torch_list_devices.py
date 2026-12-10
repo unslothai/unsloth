@@ -269,12 +269,8 @@ def test_the_first_run_wizard_reads_the_rocm_card(chat_only_rocm_host, monkeypat
     monkeypatch.setattr(hardware, "get_package_versions", lambda: {})
     monkeypatch.setattr(hardware, "export_capability", lambda: {})
     monkeypatch.setattr(hardware, "video_capability", lambda: {})
-    monkeypatch.setattr(
-        llama_cpp_update, "get_installed_llama_version", lambda: "b13042-mix"
-    )
-    monkeypatch.setattr(
-        audio_cpp_update, "get_installed_audio_cpp_version", lambda: None
-    )
+    monkeypatch.setattr(llama_cpp_update, "get_installed_llama_version", lambda: "b13042-mix")
+    monkeypatch.setattr(audio_cpp_update, "get_installed_audio_cpp_version", lambda: None)
 
     body = main.get_hardware_info(include_details = True, current_subject = "test")
 
