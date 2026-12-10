@@ -110,7 +110,7 @@ function ScaleInput({
           commit();
         }
       }}
-      className="panel-field h-7 w-[calc(64px*var(--ui-space-scale,1))] shrink-0 text-ui-12 tabular-nums disabled:opacity-50"
+      className="panel-field h-7 w-[calc(52px*var(--ui-space-scale,1))] shrink-0 text-ui-12 tabular-nums disabled:opacity-50"
     />
   );
 }
@@ -304,7 +304,8 @@ export function LoraManager({
                   onCheckedChange={(on) => patchEntry(entry.path, { enabled: on })}
                 />
                 <span
-                  className={`min-w-0 flex-1 truncate text-ui-12 ${entry.enabled ? "text-foreground" : "text-muted-foreground"}`}
+                  // Adapters for one base share a long prefix, so wrap instead of cutting the part that differs.
+                  className={`line-clamp-2 min-w-0 flex-1 break-all text-ui-12 leading-tight ${entry.enabled ? "text-foreground" : "text-muted-foreground"}`}
                 >
                   {label}
                 </span>
