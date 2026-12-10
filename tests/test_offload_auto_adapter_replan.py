@@ -37,6 +37,10 @@ NAMES = (
     "_trainer_offload_replan_skip",
     "replan_auto_offload_for_trainer",
     "_replan_auto_offload_safely",
+    "_trainer_optim_name",
+    "_trainer_optim_options",
+    "_optimizer_outgrows_load_plan",
+    "_optimizer_state_bytes",
 )
 N_LAYERS = 8
 LOAD_SWAPPED = 6

@@ -12492,9 +12492,73 @@ _AUTO_OFFLOAD_BATCH_SIZE = 2
 
 
 def _optimizer_state_bytes_per_param(optim):
-    """2 bytes for 8-bit optimizers, else 12 (AdamW's two fp32 moments plus the foreach temp)."""
+    """Optimizer state bytes per trainable parameter, grad excluded; paged 32-bit states are charged as resident."""
     name = str(getattr(optim, "value", optim) or "").lower()
-    return 2 if "8bit" in name else 12
+    if "8bit" in name or "8_bit" in name:
+        return 3 if "ademamix" in name else 2
+    if "4bit" in name:
+        return 1
+    if "fp8" in name:
+        return 2
+    if "galore" in name or "apollo" in name:
+        return 12
+    if "paged" in name:
+        return 12 if "ademamix" in name else 4 if "lion" in name else 8
+    if "ademamix" in name:
+        return 16
+    if "lomo" in name or "adafactor" in name:
+        return 4
+    if any(k in name for k in ("muon", "sgd", "rmsprop", "adagrad", "lion")):
+        return 8
+    return 12
+
+
+def _state_size_module():
+    from ..optimizers import state_size
+    return state_size
+
+
+def _optimizer_state_bytes(
+    params,
+    optim,
+    model = None,
+    args = None,
+    options = None,
+):
+    """4-bit / fp8 AdamW and Muon are priced per tensor by state_size: small or unaligned tensors keep fp32 state."""
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    muon = name in ("muon", "muon_8bit")
+    if "4bit" in name or "fp8" in name or muon:
+        try:
+            state_size = _state_size_module()
+            kw = dict(model = model, args = args, options = options)
+            total = state_size.total_state_bytes("muon" if muon else name, params, **kw)
+            if total is not None and muon:
+                total += state_size.muon_workspace_bytes(params, **kw)
+        except Exception:
+            total = None
+        if total is not None:
+            return int(total)
+    per = _optimizer_state_bytes_per_param(name)
+    if "rmsprop" in name and per == 8 and options:
+        # torch RMSprop: momentum_buffer with momentum > 0, grad_avg when centered (fp32 each).
+        per += 4 * bool(options.get("momentum", 0)) + 4 * bool(options.get("centered", False))
+    return sum(p.numel() for p in params) * per
+
+
+def _optimizer_outgrows_load_plan(
+    model,
+    optim,
+    args = None,
+    options = None,
+):
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    if not name:
+        return False
+    params = [p for p in model.parameters() if p.requires_grad]
+    return _optimizer_state_bytes(params, name, model, args, options) > _optimizer_state_bytes(
+        params, "adamw_8bit"
+    )
 
 
 def _training_reserve_bytes(
@@ -12503,14 +12567,15 @@ def _training_reserve_bytes(
     trainable = True,
     batch_size = None,
     optim = None,
+    args = None,
+    options = None,
 ):
     # Before get_peft_model every param still says requires_grad.
     extra = 0
     if trainable:
-        state = _optimizer_state_bytes_per_param(optim)
-        extra = sum(
-            p.numel() * (p.element_size() + state) for p in model.parameters() if p.requires_grad
-        )
+        params = [p for p in model.parameters() if p.requires_grad]
+        extra = sum(p.numel() * p.element_size() for p in params)
+        extra += _optimizer_state_bytes(params, optim, model, args, options)
     seq_len = seq_len or getattr(model, "max_seq_length", None) or 2048
     reserve = estimate_training_reserve_bytes(
         model.config, seq_len, batch_size = batch_size or 1, extra_bytes = extra
@@ -13926,6 +13991,8 @@ def _auto_block_swap_indices(
     seq_len = None,
     strict = False,
     optim = None,
+    args = None,
+    options = None,
 ):
     if auto_swap_indices is None:
         raise ImportError(
@@ -13935,7 +14002,9 @@ def _auto_block_swap_indices(
     layers = find_decoder_layers(model)
     strict = strict and _reserve_is_measured()
     rows = batch_size or _AUTO_OFFLOAD_BATCH_SIZE
-    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
+    reserve, seq_len = _training_reserve_bytes(
+        model, seq_len, batch_size = rows, optim = optim, args = args, options = options
+    )
     with _gguf_planner_view(model):
         indices, left = auto_swap_indices(layers, reserve, prefetch_depth)
     # Only the looked-up rows cross PCIe, so the embedding goes before any layer.
@@ -14069,6 +14138,9 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     )
     for m in chain:
         m.__dict__.pop("_unsloth_offload_layers_load_auto", None)
+    if depth is not None and not getattr(model, "_unsloth_offload_layers_auto_ddp", False):
+        # The load priced adamw_8bit: the trainer re-plans if its optimizer holds more state per parameter.
+        model._unsloth_offload_layers_optim = depth
     if (
         depth is None
         # Under DDP each rank keeps its load-time plan (the ignore list follows the request).
@@ -14600,7 +14672,47 @@ def _trainer_batch(trainer):
     )
     # DPO / ORPO / CPO forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
-    return batch_size, batch_size * (2 if pairs else 1), seq_len, getattr(args, "optim", None)
+    return batch_size, batch_size * (2 if pairs else 1), seq_len, _trainer_optim_name(trainer)
+
+
+def _trainer_optim_name(trainer):
+    args = getattr(trainer, "args", None)
+    pair = getattr(trainer, "optimizer_cls_and_kwargs", None)
+    if isinstance(pair, (tuple, list)) and pair and pair[0] is not None:
+        cls = pair[0]
+        module = str(getattr(cls, "__module__", "")).lower()
+        cls_name = str(getattr(cls, "__name__", "")).lower()
+        if getattr(cls, "_unsloth_muon_sr", False):
+            return "muon"
+        if module.startswith("unsloth.optimizers.adamw_4bit") and cls_name.startswith("adamw4bit"):
+            return "adamw_4bit_unsloth"
+        if module.startswith("torchao."):
+            try:
+                layout = _state_size_module().torchao_layout_name(cls)
+            except Exception:
+                layout = None
+            if layout:
+                return layout
+        return f"{module}.{cls_name}"
+    optim = getattr(args, "optim", None)
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    optim_args = "," + str(getattr(args, "optim_args", None) or "").replace(" ", "").lower()
+    if name in ("adamw_torch", "adamw_torch_fused"):
+        if ",unsloth_muon=" in optim_args:
+            return "muon"
+        # adamw_4bit.is_adamw_4bit_marked: the fused placeholder counts only on the CPU backend.
+        if ",unsloth_adamw_4bit=" in optim_args and (
+            name == "adamw_torch" or getattr(args, "use_cpu", False) is True
+        ):
+            return "adamw_4bit_unsloth"
+    return name
+
+
+def _trainer_optim_options(trainer):
+    pair = getattr(trainer, "optimizer_cls_and_kwargs", None)
+    if isinstance(pair, (tuple, list)) and len(pair) > 1 and isinstance(pair[1], dict):
+        return pair[1]
+    return None
 
 
 def _promote_disk_layers_for_trainer(trainer):
@@ -14629,7 +14741,14 @@ def _promote_disk_layers_for_trainer(trainer):
         rows = max(rows, eval_batch * (rows // batch))
     # Floor at get_peft_model's batch-2 pricing: a shorter trainer seq_len must not overfill the card.
     reserve = max(
-        _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)[0],
+        _training_reserve_bytes(
+            model,
+            seq_len,
+            batch_size = rows,
+            optim = optim,
+            args = args,
+            options = _trainer_optim_options(trainer),
+        )[0],
         _training_reserve_bytes(model, batch_size = _AUTO_OFFLOAD_BATCH_SIZE)[0],
     )
     free = {
@@ -14641,10 +14760,20 @@ def _promote_disk_layers_for_trainer(trainer):
 def replan_auto_offload_for_trainer(trainer):
     model = getattr(trainer, "model", None)
     prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
+    optim_only = False
+    if prefetch_depth is None:
+        prefetch_depth = getattr(model, "_unsloth_offload_layers_optim", None)
+        optim_only = prefetch_depth is not None
     if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
         return None
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
-    reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
+    args = getattr(trainer, "args", None)
+    options = _trainer_optim_options(trainer)
+    if optim_only and not _optimizer_outgrows_load_plan(model, optim, args, options):
+        return getattr(model, "_unsloth_block_swap", None)
+    reserve, seq_len = _training_reserve_bytes(
+        model, seq_len, batch_size = rows, optim = optim, args = args, options = options
+    )
     swapper = getattr(model, "_unsloth_block_swap", None)
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
@@ -14682,8 +14811,11 @@ def replan_auto_offload_for_trainer(trainer):
             auto_plan_depth(prefetch_depth),
             batch_size = rows,
             seq_len = seq_len,
-            strict = True,
+            # The load-time plan's runs never refused: a shortfall left after the re-plan only warns.
+            strict = not optim_only,
             optim = optim,
+            args = args,
+            options = options,
         )
         # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest), new picks kept.
         indices = sorted(set(old) | set(indices))
@@ -14700,7 +14832,9 @@ def replan_auto_offload_for_trainer(trainer):
         layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
     print(
         f"Unsloth: offload_layers = 'auto' re-planned for per_device_train_batch_size = "
-        f"{batch_size}: {len(old)} -> {len(indices)} decoder layers in host RAM."
+        f"{batch_size}"
+        + (f" and optim = '{optim}'" if optim_only else "")
+        + f": {len(old)} -> {len(indices)} decoder layers in host RAM."
     )
     return swapper
 
