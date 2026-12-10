@@ -316,7 +316,8 @@ def _host_first(ns, state, n, layer_n):
         state.free += len(picks) * layer_n * n
         return {i: "cuda:0" for i in picks}
 
-    ns["_layer_offload_home_bytes"] = lambda layer: ("cuda:0", layer_n * n)
+    ns["_shared_layer_param_ids"] = lambda layers: set()
+    ns["_layer_offload_home_bytes"] = lambda layer, **kw: ("cuda:0", layer_n * n)
     ns["_move_layers_to_host"] = move
     ns["_move_layers_back"] = lambda layers, homes: None
     ns["_HOST_FIRST_MARGIN"] = 0
@@ -385,7 +386,8 @@ def test_host_first_picks_never_grow_the_slot_pool():
     # A layer bigger than every swapped block would need a bigger slot than the pool priced.
     ns, state, model, loaded, n = _setup()
     sizes = {i: ("cuda:0", 2 * n if i in (6, 7) else n) for i in range(8)}
-    ns["_layer_offload_home_bytes"] = lambda layer: sizes[layer]
+    ns["_shared_layer_param_ids"] = lambda layers: set()
+    ns["_layer_offload_home_bytes"] = lambda layer, **kw: sizes[layer]
     picks = ns["_host_first_picks"]
     got = picks(
         list(range(8)),
@@ -444,16 +446,34 @@ def test_failed_host_copy_puts_the_moved_weights_back():
 
     layers = {3: [P(False), P(True)]}
     ns["_block_swap_swappable"] = lambda layer: [(str(k), p) for k, p in enumerate(layer)]
+    ns["_shared_layer_param_ids"] = lambda layers: set()
     with pytest.raises(RuntimeError):
         ns["_move_layers_to_host"](layers, [3])
     assert layers[3][0].where == "cuda" and calls[0] == "cpu" and len(calls) == 2
+
+
+def test_host_first_leaves_weights_other_layers_share_on_the_card():
+    # BlockSwap keeps a weight two decoder layers hold on the card: staging must not move it either.
+    ns, _ = base._harness(1, 0)
+    ns["torch"] = torch
+    tied = torch.nn.Parameter(torch.ones(4), requires_grad = False)
+    layers = []
+    for _ in range(3):
+        layer = torch.nn.Module()
+        layer.own = torch.nn.Parameter(torch.ones(8), requires_grad = False)
+        layers.append(layer)
+    layers[0].tied, layers[2].tied = tied, tied
+    shared = ns["_shared_layer_param_ids"](layers)
+    assert shared == {id(tied)}
+    assert [id(p) for p in ns["_host_first_params"](layers[2], shared)] == [id(layers[2].own)]
 
 
 def test_host_first_picks_only_help_the_swappers_card():
     ns, state, model, loaded, n = _setup()
     sizes = {i: ("cuda:0" if i < 4 else "cuda:1", n) for i in range(8)}
     layers = list(range(8))
-    ns["_layer_offload_home_bytes"] = lambda layer: sizes[layer]
+    ns["_shared_layer_param_ids"] = lambda layers: set()
+    ns["_layer_offload_home_bytes"] = lambda layer, **kw: sizes[layer]
     picks = ns["_host_first_picks"]
     free = {"cuda:0": 4 * n, "cuda:1": n}
     one = picks(layers, [3, 7], {"cuda:1": 2 * n}, free, 0, margin = 0, home = "cuda:1")

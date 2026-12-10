@@ -14793,14 +14793,27 @@ def generation_checkpointing_mode(model, refresh = False):
     return next((m.gradient_checkpointing for _, m in cached if m.gradient_checkpointing), False)
 
 
-def _layer_offload_home_bytes(layer):
+def _shared_layer_param_ids(layers):
+    """ids of frozen weights more than one decoder layer holds: BlockSwap leaves those on the card."""
+    owners = {}
+    for li, layer in enumerate(layers):
+        for p in _host_first_params(layer):
+            owners.setdefault(id(p), set()).add(li)
+    return {pid for pid, o in owners.items() if len(o) > 1}
+
+
+def _host_first_params(layer, shared = frozenset()):
     if _block_swap_swappable is not None:
         params = [p for _, p in _block_swap_swappable(layer)]
     else:
         params = [
             p for n, p in layer.named_parameters() if not p.requires_grad and "lora_" not in n
         ]
-    on_card = [p for p in params if p.device.type == "cuda"]
+    return [p for p in params if id(p) not in shared]
+
+
+def _layer_offload_home_bytes(layer, shared = frozenset()):
+    on_card = [p for p in _host_first_params(layer, shared) if p.device.type == "cuda"]
     if not on_card:
         return None, 0
     return on_card[0].device, sum(p.nbytes for p in on_card)
@@ -14808,17 +14821,10 @@ def _layer_offload_home_bytes(layer):
 
 def _move_layers_to_host(layers, picks):
     homes = {}
+    shared = _shared_layer_param_ids(layers)
     with torch.no_grad():
         for i in picks:
-            if _block_swap_swappable is not None:
-                params = [p for _, p in _block_swap_swappable(layers[i])]
-            else:
-                params = [
-                    p
-                    for n, p in layers[i].named_parameters()
-                    if not p.requires_grad and "lora_" not in n
-                ]
-            for p in params:
+            for p in _host_first_params(layers[i], shared):
                 if p.device.type == "cuda":
                     device = p.device
                     try:
@@ -14833,17 +14839,10 @@ def _move_layers_to_host(layers, picks):
 
 
 def _move_layers_back(layers, homes):
+    shared = _shared_layer_param_ids(layers)
     with torch.no_grad():
         for i, device in homes.items():
-            if _block_swap_swappable is not None:
-                params = [p for _, p in _block_swap_swappable(layers[i])]
-            else:
-                params = [
-                    p
-                    for n, p in layers[i].named_parameters()
-                    if not p.requires_grad and "lora_" not in n
-                ]
-            for p in params:
+            for p in _host_first_params(layers[i], shared):
                 if p.device.type == "cpu":
                     p.data = p.data.to(device)
 
@@ -14866,8 +14865,11 @@ def _host_first_picks(
     `max_bytes`: the largest swapped block; a bigger pick would grow the slot pool past what was priced."""
     if margin is None:
         margin = globals().get("_HOST_FIRST_MARGIN", 256 * 1024**2)
+    shared = _shared_layer_param_ids(layers)
     sizes = {
-        i: _layer_offload_home_bytes(layers[i]) for i in range(len(layers)) if i not in set(old)
+        i: _layer_offload_home_bytes(layers[i], shared = shared)
+        for i in range(len(layers))
+        if i not in set(old)
     }
     sizes = {i: (str(d), b) for i, (d, b) in sizes.items() if d is not None and b > 0}
     need = {}

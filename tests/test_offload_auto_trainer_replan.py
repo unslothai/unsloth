@@ -35,6 +35,8 @@ NAMES = (
     "_load_plan_left_out_expert_lora",
     "_host_first_picks",
     "_layer_offload_home_bytes",
+    "_shared_layer_param_ids",
+    "_host_first_params",
     "_move_layers_to_host",
     "_move_layers_back",
 )
