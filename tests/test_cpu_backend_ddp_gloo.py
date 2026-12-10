@@ -195,16 +195,18 @@ def _close(
 @pytest.mark.skipif(not _zoo_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 @pytest.mark.skipif(sys.platform == "win32", reason = "torchrun gloo on Windows is not covered here")
 @pytest.mark.slow  # several torchrun launches: minutes on a loaded CPU
+@pytest.mark.timeout(900)
+@pytest.mark.xdist_group("cpu_ddp_gloo")
 def test_cpu_ddp_gloo_matches_one_process_and_resumes(tmp_path):
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip("torch.distributed without gloo")
+        pytest.skip(reason = "torch.distributed without gloo")
     model_dir = _tiny_llama(tmp_path / "llama")
 
     one, _ = _train(tmp_path, model_dir, tmp_path / "one", ranks = 1, ga = 2)
     if one["device_type"] != "cpu":
-        pytest.skip(f"this host does not select the CPU backend ({one['device_type']})")
+        pytest.skip(reason = f"this host does not select the CPU backend ({one['device_type']})")
     ddp, _ = _train(tmp_path, model_dir, tmp_path / "ddp", ranks = 2, ga = 1)
     whole, _ = _train(tmp_path, model_dir, tmp_path / "whole", ranks = 1, ga = 1, batch = 4)
 
@@ -230,6 +232,13 @@ def test_cpu_ddp_gloo_matches_one_process_and_resumes(tmp_path):
         "rng_state_1.pth",
     } <= saved, saved
 
+    import transformers
+
+    if int(transformers.__version__.split(".")[0]) < 5:
+        # transformers 4.x loads the optimizer with map_location = the CPU rank's device (cpu:0), which torch.load rejects.
+        pytest.skip(
+            reason = "transformers 4.x cannot reload a CPU DDP optimizer checkpoint (map_location cpu:0)"
+        )
     # Resume the DDP checkpoint under torchrun, and in one process with the same global batch.
     resumed, _ = _train(tmp_path, model_dir, tmp_path / "ddp", ranks = 2, ga = 1, resume = checkpoint)
     _close(resumed["losses"][2:], ddp["losses"][2:])
@@ -242,11 +251,13 @@ def test_cpu_ddp_gloo_matches_one_process_and_resumes(tmp_path):
 @pytest.mark.skipif(not _zoo_cpu_backend(), reason = "unsloth_zoo without the CPU backend")
 @pytest.mark.skipif(sys.platform == "win32", reason = "torchrun gloo on Windows is not covered here")
 @pytest.mark.slow  # several torchrun launches: minutes on a loaded CPU
+@pytest.mark.timeout(900)
+@pytest.mark.xdist_group("cpu_ddp_gloo")
 def test_cpu_parallel_auto_resolves_to_ddp(tmp_path):
     import torch.distributed as dist
 
     if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip("torch.distributed without gloo")
+        pytest.skip(reason = "torch.distributed without gloo")
     model_dir = _tiny_llama(tmp_path / "llama")
     ddp, log = _train(
         tmp_path,
@@ -257,7 +268,7 @@ def test_cpu_parallel_auto_resolves_to_ddp(tmp_path):
         extra_env = {"UNSLOTH_PARALLEL": "auto"},
     )
     if ddp["device_type"] != "cpu":
-        pytest.skip(f"this host does not select the CPU backend ({ddp['device_type']})")
+        pytest.skip(reason = f"this host does not select the CPU backend ({ddp['device_type']})")
     assert ddp["wrapper"] == "DistributedDataParallel", ddp
     assert "UNSLOTH_PARALLEL=auto picked DDP" in log, log[-3000:]
     assert ddp["rank_weights"][0] == ddp["rank_weights"][1], ddp
