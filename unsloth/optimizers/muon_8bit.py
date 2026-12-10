@@ -28,9 +28,16 @@ def _matrices(t):
 
 
 def q8_state(like):
+    codes = torch.zeros(like.shape, dtype = torch.int8, device = like.device)
+    if like.ndim == 2 and like.shape[1] % BLOCK == 0:
+        # Rows of whole blocks: one absmax row per weight row (the same blocks), so FSDP2 row shards tile it and a
+        # sharded checkpoint loads into one process and back.
+        absmax = torch.zeros(
+            (like.shape[0], like.shape[1] // BLOCK), dtype = torch.float32, device = like.device
+        )
+        return codes, absmax
     k = _matrices(like)
     n = like[0].numel() if like.ndim == 3 else like.numel()
-    codes = torch.zeros(like.shape, dtype = torch.int8, device = like.device)
     absmax = torch.zeros((k, q8_blocks(n)), dtype = torch.float32, device = like.device)
     return codes, absmax
 
