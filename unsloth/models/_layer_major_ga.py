@@ -91,13 +91,10 @@ _AUTO_STALL = 0.05
 _AUTO_PROBE_STEPS = 2
 _COMPILE_ABORT_MAX = 2
 _COMPILE_RETRY_STEPS = 50
-# auto: after this many windowed steps, this many standard (control) steps, then windows stay only if their median
-# step time is not above the standard steps' median by more than _TIMING_MARGIN. A disk tier the page cache serves
-# (or a fast drive) can make the window's extra work cost more than the reads it saves.
+# Windows can cost more than the reads they save (page cache, fast drive), so auto times them against standard steps.
 _TIMING_WINDOWS = 3
 _TIMING_CONTROLS = 2
 _TIMING_MARGIN = 0.05
-# Windowed steps this much faster than the standard steps timed so far keep windows with no control steps.
 _TIMING_CLEAR = 0.25
 _DROPOUT_KEYS = (
     "attention_dropout",
@@ -425,9 +422,7 @@ def _compile_step_begin(trainer):
 
 
 def _timing_step_begin(trainer):
-    """At each step's start: the previous step's training time (its start to its last training_step's return, so not
-    the optimizer, logging, evaluation or checkpoint saving after it), filed as windowed or standard when it compiled
-    nothing."""
+    """Files the previous step's training_step time unless torch.compile ran since that step began."""
     state = trainer.__dict__.setdefault(
         "_unsloth_layer_major_timing",
         {
@@ -459,14 +454,10 @@ def _timing_step_end(trainer):
 
 
 def _timing_hold(trainer):
-    """auto, once windows ran: True for the standard control steps, then decides once whether windows stay (they
-    must not make steps slower than standard accumulation)."""
     state = trainer.__dict__.get("_unsloth_layer_major_timing")
     if state is None or state["decided"] or len(state["win"]) < _TIMING_WINDOWS:
         return False
     if state["controls"] == 0 and state["std"]:
-        # Clearly faster than the standard steps already timed (a disk tier on a real drive): keep windows without
-        # spending control steps on it.
         if statistics.median(state["win"]) < statistics.median(state["std"]) * (1 - _TIMING_CLEAR):
             state["decided"] = True
             return False

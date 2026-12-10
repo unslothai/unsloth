@@ -1677,12 +1677,7 @@ def test_collective_device_follows_the_backend(ga, monkeypatch, backend, cuda, a
 def test_auto_keeps_windows_only_when_they_are_not_slower(
     ga, tmp_path, monkeypatch, capsys, window_s, windows, first_s, eval_s
 ):
-    """auto times its windowed steps against standard ones (the probe steps and two control steps after three
-    windows): windows slower beyond the margin (a disk tier the page cache serves) turn off for the run, faster ones
-    stay; windows far faster than the standard steps already timed stay without control steps (8 of 10 steps
-    windowed). A slow first step (warm-up) is no baseline: it must not make slower windows look clearly faster, and
-    neither may evaluation or checkpoint saving between steps (here after every even step).
-    Either way the run trains exactly like standard accumulation."""
+    """auto keeps windows unless clearly slower than standard steps (warm-up and between-step work are not timed)."""
     import types
 
     mod, engine = ga
@@ -1692,8 +1687,7 @@ def test_auto_keeps_windows_only_when_they_are_not_slower(
     steps = [0]
 
     def perf_counter():
-        # The step's first training_step return advances the clock by the step's time; a step's start advances it
-        # by the work between steps (evaluation after every even step).
+        # A step's time is added at its first training_step return; work between steps at the next step's start.
         state = _LAST[0].__dict__.get("_unsloth_layer_major_timing") if _LAST else None
         if sys._getframe(1).f_code.co_name == "_timing_step_begin":
             steps[0] += 1
