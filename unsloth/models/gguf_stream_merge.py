@@ -366,7 +366,8 @@ def _dense_edit(base):
     """The first decoded parameter that differs from its load-time value, or None."""
     recorded = base.__dict__.get("_unsloth_gguf_dense_fingerprints")
     if recorded is None:
-        return "no load-time fingerprint of the decoded weights"
+        error = base.__dict__.get("_unsloth_gguf_dense_fingerprint_error")
+        return "no load-time fingerprint of the decoded weights" + (f" ({error})" if error else "")
     missing = set(recorded)
     for name, parameter in _dense_parameters(base):
         if name not in recorded:

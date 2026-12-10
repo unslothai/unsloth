@@ -3426,8 +3426,9 @@ def _record_gguf_base(
 
         # Edits to these after the load (they are copied from the file by a streamed merge) are detected at export.
         model._unsloth_gguf_dense_fingerprints = dense_fingerprints(model)
-    except Exception:
+    except Exception as error:
         model.__dict__.pop("_unsloth_gguf_dense_fingerprints", None)
+        model._unsloth_gguf_dense_fingerprint_error = f"{type(error).__name__}: {error}"[:300]
 
 
 def _gguf_field_value(field, gguf):
