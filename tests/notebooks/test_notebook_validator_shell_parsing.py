@@ -5253,3 +5253,69 @@ def test_torchao_floor_reads_an_interpolated_literal():
         ]
     )
     assert nv._install_cell_lower_bound(uncalled_after_floor, "torchao") == "0.16.0"
+
+    # Nested helpers replay in inner call order, not definition order.
+    nested_order = "\n".join(
+        [
+            "def downgrade():",
+            '    !pip install --no-deps "{legacy}"',
+            "def upgrade():",
+            '    !pip install --no-deps --upgrade "{good}"',
+            "def setup():",
+            "    upgrade()",
+            "    downgrade()",
+            'legacy = "torchao==0.10.0"',
+            'good = "torchao>=0.16.0"',
+            "setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(nested_order, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(nested_order, colab, "nb.ipynb", 0) != []
+
+    # An indirect helper reads its globals at the outer call site.
+    indirect_global = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def install():",
+            '    !pip install --no-deps "{req}"',
+            "def setup():",
+            "    install()",
+            'req = "torchao==0.10.0"',
+            "setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(indirect_global, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(indirect_global, colab, "nb.ipynb", 0) != []
+
+    # A call in dead code does not make its helper reachable.
+    dead_call = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def setup():",
+            '    !pip install --no-deps "{req}"',
+            "if False:",
+            "    setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(dead_call, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(dead_call, colab, "nb.ipynb", 0) != []
+
+    # Conditional alternatives aggregate with the sibling specs in the same command.
+    conditional_sibling = "\n".join(
+        [
+            'req = "torchao>=0.10.0" if legacy else "torchao>=0.11.0"',
+            '!pip install --no-deps "{req}" "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(conditional_sibling, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(conditional_sibling, colab, "nb.ipynb", 0) == []
+
+    # A strict `>` endpoint retained as the replacement floor still bounds the result.
+    strict_lower = "\n".join(
+        [
+            '!pip install --no-deps "torchao>=0.17.0"',
+            '!pip install --no-deps "torchao>0.16.0,<0.17.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(strict_lower, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(strict_lower, colab, "nb.ipynb", 0) == []

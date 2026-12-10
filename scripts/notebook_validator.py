@@ -2384,13 +2384,16 @@ def _string_literal_lines(install_cell: str) -> set[int]:
     return covered
 
 
-def _execution_order_by_line(install_cell: str, lines: list[int]) -> dict[int, int | None]:
-    """The execution line each pip line runs at, or None when it never runs.
+def _execution_order_by_line(
+    install_cell: str, lines: list[int]
+) -> dict[int, tuple[int, ...] | None]:
+    """The execution-order key each pip line runs at, or None when it never runs.
 
-    A module-level line runs at its own line. A line inside a helper body runs at the
-    helper's reaching call site (the outermost module-level call, for nested helpers),
-    so replaying invocations in this order matches runtime order; a helper nothing
-    calls never runs its installs at all. Unparseable cells keep source order.
+    A module-level line runs at its own line. A line inside a helper body runs along
+    the call-site path that reaches it (module call, then each inner call), so replaying
+    invocations in lexicographic path order matches runtime order; a helper whose only
+    calls are dead or absent never runs its installs at all. Unparseable cells keep
+    source order.
     """
     python = _python_stream(install_cell)
     tree = None
@@ -2401,7 +2404,8 @@ def _execution_order_by_line(install_cell: str, lines: list[int]) -> dict[int, i
         except SyntaxError:
             continue
     if tree is None:
-        return {line: line for line in lines}
+        return {line: (line,) for line in lines}
+    dead_lines = _dead_code_lines(install_cell)
 
     def call_sites(stmts: list) -> list[tuple[str, int]]:
         sites: list[tuple[str, int]] = []
@@ -2409,7 +2413,11 @@ def _execution_order_by_line(install_cell: str, lines: list[int]) -> dict[int, i
         def visit(node) -> None:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
                 return
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.lineno not in dead_lines
+            ):
                 sites.append((node.func.id, node.lineno))
             for child in ast.iter_child_nodes(node):
                 visit(child)
@@ -2418,31 +2426,33 @@ def _execution_order_by_line(install_cell: str, lines: list[int]) -> dict[int, i
             visit(stmt)
         return sites
 
-    exec_lines: dict[str, list[int]] = {}
-    for name, line in call_sites(tree.body):
-        exec_lines.setdefault(name, []).append(line)
-    seen_defs: set[int] = set()
-    queue = list(exec_lines)
-    while queue:
-        callee = queue.pop()
-        for node in ast.walk(tree):
-            if (
-                not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-                or node.name != callee
-                or id(node) in seen_defs
-            ):
-                continue
-            seen_defs.add(id(node))
-            for name, _line in call_sites(node.body):
-                if name not in exec_lines:
-                    exec_lines[name] = list(exec_lines.get(callee, []))
-                    queue.append(name)
-                else:
-                    exec_lines[name] = list(exec_lines[name]) + list(exec_lines.get(callee, []))
     functions = [
         node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     ]
-    orders: dict[int, int | None] = {}
+    by_name: dict[str, list] = {}
+    for node in functions:
+        by_name.setdefault(node.name, []).append(node)
+    paths_by_name: dict[str, list[tuple[int, ...]]] = {}
+    work: list[tuple[str, tuple[int, ...], tuple[str, ...]]] = []
+    for name, line in call_sites(tree.body):
+        path = (line,)
+        paths_by_name.setdefault(name, []).append(path)
+        work.append((name, path, (name,)))
+    index = 0
+    while index < len(work) and index < 500:
+        name, path, chain = work[index]
+        index += 1
+        for node in by_name.get(name, []):
+            for callee, line in call_sites(node.body):
+                if callee in chain:
+                    continue
+                next_path = path + (line,)
+                known = paths_by_name.setdefault(callee, [])
+                if next_path in known:
+                    continue
+                known.append(next_path)
+                work.append((callee, next_path, chain + (callee,)))
+    orders: dict[int, tuple[int, ...] | None] = {}
     for line in lines:
         enclosing = None
         for node in functions:
@@ -2453,9 +2463,9 @@ def _execution_order_by_line(install_cell: str, lines: list[int]) -> dict[int, i
             ):
                 enclosing = node
         if enclosing is None:
-            orders[line] = line
-        elif enclosing.name in exec_lines:
-            orders[line] = max(exec_lines[enclosing.name])
+            orders[line] = (line,)
+        elif enclosing.name in paths_by_name:
+            orders[line] = max(paths_by_name[enclosing.name]) + (line,)
         else:
             orders[line] = None
     return orders
@@ -2475,9 +2485,9 @@ def _install_cell_lower_bound(
     orders = _execution_order_by_line(install_cell, [inv.line_no for inv in invocations])
     sequenced = sorted(
         (
-            (orders.get(inv.line_no, inv.line_no), inv.line_no, inv)
+            (orders.get(inv.line_no, (inv.line_no,)), inv.line_no, inv)
             for inv in invocations
-            if orders.get(inv.line_no, inv.line_no) is not None
+            if orders.get(inv.line_no, (inv.line_no,)) is not None
         ),
         key = lambda item: (item[0], item[1]),
     )
@@ -2699,12 +2709,22 @@ def _install_cell_lower_bound(
                     if any(outcome is None for outcome in outcomes)
                     else min(outcomes, key = functools.cmp_to_key(cmp_versions))
                 )
-            elif any(outcome is None for outcome in outcomes):
-                aggregated = None
             else:
-                candidate = min(outcomes, key = functools.cmp_to_key(cmp_versions))
-                if aggregated is None or cmp_versions(candidate, aggregated) < 0:
-                    aggregated = candidate
+                # Each alternative must also satisfy this invocation's sibling specs, so
+                # combine it with the aggregated floor before merging the paths.
+                combined: list[str | None] = []
+                for outcome in outcomes:
+                    if outcome is None:
+                        combined.append(aggregated)
+                    elif aggregated is None or cmp_versions(outcome, aggregated) > 0:
+                        combined.append(outcome)
+                    else:
+                        combined.append(aggregated)
+                aggregated = (
+                    None
+                    if any(item is None for item in combined)
+                    else min(combined, key = functools.cmp_to_key(cmp_versions))
+                )
         best = aggregated
     return best
 
@@ -2713,7 +2733,8 @@ def _spec_lower_bound(raw: str, target: str, environment: dict[str, str] | None)
     sp = parse_spec(raw)
     if sp is None or sp.name != target or not _requirement_applies(raw, environment):
         return None  # pip skips an excluded requirement, so it satisfies no floor
-    floors = [ver for op, ver in sp.pins if op in ("==", ">=", "~=")]
+    # A strict `>` endpoint still bounds the landing version from below.
+    floors = [ver for op, ver in sp.pins if op in ("==", ">=", "~=", ">")]
     return max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
 
 
@@ -2956,6 +2977,8 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
         ):
             return None  # reads an enclosing binding this lookup does not name
 
+        dead_lines = _dead_code_lines(install_cell)
+
         def call_sites(stmts: list) -> list[tuple[str, int]]:
             sites: list[tuple[str, int]] = []
 
@@ -2964,7 +2987,11 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
                     node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
                 ):
                     return
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Name)
+                    and node.lineno not in dead_lines
+                ):
                     sites.append((node.func.id, node.lineno))
                 for child in ast.iter_child_nodes(node):
                     visit(child)
@@ -2975,9 +3002,13 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
 
         # A helper body runs only when called. It is reachable when a module-level call
         # names it, or a call from an already reachable helper does; a call inside an
-        # uncalled body never executes. An unreached helper credits no install at all.
-        reached_sites = call_sites(tree.body)
-        reached = {name for name, _line in reached_sites}
+        # uncalled or dead body never executes. Each site keeps the outermost module
+        # call line that reaches it, which is where its globals are read.
+        reached_sites = [(name, line, line) for name, line in call_sites(tree.body)]
+        reached = {name for name, _line, _outer in reached_sites}
+        outer_by_name: dict[str, list[int]] = {}
+        for name, _line, outer in reached_sites:
+            outer_by_name.setdefault(name, []).append(outer)
         seen_defs: set[int] = set()
         queue = list(reached)
         while queue:
@@ -2991,13 +3022,19 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
                     continue
                 seen_defs.add(id(node))
                 for name, line in call_sites(node.body):
-                    reached_sites.append((name, line))
+                    for outer in list(outer_by_name.get(callee, [])):
+                        reached_sites.append((name, line, outer))
+                        known = outer_by_name.setdefault(name, [])
+                        if outer not in known:
+                            known.append(outer)
                     if name not in reached:
                         reached.add(name)
                         queue.append(name)
         if innermost_function.name not in reached:
             return []
-        call_lines = [line for name, line in reached_sites if name == innermost_function.name]
+        call_lines = [
+            outer for name, _line, outer in reached_sites if name == innermost_function.name
+        ]
         if not function_values and not declares_global and call_lines:
             # A helper reads the global at call time, so bindings after its definition and
             # before (or at) its last reaching call in this stream reach the install, not
