@@ -5972,6 +5972,8 @@ export const zhCN = {
       deleteAttachment: "它也会从所附加的聊天中移除。",
       deleteImage: "它也会从你的图像图库中移除。",
       deleteVideo: "它也会从你的视频图库中移除。",
+      deleteChatImage: "这张图像也会从你的图像图库和生成它的聊天中移除。",
+      deleteChatVideo: "这个视频也会从你的视频图库和生成它的聊天中移除。",
       deleteAudio: "它也会从你的音频图库中移除。",
       deleteSandbox: "它也会从创建它的聊天中移除。",
       deleteModel: "这会将模型从磁盘中永久删除。",

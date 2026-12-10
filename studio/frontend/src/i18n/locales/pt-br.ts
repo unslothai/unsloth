@@ -6120,6 +6120,8 @@ export const ptBR = {
       deleteAttachment: "Ele também é removido do chat ao qual estava anexado.",
       deleteImage: "Ele também é removido da sua galeria de Imagens.",
       deleteVideo: "Ele também é removido da sua galeria de Vídeo.",
+      deleteChatImage: "A imagem também será removida da sua galeria de Imagens e do chat em que foi criada.",
+      deleteChatVideo: "O vídeo também será removido da sua galeria de Vídeo e do chat em que foi criado.",
       deleteAudio: "Ele também é removido da sua galeria de Áudio.",
       deleteSandbox: "Ele também é removido do chat que o criou.",
       deleteModel: "Isso exclui o modelo do disco permanentemente.",

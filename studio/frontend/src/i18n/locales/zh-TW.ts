@@ -6152,6 +6152,8 @@ export const zhTW = {
       deleteAttachment: "它也會從所附加的聊天中移除。",
       deleteImage: "它也會從「圖片」圖庫中移除。",
       deleteVideo: "它也會從「影片」圖庫中移除。",
+      deleteChatImage: "這張圖片也會從「圖片」圖庫和產生這張圖片的聊天中移除。",
+      deleteChatVideo: "這部影片也會從「影片」圖庫和產生這部影片的聊天中移除。",
       deleteAudio: "它也會從「音訊」圖庫中移除。",
       deleteSandbox: "它也會從建立它的聊天中移除。",
       deleteModel: "這會從磁碟永久刪除此模型。",

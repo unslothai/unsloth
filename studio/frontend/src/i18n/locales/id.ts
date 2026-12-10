@@ -6466,6 +6466,8 @@ export const id = {
       deleteAttachment: "File juga dihapus dari chat tempat file dilampirkan.",
       deleteImage: "File juga dihapus dari galeri Gambar Anda.",
       deleteVideo: "File juga dihapus dari galeri Video Anda.",
+      deleteChatImage: "Gambar juga dihapus dari galeri Gambar Anda dan dari obrolan tempat gambar tersebut dibuat.",
+      deleteChatVideo: "Video juga dihapus dari galeri Video Anda dan dari obrolan tempat video tersebut dibuat.",
       deleteAudio: "File juga dihapus dari galeri Audio Anda.",
       deleteSandbox: "File juga dihapus dari chat yang membuatnya.",
       deleteModel: "Tindakan ini menghapus model dari disk secara permanen.",

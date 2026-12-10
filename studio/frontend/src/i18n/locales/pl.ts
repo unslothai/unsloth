@@ -6521,6 +6521,8 @@ export const pl = {
         "Zostanie on także usunięty z czatu, do którego go załączono.",
       deleteImage: "Zostanie on także usunięty z galerii Obrazy.",
       deleteVideo: "Zostanie on także usunięty z galerii Wideo.",
+      deleteChatImage: "Obraz zostanie także usunięty z galerii Obrazy oraz z czatu, w którym powstał.",
+      deleteChatVideo: "Film zostanie także usunięty z galerii Wideo oraz z czatu, w którym powstał.",
       deleteAudio: "Zostanie on także usunięty z galerii Audio.",
       deleteSandbox: "Zostanie on także usunięty z czatu, który go utworzył.",
       deleteModel: "Spowoduje to trwałe usunięcie modelu z dysku.",

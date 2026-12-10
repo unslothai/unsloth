@@ -6180,6 +6180,8 @@ export const fr = {
       deleteAttachment: "Il sera aussi retiré de la discussion à laquelle il était joint.",
       deleteImage: "Il sera aussi retiré de votre galerie Images.",
       deleteVideo: "Il sera aussi retiré de votre galerie Vidéo.",
+      deleteChatImage: "L’image sera aussi retirée de votre galerie Images et de la discussion où elle a été créée.",
+      deleteChatVideo: "La vidéo sera aussi retirée de votre galerie Vidéo et de la discussion où elle a été créée.",
       deleteAudio: "Il sera aussi retiré de votre galerie Audio.",
       deleteSandbox: "Il sera aussi retiré de la discussion qui l'a créé.",
       deleteModel: "Le modèle sera définitivement supprimé du disque.",
