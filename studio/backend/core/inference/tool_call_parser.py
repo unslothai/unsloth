@@ -326,7 +326,6 @@ _TC_FUNC_CLOSE_RE = _tool_healing._TC_FUNC_CLOSE_RE
 _TC_PARAM_START_RE = re.compile(
     r'<(?:parameter|param)(?:=([\w\.\-]+)|\s+name="([\w\.\-]+)")>[^\S\n]*'
 )
-_TC_PARAM_CLOSE_RE = re.compile(r"\s*</(?:parameter|param)>\s*$")
 
 # Llama-3 ``<|python_tag|>NAME.call(...)``.
 _LLAMA3_PYTHON_TAG = "<|python_tag|>"
@@ -2578,6 +2577,8 @@ def _parse_tool_call_json(
 
 # Identical to the healer's copy; imported so the two cannot drift.
 _trim_param_value = _tool_healing._trim_param_value
+_strip_param_close = _tool_healing._strip_param_close
+_PARAM_CLOSE_TAGS = ("</parameter>", "</param>")
 _json_object_body = _tool_healing._json_object_body
 
 
@@ -2642,10 +2643,10 @@ def _parse_function_xml(
         if len(param_starts) == 1:
             pm = param_starts[0]
             raw_val = body[pm.end() :]
-            param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+            param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
             if not param_closed:
                 param_unclosed = True
-            val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+            val = _strip_param_close(raw_val, _PARAM_CLOSE_TAGS) if param_closed else raw_val
             args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
         else:
             for pidx, pm in enumerate(param_starts):
@@ -2654,10 +2655,10 @@ def _parse_function_xml(
                     param_starts[pidx + 1].start() if pidx + 1 < len(param_starts) else len(body)
                 )
                 raw_val = body[val_start:next_param]
-                param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+                param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
                 if not param_closed:
                     param_unclosed = True
-                val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+                val = _strip_param_close(raw_val, _PARAM_CLOSE_TAGS) if param_closed else raw_val
                 args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
 
         # Strict mode: a dangling parameter means the call was cut off; a closed zero-parameter call stays valid.
@@ -4471,10 +4472,10 @@ def _parse_minimax_tool_calls(
             for pidx, pm in enumerate(params):
                 next_param = params[pidx + 1].start() if pidx + 1 < len(params) else len(body)
                 raw_val = body[pm.end() : next_param]
-                param_closed = raw_val.rstrip().endswith(("</parameter>", "</param>"))
+                param_closed = raw_val.rstrip().endswith(_PARAM_CLOSE_TAGS)
                 if not param_closed:
                     param_unclosed = True
-                val = _TC_PARAM_CLOSE_RE.sub("", raw_val) if param_closed else raw_val
+                val = _strip_param_close(raw_val, _PARAM_CLOSE_TAGS) if param_closed else raw_val
                 args[pm.group(1) or pm.group(2)] = _trim_param_value(val)
             if param_unclosed and not allow_incomplete:
                 continue
