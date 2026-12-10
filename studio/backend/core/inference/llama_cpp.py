@@ -6922,9 +6922,7 @@ _QWEN4_NEW_HEAD_SHORT_CTX_MAX = 8192
 _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX = 3
 _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
 _QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
-# An AMD APU (Strix Halo 8060S, 12-10) drafts deeper too, on ROCm and Vulkan alike: depth 3 beat 2 by 4-10% decode
-# geomean on Linux ROCm, Linux Vulkan, Windows HIP and Windows Vulkan (1 slot and Studio's 4-slot launch). An
-# integrated CUDA SoC (RTX Spark) stays at 2, where 3 measured 0.91-1.00x.
+# AMD APUs draft deeper on ROCm and Vulkan (#22613); an integrated CUDA SoC (RTX Spark) stays at 2, where 3 lost.
 _QWEN4_NEW_HEAD_DEEPER_APU_BACKENDS = frozenset({"unified", "vulkan"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
