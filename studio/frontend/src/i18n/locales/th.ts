@@ -1095,6 +1095,7 @@ export const th = {
       reset: "รีเซ็ต",
       announce: "ซูม {percent}%",
     },
+    alpha: "อัลฟ่า",
     beta: "เบต้า",
     brand: "unsloth",
     product: "Unsloth",

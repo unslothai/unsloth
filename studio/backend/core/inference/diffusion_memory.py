@@ -8786,13 +8786,19 @@ def _pin_available_mib(available_mib: int) -> int:
         "no",
     ):
         return available_mib
+    limit = _cgroup_memory_limit_mib()
+    if limit is None:
+        # No enforcing limit: the caller's reading already is MemAvailable, which counts this page cache.
+        return available_mib
     try:
         from utils import host_memory
 
         headroom = host_memory.credited_cgroup_headroom_mib()
         if headroom is None:
             return available_mib
-        return int(host_memory.usable_mib(host_memory.system_available_mib(), headroom))
+        # Never above the limit the capacity reads (a looser ancestor level cannot lend more than that).
+        headroom = min(int(headroom), int(limit))
+        return int(host_memory.usable_mib(_system_memory_mib()[1], headroom))
     except Exception:  # noqa: BLE001 - the uncredited reading still stands
         return available_mib
 

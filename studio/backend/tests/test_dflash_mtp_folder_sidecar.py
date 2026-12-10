@@ -445,7 +445,11 @@ def test_qwen4_auto_gate_applies_to_the_mtp_folder_sidecar(tmp_path):
     )
     dflash = _write_gguf(tmp_path / MTP_Q8, "dflash", size = 3000)
 
-    def _estimate(fixed, spec):
+    def _estimate(
+        fixed,
+        spec,
+        opt_in = "1",
+    ):
         cfg = SimpleNamespace(
             gguf_file = str(target),
             gguf_mmproj_file = None,
@@ -468,9 +472,16 @@ def test_qwen4_auto_gate_applies_to_the_mtp_folder_sidecar(tmp_path):
             patch.dict(os.environ, {}, clear = False),
         ):
             os.environ.pop("LLAMA_DFLASH2_HC_MEAN", None)
+            # Auto prices DFlash only under the UNSLOTH_AUTO_DFLASH opt-in (12-10); otherwise it keeps MTP.
+            if opt_in is None:
+                os.environ.pop("UNSLOTH_AUTO_DFLASH", None)
+            else:
+                os.environ["UNSLOTH_AUTO_DFLASH"] = opt_in
             return route._estimate_gguf_required_gb(cfg, speculative_type = spec)
 
     assert _estimate(True, "auto") == pytest.approx(5000 / 1024**3)
+    assert _estimate(True, "auto", opt_in = None) == pytest.approx(2000 / 1024**3)
+    assert _estimate(True, "dflash", opt_in = None) == pytest.approx(5000 / 1024**3)
     assert _estimate(False, "auto") == pytest.approx(2000 / 1024**3)
     assert _estimate(False, "dflash") == pytest.approx(5000 / 1024**3)
     with patch.object(llama_cpp_module, "_llama_build_has_dflash2_tap_fix", lambda _b: True):

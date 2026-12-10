@@ -1050,6 +1050,7 @@ export const hi = {
       reset: "रीसेट करें",
       announce: "ज़ूम {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

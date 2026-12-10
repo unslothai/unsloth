@@ -542,8 +542,8 @@ def test_the_detection_follows_a_rewritten_file(tmp_path):
     assert lc._qwen4_mtp_head_updated(path)
 
 
-def test_the_new_head_drafts_two_unless_opted_in(monkeypatch):
-    assert lc._QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX == 2
+def test_the_new_head_drafts_three_on_gpu_unless_opted_out(monkeypatch):
+    assert lc._QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX == 3
     assert lc._QWEN4_NEW_HEAD_SHORT_CTX_MAX == 8192
     assert lc._QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX == 3
     for raw in (None, "", "0", "-1", "three", "2.5"):
@@ -551,10 +551,10 @@ def test_the_new_head_drafts_two_unless_opted_in(monkeypatch):
             monkeypatch.delenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, raising = False)
         else:
             monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, raw)
-        assert lc._qwen4_new_head_draft_n_max() == 2, raw
-        assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = True) == 2, raw
+        assert lc._qwen4_new_head_draft_n_max() == 3, raw
+        assert lc._mtp_default_draft_n_max(True, (Q4,), new_head = True) == 3, raw
         assert lc._mtp_default_draft_n_max(False, (Q4,), new_head = True) == 2, raw
-        for ctx, n in ((1, 3), (4096, 3), (8192, 3), (8193, 2), (16384, 2), (262144, 2), (0, 2)):
+        for ctx, n in ((1, 3), (4096, 3), (8192, 3), (8193, 3), (16384, 3), (262144, 3), (0, 3)):
             got = lc._mtp_default_draft_n_max(True, (Q4,), new_head = True, planned_ctx = ctx)
             assert got == n, (raw, ctx)
         assert lc._mtp_default_draft_n_max(False, (Q4,), new_head = True, planned_ctx = 4096) == 2
@@ -690,8 +690,8 @@ def test_resident_qwen4_launch_and_pricing_follow_the_head(
     [
         (lc._QWEN4_NEW_MTP_HEAD_SHA256, 8192, 3),
         (lc._QWEN4_NEW_MTP_HEAD_SHA256, 4096, 3),
-        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 8448, 2),
-        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 32768, 2),
+        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 8448, 3),
+        (lc._QWEN4_NEW_MTP_HEAD_SHA256, 32768, 3),
         (_OLD_SHA, 8192, 2),
         (_OLD_SHA, 32768, 2),
     ],
@@ -723,7 +723,7 @@ def test_the_depth_env_overrides_a_short_planned_context(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("gpu_count", [1, 0])
-def test_memory_estimate_prices_two_for_the_new_head_by_default(monkeypatch, gpu_count):
+def test_memory_estimate_prices_the_new_head_default(monkeypatch, gpu_count):
     monkeypatch.delenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, raising = False)
     monkeypatch.setattr(
         ri.LlamaCppBackend, "_effective_gpu_count", classmethod(lambda cls: gpu_count)
@@ -732,8 +732,8 @@ def test_memory_estimate_prices_two_for_the_new_head_by_default(monkeypatch, gpu
     est = lambda **kw: ri._estimate_draft_n_max(
         config, "/tmp/m.gguf", requested = None, extras = [], model_names = (Q4,), **kw
     )
-    assert est(new_head = True) == 2
-    assert est(new_head = True, planned_ctx = 32768) == 2
+    assert est(new_head = True) == (3 if gpu_count else 2)
+    assert est(new_head = True, planned_ctx = 32768) == (3 if gpu_count else 2)
     assert est(new_head = True, planned_ctx = 8192) == (3 if gpu_count else 2)
     assert est(new_head = False, planned_ctx = 8192) == 2
 

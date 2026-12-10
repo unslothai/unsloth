@@ -896,6 +896,7 @@ export const it = {
       reset: "Reimposta",
       announce: "Zoom {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

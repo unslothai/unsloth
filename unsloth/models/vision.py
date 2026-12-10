@@ -935,8 +935,22 @@ def _router_logits_off_for_generate(model, kwargs):
         or getattr(config, "output_router_logits", False)
     ):
         return
-    if _unsloth_generate_accepts_kwarg(model, "output_router_logits"):
+    if _unsloth_generate_accepts_kwarg(
+        model, "output_router_logits"
+    ) or _forward_takes_transformers_kwarg(model, "output_router_logits"):
         kwargs["output_router_logits"] = False
+
+
+def _forward_takes_transformers_kwarg(model, key):
+    """Qwen4-MoE reads output_router_logits only from forward's **kwargs, so no signature names it."""
+    try:
+        from transformers.utils.generic import TransformersKwargs
+        params = inspect.signature(model.forward).parameters.values()
+    except (ImportError, TypeError, ValueError, AttributeError):
+        return False
+    return key in getattr(TransformersKwargs, "__optional_keys__", ()) and any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params
+    )
 
 
 def _is_scaled_word_embedding_forward(cls, forward):

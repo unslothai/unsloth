@@ -1081,6 +1081,7 @@ export const he = {
       reset: "איפוס",
       announce: "זום {percent}%",
     },
+    alpha: "אלפא",
     beta: "בטא",
     brand: "unsloth",
     product: "Unsloth",

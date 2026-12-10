@@ -131,11 +131,10 @@ def _worker(rank, port, out):
 
 
 def test_offloaded_8bit_momentum_stays_on_the_host():
-    import socket
+    sys.path.insert(0, ROOT)
+    from tests._rendezvous_port import free_port
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
+    port = free_port()
     ctx = multiprocessing.get_context("spawn")
     with tempfile.TemporaryDirectory() as tmp:
         procs = [ctx.Process(target = _worker, args = (r, port, tmp)) for r in range(2)]

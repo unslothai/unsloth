@@ -80,6 +80,12 @@ DRAFTER_CASES = [
 ]
 
 
+@pytest.fixture(autouse = True)
+def _auto_dflash_opt_in(monkeypatch):
+    # Auto stopped promoting DFlash sidecars by default (12-10); these tests cover the opted-in Auto path.
+    monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", "1")
+
+
 @pytest.mark.parametrize("path,expected", DRAFTER_CASES)
 def test_drafter_predicate_and_mirrors_agree(path, expected):
     from core.inference.llama_cpp import _is_companion_gguf_path
@@ -4531,6 +4537,31 @@ def _qwen4_auto_load(
         dflash_file = files["dflash"],
         **kwargs,
     )
+
+
+@pytest.mark.parametrize("raw", [None, "", "0", "off"])
+def test_auto_keeps_mtp_and_skips_the_dflash_download_by_default(monkeypatch, tmp_path, raw):
+    if raw is None:
+        monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", raw)
+    seen = _qwen4_auto_load(monkeypatch, tmp_path, fixed = True)
+    assert seen["dflash_fetched"] is False
+    assert seen["dflash_promoted"] is False
+
+
+def test_auto_keeps_mtp_over_a_cached_dflash_sidecar_by_default(monkeypatch, tmp_path):
+    monkeypatch.delenv("UNSLOTH_AUTO_DFLASH", raising = False)
+    files = _qwen4_files(tmp_path)
+    seen = _qwen4_auto_load(
+        monkeypatch,
+        tmp_path,
+        fixed = True,
+        gguf_path = files["qwen4"],
+        dflash_draft_path = files["dflash"],
+    )
+    assert seen["dflash_promoted"] is False
+    assert any("Auto: keeping MTP" in m for m in seen["log"])
 
 
 def test_auto_uses_dflash_on_qwen4_with_the_tap_fix(monkeypatch, tmp_path):

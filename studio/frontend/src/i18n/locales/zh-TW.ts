@@ -1091,6 +1091,7 @@ export const zhTW = {
       reset: "重設",
       announce: "縮放 {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
