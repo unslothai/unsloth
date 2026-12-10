@@ -230,7 +230,7 @@ function loadStore(
         }),
       },
     },
-    "@/lib/object-url-cache": { clearCachedObjectUrls: () => {} },
+    "./object-url-cache": { clearCachedObjectUrls: () => {} },
   }).useLibraryStore;
 }
 

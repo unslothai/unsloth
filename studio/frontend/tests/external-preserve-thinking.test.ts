@@ -47,11 +47,7 @@ test("llama.cpp and vLLM send the selected value and replay reasoning only when 
     }
   }
   assert.match(source, /pruneOutboundHistory\(messages, replayReasoning\)/);
-  // A character chat's messages are shaped first; reasoning replay is the same argument either way.
-  assert.match(
-    source,
-    /characterOutbound\(characterRun, renderedMessages\)\s*\.flatMap\(\(message\) => \{\s*const serialized = toOpenAIMessages\(\s*message,\s*replayReasoning,/,
-  );
+  assert.match(source, /toOpenAIMessages\(\s*message,\s*replayReasoning,/);
 });
 
 test("switching providers never leaks a retained enabled preference", () => {

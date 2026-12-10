@@ -19,8 +19,7 @@ export type PlusMenuItemId =
   | "savedPrompts"
   | "compareChat"
   | "exportChat"
-  | "projects"
-  | "characters";
+  | "projects";
 
 // Default order; Settings > Chat lets the user reorder it.
 export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
@@ -36,7 +35,6 @@ export const PLUS_MENU_ORDER: PlusMenuItemId[] = [
   "compareChat",
   "exportChat",
   "projects",
-  "characters",
 ];
 
 const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
@@ -52,7 +50,6 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   savedPrompts: false,
   compareChat: false,
   exportChat: false,
-  characters: false,
 };
 
 export function plusMenuAtDefaults(
