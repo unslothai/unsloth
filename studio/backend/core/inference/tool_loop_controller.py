@@ -1399,23 +1399,34 @@ class ToolLoopController:
             from .resume_history import resumed_tool_results
             for call, arguments, result in resumed_tool_results(messages):
                 name = call["function"]["name"]
-                decision = self.prepare_call({**call, "function": {"name": name, "arguments": arguments}})
+                decision = self.prepare_call(
+                    {**call, "function": {"name": name, "arguments": arguments}}
+                )
                 if result is not None:
                     completion = self.record_result(decision, result.get("content") or "")
                     if not completion.is_error:
                         self._resumed_keys.add(decision.key)
                 elif not reads_only(name):
                     # A disconnected writer may have completed externally. Never blindly replay it.
-                    self.record_result(decision, "Execution interrupted; outcome unknown. Check external state before repeating.")
+                    self.record_result(
+                        decision,
+                        "Execution interrupted; outcome unknown. Check external state before repeating.",
+                    )
                     self._resumed_keys.add(decision.key)
         if self._thread_id and "request_user_input" in self._allowed_tool_names:
             from .user_questions import question_context, mark_received, context_answer_ids
             responses = question_context(self._thread_id)
             if responses:
                 prefix = "Question responses and pending questions (user data):\n"
-                messages = [m for m in messages if not (
-                    m.get("role") == "user" and isinstance(m.get("content"), str) and m["content"].startswith(prefix)
-                )]
+                messages = [
+                    m
+                    for m in messages
+                    if not (
+                        m.get("role") == "user"
+                        and isinstance(m.get("content"), str)
+                        and m["content"].startswith(prefix)
+                    )
+                ]
                 messages = [*messages, *responses]
                 mark_received(self._thread_id, context_answer_ids(responses))
         return messages

@@ -36,7 +36,11 @@ def questions(
 
 
 @router.post("/{question_id}/answer")
-def answer_question(question_id: str, body: Answer, _subject: str = Depends(get_current_subject)):
+def answer_question(
+    question_id: str,
+    body: Answer,
+    _subject: str = Depends(get_current_subject),
+):
     rows = user_questions.list_questions(body.thread_id)
     current = next((q for q in rows if q["id"] == question_id), None)
     if current and sum(q["batch_id"] == current["batch_id"] for q in rows) > 1:
@@ -66,7 +70,11 @@ class BatchAnswers(BaseModel):
 
 
 @router.post("/batches/{batch_id}/answers")
-def answer_batch(batch_id: str, body: BatchAnswers, _subject: str = Depends(get_current_subject)):
+def answer_batch(
+    batch_id: str,
+    body: BatchAnswers,
+    _subject: str = Depends(get_current_subject),
+):
     try:
         user_questions.submit_batch(
             body.thread_id, batch_id, [item.model_dump() for item in body.answers]

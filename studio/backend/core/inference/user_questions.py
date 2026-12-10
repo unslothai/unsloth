@@ -191,7 +191,11 @@ def mark_received(thread_id, ids = None):
                     )
 
 
-def execute(arguments, thread_id, cancel_event = None):
+def execute(
+    arguments,
+    thread_id,
+    cancel_event = None,
+):
     if not thread_id:
         return "Error: Questions require a saved chat."
     questions = arguments.get("questions")

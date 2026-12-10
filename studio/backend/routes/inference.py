@@ -35843,8 +35843,13 @@ async def produce_openai_chat_completions(
     request_image_model.set(payload.image_generator)
     _ui_events = _ui_stream_events_enabled(request)
     if _ui_events and payload.thread_id:
-        from core.inference.user_questions import question_context, mark_received, context_answer_ids
+        from core.inference.user_questions import (
+            question_context,
+            mark_received,
+            context_answer_ids,
+        )
         from core.inference.resume_history import _is_resume
+
         last_user = next((m for m in reversed(payload.messages) if m.role == "user"), None)
         recovering = last_user is not None and _is_resume(last_user.model_dump())
         answers = await asyncio.to_thread(question_context, payload.thread_id, recovering)
