@@ -55,8 +55,7 @@ class RawTextDataLoader:
         self.chunk_size = chunk_size
         self.stride = stride
         self.return_tokenized = return_tokenized
-        # JSON/JSONL/CSV records are separate documents: each one gets its own chunks and EOS.
-        # join_records=True restores the old behavior of chunking all records as one "\n\n"-joined text.
+        # True: chunk JSON/JSONL/CSV records as one "\n\n"-joined text (pre per-record behavior).
         self.join_records = join_records
 
     def detect_format(self, file_path):
@@ -100,14 +99,12 @@ class RawTextDataLoader:
         return self.create_causal_dataset(all_chunks)
 
     def _read_documents(self, file_path):
-        """The file's documents: one per JSON/JSONL/CSV record (unless join_records), else the whole file."""
         file_format = self.detect_format(file_path)
         if self.join_records or file_format in ("plain_text", "markdown"):
             return [self._read_file_by_format(file_path, file_format)]
         return self._read_records(file_path, file_format)
 
     def _chunk_documents(self, documents, return_tokenized):
-        """Chunk each document on its own, so no window spans two documents and each one ends at EOS."""
         chunks = []
         for document in documents:
             chunks.extend(
@@ -262,7 +259,7 @@ class RawTextDataLoader:
         return chunks
 
     def _read_file_by_format(self, file_path, file_format):
-        """Read file content based on detected format; records are joined with a blank line."""
+        """Read file content based on detected format."""
         if file_format == "plain_text" or file_format == "markdown":
             # utf-8-sig strips the BOM Windows tools prepend; otherwise identical to utf-8.
             with open(file_path, "r", encoding = "utf-8-sig") as f:
@@ -270,7 +267,6 @@ class RawTextDataLoader:
         return "\n\n".join(self._read_records(file_path, file_format))
 
     def _read_records(self, file_path, file_format):
-        """The text of each JSON/JSONL/CSV record that has one, in file order."""
         with open(file_path, "r", encoding = "utf-8-sig") as f:
             if file_format == "json_lines":
                 if Path(file_path).suffix.lower() == ".json":
