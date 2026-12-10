@@ -693,3 +693,34 @@ test("the first save of a never-saved record uploads every field", async () => {
   assert.ok(app.saves[0].appearance.customization);
   app.host.unmount();
 });
+
+test("the first save over a legacy record uploads every field so its saved markers persist", async () => {
+  const remote = remotePersonalization("auto");
+  const app = setup("stalled", {
+    remote: { ...remote, version: 6, greetingCustomSaved: false },
+  });
+  app.render();
+  await settle();
+  app.render();
+  assert.equal(app.saves.length, 0);
+
+  app.rename("Ada");
+  app.render();
+  app.runTimers();
+  await settle();
+  app.rename("Ada L");
+  app.render();
+  app.runTimers();
+  await settle();
+
+  assert.equal(app.saves.length, 2);
+  assert.equal(
+    app.saves[0].profile.greetingStyle,
+    greeting.DEFAULT_GREETING.greetingStyle,
+  );
+  assert.deepEqual(app.saves[1], {
+    version: 6,
+    profile: { displayName: "Ada L" },
+  });
+  app.host.unmount();
+});

@@ -466,6 +466,14 @@ export function usePersonalizationSync(enabled: boolean): void {
             // Keep the server's version so a legacy record is re-saved even with a customized layout.
             version: remote.version,
           });
+          baselineSavedRef.current = ![
+            remote.customizationSaved,
+            remote.chatWidthSaved,
+            remote.sentAttachmentsSaved,
+            remote.paletteSaved,
+            remote.greetingSlothSaved,
+            remote.greetingCustomSaved,
+          ].includes(false);
         } else {
           const rawProfile = profileSnapshot();
           const nextProfile = normalizeProfile(rawProfile);
