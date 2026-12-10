@@ -236,9 +236,10 @@ def test_dirty_ranges_match_by_overlap_not_start(tmp_path):
         "3000-5000 r--p 00002000 08:01 7 /w.bin\nAnonymous:             4 kB\nVmFlags: rd mr mw me\n"
         "6000-7000 rw-p 00000000 00:00 0\nSwap:                  8 kB\n"
         "8000-9000 r--p 00000000 08:01 9 /other\rfile-name.bin\nAnonymous:             0 kB\n"
+        "a000-c000 r--p 00000000 00:2f 5 /hugepages/w.bin\nAnonymous:             0 kB\nPrivate_Hugetlb:    2048 kB\n"
     )
     dirty = _dirty_ranges(str(smaps))
-    assert dirty == [(0x3000, 0x5000), (0x6000, 0x7000)]
+    assert dirty == [(0x3000, 0x5000), (0x6000, 0x7000), (0xA000, 0xC000)]
     assert _overlaps(dirty, 0x1000, 0x5000)
     assert not _overlaps(dirty, 0x1000, 0x3000)
     assert not _overlaps(dirty, 0x5000, 0x6000)

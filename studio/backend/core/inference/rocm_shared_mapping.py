@@ -114,7 +114,7 @@ def _dirty_ranges(smaps_path: str = "/proc/self/smaps") -> Optional[list]:
                 if "-" in key and not key.endswith(":"):
                     lo, _, hi = key.partition("-")
                     span = (int(lo, 16), int(hi, 16))
-                elif key in ("Anonymous:", "Swap:") and span is not None:
+                elif key in ("Anonymous:", "Swap:", "Private_Hugetlb:") and span is not None:
                     if int(rest.split()[0]) != 0 and (not dirty or dirty[-1] != span):
                         dirty.append(span)
     except (OSError, ValueError, IndexError):
