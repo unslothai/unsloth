@@ -2329,10 +2329,21 @@ def _install_cell_lower_bound(
         if _is_dry_run(inv):
             continue  # pip makes no environment changes, so it places no floor on anything
         if inv.action == "uninstall":
-            # The cell removed it, so no earlier line still floors it.
-            if any(
-                (sp := parse_spec(raw)) is not None and sp.name == target for raw in inv.packages
-            ):
+            # The cell removed it, so no earlier line still floors it. A quoted interpolation
+            # that resolves to the target removes it just the same.
+            removes = False
+            for raw in inv.packages:
+                if (sp := parse_spec(raw)) is not None and sp.name == target:
+                    removes = True
+                variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}", raw.strip())
+                if variable is not None and _placeholder_is_quoted(inv.raw, variable.group(1)):
+                    literals = _interpolated_literals(install_cell, variable.group(1), inv.line_no)
+                    if literals and any(
+                        (named := parse_spec(literal)) is not None and named.name == target
+                        for literal in literals
+                    ):
+                        removes = True
+            if removes:
                 best = None
             continue
         # One invocation is one resolution, so its packages are aggregated before any of them
@@ -2369,6 +2380,15 @@ def _install_cell_lower_bound(
             cap = _spec_upper_bound(raw, target, environment)
             if cap is not None:
                 caps.append(cap)
+            archived = _archive_requirement(raw)
+            if archived is not None and _canonical_project(archived[0]) == _canonical_project(
+                target
+            ):
+                # A wheel or archive installs its own version, replacing earlier lines like a pin.
+                if archived[1] is not None:
+                    exacts.append(archived[1])
+                else:
+                    unknown = True
         if exacts:
             # An exact pin in this resolution replaces whatever an earlier line installed.
             best = exacts[-1]
@@ -2464,7 +2484,12 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
     try:
         tree = ast.parse("\n".join(python))
     except SyntaxError:
-        return None
+        # A later non-Python cell (%%file and friends) must not invalidate bindings that were
+        # already readable at an earlier install, so retry on the stream up to that install.
+        try:
+            tree = ast.parse("\n".join(python[:before_line]))
+        except SyntaxError:
+            return None
     if any(isinstance(node, ast.arg) and node.arg == variable for node in ast.walk(tree)):
         return None  # a helper parameter shadows any global literal at the call site
 

@@ -4861,3 +4861,39 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(same_invocation, "torchao") == "0.16.0"
     assert nv.rule_inst_003_peft_torchao(same_invocation, colab, "nb.ipynb", 0) == []
+
+    # A later non-Python cell must not invalidate bindings already read at an earlier install.
+    late_garbage = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            '_other = "tqdm"',
+            '!pip install "{_other}"',
+            "%%file notes.txt",
+            "this is not python :::",
+        ]
+    )
+    assert nv._install_cell_lower_bound(late_garbage, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(late_garbage, colab, "nb.ipynb", 0) == []
+
+    # An interpolated uninstall that resolves to the target clears its credited floor.
+    uninstall_interp = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '_remove = "torchao"',
+            '!pip uninstall -y "{_remove}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(uninstall_interp, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(uninstall_interp, colab, "nb.ipynb", 0) != []
+
+    # A wheel at its own version replaces an earlier floor like an exact pin.
+    wheel = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '!pip install --no-deps --force-reinstall "torchao-0.10.0-py3-none-any.whl"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(wheel, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(wheel, colab, "nb.ipynb", 0) != []
