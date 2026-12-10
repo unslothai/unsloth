@@ -48343,7 +48343,12 @@ class LlamaCppBackend:
             span = _lead_think_span(text)
             return text[:span] + _streaming_stripper.strip(text[span:])
 
-        def _build_metadata_event(usage, timings, finish_reason, counted_tokens = 0):
+        def _build_metadata_event(
+            usage,
+            timings,
+            finish_reason,
+            counted_tokens = 0,
+        ):
             """Usage/timings metadata merged across iterations; None when nothing to report."""
             _fu = _backfill_usage_from_timings(usage, timings) or {}
             _fp = _fu.get("prompt_tokens", 0)
