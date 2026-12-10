@@ -12458,9 +12458,38 @@ _AUTO_OFFLOAD_BATCH_SIZE = 2
 
 
 def _optimizer_state_bytes_per_param(optim):
-    """2 bytes for 8-bit optimizers, else 12 (AdamW's two fp32 moments plus the foreach temp)."""
+    """GPU bytes of optimizer state per trainable parameter, beyond the weight (its grad is the weight's size).
+    torch AdamW and anything unknown: 12 (two fp32 moments plus the foreach step's temporary). 8-bit: 2 (two 8-bit
+    moments, AdEMAMix three); 4-bit / fp8 AdamW: 1 / 2. One fp32 buffer plus the step temporary: 8 (Muon's momentum,
+    SGD / RMSprop / Adagrad / Lion); Adafactor and LOMO: 4. bitsandbytes paged 32-bit states page out under memory
+    pressure, but are charged as resident (8, Lion 4)."""
     name = str(getattr(optim, "value", optim) or "").lower()
-    return 2 if "8bit" in name else 12
+    if "8bit" in name or "8_bit" in name:
+        return 3 if "ademamix" in name else 2
+    if "4bit" in name:
+        return 1
+    if "fp8" in name:
+        return 2
+    if "galore" in name or "apollo" in name:
+        return 12
+    if "paged" in name:
+        return 4 if "lion" in name else 8
+    if "ademamix" in name:
+        return 16
+    if "lomo" in name or "adafactor" in name:
+        return 4
+    if any(k in name for k in ("muon", "sgd", "rmsprop", "adagrad", "lion")):
+        return 8
+    return 12
+
+
+def _optimizer_outgrows_load_plan(optim):
+    """from_pretrained(offload_layers = "auto") priced adamw_8bit: a known optimizer with more state per parameter
+    (torch AdamW, Muon, SGD, ...) needs the trainer to re-plan; 8-bit / 4-bit ones and an unknown name keep it."""
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    return bool(name) and _optimizer_state_bytes_per_param(name) > _optimizer_state_bytes_per_param(
+        "adamw_8bit"
+    )
 
 
 def _training_reserve_bytes(
@@ -14035,6 +14064,9 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     )
     for m in chain:
         m.__dict__.pop("_unsloth_offload_layers_load_auto", None)
+    if depth is not None and not getattr(model, "_unsloth_offload_layers_auto_ddp", False):
+        # The load priced adamw_8bit: the trainer re-plans if its optimizer holds more state per parameter.
+        model._unsloth_offload_layers_optim = depth
     if (
         depth is None
         # Under DDP each rank keeps its load-time plan (the ignore list follows the request).
@@ -14566,7 +14598,30 @@ def _trainer_batch(trainer):
     )
     # DPO / ORPO / CPO forward chosen + rejected rows; Unsloth's copies do not inherit TRL's class.
     pairs = any(c.__name__.endswith(_PAIRED_FORWARD_TRAINERS) for c in type(trainer).__mro__)
-    return batch_size, batch_size * (2 if pairs else 1), seq_len, getattr(args, "optim", None)
+    return batch_size, batch_size * (2 if pairs else 1), seq_len, _trainer_optim_name(trainer)
+
+
+def _trainer_optim_name(trainer):
+    """The optimizer the trainer will build, lowercased: optimizer_cls_and_kwargs' class (bitsandbytes ones keep
+    their 8bit marker), Muon / 4-bit AdamW chosen through optim_args, else TrainingArguments.optim."""
+    args = getattr(trainer, "args", None)
+    pair = getattr(trainer, "optimizer_cls_and_kwargs", None)
+    if isinstance(pair, (tuple, list)) and pair and pair[0] is not None:
+        cls = pair[0]
+        return f"{getattr(cls, '__module__', '')}.{getattr(cls, '__name__', '')}".lower()
+    optim = getattr(args, "optim", None)
+    name = str(getattr(optim, "value", optim) or "").strip().lower()
+    optim_args = "," + str(getattr(args, "optim_args", None) or "").replace(" ", "").lower()
+    if name in ("adamw_torch", "adamw_torch_fused"):
+        if ",unsloth_muon=" in optim_args:
+            return (
+                "muon_8bit"
+                if ",momentum_8bit=true" in optim_args or ",momentum_8bit=1" in optim_args
+                else "muon"
+            )
+        if ",unsloth_adamw_4bit=" in optim_args:
+            return "adamw_4bit_unsloth"
+    return name
 
 
 def _promote_disk_layers_for_trainer(trainer):
@@ -14607,9 +14662,16 @@ def _promote_disk_layers_for_trainer(trainer):
 def replan_auto_offload_for_trainer(trainer):
     model = getattr(trainer, "model", None)
     prefetch_depth = getattr(model, "_unsloth_offload_layers_auto", None)
+    optim_only = False
+    if prefetch_depth is None:
+        # A load-time plan sized for adamw_8bit: re-plan only for an optimizer known to hold more state.
+        prefetch_depth = getattr(model, "_unsloth_offload_layers_optim", None)
+        optim_only = prefetch_depth is not None
     if prefetch_depth is None or _trainer_offload_replan_skip(trainer) is not None:
         return None
     batch_size, rows, seq_len, optim = _trainer_batch(trainer)
+    if optim_only and not _optimizer_outgrows_load_plan(optim):
+        return getattr(model, "_unsloth_block_swap", None)
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, optim = optim)
     swapper = getattr(model, "_unsloth_block_swap", None)
     old = list(getattr(swapper, "indices", None) or ())
@@ -14648,7 +14710,8 @@ def replan_auto_offload_for_trainer(trainer):
             auto_plan_depth(prefetch_depth),
             batch_size = rows,
             seq_len = seq_len,
-            strict = True,
+            # The load-time plan's runs never refused: a shortfall left after the re-plan only warns.
+            strict = not optim_only,
             optim = optim,
         )
         # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest), new picks kept.
@@ -14666,7 +14729,9 @@ def replan_auto_offload_for_trainer(trainer):
         layers[i].__dict__.pop("_unsloth_skip_checkpoint", None)
     print(
         f"Unsloth: offload_layers = 'auto' re-planned for per_device_train_batch_size = "
-        f"{batch_size}: {len(old)} -> {len(indices)} decoder layers in host RAM."
+        f"{batch_size}"
+        + (f" and optim = '{optim}'" if optim_only else "")
+        + f": {len(old)} -> {len(indices)} decoder layers in host RAM."
     )
     return swapper
 

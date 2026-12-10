@@ -1,0 +1,169 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""from_pretrained(offload_layers = "auto") sizes the training reserve for adamw_8bit. When the trainer builds an
+optimizer with more state per parameter (torch AdamW's two fp32 moments, Muon, SGD, ...), the trainer re-plans the
+load-time plan before step 0 and moves more layers to host RAM; adamw_8bit, a 4-bit AdamW, a prebuilt optimizer or
+no trainer at all keep the plan exactly. A tiny Qwen3-MoE with real PEFT adapters on every expert stack; the GPU
+side (free memory, BlockSwap) is faked, helpers extracted from _utils.py."""
+
+import os, sys, types
+
+import pytest
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_offload_auto_adapter_replan as base  # noqa: E402
+
+LOAD_SWAPPED = 2
+
+
+def _setup():
+    model = base._tiny_moe(targets_experts = True)
+    n = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    assert all(p.element_size() == 4 for p in model.parameters() if p.requires_grad)
+    # Reserve = trainable * (4-byte grad + state): adamw_8bit 6n, torch AdamW 16n. Each layer frees 4n; after the
+    # load-time plan (2 layers out) 9n is free, so adamw_8bit fits and torch AdamW is 7n short.
+    layer_bytes = 4 * n
+    ns, state = base._harness(layer_bytes, 9 * n - LOAD_SWAPPED * layer_bytes)
+    swapper = ns["_new_block_swap"](base._layers(model), LOAD_SWAPPED, 2)
+    base._layers(model)._unsloth_block_swap = swapper
+    hf_model = model.base_model.model
+    hf_model._unsloth_block_swap = swapper
+    hf_model._unsloth_offload_layers_load_auto = 2
+    assert state.free == 9 * n
+    # get_peft_model (no count named): expert adapters keep the load-time plan.
+    assert ns["install_block_swap"](model, 0) is swapper and not state.removed
+    return ns, state, model, swapper, n
+
+
+def _trainer(
+    model,
+    optim = None,
+    **kw,
+):
+    t = base._trainer(model, batch_size = 2, **kw)
+    if optim is not None:
+        t.args.optim = optim
+    return t
+
+
+@pytest.mark.parametrize(
+    "optim", ["adamw_torch", "adamw_torch_fused", "sgd", "muon_via_optim_args"]
+)
+def test_heavier_optimizer_moves_more_layers_out_before_step_0(optim, capsys):
+    ns, state, model, loaded, n = _setup()
+    trainer = _trainer(model, optim)
+    if optim == "muon_via_optim_args":
+        trainer.args.optim, trainer.args.optim_args = "adamw_torch", "unsloth_muon=True"
+    swapper = ns["_replan_auto_offload_safely"](trainer)
+    assert state.removed == [loaded]
+    kept = swapper.indices
+    # The union keeps the load-time layers out and adds what the real optimizer state needs.
+    assert set(range(LOAD_SWAPPED)) <= set(kept) and len(kept) > LOAD_SWAPPED
+    assert model._unsloth_block_swap is swapper
+    per_param = 4 + ns["_optimizer_state_bytes_per_param"](ns["_trainer_optim_name"](trainer))
+    assert state.free >= n * per_param
+    assert "re-planned" in capsys.readouterr().out
+
+
+def test_torch_adamw_count():
+    ns, state, model, loaded, n = _setup()
+    swapper = ns["replan_auto_offload_for_trainer"](_trainer(model, "adamw_torch"))
+    # After the restore 1n is free, 16n is needed: ceil(15n / 4n) = 4 more layers, 6 in all.
+    assert sorted(swapper.indices) == [0, 1, 4, 5, 6, 7]
+    assert state.free == 25 * n
+
+
+@pytest.mark.parametrize(
+    "optim",
+    [None, "adamw_8bit", "paged_adamw_8bit", "adamw_torch_4bit", "adamw_torch_fp8"],
+)
+def test_light_or_unknown_optimizer_keeps_the_plan_identical(optim, capsys):
+    ns, state, model, loaded, n = _setup()
+    before = (list(loaded.indices), state.free)
+    ns["_replan_auto_offload_safely"](_trainer(model, optim))
+    assert model._unsloth_block_swap is loaded and not state.removed and len(state.swaps) == 1
+    assert (list(loaded.indices), state.free) == before
+    assert "re-planned" not in capsys.readouterr().out
+
+
+def test_prebuilt_optimizer_keeps_the_plan():
+    ns, state, model, loaded, n = _setup()
+    trainer = _trainer(model, "adamw_torch", optimizer = object())
+    ns["_replan_auto_offload_safely"](trainer)
+    assert not state.removed and loaded.indices == [0, 1]
+
+
+def test_no_trainer_keeps_the_plan():
+    # A hand-written loop never reaches the trainer hook: the get_peft_model plan stays.
+    ns, state, model, loaded, n = _setup()
+    assert model._unsloth_block_swap is loaded and loaded.indices == [0, 1] and not state.removed
+
+
+def test_optimizer_cls_and_kwargs_names_the_optimizer():
+    ns, state, model, loaded, n = _setup()
+    bnb = type("AdamW8bit", (), {"__module__": "bitsandbytes.optim.adamw"})
+    ns["_replan_auto_offload_safely"](
+        _trainer(model, "adamw_torch", optimizer_cls_and_kwargs = (bnb, {}))
+    )
+    assert not state.removed
+    ns["_replan_auto_offload_safely"](
+        _trainer(model, "adamw_8bit", optimizer_cls_and_kwargs = (torch.optim.AdamW, {}))
+    )
+    assert state.removed == [loaded]
+
+
+def test_restore_that_does_not_fit_keeps_the_plan_and_names_a_count(capsys):
+    ns, state, model, loaded, n = _setup()
+    state.free = 7 * n  # the 8n restore does not fit
+    assert ns["_replan_auto_offload_safely"](_trainer(model, "adamw_torch")) is loaded
+    assert not state.removed
+    assert "get_peft_model(offload_layers =" in capsys.readouterr().out
+
+
+def test_state_bytes_table():
+    ns, _ = base._harness(1, 0)
+    per = ns["_optimizer_state_bytes_per_param"]
+    table = {
+        None: 12,
+        "adamw_torch": 12,
+        "adamw_torch_fused": 12,
+        "adamw_8bit": 2,
+        "paged_adamw_8bit": 2,
+        "ademamix_8bit": 3,
+        "adamw_torch_4bit": 1,
+        "adamw_4bit_unsloth": 1,
+        "adamw_torch_fp8": 2,
+        "paged_adamw_32bit": 8,
+        "paged_lion_32bit": 4,
+        "muon": 8,
+        "muon_8bit": 2,
+        "sgd": 8,
+        "adafactor": 4,
+        "ademamix": 16,
+        "galore_adamw": 12,
+    }
+    assert {k: per(k) for k in table} == table
+    outgrows = ns["_optimizer_outgrows_load_plan"]
+    assert outgrows("adamw_torch") and outgrows("sgd") and outgrows("paged_adamw_32bit")
+    assert not any(
+        outgrows(o) for o in (None, "", "adamw_8bit", "adamw_torch_4bit", "adamw_torch_fp8")
+    )
+
+
+def test_trainer_optim_name():
+    ns, _ = base._harness(1, 0)
+    name = ns["_trainer_optim_name"]
+    args = lambda **kw: types.SimpleNamespace(args = types.SimpleNamespace(**kw))  # noqa: E731
+    assert name(args(optim = "adamw_torch")) == "adamw_torch"
+    assert name(args(optim = "adamw_torch", optim_args = "unsloth_muon=True")) == "muon"
+    assert (
+        name(args(optim = "adamw_torch", optim_args = "unsloth_muon=True, momentum_8bit=True"))
+        == "muon_8bit"
+    )
+    assert (
+        name(args(optim = "adamw_torch", optim_args = "unsloth_adamw_4bit=True"))
+        == "adamw_4bit_unsloth"
+    )
+    assert name(args()) == ""
