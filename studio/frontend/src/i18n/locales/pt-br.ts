@@ -1050,6 +1050,7 @@ export const ptBR = {
       reset: "Redefinir",
       announce: "Zoom {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

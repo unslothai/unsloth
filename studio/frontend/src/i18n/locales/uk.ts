@@ -1154,6 +1154,7 @@ export const uk = {
       reset: "Скинути",
       announce: "Масштаб {percent}%",
     },
+    alpha: "АЛЬФА",
     beta: "БЕТА",
     brand: "unsloth",
     product: "Unsloth",

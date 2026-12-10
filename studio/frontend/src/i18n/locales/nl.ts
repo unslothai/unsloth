@@ -1159,6 +1159,7 @@ export const nl = {
       reset: "Opnieuw instellen",
       announce: "Zoom {percent}%",
     },
+    alpha: "ALFA",
     beta: "BÈTA",
     brand: "unsloth",
     product: "Unsloth",

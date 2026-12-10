@@ -1147,6 +1147,7 @@ export const vi = {
       reset: "Đặt lại",
       announce: "Thu phóng {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

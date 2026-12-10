@@ -1154,6 +1154,7 @@ export const es419 = {
       reset: "Restablecer",
       announce: "Zoom {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",

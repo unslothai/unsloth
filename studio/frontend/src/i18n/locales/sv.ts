@@ -1100,6 +1100,7 @@ export const sv = {
       reset: "Återställ",
       announce: "Zoom {percent} %",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
