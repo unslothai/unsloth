@@ -243,6 +243,14 @@ def test_layout_uses_effective_batch_and_data_parallel_ranks():
     cp = SimpleNamespace(_train_batch_size = 8, get_total_train_batch_size = lambda args: 8 * 2 * 1)
     layout = _batch_layout(args, cp)
     assert layout["rows_per_step"] == 16 and layout["data_parallel_size"] == 1
+    # split_batches: two ranks share each batch, so the samples per step match one rank.
+    split = SimpleNamespace(
+        _train_batch_size = 4,
+        get_total_train_batch_size = lambda args: 4 * 2 * 2,
+        accelerator = SimpleNamespace(split_batches = True),
+    )
+    layout = _batch_layout(SimpleNamespace(gradient_accumulation_steps = 2, world_size = 2), split)
+    assert layout["rows_per_step"] == 8 and layout["data_parallel_size"] == 1
 
 
 def test_inner_training_loop_runs_the_guard():

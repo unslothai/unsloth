@@ -527,6 +527,12 @@ def _batch_layout(
                 total = None
         if not total:
             total = per_device * accumulation * max(1, int(args.world_size))
+        # split_batches: every rank takes a slice of one batch, so more processes read no more samples.
+        split = getattr(getattr(trainer, "accelerator", None), "split_batches", None)
+        if split is None:
+            split = getattr(getattr(args, "accelerator_config", None), "split_batches", False)
+        if split is True:
+            total = per_device * accumulation
         return {
             "rows_per_step": total,
             "per_device_train_batch_size": per_device,
