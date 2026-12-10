@@ -1641,7 +1641,8 @@ class UnslothMuon(torch.optim.Optimizer):
     def _muon_params(self, group, members, eight):
         # Owner Newton-Schulz of 2-D row shards leaves its last reply all_to_all in flight while the local expert
         # stacks and replicated weights step, then applies it (UNSLOTH_MUON_FSDP2_OVERLAP=0 applies it first).
-        deferred = _Deferred() if _overlap_local_on() else None
+        # Unbatched steps stack whole expert outputs (no chunk cap), so they keep the serial order.
+        deferred = _Deferred() if _overlap_local_on() and self.batched else None
         self._muon_params_body(group, members, eight, deferred)
         for finish in deferred or ():
             finish()
@@ -3244,7 +3245,7 @@ def owner_gather_peak_bytes(
     """Peak per-rank bytes of the FSDP2 owner-gather rounds for 2-D Muon weights of these (full) shapes at the
     configured round size, the largest over ranks (the memory planners' price of _owner_ns_mesh). reply_tail: the
     bytes of the last round's reply instead, which stay alive while the local expert stacks step (0 when
-    UNSLOTH_MUON_FSDP2_OVERLAP=0)."""
+    UNSLOTH_MUON_FSDP2_OVERLAP=0 or unbatched)."""
     shapes = [tuple(int(d) for d in s) for s in shapes if len(s) == 2]
     if world <= 1 or not shapes:
         return 0
@@ -3262,7 +3263,7 @@ def owner_gather_peak_bytes(
         _round_bytes(),
     )  # fmt: skip
     if reply_tail:
-        if not _overlap_local_on():
+        if not _overlap_local_on() or not batched:
             return 0
         out = _itemsize(dtype)
         return max(_owner_reply_tail(shapes, ladder[0][2], world, r, out) for r in range(world))

@@ -309,3 +309,14 @@ def test_reply_overlap_counts_replicated_weights():
             assert r["calls"]["deferred_replies"] == deferred, (free_mb, r["calls"])
             for whole, sharded in zip(results[0]["whole"], r["sharded"]):
                 assert torch.equal(whole, sharded)
+
+
+def test_unbatched_keeps_the_serial_reply_order():
+    # Unbatched steps stack whole expert outputs (no chunk cap): never deferred, and the planner prices no tail.
+    for r in _launch(2, dict(nesterov = True, batched = False, free_mb = 1e6)):
+        assert r["calls"]["deferred_replies"] == 0, r["calls"]
+        for whole, sharded in zip(r["whole"], r["sharded"]):
+            assert torch.equal(whole, sharded)
+    M = _load()
+    shapes = [s for s in SHAPES if len(s) == 2]
+    assert M.owner_gather_peak_bytes(shapes, 2, "cpu", batched = False, reply_tail = True) == 0
