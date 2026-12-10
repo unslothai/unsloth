@@ -506,6 +506,8 @@ def _prequant_transformer_bytes(
                 from core.inference.diffusion_transformer_quant import (
                     _probed_unusable,
                     _smoke_cache_device_key,
+                    _target_capability,
+                    auto_scheme_candidates_cached,
                 )
 
                 # AUTO keeps bf16 where the full-card plan fits (the SM100 rule) and the
@@ -545,9 +547,20 @@ def _prequant_transformer_bytes(
                         return None
                 device_key = _smoke_cache_device_key(str(device), gpu_ordinal)
                 if _probed_unusable(scheme, device_key):
-                    # AUTO walks past a failed INT8 smoke rung to FP8, like the loader
-                    # ladder; only a failed FP8 probe too leaves the seed unpriced.
-                    if "fp8" not in repos or _probed_unusable("fp8", device_key):
+                    # AUTO walks past a failed INT8 smoke rung to FP8 only where its
+                    # ladder offers FP8 (sm_89 up; Ampere is INT8 only and then needs
+                    # the dense weights); an unreadable capability keeps the walk.
+                    if _target_capability(target) is not None:
+                        candidates = auto_scheme_candidates_cached(
+                            target, family = getattr(fam, "name", None)
+                        )
+                        if (
+                            "fp8" not in candidates
+                            or "fp8" not in repos
+                            or _probed_unusable("fp8", device_key)
+                        ):
+                            return None
+                    elif "fp8" not in repos or _probed_unusable("fp8", device_key):
                         return None
                     scheme = "fp8"
     except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing
@@ -612,8 +625,27 @@ def _prequant_transformer_bytes(
         # source in the loader, so its bytes must not stand in for the denoiser.
         from core.inference.diffusion import _prequant_bakes_auto_accumulate
         from core.inference.diffusion_prequant import hosted_fast_accum_conflict
+
         if _prequant_bakes_auto_accumulate(source) and hosted_fast_accum_conflict(
             scheme, getattr(request, "transformer_quant_fast_accum", None)
+        ):
+            return None
+        # A cached checkpoint whose header the loader refuses (baked under a finer
+        # linear filter than the runtime one) seeds nothing there either, so its
+        # bytes must not stand in for the denoiser here. Cache-only: pricing never
+        # reaches the Hub for a file that is not already on disk.
+        from core.inference.diffusion_prequant import hosted_prequant_refusal
+        from core.inference.diffusion_transformer_quant import DEFAULT_MIN_LINEAR_FEATURES
+
+        if (
+            hosted_prequant_refusal(
+                source,
+                scheme,
+                base = getattr(request, "model_path", None),
+                min_features = DEFAULT_MIN_LINEAR_FEATURES,
+                local_files_only = True,
+            )
+            is not None
         ):
             return None
     return root_bytes or None
