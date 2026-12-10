@@ -1119,6 +1119,68 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                 self._need(text_encoder_quant = "int8", transformer_quant = "auto", speed_mode = "eager")
             )
 
+    def test_a_flux3_root_transformer_is_not_priced_when_compile_is_ineligible(self):
+        # A bf16 CUDA target that cannot compile also declines the automatic seed (the loader
+        # keeps dense weights), so the root checkpoint must not price that request either.
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
+        (root / "transformer" / "diffusion_pytorch_model.safetensors").unlink()
+        _sparse(root / "flux-3-image-klein-transformer-INT8.safetensors", 6000)
+        fam.prequant_repos = (("int8", str(root)),)
+        source = SimpleNamespace(
+            kind = "repo",
+            location = str(root),
+            candidate_filenames = ("flux-3-image-klein-transformer-INT8.safetensors",),
+        )
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = SimpleNamespace(device = "cuda"),
+            ),
+            patch("core.inference.diffusion_speed.compile_eligible", return_value = False),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+            patch(
+                "core.inference.diffusion_prequant.resolve_prequant_source",
+                return_value = source,
+            ),
+        ):
+            self.assertIsNone(self._need(text_encoder_quant = "int8", transformer_quant = "auto"))
+
+    def test_an_automatic_encoder_pick_budgets_for_its_dense_fallback(self):
+        # An automatic int8 encoder pick falls back to cached dense weights when the root
+        # checkpoint cannot load, so the budget retains the larger dense encoder.
+        fam = self._flux3_snapshot(text_encoder_weights = True)
+        fam.te_quant_auto = "int8"
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+        ):
+            need = self._need()
+        self.assertIsNotNone(need)
+        self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 8000)
+        self.assertLess(need.weights_mib, 6000 + 100 + 8000 + 4000, need.weights_mib)
+
     def test_a_flux3_fp8_only_root_cache_does_not_price_an_int8_source(self):
         # An automatic int8 pick resolves to the int8 file alone (the fp8 fallbacks are dropped), so a
         # cache holding only the fp8 root checkpoint is not the encoder this request loads.

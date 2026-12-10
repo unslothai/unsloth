@@ -396,6 +396,12 @@ def _prequant_transformer_bytes(
             )
             if getattr(target, "device", None) == "cuda" and torch_is_rocm():
                 return None
+            if getattr(target, "device", None) == "cuda":
+                # An uncompilable CUDA target also declines the seed: the loader keeps the
+                # dense weights rather than run an uncompiled quantised transformer.
+                from core.inference.diffusion_speed import compile_eligible
+                if not compile_eligible(target, is_gguf = False, family = fam, probe = False):
+                    return None
         except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing
             pass
     planned_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
@@ -538,12 +544,29 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         )
         if root_te_files:
             if te_root:
+                dense_te = sum(
+                    size for rel, size in files.items() if rel.startswith("text_encoder/")
+                )
                 files = {
                     rel: size
                     for rel, size in files.items()
                     if "/" in rel and not rel.startswith("text_encoder/")
                 }
-                prequant += te_root
+                # An automatic pick falls back to the cached dense encoder when the root
+                # file cannot load, so its budget keeps the larger of the two, as the
+                # loader memory planner does.
+                encoder_bytes = te_root
+                try:
+                    from core.inference.diffusion_precision import resolve_te_quant_request
+                    _planned, _auto = resolve_te_quant_request(
+                        getattr(request, "text_encoder_quant", None),
+                        getattr(fam, "te_quant_auto", None),
+                    )
+                    if _auto:
+                        encoder_bytes = max(te_root, dense_te)
+                except Exception:  # noqa: BLE001 - unresolved: price the root file as before
+                    pass
+                prequant += encoder_bytes
         elif te_root and not any(rel.startswith("text_encoder/") for rel in files):
             # A dense request loads the folder encoder, which is not cached here: stay unpriced rather
             # than pricing the pre-cast root checkpoint this request will not read.
