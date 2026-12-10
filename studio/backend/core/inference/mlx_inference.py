@@ -5057,6 +5057,16 @@ def _build_grammar_constraint(
     reasoning_is_extracted = False,
     reply_keeps_special_tokens = False,
 ):
+    from core.inference.forced_tool_call import ForcedToolCall, build_forced_call_constraint
+
+    if isinstance(response_format, ForcedToolCall):
+        return build_forced_call_constraint(
+            response_format,
+            tokenizer,
+            prompt,
+            reasoning_markers = reasoning_markers,
+            reply_keeps_special_tokens = reply_keeps_special_tokens,
+        )
     if response_format is None or response_format == {"type": "text"}:
         return None
     from core.inference.grammar_constraint import build_constraint
@@ -5632,6 +5642,8 @@ def _request_batch_gap(request):
         return "a reply replays tool images"
     if request.get("n_probs"):
         return "a reply reports token probabilities"
+    if request.get("forced_tools"):
+        return "a reply must call a forced tool"
     return None
 
 
@@ -8592,9 +8604,17 @@ class MLXInferenceBackend:
         tool_protocol_active = None,
         videos = None,
         computer_use = False,
+        forced_tools = None,
     ) -> Generator[str, None, None]:
         if self._model is None:
             raise RuntimeError("No model loaded")
+        if forced_tools:
+            from core.inference.forced_tool_call import pick_forced_tools
+
+            # Never from a client: JSON cannot spell this object, so public validation never sees it.
+            response_format = pick_forced_tools(
+                forced_tools.get("names"), tools, forced_tools.get("parallel", True)
+            )
         if videos:
             if not _mlx_vlm_decodes_video():
                 raise RuntimeError("The installed mlx-vlm does not read video.")

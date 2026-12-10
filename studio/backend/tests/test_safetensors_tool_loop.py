@@ -6020,6 +6020,36 @@ def test_a_lone_page_read_takes_the_room_a_checkpoint_reset_would_free(
 
 
 @pytest.mark.parametrize(
+    "choice, rag, forced",
+    [
+        ("auto", False, [None, None]),
+        ({"type": "function", "function": {"name": "web_search"}}, False, [["web_search"], None]),
+        ({"type": "function", "function": {"name": "dropped"}}, False, [None, None]),
+        ("required", False, [["python", "web_search"], None]),
+        ("required", True, [None, None]),
+    ],
+)
+def test_a_forced_turn_asks_the_decoder_for_a_call_until_one_runs(monkeypatch, choice, rag, forced):
+    rag_hit = {"events": [], "messages": []} if rag else None
+    monkeypatch.setattr("core.inference.tools.build_rag_autoinject", lambda *_a, **_k: rag_hit)
+    seen = []
+    turns = iter([['<tool_call>{"name": "web_search", "arguments": {"query": "x"}}</tool_call>']])
+    _collect_events(
+        run_safetensors_tool_loop(
+            single_turn = lambda _m, **kw: seen.append(kw.get("forced_tools"))
+            or next(turns, ["Done."]),
+            messages = [{"role": "user", "content": "hi"}],
+            tools = [{"type": "function", "function": {"name": n}} for n in ("python", "web_search")],
+            execute_tool = FakeExecuteTool(["RESULT"]),
+            tool_choice = choice,
+            disable_parallel_tool_use = True,
+            rag_scope = {"thread_id": "t1"},
+        )
+    )
+    assert seen == [names and {"names": names, "parallel": False} for names in forced]
+
+
+@pytest.mark.parametrize(
     "name", ["roll_die", "mcp__dice__roll"], ids = ["plain_name", "mcp_style_name"]
 )
 def test_two_identical_client_calls_are_two_calls(name):

@@ -557,8 +557,17 @@ def _call_single_turn(
     conversation: list,
     active_tools: list[dict],
     tool_protocol_active: bool = True,
+    forced_tools: Optional[dict] = None,
 ):
     """Call a single-turn generator with the tool schemas and protocol flag it supports."""
+    if forced_tools:
+        # No fallback: only the orchestrator's turn is handed forced names, and it declares them.
+        return single_turn(
+            conversation,
+            active_tools = active_tools,
+            tool_protocol_active = tool_protocol_active,
+            forced_tools = forced_tools,
+        )
     try:
         return single_turn(
             conversation, active_tools = active_tools, tool_protocol_active = tool_protocol_active
@@ -727,7 +736,9 @@ def run_safetensors_tool_loop(
     # Autoinjected KB search counts as an executed tool for the plan-without-action gate.
     rag_autoinjected = bool(_auto)
     # As on llama-server: a forced tool is the only one offered until a call runs or is denied.
-    forced_resolved = rag_autoinjected and forced_tool_name(tool_choice) == "search_knowledge_base"
+    forced_resolved = rag_autoinjected and (
+        tool_choice == "required" or forced_tool_name(tool_choice) == "search_knowledge_base"
+    )
     if (
         mcp_match_exchange
         and mcp_match_exchange.get("messages")
@@ -821,6 +832,20 @@ def run_safetensors_tool_loop(
                 active_tools = forced_turn_tools(tool_choice, active_tools)
 
         tool_protocol_active = not final_attempt_done and (unrestricted_tools or bool(active_tools))
+        # Decoded under a grammar, as llama-server does: the forced tool, or any offered one if required.
+        _forced_names = None
+        if (
+            tool_protocol_active
+            and not forced_resolved
+            and not (
+                continue_final_message and trailing_assistant_resume_kind(conversation) is not None
+            )
+        ):
+            _offered_now = set(_active_tool_names(active_tools))
+            if tool_choice == "required":
+                _forced_names = sorted(_offered_now) or None
+            elif forced_tool_name(tool_choice) in _offered_now:
+                _forced_names = [forced_tool_name(tool_choice)]
         tool_xml_signals = TOOL_XML_SIGNALS if tool_protocol_active else ()
         # Gate the markerless bare-JSON form on enabled names so an ordinary JSON answer isn't misread as a call.
         _enabled_tool_names = (
@@ -899,6 +924,9 @@ def run_safetensors_tool_loop(
             tool_controller.messages_to_send(conversation),
             active_tools,
             tool_protocol_active,
+            {"names": _forced_names, "parallel": not disable_parallel_tool_use}
+            if _forced_names
+            else None,
         )
         prev_cumulative = ""
 

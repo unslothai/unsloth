@@ -1657,6 +1657,7 @@ class InferenceOrchestrator:
         prompt_ids: Optional[list] = None,
         penalty_window: Optional[int] = None,
         grammar: Optional[str] = None,
+        forced_tools: Optional[dict] = None,
         n_probs: int = 0,
     ) -> dict:
         """Build the 'generate' command shared by the locked and dispatched paths."""
@@ -1714,6 +1715,8 @@ class InferenceOrchestrator:
             cmd["penalty_window"] = penalty_window
         if grammar is not None:
             cmd["grammar"] = grammar
+        if forced_tools:
+            cmd["forced_tools"] = forced_tools
         if n_probs:
             cmd["n_probs"] = int(n_probs)
         return cmd
@@ -1999,6 +2002,7 @@ class InferenceOrchestrator:
         prompt_ids: Optional[list] = None,
         penalty_window: Optional[int] = None,
         grammar: Optional[str] = None,
+        forced_tools: Optional[dict] = None,
         n_probs: int = 0,
     ) -> Generator[Any, None, None]:
         """Skips _gen_lock so compare-mode requests can queue; the subprocess still serializes GPU work."""
@@ -2056,6 +2060,7 @@ class InferenceOrchestrator:
             prompt_ids = prompt_ids,
             penalty_window = penalty_window,
             grammar = grammar,
+            forced_tools = forced_tools,
             n_probs = n_probs,
         )
 
@@ -3708,6 +3713,7 @@ class InferenceOrchestrator:
         reasoning_is_extracted: bool = False,
         diffusion_frames: bool = False,
         perf_callback: Optional[Callable[[dict], None]] = None,
+        forced_tools: Optional[dict] = None,
     ) -> Generator[str, None, None]:
         """stats_holder is per request so concurrent streams never read each other stats; presence_penalty 0 disables it."""
         yield from self._generate_inner(
@@ -3741,6 +3747,7 @@ class InferenceOrchestrator:
             videos = videos,
             diffusion_frames = diffusion_frames,
             perf_callback = perf_callback,
+            forced_tools = forced_tools,
         )
 
     def generate_chat_batch(
@@ -3882,6 +3889,7 @@ class InferenceOrchestrator:
             *,
             active_tools: Optional[list[dict]] = None,
             tool_protocol_active: Optional[bool] = None,
+            forced_tools: Optional[dict] = None,
         ):
             # conv already holds any system message; active_tools drops one-shot tools like render_html later.
             turn_tools = active_tools if active_tools is not None else tools
@@ -3913,6 +3921,7 @@ class InferenceOrchestrator:
                 logit_bias = logit_bias,
                 stop = stop,
                 perf_callback = perf_callback,
+                forced_tools = forced_tools,
             )
             if use_adapter is not None:
                 stream = self.generate_with_adapter_control(
@@ -4208,6 +4217,7 @@ class InferenceOrchestrator:
         prompt_ids: Optional[list] = None,
         penalty_window: Optional[int] = None,
         grammar: Optional[str] = None,
+        forced_tools: Optional[dict] = None,
         n_probs: int = 0,
     ) -> Generator[Any, None, None]:
         """Inner generation logic: sends the command to the subprocess and yields tokens. Serialized
@@ -4285,6 +4295,7 @@ class InferenceOrchestrator:
                 prompt_ids = prompt_ids,
                 penalty_window = penalty_window,
                 grammar = grammar,
+                forced_tools = forced_tools,
                 n_probs = n_probs,
             )
             return
@@ -4332,6 +4343,7 @@ class InferenceOrchestrator:
                 prompt_ids = prompt_ids,
                 penalty_window = penalty_window,
                 grammar = grammar,
+                forced_tools = forced_tools,
                 n_probs = n_probs,
             )
 
