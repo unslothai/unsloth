@@ -1519,7 +1519,7 @@ export function recommendedQuantForDevice<T extends GgufVariantSizes>(
   const hasDefault = preferred !== null && variants.includes(preferred);
   // Step down from the default when it cannot load, never up past it.
   const candidates =
-    preferred && hasDefault
+    hasDefault
       ? ggufVariantFitSizeBytes(preferred) <= 0 ||
         fitOfVariant(preferred) !== "oom"
         ? [preferred]
