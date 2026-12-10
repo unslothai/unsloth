@@ -383,23 +383,26 @@ def _prequant_transformer_bytes(
     ):
         return None
     if quant == "auto":
-        # ROCm seeds only an explicit int8 pick (the hosted-int8 route); an automatic pick
-        # there reads the dense denoiser too, so the root checkpoint must not price it.
+        # The loader seeds an automatic pick only on a dense-supported target (CUDA bf16
+        # without ROCm or a torchao stub); MPS, CPU and other unsupported targets read the
+        # dense denoiser instead, so a root-only cache must stay unpriced there.
         try:
             from core.inference.diffusion_device import resolve_diffusion_device_target
-            from core.inference.diffusion_transformer_quant import torch_is_rocm
+            from core.inference.diffusion_speed import compile_eligible
+            from core.inference.diffusion_transformer_quant import dense_transformer_supported
 
             target = (
                 resolve_diffusion_device_target(ordinal = gpu_ordinal)
                 if gpu_ordinal is not None
                 else resolve_diffusion_device_target()
             )
-            if getattr(target, "device", None) == "cuda" and torch_is_rocm():
+            if getattr(target, "device", None) is not None and not dense_transformer_supported(
+                target
+            ):
                 return None
             if getattr(target, "device", None) == "cuda":
                 # An uncompilable CUDA target also declines the seed: the loader keeps the
                 # dense weights rather than run an uncompiled quantised transformer.
-                from core.inference.diffusion_speed import compile_eligible
                 if not compile_eligible(target, is_gguf = False, family = fam, probe = False):
                     return None
         except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing

@@ -779,6 +779,15 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         with (
             patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
             patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = SimpleNamespace(device = "cuda"),
+            ),
+            patch(
+                "core.inference.diffusion_transformer_quant.dense_transformer_supported",
+                return_value = True,
+            ),
+            patch("core.inference.diffusion_speed.compile_eligible", return_value = True),
+            patch(
                 "core.inference.diffusion_prequant.resolve_prequant_source",
                 return_value = source,
             ),
@@ -1139,6 +1148,41 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
                 return_value = SimpleNamespace(device = "cuda"),
             ),
             patch("core.inference.diffusion_speed.compile_eligible", return_value = False),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+            patch(
+                "core.inference.diffusion_prequant.resolve_prequant_source",
+                return_value = source,
+            ),
+        ):
+            self.assertIsNone(self._need(text_encoder_quant = "int8", transformer_quant = "auto"))
+
+    def test_a_flux3_root_transformer_is_not_priced_for_an_auto_pick_on_mps(self):
+        # An MPS target cannot seed the dense torchao scheme, so the loader reads the dense
+        # denoiser there; an automatic pick must not price the root checkpoint on MPS.
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
+        (root / "transformer" / "diffusion_pytorch_model.safetensors").unlink()
+        _sparse(root / "flux-3-image-klein-transformer-INT8.safetensors", 6000)
+        fam.prequant_repos = (("int8", str(root)),)
+        source = SimpleNamespace(
+            kind = "repo",
+            location = str(root),
+            candidate_filenames = ("flux-3-image-klein-transformer-INT8.safetensors",),
+        )
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = SimpleNamespace(device = "mps"),
+            ),
             patch(
                 "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
                 return_value = {
