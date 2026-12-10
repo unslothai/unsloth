@@ -140,13 +140,12 @@ function drainQueuedSave(
   const replaced = next.replacedRevision !== savedRevisionRef.current;
   if (next.serialized === lastSavedRef.current && !replaced) return;
   saveInFlightRef.current = true;
-  void savePersonalization(
-    changedPayload(
-      next.data,
-      baselineSavedRef.current ? lastSavedRef.current : "",
-      replaced,
-    ),
-  )
+  const sent = changedPayload(
+    next.data,
+    baselineSavedRef.current ? lastSavedRef.current : "",
+    replaced,
+  );
+  void savePersonalization(sent)
     .then(() => {
       if (authGenerationRef.current === next.generation) {
         lastSavedRef.current = next.serialized;
@@ -154,8 +153,16 @@ function drainQueuedSave(
         savedRevisionRef.current = next.replacedRevision;
       }
     })
-    // On failure keep the baseline: the next save diffs against it and re-sends these changes.
-    .catch(() => {})
+    .catch(() => {
+      // The write may have committed anyway, so drop its fields from the baseline and the next save re-sends them.
+      if (authGenerationRef.current === next.generation && lastSavedRef.current) {
+        const fields: Partial<PersonalizationUpdate> = { ...sent };
+        delete fields.version;
+        lastSavedRef.current = JSON.stringify(
+          withoutFields(JSON.parse(lastSavedRef.current), fields),
+        );
+      }
+    })
     .finally(() => {
       saveInFlightRef.current = false;
       const queued = queuedSaveRef.current;
@@ -204,6 +211,23 @@ function payload(
 
 function serialized(data: PersonalizationWrite): string {
   return JSON.stringify(data);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function withoutFields(saved: unknown, sent: unknown): unknown {
+  if (!isPlainObject(saved) || !isPlainObject(sent)) return saved;
+  const out = { ...saved };
+  for (const [key, value] of Object.entries(sent)) {
+    if (isPlainObject(value) && isPlainObject(out[key])) {
+      out[key] = withoutFields(out[key], value);
+    } else {
+      delete out[key];
+    }
+  }
+  return out;
 }
 
 function changedFields(current: unknown, saved: unknown): unknown {
