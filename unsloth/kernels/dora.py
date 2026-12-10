@@ -543,7 +543,7 @@ def _peek_cached_norm(
 
 
 def _cached_base_norm(weight, base_weight, scales):
-    # Row norm of a frozen base, kept across optimizer steps; a trainable base can change without a version bump.
+    # Row norm of a frozen base, kept within an optimizer step; a .data write skips the version counter.
     if base_weight.requires_grad:
         _BASE_NORM_ENTRIES.pop(id(base_weight), None)
         return None
@@ -556,6 +556,7 @@ def _cached_base_norm(weight, base_weight, scales):
         return None
     try:
         key = (
+            _OPTIMIZER_STEPS,
             _NORM_EPOCH,
             _version_key(base_weight),
             tuple(_version_key(t) for t in scales),

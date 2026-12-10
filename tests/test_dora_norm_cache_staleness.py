@@ -170,7 +170,7 @@ def test_explicit_invalidation_after_an_unversioned_write(dora_mod):
         assert mod.STATS["norm_cached"] == hits + 1
 
 
-def test_frozen_base_norm_reused_across_optimizer_steps_and_evicted(dora_mod, monkeypatch):
+def test_frozen_base_norm_reused_within_a_step_and_evicted(dora_mod, monkeypatch):
     import gc
 
     mod = dora_mod
@@ -191,14 +191,15 @@ def test_frozen_base_norm_reused_across_optimizer_steps_and_evicted(dora_mod, mo
     monkeypatch.setattr(torch.linalg, "vector_norm", counting_vnorm)
     for _ in range(5):
         mod._OPTIMIZER_STEPS += 1
-        with torch.no_grad():
-            lora_a.mul_(1.05)
-        got = mod._dora_weight_norm(base.weight, lora_a, lora_b, base, 2.0, torch.bfloat16)
-        monkeypatch.setattr(torch.linalg, "vector_norm", orig_vnorm)
-        ref = mod.factored_dora_weight_norm(base.weight, lora_a, lora_b, 2.0, torch.bfloat16)
-        monkeypatch.setattr(torch.linalg, "vector_norm", counting_vnorm)
-        assert torch.equal(got, ref)
-    assert calls == 1
+        for _ in range(2):
+            with torch.no_grad():
+                lora_a.mul_(1.05)
+            got = mod._dora_weight_norm(base.weight, lora_a, lora_b, base, 2.0, torch.bfloat16)
+            monkeypatch.setattr(torch.linalg, "vector_norm", orig_vnorm)
+            ref = mod.factored_dora_weight_norm(base.weight, lora_a, lora_b, 2.0, torch.bfloat16)
+            monkeypatch.setattr(torch.linalg, "vector_norm", counting_vnorm)
+            assert torch.equal(got, ref)
+    assert calls == 5
 
     bw_id = id(base.weight)
     assert bw_id in mod._BASE_NORM_ENTRIES
@@ -211,6 +212,24 @@ def test_frozen_base_norm_reused_across_optimizer_steps_and_evicted(dora_mod, mo
     del base
     gc.collect()
     assert bw_id not in mod._BASE_NORM_ENTRIES
+
+
+def test_unversioned_write_to_frozen_base_is_seen_after_an_optimizer_step(dora_mod):
+    mod = dora_mod
+    torch.manual_seed(25)
+    base = torch.nn.Module()
+    base.weight = torch.nn.Parameter(torch.randn(16, 24, dtype = torch.bfloat16), requires_grad = False)
+    lora_a = torch.nn.Parameter(torch.randn(4, 24, dtype = torch.bfloat16))
+    lora_b = torch.nn.Parameter(torch.randn(16, 4, dtype = torch.bfloat16))
+    mod._dora_weight_norm(base.weight, lora_a, lora_b, base, 1.0, torch.bfloat16)
+    version = base.weight._version
+    base.weight.data.mul_(3.0)
+    assert base.weight._version == version
+    mod._OPTIMIZER_STEPS += 1
+    assert torch.equal(
+        mod._dora_weight_norm(base.weight, lora_a, lora_b, base, 1.0, torch.bfloat16),
+        mod.factored_dora_weight_norm(base.weight, lora_a, lora_b, 1.0, torch.bfloat16),
+    )
 
 
 def test_unfrozen_base_weight_bypasses_base_norm_cache(dora_mod, monkeypatch):
