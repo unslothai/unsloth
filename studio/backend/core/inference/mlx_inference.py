@@ -2893,10 +2893,12 @@ def _mlx_answer_start(text: str, stops) -> Optional[int]:
     opener, closer, opened = thought
     position = 0
     if not opened:
-        lead = len(text) - len(text.lstrip())
-        rest = text[lead:]
-        if not rest.startswith(opener):
-            return None if rest and opener.startswith(rest) else 0
+        lead = 0
+        while lead < len(text) and text[lead].isspace():
+            lead += 1
+        if not text.startswith(opener, lead):
+            partial = lead < len(text) and len(text) - lead < len(opener)
+            return None if partial and opener.startswith(text[lead:]) else 0
         position = lead + len(opener)
     end = text.find(closer, position)
     return None if end < 0 else end + len(closer)
@@ -3173,13 +3175,17 @@ def _mlx_stop_cut(
             cut = min(cut, found)
     if cut < len(resolved):
         return cut, True
-    return answer + _mlx_partial_stop_cut(resolved[answer:], stops), False
+    return _mlx_partial_stop_cut(resolved, stops, answer), False
 
 
-def _mlx_partial_stop_cut(text: str, stops) -> int:
+def _mlx_partial_stop_cut(
+    text: str,
+    stops,
+    start: int = 0,
+) -> int:
     held = 0
     for sequence in stops:
-        for size in range(min(len(sequence) - 1, len(text)), held, -1):
+        for size in range(min(len(sequence) - 1, len(text) - start), held, -1):
             if text.endswith(sequence[:size]):
                 held = size
                 break
@@ -3193,7 +3199,7 @@ def _mlx_stable_stop_cut(text: str, stops, stopped: bool) -> int:
     answer = _mlx_answer_start(text, stops)
     if answer is None:
         return len(text)
-    return answer + _mlx_partial_stop_cut(text[answer:], stops)
+    return _mlx_partial_stop_cut(text, stops, answer)
 
 
 def _mlx_finish_reason(response, stop_ids, generated_n, max_tokens):

@@ -11,24 +11,16 @@ import random
 
 import pytest
 
-from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
 from core.inference.llama_cpp import LlamaCppBackend
-from core.inference.mlx_inference import (
-    _RowStream,
-    _mlx_partial_stop_cut,
-    _mlx_reply_thought,
-    _mlx_stable_stop_cut,
-    _mlx_stop_cut,
-    _mlx_stop_sequences,
-)
+from core.inference import mlx_inference as mlx
 
 STOPS = ["\nAlex:", "\nLeo:"]
 THOUGHT = "Leo might add:\nLeo: Itadakimasu!\nBut I am Rin."
 
 
 def _sse(
-    delta = None,
-    finish = None,
+    delta=None,
+    finish=None,
     **extra,
 ) -> str:
     choice = {"index": 0, "delta": delta or {}}
@@ -45,7 +37,7 @@ def _backend(
     monkeypatch,
     streams,
     *,
-    reasoning = True,
+    reasoning=True,
 ):
     payloads: list[dict] = []
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
@@ -65,8 +57,8 @@ def _backend(
         _url,
         payload,
         _cancel,
-        headers = None,
-        first_token_deadline = None,
+        headers=None,
+        first_token_deadline=None,
     ):
         payloads.append(copy.deepcopy(payload))
         yield type(
@@ -75,7 +67,7 @@ def _backend(
 
     monkeypatch.setattr(backend, "_stream_with_retry", fake_stream)
     monkeypatch.setattr(
-        backend, "_iter_text_cancellable", lambda r, _c, first_token_deadline = None: iter(r.chunks)
+        backend, "_iter_text_cancellable", lambda r, _c, first_token_deadline=None: iter(r.chunks)
     )
     monkeypatch.setattr(backend, "_maybe_recover_from_mtp_crash", lambda *_a, **_k: False)
     return backend, payloads
@@ -93,11 +85,11 @@ def _final(events):
     return text, meta
 
 
-def _reply_stream(answer_pieces, tail = ()):
+def _reply_stream(answer_pieces, tail=()):
     return [
         _sse({"reasoning_content": THOUGHT[:12]}),
-        _sse({"reasoning_content": THOUGHT[12:]}, timings = _TIMINGS),
-        *(_sse({"content": piece}, timings = _TIMINGS) for piece in answer_pieces),
+        _sse({"reasoning_content": THOUGHT[12:]}, timings=_TIMINGS),
+        *(_sse({"content": piece}, timings=_TIMINGS) for piece in answer_pieces),
         *tail,
         _DONE,
     ]
@@ -106,7 +98,7 @@ def _reply_stream(answer_pieces, tail = ()):
 def _plain(backend, **kwargs):
     return list(
         backend.generate_chat_completion(
-            messages = [{"role": "user", "content": "ramen?"}], max_tokens = 64, **kwargs
+            messages=[{"role": "user", "content": "ramen?"}], max_tokens=64, **kwargs
         )
     )
 
@@ -114,10 +106,10 @@ def _plain(backend, **kwargs):
 def _tools(backend, **kwargs):
     return list(
         backend.generate_chat_completion_with_tools(
-            messages = [{"role": "user", "content": "ramen?"}],
-            tools = [],
-            max_tool_iterations = 1,
-            max_tokens = 64,
+            messages=[{"role": "user", "content": "ramen?"}],
+            tools=[],
+            max_tool_iterations=1,
+            max_tokens=64,
             **kwargs,
         )
     )
@@ -127,11 +119,11 @@ def _tools(backend, **kwargs):
 def test_a_stop_quoted_in_reasoning_does_not_end_the_reply(monkeypatch, run):
     # What llama-server streams without stops: the stop is applied here, to the answer only.
     stream = _reply_stream(
-        ["Shibuya has", " good ramen.\nAl", "ex: thanks"], tail = [_sse({"content": " more"})]
+        ["Shibuya has", " good ramen.\nAl", "ex: thanks"], tail=[_sse({"content": " more"})]
     )
     backend, payloads = _backend(monkeypatch, [stream])
 
-    text, meta = _final(run(backend, stop = STOPS))
+    text, meta = _final(run(backend, stop=STOPS))
 
     assert text == f"<think>{THOUGHT}</think>Shibuya has good ramen."
     assert "stop" not in payloads[0] and payloads[0]["timings_per_token"] is True
@@ -142,10 +134,10 @@ def test_a_stop_quoted_in_reasoning_does_not_end_the_reply(monkeypatch, run):
 
 @pytest.mark.parametrize("run", [_plain, _tools])
 def test_text_held_as_a_possible_stop_is_answer_when_the_reply_ends(monkeypatch, run):
-    stream = _reply_stream(["Bye.", "\nAl"], tail = [_sse(finish = "stop")])
+    stream = _reply_stream(["Bye.", "\nAl"], tail=[_sse(finish="stop")])
     backend, _ = _backend(monkeypatch, [stream])
 
-    text, meta = _final(run(backend, stop = STOPS))
+    text, meta = _final(run(backend, stop=STOPS))
 
     assert text == f"<think>{THOUGHT}</think>Bye.\nAl"
     assert meta["stop_sequence"] is None
@@ -157,9 +149,9 @@ def test_replies_that_cannot_reason_still_send_their_stops_to_llama_server(
     monkeypatch, run, reasoning, thinking
 ):
     stream = [_sse({"content": "Hi."}), _DONE]
-    backend, payloads = _backend(monkeypatch, [stream], reasoning = reasoning)
+    backend, payloads = _backend(monkeypatch, [stream], reasoning=reasoning)
 
-    run(backend, stop = STOPS, enable_thinking = thinking)
+    run(backend, stop=STOPS, enable_thinking=thinking)
 
     assert payloads[0]["stop"] == STOPS
     assert payloads[0].get("timings_per_token") is None
@@ -175,7 +167,7 @@ def test_held_text_goes_out_before_a_structured_tool_call(monkeypatch):
     stream = [
         _sse({"content": "Let me look.\nLe"}),
         _sse({"tool_calls": [call]}),
-        _sse(finish = "tool_calls"),
+        _sse(finish="tool_calls"),
         _DONE,
     ]
     backend, _ = _backend(monkeypatch, [stream, [_sse({"content": "Found it."}), _DONE]])
@@ -186,10 +178,10 @@ def test_held_text_goes_out_before_a_structured_tool_call(monkeypatch):
 
     events = list(
         backend.generate_chat_completion_with_tools(
-            messages = [{"role": "user", "content": "ramen?"}],
-            tools = tools,
-            max_tool_iterations = 2,
-            stop = STOPS,
+            messages=[{"role": "user", "content": "ramen?"}],
+            tools=tools,
+            max_tool_iterations=2,
+            stop=STOPS,
         )
     )
 
@@ -205,6 +197,8 @@ def test_held_text_goes_out_before_a_structured_tool_call(monkeypatch):
 
 
 def test_answer_stops_hold_only_a_real_prefix():
+    from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
+
     stops = AnswerStops(STOPS)
     assert stops.feed("a\n") == "a" and stops.held == "\n"
     assert stops.feed("b") == "\nb" and stops.held == ""
@@ -216,7 +210,7 @@ def test_answer_stops_hold_only_a_real_prefix():
 def _old_mlx_stop_cut(
     text,
     stops,
-    start = 0,
+    start=0,
 ):
     resolved = text.rstrip("\ufffd")
     cut = len(resolved)
@@ -226,7 +220,7 @@ def _old_mlx_stop_cut(
             cut = min(cut, found)
     if cut < len(resolved):
         return cut, True
-    return _mlx_partial_stop_cut(resolved, stops), False
+    return mlx._mlx_partial_stop_cut(resolved, stops), False
 
 
 def test_mlx_cut_is_unchanged_for_a_reply_without_reasoning():
@@ -237,50 +231,50 @@ def test_mlx_cut_is_unchanged_for_a_reply_without_reasoning():
         if text.lstrip().startswith("<"):
             continue
         start = rng.randint(0, len(text))
-        plain = _mlx_stop_sequences(STOPS)
-        thinking = _mlx_stop_sequences(STOPS, _mlx_reply_thought())
+        plain = mlx._mlx_stop_sequences(STOPS)
+        thinking = mlx._mlx_stop_sequences(STOPS, mlx._mlx_reply_thought())
         expected = _old_mlx_stop_cut(text, STOPS, start)
-        assert _mlx_stop_cut(text, plain, start = start) == expected
-        assert _mlx_stop_cut(text, thinking, start = start) == expected
+        assert mlx._mlx_stop_cut(text, plain, start=start) == expected
+        assert mlx._mlx_stop_cut(text, thinking, start=start) == expected
 
 
 @pytest.mark.parametrize(
     "thought,text",
     [
-        (_mlx_reply_thought("<think>\n"), f"{THOUGHT}\n</think>\n\nShibuya.\nAlex: thanks"),
-        (_mlx_reply_thought(), f"<think>\n{THOUGHT}\n</think>\n\nShibuya.\nAlex: thanks"),
+        (("<think>\n",), f"{THOUGHT}\n</think>\n\nShibuya.\nAlex: thanks"),
+        ((), f"<think>\n{THOUGHT}\n</think>\n\nShibuya.\nAlex: thanks"),
         (
-            _mlx_reply_thought("", ("<|channel>thought", "<channel|>"), "<turn>model\n"),
+            ("", ("<|channel>thought", "<channel|>"), "<turn>model\n"),
             f"<|channel>thought\n{THOUGHT}<channel|>Shibuya.\nAlex: thanks",
         ),
     ],
 )
 def test_mlx_stops_skip_the_reasoning_block(thought, text):
-    sequences = _mlx_stop_sequences(STOPS, thought)
-    cut, stopped = _mlx_stop_cut(text, sequences)
+    sequences = mlx._mlx_stop_sequences(STOPS, mlx._mlx_reply_thought(*thought))
+    cut, stopped = mlx._mlx_stop_cut(text, sequences)
     assert stopped and text[:cut].endswith("Shibuya.")
     # Mid-thought nothing is held back or matched.
     inside = text[: text.index("Itadakimasu")]
-    assert _mlx_stop_cut(inside, sequences) == (len(inside), False)
-    assert _mlx_stable_stop_cut(inside, sequences, False) == len(inside)
+    assert mlx._mlx_stop_cut(inside, sequences) == (len(inside), False)
+    assert mlx._mlx_stable_stop_cut(inside, sequences, False) == len(inside)
     # The old cut stopped inside the thought.
     assert _old_mlx_stop_cut(text, STOPS)[0] < text.index("Shibuya")
 
 
 def test_a_literal_tag_inside_an_answer_does_not_suspend_its_stops():
-    sequences = _mlx_stop_sequences(STOPS, _mlx_reply_thought())
+    sequences = mlx._mlx_stop_sequences(STOPS, mlx._mlx_reply_thought())
     text = "Use <think> tags.\nAlex: hi"
-    assert _mlx_stop_cut(text, sequences) == (len("Use <think> tags."), True)
+    assert mlx._mlx_stop_cut(text, sequences) == (len("Use <think> tags."), True)
 
 
 def test_mlx_row_stream_shows_the_whole_thought_and_cuts_the_answer():
-    row = _RowStream(
-        prefix = "<think>\n",
-        sequences = _mlx_stop_sequences(STOPS, _mlx_reply_thought("<think>\n")),
+    row = mlx._RowStream(
+        prefix="<think>\n",
+        sequences=mlx._mlx_stop_sequences(STOPS, mlx._mlx_reply_thought("<think>\n")),
     )
     snapshots = []
     for piece in ["Leo might add:\nLe", "o: hi\n</think>\n\nSure", ".\nAl", "ex: thanks"]:
-        snapshots += row.feed(text = piece)
+        snapshots += row.feed(text=piece)
         if row.stopped:
             break
     assert row.stopped
