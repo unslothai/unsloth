@@ -193,6 +193,7 @@ from core.inference import model_slots
 from core.inference.llama_cpp import (
     _DEVICE_FLAGS,
     _TERMINAL_RETIREMENT_HOOKS,
+    _auto_dflash_enabled,
     _drop_promoted_thought_echo,
     _extra_args_set_any_flag,
     _llama_chunk_has_generated_output,
@@ -15287,8 +15288,10 @@ def _estimate_gguf_required_gb(
             and not _draft_pinned_to_cpu
         )
         # Auto skips DFlash when extras own --spec-type or name their own drafter; the loader uses that one.
+        # Auto only prices DFlash under the loader's UNSLOTH_AUTO_DFLASH opt-in; otherwise it launches MTP.
         _auto_dflash = (
             _spec_mode == "auto"
+            and _auto_dflash_enabled()
             and not _extra_args_own_spec
             and not _extras_own_drafter
             and not _draft_pinned_to_cpu
