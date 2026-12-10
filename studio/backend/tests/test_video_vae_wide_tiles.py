@@ -173,7 +173,21 @@ def test_the_sticky_switch_picks_from_free_memory_every_decode(monkeypatch):
     assert vae.seen[0] == (704, 704, True) and vae.seen[1] != vae.seen[0]
 
 
-def test_more_free_memory_upgrades_a_kept_plan(monkeypatch):
+def test_more_free_memory_no_longer_upgrades_a_latched_plan(monkeypatch):
+    """L4, Wan 2.2 TI2V-5B: a decode at 8.8 GiB free picked 704x496 tiles, one at 10.7 GiB 704x704, so the same seed
+    gave other frames from one render (or process) to the next. The first plan is latched for the shape on the card."""
+    free = [6.0]
+    vae = _gate(monkeypatch, free)
+    z = torch.zeros(1, 48, 11, 44, 80)
+    for free[0] in (6.0, 10.0, 13.5, 6.0):
+        vae.decode(z)
+    assert vae.seen[0] != (704, 704, True)
+    assert len(set(vae.seen)) == 1
+    assert vae._unsloth_tile_latch_stats == {"latched": 3, "fallback": 0}
+
+
+def test_the_latch_switch_restores_the_upgrade(monkeypatch):
+    monkeypatch.setenv(U.TILE_LATCH_ENV, "0")
     free = [6.0]
     vae = _gate(monkeypatch, free)
     z = torch.zeros(1, 48, 11, 44, 80)
@@ -185,7 +199,57 @@ def test_more_free_memory_upgrades_a_kept_plan(monkeypatch):
     assert vae.seen[0] != (704, 704, True) and vae.seen[1:] == [(704, 704, True)] * 2
 
 
-def test_a_kept_plan_is_dropped_when_its_unmargined_estimate_no_longer_fits(monkeypatch):
+@pytest.mark.parametrize("readings", [(13.5, 8.6, 10.5, 9.0, 12.0), (8.6, 13.5, 9.0, 10.5)])
+def test_latched_tile_is_stable_across_free_memory_readings(monkeypatch, tmp_path, readings):
+    """Fresh processes on one card (one plan store) see 8.6-13.5 GiB free at the decode: every one decodes the tiles
+    the first decode of the shape picked, as long as that plan's unmargined estimate fits."""
+    monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / "plans.json"))
+    z = torch.zeros(1, 48, 31, 44, 80)
+    free = [readings[0]]
+    seen = []
+    for free[0] in readings:
+        vae = _gate(monkeypatch, free)  # a fresh wrapper per reading, as in a new process
+        vae.decode(z)
+        vae.decode(z)
+        seen += vae.seen
+    assert len(set(seen)) == 1, seen
+
+
+def test_a_different_shape_gets_its_own_latch(monkeypatch):
+    free = [13.5]
+    vae = _gate(monkeypatch, free)
+    big, small = torch.zeros(1, 48, 31, 44, 80), torch.zeros(1, 48, 11, 30, 52)
+    vae.decode(big)
+    free[0] = 6.0
+    vae.decode(small)
+    free[0] = 13.5
+    vae.decode(small)
+    vae.decode(big)
+    assert vae.seen[0] == vae.seen[3] == (704, 704, True)
+    assert vae.seen[1] == vae.seen[2] != vae.seen[0]
+
+
+def test_graph_pools_count_as_room_for_the_first_plan(monkeypatch):
+    """The CUDA graph speed check keeps or drops the denoiser graph per process (0.07-1% timing gaps); its pool
+    (~3 GiB on an L4) must not decide the tiles, so it counts as room for the latch."""
+    z = torch.zeros(1, 48, 31, 44, 80)
+    pool = int(3.1 * GiB)
+    monkeypatch.setattr(U, "_graph_room", lambda pipe, device: pool if pipe.graphs else 0)
+    seen = []
+    for graphs, free_gib in ((False, 12.0), (True, 12.0 - 3.1)):
+        monkeypatch.setenv(U.PLAN_STORE_ENV, "0")
+        vae = _FakeVae()
+        monkeypatch.setattr(U, "_free_bytes", lambda device, f = free_gib: int(f * GiB))
+        monkeypatch.setattr(
+            "core.inference.diffusion_vae_oom.clear_partial_decode", lambda vae, z: None
+        )
+        assert U.install_untiled_decode(types.SimpleNamespace(vae = vae, graphs = graphs), FIVE_B)
+        vae.decode(z)
+        seen.append(vae.seen[0])
+    assert seen[0] == seen[1] == (704, 704, True)
+
+
+def test_a_latched_plan_that_no_longer_fits_falls_back_for_that_decode_only(monkeypatch):
     free = [10.0]
     vae = _gate(monkeypatch, free)
     z = torch.zeros(1, 48, 11, 44, 80)
@@ -193,4 +257,8 @@ def test_a_kept_plan_is_dropped_when_its_unmargined_estimate_no_longer_fits(monk
     need = U.wide_tile_bytes(FIVE_B, tuple(z.shape), 16, (704, 704, 704, 640))
     free[0] = (need - 1) / GiB
     vae.decode(z)
-    assert vae.seen[0] == (704, 704, True) and vae.seen[1] != vae.seen[0]
+    free[0] = 10.0
+    vae.decode(z)
+    assert vae.seen[0] == vae.seen[2] == (704, 704, True)
+    assert vae.seen[1] != vae.seen[0]  # smaller, never the plan that does not fit
+    assert vae._unsloth_tile_latch_stats["fallback"] == 1
