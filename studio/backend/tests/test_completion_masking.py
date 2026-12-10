@@ -682,7 +682,7 @@ def test_gemma4_typed_turn_in_a_cut_row_trains_nothing_on_a_marker_aware_masker(
     # masked and the trainer path drops it; Studio must not bring the fake reply back.
     zoo = pytest.importorskip("unsloth_zoo.dataset_utils")
     if not hasattr(zoo, "_forged_marker_rule"):
-        pytest.skip("this unsloth_zoo predates its typed-marker rule")
+        pytest.skip(reason = "this unsloth_zoo predates its typed-marker rule (added in 2026.12.5)")
     _, rows = _gemma4_labelled_rows([([_CUT_AT_A_TYPED_TURN], True)])
     ((input_ids, labels),) = rows
     assert all(label == -100 for label in labels)
