@@ -81,3 +81,18 @@ def test_shipped_cli_example_saves_where_checkpoints_are_discoverable(
     assert (
         f"  {saved.name}: {saved}" in result.output
     ), f"Saved to {saved}. list-checkpoints searched {outputs_root()} and printed {result.output!r}"
+
+
+@pytest.mark.parametrize("name", ["lora_text.yaml", "vision_lora.yaml", "full_finetune.yaml"])
+def test_dry_run_prints_output_dir_only_when_set(name):
+    import yaml
+
+    runner = CliRunner()
+    args = ["train", "--config", str(_EXAMPLES / name), "--dry-run"]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert "output_dir" not in yaml.safe_load(result.output)["training"]
+
+    result = runner.invoke(app, [*args, "--output-dir", "my_run"])
+    assert result.exit_code == 0, result.output
+    assert yaml.safe_load(result.output)["training"]["output_dir"] == "my_run"
