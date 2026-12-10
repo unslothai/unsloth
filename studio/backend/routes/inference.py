@@ -39526,6 +39526,8 @@ async def produce_openai_chat_completions(
             or _sf_reply["ends"] != (1 if _sf_reply["turns"] else 0)
             # Its turn opened a render_html card: the window cut a call, not a thought.
             or _sf_reply["card"] == _sf_reply["turns"] - _sf_reply["ends"]
+            # The loop's raw text, which still holds call markup, shows the thought ended.
+            or (stats or {}).get("thought_cut") is False
             or cancelled
             or not _cut_thought_recoverable(payload)
             or (stats or {}).get("finish_reason") != "length"

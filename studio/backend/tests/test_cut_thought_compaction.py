@@ -640,8 +640,18 @@ _RUN_SEARCH = '<think>Checking docs</think><tool_call>{"name": "search_conversat
 
 @pytest.mark.parametrize(
     "last, held",
-    [([], None), (["<think>" + _LONG_THOUGHT], _LONG_THOUGHT.strip())],
-    ids = ["empty", "cut"],
+    [
+        ([], None),
+        (["<think>" + _LONG_THOUGHT], _LONG_THOUGHT.strip()),
+        (
+            [
+                '<think>plan</think><tool_call>{"name": "search_conversation", "arguments": {"q": "<think>'
+            ],
+            None,
+        ),
+        (["<think>first</think>\n<think>" + _LONG_THOUGHT], "first" + _LONG_THOUGHT.strip()),
+    ],
+    ids = ["empty", "cut", "cut-call", "cut-second-block"],
 )
 @pytest.mark.parametrize(
     "first",
@@ -671,6 +681,25 @@ def test_after_a_turn_ended_only_the_last_turns_cut_thought_is_held(
     assert len(backend.calls) == 2
     cut = cut_thought.take(THREAD)
     assert (cut.thought if cut else None) == held
+
+
+@pytest.mark.parametrize(
+    "tail, spans, held",
+    [
+        ("", (), False),
+        ("", ((3, 4),), True),
+        (" ok", ((3, 4),), False),
+        # The last span decides: an earlier answered thought does not.
+        (" ok <think>b</think>", ((3, 4), (26, 1)), True),
+    ],
+)
+def test_a_normalized_turn_holds_a_thought_only_where_its_spans_say(tail, spans, held):
+    from core.inference.chat_template_helpers import ThoughtSpans
+    from core.inference.orchestrator import _thought_left_open
+
+    text = ThoughtSpans("Hi <think>plan</think>" + tail)
+    text.thought_spans = spans
+    assert _thought_left_open(text) is held
 
 
 def test_the_next_mlx_request_compacts_with_the_note_and_can_search(

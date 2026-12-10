@@ -470,3 +470,38 @@ def test_a_page_read_previews_the_reset_without_archiving_anything(
     else:
         assert after is not None and after < _count(prompt)[0]
     assert archive_calls == []
+
+
+_RESUMED = [QUESTION, {"role": "assistant", "content": "The answer is"}]
+
+
+@pytest.mark.parametrize(
+    "prefilled, reply, cut, messages",
+    [
+        (True, "Let me reason", True, [QUESTION]),
+        (True, "plan</think> Done.", False, [QUESTION]),
+        (True, "plan</think>", True, [QUESTION]),
+        (False, "Let me reason", False, [QUESTION]),
+        # Resumed visible text is not inside the prefilled thought.
+        (True, " that it changed", False, _RESUMED),
+    ],
+)
+def test_a_prefilled_thought_is_read_as_open(monkeypatch, prefilled, reply, cut, messages):
+    backend, holder = _backend(), {}
+
+    def _generate(**call):
+        call["stats_holder"]["stats"] = {"finish_reason": "length"}
+        yield reply
+
+    monkeypatch.setattr(backend, "generate_chat_response", _generate)
+    list(
+        backend.generate_chat_completion_with_tools(
+            messages = messages,
+            tools = [WEB],
+            max_tokens = 200,
+            reasoning_prefilled = prefilled,
+            stats_holder = holder,
+            continue_final_message = messages is _RESUMED,
+        )
+    )
+    assert holder["stats"]["thought_cut"] is cut

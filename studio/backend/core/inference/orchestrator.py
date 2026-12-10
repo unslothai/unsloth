@@ -353,6 +353,28 @@ class GenStreamErrorRaised(RuntimeError):
         return cls(str(chunk), public = chunk.public, openai_param = chunk.openai_param)
 
 
+def _thought_left_open(text: str) -> bool:
+    """Unclosed, or closed with nothing after (MLX closes a thought its length stop cut)."""
+    spans = getattr(text, "thought_spans", None)
+    if spans is not None:
+        if not spans:
+            return False
+        at, length = spans[-1]
+        close = at + len("<think>") + length
+    else:
+        # The first run of blocks: a later "<think>" can be text inside a call's arguments.
+        opened = text.find("<think>")
+        if opened < 0:
+            return False
+        while (close := text.find("</think>", opened)) >= 0:
+            after = text[close + len("</think>") :]
+            if not after.lstrip().startswith("<think>"):
+                return not after.strip()
+            opened = len(text) - len(after.lstrip())
+        return True
+    return not text[close + len("</think>") :].strip()
+
+
 def _summed_tool_loop_stats(total, turn):
     """Token counts sum across turns, else tool-call tokens vanish; the prompt count is the last turn, which holds the tool results."""
     if not isinstance(turn, dict):
@@ -3838,6 +3860,7 @@ class InferenceOrchestrator:
     ):
         """Runs the safetensors tool loop in the parent, calling the worker per turn; events match
         GGUF's."""
+        from core.inference.chat_template_helpers import trailing_assistant_resume_kind
         from core.inference.llama_cpp import _compaction_reporter
         from core.inference.safetensors_agentic import run_safetensors_tool_loop
         from core.inference.tools import execute_tool
@@ -3899,11 +3922,14 @@ class InferenceOrchestrator:
             else:
                 stream = self.generate_chat_response(**common_kwargs)
             close_stream = False
+            last = ""
             try:
                 for chunk in stream:
                     if isinstance(chunk, GenStreamError):
                         close_stream = True
                         raise GenStreamErrorRaised.from_chunk(chunk)
+                    if isinstance(chunk, str):
+                        last = chunk
                     yield chunk
             finally:
                 if close_stream:
@@ -3915,9 +3941,22 @@ class InferenceOrchestrator:
                             logger.debug("failed to close errored generation stream", exc_info = True)
                 # A turn that never reported (cancelled) folds in as nothing; only reporting turns are summed.
                 if stats_holder is not None:
-                    stats_holder["stats"] = _summed_tool_loop_stats(
-                        stats_holder.get("stats"), turn_stats.get("stats")
-                    )
+                    turn = turn_stats.get("stats")
+                    if isinstance(turn, dict):
+                        # Read before the loop strips call markup, which hides a call the window cut.
+                        # A reply to a prefilled thought starts inside it (a second opener from
+                        # the worker reads the same), unless the turn resumes visible text.
+                        if (
+                            reasoning_prefilled
+                            and getattr(last, "thought_spans", None) is None
+                            and not (
+                                continue_final_message
+                                and trailing_assistant_resume_kind(conv) == "content"
+                            )
+                        ):
+                            last = "<think>" + last
+                        turn = {**turn, "thought_cut": _thought_left_open(last)}
+                    stats_holder["stats"] = _summed_tool_loop_stats(stats_holder.get("stats"), turn)
 
         initial = list(messages)
         if system_prompt:
