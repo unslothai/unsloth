@@ -1097,6 +1097,374 @@ def test_a_web_search_task_may_search_and_run_nothing_else(monkeypatch):
     assert payload.run_tools_locally is True
 
 
+class SearchesTheWeb(FakeProducer):
+    async def __call__(self, payload, request, current_subject, *, cancel_on_disconnect):
+        from fastapi.responses import StreamingResponse
+
+        await super().__call__(
+            payload, request, current_subject, cancel_on_disconnect = cancel_on_disconnect
+        )
+        answer = "Python 3.15.2 is the latest release."
+        frames = [
+            {"choices": [{"index": 0, "delta": {"content": "Let me check."}}]},
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "arguments": {"query": "latest python release"},
+            },
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "Title: Python 3.15.2\nURL: https://www.python.org/downloads/latest/\n"
+                "Snippet: Released today.",
+            },
+            {"choices": [{"index": 0, "delta": {"content": answer}}]},
+        ]
+        if not inference_routes._ui_stream_events_enabled(request):
+            frames = [frame for frame in frames if "type" not in frame]
+
+        async def chunks():
+            for frame in frames:
+                yield f"data: {json.dumps({'model': 'gemma-3', **frame})}\n\n".encode()
+            yield b"data: [DONE]\n\n"
+
+        return StreamingResponse(chunks(), media_type = "text/event-stream")
+
+
+def test_a_web_search_run_saves_the_searches_it_made_with_the_answer(monkeypatch):
+    task, run = claim_manual_run(webSearch = True)
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", SearchesTheWeb())
+    app = SimpleNamespace(state = SimpleNamespace())
+
+    answer = asyncio.run(generate_answer(app, task, run, threading.Event()))
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+
+    assert answer.model == "gemma-3"
+    _user, assistant = studio_db.list_chat_messages(thread_id)
+    preamble, search, reply, source = assistant["content"]
+    assert preamble == {"type": "text", "text": "Let me check."}
+    assert search["type"] == "tool-call" and search["toolName"] == "web_search"
+    assert search["args"] == {"query": "latest python release"}
+    assert "https://www.python.org/downloads/latest/" in search["result"]
+    assert reply == {"type": "text", "text": "Python 3.15.2 is the latest release."}
+    assert (
+        source["type"] == "source" and source["url"] == "https://www.python.org/downloads/latest/"
+    )
+    assert assistant["metadata"]["responseDetails"]["toolCalls"] == ["web_search"]
+
+
+def _relayed_steps(events):
+    steps = scheduler_module._ToolSteps()
+
+    async def lines():
+        for event in events:
+            yield "data: " + json.dumps(event)
+
+    async def drain():
+        return [line async for line in steps.relay(lines())]
+
+    asyncio.run(drain())
+    return steps
+
+
+def test_a_provisional_tool_start_is_completed_not_saved_twice():
+    steps = _relayed_steps(
+        [
+            {"type": "tool_start", "tool_name": "mcp__docs__find", "tool_call_id": "call_0"},
+            {
+                "type": "tool_start",
+                "tool_name": "mcp__docs__find",
+                "tool_call_id": "call_0",
+                "arguments": {"q": "long"},
+            },
+            {
+                "type": "tool_end",
+                "tool_name": "mcp__docs__find",
+                "tool_call_id": "call_0",
+                "result": "ok",
+            },
+        ]
+    )
+
+    (call,) = steps.parts
+    assert call["args"] == {"q": "long"} and call["result"] == "ok"
+
+
+def test_tool_rounds_reusing_a_backend_id_get_distinct_saved_ids():
+    round_ = [
+        {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_0"},
+        {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "call_0", "result": "r"},
+    ]
+    steps = _relayed_steps(round_ + round_)
+
+    first, second = steps.parts
+    assert first["toolCallId"] != second["toolCallId"]
+    from routes.inference import _live_tool_call_ids
+
+    replayed = _live_tool_call_ids([{"tool_call_id": first["toolCallId"]}])
+    assert replayed == [{"tool_call_id": "call_0"}]
+    assert first["result"] == second["result"] == "r"
+
+
+def test_each_saved_tool_call_keeps_its_round_provenance():
+    def round_(n):
+        provenance = {"source": "local", "round_id": n}
+        return [
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "provenance": {**provenance, "provisional": True},
+            },
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "provenance": provenance,
+            },
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "r",
+            },
+        ]
+
+    first, second = _relayed_steps(round_(1) + round_(2)).parts
+    assert first["provenance"] == {"source": "local", "round_id": 1, "provisional": True}
+    assert second["provenance"]["round_id"] == 2
+
+
+class EndsOnAToolResult(SearchesTheWeb):
+    async def __call__(self, payload, request, current_subject, *, cancel_on_disconnect):
+        response = await super().__call__(
+            payload, request, current_subject, cancel_on_disconnect = cancel_on_disconnect
+        )
+        frames = []
+        async for chunk in response.body_iterator:
+            frames.append(chunk)
+        del frames[-2]
+
+        async def chunks():
+            for frame in frames:
+                yield frame
+
+        response.body_iterator = chunks()
+        return response
+
+
+def test_a_run_whose_text_came_before_its_last_tool_call_is_still_saved(monkeypatch):
+    task, run = claim_manual_run(webSearch = True)
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", EndsOnAToolResult())
+    app = SimpleNamespace(state = SimpleNamespace())
+
+    answer = asyncio.run(generate_answer(app, task, run, threading.Event()))
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+
+    _user, assistant = studio_db.list_chat_messages(thread_id)
+    preamble, search, _source = assistant["content"]
+    assert preamble == {"type": "text", "text": "Let me check."}
+    assert search["toolName"] == "web_search" and search["result"]
+
+
+def test_each_round_keeps_its_own_reasoning_and_thought_signature():
+    signature = {"google": {"thought_signature": "sig-1"}}
+    steps = _relayed_steps(
+        [
+            {"choices": [{"delta": {"reasoning_content": "Search first."}}]},
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_a",
+                                    "function": {"name": "web_search", "arguments": ""},
+                                },
+                            ]
+                        }
+                    }
+                ]
+            },
+            {"choices": [{"delta": {"tool_calls": [{"index": 0, "extra_content": signature}]}}]},
+            {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_a"},
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_a",
+                "result": "r",
+            },
+            {"choices": [{"delta": {"reasoning_content": "Now answer."}}]},
+            {"choices": [{"delta": {"content": "Done."}}]},
+        ]
+    )
+    steps.flush_reasoning()
+
+    first, call, last = steps.parts
+    assert first == {"type": "reasoning", "text": "Search first."}
+    assert call["extra_content"] == signature
+    assert last == {"type": "reasoning", "text": "Now answer."}
+    assert len(steps.reasoning_durations) == 2 and steps.text == "Done."
+
+
+@pytest.mark.parametrize(
+    "key, ledger",
+    [
+        ("openai_responses_reasoning", "openaiResponsesReasoning"),
+        ("openai_codex_reasoning", "openaiCodexReasoning"),
+    ],
+)
+def test_each_round_keeps_its_provider_reasoning_items_by_saved_call(key, ledger):
+    def round_(items):
+        return [
+            {
+                "choices": [
+                    {
+                        "delta": {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_0",
+                                    "function": {"name": "web_search", "arguments": "{}"},
+                                },
+                            ]
+                        }
+                    }
+                ]
+            },
+            {
+                "choices": [
+                    {"delta": {"extra_content": {key: items}}, "finish_reason": "tool_calls"}
+                ]
+            },
+            {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_0"},
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "r",
+            },
+        ]
+
+    final = [{"type": "reasoning", "id": "rs_final"}]
+    steps = _relayed_steps(
+        round_([{"type": "reasoning", "id": "rs_1"}])
+        + round_([{"type": "reasoning", "id": "rs_2"}])
+        + [
+            {
+                "choices": [
+                    {
+                        "delta": {"content": "Done.", "extra_content": {key: final}},
+                        "finish_reason": "stop",
+                    }
+                ]
+            }
+        ]
+    )
+
+    first, second = steps.parts
+    assert steps.replay == {
+        ledger: {
+            "byToolCall": {
+                first["toolCallId"]: [{"type": "reasoning", "id": "rs_1"}],
+                second["toolCallId"]: [{"type": "reasoning", "id": "rs_2"}],
+            },
+            "final": final,
+        }
+    }
+    answer = scheduler_module.Answer(
+        content = "Done.", reasoning = "", model = "gpt-5", steps = steps.parts, replay = steps.replay
+    )
+    _parts, metadata = scheduler_module._answer_parts(
+        {"id": "t"}, {"id": "r"}, answer, "gpt-5", "gpt-5", 1, 2
+    )
+    assert metadata[ledger] == steps.replay[ledger]
+
+
+def test_tool_events_nested_in_a_provider_chunk_are_saved():
+    def chunk(event, content = ""):
+        return {"choices": [{"index": 0, "delta": {"content": content}}], "_toolEvent": event}
+
+    steps = _relayed_steps(
+        [
+            chunk({"type": "tool_start", "tool_name": "web_search", "tool_call_id": "gs_0"}),
+            chunk(
+                {
+                    "type": "tool_end",
+                    "tool_name": "web_search",
+                    "tool_call_id": "gs_0",
+                    "result": "r",
+                }
+            ),
+            {"choices": [{"index": 0, "delta": {"content": "Done."}}]},
+        ]
+    )
+
+    (call,) = steps.parts
+    assert call["toolName"] == "web_search" and call["result"] == "r"
+    assert steps.text == "Done."
+
+
+def test_a_model_note_after_tool_end_is_kept_for_replay():
+    note = {"type": "tool_model_note", "tool_call_id": "call_0", "suffix": "\n\nStop searching."}
+    steps = _relayed_steps(
+        [
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "provenance": {"source": "local", "round_id": 1},
+            },
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "r",
+            },
+            note,
+            note,
+        ]
+    )
+
+    (call,) = steps.parts
+    assert call["provenance"] == {
+        "source": "local",
+        "round_id": 1,
+        "model_suffix": "\n\nStop searching.",
+    }
+
+
+def test_a_source_with_an_unparseable_url_is_skipped():
+    result = (
+        "Title: Bad\nURL: https://[bad\nSnippet: x\n---\n"
+        "Title: Relative\nURL: https:evil.example\nSnippet: x\n---\n"
+        "Title: Tab\nURL: https:\t//evil.example\nSnippet: x\n---\n"
+        "Title: Script\nURL: javascript:alert(1)\nSnippet: x\n---\n"
+        "Title: Good\nURL: https://example.com/\nSnippet: y"
+    )
+    parts = [{"type": "tool-call", "toolName": "web_search", "result": result}]
+
+    (source,) = scheduler_module._search_sources(parts)
+    assert source["url"] == "https://example.com/"
+
+
+def test_an_mcp_app_result_keeps_its_widget_out_of_the_replayed_text():
+    ui = {"resourceUri": "ui://docs/view", "_meta": {"secret": "app-only"}}
+    images = '\n__MCP_IMAGES__:[{"data": "aGk=", "mimeType": "image/png"}]'
+    result = "Found it." + "\n__MCP_UI__:" + json.dumps(ui)
+
+    assert scheduler_module._tool_result("mcp__docs__find", result) == {
+        "text": "Found it.",
+        "ui": ui,
+    }
+    shaped = scheduler_module._tool_result("mcp__docs__find", result + images)
+    assert shaped["ui"] == ui and "__MCP_UI__" not in shaped["text"]
+    assert scheduler_module._tool_result("mcp__docs__find", "plain") == "plain"
+
+
 @pytest.mark.parametrize("source", ["schedule", "manual"])
 def test_a_run_can_call_only_its_selected_stdio_mcp_server(monkeypatch, source):
     from core.inference import mcp_client, tools
@@ -4263,3 +4631,25 @@ def test_an_answer_stays_under_the_turns_it_read_when_the_chat_moves_on(monkeypa
 
     prompt_id, _ = db.message_ids_for_run(run["id"])
     assert studio_db.get_chat_message("chat-1", prompt_id)["parentId"] == "chat-1-a"
+
+
+def test_a_decoded_object_arguments_delta_does_not_fail_the_run():
+    from routes.inference import _collect_chat_completion
+
+    call = {
+        "index": 0,
+        "id": "call_0",
+        "function": {"name": "web_search", "arguments": {"query": "x"}},
+    }
+    events = [
+        {"choices": [{"index": 0, "delta": {"tool_calls": [call]}}]},
+        {"choices": [{"index": 0, "delta": {"content": "Done."}, "finish_reason": "stop"}]},
+    ]
+    steps = scheduler_module._ToolSteps()
+
+    async def lines():
+        for event in events:
+            yield "data: " + json.dumps(event)
+
+    reply = asyncio.run(_collect_chat_completion(steps.relay(lines()), "m"))
+    assert json.loads(reply.body)["choices"][0]["message"]["content"] == "Done."

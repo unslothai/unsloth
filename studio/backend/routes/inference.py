@@ -33609,6 +33609,8 @@ async def _proxy_to_external_provider(
         and not _memory_tool_requested(payload)
         and not set(payload.enabled_tools or ()) & MEDIA_CHAT_TOOLS
         and not payload.compact_context
+        # The peer never sees a scheduled task's MCP server scope, so its catalog would replace it.
+        and getattr(payload, "_scheduled_mcp_server_ids", None) is None
         # The peer authenticates as the owner: a managed account's tools would share its sandbox.
         and not (saved_provider_snapshot or {}).get("shared_by_owner")
         and not payload.bypass_permissions
