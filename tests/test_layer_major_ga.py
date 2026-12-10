@@ -1656,7 +1656,7 @@ def test_collective_device_follows_the_backend(ga, monkeypatch, backend, cuda, a
         is_available = lambda: accel is not None,
         current_accelerator = lambda: None if accel is None else torch.device(accel),
     )
-    monkeypatch.setattr(torch, "accelerator", fake_accel)
+    monkeypatch.setattr(torch, "accelerator", fake_accel, raising = False)
     monkeypatch.setattr(
         torch, "get_device_module", lambda t: types.SimpleNamespace(current_device = lambda: 2)
     )
