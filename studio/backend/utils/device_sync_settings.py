@@ -13,7 +13,7 @@ from filelock import FileLock
 
 CLIENT_PREFERENCES_KEY = "client_preferences"
 CHAT_BACKGROUND_KEY = "chat_background"
-FIELD_MERGED_SECTIONS = ("browser", "chat", "plusMenu", "material", "globalSystemPrompt")
+FIELD_MERGED_SECTIONS = ("browser", "chat", "plusMenu", "material", "globalSystemPrompt", "keyboardShortcuts")
 MAX_BACKGROUND_IMAGE_BYTES = 20 * 1024 * 1024
 BACKGROUND_IMAGE_TYPES = ("image/png", "image/jpeg", "image/webp")
 
@@ -47,6 +47,9 @@ def update_client_preferences(changes: dict) -> dict:
         for key in FIELD_MERGED_SECTIONS:
             if isinstance(stored.get(key), dict) and isinstance(changes.get(key), dict):
                 merged[key] = {**stored[key], **changes[key]}
+        shortcuts = merged.get("keyboardShortcuts")
+        if isinstance(shortcuts, dict) and len(shortcuts) > 256:
+            raise ValueError("keyboardShortcuts exceeds 256 actions")
         merged["updatedAt"] = _now_ms()
         if compare_and_set_app_setting(CLIENT_PREFERENCES_KEY, previous, merged):
             return merged

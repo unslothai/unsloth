@@ -20,7 +20,11 @@ const listeners: Array<(event: { key: string | null }) => void> = [];
   },
 };
 
-const { KEYBOARD_SHORTCUTS_STORAGE_KEY, useKeyboardShortcutsStore } =
+const {
+  KEYBOARD_SHORTCUTS_STORAGE_KEY,
+  applyRemoteOverrides,
+  useKeyboardShortcutsStore,
+} =
   await import("../src/features/settings/stores/keyboard-shortcuts-store.ts");
 
 const fire = (key: string | null) => {
@@ -50,6 +54,37 @@ test("an edit in another tab reaches this one before it writes again", () => {
       renameChat: { primary: "Mod+Alt+KeyT" },
     },
   );
+});
+
+test("remote overrides merge over local ones, drop unknown actions, and persist", () => {
+  useKeyboardShortcutsStore.setState({ overrides: {} });
+  useKeyboardShortcutsStore
+    .getState()
+    .setBinding("searchChats", "primary", "Mod+KeyJ");
+  applyRemoteOverrides({
+    openSettings: { primary: "Mod+Alt+Comma" },
+    bogusAction: { primary: "Mod+KeyZ" },
+    renameChat: "Mod+KeyR",
+  });
+  const merged = {
+    searchChats: { primary: "Mod+KeyJ" },
+    openSettings: { primary: "Mod+Alt+Comma" },
+    renameChat: { primary: "Mod+KeyR" },
+  };
+  assert.deepEqual(useKeyboardShortcutsStore.getState().overrides, merged);
+  assert.deepEqual(
+    JSON.parse(stored.get(KEYBOARD_SHORTCUTS_STORAGE_KEY) ?? "{}"),
+    merged,
+  );
+});
+
+test("reset all preferences marks keyboard shortcuts pending so the account copy clears", async () => {
+  const { readFileSync } = await import("node:fs");
+  const generalTab = readFileSync(
+    new URL("../src/features/settings/tabs/general-tab.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(generalTab, /keyboardShortcuts: true/);
 });
 
 test("other keys are ignored, and a cleared storage resets", () => {

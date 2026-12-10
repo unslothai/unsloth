@@ -281,6 +281,21 @@ export const useKeyboardShortcutsStore = create<KeyboardShortcutsState>(
   }),
 );
 
+/** Merge account-synced overrides over this device's, dropping unknown actions. */
+export function applyRemoteOverrides(remote: unknown): void {
+  if (!remote || typeof remote !== "object" || Array.isArray(remote)) return;
+  const overrides = {
+    ...useKeyboardShortcutsStore.getState().overrides,
+    ...migrateStoredOverrides(remote),
+  };
+  // A null entry is a tombstone: the action was reset on another device.
+  for (const [id, entry] of Object.entries(remote)) {
+    if (entry === null && isShortcutId(id)) delete overrides[id];
+  }
+  useKeyboardShortcutsStore.setState({ overrides });
+  persist(overrides);
+}
+
 // Else this tab's next edit writes its stale copy over another tab's. A null key is localStorage.clear().
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {

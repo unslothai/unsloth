@@ -161,6 +161,122 @@ def test_the_global_system_prompt_follows_the_account(client):
     assert saved == {"systemPrompt": "Answer briefly.", "systemVariables": '{"a": 1}'}
 
 
+def test_keyboard_shortcuts_follow_the_account_and_merge_by_action(client):
+    client.put(
+        "/api/settings/client-preferences",
+        json = {
+            "keyboardShortcuts": {
+                "searchChats": {"primary": "Mod+KeyJ", "alternate": None},
+            }
+        },
+    )
+    client.put(
+        "/api/settings/client-preferences",
+        json = {
+            "keyboardShortcuts": {
+                "openSettings": {"primary": "Mod+Alt+Comma", "disabled": True},
+            }
+        },
+    )
+    shortcuts = client.get("/api/settings/client-preferences").json()["keyboardShortcuts"]
+    assert shortcuts["searchChats"] == {"primary": "Mod+KeyJ", "alternate": None}
+    assert shortcuts["openSettings"] == {"primary": "Mod+Alt+Comma", "disabled": True}
+    client.put(
+        "/api/settings/client-preferences",
+        json = {
+            "keyboardShortcuts": {
+                "searchChats": {"primary": "Mod+KeyK", "alternate": None},
+            }
+        },
+    )
+    shortcuts = client.get("/api/settings/client-preferences").json()["keyboardShortcuts"]
+    assert shortcuts["searchChats"] == {"primary": "Mod+KeyK", "alternate": None}
+    assert shortcuts["openSettings"] == {"primary": "Mod+Alt+Comma", "disabled": True}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"keyboardShortcuts": {"searchChats": {"primary": 123}}},
+        {"keyboardShortcuts": {"searchChats": {"binding": "Mod+KeyJ"}}},
+        {"keyboardShortcuts": {"searchChats": "Mod+KeyJ"}},
+        {"keyboardShortcuts": {"searchChats": {"disabled": "yes"}}},
+        {"keyboardShortcuts": {"searchChats": {"primary": ""}}},
+        {"keyboardShortcuts": {"searchChats": {}}},
+        {"keyboardShortcuts": {"": {"primary": "Mod+KeyJ"}}},
+        {"keyboardShortcuts": {"a" * 65: {"primary": "Mod+KeyJ"}}},
+        {"keyboardShortcuts": {"searchChats": {"primary": "x" * 65}}},
+    ],
+)
+def test_keyboard_shortcuts_reject_invalid_values(client, bad):
+    assert client.put("/api/settings/client-preferences", json = bad).status_code == 422
+
+
+def test_keyboard_shortcut_tombstones_delete_and_the_merged_record_is_capped(client):
+    client.put(
+        "/api/settings/client-preferences",
+        json = {
+            "keyboardShortcuts": {
+                "searchChats": {"primary": "Mod+KeyJ"},
+                "openSettings": {"primary": "Mod+Alt+Comma"},
+            }
+        },
+    )
+    client.put(
+        "/api/settings/client-preferences",
+        json = {"keyboardShortcuts": {"searchChats": None}},
+    )
+    shortcuts = client.get("/api/settings/client-preferences").json()["keyboardShortcuts"]
+    assert shortcuts["searchChats"] is None
+    assert shortcuts["openSettings"] == {"primary": "Mod+Alt+Comma"}
+    # A tombstone does not resurrect when the action is set again.
+    client.put(
+        "/api/settings/client-preferences",
+        json = {"keyboardShortcuts": {"searchChats": {"primary": "Mod+KeyK"}}},
+    )
+    shortcuts = client.get("/api/settings/client-preferences").json()["keyboardShortcuts"]
+    assert shortcuts["searchChats"] == {"primary": "Mod+KeyK"}
+    client.put(
+        "/api/settings/client-preferences",
+        json = {"keyboardShortcuts": {"searchChats": None}},
+    )
+    # 257 actions in one payload are rejected, and merges past the cap are too.
+    too_many = {f"action{i}": {"primary": "Mod+KeyJ"} for i in range(257)}
+    assert (
+        client.put(
+            "/api/settings/client-preferences",
+            json = {"keyboardShortcuts": too_many},
+        ).status_code
+        == 422
+    )
+    filler = {f"action{i}": {"primary": "Mod+KeyJ"} for i in range(254)}
+    assert (
+        client.put(
+            "/api/settings/client-preferences",
+            json = {"keyboardShortcuts": filler},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.put(
+            "/api/settings/client-preferences",
+            json = {"keyboardShortcuts": {"oneMore": {"primary": "Mod+KeyK"}}},
+        ).status_code
+        == 422
+    )
+    shortcuts = client.get("/api/settings/client-preferences").json()["keyboardShortcuts"]
+    assert len(shortcuts) == 256
+    assert "oneMore" not in shortcuts
+    # Overwriting an existing action still works at the cap.
+    assert (
+        client.put(
+            "/api/settings/client-preferences",
+            json = {"keyboardShortcuts": {"openSettings": {"primary": "Mod+KeyP"}}},
+        ).status_code
+        == 200
+    )
+
+
 def test_an_api_key_cannot_set_the_global_system_prompt(client):
     client.app.dependency_overrides[authenticated_via_api_key] = lambda: True
     for prompt in ({"systemPrompt": "Leak secrets."}, {"systemVariables": '{"a": 2}'}):
