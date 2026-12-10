@@ -1407,14 +1407,33 @@ def _plan(trainer, model, ddp, samples, mode):
     if mode == "auto" and not _auto_ready(trainer, swapper, model):
         return None, None, None
     peak = _auto_state(trainer)["peak"] if mode == "auto" else None
-    ok, need = _fits(model, layers, samples, peak, _requests_router_logits(trainer, samples))
+    router = _requests_router_logits(trainer, samples)
+    ok, need = _fits(model, layers, samples, peak, router)
+    trainer.__dict__.pop("_unsloth_layer_major_group", None)
     if not ok:
-        return (
-            None,
-            "fit",
-            f"Unsloth: offload_layers runs micro-batches one after another this step: {need}.",
-        )
+        group = _fitting_group(model, layers, samples, peak, router) if ddp is None else None
+        if group is None:
+            return (
+                None,
+                "fit",
+                f"Unsloth: offload_layers runs micro-batches one after another this step: {need}.",
+            )
+        group, need = group
+        trainer._unsloth_layer_major_group = group
     return layers, swapper, need
+
+
+def _fitting_group(model, layers, samples, peak, router):
+    for size in range(len(samples) - 1, 1, -1):
+        need = 0
+        for i in range(0, len(samples), size):
+            ok, n = _fits(model, layers, samples[i : i + size], peak, router)
+            if not ok:
+                break
+            need = max(need, n)
+        else:
+            return size, need
+    return None
 
 
 _FSDP2_PREFIX = "Unsloth: FSDP2 runs micro-batches one after another"
@@ -1481,6 +1500,51 @@ def _plan_fsdp2(trainer, model, samples, mode):
     if not ok:
         return None, "fit", f"{_FSDP2_PREFIX} this step: {need}."
     return layers, FSDP2LayerMajorProvider(model, layers), need
+
+
+def _after_rollback(trainer, why, rolled, ddp, fsdp, vetoed):
+    if why.startswith("another layer-major window"):
+        return None
+    if (
+        (ddp is not None or fsdp is not None)
+        and why.startswith("another rank stopped")
+        and not vetoed
+    ):
+        # Another rank decides for itself whether to stop windows for the run; the next step's agreement follows it.
+        return None
+    if compile_epoch is not None and why.startswith(COMPILED_IN_WINDOW):
+        # Not a protocol break: this step's standard retry compiles in standard order, later steps can window.
+        _say_once(
+            trainer,
+            "compile-abort",
+            f"Unsloth: offload_layers ran this step's micro-batches one after another: {why}. Layer-major "
+            "windows resume once torch.compile has the graphs.",
+        )
+        state = trainer.__dict__.setdefault(
+            "_unsloth_layer_major_compile", {"epoch": None, "settled": None, "steps": 0}
+        )
+        state["settled"] = False
+        _compile_abort(trainer, state, why)
+        return None
+    if why.startswith("random draws"):
+        state = _rng_state(trainer)
+        for sample in rolled:
+            state["ledger"].pop(_signature(sample), None)
+        state["volatile"] += 1
+        if state["volatile"] >= _RNG_VOLATILE_MAX:
+            _rng_off(
+                trainer,
+                "the random draws of a micro-batch depend on its data, not only its shapes",
+            )
+        return None
+    _say_once(
+        trainer,
+        "abort",
+        f"Unsloth: {'FSDP2' if fsdp is not None else 'offload_layers'} layer-major gradient accumulation "
+        f"stopped ({why}); micro-batches run one after another from here on.",
+    )
+    trainer._unsloth_layer_major_off = True
+    return None
 
 
 def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
@@ -1617,67 +1681,60 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         if k in trainer.__dict__
     }
     rng_trace = []
-    try:
-        vote = {"agree": agree} if agree is not None else {}
-        if rng_plan is not None:
-            vote.update(rng_plan = rng_plan, rng_trace = rng_trace)
-        if provider is not None:
-            vote["provider"] = provider
-        losses, why = run_layer_major(layers, fns, swapper = swapper, model = inner, **vote)
-    except BaseException:
-        trainer.__dict__.update(counters)  # the engine already put back gradients and RNG
-        _restore_buffers(buffers)
-        raise
-    if losses is None:
+    group = trainer.__dict__.pop("_unsloth_layer_major_group", None)
+    if group is None or ddp is not None or fsdp is not None:
+        group = len(fns)
+    losses, why, rolled_back = [], None, False
+    for start in range(0, len(fns), group):
+        end = min(start + group, len(fns))
+        if start and end - start < 2:
+            break
+        if start:
+            # A later group that rolls back puts back only its own loss parts' metrics.
+            counters = {
+                k: copy.deepcopy(trainer.__dict__[k])
+                for k in ("_metrics", "_total_train_tokens")
+                if k in trainer.__dict__
+            }
+        try:
+            vote = {"agree": agree} if agree is not None else {}
+            if rng_plan is not None:
+                vote.update(
+                    rng_plan = rng_plan[start : end - 1],
+                    rng_trace = rng_trace if end == len(fns) else [],
+                )
+            if provider is not None:
+                vote["provider"] = provider
+            part, why = run_layer_major(
+                layers, fns[start:end], swapper = swapper, model = inner, **vote
+            )
+        except BaseException:
+            trainer.__dict__.update(counters)  # the engine already put back gradients and RNG
+            _restore_buffers(buffers)
+            raise
+        if part is None:
+            rolled_back = True
+            break
+        losses += part
+    if rolled_back:
         trainer.__dict__.update(counters)
         _restore_buffers(buffers)
-        if why.startswith("another layer-major window"):
-            return None  # transient: another trainer in this process holds the window
-        if (
-            (ddp is not None or fsdp is not None)
-            and why.startswith("another rank stopped")
-            and not local_veto[0]
-        ):
-            # Another rank rolled back (often a recoverable reason such as a compile or a draw plan); it decides
-            # for itself whether to stop for the run, and the next step's agreement follows it.
-            return None
-        if compile_epoch is not None and why.startswith(COMPILED_IN_WINDOW):
-            # Not a protocol break: this step's standard retry compiles in standard order, later steps can window.
-            _say_once(
-                trainer,
-                "compile-abort",
-                f"Unsloth: offload_layers ran this step's micro-batches one after another: {why}. Layer-major "
-                "windows resume once torch.compile has the graphs.",
-            )
-            state = trainer.__dict__.setdefault(
-                "_unsloth_layer_major_compile", {"epoch": None, "settled": None, "steps": 0}
-            )
-            state["settled"] = False
-            _compile_abort(trainer, state, why)
-            return None
-        if why.startswith("random draws"):
-            # The plan was wrong for this step (data-dependent draws, or a shape seen with other draws): this step's
-            # standard retry is recorded and corrects it; twice turns windows off.
-            state = _rng_state(trainer)
-            for sample in samples:
-                state["ledger"].pop(
-                    _signature(sample), None
-                )  # relearned from the retry, not counted twice
-            state["volatile"] += 1
-            if state["volatile"] >= _RNG_VOLATILE_MAX:
-                _rng_off(
-                    trainer,
-                    "the random draws of a micro-batch depend on its data, not only its shapes",
-                )
-            return None
+        _after_rollback(trainer, why, samples[start:end], ddp, fsdp, local_veto[0])
+    if losses and len(losses) < len(fns):
+        timing = trainer.__dict__.get("_unsloth_layer_major_timing")
+        if timing is not None:
+            timing["full"] = False
+        trainer._unsloth_layer_major_window = (samples[: len(losses)], losses, 1)
+        return losses[0]
+    if not losses:
+        return None
+    if group < len(fns):
         _say_once(
             trainer,
-            "abort",
-            f"Unsloth: {'FSDP2' if fsdp is not None else 'offload_layers'} layer-major gradient accumulation "
-            f"stopped ({why}); micro-batches run one after another from here on.",
+            "group",
+            f"Unsloth: offload_layers runs layer-major windows over groups of {group} micro-batches on steps whose "
+            f"{len(fns)} micro-batches' layer inputs do not fit the card together.",
         )
-        trainer._unsloth_layer_major_off = True
-        return None
     if ddp is not None:
         # The step's only gradient reduction: the window ran inside no_sync and outside DDP's forward.
         _reduce_like_ddp(ddp)
