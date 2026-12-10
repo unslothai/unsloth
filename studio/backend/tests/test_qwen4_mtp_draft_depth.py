@@ -949,6 +949,39 @@ def test_only_discrete_cuda_and_rocm_draft_deeper_with_the_new_head(
     assert _depth(flags) == expected
 
 
+@pytest.mark.parametrize(
+    "family,amd_apu,expected",
+    [
+        ("unified", True, NEW_N),
+        ("vulkan", True, NEW_N),
+        ("unified", False, QWEN4_N),
+        ("vulkan", False, QWEN4_N),
+        ("metal", True, QWEN4_N),
+    ],
+)
+def test_an_amd_apu_drafts_deeper_with_the_new_head_on_rocm_and_vulkan(
+    tmp_path, monkeypatch, family, amd_apu, expected
+):
+    _draft_on(monkeypatch, family)
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_amd_apu_wants_unified_memory", staticmethod(lambda g = None: amd_apu)
+    )
+    gguf = _head_gguf(tmp_path / "Qwen4-test.gguf")
+    backend = _flags_backend(monkeypatch)
+    backend._architecture = "qwen4exp"
+    backend._nextn_predict_layers = 1
+    flags = backend._build_speculative_flags(
+        speculative_type = "mtp",
+        spec_draft_n_max = None,
+        extra_args = None,
+        model_identifier = Q4,
+        model_path = gguf,
+        gpus = True,
+        binary = "/fake/llama-server",
+    )
+    assert _depth(flags) == expected
+
+
 @pytest.mark.parametrize("family", ["metal", "unified"])
 def test_metal_and_a_unified_soc_launch_and_price_two_with_the_new_head(
     tmp_path, monkeypatch, family

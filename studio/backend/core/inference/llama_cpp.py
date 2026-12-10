@@ -6922,6 +6922,10 @@ _QWEN4_NEW_HEAD_SHORT_CTX_MAX = 8192
 _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX = 3
 _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
 _QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
+# An AMD APU (Strix Halo 8060S, 12-10) drafts deeper too, on ROCm and Vulkan alike: depth 3 beat 2 by 4-10% decode
+# geomean on Linux ROCm, Linux Vulkan, Windows HIP and Windows Vulkan (1 slot and Studio's 4-slot launch). An
+# integrated CUDA SoC (RTX Spark) stays at 2, where 3 measured 0.91-1.00x.
+_QWEN4_NEW_HEAD_DEEPER_APU_BACKENDS = frozenset({"unified", "vulkan"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # DFlash2 sidecar draft depth when nothing names one, for Qwen4-35B-A3B + the RadixArk DFlash2 drafter (Q8_0), decode
@@ -14295,7 +14299,7 @@ class LlamaCppBackend:
         extra_args: Optional[Iterable[str]] = None,
     ) -> bool:
         """A Qwen4 whose MTP drafter is the 12-07 update, drafting on a GPU family in
-        _QWEN4_NEW_HEAD_DEEPER_BACKENDS. The drafter is the launch's: an extras draft (a repo id is never
+        _QWEN4_NEW_HEAD_DEEPER_BACKENDS, or on an AMD APU (ROCm or Vulkan). The drafter is the launch's: an extras draft (a repo id is never
         proven new), else Studio's sidecar (skipped when the model embeds a head or extras own --spec-type),
         else an env draft the child keeps (_child_spec_env), else the model."""
         if not _is_qwen4_family(model_names, getattr(self, "_gguf_general_names", ())):
@@ -14315,8 +14319,11 @@ class LlamaCppBackend:
         if user_remote:
             return False
         drafter = user_draft or sidecar or model_path
-        return _qwen4_mtp_head_updated(drafter) and (
-            self._mtp_draft_gpu_backend(binary) in _QWEN4_NEW_HEAD_DEEPER_BACKENDS
+        if not _qwen4_mtp_head_updated(drafter):
+            return False
+        family = self._mtp_draft_gpu_backend(binary)
+        return family in _QWEN4_NEW_HEAD_DEEPER_BACKENDS or (
+            family in _QWEN4_NEW_HEAD_DEEPER_APU_BACKENDS and self._amd_apu_wants_unified_memory()
         )
 
     def _mtp_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
