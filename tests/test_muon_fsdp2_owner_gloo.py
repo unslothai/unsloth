@@ -298,17 +298,16 @@ def test_reply_tail_guard_and_planner_price():
     assert M.local_stacks_peak_bytes(counts) == 2 * (16 * 24 * 4 * 3 + 2 * 16 * 16 * 4)
 
 
-def test_reply_overlap_counts_replicated_weights():
-    # A replicated 2-D weight steps beside the in-flight reply too: with no local expert stack, a tight budget
-    # must still apply the reply first.
+def test_replicated_dtensor_keeps_the_serial_reply_order():
+    # A replicated DTensor leftover sends the group through the per-matrix fallback (whole stacked outputs, no
+    # chunk cap): the reply is applied first even with ample memory.
     shapes = [s for s in SHAPES if len(s) != 3]
-    case = dict(nesterov = True, shapes = shapes, replicated = [(48, 48)])
-    for free_mb, deferred in [(1e-6, 0), (1e6, STEPS)]:
-        results = _launch(2, dict(case, free_mb = free_mb))
-        for r in results:
-            assert r["calls"]["deferred_replies"] == deferred, (free_mb, r["calls"])
-            for whole, sharded in zip(results[0]["whole"], r["sharded"]):
-                assert torch.equal(whole, sharded)
+    case = dict(nesterov = True, shapes = shapes, replicated = [(48, 48)], free_mb = 1e6)
+    results = _launch(2, case)
+    for r in results:
+        assert r["calls"]["deferred_replies"] == 0, r["calls"]
+        for whole, sharded in zip(results[0]["whole"], r["sharded"]):
+            assert torch.equal(whole, sharded)
 
 
 def test_unbatched_keeps_the_serial_reply_order():

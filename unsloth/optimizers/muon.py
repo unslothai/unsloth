@@ -1852,6 +1852,12 @@ class UnslothMuon(torch.optim.Optimizer):
             if params[i].numel() == 0:
                 # More ranks than experts: nothing here (torch.stack of no matrices raises).
                 drop.add(i)
+        keep = [i for i in range(len(params)) if i not in drop]
+        if deferred is not None and not _foreach_ok(
+            [t for i in keep for t in (params[i], grads[i], bufs[i])]
+        ):
+            # Leftover DTensors take the per-matrix fallback, which stacks whole outputs: apply the reply first.
+            deferred = None
         if owned and deferred is not None:
             # Everything but the owned rows steps before the reply lands: local stacks and replicated weights.
             counts = {}
@@ -1871,7 +1877,6 @@ class UnslothMuon(torch.optim.Optimizer):
             _bump_versions(sharded)
         else:
             deferred.append(lambda: _bump_versions(sharded))
-        keep = [i for i in range(len(params)) if i not in drop]
         return [params[i] for i in keep], [grads[i] for i in keep], [bufs[i] for i in keep]
 
     def _rounded_stacks(self, group, items, lr, sr_steps):
