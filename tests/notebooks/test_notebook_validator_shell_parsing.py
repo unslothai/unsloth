@@ -5575,3 +5575,56 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(ordinary_upgrade, "torchao") == "0.16.0"
     assert nv.rule_inst_003_peft_torchao(ordinary_upgrade, colab, "nb.ipynb", 0) == []
+
+    # A free read in a nested helper resolves in the enclosing scope, not the module.
+    closure_read = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            "def outer():",
+            '    req = "torchao==0.10.0"',
+            "    def inner():",
+            "        _captured = req",
+            '        !pip install --no-deps "{req}"',
+            "    inner()",
+            "outer()",
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(closure_read, colab, "nb.ipynb", 0) != []
+
+    # An archive requirement whose marker excludes this environment replaces nothing.
+    archive_marker = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            "!pip install \"torchao @ https://example.invalid/torchao-0.10.0-py3-none-any.whl ; python_version < '3.10'\"",
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(archive_marker, colab, "nb.ipynb", 0) == []
+
+    # An assignment in a branch Python always skips is not an alternative value.
+    dead_assignment = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            'req = "tqdm"',
+            "if False:",
+            '    req = "torchao==0.10.0"',
+            '!pip install --no-deps "{req}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(dead_assignment, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(dead_assignment, colab, "nb.ipynb", 0) == []
+
+    # A shared suffix after an inner decision supersedes the inner branch outcomes.
+    nested_suffix = "\n".join(
+        [
+            "if first:",
+            "    if second:",
+            '        !pip install "torchao==0.10.0"',
+            "    else:",
+            '        !pip install "torchao==0.11.0"',
+            '    !pip install "torchao>=0.16.0"',
+            "else:",
+            '    !pip install "torchao>=0.16.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(nested_suffix, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(nested_suffix, colab, "nb.ipynb", 0) == []

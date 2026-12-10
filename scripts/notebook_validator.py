@@ -2795,6 +2795,15 @@ def _install_cell_lower_bound(
         second_ids = {node_id for node_id, _branch in second if node_id in if_ids}
         return bool(first_ids and second_ids and first_ids.isdisjoint(second_ids))
 
+    def _closes_nested_guard(first: frozenset, second: frozenset) -> bool:
+        first_map = {node_id: branch for node_id, branch in first if node_id in if_ids}
+        second_map = {node_id: branch for node_id, branch in second if node_id in if_ids}
+        return bool(
+            second_map
+            and len(second_map) < len(first_map)
+            and all(first_map.get(node_id) == branch for node_id, branch in second_map.items())
+        )
+
     # Invocations in mutually exclusive branches are alternative outcomes of one
     # decision, not sequential installs: replay each branch from the same base and
     # merge its outcomes instead of letting the last suite overwrite the first.
@@ -2833,6 +2842,18 @@ def _install_cell_lower_bound(
             elif _independent_guards(branch_guard or frozenset(), entry_guard):
                 # A second, unrelated decision supersedes the first one's outcomes:
                 # merge and close that group before replaying this invocation's branch.
+                outcomes = branch_outcomes + [best]
+                best = (
+                    None
+                    if any(outcome is None for outcome in outcomes)
+                    else min(outcomes, key = functools.cmp_to_key(cmp_versions))
+                )
+                branch_base = best
+                branch_outcomes = []
+                branch_guard = entry_guard
+            elif _closes_nested_guard(branch_guard or frozenset(), entry_guard):
+                # Leaving an inner decision for the shared suffix after it: merge the
+                # inner outcomes first, so the suffix supersedes them on this path.
                 outcomes = branch_outcomes + [best]
                 best = (
                     None
@@ -2923,6 +2944,8 @@ def _install_cell_lower_bound(
                     if archived is not None and _canonical_project(archived[0]) == (
                         _canonical_project(target)
                     ):
+                        if not _requirement_applies(literal, environment):
+                            continue  # the archive marker excludes this environment
                         if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
                             unknown = True
                         elif archived[1] is not None:
@@ -2964,7 +2987,9 @@ def _install_cell_lower_bound(
                     if archived is not None and _canonical_project(archived[0]) == (
                         _canonical_project(target)
                     ):
-                        if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
+                        if not _requirement_applies(literal, environment):
+                            outcomes.append(inv_best)  # marker excludes this environment
+                        elif not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
                             outcomes.append(None)
                         else:
                             outcomes.append(archived[1])
@@ -3032,8 +3057,10 @@ def _install_cell_lower_bound(
             if cap is not None:
                 caps.append(cap)
             archived = _archive_requirement(raw)
-            if archived is not None and _canonical_project(archived[0]) == _canonical_project(
-                target
+            if (
+                archived is not None
+                and _canonical_project(archived[0]) == _canonical_project(target)
+                and _requirement_applies(raw, environment)
             ):
                 # A wheel or archive installs its own version, replacing earlier lines like a pin.
                 if archived[1] is not None:
@@ -3350,6 +3377,21 @@ def _interpolated_literals(
             for node in ast.walk(innermost_function)
         ):
             return None  # reads an enclosing binding this lookup does not name
+        if not function_values:
+            # A free read with no local binding resolves in an enclosing scope first,
+            # captured or not, so a binding there hides every module literal.
+            for ancestor in enclosing:
+                if ancestor is innermost_function or not isinstance(
+                    ancestor, (ast.FunctionDef, ast.AsyncFunctionDef)
+                ):
+                    continue
+                anc_values, anc_stores = scoped_bindings(
+                    ancestor.body,
+                    line_guards(ancestor.body),
+                    upto_line = ancestor.end_lineno or before_line,
+                )
+                if anc_values or anc_stores:
+                    return None
         if (
             sum(
                 1
@@ -3446,7 +3488,96 @@ def _interpolated_literals(
         }
         return bool(guards & opposed)
 
-    # A binding in the branch opposite the install's own branch can never reach it.
+    def guaranteed_suites() -> set[tuple[int, str]]:
+        """Suites a settled guard always runs, so bindings there carry no condition."""
+        suites: set[tuple[int, str]] = set()
+
+        def settled(test, env: dict[str, bool]) -> bool | None:
+            lit = _constant_truthiness(test)
+            if lit is not None:
+                return lit
+            if isinstance(test, ast.Name):
+                return env.get(test.id)
+            if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+                inner = settled(test.operand, env)
+                return None if inner is None else not inner
+            return None
+
+        def invalidate(node, env: dict[str, bool]) -> None:
+            for sub in ast.walk(node):
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                    env.pop(sub.id, None)
+
+        def visit_block(stmts: list, env: dict[str, bool]) -> None:
+            for stmt in stmts:
+                visit(stmt, env)
+
+        def visit(stmt, env: dict[str, bool]) -> None:
+            if (
+                isinstance(stmt, ast.Assign)
+                and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+            ):
+                if isinstance(stmt.value, ast.Constant):
+                    env[stmt.targets[0].id] = bool(stmt.value.value)
+                else:
+                    env.pop(stmt.targets[0].id, None)
+                return
+            if isinstance(stmt, ast.AugAssign):
+                invalidate(stmt.target, env)
+                return
+            if isinstance(stmt, ast.If):
+                invalidate(stmt.test, env)
+                outcome = settled(stmt.test, env)
+                if outcome is True:
+                    suites.add((id(stmt), "body"))
+                    visit_block(stmt.body, env)
+                elif outcome is False:
+                    suites.add((id(stmt), "orelse"))
+                    visit_block(stmt.orelse, env)
+                else:
+                    visit_block(stmt.body, dict(env))
+                    visit_block(stmt.orelse, dict(env))
+                return
+            if isinstance(stmt, (ast.For, ast.AsyncFor)):
+                invalidate(stmt.target, env)
+                visit_block(stmt.body, dict(env))
+                visit_block(stmt.orelse, dict(env))
+                return
+            if isinstance(stmt, try_types):
+                visit_block(stmt.body, dict(env))
+                for handler in stmt.handlers:
+                    visit_block(handler.body, dict(env))
+                visit_block(stmt.orelse, dict(env))
+                visit_block(stmt.finalbody, dict(env))
+                return
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                visit_block(stmt.body, {})
+                return
+            if isinstance(stmt, ast.ClassDef):
+                visit_block(stmt.body, dict(env))
+                return
+            for child in ast.iter_child_nodes(stmt):
+                if isinstance(child, ast.stmt):
+                    visit(child, dict(env))
+                elif isinstance(child, ast.ExceptHandler):
+                    visit_block(child.body, dict(env))
+                elif type(child).__name__ == "match_case":
+                    visit_block(child.body, dict(env))
+
+        visit_block(tree.body, {})
+        return suites
+
+    # A binding in the branch opposite the install's own branch can never reach it, and
+    # neither can a binding or store in a branch Python always skips. A suite a settled
+    # guard always runs leaves its bindings unconditional.
+    dead_lines = _dead_code_lines(install_cell)
+    values = [entry for entry in values if entry[3] not in dead_lines]
+    stores = [entry for entry in stores if entry[0] not in dead_lines]
+    pairs = guaranteed_suites()
+    if pairs:
+        values = [(v, guards - pairs, ig, line) for v, guards, ig, line in values]
+        stores = [(line, guards - pairs, ig) for line, guards, ig in stores]
     values = [entry for entry in values if not conflicts(entry[1], entry[2])]
     # A helper's globals are read at its reaching call, so a write by any helper called
     # up to that call (not just up to the install's definition line) replaces the value.
