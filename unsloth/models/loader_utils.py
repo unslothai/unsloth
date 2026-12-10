@@ -1380,7 +1380,8 @@ def _map_swapped_layers(device_map, total, count, placement, device):
     want = set(swap_indices(total, count, placement))
     seen = {}
     for key in device_map:
-        match = re.match(r"^(.*\.layers)\.(\d+)(?:\.|$)", key)
+        # The first numbered segment: `model.layers.N`, `transformer.h.N`, `transformer.blocks.N`.
+        match = re.match(r"^(.+?)\.(\d+)(?:\.|$)", key)
         if match is not None:
             seen.setdefault(match.group(1), set()).add(int(match.group(2)))
     for prefix, present in seen.items():
@@ -1398,6 +1399,7 @@ def _map_swapped_layers(device_map, total, count, placement, device):
                         and key != prefix
                         and not key.startswith(prefix + ".")
                         and "embed" not in top
+                        and top not in ("wte", "wpe")
                     ):
                         out[key] = device
             return out

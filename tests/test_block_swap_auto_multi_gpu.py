@@ -321,3 +321,29 @@ def test_vision_loader_plans_the_swap_before_resolving_a_multi_gpu_map():
     assert first < refusal < swap < later
     assert body.count("= _resolve_device_map(device_map)") == 2
     assert src.count("_block_swap_state is None or _swap_spans_gpus") == 2
+
+
+def test_a_transformer_h_stack_maps_its_host_layers(monkeypatch, zoo_planner):
+    """GPT-2 / Falcon style `transformer.h.N` stacks: host layers join the map, wte / wpe keep their card."""
+    _, swap_indices = zoo_planner
+    ns = _loader_namespace(monkeypatch)
+    assert swap_indices(4, 2, "spread") == [1, 3]
+    device_map = {
+        "transformer.wte": 0,
+        "transformer.wpe": 0,
+        "transformer.h.0": 0,
+        "transformer.h.2": 1,
+        "transformer.ln_f": 0,
+        "lm_head": 1,
+    }
+    out = ns["_map_swapped_layers"](device_map, 4, 2, "spread", 1)
+    assert out == {
+        "transformer.wte": 0,
+        "transformer.wpe": 0,
+        "transformer.h.0": 0,
+        "transformer.h.2": 1,
+        "transformer.ln_f": 1,
+        "lm_head": 1,
+        "transformer.h.1": 1,
+        "transformer.h.3": 1,
+    }
