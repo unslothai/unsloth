@@ -124,7 +124,9 @@ def _num_sms(device):
     index = _device_index(device)
     count = _DEVICE_SM_COUNTS.get(index)
     if count is None:
-        if DEVICE_TYPE == "xpu":  # torch.xpu has no multi_processor_count; Triton's XPU driver reports it
+        if (
+            DEVICE_TYPE == "xpu"
+        ):  # torch.xpu has no multi_processor_count; Triton's XPU driver reports it
             count = triton.runtime.driver.active.utils.get_device_properties(index)[
                 "multiprocessor_count"
             ]

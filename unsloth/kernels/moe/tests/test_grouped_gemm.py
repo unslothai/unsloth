@@ -617,9 +617,7 @@ def _test_grouped_gemm_backward_dX(
                 )
             else:
                 grad_close = torch.allclose(manual_grad_check, X_.grad, atol = atol, rtol = rtol)
-            assert (
-                grad_close
-            ), f"Grouped gemm backward_dX forward outputs mismatch: {(manual_grad_check - X_.grad).abs().max().item():.6f}"
+            assert grad_close, f"Grouped gemm backward_dX forward outputs mismatch: {(manual_grad_check - X_.grad).abs().max().item():.6f}"
             manual_diff = (X_.grad - manual_grad_check).abs().max().item()
             autograd_diff = (X_.grad - X.grad).abs().max().item()
             print(f"manual_diff: {manual_diff:.6f}, autograd_diff: {autograd_diff:.6f}")
