@@ -4920,7 +4920,15 @@ def test_torchao_floor_reads_an_interpolated_literal():
             "!pip install --no-deps --force-reinstall torchao~=0.10.0",
         ]
     )
-    assert nv._install_cell_lower_bound(tilde_ceiling, "torchao") is None
+    assert nv._install_cell_lower_bound(tilde_ceiling, "torchao") == "0.10.0"
+    # ~= also floors: ~=0.16.0 after >=0.17.0 guarantees a compatible 0.16.x release.
+    tilde_floor = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.17.0"',
+            "!pip install --no-deps --force-reinstall torchao~=0.16.0",
+        ]
+    )
+    assert nv._install_cell_lower_bound(tilde_floor, "torchao") == "0.16.0"
     tilde_compatible = "\n".join(
         [
             '!pip install --no-deps --upgrade "torchao>=0.16.0"',
@@ -4967,3 +4975,27 @@ def test_torchao_floor_reads_an_interpolated_literal():
         ]
     )
     assert nv._install_cell_lower_bound(string_contents, "torchao") == "0.16.0"
+
+    # An install inside a branch Python always skips credits nothing.
+    dead_branch = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "if False:",
+            '    !pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(dead_branch, "torchao") is None
+
+    # A Try body and its else suite both run on success, so the rebinding reaches the install.
+    try_else = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            "try:",
+            '    _torchao = "torchao==0.10.0"',
+            "except Exception:",
+            "    pass",
+            "else:",
+            '    !pip install --no-deps --force-reinstall "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(try_else, "torchao") == "0.10.0"

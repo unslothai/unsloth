@@ -2334,6 +2334,37 @@ def _python_stream(install_cell: str) -> list[str]:
     return python
 
 
+def _constant_truthiness(node) -> bool | None:
+    """True/False for a literal test (`False`, `0`, `not True`), or None when not literal."""
+    if isinstance(node, ast.Constant):
+        return bool(node.value)
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        inner = _constant_truthiness(node.operand)
+        return None if inner is None else not inner
+    return None
+
+
+def _dead_code_lines(install_cell: str) -> set[int]:
+    """Lines in a branch Python always skips (`if False:` body, `if True:` orelse, `while False:` body)."""
+    try:
+        tree = ast.parse("\n".join(_python_stream(install_cell)))
+    except SyntaxError:
+        return set()
+    dead: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.If, ast.While)):
+            continue
+        truth = _constant_truthiness(node.test)
+        if truth is None:
+            continue
+        skipped = node.orelse if truth else node.body
+        if isinstance(node, ast.While) and truth:
+            continue  # `while True:` body always runs; its orelse runs on break-out paths too
+        for stmt in skipped:
+            dead.update(range(stmt.lineno, (stmt.end_lineno or stmt.lineno) + 1))
+    return dead
+
+
 def _string_literal_lines(install_cell: str) -> set[int]:
     """Lines covered by a Python string literal, where `; pip install ...` is text, not a command."""
     try:
@@ -2355,8 +2386,11 @@ def _install_cell_lower_bound(
     """Return the highest lower bound any install line places on `target` (treating `==V` as both bounds), or None. Used by R-INST-003 so a `torchao>=0.16.0` line satisfies the floor without a `==` pin."""
     best: str | None = None
     covered_by_string = _string_literal_lines(install_cell)
+    dead_lines = _dead_code_lines(install_cell)
     source_lines = install_cell.splitlines()
     for inv in unconditional_pip_invocations(install_cell):
+        if inv.line_no in dead_lines:
+            continue  # Python always skips this branch, so the install never executes
         if inv.line_no in covered_by_string and not source_lines[
             inv.line_no - 1
         ].lstrip().startswith(("!", "%")):
@@ -2474,7 +2508,7 @@ def _spec_lower_bound(raw: str, target: str, environment: dict[str, str] | None)
     sp = parse_spec(raw)
     if sp is None or sp.name != target or not _requirement_applies(raw, environment):
         return None  # pip skips an excluded requirement, so it satisfies no floor
-    floors = [ver for op, ver in sp.pins if op in ("==", ">=")]
+    floors = [ver for op, ver in sp.pins if op in ("==", ">=", "~=")]
     return max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
 
 
@@ -2718,11 +2752,15 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
     if stores != len(values):
         return None  # bound some other way too, such as `+=`, a loop or an unpacking
 
+    if_ids = {id(node) for node in ast.walk(tree) if isinstance(node, ast.If)}
+
     def conflicts(guards: frozenset, install_guards: frozenset) -> bool:
+        # Only an If's two suites are mutually exclusive; a Try body and its else suite (or a
+        # loop's) both run on the successful path, so their bindings can reach each other.
         opposed = {
             (nid, "orelse" if branch == "body" else "body")
             for nid, branch in install_guards
-            if branch in ("body", "orelse")
+            if branch in ("body", "orelse") and nid in if_ids
         }
         return bool(guards & opposed)
 
