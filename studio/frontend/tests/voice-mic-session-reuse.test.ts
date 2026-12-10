@@ -71,6 +71,7 @@ function world(
   const mic: { exact: string | null }[] = [];
   const streams: FakeStream[] = [];
   const loads = { stt: 0, vad: 0, turn: 0 };
+  const traces: { event: string; data: Record<string, unknown> }[] = [];
   const settings = { micDeviceId: options.micDeviceId ?? "default", sttModel: "whisper" };
   const runtime = {
     selectedSttModelId: "whisper",
@@ -146,7 +147,9 @@ function world(
         attachInputSpectrum: () => {},
         detachInputSpectrum: () => {},
       },
-      "@/features/chat/voice/voice-trace": { voiceTrace: () => {} },
+      "@/features/chat/voice/voice-trace": {
+        voiceTrace: (event: string, data: Record<string, unknown>) => traces.push({ event, data }),
+      },
       "@/i18n": { translate: (key: string) => key },
       "@/features/chat/voice/turn-complete": {
         ...turnComplete,
@@ -184,7 +187,7 @@ function world(
       },
     },
   );
-  return { adapter, bridge, mic, streams, loads, settings, runtime };
+  return { adapter, bridge, mic, streams, loads, settings, runtime, traces };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -322,6 +325,30 @@ test("a failed STT load stops gating, so its error reaches the user instead of a
   await settle();
   await settle();
   assert.equal(w.runtime.voiceInputsLoading, false);
+  session.cancel();
+  w.bridge.setLoopMode("off");
+});
+
+test("the shared track's mute and unmute are traced with whether a reply was playing", async () => {
+  const w = world();
+  w.bridge.setLoopMode("active");
+  const session = new w.adapter.StudioVoiceLoopAdapter().listen();
+  await settle();
+  w.bridge.registerVoicePlayback(() => true);
+  const track = w.streams[0].track;
+  track.dispatchEvent(new Event("mute"));
+  w.bridge.registerVoicePlayback(() => false);
+  track.dispatchEvent(new Event("unmute"));
+  const mic = w.traces.filter((t) => t.event.startsWith("mic.") && t.event !== "mic.open");
+  assert.deepEqual(
+    mic.map((t) => [t.event, t.data.playback]),
+    [
+      ["mic.muted", true],
+      ["mic.unmuted", false],
+    ],
+  );
+  assert.equal(typeof mic[1].data.mutedMs, "number");
+  w.bridge.registerVoicePlayback(null);
   session.cancel();
   w.bridge.setLoopMode("off");
 });

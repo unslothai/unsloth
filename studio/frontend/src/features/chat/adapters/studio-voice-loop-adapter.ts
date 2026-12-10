@@ -951,10 +951,15 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           track.addEventListener("ended", () => reopen("trackEnded", { label: track.label }), listening);
           track.addEventListener("mute", () => {
             trackMutedAt = performance.now();
-            voiceTrace("mic.muted", { label: track.label });
+            // WebKit mutes capture while the window is in the background: barge-in is deaf then.
+            voiceTrace("mic.muted", { label: track.label, playback: isVoicePlaybackActive() });
           }, listening);
           track.addEventListener("unmute", () => {
-            voiceTrace("mic.unmuted", { label: track.label, mutedMs: Math.round(performance.now() - trackMutedAt) });
+            voiceTrace("mic.unmuted", {
+              label: track.label,
+              mutedMs: Math.round(performance.now() - trackMutedAt),
+              playback: isVoicePlaybackActive(),
+            });
             const t = performance.now();
             startedAt = t;
             lastVoiceAt = t;
