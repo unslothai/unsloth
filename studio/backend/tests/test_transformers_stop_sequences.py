@@ -565,3 +565,16 @@ def test_hidden_stop_through_the_native_tool_token_decoder():
 
     assert stopped.matched.is_set()
     assert "".join(stopped).rstrip() == "alpha"
+
+
+def test_a_stop_quoted_in_a_prefilled_thought_does_not_end_the_reply():
+    # A character chat stops on other speakers' labels; a thought drafting one is not the answer.
+    pieces = ["Leo might add:\nLe", "o: hi\n</think>", "Sure.", "\nAlex:", " thanks"]
+    backend, model = _backend(pieces, _Tokenizer())
+
+    snapshots = list(
+        backend.generate_stream("PROMPT<think>\n", max_new_tokens = 8, stop = ["\nAlex:", "\nLeo:"])
+    )
+
+    assert snapshots[-1] == "<think>\nLeo might add:\nLeo: hi\n</think>Sure."
+    assert model.sent == pieces[:4]
