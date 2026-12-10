@@ -12672,6 +12672,7 @@ async def _maybe_auto_switch_model(
     serves_npu: bool = False,
     npu_request_check: Optional[Callable[[Any], None]] = None,
     gguf_target_check: Optional[Callable[[], None]] = None,
+    managed_engine_ok: bool = True,
 ) -> None:
     """Load a downloaded local model named by an OpenAI request when auto-switch is on.
 
@@ -12882,8 +12883,11 @@ async def _maybe_auto_switch_model(
         auto_switch_on
         and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
         and not _alias_reload_due(fastapi_request)
-        # A llama.cpp-only endpoint cannot use a server engine's resident.
-        and not (gguf_only and _managed_engine_gguf_entry(_peek_inference_backend()) is not None)
+        # An endpoint with no server engine relay (embeddings) cannot use its resident.
+        and not (
+            not managed_engine_ok
+            and _managed_engine_gguf_entry(_peek_inference_backend()) is not None
+        )
     ):
         await _refuse_foreign_resident()
         warm_index_soon()
@@ -13086,7 +13090,7 @@ async def _maybe_auto_switch_model(
         )
 
         def _managed_engine_serves_target() -> bool:
-            if gguf_only or ollama_target or _alias_reload_due(fastapi_request):
+            if not managed_engine_ok or ollama_target or _alias_reload_due(fastapi_request):
                 return False
             orchestrator = _peek_inference_backend()
             entry = _managed_engine_gguf_entry(orchestrator)
@@ -13117,7 +13121,9 @@ async def _maybe_auto_switch_model(
             # A pinned build alias (local/model:beta-F16) only matches a llama.cpp resident: load it.
             if not looks_like_quant(_requested_variant):
                 return False
-            return (entry.get("gguf_variant") or "").lower() == variant.lower()
+            # The raw suffix too: validation compares it, not the canonical variant.
+            served = (entry.get("gguf_variant") or "").lower()
+            return served == variant.lower() == _requested_variant.lower()
 
         def _serving_backend():
             if target_is_gguf and not getattr(target_backend, "is_loaded", False):
@@ -13673,6 +13679,7 @@ async def _auto_switch_from_request_body(
     gguf_only_reason: Optional[str] = None,
     gguf_target_check: Optional[Callable[[], None]] = None,
     audio_cpp_ok: bool = True,
+    managed_engine_ok: bool = True,
 ):
     """A malformed body yields no model, so an unloaded backend still 503s rather than 500."""
     try:
@@ -13698,6 +13705,7 @@ async def _auto_switch_from_request_body(
         gguf_only_reason = gguf_only_reason,
         gguf_target_check = gguf_target_check,
         audio_cpp_ok = audio_cpp_ok,
+        managed_engine_ok = managed_engine_ok,
     )
     return body
 
@@ -43875,7 +43883,9 @@ async def openai_embeddings(request: Request, current_subject: str = Depends(get
         default_body = await _default_embeddings_request_body(request)
         if default_body is not None and not await asyncio.to_thread(_stashed_gguf_embeds):
             return await _studio_embeddings(request, default_body, current_subject)
-    body = await _auto_switch_from_request_body(request, current_subject, gguf_only = True)
+    body = await _auto_switch_from_request_body(
+        request, current_subject, gguf_only = True, managed_engine_ok = False
+    )
     llama_backend = get_llama_cpp_backend()
     if not llama_backend.is_loaded:
         # With the slot empty, refuse a decisive repo:QUANT rather than answer from another space.

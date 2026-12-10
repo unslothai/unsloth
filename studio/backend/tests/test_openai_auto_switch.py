@@ -13685,10 +13685,29 @@ def test_a_base_alias_loads_past_a_server_engine_gguf(monkeypatch):
 
 
 @pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
-def test_a_llama_only_endpoint_does_not_use_a_server_engine_gguf(monkeypatch, name):
+def test_an_endpoint_without_an_engine_relay_does_not_use_a_server_engine_gguf(monkeypatch, name):
     rec = _wire_strata(monkeypatch, _StrataOrchestrator())
     monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    _run_hook(name, gguf_only = True, managed_engine_ok = False)
+    assert len(rec.calls) == 1
+
+
+@pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
+def test_raw_completions_reuse_a_server_engine_gguf(monkeypatch, name):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
     _run_hook(name, gguf_only = True)
+    assert rec.calls == []
+
+
+def test_a_legacy_quant_alias_loads_past_a_server_engine_gguf(monkeypatch):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator(variant = "Q4_K_M"))
+    monkeypatch.setattr(
+        resolver,
+        "resolve_local_gguf",
+        lambda *_a, **_kw: (_STRATA_SNAPSHOT, "Q4_K_M", _STRATA_REPO),
+    )
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    _run_hook(_STRATA_REPO + ":BF16")
     assert len(rec.calls) == 1
 
 
