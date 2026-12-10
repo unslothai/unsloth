@@ -427,7 +427,6 @@ def mlx_stop_checkpoint(tmp_path, monkeypatch):
         {"step": np.array([12], dtype = np.int32)},
         checkpoint_dir / "optimizer_state.safetensors",
     )
-    # The worker writes scalar losses at an off-cadence stop.
     (checkpoint_dir / "trainer_state.json").write_text(
         json.dumps({"global_step": 12, "train_loss_history": [1.5] * 11 + [0.875]}),
         encoding = "utf-8",
