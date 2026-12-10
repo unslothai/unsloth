@@ -9249,10 +9249,7 @@ _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 _MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
 _MOE_CACHE_CPU_SHARE_DEFAULT = "1"
-# Default share only on PCIe 3 (or older) links up to 16 GB/s: an RTX 5060 Ti on PCIe 3 decoded Flash-Next 2.47x faster
-# at share 1. On PCIe 4 x8 (also 15.75 GB/s) it lost decode on every current build and host measured: RTX 5060 Ti with an
-# EPYC 7R32 d0 -13% (DFlash n3), RTX 4060 Ti with an i5-11600K d0 -16% (DFlash n3), -6% (MTP n1), -8% (no drafter).
-# A B200 on PCIe 5 x16 decoded 35% slower at share 1.
+# Gen cap as well as GB/s: PCIe 4 x8 (15.75 GB/s) lost decode at share 1 on every host measured.
 _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS = 16.0
 _MOE_CACHE_CPU_SHARE_MAX_LINK_GEN = 3
 _PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
@@ -14247,8 +14244,7 @@ class LlamaCppBackend:
 
     @staticmethod
     def _nvidia_host_link() -> Optional[tuple[float, int]]:
-        """Fastest NVIDIA host link as (GB/s, PCIe gen): the max gen (the current gen downshifts at idle) times the current
-        width (width.max can read x16 on a card wired x8; the width does not downshift at idle). None on failure."""
+        """Fastest link (GB/s, PCIe gen): max gen (current drops at idle), current width (width.max reads x16 on x8)."""
         try:
             from utils.hardware import gpu_query
             result = gpu_query.run_nvidia_smi(

@@ -5511,7 +5511,6 @@ def test_no_cpu_share_off_discrete_cuda(tmp_path, _moe_cache_host, _slow_link, m
         (None, None, []),
         ((15.76, 3), None, ["1"]),
         ((7.88, 3), None, ["1"]),
-        # PCIe 4 x8 is as fast as PCIe 3 x16 on paper, but share 1 lost decode there on every host measured.
         ((15.75, 4), None, []),
         ((7.88, 4), None, []),
         ((63.0, 5), "on", ["1"]),
@@ -5539,10 +5538,8 @@ def test_cpu_share_default_only_on_slow_links(
         (0, "4, 8\n", (1.969 * 8, 4)),
         (0, "3, 16\n5, 16\n", (3.938 * 16, 5)),
         (0, "4, 8, 8\n", (1.969 * 8, 4)),
-        # An RTX 5060 Ti wired x8 reads width.max 16; the link runs x8.
         (0, "4, 16, 8\n", (1.969 * 8, 4)),
         (0, "4, 16, 16\n", (1.969 * 16, 4)),
-        # Only the gen downshifts at idle; an unreadable or zero current width keeps the max.
         (0, "4, 16, [N/A]\n", (1.969 * 16, 4)),
         (0, "4, 16, 0\n", (1.969 * 16, 4)),
         (0, "3, 16, 16\n", (0.985 * 16, 3)),
@@ -6060,12 +6057,9 @@ def _qwen4_dflash_drafter():
 @pytest.mark.parametrize(
     "drafter, draft_ub_priced, ubatch",
     [
-        # 16 GB card, ~17 GiB of routed experts: the drafter's prompt graph grows with -ub, so 2048
-        # and 1536 fail the cache-room rule and 1024 keeps it (measured: 2048 kept 79% of the cache).
+        # The drafter's prompt graph grows with -ub: on this 16 GB card, 2048 and 1536 break the cache-room rule.
         (True, True, ["1024"]),
-        # Kill switch: a drafter priced at the default micro-batch whatever -ub is lets 2048 through.
         (True, False, ["2048"]),
-        # No drafter: the raise costs only the target's compute buffer, so 2048 still keeps the room.
         (False, True, ["2048"]),
     ],
     ids = ["dflash", "dflash_unpriced_ub", "no_drafter"],
