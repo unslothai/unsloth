@@ -217,5 +217,7 @@ def test_paged_fused_sr_follows_the_installed_decay_order():
     native = round(out["native"], 3)
     assert native in (0.375, 0.25), out
     for n in ("1024", "4096"):
-        assert out[n] == [native], out
+        # bfloat16 stochastic rounding of bitsandbytes' exact result lands on its two bfloat16 neighbours (0.375 and
+        # 0.3770 for 0.37501); the other decay order would give 0.25
+        assert out[n] and all(abs(v - out["native"]) < 2.0**-8 for v in out[n]), out
         assert out[f"fused_{n}"] + out[f"multi_{n}"] > 0, out
