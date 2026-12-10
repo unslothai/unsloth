@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Two-rank CPU (gloo) checks of FSDP2 8-bit Muon: a compiled fullgraph step whose sharded 8-bit group has no
-gradients, and native resume of a one-process 8-bit checkpoint into weights that step full momentum."""
-
 import multiprocessing
 import os
 
@@ -80,7 +77,6 @@ def _compiled_no_grad(muon, native, mesh):
 
 
 def _compiled_dynamic_with_grads(muon, native, mesh):
-    # dynamic=True with gradients still falls back to the eager sharded step, matching an eager reference bitwise.
     from torch.distributed.tensor import Shard, distribute_tensor
 
     torch._dynamo.reset()
@@ -117,7 +113,6 @@ def _resume(muon, native, mesh, columns, dim, target_eight):
     resumed, resumed_opt = _make(muon, native, mesh, model.weight.detach(), placement, target_eight)
     eligible = target_eight and muon._q8_eligible(resumed.weight, 0, None)
     if not eligible:
-        # Reference: the decoded momentum stepped as full momentum.
         decoded = muon._full_momentum(dict(optimizer.state[model.weight]), next_grad)
         optimizer.momentum_8bit = False
         optimizer.state[model.weight] = {"momentum_buffer": decoded}
@@ -178,7 +173,6 @@ def _launch(case, world = 2):
 
 
 def test_compiled_fullgraph_step_without_grads_on_sharded_8bit_group():
-    # Every rank joins the empty step inside the graph instead of the compiler-disabled eager helper.
     assert [r for r in _launch(dict(kind = "compiled_no_grad"))] == ["passed", "passed"]
 
 
@@ -189,10 +183,10 @@ def test_compiled_dynamic_step_with_grads_on_sharded_8bit_group():
 @pytest.mark.parametrize(
     "columns, dim, eight",
     [
-        (256, 1, True),  # column shards: blocks split across ranks
-        (192, 0, True),  # rows not whole 256-value blocks
-        (256, 0, False),  # 8-bit momentum off on the target
-        (256, 0, True),  # control: stays 8-bit
+        (256, 1, True),
+        (192, 0, True),
+        (256, 0, False),
+        (256, 0, True),
     ],
 )
 def test_native_resume_one_process_8bit_into_sharded(columns, dim, eight):

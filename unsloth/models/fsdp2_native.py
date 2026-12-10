@@ -5143,9 +5143,7 @@ def _mixed_device_optimizer_state(root, optimizer):
 
 
 def _q8_full_momentum_for_targets(root, inner, state):
-    """Muon 8-bit momentum saved whole (one process) for a weight that steps full momentum here (a shard whose rows
-    are not whole 256-value blocks, or 8-bit momentum off): decode it before resharding. torch's full-state load has
-    no local slots for the codes but still copies their step counter, and its unflatten then misses the key."""
+    """Decode whole-saved 8-bit momentum for full-momentum targets; torch's full-state load can't place the codes."""
     if not hasattr(inner, "momentum_8bit"):
         return state
     from ..optimizers import muon as _muon
