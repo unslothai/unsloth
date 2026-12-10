@@ -5487,9 +5487,11 @@ def _video_native_stream_build(
     config_kwargs: dict,
     skip: tuple = (),
     cancel_check: Any = None,
+    injected: Optional[dict] = None,
 ) -> dict[str, Any]:
     """``{component: module}`` for EVERY denoiser built per shard into the native cache when the dense load would
-    not fit host RAM (``video_native_stream``), or ``{}``. Raises only a cancel or an out-of-memory."""
+    not fit host RAM (``video_native_stream``), or ``{}``. ``injected``: the components loaded before it (their
+    mmapped weights are priced beside the dense load). Raises only a cancel or an out-of-memory."""
     if spec is None:
         return {}
     try:
@@ -5519,7 +5521,16 @@ def _video_native_stream_build(
         host_quant_device = _host_quant_device(target),
         logger = logger,
         cancel_check = cancel_check,
+        held_mib = _injected_mapped_mib(injected),
     )
+
+
+def _injected_mapped_mib(injected: Optional[dict]) -> int:
+    try:
+        from .video_load_host_ram import mapped_host_mib
+        return mapped_host_mib(injected or {})
+    except Exception:  # noqa: BLE001 - unpriced, as before
+        return 0
 
 
 # The planner DECIDED against the seed (not "never ran"); a load must not re-take it after teardown.
@@ -13062,6 +13073,7 @@ class VideoBackend:
                 config_kwargs = native_config_kwargs,
                 skip = tuple(pipe_kwargs),
                 cancel_check = lambda: self._raise_if_video_load_superseded(_load_token),
+                injected = pipe_kwargs,
             )
             self._raise_if_video_load_superseded(_load_token)
         if hosted_read_dit_gb is not None and not native_cache_hits:
@@ -14200,7 +14212,10 @@ class VideoBackend:
                     # Status shows the route runs eager (no compile on the per-layer cast hooks).
                     speed_optims += ("ltx25_lowram_eager",)
         if "compiled" in speed_optims and getattr(target, "device", None) == "cuda":
-            # The first clip compiles inline: start the workers and hash the keys while the load finishes.
+            # The first clip compiles inline: start the workers and hash the keys while the load finishes, as many
+            # workers as fit beside the mapped host weights its first onloads will pin.
+            from .video_load_host_ram import cap_compile_workers
+            cap_compile_workers(pipe, logger)
             _start_compile_prewarm(logger)
         with self._generate_lock:
             # A cancelled load must not place weights on a GPU the arbiter may have reassigned.
