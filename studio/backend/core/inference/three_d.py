@@ -886,11 +886,23 @@ class StableFast3DEngine:
         if isinstance(estimated, dict):
             if "decoder_metallic" in estimated:
                 metallic = float(
-                    estimated["decoder_metallic"][0].detach().float().mean().clamp(0.0, 1.0).cpu().item()
+                    estimated["decoder_metallic"][0]
+                    .detach()
+                    .float()
+                    .mean()
+                    .clamp(0.0, 1.0)
+                    .cpu()
+                    .item()
                 )
             if "decoder_roughness" in estimated:
                 roughness = float(
-                    estimated["decoder_roughness"][0].detach().float().mean().clamp(0.0, 1.0).cpu().item()
+                    estimated["decoder_roughness"][0]
+                    .detach()
+                    .float()
+                    .mean()
+                    .clamp(0.0, 1.0)
+                    .cpu()
+                    .item()
                 )
         return metallic, roughness
 
@@ -1058,9 +1070,9 @@ class StableFast3DEngine:
             verts_np, faces_np = _subdivide_mesh_midpoint(verts_np, faces_np)
 
         albedo_np, normals_np = self._decode_points_chunked(model, scene_codes[0], verts_np)
-        linear_colors = np.clip(
-            np.rint(_srgb_to_linear(albedo_np) * 255.0), 0.0, 255.0
-        ).astype(np.uint8)
+        linear_colors = np.clip(np.rint(_srgb_to_linear(albedo_np) * 255.0), 0.0, 255.0).astype(
+            np.uint8
+        )
         return build_colored_glb(
             verts_np,
             faces_np,
