@@ -14905,7 +14905,55 @@ def _resolve_moe_parameter_name(
 _MOE_BROAD_MLP_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_up_proj"))
 
 
-def _moe_target_set_from_string(target_modules: str) -> set[str]:
+# Fallback expert paths (decoder, VLM text cores) when the model cannot be walked.
+_MOE_FALLBACK_EXPERT_PATHS = tuple(
+    f"{base}{index}.mlp.experts."
+    for base in ("model.layers.", "model.language_model.layers.", "language_model.model.layers.")
+    for index in (0, 1)
+)
+# <stack>layers.<i>.<block>experts. with "experts" a whole segment, so shared_experts is not a routed path.
+_MOE_EXPERT_PATH = re.compile(r"^(.*?layers\.)(\d+)\.((?:[^.]+\.)*?experts\.)")
+
+
+def _moe_expert_paths(model) -> tuple:
+    """``<stack>layers.<i>.<block>experts.`` of every routed expert layer of the loaded model's main
+    decoder stack (most expert layers, so an MTP head or vision tower does not decide)."""
+    stacks = {}
+    for name in (_moe_parameter_names(model) if model is not None else None) or ():
+        matched = _MOE_EXPERT_PATH.match(name)
+        if matched is not None:
+            stacks.setdefault(matched.group(1), set()).add(
+                f"{matched.group(1)}{matched.group(2)}.{matched.group(3)}"
+            )
+    if not stacks:
+        return _MOE_FALLBACK_EXPERT_PATHS
+    return tuple(sorted(max(stacks.values(), key = len)))
+
+
+@functools.lru_cache(maxsize = 64)
+def _moe_regex_matched_mlp_leaves(target_modules: str, expert_paths: tuple) -> frozenset:
+    """Leaves the regex fullmatches, as PEFT would, on EVERY routed expert path of this model.
+    Expert target_parameters reach all layers, so a regex scoped to some layers, to another
+    model's paths or away from the expert block (``(?!.*mixer)``) must not widen to them."""
+    try:
+        pattern = re.compile(target_modules)
+    except re.error:
+        return frozenset()
+    return frozenset(
+        leaf
+        for leaf in _MOE_BROAD_MLP_TARGETS
+        if all(pattern.fullmatch(path + leaf) for path in expert_paths)
+    )
+
+
+def _moe_regex_names_mlp_leaf(target_modules) -> bool:
+    return isinstance(target_modules, str) and any(
+        re.search(rf"(?<![A-Za-z0-9]){leaf}(?![A-Za-z0-9_])", target_modules)
+        for leaf in _MOE_BROAD_MLP_TARGETS
+    )
+
+
+def _moe_target_set_from_string(target_modules: str, model = None) -> set[str]:
     if target_modules in _MOE_BROAD_MLP_TARGETS:
         return {target_modules}
 
@@ -14914,8 +14962,11 @@ def _moe_target_set_from_string(target_modules: str) -> set[str]:
     targets_mlp_path = any(
         tag in target_modules for tag in ("mlp", "ffn", "feed_forward", "experts")
     )
-    if not is_regex or not targets_mlp_path:
+    if not is_regex:
         return set()
+    if not targets_mlp_path:
+        # No path tag ("^(?!.*vision).*\.(q_proj|gate_proj|down_proj)$"): MLP intent only for the leaves the regex itself matches on an MLP path, so lookahead exclusions and attention-only paths stay out, as for the equivalent list.
+        return set(_moe_regex_matched_mlp_leaves(target_modules, _moe_expert_paths(model)))
     named = {name for name in _MOE_BROAD_MLP_TARGETS if name in target_modules}
     if named:
         return named
@@ -14960,7 +15011,7 @@ def get_moe_target_parameters(
     if target_modules is None:
         return None
     elif isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target
@@ -15017,6 +15068,19 @@ def get_moe_target_parameters(
         )
         return moe_params
 
+    # A regex naming gate/up/down_proj that resolved no MLP leaf: say so instead of silently training no experts.
+    if (
+        not target_set
+        and _moe_regex_names_mlp_leaf(target_modules)
+        and target_modules not in _MOE_BROAD_MLP_TARGETS
+        # transformers 4.x per-expert Linears: PEFT itself fullmatches the regex against them.
+        and not _moe_experts_reachable_by_module_name(model, target_set, target_modules)
+    ):
+        logger.warning(
+            f"Unsloth: MoE model regex {target_modules = } names MLP projections but does not match "
+            "them in every decoder layer, so the routed expert weights will NOT be trained. Pass a "
+            "list of leaf names (with layers_to_transform to pick layers) to train them."
+        )
     # Warn only when no route reaches the experts: the silent no-experts-trained case.
     if target_set & _MOE_BROAD_MLP_TARGETS:
         if moe_module_targets is None:
@@ -15101,7 +15165,7 @@ def get_moe_target_modules(model, target_modules = None) -> List[str]:
     if target_modules is None:
         return []
     if isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target
@@ -15180,7 +15244,7 @@ def get_moe_expert_submodule_leaves(model, target_modules = None) -> List[str]:
     if target_modules is None or not hasattr(model, "named_modules"):
         return []
     if isinstance(target_modules, str):
-        target_set = _moe_target_set_from_string(target_modules)
+        target_set = _moe_target_set_from_string(target_modules, model)
     else:
         target_set = {
             target
