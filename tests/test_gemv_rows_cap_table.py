@@ -46,6 +46,14 @@ def test_gemv_rows_env_override_keeps_t4_batch_4_on_the_gemv(monkeypatch):
     assert U._GEMV_ROWS_BNB_FROM[0] == 5
 
 
+@pytest.mark.parametrize("value", ["", " nope "])
+def test_gemv_rows_empty_or_bad_env_override_falls_back_to_the_table(value, monkeypatch):
+    _fresh(monkeypatch, (8, 0))
+    monkeypatch.setenv("UNSLOTH_GEMV_MAX_ROWS", value)
+    assert U._gemv_rows_cap(torch.device("cuda", 0)) == 2
+    assert U._GEMV_ROWS_BNB_FROM[0] == 3
+
+
 def test_rows_from_a_bnb_handoff_step_aside_when_the_bnb_gemm_applies(monkeypatch):
     _fresh(monkeypatch, (7, 5))
     monkeypatch.delenv("UNSLOTH_GEMV_MAX_ROWS", raising = False)

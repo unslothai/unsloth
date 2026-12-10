@@ -1661,8 +1661,15 @@ def _gemv_rows_cap(device):
     index = device.index
     cap = _GEMV_ROWS_CAP.get(index)
     if cap is None:
-        if "UNSLOTH_GEMV_MAX_ROWS" in os.environ:
-            cap = _GEMV_MAX_ROWS
+        override = None
+        raw_override = os.environ.get("UNSLOTH_GEMV_MAX_ROWS")
+        if raw_override is not None:
+            try:
+                override = int(raw_override.strip())
+            except ValueError:
+                override = None
+        if override is not None:
+            cap = override
             bnb_from = cap + 1
         else:
             try:
