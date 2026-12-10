@@ -30,6 +30,8 @@ def _reset():
         g8._DEVICE_TILES,
         g8._UNLISTED_PROBE,
         g8._UNLISTED_OK,
+        g8._UNLISTED_LOST,
+        g8._UNLISTED_KEY,
         g8._UNLISTED_TIMING,
         g8._UNLISTED_TILE,
         g8._UNLISTED_RACE,
@@ -256,6 +258,14 @@ def _model():
     return lins, {lins[0]: None, lins[1]: 256, lins[2]: 256}  # one plain, two rotated
 
 
+def _lost_verdict(index = 0):
+    key = (index, "auto", ("tile",))
+    g8._UNLISTED_PROBE[index] = True
+    g8._UNLISTED_TIMING[index] = {"fused": 6086.0, "stock": 5956.0}
+    g8._UNLISTED_LOST[key] = True
+    g8._UNLISTED_KEY[index] = key
+
+
 def _swap(
     monkeypatch,
     gemm,
@@ -276,8 +286,7 @@ def _swap(
     monkeypatch.setattr(g8, "_op", lambda: "op")
     g8._UNLISTED_CARDS.add(0)
     if not gemm:
-        g8._UNLISTED_PROBE[0] = True
-        g8._UNLISTED_TIMING[0] = {"fused": 6086.0, "stock": 5956.0}
+        _lost_verdict()
     count = g8._swap_on(lins, None, 0)
     recs = [m.__dict__.get(g8._REC) for m in lins]
     g8.uninstall(lins)
@@ -346,8 +355,7 @@ def test_rotation_without_gemm_never_reaches_an_arch_the_gemm_skips(monkeypatch,
     monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: armed.append(index) or True)
     monkeypatch.setattr(g8, "_op", lambda: "op")
     g8._UNLISTED_CARDS.add(0)
-    g8._UNLISTED_PROBE[0] = True
-    g8._UNLISTED_TIMING[0] = {"fused": 6086.0, "stock": 5956.0}
+    _lost_verdict()
     count = g8._swap_on(lins, None, 0)
     g8.uninstall(lins)
     assert count == 0 and armed == []
@@ -377,8 +385,7 @@ def test_rotation_without_gemm_reaches_only_sm86(monkeypatch, cap, armed):
     monkeypatch.setattr(g8, "_unlisted_rotated", lambda index: calls.append(index) or True)
     monkeypatch.setattr(g8, "_op", lambda: "op")
     g8._UNLISTED_CARDS.add(0)
-    g8._UNLISTED_PROBE[0] = True
-    g8._UNLISTED_TIMING[0] = {"fused": 6086.0, "stock": 5956.0}
+    _lost_verdict()
     count = g8._swap_on(lins, None, 0)
     g8.uninstall(lins)
     assert (count == 2) is armed and bool(calls) is armed
@@ -418,6 +425,28 @@ def test_stored_loss_counts_as_a_lost_verdict(monkeypatch):
     fake = _Fake(monkeypatch, (8, 6))
     assert g8.device_config(0) is None
     assert fake.timed == [] and g8.gemm_lost_latency(0) is True
+
+
+def test_a_raised_timer_never_reuses_an_earlier_tiles_loss(monkeypatch):
+    """A first decision lost the check on one tile; a later one on another tile whose timer raised leaves no verdict,
+    even though the card's timing dict still holds the first tile's numbers."""
+    monkeypatch.setattr(g8, "_stored_latency", lambda index, slot: None)
+    fake = _Fake(monkeypatch, (8, 6), timing = {"fused": 110.0, "stock": 100.0})
+    tiles = iter([_L4_TILE, _A100_TILE])
+    monkeypatch.setattr(g8, "_unlisted_tile", lambda index: next(tiles))
+    assert g8.device_config(0) is None and g8.gemm_lost_latency(0) is True
+    fake.timing = RuntimeError("timer")
+    assert g8.device_config(0) is None
+    assert g8._UNLISTED_TIMING[0]["fused"] == 110.0
+    assert g8.gemm_lost_latency(0) is False
+
+
+def test_a_loss_inside_the_rounding_still_counts(monkeypatch):
+    monkeypatch.setattr(g8, "_stored_latency", lambda index, slot: None)
+    _Fake(monkeypatch, (8, 6), timing = {"fused": 100.04, "stock": 100.01})
+    assert g8.device_config(0) is None
+    assert g8._UNLISTED_TIMING[0]["fused"] == g8._UNLISTED_TIMING[0]["stock"]
+    assert g8.gemm_lost_latency(0) is True
 
 
 def test_opt_in_leaves_the_passing_gemm_route_unchanged(monkeypatch):

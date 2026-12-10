@@ -3309,6 +3309,9 @@ def device_config(index: int) -> Optional[tuple]:
 _UNLISTED_CARDS: set = set()
 _UNLISTED_PROBE: dict = {}
 _UNLISTED_OK: dict = {}
+# (index, mode, tile) -> the latency check completed (or was stored) and the Triton GEMM lost it
+_UNLISTED_LOST: dict = {}
+_UNLISTED_KEY: dict = {}  # index -> the key of the latest unlisted_config decision
 _UNLISTED_TIMING: dict = {}
 # (M, N, K): Qwen-Image-2.1 attention projection, MLP in, MLP down
 _UNLISTED_LATENCY_SHAPES = ((2048, 4096, 4096), (2048, 12288, 4096), (2048, 4096, 12288))
@@ -3433,6 +3436,7 @@ def unlisted_config(index: int) -> Optional[tuple]:
 
     mode = unlisted_mode()
     cfg = None
+    _UNLISTED_KEY.pop(index, None)
     try:
         if unlisted_wanted(torch.cuda.get_device_capability(index), mode):
             if index not in _UNLISTED_PROBE:
@@ -3446,12 +3450,14 @@ def unlisted_config(index: int) -> Optional[tuple]:
                 key = (index, mode, tile)
                 if key not in _UNLISTED_OK:
                     ok = True
+                    lost = False
                     if mode != "force":
                         slot = f"latency|{_cfg_key(tile)}"
                         stored = _stored_latency(index, slot)
                         if stored is not None:
                             ok, timing = stored
                             _UNLISTED_TIMING[index] = dict(timing)
+                            lost = _lost_check(ok, timing)
                         else:
                             try:
                                 timing = _unlisted_latency(index, tile)
@@ -3459,6 +3465,7 @@ def unlisted_config(index: int) -> Optional[tuple]:
                                     k: round(v, 1) for k, v in timing.items()
                                 }
                                 ok = timing["fused"] <= timing["stock"]
+                                lost = _lost_check(ok, timing)
                                 if _latency_clear(timing):
                                     _store_latency(index, slot, ok, _UNLISTED_TIMING[index])
                             except Exception:  # noqa: BLE001
@@ -3466,6 +3473,8 @@ def unlisted_config(index: int) -> Optional[tuple]:
                         if index in _UNLISTED_TIMING:
                             _UNLISTED_TIMING[index].update(_UNLISTED_RACE.get(index) or {})
                     _UNLISTED_OK[key] = ok
+                    _UNLISTED_LOST[key] = lost
+                _UNLISTED_KEY[index] = key
                 cfg = tile if _UNLISTED_OK[key] else None
     except Exception:  # noqa: BLE001
         cfg = None
@@ -4690,18 +4699,20 @@ def rotq_without_gemm_wanted(transformer: Any) -> bool:
     return bool(getattr(transformer, "__dict__", {}).get(ROTQ_WITHOUT_GEMM_ATTR))
 
 
-def gemm_lost_latency(index: int) -> bool:
-    """True only for a completed or stored latency loss to cuBLAS (not a failed probe, a raised timer, or force mode)."""
+def _lost_check(ok: bool, timing: Any) -> bool:
     import math
-
-    if not _UNLISTED_PROBE.get(index):
-        return False
-    timing = _UNLISTED_TIMING.get(index) or {}
     try:
         fused, stock = float(timing["fused"]), float(timing["stock"])
     except (KeyError, TypeError, ValueError):
         return False
-    return math.isfinite(fused) and math.isfinite(stock) and fused > stock > 0
+    return not ok and math.isfinite(fused) and math.isfinite(stock) and stock > 0
+
+
+def gemm_lost_latency(index: int) -> bool:
+    """True only when the latest decision for this card was a completed or stored latency loss to cuBLAS (not a failed
+    probe, a raised timer, or force mode); never another tile's stale timing."""
+    key = _UNLISTED_KEY.get(index)
+    return bool(key is not None and _UNLISTED_PROBE.get(index) and _UNLISTED_LOST.get(key))
 
 
 def fused_gemm_state(module: Any) -> Optional[bool]:
