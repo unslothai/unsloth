@@ -3183,9 +3183,7 @@ export const vi = {
         spellCheck: "Kiểm tra chính tả",
         spellCheckDescription: "Gạch chân các từ sai chính tả khi bạn nhập.",
         spellCheckLanguage: "Ngôn ngữ kiểm tra chính tả",
-        spellCheckLanguageDescription: "Từ điển dùng để gạch chân các từ viết sai chính tả.",
         spellCheckLanguageSystem: "Ngôn ngữ hệ thống",
-        spellCheckLanguageSaveError: "Không thể lưu ngôn ngữ kiểm tra chính tả.",
       },
       layout: {
         title: "Bố cục",

@@ -15,7 +15,6 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 import * as modelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
 import * as formatError from "../src/lib/format-fastapi-error.ts";
 import { readSrc } from "./helpers/kit.ts";
-import * as systemLanguagesModule from "../src/i18n/system-languages.ts";
 
 type Adapter = {
   generateStudioTtsAudio: (
@@ -49,7 +48,6 @@ function load(
       import.meta.url,
     ),
     {
-      "@/i18n/system-languages": systemLanguagesModule,
       "@/features/auth": {
         authFetch: async (input: string, init?: { body?: string }) => {
           if (!init?.body) {

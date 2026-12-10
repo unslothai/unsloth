@@ -1639,19 +1639,19 @@ fn renderer_ready() {
     linux_gpu_supervisor::note_window_shown();
 }
 
-/// Restart to apply a launch-time setting, through the same confirmations as Quit.
+/// Restart to apply a new GPU rendering setting, through the same confirmations as Quit.
 /// False when a quit is already waiting for an answer.
 #[tauri::command]
 fn relaunch_to_apply_gpu_rendering(app: tauri::AppHandle) -> bool {
     spawn_quit_confirmation(&app, None, |app, proceed| {
         if !proceed {
-            info!("Relaunch to apply launch settings cancelled");
+            info!("GPU rendering relaunch cancelled");
             return;
         }
         if let Err(error) = mark_in_app_relaunch(app.clone()) {
-            warn!("Could not mark the launch settings relaunch: {error}");
+            warn!("Could not mark the GPU rendering relaunch: {error}");
         }
-        info!("Relaunching to apply launch settings");
+        info!("Relaunching to apply the GPU rendering setting");
         app.request_restart();
     })
 }

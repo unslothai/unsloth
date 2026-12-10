@@ -10,12 +10,6 @@ import {
   isSupportedLocale,
   loadLocaleMessages,
 } from "./messages";
-import { systemLanguages } from "./system-languages";
-
-export {
-  SYSTEM_LANGUAGES_STORAGE_KEY,
-  setSystemLanguages,
-} from "./system-languages";
 
 export const DEFAULT_LOCALE: Locale = "en";
 export const AUTO_LOCALE = "auto";
@@ -64,7 +58,13 @@ function matchLocale(tag: string): Locale | null {
 }
 
 function detectLocale(): Locale {
-  for (const tag of systemLanguages()) {
+  const navigatorRef = globalThis.navigator;
+  const tags = navigatorRef?.languages?.length
+    ? navigatorRef.languages
+    : navigatorRef?.language
+      ? [navigatorRef.language]
+      : [];
+  for (const tag of tags) {
     const match = matchLocale(tag);
     if (match) return match;
   }

@@ -3110,9 +3110,7 @@ export const sv = {
         spellCheck: "Stavningskontroll",
         spellCheckDescription: "Stryk under felstavade ord medan du skriver.",
         spellCheckLanguage: "Språk för stavningskontroll",
-        spellCheckLanguageDescription: "Ordlistan som används för att stryka under felstavade ord.",
         spellCheckLanguageSystem: "Systemspråk",
-        spellCheckLanguageSaveError: "Det gick inte att spara språket för stavningskontrollen.",
       },
       layout: {
         title: "Layout",

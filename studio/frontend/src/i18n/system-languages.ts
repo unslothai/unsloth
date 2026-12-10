@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Saved because a picked spell check language (`--lang`) replaces `navigator.languages` on Windows. */
+/** Stored while a desktop spell check language is picked: WebView2's `--lang` also replaces
+ * `navigator.languages` and Intl's default locale, so Auto settings read the OS languages saved here. */
 export const SYSTEM_LANGUAGES_STORAGE_KEY = "unsloth_system_languages";
 
-export function savedSystemLanguages(): readonly string[] | null {
+export function savedSystemLanguages(): string[] | null {
   try {
     const value: unknown = JSON.parse(
       globalThis.localStorage?.getItem(SYSTEM_LANGUAGES_STORAGE_KEY) ?? "null",
@@ -30,22 +31,21 @@ export function setSystemLanguages(tags: readonly string[] | null): void {
       globalThis.localStorage?.removeItem(SYSTEM_LANGUAGES_STORAGE_KEY);
     }
   } catch {
-    // Without storage the navigator's languages are used.
+    // Without storage the navigator keeps the spell check language.
   }
 }
 
-export function systemLanguages(): readonly string[] {
-  const navigatorRef = globalThis.navigator;
-  return (
-    savedSystemLanguages() ??
-    (navigatorRef?.languages?.length
-      ? navigatorRef.languages
-      : navigatorRef?.language
-        ? [navigatorRef.language]
-        : [])
-  );
+export function installSystemLanguages(target = globalThis.navigator): void {
+  const saved = savedSystemLanguages();
+  if (!saved || !target) return;
+  Object.defineProperty(target, "languages", {
+    configurable: true,
+    get: () => Object.freeze([...saved]),
+  });
+  Object.defineProperty(target, "language", {
+    configurable: true,
+    get: () => saved[0],
+  });
 }
 
-export function systemLanguage(): string | undefined {
-  return savedSystemLanguages()?.[0] ?? globalThis.navigator?.language ?? undefined;
-}
+installSystemLanguages();

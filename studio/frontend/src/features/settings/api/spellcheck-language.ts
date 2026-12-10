@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { setSystemLanguages } from "../../../i18n/system-languages.ts";
+
 export interface SpellCheckLanguageStatus {
   /** null follows the system language. */
   language: string | null;
@@ -9,14 +11,13 @@ export interface SpellCheckLanguageStatus {
   systemLanguages?: string[];
 }
 
-export function autoLocaleLanguages(
+/** Until the restart the web view still runs with the launch-time language. */
+export function rememberSystemLanguages(
   status: SpellCheckLanguageStatus,
-): string[] | null {
-  // Until the restart Windows still runs with the launch-time language.
-  return (status.language || status.restartRequired) &&
-    status.systemLanguages?.length
-    ? status.systemLanguages
-    : null;
+): SpellCheckLanguageStatus {
+  const replaced = Boolean(status.language || status.restartRequired);
+  setSystemLanguages(replaced ? (status.systemLanguages ?? null) : null);
+  return status;
 }
 
 export const SPELLCHECK_LANGUAGES = [
@@ -48,45 +49,36 @@ export const SPELLCHECK_LANGUAGES = [
   "vi-VN",
 ] as const;
 
-export function spellCheckLanguageLabel(
-  tag: string,
-  displayLocale: string,
-): string {
-  try {
-    const names = new Intl.DisplayNames([displayLocale, "en"], {
-      type: "language",
-    });
-    return names.of(tag) ?? tag;
-  } catch {
-    return tag;
-  }
-}
-
+/** Named in the display language and sorted by name; a stored tag outside the list stays pickable. */
 export function spellCheckLanguageOptions(
   displayLocale: string,
   stored: string | null,
 ): { value: string; label: string }[] {
+  const names = new Intl.DisplayNames([displayLocale, "en"], {
+    type: "language",
+  });
+  const collator = new Intl.Collator(displayLocale);
   const tags: string[] = [...SPELLCHECK_LANGUAGES];
   if (stored && !tags.includes(stored)) tags.push(stored);
-  const collator = new Intl.Collator(displayLocale);
   return tags
-    .map((value) => ({
-      value,
-      label: spellCheckLanguageLabel(value, displayLocale),
-    }))
+    .map((value) => ({ value, label: names.of(value) ?? value }))
     .sort((a, b) => collator.compare(a.label, b.label));
 }
 
 export async function loadSpellCheckLanguage(): Promise<SpellCheckLanguageStatus> {
   const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<SpellCheckLanguageStatus>("get_spellcheck_language");
+  return rememberSystemLanguages(
+    await invoke<SpellCheckLanguageStatus>("get_spellcheck_language"),
+  );
 }
 
 export async function updateSpellCheckLanguage(
   language: string | null,
 ): Promise<SpellCheckLanguageStatus> {
   const { invoke } = await import("@tauri-apps/api/core");
-  return invoke<SpellCheckLanguageStatus>("set_spellcheck_language", {
-    language,
-  });
+  return rememberSystemLanguages(
+    await invoke<SpellCheckLanguageStatus>("set_spellcheck_language", {
+      language,
+    }),
+  );
 }

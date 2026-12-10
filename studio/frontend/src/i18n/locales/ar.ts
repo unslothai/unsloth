@@ -2983,9 +2983,7 @@ export const ar = {
         spellCheck: "التدقيق الإملائي",
         spellCheckDescription: "وضع خط تحت الكلمات التي بها أخطاء إملائية أثناء الكتابة.",
         spellCheckLanguage: "لغة التدقيق الإملائي",
-        spellCheckLanguageDescription: "القاموس المستخدم لوضع خط تحت الكلمات التي بها أخطاء إملائية.",
         spellCheckLanguageSystem: "لغة النظام",
-        spellCheckLanguageSaveError: "تعذّر حفظ لغة التدقيق الإملائي.",
       },
       layout: {
         title: "التخطيط",

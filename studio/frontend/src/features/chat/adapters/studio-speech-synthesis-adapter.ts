@@ -4,7 +4,6 @@
 import { TTS_MAX_TOKENS } from "@/features/audio/audio-workspace-constants";
 import { authFetch } from "@/features/auth";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
-import { systemLanguage, systemLanguages } from "@/i18n/system-languages";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { toast } from "@/lib/toast";
 import type { SpeechSynthesisAdapter } from "@assistant-ui/react";
@@ -103,7 +102,10 @@ function voiceQualityScore(voice: SpeechSynthesisVoice): number {
 }
 
 function voiceLocaleScore(voice: SpeechSynthesisVoice): number {
-  const navLang = (systemLanguage() || "en-us").toLowerCase();
+  const navLang =
+    typeof navigator !== "undefined" && navigator.language
+      ? navigator.language.toLowerCase()
+      : "en-us";
   const lang = voice.lang.toLowerCase().replace("_", "-");
   if (lang === navLang) return 2;
   if (langBase(lang) === langBase(navLang)) return 1;
@@ -127,8 +129,9 @@ export function curateSystemVoices(
   dictationLanguage = useVoiceSettingsStore.getState().dictationLanguage,
 ): SpeechSynthesisVoice[] {
   const wantedLangs = new Set<string>(["en"]);
-  const system = systemLanguage();
-  if (system) wantedLangs.add(langBase(system));
+  if (typeof navigator !== "undefined" && navigator.language) {
+    wantedLangs.add(langBase(navigator.language));
+  }
   if (dictationLanguage && dictationLanguage !== "auto") {
     wantedLangs.add(langBase(dictationLanguage));
   }
@@ -219,7 +222,11 @@ function defaultDeviceVoice(
   lang?: string,
 ): SpeechSynthesisVoice | undefined {
   const platform = voices.find((voice) => voice.default);
-  const wanted = lang ? [lang] : systemLanguages();
+  const wanted = lang
+    ? [lang]
+    : navigator.languages?.length
+      ? navigator.languages
+      : [navigator.language];
   for (const tag of wanted) {
     if (platform && langBase(tag) === langBase(platform.lang)) return platform;
     const voice = findVoiceForLanguage(tag, voices);

@@ -3010,9 +3010,7 @@ export const es = {
         spellCheck: "Corrector ortográfico",
         spellCheckDescription: "Subrayar las palabras mal escritas mientras escribes.",
         spellCheckLanguage: "Idioma del corrector ortográfico",
-        spellCheckLanguageDescription: "El diccionario que se usa para subrayar las palabras mal escritas.",
         spellCheckLanguageSystem: "Idioma del sistema",
-        spellCheckLanguageSaveError: "No se ha podido guardar el idioma del corrector ortográfico.",
       },
       layout: {
         title: "Diseño",

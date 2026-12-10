@@ -5,7 +5,6 @@
 
 import { Button } from "@/components/ui/button";
 import { useTheme } from "@/features/settings/stores/theme-store";
-import { systemLanguage } from "@/i18n/system-languages";
 import { apiUrl, isTauri } from "@/lib/api-base";
 import { openLink } from "@/lib/open-link";
 import { cn } from "@/lib/utils";
@@ -239,7 +238,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
               displayMode: "inline",
               availableDisplayModes: ["inline"],
               containerDimensions: { maxHeight: MAX_HEIGHT },
-              locale: systemLanguage() ?? navigator.language,
+              locale: navigator.language,
               timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
               platform: isTauri ? "desktop" : "web",
             },

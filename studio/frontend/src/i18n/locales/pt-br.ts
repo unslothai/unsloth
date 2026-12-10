@@ -2997,9 +2997,7 @@ export const ptBR = {
         spellCheck: "Verificação ortográfica",
         spellCheckDescription: "Sublinhar palavras com erros de ortografia enquanto você digita.",
         spellCheckLanguage: "Idioma da verificação ortográfica",
-        spellCheckLanguageDescription: "O dicionário usado para sublinhar palavras com erros de ortografia.",
         spellCheckLanguageSystem: "Idioma do sistema",
-        spellCheckLanguageSaveError: "Não foi possível salvar o idioma da verificação ortográfica.",
       },
       layout: {
         title: "Layout",

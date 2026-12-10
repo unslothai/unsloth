@@ -2994,9 +2994,7 @@ export const ru = {
         spellCheck: "Проверка орфографии",
         spellCheckDescription: "Подчёркивать слова с ошибками при вводе.",
         spellCheckLanguage: "Язык проверки орфографии",
-        spellCheckLanguageDescription: "Словарь, по которому подчёркиваются слова с ошибками.",
         spellCheckLanguageSystem: "Язык системы",
-        spellCheckLanguageSaveError: "Не удалось сохранить язык проверки орфографии.",
       },
       layout: {
         title: "Макет",

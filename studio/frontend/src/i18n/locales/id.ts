@@ -3182,9 +3182,7 @@ export const id = {
         spellCheckDescription:
           "Garis bawahi kata yang salah eja saat Anda mengetik.",
         spellCheckLanguage: "Bahasa pemeriksa ejaan",
-        spellCheckLanguageDescription: "Kamus yang dipakai untuk menggarisbawahi kata yang salah eja.",
         spellCheckLanguageSystem: "Bahasa sistem",
-        spellCheckLanguageSaveError: "Bahasa pemeriksa ejaan tidak dapat disimpan.",
       },
       layout: {
         title: "Tata letak",

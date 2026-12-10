@@ -3205,9 +3205,7 @@ export const uk = {
         spellCheckDescription:
           "Підкреслювати слова з помилками під час введення.",
         spellCheckLanguage: "Мова перевірки орфографії",
-        spellCheckLanguageDescription: "Словник, за яким підкреслюються слова з помилками.",
         spellCheckLanguageSystem: "Мова системи",
-        spellCheckLanguageSaveError: "Не вдалося зберегти мову перевірки орфографії.",
       },
       layout: {
         title: "Макет",

@@ -2791,9 +2791,7 @@ export const zhCN = {
         spellCheck: "拼写检查",
         spellCheckDescription: "输入时在拼写错误的单词下方显示下划线。",
         spellCheckLanguage: "拼写检查语言",
-        spellCheckLanguageDescription: "用于给拼写错误的单词加下划线的词典。",
         spellCheckLanguageSystem: "系统语言",
-        spellCheckLanguageSaveError: "无法保存拼写检查语言。",
       },
       gpuRendering: {
         sectionTitle: "渲染",

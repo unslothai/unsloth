@@ -17,9 +17,7 @@ Object.defineProperty(globalThis, "navigator", {
   value: navigatorState,
 });
 
-const { initializeLocale, setSystemLanguages } = await import(
-  "../src/i18n/locale-store.ts"
-);
+const { initializeLocale } = await import("../src/i18n/locale-store.ts");
 
 function detect(...languages: string[]): unknown {
   navigatorState.languages = languages;
@@ -71,32 +69,4 @@ test("other new languages match by their base subtag", () => {
   }
   assert.equal(detect("xx-YY", "de-AT"), "de");
   assert.equal(detect("xx-YY"), "en");
-});
-
-test("a Windows spell check language keeps Auto on the system's languages", () => {
-  setSystemLanguages(["de-DE", "en-US"]);
-  try {
-    assert.equal(detect("en-US"), "de");
-    assert.equal(
-      globalThis.localStorage.getItem("unsloth_system_languages"),
-      '["de-DE","en-US"]',
-    );
-  } finally {
-    setSystemLanguages(null);
-  }
-  assert.equal(
-    globalThis.localStorage.getItem("unsloth_system_languages"),
-    null,
-  );
-  assert.equal(detect("en-US"), "en");
-
-  for (const stored of ["[]", "not json", "[1]", '"de"']) {
-    globalThis.localStorage.setItem("unsloth_system_languages", stored);
-    assert.equal(detect("fr-FR"), "fr", stored);
-  }
-  setSystemLanguages([]);
-  assert.equal(
-    globalThis.localStorage.getItem("unsloth_system_languages"),
-    null,
-  );
 });

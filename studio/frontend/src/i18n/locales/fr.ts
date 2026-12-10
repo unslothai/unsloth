@@ -3016,9 +3016,7 @@ export const fr = {
         spellCheck: "Correcteur orthographique",
         spellCheckDescription: "Souligner les mots mal orthographiés pendant la saisie.",
         spellCheckLanguage: "Langue du correcteur orthographique",
-        spellCheckLanguageDescription: "Le dictionnaire utilisé pour souligner les mots mal orthographiés.",
         spellCheckLanguageSystem: "Langue du système",
-        spellCheckLanguageSaveError: "Impossible d’enregistrer la langue du correcteur orthographique.",
       },
       layout: {
         title: "Disposition",
