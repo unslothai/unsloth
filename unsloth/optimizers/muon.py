@@ -1641,8 +1641,10 @@ class UnslothMuon(torch.optim.Optimizer):
     def _muon_params(self, group, members, eight):
         # Owner Newton-Schulz of 2-D row shards leaves its last reply all_to_all in flight while the local expert
         # stacks and replicated weights step, then applies it (UNSLOTH_MUON_FSDP2_OVERLAP=0 applies it first).
-        # Unbatched steps stack whole expert outputs (no chunk cap), so they keep the serial order.
-        deferred = _Deferred() if _overlap_local_on() and self.batched else None
+        # Unbatched steps stack whole expert outputs (no chunk cap) and distributed_ns gathers world-sized buffers,
+        # so both keep the serial order.
+        overlap = _overlap_local_on() and self.batched and not self.distributed_ns
+        deferred = _Deferred() if overlap else None
         self._muon_params_body(group, members, eight, deferred)
         if deferred is not None:
             deferred.flush()

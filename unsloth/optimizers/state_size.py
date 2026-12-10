@@ -331,7 +331,7 @@ def muon_workspace_bytes(
         peak = max(peak, M.owner_gather_peak_bytes(shapes, world, device, **kwargs))
         # The local expert stacks step while the last owner reply is still allocated.
         tail = M.owner_gather_peak_bytes(shapes, world, device, reply_tail = True, **kwargs)
-        if local and tail:
+        if local and tail and not settings.get("distributed_ns", False):
             local += tail
     return max(peak, local)
 

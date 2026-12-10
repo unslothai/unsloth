@@ -135,6 +135,8 @@ def _worker(rank, world, port, out, case):
         kwargs = dict(lr = LR, weight_decay = WD, momentum = MOMENTUM, nesterov = case["nesterov"])
         if "batched" in case:
             kwargs["batched"] = case["batched"]
+        if case.get("distributed_ns"):
+            kwargs["distributed_ns"] = True
         reference = M.UnslothMuon(_groups(whole), **kwargs)
         sharded = M.UnslothMuon(_groups(shards), **kwargs)
         comms, bumped = [], []
@@ -330,3 +332,11 @@ def test_deferred_flush_runs_each_finish_once_in_order():
     deferred.flush()
     deferred.flush()
     assert ran == ["reply", "bump"] and not deferred
+
+
+def test_distributed_ns_keeps_the_serial_reply_order():
+    # distributed_ns gathers world-sized buffers the local estimate does not price: never deferred.
+    for r in _launch(2, dict(nesterov = True, distributed_ns = True, free_mb = 1e6)):
+        assert r["calls"]["deferred_replies"] == 0, r["calls"]
+        for whole, sharded in zip(r["whole"], r["sharded"]):
+            assert (whole - sharded).norm() <= 1e-5 * whole.norm()
