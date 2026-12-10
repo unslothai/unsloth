@@ -859,3 +859,22 @@ def test_repo_tags_still_reach_a_strata_served_gguf(monkeypatch):
     assert inference_route._loaded_satisfies(f"{repo}:latest") is True
     assert inference_route._loaded_satisfies(f"{repo}:UD-IQ4_XS") is True
     assert inference_route._loaded_satisfies(f"{repo}:UD-Q4_K_XL") is False
+
+
+def test_a_loose_strata_pack_resolves_for_local_serving(tmp_path):
+    from core.inference import local_model_resolver
+
+    pack = tmp_path / "Qwen4-35B-A3B-Balanced.strata"
+    pack.write_bytes(b"x" * 4096)
+    info = SimpleNamespace(path = str(pack), source = "custom")
+    assert local_model_resolver._local_gguf_entry("custom/pack", info) is None
+
+    (tmp_path / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"x" * 4096)
+    entry = local_model_resolver._local_gguf_entry("custom/pack", info)
+    assert entry is not None and entry.load_path == str(pack)
+    # A sidecar is never a servable model.
+    mtp = tmp_path / "Qwen4-35B-A3B-MTP.strata"
+    mtp.write_bytes(b"x" * 4096)
+    assert (
+        local_model_resolver._local_gguf_entry("custom/mtp", SimpleNamespace(path = str(mtp))) is None
+    )

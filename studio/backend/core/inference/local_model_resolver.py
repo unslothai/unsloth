@@ -346,7 +346,10 @@ def _local_gguf_entry(
     try:
         if p.is_file():
             # Reject mmproj projectors: the standalone pass skips the filter the dir scan applies, so a switch could load one and evict the model.
-            if p.suffix.lower() != ".gguf" or detect_gguf_model(str(p)) is None:
+            from utils.gguf_names import is_main_strata_filename
+
+            loose = p.suffix.lower() == ".gguf" or is_main_strata_filename(p.name)
+            if not loose or detect_gguf_model(str(p)) is None:
                 return None
             return _LocalGgufEntry(loader_id, str(p), ())
         cache_repo_dir = None
