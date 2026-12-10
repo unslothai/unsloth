@@ -420,10 +420,32 @@ def _latch_enabled() -> bool:
 _CONTEXT_BYTES = 1 * 2**30
 
 
+def _device_storages(tensor: Any, depth: int = 0) -> list:
+    """``(device, storage key or None, bytes)`` per allocation behind ``tensor``. A traceable subclass (torchao int8 /
+    fp8 weights) has no storage of its own and reports its logical bf16 size: count the packed inner tensors it
+    holds, so a quantized denoiser counts its int8 bytes, not twice them."""
+    flatten = getattr(type(tensor), "__tensor_flatten__", None)
+    if flatten is not None and depth < 4:
+        try:
+            names, _ctx = tensor.__tensor_flatten__()
+            inner = [getattr(tensor, name, None) for name in names]
+            if inner:
+                return [s for t in inner if t is not None for s in _device_storages(t, depth + 1)]
+        except Exception:  # noqa: BLE001 - the logical size below only over-counts
+            pass
+    dev = getattr(tensor, "device", None)
+    try:
+        storage = tensor.untyped_storage()
+        return [(dev, (storage.data_ptr(), getattr(dev, "index", None)), int(storage.nbytes()))]
+    except Exception:  # noqa: BLE001 - storage-less tensors: their own size
+        return [(dev, None, int(tensor.numel() * tensor.element_size()))]
+
+
 def _resident_weight_bytes(pipe: Any, device: Any) -> int:
     """Parameter and buffer bytes of the pipe's modules that sit on ``device`` (the placement's resident set). A module
     other than the VAE under an accelerate / diffusers offload hook is room: the model offload moves it off before the
-    decode (its stable arena can still report device tensors at the gate) and group offload streams it."""
+    decode (its stable arena can still report device tensors at the gate) and group offload streams it. Quantized
+    weights count the bytes their inner tensors hold."""
     import torch
 
     from .diffusion_vae_oom import _hooked  # noqa: PLC0415
@@ -444,17 +466,16 @@ def _resident_weight_bytes(pipe: Any, device: Any) -> int:
         if mod is not vae and _hooked(mod):
             continue
         for t in (*mod.parameters(), *mod.buffers()):
-            dev = getattr(t, "device", None)
-            if getattr(dev, "type", None) != "cuda" or (index is not None and dev.index != index):
-                continue
-            try:
-                key = (t.untyped_storage().data_ptr(), dev.index)
-                if key in seen:
+            for dev, key, nbytes in _device_storages(t):
+                if getattr(dev, "type", None) != "cuda" or (
+                    index is not None and dev.index != index
+                ):
                     continue
-                seen.add(key)
-                total += int(t.untyped_storage().nbytes())
-            except Exception:  # noqa: BLE001 - storage-less tensors: their own size
-                total += int(t.numel() * t.element_size())
+                if key is not None:
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                total += nbytes
     return total
 
 

@@ -312,8 +312,8 @@ def test_card_budget_counts_resident_weights_not_free_memory(monkeypatch):
 
 
 def test_resident_weights_skip_offload_hooked_modules_but_keep_the_vae(monkeypatch):
-    """L4 model offload: the int8 transformer (9.3 GiB) still reported device tensors at the decode gate, so the card
-    budget came out 10.1 GiB and latched 704x704 where main decodes untiled. A hooked non-VAE module is room."""
+    """A non-VAE module under an accelerate / diffusers offload hook is room (model offload moves it off before the
+    decode, group offload streams it); the VAE always counts."""
 
     class _Dev:
         type = "cuda"
@@ -346,3 +346,86 @@ def test_resident_weights_skip_offload_hooked_modules_but_keep_the_vae(monkeypat
     vae, transformer, te = _M(1 * GiB, hooked = True), _M(9 * GiB, hooked = True), _M(7 * GiB)
     pipe = types.SimpleNamespace(vae = vae, transformer = transformer, text_encoder = te)
     assert U._resident_weight_bytes(pipe, torch.device("cuda", 0)) == 8 * GiB
+
+
+class _CudaDev:
+    type = "cuda"
+    index = 0
+
+
+class _Leaf:
+    """A plain device tensor: one storage of ``n`` bytes."""
+
+    def __init__(self, n):
+        self.device, self.n = _CudaDev(), n
+
+    def untyped_storage(self):
+        return types.SimpleNamespace(data_ptr = lambda: id(self), nbytes = lambda: self.n)
+
+
+class _Int8Weight:
+    """A torchao-style int8 weight: no storage of its own, a logical bf16 size, packed inner tensors."""
+
+    def __init__(self, logical):
+        self.device, self.logical = _CudaDev(), logical
+        self.qdata, self.scale, self.zero_point = _Leaf(logical // 2), _Leaf(logical // 512), None
+
+    def __tensor_flatten__(self):
+        return ["qdata", "scale", "zero_point"], None
+
+    def untyped_storage(self):
+        raise RuntimeError("Attempted to access the data pointer on an invalid python storage.")
+
+    def numel(self):
+        return self.logical // 2
+
+    def element_size(self):
+        return 2
+
+
+class _Mod(torch.nn.Module):
+    def __init__(self, *tensors):
+        super().__init__()
+        self.ts = tensors
+
+    def parameters(self, recurse = True):
+        return iter(self.ts)
+
+    def buffers(self, recurse = True):
+        return iter([])
+
+
+def test_resident_quantized_denoiser_counts_its_int8_bytes_not_its_bf16_size():
+    """L4, offload_policy group with an int8 Wan 2.2 5B denoiser: the plan keeps the transformer resident and streams
+    only the text encoder, so nothing is hooked. Its torchao weights report the bf16 size (9558 MiB), which put the card
+    budget at 10351 MiB and latched 704x704 tiles where the int8 bytes (~4.8 GiB) leave room for the untiled decode."""
+    vae = _Mod(_Leaf(1 * GiB))
+    transformer = _Mod(_Int8Weight(8 * GiB), _Leaf(GiB // 4))
+    pipe = types.SimpleNamespace(vae = vae, transformer = transformer)
+    expected = 1 * GiB + 4 * GiB + 8 * GiB // 512 + GiB // 4
+    assert U._resident_weight_bytes(pipe, torch.device("cuda", 0)) == expected
+
+
+def test_shared_inner_storages_count_once():
+    leaf = _Leaf(2 * GiB)
+    a, b = _Int8Weight(4 * GiB), _Int8Weight(4 * GiB)
+    a.qdata = b.qdata = leaf
+    pipe = types.SimpleNamespace(transformer = _Mod(a, b))
+    assert U._resident_weight_bytes(pipe, torch.device("cuda", 0)) == 2 * GiB + 2 * (4 * GiB // 512)
+
+
+def test_real_torchao_int8_weight_counts_its_inner_tensors():
+    torchao = pytest.importorskip("torchao.quantization")
+    config = getattr(torchao, "Int8WeightOnlyConfig", None)
+    if config is None:
+        pytest.skip("no Int8WeightOnlyConfig in this torchao")
+    m = torch.nn.Sequential(torch.nn.Linear(1024, 1024, bias = False)).to(torch.bfloat16)
+    try:
+        torchao.quantize_(m, config())
+    except Exception as exc:  # noqa: BLE001 - a torchao this host cannot quantize with
+        pytest.skip(f"torchao quantize_ failed: {exc}")
+    w = m[0].weight
+    if not hasattr(type(w), "__tensor_flatten__"):
+        pytest.skip("not a traceable subclass in this torchao")
+    counted = sum(n for _dev, _key, n in U._device_storages(w))
+    assert 1024 * 1024 <= counted < 1024 * 1024 * 2  # int8 codes plus scales, not the bf16 size
