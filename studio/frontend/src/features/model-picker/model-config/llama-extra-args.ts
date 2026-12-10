@@ -8,8 +8,8 @@ const NEEDS_QUOTING = /[\s"'\\]/;
 const DOUBLE_QUOTE_ESCAPES = /(["\\$`])/g;
 const DIGIT = /[0-9]/;
 const UNDERSCORE = /_/g;
-/** What an unquoted backslash can usefully escape; before anything else it is just lost. */
-const ESCAPABLE_UNQUOTED = /[\s"'\\]/;
+/** What an unquoted backslash can usefully escape: parseExtraArgs's separators, quotes, itself. */
+const ESCAPABLE_UNQUOTED = /[ \t\r\n"'\\]/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: mirroring the backend's own check
 // Same rule as CONTROL_IN_ARGV below and the backend's check.
 const CONTROL_CHARACTERS = /[\u0000-\u0008\u000b-\u001f]/;
@@ -786,7 +786,8 @@ export function diagnoseExtraArgs(
       .join(", ");
     out.push({
       level: "warning",
-      message: `A backslash outside quotes is dropped, so this passes ${passed}. Put the value in quotes or use forward slashes.`,
+      // Single, not double: double quotes still fold the \\ of a UNC path into one backslash.
+      message: `A backslash outside quotes is dropped, so this passes ${passed}. Put the value in single quotes to preserve backslashes. For file paths, you can also use forward slashes.`,
     });
   }
   if (tokens.length > EXTRA_ARGS_MAX_TOKENS) {

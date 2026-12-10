@@ -66,7 +66,7 @@ test("an unquoted Windows path warns with what will actually be passed", () => {
       {
         level: "warning",
         message:
-          'A backslash outside quotes is dropped, so this passes "C:Usersmemtp.gguf". Put the value in quotes or use forward slashes.',
+          'A backslash outside quotes is dropped, so this passes "C:Usersmemtp.gguf". Put the value in single quotes to preserve backslashes. For file paths, you can also use forward slashes.',
       },
     ]);
     assert.ok(extraArgsAreLoadable(found));

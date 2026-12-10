@@ -135,6 +135,21 @@ test("only a backslash before an ordinary character counts as dropped", () => {
   // Quoted backslashes are kept, so nothing is lost.
   assert.deepEqual(dropped("--x \"C:\\a\" --y 'C:\\b'"), []);
   assert.deepEqual(dropped("--a C:\\x --b ok --c \\d"), [1, 5]);
+  // Whitespace the parser does not split on is ordinary, so its backslash is lost too.
+  assert.deepEqual(dropped("--x a\\\u00a0b"), [1]);
+});
+
+test("only single quotes keep both backslashes of a UNC path", () => {
+  const unc = "\\\\server\\share\\m.gguf";
+  assert.deepEqual(parseExtraArgs(`--model-draft '${unc}'`).tokens, [
+    "--model-draft",
+    unc,
+  ]);
+  // Double quotes still read \\ as an escaped backslash.
+  assert.deepEqual(parseExtraArgs(`--model-draft "${unc}"`).tokens, [
+    "--model-draft",
+    "\\server\\share\\m.gguf",
+  ]);
 });
 
 test("shell metacharacters are literal, because nothing here runs a shell", () => {
