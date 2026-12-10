@@ -272,3 +272,34 @@ def test_lora_parameters_hand_the_proxy_and_the_int8_state(monkeypatch):
     del lora.base_layer.__dict__["_unsloth_fp8_lora"]
     W, W_quant, *_ = kutils.get_lora_parameters(lora)
     assert W is lora.base_layer.weight and W_quant is lora.base_layer.weight.quant_state
+
+
+def test_first_step_routes_4bit_and_kept_16bit_bases(monkeypatch):
+    # A dynamic 4-bit checkpoint keeps some layers 16 bit: those take the 16-bit int8 base, the rest the 4-bit one.
+    plain = torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16)
+    plain.weight.requires_grad_(False)
+    model = _qlora_model(extra = _Lora(plain))
+    model._unsloth_fp8_lora_recipe = f8t.INT8_LORA_RECIPE
+    model._unsloth_int8_lora_auto = True
+    model._unsloth_int8_lora_nf4 = f8t.INT8_LORA_NF4_ON
+    routed = []
+
+    def attach(kind):
+        def run(module, offload = None):
+            routed.append((kind, module))
+            state = types.SimpleNamespace(offloaded = False, device = torch.device("cpu"))
+            module.__dict__["_unsloth_fp8_lora"] = state
+            return state
+
+        return run
+
+    monkeypatch.setattr(int8_lora, "attach_int8_nf4_base", attach("nf4"))
+    monkeypatch.setattr(int8_lora, "attach_int8_lora_base", attach("16bit"))
+    monkeypatch.setattr(int8_lora, "nf4_eligible_base", lambda module: None)
+    monkeypatch.setattr(int8_lora, "min_hidden", lambda device = None: 0)
+    monkeypatch.setattr(f8t, "_prepare_fp8_lora_loss", lambda model: None)
+    monkeypatch.setattr(f8t, "_prepare_fp8_lora_operators", lambda model: None)
+    converted = f8t.enable_fp8_lora(model, allow_cpu = True)
+    assert len(converted) == 3
+    assert [kind for kind, _ in routed] == ["nf4", "nf4", "16bit"]
+    assert routed[2][1] is plain

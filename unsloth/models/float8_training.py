@@ -923,7 +923,8 @@ def int8_lora_auto_reason(
     except Exception:
         return "free host RAM is unknown"
     if from_nf4:
-        need = _nf4_master_bytes(model) + _INT8_LORA_AUTO_HOST_MARGIN
+        # Plus the 16-bit layers a dynamic 4-bit checkpoint keeps: their masters move to host RAM too.
+        need = _nf4_master_bytes(model) + _linear_master_bytes(model) + _INT8_LORA_AUTO_HOST_MARGIN
         if available < need:
             return f"{available / 2**30:.1f} GiB free host RAM, the 4-bit masters need {need / 2**30:.1f} GiB"
         # GPU memory is checked at the first training step (settle_int8_lora_auto), against that batch.
@@ -1194,6 +1195,27 @@ def _nf4_int8_candidates(model):
     return out
 
 
+def _nf4_int8_16bit_peak(model):
+    """Largest one-layer conversion peak of the 16-bit LoRA bases a dynamic 4-bit checkpoint keeps (their int8
+    codes replace a 16-bit weight that moves to host RAM, so converting them only frees GPU memory)."""
+    peak = 0
+    for module in model.modules():
+        base = getattr(module, "base_layer", None)
+        weight = getattr(base, "weight", None)
+        if (
+            base is None
+            or not hasattr(module, "lora_A")
+            or _nf4_linear(base)
+            or not isinstance(weight, torch.Tensor)
+            or weight.dtype not in (torch.bfloat16, torch.float16)
+            or weight.dim() != 2
+        ):
+            continue
+        N, K = weight.shape
+        peak = max(peak, N * K + 16 * min(N, 4096) * K)
+    return peak
+
+
 def _nf4_int8_growth(bases):
     """(GPU bytes the int8 codes add once the packed 4-bit weights leave, largest one-layer conversion peak)."""
     grow = peak = 0
@@ -1247,6 +1269,7 @@ def _settle_int8_lora_nf4(model, inputs):
     if reserve is None:
         return _stay("this step's memory cannot be estimated")
     grow, peak = _nf4_int8_growth(bases)
+    peak = max(peak, _nf4_int8_16bit_peak(model))
     try:
         usable = _cuda_free_bytes(
             device.index if device.index is not None else torch.cuda.current_device()
@@ -2463,10 +2486,13 @@ def enable_fp8_lora(
             continue
         if from_fp8 and id(base) in from_fp8:
             _fp8_linear_to_16bit(base, from_fp8[id(base)])
-        if nf4 is not None:
-            attached = getattr(
-                type(base.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_nf4", False
-            )
+        # A 4-bit checkpoint can keep some layers 16 bit (dynamic quants): those convert as 16-bit bases.
+        base_nf4 = nf4 is not None and (
+            _nf4_linear(base)
+            or getattr(type(base.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_nf4", False)
+        )
+        if base_nf4:
+            attached = "_unsloth_fp8_lora" in base.__dict__
             why = None if attached else kernels.nf4_eligible_base(base)
         else:
             why = kernels.eligible_base(base)
@@ -2496,11 +2522,11 @@ def enable_fp8_lora(
             # The automatic pick was sized for a host master; int8 codes beside a GPU master only add memory.
             skipped[name] = "its 16-bit master cannot move to host RAM (automatic int8 base)"
             continue
-        if nf4 is not None and reads_raw:
+        if base_nf4 and reads_raw:
             # The packed 4-bit master leaves the GPU; a direct weight reader must keep it.
             skipped[name] = "its 4-bit weight is read directly (automatic int8 base)"
             continue
-        if nf4 is not None:
+        if base_nf4:
             attach = kernels.attach_int8_nf4_base
         else:
             attach = kernels.attach_int8_lora_base if int8 else kernels.attach_fp8_lora_base
