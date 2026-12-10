@@ -599,7 +599,7 @@ def _resume_data_skip_mismatch(saved, current, global_step):
     if not isinstance(saved, dict) or not isinstance(current, dict) or not global_step:
         return None
     old, new = saved.get("rows_per_step"), current.get("rows_per_step")
-    if not old or not new or old == new:
+    if not old or not new:
         return None
     (old_epoch, old_at), (new_epoch, new_at) = (
         _data_position(saved, global_step),
@@ -625,6 +625,12 @@ def _resume_data_skip_mismatch(saved, current, global_step):
         effect = (
             f"this resume starts at sample {new_at} of epoch {new_epoch + 1}, but the checkpoint "
             f"stopped at sample {old_at} of epoch {old_epoch + 1}"
+        )
+    if old == new:
+        return (
+            f"Unsloth: resuming at step {global_step} with {saved.get('updates_per_epoch')} "
+            f"optimizer steps per epoch in the checkpoint but {current.get('updates_per_epoch')} now "
+            f"({split(current)}; the dataset size or dataloader_drop_last changed), so {effect}."
         )
     return (
         f"Unsloth: resuming at step {global_step} with {new} samples per optimizer step "

@@ -229,6 +229,9 @@ def test_map_style_resume_position_counts_whole_epochs():
     assert "skips 2 samples" in message and "epoch 2" in message
     message = _resume_data_skip_mismatch(layout(4, 5), layout(8, 3), 4)
     assert "starts at sample 8 of epoch 2" in message and "sample 16 of epoch 1" in message
+    # drop_last: the same samples per step can still split the epoch differently (2 vs 1 steps).
+    message = _resume_data_skip_mismatch(layout(8, 2), layout(8, 1), 1)
+    assert "starts at sample 0 of epoch 2" in message and "sample 8 of epoch 1" in message
 
 
 def test_layout_uses_effective_batch_and_data_parallel_ranks():
