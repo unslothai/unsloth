@@ -464,9 +464,9 @@ class ReplicaProcess:
             except Exception:  # noqa: BLE001
                 popen_kwargs, spawn_on_lifetime_thread = {}, None
             try:
-                from utils.process_lifetime import adopt_pid, is_process_shutting_down
+                from utils.process_lifetime import adopt_pid, forget_pid, is_process_shutting_down
             except Exception:  # noqa: BLE001
-                adopt_pid, is_process_shutting_down = None, lambda: False
+                adopt_pid, forget_pid, is_process_shutting_down = None, None, lambda: False
 
             def _spawn() -> subprocess.Popen:
                 return subprocess.Popen(
@@ -497,6 +497,8 @@ class ReplicaProcess:
                 try:
                     self.process.kill()
                     self.process.wait(timeout = 5)
+                    if forget_pid is not None and self.process.poll() is not None:
+                        forget_pid(self.process.pid)
                 except Exception:  # noqa: BLE001 -- the reap is best-effort; PDEATHSIG backs it up
                     pass
                 raise ReplicaFailure("Unsloth began shutting down while an image replica started")
