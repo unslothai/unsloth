@@ -165,6 +165,7 @@ def test_outputs_match_the_per_tag_scan(monkeypatch):
         "<function=f><parameter=p>"
         + "<function=a><parameter=x></parameter>" * 25000
         + "</parameter></function>",
+        "<function=f><parameter=p>" + "</tool_call>" * 80000 + "</parameter></function>",
     ],
     ids = [
         "openers_in_a_value",
@@ -176,6 +177,7 @@ def test_outputs_match_the_per_tag_scan(monkeypatch):
         "literal_param_openers_after_text",
         "example_calls_in_a_value",
         "incomplete_example_calls_in_a_value",
+        "wrapper_closes_in_a_value",
     ],
 )
 def test_a_megabyte_of_adversarial_markup_parses_in_linear_time(text):

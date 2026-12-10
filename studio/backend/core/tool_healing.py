@@ -820,6 +820,129 @@ class _OpenParameterIndex:
         return not (i < len(closers) and closers[i] <= pos)
 
 
+class _QuotedTags:
+    """Tags quoted inside parameter values for one text: whether an open value still closes, and
+    complete calls quoted in one (data up to their close, and the value after them up to its next
+    parameter tag). Every lookup bisects tables built once, keeping the parse linear."""
+
+    __slots__ = (
+        "_content",
+        "_inside",
+        "_events",
+        "_balance",
+        "_suffix_max",
+        "_param_tags",
+        "_last_close",
+        "_scanned_to",
+        "example_starts",
+        "example_ends",
+        "unclosed",
+        "call_closed",
+    )
+
+    @staticmethod
+    def closed_before(content: str, lo: int, pos: int) -> bool:
+        """Exact shortcut for ``not inside(pos)``: a ``</parameter>`` follows the last opener in [lo, pos)."""
+        opener = content.rfind("<parameter=", lo, pos)
+        return opener >= 0 and content.find(_PARAM_CLOSE_TAG, opener, pos) >= 0
+
+    def __init__(self, content: str, inside) -> None:
+        self._content = content
+        self._inside = inside
+        self._events = None
+        self._param_tags = None
+        self._last_close = -1
+        # A failed example scan is not repeated by later openers.
+        self._scanned_to = 0
+        self.example_starts: list = []
+        self.example_ends: list = []
+        # Quoted openers whose value had not closed yet (mid-stream): the call cannot be complete.
+        self.unclosed: list = []
+        self.call_closed = False
+
+    def _build(self) -> None:
+        content = self._content
+        events = [(m.start(), -1) for m in _TC_PARAM_START_RE.finditer(content)]
+        at = content.find(_PARAM_CLOSE_TAG)
+        while at >= 0:
+            events.append((at, 1))
+            at = content.find(_PARAM_CLOSE_TAG, at + 1)
+        events.sort()
+        self._events = events
+        self._balance = list(itertools.accumulate(delta for _at, delta in events))
+        self._suffix_max = list(reversed(list(itertools.accumulate(reversed(self._balance), max))))
+
+    def value_closes_later(self, pos: int) -> bool:
+        """Closers-minus-openers balance: a value open at pos closes only if it later exceeds its level."""
+        if self._events is None:
+            self._build()
+        i = bisect.bisect_left(self._events, (pos,))
+        level = self._balance[i - 1] if i else 0
+        return i < len(self._events) and self._suffix_max[i] > level
+
+    def in_example(self, pos: int) -> bool:
+        i = bisect.bisect_right(self.example_starts, pos) - 1
+        if i < 0:
+            return False
+        end = self.example_ends[i]
+        if pos < end:
+            return True
+        tags = self._param_tags
+        j = bisect.bisect_left(tags, end)
+        return not (j < len(tags) and tags[j] < pos) and self._last_close > pos
+
+    def _closes_call(self, cm) -> bool:
+        if self.in_example(cm.start()):
+            return False
+        if not self._inside(cm.start()):
+            return True
+        return cm.group() != _FUNC_CLOSE_TAG and not self.value_closes_later(cm.start())
+
+    def note_opener(self, start: int, scan_from: int) -> None:
+        """A quoted ``<function=`` at start; sets call_closed if a real closer since scan_from ended the call."""
+        content = self._content
+        self.call_closed = any(
+            map(self._closes_call, _CALL_CLOSE_RE.finditer(content, scan_from, start))
+        )
+        if self.call_closed:
+            return
+        if not self.value_closes_later(start):
+            self.unclosed.append(start)
+        elif not self.example_ends or start >= self.example_ends[-1]:
+            self._add_example(start)
+
+    def unclosed_within(self, lo: int, hi: int) -> bool:
+        i = bisect.bisect_left(self.unclosed, lo)
+        return i < len(self.unclosed) and self.unclosed[i] < hi
+
+    def _add_example(self, start: int) -> None:
+        if start < self._scanned_to:
+            return
+        content = self._content
+        if self._param_tags is None:
+            if self._events is None:
+                self._build()
+            self._param_tags = [at for at, _delta in self._events]
+            self._last_close = content.rfind(_PARAM_CLOSE_TAG)
+        depth = 0
+        m = None
+        for m in _EXAMPLE_TAG_RE.finditer(content, start):
+            if m.group(1):
+                depth += 1
+            elif m.group(2):
+                if not depth:
+                    break
+                depth -= 1
+            else:
+                if not depth:
+                    close = _EXAMPLE_CLOSE_RE.match(content, m.end())
+                    self.example_starts.append(start)
+                    self.example_ends.append(close.end() if close else m.end())
+                    return
+                break
+        self._scanned_to = m.end() if m else len(content)
+
+
 def _func_close_index(
     content: str,
     body_start: int,
@@ -1143,99 +1266,23 @@ def parse_tool_calls_from_text(
     coverage_starts = [s for s, _e in coverage]
     coverage_max_ends = list(itertools.accumulate((e for _s, e in coverage), max))
 
-    # A value open at pos can still close only if the closers-minus-openers balance later exceeds its level at pos.
-    param_events: list = []
-    param_balance: list = []
-    param_suffix_max: list = []
-
-    def _value_closes_later(pos: int) -> bool:
-        if not param_events:
-            param_events.extend((m.start(), -1) for m in _TC_PARAM_START_RE.finditer(content))
-            at = content.find(_PARAM_CLOSE_TAG)
-            while at >= 0:
-                param_events.append((at, 1))
-                at = content.find(_PARAM_CLOSE_TAG, at + 1)
-            param_events.sort()
-            param_balance.extend(itertools.accumulate(delta for _at, delta in param_events))
-            param_suffix_max.extend(
-                reversed(list(itertools.accumulate(reversed(param_balance), max)))
-            )
-        i = bisect.bisect_left(param_events, (pos,))
-        level = param_balance[i - 1] if i else 0
-        return i < len(param_events) and param_suffix_max[i] > level
-
-    # A complete call quoted in an open value is data, as is that value up to its next parameter tag.
-    example_starts: list = []
-    example_ends: list = []
-    param_tags: list = []
-    last_param_close = content.rfind(_PARAM_CLOSE_TAG)
-
-    # A failed scan is not repeated by later openers, keeping this linear.
-    scanned_to = [0]
-
-    def _add_example(start: int) -> None:
-        if start < scanned_to[0]:
-            return
-        if not param_tags:
-            param_tags.extend(
-                m.start() for m in _EXAMPLE_TAG_RE.finditer(content) if m.group(3) is None
-            )
-        depth = 0
-        m = None
-        for m in _EXAMPLE_TAG_RE.finditer(content, start):
-            if m.group(1):
-                depth += 1
-            elif m.group(2):
-                if not depth:
-                    break
-                depth -= 1
-            else:
-                if not depth:
-                    close = _EXAMPLE_CLOSE_RE.match(content, m.end())
-                    example_starts.append(start)
-                    example_ends.append(close.end() if close else m.end())
-                    return
-                break
-        scanned_to[0] = m.end() if m else len(content)
-
-    def _in_example(pos: int) -> bool:
-        i = bisect.bisect_right(example_starts, pos) - 1
-        if i < 0:
-            return False
-        end = example_ends[i]
-        if pos < end:
-            return True
-        j = bisect.bisect_left(param_tags, end)
-        return not (j < len(param_tags) and param_tags[j] < pos) and last_param_close > pos
-
     def _covered(pos: int) -> bool:
         i = bisect.bisect_right(coverage_starts, pos) - 1
         return i >= 0 and pos < coverage_max_ends[i]
 
     mention_spans = tag_mention_spans(content) if "<function" in content else []
 
-    def _closes_call(cm) -> bool:
-        if _in_example(cm.start()):
-            return False
-        if not inside(cm.start()):
-            return True
-        return cm.group() != _FUNC_CLOSE_TAG and not _value_closes_later(cm.start())
-
+    # Built the first time a tag sits inside a value; plain calls never pay for it.
+    quoted = None
     func_starts = []
-    unclosed_quotes: list = []
     open_scan = None
     for fm in _TC_FUNC_START_RE.finditer(content):
-        if inside(fm.start()) or _in_example(fm.start()):
+        if inside(fm.start()) or (quoted is not None and quoted.in_example(fm.start())):
             if open_scan is not None:
-                if any(map(_closes_call, _CALL_CLOSE_RE.finditer(content, open_scan, fm.start()))):
-                    open_scan = None
-                else:
-                    open_scan = fm.start()
-                    if not _value_closes_later(fm.start()):
-                        # Its value has not closed yet (mid-stream), so the call cannot be complete.
-                        unclosed_quotes.append(fm.start())
-                    elif not example_ends or fm.start() >= example_ends[-1]:
-                        _add_example(fm.start())
+                if quoted is None:
+                    quoted = _QuotedTags(content, inside)
+                quoted.note_opener(fm.start(), open_scan)
+                open_scan = None if quoted.call_closed else fm.start()
             continue
         if (
             # `<function=NAME>` alone in backticks names the format; the display keeps it, so it must not run.
@@ -1252,12 +1299,27 @@ def parse_tool_calls_from_text(
         body_start = fm.end()
         next_func = func_starts[idx + 1].start() if idx + 1 < len(func_starts) else len(content)
         # Bounded at the next opener, where body_end is capped anyway.
-        end_tag = None
-        for cm in _TC_END_TAG_RE.finditer(content, body_start, next_func):
-            if _in_example(cm.start()) or (inside(cm.start()) and _value_closes_later(cm.start())):
-                continue
-            end_tag = cm
-            break
+        end_tag = _TC_END_TAG_RE.search(content, body_start, next_func)
+        if not (
+            end_tag is None
+            or (quoted is None and _QuotedTags.closed_before(content, body_start, end_tag.start()))
+        ):
+            end_tag = None
+            first = True
+            for cm in _TC_END_TAG_RE.finditer(content, body_start, next_func):
+                pos = cm.start()
+                # Only the first candidate takes the shortcut: its scan stays within this body.
+                shortcut = first and _QuotedTags.closed_before(content, body_start, pos)
+                first = False
+                if quoted is not None and quoted.in_example(pos):
+                    continue
+                if not shortcut and inside(pos):
+                    if quoted is None:
+                        quoted = _QuotedTags(content, inside)
+                    if quoted.value_closes_later(pos):
+                        continue
+                end_tag = cm
+                break
         if end_tag:
             body_end = end_tag.start()
         else:
@@ -1268,15 +1330,21 @@ def parse_tool_calls_from_text(
             content,
             body_start,
             body,
-            inside = (lambda pos: inside(pos) or _in_example(pos)) if example_starts else inside,
+            inside = (
+                (lambda pos, q = quoted: inside(pos) or q.in_example(pos))
+                if quoted is not None and quoted.example_starts
+                else inside
+            ),
         )
         if close_idx >= 0:
             span_end = body_start + close_idx + len(_FUNC_CLOSE_TAG)
             body = body[:close_idx]
-            if not allow_incomplete and unclosed_quotes:
-                i = bisect.bisect_left(unclosed_quotes, body_start)
-                if i < len(unclosed_quotes) and unclosed_quotes[i] < span_end:
-                    continue
+            if (
+                not allow_incomplete
+                and quoted is not None
+                and quoted.unclosed_within(body_start, span_end)
+            ):
+                continue
         elif not allow_incomplete:
             continue
         else:
@@ -1287,12 +1355,22 @@ def parse_tool_calls_from_text(
         arguments: dict = {}
         # Openers inside an open value are literal, unless a line-start one sits in a value missing its own close (dropped </parameter>).
         param_starts = list(_TC_PARAM_START_RE.finditer(body))
-        body_inside = _OpenParameterIndex(body).inside
-        outer = [
-            pm
-            for pm in param_starts
-            if not body_inside(pm.start()) and not _in_example(body_start + pm.start())
-        ]
+        if (quoted is None or not quoted.example_starts) and (
+            len(param_starts) < 2
+            or all(
+                body.find(_PARAM_CLOSE_TAG, prev.end(), pm.start()) >= 0
+                for prev, pm in zip(param_starts, param_starts[1:])
+            )
+        ):
+            outer = param_starts
+        else:
+            body_inside = _OpenParameterIndex(body).inside
+            outer = [
+                pm
+                for pm in param_starts
+                if not body_inside(pm.start())
+                and not (quoted is not None and quoted.in_example(body_start + pm.start()))
+            ]
         if len(outer) < len(param_starts):
             outer_at = {pm.start() for pm in outer}
             inner_count = [0] * len(outer)

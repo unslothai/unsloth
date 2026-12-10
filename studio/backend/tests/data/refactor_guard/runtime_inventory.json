@@ -430,6 +430,7 @@
       "_OpenParameterIndex",
       "_PARAM_CLOSE_TAG",
       "_PAT_REQUIRED_TOKEN",
+      "_QuotedTags",
       "_REHEARSAL_CLOSED_STRIP_RE",
       "_REHEARSAL_RE",
       "_REHEARSAL_STRIP_PATS",

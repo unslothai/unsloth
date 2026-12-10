@@ -2852,6 +2852,51 @@
         "decorators": [],
         "kind": "def",
         "signature": "text: str"
+      },
+      "_QuotedTags": {
+        "bases": [],
+        "decorators": [],
+        "kind": "class",
+        "methods": {
+          "__init__": {
+            "decorators": [],
+            "signature": "self, content: str, inside"
+          },
+          "_add_example": {
+            "decorators": [],
+            "signature": "self, start: int"
+          },
+          "_build": {
+            "decorators": [],
+            "signature": "self"
+          },
+          "_closes_call": {
+            "decorators": [],
+            "signature": "self, cm"
+          },
+          "closed_before": {
+            "decorators": [
+              "staticmethod"
+            ],
+            "signature": "content: str, lo: int, pos: int"
+          },
+          "in_example": {
+            "decorators": [],
+            "signature": "self, pos: int"
+          },
+          "note_opener": {
+            "decorators": [],
+            "signature": "self, start: int, scan_from: int"
+          },
+          "unclosed_within": {
+            "decorators": [],
+            "signature": "self, lo: int, hi: int"
+          },
+          "value_closes_later": {
+            "decorators": [],
+            "signature": "self, pos: int"
+          }
+        }
       }
     }
   }
