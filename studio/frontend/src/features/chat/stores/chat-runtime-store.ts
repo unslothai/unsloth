@@ -5837,7 +5837,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>((set, get) => ({
               .getState()
               .providers.find((p) => p.id === parsed.providerId)
           : null;
-        // Max carried from another connection's window is Max here too, unless this model remembers its own.
+        // Max stays Max across windows, unless this model remembers its own value.
         if (
           provider &&
           externalMaxTokensUnboundedAtMax(

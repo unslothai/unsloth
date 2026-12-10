@@ -211,7 +211,6 @@ test("Max carries across models whose servers report different windows", async (
     null,
   );
 
-  // A chosen value is carried as is.
   select(runtime, small.id, 40000);
   store.getState().setCheckpoint(buildExternalModelId(small.id, OTHER));
   assert.equal(store.getState().params.maxTokens, 40000);
