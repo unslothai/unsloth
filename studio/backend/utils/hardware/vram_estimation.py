@@ -127,6 +127,8 @@ class TrainingVramConfig:
     optimizer: str = "adamw_8bit"
     load_in_4bit: bool = True
     attention_implementation: str = "flash_attention_2"
+    # GPU bytes of weights kept as stored (fp8 / packed NVFP4); replaces the computed 16-bit or NF4 size.
+    model_weights_override: Optional[int] = None
 
 
 @dataclass
@@ -233,7 +235,12 @@ def _compute_dense_layer_indices(text_config, total_layers: int) -> tuple:
 
 def extract_arch_config(hf_config) -> Optional[ModelArchConfig]:
     text_config = getattr(hf_config, "text_config", None) or hf_config
-    quantization_config = getattr(hf_config, "quantization_config", None) or {}
+    # Some multimodal checkpoints keep it under text_config only.
+    quantization_config = (
+        getattr(hf_config, "quantization_config", None)
+        or getattr(text_config, "quantization_config", None)
+        or {}
+    )
     if not isinstance(quantization_config, dict):
         to_dict = getattr(quantization_config, "to_dict", None)
         quantization_config = to_dict() if to_dict else getattr(quantization_config, "__dict__", {})
@@ -1260,6 +1267,8 @@ def estimate_training_vram(arch: ModelArchConfig, config: TrainingVramConfig) ->
     load_in_4bit = config.load_in_4bit or method == "qlora"
 
     model_weights = compute_model_weights_bytes(arch, method, load_in_4bit)
+    if config.model_weights_override is not None:
+        model_weights = config.model_weights_override
 
     lora_params = 0
     lora_adapter_bytes = 0

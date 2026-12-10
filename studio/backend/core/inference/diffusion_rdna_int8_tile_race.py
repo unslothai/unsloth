@@ -35,6 +35,20 @@ RACE_TILES = (
     (128, 128, 128, 4, 4, 2),
 )
 _SOURCES = ("diffusion_rdna_int8_tile_race.py", "diffusion_native_w8a8_rdna.py")
+# arch -> store keys whose race keeps today's tile (gfx1151 FLUX.3 Klein, rows 4096 / 8192): no first-session
+# race. Today's tile is the default build, so output is unchanged; UNSLOTH_NATIVE_INT8_RDNA_TILE_RACE=1 races them.
+PRERACED_TODAY: dict = {
+    "gfx1151": frozenset(
+        {
+            "3072x3072|m4096|torch.bfloat16|bias0|today64x128x128x8x4x2",
+            "3072x3072|m8192|torch.bfloat16|bias0|today64x128x128x8x4x2",
+            "18432x3072|m4096|torch.bfloat16|bias0|today64x128x128x8x4x2",
+            "18432x3072|m8192|torch.bfloat16|bias0|today64x128x128x8x4x2",
+            "3072x9216|m4096|torch.bfloat16|bias0|today128x128x128x8x8x2",
+            "3072x9216|m8192|torch.bfloat16|bias0|today128x128x128x8x8x2",
+        }
+    ),
+}
 
 _MISSING = object()
 _LOCK = threading.Lock()
@@ -87,6 +101,23 @@ def _arch_ok(index: int) -> bool:
         return _device_gfx_arch(torch, int(index)) in _RACE_ARCHS
     except Exception:  # noqa: BLE001
         return False
+
+
+def _card_arch(index: int) -> Optional[str]:
+    try:
+        import torch
+
+        from .rocm_bf16 import _device_gfx_arch
+        return _device_gfx_arch(torch, int(index))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _preraced_today(index: int, skey: str) -> bool:
+    """Whether this card's arch ships a pre-raced "today's tile" verdict for ``skey`` (auto mode only)."""
+    if race_mode() != "auto":
+        return False
+    return skey in PRERACED_TODAY.get(str(_card_arch(index) or ""), frozenset())
 
 
 def _skey(key: tuple, today_cfg: tuple) -> str:
@@ -218,6 +249,14 @@ def pick(
         return got
     if not _arch_ok(index):
         _STATE["picks"][key] = None
+        return None
+    if _preraced_today(index, _skey(key, today_cfg)):
+        with _LOCK:
+            _STATE["picks"][key] = None
+            _STATE["info"][f"cuda:{int(index)}|{_skey(key, today_cfg)}"] = {
+                "pick": None,
+                "source": "preraced",
+            }
         return None
     import torch
 

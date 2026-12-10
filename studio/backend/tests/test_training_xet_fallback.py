@@ -41,6 +41,9 @@ def _stub(name, mod):
 _lg = _types.ModuleType("loggers")
 _lg.get_logger = lambda name: logging.getLogger(name)
 _stub("loggers", _lg)
+_je = _types.ModuleType("loggers.job_errors")
+_je.log_job_error = lambda *a, **k: None
+_stub("loggers.job_errors", _je)
 _stub("structlog", _types.ModuleType("structlog"))
 _hw = _types.ModuleType("utils.hardware")
 _hw.get_device = lambda: _types.SimpleNamespace(value = "cpu")
@@ -61,6 +64,7 @@ from core.training.training import TrainingBackend
 # Restore stubs: a leaked bare ``structlog`` breaks later modules that log at import.
 for _name in (
     "loggers",
+    "loggers.job_errors",
     "structlog",
     "utils.hardware",
     "utils.native_path_leases",

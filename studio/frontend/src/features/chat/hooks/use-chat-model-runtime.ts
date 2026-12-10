@@ -5,6 +5,7 @@ import { modelErrorToast } from "@/lib/model-error-toast";
 import {
   engineDisplayName,
   engineForModel,
+  ggufOnManagedEngine,
   templateOverrideForEngine,
 } from "@/lib/managed-engine";
 import {
@@ -1675,6 +1676,7 @@ export function useChatModelRuntime() {
                 ids,
                 savedIndexKind,
                 status.is_diffusion ?? false,
+                status.is_gguf === true && !ggufOnManagedEngine(true, status.engine),
               ),
             defaultEngineGpuIds: defaultEngineGpuIds(),
             normalizeSpeculative: normalizeSpeculativeType,
@@ -1728,6 +1730,8 @@ export function useChatModelRuntime() {
                 pendingConfig.selectedGpuIds,
                 pendingConfig.selectedGpuIndexKind,
                 confirmedStatus.is_diffusion ?? false,
+                confirmedStatus.is_gguf === true &&
+                  !ggufOnManagedEngine(true, confirmedStatus.engine),
               );
               const hydrated = useChatRuntimeStore.getState();
               if (!sameGpuSelection(hydrated.selectedGpuIds, picked)) {
@@ -2074,16 +2078,18 @@ export function useChatModelRuntime() {
           const previousMlxExpertOffload = rollbackConfig
             ? (rollbackConfig.mlxExpertOffload ?? null)
             : useChatRuntimeStore.getState().mlxExpertOffload;
+          // An unclassifiable GGUF may still be DiffusionGemma, so its pick is not llama.cpp-filtered.
+          let ggufDiffusionUnknown = false;
           if (isGguf && isDiffusion === undefined) {
             // Prepare the token like validateModel: the Hub 401s an invalid header even for public repos.
-            isDiffusion = (
-              await fetchGgufStagedMetadata({
-                model_path: loadPath,
-                gguf_variant: ggufVariant ?? null,
-                hf_token: hfToken,
-                nativePathToken: nativePathToken ?? null,
-              })
-            ).isDiffusion;
+            const staged = await fetchGgufStagedMetadata({
+              model_path: loadPath,
+              gguf_variant: ggufVariant ?? null,
+              hf_token: hfToken,
+              nativePathToken: nativePathToken ?? null,
+            });
+            isDiffusion = staged.isDiffusion;
+            ggufDiffusionUnknown = staged.diffusionUnknown;
           }
           // The staged-metadata read cannot be aborted, so check after it.
           if (abortCtrl.signal.aborted) throw new Error("Cancelled");
@@ -2216,12 +2222,18 @@ export function useChatModelRuntime() {
           ) {
             await ensureGpuDeviceCache();
           }
+          // Strata brings its own binary, so llama.cpp coverage only gates Studio's own GGUF loads.
+          const llamaGguf =
+            isGguf &&
+            !ggufDiffusionUnknown &&
+            !ggufOnManagedEngine(true, stateBeforeUnload.params.engine);
           const stagedGpuIds =
             pendingLoadConfig?.selectedGpuIds !== undefined
               ? reconcilePersistedGpuIds(
                   pendingLoadConfig.selectedGpuIds,
                   pendingLoadConfig.selectedGpuIndexKind,
                   targetIsDiffusion,
+                  llamaGguf,
                 )
               : null;
           let loadSelectedGpuIds =
@@ -2231,6 +2243,7 @@ export function useChatModelRuntime() {
                   stateBeforeUnload.selectedGpuIds,
                   stateBeforeUnload.selectedGpuIndexKind,
                   targetIsDiffusion,
+                  llamaGguf,
                 );
           loadSplitRatio = reconcileTensorSplit(
             loadSplitRatio,
@@ -2859,6 +2872,8 @@ export function useChatModelRuntime() {
               reasoningStyle,
               supportsReasoningOff: reasoningStyle !== "reasoning_effort",
               reasoningEffortLevels,
+              reasoningEffortDefault: (loadResponse.reasoning_effort_default ??
+                null) as ReasoningEffort | null,
               reasoningEffort: clampedReasoningEffort,
               supportsPreserveThinking,
               preserveThinking:
@@ -2874,6 +2889,7 @@ export function useChatModelRuntime() {
                 : resolveToolsEnabledOnLoad(supportsTools)),
               kvCacheDtype: loadedKv,
               loadedKvCacheDtype: loadedKv,
+              loadedEffectiveKvCacheDtype: loadResponse.effective_cache_type_kv ?? loadedKv,
               ...mlxRuntimeStateFrom(loadResponse),
               tensorParallel: loadedTp,
               loadedTensorParallel: loadedTp,
@@ -2956,7 +2972,7 @@ export function useChatModelRuntime() {
             syncModelCapabilities(modelId, loadResponse);
             const store = useChatRuntimeStore.getState();
             const p = recommendedValuesForPick(
-              resolveQwenThinkingParams(modelId, nextReasoningEnabled),
+              resolveQwenThinkingParams(modelId, nextReasoningEnabled, loadResponse.gguf_variant ?? ggufVariant),
               store.activePresetSource,
               store.presetEditedKeys,
             );
@@ -3152,6 +3168,7 @@ export function useChatModelRuntime() {
                     rollbackResponse.spec_draft_n_max ?? null,
                   loadedSpecDraftModel: rollbackResponse.spec_draft_model ?? null,
                   loadedKvCacheDtype: rollbackResponse.cache_type_kv ?? null,
+                  loadedEffectiveKvCacheDtype: rollbackResponse.effective_cache_type_kv ?? rollbackResponse.cache_type_kv ?? null,
                   ...mlxRuntimeStateFrom(rollbackResponse),
                   mlxKvQuant: previousMlxKvQuant,
                   mlxInt8Prefill: previousMlxInt8Prefill,

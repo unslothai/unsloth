@@ -237,5 +237,68 @@ def test_dropdown_unchanged(form):
         assert page.locator("select").input_value() == expected
 
 
+TRANSPARENT = "opacity: 0; position: absolute; inset: 0; margin: 0"
+DRAWN_FORM = (
+    f'<label style="position: relative; display: block"><span><input type="radio" name="plan" checked style="{TRANSPARENT}"></span><span>Monthly</span></label>'
+    f'<label style="position: relative; display: block"><span><input type="radio" name="plan" style="{TRANSPARENT}"></span><span>Yearly</span></label>'
+    '<div style="position: relative"><input id="agree" type="checkbox" style="position: absolute; z-index: -1; opacity: 0">'
+    '<label for="agree">I agree</label></div>'
+    f'<label style="position: relative; display: block"><input type="checkbox" role="switch" checked style="{TRANSPARENT}">Dark mode</label>'
+)
+
+
+def test_transparent_native_toggles_are_listed_and_set(form):
+    page, run, refs = form(DRAWN_FORM)
+    text = run("snapshot")["text"]
+    for line in (
+        f'[{refs["Monthly"]}] radio "Monthly" checked',
+        f'[{refs["Yearly"]}] radio "Yearly" unchecked',
+        f'[{refs["I agree"]}] checkbox "I agree" unchecked',
+        f'[{refs["Dark mode"]}] switch "Dark mode" checked',
+    ):
+        assert line in text.splitlines(), text
+    assert run("find", query = "Yearly")["text"].startswith(f'[{refs["Yearly"]}] radio "Yearly"')
+    assert run("select", ref = refs["Yearly"], value = "true")["ok"]
+    assert run("select", ref = refs["I agree"], value = "true")["ok"]
+    assert page.locator("input[type=radio]").evaluate_all("nodes => nodes.map(n => n.checked)") == [
+        False,
+        True,
+    ]
+    assert page.locator("#agree").is_checked()
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<div style="opacity: 0"><label><input type="checkbox">Secret</label></div>',
+        '<input type="text" aria-label="Secret" style="opacity: 0">',
+    ],
+)
+def test_other_transparent_content_stays_out(form, html):
+    page, run, refs = form(html)
+    assert "Secret" not in run("snapshot")["text"]
+    assert "Nothing on this page matches" in run("find", query = "Secret")["text"]
+
+
+def test_content_visibility_hidden_toggle_stays_out_of_find(form):
+    page, run, refs = form(
+        '<div style="content-visibility: hidden"><label><input type="checkbox">Secret</label></div>'
+    )
+    assert "Nothing on this page matches" in run("find", query = "Secret")["text"]
+
+
+def test_input_switch_reads_aria_checked(form):
+    page, run, refs = form(
+        '<input type="button" role="switch" aria-checked="true" aria-label="Wifi"'
+        " onclick=\"this.setAttribute('aria-checked', this.getAttribute('aria-checked') === 'true' ? 'false' : 'true')\">"
+    )
+    line = f'[{refs["Wifi"]}] switch "Wifi" checked'
+    assert line in run("snapshot")["text"].splitlines()
+    assert run("find", query = "Wifi")["text"].startswith(line)
+    assert run("select", ref = refs["Wifi"], value = "true")["note"] == "Already checked."
+    assert run("select", ref = refs["Wifi"], value = "false")["ok"]
+    assert page.locator("input").get_attribute("aria-checked") == "false"
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-q", "--confcutdir", str(Path(__file__).parent)]))

@@ -151,7 +151,10 @@ def pair_decline(
     module: Any,
     fallback_forward: Any = None,
     expert: bool = False,
+    placed: bool = True,
 ) -> Optional[str]:
+    """Why the guidance branches cannot pair per streamed block, or None. ``placed=False`` (before the offload hooks
+    exist) stops after the checks the placement does not decide."""
     if not cfg_pair_enabled():
         return f"{CFG_PAIR_ENV}=0"
     name = type(module).__name__
@@ -165,6 +168,8 @@ def pair_decline(
     blocks = getattr(module, "_modules", {}).get(spec[0])
     if not isinstance(blocks, torch.nn.ModuleList) or not len(blocks):
         return "no block list"
+    if not placed:
+        return None
     if any(below_hook_ref(b) is None for b in blocks):
         return "a block runs without an offload hook to pair below"
     inside = {id(m) for b in blocks for m in b.modules()}

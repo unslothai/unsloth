@@ -21,6 +21,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.appearance.language.title",
     "settings.appearance.language.label",
     "settings.appearance.language.spellCheck",
+    "settings.appearance.language.spellCheckLanguage",
     "settings.general.display.title",
     "settings.general.display.time",
     "settings.general.display.timeFormat",

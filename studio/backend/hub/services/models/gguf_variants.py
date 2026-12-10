@@ -316,8 +316,10 @@ def _variant_requirement_may_be_forgotten() -> bool:
         return _VARIANT_REQUIREMENT_FORGOTTEN
 
 
-def _build_gguf_variant_requirements(siblings: list) -> dict[str, _GgufVariantRequirement]:
-    return build_gguf_variant_plans(siblings) or precision_folder_plans(siblings)
+def _build_gguf_variant_requirements(
+    siblings: list, repo_id: Optional[str] = None
+) -> dict[str, _GgufVariantRequirement]:
+    return build_gguf_variant_plans(siblings, repo_id) or precision_folder_plans(siblings)
 
 
 def gguf_variant_requirements(
@@ -365,7 +367,7 @@ def _fetch_gguf_variant_requirements(
             _variant_requirement_neg_cache_set(repo_key)
             return {}
         siblings = list(info.siblings)
-    requirements = _build_gguf_variant_requirements(siblings)
+    requirements = _build_gguf_variant_requirements(siblings, repo_id)
     if requirements:
         _variant_requirement_cache_set_many(repo_id, hf_token, requirements)
     _variant_requirement_neg_cache_clear(repo_key)
@@ -417,7 +419,7 @@ def _hf_update_requirements(repo_id: str) -> Optional[dict[str, _GgufVariantRequ
             files_metadata = True,
             timeout = _HF_UPDATE_TIMEOUT_SECONDS,
         )
-        found: Optional[dict] = _build_gguf_variant_requirements(list(info.siblings)) or {}
+        found: Optional[dict] = _build_gguf_variant_requirements(list(info.siblings), repo_id) or {}
     except OfflineModeIsEnabled:
         return {}
     except Exception as e:

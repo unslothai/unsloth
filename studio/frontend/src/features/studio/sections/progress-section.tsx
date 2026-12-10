@@ -56,6 +56,7 @@ import { type ReactElement, type ReactNode, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChartSettingsSheet } from "./charts/chart-settings-sheet";
 import {
+  etaStepsPerSecond,
   formatDuration,
   formatNumber,
   phaseColors,
@@ -168,11 +169,9 @@ export function ProgressSection({
         : null;
   const eta = data.etaSeconds ?? derivedEta;
 
-  const stepsPerSecond = sessionStepsPerSecond(
-    data.currentStep,
-    sessionStartStep,
-    elapsed,
-  );
+  const stepsPerSecond =
+    etaStepsPerSecond(data.currentStep, data.totalSteps, data.etaSeconds) ??
+    sessionStepsPerSecond(data.currentStep, sessionStartStep, elapsed);
   const showHalfwayHint =
     data.phase === "training" && pct >= 50 && pct < 100;
   const showCompletedHint = data.phase === "completed" && !data.isDecision;

@@ -3,9 +3,10 @@
 
 """Per-row AdaLN modulation and gated residual for MiniMax-H3 blocks via Triton, reading AdaLN rows through
 ``idx`` instead of ``index_select`` gathers. Bit-identical to eager: each op is fp32 rounded to the activation dtype
-with explicit-rounding PTX (no FMA contraction). Engages per (device, dtype, hidden) only after a bit-exact check and
+with explicit-rounding PTX (no FMA contraction); on ROCm plain fp32 ops built with ``enable_fp_fusion=False`` (every
+product is rounded to the activation dtype before its add, so there is nothing to contract either way). Engages per (device, dtype, hidden) only after a bit-exact check and
 a timed win; otherwise (and on a first call during CUDA graph capture) the stock math runs. ``UNSLOTH_H3_ROW_MOD=0``
-disables it.
+disables it; ``UNSLOTH_H3_ROW_MOD_ROCM=0`` disables only the ROCm form.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_probe_cache import TRITON_KERNEL_ENVS, CardStore, race_clear
 
 ROW_MOD_ENV = "UNSLOTH_H3_ROW_MOD"
+ROW_MOD_ROCM_ENV = "UNSLOTH_H3_ROW_MOD_ROCM"
 _FORWARD_MARK = "_unsloth_h3_row_mod"
 _BLOCK = 1024
 _LOCK = threading.Lock()
@@ -37,6 +39,21 @@ _CHECK_ERRORS = [0]  # launch / JIT failure in _check: the verdict is never stor
 
 def row_mod_enabled() -> bool:
     return (os.environ.get(ROW_MOD_ENV) or "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _env_on(name: str) -> bool:
+    return (os.environ.get(name) or "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def rocm_refused(torch: Any) -> bool:
+    """ROCm build with the ROCm form switched off (``UNSLOTH_H3_ROW_MOD_ROCM=0``)."""
+    return is_rocm_torch(torch) and not _env_on(ROW_MOD_ROCM_ENV)
+
+
+def _launch_opts() -> dict:
+    """ROCm launches: the PTX-free form, no FP fusion. CUDA launches are unchanged (inline PTX pins the rounding)."""
+    import torch
+    return {"HIP": True, "enable_fp_fusion": False} if is_rocm_torch(torch) else {}
 
 
 def reference_modulate(x: Any, scale: Any, shift: Any, idx: Any) -> Any:
@@ -53,21 +70,38 @@ def _kernels() -> Any:
     import triton
     import triton.language as tl
 
+    # HIP (constexpr, ROCm launches only): no PTX on AMD, so plain IEEE fp32 ops (round to nearest even) built with
+    # enable_fp_fusion=False; the PTX branch is never compiled there. CUDA launches leave HIP at False.
     @triton.jit
-    def _mul_rn(a, b):
-        return tl.inline_asm_elementwise(
-            "mul.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
-        )
+    def _mul_rn(a, b, HIP: tl.constexpr):
+        if HIP:
+            return a * b
+        else:
+            return tl.inline_asm_elementwise(
+                "mul.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
+            )
 
     @triton.jit
-    def _add_rn(a, b):
-        return tl.inline_asm_elementwise(
-            "add.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
-        )
+    def _add_rn(a, b, HIP: tl.constexpr):
+        if HIP:
+            return a + b
+        else:
+            return tl.inline_asm_elementwise(
+                "add.rn.f32 $0, $1, $2;", "=f,f,f", [a, b], dtype = tl.float32, is_pure = True, pack = 1
+            )
 
     @triton.jit(do_not_specialize = ["n_cols", "x_stride", "t_stride"])
     def _modulate_kernel(
-        x_ptr, scale_ptr, shift_ptr, idx_ptr, y_ptr, n_cols, x_stride, t_stride, BLOCK: tl.constexpr
+        x_ptr,
+        scale_ptr,
+        shift_ptr,
+        idx_ptr,
+        y_ptr,
+        n_cols,
+        x_stride,
+        t_stride,
+        BLOCK: tl.constexpr,
+        HIP: tl.constexpr = False,
     ):
         row = tl.program_id(0).to(tl.int64)
         cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
@@ -78,9 +112,9 @@ def _kernels() -> Any:
         s = tl.load(scale_ptr + t * t_stride + cols, mask = mask, other = 0.0).to(tl.float32)
         sh = tl.load(shift_ptr + t * t_stride + cols, mask = mask, other = 0.0).to(tl.float32)
         one = tl.full([BLOCK], 1.0, tl.float32)
-        s1 = _add_rn(s, one).to(dt).to(tl.float32)
-        p = _mul_rn(x, s1).to(dt).to(tl.float32)
-        tl.store(y_ptr + row * n_cols + cols, _add_rn(p, sh).to(dt), mask = mask)
+        s1 = _add_rn(s, one, HIP).to(dt).to(tl.float32)
+        p = _mul_rn(x, s1, HIP).to(dt).to(tl.float32)
+        tl.store(y_ptr + row * n_cols + cols, _add_rn(p, sh, HIP).to(dt), mask = mask)
 
     @triton.jit(do_not_specialize = ["n_cols", "r_stride", "o_stride", "t_stride"])
     def _gated_residual_kernel(
@@ -94,6 +128,7 @@ def _kernels() -> Any:
         o_stride,
         t_stride,
         BLOCK: tl.constexpr,
+        HIP: tl.constexpr = False,
     ):
         row = tl.program_id(0).to(tl.int64)
         cols = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
@@ -103,8 +138,8 @@ def _kernels() -> Any:
         r = tl.load(r_ptr + row * r_stride + cols, mask = mask, other = 0.0).to(tl.float32)
         g = tl.load(gate_ptr + t * t_stride + cols, mask = mask, other = 0.0).to(tl.float32)
         o = tl.load(o_ptr + row * o_stride + cols, mask = mask, other = 0.0).to(tl.float32)
-        p = _mul_rn(g, o).to(dt).to(tl.float32)
-        tl.store(y_ptr + row * n_cols + cols, _add_rn(r, p).to(dt), mask = mask)
+        p = _mul_rn(g, o, HIP).to(dt).to(tl.float32)
+        tl.store(y_ptr + row * n_cols + cols, _add_rn(r, p, HIP).to(dt), mask = mask)
 
     return _modulate_kernel, _gated_residual_kernel
 
@@ -138,7 +173,10 @@ def _eligible(x: Any, idx: Any, *tables: Any) -> bool:
         return False
     if not (getattr(x, "is_cuda", False) and x.dtype in (torch.bfloat16, torch.float16)):
         return False
-    if is_rocm_torch(torch) or _rows(x) is None:
+    if rocm_refused(torch) or _rows(x) is None:
+        return False
+    # ROCm: bf16 only (what H3 runs there; fp16 was not proven bit-exact on gfx1151)
+    if x.dtype != torch.bfloat16 and is_rocm_torch(torch):
         return False
     if not (idx.dim() == 1 and idx.device == x.device and idx.dtype in (torch.int32, torch.int64)):
         return False
@@ -168,7 +206,17 @@ def _launch_modulate(x: Any, scale: Any, shift: Any, idx: Any) -> Any:
     if n_rows:
         with _on_card(x):
             _kernels()[0][(n_rows, triton.cdiv(n_cols, _BLOCK))](
-                x, scale, shift, idx, y, n_cols, stride, scale.stride(0), BLOCK = _BLOCK, num_warps = 4
+                x,
+                scale,
+                shift,
+                idx,
+                y,
+                n_cols,
+                stride,
+                scale.stride(0),
+                BLOCK = _BLOCK,
+                num_warps = 4,
+                **_launch_opts(),
             )
     return y
 
@@ -195,6 +243,7 @@ def _launch_gated(residual: Any, gate: Any, out: Any, idx: Any) -> Any:
                 gate.stride(0),
                 BLOCK = _BLOCK,
                 num_warps = 4,
+                **_launch_opts(),
             )
     return y
 
@@ -279,7 +328,7 @@ def _check(device: Any, dtype: Any, dim: int) -> dict:
 def _persist_extra() -> dict:
     return {
         "version": _PERSIST_VERSION,
-        "env": {k: os.environ.get(k) for k in (ROW_MOD_ENV, *TRITON_KERNEL_ENVS)},
+        "env": {k: os.environ.get(k) for k in (ROW_MOD_ENV, ROW_MOD_ROCM_ENV, *TRITON_KERNEL_ENVS)},
     }
 
 
@@ -469,10 +518,13 @@ def install(transformer: Any, logger: Any = None) -> int:
         return 0
     try:
         import torch
-        if is_rocm_torch(torch) or not torch.cuda.is_available():
+        if rocm_refused(torch) or not torch.cuda.is_available():
             return 0
-        import triton  # noqa: F401
+        import triton
     except Exception:  # noqa: BLE001
+        return 0
+    # a ``triton`` stub without ``jit`` (e.g. some Windows ROCm installs) is not Triton
+    if not callable(getattr(triton, "jit", None)):
         return 0
     n = 0
     for block in getattr(transformer, "transformer_blocks", ()) or ():

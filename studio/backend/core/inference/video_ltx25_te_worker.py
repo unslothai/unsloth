@@ -140,6 +140,12 @@ def _load(config: dict) -> tuple[Any, Any]:
         raise RuntimeError(
             f"transformers {transformers.__version__} in the sidecar has no Gemma4UnifiedForConditionalGeneration"
         )
+    # The sidecar's transformers predates the upstream guard: a Hub 429 in its Mistral regex probe must not fail a
+    # cached Gemma 4 tokenizer load.
+    from core.inference.tokenizer_hub_probe import install as _guard_tokenizer_hub_probe
+
+    _guard_tokenizer_hub_probe()
+
     dtype = getattr(torch, str(config.get("dtype") or "bfloat16"))
     common = {
         "token": config.get("hf_token") or None,
@@ -197,7 +203,16 @@ def _load(config: dict) -> tuple[Any, Any]:
         raise RuntimeError(f"unsupported text encoder precision '{config.get('te_quant')}'")
     if config.get("resident"):
         model.to(config["device"])
+    else:
+        # ROCm: each onload from the checkpoint's private mapping would leave an anonymous copy of the encoder.
+        from core.inference.rocm_shared_mapping import share_mapped_weights
+        share_mapped_weights([model], _StderrLog(), "video.ltx25_te")
     return tokenizer, model
+
+
+class _StderrLog:
+    def info(self, msg: str, *args: Any) -> None:
+        print(msg % args if args else msg, file = sys.stderr, flush = True)
 
 
 # Matches ComfyUI's gemma4 int8-convrot encoder.

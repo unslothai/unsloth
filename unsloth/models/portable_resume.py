@@ -45,6 +45,7 @@ _BNB_AUX = (
     "new_max2",
     "gnorm_vec",
     "unorm_vec",
+    "_unsloth_gnorm_vec_unseeded",  # fsdp2_bnb_optim._GNORM_UNSEEDED
 )
 _BNB_WRAPPED = "__bnb_optimizer_quant_state__"  # Optimizer8bit._FSDP_WRAPPED_QUANT_STATE_KEY
 _ID_BASE = 2**32  # slice maps: global rank * _ID_BASE + local flat index, exact in float64
@@ -1258,7 +1259,12 @@ def install_portable_resume(trainer):
                 from ..optimizers.adamw_4bit import AdamW4bit
                 from ..optimizers.cpu_offload_step import float_moments_of
 
-                state = float_moments_of(inner, state_dict, keep_4bit = isinstance(inner, AdamW4bit))
+                state = float_moments_of(
+                    inner,
+                    state_dict,
+                    keep_4bit = isinstance(inner, AdamW4bit),
+                    dense_8bit = not isinstance(inner, AdamW4bit) and not _is_bnb(inner),
+                )
                 state_dict = dict(state_dict, state = state)
             return (own or type(inner).load_state_dict.__get__(inner))(state_dict, *a, **k)
 

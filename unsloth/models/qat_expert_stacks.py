@@ -9,6 +9,7 @@ stack is fake quantized in one call on the (E * N, K) view, bit-identical to qua
 only cross-row statistic, NVFP4's per-tensor scale, is taken per expert (torchao's own 3-D per-expert form)."""
 
 import contextlib
+import functools
 import threading
 
 import torch
@@ -48,6 +49,16 @@ def nvfp4_nonzero_per_tensor_scale(scale):
     return torch.where(scale == 0, torch.ones_like(scale), scale)
 
 
+@functools.lru_cache(maxsize = 1)
+def _torchao_rejects_3d_scale():
+    try:
+        import torchao
+        from packaging.version import Version
+        return Version(torchao.__version__.split("+")[0]) < Version("0.18.0")
+    except Exception:
+        return False
+
+
 def _qdq_2d_or_3d(w, quantizer):
     """Fake quantize `w` (2-D (N, K) or 3-D (E, N, K), K last; contiguous unless NVFP4) with a torchao quantizer."""
     from torchao.quantization.qat.fake_quantizer import FakeQuantizerBase
@@ -72,7 +83,10 @@ def _qdq_2d_or_3d(w, quantizer):
         scale = None
         if quantizer.use_per_tensor_scale:
             if nvfp4_expert_amax is not None:
-                amax = nvfp4_expert_amax(w)
+                from ..kernels.nvfp4_amax_cache import cached_weight_amax
+
+                # Weights change only at optimizer.step(): micro batches and recomputes reuse the amax.
+                amax = cached_weight_amax(w, nvfp4_expert_amax)
             elif w.dim() == 3:
                 amax = torch.amax(torch.abs(w), dim = (1, 2), keepdim = True)
             else:
@@ -85,6 +99,22 @@ def _qdq_2d_or_3d(w, quantizer):
                 return out
         w = w.contiguous()
         q = to_nvfp4_fused(w, scale) if to_nvfp4_fused is not None else None
+        if (
+            q is None
+            and w.dim() == 3
+            and _torchao_rejects_3d_scale()
+            and not torch.compiler.is_compiling()
+        ):
+            # torchao < 0.18 rejects a 3-D stack with an (E, 1, 1) scale: quantize per expert (eager only, the
+            # loop specializes the expert count under export).
+            return torch.stack(
+                [
+                    NVFP4Tensor.to_nvfp4(
+                        w[e], per_tensor_scale = None if scale is None else scale[e].reshape(())
+                    ).dequantize(w.dtype)
+                    for e in range(w.shape[0])
+                ]
+            )
         if q is None:
             q = NVFP4Tensor.to_nvfp4(w, per_tensor_scale = scale)
         return q.dequantize(w.dtype)

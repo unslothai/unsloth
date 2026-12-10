@@ -170,6 +170,7 @@ test("switch removes every content prefix and preserves only listed chrome and u
   assert.deepEqual(b.removed.sort(), [...content, BROWSER_ACCOUNT_FENCE_KEY].sort());
   for (const key of ACCOUNT_CHROME_KEYS)
     assert.equal(b.data.get(key), "chrome");
+  assert.ok(ACCOUNT_CHROME_KEYS.has("unsloth_system_languages"));
   assert.equal(b.data.get("unrelated"), "keep");
   assert.equal(b.data.get("unsloth_web_update_dismissed:pip:1"), "keep");
   for (const prefix of [SEEN_KEY_PREFIX, UNSEEN_KEY_PREFIX]) {
@@ -237,6 +238,7 @@ test("a username created again as a different account inherits nothing", async (
   );
   b.data.set("chat-draft:1", "first alice");
   b.data.set("unsloth_hf_token", "first alice");
+  b.data.set("unsloth_sidebar_collapse", '{"state":{"collapsedKeys":["project:private"]}}');
   const deletedOnFirstLogin = b.deleted.length;
   const changed = await transitionBrowserAccount(
     { username: "alice", accountId: "a2" },
@@ -247,6 +249,7 @@ test("a username created again as a different account inherits nothing", async (
   assert.equal(changed, true);
   assert.equal(b.data.has("chat-draft:1"), false);
   assert.equal(b.data.has("unsloth_hf_token"), false);
+  assert.equal(b.data.has("unsloth_sidebar_collapse"), false);
   assert.deepEqual(b.deleted.slice(deletedOnFirstLogin), [
     ...ACCOUNT_DATABASES,
   ]);

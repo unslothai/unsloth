@@ -734,6 +734,8 @@ def run_race(
             _graphs_bypassed(handles) if eager else _nullctx(),
             cuda_graph.forced_eager() if eager else _nullctx(),
             dynamo_eager() if eager and path_dynamo_off[0] else _nullctx(),
+            # A one-image OOM must reach the capacity rule, not retry inside this arm's clock.
+            no_oom_split(),
             _abort_on_request(idle, _Aborted),
             prompt_cache.fresh_encodes(),
         ):

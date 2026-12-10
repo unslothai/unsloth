@@ -272,6 +272,13 @@ def _require_managed_access(
         raise HTTPException(status_code = 400, detail = stdio_mcp_disabled_reason())
 
 
+def _require_blender_access(via_api_key, no_credential, *, executes: bool) -> None:
+    hosted = blender.hosted.configured()
+    _require_managed_access(via_api_key, no_credential, executes = executes and not hosted)
+    if executes and hosted and not blender.hosted.authorized():
+        raise HTTPException(status_code = 403, detail = blender.unavailable_reason())
+
+
 @router.get("/builtins", response_model = list[McpBuiltinResponse])
 def list_builtins(
     current_subject: str = Depends(get_current_subject),
@@ -309,14 +316,20 @@ async def test_blender(
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
-    _require_managed_access(via_api_key, no_credential, executes = True)
+    _require_blender_access(via_api_key, no_credential, executes = True)
     row = _builtin_row()
-    config = json.loads(row.get("builtin_config_json") or "{}") if row else {}
-    if not (config.get("consent") or payload.consent):
+    config = blender.config_for(row)
+    hosted = blender.hosted.configured()
+    consented = bool(config.get("hosted")) == hosted and config.get("consent")
+    if not (consented or payload.consent):
         raise HTTPException(
             status_code = 400, detail = "Explicit consent is required before testing Blender MCP."
         )
-    settings = BlenderSettings(port = payload.port, blender_path = payload.blender_path)
+    settings = (
+        blender.settings_for(row)
+        if hosted
+        else BlenderSettings(port = payload.port, blender_path = payload.blender_path)
+    )
     on_tools = None
     saved = bool(row) and blender.settings_for(row) == settings
     if saved:
@@ -339,15 +352,25 @@ async def setup_blender(
     via_api_key: ViaApiKey = False,
     no_credential: WithoutCredential = False,
 ):
-    _require_managed_access(via_api_key, no_credential, executes = payload.is_enabled)
+    _require_blender_access(via_api_key, no_credential, executes = payload.is_enabled)
     old = _builtin_row()
-    config = json.loads(old.get("builtin_config_json") or "{}") if old else {}
-    if payload.is_enabled and not (config.get("consent") or payload.consent):
+    config = blender.config_for(old)
+    hosted = blender.hosted.configured()
+    consented = bool(config.get("hosted")) == hosted and config.get("consent")
+    if payload.is_enabled and not (consented or payload.consent):
         raise HTTPException(
             status_code = 400, detail = "Explicit consent is required before enabling Blender MCP."
         )
-    settings = BlenderSettings(port = payload.port, blender_path = payload.blender_path)
-    config = {**settings.model_dump(), "consent": bool(config.get("consent") or payload.consent)}
+    settings = (
+        blender.settings_for(old)
+        if hosted
+        else BlenderSettings(port = payload.port, blender_path = payload.blender_path)
+    )
+    config = {
+        **settings.model_dump(),
+        "hosted": hosted,
+        "consent": bool(consented or payload.consent),
+    }
     server_id = old["id"] if old else uuid.uuid4().hex[:16]
     if old:
         mcp_servers_db.update_server(
@@ -369,8 +392,8 @@ async def setup_blender(
         result = await blender.probe(
             settings, check_bridge = False, on_tools = lambda tools: cache_tools(server_id, tools)
         )
-        if not result.ok:
-            raise HTTPException(status_code = 400, detail = result.error)
+        if not result.ok or (hosted and not result.blender_ready):
+            raise HTTPException(status_code = 400, detail = result.error or result.blender_error)
         mcp_servers_db.update_server(server_id, {"is_enabled": True})
     return blender.catalog_item(mcp_servers_db.get_server(server_id))
 
@@ -380,8 +403,16 @@ def _editor_or_404(builtin_id: str) -> None:
         raise HTTPException(status_code = 404, detail = "Unknown managed MCP integration")
 
 
-def _consented(row) -> bool:
-    return bool(json.loads(row.get("builtin_config_json") or "{}").get("consent")) if row else False
+def _consented(row, *, hosted: bool) -> bool:
+    config = json.loads(row.get("builtin_config_json") or "{}") if row else {}
+    return bool(config.get("hosted")) == hosted and bool(config.get("consent"))
+
+
+def _require_editor_access(builtin_id, via_api_key, no_credential, *, executes: bool) -> None:
+    hosted = editors.hosted(builtin_id)
+    _require_managed_access(via_api_key, no_credential, executes = executes and not hosted)
+    if executes and hosted and (reason := editors.unavailable_reason(builtin_id)):
+        raise HTTPException(status_code = 403, detail = reason)
 
 
 # {editor}, not {builtin_id}: these are owner-only integration slots, not per-account objects.
@@ -396,10 +427,10 @@ async def test_editor(
 ):
     builtin_id = editor
     _editor_or_404(builtin_id)
-    _require_managed_access(via_api_key, no_credential, executes = True)
+    _require_editor_access(builtin_id, via_api_key, no_credential, executes = True)
     row = _builtin_row(builtin_id)
     name = editors.EDITORS[builtin_id].display_name
-    if not (_consented(row) or payload.consent):
+    if not (_consented(row, hosted = editors.hosted(builtin_id)) or payload.consent):
         raise HTTPException(
             status_code = 400, detail = f"Explicit consent is required before testing {name} MCP."
         )
@@ -441,16 +472,17 @@ async def setup_editor(
 ):
     builtin_id = editor
     _editor_or_404(builtin_id)
-    _require_managed_access(via_api_key, no_credential, executes = payload.is_enabled)
+    _require_editor_access(builtin_id, via_api_key, no_credential, executes = payload.is_enabled)
     old = _builtin_row(builtin_id)
     name = editors.EDITORS[builtin_id].display_name
-    consent = _consented(old) or payload.consent
+    hosted = editors.hosted(builtin_id)
+    consent = _consented(old, hosted = hosted) or payload.consent
     if payload.is_enabled and not consent:
         raise HTTPException(
             status_code = 400, detail = f"Explicit consent is required before enabling {name} MCP."
         )
     settings = editors.normalize(builtin_id, payload)
-    config = json.dumps({**settings.model_dump(), "consent": bool(consent)})
+    config = json.dumps({**settings.model_dump(), "hosted": hosted, "consent": bool(consent)})
     server_id = old["id"] if old else uuid.uuid4().hex[:16]
     if old:
         mcp_servers_db.update_server(
@@ -1063,10 +1095,10 @@ async def call_mcp_ui_tool(
         is_potentially_unsafe_tool_call,
         mcp_tool_definition,
     )
-    from state.tool_policy import get_tool_policy
+    from state.tool_policy import get_tool_policy, tools_off_message
 
     if get_tool_policy() is False:
-        raise HTTPException(status_code = 403, detail = "Tools are disabled on this server")
+        raise HTTPException(status_code = 403, detail = tools_off_message())
     server = _ui_server_or_404(server_id, via_api_key)
     await _ui_project_gate(server_id, payload.session_id)
     tool_name = (payload.tool_name or "").strip()

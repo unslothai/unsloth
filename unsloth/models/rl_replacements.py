@@ -2420,7 +2420,10 @@ def _unsloth_grpo_enable_packed_varlen(self, unwrapped):
     if os.environ.get("UNSLOTH_GRPO_SEQ_PACKING", "1").lower() in ("0", "false", "no", "off"):
         return
     try:
-        from unsloth.utils.packing import _enable_hf_packed_attention
+        from unsloth.utils.packing import _enable_hf_packed_attention, set_relayout_min_rows
+
+        # Packed scorer bins honour a token cap: a per-document relayout must not widen past it.
+        set_relayout_min_rows(unwrapped, True)
         _enable_hf_packed_attention(unwrapped, self)
     except Exception as e:
         if UNSLOTH_ENABLE_LOGGING:
@@ -2465,6 +2468,13 @@ def _unsloth_grpo_refuse_boundary_blind_packing(self, model):
     except Exception:
         return
     if blocker is None:
+        if packing_on:
+            # Probe with the mask packed forwards use (OPT / AFMoE / XGLM / BioGPT need the position_ids hook).
+            try:
+                from unsloth.utils.packing import _install_packed_mask_position_ids
+                _install_packed_mask_position_ids(unwrapped)
+            except Exception:
+                pass
         leaks = _unsloth_grpo_packing_leaks(self, unwrapped)
         if (not mixers and leaks is not True) or (
             leaks is False and all(_hybrid_varlen_dispatched(m) for m, _ in mixers)
@@ -3213,6 +3223,73 @@ def grpo_trainer__prepare_inputs(function_name, function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__prepare_inputs)
+
+
+_LENGTH_SORTED_GENERATION_ANCHOR = re.compile(
+    r"\n([ \t]+)generation_batch = self\._generate_and_score_completions\(generation_batch\)\n"
+)
+
+
+def grpo_trainer__prepare_inputs_length_sorted(function_name, function):
+    """TRL >= 1.20 orders each optimizer step's rows by completion length and drops each micro-batch's trailing
+    all-padding completion columns. Unsloth's old / ref logps span the left-pad window too (completion width plus
+    max_left_pad, which the zoo loss reads back off their width), so cut the same number of columns off their right
+    end instead of keeping the first completion-width ones. Also flag the sort for the micro-batch scorer."""
+    if function_name != "_prepare_inputs":
+        return function
+    trim = "batch[key] = batch[key][:, :length]"
+    if "keys.argsort(stable=True)" not in function or function.count(trim) != 1:
+        return function
+    match = _LENGTH_SORTED_GENERATION_ANCHOR.search(function)
+    if match is None:
+        return function
+    # Same columns as TRL's for completion-width tensors (excess = width - length).
+    function = function.replace(trim, "batch[key] = batch[key][:, : batch[key].size(1) - excess]")
+    # On-policy distillation's per-token advantages are completion-width too.
+    function = re.sub(
+        r'(for key in \()(\s*"completion_ids",)',
+        r'\1"unsloth_distillation_advantages",\2',
+        function,
+        count = 1,
+    )
+    return function.replace(
+        match.group(0),
+        f"\n{match.group(1)}self._unsloth_grpo_length_sorted = True" + match.group(0),
+        1,
+    )
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__prepare_inputs_length_sorted)
+
+
+_RESUME_GENERATION_STEP_ANCHOR = re.compile(
+    r"\n([ \t]+)generate_every = self\.args\.steps_per_generation \* self\.num_iterations\n"
+)
+
+
+def grpo_trainer__prepare_inputs_resume_step(function_name, function):
+    """Resume restarts self._step at 0 while the Trainer skips trained batches: realign it (newer TRL does this)."""
+    if function_name != "_prepare_inputs":
+        return function
+    if "self._buffered_inputs is None" not in function:
+        return function
+    if "self._step = self.state.global_step" in function:
+        return function
+    match = _RESUME_GENERATION_STEP_ANCHOR.search(function)
+    if match is None:
+        return function
+    spacing = match.group(1)
+    return function.replace(
+        match.group(0),
+        match.group(0)
+        + f"{spacing}if self._buffered_inputs is None and not self.args.ignore_data_skip:\n"
+        + f"{spacing}    self._step = self.state.global_step * self.args.gradient_accumulation_steps\n",
+        1,
+    )
+
+
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__prepare_inputs_resume_step)
+RL_FUNCTIONS["rloo_trainer"].append(grpo_trainer__prepare_inputs_resume_step)
 
 
 # Guard reload_weights and sync_weights: skip when fast inference LoRA shares weights with vLLM (huggingface/trl commit 7856d3b).
@@ -3991,6 +4068,15 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             "not be installed for this TRL version and are ignored.",
         )
 
+    # TRL >= 1.20 scores pi_old under the vLLM IS correction only when generation is misaligned (its _compute_loss
+    # falls back to the detached policy logps). Unsloth's loss needs pi_old there unless the flags below opt out
+    # (a stochastic forward, UNSLOTH_GRPO_OLD_LOGPS_FROM_POLICY=0), so put the older condition back.
+    function = re.sub(
+        r"(\n[ \t]*if self\.args\.gradient_accumulation_steps % generate_every != 0):[ \t]*\n",
+        r"\1 or (self.use_vllm and getattr(self, 'vllm_importance_sampling_correction', False)):\n",
+        function,
+        count = 1,
+    )
     _old_logps_if = re.search(
         r"\n([ \t]*)if self\.args\.gradient_accumulation_steps % generate_every != 0",
         function,
@@ -6031,7 +6117,9 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     *args,
                     **kwargs,
                 )
-            _policy_rows = _unsloth_grpo_policy_micro_batches(self, input_ids, args, kwargs)
+            _policy_rows = _unsloth_grpo_policy_micro_batches(
+                self, input_ids, args, kwargs, attention_mask, logits_to_keep
+            )
             _batch_input_ids, _batch_attention_mask = input_ids, attention_mask
             _unsloth_grpo_autocast(self)
 
@@ -6583,11 +6671,16 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                     _pk_L = input_ids.shape[1]
                     _pk_W = logits_to_keep + max_left_pad
                     _pk_maxseg = max(_pk_nz_cpu) if _pk_nz_cpu else 0
-                    # Sliding-window models lose the per-sequence local window in a packed stream.
+                    # Sliding-window models lose the per-sequence local window in a packed stream, unless the model
+                    # splits packed rows into one row per document itself (DeepSeek-V4.1).
                     _pk_sw = getattr(
                         getattr(unwrapped_model, "config", None), "sliding_window", None
                     )
-                    _pk_sw_ok = not (isinstance(_pk_sw, int) and _pk_sw > 0 and _pk_maxseg > _pk_sw)
+                    _pk_sw_ok = getattr(
+                        unwrapped_model, "_unsloth_packed_rows_per_document", False
+                    ) is True or not (
+                        isinstance(_pk_sw, int) and _pk_sw > 0 and _pk_maxseg > _pk_sw
+                    )
                     # Skip the packed forward entirely at known-unsafe lengths, avoiding a wasted pass or OOM.
                     _pk_unsafe = getattr(
                         unwrapped_model, "_unsloth_seq_packing_nograd_unsafe_T", None
@@ -7291,6 +7384,38 @@ def _unsloth_grpo_head_hooked(model):
         or getattr(_module, "_global_backward_pre_hooks", None)
     ):
         return True
+    if (
+        head.__dict__.get("_unsloth_vocab_parallel")
+        and type(weight).__name__ == "DTensor"
+        and not (
+            head._forward_hooks
+            or head._forward_pre_hooks
+            or head._backward_hooks
+            or getattr(head, "_backward_pre_hooks", None)
+        )
+        # Head LoRA dropout cannot be merged into the gathered weight the sampler-option scorers read.
+        and not (
+            head.training
+            and any(getattr(_d, "p", 0) > 0 for _d in getattr(head, "lora_dropout", {}).values())
+        )
+    ):
+        # tp_native sets head.forward, which the check below would read as a hook; this head is not hooked,
+        # unless FSDP2 reshards it after the forward, or the offloaded kept-set scorer (whose autograd
+        # Function sees only the base weight) would drop head LoRA gradients.
+        _sys = __import__("sys")
+        _enabled = getattr(
+            _sys.modules.get("unsloth.models.tp_native"), "_vocab_logprobs_enabled", None
+        )
+        if not (callable(_enabled) and _enabled()):
+            return True  # UNSLOTH_TP_VOCAB_PARALLEL_LOGPROBS=0: the logits route, as before
+        _fsdp2 = getattr(_sys.modules.get("unsloth.models.fsdp2_native"), "is_native_fsdp2", None)
+        if callable(_fsdp2) and _fsdp2(model):
+            return True
+        if __import__("os").environ.get("UNSLOTH_GRPO_KEPT_SET_RECOMPUTE", "1") == "0" and (
+            "lora_A" in head._modules and not getattr(head, "disable_adapters", False)
+        ):
+            return True
+        return False
     if "forward" in vars(head) and not hasattr(head, "_hf_hook"):
         return True
     # An active unmerged adapter on the head (fused_label_smoothing._head_not_fusable): generate() samples with it.
@@ -7966,7 +8091,14 @@ def _unsloth_grpo_old_logps_from_new(trainer):
     return supported
 
 
-def _unsloth_grpo_policy_micro_batches(trainer, input_ids, args, kwargs):
+def _unsloth_grpo_policy_micro_batches(
+    trainer,
+    input_ids,
+    args,
+    kwargs,
+    attention_mask = None,
+    logits_to_keep = None,
+):
     """The loss's micro-batch rows when a no-grad pass scores a whole training generation batch, else None.
 
     Row order matters even at steps_per_generation=1: Gemma 3's packed flex attention rounds by row offset."""
@@ -8010,6 +8142,24 @@ def _unsloth_grpo_policy_micro_batches(trainer, input_ids, args, kwargs):
     finally:
         torch.set_rng_state(state)
     order = order.to(input_ids.device)
+    if getattr(trainer, "_unsloth_grpo_length_sorted", False):
+        # TRL >= 1.20 then orders each optimizer step's rows by completion length (_prepare_inputs, stable sort).
+        if attention_mask is None or not isinstance(logits_to_keep, int):
+            return None
+        try:
+            accumulation = int(trainer.args.gradient_accumulation_steps)
+            iterations = int(trainer.num_iterations)
+            step = int(trainer._step)
+        except Exception:
+            return None
+        lengths = attention_mask[:, -logits_to_keep:].sum(dim = 1)[order]
+        batch_index = torch.arange(total, device = lengths.device) // rows
+        start = step - step % (steps * iterations)
+        optimizer_steps = sum(
+            (start + i * steps + batch_index) // accumulation for i in range(iterations)
+        )
+        keys = optimizer_steps * (logits_to_keep + 1) + lengths
+        order = order[keys.argsort(stable = True).to(order.device)]
     return [order[start : start + rows] for start in range(0, total, rows)]
 
 
@@ -8027,16 +8177,31 @@ def _unsloth_grpo_score_micro_batches(
 ):
     """Score each micro-batch alone over the batch's window, then scatter the rows back into batch order."""
     outputs = []
+    excesses = []
+    # TRL >= 1.20 drops each micro-batch's trailing all-padding completion columns before the loss: score that width.
+    trims = getattr(trainer, "_unsloth_grpo_length_sorted", False)
+    multiple = getattr(trainer, "pad_to_multiple_of", None) if trims else None
     trainer._unsloth_grpo_micro_batch_scoring = True
     trainer._unsloth_grpo_micro_batch_left_pad = int(max_left_pad)
     try:
         for rows in row_groups:
+            ids, mask, keep = input_ids[rows], attention_mask[rows], logits_to_keep
+            if trims:
+                used = mask[:, -logits_to_keep:].any(dim = 0).nonzero()
+                keep = int(used[-1]) + 1 if len(used) else 1
+                if isinstance(multiple, int) and multiple > 0:
+                    keep = -(-keep // multiple) * multiple
+                keep = min(keep, logits_to_keep)
+                if keep < logits_to_keep:
+                    ids = ids[:, : ids.shape[1] - (logits_to_keep - keep)]
+                    mask = mask[:, : mask.shape[1] - (logits_to_keep - keep)]
+            excesses.append(logits_to_keep - keep)
             outputs.append(
                 trainer._get_per_token_logps_and_entropies(
                     model,
-                    input_ids[rows],
-                    attention_mask[rows],
-                    logits_to_keep,
+                    ids,
+                    mask,
+                    keep,
                     batch_size,
                     compute_entropy,
                     False,
@@ -8050,9 +8215,12 @@ def _unsloth_grpo_score_micro_batches(
     def _merge(parts):
         if any(part is None for part in parts):
             return None
-        merged = parts[0].new_zeros((input_ids.shape[0],) + tuple(parts[0].shape[1:]))
+        merged = parts[0].new_zeros(
+            (input_ids.shape[0], parts[0].shape[1] + excesses[0]) + tuple(parts[0].shape[2:])
+        )
         for rows, part in zip(row_groups, parts):
-            merged[rows] = part
+            # A trimmed micro-batch's window ends `excess` padding columns early; TRL drops those before the loss.
+            merged[rows, : part.shape[1]] = part
         return merged
 
     trainer._unsloth_grpo_micro_batch_scored = (
@@ -11076,10 +11244,16 @@ def _unsloth_dpo_chunked_head(
     concatenated_batch,
     method = "concatenated_forward",
     weighting_ok = False,
+    vocab_parallel_ok = False,
+    shared_reference = False,
 ):
     """``(unwrapped_model, head, (multiply, divide, softcap))`` when concatenated_forward can score from hidden
     states, else ``None``. Decided before the forward, which then skips the logits.
-    ``weighting_ok``: the rewritten body reads WPO's ``log sum_v p_v^2`` from the fused kernel."""
+    ``weighting_ok``: the rewritten body reads WPO's ``log sum_v p_v^2`` from the fused kernel.
+    ``vocab_parallel_ok``: the caller scores through ``_unsloth_dpo_loss_stats`` / ``_unsloth_dpo_hidden_logps``,
+    which handle a vocab-parallel (tensor parallel) lm_head.
+    ``shared_reference``: the reference pass of the policy itself, adapter switched off or to ``ref`` only
+    around the forward."""
     reason = None
     if _unsloth_masked_logprobs is None:
         reason = "unsloth_zoo has no chunked_logprob"
@@ -11123,7 +11297,52 @@ def _unsloth_dpo_chunked_head(
             reason = "unwrap_model"
     if reason is None:
         head = _unsloth_gkd_dense_head(unwrapped)
-        if head is None:
+        # Inlined, not a helper call: every generated trainer embedding this function has it whole.
+        # A vocab-parallel lm_head (tensor parallel): DPO scores each rank's vocab slice, never whole logits.
+        _vocab_tp = __import__("sys").modules.get("unsloth.models.tp_native")
+        _vocab_head = None
+        if head is None and _vocab_tp is not None and vocab_parallel_ok:
+            try:
+                _vocab_head = unwrapped.get_output_embeddings()
+                if not (
+                    _vocab_tp.vocab_parallel_active(_vocab_head)
+                    and _vocab_tp._vocab_logprobs_enabled()
+                ):
+                    _vocab_head = None
+            except Exception:
+                _vocab_head = None
+        if _vocab_head is not None:
+            head = _vocab_head
+            _fsdp2 = getattr(
+                __import__("sys").modules.get("unsloth.models.fsdp2_native"),
+                "is_native_fsdp2",
+                None,
+            )
+            _config = getattr(unwrapped, "config", None)
+            if (
+                hasattr(
+                    head, "_hf_hook"
+                )  # accelerate wraps forward; the scorer reads the weight directly
+                or head._forward_hooks
+                or head._forward_pre_hooks
+                or head._backward_hooks
+                or getattr(head, "_backward_pre_hooks", None)
+                or _unsloth_global_module_hooks()
+            ):
+                reason = "output head has hooks or a patched forward"
+            elif callable(_fsdp2) and _fsdp2(unwrapped):
+                # FSDP2 swaps the head's parameter during unshard: a weight read before the forward goes stale.
+                reason = "vocab-parallel head under FSDP2"
+            elif any(
+                type(getattr(_holder, "unpadded_vocab_size", None)) is int
+                and 0 < _holder.unpadded_vocab_size < head.weight.shape[0]
+                for _holder in (_config, getattr(_config, "text_config", None))
+            ):
+                reason = "vocab-parallel head padded past unpadded_vocab_size"
+            elif shared_reference and "lora_A" in head._modules:
+                # The projection runs after TRL restores the policy adapter: it would score with the policy head.
+                reason = "vocab-parallel LoRA head on the shared reference pass"
+        elif head is None:
             reason = "output head is not a dense nn.Linear"
         # The kernel reads weight/bias directly; a hooked head (accelerate, forward/backward,
         # torch's global hooks) is not F.linear(h, W, b), so its backward hooks miss the gradient.
@@ -11208,7 +11427,30 @@ def _unsloth_dpo_hidden_logps(
     a masked row's vocab equals TRL's element mean, so the stand-in keeps the ``logits/*`` metrics exact."""
     _, head, (multiply, divide, softcap) = chunked
     log_sum_sq_probs = None
-    if want_lssp:
+    _vocab_tp = (
+        __import__("sys").modules.get("unsloth.models.tp_native")
+        if head.__dict__.get("_unsloth_vocab_parallel")
+        else None
+    )
+    if _vocab_tp is not None:
+        # Vocab-parallel lm_head: each rank scores its vocab slice; ranks combine per-row statistics only.
+        out = _vocab_tp.vocab_parallel_masked_logprobs(
+            hidden_states,
+            head.weight,
+            labels,
+            bias = head.bias,
+            mask = loss_mask,
+            logit_scale_multiply = multiply or 0.0,
+            logit_scale_divide = divide or 0.0,
+            logit_softcapping = softcap or 0.0,
+            return_mean_logits = True,
+            return_log_sum_sq_probs = want_lssp,
+            head = head,
+        )
+        per_token_logps, mean_logits = out[0], out[1].detach()
+        if want_lssp:
+            log_sum_sq_probs = out[2].detach().to(labels.device)
+    elif want_lssp:
         mask = loss_mask.to(device = head.weight.device, dtype = torch.bool)
         per_token_logps, mean_logits, log_sum_sq_probs = _unsloth_fused_linear_logprobs(
             hidden_states.to(head.weight.device),
@@ -11299,7 +11541,7 @@ def dpo_trainer_chunked_logprobs(function_name, function):
     new = new.replace(
         _DPO_CF_FORWARD,
         "            _unsloth_dpo_chunked = _unsloth_dpo_chunked_head(\n"
-        f'                self, model, concatenated_batch, "concatenated_forward", {wpo}\n'
+        f'                self, model, concatenated_batch, "concatenated_forward", {wpo}, True\n'
         "            )\n"
         "            outputs = _unsloth_dpo_model_forward(\n"
         "                model, input_ids, model_kwargs, _unsloth_dpo_chunked is not None\n"
@@ -11424,7 +11666,7 @@ def _unsloth_dpo_loss_head(
         except Exception:
             pass
         return None
-    return _unsloth_dpo_chunked_head(self, model, inputs, "_compute_loss", weighting_ok)
+    return _unsloth_dpo_chunked_head(self, model, inputs, "_compute_loss", weighting_ok, True)
 
 
 def _unsloth_top1_half_kwargs(fn, _cache = {}):
@@ -11452,28 +11694,53 @@ def _unsloth_dpo_loss_stats(
     ``mean_logits`` stands in for the logits: ``x[mask].mean(-1)`` on it is TRL's vocab mean.
     No temperature: TRL's DPO scores at 1.0."""
     _, head, (multiply, divide, softcap) = chunked
+    _vocab_tp = (
+        __import__("sys").modules.get("unsloth.models.tp_native")
+        if head.__dict__.get("_unsloth_vocab_parallel")
+        else None
+    )
     # TRL projects the reference logits inside its no_grad forward: a trainable (or shared) head gets no gradient.
     with torch.set_grad_enabled(torch.is_grad_enabled() and not ref):
-        out = _unsloth_fused_linear_logprobs(
-            hidden_states,
-            head.weight,
-            labels,
-            bias = head.bias,
-            mask = mask,
-            logit_scale_multiply = multiply,
-            logit_scale_divide = divide,
-            logit_softcapping = softcap,
-            return_entropy = not ref,
-            return_mean_logits = not ref,
-            return_is_top1 = not ref,
-            entropy_requires_grad = False,
-            **({} if ref else _unsloth_top1_half_kwargs(_unsloth_fused_linear_logprobs)),
-            **(
-                _unsloth_dpo_lssp_kwargs(_unsloth_fused_linear_logprobs)
-                if want_lssp and not ref
-                else {}
-            ),
-        )
+        if _vocab_tp is not None:
+            # Vocab-parallel lm_head: each rank scores its vocab slice; ranks combine per-row statistics only.
+            out = _vocab_tp.vocab_parallel_masked_logprobs(
+                hidden_states,
+                head.weight,
+                labels,
+                bias = head.bias,
+                mask = mask,
+                logit_scale_multiply = multiply,
+                logit_scale_divide = divide,
+                logit_softcapping = softcap,
+                return_entropy = not ref,
+                return_mean_logits = not ref,
+                return_is_top1 = not ref,
+                return_log_sum_sq_probs = want_lssp and not ref,
+                entropy_requires_grad = False,
+                is_top1_half_logits = not ref,
+                head = head,
+            )
+        else:
+            out = _unsloth_fused_linear_logprobs(
+                hidden_states,
+                head.weight,
+                labels,
+                bias = head.bias,
+                mask = mask,
+                logit_scale_multiply = multiply,
+                logit_scale_divide = divide,
+                logit_softcapping = softcap,
+                return_entropy = not ref,
+                return_mean_logits = not ref,
+                return_is_top1 = not ref,
+                entropy_requires_grad = False,
+                **({} if ref else _unsloth_top1_half_kwargs(_unsloth_fused_linear_logprobs)),
+                **(
+                    _unsloth_dpo_lssp_kwargs(_unsloth_fused_linear_logprobs)
+                    if want_lssp and not ref
+                    else {}
+                ),
+            )
     if not torch.compiler.is_compiling():
         try:
             self._unsloth_dpo_chunked_calls = getattr(self, "_unsloth_dpo_chunked_calls", 0) + 1
@@ -11620,9 +11887,11 @@ def dpo_trainer_compute_loss_chunked(function_name, function):
 
     def _ref_forward(m):
         i, model, kw = m.group("i"), m.group("model"), m.group("kw")
+        shared = model == "self.model"
         return (
             f"{i}_unsloth_dpo_ref = (\n"
-            f'{i}    _unsloth_dpo_chunked_head(self, {model}, inputs, "_compute_loss", {wpo}) if _unsloth_dpo_hidden else None\n'
+            f'{i}    _unsloth_dpo_chunked_head(self, {model}, inputs, "_compute_loss", {wpo}, True, {shared})'
+            f" if _unsloth_dpo_hidden else None\n"
             f"{i})\n"
             f"{i}ref_outputs = _unsloth_dpo_forward({model}, {kw}, _unsloth_dpo_ref is not None)\n"
             f"{i}_unsloth_dpo_ref_hidden = _unsloth_dpo_returns_hidden_states(self, _unsloth_dpo_ref, ref_outputs.logits)\n"

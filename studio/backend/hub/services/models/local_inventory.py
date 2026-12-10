@@ -650,6 +650,75 @@ def _discover_hf_cache(
     return discovered
 
 
+_HF_METADATA_ONLY_FILENAMES = frozenset(
+    {
+        "README.md",
+        "added_tokens.json",
+        "chat_template.jinja",
+        "chat_template.json",
+        "config.json",
+        "feature_extractor_config.json",
+        "generation_config.json",
+        "merges.txt",
+        "preprocessor_config.json",
+        "processor_config.json",
+        "sentencepiece.bpe.model",
+        "special_tokens_map.json",
+        "spiece.model",
+        "tekken.json",
+        "tokenizer.json",
+        "tokenizer.model",
+        "tokenizer_config.json",
+        "video_preprocessor_config.json",
+        "vocab.json",
+        "vocab.txt",
+    }
+)
+
+
+def _hf_cache_contains_only_metadata(repo_dir: Path) -> bool:
+    """Prove every cached revision and blob holds metadata only. Unknown or unreadable entries stay visible."""
+    if hf_cache_scan._repo_has_a_dangling_ref(repo_dir):
+        return False
+    pending = [repo_dir / "snapshots"]
+    seen = 0
+    linked: set[str] = set()
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > model_common._HF_CACHE_MODEL_FILE_PROBE_LIMIT:
+                        return False
+                    if entry.name in hf_cache_scan._CACHE_ENTRIES_TO_IGNORE or (
+                        is_appledouble_metadata(Path(entry.path))
+                    ):
+                        continue
+                    if entry.is_dir(follow_symlinks = False):
+                        pending.append(Path(entry.path))
+                    elif (
+                        entry.name in _HF_METADATA_ONLY_FILENAMES
+                        and entry.is_file()
+                        and entry.stat().st_size > 0
+                    ):
+                        linked.add(os.path.realpath(entry.path))
+                    else:
+                        return False
+        # A blob no snapshot links to (killed between rename and symlink, or a pruned revision) may be weights.
+        blobs = repo_dir / "blobs"
+        if blobs.is_dir():
+            with os.scandir(blobs) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > model_common._HF_CACHE_MODEL_FILE_PROBE_LIMIT:
+                        return False
+                    if os.path.realpath(entry.path) not in linked:
+                        return False
+    except OSError:
+        return False
+    return bool(linked)
+
+
 def _scan_hf_cache(
     cache_dir: Path,
     *,
@@ -722,6 +791,17 @@ def _scan_hf_cache(
             partial = False,
             active_cache = active_cache,
         )
+        # External tools cache tokenizers and configs without requesting any weights.
+        # These are neither installed models nor interrupted downloads to continue.
+        if (
+            len(rows) == 1
+            and rows[0].partial
+            and not snapshot_partial
+            and not gguf_partial
+            and not has_gguf_variant_state
+            and _hf_cache_contains_only_metadata(repo_dir)
+        ):
+            continue
         if not rows:
             if has_gguf_variant_state and gguf_partial:
                 rows = [

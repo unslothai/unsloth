@@ -258,6 +258,9 @@ def _install(
     )
     if resident and _fuse_qkv(transformer, logger):
         levers.append("h3_fused_qkv")
+    if route in ("resident", "streamed"):
+        from .diffusion_int8_gemm import ROTQ_WITHOUT_GEMM_ATTR
+        transformer.__dict__[ROTQ_WITHOUT_GEMM_ATTR] = True
     if route == "resident":
         from . import diffusion_int8_gemm as int8_gemm
         if int8_gemm.install(transformer, logger):

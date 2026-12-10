@@ -1064,7 +1064,7 @@ def _gguf_variant_target_plan(
             f"Metadata unavailable while resolving GGUF variant '{variant}' " f"for {repo_id}"
         ) from e
     # plan_for_variant (inside resolve_variant_plan), not .get: a repo filing every variant under one shared container qualifies every key, so a stored pin or an explicit repo:Q4_K_M missed the map and the worker exited with "No GGUF shards matching variant".
-    return resolve_variant_plan(info.siblings, variant)
+    return resolve_variant_plan(info.siblings, variant, repo_id)
 
 
 def _download_gguf_variant(

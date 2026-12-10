@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""INT8 attention in Triton, for cards the CUDA kernel cannot reach: ROCm (only gfx1151 has a config) and NVIDIA
+"""INT8 attention in Triton, for cards the CUDA kernel cannot reach: ROCm (gfx1151 and gfx1201 have a config) and NVIDIA
 cards where the CUDA kernel cannot be built or loaded (no NVRTC, a failed compile or module load), sm80 and newer.
 
 Same quantisation as ``diffusion_int8_attention`` (written from scratch, ideas from QuaRot arXiv 2404.00456,
