@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// 2x R9700 plus a 9950X iGPU (36 GiB shared RAM) neither llama.cpp nor torch can run: the Train page read
-// "VRAM 100 GiB" and the chat picker offered the iGPU. Device rows are pinned, never read from the host.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -64,7 +61,6 @@ test("a GPU Studio's engines have no kernels for is never offered", () => {
   snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu };
   assert.deepEqual(pickerIds(false, true), [0, 1]);
   assert.deepEqual(pickerIds(true), [0, 1]);
-  // A saved pick loses it instead of launching on it: an explicit pick skips the loader's arch gate.
   for (const forDiffusion of [true, false]) {
     assert.deepEqual(hooks.reconcileCachedGpuSelection([0, 2], "physical", forDiffusion, true), {
       ids: [0],
@@ -110,7 +106,6 @@ test("a shared-memory GPU llama.cpp can run stays offered; Automatic stays unpin
   };
   snapshot = { status: "ready", device_backend: "rocm", gpu, inference_gpu: gpu };
   assert.deepEqual(pickerIds(false, true), [0, 1, 2]);
-  // The backend places discrete cards first and spills onto the iGPU only when needed.
   assert.deepEqual(hooks.reconcileCachedGpuSelection(null), { ids: null, indexKind: null });
 });
 
@@ -139,7 +134,6 @@ test("fit capacity counts only the cards each engine can run", () => {
     assert.equal(info.maxDeviceMemoryGb, 31.86);
     assert.equal(info.unifiedMemory, false);
   }
-  // Each view drops only what its own engine cannot run.
   gpu.devices[1] = { ...gpu.devices[1], no_llama_kernels: true } as (typeof gpu.devices)[number];
   assert.equal(hooks.useInferenceGpuInfo().memoryTotalGb, 31.86);
   assert.equal(hooks.useGpuInfo().memoryTotalGb, 63.72);
@@ -170,7 +164,6 @@ test("an excluded shared-memory GPU's pool stays in the host RAM budget", () => 
 });
 
 test("training capacity keeps a shared-memory GPU torch can run", () => {
-  // Training's auto-select adds it once the discrete card alone is too small, so its fit must count it.
   const gpu = {
     available: true,
     backend: "rocm",
@@ -183,7 +176,6 @@ test("training capacity keeps a shared-memory GPU torch can run", () => {
   assert.equal(hooks.useGpuInfo().memoryTotalGb, 68.09);
   gpu.devices[1] = { ...gpu.devices[1], no_torch_kernels: true } as (typeof gpu.devices)[number];
   assert.equal(hooks.useGpuInfo().memoryTotalGb, 31.86);
-  // A host with only cards torch cannot run has no GPU capacity to fit against.
   gpu.devices[0] = { ...gpu.devices[0], no_torch_kernels: true } as (typeof gpu.devices)[number];
   assert.equal(hooks.useGpuInfo().memoryTotalGb, 0);
 });

@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""/api/system flags a GPU the installed llama.cpp prebuilt has no kernels for.
-
-The GGUF load already skips it, but the chat GPU picker offered it. Hermetic: the prebuilt's
-targets and the arch per device are stubbed, so this never reads the host.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -21,7 +15,6 @@ def _rows():
 
 @pytest.fixture
 def r9700_host(monkeypatch):
-    # 2x R9700 (gfx1201) plus the Ryzen 9950X iGPU (gfx1036).
     monkeypatch.setattr(
         LlamaCppBackend,
         "_rocm_arch_by_physical_id",
@@ -44,7 +37,7 @@ def test_uncovered_igpu_is_flagged(r9700_host):
 
 
 def test_unknown_targets_fail_open(r9700_host):
-    # A source build has no install marker; the load gate keeps every GPU then, so the picker does too.
+    # No install marker (source build): the load gate keeps every GPU, so the picker does too.
     _set_targets(r9700_host, None)
     rows = _rows()
     main._flag_rocm_gpus_without_llama_kernels(rows)

@@ -315,8 +315,8 @@ def test_route_ranks_the_next_load_under_its_own_budget(monkeypatch):
 @pytest.mark.parametrize(
     "physical, uncovered, expected",
     [
-        ([0, 1, 2], {0}, 1),  # iGPU torch cannot run enumerated first
-        ([0, 1, 2], {2}, None),  # current device is covered
+        ([0, 1, 2], {0}, 1),
+        ([0, 1, 2], {2}, None),
         ([0, 1], set(), None),
         ([0, 1], {0, 1}, None),
     ],

@@ -520,7 +520,7 @@ def _rocm_first_covered_ordinal(hw) -> Optional[int]:
         import torch
 
         physical = hw._torch_ordinal_physical_ids(torch.cuda.device_count())
-    except Exception:  # noqa: BLE001 -- keep the current device
+    except Exception:  # noqa: BLE001
         return None
     if not physical or physical[0] not in uncovered:
         return None

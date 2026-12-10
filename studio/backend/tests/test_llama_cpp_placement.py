@@ -3386,8 +3386,7 @@ def test_the_route_precheck_only_refuses_what_the_launch_would(tmp_path, monkeyp
 
 
 def test_the_route_precheck_ignores_a_gpu_llama_server_cannot_run(tmp_path, monkeypatch):
-    """2x R9700 plus a 9950X iGPU (gfx1036) the prebuilt has no kernels for: the iGPU's total-0
-    row silenced the warning for the whole host, though llama-server never uses it."""
+    """An uncovered iGPU's total-0 row silenced the warning for the whole host; llama-server never uses it."""
     backend, gguf = _offload_backend(
         tmp_path, gguf_gb = 100, free_mib = 20_000, avail_mib = 10_000, monkeypatch = monkeypatch
     )

@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""/api/system flags a GPU the installed torch has no kernels for.
-
-Training already drops it from automatic selection (#8792), but the UI summed its memory into
-the VRAM total and ticked it by default. Hermetic: the torch inventory and the arch gate are
-stubbed, so this never reads the host's GPUs.
-"""
-
 from __future__ import annotations
 
 import pytest
@@ -35,7 +28,6 @@ def _row(
     }
 
 
-# 2x R9700 (gfx1201) plus the Ryzen 9950X iGPU (gfx1036), as Windows ROCm reports them.
 _ROWS = [
     _row(0, "AMD Radeon AI PRO R9700", 31.86),
     _row(1, "AMD Radeon AI PRO R9700", 31.86),

@@ -63,7 +63,6 @@ export interface GpuInfo {
     Record<string, readonly ReportedOffloadFitTier[]>
   >;
   name: string;
-  /** GPUs this view's engine can run (llama.cpp for inference_gpu, torch for gpu). */
   memoryTotalGb: number;
   memorySharedGb: number;
   /** Without shared-memory devices: VRAM beside system RAM, not a view of it. */
@@ -218,7 +217,7 @@ function toGpuInfo(
   const loadDevice = pickLoadDevice(runnable);
   return {
     ...base,
-    // Raw rows: folding first collapsed multi-socket pools. An excluded card's pool stays host RAM.
+    // Raw rows: folding first would collapse multi-socket pools; excluded pools stay in host RAM.
     systemRamAvailableGb: systemRamAvailableOutsideSharedPoolGb(
       base.systemRamAvailableGb,
       gpuSharedHostMemoryGb(runnable),

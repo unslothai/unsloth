@@ -22,7 +22,6 @@ export interface SystemGpuDevice {
   unifiedMemory?: boolean;
   pinnable: boolean;
   diffusionPinnable: boolean;
-  /** ROCm: Studio's llama.cpp prebuilt / PyTorch wheel has no kernels for it. Managed engines bring their own. */
   noLlamaKernels?: boolean;
   noTorchKernels?: boolean;
 }
