@@ -32,6 +32,7 @@ import os
 import re
 import struct
 from core.inference.inference_gate import holds_inference
+from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END
 from loggers import get_logger
 from utils.gpu_memory_events import invalidate_gpu_memory as _invalidate_gpu_memory
@@ -987,6 +988,18 @@ def _apply_seeded_llama_request(
     # Compared as uint32: the schemas also accept 4294967295, the same "pick at random".
     if (seed & 0xFFFFFFFF) != _LLAMA_RANDOM_SEED:
         payload["cache_prompt"] = False
+
+
+# Marks a chunk this module wrote from text AnswerStops held back, so it is not fed through again.
+_ANSWER_STOPS_RELEASED = "_studio_answer_stops_released"
+
+
+def _answer_stops_release(answer_stops: AnswerStops) -> str:
+    chunk = {
+        "choices": [{"index": 0, "delta": {"content": answer_stops.flush()}}],
+        _ANSWER_STOPS_RELEASED: True,
+    }
+    return f"data: {json.dumps(chunk)}"
 
 
 def _report_stopping_word(payload: dict) -> None:
@@ -3029,6 +3042,11 @@ def _should_suppress_forced_no_tool_output(text: str, previous: str = "") -> boo
 # ── Pre-compiled patterns for GGUF shard detection ───────────
 _SHARD_FULL_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _SHARD_RE = re.compile(r"^(.*)-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
+
+
+_VULKAN_LARGE_APU_NAME_RE = re.compile(
+    r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|gfx1151", re.IGNORECASE
+)
 
 
 def _gguf_set_bytes(path: Path) -> int:
@@ -5329,6 +5347,10 @@ def _kv_step_user_owned(
     )
 
 
+def _requested_kv_type(request_type: Optional[str]) -> Optional[str]:
+    return (request_type or "").strip().lower() or None
+
+
 def _kv_step_pick(
     reach_at: Callable[[Optional[str]], int],
     target_ctx: int,
@@ -6938,7 +6960,10 @@ _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # Backends not measured resident (ROCm, Vulkan, Metal, SYCL) and splits across GPUs take 3.
 # Always clamped to the drafter's trained block size - 1 (dflash.block_size 8 -> 7).
 # Only Qwen4 was measured at 5: every other DFlash target keeps the earlier table (resident CUDA 3).
+# Fixed 5 is 5-12% slower than 3 (12-09, 5090/4090).
 _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 = {"cuda": 5, "unified": 5, "apu": 3}
+_DFLASH_ADAPTIVE_BACKENDS = frozenset({"cuda"})
+_DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA = 3
 _DFLASH_DRAFT_N_MAX_RESIDENT = {"cuda": 3, "unified": 5, "apu": 3}
 _DFLASH_DRAFT_N_MAX_SPILLED = 3
 _DFLASH_DRAFT_N_MAX_SPLIT = 3
@@ -6966,6 +6991,7 @@ def _dflash_default_draft_n_max(
     spilled: bool,
     split: bool = False,
     qwen4: bool = False,
+    adaptive: bool = False,
 ) -> int:
     override = 0
     if qwen4:
@@ -6983,8 +7009,23 @@ def _dflash_default_draft_n_max(
     else:
         table = _DFLASH_DRAFT_N_MAX_RESIDENT_QWEN4 if qwen4 else _DFLASH_DRAFT_N_MAX_RESIDENT
         n = table.get(backend, _DFLASH_DRAFT_N_MAX_FALLBACK)
+        if qwen4 and backend in _DFLASH_ADAPTIVE_BACKENDS and not adaptive:
+            n = _DFLASH_DRAFT_N_MAX_FIXED_QWEN4_CUDA
     block = _dflash_block_size(path)
     return max(1, min(n, block - 1)) if block and block > 1 else n
+
+
+def _dflash_wants_adaptive(
+    *, backend: str, spilled: bool, split: bool, qwen4: bool, adaptive: bool
+) -> bool:
+    if not (
+        adaptive and qwen4 and not spilled and not split and backend in _DFLASH_ADAPTIVE_BACKENDS
+    ):
+        return False
+    try:
+        return int(str(os.environ.get(_DFLASH_DRAFT_N_MAX_ENV) or "").strip()) <= 0
+    except ValueError:
+        return True
 
 
 # unslothai/llama.cpp#544 tap fix: its getenv kill switch is the only trace, in libllama or a static server.
@@ -7499,11 +7540,17 @@ def _extra_args_set_mmproj_offload(extra_args: Optional[Sequence[str]]) -> bool:
     return _extra_args_set_any_flag(extra_args, _MMPROJ_OFFLOAD_FLAGS)
 
 
+# "unknown pre-tokenizer type: 'qwen4'" (tokenizer.ggml.pre) or "unknown tokenizer: 'mmbert'" (tokenizer.ggml.model).
+_UNKNOWN_TOKENIZER_RE = re.compile(
+    r"unknown (pre-)?tokenizer(?: type)?:\s*'([^']+)'", re.IGNORECASE
+)
+
+
 def _spec_start_failure(output: str) -> tuple[str, str]:
     """(log reason, spec_fallback_reason) for a llama-server that died with a drafter attached."""
     lo = output.lower()
-    # Only an unknown arch proves the binary is outdated; a context that could not be created is usually memory.
-    if "unknown model architecture" in lo:
+    # Only an unknown arch or tokenizer proves the binary is outdated; a context that could not be created is usually memory.
+    if "unknown model architecture" in lo or _UNKNOWN_TOKENIZER_RE.search(output):
         return (
             "the prebuilt may predate it; retrying without speculative decoding -- run "
             "`unsloth studio update` for this drafter",
@@ -8753,6 +8800,23 @@ def _argv_places_by_device_position(cmd: Iterable[str], env: Mapping[str, str]) 
     )
 
 
+_VULKAN_BUFFER_NAME_RE = re.compile(r"Vulkan\d", re.IGNORECASE)
+
+
+def _vulkan_args_pin_a_gpu(extra_args: Optional[Iterable[str]], env: Mapping[str, str]) -> bool:
+    for flags in _COMPANION_DEVICE_FLAG_GROUPS:
+        value = _extra_args_device(extra_args or (), flags) or ""
+        if any(t.strip().lower() not in ("", "cpu", "none") for t in value.split(",")):
+            return True
+    args = [str(a) for a in extra_args or ()]
+    values = [str(env.get("LLAMA_ARG_OVERRIDE_TENSOR", ""))]
+    for i, raw in enumerate(args):
+        if _flag_name(raw) in _OVERRIDE_TENSOR_FLAGS:
+            _, eq, inline = raw.partition("=")
+            values.append(inline if eq else (args[i + 1] if i + 1 < len(args) else ""))
+    return any(_VULKAN_BUFFER_NAME_RE.search(v) for v in values)
+
+
 def _extra_args_draft_device_pin(extra_args: Optional[Iterable[str]]) -> Optional[str]:
     """Return a GPU draft-device override; cpu/none do not conflict with a pin."""
     last_dev = _extra_args_draft_device(extra_args)
@@ -9279,8 +9343,9 @@ _MOE_SPILL_UB_MAX_RESIDENT_LOSS = 0.10
 _MOE_CACHE_ENV = "UNSLOTH_MOE_CACHE"
 _MOE_CACHE_CPU_SHARE_ENV = "UNSLOTH_MOE_CACHE_CPU_SHARE"
 _MOE_CACHE_CPU_SHARE_DEFAULT = "1"
-# Default share only on links up to 16 GB/s (PCIe 3 x16 / 4 x8); a B200 on PCIe 5 x16 decoded 35% slower at share 1.
+# Gen cap as well as GB/s: PCIe 4 x8 (15.75 GB/s) lost decode at share 1 on every host measured.
 _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS = 16.0
+_MOE_CACHE_CPU_SHARE_MAX_LINK_GEN = 3
 _PCIE_LANE_GBPS = {1: 0.25, 2: 0.5, 3: 0.985, 4: 1.969, 5: 3.938, 6: 7.877}
 # "off" keeps a refused pin without the expert cache (no cache on a memory-mapped load).
 _MOE_CACHE_MMAP_ENV = "UNSLOTH_MOE_CACHE_MMAP"
@@ -9490,6 +9555,7 @@ def _moe_cache_cpu_share_tokens(
     caps: Optional[Mapping[str, Any]],
     env: Optional[Mapping[str, str]] = None,
     link_gbps: Optional[float] = None,
+    link_gen: Optional[int] = None,
 ) -> list[str]:
     if not (caps or {}).get("supports_moe_cache_cpu_share"):
         return []
@@ -9505,7 +9571,12 @@ def _moe_cache_cpu_share_tokens(
     if raw in _MOE_SWITCH_OFF:
         return []
     if raw in ("", "auto"):
-        if link_gbps is None or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS:
+        if (
+            link_gbps is None
+            or link_gbps > _MOE_CACHE_CPU_SHARE_MAX_LINK_GBPS
+            or link_gen is None
+            or link_gen > _MOE_CACHE_CPU_SHARE_MAX_LINK_GEN
+        ):
             return []
         raw = _MOE_CACHE_CPU_SHARE_DEFAULT
     elif raw in _MOE_SWITCH_ON:
@@ -11054,6 +11125,7 @@ class LlamaCppBackend:
         self._cache_type_kv: Optional[str] = None
         self._effective_cache_type_kv: Optional[str] = None
         self._cache_type_kv_auto_stepped: bool = False
+        self._requested_cache_type_kv: Optional[str] = None
         # Whether --split-mode tensor was applied on the active load.
         self._tensor_parallel: bool = False
         # Set when Auto, not the request, chose --split-mode tensor.
@@ -12012,6 +12084,14 @@ class LlamaCppBackend:
     def reasoning_always_on(self) -> bool:
         return self._reasoning_always_on
 
+    def _answer_stops(self, stop, enable_thinking) -> Optional[AnswerStops]:
+        """Stops this reply applies to its answer itself: llama-server would also match them in reasoning."""
+        if not stop or not self._supports_reasoning:
+            return None
+        if enable_thinking is False and not self._reasoning_always_on:
+            return None
+        return AnswerStops(stop)
+
     @property
     def reasoning_style(self) -> str:
         return self._reasoning_style
@@ -12518,6 +12598,11 @@ class LlamaCppBackend:
         # Requested against requested per axis; the scalar _cache_type_kv misses extras/env.
         if self._requested_cache_types != _planned_main_cache_types(
             intent.cache_type_kv, _invoked_extras
+        ):
+            return False
+        # Auto and a pinned f16 plan the same pair, but only Auto may step; diffusion records no ask.
+        if not self._is_diffusion and self._requested_cache_type_kv != _requested_kv_type(
+            intent.cache_type_kv
         ):
             return False
         # Virtualised Metal never launches a tensor split, so judge the normalized request, else an extras -sm tensor the pin leaves in place would never match.
@@ -13475,6 +13560,7 @@ class LlamaCppBackend:
                 "supports_kv_unified": False,
                 "supports_split_mode_tensor": False,
                 "supports_spec_draft_sampling": False,
+                "supports_spec_draft_adaptive": False,
                 # Fail OPEN: these are emitted on every launch; only a positive absence drops one.
                 "supports_no_context_shift": True,
                 "supports_jinja": True,
@@ -13555,6 +13641,7 @@ class LlamaCppBackend:
         supports_kv_unified = False
         supports_split_mode_tensor = False
         supports_spec_draft_sampling = False
+        supports_spec_draft_adaptive = False
         supports_trace_verbosity = False
         # See the fallback dict: these fail open.
         supports_no_context_shift = True
@@ -13762,6 +13849,7 @@ class LlamaCppBackend:
                     (blocks.get("--spec-draft-sampling") or "").lower(),
                 )
             )
+            supports_spec_draft_adaptive = bool(probe_ok and _is_real("--spec-draft-adaptive"))
             # Fails closed: an older build's level 4 may be per-token debug on the decode path.
             supports_trace_verbosity = bool(
                 probe_ok
@@ -13912,6 +14000,7 @@ class LlamaCppBackend:
             "supports_kv_unified": supports_kv_unified,
             "supports_split_mode_tensor": supports_split_mode_tensor,
             "supports_spec_draft_sampling": supports_spec_draft_sampling,
+            "supports_spec_draft_adaptive": supports_spec_draft_adaptive,
             "supports_no_context_shift": supports_no_context_shift,
             "supports_jinja": supports_jinja,
             "supports_api_key_file": supports_api_key_file,
@@ -14271,14 +14360,14 @@ class LlamaCppBackend:
         return "cuda"
 
     @staticmethod
-    def _nvidia_max_link_gbps() -> Optional[float]:
-        """Fastest NVIDIA host link in GB/s from max gen/width (current gen downshifts at idle); None on failure."""
+    def _nvidia_host_link() -> Optional[tuple[float, int]]:
+        """Fastest link (GB/s, PCIe gen): max gen (current drops at idle), current width (width.max reads x16 on x8)."""
         try:
             from utils.hardware import gpu_query
             result = gpu_query.run_nvidia_smi(
                 [
                     "nvidia-smi",
-                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max",
+                    "--query-gpu=pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current",
                     "--format=csv,noheader,nounits",
                 ],
                 capture_output = True,
@@ -14294,14 +14383,18 @@ class LlamaCppBackend:
             return None
         if result.returncode != 0:
             return None
-        best: Optional[float] = None
+        best: Optional[tuple[float, int]] = None
         for line in (result.stdout or "").strip().splitlines():
             parts = [p.strip() for p in line.split(",")]
             try:
-                gbps = _PCIE_LANE_GBPS[int(parts[0])] * int(parts[1])
+                lanes = int(parts[1])
+                if len(parts) > 2 and parts[2].isdigit() and 0 < int(parts[2]) < lanes:
+                    lanes = int(parts[2])
+                gen = int(parts[0])
+                gbps = _PCIE_LANE_GBPS[gen] * lanes
             except (IndexError, KeyError, ValueError):
                 return None
-            best = gbps if best is None else max(best, gbps)
+            best = (gbps, gen) if best is None else max(best, (gbps, gen))
         return best
 
     def _dflash_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
@@ -18794,11 +18887,47 @@ class LlamaCppBackend:
                 _hip_inventory_cache.pop(binary, None)
         return rows
 
-    @staticmethod
-    def _vulkan_auto_gpu_memory(gpus: list[tuple[int, int, int]]) -> list[tuple[int, int, int]]:
-        """Prefer discrete devices for automatic Vulkan placement."""
+    def _vulkan_auto_gpu_memory(
+        self,
+        gpus: list[tuple[int, int, int]],
+        model_path: Optional[str],
+        extra_args: Optional[list[str]],
+        binary: Optional[str] = None,
+    ) -> list[tuple[int, int, int]]:
         discrete = [gpu for gpu in gpus if gpu[2] > 0]
-        return discrete or gpus
+        if not discrete or len(discrete) == len(gpus) or not model_path:
+            return discrete or gpus
+
+        if (
+            _argv_places_by_device_position(extra_args or (), os.environ)
+            or _expert_spill_places_tensors_on_cpu(extra_args)
+            or _vulkan_args_pin_a_gpu(extra_args, os.environ)
+        ):
+            return discrete
+
+        # Capacity, not free memory: evicting the resident model before load would flip the pool.
+        discrete_bytes = sum(total for _, _, total in discrete) * 1024**2
+        weights = self._gguf_read_bytes(model_path, lenient = True)
+        if weights <= discrete_bytes:
+            return discrete
+        host_bytes = _host_pinned_input_bytes(self._gguf_tensor_scan(model_path), lazy_mode = "on")
+        if weights - host_bytes <= discrete_bytes:
+            return discrete
+
+        # Name-gated: a desktop iGPU shares host RAM too but runs slower than discrete + CPU spill.
+        names = {row["index"]: row.get("name") or "" for row in self._run_vulkan_probe(binary)}
+        candidates = [
+            gpu
+            for gpu in gpus
+            if gpu[2] <= 0 and _VULKAN_LARGE_APU_NAME_RE.search(names.get(gpu[0], ""))
+        ]
+        if not candidates:
+            return discrete
+        integrated = max(candidates, key = lambda gpu: gpu[1])
+        backed = self._igpu_backed_usable_mib(integrated[1])
+        if weights <= _vram_usable_mib(backed, 0, _active_vram_fraction()) * 1024**2:
+            return [(integrated[0], backed, 0)]
+        return discrete
 
     @staticmethod
     def _run_vulkan_probe(binary: Optional[str] = None) -> list[dict]:
@@ -25614,6 +25743,7 @@ class LlamaCppBackend:
         self._flash_attn_enabled = True
         self._effective_cache_types = ("f16", "f16")
         self._requested_cache_types = ("f16", "f16")
+        self._requested_cache_type_kv = None
         self._kv_cache_context_total = None
         # False means confirmed to hold no VRAM and makes the coordinator skip the unload, so claim it only for a zero-layer split.
         self._gpu_offload_active = not holds_no_gpu
@@ -27694,6 +27824,25 @@ class LlamaCppBackend:
                 "add support; a model requiring a custom runtime may still be incompatible."
             )
 
+        # #21397: b12858 refused Qwen4's 'qwen4' pre-tokenizer; only a newer llama.cpp loads it.
+        tokenizer_match = _UNKNOWN_TOKENIZER_RE.search(output or "")
+        if tokenizer_match and not is_ollama:
+            kind = "pre-tokenizer" if tokenizer_match.group(1) else "tokenizer"
+            build = LlamaCppBackend._installed_release_tag(binary)
+            installed = f"llama.cpp ({_short(build)})" if build else "llama.cpp"
+            remedy = (
+                "Update llama.cpp in Settings > About > Engines, or run `unsloth studio update`."
+                if LlamaCppBackend._is_unsloth_managed_binary(binary)
+                else "Update or rebuild that custom llama.cpp, or switch back to the bundled runtime."
+            )
+            # Usually a newer model, but a fork's converter can write a name upstream never adds.
+            return (
+                f"The installed {installed} does not recognise this GGUF's {kind} "
+                f"('{_short(tokenizer_match.group(2))}'), usually because the model is newer "
+                f"than this llama.cpp build. {remedy} If that does not help, check the model "
+                "card for its required runtime."
+            )
+
         # Other Ollama compat failures, only when the output shows a GGUF compat issue.
         if is_ollama:
             gguf_compat_hints = (
@@ -28341,10 +28490,23 @@ class LlamaCppBackend:
         )
 
     @staticmethod
+    def _installed_release_tag(binary: Optional[str]) -> Optional[str]:
+        """Install-marker release tag (e.g. 'b12858-mix-86f7dbf'); None for a source build or on error."""
+        if not binary:
+            return None
+        try:
+            from utils.llama_cpp_freshness import read_install_marker
+            marker = read_install_marker(binary) or {}
+            tag = marker.get("release_tag") or marker.get("tag")
+        except Exception:
+            return None
+        return tag.strip() if isinstance(tag, str) and tag.strip() else None
+
+    @staticmethod
     def _output_has_nonprojector_diagnostic(output: str) -> bool:
         """Output naming a real non-projector cause, like OOM, must surface instead of a text-only retry."""
         text = (output or "").lower()
-        return any(
+        return bool(_UNKNOWN_TOKENIZER_RE.search(text)) or any(
             m in text
             for m in (
                 "out of memory",
@@ -30761,6 +30923,7 @@ class LlamaCppBackend:
                 )
                 cache_override = parse_cache_override(extra_args)
                 _kv_step_user_type = _kv_step_user_owned(cache_type_kv, extra_args)
+                _requested_kv = _requested_kv_type(cache_type_kv)
                 # Budget the heavier of asymmetric K/V extras; this only affects the reserve.
                 _extras_cache = _extra_args_main_cache_type_for_budget(extra_args)
                 cache_type_kv = _extras_cache if _extras_cache is not None else cache_type_kv
@@ -31184,7 +31347,12 @@ class LlamaCppBackend:
                         else frozenset()
                     )
                     if is_vulkan_backend and not gpu_ids and gpu_memory_mode != "manual":
-                        _gpu_mem = self._vulkan_auto_gpu_memory(_gpu_mem)
+                        _gpu_mem = self._vulkan_auto_gpu_memory(
+                            _gpu_mem,
+                            None if tensor_parallel or n_cpu_moe else model_path,
+                            extra_args,
+                            binary,
+                        )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     # Fail-open if none match so a stale UI choice can't strand the load on CPU.
                     if gpu_ids:
@@ -31278,7 +31446,6 @@ class LlamaCppBackend:
                         n_parallel = 1  # allow-slot-clamp: weights spill to host RAM
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
                         planned_kv_unified = _kv_unified_from_args(extra_args, default = False)
-                    # Auto placement only; Vulkan auto already dropped its iGPUs above.
                     if not gpu_ids and not is_vulkan_backend and len(gpus) > 1:
                         _unified = self._rocm_unified_memory_gpu_ids()
                         # CUDA ids are ordinals; nvidia-smi rows are PCI indices. Join only
@@ -31781,6 +31948,11 @@ class LlamaCppBackend:
                                 backend = self._dflash_draft_gpu_backend(binary),
                                 spilled = False,
                                 qwen4 = self._is_qwen4_model(model_path),
+                                adaptive = bool(
+                                    (self.probe_server_capabilities(binary) or {}).get(
+                                        "supports_spec_draft_adaptive"
+                                    )
+                                ),
                             )
                             if _mtp_effective == "dflash" and _detected_gpus
                             else _mtp_default_draft_n_max(
@@ -37518,7 +37690,6 @@ class LlamaCppBackend:
                     gpu_indices, tp_tensor_split = self._picker_ordered_gpu_indices(
                         gpu_ids, gpu_indices, tp_tensor_split
                     )
-                # Auto Vulkan fit prefers discrete GPUs and keeps that pool pinned.
                 elif (
                     is_vulkan_backend
                     and gpu_memory_mode != "manual"
@@ -38175,8 +38346,10 @@ class LlamaCppBackend:
                         cmd.extend(["--cache-type-k", cache_type_kv])
                     if not _extra_args_set_any_flag(extra_args, _CACHE_TYPE_V_FLAGS):
                         cmd.extend(["--cache-type-v", cache_type_kv])
-                    # A stepped type is the fit's pick, not the user's: report the request (Auto).
-                    self._cache_type_kv = None if _kv_step_chosen is not None else cache_type_kv
+                    # The ask, not a stepped or extras type: a client saving that back would turn Auto into a pin.
+                    self._cache_type_kv = (
+                        _requested_kv if _requested_kv in _valid_cache_types else None
+                    )
                     self._effective_cache_type_kv = cache_type_kv
                     self._cache_type_kv_auto_stepped = _kv_step_chosen is not None
                     if _kv_step_chosen is not None and explicit_ctx:
@@ -39135,13 +39308,12 @@ class LlamaCppBackend:
                         )
                     self._moe_cache_flags = list(_MOE_CACHE_AUTO_TOKENS)
                     # Measured on NVIDIA CUDA only.
-                    _cpu_share = (
-                        _moe_cache_cpu_share_tokens(
-                            cmd, server_caps, link_gbps = self._nvidia_max_link_gbps()
+                    _cpu_share = []
+                    if self._mtp_draft_gpu_backend(binary) == "cuda":
+                        _link_gbps, _link_gen = self._nvidia_host_link() or (None, None)
+                        _cpu_share = _moe_cache_cpu_share_tokens(
+                            cmd, server_caps, link_gbps = _link_gbps, link_gen = _link_gen
                         )
-                        if self._mtp_draft_gpu_backend(binary) == "cuda"
-                        else []
-                    )
                     self._moe_cache_flags += _cpu_share
                     cmd.extend(self._moe_cache_flags)
                     if _raise_rides_cache and n_ubatch is not None:
@@ -42617,6 +42789,7 @@ class LlamaCppBackend:
                 # flash-attn crash recovery) reset quantized V to f16, so the matcher needs it or
                 # repeat loads are rejected.
                 self._requested_cache_types = _planned_cache_pair
+                self._requested_cache_type_kv = _requested_kv
                 self._slot_ctx_checkpoints = effective_ctx_checkpoints_for_caps(
                     server_caps, _last_spawn_cmd, None, env = env
                 )
@@ -43052,6 +43225,7 @@ class LlamaCppBackend:
                     spilled = spilled,
                     split = split_across_gpus,
                     qwen4 = self._is_qwen4_model(model_path),
+                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
                 )
             if (
                 split_across_gpus
@@ -43150,6 +43324,21 @@ class LlamaCppBackend:
                     str(draft_n_max),
                 ]
             )
+            if (
+                gpus
+                and spec_draft_n_max is None
+                and spill_draft_n_max is None
+                and _extra_args_spec_draft_n_max(extra_args) is None
+                and "--spec-draft-adaptive" not in (extra_args or [])
+                and _dflash_wants_adaptive(
+                    backend = self._dflash_draft_gpu_backend(binary),
+                    spilled = spilled,
+                    split = split_across_gpus,
+                    qwen4 = self._is_qwen4_model(model_path),
+                    adaptive = bool(caps.get("supports_spec_draft_adaptive")),
+                )
+            ):
+                flags.append("--spec-draft-adaptive")
             if draft_device:
                 # Check capability first, as DSpark does: a missing sidecar is usually the binary's fault.
                 flags.extend(["--spec-draft-device", draft_device])
@@ -43780,6 +43969,7 @@ class LlamaCppBackend:
             self._flash_attn_enabled = True
             self._effective_cache_types = ("f16", "f16")
             self._requested_cache_types = ("f16", "f16")
+            self._requested_cache_type_kv = None
             self._kv_cache_context_total = None
             self._chat_template = None
             self._markup_tokens = []
@@ -47571,7 +47761,11 @@ class LlamaCppBackend:
         )
         if _budget is not None:
             payload["thinking_budget_tokens"] = _budget
-        if stop:
+        answer_stops = self._answer_stops(stop, enable_thinking)
+        if answer_stops is not None:
+            # Live timings price the reply if the stop closes the stream before the usage chunk.
+            payload["timings_per_token"] = True
+        elif stop:
             payload["stop"] = stop
             _report_stopping_word(payload)
         _apply_seeded_llama_request(payload, seed)
@@ -47662,6 +47856,13 @@ class LlamaCppBackend:
 
                         if not line:
                             continue
+                        if (
+                            line == "data: [DONE]"
+                            and answer_stops is not None
+                            and answer_stops.held
+                        ):
+                            buffer = f"{_answer_stops_release(answer_stops)}\n{line}\n{buffer}"
+                            continue
                         if line == "data: [DONE]":
                             if in_thinking:
                                 if has_content_tokens:
@@ -47746,6 +47947,20 @@ class LlamaCppBackend:
                                     yield cumulative
 
                                 token = delta.get("content", "")
+                                if (
+                                    token
+                                    and answer_stops is not None
+                                    and not data.get(_ANSWER_STOPS_RELEASED)
+                                ):
+                                    token = answer_stops.feed(token)
+                                    if answer_stops.hit is not None:
+                                        _metadata_finish_reason = "stop"
+                                        _metadata_stop_sequence = answer_stops.hit
+                                        _metadata_usage = usage_at_answer_stop(
+                                            _metadata_usage, _metadata_timings
+                                        )
+                                        # Ends the reply here; leaving the stream stops llama-server.
+                                        buffer = "data: [DONE]\n"
                                 if token:
                                     has_content_tokens = True
                                     answer_text += token
@@ -48538,6 +48753,8 @@ class LlamaCppBackend:
         _last_tool_result_key: list = [None]
         _identical_result_runs: list = [0]
         _starved_call: list = [False]
+        # Batch of the latest rescue; later calls are priced the same way, or the room it left lands them just above the floor.
+        _turn_rescued: list = [None]
 
         # Re-prompts don't use the caller's tool budget; only when tool iterations are allowed.
         _extra = _MAX_REPROMPTS + 1 if max_tool_iterations > 0 else 0
@@ -49066,7 +49283,10 @@ class LlamaCppBackend:
             if _continuation_max_tokens is not None:
                 payload["max_tokens"] = _continuation_max_tokens
                 _continuation_max_tokens = None
-            if stop:
+            answer_stops = self._answer_stops(stop, enable_thinking)
+            if answer_stops is not None:
+                payload["timings_per_token"] = True
+            elif stop:
                 payload["stop"] = stop
                 _report_stopping_word(payload)
             _apply_seeded_llama_request(payload, seed, reuse_prompt_cache = _prompt_sent)
@@ -49297,6 +49517,15 @@ class LlamaCppBackend:
 
                             if not line:
                                 continue
+                            if (
+                                line == "data: [DONE]"
+                                and answer_stops is not None
+                                and answer_stops.held
+                            ):
+                                raw_buf = (
+                                    f"{_answer_stops_release(answer_stops)}\n{line}\n{raw_buf}"
+                                )
+                                continue
                             if line == "data: [DONE]":
                                 if detect_state == _S_STREAMING and in_thinking:
                                     if has_content_tokens:
@@ -49378,6 +49607,12 @@ class LlamaCppBackend:
 
                                 # ── Structured tool_calls ──
                                 tc_deltas = delta.get("tool_calls")
+                                if tc_deltas and answer_stops is not None and answer_stops.held:
+                                    # Held text goes out before the call, where the model wrote it.
+                                    raw_buf = (
+                                        f"{_answer_stops_release(answer_stops)}\n{line}\n{raw_buf}"
+                                    )
+                                    continue
                                 if tc_deltas:
                                     # Keep visible preface before draining the structured call.
                                     has_structured_tc = True
@@ -49573,6 +49808,19 @@ class LlamaCppBackend:
 
                                 # ── Content tokens ──
                                 token = delta.get("content", "")
+                                if (
+                                    token
+                                    and answer_stops is not None
+                                    and not chunk_data.get(_ANSWER_STOPS_RELEASED)
+                                ):
+                                    token = answer_stops.feed(token)
+                                    if answer_stops.hit is not None:
+                                        _iter_finish_reason = "stop"
+                                        _stop_sequence = answer_stops.hit
+                                        _iter_usage = usage_at_answer_stop(
+                                            _iter_usage, _iter_timings
+                                        )
+                                        raw_buf = "data: [DONE]\n"
                                 if token:
                                     if (
                                         _reasoning_started_at is not None
@@ -50501,6 +50749,7 @@ class LlamaCppBackend:
                 deferred_noop_tools: set = set()
                 # Per result, so a parallel batch is not squeezed into one result's worth of images.
                 batch_mcp_images: list = []
+                _batch_marker = object()
                 # Where this batch's results start, for the image turn\'s wording.
                 batch_conversation_start = len(conversation)
 
@@ -51168,8 +51417,9 @@ class LlamaCppBackend:
                                     # A near-zero budget yields only a truncation notice: price as if every call were compacted, compact newest-first once it returns (#21522).
                                     if (
                                         _result_budget < _MIN_USEFUL_RESULT_TOKENS
-                                        and self._effective_context_length
-                                    ):
+                                        or _turn_rescued[0] is not None
+                                    ) and self._effective_context_length:
+                                        _compact_after = _result_budget < _MIN_USEFUL_RESULT_TOKENS
                                         _every, _n_every = compact_completed_tool_arguments(
                                             conversation, protect_last = 1
                                         )
@@ -51195,6 +51445,13 @@ class LlamaCppBackend:
                                                 _result_max_tokens,
                                                 _spent_every + _pending_args,
                                             ) // (len(_pending) + 1)
+                                            if (
+                                                _rescued > _result_budget
+                                                and not _compact_after
+                                                and _turn_rescued[0] is not _batch_marker
+                                            ):
+                                                # A later call leaves half the extra room to the call after it, which one greedy result would starve.
+                                                _rescued = (_result_budget + _rescued) // 2
                                             if _rescued > _result_budget:
                                                 logger.info(
                                                     "Result budget for %s was %d; it is %d against "
@@ -51208,11 +51465,15 @@ class LlamaCppBackend:
                                                     _spent_every,
                                                 )
                                                 _result_budget = _rescued
-                                                _rescue_ceiling[0] = tool_result_budget(
-                                                    self._effective_context_length,
-                                                    _result_max_tokens,
-                                                    _pending_args,
-                                                )
+                                                _compact_after = True
+                                        # Armed even when no room is won or the count fails; otherwise the next fit drops turns instead of compacting.
+                                        if _n_every and _compact_after:
+                                            _rescue_ceiling[0] = tool_result_budget(
+                                                self._effective_context_length,
+                                                _result_max_tokens,
+                                                _pending_args,
+                                            )
+                                            _turn_rescued[0] = _batch_marker
                                     if (
                                         _read_host is not None
                                         and _preflight_succeeded
@@ -51858,7 +52119,10 @@ class LlamaCppBackend:
         if _budget is not None:
             stream_payload["thinking_budget_tokens"] = _budget
         stream_payload["max_tokens"] = _final_max_tokens
-        if stop:
+        answer_stops = self._answer_stops(stop, enable_thinking)
+        if answer_stops is not None:
+            stream_payload["timings_per_token"] = True
+        elif stop:
             stream_payload["stop"] = stop
             _report_stopping_word(stream_payload)
         _apply_seeded_llama_request(stream_payload, seed, reuse_prompt_cache = _prompt_sent)
@@ -52111,6 +52375,13 @@ class LlamaCppBackend:
 
                             if not line:
                                 continue
+                            if (
+                                line == "data: [DONE]"
+                                and answer_stops is not None
+                                and answer_stops.held
+                            ):
+                                buffer = f"{_answer_stops_release(answer_stops)}\n{line}\n{buffer}"
+                                continue
                             if line == "data: [DONE]":
                                 if in_thinking:
                                     if (
@@ -52197,6 +52468,19 @@ class LlamaCppBackend:
                                         yield {"type": "content", "text": cumulative}
 
                                     token = delta.get("content", "")
+                                    if (
+                                        token
+                                        and answer_stops is not None
+                                        and not chunk_data.get(_ANSWER_STOPS_RELEASED)
+                                    ):
+                                        token = answer_stops.feed(token)
+                                        if answer_stops.hit is not None:
+                                            _metadata_finish_reason = "stop"
+                                            _stop_sequence = answer_stops.hit
+                                            _metadata_usage = usage_at_answer_stop(
+                                                _metadata_usage, _metadata_timings
+                                            )
+                                            buffer = "data: [DONE]\n"
                                     if token:
                                         if (
                                             _final_reasoning_started_at is not None

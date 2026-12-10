@@ -143,6 +143,23 @@ def test_a_user_set_q4_is_kept(tmp_path):
     assert backend.cache_type_kv_auto_stepped is False
 
 
+@pytest.mark.parametrize(
+    "asked, extras, status, effective",
+    [
+        (None, ["-ctk", "q8_0", "-ctv", "f16"], None, None),
+        (None, ["-ctk", "q8_0", "-ctv", "q8_0"], None, "q8_0"),
+        ("f16", [], "f16", "f16"),
+        ("Q8_0", [], "q8_0", "q8_0"),
+    ],
+)
+def test_status_reports_the_asked_kv_type(tmp_path, asked, extras, status, effective):
+    backend, _ = _plan(tmp_path, 4, n_ctx = 8192, cache_type_kv = asked, extra_args = extras)
+
+    assert backend.cache_type_kv == status
+    assert backend.effective_cache_type_kv == effective
+    assert backend._requested_cache_type_kv == status
+
+
 def test_the_kill_switch_keeps_f16_and_the_old_context_cut(tmp_path, monkeypatch):
     monkeypatch.setenv("UNSLOTH_KV_STEP", "off")
     _, cmd = _plan(tmp_path, 20)

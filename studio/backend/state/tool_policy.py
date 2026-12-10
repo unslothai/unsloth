@@ -252,6 +252,20 @@ def get_tool_policy() -> Optional[bool]:
     return _tool_policy
 
 
+def tool_calls_paused() -> bool:
+    return get_cli_tool_policy() is not False and _tunnel_blocks_tools()
+
+
+TOOL_CALLS_PAUSED_MESSAGE = (
+    "Tool calls are paused while Cloudflare HTTPS is on. "
+    "Turn on Allow tool calls in the Cloudflare HTTPS settings to run them."
+)
+
+
+def tools_off_message() -> str:
+    return TOOL_CALLS_PAUSED_MESSAGE if tool_calls_paused() else "Tools are disabled on this server"
+
+
 def get_tool_policy_default() -> Optional[bool]:
     """Fallback for an omitted `enable_tools`: None unless `unsloth studio run` installed one, else off."""
     if _force_disabled.get():
