@@ -7561,6 +7561,8 @@ export function followServedWindow(changes: readonly ServedWindowChange[]): void
       selection.modelId,
       provider.maxOutputTokens,
     );
+  // An unknown window is not a smaller one: a chosen value waits for the next read.
+  if (change.next === null && !atMax) return;
   const maxTokens = atMax ? capAt(change.next) : Math.min(current, capAt(change.next));
   if (maxTokens !== current) {
     state.setParams({ ...state.params, maxTokens }, { persist: false });

@@ -216,3 +216,21 @@ test("Max carries across models whose servers report different windows", async (
   store.getState().setCheckpoint(buildExternalModelId(small.id, OTHER));
   assert.equal(store.getState().params.maxTokens, 40000);
 });
+
+test("a chosen value survives a window that goes unknown and comes back", async (t) => {
+  const runtime = await boot(t, "unloaded");
+  const maxTokens = () => runtime.useChatRuntimeStore.getState().params.maxTokens;
+  const conn = { id: "unloaded", baseUrl: "http://gpu:8000/v1" };
+  learnServedWindows(conn, [{ id: MODEL, context_length: 120000 }]);
+  select(runtime, conn.id, 64000);
+
+  learnServedWindows(conn, [{ id: MODEL, context_length: null }]);
+  assert.equal(maxTokens(), 64000);
+  learnServedWindows(conn, [{ id: MODEL, context_length: 120000 }]);
+  assert.equal(maxTokens(), 64000);
+
+  select(runtime, conn.id, 120000);
+  learnServedWindows(conn, [{ id: MODEL, context_length: null }]);
+  learnServedWindows(conn, [{ id: MODEL, context_length: 120000 }]);
+  assert.equal(maxTokens(), 120000);
+});
