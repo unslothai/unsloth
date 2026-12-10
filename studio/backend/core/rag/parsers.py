@@ -1851,10 +1851,6 @@ _HIGH_BYTES = bytes(range(0x80, 0x100))
 _ASCII_BYTES = bytes(range(0x80))
 _ASCII_LETTERS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _HIGH_RUN = re.compile(rb"[\x80-\xff]+")
-# A byte inside a word: two letters on one side, as in "zosta³o", not the exponent in "x³y".
-_HIGH_IN_WORD = re.compile(
-    rb"(?<=[A-Za-z]{2})[\x80-\xff](?=[A-Za-z])|(?<=[A-Za-z])[\x80-\xff](?=[A-Za-z]{2})"
-)
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 
 
@@ -1923,6 +1919,23 @@ def _latin_letter(byte: int, code_page: str) -> str | None:
     return ch if ch.isalpha() and ch not in _SIGNS_LIKE_LETTERS else None
 
 
+@functools.lru_cache(maxsize = None)
+def _signs_in_words(code_page: str) -> tuple[frozenset[int], re.Pattern[bytes]] | None:
+    """Bytes that are this code page's letters but cp1252 signs, between letters ("zosta³o", not "x³y")."""
+    signs = bytes(
+        b
+        for b in range(0x80, 0x100)
+        if _latin_letter(b, code_page) and not _latin_letter(b, "cp1252")
+    )
+    if not signs:
+        return None
+    byte = b"[" + b"".join(re.escape(bytes((b,))) for b in signs) + b"]"
+    # Byte first so the scan skips ahead to candidates instead of trying lookbehinds everywhere.
+    return frozenset(signs), re.compile(
+        byte + rb"(?:(?<=[A-Za-z]{2}.)(?=[A-Za-z])|(?<=[A-Za-z].)(?=[A-Za-z]{2}))", re.DOTALL
+    )
+
+
 def _spells_one_language(high: set[int], code_page: str) -> bool:
     """Whether the accented letters, read in this code page, all belong to one of its languages."""
     # No editor saves a byte its code page leaves undefined (cp1257 has no 0x9C, cp1252's "œ").
@@ -1942,13 +1955,11 @@ def _in_machine_code_page(data: bytes, code_page: str) -> bool:
     except UnicodeDecodeError:
         return False
     # cp1252 putting signs inside words ("zosta³o") settles it, even beside a quoted "Müller".
-    signs = sum(
-        1
-        for match in _HIGH_IN_WORD.findall(data)
-        if _latin_letter(match[0], code_page) and not _latin_letter(match[0], "cp1252")
-    )
-    if signs >= 2:
-        return True
+    signs = _signs_in_words(code_page)
+    if signs is not None and not high.isdisjoint(signs[0]):
+        found = signs[1].finditer(data)
+        if next(found, None) and next(found, None):
+            return True
     return _spells_one_language(high, code_page) and not _spells_one_language(high, "cp1252")
 
 
