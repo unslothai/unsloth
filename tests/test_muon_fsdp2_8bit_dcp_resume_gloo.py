@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Sharded (DCP) optimizer resume of 8-bit Muon momentum onto another placement, on two Gloo ranks:
-row shards (8-bit) to column shards (full momentum), 8-bit to momentum_8bit off, full momentum to 8-bit
-row shards, and an expert stack whose blocks span the column shards. The momentum must survive."""
+"""Sharded (DCP) optimizer resume keeps 8-bit Muon momentum across placements, on two Gloo ranks."""
 
 import multiprocessing
 import os
@@ -72,7 +70,6 @@ def _resume_dcp(muon, native, mesh, case, directory):
         assert torch.equal(entry["momentum_q"].full_tensor(), saved_codes)
         assert torch.equal(entry["momentum_absmax"].full_tensor(), saved_absmax)
         loaded_error = 0.0
-    # The full-state optimizer.pt resume of the same run, and one with no state, as references.
     reference, reference_opt = target()
     native.native_load_optimizer(reference, reference_opt, Path(directory) / "optimizer.pt")
     fresh, fresh_opt = target()
@@ -141,15 +138,11 @@ def _launch(case, world = 2):
 @pytest.mark.parametrize(
     "shape, source, source_eight, target, target_eight, saved, kinds",
     [
-        # 8-bit row shards to column shards: full momentum decoded from the codes.
         ((8, 256), 0, True, 1, True, "q8", ["momentum_buffer"]),
         ((8, 512), 0, True, 1, True, "q8", ["momentum_buffer"]),
-        # 8-bit row shards resumed with momentum_8bit off.
         ((8, 256), 0, True, 0, False, "q8", ["momentum_buffer"]),
-        # Full momentum (column shards) to 8-bit row shards, and the same placement back.
         ((8, 256), 1, True, 0, True, "full", ["momentum_buffer"]),
         ((8, 256), 0, True, 0, True, "q8", ["momentum_absmax", "momentum_q"]),
-        # An expert stack (one absmax row per matrix) whose blocks span the column shards.
         ((4, 6, 96), 0, True, 1, True, "q8", ["momentum_buffer"]),
         ((4, 6, 96), 0, True, 2, True, "q8", ["momentum_buffer"]),
     ],

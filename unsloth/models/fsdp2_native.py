@@ -5143,10 +5143,9 @@ def _mixed_device_optimizer_state(root, optimizer):
 
 
 def _local_slice_of(value, like):
-    """This rank's shard of the whole tensor `value`, as a DTensor placed like the DTensor `like`."""
     try:
         from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
-    except ImportError:  # torch < 2.5
+    except ImportError:
         from torch.distributed._tensor._utils import compute_local_shape_and_global_offset
     from ..optimizers import muon as _muon
 
@@ -5164,10 +5163,7 @@ def _local_slice_of(value, like):
 
 
 def _place_full_momentum(inner):
-    """Muon full momentum resumed onto a weight whose fresh state held 8-bit codes (a weight saved with
-    full momentum, now 8-bit): torch's full-state load keeps the fresh zero codes beside it and leaves
-    it whole and plain, so the 8-bit step would restart at zero. Drop the codes (the step quantizes
-    the momentum) and place the momentum like the weight."""
+    """Drop the zero 8-bit codes torch's full-state load keeps beside the momentum, or the step restarts at zero."""
     if not hasattr(inner, "momentum_8bit"):
         return
     from ..optimizers import muon as _muon
@@ -5663,12 +5659,8 @@ def native_save_optimizer_sharded(
 
 
 def _q8_sharded_load_targets(root, optimizer, state, directory):
-    """Muon 8-bit momentum in a sharded checkpoint, read for this run's placement. A weight that keeps
-    8-bit momentum here (row shards of whole blocks) reads its codes and absmax row shards; any other
-    (column shards, momentum_8bit off, stochastic rounding) reads its codes slice and the whole absmax,
-    decoded into momentum_buffer by _q8_sharded_decode. Without this the absmax of a weight whose fresh
-    state holds no codes is read as a plain tensor, and the first step restarts momentum at zero.
-    Returns [(entry, param)] to decode after dcp.load."""
+    """Without this, a weight with no fresh codes reads its absmax as a plain tensor and momentum
+    restarts at zero."""
     if not hasattr(optimizer, "momentum_8bit"):
         return []
     from ..optimizers import muon as _muon
@@ -5719,13 +5711,12 @@ def _q8_sharded_load_targets(root, optimizer, state, directory):
 
 
 def _q8_local_dequantize(codes, absmax, dtype):
-    """q8_dequantize of one DTensor shard of the codes against the whole absmax (k, blocks): k is one
-    row per weight row or matrix (block index within it) or 1 (block index over the whole tensor)."""
+    """Dequantize this rank's codes against the whole absmax (k, blocks): k is per row/matrix or 1 (whole tensor)."""
     from torch.distributed.tensor import DTensor
 
     try:
         from torch.distributed.tensor._utils import compute_local_shape_and_global_offset
-    except ImportError:  # torch < 2.5
+    except ImportError:
         from torch.distributed._tensor._utils import compute_local_shape_and_global_offset
     from ..optimizers.muon_8bit import _LEVELS, BLOCK
 
