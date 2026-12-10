@@ -20959,7 +20959,12 @@ def _orchestrator_chat_report(backend, account) -> Optional[dict]:
         return None
     entry = (getattr(backend, "models", None) or {}).get(name) or {}
     kind = "audio" if entry.get("audio_type") in NATIVE_AUDIO_TYPES else "chat"
-    return {"kind": kind, "model": _orchestrator_public_model_id(backend) or "", "account": account}
+    return {
+        "kind": kind,
+        "model": _orchestrator_public_model_id(backend) or "",
+        "account": account,
+        "identity": ("orchestrator", name),
+    }
 
 
 def _primary_chat_reports() -> list[dict]:
@@ -20977,6 +20982,7 @@ def _primary_chat_reports() -> list[dict]:
                 "model": _llama_status_model_ids(llama)[0] or "",
                 "account": account,
                 "variant": getattr(llama, "hf_variant", None),
+                "identity": _llama_report_identity(llama),
             }
         )
     report = _orchestrator_chat_report(_peek_inference_backend(), account)
@@ -20985,8 +20991,19 @@ def _primary_chat_reports() -> list[dict]:
     npu = peek_npu_backend()
     npu_model = npu.loaded_model if npu is not None else None
     if npu_model is not None:
-        found.append({"kind": "chat", "model": npu_model.id or "", "account": account})
+        found.append(
+            {
+                "kind": "chat",
+                "model": npu_model.id or "",
+                "account": account,
+                "identity": ("npu", getattr(npu_model, "model_path", None) or npu_model.id),
+            }
+        )
     return found
+
+
+def _llama_report_identity(llama) -> tuple:
+    return ("llama", getattr(llama, "model_identifier", None), getattr(llama, "hf_variant", None))
 
 
 def _kept_slot_reports(slot) -> list[dict]:
@@ -20996,9 +21013,14 @@ def _kept_slot_reports(slot) -> list[dict]:
         found = []
         if getattr(slot.llama, "is_loaded", False):
             model = _llama_public_model_id(slot.llama) or ""
-            variant = getattr(slot.llama, "hf_variant", None)
             found.append(
-                {"kind": "chat", "model": model, "account": slot.account, "variant": variant}
+                {
+                    "kind": "chat",
+                    "model": model,
+                    "account": slot.account,
+                    "variant": getattr(slot.llama, "hf_variant", None),
+                    "identity": _llama_report_identity(slot.llama),
+                }
             )
         report = _orchestrator_chat_report(slot.orchestrator, slot.account)
         if report is not None:
@@ -21028,14 +21050,13 @@ _replaced_unloads: contextvars.ContextVar[Optional[list]] = contextvars.ContextV
 )
 
 
-def _record_replaced_unloads(replaced: list[dict]) -> None:
+def _record_replaced_unloads(replaced: list[dict], slot) -> None:
     try:
-        still = {
-            (report.get("model"), report.get("variant"))
-            for report in model_slots.in_slot(None, _primary_chat_reports)
-        }
-        gone = [r for r in replaced if (r.get("model"), r.get("variant")) not in still]
-        _record_unloads(gone, "replaced")
+        current = model_slots.in_slot(None, _primary_chat_reports)
+        if slot is not None and slot in model_slots.slots:
+            current += _kept_slot_reports(slot)
+        still = {report.get("identity") for report in current}
+        _record_unloads([r for r in replaced if r.get("identity") not in still], "replaced")
     except Exception as exc:  # noqa: BLE001 - a monitor row never fails a load
         logger.debug("Could not record the replaced model's unload: %s", exc)
 
@@ -21043,14 +21064,15 @@ def _record_replaced_unloads(replaced: list[dict]) -> None:
 def _records_replaced_unloads(load):
     @functools.wraps(load)
     async def run(*args, **kwargs):
-        replaced: list[dict] = []
+        slot = routed_slot.get()
+        replaced = await asyncio.to_thread(_kept_slot_reports, slot) if slot is not None else []
         token = _replaced_unloads.set(replaced)
         try:
             return await load(*args, **kwargs)
         finally:
             _replaced_unloads.reset(token)
             if replaced:
-                await asyncio.to_thread(_record_replaced_unloads, replaced)
+                await asyncio.to_thread(_record_replaced_unloads, replaced, slot)
 
     return run
 

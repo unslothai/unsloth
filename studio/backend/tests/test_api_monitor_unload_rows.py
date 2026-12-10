@@ -175,3 +175,27 @@ def test_a_failed_load_that_kept_the_model_lists_no_unload(backends, rows):
     with pytest.raises(RuntimeError):
         asyncio.run(_replacing(primary, fail)(LoadRequest(model_path = "org/C-GGUF")))
     assert rows == []
+
+
+def test_replacing_a_kept_slots_quant_lists_the_quant_it_freed(backends, rows):
+    _, extra = backends
+
+    async def swap(request):
+        extra.llama.hf_variant = "Q4_K_M"
+
+    async def run():
+        model_slots.routed_slot.set(extra)
+        await inf._records_replaced_unloads(swap)(LoadRequest(model_path = "org/B-GGUF"))
+
+    asyncio.run(run())
+    assert rows == [{"event": "unload", "model": "org/B-GGUF:Q8_0", "reason": "replaced"}]
+
+
+def test_another_file_with_the_same_public_label_lists_the_old_one(backends, rows):
+    primary, _ = backends
+    primary.model_identifier = "/a/model-Q4_K_M.gguf"
+    load = _replacing(
+        primary, lambda llama: setattr(llama, "model_identifier", "/b/model-Q4_K_M.gguf")
+    )
+    asyncio.run(load(LoadRequest(model_path = "/b/model-Q4_K_M.gguf")))
+    assert [row["reason"] for row in rows] == ["replaced"]
