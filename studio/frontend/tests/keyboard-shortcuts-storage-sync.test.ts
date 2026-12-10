@@ -78,6 +78,13 @@ test("remote overrides merge over local ones, drop unknown actions, and persist"
   );
 });
 
+test("a remote entry that normalizes to nothing replaces the cached action", () => {
+  useKeyboardShortcutsStore.setState({ overrides: {} });
+  useKeyboardShortcutsStore.getState().setEnabled("searchChats", false);
+  applyRemoteOverrides({ searchChats: { disabled: false } });
+  assert.deepEqual(useKeyboardShortcutsStore.getState().overrides, {});
+});
+
 test("reset all preferences marks keyboard shortcuts pending so the account copy clears", async () => {
   const { readFileSync } = await import("node:fs");
   const generalTab = readFileSync(

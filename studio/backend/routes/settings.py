@@ -5755,6 +5755,8 @@ class ClientPreferencesPayload(BaseModel):
                     raise ValueError("invalid keyboard shortcut binding")
             if "disabled" in entry and not isinstance(entry["disabled"], bool):
                 raise ValueError("invalid keyboard shortcut state")
+            if set(entry) == {"disabled"} and entry["disabled"] is False:
+                raise ValueError("invalid keyboard shortcut override")
         return value
 
 

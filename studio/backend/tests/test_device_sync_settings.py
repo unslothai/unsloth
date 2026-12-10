@@ -202,6 +202,7 @@ def test_keyboard_shortcuts_follow_the_account_and_merge_by_action(client):
         {"keyboardShortcuts": {"searchChats": "Mod+KeyJ"}},
         {"keyboardShortcuts": {"searchChats": {"disabled": "yes"}}},
         {"keyboardShortcuts": {"searchChats": {"primary": ""}}},
+        {"keyboardShortcuts": {"searchChats": {"disabled": False}}},
         {"keyboardShortcuts": {"searchChats": {}}},
         {"keyboardShortcuts": {"": {"primary": "Mod+KeyJ"}}},
         {"keyboardShortcuts": {"a" * 65: {"primary": "Mod+KeyJ"}}},

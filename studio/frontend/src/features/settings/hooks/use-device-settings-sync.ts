@@ -255,6 +255,12 @@ export function startClientPreferencesSync(): () => void {
             }),
           );
           await saveClientPreferences(values);
+          if (isPrefs(values.keyboardShortcuts)) {
+            accountShortcuts = {
+              ...accountShortcuts,
+              ...values.keyboardShortcuts,
+            };
+          }
           if (edits === sent && !switched()) {
             for (const section of edited) touched[section] = false;
             clearSent(masks);

@@ -479,6 +479,49 @@ test("resetting a shortcut sends a tombstone and the reset follows to another br
   assert.deepEqual(puts, []);
 });
 
+test("resetting a shortcut while its first upload is in flight still tombstones it", async () => {
+  freshBrowser();
+  let releasePut = () => {};
+  const putGate = new Promise<void>((resolve) => {
+    releasePut = resolve;
+  });
+  let gated = false;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PUT" && !gated) {
+      gated = true;
+      puts.push(JSON.parse(String(init.body)));
+      await putGate;
+      return new Response(JSON.stringify(account), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return realFetch(input, init);
+  }) as typeof fetch;
+  try {
+    useKeyboardShortcutsStore
+      .getState()
+      .setBinding("searchChats", "primary", "Mod+KeyJ");
+    account = { ...empty, saved: true };
+    const stop = startClientPreferencesSync();
+    await settle();
+    assert.deepEqual(puts, [
+      { keyboardShortcuts: { searchChats: { primary: "Mod+KeyJ" } } },
+    ]);
+    useKeyboardShortcutsStore.getState().resetAction("searchChats");
+    releasePut();
+    await settle();
+    stop();
+    assert.deepEqual(puts, [
+      { keyboardShortcuts: { searchChats: { primary: "Mod+KeyJ" } } },
+      { keyboardShortcuts: { searchChats: null } },
+    ]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("an edit sends only the fields it changed, so an open device keeps another's newer choices", async () => {
   freshBrowser();
   account = { ...empty, saved: true, chat: { showReplyTimes: false, sendShortcut: "enter" } };
