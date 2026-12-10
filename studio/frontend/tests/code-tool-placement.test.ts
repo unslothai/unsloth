@@ -252,3 +252,8 @@ test("the tool-calls-paused notice counts only tools Unsloth runs, not the provi
   );
   assert.equal(selectedToolsRunInStudio(off), false);
 });
+
+test("both the single and the compare composer show the tool-calls-paused notice", () => {
+  assert.match(readSrc("components/assistant-ui/thread.tsx"), /<ToolCallsPausedNotice \/>/);
+  assert.match(COMPOSER_SOURCE, /<ToolCallsPausedNotice \/>/);
+});
