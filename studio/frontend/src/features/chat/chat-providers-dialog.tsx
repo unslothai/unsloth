@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-26: support MLX and managed Studio connection presets.
 
 import {
   AlertDialog,
@@ -99,6 +100,7 @@ import {
   fetchCodexSubscriptionModels,
   listProviderModels,
   listProviderRegistry,
+  registerMeshNode,
   testProviderConnection,
   updateProviderConfig,
 } from "./api/providers-api";
@@ -326,6 +328,16 @@ const EMPTY_CATALOG_HINTS: Record<string, { title: string; description: string }
       description:
         "Ensure llama-server is running with models loaded, then reload — or enter model IDs manually below.",
     },
+    mlx: {
+      title: "No MLX models found.",
+      description:
+        "Ensure the MLX server is running, then reload — or enter model IDs manually below.",
+    },
+    unsloth: {
+      title: "No models found on this Studio node.",
+      description:
+        "Ensure the remote Studio server is running, then reload — or enter model IDs manually below.",
+    },
     sglang: {
       title: "No SGLang models found.",
       description:
@@ -361,6 +373,8 @@ function shouldAppendOpenAiVersionPath(providerType: string): boolean {
     providerType === "ollama" ||
     providerType === "llama_cpp" ||
     providerType === "vllm" ||
+    providerType === "mlx" ||
+    providerType === "unsloth" ||
     providerType === "sglang" ||
     providerType === REMOTE_UNSLOTH_PROVIDER_TYPE ||
     providerType === LEGACY_CUSTOM_PROVIDER_TYPE
@@ -718,6 +732,7 @@ export function ChatProvidersSettings({
   const showShareToggle =
     isAccountOwner &&
     !usesOAuth &&
+    providerType !== "unsloth" &&
     (loginMode === "multi" || editingProvider?.shared === true);
   const selectedProviderLabel = isCustomProviderType(providerType)
     ? customProviderDisplayName(providerType)
@@ -1545,7 +1560,30 @@ export function ChatProvidersSettings({
         ? parseAutoCompactPercentByModel(autoCompactByModelDraft, modelsToSave)
         : {};
       const extraHeaders = parseExtraHeadersDraft(extraHeadersDraft);
-      const created = await createProviderConfig({
+      const created = providerType === "unsloth"
+        ? await (async () => {
+            const registered = await registerMeshNode({
+              displayName,
+              baseUrl: baseUrl ?? "",
+              models: modelsToSave,
+              ...(showShareToggle && sharedDraft ? { shared: true } : {}),
+              apiKey: apiKey.trim(),
+            });
+            // Registration owns the initial credential and model import. Apply
+            // the form's remaining settings without replacing that credential.
+            return updateProviderConfig(registered.provider_id, {
+              maxOutputTokens,
+              autoCompactPercent: autoCompactPercent ?? undefined,
+              ...(Object.keys(autoCompactPercentByModel).length > 0
+                ? { autoCompactPercentByModel }
+                : {}),
+              ...(supportsAutoCompactTokens && compactionModeDraft !== "summary"
+                ? { compactionMode: compactionModeDraft }
+                : {}),
+              extraHeaders,
+            });
+          })()
+        : await createProviderConfig({
         providerType: backendProviderType,
         displayName,
         baseUrl,

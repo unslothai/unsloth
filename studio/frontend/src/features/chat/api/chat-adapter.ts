@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: force execution-capable fields off for remote plain-chat payloads.
 
 // eslint-disable-next-line no-restricted-imports -- The characters barrel reaches back into @/features/chat (an import cycle).
 import {
@@ -74,8 +75,58 @@ import { fetchLoadExtraArgs } from "@/features/model-picker/api/model-overrides"
 import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { resolveSpeculativeType } from "@/lib/speculative-modes";
+import type { ApiTarget } from "@/lib/api-target";
 
 import { getSkillsSnapshot, settleSkillsForText } from "./skills-api";
+
+/**
+ * Requests that can execute code, touch files, or use a tool loop. Remote mode is plain
+ * model chat for this slice, so none of these may reach a hub even if a toggle stayed on.
+ */
+const REMOTE_CHAT_EXECUTION_FIELDS = [
+  "enabled_tools",
+  "mcp_enabled",
+  "mcp_server_ids",
+  "mcp_image",
+  "image_generator",
+  "create_image_server",
+  "rag_scope",
+  "deep_research_armed",
+  "permission_mode",
+  "sandbox_level",
+  "bypass_permissions",
+  "confirm_tool_calls",
+  "max_tool_calls_per_message",
+  "tool_call_timeout",
+  "auto_heal_tool_calls",
+  "nudge_tool_calls",
+  "deduplicate_tool_calls",
+  "run_tools_locally",
+  "session_id",
+  "sandbox_attachments",
+  "openai_code_exec_container_id",
+  "anthropic_code_exec_container_id",
+  "studio_tool_history",
+] as const;
+
+/**
+ * The common outgoing-payload guard: local mode is returned untouched, remote mode loses
+ * every execution-capable field while keeping model, messages, and stream settings.
+ */
+export function applyRemoteChatToolPolicy<T>(
+  payload: T,
+  target: ApiTarget | null | undefined,
+): T {
+  if (!target || target.kind !== "remote") return payload;
+  const guarded: Record<string, unknown> = {
+    ...(payload as Record<string, unknown>),
+    enable_tools: false,
+  };
+  for (const field of REMOTE_CHAT_EXECUTION_FIELDS) {
+    delete guarded[field];
+  }
+  return guarded as T;
+}
 
 const skillsForTools = () =>
   useSkillsSwitchStore.getState().on === false ? [] : getSkillsSnapshot().skills;
@@ -117,7 +168,7 @@ import {
   type SandboxFile,
   sandboxSessionIdFor,
 } from "@/components/assistant-ui/sandbox-files";
-import { apiUrl } from "@/lib/api-base";
+import { apiUrl, getApiTarget } from "@/lib/api-base";
 import {
   type McpUiToolResult,
   extractMcpUiEnvelope,
@@ -5829,7 +5880,9 @@ export function createOpenAIStreamAdapter(
       let createImageGenerator: string | null = null;
       // A hosted image model keeps its own image_generation. Deep Research runs its own tools, so it wins.
       // A queued turn sent with Create image off stays off, and turning it off before the turn runs wins too.
+      const remotePlainChat = getApiTarget().kind === "remote";
       let createImageEnabled =
+        !remotePlainChat &&
         (queuedRunSettings?.createImageEnabled ?? true) &&
         useCreateImageStore.getState().enabled &&
         !deepResearchArmed;
@@ -5888,6 +5941,7 @@ export function createOpenAIStreamAdapter(
 
       // An image edit renders on its own turn without turning the global switch on.
       const imageGenerationEnabledForThisTurn =
+        !remotePlainChat &&
         (createImageEnabled || selectedImageEditReference !== null) &&
         hostedImageGenerationForThisTurn &&
         !deepResearchArmed;
@@ -7974,8 +8028,9 @@ export function createOpenAIStreamAdapter(
           try {
             let requestPayload: OpenAIChatCompletionsRequest;
             try {
-              requestPayload = await buildRequestPayload(
-                retriedWithRefreshedKey,
+              requestPayload = applyRemoteChatToolPolicy(
+                await buildRequestPayload(retriedWithRefreshedKey),
+                getApiTarget(),
               );
               if (mcpImage) requestPayload = { ...requestPayload, mcp_image: mcpImage };
               if (createImageGenerator) {
@@ -7983,6 +8038,9 @@ export function createOpenAIStreamAdapter(
               } else if (createImageServerId !== null) {
                 requestPayload = { ...requestPayload, create_image_server: createImageServerId };
               }
+              // The remote plain-chat policy runs last, after every transform above:
+              // for a remote target nothing may re-open tool execution behind it.
+              requestPayload = applyRemoteChatToolPolicy(requestPayload, getApiTarget());
               // Stops a reply that runs on into another speaker's line. No tool nudge either, even when
               // --enable-tools forces tools on: in character a reply says "I'll" all the time.
               if (characterRun && !characterRun.assistant) {
@@ -8024,17 +8082,31 @@ export function createOpenAIStreamAdapter(
                     provisional: true,
                   });
                   try {
+                    // Build the research envelope before the final guard: the settings read can
+                    // await, and a target switch during it must not outrun plain-chat policy.
+                    const researchSettings =
+                      deepResearchArmed && getApiTarget().kind !== "remote"
+                        ? await deepResearchRunSettings(
+                            runtime, resolvedThreadId!, readThreadRecord,
+                          )
+                        : undefined;
+                    // The target may have switched while skills/containers/autosave/admission
+                    // awaited; re-guard for the destination this durable send actually uses.
+                    const durablePayload = applyRemoteChatToolPolicy(
+                      requestPayload,
+                      getApiTarget(),
+                    );
                     generationRun = await createChatGenerationRunUntilAbort(
                       {
                         runId: cancelId,
                         threadId: resolvedThreadId!,
                         userMessageId: generationUserMessage!.id,
                         assistantMessageId: unstable_assistantMessageId!,
-                        requestPayload,
-                        ...(deepResearchArmed
-                          ? { researchSettings: await deepResearchRunSettings(
-                              runtime, resolvedThreadId!, readThreadRecord,
-                            ) }
+                        requestPayload: durablePayload,
+                        // The envelope follows the guarded payload, never the pre-guard flag:
+                        // remote plain chat strips deep_research_armed, so it sends no handoff.
+                        ...(researchSettings && durablePayload.deep_research_armed
+                          ? { researchSettings }
                           : {}),
                         ...(characterRun ? { assistantRoleplay: characterRun.replyMeta } : {}),
                         ...tabCloseRunFields(
@@ -8142,11 +8214,17 @@ export function createOpenAIStreamAdapter(
               }
             };
             // The window lets a length-stop tell user Max Tokens from the backend's stand-in for Max.
+            // The legacy stream resolves its destination here; re-guard after every await so a
+            // switch to a remote hub cannot send a locally armed payload.
+            const legacyPayload = applyRemoteChatToolPolicy(
+              requestPayload,
+              getApiTarget(),
+            );
             const sourceStream =
               generationDecision === "durable"
                 ? durableStream()
                 : streamChatCompletions(
-                    requestPayload,
+                    legacyPayload,
                     runSignal,
                     servedContextLength,
                     kvCacheHint,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-26: cover the MLX connection preset.
 
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
@@ -219,7 +220,7 @@ test("the gallery leads with popular providers and always offers the self-hosted
   );
   assert.deepEqual(
     groups[1].items.map((item) => item.providerType),
-    ["llama_cpp", "vllm", "sglang", "ollama"],
+    ["llama_cpp", "vllm", "mlx", "unsloth", "sglang", "ollama"],
   );
   assert.deepEqual(
     groups[2].items.map((item) => item.name),
@@ -414,6 +415,25 @@ test("cloud presets keep their identity across a save and a sync", async () => {
     sync.resolveUiProviderTypeFromConfig("custom", "SGLang", "http://localhost:30000/v1", [], undefined),
     "sglang",
   );
+  // MLX uses the same custom transport, with discovery and its saved preset identity.
+  assert.equal(providers.toExternalBackendProviderType("mlx"), "custom");
+  assert.equal(providers.supportsRemoteModelCatalog("mlx"), true);
+  assert.equal(
+    sync.resolveUiProviderTypeFromConfig("custom", "MLX", "http://localhost:11234/v1", [], undefined),
+    "mlx",
+  );
+  assert.equal(providers.toExternalBackendProviderType("unsloth"), "custom");
+  assert.equal(providers.supportsRemoteModelCatalog("unsloth"), true);
+  assert.equal(
+    sync.resolveUiProviderTypeFromConfig("custom", "Unsloth Studio", "http://studio:8888/v1", [], undefined),
+    "unsloth",
+  );
+  // A user-chosen name is not the managed identity; the backend marker survives renames.
+  assert.equal(
+    sync.resolveUiProviderTypeFromConfig("custom", "Mac mini", "http://studio:8888/v1", [], undefined, "studio-node:abc"),
+    "unsloth",
+  );
+  assert.match(dialog, /providerType === "unsloth"[\s\S]*?registerMeshNode\([\s\S]*?updateProviderConfig\(registered\.provider_id/);
   for (const type of ["azure", "bedrock", "vertex"]) {
     assert.equal(providers.isCustomProviderType(type), true);
     assert.equal(providers.isCloudPresetProviderType(type), true);
@@ -434,6 +454,14 @@ test("cloud presets keep their identity across a save and a sync", async () => {
     providers.customProviderDefaultBaseUrl("bedrock"),
     /bedrock-runtime\.us-east-1/,
   );
+});
+
+test("managed Studio model settings expose node lifecycle actions", () => {
+  const connected = readSrc("features/model-picker/components/model-selector/connected-model-settings-dialog.tsx");
+  assert.match(connected, /providerType === "unsloth"/);
+  assert.match(connected, /manageMeshModel\(managedNodeId, action, modelId\)/);
+  assert.match(connected, /runLifecycle\("load"\)/);
+  assert.match(connected, /runLifecycle\("unload"\)/);
 });
 
 test("the gallery's leading popular group shows no heading", () => {

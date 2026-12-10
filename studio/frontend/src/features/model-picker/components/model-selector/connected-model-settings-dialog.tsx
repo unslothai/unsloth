@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-26: expose managed Studio-node load and unload actions.
 
 // System prompt and output cap reuse Chat's per-model memory under the same checkpoint id.
 
@@ -22,7 +23,10 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
-import type { ProviderApiType } from "@/features/chat/api/providers-api";
+import {
+  manageMeshModel,
+  type ProviderApiType,
+} from "@/features/chat/api/providers-api";
 // eslint-disable-next-line no-restricted-imports -- Connection contract has no React dependencies.
 import type { CustomReasoningConfig } from "@/features/chat/custom-reasoning";
 import {
@@ -34,6 +38,8 @@ import {
   useExternalProvidersStore,
 } from "@/features/chat";
 // eslint-disable-next-line no-restricted-imports -- Avoid the chat barrel's React exports.
+import { parseExternalModelId } from "@/features/chat/external-providers";
+import { toast } from "sonner";
 import {
   externalReasoningTakesEffort,
   getExternalMaxOutputTokens,
@@ -135,6 +141,15 @@ export function ConnectedModelSettingsDialog({
   const [promptDraft, setPromptDraft] = useState<string | null>(null);
   const [capDraft, setCapDraft] = useState<string | null>(null);
   const [effortDraft, setEffortDraft] = useState<string | null>(null);
+  const [lifecyclePending, setLifecyclePending] = useState<
+    "load" | "unload" | null
+  >(null);
+  const managedProviderId = providerType === "unsloth"
+    ? parseExternalModelId(checkpointId)?.providerId
+    : undefined;
+  const managedNodeId = managedProviderId
+    ? `studio-node:${managedProviderId}`
+    : null;
   const systemPrompt = promptDraft ?? remembered?.systemPrompt ?? "";
   // A level the ladder dropped reverts to stored / reads as Follow chat, so Save never writes it.
   const offered = (level: string): boolean =>
@@ -174,6 +189,21 @@ export function ConnectedModelSettingsDialog({
       }
     }
     onOpenChange(false);
+  }
+
+  async function runLifecycle(action: "load" | "unload") {
+    if (!managedNodeId || lifecyclePending) return;
+    setLifecyclePending(action);
+    try {
+      await manageMeshModel(managedNodeId, action, modelId);
+      toast.success(action === "load" ? "Model loaded on the Studio node." : "Model unloaded from the Studio node.");
+    } catch (error) {
+      toast.error(`Could not ${action} the model`, {
+        description: error instanceof Error ? error.message : "Unknown error",
+      });
+    } finally {
+      setLifecyclePending(null);
+    }
   }
 
   return (
@@ -240,6 +270,32 @@ export function ConnectedModelSettingsDialog({
                   ))}
                 </SelectContent>
               </Select>
+            </div>
+          ) : null}
+
+          {managedNodeId ? (
+            <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
+              <span className="text-xs text-muted-foreground">
+                Managed Studio node
+              </span>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={lifecyclePending !== null}
+                  onClick={() => void runLifecycle("load")}
+                >
+                  {lifecyclePending === "load" ? "Loading…" : "Load"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={lifecyclePending !== null}
+                  onClick={() => void runLifecycle("unload")}
+                >
+                  {lifecyclePending === "unload" ? "Unloading…" : "Unload"}
+                </Button>
+              </div>
             </div>
           ) : null}
         </div>

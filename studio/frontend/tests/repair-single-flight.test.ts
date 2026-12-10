@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: the preflight finally also restarts a probe discarded by remote activation.
 
 // Concurrent Retry clicks raced start_managed_repair; guards are read off the shipped source.
 
@@ -32,8 +33,13 @@ test("a preflight already in flight is not run again", () => {
   );
   assert.match(
     body,
-    /finally \{\s*releasePreflight\(\);\s*\}/,
+    /finally \{\s*releasePreflight\(\);[\s\S]*?\}/,
     "a failed preflight must release the flag or Retry is dead for the session",
+  );
+  assert.match(
+    body,
+    /finally \{\s*releasePreflight\(\);[\s\S]*?checkInstallAndStart\(\);/,
+    "a probe discarded by remote activation must restart when local owns the target again",
   );
   // Held past the probe, the server-start-timeout Retry is swallowed.
   const release = body.indexOf("releasePreflight();");

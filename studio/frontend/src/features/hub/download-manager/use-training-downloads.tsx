@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: track training downloads by active-profile session marks and events.
 
 import { useEffect } from "react";
 import {
   AUTH_SESSION_CLEARED_EVENT,
-  AUTH_SESSION_MARK_KEY,
   AUTH_SESSION_STORED_EVENT,
   getAuthSessionEpoch,
+  getAuthSessionMark,
+  isAuthSessionBoundaryEvent,
 } from "@/features/auth/session";
 import {
   ModelLoadDescription,
@@ -37,7 +39,7 @@ export function useTrainingDownloads(enabled: boolean): void {
   useEffect(() => {
     if (!enabled) return;
     const session = () =>
-      `${getAuthSessionEpoch()}:${localStorage.getItem(AUTH_SESSION_MARK_KEY)}`;
+      `${getAuthSessionEpoch()}:${getAuthSessionMark()}`;
     const notices = new Set<string>();
     const dismissed = new Set<string>();
     const clearNotices = () => {
@@ -131,7 +133,7 @@ export function useTrainingDownloads(enabled: boolean): void {
       poller.restart();
     };
     const storage = (event: StorageEvent) => {
-      if (event.key === AUTH_SESSION_MARK_KEY) reset();
+      if (isAuthSessionBoundaryEvent(event)) reset();
     };
     window.addEventListener(AUTH_SESSION_CLEARED_EVENT, reset);
     window.addEventListener(AUTH_SESSION_STORED_EVENT, reset);

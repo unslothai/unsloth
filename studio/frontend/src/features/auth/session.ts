@@ -1,26 +1,32 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: route sessions through the hydrated active connection profile.
 
-import { isTauri } from "@/lib/api-base";
+import { getApiTarget, isTauri } from "@/lib/api-base";
 import { installAccountTransitionListener } from "@/lib/account-transition";
 import { getLoginMode } from "./login-client";
+import {
+  clearProfileSession,
+  readProfileSession,
+  writeProfileSession,
+} from "./profile-sessions";
 
 import {
   AUTH_SESSION_CLEARED_EVENT,
   AUTH_SESSION_STORED_EVENT,
 } from "./session-events";
 
-export { AUTH_SESSION_CLEARED_EVENT, AUTH_SESSION_STORED_EVENT } from "./session-events";
-
-export const AUTH_TOKEN_KEY = "unsloth_auth_token";
-export const AUTH_REFRESH_TOKEN_KEY = "unsloth_auth_refresh_token";
-export const AUTH_MUST_CHANGE_PASSWORD_KEY = "unsloth_auth_must_change_password";
-/**
- * Cross-tab counterpart to `authSessionEpoch`: written when a session begins, removed when it
- * ends, never on refresh, so a `storage` listener can tell a switch from a rotation.
- */
-export const AUTH_SESSION_MARK_KEY = "unsloth_auth_session_mark";
-
+export {
+  AUTH_SESSION_CLEARED_EVENT,
+  AUTH_SESSION_STORED_EVENT,
+} from "./session-events";
+export { isAuthSessionBoundaryEvent } from "./session-boundary";
+export {
+  AUTH_MUST_CHANGE_PASSWORD_KEY,
+  AUTH_REFRESH_TOKEN_KEY,
+  AUTH_SESSION_MARK_KEY,
+  AUTH_TOKEN_KEY,
+} from "./profile-sessions";
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   installAccountTransitionListener();
@@ -39,40 +45,52 @@ function canUseStorage(): boolean {
   return typeof window !== "undefined";
 }
 
+function activeProfileId(): string | null {
+  const target = getApiTarget();
+  return target.kind === "remote" ? target.profileId : null;
+}
+
+function readActiveSession() {
+  return readProfileSession(activeProfileId());
+}
+
+function newSessionMark(): string {
+  return `${Date.now()}.${Math.random()}`;
+}
+
 export function hasAuthToken(): boolean {
   if (!canUseStorage()) return false;
-  return Boolean(localStorage.getItem(AUTH_TOKEN_KEY));
+  return Boolean(readActiveSession().accessToken);
 }
 
 export function hasRefreshToken(): boolean {
   if (!canUseStorage()) return false;
-  return Boolean(localStorage.getItem(AUTH_REFRESH_TOKEN_KEY));
+  return Boolean(readActiveSession().refreshToken);
 }
 
 export function getAuthToken(): string | null {
   if (!canUseStorage()) return null;
-  return localStorage.getItem(AUTH_TOKEN_KEY);
+  return readActiveSession().accessToken;
 }
 
 export function getRefreshToken(): string | null {
   if (!canUseStorage()) return null;
-  return localStorage.getItem(AUTH_REFRESH_TOKEN_KEY);
+  return readActiveSession().refreshToken;
 }
 
 export function getAuthSessionMark(): string | null {
   if (!canUseStorage()) return null;
-  return localStorage.getItem(AUTH_SESSION_MARK_KEY);
+  return readActiveSession().sessionMark;
 }
 
 /** Give sessions created before session markers the same cross-window boundary as new ones. */
 export function ensureAuthSessionMark(): string | null {
   if (!canUseStorage()) return null;
-  let mark = getAuthSessionMark();
-  if (!mark) {
-    mark = `${Date.now()}.${Math.random()}`;
-    localStorage.setItem(AUTH_SESSION_MARK_KEY, mark);
-  }
-  return mark;
+  const current = readActiveSession();
+  if (current.sessionMark) return current.sessionMark;
+  const sessionMark = newSessionMark();
+  writeProfileSession(activeProfileId(), { ...current, sessionMark });
+  return sessionMark;
 }
 
 export function storeAuthTokens(
@@ -82,34 +100,33 @@ export function storeAuthTokens(
 ): void {
   // must_change_password is set via setMustChangePassword() so CodeQL does not flag the JWT writes.
   if (!canUseStorage()) return;
-  const sessionStarted = !localStorage.getItem(AUTH_TOKEN_KEY);
-  localStorage.setItem(AUTH_TOKEN_KEY, accessToken);
-  localStorage.setItem(AUTH_REFRESH_TOKEN_KEY, refreshToken);
+  const profileId = activeProfileId();
+  const current = readProfileSession(profileId);
+  const sessionStarted = !current.accessToken;
+  let sessionMark = current.sessionMark;
+  if (sessionStarted) {
+    if (!preserveSessionMark || !sessionMark) sessionMark = newSessionMark();
+  } else if (!sessionMark) {
+    // Backfill the key for pre-existing sessions so a later sign-out has something to remove (and
+    // fire a storage event). Not a new session, so no epoch bump.
+    sessionMark = newSessionMark();
+  }
+  writeProfileSession(profileId, {
+    ...current,
+    accessToken,
+    refreshToken,
+    sessionMark,
+  });
   if (sessionStarted) {
     authSessionEpoch += 1;
-    if (!preserveSessionMark || !getAuthSessionMark()) {
-      localStorage.setItem(
-        AUTH_SESSION_MARK_KEY,
-        `${Date.now()}.${Math.random()}`,
-      );
-    }
     window.dispatchEvent(new Event(AUTH_SESSION_STORED_EVENT));
-  } else if (!localStorage.getItem(AUTH_SESSION_MARK_KEY)) {
-    // Backfills the mark for pre-existing sessions so sign-out can remove it; no epoch bump.
-    localStorage.setItem(
-      AUTH_SESSION_MARK_KEY,
-      `${Date.now()}.${Math.random()}`,
-    );
   }
 }
 
 export function clearAuthTokens(): void {
   if (!canUseStorage()) return;
   authSessionEpoch += 1;
-  localStorage.removeItem(AUTH_TOKEN_KEY);
-  localStorage.removeItem(AUTH_REFRESH_TOKEN_KEY);
-  localStorage.removeItem(AUTH_MUST_CHANGE_PASSWORD_KEY);
-  localStorage.removeItem(AUTH_SESSION_MARK_KEY);
+  clearProfileSession(activeProfileId());
   window.dispatchEvent(new Event(AUTH_SESSION_CLEARED_EVENT));
 }
 
@@ -117,19 +134,17 @@ export function clearAuthTokens(): void {
 // The value is a route hint, not a secret.
 export function mustChangePassword(): boolean {
   if (!canUseStorage()) return false;
-  return localStorage.getItem(AUTH_MUST_CHANGE_PASSWORD_KEY) !== null;
+  return readActiveSession().mustChangePassword;
 }
 
 export function setMustChangePassword(required: boolean): void {
   if (!canUseStorage()) return;
-  if (required) {
-    localStorage.setItem(AUTH_MUST_CHANGE_PASSWORD_KEY, "1");
-  } else {
-    localStorage.removeItem(AUTH_MUST_CHANGE_PASSWORD_KEY);
-  }
+  const profileId = activeProfileId();
+  writeProfileSession(profileId, {
+    ...readProfileSession(profileId),
+    mustChangePassword: required,
+  });
 }
-
-
 
 export function getPostAuthRoute(): PostAuthRoute {
   if (isTauri && getLoginMode() === "single") return "/chat";

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: stub the remote payload guard and target reader used by the count path.
 
 // /context only counts: the conversation and the next completion stay untouched.
 
@@ -158,10 +159,12 @@ function loadCount(
     new URL("../src/features/chat/api/context-breakdown.ts", import.meta.url),
     {
       "../utils/refresh-context-usage": { branchSignature: JSON.stringify },
+      "@/lib/api-base": { getApiTarget: () => ({ kind: "local", port: 0 }) },
       "../stores/chat-runtime-store": {
         useChatRuntimeStore: { getState: () => ({ ...state }) },
       },
       "./chat-adapter": {
+        applyRemoteChatToolPolicy: (payload: Record<string, unknown>) => payload,
         buildLocalTokenCountHistory: async () => ({
           messages: [{ role: "user", content: "hi" }],
         }),

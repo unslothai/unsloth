@@ -17,6 +17,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import type { SyntheticEvent } from "react";
 import "./create-image.css";
 import { ejectCreateImage, turnOnCreateImage } from "./create-image-ready";
+import { useRemotePlainChat } from "./remote-plain-chat";
 import { useChatRuntimeStore } from "./stores/chat-runtime-store";
 import {
   useCreateImagePickerStore,
@@ -24,13 +25,17 @@ import {
 } from "./stores/create-image-store";
 
 function useCreateImageDisabled(): boolean {
-  return useChatRuntimeStore(
+  const remotePlainChat = useRemotePlainChat();
+  const modelCannotCreateImage = useChatRuntimeStore(
     (s) =>
       !!s.params.checkpoint &&
       !s.modelLoading &&
       !s.supportsTools &&
       !s.supportsBuiltinImageGeneration,
   );
+  // Create image now covers hosted generation and resident image/video tools alike;
+  // a remote hub in plain-chat mode may arm neither.
+  return remotePlainChat || modelCannotCreateImage;
 }
 
 const stop = (event: SyntheticEvent) => {

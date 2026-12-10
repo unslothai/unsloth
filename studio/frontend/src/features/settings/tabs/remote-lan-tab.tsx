@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: mount the connection profiles panel above remote access.
 
 import { useT } from "@/i18n";
 import { useEffect, useRef } from "react";
+import { ConnectionProfilesPanel } from "../components/connection-profiles-panel";
 import { CorsOriginsSection } from "../components/cors-origins-section";
 import { KeylessApiAccessSection } from "../components/keyless-api-access-section";
 import { LanAccessSection } from "../components/lan-access-section";
@@ -67,6 +69,8 @@ export function RemoteLanTab() {
           {t("settings.remoteLan.description")}
         </p>
       </header>
+
+      <ConnectionProfilesPanel />
 
       <RemoteAccessSection />
 

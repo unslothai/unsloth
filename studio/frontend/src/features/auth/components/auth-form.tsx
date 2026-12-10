@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: refuse credential-bearing redirects during password changes.
 
 import { useAppShellReadySignal } from "@/components/app-readiness";
-import { apiUrl, isTauri } from "@/lib/api-base";
+import { apiUrl, getApiTarget, isTauri } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { normalizeAccountUsername, transitionBrowserAccount } from "@/lib/account-transition";
+import { requestLocalConnection } from "../connection-profiles";
 import { sessionAccount, useLoginMode } from "../account-session";
 import { fetchAuthStatus, loginFromForm, loginWithPassword, setLoginMode, type TokenResponse } from "../login-client";
 import { Button } from "@/components/ui/button";
@@ -52,6 +54,12 @@ type AuthFormProps = {
 };
 
 const HIDDEN_LOGIN_USERNAME = "unsloth";
+
+/** The profile that owns this page's requests; null is the local Studio. */
+function activeBrowserProfileId(): string | null {
+  const target = getApiTarget();
+  return target.kind === "remote" ? target.profileId : null;
+}
 
 export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const signalReady = useAppShellReadySignal();
@@ -200,6 +208,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const hasBootstrapPassword = Boolean(window.__UNSLOTH_BOOTSTRAP__?.password);
   const changingFromSetupCode =
     !isLoginMode && sessionAccount(getAuthToken())?.isOwner === false;
+  const remoteSignIn = isTauri && getApiTarget().kind === "remote";
   const passwordManagerUsername =
     isLoginMode && loginMode === "multi"
       ? null
@@ -284,7 +293,11 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
         if (!accessToken) {
           const bootstrapToken = await loginWithPassword(username, currentPassword);
           const replaced = await transitionBrowserAccount(
-            { username, accountId: bootstrapToken.account_id },
+            {
+              username,
+              accountId: bootstrapToken.account_id,
+              profileId: activeBrowserProfileId(),
+            },
             q ? `/change-password?q=${encodeURIComponent(q)}` : "/change-password",
             () => {
               storeAuthTokens(bootstrapToken.access_token, bootstrapToken.refresh_token);
@@ -297,6 +310,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
 
         const response = await fetch(apiUrl("/api/auth/change-password"), {
           method: "POST",
+          redirect: "manual",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${accessToken}`,
@@ -326,10 +340,12 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
         storeAuthTokens(token.access_token, token.refresh_token);
       };
       // The transition keys on the immutable account id: a recreated username must not inherit the old browser data.
-      const signedInUsername = sessionAccount(token.access_token)?.username ?? username;
+      const profileId = activeBrowserProfileId();
+      const signedInUsername =
+        sessionAccount(token.access_token, profileId)?.username ?? username;
       const route = isLoginMode && token.must_change_password ? "/change-password" : "/chat";
       const replaced = await transitionBrowserAccount(
-        { username: signedInUsername, accountId: token.account_id },
+        { username: signedInUsername, accountId: token.account_id, profileId },
         q ? `${route}?q=${encodeURIComponent(q)}` : route,
         finishSession,
       );
@@ -358,6 +374,14 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
     } finally {
       setLoading(false);
     }
+  }
+
+  function handleUseThisComputer() {
+    setError(null);
+    setLoading(true);
+    // The desktop hook owns the live switch and account reset; it reloads into local mode.
+    requestLocalConnection();
+    if (!isTauri) window.location.assign("/login");
   }
 
   if (statusLoading && initialized === null && error === null) return null;
@@ -587,6 +611,17 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
             onClick={() => void handleContinueAsOwner()}
           >
             {t("auth.continueAsOwner")}
+          </Button>
+        )}
+        {remoteSignIn && (
+          <Button
+            type="button"
+            variant="ghost"
+            className="mx-auto flex w-fit"
+            disabled={loading}
+            onClick={handleUseThisComputer}
+          >
+            Use this computer
           </Button>
         )}
       </form>

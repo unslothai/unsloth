@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: harness supplies the remote-activation epoch used by the preflight guard.
 
 // Repairing during an install fails, so a reload must wait it out. Functions lifted by regex.
 
@@ -110,6 +111,10 @@ function harness(
       armed = null;
     },
     hasServerStopIntent: () => false,
+    getApiTarget: () => ({ kind: "local", port: 0 }),
+    getApiTargetGeneration: () => 1,
+    remoteActivationRef: { current: 0 },
+    isRemoteProfileActive: () => false,
     setStartupMessage: (message: string) => messages.push(message),
     setStatus: (status: string) => statuses.push(status),
     syncTrayStatus: noop,

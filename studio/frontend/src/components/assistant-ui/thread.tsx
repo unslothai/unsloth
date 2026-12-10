@@ -26,7 +26,7 @@ import {
   snapshotQueuedTextPrompt,
   type QueuedPrompt,
 } from "@/features/chat/utils/queued-text-attachments";
-import { getAuthSessionEpoch } from "@/features/auth";
+import { getAuthSessionEpoch, requestLocalConnection } from "@/features/auth";
 import {
   useChatWelcomeShown,
   useMarkChatWelcome,
@@ -618,6 +618,8 @@ import {
 } from "react";
 import { extractTaggedText, updateThreadMessage } from "@/features/chat/utils/update-thread-message";
 import { useComposerPillFit } from "@/hooks/use-composer-pill-fit";
+import { useRemotePlainChat } from "@/features/chat/remote-plain-chat";
+import { RemotePlainChatNotice } from "@/features/chat/remote-plain-chat-notice";
 import { useIsMobile } from "@/hooks/use-mobile";
 import {
   COMPOSER_MIN_ROWS,
@@ -3323,6 +3325,7 @@ const Composer: FC<{
   const nativeDragging = useContext(NativeAttachmentDragContext);
   const { overlay, closeOverlay } = useGeneratedImageOverlay();
   const characterPlaceholder = useCharacterComposerPlaceholder();
+  const remotePlainChat = useRemotePlainChat();
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
 
   const supportsTools = useChatRuntimeStore((s) => s.supportsTools);
@@ -6515,7 +6518,7 @@ const Composer: FC<{
     () => (
       <>
         <PermissionModeComposerPill side={effectiveMenuSide} />
-        {effectiveDeepResearchEnabled ? (
+        {!remotePlainChat && effectiveDeepResearchEnabled ? (
           <DeepResearchComposerButton
             onConfigure={() => setResearchWebsiteAccessOpen(true)}
           />
@@ -6523,16 +6526,27 @@ const Composer: FC<{
         <WebSearchToggle />
         <CodeToolsToggle />
         <CreateImagePill />
-        <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
-        <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
+        {!remotePlainChat ? (
+          <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
+        ) : null}
+        {!remotePlainChat ? (
+          <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
+        ) : null}
         <KnowledgeBaseComposerButton side={effectiveMenuSide} />
-        {mcpEnabledForChat ? (
+        {!remotePlainChat && mcpEnabledForChat ? (
           <McpComposerButton side={effectiveMenuSide} />
         ) : null}
-        <SkillsComposerButton side={effectiveMenuSide} />
+        {!remotePlainChat ? (
+          <SkillsComposerButton side={effectiveMenuSide} />
+        ) : null}
       </>
     ),
-    [effectiveMenuSide, effectiveDeepResearchEnabled, mcpEnabledForChat],
+    [
+      effectiveMenuSide,
+      effectiveDeepResearchEnabled,
+      mcpEnabledForChat,
+      remotePlainChat,
+    ],
   );
   const attachments = useMemo(
     () => (
@@ -6645,6 +6659,12 @@ const Composer: FC<{
   const composerContent = (
     <>
       {!isDictating && !overlay ? <CharacterSpeakerBar /> : null}
+      {remotePlainChat ? (
+        <RemotePlainChatNotice
+          remotePlainChat={remotePlainChat}
+          onUseLocal={requestLocalConnection}
+        />
+      ) : null}
       {!isDictating ? attachments : null}
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
       <div
@@ -6659,7 +6679,20 @@ const Composer: FC<{
           data-pill-compact={pillCompact}
         >
           {toolsMenu}
-          {!isDictating ? pills : null}
+          {!isDictating ? (
+            <fieldset
+              className="contents"
+              disabled={remotePlainChat}
+              data-remote-plain-chat={remotePlainChat ? "true" : undefined}
+              aria-label={
+                remotePlainChat
+                  ? "Execution tools disabled while this hub is in plain chat mode"
+                  : undefined
+              }
+            >
+              {pills}
+            </fieldset>
+          ) : null}
         </div>
         {isDictating ? (
           <ChatDictationBar
@@ -7094,6 +7127,7 @@ const PillGlyph: FC<{ children: ReactNode }> = ({ children }) => (
 
 const WebSearchToggle: FC = () => {
   const t = useT();
+  const remotePlainChat = useRemotePlainChat();
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
@@ -7122,7 +7156,8 @@ const WebSearchToggle: FC = () => {
   );
   // Disable only when a loaded model lacks the capability; with no model the
   // tool can still be pre-selected, matching the + menu.
-  const disabled = modelLoaded && !(supportsTools || supportsBuiltinWebSearch);
+  const disabled =
+    remotePlainChat || (modelLoaded && !(supportsTools || supportsBuiltinWebSearch));
 
   return (
     <button
@@ -7152,6 +7187,7 @@ const WebSearchToggle: FC = () => {
 
 const CodeToolsToggle: FC = () => {
   const t = useT();
+  const remotePlainChat = useRemotePlainChat();
   const modelLoaded = useChatRuntimeStore(
     (s) => !!s.params.checkpoint && !s.modelLoading,
   );
@@ -7162,7 +7198,8 @@ const CodeToolsToggle: FC = () => {
   );
   const codeToolsEnabled = useChatRuntimeStore(codeToolsOn);
   const setCodeToolsEnabled = useChatRuntimeStore((s) => s.setCodeToolsEnabled);
-  const disabled = modelLoaded && !(supportsTools || supportsBuiltinCodeExecution);
+  const disabled =
+    remotePlainChat || (modelLoaded && !(supportsTools || supportsBuiltinCodeExecution));
 
   return (
     <button
@@ -7344,6 +7381,7 @@ const ComposerToolsMenu: FC<{
 }> = ({ inputRef, side = "bottom", researchAvailable, audioUploadBusy }) => {
   const t = useT();
   const navigate = useNavigate();
+  const remotePlainChat = useRemotePlainChat();
   const toolsEnabled = useChatRuntimeStore((s) => s.toolsEnabled);
   const setToolsEnabled = useChatRuntimeStore((s) => s.setToolsEnabled);
   const codeToolsEnabled = useChatRuntimeStore(codeToolsOn);
@@ -7358,7 +7396,8 @@ const ComposerToolsMenu: FC<{
   const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
   const setRagEnabled = useChatRuntimeStore((s) => s.setRagEnabled);
   // Shared gate so the menu row agrees with the RAG pill.
-  const ragDisabled = useRagToolDisabled();
+  const ragToolDisabled = useRagToolDisabled();
+  const ragDisabled = remotePlainChat || ragToolDisabled;
   // The permission pill is hidden while recording, so the menu carries it then.
   const isDictating = useAuiState((s) => s.composer.dictation != null);
   // Gate like the visible pills so menu and pills agree on what the loaded model supports.
@@ -7392,11 +7431,14 @@ const ComposerToolsMenu: FC<{
   // Disable only when a loaded model lacks the capability; with no model the
   // tool can still be pre-selected, matching the pill logic above.
   const searchDisabled =
-    modelLoaded && !(supportsTools || supportsBuiltinWebSearch);
+    remotePlainChat ||
+    (modelLoaded && !(supportsTools || supportsBuiltinWebSearch));
   const codeDisabled =
-    modelLoaded && !(supportsTools || supportsBuiltinCodeExecution);
-  const mcpDisabled = modelLoaded && !supportsTools;
+    remotePlainChat ||
+    (modelLoaded && !(supportsTools || supportsBuiltinCodeExecution));
+  const mcpDisabled = remotePlainChat || (modelLoaded && !supportsTools);
   const researchDisabled =
+    remotePlainChat ||
     !researchAvailable ||
     (modelLoaded && !externalSelection && !supportsTools) ||
     (Boolean(externalSelection) &&
@@ -7697,7 +7739,7 @@ const ComposerToolsMenu: FC<{
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
-    skills: <PlusSkillsSubmenu onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
+    skills: <PlusSkillsSubmenu disabled={remotePlainChat} onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
     memory: <MemoryMenuItem threadId={activeThreadId} />,
     savedPrompts: (
       <DropdownMenuSub>

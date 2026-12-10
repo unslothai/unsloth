@@ -233,6 +233,9 @@ import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
 import { fetchLoadExtraArgs } from "@/features/model-picker/api/model-overrides";
 import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
 import { usePlatformStore } from "@/config/env";
+import { requestLocalConnection } from "@/features/auth/connection-profiles";
+import { useRemotePlainChat } from "./remote-plain-chat";
+import { RemotePlainChatNotice } from "./remote-plain-chat-notice";
 import {
   confirmTransformersUpgradeIfNeeded,
   useTransformersUpgradeDialogStore,
@@ -699,6 +702,7 @@ export function SharedComposer({
   const t = useT();
   const sendShortcut = useChatPreferencesStore((s) => s.sendShortcut);
   const richTextPaste = useChatPreferencesStore((s) => s.richTextPaste);
+  const remotePlainChat = useRemotePlainChat();
   const navigate = useNavigate();
   const handleExitCompare = useCallback(() => {
     if (onExitCompare) {
@@ -1018,10 +1022,11 @@ export function SharedComposer({
   const isGeminiImageTier =
     isExternalGemini && supportsBuiltinImageGeneration;
   const searchDisabled =
-    modelLoaded &&
-    (isGeminiImageTier
-      ? !supportsBuiltinWebSearch
-      : !(supportsTools || supportsBuiltinWebSearch));
+    remotePlainChat ||
+    (modelLoaded &&
+      (isGeminiImageTier
+        ? !supportsBuiltinWebSearch
+        : !(supportsTools || supportsBuiltinWebSearch)));
   const externalUsesStudioTools =
     providerModelSupportsStudioTools(
       selectedExternalProvider?.providerType,
@@ -1039,13 +1044,16 @@ export function SharedComposer({
       })
     : supportsTools;
   const codeDisabled =
+    remotePlainChat ||
     (modelLoaded && (isGeminiImageTier || !canRunCode)) ||
     imageModeDisablesCode;
   // Fetch pill: Anthropic-only (web_fetch_20250910 / web_fetch_20260209).
-  const webFetchDisabled = !modelLoaded || !supportsBuiltinWebFetch;
+  const webFetchDisabled =
+    remotePlainChat || !modelLoaded || !supportsBuiltinWebFetch;
   const showWebFetchPill = supportsBuiltinWebFetch;
   const ragDisabled =
-    modelLoaded && ((!externalUsesStudioTools && isExternalModel) || !supportsTools);
+    remotePlainChat ||
+    (modelLoaded && ((!externalUsesStudioTools && isExternalModel) || !supportsTools));
   const showRagPill = !isExternalModel || externalUsesStudioTools;
   // Above 4 pills, collapse to icons only. Compare, Search, Tools and permissions always show.
   // Narrow viewports collapse too: the labelled row is wider than a phone-width composer.
@@ -2670,11 +2678,11 @@ export function SharedComposer({
       <PlusMcpSubmenu
         mcp={mcpMenu}
         onClose={() => setPlusMenuOpen(false)}
-        disabled={!supportsTools}
+        disabled={!supportsTools || remotePlainChat}
         disabledHint={NEEDS_TOOL_MODEL}
       />
     ),
-    skills: <PlusSkillsSubmenu onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
+    skills: <PlusSkillsSubmenu disabled={remotePlainChat} onManage={() => afterPlusPanelCloses(() => setSkillsDialogOpen(true))} />,
     // Two chats at once, so this is the account-wide switch only.
     memory: <MemoryMenuItem />,
     savedPrompts: (
@@ -3012,6 +3020,10 @@ export function SharedComposer({
           ))}
         </div>
         <ComposerDraftPreview text={text} />
+        <RemotePlainChatNotice
+          remotePlainChat={remotePlainChat}
+          onUseLocal={requestLocalConnection}
+        />
 
         <div
           className="unsloth-composer-line"
@@ -3218,8 +3230,10 @@ export function SharedComposer({
                 <span>{t("chatComposer.fetchPill")}</span>
               </button>
             )}
-            {mcpEnabledForChat ? <McpComposerButton side="top" /> : null}
-            <SkillsComposerButton side="top" />
+            {!remotePlainChat && mcpEnabledForChat ? (
+              <McpComposerButton side="top" />
+            ) : null}
+            {!remotePlainChat ? <SkillsComposerButton side="top" /> : null}
           </div>
           <div
             ref={editorRef}
