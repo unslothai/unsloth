@@ -54,13 +54,14 @@ O._prefetch([a])  # a bitsandbytes without prefetch_tensor: nothing to do
 sys.modules["bitsandbytes.functional"] = real
 
 # fit gate: free memory holds the paged state not known to be on the card plus a margin. Known on the card: state
-# created in this step (bitsandbytes fills it on the device) and state a fitting step left there, less any later drop
-# of free memory. Device-wide usage alone is never credited.
+# created in this step (bitsandbytes fills it on the device) and state a fitting step left there, less any change of
+# free + torch's reserved memory since. Device-wide usage alone is never credited.
 GB = 1 << 30
-mem = dict(free = 10 * GB, total = 16 * GB)
+mem = dict(free = 10 * GB, total = 16 * GB, reserved = 2 * GB)
 torch.cuda.mem_get_info = lambda device = None: (mem["free"], mem["total"])
-def fits(opt, state, free, fresh = 0):
-    mem["free"] = free
+torch.cuda.memory_reserved = lambda device = None: mem["reserved"]
+def fits(opt, state, free, fresh = 0, reserved = 2 * GB):
+    mem.update(free = free, reserved = reserved)
     return O._paged_fits(opt, state, fresh, cuda0)
 new = lambda: types.SimpleNamespace()
 big = torch.zeros(1, dtype = torch.uint8).expand(2 * GB)  # nbytes 2 GiB, no memory behind it
@@ -74,7 +75,12 @@ eight = torch.zeros(1, dtype = torch.uint8).expand(8 * GB)
 opt = new()
 assert fits(opt, [eight], 13 * GB)
 assert fits(opt, [eight], 5 * GB) and fits(opt, [eight], 5 * GB)
-assert not fits(opt, [eight], GB)                     # below the margin whatever is resident
+# torch then reserves 3 GiB more (activations): nothing left the card, still batched at 2 GiB free
+assert fits(opt, [eight], 2 * GB, reserved = 5 * GB) and fits(opt, [eight], 2 * GB, reserved = 5 * GB)
+assert not fits(opt, [eight], GB, reserved = 6 * GB)  # below the margin whatever is resident
+assert fits(opt, [eight], 2 * GB, reserved = 5 * GB)  # torch released it again
+# torch spikes 10 GiB past the 2 GiB free (8 GiB of the state evicted), then releases 3: 3 GiB free, 8 GiB missing
+assert not fits(opt, [eight], 3 * GB, reserved = 12 * GB)
 # another process took 2 GiB since: up to 2 GiB of the state may be off the card, 3 GiB free is short of 2 + 1.6
 opt = new()
 assert fits(opt, [eight], 13 * GB) and fits(opt, [eight], 5 * GB)

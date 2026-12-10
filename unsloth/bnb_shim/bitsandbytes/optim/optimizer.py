@@ -554,31 +554,35 @@ def _paged_margin(total):
     return max(1 << 30, total // 10)
 
 
-# (paged state tensor ids, free memory once all of it is on the card) after a step that fits; None when unknown.
+# (paged state tensor ids, free memory once all of it is on the card, torch's reserved memory) after a step that
+# fits; None when unknown.
 _PAGED_RESIDENT = "_unsloth_paged_resident"
 
 
 def _paged_fits(optimizer, paged, fresh_bytes, device):
     """One launch touches every paged buffer at once: only while free memory holds the part of it not on the card
     plus a margin (max(1 GiB, 10% of the card)). Otherwise pages would thrash (2.6-3.3x slower steps on a T4 at 50%
-    spill). On the card: state bitsandbytes just created (it zero-fills it with a kernel on the device), and state a
-    step that fitted left there. Pages leave the card only when it runs out of memory, so after such a step only a
-    drop of free memory below its reading can have evicted any: that drop counts as off the card, whoever allocated.
-    Device-wide usage is never credited by itself: it cannot be told apart from another process's allocation."""
+    spill). Known on the card: state bitsandbytes just created (it zero-fills it with a kernel on the device), and
+    state a step that fitted left there. Since that step, free + torch's reserved + this state's resident pages +
+    everything else on the card is constant, so a change of free + reserved is pages leaving (or, unseen, another
+    allocation coming or going): either direction counts as off the card. Device-wide usage is never credited by
+    itself: it cannot be told apart from another process's allocation."""
     need = sum(t.numel() * t.element_size() for t in paged)
     try:
         free, total = torch.cuda.mem_get_info(device)
+        reserved = torch.cuda.memory_reserved(device)
     except Exception:
         optimizer.__dict__[_PAGED_RESIDENT] = None
         return False
     key = tuple(map(id, paged))
     last = optimizer.__dict__.get(_PAGED_RESIDENT)
     if last is not None and last[0] == key:
-        missing = min(need, max(0, last[1] - free))
+        missing = min(need, abs(free - last[1] + reserved - last[2]))
     else:
         missing = max(0, need - fresh_bytes)
     # Either step (this launch or bitsandbytes' per weight) leaves all of it on the card when the missing part fits.
-    optimizer.__dict__[_PAGED_RESIDENT] = (key, free - missing) if free >= missing else None
+    fits_now = free >= missing
+    optimizer.__dict__[_PAGED_RESIDENT] = (key, free - missing, reserved) if fits_now else None
     return free >= missing + _paged_margin(total)
 
 
