@@ -319,3 +319,14 @@ def test_unbatched_keeps_the_serial_reply_order():
     M = _load()
     shapes = [s for s in SHAPES if len(s) == 2]
     assert M.owner_gather_peak_bytes(shapes, 2, "cpu", batched = False, reply_tail = True) == 0
+
+
+def test_deferred_flush_runs_each_finish_once_in_order():
+    # _graph_step flushes before building a CUDA graph plan; the caller's flush after the step then runs nothing.
+    M = _load()
+    ran = []
+    deferred = M._Deferred()
+    deferred.extend([lambda: ran.append("reply"), lambda: ran.append("bump")])
+    deferred.flush()
+    deferred.flush()
+    assert ran == ["reply", "bump"] and not deferred

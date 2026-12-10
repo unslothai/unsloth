@@ -1644,8 +1644,8 @@ class UnslothMuon(torch.optim.Optimizer):
         # Unbatched steps stack whole expert outputs (no chunk cap), so they keep the serial order.
         deferred = _Deferred() if _overlap_local_on() and self.batched else None
         self._muon_params_body(group, members, eight, deferred)
-        for finish in deferred or ():
-            finish()
+        if deferred is not None:
+            deferred.flush()
 
     def _muon_params_body(self, group, members, eight, deferred):
         params, grads, bufs = [], [], []
@@ -1702,7 +1702,7 @@ class UnslothMuon(torch.optim.Optimizer):
         if not eight and self.__dict__.get("fused_blocks") and _split_fused_on():
             params, grads, bufs, owners, bases = self._split_fused(params, grads, bufs, sr_steps)
         if not sr_steps and not eight:
-            graphed = self._graph_step(group, params, grads, bufs, lr)
+            graphed = self._graph_step(group, params, grads, bufs, lr, deferred)
             if graphed:
                 return
             if graphed is None and _replica_ranks():
@@ -2232,7 +2232,15 @@ class UnslothMuon(torch.optim.Optimizer):
             torch._foreach_mul_(targets, factor)
         torch._foreach_add_(targets, outs, alpha = alpha)
 
-    def _graph_step(self, group, params, grads, bufs, lr):
+    def _graph_step(
+        self,
+        group,
+        params,
+        grads,
+        bufs,
+        lr,
+        deferred = None,
+    ):
         if _compiling() or not self.batched or self.distributed_ns:
             return False
         device = params[0].device
@@ -2272,10 +2280,12 @@ class UnslothMuon(torch.optim.Optimizer):
             return False if plan.static else None
         if plan.failed:
             return False if plan.static else None
-        if plan.graph is None and not plan.build(
-            params, grads, bufs, self.ns_dtype, _retained_bytes(plans)
-        ):
-            return None
+        if plan.graph is None:
+            # Building and capturing a plan allocates beyond the local step's estimate: land the reply first.
+            if deferred is not None:
+                deferred.flush()
+            if not plan.build(params, grads, bufs, self.ns_dtype, _retained_bytes(plans)):
+                return None
         momentum = group["momentum"]
         with torch.cuda.device(device):
             torch._foreach_lerp_(bufs, grads, 1 - momentum)
@@ -3051,6 +3061,10 @@ def _overlap_local_on():
 class _Deferred(list):
     # Work left for after the local step, and the bytes that local step allocates (its expert stacks).
     local_peak = 0
+
+    def flush(self):
+        while self:
+            self.pop(0)()
 
 
 def local_stacks_peak_bytes(counts):
