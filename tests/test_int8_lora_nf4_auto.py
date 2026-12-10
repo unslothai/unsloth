@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""QLoRA (bitsandbytes 4-bit) bases on measured GeForce cards move to the int8 kernels at the first training step,
-only when the int8 codes plus that step's memory fit on the GPU; otherwise they keep the 4-bit kernels."""
-
 import types
 
 import pytest
@@ -94,7 +91,6 @@ def test_qlora_base_on_measured_geforce_is_flagged_for_the_first_step(geforce, c
     assert f8t.int8_lora_auto_reason(model) is None
     assert f8t.int8_lora_from_env(model) == f8t.INT8_LORA_RECIPE
     assert model._unsloth_int8_lora_auto is True
-    # Nothing converts at load: the GPU memory check needs the real batch.
     assert model._unsloth_int8_lora_nf4 == f8t.INT8_LORA_NF4_PENDING
     out = capsys.readouterr().out
     assert "4-bit" in out and "UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0" in out
@@ -132,12 +128,11 @@ def test_l4_keeps_the_16bit_family_and_hidden_rules(geforce):
 
 def test_mixed_quantization_and_opt_out_stay_4bit(geforce, monkeypatch):
     other = torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16)
-    other.weight.quant_state = object()  # an 8-bit / other quantized Linear beside the 4-bit ones
+    other.weight.quant_state = object()
     assert "16-bit" in f8t.int8_lora_auto_reason(_qlora_model(extra = other))
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "0")
     assert "UNSLOTH_LORA_BASE_INT8=0" in f8t.int8_lora_auto_reason(_qlora_model())
     monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8")
-    # The 4-bit kill switch leaves 16-bit bases on the automatic int8 path.
     monkeypatch.setattr(f8t, "_cuda_free_bytes", lambda index: 64 * GIB)
     monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8_FROM_4BIT", "0")
     assert "UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0" in f8t.int8_lora_auto_reason(_qlora_model())
@@ -201,13 +196,11 @@ def test_first_step_converts_when_int8_and_the_step_fit(settle):
 
 def test_first_step_keeps_4bit_when_memory_is_short(settle, capsys):
     model, state, calls = settle
-    # The int8 codes add (1 - 0.5) bytes per weight; this step needs 4 GiB; 3 GiB free must not convert.
     state["vram"] = 3 * GIB
     assert f8t.settle_int8_lora_auto(model, _ids(4, 2048)) == f8t.INT8_LORA_NF4_OFF
     assert calls["enable"] == []
     assert model._unsloth_int8_lora_auto is False
     assert "GPU memory is free" in capsys.readouterr().out
-    # Settled once: a later step does not retry.
     assert f8t.settle_int8_lora_auto(model, _ids(4, 2048)) is None
 
 
@@ -225,7 +218,6 @@ def test_first_step_keeps_4bit_for_a_small_micro_batch_or_unknown_memory(settle)
 def test_out_of_memory_while_converting_goes_back_to_4bit(settle, monkeypatch):
     model, state, calls = settle
     state["oom"] = True
-    # One layer converted before the OOM: the undo must see it although enable_fp8_lora never listed it.
     first = model[0].base_layer
     first.__dict__["_unsloth_fp8_lora"] = object()
     seen = []
@@ -271,7 +263,6 @@ def test_proxy_orientation_and_dense_fallback_never_read_the_packed_weight():
     assert state._dense(state.proxy.t()).shape == (384, 256)
     rel = (fwd.float() - dense.float()).norm() / dense.float().norm()
     assert rel < 0.02
-    # Any row count runs int8: rebuilding a dense weight per call is what the 4-bit kernels cost.
     assert state._use_fp8(torch.zeros(1, 384, dtype = torch.bfloat16))
     assert state._int8_dgrad(torch.zeros(1, 256, dtype = torch.bfloat16), state.proxy.t())
 
@@ -288,14 +279,12 @@ def test_lora_parameters_hand_the_proxy_and_the_int8_state(monkeypatch):
     assert W is state.proxy and W_quant is state
     assert seen == [lora.base_layer.weight]
     assert s == 2.0 and A is lora.lora_A["default"].weight
-    # Without the state the packed weight and its 4-bit quant_state go to the 4-bit kernels, as before.
     del lora.base_layer.__dict__["_unsloth_fp8_lora"]
     W, W_quant, *_ = kutils.get_lora_parameters(lora)
     assert W is lora.base_layer.weight and W_quant is lora.base_layer.weight.quant_state
 
 
 def test_first_step_routes_4bit_and_kept_16bit_bases(monkeypatch):
-    # A dynamic 4-bit checkpoint keeps some layers 16 bit: those take the 16-bit int8 base, the rest the 4-bit one.
     plain = torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16)
     plain.weight.requires_grad_(False)
     model = _qlora_model(extra = _Lora(plain))

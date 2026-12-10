@@ -533,8 +533,7 @@ def _fp8_lora_state(base_layer, W):
 
 
 def _int8_nf4_proxy(base_layer, W):
-    """A bitsandbytes 4-bit base on the int8 kernels hands them a weight-shaped proxy instead of the packed
-    weight (whose own quant_state would route it to the 4-bit kernels)."""
+    """Packed weights carry a quant_state that routes to the 4-bit kernels; an int8 4-bit base gets its proxy."""
     state = base_layer.__dict__.get("_unsloth_fp8_lora")
     if state is not None and getattr(type(state), "_unsloth_int8_nf4", False):
         return state.proxy

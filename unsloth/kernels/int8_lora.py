@@ -1369,18 +1369,12 @@ def _is_bnb_4bit_weight(weight) -> bool:
 
 
 def _nf4_dense(weight, quant_state, device):
-    """The 16-bit weight [out, in] the bitsandbytes 4-bit base computes with today, on `device`."""
     from .utils import fast_dequantize
-
     packed = weight if weight.device == device else weight.to(device)
     return fast_dequantize(packed, quant_state)
 
 
 class Int8NF4BaseState(Int8LoRABaseState):
-    """Int8 codes of a frozen bitsandbytes 4-bit (NF4 / FP4) LoRA base, quantized once from the weight the 4-bit
-    kernels use. The packed 4-bit weight stays the module's master (host RAM while it trains, back on the GPU for
-    inference, merging and saving); the kernels get `proxy`, a weight-shaped view with no data, for orientation."""
-
     _unsloth_int8_nf4 = True
 
     def __init__(self, weight: torch.Tensor):
@@ -1418,7 +1412,7 @@ class Int8NF4BaseState(Int8LoRABaseState):
         return self
 
     def _dense(self, W):
-        # Never the packed 4-bit master: the 16-bit fallbacks use the weight the int8 GEMMs use.
+        # From the int8 codes, not the packed 4-bit master, which may sit in host RAM.
         dense = dequantize_weight(self.wq, self.ws, self.dtype if W is None else W.dtype)
         return dense.t() if W is not None and _is_transposed(W) else dense
 
@@ -1449,7 +1443,6 @@ class Int8NF4BaseState(Int8LoRABaseState):
 
 
 def _int8_nf4_base_forward(self, x):
-    """Linear4bit.forward of a converted base when Unsloth's fused LoRA kernels do not run it."""
     state = self.__dict__.get("_unsloth_fp8_lora")
     if x.is_floating_point() and torch.is_autocast_enabled(x.device.type):
         dtype = torch.get_autocast_dtype(x.device.type)
@@ -1493,8 +1486,6 @@ def nf4_eligible_base(module) -> Optional[str]:
 
 
 def attach_int8_nf4_base(module, offload: bool = True) -> Int8NF4BaseState:
-    """Quantize the bitsandbytes 4-bit LoRA base `module` to rotated int8 once and route its GEMMs there;
-    offload moves the packed 4-bit master to host RAM (detach_fp8_lora_base brings it back)."""
     import types
 
     state = module.__dict__.get("_unsloth_fp8_lora")

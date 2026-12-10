@@ -679,7 +679,6 @@ INT8_LORA_AUTO_DATACENTER = {(8, 0): ("A100", 2560), (8, 9): ("L4", 2048)}
 # Measured families only: Gemma-4 activations round worse in int8 (L4 KLD 0.023-0.027 vs Qwen3-4B 0.0036).
 INT8_LORA_AUTO_DATACENTER_FAMILIES = ("qwen3",)
 _INT8_LORA_AUTO_DATACENTER_MEASURED = "A100 1.24x at Qwen3-8B, L4 1.29x at Qwen3-4B"
-# Measured data-center cards for a 4-bit base (the 16-bit rules for family and hidden size apply as well).
 _INT8_LORA_NF4_DATACENTER = ("L4",)
 _INT8_LORA_NF4_MEASURED = "L4 1.28x at Qwen3-4B"
 _INT8_LORA_AUTO_HOST_MARGIN = 4 << 30
@@ -793,9 +792,7 @@ def _linear_master_bytes(model, from_fp8 = False):
     return total
 
 
-# A bitsandbytes 4-bit (QLoRA) base on a measured GeForce card: at the first training step, when the int8 codes
-# plus that step's memory fit on the GPU, its LoRA bases move to the int8 kernels and the packed 4-bit weights to
-# host RAM (back on the GPU for inference, merging and saving); otherwise it stays 4 bit.
+# PENDING until the first training step settles it to ON (int8) or OFF (4-bit).
 INT8_LORA_NF4_PENDING = "pending"
 INT8_LORA_NF4_ON = "int8"
 INT8_LORA_NF4_OFF = "4bit"
@@ -803,7 +800,6 @@ _INT8_LORA_NF4_HEADROOM = 1 << 30
 
 
 def int8_lora_from_4bit_disabled() -> bool:
-    """UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0 keeps a 4-bit base on the 4-bit kernels (16-bit bases are unaffected)."""
     return os.environ.get("UNSLOTH_LORA_BASE_INT8_FROM_4BIT", "").strip().lower() in (
         "0",
         "false",
@@ -822,7 +818,6 @@ def _nf4_linear(module) -> bool:
 
 
 def _nf4_base_convertible(model) -> bool:
-    """Every quantized Linear of the model is a bitsandbytes 4-bit one (a QLoRA base), and there is one."""
     seen = False
     for module in model.modules():
         if not isinstance(module, torch.nn.Linear):
@@ -935,11 +930,9 @@ def int8_lora_auto_reason(
     except Exception:
         return "free host RAM is unknown"
     if from_nf4:
-        # Plus the 16-bit layers a dynamic 4-bit checkpoint keeps: their masters move to host RAM too.
         need = _nf4_master_bytes(model) + _linear_master_bytes(model) + _INT8_LORA_AUTO_HOST_MARGIN
         if available < need:
             return f"{available / 2**30:.1f} GiB free host RAM, the 4-bit masters need {need / 2**30:.1f} GiB"
-        # GPU memory is checked at the first training step (settle_int8_lora_auto), against that batch.
         return None
     need = _linear_master_bytes(model, from_fp8) + _INT8_LORA_AUTO_HOST_MARGIN
     if available < need:
@@ -1193,8 +1186,7 @@ def settle_int8_lora_auto(model, inputs):
 
 
 def _nf4_int8_candidates(model):
-    """The bitsandbytes 4-bit LoRA bases the int8 kernels can take (a superset of what enable_fp8_lora converts,
-    so the memory they add is never under-counted)."""
+    """A superset of the 4-bit bases enable_fp8_lora converts, so the memory estimate never under-counts."""
     from ..kernels import int8_lora
 
     out = []
@@ -1208,8 +1200,7 @@ def _nf4_int8_candidates(model):
 
 
 def _nf4_int8_16bit_peak(model):
-    """Largest one-layer conversion peak of the 16-bit LoRA bases a dynamic 4-bit checkpoint keeps (their int8
-    codes replace a 16-bit weight that moves to host RAM, so converting them only frees GPU memory)."""
+    """Peak only: a 16-bit base's int8 codes replace its 16-bit weight, which moves to host RAM."""
     peak = 0
     for module in model.modules():
         base = getattr(module, "base_layer", None)
@@ -1241,9 +1232,6 @@ def _nf4_int8_growth(bases):
 
 
 def _settle_int8_lora_nf4(model, inputs):
-    """First training step of a QLoRA base flagged for the automatic int8 base: convert its LoRA bases when the
-    batch is large enough and the int8 codes plus this step's memory fit on the GPU, else keep 4 bit for the run.
-    Returns 'int8' or '4bit'."""
     owner = _fp8_lora_owner(model)
 
     def _mark(mode):
@@ -1298,8 +1286,7 @@ def _settle_int8_lora_nf4(model, inputs):
     try:
         converted = enable_fp8_lora(model, INT8_LORA_RECIPE)
     except torch.cuda.OutOfMemoryError as error:
-        # Undo every layer converted so far: the packed 4-bit weights return, the int8 codes are dropped. The
-        # owner's base list is only written after the loop, so collect the attached layers here.
+        # The owner's base list is only written after the loop, so collect the attached layers here for the undo.
         owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(
             m for m in model.modules() if "_unsloth_fp8_lora" in m.__dict__
         )
@@ -2442,7 +2429,7 @@ def enable_fp8_lora(
     int8 = is_int8_lora_recipe(recipe)
     nf4 = _model_attr(model, "_unsloth_int8_lora_nf4", str) if int8 else None
     if nf4 is not None and nf4 != INT8_LORA_NF4_ON:
-        # A 4-bit base converts at the first training step (settle_int8_lora_auto), once the batch is known.
+        # Pending 4-bit bases convert at the first training step (settle_int8_lora_auto), not here.
         _fp8_lora_owner(model).__dict__.setdefault("_unsloth_fp8_lora_bases", ())
         return []
     small_batch = _fp8_lora_owner(model).__dict__.get("_unsloth_int8_lora_auto_small_batch")
@@ -2502,7 +2489,6 @@ def enable_fp8_lora(
             continue
         if from_fp8 and id(base) in from_fp8:
             _fp8_linear_to_16bit(base, from_fp8[id(base)])
-        # A 4-bit checkpoint can keep some layers 16 bit (dynamic quants): those convert as 16-bit bases.
         base_nf4 = nf4 is not None and (
             _nf4_linear(base)
             or getattr(type(base.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_nf4", False)
