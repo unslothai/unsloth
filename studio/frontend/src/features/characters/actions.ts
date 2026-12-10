@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { getAuthSessionEpoch } from "@/features/auth";
 import { notifyChatHistoryUpdated } from "@/features/chat/api/chat-api";
 import { writeBranchHead } from "@/features/chat/utils/branch-head";
 import { useT } from "@/i18n";
@@ -106,10 +107,17 @@ export function pickCardFiles(t: T): void {
 
 export async function importCards(files: File[], t: T): Promise<Character[]> {
   const imported: Character[] = [];
+  // A sign-in to another account mid-batch must not import the rest into it, nor show these there.
+  const epoch = getAuthSessionEpoch();
   for (const file of files) {
+    if (getAuthSessionEpoch() !== epoch) break;
     const toastId = toast.loading(t("characters.importing", { name: file.name }));
     try {
       const result = await charactersApi.importCharacterFile(file, file.name);
+      if (getAuthSessionEpoch() !== epoch) {
+        toast.dismiss(toastId);
+        break;
+      }
       useCharactersStore.getState().upsert(result.character);
       imported.push(result.character);
       if (result.warnings.length) {
@@ -127,7 +135,9 @@ export async function importCards(files: File[], t: T): Promise<Character[]> {
       });
     }
   }
-  if (imported.length > 1) toast.success(t("characters.importedMany", { count: imported.length }));
+  if (imported.length > 1 && getAuthSessionEpoch() === epoch) {
+    toast.success(t("characters.importedMany", { count: imported.length }));
+  }
   return imported;
 }
 

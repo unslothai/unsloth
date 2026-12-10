@@ -145,3 +145,12 @@ test("a token count rebuilds its character run after a card, persona or scene ed
   assert.match(count, /cached\.inputs\.every\(\(value, index\) => value === inputs\[index\]\)/);
   assert.match(count, /else entry\.inputs = countInputs\(threadId\);/);
 });
+
+test("a card import batch stops when the signed-in account changes", () => {
+  const actions = read("features/characters/actions.ts");
+  const body = actions.slice(actions.indexOf("export async function importCards"), actions.indexOf("export async function exportCharacter"));
+  assert.match(body, /const epoch = getAuthSessionEpoch\(\);/);
+  // Checked before each POST and again before a response is applied.
+  assert.match(body, /for \(const file of files\) \{\n\s+if \(getAuthSessionEpoch\(\) !== epoch\) break;/);
+  assert.match(body, /importCharacterFile\(file, file\.name\);\n\s+if \(getAuthSessionEpoch\(\) !== epoch\) \{/);
+});
