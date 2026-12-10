@@ -137,6 +137,7 @@ def test_state_bytes_table():
         "adamw_torch_fp8": 2,
         "paged_adamw_32bit": 8,
         "paged_lion_32bit": 4,
+        "paged_ademamix_32bit": 12,
         "muon": 8,
         "muon_8bit": 2,
         "sgd": 8,

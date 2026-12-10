@@ -12462,7 +12462,7 @@ def _optimizer_state_bytes_per_param(optim):
     torch AdamW and anything unknown: 12 (two fp32 moments plus the foreach step's temporary). 8-bit: 2 (two 8-bit
     moments, AdEMAMix three); 4-bit / fp8 AdamW: 1 / 2. One fp32 buffer plus the step temporary: 8 (Muon's momentum,
     SGD / RMSprop / Adagrad / Lion); Adafactor and LOMO: 4. bitsandbytes paged 32-bit states page out under memory
-    pressure, but are charged as resident (8, Lion 4)."""
+    pressure, but are charged as resident (8, Lion 4, AdEMAMix's three buffers 12)."""
     name = str(getattr(optim, "value", optim) or "").lower()
     if "8bit" in name or "8_bit" in name:
         return 3 if "ademamix" in name else 2
@@ -12473,7 +12473,7 @@ def _optimizer_state_bytes_per_param(optim):
     if "galore" in name or "apollo" in name:
         return 12
     if "paged" in name:
-        return 4 if "lion" in name else 8
+        return 12 if "ademamix" in name else 4 if "lion" in name else 8
     if "ademamix" in name:
         return 16
     if "lomo" in name or "adafactor" in name:
