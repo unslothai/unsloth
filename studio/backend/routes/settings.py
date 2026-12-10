@@ -7178,6 +7178,8 @@ def put_memory_summary(
     conn = studio_db.get_connection()
     try:
         active_profile = _memory_profile(conn, thread_id = thread_id, requested = profile)
+        store.ensure_schema(conn)
+        conn.commit()
         conn.execute("BEGIN IMMEDIATE")
         summary = store.set_summary(
             conn,
@@ -7268,6 +7270,8 @@ def put_memory_profile(
 
     conn = studio_db.get_connection()
     try:
+        store.ensure_schema(conn)
+        conn.commit()
         conn.execute("BEGIN IMMEDIATE")
         profile = store.upsert_profile(conn, profile_id, name or profile_id, shared = shared)
         conn.commit()
@@ -7288,6 +7292,8 @@ def resolve_memory_conflict(
 
     conn = studio_db.get_connection()
     try:
+        store.ensure_schema(conn)
+        conn.commit()
         conn.execute("BEGIN IMMEDIATE")
         if not store.resolve_conflict(conn, conflict_id, accept = accept, actor = "user"):
             raise HTTPException(status_code = 404, detail = "Conflict not found.")
