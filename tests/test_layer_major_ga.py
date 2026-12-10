@@ -1610,3 +1610,30 @@ def test_cached_visual_features_count_as_images_for_deepstack(ga):
     cached = dict(text, mm_encoder_outputs = {"image": torch.zeros(1, 2, 8), "video": None})
     assert mod._between_layers_blocker(model, [text, text]) is None
     assert "deepstack" in mod._between_layers_blocker(model, [text, cached])
+
+
+def test_windows_that_always_need_a_new_graph_stop_after_a_pause(ga, tmp_path, monkeypatch, capsys):
+    """A window that rolls back on every step because it would compile a graph standard steps never build (its
+    recompute guards on state only standard checkpointing sets) must not redo every step: two rollbacks in a row
+    pause windows, one more try after the pause, then off for the run. The losses stay those of standard steps."""
+    mod, engine = ga
+    if getattr(mod, "compile_epoch", None) is None:
+        pytest.skip("unsloth_zoo without compile watching")
+    w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", steps = 8)
+    calls = []
+
+    def always_compiles(layers, fns, **kwargs):
+        calls.append(len(fns))
+        return None, f"{mod.COMPILED_IN_WINDOW} (decoder backward: cache miss in forward)"
+
+    monkeypatch.setattr(mod, "run_layer_major", always_compiles)
+    monkeypatch.setattr(mod, "_compile_settled", lambda trainer, layers: True)
+    monkeypatch.setattr(mod, "_COMPILE_RETRY_STEPS", 2)
+    w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", steps = 8)
+    # Steps 1 and 2 roll back, 3 and 4 wait, step 5 retries and rolls back, then no more windows.
+    assert len(calls) == 3, calls
+    out = capsys.readouterr().out
+    assert "windows get one more try" in out and "again after a pause" in out
+    assert l0 == l1
+    for k in w0:
+        assert torch.equal(w0[k], w1[k]), k
