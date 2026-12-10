@@ -816,9 +816,7 @@ def test_float16_gram_keeps_near_zero_matrices(monkeypatch, norm):
             err,
         )  # float16 Gram: ~4e-3 on gaussians, the direct bfloat16 path ~1e-2
     # kappa = 1 for the normalized matrix: identical to scaling by the constant alone
-    monkeypatch.setattr(
-        kernel, "_kappa", lambda X, growth = 1.0, buf = None: torch.ones(X.size(0), 1, 1)
-    )
+    monkeypatch.setattr(kernel, "_kappa", lambda X, growth = 1.0: torch.ones(X.size(0), 1, 1))
     plain = kernel.gram_newton_schulz_sym([Xb.clone()], CO, (2, 2, 1)).double()
     assert torch.equal(plain[0], out[0])
 
@@ -827,12 +825,12 @@ def test_kappa_is_one_for_normalized_and_a_power_of_two_otherwise():
     kernel = _kernel_module()
     X = torch.randn(4, 8, 16, dtype = torch.bfloat16)
     X = X / torch.linalg.vector_norm(X.float(), dim = (-2, -1), keepdim = True).to(torch.bfloat16)
-    X[1] *= 1e-20
+    X[1] *= 1e-12
     X[2] *= 0.0
     X[3] *= 0.75
     k = kernel._kappa(X).view(-1)
     assert k[0] == 1 and k[3] == 1  # within a factor 1.41 of norm 1
-    assert k[1] == 2.0 ** round(-torch.log2(torch.tensor(1e-20)).item())
+    assert k[1] == 2.0 ** round(-torch.log2(torch.tensor(1e-12)).item())
     assert k[2] == 2.0**kernel._KAPPA_LOG2_MAX  # zero matrix: capped, result stays 0
     assert torch.equal(torch.log2(k), torch.round(torch.log2(k)))
 
@@ -869,11 +867,13 @@ def test_kappa_cap_follows_the_iteration_growth():
 
 @pytest.mark.parametrize("norm", [1.0, 1e-3, 1e-20, 1e-25, 1e-29])
 def test_kappa_reads_the_norm_below_float32_square_underflow(norm):
-    """Squares of entries below ~1e-19 underflow in float32: kappa still lifts the matrix to norm ~1."""
+    """Squares of entries below ~1e-19 underflow in float32: kappa still lifts the matrix out of float16's subnormals
+    (to norm ~1, or within sqrt(m n) of it from the amax bound), never above norm ~1."""
     kernel = _kernel_module()
     X = torch.zeros(1, 8, 16, dtype = torch.float64)
     X[0, 2, 3], X[0, 5, 9] = 0.6, 0.8
     Xb = (X * norm).to(torch.bfloat16)
     true = torch.linalg.vector_norm(Xb.double()).item()
     scaled = true * kernel._kappa(Xb).item()
-    assert 2**-0.6 < scaled < 2**0.6, (norm, scaled)
+    low = 2**-0.6 if norm >= 1e-3 else 2**-0.6 / (8 * 16) ** 0.5
+    assert low < scaled < 2**0.6, (norm, scaled)

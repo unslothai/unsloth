@@ -4,6 +4,8 @@
 """Symmetric Gram for Muon's Newton-Schulz: X X^T and b A + c A A on upper-triangle tiles, mirrored (about half the
 multiply-adds of cuBLAS). Callers gate it via muon._use_half_gram."""
 
+import math
+
 import torch
 import triton
 import triton.language as tl
@@ -236,26 +238,18 @@ _KAPPA_HEADROOM = 64.0
 _KAPPA_SATURATION = 1.25  # bound on the iterate's spectral norm once a singular value has saturated
 
 
-def _kappa(
-    X,
-    growth = 1.0,
-    buf = None,
-):
+def _kappa(X, growth = 1.0):
     """(B, 1, 1) float32 powers of two, 1 for a normalized matrix, up to 2^_KAPPA_LOG2_MAX for a near-zero one.
-    growth: the iteration's gain on a tiny singular value (|a| ** steps). buf (X's shape, float16 or wider): scratch."""
+    growth: the iteration's gain on a tiny singular value (|a| ** steps)."""
     dims = (-2, -1)
-    if X.dtype == torch.float64:
-        norm = torch.linalg.vector_norm(X, dim = dims, keepdim = True)
-    else:
-        # Squares of entries below ~1e-19 flush to zero in float32: take the norm of X scaled by a power of two that
-        # brings its largest entry to [1, 2), written into the caller's buffer (no float64 copy of the stack).
-        amax = torch.linalg.vector_norm(
-            X, ord = float("inf"), dim = dims, keepdim = True, dtype = torch.float32
-        )
-        p = torch.exp2(-torch.floor(torch.log2(amax.clamp(min = 2.0**-126))))
-        buf = torch.empty(X.shape, dtype = torch.float16, device = X.device) if buf is None else buf
-        torch.mul(X, p, out = buf)
-        norm = torch.linalg.vector_norm(buf, dim = dims, keepdim = True, dtype = torch.float32) / p
+    acc = torch.float64 if X.dtype == torch.float64 else torch.float32
+    norm = torch.linalg.vector_norm(X, dim = dims, keepdim = True, dtype = acc)
+    if acc == torch.float32:
+        # Squares of entries below ~1e-19 flush to zero in float32. With the largest entry under 2^-50 take the upper
+        # bound amax * sqrt(m n) instead: kappa can only come out smaller (no overflow), and a read-only pass is cheaper
+        # than a rescaled copy.
+        amax = torch.linalg.vector_norm(X, ord = float("inf"), dim = dims, keepdim = True, dtype = acc)
+        norm = torch.where(amax >= 2.0**-50, norm, amax * math.sqrt(X.size(-2) * X.size(-1)))
     norm = norm.clamp(min = 2.0**-_KAPPA_LOG2_MAX)
     peak = torch.clamp(norm * growth, max = _KAPPA_SATURATION)
     log2 = torch.minimum(
@@ -292,7 +286,7 @@ def gram_newton_schulz_sym(
         # Gram on a column-major layout and the later blocks on another, after the input is gone.
         # Scaled before the cast: X's small entries reach float16 intact.
         Y = torch.empty(X.shape, dtype = inner, device = X.device)
-        kappa = _kappa(X, max(abs(a), 1.0) ** sum(blocks), Y)
+        kappa = _kappa(X, max(abs(a), 1.0) ** sum(blocks))
         torch.mul(X, kappa * _GRAM_SCALE, out = Y)
         inv_kappa2 = ((1.0 / kappa) ** 2).reshape(-1).contiguous()
     except BaseException:
