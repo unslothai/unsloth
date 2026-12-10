@@ -6276,7 +6276,7 @@ export const sv = {
       python: "Python",
       viewCode: "Visa kod",
       codeTitle: "{name}: Python-belöning",
-      codeDescription: "Anropas med prompter, svar och varje kolumn i datamängden, som en TRL-belöningsfunktion.",
+      codeDescription: "Anropas med prompter, svar och varje kolumn i datamängden, som en TRL-belöningsfunktion. Returnera ett värde per svar; None lämnar den raden utan poäng.",
       isolationOs: "Python-belöningar kördes i operativsystemets sandlåda ({backend})",
       isolationSoftware: "Ingen sandlåda i operativsystemet här: Python-belöningar kördes med programvaruskydd",
       scoreError: "fel",

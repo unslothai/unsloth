@@ -6095,7 +6095,7 @@ export const es = {
       python: "Python",
       viewCode: "Ver código",
       codeTitle: "{name}: recompensa de Python",
-      codeDescription: "Se llama con los prompts, las respuestas y cada columna del dataset, como una función de recompensa de TRL.",
+      codeDescription: "Se llama con los prompts, las respuestas y cada columna del dataset, como una función de recompensa de TRL. Devuelve una puntuación por respuesta; None deja esa fila sin puntuar.",
       isolationOs: "Las recompensas de Python se ejecutaron en el sandbox del sistema ({backend})",
       isolationSoftware: "Sin sandbox del sistema aquí: las recompensas de Python se ejecutaron con salvaguardas de software",
       scoreError: "error",

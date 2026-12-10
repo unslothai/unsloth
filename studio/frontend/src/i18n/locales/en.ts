@@ -6065,7 +6065,7 @@ export const en = {
       python: "Python",
       viewCode: "View code",
       codeTitle: "{name}: Python reward",
-      codeDescription: "Called with prompts, completions and every dataset column, like a TRL reward function.",
+      codeDescription: "Called with prompts, completions and every dataset column, like a TRL reward function. Return one score per completion; None leaves that row unscored.",
       isolationOs: "Python rewards ran in the OS sandbox ({backend})",
       isolationSoftware: "No OS sandbox here: Python rewards ran with software safeguards",
       scoreError: "error",

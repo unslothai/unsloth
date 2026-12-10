@@ -6122,7 +6122,7 @@ export const he = {
       python: "Python",
       viewCode: "הצג קוד",
       codeTitle: "{name}: תגמול Python",
-      codeDescription: "נקרא עם ההנחיות, התשובות וכל עמודה במערך הנתונים, כמו פונקציית תגמול של TRL.",
+      codeDescription: "נקרא עם ההנחיות, התשובות וכל עמודה במערך הנתונים, כמו פונקציית תגמול של TRL. החזירו ציון אחד לכל תשובה; None משאיר את השורה הזו ללא ציון.",
       isolationOs: "תגמולי Python רצו בארגז החול של מערכת ההפעלה ({backend})",
       isolationSoftware: "אין כאן ארגז חול של מערכת ההפעלה: תגמולי Python רצו עם אמצעי הגנה בתוכנה",
       scoreError: "שגיאה",

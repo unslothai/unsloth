@@ -5953,7 +5953,7 @@ export const ja = {
       python: "Python",
       viewCode: "コードを見る",
       codeTitle: "{name}: Python 報酬",
-      codeDescription: "TRL の報酬関数と同じく、プロンプト、回答、データセットの各列を受け取ります。",
+      codeDescription: "TRL の報酬関数と同じく、プロンプト、回答、データセットの各列を受け取ります。回答ごとにスコアを 1 つ返します。None を返すとその行はスコアなしになります。",
       isolationOs: "Python 報酬は OS サンドボックス ({backend}) で実行されました",
       isolationSoftware: "OS サンドボックスがないため、Python 報酬はソフトウェアの保護機能付きで実行されました",
       scoreError: "エラー",

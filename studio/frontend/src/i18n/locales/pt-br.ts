@@ -6049,7 +6049,7 @@ export const ptBR = {
       python: "Python",
       viewCode: "Ver código",
       codeTitle: "{name}: recompensa Python",
-      codeDescription: "Chamada com os prompts, as respostas e cada coluna do dataset, como uma função de recompensa do TRL.",
+      codeDescription: "Chamada com os prompts, as respostas e cada coluna do dataset, como uma função de recompensa do TRL. Retorne uma pontuação por resposta; None deixa essa linha sem pontuação.",
       isolationOs: "As recompensas Python rodaram no sandbox do sistema ({backend})",
       isolationSoftware: "Sem sandbox do sistema aqui: as recompensas Python rodaram com proteções de software",
       scoreError: "erro",

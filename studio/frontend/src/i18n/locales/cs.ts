@@ -6427,7 +6427,7 @@ export const cs = {
       python: "Python",
       viewCode: "Zobrazit kód",
       codeTitle: "{name}: Python reward",
-      codeDescription: "Volá se s prompty, completions a všemi sloupci datasetu, stejně jako reward funkce v TRL.",
+      codeDescription: "Volá se s prompty, completions a všemi sloupci datasetu, stejně jako reward funkce v TRL. Vraťte jedno skóre pro každou completion; None nechá daný řádek bez skóre.",
       isolationOs: "Python rewards běžely v OS sandboxu ({backend})",
       isolationSoftware: "Tady není OS sandbox: Python rewards běžely jen se softwarovými pojistkami",
       scoreError: "chyba",

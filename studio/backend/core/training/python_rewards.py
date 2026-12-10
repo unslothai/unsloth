@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from core.training import reward_worker_main as _worker_io
-from core.training.rewards import PREFILL_COLUMN, PROMPT_TURNS_COLUMN, TOOLS_COLUMN
+from core.training.rewards import MAX_SCORE, PREFILL_COLUMN, PROMPT_TURNS_COLUMN, TOOLS_COLUMN
 
 try:
     import resource as _resource
@@ -248,6 +248,8 @@ REWARD_FSIZE_BYTES = 100 * 1024 * 1024
 REWARD_WORKDIR_BYTES = 1024 * 1024 * 1024
 REWARD_WORKDIR_ENTRIES = 100_000
 _QUOTA_CHECK_SECONDS = 1.0
+# Memory is polled faster during a batch: on macOS this is the only memory cap there is.
+_MEMORY_CHECK_SECONDS = 0.25
 # CPU the worker tree may use per heartbeat with no batch running: a reward's leftover thread or
 # child would otherwise spin for the rest of the run.
 IDLE_CPU_SECONDS = HEARTBEAT_SECONDS / 2
@@ -283,14 +285,15 @@ def _disk_bytes(st: os.stat_result) -> int:
     return max(st.st_size, getattr(st, "st_blocks", 0) * 512)
 
 
-def _tree_rss(pid: int) -> int:
-    # RLIMIT_AS is per process: a reward's children each get the whole cap, so the host sums them.
+def _tree_rss(pid: int, extra = ()) -> int:
+    # RLIMIT_AS is per process (and refused on macOS): the host sums the tree, so a reward's
+    # children can't each take the whole cap.
     total = 0
     try:
         import psutil
     except ImportError:
         return 0
-    for p in _worker_pids(pid):
+    for p in _worker_pids(pid, extra):
         try:
             total += psutil.Process(p).memory_info().rss
         except Exception:  # noqa: BLE001 - a process that just exited
@@ -298,13 +301,13 @@ def _tree_rss(pid: int) -> int:
     return total
 
 
-def _tree_cpu(pid: int) -> float:
+def _tree_cpu(pid: int, extra = ()) -> float:
     try:
         import psutil
     except ImportError:
         return 0.0
     total = 0.0
-    for p in _worker_pids(pid):
+    for p in _worker_pids(pid, extra):
         try:
             t = psutil.Process(p).cpu_times()
             total += t.user + t.system
@@ -313,24 +316,63 @@ def _tree_cpu(pid: int) -> float:
     return total
 
 
-def _worker_pids(pid: int) -> list[int]:
+def _worker_pids(pid: int, extra = ()) -> list[int]:
     pids = [pid]
     try:
         import psutil
         pids += [c.pid for c in psutil.Process(pid).children(recursive = True)]
     except Exception:  # noqa: BLE001 - the worker alone still counts
         pass
-    return pids
+    return list(dict.fromkeys([*pids, *extra]))
 
 
-def _unlinked_open_bytes(pid: int) -> int:
+_sandbox_check = None
+
+
+def _seatbelt_members(workdir: Optional[str]) -> list[int]:
+    """Every process in this worker's Seatbelt sandbox, including one a reward moved out of the
+    worker's group and tree (setsid, then fork): sandboxed, may write the worker's folder, may
+    not write the temp folder holding it. Seatbelt has no rule that refuses setsid."""
+    global _sandbox_check
+    if sys.platform != "darwin" or not workdir:
+        return []
+    try:
+        import ctypes
+        import psutil
+
+        if _sandbox_check is None:
+            check = ctypes.CDLL(None).sandbox_check
+            # Variadic: the path goes as a fourth argument beyond these.
+            check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+            check.restype = ctypes.c_int
+            _sandbox_check = check
+        pids = psutil.pids()
+    except Exception:  # noqa: BLE001 - the tracked pids still apply
+        return []
+    own, parent = (ctypes.c_char_p(p.encode()) for p in (workdir, os.path.dirname(workdir)))
+
+    def writable(pid, path):
+        return _sandbox_check(pid, b"file-write-data", 1, path) == 0
+
+    me = os.getpid()
+    return [
+        p
+        for p in pids
+        if p != me
+        and _sandbox_check(p, None, 0) == 1
+        and writable(p, own)
+        and not writable(p, parent)
+    ]
+
+
+def _unlinked_open_bytes(pid: int, extra = ()) -> int:
     """Disk the worker tree holds in files it deleted but kept open: no folder scan sees them.
     Linux reads /proc (always there, and gives allocated blocks); macOS asks its own lsof."""
     if os.name == "nt":
         return 0
     if os.path.isdir("/proc/self/fd"):
         seen, total = set(), 0
-        for p in _worker_pids(pid):
+        for p in _worker_pids(pid, extra):
             fd_dir = f"/proc/{p}/fd"
             try:
                 fds = os.listdir(fd_dir)
@@ -351,7 +393,7 @@ def _unlinked_open_bytes(pid: int) -> int:
     lsof = shutil.which("lsof") or "/usr/sbin/lsof"
     try:
         out = subprocess.run(
-            [lsof, "-nP", "+L1", "-a", "-p", ",".join(map(str, _worker_pids(pid))), "-Fs"],
+            [lsof, "-nP", "+L1", "-a", "-p", ",".join(map(str, _worker_pids(pid, extra))), "-Fs"],
             capture_output = True,
             text = True,
             timeout = 10,
@@ -362,10 +404,14 @@ def _unlinked_open_bytes(pid: int) -> int:
     return sum(int(line[1:]) for line in out.splitlines() if line[:1] == "s" and line[1:].isdigit())
 
 
-def _workdir_over_quota(root: str, pid: Optional[int] = None) -> bool:
+def _workdir_over_quota(
+    root: str,
+    pid: Optional[int] = None,
+    extra = (),
+) -> bool:
     """Whether the worker holds more than the quota: its folder, counted without following
     links, plus files it deleted but kept open."""
-    total = _unlinked_open_bytes(pid) if pid is not None else 0
+    total = _unlinked_open_bytes(pid, extra) if pid is not None else 0
     if total > REWARD_WORKDIR_BYTES:
         return True
     entries = 0
@@ -417,6 +463,40 @@ def _sweep_orphan_workdirs() -> None:
             continue
 
 
+def _checked_result(
+    result: Any, names: list[str], n: int
+) -> tuple[dict[str, list[Optional[float]]], dict[str, str]]:
+    """The worker's reply checked again here: reward code runs in the worker and can write it.
+    Each reward gets ``n`` finite scores (or None), or an error of its own."""
+    result = result if isinstance(result, dict) else {}
+    scores = result.get("scores") if isinstance(result.get("scores"), dict) else {}
+    errors = result.get("errors") if isinstance(result.get("errors"), dict) else {}
+    good: dict[str, list[Optional[float]]] = {}
+    bad: dict[str, str] = {}
+    for name in names:
+        values = scores.get(name)
+        if name in errors:
+            bad[name] = str(errors[name])[:2000]
+        elif not isinstance(values, list):
+            bad[name] = "returned no scores"
+        elif len(values) != n:
+            bad[name] = f"returned {len(values)} scores for {n} completions"
+        elif not all(
+            v is None
+            or (
+                isinstance(v, (int, float))
+                and not isinstance(v, bool)
+                and math.isfinite(v)
+                and abs(v) <= MAX_SCORE
+            )
+            for v in values
+        ):
+            bad[name] = "returned a score that is not None or a number from -1,000,000 to 1,000,000"
+        else:
+            good[name] = [None if v is None else float(v) for v in values]
+    return good, bad
+
+
 class RewardWorker:
     """One sandboxed process holding every Python reward of a run."""
 
@@ -444,6 +524,9 @@ class RewardWorker:
         self._over_quota = False
         self._ready = False
         self._batches = 0
+        # Every process seen in the worker tree, by pid and start time, so one that later
+        # leaves the tree (setsid, then fork) is still counted and killed.
+        self._seen: dict[int, float] = {}
 
     def _heartbeat(self) -> None:
         # Without this a crashed trainer would leave the worker polling forever.
@@ -466,16 +549,26 @@ class RewardWorker:
 
         if self._workdir is not None:
             raise PythonRewardError("This reward worker was already started.")
-        _sweep_orphan_workdirs()
-        self._workdir = tempfile.mkdtemp(prefix = WORKDIR_PREFIX)
-        Path(self._workdir, "alive").touch()
-        shutil.copyfile(_WORKER_SOURCE, os.path.join(self._workdir, "worker.py"))
         global _reward_as_bytes
         try:
             from utils import sandbox_memory_limit
             _reward_as_bytes = sandbox_memory_limit.memory_limit_bytes()
         except Exception:  # noqa: BLE001 - no memory cap rather than no worker
             _reward_as_bytes = None
+        if _reward_as_bytes and os.name != "nt":
+            # Off Windows the cap on the whole tree is the host's psutil check (macOS refuses
+            # RLIMIT_AS outright), so without psutil there would be no cap at all.
+            try:
+                import psutil  # noqa: F401
+            except ImportError:
+                raise PythonRewardError(
+                    "Python rewards need the psutil package to hold them to the Sandbox memory "
+                    "limit, and this install is missing it. Reinstall Unsloth Studio."
+                ) from None
+        _sweep_orphan_workdirs()
+        self._workdir = tempfile.mkdtemp(prefix = WORKDIR_PREFIX)
+        Path(self._workdir, "alive").touch()
+        shutil.copyfile(_WORKER_SOURCE, os.path.join(self._workdir, "worker.py"))
         try:
             self._prepared = os_sandbox.prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
@@ -534,16 +627,82 @@ class RewardWorker:
         logger.info("Python reward worker started (%s)", self.isolation)
         return self
 
-    def _check_quota(self) -> bool:
+    def _escaped(self, proc) -> list[int]:
+        """Live processes the rewards started, wherever they moved: each one seen in the worker
+        tree, and on Seatbelt every member of the sandbox."""
+        if os.name == "nt" or proc is None:
+            return []
+        try:
+            import psutil
+        except ImportError:
+            return []
+        for pid in _worker_pids(proc.pid):
+            if pid not in self._seen:
+                try:
+                    self._seen[pid] = psutil.Process(pid).create_time()
+                except Exception:  # noqa: BLE001 - already gone
+                    continue
+        live = []
+        for pid, created in list(self._seen.items()):
+            try:
+                p = psutil.Process(pid)
+                same = p.create_time() == created and p.status() != psutil.STATUS_ZOMBIE
+            except Exception:  # noqa: BLE001
+                same = False
+            if same:
+                live.append(pid)
+            else:
+                self._seen.pop(pid, None)
+        prepared = self._prepared
+        if prepared is not None and prepared.backend == "macos-seatbelt":
+            for pid in _seatbelt_members(self._workdir):
+                try:
+                    if psutil.Process(pid).status() != psutil.STATUS_ZOMBIE:
+                        live.append(pid)
+                except Exception:  # noqa: BLE001
+                    continue
+        return list(dict.fromkeys(live))
+
+    def _kill_all(
+        self,
+        proc,
+        job = None,
+    ) -> None:
+        _kill_tree(proc)
+        _kill_group(proc, job)
+        self._kill_escaped(proc)
+
+    def _kill_escaped(self, proc) -> None:
+        """Every process the rewards started that left the worker's group and tree."""
+        if os.name == "nt" or proc is None:
+            return
+        if self._workdir:
+            # Seatbelt matches by path: a reward that removed its folder must still be found.
+            os.makedirs(self._workdir, mode = 0o700, exist_ok = True)
+        # Repeated: an escaped process can fork again while the first ones die.
+        for _ in range(50):
+            pids = self._escaped(proc)
+            if not pids:
+                return
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            time.sleep(0.02)
+        logger.warning("Python rewards: processes a reward started were still running at close.")
+
+    def _check_quota(self, memory_only: bool = False) -> bool:
         """Stops the worker once its folder, or its process tree's memory, is over the quota;
         True if it is."""
         workdir, proc = self._workdir, self._proc
         if self._over_quota or not workdir:
             return self._over_quota
         pid = proc.pid if proc is not None else None
-        if _workdir_over_quota(workdir, pid):
+        extra = self._escaped(proc)
+        if not memory_only and _workdir_over_quota(workdir, pid, extra):
             self._over_quota = "disk"
-        elif pid is not None and _reward_as_bytes and _tree_rss(pid) > _reward_as_bytes:
+        elif pid is not None and _reward_as_bytes and _tree_rss(pid, extra) > _reward_as_bytes:
             self._over_quota = "memory"
         if self._over_quota:
             logger.warning(
@@ -551,8 +710,7 @@ class RewardWorker:
             )
             if proc is not None:
                 job, self._job = self._job, None
-                _kill_tree(proc)
-                _kill_group(proc, job)
+                self._kill_all(proc, job)
         return bool(self._over_quota)
 
     def _check_idle_cpu(self, last):
@@ -561,13 +719,12 @@ class RewardWorker:
         proc = self._proc
         if not self._ready or proc is None or self._lock.locked():
             return None
-        now = (self._batches, _tree_cpu(proc.pid))
+        now = (self._batches, _tree_cpu(proc.pid, self._escaped(proc)))
         if last is not None and last[0] == now[0] and now[1] - last[1] > IDLE_CPU_SECONDS:
             self._over_quota = "cpu"
             logger.warning("Python rewards: the reward worker kept using CPU between batches.")
             job, self._job = self._job, None
-            _kill_tree(proc)
-            _kill_group(proc, job)
+            self._kill_all(proc, job)
             return None
         return now
 
@@ -590,11 +747,16 @@ class RewardWorker:
     def _wait_for(self, filename: str, timeout: float) -> dict:
         path = os.path.join(self._workdir, filename)
         deadline = time.monotonic() + timeout
-        next_check = time.monotonic() + _QUOTA_CHECK_SECONDS
+        next_check = time.monotonic() + _MEMORY_CHECK_SECONDS
+        next_disk = time.monotonic() + _QUOTA_CHECK_SECONDS
         while not os.path.exists(path):
-            if time.monotonic() >= next_check:
-                next_check = time.monotonic() + _QUOTA_CHECK_SECONDS
-                if self._check_quota():
+            now = time.monotonic()
+            if now >= next_check:
+                next_check = now + _MEMORY_CHECK_SECONDS
+                disk = now >= next_disk
+                if disk:
+                    next_disk = now + _QUOTA_CHECK_SECONDS
+                if self._check_quota(memory_only = not disk):
                     raise self._quota_error()
             if self._proc.poll() is not None:
                 if self._over_quota:
@@ -651,9 +813,10 @@ class RewardWorker:
             try:
                 result = self._wait_for(f"res-{seq}.json", self.batch_timeout)
             except PythonRewardError:
-                _kill_tree(self._proc)
+                self._kill_all(self._proc)
                 raise
-        return result.get("scores") or {}, result.get("errors") or {}
+        n = len(request["completions"]) if isinstance(request["completions"], list) else 0
+        return _checked_result(result, names, n)
 
     def close(self) -> None:
         self._closed.set()
@@ -672,6 +835,7 @@ class RewardWorker:
                 except Exception:  # noqa: BLE001
                     _kill_tree(proc)
             _kill_group(proc, job)
+            self._kill_escaped(proc)
         elif job is not None:
             job.close()
         if self._prepared is not None:
@@ -877,4 +1041,8 @@ def preview_python_scores(
                 timer.start()
         if idle and not mapped and entry["worker"] is not None:
             entry["worker"].close()
-    return {name: values[0] for name, values in scores.items()}, worker.isolation, errors
+    return (
+        {name: values[0] if values else None for name, values in scores.items()},
+        worker.isolation,
+        errors,
+    )

@@ -6403,7 +6403,7 @@ export const id = {
       python: "Python",
       viewCode: "Lihat kode",
       codeTitle: "{name}: reward Python",
-      codeDescription: "Dipanggil dengan prompt, completion, dan setiap kolom dataset, seperti fungsi reward TRL.",
+      codeDescription: "Dipanggil dengan prompt, completion, dan setiap kolom dataset, seperti fungsi reward TRL. Kembalikan satu skor per completion; None membuat baris itu tidak diberi skor.",
       isolationOs: "Reward Python dijalankan di sandbox OS ({backend})",
       isolationSoftware: "Tidak ada sandbox OS di sini: reward Python dijalankan dengan pengaman software saja",
       scoreError: "error",

@@ -6496,7 +6496,7 @@ export const es419 = {
       python: "Python",
       viewCode: "Ver código",
       codeTitle: "{name}: recompensa de Python",
-      codeDescription: "Se llama con los prompts, las respuestas y cada columna del dataset, igual que una función de recompensa de TRL.",
+      codeDescription: "Se llama con los prompts, las respuestas y cada columna del dataset, igual que una función de recompensa de TRL. Devuelve una puntuación por respuesta; None deja esa fila sin puntuar.",
       isolationOs: "Las recompensas de Python se ejecutaron en el sandbox del sistema operativo ({backend})",
       isolationSoftware: "No hay sandbox del sistema operativo aquí: las recompensas de Python se ejecutaron solo con protecciones de software",
       scoreError: "error",

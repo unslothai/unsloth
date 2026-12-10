@@ -6090,7 +6090,7 @@ export const it = {
       python: "Python",
       viewCode: "Vedi codice",
       codeTitle: "{name}: ricompensa Python",
-      codeDescription: "Chiamata con prompt, risposte e ogni colonna del dataset, come una funzione di ricompensa TRL.",
+      codeDescription: "Chiamata con prompt, risposte e ogni colonna del dataset, come una funzione di ricompensa TRL. Restituisci un punteggio per ogni risposta; None lascia quella riga senza punteggio.",
       isolationOs: "Le ricompense Python sono state eseguite nella sandbox del sistema ({backend})",
       isolationSoftware: "Nessuna sandbox di sistema qui: le ricompense Python sono state eseguite con protezioni software",
       scoreError: "errore",

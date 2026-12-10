@@ -6019,7 +6019,7 @@ export const ar = {
       python: "Python",
       viewCode: "عرض الشيفرة",
       codeTitle: "{name}: مكافأة Python",
-      codeDescription: "تُستدعى مع المطالبات والإجابات وكل أعمدة مجموعة البيانات، مثل دالة مكافأة في TRL.",
+      codeDescription: "تُستدعى مع المطالبات والإجابات وكل أعمدة مجموعة البيانات، مثل دالة مكافأة في TRL. أعِد درجة واحدة لكل إجابة؛ القيمة None تترك ذلك الصف بلا درجة.",
       isolationOs: "عملت مكافآت Python داخل عزل نظام التشغيل ({backend})",
       isolationSoftware: "لا يوجد عزل لنظام التشغيل هنا: عملت مكافآت Python مع وسائل حماية برمجية",
       scoreError: "خطأ",

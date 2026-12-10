@@ -6402,7 +6402,7 @@ export const vi = {
       python: "Python",
       viewCode: "Xem mã",
       codeTitle: "{name}: reward Python",
-      codeDescription: "Được gọi với các prompt, các completion và mọi cột của tập dữ liệu, giống một hàm reward của TRL.",
+      codeDescription: "Được gọi với các prompt, các completion và mọi cột của tập dữ liệu, giống một hàm reward của TRL. Trả về một điểm cho mỗi completion; None để hàng đó không được chấm điểm.",
       isolationOs: "Reward Python đã chạy trong sandbox của hệ điều hành ({backend})",
       isolationSoftware: "Không có sandbox hệ điều hành ở đây: reward Python đã chạy chỉ với các biện pháp bảo vệ bằng phần mềm",
       scoreError: "lỗi",

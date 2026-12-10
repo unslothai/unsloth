@@ -6401,7 +6401,7 @@ export const tr = {
       python: "Python",
       viewCode: "Kodu görüntüle",
       codeTitle: "{name}: Python ödülü",
-      codeDescription: "İstemler, tamamlamalar ve her veri kümesi sütunuyla çağrılır, bir TRL ödül fonksiyonu gibi.",
+      codeDescription: "İstemler, tamamlamalar ve her veri kümesi sütunuyla çağrılır, bir TRL ödül fonksiyonu gibi. Her tamamlama için bir puan döndürün; None o satırı puansız bırakır.",
       isolationOs: "Python ödülleri işletim sistemi kum havuzunda ({backend}) çalıştı",
       isolationSoftware: "Burada işletim sistemi kum havuzu yok: Python ödülleri yalnızca yazılım korumalarıyla çalıştı",
       scoreError: "hata",

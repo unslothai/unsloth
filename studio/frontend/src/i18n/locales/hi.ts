@@ -6029,7 +6029,7 @@ export const hi = {
       python: "Python",
       viewCode: "कोड देखें",
       codeTitle: "{name}: Python रिवॉर्ड",
-      codeDescription: "TRL रिवॉर्ड फ़ंक्शन की तरह, प्रॉम्प्ट, जवाब और डेटासेट के हर कॉलम के साथ बुलाया जाता है।",
+      codeDescription: "TRL रिवॉर्ड फ़ंक्शन की तरह, प्रॉम्प्ट, जवाब और डेटासेट के हर कॉलम के साथ बुलाया जाता है। हर जवाब के लिए एक स्कोर लौटाएँ; None उस पंक्ति को बिना स्कोर के छोड़ देता है।",
       isolationOs: "Python रिवॉर्ड OS सैंडबॉक्स ({backend}) में चले",
       isolationSoftware: "यहाँ OS सैंडबॉक्स नहीं है: Python रिवॉर्ड सॉफ़्टवेयर सुरक्षा के साथ चले",
       scoreError: "त्रुटि",
