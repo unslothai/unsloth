@@ -286,6 +286,7 @@ def _planned_root_text_encoder_files(
     from core.inference.diffusion_precision import resolve_te_quant_request
     from core.inference.diffusion_te_prequant import (
         TE_PREQUANT_SCHEMES,
+        _cache_only_scope,
         te_candidate_filenames,
         te_prequant_sources_for_base,
     )
@@ -302,7 +303,10 @@ def _planned_root_text_encoder_files(
             if gpu_ordinal is not None
             else resolve_diffusion_device_target()
         )
-        sources = te_prequant_sources_for_base(fam, base, te_quant_mode = planned, target = target)
+        # Pricing reads only what is cached: confirming a pending hosted file against the Hub
+        # here would put a network call (and its timeout) on every admission check.
+        with _cache_only_scope(True):
+            sources = te_prequant_sources_for_base(fam, base, te_quant_mode = planned, target = target)
         source = sources.get("text_encoder") if isinstance(sources, dict) else None
         if source is None:
             return frozenset()

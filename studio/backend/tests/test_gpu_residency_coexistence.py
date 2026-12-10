@@ -1053,6 +1053,42 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         with patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam):
             self.assertIsNone(self._need(text_encoder_quant = "none"))
 
+    def test_root_encoder_resolution_stays_cache_only_while_pricing(self):
+        # Admission pricing reads only what is cached; resolving root encoder sources inside
+        # its scope must not confirm a pending hosted file against the Hub.
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        seen = []
+
+        def resolve(
+            fam_arg,
+            base,
+            te_quant_mode = None,
+            target = None,
+        ):
+            from core.inference.diffusion_prequant import _LOCAL_FILES_ONLY
+            seen.append(bool(_LOCAL_FILES_ONLY.get()))
+            return {
+                "text_encoder": SimpleNamespace(
+                    filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                    fallback_filenames = (),
+                )
+            }
+
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                side_effect = resolve,
+            ),
+        ):
+            self._need(text_encoder_quant = "int8")
+        self.assertTrue(seen)
+        self.assertTrue(all(seen), seen)
+
     def test_a_flux3_folder_text_encoder_is_still_priced_from_its_folder(self):
         fam = self._flux3_snapshot(text_encoder_weights = True)
         with patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam):
