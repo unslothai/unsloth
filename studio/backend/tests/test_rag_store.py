@@ -183,6 +183,14 @@ def test_an_nfd_kana_query_ranks_like_its_nfc_spelling(rag_conn):
     assert store.search_lexical(rag_conn, "kb_a", word, 10)[0][0] == "target:0"
 
 
+def test_equivalent_spellings_are_one_phrase():
+    # NFC and NFD Tamil o-sign index as the same fragments; two clauses would double the word's bm25.
+    word = "\u0b95\u0bcb\u0bb5\u0bc8"
+    assert store._spellings(word) == [word]
+    assert store._match_query(unicodedata.normalize("NFD", word)).count(" OR ") == 0
+    assert len(store._spellings("\u092b\u093c\u093e\u0907\u0932")) == 2
+
+
 def test_focused_query_keeps_a_cjk_identifier_whole(rag_conn):
     _add_doc(rag_conn, "kb_a", "a", "a.txt", "h1", ["案件123的状态"])
     _add_doc(rag_conn, "kb_a", "b", "b.txt", "h2", ["案件124的状态"])

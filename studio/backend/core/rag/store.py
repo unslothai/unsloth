@@ -106,6 +106,7 @@ _EXCLUDED = {
     if len(unicodedata.normalize("NFC", c)) > 1
 }
 _EXCLUDED_RE = re.compile("|".join(sorted(map(re.escape, _EXCLUDED), key = len, reverse = True)))
+_FRAGMENT = re.compile(r"[^\W_]+")
 # Quotes mark a word being named rather than used; non-greedy and single-line so an unclosed quote spans nothing.
 _QUOTED = re.compile(r"\"([^\"\n]+)\"|\u201c([^\u201d\n]+)\u201d|'([^'\n]+)'|`([^`\n]+)`")
 
@@ -117,7 +118,12 @@ def _spellings(word: str) -> list[str]:
     if not _NON_LATIN_MARK.search(nfd):
         return [word]
     composed = _EXCLUDED_RE.sub(lambda m: _EXCLUDED[m.group()], nfd)
-    return list(dict.fromkeys([word, unicodedata.normalize("NFC", word), nfd, composed]))
+    # unicode61 splits at marks, so spellings with one fragment sequence are one phrase; a repeat doubles its bm25.
+    # Its Unicode 6.1 tables keep newer astral marks inside tokens, so those words keep every spelling.
+    by_fragments = {}
+    for s in (word, unicodedata.normalize("NFC", word), nfd, composed):
+        by_fragments.setdefault(tuple(_FRAGMENT.findall(s)) if max(s) <= "\uffff" else s, s)
+    return list(by_fragments.values())
 
 
 def _terms(token: str) -> list[str]:
