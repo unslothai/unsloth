@@ -226,6 +226,40 @@ def _reuse_catalog_files(launch: Launch, gguf_file: str, build: str, data: Path)
     return reused
 
 
+def _count_message(message: dict) -> dict:
+    role = message.get("role")
+    content = message.get("content") or ""
+    if role == "tool":
+        block = {
+            "type": "tool_result",
+            "tool_use_id": message.get("tool_call_id"),
+            "content": content,
+        }
+        return {"role": "user", "content": [block]}
+    if role == "assistant" and (message.get("tool_calls") or message.get("reasoning_content")):
+        blocks = []
+        if message.get("reasoning_content"):
+            blocks.append({"type": "thinking", "thinking": message["reasoning_content"]})
+        if isinstance(content, list):
+            blocks.extend(content)
+        elif content:
+            blocks.append({"type": "text", "text": content})
+        for call in message.get("tool_calls") or ():
+            fn = call.get("function", call)
+            # The pinned endpoint accepts serialized arguments and applies the same
+            # parser as chat, including for truncated calls replayed from history.
+            blocks.append(
+                {
+                    "type": "tool_use",
+                    "id": call.get("id"),
+                    "name": fn["name"],
+                    "input": fn.get("arguments"),
+                }
+            )
+        return {"role": role, "content": blocks}
+    return message
+
+
 FULL_INSTALL_REQUIRED = (
     "Strata needs the full Unsloth install. In the desktop app, open "
     "Settings > General > Install type > Upgrade to full install."
@@ -436,7 +470,17 @@ class Strata(ServerEngine):
             for m in messages
             if m.get("role") == "system" and isinstance(m.get("content"), str)
         )
-        request = {"model": model, "messages": [m for m in messages if m.get("role") != "system"]}
+        request = {
+            "model": model,
+            "messages": [_count_message(m) for m in messages if m.get("role") != "system"],
+        }
+        template = body.get("chat_template_kwargs") or {}
+        if template.get("enable_thinking") is False:
+            request["thinking"] = {"type": "disabled"}
+        elif effort := template.get("reasoning_effort") or body.get("reasoning_effort"):
+            request["output_config"] = {"effort": effort}
+        elif template.get("enable_thinking"):
+            request["thinking"] = {"type": "enabled"}
         if system:
             request["system"] = system
         if body.get("tools"):

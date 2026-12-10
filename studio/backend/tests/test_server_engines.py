@@ -1372,3 +1372,40 @@ def test_repair_preserves_legacy_strata_weights_and_prunes_empty_envs(
     assert argv[argv.index("--data-dir") + 1] == data
     assert partial.read_bytes() == b"progress"
     assert not empty.exists()
+
+
+def test_strata_counts_tool_call_history_without_changing_the_chat_request():
+    import copy
+
+    history = [
+        {
+            "role": "assistant",
+            "content": "Checking.",
+            "reasoning_content": "Use both tools.",
+            "tool_calls": [
+                {"id": "a", "function": {"name": "weather", "arguments": '{"city":"Paris"}'}},
+                {"id": "b", "function": {"name": "time", "arguments": {}}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "b", "content": "noon"},
+        {"role": "tool", "tool_call_id": "a", "content": "sunny"},
+    ]
+    original = copy.deepcopy(history)
+    received = {}
+
+    def post(path, body):
+        received.update(body)
+        return {"input_tokens": 37}
+
+    result = engine_specs.SERVER_ENGINES["strata"].count_tokens(
+        post, "m", {"messages": history, "chat_template_kwargs": {"enable_thinking": False}}
+    )
+    assert result == 37 and history == original
+    assert received["thinking"] == {"type": "disabled"}
+    assert received["messages"][0]["content"] == [
+        {"type": "thinking", "thinking": "Use both tools."},
+        {"type": "text", "text": "Checking."},
+        {"type": "tool_use", "id": "a", "name": "weather", "input": '{"city":"Paris"}'},
+        {"type": "tool_use", "id": "b", "name": "time", "input": {}},
+    ]
+    assert [m["content"][0]["tool_use_id"] for m in received["messages"][1:]] == ["b", "a"]
