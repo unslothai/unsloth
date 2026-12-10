@@ -1225,6 +1225,103 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 8000)
         self.assertLess(need.weights_mib, 6000 + 100 + 8000 + 4000, need.weights_mib)
 
+    def test_an_automatic_encoder_pick_ignores_the_shadowed_fp16_twin(self):
+        # The dense fallback reads one copy of the encoder weights; a shadowed .fp16
+        # twin beside the default file must not widen the fallback budget.
+        fam = self._flux3_snapshot(text_encoder_weights = True)
+        root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
+        _sparse(root / "text_encoder" / "model.fp16.safetensors", 8000)
+        fam.te_quant_auto = "int8"
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+        ):
+            need = self._need()
+        self.assertIsNotNone(need)
+        self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 8000)
+        self.assertLess(need.weights_mib, 6000 + 100 + 8000 + 4000, need.weights_mib)
+
+    def test_a_flux3_root_transformer_is_not_priced_for_an_explicit_fp8_pick_on_rocm(self):
+        # ROCm seeds only an explicit int8 pick through the hosted route; an explicit
+        # fp8 pick reads the dense denoiser, so its root checkpoint must not price it.
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
+        (root / "transformer" / "diffusion_pytorch_model.safetensors").unlink()
+        _sparse(root / "flux-3-image-klein-transformer-FP8.safetensors", 6000)
+        fam.prequant_repos = (("fp8", str(root)),)
+        source = SimpleNamespace(
+            kind = "repo",
+            location = str(root),
+            candidate_filenames = ("flux-3-image-klein-transformer-FP8.safetensors",),
+        )
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = SimpleNamespace(device = "cuda"),
+            ),
+            patch("core.inference.diffusion_transformer_quant.torch_is_rocm", return_value = True),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+            patch(
+                "core.inference.diffusion_prequant.resolve_prequant_source",
+                return_value = source,
+            ),
+        ):
+            self.assertIsNone(self._need(text_encoder_quant = "int8", transformer_quant = "fp8"))
+
+    def test_a_standard_pipeline_root_encoder_without_its_config_is_unpriced(self):
+        # A cached root encoder substitutes the weights, not the config the loader
+        # still reads from text_encoder/: without it the cache cannot assemble.
+        (self.root / "scheduler").mkdir()
+        (self.root / "scheduler" / "scheduler_config.json").write_text("{}")
+        (self.root / "tokenizer").mkdir()
+        (self.root / "tokenizer" / "tokenizer_config.json").write_text("{}")
+        (self.root / "tokenizer" / "tokenizer.json").write_text("{}")
+        (self.root / "transformer").mkdir()
+        (self.root / "transformer" / "config.json").write_text("{}")
+        _sparse(self.root / "transformer" / "diffusion_pytorch_model.safetensors", 6000)
+        (self.root / "text_encoder").mkdir()
+        _sparse(self.root / "text_encoder" / "model.safetensors", 8000)
+        _sparse(self.root / "z-text_encoder-INT8.safetensors", 4000)
+        fam = SimpleNamespace(name = "z-image", prequant_repos = ())
+        with (
+            patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam),
+            patch(
+                "core.inference.diffusion_device.resolve_diffusion_device_target",
+                return_value = object(),
+            ),
+            patch(
+                "core.inference.diffusion_te_prequant.te_prequant_sources_for_base",
+                return_value = {
+                    "text_encoder": SimpleNamespace(
+                        filename = "z-text_encoder-INT8.safetensors",
+                        fallback_filenames = (),
+                    )
+                },
+            ),
+        ):
+            self.assertIsNone(self._need(text_encoder_quant = "int8", transformer_quant = "auto"))
+
     def test_a_flux3_fp8_only_root_cache_does_not_price_an_int8_source(self):
         # An automatic int8 pick resolves to the int8 file alone (the fp8 fallbacks are dropped), so a
         # cache holding only the fp8 root checkpoint is not the encoder this request loads.

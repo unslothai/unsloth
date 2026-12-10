@@ -262,13 +262,26 @@ def _pipeline_complete(
     # Pricing only: a pre-cast root encoder stands in for the text_encoder/ shards its download skips, and only
     # when the request will actually load one: a candidate file of its resolved source must be cached at the
     # root. A dense request loads the folder shards instead.
+    fixed = _fixed_component_folders(fam)
     if root_text_encoder_files and _root_text_encoder_bytes(fam, root, root_text_encoder_files):
+        if fixed is None:
+            # The standard-manifest branch skips an excluded component entirely, but the
+            # substituted encoder still loads its config from the folder: validate it here.
+            import json
+            from pathlib import Path
+
+            try:
+                payload = json.loads((Path(root) / "text_encoder" / "config.json").read_text())
+            except (OSError, ValueError):
+                return False
+            if not isinstance(payload, dict):
+                return False
         excluded += ("text_encoder",)
     return local_pipeline_components_are_complete(
         root,
         _base_manifest_name(fam),
         excluded_components = excluded,
-        fixed_component_folders = _fixed_component_folders(fam),
+        fixed_component_folders = fixed,
     )
 
 
@@ -382,31 +395,48 @@ def _prequant_transformer_bytes(
         "eager",
     ):
         return None
-    if quant == "auto":
-        # The loader seeds an automatic pick only on a dense-supported target (CUDA bf16
-        # without ROCm or a torchao stub); MPS, CPU and other unsupported targets read the
-        # dense denoiser instead, so a root-only cache must stay unpriced there.
-        try:
-            from core.inference.diffusion_device import resolve_diffusion_device_target
-            from core.inference.diffusion_speed import compile_eligible
-            from core.inference.diffusion_transformer_quant import dense_transformer_supported
+    # The loader seeds a root checkpoint only when its planned scheme accepts it: an
+    # automatic pick needs a dense-supported target (CUDA bf16 without ROCm or a torchao
+    # stub), and on any other target only an explicit int8 pick may seed, through the
+    # ROCm hosted-int8 route. Everywhere else the dense denoiser is read instead, so a
+    # root-only cache must stay unpriced when the seed is declined.
+    try:
+        from core.inference.diffusion_device import resolve_diffusion_device_target
+        from core.inference.diffusion_speed import compile_eligible
+        from core.inference.diffusion_transformer_quant import dense_transformer_supported
 
-            target = (
-                resolve_diffusion_device_target(ordinal = gpu_ordinal)
-                if gpu_ordinal is not None
-                else resolve_diffusion_device_target()
-            )
-            if getattr(target, "device", None) is not None and not dense_transformer_supported(
-                target
+        target = (
+            resolve_diffusion_device_target(ordinal = gpu_ordinal)
+            if gpu_ordinal is not None
+            else resolve_diffusion_device_target()
+        )
+        device = getattr(target, "device", None)
+        if device is not None and not dense_transformer_supported(target):
+            if quant == "auto":
+                return None
+            from core.inference.diffusion import _rocm_hosted_int8_route_reason
+            if (
+                _rocm_hosted_int8_route_reason(
+                    fam,
+                    target,
+                    quant,
+                    kind = "pipeline",
+                    speed_mode = getattr(request, "speed_mode", None),
+                    memory_mode = getattr(request, "memory_mode", None),
+                    cpu_offload = bool(getattr(request, "cpu_offload", False)),
+                )
+                is None
             ):
                 return None
-            if getattr(target, "device", None) == "cuda":
-                # An uncompilable CUDA target also declines the seed: the loader keeps the
-                # dense weights rather than run an uncompiled quantised transformer.
-                if not compile_eligible(target, is_gguf = False, family = fam, probe = False):
-                    return None
-        except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing
-            pass
+        elif device == "cuda":
+            # An uncompilable CUDA target also declines the seed: the loader keeps the
+            # dense weights rather than run an uncompiled quantised transformer.
+            if str(getattr(request, "speed_mode", "") or "").strip().lower() == "eager":
+                return None
+            if not compile_eligible(target, is_gguf = False, family = fam, probe = False):
+                return None
+    except Exception:  # noqa: BLE001 - an unresolvable target keeps the previous pricing
+        pass
     planned_te_files = _planned_root_text_encoder_files(fam, request, gpu_ordinal, base)
     if not any(
         _pipeline_complete(
@@ -547,8 +577,13 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         )
         if root_te_files:
             if te_root:
+                from core.inference.diffusion_fp16_variant import shadowed_twins
+
+                shadowed = shadowed_twins(rel for rel in files if rel.startswith("text_encoder/"))
                 dense_te = sum(
-                    size for rel, size in files.items() if rel.startswith("text_encoder/")
+                    size
+                    for rel, size in files.items()
+                    if rel.startswith("text_encoder/") and rel not in shadowed
                 )
                 files = {
                     rel: size
