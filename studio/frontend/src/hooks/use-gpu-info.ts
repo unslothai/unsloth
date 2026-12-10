@@ -12,7 +12,6 @@ import {
   type PinnableGpuContext,
   type ReconciledGpuSelection,
   type SystemGpuDevice,
-  defaultGpuIds,
   pickLoadDevice,
   pinnableGpuContext,
   reconcileGpuSelection,
@@ -33,7 +32,6 @@ import {
 } from "./use-system";
 
 export {
-  defaultGpuIds,
   pinnableGpuContext,
   reconcileGpuSelection,
   type GpuIndexKind,
@@ -211,7 +209,6 @@ function toGpuInfo(
   if (!gpuData?.available || !devices.length) {
     return { ...DEFAULT_GPU, ...base, budgetKnown: data !== null };
   }
-  // Capacity counts only cards this view's engine can run: llama.cpp for GGUF, torch otherwise.
   const runnable = devices.filter((device) =>
     source === "inference_gpu"
       ? device.no_llama_kernels !== true
@@ -221,8 +218,7 @@ function toGpuInfo(
   const loadDevice = pickLoadDevice(runnable);
   return {
     ...base,
-    // Raw rows (folding first collapsed multi-socket pools), and only cards counted as capacity:
-    // an excluded card's shared pool stays in the host RAM budget.
+    // Raw rows: folding first collapsed multi-socket pools. An excluded card's pool stays host RAM.
     systemRamAvailableGb: systemRamAvailableOutsideSharedPoolGb(
       base.systemRamAvailableGb,
       gpuSharedHostMemoryGb(runnable),
@@ -232,7 +228,7 @@ function toGpuInfo(
     unifiedMemory: runnable.some((device) => device.unified_memory === true),
     available: true,
     budgetKnown: true,
-    name: devices[0]?.name ?? "Unknown",
+    name: runnable[0]?.name ?? devices[0]?.name ?? "Unknown",
     memoryTotalGb: memoryTotals.total,
     dedicatedMemoryTotalGb: memoryTotals.dedicated,
     memorySharedGb: memoryTotals.shared,
@@ -319,8 +315,7 @@ function toGpuDevices(
       pcieLinkWidth: d.pcie_link_width,
       pcieLinkGen: d.pcie_link_gen,
       unifiedMemory: d.unified_memory === true,
-      // The XPU ban covers torch-xpu ordinals, not Vulkan ones. A card the engine has no kernels for is
-      // never offered (llama.cpp here, torch for diffusion): the load would skip it anyway.
+      // The XPU ban covers torch-xpu ordinals, not Vulkan ones.
       pinnable:
         pinnableBackend &&
         d.no_llama_kernels !== true &&
@@ -497,10 +492,7 @@ export function gpuDeviceCacheReady(): boolean {
 }
 
 export async function ensureGpuDeviceCache(): Promise<void> {
-  // A failed fetch, or Vulkan discovery still pending, leaves Automatic loading with no default pick.
-  if ((await fetchSystemInfo()) === null || !gpuDeviceCacheReady()) {
-    await fetchSystemInfo({ force: true });
-  }
+  await fetchSystemInfo();
 }
 
 /** null before fetch, [] when pinning is unavailable. */
@@ -537,7 +529,6 @@ export function reconcileCachedGpuSelection(
   ids: number[] | null,
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
-  forGguf = false,
 ): ReconciledGpuSelection {
   const context = cachedPinnableGpuContext(forDiffusion);
   return reconcileGpuSelection(
@@ -545,8 +536,5 @@ export function reconcileCachedGpuSelection(
     savedIndexKind,
     context.indexKind,
     context.ids,
-    // The GGUF picker shows these ticked when untouched, so that is what its /load sends. Diffusion takes
-    // one card, and other engines keep their own default device.
-    forGguf && !forDiffusion ? defaultGpuIds(context.devices) : null,
   );
 }

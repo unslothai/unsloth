@@ -2779,8 +2779,7 @@ def _schedule_shutdown(request: Request) -> dict:
 
 
 def _flag_rocm_gpus_without_llama_kernels(devices: list) -> None:
-    """Marks ROCm rows the installed llama.cpp prebuilt has no kernels for, the same check the GGUF load
-    skips them by, so the picker never offers them. Fails open when the prebuilt's targets are unknown."""
+    """Flags ROCm rows the llama.cpp prebuilt has no kernels for (the GGUF load's own gate); fails open."""
     try:
         from core.inference.llama_cpp import LlamaCppBackend
 
