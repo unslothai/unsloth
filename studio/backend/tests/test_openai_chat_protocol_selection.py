@@ -490,7 +490,6 @@ def test_non_streaming_openai_chat_keeps_upstream_streaming():
     assert "stream_options" not in custom
 
 
-
 def _route_request():
     return SimpleNamespace(
         headers = {},
@@ -501,7 +500,12 @@ def _route_request():
     )
 
 
-def _route_stream(handler, *, stream = False, base_url = "http://127.0.0.1:8090/v1"):
+def _route_stream(
+    handler,
+    *,
+    stream = False,
+    base_url = "http://127.0.0.1:8090/v1",
+):
     """Call the real external proxy route and collect the response body it produces."""
     from routes import inference
 
@@ -582,9 +586,12 @@ def test_openai_chat_sse_framing_matrix(stream, upstream_sse, expect_content, ex
 
 
 def test_openai_chat_non_streaming_hides_usage_unless_requested():
-    response, body = _route_stream(lambda request: httpx.Response(
-        200, content = USAGE_ONLY_THEN_TEXT_SSE, headers = {"content-type": "text/event-stream"}
-    ), stream = False)
+    response, body = _route_stream(
+        lambda request: httpx.Response(
+            200, content = USAGE_ONLY_THEN_TEXT_SSE, headers = {"content-type": "text/event-stream"}
+        ),
+        stream = False,
+    )
     assert response.headers["content-type"].startswith("text/event-stream")
     assert '"usage"' not in body
     assert body.rstrip().endswith("data: [DONE]")
@@ -611,23 +618,20 @@ def test_official_regional_hosts_keep_responses_framing_through_the_route():
         return httpx.Response(
             200,
             content = (
-                b'event: response.completed\n'
+                b"event: response.completed\n"
                 b'data: {"type":"response.completed","response":{"output":[],'
                 b'"usage":{"input_tokens":1,"output_tokens":1}}}\n\n'
             ),
             headers = {"content-type": "text/event-stream"},
         )
 
-    response, body = _route_stream(
-        handler, stream = False, base_url = "https://eu.api.openai.com/v1"
-    )
+    response, body = _route_stream(handler, stream = False, base_url = "https://eu.api.openai.com/v1")
     assert captured["path"] == "/v1/responses"
     assert "input" in captured["body"] and "messages" not in captured["body"]
     assert response.headers["content-type"].startswith("text/event-stream")
     events = [event for event in body.split("\n\n") if event.strip()]
     assert all(event.startswith("data: ") for event in events)
     assert events[-1] == "data: [DONE]"
-
 
 
 def test_non_streaming_openai_chat_keeps_the_sse_contract():
