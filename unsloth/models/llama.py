@@ -28,6 +28,7 @@ from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_
 from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
+from ._utils import eval_generate_state, restore_eval_generate_state
 from ._utils import __version__, importlib_version
 from ._utils import move_to_device
 from ._utils import per_layer_device, refresh_moved_layer_devices
@@ -3410,15 +3411,22 @@ def unsloth_fast_generate(self, *args, **kwargs):
         use_gradient_checkpointing = generation_checkpointing_mode(self, refresh = True)
     # model.eval() before generate() (an eval callback) keeps checkpointing on: restore it and use_cache after, but
     # leave every module in the eval / train mode it had.
+    # Only what for_inference changed and training needs is put back (a full for_training costs a generate loop in
+    # an eval callback about 25 ms a call); the GGUF int8 codes are kept through the generate instead.
+    eval_state = (
+        eval_generate_state(self)
+        if not restore_training_mode and use_gradient_checkpointing
+        else None
+    )
     eval_modes = (
         [(m, m.training) for m in self.modules()]
-        if not restore_training_mode and use_gradient_checkpointing
+        if not restore_training_mode and use_gradient_checkpointing and eval_state is None
         else None
     )
 
     from .gguf_packed import keep_gguf_int8_codes
 
-    with keep_gguf_int8_codes(restore_training_mode):
+    with keep_gguf_int8_codes(restore_training_mode or eval_state is not None):
         FastLlamaModel.for_inference(self)
 
     # Unpack a BatchEncoding passed as input_ids: v5 generate() calls .shape on it.
@@ -3559,6 +3567,9 @@ def unsloth_fast_generate(self, *args, **kwargs):
         _decode_graphs.keep_only(self, expected)
         self.__dict__[_decode_graphs.HELD] = True
 
+    if eval_state is not None:
+        # Graphs kept above (HELD) stay for the eval loop's next generate; the next training forward frees them.
+        restore_eval_generate_state(self, eval_state, release_decode = False)
     if restore_training_mode or eval_modes is not None:
         FastLlamaModel.for_training(
             self,
