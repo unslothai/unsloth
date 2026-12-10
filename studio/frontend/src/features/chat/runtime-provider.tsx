@@ -94,6 +94,8 @@ import {
   type ChatAttachmentOriginal,
   persistAttachmentOriginals,
   reuseStagedUpload,
+  type SavedAttachmentOriginals,
+  savedAttachmentOriginals,
   withAttachmentOriginal,
 } from "./attachment-originals";
 import { AudioAttachmentAdapter } from "./audio-attachment-adapter";
@@ -2149,7 +2151,7 @@ export async function persistTemporaryThread({
   threadId: string;
   modelType: ModelType;
   messages: readonly ExportedMessageRepositoryItem[];
-}): Promise<void> {
+}): Promise<SavedAttachmentOriginals> {
   unmarkThreadIncognito(threadId);
   try {
     const times = messages
@@ -2191,6 +2193,7 @@ export async function persistTemporaryThread({
     }));
     await syncStoredChatMessages(threadId, records, { pruneMissing: false });
     temporaryThreadCreation.delete(threadId);
+    return savedAttachmentOriginals(records);
   } catch (error) {
     markThreadIncognito(threadId);
     throw error;
