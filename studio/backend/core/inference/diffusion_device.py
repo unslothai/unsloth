@@ -1070,23 +1070,24 @@ _mps_bf16_probe: Optional[tuple[Any, bool]] = None
 
 
 def _mps_supports_bfloat16(torch: Any) -> bool:
-    """bfloat16 probe (macOS 14+; older raises): tiny forced compute, not a macOS / chip guess. Run once per process
-    under a lock: status polls resolve the target from several threads, and concurrent MPS ops crash the process
-    (pytorch/pytorch#197805)."""
+    """bfloat16 probe (macOS 14+; older raises): tiny forced compute, not a macOS / chip guess. Run under a lock:
+    status polls resolve the target from several threads, and concurrent MPS ops crash the process
+    (pytorch/pytorch#197805). Only a completed probe is cached; one that raised is retried on the next call."""
     global _mps_bf16_probe
     cached = _mps_bf16_probe
     if cached is not None and cached[0] is torch:
         return cached[1]
     with _MPS_BF16_LOCK:
         cached = _mps_bf16_probe
-        if cached is None or cached[0] is not torch:
-            try:
-                x = torch.ones(2, dtype = torch.bfloat16, device = "mps")
-                ok = bool(torch.isfinite((x + x).float()).all().item())
-            except Exception:
-                ok = False
-            cached = _mps_bf16_probe = (torch, ok)
-        return cached[1]
+        if cached is not None and cached[0] is torch:
+            return cached[1]
+        try:
+            x = torch.ones(2, dtype = torch.bfloat16, device = "mps")
+            ok = bool(torch.isfinite((x + x).float()).all().item())
+        except Exception:
+            return False
+        _mps_bf16_probe = (torch, ok)
+        return ok
 
 
 MPS_HIGH_WATERMARK_ENV = "PYTORCH_MPS_HIGH_WATERMARK_RATIO"

@@ -21,8 +21,14 @@ class _FakeMpsTorch:
     backends = SimpleNamespace(mps = SimpleNamespace(is_available = lambda: True))
     mps = SimpleNamespace()
 
-    def __init__(self, *, raises = False):
+    def __init__(
+        self,
+        *,
+        raises = False,
+        finite = True,
+    ):
         self.raises = raises
+        self.finite = finite
         self.ones_calls = 0
         self.in_flight = 0
         self.max_in_flight = 0
@@ -37,6 +43,7 @@ class _FakeMpsTorch:
         try:
             time.sleep(0.05)
             if self.raises:
+                self.raises -= 1
                 raise RuntimeError("MPS does not support bfloat16 before macOS 14")
             return _Tensor()
         finally:
@@ -44,7 +51,7 @@ class _FakeMpsTorch:
                 self.in_flight -= 1
 
     def isfinite(self, _):
-        return SimpleNamespace(all = lambda: SimpleNamespace(item = lambda: True))
+        return SimpleNamespace(all = lambda: SimpleNamespace(item = lambda: self.finite))
 
 
 class _Tensor:
@@ -89,7 +96,16 @@ def test_concurrent_status_resolves_run_one_probe(monkeypatch):
 
 
 def test_unsupported_answer_is_kept_without_reprobing():
-    fake = _FakeMpsTorch(raises = True)
+    fake = _FakeMpsTorch(finite = False)
     assert _hammer(lambda: dd._mps_supports_bfloat16(fake)) == [False] * 8
     assert dd._mps_supports_bfloat16(fake) is False
     assert fake.ones_calls == 1
+
+
+def test_failed_probe_is_retried_on_next_call():
+    fake = _FakeMpsTorch(raises = 1)
+    assert dd._mps_supports_bfloat16(fake) is False
+    assert fake.max_in_flight == 1
+    assert dd._mps_supports_bfloat16(fake) is True
+    assert dd._mps_supports_bfloat16(fake) is True
+    assert fake.ones_calls == 2
