@@ -5288,6 +5288,7 @@ export const vi = {
       uploadConfigTooltip: "Tải cấu hình YAML đã lưu",
       saveConfigTooltip: "Tải xuống cấu hình hiện tại dưới dạng YAML",
       resetConfigTooltip: "Đặt lại về mặc định của mô hình",
+      rlObjectiveDropped: "Huấn luyện {objective} không áp dụng cho mô hình này, nên tệp đã được tải dưới dạng SFT với tốc độ học của SFT.",
       rlLoadedAsSft:
         "Huấn luyện {objective} chưa khả dụng trên Apple Silicon, nên đã được tải dưới dạng SFT với tốc độ học của SFT.",
       configLoaded: "Đã tải cấu hình",
