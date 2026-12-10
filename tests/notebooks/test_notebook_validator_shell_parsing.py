@@ -5098,3 +5098,50 @@ def test_torchao_floor_reads_an_interpolated_literal():
         ]
     )
     assert nv._install_cell_lower_bound(multi_package, "torchao") is None
+
+    # String contents are filtered from the resolved-set replay too, not only the floor replay.
+    string_in_resolved = "\n".join(
+        [
+            "!pip install --no-deps peft==0.19.1",
+            "setup_script = '''",
+            "true; pip install peft==0.18.0",
+            "'''",
+        ]
+    )
+    assert nv.resolved_set(string_in_resolved, {}).get("peft") == "0.19.1"
+
+    # Only a parameter of a scope enclosing the install shadows its binding.
+    unrelated_param = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            'package = "tqdm"',
+            '!pip install --no-deps "{package}"',
+            "def unrelated(package):",
+            "    return package",
+        ]
+    )
+    assert nv._install_cell_lower_bound(unrelated_param, "torchao") == "0.16.0"
+
+    # A call inside an uncalled function body is not a reaching call site.
+    unreachable_call = "\n".join(
+        [
+            '_torchao = "torchao==0.10.0"',
+            "def setup():",
+            '    !pip install --no-deps "{_torchao}"',
+            "setup()",
+            '_torchao = "torchao>=0.16.0"',
+            "def unused():",
+            "    setup()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(unreachable_call, "torchao") == "0.10.0"
+
+    # An unquoted placeholder resolving to the target removes it on uninstall, like a quoted one.
+    unquoted_uninstall = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            '_remove = "torchao"',
+            "!pip uninstall -y {_remove}",
+        ]
+    )
+    assert nv._install_cell_lower_bound(unquoted_uninstall, "torchao") is None

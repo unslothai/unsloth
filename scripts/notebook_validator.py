@@ -2113,7 +2113,13 @@ def resolved_set(install_cell: str, colab: dict[str, str]) -> dict[str, str]:
     pinned: set[str] = set()
     upper_bounds: dict[str, str] = {}
     environment = _marker_environment(colab)
+    covered_by_string = _string_literal_lines(install_cell)
+    source_lines = install_cell.splitlines()
     for inv in unconditional_pip_invocations(install_cell):
+        if inv.line_no in covered_by_string and not source_lines[
+            inv.line_no - 1
+        ].lstrip().startswith(("!", "%")):
+            continue  # the "command" sits inside a Python string; nothing executed it
         if _is_dry_run(inv):
             continue
         if inv.action == "uninstall":
@@ -2398,17 +2404,21 @@ def _install_cell_lower_bound(
         if _is_dry_run(inv):
             continue  # pip makes no environment changes, so it places no floor on anything
         if inv.action == "uninstall":
-            # The cell removed it, so no earlier line still floors it. A quoted interpolation
-            # that resolves to the target removes it just the same.
+            # The cell removed it, so no earlier line still floors it. An interpolation that
+            # resolves to the target removes it just the same, quoted or (when the value is a
+            # clean single argument) unquoted.
             removes = False
             for raw in inv.packages:
                 if (sp := parse_spec(raw)) is not None and sp.name == target:
                     removes = True
-                variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}", raw.strip())
-                if variable is not None and _placeholder_is_quoted(inv.raw, variable.group(1)):
+                variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}?", raw.strip())
+                if variable is not None:
+                    quoted = _placeholder_is_quoted(inv.raw, variable.group(1))
                     literals = _interpolated_literals(install_cell, variable.group(1), inv.line_no)
                     if literals and any(
-                        (named := parse_spec(literal)) is not None and named.name == target
+                        (named := parse_spec(literal)) is not None
+                        and named.name == target
+                        and (quoted or not any(char in literal for char in "<>&|;$`'\" \t\n(){}"))
                         for literal in literals
                     ):
                         removes = True
@@ -2608,7 +2618,25 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
             tree = ast.parse("\n".join(python[:before_line]))
         except SyntaxError:
             return None
-    if any(isinstance(node, ast.arg) and node.arg == variable for node in ast.walk(tree)):
+    # Only a parameter of a scope enclosing the install shadows its binding; an unrelated
+    # function's parameter of the same name is never read here.
+    enclosing = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+        and node.lineno <= before_line <= (node.end_lineno or node.lineno)
+    ]
+    if any(
+        arg is not None and arg.arg == variable
+        for fn in enclosing
+        for arg in [
+            *fn.args.posonlyargs,
+            *fn.args.args,
+            *fn.args.kwonlyargs,
+            fn.args.vararg,
+            fn.args.kwarg,
+        ]
+    ):
         return None  # a helper parameter shadows any global literal at the call site
 
     try_types = (ast.Try,) + ((ast.TryStar,) if hasattr(ast, "TryStar") else ())
@@ -2756,19 +2784,30 @@ def _interpolated_literals(install_cell: str, variable: str, before_line: int) -
         if not function_values and not declares_global:
             # A helper reads the global at call time, so bindings after its definition and
             # before (or at) its last call in this stream reach the install, not just the
-            # ones above the definition line.
-            call_lines = [
-                node.lineno
-                for node in ast.walk(tree)
-                if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name)
-                and node.func.id == innermost_function.name
-                and not (
-                    innermost_function.lineno
-                    <= node.lineno
-                    <= (innermost_function.end_lineno or innermost_function.lineno)
-                )
-            ]
+            # ones above the definition line. Only module-level calls count: a call inside
+            # another function's body may never execute.
+            def module_calls(stmts: list) -> list[int]:
+                lines: list[int] = []
+
+                def visit(node) -> None:
+                    if isinstance(
+                        node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+                    ):
+                        return
+                    if (
+                        isinstance(node, ast.Call)
+                        and isinstance(node.func, ast.Name)
+                        and node.func.id == innermost_function.name
+                    ):
+                        lines.append(node.lineno)
+                    for child in ast.iter_child_nodes(node):
+                        visit(child)
+
+                for stmt in stmts:
+                    visit(stmt)
+                return lines
+
+            call_lines = module_calls(tree.body)
             if call_lines:
                 values, stores = scoped_bindings(
                     tree.body,
