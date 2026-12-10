@@ -561,6 +561,8 @@ def _route_32bit(original):
             a is not None
             and not a.get("skip_zeros", False)
             and (a.get("unorm_vec") is None or not a.get("max_unorm", 0.0) > 0.0)
+            # bitsandbytes' float16 32-bit kernel rounds the clipped gradient to float16 first
+            and (a["g"].dtype is not torch.float16 or a.get("gnorm_scale", 1.0) == 1.0)
         ):
             step, counter = _ROUTES_32BIT.get(a.get("optimizer_name"), (None, None))
             if step is not None and step(a):
