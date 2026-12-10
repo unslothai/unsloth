@@ -57,7 +57,12 @@ def _payload(frame: str) -> dict:
     return json.loads(frame[len("data: ") :])
 
 
-def _app(*, authenticated = True, account = None, keepalive_ms = None) -> FastAPI:
+def _app(
+    *,
+    authenticated = True,
+    account = None,
+    keepalive_ms = None,
+) -> FastAPI:
     app = FastAPI()
     app.include_router(chat_watch.router, prefix = "/api/chat")
     # Also the revision route, so the 400 bodies can be compared directly.
@@ -77,7 +82,12 @@ def _app(*, authenticated = True, account = None, keepalive_ms = None) -> FastAP
     return app
 
 
-def _client(*, authenticated = True, account = None, keepalive_ms = None) -> TestClient:
+def _client(
+    *,
+    authenticated = True,
+    account = None,
+    keepalive_ms = None,
+) -> TestClient:
     return TestClient(
         _app(
             authenticated = authenticated,
@@ -95,7 +105,13 @@ async def _assert_quiet(frames, timeout = 0.2) -> None:
 def test_watch_is_post_only(monkeypatch):
     seen = {}
 
-    async def finite(thread_ids, after, *, read_revisions = None, keepalive_ms = 15_000):
+    async def finite(
+        thread_ids,
+        after,
+        *,
+        read_revisions = None,
+        keepalive_ms = 15_000,
+    ):
         seen.update(thread_ids = thread_ids, after = after, keepalive_ms = keepalive_ms)
         yield 'data: {"revision":1,"threads":{"watch-thread":1}}\n\n'
 
@@ -169,7 +185,13 @@ def test_watch_pins_the_request_account_for_a_managed_install(monkeypatch):
 
     monkeypatch.setattr(chat_watch, "get_chat_history_revisions", read_revisions)
 
-    async def finite(thread_ids, after, *, read_revisions, keepalive_ms = 15_000):
+    async def finite(
+        thread_ids,
+        after,
+        *,
+        read_revisions,
+        keepalive_ms = 15_000,
+    ):
         assert read_revisions(thread_ids) == (7, {THREAD_ID: 7})
         yield 'data: {"revision":7,"threads":{}}\n\n'
 
@@ -184,7 +206,13 @@ def test_watch_pins_the_request_account_for_a_managed_install(monkeypatch):
 
 
 def test_watch_caps_concurrent_streams_and_frees_on_close(monkeypatch):
-    async def held(thread_ids, after, *, read_revisions = None, keepalive_ms = 15_000):
+    async def held(
+        thread_ids,
+        after,
+        *,
+        read_revisions = None,
+        keepalive_ms = 15_000,
+    ):
         yield 'data: {"revision":1,"threads":{}}\n\n'
         await asyncio.Event().wait()
 
@@ -212,7 +240,13 @@ def test_watch_caps_concurrent_streams_and_frees_on_close(monkeypatch):
         manager, _lines = streams.pop()
         manager.__exit__(None, None, None)
 
-        async def finite(thread_ids, after, *, read_revisions = None, keepalive_ms = 15_000):
+        async def finite(
+            thread_ids,
+            after,
+            *,
+            read_revisions = None,
+            keepalive_ms = 15_000,
+        ):
             yield 'data: {"revision":1,"threads":{}}\n\n'
 
         monkeypatch.setattr(chat_watch, "chat_watch_frames", finite)
@@ -308,9 +342,7 @@ def test_watch_emits_one_frame_per_change():
         return studio_db.get_chat_history_revisions(thread_ids)
 
     async def run():
-        frames = chat_watch_frames(
-            [THREAD_ID], revision, read_revisions = read_revisions, poll_ms = 1
-        )
+        frames = chat_watch_frames([THREAD_ID], revision, read_revisions = read_revisions, poll_ms = 1)
         try:
             frame = _payload(await asyncio.wait_for(anext(frames), timeout = 5))
             await _assert_quiet(frames)
@@ -390,9 +422,7 @@ def test_watch_baseline_then_a_later_write_emits_again():
         return scripted[len(reads) - 1]
 
     async def run():
-        frames = chat_watch_frames(
-            [THREAD_ID], 100, read_revisions = read_revisions, poll_ms = 1
-        )
+        frames = chat_watch_frames([THREAD_ID], 100, read_revisions = read_revisions, poll_ms = 1)
         try:
             first = _payload(await asyncio.wait_for(anext(frames), timeout = 5))
             second = _payload(await asyncio.wait_for(anext(frames), timeout = 5))
@@ -423,9 +453,7 @@ def test_two_watchers_both_see_one_write():
 
     async def run():
         watchers = [
-            chat_watch_frames(
-                [THREAD_ID], revision, read_revisions = read_revisions, poll_ms = 1
-            )
+            chat_watch_frames([THREAD_ID], revision, read_revisions = read_revisions, poll_ms = 1)
             for _ in range(2)
         ]
         try:
