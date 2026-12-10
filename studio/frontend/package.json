@@ -11,7 +11,7 @@
     "build": "node scripts/typecheck.mjs && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test": "node --experimental-strip-types --test \"tests/**/*.test.ts\"",
+    "test": "node --experimental-strip-types --test --test-concurrency=4 \"tests/**/*.test.ts\"",
     "bundle:check": "node --experimental-strip-types scripts/check-bundle-budget.ts",
     "typecheck": "node scripts/typecheck.mjs --tests",
     "i18n:check": "node --experimental-strip-types --no-warnings src/i18n/check-parity.ts",

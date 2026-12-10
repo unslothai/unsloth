@@ -58,9 +58,13 @@ function smokeModuleDelay(): Plugin {
   };
 }
 
+// Node's test runner starts one process per file, including SSR render subprocesses.
+// These servers need transforms, not a shared browser optimizer or HMR listener.
+const isNodeTest = Boolean(process.env.NODE_TEST_CONTEXT);
+
 export default defineConfig({
   // concurrent browser checks use separate dependency optimizer caches.
-  cacheDir: process.env.VITE_TEST_CACHE_DIR || "node_modules/.vite",
+  cacheDir: process.env.VITE_TEST_CACHE_DIR || (isNodeTest ? `node_modules/.vite-tests/${process.pid}` : "node_modules/.vite"),
   // Reasoning's highlighter loads only the grammar it needs in its module worker.
   worker: { format: "es" },
   plugins: [react(), tailwindcss(), childSelectorOrder(), hasAnchorOrder(), viewportMediaGate(), groupStateKeys(), { ...assistantUiTapStandIn(), apply: "build", enforce: "pre" }, smokeModuleDelay(), previewRuntime(), chatPagePreload(), localeCatalogPreload(), katexWoff2Only(), preloadNonceInHead()],
@@ -71,13 +75,15 @@ export default defineConfig({
     },
   },
   optimizeDeps: {
+    noDiscovery: isNodeTest,
     // react-remove-scroll/UI is only imported by the aliased stand-in (src/lib/remove-scroll.tsx),
     // which the dev server's first scan does not see; found later, it forces a re-optimize and a
     // full reload that native Safari does not recover from.
-    include: ["@dagrejs/dagre", "@dagrejs/graphlib", "react-remove-scroll/UI"],
+    include: isNodeTest ? [] : ["@dagrejs/dagre", "@dagrejs/graphlib", "react-remove-scroll/UI"],
     rolldownOptions: { plugins: [assistantUiTapStandIn()] },
   },
   server: {
+    ...(isNodeTest ? { hmr: false as const, ws: false as const, watch: null } : {}),
     host: "0.0.0.0",
     allowedHosts: true,
     proxy: {

@@ -135,6 +135,6 @@ test("the send and token-count paths prune through the same helper", () => {
   );
   assert.match(
     adapter,
-    /const survivingMessages = pruneOutboundHistory\(\s*withResumeToolReceipts\(messages\),\s*replayReasoning\);/,
+    /const survivingMessages = pruneOutboundHistory\(\s*withResumeToolReceipts\(messages, workResume\),\s*replayReasoning\);/,
   );
 });

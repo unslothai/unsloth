@@ -46,7 +46,7 @@ test("llama.cpp and vLLM send the selected value and replay reasoning only when 
       assert.deepEqual(result, {replay: enabled, fields: {preserve_thinking: enabled}});
     }
   }
-  assert.match(source, /pruneOutboundHistory\(messages, replayReasoning\)/);
+  assert.match(source, /pruneOutboundHistory\(withResumeToolReceipts\(messages, workResume\), replayReasoning\)/);
   assert.match(source, /toOpenAIMessages\(\s*message,\s*replayReasoning,/);
 });
 
