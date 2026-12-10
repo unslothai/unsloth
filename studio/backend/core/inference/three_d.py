@@ -384,7 +384,6 @@ class StableFast3DEngine:
         if had_gpu:
             try:
                 import torch
-
                 if torch.cuda.is_available():
                     torch.cuda.empty_cache()
             except Exception as exc:  # noqa: BLE001 - unload must never raise
@@ -436,7 +435,6 @@ class StableFast3DEngine:
         reserved = False
         if device == "cuda":
             from core.inference.gpu_arbiter import THREE_D, acquire_for_request
-
             try:
                 acquire_for_request(THREE_D)
                 reserved = True
@@ -450,7 +448,6 @@ class StableFast3DEngine:
         except Exception:
             if reserved:
                 from core.inference.gpu_arbiter import release
-
                 release(THREE_D)
             raise
         self._device = device

@@ -28,7 +28,6 @@ class _ThreeDDecodeError(ValueError):
 def _decode_image(data: bytes) -> Any:
     """Decode image bytes into a PIL Image. Raises _ThreeDDecodeError on failure."""
     from PIL import Image, UnidentifiedImageError
-
     try:
         image = Image.open(io.BytesIO(data))
         image.load()
@@ -39,6 +38,7 @@ def _decode_image(data: bytes) -> Any:
         raise _ThreeDDecodeError(
             "The uploaded image could not be decoded. It may be truncated or corrupt."
         )
+
 
 from auth.authentication import get_current_subject
 from hub.dependencies import get_request_hf_token
@@ -99,9 +99,7 @@ async def three_d_generate(
     # on multi-account installs a managed account whose allowlist excludes the repo must
     # not generate just because someone already loaded it.
     if account_access.managed_account():
-        await asyncio.to_thread(
-            account_access.require_model_access, three_d.SF3D_REPOSITORY
-        )
+        await asyncio.to_thread(account_access.require_model_access, three_d.SF3D_REPOSITORY)
 
     data = await file.read(THREE_D_INPUT_IMAGE_MAX_BYTES + 1)
     if not data:

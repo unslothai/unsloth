@@ -23,7 +23,13 @@ DECISIONS = "decisions"
 # Studio image-to-3D engine (Stable Fast 3D) on torch's GPU.
 THREE_D = "three-d"
 
-KIND_LABELS = {CHAT: "chat", DIFFUSION: "image", VIDEO: "video", DECISIONS: "decisions", THREE_D: "3d"}
+KIND_LABELS = {
+    CHAT: "chat",
+    DIFFUSION: "image",
+    VIDEO: "video",
+    DECISIONS: "decisions",
+    THREE_D: "3d",
+}
 # Residents that "always" protects; a Decision API server is still evicted as before.
 _KEPT_UNDER_ALWAYS = frozenset({CHAT, DIFFUSION, VIDEO, THREE_D})
 
