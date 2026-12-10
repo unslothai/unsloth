@@ -3173,11 +3173,8 @@ def plan_diffusion_memory(
     requested_mode: Optional[str] = None,
     **kwargs: Any,
 ) -> MemoryPlan:
-    """The memory plan for one load. A ``fast`` that does not fit resident on one card takes ``auto``'s plan, so it
-    also gets ``auto``'s measured placement after load (whole groups resident) instead of a fully streamed denoiser:
-    an explicit ``fast`` is never placed slower than ``auto`` (RTX 3060 12 GB FLUX.3 klein int8: 44 of 44 groups
-    resident under ``auto`` vs none under ``fast``, 14.7 vs 12.0 s/img). A resident ``fast`` and a resident multi-card
-    split are kept as planned; every other mode is unchanged."""
+    """A ``fast`` that cannot stay resident on one card takes ``auto``'s plan (marked), so it is never placed slower
+    than ``auto``: the auto-only post-load refinement applies to it too."""
     plan = _plan_diffusion_memory_one(
         target = target, device_memory = device_memory, requested_mode = requested_mode, **kwargs
     )
@@ -3185,11 +3182,10 @@ def plan_diffusion_memory(
         return plan
     single = plan.fallback_plan if plan.offload_policy == OFFLOAD_NONE else plan
     if single is None or single.offload_policy == OFFLOAD_NONE:
-        return plan  # resident on one card (or a split whose fallback is resident too)
+        return plan
     auto = _plan_diffusion_memory_one(
         target = target, device_memory = device_memory, requested_mode = MEMORY_MODE_AUTO, **kwargs
     )
-    # the flat estimate is what did not fit; auto's reasons then say how the load is placed
     fast_reasons = tuple(
         r.replace("; offloading", "") for r in single.reasons if r.startswith("fast requested")
     )
@@ -3197,7 +3193,6 @@ def plan_diffusion_memory(
     def _as_fast(auto_plan: MemoryPlan) -> MemoryPlan:
         return replace(
             auto_plan,
-            # only a marker: every sizing estimate stays auto's, so the later auto-only steps price it the same way
             estimates = {**auto_plan.estimates, FAST_FELL_BACK_TO_AUTO: 1},
             reasons = fast_reasons
             + ("fast falls back to the automatic placement",)
@@ -3209,13 +3204,12 @@ def plan_diffusion_memory(
 
     auto_single = auto.fallback_plan if auto.fallback_plan is not None else auto
     if plan.offload_policy == OFFLOAD_NONE:
-        # fast's resident split stays; the one-card plan a failed split falls back to is auto's, not the flat tier
         return replace(plan, fallback_plan = _as_fast(auto_single))
     return _as_fast(auto)
 
 
 def plan_memory_mode(plan: Any) -> Optional[str]:
-    """The memory mode the user chose for ``plan``: ``fast`` for a fast load placed by auto's plan, else the plan's."""
+    """The memory mode the user chose for ``plan``."""
     if bool((getattr(plan, "estimates", None) or {}).get(FAST_FELL_BACK_TO_AUTO)):
         return MEMORY_MODE_FAST
     return getattr(plan, "requested_mode", None)
