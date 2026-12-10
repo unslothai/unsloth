@@ -12547,8 +12547,7 @@ def _optimizer_state_bytes(
 
 
 def _load_plan_left_out_expert_lora(model):
-    """from_pretrained(offload_layers = "auto") found no count that fits LoRA on the expert stacks, so it priced
-    adapters on the attention / dense linears only: expert adapters' weights, grads and state are not in its reserve."""
+    """True when the load found no count that fits expert-stack LoRA, so it priced only dense-linear adapters."""
     return any(getattr(m, EXPERT_LORA_NOTE_ATTR, None) for m in _wrapper_chain(model))
 
 
@@ -14145,8 +14144,7 @@ def _replan_load_auto_offload_for_adapters(model, swapper):
     for m in chain:
         m.__dict__.pop("_unsloth_offload_layers_load_auto", None)
     if depth is not None and not getattr(model, "_unsloth_offload_layers_auto_ddp", False):
-        # The load priced adamw_8bit (and, on a MoE it could not fit, dense-linear adapters only): the trainer
-        # re-plans for an optimizer with more state per parameter, or adapters the load left out.
+        # The load priced adamw_8bit: the trainer re-plans for a heavier optimizer or for adapters the load left out.
         model._unsloth_offload_layers_optim = depth
     if (
         depth is None
@@ -14796,7 +14794,6 @@ def generation_checkpointing_mode(model, refresh = False):
 
 
 def _layer_offload_home_bytes(layer):
-    """(card, bytes) of the weights BlockSwap would move for this layer, or (None, 0) when none are on a card."""
     if _block_swap_swappable is not None:
         params = [p for _, p in _block_swap_swappable(layer)]
     else:
@@ -14810,8 +14807,6 @@ def _layer_offload_home_bytes(layer):
 
 
 def _move_layers_to_host(layers, picks):
-    """Move the swappable weights of `picks` to host RAM (BlockSwap packs host weights like a load-time plan's);
-    returns {index: card} to undo it."""
     homes = {}
     with torch.no_grad():
         for i in picks:
@@ -14858,12 +14853,8 @@ def _host_first_picks(
     margin = None,
     home = None,
 ):
-    """Resident layers to move to host RAM before a re-plan brings the old plan's layers back to the cards, when
-    the cards have no room for that restore. Per card they free the restore's shortfall and the training reserve's
-    (the old layers leave again once the new plan attaches), spread away from the layers already swapped; at least
-    one layer stays on each card. None when no such set exists.
-    `home`: BlockSwap gives a weight already in host RAM its own card, so only layers living there are picked and
-    every other card must fit without help."""
+    """Resident layers to move to host RAM so the restore and the reserve fit each card, keeping one layer per card.
+    None if no such set exists. `home`: host-RAM weights get the swapper's card, so only that card may be short."""
     if margin is None:
         margin = globals().get("_HOST_FIRST_MARGIN", 256 * 1024**2)
     sizes = {
@@ -14927,7 +14918,6 @@ def replan_auto_offload_for_trainer(trainer):
         # Let remove() reclaim the idle buffers before restoring weights.
         restore = _offload_restore_bytes(swapper)
         if any(need > free.get(device, 0) for device, need in restore.items()):
-            # No room to bring the old layers back first: move more layers to host RAM before they return.
             home = getattr(swapper, "device", None)
             picks = (
                 _host_first_picks(layers, old, restore, free, reserve, home = home)
@@ -14939,7 +14929,6 @@ def replan_auto_offload_for_trainer(trainer):
                 if picks and host_offload_budget_bytes is not None
                 else None
             )
-            # The picks are copied to host RAM before BlockSwap packs them (no disk tier on this path).
             if budget is not None and _auto_offload_host_bytes(layers, picks) > budget:
                 picks = None
         if picks is None and any(need > free.get(device, 0) for device, need in restore.items()):
@@ -14965,7 +14954,6 @@ def replan_auto_offload_for_trainer(trainer):
         model._unsloth_block_swap = None
     try:
         if picks:
-            # Sized above for the reserve and the restore; the picked layers' weights are already in host RAM.
             indices = sorted(set(old) | set(picks))
         else:
             indices = _auto_block_swap_indices(
@@ -14973,22 +14961,21 @@ def replan_auto_offload_for_trainer(trainer):
                 auto_plan_depth(prefetch_depth),
                 batch_size = rows,
                 seq_len = seq_len,
-                # The load-time plan's runs never refused: a shortfall left after the re-plan only warns.
+                # The load-time plan never refused: a re-plan shortfall only warns.
                 strict = not optim_only,
                 optim = optim,
                 args = args,
                 options = options,
             )
-            # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest), new picks kept.
+            # Union: old layers stay swapped (checkpoint_skip_layers chose among the rest).
             indices = sorted(set(old) | set(indices))
         if not indices:
             return None
-        # Picks already in host RAM take the swapper's card as home: the old plan's card, the one they left.
+        # Picks in host RAM take the swapper's card as home: the card they left.
         extra = {"device": home} if picks else {}
         swapper = _attach_block_swap(model, indices, prefetch_depth, **extra)
     except Exception:
-        # remove() already brought the old plan's layers back: put that plan back before failing, then the
-        # host-first picks (they only fit once the old layers left the card again).
+        # Re-attach the old plan first: it takes its layers off the card again, so the picks fit back.
         if old:
             _attach_block_swap(model, old, prefetch_depth)
         if homes:

@@ -22,8 +22,7 @@ def _setup(
     model = base._tiny_moe(targets_experts = True)
     n = sum(p.numel() for p in model.parameters() if p.requires_grad)
     assert all(p.element_size() == 4 for p in model.parameters() if p.requires_grad)
-    # Reserve = trainable * (4-byte grad + state): adamw_8bit 6n, torch AdamW 16n. By default each layer frees 4n
-    # and 9n is free after the load plan.
+    # Reserve = trainable * (4-byte grad + state): adamw_8bit 6n, torch AdamW 16n.
     layer_bytes = layer_n * n
     ns, state = base._harness(layer_bytes, free_n * n - LOAD_SWAPPED * layer_bytes)
     swapper = ns["_new_block_swap"](base._layers(model), LOAD_SWAPPED, 2)
@@ -32,7 +31,6 @@ def _setup(
     hf_model._unsloth_block_swap = swapper
     hf_model._unsloth_offload_layers_load_auto = 2
     if expert_note is not None:
-        # The load found no count for adapters on every expert stack and priced dense-linear adapters only.
         hf_model._unsloth_auto_offload_expert_lora_note = expert_note
     assert state.free == free_n * n
     assert ns["install_block_swap"](model, 0) is swapper and not state.removed
@@ -287,7 +285,6 @@ def test_torchao_adam_low_bit_classes_use_their_layouts():
 
 
 def test_expert_adapters_the_load_left_out_re_plan_even_with_adamw_8bit(capsys):
-    # Each layer frees 2n, 5n is free: adamw_8bit's 6n reserve is n short once the expert adapters exist.
     note = "LoRA on every expert stack would need 9.36 GiB more"
     ns, state, model, loaded, n = _setup(layer_n = 2, free_n = 5, expert_note = note)
     swapper = ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
@@ -298,7 +295,6 @@ def test_expert_adapters_the_load_left_out_re_plan_even_with_adamw_8bit(capsys):
 
 
 def test_same_shortfall_without_the_note_keeps_the_plan():
-    # The load priced these adapters: an adamw_8bit trainer keeps its plan exactly.
     ns, state, model, loaded, n = _setup(layer_n = 2, free_n = 5)
     ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
     assert model._unsloth_block_swap is loaded and loaded.indices == [0, 1] and not state.removed
@@ -313,7 +309,6 @@ def test_expert_note_with_room_to_spare_keeps_the_plan():
 
 
 def _host_first(ns, state, n, layer_n):
-    """Resident layers report `layer_n * n` bytes on cuda:0; moving one to host RAM frees them on the fake card."""
     moved = []
 
     def move(layers, picks):
@@ -329,7 +324,6 @@ def _host_first(ns, state, n, layer_n):
 
 
 def test_expert_adapters_re_plan_without_room_to_restore_moves_layers_out_first(capsys):
-    # 5n free: adamw_8bit's 6n reserve is n short, and the old plan's 8n restore does not fit either.
     note = "LoRA on every expert stack would need 9.36 GiB more"
     ns, state, model, loaded, n = _setup(layer_n = 4, free_n = 5, expert_note = note)
     moved = _host_first(ns, state, n, 4)
@@ -337,7 +331,6 @@ def test_expert_adapters_re_plan_without_room_to_restore_moves_layers_out_first(
     # One more layer (the one farthest from the swapped ones) leaves before the restore: 5n + 4n covers 8n.
     assert moved == [7] and state.removed == [loaded]
     assert sorted(swapper.indices) == [0, 1, 7]
-    # Layer 7's weights are already in host RAM: the swapper gets its card as their home, not the current one.
     assert swapper.attach_device == "cuda:0"
     assert "1 -> " not in capsys.readouterr().out
 
@@ -351,14 +344,12 @@ def test_host_first_without_host_ram_for_the_picks_keeps_the_plan(capsys):
     assert ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit")) is loaded
     assert not moved and not state.removed
     assert "get_peft_model(offload_layers =" in capsys.readouterr().out
-    # Room for the one pick: the host-first path runs.
     ns["host_offload_budget_bytes"] = lambda: 4 * n
     ns["_replan_auto_offload_safely"](_trainer(model, "adamw_8bit"))
     assert moved == [7] and state.removed == [loaded]
 
 
 def test_host_first_attach_failure_restores_the_old_plan_before_the_picks(capsys):
-    # The picks only fit back on the card once the old plan's layers left it again.
     note = "LoRA on every expert stack would need 9.36 GiB more"
     ns, state, model, loaded, n = _setup(layer_n = 4, free_n = 5, expert_note = note)
     _host_first(ns, state, n, 4)
@@ -382,21 +373,15 @@ def test_host_first_picks_spread_and_keep_a_layer_per_card():
     _host_first(ns, state, n, 1)
     picks = ns["_host_first_picks"]
     layers = list(range(8))
-    # Need 3 layers on one card: spread away from the swapped 0 and 1.
     home = "cuda:0"
     assert picks(layers, [0, 1], {"cuda:0": 4}, {"cuda:0": 2}, 0, margin = 0, home = home)
-    # 3n + 1 bytes to free at n per layer: 4 layers, the farthest from the swapped ones first (7, then 4, ...).
     got = picks(layers, [0, 1], {"cuda:0": 3 * n + 1}, {"cuda:0": 0}, 0, margin = 0, home = home)
     assert len(got) == 4 and 7 in got and not set(got) & {0, 1}
-    # Everything resident would have to leave: no plan.
     assert picks(layers, [0, 1], {"cuda:0": 100 * n}, {"cuda:0": 0}, 0, margin = 0, home = home) is None
-    # No home card known: no plan.
     assert picks(layers, [0, 1], {"cuda:0": 4}, {"cuda:0": 2}, 0, margin = 0) is None
 
 
 def test_host_first_picks_only_help_the_swappers_card():
-    # A weight already in host RAM gets the swapper's card as home, so only that card's layers are picked and a
-    # short card other than that one keeps the plan (its layers would run on the wrong card).
     ns, state, model, loaded, n = _setup()
     sizes = {i: ("cuda:0" if i < 4 else "cuda:1", n) for i in range(8)}
     layers = list(range(8))
