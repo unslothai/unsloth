@@ -731,6 +731,13 @@ def test_sum_fingerprint_is_chunked_and_exact():
     assert bool((column_weights % 2 != 0).all()) and len(set(column_weights.tolist())) == 2048
 
 
+def test_weighted_fingerprint_leaves_a_float64_weight_alone():
+    weight = torch.randn(64, 32, dtype = torch.float64)
+    original = weight.clone()
+    sm._tensor_fingerprint(weight, torch.float64, "weighted")
+    assert torch.equal(weight, original)
+
+
 def test_accelerator_fingerprint_sees_a_balanced_edit():
     # +d / -d in one row and -d / +d in the next keeps every plain row and column sum of the bit patterns.
     weight = torch.randn(64, 32)

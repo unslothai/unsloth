@@ -372,7 +372,8 @@ def _tensor_fingerprint(
     columns = torch.zeros(value.shape[1], dtype = torch.int64, device = value.device)
     rows = []
     for start in range(0, value.shape[0], step):
-        part = value[start : start + step].to(torch.int64)
+        # copy = True: 8-byte weights view as int64 already, and the multiply below must not write into them.
+        part = value[start : start + step].to(torch.int64, copy = True)
         columns += part.sum(0)
         part *= column_weights
         rows.append(part.sum(1))
