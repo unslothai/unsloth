@@ -789,3 +789,17 @@ def test_local_qwen4_pack_without_ple_table_is_refused_not_routed_elsewhere(tmp_
             model_config.ModelConfig.from_identifier(str(target))
     (tmp_path / "Qwen4-35B-A3B-PLE-Q4.gguf").write_bytes(b"x" * 64)
     assert model_config.ModelConfig.from_identifier(str(pack)).is_strata
+
+
+def test_custom_folder_keeps_an_hf_cache_strata_repo(tmp_path):
+    repo = tmp_path / "models--strata-engine--Qwen4-35B-A3B-Strata"
+    snap = repo / "snapshots" / ("a" * 40)
+    snap.mkdir(parents = True)
+    (repo / "refs").mkdir()
+    (repo / "refs" / "main").write_text("a" * 40)
+    for name in ("Qwen4-35B-A3B-Balanced.strata", "Qwen4-35B-A3B-PLE-Q4.gguf"):
+        (snap / name).write_bytes(b"x" * 4096)
+
+    rows = local_inventory._scan_custom_folder(tmp_path)
+
+    assert [(r.source, r.model_format) for r in rows] == [("hf_cache", "gguf")]

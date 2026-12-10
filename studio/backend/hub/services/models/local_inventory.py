@@ -1582,7 +1582,8 @@ def _scan_custom_folder(
                 detect_gguf_model(str(file), model_root = str(folder_path)) is not None
                 for pattern in patterns
                 for file in path.glob(pattern)
-                if not _safe_is_dir(file) and file.suffix.lower() == ".gguf"
+                if not _safe_is_dir(file)
+                and (file.suffix.lower() == ".gguf" or gguf.is_main_strata_filename(file.name))
             ):
                 selectable.append(model)
         elif detect_gguf_model(model.path, model_root = str(folder_path)) is not None:
