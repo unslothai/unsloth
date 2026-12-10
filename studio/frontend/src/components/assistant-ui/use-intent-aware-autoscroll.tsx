@@ -235,7 +235,7 @@ export function useIntentAwareAutoScroll(): {
       // Stabilizer state lives in this closure so it resets when the viewport remounts.
       let stabilizerPx = 0;
       let maxContentHeight = 0;
-      // The spacer thread.tsx renders last: scroller padding would shrink the sticky area under the turn rail.
+      // A spacer, not el: viewport padding shrinks the sticky area and moves the turn rail.
       const stabilizerStyle = (): CSSStyleDeclaration | undefined =>
         el.querySelector<HTMLElement>(":scope > .aui-scroll-stabilizer")?.style;
 

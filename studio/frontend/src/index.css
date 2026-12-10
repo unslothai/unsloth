@@ -6140,21 +6140,8 @@ html.dark .translate-page .hub-tab-toggle-pill {
 	}
 }
 
-/* useIntentAwareAutoScroll writes --aui-scroll-stabilizer on the spacer below,
-   a leaf, so a write restyles one element. Written on the scroll container, an
-   inherited property restyled every descendant: over a 51,608-element thread,
-   20 writes cost 3,466 ms there against 2.1 ms on one element.
-
-   initial-value 0px reproduces the `var(..., 0px)` fallback, so an unset
-   property still computes to 0px and removeProperty() still releases the
-   spacer.
-
-   The stabilizer writes rarely (content shrinking inside the follow window,
-   mostly at stream finalisation), but those writes are most of the cost of
-   ending a stream in a long thread.
-
-   Engines without @property (Firefox below 128) ignore this block; the spacer
-   reads the same value either way. */
+/* Written on a leaf spacer, so a write restyles one element; on the scroll container an inherited
+   value restyled the whole thread. initial-value 0px matches the var() fallback. */
 @property --aui-scroll-stabilizer {
 	syntax: "<length>";
 	inherits: false;
@@ -6186,11 +6173,8 @@ html.dark .translate-page .hub-tab-toggle-pill {
    areas; the stabilizer must only attach to viewports the
    useIntentAwareAutoScroll hook actually drives. */
 .aui-stream-viewport > .aui-scroll-stabilizer {
-	/* A spacer equal to any content shrink while following keeps scrollHeight monotonic, so scrollTop
-	   never clamps (e.g. shiki re-highlighting at stream end). Released on real growth or detach.
-	   Not padding-bottom: scroller padding shrinks the sticky area, which moved the turn rail
-	   (sticky at top: 50%) by half the padding. Written on this element, not inherited from the
-	   viewport: WebKitGTK resolves an `inherit` of the registered property from a stylesheet to 0px. */
+	/* Any content shrink while following, so scrollHeight stays monotonic and scrollTop never clamps.
+	   Not inherited from the viewport: WebKitGTK resolves a stylesheet `inherit` of it to 0px. */
 	flex: none;
 	height: var(--aui-scroll-stabilizer, 0px);
 }
