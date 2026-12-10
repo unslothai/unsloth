@@ -11,6 +11,7 @@ from types import ModuleType, SimpleNamespace
 import pytest
 
 from utils.hardware import hardware
+from utils.hardware.vram_estimation import frozen_table_params
 
 QWEN4_TEXT = dict(
     model_type = "qwen4_moe_text",
@@ -54,6 +55,7 @@ BNB_MOE_ONLY = {
 FP8_BLOCK = {"quant_method": "fp8", "weight_block_size": [128, 128]}
 BF16_PARAMS = 56_823_261_843
 FP8_BYTES = 60_200_000_000
+BNB_BYTES = 24_500_000_000
 BNB_REPO = "danielhanchen/Qwen4-35B-A3B-unsloth-bnb-4bit"
 MAPPED_BNB_REPO = "unsloth/llama-3-8b-bnb-4bit"
 
@@ -76,6 +78,7 @@ def estimate(monkeypatch):
     state = {
         "config": None,
         "fp8_cards": True,
+        "stored": FP8_BYTES,
         "tables": ({MAPPED_BNB_REPO: "unsloth/llama-3-8b"}, {}, {}),
     }
     monkeypatch.delenv("UNSLOTH_FROZEN_TABLE", raising = False)
@@ -89,7 +92,7 @@ def estimate(monkeypatch):
         hardware, "_determine_attention_impl_for_gpu_estimate", lambda *a, **k: "sdpa"
     )
     monkeypatch.setattr(hardware, "_get_local_weight_size_bytes", lambda *a, **k: None)
-    monkeypatch.setattr(hardware, "_get_hf_safetensors_file_bytes", lambda *a, **k: FP8_BYTES)
+    monkeypatch.setattr(hardware, "_get_hf_safetensors_file_bytes", lambda *a, **k: state["stored"])
     monkeypatch.setattr(hardware, "_fp8_weights_stay_fp8", lambda: state["fp8_cards"])
     monkeypatch.setattr(hardware, "_load_config_for_gpu_estimate", lambda *a, **k: state["config"])
     import utils.models.unsloth_mirror as mirror
@@ -117,6 +120,7 @@ def estimate(monkeypatch):
 
 @pytest.mark.parametrize("training_type", ["LoRA/QLoRA", None])
 def test_bnb_checkpoint_sizes_as_4bit_with_4bit_off(estimate, training_type):
+    estimate.state["stored"] = BNB_BYTES
     config = _config(BNB_MOE_ONLY)
     four_bit, _ = estimate(config, load_in_4bit = True, training_type = training_type)
     sixteen_bit, meta = estimate(config, load_in_4bit = False, training_type = training_type)
@@ -124,6 +128,21 @@ def test_bnb_checkpoint_sizes_as_4bit_with_4bit_off(estimate, training_type):
     assert meta["prequantized_bnb_4bit"] is True
     dense, _ = estimate(_config(), load_in_4bit = False, training_type = training_type)
     assert sixteen_bit < 0.6 * dense
+
+
+def test_bnb_chat_estimate_never_drops_below_the_stored_weights(estimate):
+    # A checkpoint whose skip list keeps most weights 16-bit: the 4-bit factor alone would size it under its weights.
+    # Its frozen n-gram table (16-bit, kept off the GPU) is not counted.
+    table_bytes = frozen_table_params(_config()) * 2
+    assert table_bytes > 0
+    estimate.state["stored"] = table_bytes + 100_000_000_000
+    stored_gb = 100_000_000_000 / 1024**3
+    for load_in_4bit in (True, False):
+        required, meta = estimate(
+            _config(BNB_MOE_ONLY), load_in_4bit = load_in_4bit, training_type = None
+        )
+        assert meta["prequantized_bnb_4bit"] is True
+        assert required == pytest.approx(stored_gb * 1.3, abs = 0.01)
 
 
 @pytest.mark.parametrize("training_type", ["LoRA/QLoRA", None])

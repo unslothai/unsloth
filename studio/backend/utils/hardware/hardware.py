@@ -6950,6 +6950,11 @@ def _prequantized_weight_bytes(
     method = _stored_weight_quant_method(config)
     if method in (None, "dense") or (method.startswith("fp8") and not _fp8_weights_stay_fp8()):
         return None
+    return _stored_checkpoint_bytes(model_name, hf_token = hf_token)
+
+
+def _stored_checkpoint_bytes(model_name: str, hf_token: Optional[str] = None) -> Optional[int]:
+    """Safetensors bytes of a complete local or Hub checkpoint, else None."""
     if Path(model_name).is_dir():
         # A partial download would read as a small checkpoint: every shard its index names must be on disk.
         for index in Path(model_name).glob("*.safetensors.index.json"):
@@ -7210,7 +7215,7 @@ def estimate_required_model_memory_gb(
     min_buffer_gb = 2.0
 
     if training_type is None:
-        stored_bytes = None
+        stored_bytes = bnb_bytes = None
         try:
             estimate_model = _resolve_model_identifier_for_gpu_estimate(
                 model_name, hf_token = hf_token
@@ -7219,6 +7224,8 @@ def estimate_required_model_memory_gb(
             if _prequantized_bnb_4bit(estimate_model, config, load_in_4bit):
                 load_in_4bit = True
                 metadata["prequantized_bnb_4bit"] = True
+                # Modules in llm_int8_skip_modules stay 16-bit, which the 4-bit factor below would discount.
+                bnb_bytes = _stored_checkpoint_bytes(estimate_model, hf_token = hf_token)
             else:
                 stored_bytes = _stored_weight_bytes_for_load(
                     estimate_model, config, load_in_4bit, hf_token = hf_token
@@ -7231,6 +7238,11 @@ def estimate_required_model_memory_gb(
             required_gb = stored_gb + max(stored_gb * 0.3, min_buffer_gb)
         elif load_in_4bit:
             base_4bit_gb = model_size_gb / QUANT_4BIT_FACTOR
+            if bnb_bytes:
+                # The frozen n-gram / engram tables stay off the GPU; bitsandbytes stores them 16-bit.
+                table = frozen_table_params(config) * 2
+                gpu_bytes = int(bnb_bytes) - table if int(bnb_bytes) > table else int(bnb_bytes)
+                base_4bit_gb = max(base_4bit_gb, gpu_bytes / (1024**3))
             required_gb = base_4bit_gb + max(base_4bit_gb * 0.3, min_buffer_gb)
         else:
             required_gb = model_size_gb * 1.3
