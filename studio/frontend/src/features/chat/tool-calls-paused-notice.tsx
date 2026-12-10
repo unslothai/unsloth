@@ -1,20 +1,38 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { ReactElement } from "react";
+import { type ReactElement, useEffect } from "react";
 
-import { usePlatformStore } from "@/config/env";
+import { refreshToolCallsPaused, usePlatformStore } from "@/config/env";
 import { useIsAccountOwner } from "@/features/auth";
 import { useSettingsDialogStore } from "@/features/settings";
 import { selectedToolsRunInStudio } from "./runtime-provider";
-import { useChatRuntimeStore } from "./stores/chat-runtime-store";
+import { codeToolsOn, useChatRuntimeStore } from "./stores/chat-runtime-store";
 
 export function ToolCallsPausedNotice(): ReactElement | null {
   const paused = usePlatformStore((s) => s.toolCallsPaused);
   const toolsOn = useChatRuntimeStore(
     (s) => paused && selectedToolsRunInStudio(s),
   );
+  const anyToolOn = useChatRuntimeStore(
+    (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled,
+  );
   const isOwner = useIsAccountOwner();
+  useEffect(() => {
+    if (!anyToolOn) return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") void refreshToolCallsPaused();
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 15_000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [anyToolOn]);
   if (!(paused && toolsOn)) {
     return null;
   }

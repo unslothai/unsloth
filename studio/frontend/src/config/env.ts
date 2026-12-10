@@ -226,6 +226,23 @@ export async function fetchDeviceType(options?: {
   return entry.promise;
 }
 
+export async function refreshToolCallsPaused(): Promise<void> {
+  if (isTauri && getApiPort() === null) return;
+  try {
+    const token = readAuthToken();
+    if (!token) return;
+    const res = await fetch(apiUrl("/api/health"), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { version?: string; tool_calls_paused?: boolean };
+    if (data.version === undefined) return;
+    usePlatformStore.setState({ toolCallsPaused: data.tool_calls_paused === true });
+  } catch {
+    return;
+  }
+}
+
 async function readHealth(
   options: { force?: boolean; detectHardware?: boolean } | undefined,
   knownToken?: string | null,
