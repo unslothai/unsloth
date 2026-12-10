@@ -81,6 +81,28 @@ def pin_release_mapped_enabled() -> bool:
     )
 
 
+def pin_release_mapped_needed(
+    need: int,
+    budget_mib: Optional[int],
+    reserve_bytes: int = 0,
+) -> bool:
+    """Release only where the host could not also hold the mapped source beside ``need`` pinned bytes: unmapping
+    costs the load ~2% (page table teardown beside the pin copies), and on a host with room the kernel never needs
+    those pages back. Unknown budget releases; ``UNSLOTH_DIFFUSION_PIN_RELEASE_MAPPED=1`` always releases."""
+    if (os.environ.get(PIN_RELEASE_MAPPED_ENV) or "").strip().lower() in (
+        "1",
+        "on",
+        "true",
+        "yes",
+        "force",
+    ):
+        return True
+    if budget_mib is None:
+        return True
+    room = (int(budget_mib) << 20) - int(reserve_bytes) - int(need)
+    return room < int(need)
+
+
 def _cpu_leaves(module: Any) -> list:
     """Views of the pageable host tensors of ``module`` a pin copies (inner tensors of wrapper subclasses): detached,
     so they still name the old storage after a pin repoints the parameter."""
@@ -1910,6 +1932,7 @@ def stream_module_list(
     if refused is None and not streamed:
         refused = "nothing streams"
     need = replaced = kept_bytes = 0
+    budget = None
     if refused is None:
         from .diffusion_memory import _pin_budget_mib, _storage_nbytes
 
@@ -1975,7 +1998,11 @@ def stream_module_list(
             None,
         ) or torch.cuda.Stream(device = onload)
         streamer.arenas = list(reuse_arenas)
-        release = mapped_source_releaser() if fresh else None
+        release = (
+            mapped_source_releaser()
+            if fresh and pin_release_mapped_needed(need, budget, reserve_bytes)
+            else None
+        )
         with pinned_arena_for_group_offload(expected_bytes = expected) as arena:
             for block in streamed:
                 group = reuse.get(id(block))

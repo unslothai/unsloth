@@ -206,3 +206,39 @@ def test_release_skips_anonymous_sources_without_reading_smaps(monkeypatch):
 def test_release_is_off_under_the_kill_switch(monkeypatch):
     monkeypatch.setenv(pf.PIN_RELEASE_MAPPED_ENV, "0")
     assert pf.mapped_source_releaser() is None
+
+
+@pytest.mark.parametrize(
+    "need_gb, budget_gib, reserve_gb, expected",
+    [
+        (
+            24.39,
+            27.6,
+            0.0,
+            True,
+        ),  # RTX 5080 container: the mapped source cannot sit beside the pins
+        (
+            24.39,
+            140.0,
+            0.0,
+            False,
+        ),  # large host: the kernel never needs those pages back, the load keeps its speed
+        (14.79, 40.0, 0.0, False),  # the DiT on the 5080 left room for its source
+        (7.32, 8.2, 0.0, True),  # a split encoder pin at the budget's edge
+        (10.0, 30.0, 13.0, True),  # the reserve the caller keeps counts against the room
+        (10.0, None, 0.0, True),  # unknown budget: release
+    ],
+)
+def test_release_only_where_the_host_cannot_hold_the_mapped_source(
+    monkeypatch, need_gb, budget_gib, reserve_gb, expected
+):
+    monkeypatch.delenv(pf.PIN_RELEASE_MAPPED_ENV, raising = False)
+    budget = None if budget_gib is None else int(budget_gib * 1024)
+    assert (
+        pf.pin_release_mapped_needed(int(need_gb * 1e9), budget, int(reserve_gb * 1e9)) is expected
+    )
+
+
+def test_release_can_be_forced_on_a_large_host(monkeypatch):
+    monkeypatch.setenv(pf.PIN_RELEASE_MAPPED_ENV, "1")
+    assert pf.pin_release_mapped_needed(int(1e9), 1 << 20) is True
