@@ -36,6 +36,7 @@ def _run(
     monkeypatch,
     model,
     env = None,
+    reason = None,
     **kwargs,
 ):
     calls = []
@@ -60,6 +61,7 @@ def _run(
     monkeypatch.setattr(loader, "_zoo", lambda: zoo)
     monkeypatch.setattr(loader, "_expert_preloads", lambda model: [])
     monkeypatch.setattr(loader, "_restore_expert_preloads", lambda preloaded: None)
+    monkeypatch.setattr(loader, "_fp8_experts_keep_16bit_reason", lambda pe, model: reason)
     monkeypatch.delenv("UNSLOTH_ENABLE_FULL_FINETUNING", raising = False)
     if env is None:
         monkeypatch.delenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", raising = False)
@@ -107,6 +109,58 @@ def test_full_finetuning_keeps_experts_16bit_quietly(monkeypatch, capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_unmeasured_gpu_keeps_16bit_with_one_line(monkeypatch, capsys):
+    count, calls = _run(
+        monkeypatch, _model(_TORCHAO_FP8), reason = "not measured on sm90", load_in_fp8 = True
+    )
+    assert (count, calls) == (0, [])
+    out = capsys.readouterr().out
+    assert out.count("\n") == 1 and "keeps the routed experts in 16 bit" in out and "sm90" in out
+    # An explicit request still quantizes there.
+    _, calls = _run(
+        monkeypatch, _model(_TORCHAO_FP8), env = "fp8_block", reason = "x", load_in_fp8 = True
+    )
+    assert calls == ["fp8_block"]
+
+
+def _stacks_on(device):
+    experts = types.SimpleNamespace(gate_up_proj = types.SimpleNamespace(device = device))
+    return types.SimpleNamespace(
+        iter_dense_expert_stacks = lambda model: iter([("layers.0.experts", experts)])
+    )
+
+
+def test_keep_16bit_reason_by_device(monkeypatch):
+    torch = pytest.importorskip("torch")
+    zoo_mod = pytest.importorskip("unsloth_zoo.temporary_patches.moe_fp8_grouped")
+    empty = types.SimpleNamespace(iter_dense_expert_stacks = lambda model: iter(()))
+    assert loader._fp8_experts_keep_16bit_reason(empty, None) is None
+    assert "CUDA only" in loader._fp8_experts_keep_16bit_reason(
+        _stacks_on(torch.device("cpu")), None
+    )
+    cuda = types.SimpleNamespace(type = "cuda")
+    monkeypatch.setattr(torch.version, "hip", None)
+    monkeypatch.setattr(zoo_mod, "fp8_fused_enabled", lambda device: True)
+    for capability, want in (
+        ((8, 0), "sm80"),
+        ((8, 9), "sm89"),
+        ((9, 0), "sm90"),
+        ((10, 0), "sm100"),
+    ):
+        monkeypatch.setattr(
+            torch.cuda, "get_device_capability", lambda device = None, c = capability: c
+        )
+        assert want in loader._fp8_experts_keep_16bit_reason(_stacks_on(cuda), None)
+    for capability in loader._FP8_EXPERTS_MEASURED:
+        monkeypatch.setattr(
+            torch.cuda, "get_device_capability", lambda device = None, c = capability: c
+        )
+        assert loader._fp8_experts_keep_16bit_reason(_stacks_on(cuda), None) is None
+        monkeypatch.setattr(zoo_mod, "fp8_fused_enabled", lambda device: False)
+        assert "unavailable" in loader._fp8_experts_keep_16bit_reason(_stacks_on(cuda), None)
+        monkeypatch.setattr(zoo_mod, "fp8_fused_enabled", lambda device: True)
+
+
 def test_old_zoo_without_fp8_block_keeps_16bit(monkeypatch):
     zoo = types.SimpleNamespace(
         EXPERTS_QUANTIZE_FORMATS = ("nvfp4", "mxfp4", "nf4"),
@@ -141,6 +195,9 @@ def test_end_to_end_with_zoo_quantizer(monkeypatch):
     model.config = types.SimpleNamespace(quantization_config = _TORCHAO_FP8)
     monkeypatch.delenv("UNSLOTH_MOE_EXPERTS_QUANTIZE", raising = False)
     monkeypatch.delenv("UNSLOTH_ENABLE_FULL_FINETUNING", raising = False)
+    monkeypatch.setattr(
+        loader, "_fp8_experts_keep_16bit_reason", lambda pe, model: None
+    )  # CPU stand-in
     dense = model.experts.gate_up_proj.detach().float().clone()
     assert loader.quantize_moe_experts_if_requested(model, load_in_fp8 = True) == 2
     param = model.experts.gate_up_proj
