@@ -1420,7 +1420,12 @@ def test_a_model_note_after_tool_end_is_kept_for_replay():
                 "tool_call_id": "call_0",
                 "provenance": {"source": "local", "round_id": 1},
             },
-            {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "call_0", "result": "r"},
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "r",
+            },
             note,
             note,
         ]
