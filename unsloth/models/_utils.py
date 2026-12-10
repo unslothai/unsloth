@@ -485,9 +485,36 @@ _DATA_PROGRESS_CLASS = None
 _DATA_PROGRESS_TRAINERS = {}
 
 
-def _batch_layout(args, trainer = None):
+def _updates_per_epoch(
+    args,
+    trainer = None,
+    dataloader = None,
+):
+    """The Trainer's num_update_steps_per_epoch for a sized dataloader, else None (streaming)."""
+    try:
+        n = len(dataloader)
+    except Exception:
+        return None
+    if not n:
+        return None
+    get_sp = getattr(trainer, "get_sp_size", None)
+    if callable(get_sp):
+        try:
+            n *= max(1, int(get_sp()))
+        except Exception:
+            pass
+    accumulation = int(args.gradient_accumulation_steps)
+    return max(n // accumulation + int(n % accumulation > 0), 1)
+
+
+def _batch_layout(
+    args,
+    trainer = None,
+    dataloader = None,
+):
     """Samples one optimizer step consumes, from the Trainer's own total (effective batch after
-    auto_find_batch_size, data-parallel ranks only), with its per-device / accumulation / DP split."""
+    auto_find_batch_size, data-parallel ranks only), with its per-device / accumulation / DP split
+    and the optimizer steps per epoch."""
     try:
         per_device = int(getattr(trainer, "_train_batch_size", None) or args.train_batch_size)
         accumulation = int(args.gradient_accumulation_steps)
@@ -505,6 +532,7 @@ def _batch_layout(args, trainer = None):
             "per_device_train_batch_size": per_device,
             "gradient_accumulation_steps": accumulation,
             "data_parallel_size": max(1, total // max(1, per_device * accumulation)),
+            "updates_per_epoch": _updates_per_epoch(args, trainer, dataloader),
         }
     except Exception:
         return None
@@ -536,7 +564,7 @@ def _data_progress_callback():
             trainer = ref() if ref is not None else None
             if trainer is not None and getattr(trainer, "args", None) is not args:
                 trainer = None
-            self.layout = _batch_layout(args, trainer)
+            self.layout = _batch_layout(args, trainer, kwargs.get("train_dataloader"))
             self.last_warning = None
             if state.global_step and not getattr(args, "ignore_data_skip", False):
                 self.last_warning = _resume_data_skip_mismatch(
@@ -556,16 +584,29 @@ def _data_progress_callback():
     return UnslothDataProgress
 
 
+def _data_position(layout, global_step):
+    """(epoch, samples into it) where the Trainer resumes: whole epochs by optimizer steps per epoch,
+    then (global_step % steps per epoch) x samples per step; a streaming run stays in epoch 0."""
+    rows, per_epoch = layout.get("rows_per_step"), layout.get("updates_per_epoch")
+    if per_epoch:
+        return global_step // per_epoch, (global_step % per_epoch) * rows
+    return 0, global_step * rows
+
+
 def _resume_data_skip_mismatch(saved, current, global_step):
-    """Message when the Trainer's resume skip (global_step x the current rows per step) differs from
-    the samples the checkpoint consumed (global_step x its rows per step), else None."""
-    if not isinstance(saved, dict) or not isinstance(current, dict):
+    """Message when the current layout resumes at another sample than the one after the
+    checkpoint's last step, else None."""
+    if not isinstance(saved, dict) or not isinstance(current, dict) or not global_step:
         return None
     old, new = saved.get("rows_per_step"), current.get("rows_per_step")
-    if not old or not new or not global_step or old == new:
+    if not old or not new or old == new:
         return None
-    consumed, skipped = global_step * old, global_step * new
-    what = "skips" if skipped > consumed else "replays"
+    (old_epoch, old_at), (new_epoch, new_at) = (
+        _data_position(saved, global_step),
+        _data_position(current, global_step),
+    )
+    if (old_epoch, old_at) == (new_epoch, new_at):
+        return None
 
     def split(layout):
         return (
@@ -574,12 +615,23 @@ def _resume_data_skip_mismatch(saved, current, global_step):
             "data-parallel processes"
         )
 
+    if old_epoch == new_epoch:
+        what = "skips" if new_at > old_at else "replays"
+        effect = (
+            f"this resume {what} {abs(new_at - old_at)} samples (it starts at sample {new_at} of "
+            f"epoch {new_epoch + 1}, the checkpoint stopped at sample {old_at})"
+        )
+    else:
+        effect = (
+            f"this resume starts at sample {new_at} of epoch {new_epoch + 1}, but the checkpoint "
+            f"stopped at sample {old_at} of epoch {old_epoch + 1}"
+        )
     return (
         f"Unsloth: resuming at step {global_step} with {new} samples per optimizer step "
         f"({split(current)}), but the checkpoint was trained with {old} ({split(saved)}). "
-        f"The data skip counts optimizer steps, so this resume {what} {abs(skipped - consumed)} "
-        f"samples of the {consumed} already trained on. Keep per-device batch size x gradient "
-        f"accumulation x data-parallel processes at {old} to resume on the exact next sample."
+        f"The data skip counts optimizer steps, so {effect}. Keep per-device batch size x "
+        f"gradient accumulation x data-parallel processes at {old} to resume on the exact next "
+        "sample."
     )
 
 

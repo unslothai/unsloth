@@ -185,7 +185,7 @@ def test_checkpoint_records_layout_and_resume_warns(tmp_path):
 
     assert resume("same", 2)[1] is None
     message = resume("more_ga", 2, ga = 4)[1]
-    assert message is not None and "skips 12 samples of the 12" in message
+    assert message is not None and "skips 12 samples" in message
     assert "accumulation 4" in message and "accumulation 2" in message
     assert resume("off", 2, ga = 4, ignore_data_skip = True)[1] is None
     # transformers 4.x resumes with the checkpoint's per-device batch whatever args say, so only
@@ -194,7 +194,7 @@ def test_checkpoint_records_layout_and_resume_warns(tmp_path):
     if trainer._train_batch_size == 2:
         assert message is None
     else:
-        assert message is not None and "skips 12 samples of the 12" in message
+        assert message is not None and "skips 12 samples" in message
 
 
 def test_resume_from_checkpoint_without_layout(tmp_path):
@@ -210,6 +210,25 @@ def test_resume_from_checkpoint_without_layout(tmp_path):
     state = json.loads((Path(tmp_path) / "new" / "checkpoint-6" / "trainer_state.json").read_text())
     layout = state["stateful_callbacks"][_DATA_PROGRESS_NAME]["attributes"]["layout"]
     assert layout["rows_per_step"] == 8 and layout["gradient_accumulation_steps"] == 4
+
+
+def test_map_style_resume_position_counts_whole_epochs():
+    # 10 rows, one rank: batch 6 and batch 8 both make 2 batches per epoch, so step 2 is the start of
+    # epoch 2 for either layout and nothing is skipped.
+    def layout(rows, per_epoch):
+        return {
+            "rows_per_step": rows,
+            "per_device_train_batch_size": rows,
+            "gradient_accumulation_steps": 1,
+            "data_parallel_size": 1,
+            "updates_per_epoch": per_epoch,
+        }
+
+    assert _resume_data_skip_mismatch(layout(6, 2), layout(8, 2), 2) is None
+    message = _resume_data_skip_mismatch(layout(6, 2), layout(8, 2), 3)
+    assert "skips 2 samples" in message and "epoch 2" in message
+    message = _resume_data_skip_mismatch(layout(4, 5), layout(8, 3), 4)
+    assert "starts at sample 8 of epoch 2" in message and "sample 16 of epoch 1" in message
 
 
 def test_layout_uses_effective_batch_and_data_parallel_ranks():
