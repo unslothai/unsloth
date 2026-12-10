@@ -265,3 +265,12 @@ def test_unresolvable_export_name_does_not_blank_the_list():
     _make_lora(exports / "support-adapter")
     names = sorted(name for name, *_ in run_as(OWNER, model_config.scan_exported_models))
     assert names == ["support-adapter", "~no-such-user-22426"]
+
+
+def test_standalone_weights_win_over_a_stale_shard_index():
+    # transformers never removes an old index when a later save is unsharded.
+    exports = run_as(OWNER, storage_roots.exports_root)
+    merged = _make_merged(exports / "resaved")
+    index = {"weight_map": {"a": "model-00001-of-00002.safetensors"}}
+    (merged / "model.safetensors.index.json").write_text(json.dumps(index), encoding = "utf-8")
+    assert [name for name, *_ in run_as(OWNER, model_config.scan_exported_models)] == ["resaved"]

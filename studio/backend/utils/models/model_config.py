@@ -4057,7 +4057,14 @@ def _export_weight_files(directory: Path) -> List[Path]:
 def _has_complete_merged_weights(directory: Path) -> bool:
     """Every shard an index names is present; shards without their index are still being written
     (transformers writes the index last)."""
-    for index_name in ("model.safetensors.index.json", "pytorch_model.bin.index.json"):
+    # Loader order: a standalone file wins over an index, which a later unsharded save leaves behind.
+    for standalone, index_name in (
+        ("model.safetensors", "model.safetensors.index.json"),
+        ("pytorch_model.bin", "pytorch_model.bin.index.json"),
+    ):
+        weight_file = directory / standalone
+        if own_entry(weight_file) and weight_file.is_file():
+            return True
         index_file = directory / index_name
         if not index_file.exists():
             continue
