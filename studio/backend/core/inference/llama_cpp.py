@@ -6923,7 +6923,6 @@ _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX = 3
 _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
 _QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
 # AMD APUs draft deeper on ROCm and Vulkan (#22613); an integrated CUDA SoC (RTX Spark) stays at 2, where 3 lost.
-_QWEN4_NEW_HEAD_DEEPER_APU_BACKENDS = frozenset({"unified", "vulkan"})
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
 # DFlash2 sidecar draft depth when nothing names one, for Qwen4-35B-A3B + the RadixArk DFlash2 drafter (Q8_0), decode
@@ -14320,8 +14319,11 @@ class LlamaCppBackend:
         if not _qwen4_mtp_head_updated(drafter):
             return False
         family = self._mtp_draft_gpu_backend(binary)
+        if family == "vulkan":
+            # Vulkan needs no ROCm torch, so its own device list names the APU.
+            return self._vulkan_targets_are_amd_igpus(binary)
         return family in _QWEN4_NEW_HEAD_DEEPER_BACKENDS or (
-            family in _QWEN4_NEW_HEAD_DEEPER_APU_BACKENDS and self._amd_apu_wants_unified_memory()
+            family == "unified" and self._amd_apu_wants_unified_memory()
         )
 
     def _mtp_draft_gpu_backend(self, binary: Optional[str] = None) -> str:
@@ -28751,6 +28753,21 @@ class LlamaCppBackend:
         wanted = set(gpu_indices) if gpu_indices else None
         names = [str(r.get("name") or "") for r in rows if wanted is None or r["index"] in wanted]
         return bool(names) and all(re.search(r"\b(?:amd|radeon)\b", n, re.I) for n in names)
+
+    @staticmethod
+    def _vulkan_targets_are_amd_igpus(binary: Optional[str]) -> bool:
+        """Every Vulkan device ggml lists is an AMD iGPU (a listed discrete card takes the work); an unread
+        type or name declines."""
+        try:
+            rows = LlamaCppBackend._run_vulkan_probe(binary)
+        except Exception:
+            return False
+        return bool(rows) and all(
+            r.get("type_known")
+            and r.get("is_igpu")
+            and re.search(r"\b(?:amd|radeon)\b", str(r.get("name") or ""), re.I)
+            for r in rows
+        )
 
     def _vulkan_ckpt_crash_key(self, proc) -> Optional[tuple[str, str]]:
         """Key for a one-time --ctx-checkpoints 0 respawn: a Windows Vulkan discrete AMD child

@@ -472,6 +472,32 @@ def _draft_on(monkeypatch, family):
     )
 
 
+def _vulkan_row(
+    name,
+    *,
+    igpu = True,
+    known = True,
+):
+    return {
+        "index": 0,
+        "free_mib": 1,
+        "total_mib": 1,
+        "is_igpu": igpu,
+        "name": name,
+        "type_known": known,
+    }
+
+
+STRIX_VK = _vulkan_row("Radeon 8060S Graphics (RADV GFX1151)")
+
+
+def _vulkan_rows(monkeypatch, *rows):
+    rows = [dict(r, index = i) for i, r in enumerate(rows)]
+    monkeypatch.setattr(
+        lc.LlamaCppBackend, "_run_vulkan_probe", staticmethod(lambda binary = None: rows)
+    )
+
+
 def _amd_apu(monkeypatch, present):
     monkeypatch.setattr(
         lc.LlamaCppBackend,
@@ -487,6 +513,7 @@ def _fresh_head_cache(monkeypatch):
     # A discrete CUDA card unless a test names another GPU family, and no AMD APU whatever the host has.
     _draft_on(monkeypatch, "cuda")
     _amd_apu(monkeypatch, False)
+    _vulkan_rows(monkeypatch)
     cached = lc._qwen4_mtp_head_sha256
     cached.cache_clear()
     yield
@@ -966,21 +993,7 @@ def test_only_discrete_cuda_and_rocm_draft_deeper_with_the_new_head(
     assert _depth(flags) == expected
 
 
-@pytest.mark.parametrize(
-    "family,amd_apu,expected",
-    [
-        ("unified", True, NEW_N),
-        ("vulkan", True, NEW_N),
-        ("unified", False, QWEN4_N),
-        ("vulkan", False, QWEN4_N),
-        ("metal", True, QWEN4_N),
-    ],
-)
-def test_an_amd_apu_drafts_deeper_with_the_new_head_on_rocm_and_vulkan(
-    tmp_path, monkeypatch, family, amd_apu, expected
-):
-    _draft_on(monkeypatch, family)
-    _amd_apu(monkeypatch, amd_apu)
+def _new_head_depth(tmp_path, monkeypatch):
     gguf = _head_gguf(tmp_path / "Qwen4-test.gguf")
     backend = _flags_backend(monkeypatch)
     backend._architecture = "qwen4exp"
@@ -994,17 +1007,59 @@ def test_an_amd_apu_drafts_deeper_with_the_new_head_on_rocm_and_vulkan(
         gpus = True,
         binary = "/fake/llama-server",
     )
-    assert _depth(flags) == expected
+    return _depth(flags)
+
+
+@pytest.mark.parametrize(
+    "family,amd_apu,expected",
+    [
+        ("unified", True, NEW_N),
+        ("unified", False, QWEN4_N),
+        ("metal", True, QWEN4_N),
+        # Vulkan reads its own device list, never the ROCm torch view.
+        ("vulkan", True, QWEN4_N),
+    ],
+)
+def test_an_amd_apu_on_rocm_drafts_deeper_with_the_new_head(
+    tmp_path, monkeypatch, family, amd_apu, expected
+):
+    _draft_on(monkeypatch, family)
+    _amd_apu(monkeypatch, amd_apu)
+    assert _new_head_depth(tmp_path, monkeypatch) == expected
+
+
+@pytest.mark.parametrize(
+    "rows,expected",
+    [
+        ([STRIX_VK], NEW_N),
+        ([_vulkan_row("AMD Radeon(TM) 8060S Graphics")], NEW_N),
+        ([STRIX_VK, _vulkan_row("AMD Radeon RX 9070 XT", igpu = False)], QWEN4_N),
+        ([_vulkan_row("NVIDIA GeForce RTX 5090", igpu = False)], QWEN4_N),
+        ([_vulkan_row("Intel(R) Arc(TM) 140V GPU")], QWEN4_N),
+        ([_vulkan_row("Radeon 8060S Graphics", known = False)], QWEN4_N),
+        ([_vulkan_row("")], QWEN4_N),
+        ([], QWEN4_N),
+    ],
+)
+def test_vulkan_drafts_deeper_only_when_every_device_is_an_amd_igpu(
+    tmp_path, monkeypatch, rows, expected
+):
+    _draft_on(monkeypatch, "vulkan")
+    _vulkan_rows(monkeypatch, *rows)
+    assert _new_head_depth(tmp_path, monkeypatch) == expected
 
 
 @pytest.mark.parametrize("family", ["unified", "vulkan"])
 def test_an_amd_apu_launches_and_prices_the_new_head_depth(tmp_path, monkeypatch, family):
     monkeypatch.setenv("UNSLOTH_MTP_ROLLBACK_RESERVE", "on")
     _draft_on(monkeypatch, family)
+    if family == "vulkan":
+        _vulkan_rows(monkeypatch, STRIX_VK)
+    apu = family == "unified"
     _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
-    depth, charged = _launched_and_priced(tmp_path / "default", Q4, amd_apu = True)
+    depth, charged = _launched_and_priced(tmp_path / "default", Q4, amd_apu = apu)
     assert depth == NEW_N
-    assert charged == _priced_at(tmp_path, Q4, NEW_N, amd_apu = True)
+    assert charged == _priced_at(tmp_path, Q4, NEW_N, amd_apu = apu)
 
 
 @pytest.mark.parametrize("family", ["metal", "unified"])
