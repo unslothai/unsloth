@@ -29,8 +29,10 @@ WARMUP_SPLIT = "cot"
 WARMUP_LEARNING_RATE = 2e-4
 # Its shortest examples are ~800 tokens and only those under half the context are kept.
 WARMUP_MIN_SEQ_LENGTH = 2048
-# The notebooks pre fine-tune for about this many steps before GRPO.
+# The notebooks pre fine-tune for about this many steps before GRPO, one example per step
+# whatever the GRPO batch is.
 WARMUP_DEFAULT_STEPS = 100
+WARMUP_BATCH = 1
 
 
 def warmup_completion_floor(max_seq_length: int) -> int:
@@ -44,6 +46,8 @@ def _jinja_string(text: str) -> str:
 
 
 CHAT_TEMPLATE = (
+    # A tokenizer with no EOS renders with none rather than failing on an undefined name.
+    "{% set eos_token = eos_token | default('', true) %}"
     "{% if messages[0]['role'] == 'system' %}"
     "{{ messages[0]['content'] + eos_token }}"
     "{% set loop_messages = messages[1:] %}"
@@ -198,13 +202,11 @@ def run_format_warmup(
 
     from core.training.rl import _config_kwargs
 
-    batch = int(config_args.get("per_device_train_batch_size") or 1)
-    accum = int(config_args.get("gradient_accumulation_steps") or 1)
     max_seq_length = int(config_args.get("max_seq_length") or 2048)
     train_dataset = build_warmup_dataset(
         tokenizer,
         max_seq_length,
-        rows = max(steps * batch * accum * 2, 64),
+        rows = max(steps * WARMUP_BATCH * 2, 64),
         dataset = dataset,
         max_completion_length = max_completion_length,
     )
@@ -216,8 +218,6 @@ def run_format_warmup(
         "fp16",
         "disable_tqdm",
         "dataset_num_proc",
-        "per_device_train_batch_size",
-        "gradient_accumulation_steps",
         "report_to",
     )
     base = {k: v for k, v in config_args.items() if k in keep}
@@ -227,6 +227,8 @@ def run_format_warmup(
         output_dir = str(config_args.get("output_dir") or "outputs") + "/format-warmup",
         dataset_text_field = "text",
         max_steps = steps,
+        per_device_train_batch_size = WARMUP_BATCH,
+        gradient_accumulation_steps = 1,
         learning_rate = WARMUP_LEARNING_RATE,
         warmup_steps = min(5, max(steps // 10, 0)),
         optim = _warmup_optimizer(),
@@ -246,3 +248,84 @@ def run_format_warmup(
     )
     result = trainer.train()
     return getattr(result, "metrics", None)
+
+
+def warmup_beta_warning() -> str:
+    return (
+        "KL beta is above 0 on a LoRA run with the format warm-up: the KL reference is the model "
+        "before the warm-up, so the KL term pulls GRPO back toward it. The notebooks use beta 0."
+    )
+
+
+def warmup_then_build(
+    *,
+    objective: str,
+    rl_settings: Optional[dict],
+    resuming: bool,
+    model,
+    tokenizer,
+    train_dataset,
+    eval_dataset,
+    config_args: dict,
+    reward_specs: list,
+    build: Callable[[Any], Any],
+    should_stop: Callable[[], bool],
+    on_status: Callable[[str], None],
+    on_warning: Callable[[str], None],
+):
+    """Refuses rows the reasoning format can't render, starts the Python reward worker, runs the
+    format warm-up, then returns ``build(reward_worker)``; None if cancelled during the warm-up."""
+    from core.training import rl
+    from utils.utils import hf_env_offline
+
+    settings = rl_settings or {}
+    if objective == "grpo" and settings.get("reasoning_format"):
+        # Before the warm-up, so rows the format can't render (train or eval) cost no SFT steps.
+        for rows in (train_dataset, eval_dataset):
+            refusal = rl.reasoning_format_refusal(rows) if rows is not None else None
+            if refusal:
+                raise ValueError(refusal)
+    steps = warmup_steps_to_run(rl_settings, objective, resuming)
+    reward_worker = None
+    if objective == "grpo" and steps > 0:
+        # Before the warm-up too: a Python reward that can't load costs no SFT steps.
+        reward_worker = rl.start_reward_worker(reward_specs, rl_settings)
+    try:
+        source = None
+        if steps > 0:
+            try:
+                source = load_warmup_source()
+            except Exception:
+                # Not in the run's cache preflight: offline, skip it rather than fail the run.
+                if not hf_env_offline():
+                    raise
+                on_warning(warmup_offline_warning())
+                steps = 0
+        if steps > 0:
+            # A PEFT reference is the adapter switched off, which the warm-up never touched.
+            if float(settings.get("beta") or 0) > 0 and getattr(model, "peft_config", None):
+                on_warning(warmup_beta_warning())
+            on_status(f"Format warm-up: step 0 of {steps}...")
+            run_format_warmup(
+                model,
+                tokenizer,
+                config_args,
+                steps,
+                should_stop = should_stop,
+                dataset = source,
+                on_step = lambda step, total: on_status(f"Format warm-up: step {step} of {total}..."),
+                max_completion_length = rl.rl_lengths(
+                    "grpo", int(config_args.get("max_seq_length") or 2048), settings
+                )[1],
+            )
+            if should_stop():
+                if reward_worker is not None:
+                    reward_worker.close()
+                return None
+        logger.info(f"Configuring {objective.upper()} trainer\n")
+        # The trainer owns the worker once built; until then a failure closes it here.
+        return build(reward_worker)
+    except BaseException:
+        if reward_worker is not None:
+            reward_worker.close()
+        raise

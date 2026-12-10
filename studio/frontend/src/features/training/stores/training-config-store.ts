@@ -61,7 +61,10 @@ import {
   rlObjectiveSupported,
 } from "../lib/rl-roles";
 import { runConfigDraftSelections } from "../lib/run-config-draft";
-import { parseRunConfigRlSettings } from "../lib/yaml-config";
+import {
+  type YamlRlSettings,
+  parseRunConfigRlSettings,
+} from "../lib/yaml-config";
 import { isRawTextDatasetFormat } from "../lib/training-methods";
 import type {
   DatasetCacheReferenceOptions,
@@ -2180,4 +2183,31 @@ export function clearDeletedDataset(datasetName: string): boolean {
     default:
       return false;
   }
+}
+
+/** Applies a loaded YAML file. Its RL objective falls back to SFT, with the SFT learning rate,
+ * on a Mac or when the model can't train it (CPT, embedding, audio). */
+export function loadYamlTrainingConfig(
+  config: BackendModelConfig,
+  { trainingObjective, ...rl }: YamlRlSettings,
+  isMac: boolean,
+): "loaded" | "loadedAsSft" | "objectiveDropped" {
+  const store = useTrainingConfigStore.getState();
+  // Objective first: it swaps in the RL learning rate, which the file's own value then overrides.
+  store.setTrainingObjective(isMac ? "sft" : trainingObjective);
+  store.applyConfigPatch(config);
+  const dropped =
+    trainingObjective !== "sft" &&
+    useTrainingConfigStore.getState().trainingObjective !== trainingObjective;
+  if (dropped) {
+    // The file's learning rate is the RL one, far too low for SFT.
+    useTrainingConfigStore.setState({
+      learningRate: sftLearningRate(useTrainingConfigStore.getState()),
+    });
+    return isMac ? "loadedAsSft" : "objectiveDropped";
+  }
+  if (!isMac && Object.keys(rl).length > 0) {
+    useTrainingConfigStore.setState(rl);
+  }
+  return "loaded";
 }

@@ -108,3 +108,39 @@ test("the reward picker is off at the backend's 16-reward limit and says why", (
   assert.match(src, /t\("rl\.rewards\.atLimit", \{ max: MAX_GRPO_REWARDS \}\)/);
   assert.doesNotMatch(src, /slice\(0, (16|MAX_GRPO_REWARDS)\)/);
 });
+
+test("a format warm-up below its context floor keeps Start off with the reason", () => {
+  // The backend answers 422 to warm-up steps under a 2048 context, so Start says so first.
+  const warm = {
+    ...readyConfig("grpo"),
+    grpoReasoningFormat: true,
+    grpoFormatWarmupSteps: 100,
+    contextLength: 1024,
+  };
+  const blocked = deriveTrainingReadiness(warm, "cuda", true, []);
+  assert.equal(blocked.isReady, false);
+  assert.equal(blocked.configValidation.errorKey, "rl.prompt.warmupContextStart");
+  for (const fixed of [
+    { ...warm, contextLength: 2048 },
+    { ...warm, grpoFormatWarmupSteps: 0 },
+    { ...warm, grpoReasoningFormat: false, grpoFormatWarmupSteps: 0 },
+  ]) {
+    assert.equal(deriveTrainingReadiness(fixed, "cuda", true, []).isReady, true);
+  }
+});
+
+test("a warm-up whose prompt cap leaves its answers too little room keeps Start off", () => {
+  const warm = { ...readyConfig("grpo"), grpoReasoningFormat: true, grpoFormatWarmupSteps: 20, contextLength: 2048 };
+  for (const rlMaxPromptLength of [1025, 1536]) {
+    const r = deriveTrainingReadiness({ ...warm, rlMaxPromptLength }, "cuda", true, []);
+    assert.equal(r.configValidation.errorKey, "rl.prompt.warmupPromptStart");
+  }
+  for (const fixed of [
+    { ...warm, rlMaxPromptLength: 1024 },
+    { ...warm, rlMaxPromptLength: null },
+    { ...warm, rlMaxPromptLength: 1536, contextLength: 4096 },
+    { ...warm, rlMaxPromptLength: 1536, grpoFormatWarmupSteps: 0 },
+  ]) {
+    assert.equal(deriveTrainingReadiness(fixed, "cuda", true, []).isReady, true);
+  }
+});

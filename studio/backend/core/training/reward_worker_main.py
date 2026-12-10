@@ -65,7 +65,11 @@ def put(path, payload):
     _retry(lambda: os.replace(tmp, path))
 
 
-def read_text(path, tail = None):
+def read_text(
+    path,
+    tail = None,
+    limit = None,
+):
     # Non-blocking, then regular files only: a FIFO the reward put there would hang the reader.
     fd = os.open(path, os.O_RDONLY | _NO_FOLLOW | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, "rb") as f:
@@ -74,11 +78,15 @@ def read_text(path, tail = None):
             raise OSError(f"{os.path.basename(path)} is not a regular file.")
         if tail is not None:
             f.seek(max(0, info.st_size - tail))
-        return f.read().decode("utf-8", errors = "replace")
+        # Read one past the limit, not st_size: the file can still grow after the fstat.
+        data = f.read() if limit is None else f.read(limit + 1)
+        if limit is not None and len(data) > limit:
+            raise OSError(f"{os.path.basename(path)} is over {limit} bytes.")
+        return data.decode("utf-8", errors = "replace")
 
 
-def take(path):
-    data = _retry(lambda: json.loads(read_text(path)))
+def take(path, limit = None):
+    data = _retry(lambda: json.loads(read_text(path, limit = limit)))
     _retry(lambda: os.remove(path))
     return data
 
@@ -132,22 +140,65 @@ def _takes(fn, name):
     return any(p.kind is p.VAR_KEYWORD or p.name == name for p in params)
 
 
-def _score(fn, request):
+# How long a failed batch may spend re-running rows one at a time to find the one that raised.
+ROW_SEARCH_SECONDS = 10.0
+UNSCORED_HINT = "Return None for a row the reward cannot score."
+
+
+class RewardRaised(Exception):
+    pass
+
+
+def _call(fn, request):
     kwargs = dict(request.get("kwargs") or {})
     # answer_raw is added by the host, not the dataset; a reward that doesn't name it never sees it.
     if "answer_raw" in kwargs and not _takes(fn, "answer_raw"):
         del kwargs["answer_raw"]
-    out = fn(
+    return fn(
         prompts = request.get("prompts"),
         completions = request.get("completions"),
         **kwargs,
     )
+
+
+def _row(request, i, n):
+    def cut(value):
+        return value[i : i + 1] if isinstance(value, list) and len(value) == n else value
+
+    return {
+        "prompts": cut(request.get("prompts")),
+        "completions": cut(request.get("completions")),
+        "kwargs": {k: cut(v) for k, v in (request.get("kwargs") or {}).items()},
+    }
+
+
+def _failing_row(fn, request, n):
+    """The first row that raises on its own, or None (the batch only fails as a whole, or the
+    search ran out of time)."""
+    deadline = time.monotonic() + ROW_SEARCH_SECONDS
+    for i in range(n if n > 1 else 0):
+        if time.monotonic() > deadline:
+            return None
+        try:
+            _call(fn, copy.deepcopy(_row(request, i, n)))
+        except BaseException:  # noqa: BLE001
+            return i
+    return None
+
+
+def _score(fn, request):
     n = len(request.get("completions") or [])
+    try:
+        out = _call(fn, copy.deepcopy(request))
+    except BaseException as exc:  # noqa: BLE001 - reported with the row that raised
+        row = _failing_row(fn, request, n)
+        where = "" if row is None else "row index %d of %d: " % (row, n)
+        raise RewardRaised("%s%s. %s" % (where, _error_line(exc).rstrip("."), UNSCORED_HINT))
     out = list(out) if out is not None else []
     if len(out) != n:
         raise ValueError("returned %d scores for %d completions" % (len(out), n))
     scores = []
-    for value in out:
+    for i, value in enumerate(out):
         if value is None:
             scores.append(None)
             continue
@@ -157,7 +208,9 @@ def _score(fn, request):
             scores.append(None)
             continue
         if abs(value) > MAX_SCORE:
-            raise ValueError("returned %g, outside -1,000,000 to 1,000,000" % value)
+            raise ValueError(
+                "returned %g at row index %d, outside -1,000,000 to 1,000,000" % (value, i)
+            )
         scores.append(value)
     return scores
 
@@ -299,9 +352,16 @@ def _orphaned(workdir, log):
     os._exit(0)
 
 
+# POSIX reparents a worker whose host died, and no reward can fake that, unlike `alive`, which
+# a reward can keep fresh. Windows doesn't reparent; there the host's job holds the worker.
+_HOST_PID = None
+
+
 def _host_quiet(alive_path):
     # lstat and a regular file only: a link the reward put there could point at a file it keeps
     # fresh itself.
+    if _HOST_PID is not None and os.getppid() != _HOST_PID:
+        return None
     try:
         st = os.lstat(alive_path)
     except OSError:
@@ -323,6 +383,9 @@ def _watch_host(workdir, log):
 
 
 def main(watch_host = False):
+    global _HOST_PID
+    if os.name != "nt":
+        _HOST_PID = os.getppid()
     workdir = os.getcwd()
     # Notebook rewards print a lot; a pipe nobody drains would block them.
     log = _BoundedLog(os.path.join(workdir, "worker.log"), LOG_LIMIT_CHARS)
@@ -392,7 +455,9 @@ def main(watch_host = False):
             try:
                 # Each reward gets its own copy: one that edits its inputs in place must not
                 # change what the next one scores (training calls them one request each).
-                result["scores"][name] = _score(fn, copy.deepcopy(request))
+                result["scores"][name] = _score(fn, request)
+            except RewardRaised as exc:
+                result["errors"][name] = str(exc)[:2000]
             except BaseException as exc:  # noqa: BLE001 - one bad reward must not end the run's worker
                 result["errors"][name] = _error_line(exc)
         put(os.path.join(workdir, "res-%d.json" % seq), result)

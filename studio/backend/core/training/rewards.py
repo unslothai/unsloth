@@ -19,8 +19,10 @@ import shutil
 import stat
 import struct
 import threading
+import time
 import unicodedata
 import zipfile
+from contextvars import ContextVar
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Optional
 
@@ -160,6 +162,8 @@ _TRL_REWARD_ARGS = frozenset(
 )
 
 MATCH_TIMEOUT_S = 1.0
+# One score's regex calls (extract, match, stripped retry) share MATCH_TIMEOUT_S between them.
+_MATCH_DEADLINE: ContextVar[Optional[float]] = ContextVar("reward_match_deadline", default = None)
 
 
 def _expanded_size(parsed) -> int:
@@ -202,11 +206,17 @@ def _match(
     if _rx is None:
         raise RewardError(_NO_REGEX_MODULE)
     _check_expansion(pattern)
+    deadline = _MATCH_DEADLINE.get()
+    timeout = MATCH_TIMEOUT_S if deadline is None else deadline - time.monotonic()
+    if timeout <= 0:
+        if explanation is not None:
+            explanation["reason"] = "regex_timeout"
+        return None
     try:
         compiled = _rx.compile(pattern, _rx.DOTALL | _rx.MULTILINE)
         if fullmatch:
-            return compiled.fullmatch(text, timeout = MATCH_TIMEOUT_S)
-        return compiled.search(text, timeout = MATCH_TIMEOUT_S)
+            return compiled.fullmatch(text, timeout = timeout)
+        return compiled.search(text, timeout = timeout)
     except TimeoutError:
         if explanation is not None:
             explanation["reason"] = "regex_timeout"
@@ -488,6 +498,10 @@ def import_reward(raw: str, *, overwrite: bool = False) -> dict:
     spec = parse_reward_markdown(raw)
     target = _user_root() / spec["name"]
     with _LOCK:
+        # Re-importing the reward in use (an exported bundled one) changes nothing: writing it
+        # would only shadow the bundled copy.
+        if (same := _same_as_saved(spec)) is not None:
+            return same
         if target.is_symlink() or (target / "REWARD.md").is_symlink():
             raise RewardError(f"'{spec['name']}' is a link; remove it before importing.")
         if not overwrite and _name_taken(spec["name"]):
@@ -524,8 +538,9 @@ def import_reward(raw: str, *, overwrite: bool = False) -> dict:
 _MAX_ZIP_ENTRIES = 4 * MAX_REWARDS_PER_ROOT
 
 
-def _zip_markdowns(data: bytes) -> list[str]:
-    """Every REWARD.md in a ZIP, bounded in count and inflated size."""
+def _zip_markdowns(data: bytes) -> list[tuple[str, Optional[str]]]:
+    """Every REWARD.md in a ZIP, bounded in count and inflated size, with its folder name when
+    it sits one folder deep (``name/REWARD.md``)."""
     if len(data) > MAX_REWARD_ZIP_BYTES:
         raise RewardError(f"The ZIP is larger than {MAX_REWARD_ZIP_BYTES // (1024 * 1024)} MB.")
     # ZipFile reads the whole central directory up front: bound it from the end record first.
@@ -552,7 +567,7 @@ def _zip_markdowns(data: bytes) -> list[str]:
         entries = archive.infolist()
     except (zipfile.BadZipFile, NotImplementedError, ValueError) as exc:
         raise RewardError("The file is not a valid ZIP archive.") from exc
-    out: list[str] = []
+    out: list[tuple[str, Optional[str]]] = []
     total = 0
     with archive:
         for info in entries:
@@ -578,7 +593,7 @@ def _zip_markdowns(data: bytes) -> list[str]:
             total += len(raw)
             if len(raw) > MAX_REWARD_MD_BYTES or total > MAX_REWARD_ZIP_BYTES:
                 raise RewardError(f"'{info.filename}' exceeds the 64 KB limit.")
-            out.append(text)
+            out.append((text, path.parts[0] if len(path.parts) == 2 else None))
     if not out:
         raise RewardError("The ZIP contains no REWARD.md files.")
     return out
@@ -587,11 +602,28 @@ def _zip_markdowns(data: bytes) -> list[str]:
 def import_reward_zip(data: bytes, *, overwrite: bool = False) -> list[dict]:
     """Import every reward in a ZIP, or none: each one is parsed and checked before any write."""
     specs = []
-    for text in _zip_markdowns(data):
-        spec = parse_reward_markdown(text)
+    for text, folder in _zip_markdowns(data):
+        spec = parse_reward_markdown(text, folder)
         if any(s["name"] == spec["name"] for s in specs):
             raise RewardError(f"The ZIP holds '{spec['name']}' twice.")
         specs.append(spec)
+    with _LOCK:
+        # Identical to the one in use: left alone, as import_reward does.
+        unchanged = {s["name"]: same for s in specs if (same := _same_as_saved(s)) is not None}
+        written = _write_imported_specs([s for s in specs if s["name"] not in unchanged], overwrite)
+        by_name = {**unchanged, **{r["name"]: r for r in written}}
+        return [by_name[s["name"]] for s in specs]
+
+
+def _same_as_saved(spec: dict) -> Optional[dict]:
+    try:
+        current = get_reward(spec["name"])
+    except RewardError:
+        return None
+    return current if render_reward_markdown(current) == render_reward_markdown(spec) else None
+
+
+def _write_imported_specs(specs: list[dict], overwrite: bool) -> list[dict]:
     with _LOCK:
         root = _user_root()
         clashes = [s["name"] for s in specs if _name_taken(s["name"])]
@@ -687,10 +719,9 @@ def _extract(
 
 
 def _normalize(value: str, norms: list[str]) -> str:
+    # strip runs last whatever its position: removing "$" from "$ 72" leaves a space behind.
     for norm in norms:
-        if norm == "strip":
-            value = value.strip()
-        elif norm == "lower":
+        if norm == "lower":
             value = value.lower()
         elif norm == "remove_commas":
             value = value.replace(",", "")
@@ -698,7 +729,7 @@ def _normalize(value: str, norms: list[str]) -> str:
             value = _CURRENCY_RE.sub("", value)
         elif norm == "collapse_spaces":
             value = " ".join(value.split())
-    return value
+    return value.strip() if "strip" in norms else value
 
 
 def _to_float(value: Any) -> Optional[float]:
@@ -755,6 +786,16 @@ def _explain(explanation: Optional[dict], **values: Any) -> None:
         explanation.update(values)
 
 
+def reference_text(value: Any) -> Optional[str]:
+    """A dataset cell as reward reference text. A float column (any decimal in it, or a blank
+    read as NaN) stores 72 as 72.0, so whole floats print as ints and NaN is missing."""
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return None
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 def score_rule(
     rule: dict,
     text: str,
@@ -763,7 +804,14 @@ def score_rule(
     explanation: Optional[dict] = None,
 ) -> float:
     """Score one reply; ``explanation`` (if given) collects the values this evaluation used."""
+    token = _MATCH_DEADLINE.set(time.monotonic() + MATCH_TIMEOUT_S)
+    try:
+        return _score_rule(rule, text, reference, explanation)
+    finally:
+        _MATCH_DEADLINE.reset(token)
 
+
+def _score_rule(rule: dict, text: str, reference: Any, explanation: Optional[dict]) -> float:
     def done(score: float, reason: str, **values: Any) -> float:
         if explanation is not None:
             # A deeper cause (regex_timeout, missing_json_keys) set during the evaluation wins.
@@ -779,10 +827,11 @@ def score_rule(
                 return done(rule["score"]["miss"], "missing_response", response = None)
         if rule["mode"] == "fullmatch":
             # Stripped as a fallback only: a pattern may require boundary whitespace itself.
-            hit = _match(rule["pattern"], text, fullmatch = True, explanation = explanation) or (
-                text != text.strip()
-                and _match(rule["pattern"], text.strip(), fullmatch = True, explanation = explanation)
-            )
+            hit = _match(rule["pattern"], text, fullmatch = True, explanation = explanation)
+            if not hit and text != text.strip():
+                hit = _match(rule["pattern"], text.strip(), fullmatch = True, explanation = explanation)
+                if hit:
+                    text = text.strip()  # the explanation shows the text that matched
         else:
             hit = _match(rule["pattern"], text, explanation = explanation)
         if hit and explanation is not None:
@@ -814,10 +863,10 @@ def score_rule(
             required_keys = rule["schema"]["required"],
         )
     part = _extract(text, rule["extract"], explanation)
+    reference = reference_text(reference)
     _explain(explanation, response = part, comparison_column = rule["compare_to"])
     if part is None or reference is None:
         return done(rule["missing"], "missing_response" if part is None else "missing_reference")
-    reference = str(reference)
     if rule.get("reference_extract"):
         had_reason = explanation is not None and "reason" in explanation
         extracted = _extract(reference, rule["reference_extract"], explanation)
