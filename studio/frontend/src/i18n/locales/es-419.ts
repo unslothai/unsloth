@@ -5369,6 +5369,7 @@ export const es419 = {
       uploadConfigTooltip: "Carga una configuración YAML guardada",
       saveConfigTooltip: "Descarga la configuración actual como YAML",
       resetConfigTooltip: "Restablece a los valores predeterminados del modelo",
+      rlObjectiveDropped: "El entrenamiento {objective} no aplica a este modelo, así que el archivo se cargó como SFT con la tasa de aprendizaje de SFT.",
       rlLoadedAsSft:
         "El entrenamiento {objective} todavía no está disponible en Apple Silicon, así que se cargó como SFT con la tasa de aprendizaje de SFT.",
       configLoaded: "Configuración cargada",

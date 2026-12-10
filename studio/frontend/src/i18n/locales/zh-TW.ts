@@ -5021,6 +5021,7 @@ export const zhTW = {
       uploadConfigTooltip: "載入已儲存的 YAML 設定",
       saveConfigTooltip: "將目前設定下載為 YAML",
       resetConfigTooltip: "重設為模型預設值",
+      rlObjectiveDropped: "{objective} 訓練不適用於此模型，因此檔案已以 SFT 載入，並使用 SFT 學習率。",
       rlLoadedAsSft:
         "Apple Silicon 尚不支援 {objective} 訓練，因此已改以 SFT 載入並使用 SFT 學習率。",
       configLoaded: "已載入設定",

@@ -15,6 +15,8 @@ const {
   rowWithReference,
   tryItReferenceColumn,
   withAddedRewards,
+  withSavedReward,
+  withoutDeletedReward,
   syncRlMapping,
 } = await import("../src/features/training/lib/rl-roles.ts");
 
@@ -218,4 +220,43 @@ test("Try it shows the column the first selected reward compares against", () =>
   assert.equal(tryItReferenceColumn([undefined], "solution", row), "solution");
   assert.equal(tryItReferenceColumn(["gold"], undefined, null), undefined);
   assert.equal(tryItReferenceColumn(["missing"], "solution", row), "solution");
+});
+
+test("deleting a user reward keeps it selected when a bundled one of that name remains", () => {
+  const selected = [
+    { name: "exact-answer", weight: 2 },
+    { name: "mine", weight: 1 },
+  ];
+  const library = [
+    { name: "exact-answer", source: "user" },
+    { name: "mine", source: "user" },
+    { name: "exact-answer", source: "bundled" },
+  ];
+  assert.deepEqual(withoutDeletedReward(selected, "exact-answer", library), selected);
+  assert.deepEqual(withoutDeletedReward(selected, "mine", library), [
+    { name: "exact-answer", weight: 2 },
+  ]);
+});
+
+test("Try it fills an editor draft's untrimmed compare_to column", () => {
+  const row = { question: "q", total: "1" };
+  assert.deepEqual(rowWithReference(row, "72", [" total "]), { question: "q", total: "72" });
+});
+
+test("a saved copy of a selected reward takes its place and weight", () => {
+  const selected = [
+    { name: "exact-answer", weight: 2 },
+    { name: "format", weight: 1 },
+  ];
+  assert.deepEqual(withSavedReward(selected, "exact-answer", "exact-answer-copy", 16), [
+    { name: "exact-answer-copy", weight: 2 },
+    { name: "format", weight: 1 },
+  ]);
+  // Not selected, or a new reward: added at weight 1. Saved in place: unchanged.
+  assert.deepEqual(withSavedReward(selected, "other", "other-copy", 16).at(-1), {
+    name: "other-copy",
+    weight: 1,
+  });
+  assert.equal(withSavedReward(selected, undefined, "new", 16).length, 3);
+  assert.deepEqual(withSavedReward(selected, "format", "format", 16), selected);
 });

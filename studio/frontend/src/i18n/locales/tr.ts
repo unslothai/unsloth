@@ -5292,6 +5292,7 @@ export const tr = {
       uploadConfigTooltip: "Kaydedilmiş bir YAML yapılandırması yükle",
       saveConfigTooltip: "Geçerli yapılandırmayı YAML olarak indir",
       resetConfigTooltip: "Model varsayılanlarına sıfırla",
+      rlObjectiveDropped: "{objective} eğitimi bu model için geçerli değil, bu yüzden dosya SFT öğrenme oranıyla SFT olarak yüklendi.",
       rlLoadedAsSft:
         "{objective} eğitimi Apple Silicon'da henüz kullanılamıyor, bu yüzden SFT öğrenme oranıyla SFT olarak yüklendi.",
       configLoaded: "Yapılandırma yüklendi",

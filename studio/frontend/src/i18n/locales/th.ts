@@ -5076,6 +5076,7 @@ export const th = {
       uploadConfigTooltip: "โหลดการกำหนดค่า YAML ที่บันทึกไว้",
       saveConfigTooltip: "ดาวน์โหลดการกำหนดค่าปัจจุบันเป็น YAML",
       resetConfigTooltip: "รีเซ็ตเป็นค่าเริ่มต้นของโมเดล",
+      rlObjectiveDropped: "การฝึก {objective} ใช้กับโมเดลนี้ไม่ได้ จึงโหลดไฟล์เป็น SFT ด้วยอัตราการเรียนรู้ของ SFT",
       rlLoadedAsSft:
         "การเทรน {objective} ยังไม่พร้อมใช้งานบน Apple Silicon จึงโหลดเป็น SFT พร้อมอัตราการเรียนรู้ของ SFT",
       configLoaded: "โหลดการกำหนดค่าแล้ว",
