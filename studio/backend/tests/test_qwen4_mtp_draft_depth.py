@@ -812,7 +812,8 @@ def _spilled_qwen4_launch(
 def test_auto_on_a_spilled_qwen4_drafts_the_spilled_depth_with_either_head(
     tmp_path, _moe_cache_host, monkeypatch, digest, family
 ):
-    # Depth 2 over 1 under the spill gained at d0 but lost at 16K (3090 -6.4%, 4090 -4.1%, 16 GB -1.1%).
+    # Spilled Qwen4 drafts at _SPILLED_MOE_MTP_DRAFT_N_MAX: depth 2 vs 1 is flat in context (d0/16K/32K) and set by
+    # acceptance: chat and code +4 to +24%, low-acceptance prose -6% at worst on a 3090 (12-10, b13121).
     from test_spilled_moe_auto_context import _flag
 
     _draft_on(monkeypatch, family)
