@@ -1731,14 +1731,27 @@ class ManagedEngine:
         if continuing:
             self.continue_final_message(payload)
         from .engine_transport import stream_chat_events
+        from .external_provider import StudioTimingClock
 
         def cancelled():
             return self._cancel.is_set() or (cancel_event is not None and cancel_event.is_set())
 
         thinking = False
+        clock = StudioTimingClock()
         for event in stream_chat_events(self.base_url, self.headers, payload, cancelled):
-            if event.get("usage") and stats_holder is not None:
-                stats_holder.setdefault("stats", {})["usage"] = event["usage"]
+            if stats_holder is not None:
+                # Strata sends llama.cpp's timings on the finish chunk, apart from usage.
+                if isinstance(event.get("timings"), dict):
+                    stats_holder.setdefault("stats", {})["timings"] = event["timings"]
+                clock.observe(event)
+                if event.get("usage"):
+                    stats = stats_holder.setdefault("stats", {})
+                    stats["usage"] = event["usage"]
+                    # vLLM and SGLang report no timings: measure them as for an API provider.
+                    if "timings" not in stats:
+                        measured = clock.timings(event["usage"])
+                        if measured is not None:
+                            stats["timings"] = measured
             if event.get("error"):
                 error = event["error"] if isinstance(event["error"], dict) else {}
                 constrained = payload.get("response_format", {"type": "text"}) != {"type": "text"}
