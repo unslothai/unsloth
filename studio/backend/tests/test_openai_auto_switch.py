@@ -13677,6 +13677,21 @@ def test_a_pinned_build_alias_loads_past_a_server_engine_gguf(monkeypatch):
     assert len(rec.calls) == 1
 
 
+def test_a_base_alias_loads_past_a_server_engine_gguf(monkeypatch):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    _run_hook("Qwen3.8-Flash-Next-GGUF:UD-Q4_K_XL")
+    assert len(rec.calls) == 1
+
+
+@pytest.mark.parametrize("name", [_STRATA_REPO, _STRATA_REPO + ":UD-Q4_K_XL"])
+def test_a_llama_only_endpoint_does_not_use_a_server_engine_gguf(monkeypatch, name):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator())
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    _run_hook(name, gguf_only = True)
+    assert len(rec.calls) == 1
+
+
 def test_a_server_engine_gguf_does_not_answer_for_another_root_sharing_its_alias(monkeypatch):
     orchestrator = _StrataOrchestrator(active = "/root1/model")
     orchestrator._openai_advertised_id = "model"

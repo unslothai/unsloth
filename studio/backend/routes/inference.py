@@ -12882,6 +12882,8 @@ async def _maybe_auto_switch_model(
         auto_switch_on
         and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
         and not _alias_reload_due(fastapi_request)
+        # A llama.cpp-only endpoint cannot use a server engine's resident.
+        and not (gguf_only and _managed_engine_gguf_entry(_peek_inference_backend()) is not None)
     ):
         await _refuse_foreign_resident()
         warm_index_soon()
@@ -13084,7 +13086,7 @@ async def _maybe_auto_switch_model(
         )
 
         def _managed_engine_serves_target() -> bool:
-            if ollama_target or _alias_reload_due(fastapi_request):
+            if gguf_only or ollama_target or _alias_reload_due(fastapi_request):
                 return False
             orchestrator = _peek_inference_backend()
             entry = _managed_engine_gguf_entry(orchestrator)
@@ -13105,6 +13107,11 @@ async def _maybe_auto_switch_model(
                     return False
                 if not _matches_any(override_id, loaded_keys):
                     return False
+            # Validation afterwards reads these names (override_id becomes the advertised id).
+            requested_base = split_model_ref(requested_model)[0]
+            active = orchestrator.active_model_name
+            if not _matches_any(requested_base, [active, public_model_id(active), override_id]):
+                return False
             if bare or not variant:
                 return True
             # A pinned build alias (local/model:beta-F16) only matches a llama.cpp resident: load it.
