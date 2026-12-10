@@ -446,6 +446,8 @@ def _multi_tensor_step(
         _prefetch(paged)
     seed_for = _stochastic_seeds(optimizer)
     rounded = False
+    # Before the first launch: a later failed launch still returns True via _finish_rest, which needs the fence too.
+    optimizer.__dict__[_LAUNCH_DEVICE] = device
     for plan, members in launches:
         try:
             plan.set_grads([p.grad for _, p, _ in members])
@@ -468,14 +470,13 @@ def _multi_tensor_step(
             member[1]["step"] += 1
             member[4] += 1
     optimizer.__dict__[_STEPS] = optimizer.__dict__.get(_STEPS, 0) + 1
-    optimizer.__dict__[_LAUNCH_DEVICE] = device
     if rounded:
         optimizer.__dict__[_SR_STEPS] = optimizer.__dict__.get(_SR_STEPS, 0) + 1
     return True
 
 
 _SR_STEPS = "_unsloth_sr_multi_tensor_steps"
-# The device the last successful multi-tensor step launched on (its weights with gradients), for the caller's fence.
+# The device the last routed multi-tensor step launched on (its weights with gradients), for the caller's fence.
 _LAUNCH_DEVICE = "_unsloth_multi_tensor_device"
 
 
