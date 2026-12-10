@@ -218,10 +218,9 @@ async function resolveMlxRunConfigTarget(
       if (local.loadable) {
         refuseGgufListing(local);
       }
-      if (hub) {
-        const meta = { ...target.meta, source: "local" as const };
-        target = { ...target, id: `./${target.id}`, meta };
-      }
+      const id = hub ? `./${target.id}` : target.id;
+      const meta = { source: "local" as const, isDownloaded: true };
+      target = { ...target, id, meta: { ...target.meta, ...meta } };
     }
   }
   if (target.meta.source !== "hub") {
@@ -251,6 +250,23 @@ async function resolveMlxRunConfigTarget(
     if (!variant) {
       if (!listing.dependencies_resolved) {
         return target;
+      }
+      // The Hub lists only its current folders; a downloaded copy of a removed one still loads.
+      const cached = await listGgufVariants(target.id, options.hfToken, {
+        localOnly: true,
+        signal: options.signal,
+      })
+        .then(readVariantsResponse)
+        .catch(() => null);
+      options.signal.throwIfAborted();
+      const copy = cached?.variants.find(
+        (entry) =>
+          entry.downloaded === true &&
+          !entry.partial &&
+          ggufVariantsMatch(folder, entry.quant),
+      );
+      if (copy) {
+        return withVariant(target, copy, { isDownloaded: true });
       }
       throw new RunConfigResolutionError(
         "The shared MLX precision folder is unavailable for this model. Ask the sender for an updated link.",

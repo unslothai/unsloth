@@ -115,6 +115,7 @@ const defaults = {
   localResponse: undefined as unknown,
   cachedModels: [] as object[],
   variantFormat: undefined as string | undefined,
+  offlineVariants: [] as GgufVariantDetail[],
 };
 
 function harness(options: Partial<typeof defaults> = {}) {
@@ -158,10 +159,11 @@ function harness(options: Partial<typeof defaults> = {}) {
         listGgufVariants: async (
           repoId: string,
           hfToken?: string,
-          init?: { signal?: AbortSignal },
+          init?: { signal?: AbortSignal; localOnly?: boolean },
         ) => {
           hubRequests.push([repoId, hfToken, init?.signal]);
           await delay(o.delayMs);
+          if (init?.localOnly) return { variants: o.offlineVariants };
           if (o.hubError) throw new Error("Hub listing unavailable");
           return {
             variants: o.hubVariants,
@@ -219,7 +221,11 @@ test("an MLX link resolves its folder or its cached copy, never a GGUF quant", a
   assert.deepEqual(meta(local, "source", "ggufVariant"), ["local", undefined]);
   const typed = { checkLocalPath: true, resolvedLocally: true };
   const path = mlx(undefined, "out/m");
-  assert.equal((await harness(typed).resolve(path)).id, "./out/m");
+  assert.deepEqual(((r: Target) => [r.id, r.meta.source, r.meta.isDownloaded])(await harness(typed).resolve(path)), ["./out/m", "local", true]);
+  const eight = { ...folder, quant: "8bit" };
+  const removed = (downloaded: boolean) => harness({ hubVariants: [eight], variantFormat: "mlx", offlineVariants: [eight, { ...folder, downloaded }] }).resolve(mlx("4-bit"));
+  assert.deepEqual(meta(await removed(true), "ggufVariant", "isDownloaded"), ["4-bit", true]);
+  await assert.rejects(removed(false), /unavailable/);
   const gguf = harness({ ...typed, loadable: true }).resolve(path);
   await assert.rejects(gguf, /choose an MLX/);
   const absolute = harness({ resolvedLocally: true, loadable: true });
