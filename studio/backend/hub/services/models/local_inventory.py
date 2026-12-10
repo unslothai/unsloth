@@ -861,6 +861,7 @@ def _scan_hf_cache(
             snapshot_partial_transport = snapshot_partial_transport,
             snapshot_partial_resumable = snapshot_partial_resumable,
         )
+        rows = _precision_folder_rows(model_id, repo_dir, rows)
         # Denoiser-less pipeline (a GGUF's borrowed VAE / encoder): partial so no picker loads it, flagged so the Hub offers no Continue.
         latest_snapshot = hf_cache_scan.latest_snapshot_dir(repo_dir)
         if not snapshot_partial and (
@@ -887,6 +888,48 @@ def _scan_hf_cache(
         )
         found.extend(rows)
     return found
+
+
+def _precision_folder_rows(
+    model_id: str, repo_dir: Path, rows: List[LocalModelInfo]
+) -> List[LocalModelInfo]:
+    """MLX precision folders and no root checkpoint: the repo loads through a folder, as a GGUF
+    repo through a quant, so it is complete while a folder loads and has no root to train."""
+    from hub.utils.mlx_variants import folder_only_precision_folders, preferred_precision_folder
+
+    folders = folder_only_precision_folders(model_id, repo_dir)
+    if folders is None:
+        return rows
+    folder = folders.get(preferred_precision_folder(folders))
+    partial = folder is None
+    chat = not partial and model_common._local_transformers_can_chat(folder) is not False
+    return [
+        row
+        if row.model_format == "gguf"
+        else row.model_copy(
+            update = {
+                "model_format": "safetensors",
+                "runtime": model_common._runtime_for_format("safetensors"),
+                "artifact_kind": "transformers_model",
+                "inventory_id": _local_inventory_id(row.source, "safetensors", model_id),
+                "partial": partial,
+                # Another cache's copy loads by path: the folder's, not the snapshot root's.
+                **({"load_id": str(folder)} if folder and row.active_cache is False else {}),
+                "capabilities": _capabilities_for_format(
+                    "safetensors", row.source, partial = partial
+                ).model_copy(
+                    update = {
+                        "can_chat": chat,
+                        "requires_variant": not partial,
+                        "can_train": False,
+                        "supports_lora": False,
+                        "train_block_reason": model_common.PRECISION_FOLDERS_TRAIN_BLOCK_REASON,
+                    }
+                ),
+            }
+        )
+        for row in rows
+    ]
 
 
 def _hosts_artifacts(repo_id: str) -> bool:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -397,6 +398,81 @@ def test_a_downloaded_precision_folder_loads_offline(monkeypatch, tmp_path):
     assert download_precision_folder(_REPO, "6-bit", None) == str(folder)
 
 
+@pytest.mark.parametrize("cached", ["folder", "embedding", "stray", "unfinished", "root"])
+def test_a_repo_of_precision_folders_lists_and_loads_as_a_folder(monkeypatch, tmp_path, cached):
+    from huggingface_hub import scan_cache_dir
+
+    from hub.services.models import cache_inventory, local_inventory
+    from hub.utils.download_manifest import ExpectedFile, write_manifest
+    from utils.models import model_config
+
+    folder = _cached_repo(monkeypatch, tmp_path, _REPO, "6-bit")
+    hub, sha = tmp_path / "hub", "a" * 40
+    root, siblings = folder.parents[1] / ("0" * 40), [folder.parent / n for n in ("3bit", "mxfp4")]
+    extra = {"root": [root], "folder": siblings, "stray": siblings[:1]}
+    for path in (folder, *extra.get(cached, [])):
+        path.mkdir(parents = True, exist_ok = True)
+        (path / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+        (path / "model.safetensors").write_bytes(b"x")
+    if cached == "root":
+        os.utime(root, (0, 0))  # the scans read the newest revision
+    if cached == "embedding":
+        (folder / "modules.json").write_text("[]")
+    if cached == "stray":  # a root config alone, and another cache's repo dir with no snapshots
+        (folder.parent / "config.json").write_text("{}")
+        (tmp_path / "other" / folder.parents[2].name / "blobs").mkdir(parents = True)
+        roots = [hub, tmp_path / "other"]
+        monkeypatch.setattr(
+            "hub.utils.hf_cache_state.hf_cache_roots", lambda scan_errors = None: roots
+        )
+    if cached == "unfinished":
+        files = [ExpectedFile("6-bit/model.safetensors", 9)]
+        meta = dict(hub_cache = hub, commit_hash = sha, metadata_derived = True)
+        write_manifest("model", _REPO, "6-bit", files, **meta)
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    monkeypatch.setattr(model_config, "is_model_cached", lambda *a, **k: True)
+    # A bare id opens a cached folder only when no revision holds a root checkpoint.
+    config = model_config.ModelConfig.from_identifier(_REPO)
+    loads = cached in ("folder", "embedding", "stray")
+    assert config.gguf_variant == ("mxfp4" if cached == "folder" else "6-bit" if loads else None)
+    (row,) = cache_inventory._scan_cached_models(
+        cache_scans = [scan_cache_dir(hub)], active_hub_cache = hub
+    )
+    (local,) = [r for r in local_inventory._scan_hf_cache(hub) if r.model_format != "gguf"]
+    caps = [row["capabilities"], local.capabilities.model_dump()]
+    if cached == "root":  # nor does a single-file checkpoint with no config become folder-only
+        assert not any(c["requires_variant"] for c in caps)
+        plain = hub / "models--o--plain" / "snapshots" / sha
+        (plain / "fp8").mkdir(parents = True)  # a precision name alone is no MLX folder
+        for name in ("model.safetensors", "fp8/model.safetensors"):
+            (plain / name).write_bytes(b"x")
+        rows = [r for r in local_inventory._scan_hf_cache(hub) if "plain" in r.id]
+        assert rows and not any(r.partial or r.capabilities.requires_variant for r in rows)
+        return
+    assert [row["partial"], local.partial] == [cached == "unfinished"] * 2
+    assert [
+        (c["can_chat"], c["requires_variant"], c["can_train"] or c["supports_lora"]) for c in caps
+    ] == [(cached != "embedding" and loads, loads, False)] * 2
+    if cached == "folder":  # another cache's copy loads by the folder's own path
+        scans = cache_inventory._scan_cached_models(
+            cache_scans = [scan_cache_dir(hub)], active_hub_cache = tmp_path
+        )
+        far = local_inventory._scan_hf_cache(hub, active_cache = False)
+        assert {scans[0]["load_id"], far[0].load_id} == {str(folder.parent / "mxfp4")}
+        # A folder download cut off after its config lists as a partial folder repo, not an unknown artifact.
+        (hub / "models--o--cfg" / "snapshots" / sha / "8-bit").mkdir(parents = True)
+        (hub / "models--o--cfg" / "snapshots" / sha / "8-bit" / "config.json").write_text("{}")
+        (hub / "models--o--cfg" / "blobs").mkdir()
+        (hub / "models--o--cfg" / "blobs" / "w.incomplete").write_bytes(b"x")
+        (cfg,) = [r for r in local_inventory._scan_hf_cache(hub) if "cfg" in r.id]
+        assert (cfg.partial, cfg.runtime, cfg.artifact_kind, cfg.inventory_id.split(":")[1]) == (
+            True,
+            "transformers",
+            "transformers_model",
+            "safetensors",
+        )
+
+
 @pytest.mark.parametrize("active_copy", ["none", "config_only", "missing_shard", "complete"])
 def test_a_precision_folder_in_a_previous_cache_loads_offline(
     monkeypatch, tmp_path, tmp_cache_home_allowed, active_copy
@@ -606,6 +682,7 @@ def test_memory_estimate_prices_the_picked_folder(monkeypatch, tmp_path):
     [
         (None, None, "reuse"),
         ("6-bit", None, "reload"),
+        ("6-bit", "bare", "reuse"),
         ("6-bit", "6-bit", "reuse"),
         ("6-bit", "8bit", "reload"),
         ("6-bit", "6-BIT", "reload"),
@@ -616,10 +693,14 @@ def test_a_request_reuses_only_the_resident_precision_folder(
     monkeypatch, resident_folder, requested, expected
 ):
     from hub.services.models import account_access
+    from hub.utils import mlx_variants
     from models.inference import LoadRequest
     from routes import inference
 
     calls = []
+    if requested == "bare":  # a bare id resolving to the resident folder is that folder
+        requested = None
+        monkeypatch.setattr(mlx_variants, "bare_load_precision_folder", lambda repo: "6-bit")
 
     def _record(step):
         def _stop(*args, **kwargs):

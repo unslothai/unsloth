@@ -5180,6 +5180,9 @@ class ModelConfig:
             check_model = identifier
 
         precision_folder = None
+        if not gguf_variant and not is_local and not is_lora:
+            from hub.utils.mlx_variants import bare_load_precision_folder
+            gguf_variant = bare_load_precision_folder(identifier)
         if gguf_variant and not is_local and not is_lora:
             from hub.utils.mlx_variants import precision_folder_config_dir
             folder_config = precision_folder_config_dir(identifier, gguf_variant.strip(), hf_token)

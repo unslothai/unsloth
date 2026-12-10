@@ -39,6 +39,7 @@ export function DownloadSection({
   mediaPage,
   assetRuntime,
   isMlx = false,
+  foldersOnly = false,
   onRunPrecision,
 }: {
   repoId: string;
@@ -71,6 +72,8 @@ export function DownloadSection({
   mediaPage?: MediaStudioPage;
   assetRuntime?: AssetRuntime;
   isMlx?: boolean;
+  /** Only precision folders are downloaded: the repo card's root checkpoint is not. */
+  foldersOnly?: boolean;
   onRunPrecision?: (selection: HubModelRunSelection) => void;
 }) {
   if (isGguf || preferredGgufFile) {
@@ -101,7 +104,8 @@ export function DownloadSection({
     <SafetensorsDownloadCard
       assetRuntime={assetRuntime}
       repoId={repoId}
-      isDownloaded={isDownloaded}
+      isDownloaded={isDownloaded && !foldersOnly}
+      holdsFolders={foldersOnly}
       isPartial={isPartial}
       partialTransport={partialTransport}
       partialResumable={partialResumable}
@@ -111,7 +115,7 @@ export function DownloadSection({
       isLoadingThisModel={isLoadingThisModel}
       cachePath={cachePath}
       knownBytes={knownBytes}
-      onRun={onRun ? () => onRun({}) : undefined}
+      onRun={onRun && !foldersOnly ? () => onRun({}) : undefined}
       onRunCheckpoint={onRunCheckpoint}
       runPending={runPending}
       onChange={onChange}

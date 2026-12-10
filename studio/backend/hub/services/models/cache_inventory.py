@@ -31,6 +31,7 @@ from hub.utils.snapshot_filters import (
     snapshot_download_size,
 )
 from hub.services.models.common import (
+    PRECISION_FOLDERS_TRAIN_BLOCK_REASON,
     _capabilities_for_format,
     _classify_non_gguf_model_format,
     _diffusers_pipeline_artifact_kind,
@@ -470,6 +471,7 @@ def _cache_inventory_fields(
     companion: bool = False,
     stt_only: bool = False,
     tts_only: bool = False,
+    precision_folder: Optional[Path] = None,
 ) -> dict:
     """Load identity plus the capability block for one cache row. The SOLE producer of a row's ``capabilities``: every flag is derived from the snapshot this row describes, so add new flags here rather than patching them on afterwards. *identity* is accepted already resolved so it cannot be resolved twice to different answers."""
     if identity is None:
@@ -481,7 +483,7 @@ def _cache_inventory_fields(
             payload_snapshots = payload_snapshots,
         )
     # The directory this row loads from: the non-GGUF scan passes only identity, so snapshot_path alone classified nothing.
-    classify_snapshot = identity.load_snapshot or snapshot_path
+    classify_snapshot = precision_folder or identity.load_snapshot or snapshot_path
     can_chat_override = None
     if classify_snapshot is not None:
         if model_format == "adapter":
@@ -515,6 +517,12 @@ def _cache_inventory_fields(
     # A VAE / text-encoder mirror holds no language model. Set HERE rather than left to the row's companion flag alone: startup auto-load filters on capabilities.can_chat, not on that flag.
     if companion:
         capabilities["can_chat"] = False
+    if precision_folder is not None:
+        capabilities.update(
+            can_train = False,
+            supports_lora = False,
+            train_block_reason = PRECISION_FOLDERS_TRAIN_BLOCK_REASON,
+        )
     return {
         "inventory_id": _local_inventory_id("cache", model_format, repo_id),
         "load_id": identity.load_id,
@@ -1394,6 +1402,17 @@ def _scan_cached_models(
                 # Flags are OR-ed over revisions, so no payload snapshot means no directory serves the row and it would reach for the Hub.
                 if not payload.payload_snapshots:
                     snapshot_partial = True
+                from hub.utils.mlx_variants import (
+                    folder_only_precision_folders,
+                    preferred_precision_folder,
+                )
+
+                # MLX precision folders and no root checkpoint load through a folder, as GGUF quants.
+                folders = folder_only_precision_folders(cached_id, repo_path)
+                precision_folder = None
+                if folders is not None:
+                    precision_folder = folders.get(preferred_precision_folder(folders))
+                    snapshot_partial = precision_folder is None
                 try:
                     from core.inference.native_audio import native_audio_type_from_local_path
                     native_audio_type = native_audio_type_from_local_path(str(load_snapshot or ""))
@@ -1491,8 +1510,13 @@ def _scan_cached_models(
                         companion = bool(row["companion"]),
                         stt_only = bool(is_whisper_stt),
                         tts_only = is_output_audio,
+                        requires_variant = precision_folder is not None,
+                        precision_folder = precision_folder,
                     )
                 )
+                # Another cache's folder loads by its path; a bare id resolves in the active cache first.
+                if precision_folder is not None and not row["active_cache"]:
+                    row["load_id"] = str(precision_folder)
                 # Pin the immutable snapshot, not the bare id: refs/main can move after this structural scan.
                 if row_task is None and pipeline_artifact_kind is not None:
                     row["load_id"] = str(load_snapshot)

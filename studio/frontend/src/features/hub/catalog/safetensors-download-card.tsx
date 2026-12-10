@@ -66,6 +66,7 @@ export function SafetensorsDownloadCard({
   partialTransport = null,
   partialResumable = false,
   companionPrefetch = false,
+  holdsFolders = false,
   modelFormat,
   isActive,
   isLoadingThisModel,
@@ -83,6 +84,8 @@ export function SafetensorsDownloadCard({
   partialTransport?: string | null;
   partialResumable?: boolean;
   companionPrefetch?: boolean;
+  /** Precision folders are cached though the root is not: Delete still applies. */
+  holdsFolders?: boolean;
   modelFormat?: ModelInventoryFormat | null;
   isActive: boolean;
   isLoadingThisModel: boolean;
@@ -226,7 +229,7 @@ export function SafetensorsDownloadCard({
     !cancelling &&
     !downloadAction.starting &&
     !isLoadingThisModel;
-  const hasCachedFiles = isDownloaded || isPartial || companionPrefetch;
+  const hasCachedFiles = isDownloaded || isPartial || companionPrefetch || holdsFolders;
   const canDelete =
     hasCachedFiles &&
     !downloading &&
@@ -316,7 +319,7 @@ export function SafetensorsDownloadCard({
             {/* Same 3-dots menu as GGUF, at repo level (no quant); pinning is
                 omitted here. Managed HF-cache repos only. */}
             {(isDownloaded ||
-              ((isPartial || companionPrefetch) && !downloading)) &&
+              ((isPartial || companionPrefetch || holdsFolders) && !downloading)) &&
               !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (
               <QuantOptionsMenu
                 repoId={repoId}

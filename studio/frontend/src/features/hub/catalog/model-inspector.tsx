@@ -837,6 +837,7 @@ export const ModelInspector = memo(function ModelInspector({
               runPending={runConfigPending}
               onChange={onInventoryChange}
               isMlx={isMlx}
+              foldersOnly={isMlx && !model.isGguf && model.requiresVariant === true}
               onRunPrecision={precisionRunAction}
               onRunCheckpoint={mediaPage === "images" && onRun && model.hubRepoId
                 ? (checkpointFilename) => onRun({ checkpointFilename }, "images")

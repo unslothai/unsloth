@@ -66,18 +66,9 @@ def _cached_folder_copies(repo_id: str) -> Iterator[tuple[str, Path]]:
     Per cache, the active one first: refs/main's copy, unless a Studio fetch of that folder at
     the same commit never finished; then the folder ledger, for a folder a later one-folder
     download left in an older snapshot."""
-    from hub.utils.hf_cache_state import iter_repo_cache_dirs, ref_snapshot_dir
-    from hub.utils.precision_ledger import read_ledger, recorded_copy
+    from hub.utils.hf_cache_state import iter_repo_cache_dirs
     from hub.utils.snapshot_reuse import repo_cache_dir
     from utils.hf_cache_settings import active_hf_hub_cache
-
-    def _copies(repo_dir: Path, main: Optional[Path]) -> Iterator[tuple[str, Path]]:
-        if main is not None:
-            yield from admitted_main_folders(repo_id, repo_dir, main).items()
-        for folder, entry in read_ledger(repo_dir).items():
-            path = recorded_copy(repo_dir, folder, entry)
-            if path is not None and is_complete_precision_checkpoint(path):
-                yield folder, path
 
     seen: set[str] = set()
     active = repo_cache_dir("model", repo_id, active_hf_hub_cache())
@@ -95,7 +86,107 @@ def _cached_folder_copies(repo_id: str) -> Iterator[tuple[str, Path]]:
         if key in seen:
             continue
         seen.add(key)
-        yield from _copies(repo_dir, main or ref_snapshot_dir(repo_dir))
+        yield from _repo_dir_copies(repo_id, repo_dir, main)
+
+
+def _repo_dir_copies(
+    repo_id: str,
+    repo_dir: Path,
+    main: Optional[Path] = None,
+) -> Iterator[tuple[str, Path]]:
+    from hub.utils.hf_cache_state import ref_snapshot_dir
+    from hub.utils.precision_ledger import read_ledger, recorded_copy
+
+    main = main or ref_snapshot_dir(repo_dir)
+    if main is not None:
+        yield from admitted_main_folders(repo_id, repo_dir, main).items()
+    for folder, entry in read_ledger(repo_dir).items():
+        path = recorded_copy(repo_dir, folder, entry)
+        if path is not None and is_complete_precision_checkpoint(path):
+            yield folder, path
+
+
+def repo_dir_precision_folders(repo_id: str, repo_dir: Path) -> dict[str, Path]:
+    """The folders one cache's copy of *repo_id* loads, by the rule ``_cached_folder_copies`` uses."""
+    found: dict[str, Path] = {}
+    for folder, path in _repo_dir_copies(repo_id, repo_dir):
+        found.setdefault(folder, path)
+    return found
+
+
+_ROOT_WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".ckpt", ".gguf", ".npz")
+_NAMED_BITS = {"mxfp4": 4, "nvfp4": 4, "fp8": 8, "fp32": 32, "f32": 32}  # bf16, fp16, f16: 16
+
+
+def _snapshots(repo_dir: Path) -> list[Path]:
+    try:
+        return [path for path in (repo_dir / "snapshots").iterdir() if path.is_dir()]
+    except OSError:
+        return []
+
+
+def _holds_root_checkpoint(snapshot: Path) -> bool:
+    try:
+        names = [child.name for child in snapshot.iterdir() if child.is_file()]
+    except OSError:
+        return False
+    if {"model_index.json", "modular_model_index.json"} & set(names):
+        return True
+    return "config.json" in names and any(n.lower().endswith(_ROOT_WEIGHT_SUFFIXES) for n in names)
+
+
+def folder_only_precision_folders(repo_id: str, repo_dir: Path) -> Optional[dict[str, Path]]:
+    """For one cache's copy holding precision folders and no root checkpoint in any revision, the
+    folders a load opens (empty while none is loadable); None for every other repo."""
+    from hub.utils.precision_ledger import read_ledger
+
+    snapshots = _snapshots(repo_dir)
+    if any(_holds_root_checkpoint(snapshot) for snapshot in snapshots):
+        return None
+
+    def _named(snapshot: Path) -> bool:
+        try:
+            return any(
+                PRECISION_FOLDER_RE.fullmatch(child.name) and (child / "config.json").is_file()
+                for child in snapshot.iterdir()
+            )
+        except OSError:
+            return False
+
+    if not read_ledger(repo_dir) and not any(_named(snapshot) for snapshot in snapshots):
+        return None
+    return repo_dir_precision_folders(repo_id, repo_dir)
+
+
+def _bits(folder: str) -> int:
+    name = folder.lower().removeprefix("mlx").lstrip("-_")
+    if match := re.match(r"([0-9]{1,2})[-_]?bit", name):
+        return int(match.group(1))
+    return _NAMED_BITS.get(name, 16)
+
+
+def bare_load_precision_folder(repo_id: str) -> Optional[str]:
+    """The cached folder a bare-id load opens when no cache holds a root checkpoint, as a bare
+    GGUF id opens a cached quant."""
+    from hub.utils.hf_cache_state import iter_repo_cache_dirs
+
+    try:
+        if any(
+            _holds_root_checkpoint(snapshot)
+            for repo_dir in iter_repo_cache_dirs("model", repo_id)
+            for snapshot in _snapshots(repo_dir)
+        ):
+            return None
+        folders = cached_precision_folders(repo_id)
+    except Exception as exc:  # noqa: BLE001 - an unreadable cache leaves the bare id as it was
+        logger.debug("No cached precision folder for %s: %s", repo_id, exc)
+        return None
+    return preferred_precision_folder(folders)
+
+
+def preferred_precision_folder(folders) -> Optional[str]:
+    """4-bit, else the nearest wider, else the nearest narrower: the folder a bare id means."""
+    return min(folders, key = lambda f: (_bits(f) < 4, abs(_bits(f) - 4), f.lower()), default = None)
 
 
 def cached_precision_folders(repo_id: str) -> dict[str, Path]:
