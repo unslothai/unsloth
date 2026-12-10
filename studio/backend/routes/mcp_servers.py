@@ -1063,10 +1063,10 @@ async def call_mcp_ui_tool(
         is_potentially_unsafe_tool_call,
         mcp_tool_definition,
     )
-    from state.tool_policy import get_tool_policy
+    from state.tool_policy import get_tool_policy, tools_off_message
 
     if get_tool_policy() is False:
-        raise HTTPException(status_code = 403, detail = "Tools are disabled on this server")
+        raise HTTPException(status_code = 403, detail = tools_off_message())
     server = _ui_server_or_404(server_id, via_api_key)
     await _ui_project_gate(server_id, payload.session_id)
     tool_name = (payload.tool_name or "").strip()

@@ -292,6 +292,7 @@ import {
   formatPrefillTimeLeft,
   prefillPercent,
   runningReplyTail,
+  ToolCallsPausedNotice,
 } from "@/features/chat";
 import { replySourceMarkdown } from "@/features/chat/utils/reply-source-markdown";
 import { toolResultModelText } from "@/features/chat/api/chat-adapter";
@@ -3188,6 +3189,7 @@ const ComposerAnimated: FC<{
 }> = ({ disabled, threadId, menuSide, disableQueue }) => {
   return (
     <div className="unsloth-composer-shell relative mx-auto min-w-0 w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width,46rem))]">
+      <ToolCallsPausedNotice />
       <div className="relative z-10 w-full">
         <Composer
           disabled={disabled}

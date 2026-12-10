@@ -753,12 +753,16 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
 
 def _tool_fields(web_search: bool, mcp_enabled: bool) -> dict:
     """Use only tools explicitly enabled on the task, with no interactive approval."""
-    from state.tool_policy import get_tool_policy
+    from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, get_tool_policy, tool_calls_paused
 
     # --disable-tools also covers a connection's hosted search, which the local loop's veto would not reach.
     if get_tool_policy() is False:
         if mcp_enabled:
-            raise RunFailed(message = "MCP tools are disabled in Unsloth.")
+            raise RunFailed(
+                message = TOOL_CALLS_PAUSED_MESSAGE
+                if tool_calls_paused()
+                else "MCP tools are disabled in Unsloth."
+            )
         web_search = False
     if not web_search and not mcp_enabled:
         # Both opt-outs: --enable-tools overrides enable_tools, and an omitted enabled_tools
