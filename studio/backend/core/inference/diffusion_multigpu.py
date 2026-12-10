@@ -395,6 +395,29 @@ def models_kept_loaded() -> bool:
         return False
 
 
+def _masked_host_reason() -> Optional[str]:
+    """Why Automatic stays on one card when CUDA_VISIBLE_DEVICES shows one card of a host nvidia-smi counts several
+    on, else None. Cached device, mask and count only."""
+    try:
+        from utils.hardware import hardware as hw
+
+        mask = os.environ.get("CUDA_VISIBLE_DEVICES")
+        if mask is None or hw.IS_ROCM or hw.get_device() != hw.DeviceType.CUDA:
+            return None
+        visible = hw.get_parent_visible_gpu_ids()
+        if len(visible) != 1:
+            return None
+        physical = int(hw.get_physical_gpu_count())
+        if not hw._physical_gpu_count_from_smi or physical < 2:
+            return None
+        return (
+            f"only 1 of the {physical} CUDA cards on this host is visible to Studio "
+            f"(CUDA_VISIBLE_DEVICES={mask.strip()}); Automatic placement can use another card only when it is visible"
+        )
+    except Exception:  # noqa: BLE001 -- informational only
+        return None
+
+
 def automatic_selection(primary: Optional[int]) -> Optional[MultiGpuSelection]:
     """The selection of an automatic load: the ranked card (or the current one) plus every other parent-visible CUDA
     card. None on one GPU, ROCm, XPU, MPS and CPU (the same cheap gate automatic ranking uses)."""
@@ -409,7 +432,12 @@ def automatic_selection_and_reason(
         return None, None
     try:
         from .diffusion_device import auto_cuda_ranking_possible, resolve_diffusion_device_target
-        if not auto_cuda_ranking_possible() or resolve_diffusion_device_target().device != "cuda":
+        if not auto_cuda_ranking_possible():
+            masked = _masked_host_reason()
+            if masked is None or resolve_diffusion_device_target().device != "cuda":
+                return None, None
+            return None, masked
+        if resolve_diffusion_device_target().device != "cuda":
             return None, None
     except Exception:  # noqa: BLE001 -- an unreadable host keeps one card
         return None, None
