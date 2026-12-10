@@ -272,7 +272,10 @@ def _pipeline_complete(
 
 
 def _planned_root_text_encoder(
-    fam: Any, request: Any, gpu_ordinal: Any = None, base: Any = None
+    fam: Any,
+    request: Any,
+    gpu_ordinal: Any = None,
+    base: Any = None,
 ) -> bool:
     """Whether the request's resolved text_encoder_quant loads from a pre-cast fp8 or int8 source on this target."""
     from core.inference.diffusion_device import resolve_diffusion_device_target
@@ -327,7 +330,11 @@ def _root_text_encoder_bytes(fam: Any, root: Any) -> int:
 
 
 def _prequant_transformer_bytes(
-    fam: Any, request: Any, dirs: list, gpu_ordinal: Any = None, base: Any = None
+    fam: Any,
+    request: Any,
+    dirs: list,
+    gpu_ordinal: Any = None,
+    base: Any = None,
 ) -> Optional[int]:
     """Bytes of the cached prequantized transformer an int8 or fp8 load seeds from, for a base pipeline without
     its own transformer. None when the load reads the base transformer (bf16, a LoRA) or either side is not on disk."""
