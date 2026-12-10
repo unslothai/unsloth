@@ -38,6 +38,7 @@ from hub.schemas.inventory import (
     CachedGgufResponse,
     CachedModelsResponse,
     DeleteCachedModelResponse,
+    DeleteEngramTableResponse,
     DeleteImpactResponse,
     GgufVariantsResponse,
     HiddenModelsResponse,
@@ -430,3 +431,13 @@ async def delete_cached_model(
         resolve_host_path_reference(cache_path) or cache_path,
         only_if_orphan,
     )
+
+
+@router.delete("/engram-table", response_model = DeleteEngramTableResponse)
+async def delete_engram_table(
+    repo_id: str = Body(...),
+    precision: str = Body(...),
+    current_subject: str = Depends(get_current_subject),
+):
+    """Delete one downloaded standalone Engram table; a quant's built-in table is refused."""
+    return await deletion.delete_engram_table_response(repo_id, precision)

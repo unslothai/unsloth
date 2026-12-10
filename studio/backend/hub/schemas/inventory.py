@@ -33,6 +33,10 @@ class EngramTableDetail(BaseModel):
     filename: str = Field(..., description = "Repo path of the table file")
     size_bytes: int = Field(0, description = "File size in bytes")
     downloaded: bool = Field(False, description = "Whether the table is in the local HF cache")
+    deletable: bool = Field(
+        False,
+        description = "Whether a standalone copy is cached; a quant's built-in table never is",
+    )
 
 
 class GgufVariantDetail(BaseModel):
@@ -460,6 +464,13 @@ class DeleteCachedModelResponse(BaseModel):
     status: str
     repo_id: str
     variant: Optional[str] = None
+
+
+class DeleteEngramTableResponse(BaseModel):
+    status: str
+    repo_id: str
+    precision: str
+    deleted_bytes: int = 0
 
 
 class CompanionAssetInfo(BaseModel):

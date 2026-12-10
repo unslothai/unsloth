@@ -508,6 +508,7 @@ _ROUTES_WITHOUT_HOST_PATHS = {
     "get_active_downloads": "repo ids and byte counts",
     "delete_impact": "repo ids, byte counts and blockers",
     "delete_cached_model": "status, repo id and variant",
+    "delete_engram_table": "status, repo id, precision and a byte count",
     "reveal_local_model": "status only",
     "delete_local_model": "status only",
 }
