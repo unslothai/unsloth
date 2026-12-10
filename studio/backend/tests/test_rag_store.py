@@ -107,6 +107,39 @@ def test_a_word_with_combining_marks_matches_whole_not_its_letters(rag_conn, tar
     assert store.lexical_matching_ids(rag_conn, ["target:0", "other:0"], expression) == {"target:0"}
 
 
+@pytest.mark.parametrize(
+    "stored_nukta", ["\u095e", "\u092b\u093c"], ids = ["precomposed", "decomposed"]
+)
+@pytest.mark.parametrize(
+    "typed_nukta", ["\u095e", "\u092b\u093c"], ids = ["precomposed", "decomposed"]
+)
+def test_a_nukta_letter_matches_either_spelling(rag_conn, stored_nukta, typed_nukta):
+    _add_doc(
+        rag_conn,
+        "kb_a",
+        "target",
+        "t.txt",
+        "h1",
+        [f"{stored_nukta}\u093e\u0907\u0932 \u0916\u094b\u0932\u094b"],
+    )
+    _add_doc(rag_conn, "kb_a", "other", "o.txt", "h2", ["\u0906\u091c \u0926\u093e\u0932"])
+    word = f"{typed_nukta}\u093e\u0907\u0932"
+
+    assert [cid for cid, _ in store.search_lexical(rag_conn, "kb_a", word, 10)] == ["target:0"]
+    (expression,) = store.conversation_match_queries(word)
+    assert store.lexical_matching_ids(rag_conn, ["target:0", "other:0"], expression) == {"target:0"}
+
+
+def test_an_uncased_word_is_not_an_identifier():
+    assert store.conversation_match_queries("llama \u0915\u094d\u092f\u093e \u0939\u0948?") == [
+        '"llama" OR "\u0915\u094d\u092f\u093e" OR "\u0939\u0948"'
+    ]
+    assert (
+        store.conversation_match_queries("about LLAMA \u0915\u094d\u092f\u093e \u0939\u0948?")[0]
+        == '"llama"'
+    )
+
+
 def test_latin_cjk_and_unspaced_scripts_search_as_before(rag_conn):
     _add_doc(rag_conn, "kb_a", "en", "en.txt", "h1", ["Our refund policy covers e-mail orders."])
     _add_doc(rag_conn, "kb_a", "zh", "zh.txt", "h2", ["我们的退款政策：购买后30天内可以退款。"])

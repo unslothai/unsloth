@@ -80,9 +80,25 @@ _MARKS = "".join(
     if unicodedata.category(c) in ("Mn", "Mc") and not _UNSPACED_OR_SELECTOR.match(c)
 )
 _TOKEN = re.compile(f"\\w[\\w{_MARKS}]*", re.UNICODE)
+_NON_LATIN_MARK = re.compile("[%s]" % re.sub("[\u0300-\u036f]", "", _MARKS))
+# NFC leaves these decomposed (e.g. nukta letters), so an index may hold either spelling.
+_EXCLUDED = {
+    unicodedata.normalize("NFD", c): c
+    for c in map(chr, range(0x20000))
+    if len(unicodedata.normalize("NFC", c)) > 1
+}
+_EXCLUDED_RE = re.compile("|".join(sorted(map(re.escape, _EXCLUDED), key = len, reverse = True)))
 _CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
 # Quotes mark a word being named rather than used; non-greedy and single-line so an unclosed quote spans nothing.
 _QUOTED = re.compile(r"\"([^\"\n]+)\"|\u201c([^\u201d\n]+)\u201d|'([^'\n]+)'|`([^`\n]+)`")
+
+
+def _spellings(word: str) -> list[str]:
+    nfd = unicodedata.normalize("NFD", word)
+    if not _NON_LATIN_MARK.search(nfd):
+        return [word]
+    composed = _EXCLUDED_RE.sub(lambda m: _EXCLUDED[m.group()], nfd)
+    return list(dict.fromkeys([word, unicodedata.normalize("NFC", word), nfd, composed]))
 
 
 def _terms(token: str) -> list[str]:
@@ -91,7 +107,7 @@ def _terms(token: str) -> list[str]:
         if i % 2:
             terms.extend(" ".join(part[j : j + 2]) for j in range(max(1, len(part) - 1)))
         elif part:
-            terms.append(part)
+            terms.extend(_spellings(part))
     return terms
 
 
@@ -134,7 +150,7 @@ def _is_identifier(token: str, raw_tokens: frozenset[str]) -> bool:
     if _HAS_DIGIT.search(token):
         # A bare number needs LENGTH to be a name, else "answer in 2 sentences" filters the archive on "2".
         return bool(_HAS_LETTER.search(token)) or len(token) >= 3
-    return len(token) >= 3 and token.upper() in raw_tokens
+    return len(token) >= 3 and token.upper() != token and token.upper() in raw_tokens
 
 
 def conversation_match_queries(query: str) -> list[str]:
@@ -155,7 +171,9 @@ def conversation_match_queries(query: str) -> list[str]:
     permissive = _or_terms(content)
     if not identifiers:
         return [permissive]
-    focused = " OR ".join('"' + " ".join(rag_db.fts_text(t).split()) + '"' for t in identifiers)
+    focused = " OR ".join(
+        '"' + " ".join(rag_db.fts_text(s).split()) + '"' for t in identifiers for s in _spellings(t)
+    )
     return [focused] if focused == permissive else [focused, permissive]
 
 
