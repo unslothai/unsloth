@@ -143,7 +143,8 @@ def test_release_unmaps_the_checkpoint_pages_a_pin_replaced(tmp_path):
     # what a pin does: the module now points at new host copies; something else still holds the views
     for p in module.parameters():
         p.data = p.data.clone()
-    freed = release(module, sources)
+    assert release(module, sources) is None  # queued: the madvise runs on the worker
+    freed = release.finish()
     assert freed >= 3 * (4 << 20) - 3 * 2 * 4096
     assert _mapped_rss_kib(path) <= 3 * 2 * 4
     for i, src in enumerate(sources):
@@ -160,7 +161,8 @@ def test_release_keeps_pages_the_module_still_points_at(tmp_path):
         pytest.skip("this safetensors build does not map tensors")
     release = pf.mapped_source_releaser()
     assert release is not None
-    assert release(module, pf._cpu_leaves(module)) == 0
+    release(module, pf._cpu_leaves(module))
+    assert release.finish() == 0
     assert _mapped_rss_kib(path) == before
 
 
@@ -176,7 +178,29 @@ def test_release_never_drops_written_private_pages(tmp_path):
         p.data = p.data.clone()
     if release is not None:
         release(module, sources)
+        release.finish()
     assert bool((sources[0] == 7.0).all())
+
+
+@linux_only
+def test_release_skips_anonymous_sources_without_reading_smaps(monkeypatch):
+    import core.inference.video_minimax_h3_te as te
+
+    module = torch.nn.Module()
+    module.register_parameter(
+        "w", torch.nn.Parameter(torch.full((1 << 20,), 3.0), requires_grad = False)
+    )
+    sources = pf._cpu_leaves(module)
+    module.w.data = module.w.data.clone()
+    calls = []
+    monkeypatch.setattr(te, "_clean_file_mappings", lambda *a, **k: calls.append(1) or [])
+    release = pf.mapped_source_releaser()
+    if release is None:
+        pytest.skip("no file mappings in this process")
+    release(module, sources)
+    assert release.finish() == 0
+    assert calls == []  # an anonymous source never pays for the smaps read
+    assert bool((sources[0] == 3.0).all())
 
 
 def test_release_is_off_under_the_kill_switch(monkeypatch):

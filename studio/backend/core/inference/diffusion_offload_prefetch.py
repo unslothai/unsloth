@@ -94,9 +94,72 @@ def _cpu_leaves(module: Any) -> list:
     return out
 
 
-def mapped_source_releaser() -> Optional[Any]:
-    """``release(module, sources) -> bytes``: unmaps the clean checkpoint pages behind ``sources`` that ``module`` no
-    longer points at, or None (off, not Linux, no clean file mapping).
+class _MappedSourceReleaser:
+    """Unmaps, off the load thread, the clean checkpoint pages behind sources a pinned member no longer points at.
+
+    The caller only reads /proc/self/maps once and filters each member's sources to file-backed ones the module dropped;
+    one worker thread reads /proc/self/smaps (once, on the first file-backed source) and runs the madvise calls while the
+    next members pin. ``finish()`` waits for it and returns the bytes released."""
+
+    def __init__(self, files: list):
+        import bisect
+
+        self._bisect = bisect.bisect_right
+        self._files = files
+        self._starts = [m[0] for m in files]
+        self._pool = None
+        self._futures: list = []
+        self._release: Any = None
+
+    def _file_backed(self, src: Any) -> bool:
+        ptr = int(src.data_ptr())
+        i = self._bisect(self._starts, ptr) - 1
+        return i >= 0 and ptr + int(src.numel()) * int(src.element_size()) <= self._files[i][1]
+
+    def _work(self, sources: list) -> int:
+        if self._release is None:
+            from .video_minimax_h3_te import _clean_file_mappings, _mapped_page_release
+            clean = _clean_file_mappings()
+            self._release = (_mapped_page_release(clean) if clean else None) or False
+        if self._release is False:
+            return 0
+        freed = 0
+        for src in sources:
+            try:
+                freed += int(self._release(src) or 0)
+            except Exception:  # noqa: BLE001 - accounting only
+                pass
+        return freed
+
+    def __call__(self, module: Any, sources: Sequence[Any]) -> None:
+        try:
+            live = {int(leaf.data_ptr()) for leaf in _cpu_leaves(module)}
+            dropped = [s for s in sources if int(s.data_ptr()) not in live and self._file_backed(s)]
+        except Exception:  # noqa: BLE001 - nothing released is the old behaviour
+            return
+        if not dropped:
+            return
+        if self._pool is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._pool = ThreadPoolExecutor(1, thread_name_prefix = "unsloth-pin-release")
+        self._futures.append(self._pool.submit(self._work, dropped))
+
+    def finish(self) -> int:
+        freed = 0
+        for future in self._futures:
+            try:
+                freed += int(future.result() or 0)
+            except Exception:  # noqa: BLE001
+                pass
+        self._futures.clear()
+        if self._pool is not None:
+            self._pool.shutdown(wait = True)
+            self._pool = None
+        return freed
+
+
+def mapped_source_releaser() -> Optional[_MappedSourceReleaser]:
+    """A ``_MappedSourceReleaser``, or None (off, not Linux, no file mapping).
 
     A pin copies each weight out of its safetensors mmap view, and the views stay mapped while anything still holds
     them, so pins plus the hot mapped source peak at twice the pinned bytes under a memory limit (MiniMax-H3-Image on a
@@ -107,29 +170,11 @@ def mapped_source_releaser() -> Optional[Any]:
     if not pin_release_mapped_enabled() or not sys.platform.startswith("linux"):
         return None
     try:
-        from .video_minimax_h3_te import _clean_file_mappings, _mapped_page_release
-        mappings = _clean_file_mappings()
-        release = _mapped_page_release(mappings) if mappings else None
+        from .video_minimax_h3_te import _file_mappings
+        files = _file_mappings()
     except Exception:  # noqa: BLE001 - nothing released is the old behaviour
         return None
-    if release is None:
-        return None
-
-    def _release(module: Any, sources: Sequence[Any]) -> int:
-        try:
-            live = {int(leaf.data_ptr()) for leaf in _cpu_leaves(module)}
-        except Exception:  # noqa: BLE001
-            return 0
-        freed = 0
-        for src in sources:
-            try:
-                if int(src.data_ptr()) not in live:
-                    freed += int(release(src) or 0)
-            except Exception:  # noqa: BLE001 - accounting only
-                pass
-        return freed
-
-    return _release
+    return _MappedSourceReleaser(files) if files else None
 
 
 def seed_list_order_enabled() -> bool:
@@ -1909,6 +1954,7 @@ def stream_module_list(
     streamer = PrefetchedListStreamer()
     # a failure puts newly streamed members back here
     origin: dict = {}
+    release = None
     try:
         from .diffusion_memory import install_group_offload_buffer_restore
 
@@ -1930,7 +1976,6 @@ def stream_module_list(
         ) or torch.cuda.Stream(device = onload)
         streamer.arenas = list(reuse_arenas)
         release = mapped_source_releaser() if fresh else None
-        released = 0
         with pinned_arena_for_group_offload(expected_bytes = expected) as arena:
             for block in streamed:
                 group = reuse.get(id(block))
@@ -1952,9 +1997,11 @@ def stream_module_list(
                 streamer.groups.append(group)
                 if sources:
                     # per member, so the mapped source never piles up beside the pins
-                    released += release(block, sources)
+                    release(block, sources)
                     sources = ()
         streamer.arena = arena
+        released = release.finish() if release is not None else 0
+        release = None
         if released and logger is not None:
             logger.info(
                 "diffusion.memory: %s unmapped %.2f GB of checkpoint pages its pinned copies replaced",
@@ -2017,6 +2064,8 @@ def stream_module_list(
         streamer.replaced_bytes = int(replaced)
         bump_placement_epoch()
     except Exception as exc:  # noqa: BLE001 - the caller's pageable streamer takes the members as they are now
+        if release is not None:
+            release.finish()
         detached = streamer._unhook(offload = False)
         for group in streamer._fresh:
             cpu = getattr(group, "cpu_param_dict", None)
