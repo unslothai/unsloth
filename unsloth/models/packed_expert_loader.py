@@ -752,8 +752,9 @@ def _fp8_converted_from_16bit(model) -> bool:
 
 
 # GPU classes (compute capability) where load_in_fp8's block-FP8 experts are measured no slower per step than the
-# bf16 grouped GEMM they replace. None yet: on an RTX PRO 6000 (sm120, OLMoE-1B-7B, 512 tokens) a LoRA step took
-# 0.057 s against 0.044 s, for 40% less training memory. So the experts stay 16 bit by default and one line names
+# bf16 grouped GEMM they replace. None yet: on an RTX PRO 6000 (sm120) a LoRA step on OLMoE-1B-7B at 512 tokens took
+# 0.057 s against 0.044 s, while Qwen3-30B-A3B at 2048 tokens took 0.244 s against 0.286 s, both with about 40% less
+# training memory. The cost depends on the model, so the experts stay 16 bit by default and one line names
 # UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block, which quantizes them anywhere.
 _FP8_EXPERTS_MEASURED = ()
 
@@ -812,7 +813,7 @@ def quantize_moe_experts_if_requested(
                 print(
                     f"Unsloth: load_in_fp8 keeps the routed experts in 16 bit ({reason}). "
                     "Set UNSLOTH_MOE_EXPERTS_QUANTIZE=fp8_block to store them in block FP8: about half their "
-                    "memory, at some step time."
+                    "memory. Larger MoE steps measured faster, small ones slower."
                 )
                 return 0
     else:
