@@ -421,8 +421,9 @@ def _compile_step_begin(trainer):
     state["steps"] += 1
 
 
-def _timing_step_begin(trainer):
-    """Files the previous step's training_step time unless torch.compile ran since that step began."""
+def _timing_step_begin(trainer, samples = None):
+    """Files the previous step's training_step time unless torch.compile ran since that step began or it was an
+    epoch's short remainder step (fewer micro-batches, so not comparable)."""
     state = trainer.__dict__.setdefault(
         "_unsloth_layer_major_timing",
         {
@@ -435,16 +436,24 @@ def _timing_step_begin(trainer):
             "decided": False,
             "warm": False,
             "end": None,
+            "full": True,
         },
     )
     now = time.perf_counter()
     epoch = compile_epoch() if compile_epoch is not None else None
-    if state["t"] is not None and state["end"] is not None and epoch == state["epoch"]:
+    if (
+        state["t"] is not None
+        and state["end"] is not None
+        and state["full"]
+        and epoch == state["epoch"]
+    ):
         # The first step pays one-time costs (CUDA and kernel warm-up, cold page cache), so it is not a baseline.
         if state["warm"]:
             state["win" if state["kind"] == "win" else "std"].append(state["end"] - state["t"])
         state["warm"] = True
     state["t"], state["epoch"], state["kind"], state["end"] = now, epoch, "std", None
+    ga = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", None)
+    state["full"] = not isinstance(samples, list) or not isinstance(ga, int) or len(samples) >= ga
 
 
 def _timing_step_end(trainer):
@@ -1690,7 +1699,7 @@ def patch_layer_major_gradient_accumulation(Trainer):
     def _get_batch_samples(self, *args, **kwargs):
         out = get_batch_samples(self, *args, **kwargs)
         _compile_step_begin(self)
-        _timing_step_begin(self)
+        _timing_step_begin(self, out[0] if isinstance(out, tuple) and out else None)
         if "_unsloth_layer_major_rng" in self.__dict__:
             _rng_flush(
                 self

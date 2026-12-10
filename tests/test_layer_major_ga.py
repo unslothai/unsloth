@@ -1707,3 +1707,34 @@ def test_auto_keeps_windows_only_when_they_are_not_slower(
     assert _windows(engine) == windows, out
     assert ("layer-major steps took" in out) == (window_s > 1.0)
     _same(base, run)
+
+
+def test_auto_timing_skips_short_remainder_steps(ga, tmp_path, monkeypatch, capsys):
+    """An epoch's last step with one micro-batch (14 rows: 3, 3, then 1 micro-batch) runs standard and fast; timing
+    it beside full steps would make clearly faster windows look slower and turn them off."""
+    import types
+
+    mod, engine = ga
+    _needs_rng_plans(mod)
+    monkeypatch.setattr(_Data.__init__, "__defaults__", (14,))
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 12)
+    clock = [0.0]
+
+    def perf_counter():
+        state = _LAST[0].__dict__.get("_unsloth_layer_major_timing") if _LAST else None
+        if (
+            sys._getframe(1).f_code.co_name != "_timing_step_begin"
+            and state is not None
+            and state["end"] is None
+        ):
+            clock[0] += 0.7 if state["kind"] == "win" else (1.0 if state["full"] else 0.1)
+        return clock[0]
+
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(perf_counter = perf_counter))
+    capsys.readouterr()
+    engine.layer_major_stats(reset = True)
+    run = _train(mod, tmp_path, monkeypatch, "auto", steps = 12, stall = 50.0)
+    out = capsys.readouterr().out
+    assert "layer-major steps took" not in out, out
+    assert _windows(engine) > 3, out
+    _same(base, run)
