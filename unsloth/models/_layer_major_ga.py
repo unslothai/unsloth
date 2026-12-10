@@ -429,19 +429,29 @@ def _timing_live(trainer, state):
     return auto is not None and auto["steps"] > 0 and auto["on"] is not False
 
 
-def _timing_sync():
+def _timing_devices(trainer):
+    """The accelerator devices the model's parameters and buffers live on (swapped layers' host copies excluded)."""
+    model = getattr(trainer, "model", None)
+    if model is None:
+        return ()
+    tensors = list(model.parameters()) + list(model.buffers())
+    return tuple(
+        sorted(
+            {t.device for t in tensors if t.device.type not in ("cpu", "meta")},
+            key = lambda d: (d.type, d.index if d.index is not None else -1),
+        )
+    )
+
+
+def _timing_sync(trainer, state):
     # training_step returns with kernels still queued: wait for them so each timed step holds its own device work.
-    if torch.cuda.is_available():
-        for i in range(torch.cuda.device_count()):
-            torch.cuda.synchronize(i)
-        return
-    accelerator = getattr(torch, "accelerator", None)
-    if (
-        accelerator is not None
-        and hasattr(accelerator, "synchronize")
-        and accelerator.is_available()
-    ):
-        accelerator.synchronize()
+    # Only the model's devices: synchronizing another visible card would create a context (memory) on it.
+    if state.get("devices") is None:
+        state["devices"] = _timing_devices(trainer)
+    for device in state["devices"]:
+        module = getattr(torch, device.type, None)
+        if module is not None and hasattr(module, "synchronize"):
+            module.synchronize(device)
 
 
 def _timing_step_begin(trainer, samples = None):
@@ -463,7 +473,7 @@ def _timing_step_begin(trainer, samples = None):
         },
     )
     if _timing_live(trainer, state):
-        _timing_sync()
+        _timing_sync(trainer, state)
     now = time.perf_counter()
     epoch = compile_epoch() if compile_epoch is not None else None
     if (
@@ -488,7 +498,7 @@ def _timing_step_end(trainer):
         state["calls"] += 1
         # Only after the step's last micro-batch: a sync per micro-batch would serialise the standard steps' overlap.
         if state["calls"] >= state["n"] and _timing_live(trainer, state):
-            _timing_sync()
+            _timing_sync(trainer, state)
         state["end"] = time.perf_counter()
 
 

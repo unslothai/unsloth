@@ -1704,7 +1704,7 @@ def test_auto_keeps_windows_only_when_they_are_not_slower(
     monkeypatch.setattr(
         mod,
         "_timing_sync",
-        lambda: synced.append(_LAST[0].__dict__["_unsloth_layer_major_timing"]["decided"]),
+        lambda trainer, state: synced.append(state["decided"]),
     )
     capsys.readouterr()
     engine.layer_major_stats(reset = True)
@@ -1758,6 +1758,24 @@ def test_timing_syncs_only_while_auto_can_decide(
     boundaries add no device syncs beyond the probe steps (one at each end of steps 1-2, one at step 3's start)."""
     mod, _ = ga
     synced = []
-    monkeypatch.setattr(mod, "_timing_sync", lambda: synced.append(1))
+    monkeypatch.setattr(mod, "_timing_sync", lambda trainer, state: synced.append(1))
     _train(mod, tmp_path, monkeypatch, mode, swap = swap, steps = 8, stall = stall)
     assert len(synced) <= most, len(synced)
+
+
+def test_timing_sync_targets_only_the_model_devices(ga, monkeypatch):
+    """The sync waits on the model's own accelerator devices, never every visible card (a context on an unused card
+    costs memory on each DDP rank): a CPU model syncs nothing, a model on cuda:1 syncs only cuda:1."""
+    import types
+
+    mod, _ = ga
+    calls = []
+    fake = types.SimpleNamespace(synchronize = lambda device: calls.append(str(device)))
+    monkeypatch.setattr(mod.torch, "cuda", fake, raising = False)
+    trainer = types.SimpleNamespace(model = torch.nn.Linear(2, 2))
+    state = {}
+    mod._timing_sync(trainer, state)
+    assert calls == [] and state["devices"] == ()
+    state = {"devices": (torch.device("cuda", 1),)}
+    mod._timing_sync(trainer, state)
+    assert calls == ["cuda:1"]
