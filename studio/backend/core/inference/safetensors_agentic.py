@@ -89,7 +89,11 @@ from core.inference.chat_template_helpers import (
     forced_tool_name,
     forced_turn_tools,
 )
-from core.inference.passthrough_healing import nudge_enabled
+from core.inference.passthrough_healing import (
+    _coerce_promoted_arguments,
+    _tool_schemas_by_name,
+    nudge_enabled,
+)
 from state.tool_approvals import (
     DECISION_EXPIRED,
     TOOL_APPROVAL_EXPIRED_MESSAGE,
@@ -1431,14 +1435,19 @@ def run_safetensors_tool_loop(
             novel_kept = 0
             novel_at_last_keep: dict = {}
             deduped: list = []
+            # Client calls the turn offers; an unoffered one is deduped like any other call.
+            _client_offered = client_tool_names & set(_active_tool_names(active_tools))
             if not deduplicate_tool_calls:
                 deduped = tool_calls[:_MAX_TOOL_CALLS_PER_TURN]
                 over_cap = tool_calls[_MAX_TOOL_CALLS_PER_TURN:]
             for _tc in tool_calls if deduplicate_tool_calls else ():
                 _fn = _tc.get("function", {}) or {}
                 _key = (_fn.get("name", ""), str(_fn.get("arguments", "")))
+                # The caller runs its own calls: two identical ones are two calls.
+                if tool_controller.resolved_tool_name(_fn.get("name", "")) in _client_offered:
+                    pass
                 # An unseeded generator: two identical calls are two outputs, and each is new work.
-                if _reruns_after_new_work(_fn.get("name")) and repeatable(_fn.get("name")):
+                elif _reruns_after_new_work(_fn.get("name")) and repeatable(_fn.get("name")):
                     if not reads_only(_fn.get("name")):
                         novel_kept += 1
                     novel_at_last_keep[_key] = novel_kept
@@ -1487,6 +1496,16 @@ def run_safetensors_tool_loop(
             tool_controller.resolved_tool_name,
         )
         if _client_calls:
+            # Typed to the caller's schema as the passthrough does: XML calls carry string values.
+            _schemas = _tool_schemas_by_name(active_tools)
+            for _call in _client_calls if auto_heal_tool_calls else ():
+                _function = _call["function"]
+                _typed = _coerce_promoted_arguments(
+                    _function["arguments"], _function["name"], _schemas
+                )
+                # Escaped as the parser writes them, so a lone surrogate stays encodable.
+                if _typed is not None:
+                    _function["arguments"] = json.dumps(_typed)
             if provisional_render_html_started and not provisional_resolved:
                 yield {
                     "type": "tool_end",
