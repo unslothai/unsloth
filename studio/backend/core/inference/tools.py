@@ -16610,9 +16610,13 @@ def _last_searchable_text(messages):
 
 
 def _last_user_text(conversation: list[dict]) -> str:
-    """Plain text of the most recent user turn (text parts only)."""
+    """Plain text of the most recent real user turn (text parts only)."""
+    from core.inference.resume_history import is_internal_context_message
+
     for msg in reversed(conversation):
         if msg.get("role") != "user":
+            continue
+        if is_internal_context_message(msg):
             continue
         content = msg.get("content")
         if isinstance(content, str):

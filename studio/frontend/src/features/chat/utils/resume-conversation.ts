@@ -4,6 +4,20 @@
 export const CONTINUE_RESPONSE_EVENT = "unsloth:continue-response";
 export const WORK_RESUME_KEY = "unslothWorkResume";
 
+/** Matches the adapter's audio-output branch, which synthesizes rather than chats. */
+export function resumeAllowsModel(model: { isAudio?: boolean; hasAudioInput?: boolean } | undefined): boolean {
+  return !(model?.isAudio && !model.hasAudioInput);
+}
+
+export function resumeSupportsCompaction(capabilities: {
+  external: boolean;
+  supportsTools: boolean;
+  resumableBackend: boolean;
+  npu: boolean;
+}): boolean {
+  return capabilities.external || (capabilities.supportsTools && (capabilities.resumableBackend || capabilities.npu));
+}
+
 export const RESUME_INSTRUCTION =
   "The user stopped your reply and has now resumed it. Resume your current work. Preserve completed work and tool results. " +
   "Do not repeat completed actions. If an interrupted tool's outcome is unknown, check its state " +

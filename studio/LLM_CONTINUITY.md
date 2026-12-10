@@ -15,8 +15,9 @@ depends on the inference backend, as it does for the existing menu action.
 
 Before resuming, Studio checks context capacity. Exact counting is used where
 available; otherwise the check is an estimate and the backend still enforces its
-context limit. A conversation near the limit offers **Compact and resume** or
-**Choose model**.
+context limit. A conversation near the limit offers **Compact and resume** when
+the backend supports compaction, or **Choose model**. Speech-output models require
+choosing a chat model before resuming.
 
 Completed tool calls seed duplicate protection in the resumed tool loop.
 Existing repeatable-tool rules still apply. A call without a recorded result is

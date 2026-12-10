@@ -2914,8 +2914,12 @@ def last_user_text(messages: list) -> str:
     """Scans back for the newest user turn, even an empty one, so an older question is never resurrected."""
     from core.inference.message_content import content_to_text
 
+    from core.inference.resume_history import is_internal_context_message
+
     for message in reversed(messages or []):
         if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        if is_internal_context_message(message):
             continue
         return re.sub(r"<img[^>]*>", "", content_to_text(message.get("content"))).strip()
     return ""

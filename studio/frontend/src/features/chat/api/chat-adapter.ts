@@ -6213,6 +6213,9 @@ export function createOpenAIStreamAdapter(
           : {}),
       });
       if (activeModel?.isAudio && !activeModel?.hasAudioInput) {
+        if (workResume) {
+          throw new Error("Choose a chat model to resume this conversation.");
+        }
         const audioCancel = () => runAbort.abort();
         runtime.registerThreadServerCancel(threadKey, audioCancel);
         releaseCurrentPreStreamRun();

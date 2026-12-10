@@ -15,6 +15,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from core.inference import user_questions as questions
 from core.inference.resume_history import RESUME_INSTRUCTION, resumed_tool_results
+from core.inference.tools import _last_user_text
 
 
 @pytest.fixture
@@ -38,6 +39,33 @@ def store(tmp_path, monkeypatch):
 
 def ask(wait = False):
     return {"questions": [{"question": "Which color?", "options": ["Red", "Blue"]}], "wait": wait}
+
+
+@pytest.mark.parametrize("answered", [False, True])
+@pytest.mark.parametrize("structured", [False, True])
+def test_retrieval_queries_ignore_question_context(store, answered, structured):
+    from core.inference.chat_template_helpers import last_user_text
+
+    questions.execute(ask(), "chat")
+    if answered:
+        row = questions.list_questions("chat")[0]
+        questions.submit_answer("chat", row["id"], "Blue", False)
+    context = questions.question_context("chat")
+    if structured:
+        context = [
+            {**message, "content": [{"type": "input_text", "text": message["content"]}]}
+            for message in context
+        ]
+    conversation = [
+        {"role": "user", "content": "Find the deployment instructions"},
+        {"role": "assistant", "content": "Checking the documents"},
+        {"role": "user", "content": RESUME_INSTRUCTION},
+        *context,
+    ]
+    for query in (last_user_text, _last_user_text):
+        assert query(conversation) == "Find the deployment instructions"
+        # A real empty prompt must still suppress an older request.
+        assert query([*conversation, {"role": "user", "content": ""}]) == ""
 
 
 def test_async_custom_answer_is_persistent_and_replayable(store):

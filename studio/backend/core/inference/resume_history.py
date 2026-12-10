@@ -20,7 +20,9 @@ def _text(message):
         return content
     if isinstance(content, list):
         return "\n".join(
-            p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"
+            p.get("text", "")
+            for p in content
+            if isinstance(p, dict) and p.get("type") in ("text", "input_text")
         )
     return ""
 
@@ -29,6 +31,11 @@ def _is_resume(message):
     text = _text(message)
     # Strict templates can merge the resume turn and the appended question-context turn.
     return text == RESUME_INSTRUCTION or text.startswith(RESUME_INSTRUCTION + "\n")
+
+
+def is_internal_context_message(message):
+    """Control context must not replace the user's request in retrieval queries."""
+    return _text(message).startswith(QUESTION_CONTEXT_PREFIX) or _is_resume(message)
 
 
 def resumed_tool_results(messages):

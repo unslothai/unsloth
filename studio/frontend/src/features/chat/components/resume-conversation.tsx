@@ -19,10 +19,14 @@ import {
   WORK_RESUME_KEY,
   resumeNeedsCompaction,
   resumePrompt,
+  resumeAllowsModel,
+  resumeSupportsCompaction,
 } from "../utils/resume-conversation";
 import { useChatActive } from "../runtime-provider";
 import { toast } from "@/lib/toast";
 import { authFetch } from "@/features/auth";
+import { isNpuModelId } from "@/features/npu";
+import { resumesThought } from "@/features/model-picker";
 import {
   parseExternalModelId,
   loadExternalProviders,
@@ -48,6 +52,21 @@ export function ResumeConversationControl({
   const lastId = useAuiState(({ thread }) => thread.messages.at(-1)?.id);
   const model = useChatRuntimeStore((s) => s.params.checkpoint);
   const loading = useChatRuntimeStore((s) => s.modelLoading);
+  const audioOutputModel = useChatRuntimeStore((s) => !resumeAllowsModel(
+    s.models.find((m) => m.id === s.params.checkpoint),
+  ));
+  const canCompact = useChatRuntimeStore((s) => resumeSupportsCompaction({
+    external: Boolean(parseExternalModelId(s.params.checkpoint)),
+    supportsTools: s.supportsTools,
+    resumableBackend: resumesThought({
+      loadedIsGguf: s.loadedIsGguf,
+      loadedIsMlx: s.loadedIsMlx,
+      activeGgufVariant: s.activeGgufVariant,
+      activeNativePathToken: s.activeNativePathToken,
+      checkpoint: s.params.checkpoint,
+    }),
+    npu: isNpuModelId(s.params.checkpoint),
+  }));
   const pending = useRef<{
     threadId: string;
     lastId: string | undefined;
@@ -70,6 +89,12 @@ export function ResumeConversationControl({
     )
       return;
     pending.current = null;
+    // Recheck the live model after the asynchronous capacity check or model picker.
+    const live = useChatRuntimeStore.getState();
+    if (!resumeAllowsModel(live.models.find((m) => m.id === live.params.checkpoint))) {
+      toast.info("Choose a chat model to resume this conversation.");
+      return;
+    }
     let continued = false;
     window.dispatchEvent(
       new CustomEvent(CONTINUE_RESPONSE_EVENT, {
@@ -99,6 +124,12 @@ export function ResumeConversationControl({
     }
     if (!model) {
       pending.current = { threadId, lastId };
+      picker?.onOpenChange(true);
+      return;
+    }
+    if (audioOutputModel) {
+      pending.current = null;
+      toast.info("Choose a chat model to resume this conversation.");
       picker?.onOpenChange(true);
       return;
     }
@@ -261,8 +292,10 @@ export function ResumeConversationControl({
               : "This conversation needs more context space"}
           </DialogTitle>
           <DialogDescription>
-            Compact the conversation before continuing, or choose a model with a
-            larger context window. Your question answers will remain available.
+            {canCompact
+              ? "Compact the conversation before continuing, or choose a model with a larger context window."
+              : "Choose a model with a larger context window. Compaction is not supported by the current model and backend."}
+            {" "}Your question answers will remain available.
           </DialogDescription>
           <div className="flex justify-end gap-2">
             <Button
@@ -276,12 +309,13 @@ export function ResumeConversationControl({
             >
               Choose model
             </Button>
-            <Button
+            {canCompact && <Button
               type="button"
               onClick={() => {
                 const target = contextTarget.current;
                 setCapacity(false);
                 if (
+                  !canCompact ||
                   !threadId ||
                   target?.threadId !== threadId ||
                   target.lastId !== lastId ||
@@ -294,7 +328,7 @@ export function ResumeConversationControl({
               }}
             >
               Compact and resume
-            </Button>
+            </Button>}
           </div>
         </DialogContent>
       </Dialog>
