@@ -51,40 +51,42 @@ def _scoped_snapshot(
 
 
 class _Planner:
-    """Missing bytes per transformer_quant; the load the Images page ran was fp8."""
+    """Missing GB per (DiT, encoder) quant, as an L4 planned with a 96 GB budget measured after an
+    Images page fp8 / fp8 load: auto wants the hosted int8 DiT and the bf16 encoder."""
 
-    def __init__(self, missing_by_quant: dict, seen: list):
-        self.missing_by_quant = missing_by_quant
-        self.seen = seen
+    def __init__(self, dit: dict, te: dict, seen: list):
+        self.dit, self.te, self.seen = dit, te, seen
 
     def download_plan(self, model_path, **kwargs):
-        quant = kwargs.get("transformer_quant")
-        self.seen.append((model_path, quant))
-        missing = self.missing_by_quant.get(quant, 27_000)
+        dit_quant = kwargs.get("transformer_quant")
+        te_quant = kwargs.get("text_encoder_quant")
+        self.seen.append((model_path, dit_quant, te_quant))
+        missing = self.dit.get(dit_quant, 30) + self.te.get(te_quant, 40)
         return {"total_bytes": missing, "entries": [{"repo_id": "x"}] if missing else []}
 
 
 @pytest.fixture
 def planner(monkeypatch):
     seen: list = []
-    missing = {None: 27_000, "fp8": 0}
+    dit = {None: 20, "int8": 20, "fp8": 0}
+    te = {None: 67, "int8": 0}
     monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
-    monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner(missing, seen)])
-    return missing, seen
+    monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner(dit, te, seen)])
+    return dit, te, seen
 
 
 def test_a_scoped_cache_snapshot_is_planned_by_its_repo_id(tmp_path, planner):
-    missing, seen = planner
-    missing[None] = 0
+    dit, te, seen = planner
+    dit[None] = te[None] = 0
     pick = MediaModelPick(_REPO, str(_scoped_snapshot(tmp_path)))
 
     # Before: the empty text_encoder/ refused it unsized, without asking the planner.
     assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 0
-    assert seen == [(_REPO, None)]
+    assert seen == [(_REPO, None, None)]
 
 
 def test_a_partial_folder_outside_the_cache_is_still_refused(tmp_path, planner):
-    _missing, seen = planner
+    *_, seen = planner
     plain = _scoped_snapshot(tmp_path).rename(tmp_path / "plain")
     assert locality.missing_download_bytes(arb.DIFFUSION, MediaModelPick(_REPO, str(plain))) == -1
     stale = _scoped_snapshot(tmp_path / "stale", main = False)
@@ -93,33 +95,56 @@ def test_a_partial_folder_outside_the_cache_is_still_refused(tmp_path, planner):
 
 
 def test_the_downloaded_build_is_found_when_auto_would_fetch_another(tmp_path, planner):
-    _missing, seen = planner
+    *_, seen = planner
     pick = MediaModelPick(_REPO, str(_scoped_snapshot(tmp_path)))
 
-    assert locality.cached_build(arb.DIFFUSION, pick) == (0, "fp8")
-    assert seen == [(_REPO, None), (_REPO, "fp8")]
+    build = {"transformer_quant": "fp8", "text_encoder_quant": "int8"}
+    assert locality.cached_build(arb.DIFFUSION, pick) == (0, build)
+    assert seen[:2] == [(_REPO, None, None), (_REPO, "fp8", None)]
+    assert seen[-1] == (_REPO, "fp8", "int8")
+
+
+def test_a_lucky_dit_shortfall_does_not_hide_the_cached_build(tmp_path, monkeypatch, planner):
+    # Seen on an L4: another DiT quant cut the shortfall more than fp8 yet never matched the cache.
+    dit, te, seen = planner
+
+    class _Lucky(_Planner):
+        def download_plan(self, model_path, **kwargs):
+            plan = super().download_plan(model_path, **kwargs)
+            if kwargs.get("transformer_quant") == "mxfp8":
+                plan["total_bytes"] = 60 if kwargs.get("text_encoder_quant") is None else 5
+            return plan
+
+    monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Lucky(dit, te, seen)])
+    pick = MediaModelPick(_REPO, str(_scoped_snapshot(tmp_path)))
+
+    build = {"transformer_quant": "fp8", "text_encoder_quant": "int8"}
+    assert locality.cached_build(arb.DIFFUSION, pick) == (0, build)
+    assert len(seen) <= 18
 
 
 def test_nothing_cached_keeps_the_auto_shortfall(tmp_path, planner):
-    missing, _seen = planner
-    missing["fp8"] = 5
+    dit, te, seen = planner
+    dit["fp8"] = 5
+    te["int8"] = 1
     pick = MediaModelPick(_REPO, str(_scoped_snapshot(tmp_path)))
 
-    assert locality.cached_build(arb.DIFFUSION, pick) == (27_000, None)
+    assert locality.cached_build(arb.DIFFUSION, pick) == (87, {})
+    assert len(seen) <= 18
 
 
 def test_an_unanswered_plan_tries_no_other_build(tmp_path, monkeypatch, planner):
-    _missing, seen = planner
+    *_, seen = planner
     monkeypatch.setattr(locality, "missing_download_bytes", lambda *a, **k: seen.append(k) or None)
-    assert locality.cached_build(arb.DIFFUSION, MediaModelPick(_REPO, _REPO)) == (None, None)
+    assert locality.cached_build(arb.DIFFUSION, MediaModelPick(_REPO, _REPO)) == (None, {})
     assert seen == [{}]
 
 
 def test_a_gguf_pick_has_no_other_build(tmp_path, monkeypatch, planner):
-    _missing, seen = planner
+    *_, seen = planner
     pick = MediaModelPick("org/x-GGUF", "org/x-GGUF", "x-Q4_K_M.gguf", "gguf")
-    assert locality.cached_build(arb.DIFFUSION, pick) == (27_000, None)
-    assert [quant for _path, quant in seen] == [None]
+    assert locality.cached_build(arb.DIFFUSION, pick) == (87, {})
+    assert [quants for _path, *quants in seen] == [[None, None]]
 
 
 @pytest.mark.parametrize("owner", [arb.DIFFUSION, arb.VIDEO])
@@ -137,13 +162,19 @@ def test_the_switch_loads_the_cached_build_by_repo_id(tmp_path, monkeypatch, own
     monkeypatch.setattr(video_routes, "load_video_model_gated", _load)
 
     asyncio.run(
-        mas._start_load(owner, MediaModelPick(_REPO, str(snapshot)), "s", transformer_quant = "fp8")
+        mas._start_load(
+            owner,
+            MediaModelPick(_REPO, str(snapshot)),
+            "s",
+            transformer_quant = "fp8",
+            text_encoder_quant = "int8",
+        )
     )
 
     ((request, user_initiated),) = requests
     assert request.model_path == _REPO
     assert request.display_repo_id == _REPO
-    assert request.transformer_quant == "fp8"
+    assert (request.transformer_quant, request.text_encoder_quant) == ("fp8", "int8")
     assert user_initiated is False
 
 
@@ -165,7 +196,9 @@ def test_a_complete_local_pipeline_still_loads_by_path(tmp_path, monkeypatch):
     monkeypatch.setattr(inference_routes, "load_diffusion_model_gated", _load)
     asyncio.run(mas._start_load(arb.DIFFUSION, MediaModelPick(_REPO, str(snapshot)), "s"))
 
-    assert [(r.model_path, r.transformer_quant) for r in requests] == [(str(snapshot), None)]
+    assert [(r.model_path, r.transformer_quant, r.text_encoder_quant) for r in requests] == [
+        (str(snapshot), None, None)
+    ]
 
 
 _H3_FILES = (

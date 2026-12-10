@@ -488,6 +488,7 @@ def missing_download_bytes(
     pick: MediaModelPick,
     hf_token: Optional[str] = None,
     transformer_quant: Optional[str] = None,
+    text_encoder_quant: Optional[str] = None,
 ) -> Optional[int]:
     """None when locality is unproven, since zero bytes is not evidence of a complete cache."""
     target = normalized_pick(pick)
@@ -521,6 +522,7 @@ def missing_download_bytes(
                 memory_verdict = False,
                 **({"family_override": family_override} if family_override else {}),
                 **({"transformer_quant": transformer_quant} if transformer_quant else {}),
+                **({"text_encoder_quant": text_encoder_quant} if text_encoder_quant else {}),
             )
             or {}
             for planner in planners_for(owner, target)
@@ -542,26 +544,48 @@ def missing_download_bytes(
     return missing
 
 
-# Explicit builds a user can load from the Images / Video page; quantized first, dense last.
-_CACHED_QUANT_CANDIDATES = ("fp8", "int8", "mxfp8", "nvfp4", "none")
+# Explicit builds a user can load from the Images / Video page, quantized first.
+_CACHED_BUILD_AXES = (
+    ("transformer_quant", ("fp8", "int8", "mxfp8", "nvfp4", "none")),
+    ("text_encoder_quant", ("int8", "fp8", "nvfp4", "none")),
+)
+
+
+def _shortfall(missing: Optional[int]) -> float:
+    """Orders plans: zero first, then fewest bytes; unsized or unanswered last."""
+    return float("inf") if missing is None or missing < 0 else float(missing)
 
 
 def cached_build(
     owner: str,
     pick: MediaModelPick,
     hf_token: Optional[str] = None,
-) -> tuple[Optional[int], Optional[str]]:
-    """(missing bytes, transformer_quant to load with). An auto load the cache cannot serve
-    falls back to the first explicit build already downloaded, e.g. an fp8 load where auto is int8."""
+) -> tuple[Optional[int], dict]:
+    """(missing bytes, load overrides). An auto build the cache cannot serve falls back to the
+    explicit build already downloaded (an Images page fp8 load where auto plans int8 DiT and a
+    bf16 encoder). DiT quants first; the encoder quants then on the two DiT picks that cut the
+    shortfall most, and on auto: 18 plans at most."""
     token = {"hf_token": hf_token} if hf_token else {}
     missing = missing_download_bytes(owner, pick, **token)
     # None: the planner did not answer, and each candidate would wait on it again.
     if not missing or normalized_pick(pick).gguf_filename:
-        return missing, None
-    for quant in _CACHED_QUANT_CANDIDATES:
-        if missing_download_bytes(owner, pick, transformer_quant = quant, **token) == 0:
-            return 0, quant
-    return missing, None
+        return missing, {}
+    (dit_axis, dit_values), (te_axis, te_values) = _CACHED_BUILD_AXES
+    closer = []
+    for value in dit_values:
+        trial = {dit_axis: value}
+        got = missing_download_bytes(owner, pick, **trial, **token)
+        if got == 0:
+            return 0, trial
+        if _shortfall(got) < _shortfall(missing):
+            closer.append((_shortfall(got), trial))
+    # A DiT pick can shrink the shortfall by luck, so the encoder axis is tried on more than one.
+    for base in [trial for _gap, trial in sorted(closer, key = lambda c: c[0])[:2]] + [{}]:
+        for value in te_values:
+            trial = {**base, te_axis: value}
+            if missing_download_bytes(owner, pick, **trial, **token) == 0:
+                return 0, trial
+    return missing, {}
 
 
 __all__ = [

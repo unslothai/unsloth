@@ -138,10 +138,10 @@ async def _require_local(
     kind: str,
     openai_errors: bool,
     hf_token: Optional[str],
-) -> Optional[str]:
-    """Refuses unless the pick is fully downloaded; returns the transformer_quant of the cached build
-    to load (None = auto). No side effects, so a stalled planner can drop locks."""
-    missing, quant = await bounded(
+) -> dict:
+    """Refuses unless the pick is fully downloaded; returns the load overrides of the cached build
+    ({} = auto). No side effects, so a stalled planner can drop locks."""
+    missing, overrides = await bounded(
         asyncio.to_thread(cached_build, owner, pick, hf_token),
         deadline,
         kind = kind,
@@ -161,7 +161,7 @@ async def _require_local(
             openai_errors = openai_errors,
             code = "model_not_downloaded",
         )
-    return quant
+    return overrides
 
 
 async def _acquire_all(locks: list, deadline: float, *, kind: str, openai_errors: bool) -> None:
@@ -221,6 +221,7 @@ async def _start_load(
     current_subject: str,
     hf_token: Optional[str] = None,
     transformer_quant: Optional[str] = None,
+    text_encoder_quant: Optional[str] = None,
 ) -> None:
     """Run the load its own route would run, as an API load rather than a user one."""
     from core.inference.diffusion_families import retired_copy_loads_from_disk
@@ -250,6 +251,7 @@ async def _start_load(
                     seeded_family_override(pick.model_path, seeded_repo) if seeded_repo else None
                 ),
                 transformer_quant = transformer_quant,
+                text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
             ),
             current_subject,
@@ -266,6 +268,7 @@ async def _start_load(
                 model_kind = pick.model_kind,
                 h3_task = partition,
                 transformer_quant = transformer_quant,
+                text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
             ),
             current_subject,
@@ -344,7 +347,7 @@ async def _gated_start_load(
                     openai_errors = openai_errors,
                 )
             )
-            quant = await _require_local(
+            overrides = await _require_local(
                 owner,
                 pick,
                 deadline,
@@ -359,7 +362,7 @@ async def _gated_start_load(
                     pick,
                     current_subject,
                     hf_token,
-                    **({"transformer_quant": quant} if quant else {}),
+                    **(overrides or {}),
                 )
             )
             media_locality._PLANNED_ORDINAL.reset(planned)  # the task copied the context
