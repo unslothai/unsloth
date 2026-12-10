@@ -788,16 +788,14 @@ def _chart_lines(root: ET.Element) -> list[str]:
         (c for c, s in zip(series_categories, series_stored) if c != s),
         next((c for c in series_categories if c), {}),
     )
-    if any(names) and len(names) > 1:
+    if len(names) == 1 and names[0]:
+        lines.append(names[0])
+    elif any(names):
         lines.append(_row(["", *names]).lstrip(" |"))
     for idx in sorted(set(categories) | {i for points in values for i in points}):
         line = _row([categories.get(idx, ""), *(points.get(idx, "") for points in values)])
         if line:
             lines.append(line)
-    if any(names) and len(names) == 1:
-        lines.insert(len(lines) - len(categories), names[0]) if categories else lines.append(
-            names[0]
-        )
     return lines
 
 
