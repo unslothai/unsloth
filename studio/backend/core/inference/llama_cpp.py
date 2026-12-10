@@ -27665,16 +27665,14 @@ class LlamaCppBackend:
             build = LlamaCppBackend._installed_release_tag(binary)
             installed = f"llama.cpp ({_short(build)})" if build else "llama.cpp"
             remedy = (
-                "Update llama.cpp from Settings > About > Engines (Check for updates, then "
-                "Update), or run `unsloth studio update`"
+                "Update llama.cpp in Settings > About > Engines, or run `unsloth studio update`."
                 if LlamaCppBackend._is_unsloth_managed_binary(binary)
-                else "Update or rebuild that custom llama.cpp, or switch back to the bundled runtime"
+                else "Update or rebuild that custom llama.cpp, or switch back to the bundled runtime."
             )
             return (
                 f"The installed {installed} does not recognise this GGUF's {kind} "
-                f"('{_short(tokenizer_match.group(2))}'), so the model is newer than this "
-                f"llama.cpp build; the file and memory are not the problem. {remedy}, then load "
-                "the model again."
+                f"('{_short(tokenizer_match.group(2))}'): the model is newer than this "
+                f"llama.cpp build. {remedy}"
             )
 
         # Other Ollama compat failures, only when the output shows a GGUF compat issue.
