@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import dataclasses
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -70,14 +72,92 @@ def test_a_rendered_prompt_shows_the_question_not_the_chat_template():
     assert sent[0]["prompt"] == "What is 48 + 24?"
 
 
-def test_grpo_keeps_prompt_turns_when_sample_answers_are_on():
-    # Rendered prompts lose the turns unless they are kept beside them for the sample card.
-    import inspect
+@dataclasses.dataclass
+class _GRPOConfig:
+    output_dir: str = "out"
+    use_vllm: bool = False
+    beta: float = 0.0
+    temperature: float = 1.0
+    num_generations: int = 4
+    max_prompt_length: int = 512
+    max_completion_length: int = 256
+    reward_weights: list = None
+    log_completions: bool = False
+    loss_type: str = "dapo"
+    importance_sampling_level: str = "token"
+
+
+class _Tok:
+    # Takes enable_thinking, so GRPO renders the prompts to text.
+    chat_template = "{% if enable_thinking is defined %}{% endif %}"
+
+    def apply_chat_template(self, messages, tokenize, add_generation_prompt, **kw):
+        return "".join(f"<{m['role']}>{m['content']}" for m in messages)
+
+    def __call__(
+        self,
+        text,
+        add_special_tokens = False,
+    ):
+        return {"input_ids": list(text)}
+
+
+def _build_rule_only_grpo(monkeypatch, sample_sink):
+    from datasets import Dataset
 
     from core.training import rl
 
-    source = inspect.getsource(rl.build_rl_trainer)
-    assert "sample_sink is not None or any(" in source
+    monkeypatch.setitem(
+        sys.modules,
+        "trl",
+        SimpleNamespace(
+            GRPOConfig = _GRPOConfig,
+            GRPOTrainer = lambda **kw: SimpleNamespace(
+                **{**kw, "model": SimpleNamespace(training = True)}
+            ),
+        ),
+    )
+    tool = {"type": "function", "function": {"name": "add", "parameters": {"type": "object"}}}
+    rows = [
+        {"prompt": PROMPTS[0], "answer": "72", "tools": [tool]},
+    ] * 4
+    spec = {
+        "name": "short",
+        "rule": {"type": "length", "max_chars": 9, "score": {"over": -1.0, "under": 0.0}},
+    }
+    return rl.build_rl_trainer(
+        "grpo",
+        model = None,
+        tokenizer = _Tok(),
+        train_dataset = Dataset.from_list(rows),
+        eval_dataset = None,
+        config_args = {"output_dir": "o", "max_seq_length": 1024},
+        settings = {"enable_thinking": False},
+        reward_specs = [spec],
+        sample_sink = sample_sink,
+    )
+
+
+def test_a_rule_only_grpo_run_keeps_the_turns_the_sample_card_reads(monkeypatch):
+    from core.training.rewards import PROMPT_TURNS_COLUMN, TOOLS_COLUMN
+
+    sent = []
+    trainer = _build_rule_only_grpo(monkeypatch, sent.append)
+    rows = trainer.train_dataset
+    # The tool schemas are for Python rewards only; the card never reads them.
+    assert PROMPT_TURNS_COLUMN in rows.column_names and TOOLS_COLUMN not in rows.column_names
+    prompts = rows["prompt"]
+    assert isinstance(prompts[0], str) and prompts[0].startswith("<system>")
+    # What TRL hands the reward functions: the rendered prompts plus every other column.
+    extra = {c: rows[c] for c in rows.column_names if c != "prompt"}
+    for f in trainer.reward_funcs:
+        f(prompts = prompts, completions = COMPLETIONS, **extra)
+    assert sent[0]["prompt"] == "What is 48 + 24?"
+
+
+def test_a_grpo_run_with_no_sample_card_or_python_rewards_keeps_no_extra_columns(monkeypatch):
+    rows = _build_rule_only_grpo(monkeypatch, None).train_dataset
+    assert rows.column_names == ["prompt", "answer"]
 
 
 def test_missing_and_nan_scores_become_none_and_count_as_zero():
@@ -206,10 +286,19 @@ def test_a_new_run_never_shows_the_last_runs_samples(client):
 
 def test_the_worker_registers_samples_only_on_trainers_that_take_them():
     # The MLX adapter has no add_sample_callback; registering it unguarded failed every MLX job.
-    import inspect
+    import queue
 
     from core.training import training, worker
 
-    assert not hasattr(training._MLXTrainerAdapter, "add_sample_callback")
-    src = inspect.getsource(worker)
-    assert 'if hasattr(trainer, "add_sample_callback"):\n' in src
+    events = queue.Queue()
+    mlx = training._MLXTrainerAdapter()
+    worker._register_sample_callback(mlx, events)
+    assert not hasattr(mlx, "add_sample_callback") and events.empty()
+
+    callbacks = []
+    worker._register_sample_callback(SimpleNamespace(add_sample_callback = callbacks.append), events)
+    [callback] = callbacks
+    callback({"step": 1, "items": []})
+    event = events.get_nowait()
+    assert event["type"] == "samples" and event["step"] == 1 and "ts" in event
+    assert events.empty()

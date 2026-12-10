@@ -560,6 +560,7 @@ def render_grpo_prompts(
     enable_thinking: Optional[bool],
     num_proc: Optional[int] = None,
     keep_turns: bool = False,
+    keep_tools: Optional[bool] = None,
 ):
     """Render GRPO prompts to text: TRL templates with no kwargs, and Arrow pads messages with None keys."""
     template = getattr(tokenizer, "chat_template", None) or ""
@@ -579,7 +580,7 @@ def render_grpo_prompts(
     from core.training.rewards import PREFILL_COLUMN, TOOLS_COLUMN
 
     # Python rewards may read the schemas; JSON, as Arrow would pad them.
-    keep_tools = keep_turns and "tools" in drop
+    keep_tools = (keep_turns if keep_tools is None else keep_tools) and "tools" in drop
     # TRL drops an assistant prefill's continuation, and the rewards need the prefill
     # (make_reward_func): such prompts are rendered here, and the prefill kept beside them.
     prefills = any(
@@ -1116,10 +1117,12 @@ def build_rl_trainer(
         if k not in ("dataset_text_field", "packing", "max_seq_length", "dataset_kwargs")
     }
 
-    # Python rewards read the turns, and sample answers show the question from them.
-    keep_turns = objective == "grpo" and (
-        sample_sink is not None or any(s.get("kind") == "python" for s in reward_specs or [])
+    # Python rewards read the turns and tool schemas. Sample answers read only the turns, to
+    # show the question of a prompt rendered to text; that is a JSON copy of each such prompt.
+    python_rewards = objective == "grpo" and any(
+        s.get("kind") == "python" for s in reward_specs or []
     )
+    keep_turns = python_rewards or (objective == "grpo" and sample_sink is not None)
     if (
         tokenizer is not None
         and train_dataset is not None
@@ -1191,11 +1194,19 @@ def build_rl_trainer(
         if tokenizer is not None:
             thinking = settings.get("enable_thinking")
             train_dataset, _ = render_grpo_prompts(
-                train_dataset, tokenizer, thinking, keep_turns = keep_turns
+                train_dataset,
+                tokenizer,
+                thinking,
+                keep_turns = keep_turns,
+                keep_tools = python_rewards,
             )
             if eval_dataset is not None:
                 eval_dataset, _ = render_grpo_prompts(
-                    eval_dataset, tokenizer, thinking, keep_turns = keep_turns
+                    eval_dataset,
+                    tokenizer,
+                    thinking,
+                    keep_turns = keep_turns,
+                    keep_tools = python_rewards,
                 )
         loss_type, sampling_level = GRPO_VARIANTS.get(
             settings.get("variant") or "dapo", GRPO_VARIANTS["dapo"]
