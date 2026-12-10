@@ -193,12 +193,14 @@ for n in (1024, 4096):  # 32-bit state, 8-bit state
     opt.step()
     out[str(n)] = sorted(set(w.float().tolist()))
     out[f"fused_{n}"] = opt.__dict__.get("_unsloth_sr_bnb_fused_steps", 0)
+    out[f"multi_{n}"] = opt.__dict__.get("_unsloth_sr_multi_tensor_steps", 0)
 print("OUT " + json.dumps(out))
 """
 
 
 def test_paged_fused_sr_follows_the_installed_decay_order():
-    # paged optimizers skip the routed step; the one-pass SR kernel must still use the installed order
+    # paged optimizers take the multi-tensor launch where concurrent managed access allows it, else bitsandbytes'
+    # step with the one-pass SR kernel: either must use the installed order
     pytest.importorskip("bitsandbytes")
     env = dict(os.environ, UNSLOTH_BNB_SHIM = "0")
     env.pop("UNSLOTH_BNB_DECAY_AFTER_STEP", None)
@@ -216,4 +218,4 @@ def test_paged_fused_sr_follows_the_installed_decay_order():
     assert native in (0.375, 0.25), out
     for n in ("1024", "4096"):
         assert out[n] == [native], out
-        assert out[f"fused_{n}"] > 0, out
+        assert out[f"fused_{n}"] + out[f"multi_{n}"] > 0, out

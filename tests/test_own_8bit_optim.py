@@ -384,6 +384,44 @@ def test_step_multi_tensor_for_adam_paged_or_not(env, monkeypatch):
     assert len(env.multi) == 2 and env.calls[-2:] == [("bnb_step", "Optimizer2State")] * 2
 
 
+def test_paged_step_fences_the_device_it_launched_on(env, monkeypatch):
+    """The end-of-step synchronize goes to the device the launch ran on (weights with gradients), not the first
+    weight's: an inactive first weight on cuda:0 and an active one on cuda:1 fence cuda:1."""
+    launched = torch.device("cuda", 1)
+
+    def multi(o, base2, base8):
+        env.multi.append(type(o).__name__)
+        o.__dict__["_unsloth_multi_tensor_device"] = launched
+        return True
+
+    monkeypatch.setattr(env.own._stand_in(), "_multi_tensor_step", multi)
+    synced = []
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda device = None: synced.append(device))
+    idle, active = torch.nn.Parameter(torch.zeros(4)), torch.nn.Parameter(torch.zeros(4))
+    active.grad = torch.ones(4)
+    two = env.opt.Optimizer2State([idle, active], {"lr": 1e-3})
+    two.initialized, two.optimizer_name, two.is_paged = True, "adam", True
+    two.step()
+    assert env.multi == ["Optimizer2State"] and synced == [launched]
+    two.is_paged = False  # not paged: no fence, as before
+    two.step()
+    assert synced == [launched]
+
+
+def test_paged_step_under_compile_goes_straight_to_bnb(env, monkeypatch):
+    """While compiling, a paged optimizer delegates before any device lookup (no new graph break); unpaged ones keep
+    their routing."""
+    w = torch.nn.Parameter(torch.zeros(4))
+    two = env.opt.Optimizer2State([w], {"lr": 1e-3})
+    two.initialized, two.optimizer_name, two.is_paged = True, "adam", True
+    monkeypatch.setattr(torch.compiler, "is_compiling", lambda: True)
+    two.step()
+    assert env.multi == [] and env.calls == [("bnb_step", "Optimizer2State")]
+    two.is_paged = False
+    two.step()
+    assert len(env.multi) == 1
+
+
 def test_step_stays_on_bnb_under_rocm(env, monkeypatch):
     w = torch.nn.Parameter(torch.zeros(4))
     two = env.opt.Optimizer2State([w], {"lr": 1e-3})
