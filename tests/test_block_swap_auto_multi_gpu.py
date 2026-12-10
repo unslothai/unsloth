@@ -182,6 +182,28 @@ def test_two_gpus_plan_both_cards_and_map_the_host_layers(monkeypatch, zoo_plann
     assert set(device_map.values()) == {0, 1}
 
 
+def test_a_split_module_after_the_last_layer_moves_whole(monkeypatch, zoo_planner):
+    """A map that places the children of a module after the stack (Qwen4's hyper_connection_mixer) on different
+    cards: every child goes to the swap card, since the module's compiled forward runs them with no hook between."""
+    ns = _loader_namespace(monkeypatch)
+    plan_map = {
+        "model.embed_tokens": 0,
+        **{f"model.layers.{i}": 0 for i in (0, 2)},
+        "model.layers.1": 1,
+        "model.mixer.hc_norm": 1,
+        "model.mixer.up": 1,
+        "model.mixer.down": 0,
+        "model.norm": 1,
+        "lm_head": 0,
+    }
+    out = ns["_map_swapped_layers"](plan_map, 4, 1, "spread", 0)
+    assert out["model.layers.3"] == 0
+    assert {
+        out[k] for k in ("model.mixer.hc_norm", "model.mixer.up", "model.mixer.down", "model.norm")
+    } == {0}
+    assert out["model.embed_tokens"] == 0 and out["model.layers.1"] == 1
+
+
 def test_two_gpus_with_room_return_the_request_for_the_map_planner(monkeypatch, zoo_planner):
     """Nothing to move: the request comes back untouched, so the device map planner still puts a model one card
     holds on that card."""

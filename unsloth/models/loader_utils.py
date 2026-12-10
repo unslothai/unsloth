@@ -1396,15 +1396,15 @@ def _map_swapped_layers(device_map, total, count, placement, device):
                 # The last layer runs on `device`, so what follows it in the stack (final norm, Qwen4's
                 # hyper_connection_mixer) goes there too: those modules are called directly, with no hook to move
                 # their input across cards. Embedding tables keep the card the plan gave them.
+                # The planner may split such a module into its children: move every key under it.
                 parent = prefix.rsplit(".", 1)[0] + "." if "." in prefix else ""
                 for key in device_map:
-                    rest = key[len(parent) :]
+                    top = key[len(parent) :].split(".", 1)[0]
                     if (
                         key.startswith(parent)
                         and key != prefix
                         and not key.startswith(prefix + ".")
-                        and "." not in rest
-                        and "embed" not in rest
+                        and "embed" not in top
                     ):
                         out[key] = device
             return out
