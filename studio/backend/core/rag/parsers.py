@@ -1851,7 +1851,10 @@ _HIGH_BYTES = bytes(range(0x80, 0x100))
 _ASCII_BYTES = bytes(range(0x80))
 _ASCII_LETTERS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _HIGH_RUN = re.compile(rb"[\x80-\xff]+")
-_HIGH_IN_WORD = re.compile(rb"(?<=[A-Za-z])[\x80-\xff](?=[A-Za-z])")
+# A byte inside a word: two letters on one side, as in "zosta³o", not the exponent in "x³y".
+_HIGH_IN_WORD = re.compile(
+    rb"(?<=[A-Za-z]{2})[\x80-\xff](?=[A-Za-z])|(?<=[A-Za-z])[\x80-\xff](?=[A-Za-z]{2})"
+)
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 
 
