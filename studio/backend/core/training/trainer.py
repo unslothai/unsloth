@@ -240,6 +240,15 @@ _TRAINER_SUMMARY_KEYS = (
 _RESERVED_LOG_KEYS = frozenset({"event", "level", "timestamp", "logger"})
 
 
+def _resume_layout_warning(trainer) -> Optional[str]:
+    """Core's resume batch-layout warning for this train() call, None when the layout is unchanged or Core is older."""
+    for callback in getattr(getattr(trainer, "callback_handler", None), "callbacks", None) or ():
+        if type(callback).__name__ == "UnslothDataProgress":
+            message = getattr(callback, "last_warning", None)
+            return message if isinstance(message, str) and message else None
+    return None
+
+
 def _drop_hf_stdout_callbacks(trainer) -> None:
     """disable_tqdm only swaps in PrinterCallback, which prints a raw dict per step; remove both."""
     if _verbose_logging_requested():
@@ -1239,6 +1248,7 @@ class UnslothTrainer:
 
             def on_train_begin(self, args, state, control, **kwargs):
                 restore_substep_hook(self)
+                self._layout_checked = False
                 trainer_ref.session_start_step = state.global_step
                 trainer_ref._session_eta.reset()
                 if state.global_step > 0:
@@ -1247,7 +1257,19 @@ class UnslothTrainer:
                     return
                 trainer_ref._update_progress(status_message = startup.begin(args, state))
 
+            def _check_resume_layout(self):
+                # Core's UnslothDataProgress sets it in its own on_train_begin, which runs after this callback's.
+                if getattr(self, "_layout_checked", True):
+                    return
+                self._layout_checked = True
+                if message := _resume_layout_warning(getattr(trainer_ref, "trainer", None)):
+                    trainer_ref._record_warning(message)
+
+            def on_train_end(self, args, state, control, **kwargs):
+                self._check_resume_layout()
+
             def on_step_begin(self, args, state, control, **kwargs):
+                self._check_resume_layout()
                 if not trainer_ref.should_stop and (message := startup.step_begin()):
                     trainer_ref._update_progress(status_message = message)
 
