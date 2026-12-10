@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Expected strings: transformers apply_chat_template renders from Qwen/Qwen3-4B-Instruct-2507
-(tokenizer_config.json at cdbee75f17), hard coded for offline runs."""
+"""Expected strings: transformers apply_chat_template renders of Qwen/Qwen3-4B-Instruct-2507 at cdbee75f17, hard-coded for offline runs."""
 
 import ast
 import os
@@ -71,7 +70,7 @@ def test_qwen3_instruct_matches_official_render(case, env_name):
 
 
 def test_qwen3_instruct_equals_trl_copy_of_official():
-    # TRL matches templates by exact string; equality also lets stock TRL pick its 2507 training template.
+    # TRL matches templates by exact string; equality lets stock TRL pick the 2507 training template.
     trl_utils = pytest.importorskip("trl.chat_template_utils")
     official = getattr(trl_utils, "qwen3_instruct_2507_chat_template", None)
     if official is None:
