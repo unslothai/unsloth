@@ -159,6 +159,30 @@ def test_latin_cjk_and_unspaced_scripts_search_as_before(rag_conn):
     assert store.lexical_matching_ids(rag_conn, ["jv:0"], expression) == {"jv:0"}
 
 
+def test_an_nfd_kana_query_ranks_like_its_nfc_spelling(rag_conn):
+    _add_doc(
+        rag_conn,
+        "kb_a",
+        "target",
+        "t.txt",
+        "h0",
+        ["\u30ad\u30fc\u30dc\u30fc\u30c9\u3092\u8cb7\u3063\u305f"],
+    )
+    for i in range(4):
+        _add_doc(
+            rag_conn,
+            "kb_a",
+            f"o{i}",
+            "o.txt",
+            f"h{i + 1}",
+            ["\u30ad\u30fc\u30dd\u30a4\u30f3\u30c8\u3092\u8a71\u3057\u305f"],
+        )
+    word = unicodedata.normalize("NFD", "\u30ad\u30fc\u30dc\u30fc\u30c9")
+
+    assert "\u3099" not in store._match_query(word)
+    assert store.search_lexical(rag_conn, "kb_a", word, 10)[0][0] == "target:0"
+
+
 def test_focused_query_keeps_a_cjk_identifier_whole(rag_conn):
     _add_doc(rag_conn, "kb_a", "a", "a.txt", "h1", ["案件123的状态"])
     _add_doc(rag_conn, "kb_a", "b", "b.txt", "h2", ["案件124的状态"])

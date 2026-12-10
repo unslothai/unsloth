@@ -70,11 +70,13 @@ def _now() -> str:
 
 
 # Combining marks stay inside the word; FTS5 reads the quoted word as its fragments in order. Unspaced scripts
-# (Thai, Lao, Myanmar, Khmer, Tai, Javanese, Balinese) stay split: their index tokens run across word boundaries.
+# (Thai, Lao, Myanmar, Khmer, Tai, Javanese, Balinese) and kana voicing marks stay split: CJK becomes bigrams.
 _UNSPACED_OR_SELECTOR = re.compile(
     "[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff\u1980-\u19df\u1a00-\u1aaf\u1b00-\u1b7f\ua980-\ua9ff"
     "\uaa60-\uaadf\ufe00-\ufe0f]"
 )
+
+_CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
 
 
 def _class(chars) -> str:
@@ -91,7 +93,9 @@ def _class(chars) -> str:
 _MARKS = [
     c
     for c in map(chr, range(0x20000))
-    if unicodedata.category(c) in ("Mn", "Mc") and not _UNSPACED_OR_SELECTOR.match(c)
+    if unicodedata.category(c) in ("Mn", "Mc")
+    and not _UNSPACED_OR_SELECTOR.match(c)
+    and not _CJK_RUN.match(c)
 ]
 _TOKEN = re.compile(f"\\w[\\w{_class(_MARKS)}]*", re.UNICODE)
 _NON_LATIN_MARK = re.compile("[%s]" % _class(c for c in _MARKS if not "\u0300" <= c <= "\u036f"))
@@ -102,7 +106,6 @@ _EXCLUDED = {
     if len(unicodedata.normalize("NFC", c)) > 1
 }
 _EXCLUDED_RE = re.compile("|".join(sorted(map(re.escape, _EXCLUDED), key = len, reverse = True)))
-_CJK_RUN = re.compile(f"([{rag_db.CJK}]+)")
 # Quotes mark a word being named rather than used; non-greedy and single-line so an unclosed quote spans nothing.
 _QUOTED = re.compile(r"\"([^\"\n]+)\"|\u201c([^\u201d\n]+)\u201d|'([^'\n]+)'|`([^`\n]+)`")
 
