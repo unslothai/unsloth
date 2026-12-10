@@ -262,3 +262,50 @@ def test_a_latched_plan_that_no_longer_fits_falls_back_for_that_decode_only(monk
     assert vae.seen[0] == vae.seen[2] == (704, 704, True)
     assert vae.seen[1] != vae.seen[0]  # smaller, never the plan that does not fit
     assert vae._unsloth_tile_latch_stats["fallback"] == 1
+
+
+def test_two_fresh_stores_pick_the_same_first_plan_from_the_card_budget(monkeypatch, tmp_path):
+    """The first plan comes from a budget fixed by the card and placement, so two fresh plan stores whose first
+    decodes read 7.6 and 15.2 GiB free (graph kept vs dropped, another app holding memory) latch the same tiles."""
+    z = torch.zeros(1, 48, 31, 44, 80)
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 12 * GiB)
+    seen = []
+    for n, first in enumerate((7.6, 15.2)):
+        monkeypatch.setenv(U.PLAN_STORE_ENV, str(tmp_path / f"plans{n}.json"))
+        free = [first]
+        vae = _gate(monkeypatch, free)
+        vae.decode(z)
+        free[0] = 10.0
+        vae.decode(z)
+        seen.append(tuple(vae.seen))
+    assert seen[0] == seen[1] == ((704, 704, True), (704, 704, True))
+
+
+def test_a_card_budget_plan_that_does_not_fit_the_first_decode_is_still_latched(
+    monkeypatch, caplog
+):
+    z = torch.zeros(1, 48, 31, 44, 80)
+    monkeypatch.setattr(U, "_plan_budget", lambda pipe, device: 12 * GiB)
+    monkeypatch.setenv(U.PLAN_STORE_ENV, "0")
+    need = U.wide_tile_bytes(FIVE_B, tuple(z.shape), 16, (704, 704, 704, 640))
+    free = [(need - 1) / GiB]
+    vae = _gate(monkeypatch, free)
+    vae.decode(z)  # the 704x704 card plan does not fit: smaller tiles this decode, no OOM
+    free[0] = 10.0
+    vae.decode(z)
+    assert vae.seen[0] != (704, 704, True) and vae.seen[1] == (704, 704, True)
+    assert vae._unsloth_tile_latch_stats["fallback"] == 1
+
+
+def test_card_budget_counts_resident_weights_not_free_memory(monkeypatch):
+    class _Props:
+        total_memory = 22 * GiB
+
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda device: _Props())
+    monkeypatch.setattr(U, "_resident_weight_bytes", lambda pipe, device: 6 * GiB)
+    monkeypatch.setattr(
+        "core.inference.diffusion_memory.user_budget_reserve_bytes", lambda device, total: 0
+    )
+    device = torch.device("cuda", 0)
+    assert U._plan_budget(types.SimpleNamespace(), device) == 22 * GiB - 6 * GiB - U._CONTEXT_BYTES
+    assert U._plan_budget(types.SimpleNamespace(), torch.device("cpu")) is None

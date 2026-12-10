@@ -388,11 +388,12 @@ def _decode_device(vae: Any, z: Any) -> Any:
 # repeats; an out-of-memory fallback replaces it, and it is skipped when even its estimate without the safety margin
 # no longer fits. "0": pick from free memory on every decode, as before.
 STICKY_PLAN_ENV = "UNSLOTH_VIDEO_VAE_STICKY_PLAN"
-# Tile latch (on by default, needs the sticky plan): a shape's first plan is picked from free memory plus the
-# denoiser's CUDA graph pools (idle during the decode; whether the per-process speed check kept the graph must not
-# change the tiles) and is then fixed on this card: more free memory no longer upgrades it, and a decode it does not
-# fit falls back for that decode only (logged) without replacing it. "0": the sticky plan as before (upgrades on more
-# free memory, a shortfall replaces it).
+# Tile latch (on by default, needs the sticky plan): a shape's first plan on a CUDA card is picked from a budget
+# fixed by the card and placement (total memory minus the VRAM Budget reserve, the resident weights and a context
+# allowance), never from a free-memory reading, which moves with the CUDA graph speed check, torch's cache and earlier
+# renders; off CUDA it comes from free memory. The plan is then fixed on this card: more free memory no longer
+# upgrades it, and a decode it does not fit falls back for that decode only (logged) without replacing it.
+# "0": the sticky plan as before (upgrades on more free memory, a shortfall replaces it).
 TILE_LATCH_ENV = "UNSLOTH_VIDEO_VAE_TILE_LATCH"
 # "0": keep plans in this process only; a path: store them in that file instead of the Studio cache root.
 PLAN_STORE_ENV = "UNSLOTH_VIDEO_VAE_PLAN_STORE"
@@ -412,6 +413,61 @@ def _latch_enabled() -> bool:
     return (
         _sticky_enabled() and os.environ.get(TILE_LATCH_ENV, "").strip().lower() not in _OFF_VALUES
     )
+
+
+# The CUDA context, cuBLAS / cuDNN workspaces and allocator slack outside torch's weights: a fixed allowance, so the
+# card budget is a property of the card and the placement, never of a free-memory reading.
+_CONTEXT_BYTES = 1 * 2**30
+
+
+def _resident_weight_bytes(pipe: Any, device: Any) -> int:
+    """Parameter and buffer bytes of the pipe's modules that sit on ``device`` now (the placement's resident set)."""
+    import torch
+
+    seen: set = set()
+    total = 0
+    parts = getattr(pipe, "components", None)
+    modules = list(parts.values()) if isinstance(parts, dict) else []
+    for name in ("vae", "transformer", "transformer_2", "text_encoder", "image_encoder"):
+        mod = getattr(pipe, name, None)
+        if mod is not None and all(mod is not m for m in modules):
+            modules.append(mod)
+    index = getattr(device, "index", None)
+    for mod in modules:
+        if not isinstance(mod, torch.nn.Module):
+            continue
+        for t in (*mod.parameters(), *mod.buffers()):
+            dev = getattr(t, "device", None)
+            if getattr(dev, "type", None) != "cuda" or (index is not None and dev.index != index):
+                continue
+            try:
+                key = (t.untyped_storage().data_ptr(), dev.index)
+                if key in seen:
+                    continue
+                seen.add(key)
+                total += int(t.untyped_storage().nbytes())
+            except Exception:  # noqa: BLE001 - storage-less tensors: their own size
+                total += int(t.numel() * t.element_size())
+    return total
+
+
+def _plan_budget(pipe: Any, device: Any) -> Optional[int]:
+    """Bytes a first decode plan is picked from on a CUDA card: total memory minus the VRAM Budget reserve, the
+    pipe's resident weights and a fixed context allowance. Idle CUDA graph pools, torch's cache and other residue
+    are not subtracted, so the same card and placement give the same plan whatever free memory reads; None off
+    CUDA or when unreadable (the plan then comes from free memory)."""
+    if getattr(device, "type", device) != "cuda" or pipe is None:
+        return None
+    try:
+        import torch
+
+        from .diffusion_memory import user_budget_reserve_bytes
+
+        total = int(torch.cuda.get_device_properties(device).total_memory)
+        resident = _resident_weight_bytes(pipe, device)
+        return max(0, total - user_budget_reserve_bytes(device, total) - resident - _CONTEXT_BYTES)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _graph_room(pipe: Any, device: Any) -> int:
@@ -660,8 +716,22 @@ def install_untiled_decode(
             if known is None and free is not None:
                 # the first plan for this shape on this card: CUDA graph pools count as room, so the graph decision
                 # of the process that first decodes the shape does not pick the tiles every later decode keeps
-                room = free + _graph_room(pipe, device)
-                latch_new, extra = _natural(shape, itemsize, device, need, room)
+                budget = _plan_budget(pipe, device)
+                source = "card budget"
+                if budget is None:
+                    budget, source = free + _graph_room(pipe, device), "free memory + graph pools"
+                latch_new, extra = _natural(shape, itemsize, device, need, budget)
+                if logger is not None:
+                    logger.info(
+                        "video.vae_untiled: first plan for %s: %s, from a %d MiB %s"
+                        " (graph pools %d MiB, %d MiB free now)",
+                        "x".join(str(int(v)) for v in shape),
+                        "x".join(str(v) for v in latch_new),
+                        budget >> 20,
+                        source,
+                        _graph_room(pipe, device) >> 20,
+                        free >> 20,
+                    )
                 known = latch_new
             else:
                 extra = None
