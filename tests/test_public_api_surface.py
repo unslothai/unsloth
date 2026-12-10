@@ -197,3 +197,54 @@ def test_fast_decision_model_follows_the_fast_model_api():
             f"DRIFT DETECTED: FastDecisionModel is missing methods {methods}, from_pretrained "
             f"kwargs {sorted(load)} or get_peft_model kwargs {sorted(peft)}."
         )
+
+
+_MACHINERY = {"np", "subprocess", "warnings", "functools", "inspect", "re", "torch", "triton"}
+
+
+def test_gpu_init_and_models_declare_all():
+    """Static: both star-imported GPU modules curate __all__ (runs on any host)."""
+    import ast
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "unsloth"
+    for rel in ("_gpu_init.py", "models/__init__.py"):
+        tree = ast.parse((root / rel).read_text())
+        names = set()
+        for node in tree.body:
+            targets = (
+                node.targets if isinstance(node, ast.Assign) else [getattr(node, "target", None)]
+            )
+            if any(getattr(t, "id", None) == "__all__" for t in targets):
+                names |= {
+                    c.value
+                    for c in ast.walk(node.value)
+                    if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                }
+        if not names:
+            pytest.fail(f"DRIFT DETECTED: unsloth/{rel} has no __all__.")
+        if names & _MACHINERY:
+            pytest.fail(f"DRIFT DETECTED: unsloth/{rel} exports {sorted(names & _MACHINERY)}.")
+
+
+def test_gpu_namespace_is_curated():
+    """GPU path only: every __all__ name is bound and helper imports stay out of unsloth.*."""
+    import importlib
+
+    unsloth = pytest.importorskip("unsloth")
+    if getattr(unsloth, "_IS_MLX", False) or getattr(unsloth, "_IS_CPU_BACKEND", True):
+        pytest.skip("GPU backend only; CPU and MLX use their own namespaces")
+    gpu_init = importlib.import_module("unsloth._gpu_init")
+    models = importlib.import_module("unsloth.models")
+    for module in (gpu_init, models):
+        unbound = [n for n in module.__all__ if not hasattr(module, n)]
+        if unbound:
+            pytest.fail(f"DRIFT DETECTED: {module.__name__}.__all__ lists unbound {unbound}.")
+    missing = [n for n in gpu_init.__all__ if not hasattr(unsloth, n)]
+    if missing:
+        pytest.fail(f"DRIFT DETECTED: unsloth is missing {missing}.")
+    for name in ("FastLanguageModel", "FastModel", "FastVisionModel", "get_chat_template"):
+        assert name in gpu_init.__all__, name
+    leaked = sorted(n for n in ("np", "subprocess", "warnings", "functools") if n in vars(unsloth))
+    if leaked:
+        pytest.fail(f"DRIFT DETECTED: {leaked} leak into the unsloth namespace.")
