@@ -201,6 +201,29 @@ def test_galore_with_embedding_lr_fails_with_a_clear_error(monkeypatch):
         UnslothTrainer.create_optimizer(trainer)
 
 
+def test_layerwise_galore_with_embedding_lr_fails_before_the_factory(monkeypatch):
+    """Layerwise factories register gradient hooks, so the refusal must not let them run."""
+    from unsloth import trainer as unsloth_trainer
+
+    def get_optimizer_cls_and_kwargs(args, model = None):
+        raise AssertionError("the optimizer factory must not run")
+
+    monkeypatch.setattr(
+        unsloth_trainer.SFTTrainer,
+        "get_optimizer_cls_and_kwargs",
+        staticmethod(get_optimizer_cls_and_kwargs),
+    )
+    trainer = _fake_trainer(
+        "galore_adamw_layerwise",
+        embedding_learning_rate = 5e-5,
+        gradient_accumulation_steps = 1,
+    )
+    with pytest.raises(
+        ValueError, match = "cannot be combined with optim = 'galore_adamw_layerwise'"
+    ):
+        UnslothTrainer.create_optimizer(trainer)
+
+
 def test_embedding_lr_passes_the_model_to_get_optimizer_cls_and_kwargs(monkeypatch):
     import torch
     from unsloth import trainer as unsloth_trainer

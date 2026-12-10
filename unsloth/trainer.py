@@ -1745,6 +1745,16 @@ class UnslothTrainer(SFTTrainer):
                 optimizer_cls, optimizer_kwargs = custom[0], dict(custom[1])
                 optimizer_kwargs.setdefault("lr", self.args.learning_rate)
             else:
+                optim_name = str(getattr(self.args, "optim", "") or "")
+                if optim_name.endswith("_layerwise") and optim_name.startswith(
+                    ("galore_", "apollo_")
+                ):
+                    # The layerwise factories build per-parameter optimizers and register gradient
+                    # hooks before returning, so refuse before calling them.
+                    raise ValueError(
+                        "Unsloth: embedding_learning_rate and loraplus_lr_ratio cannot be combined "
+                        f"with optim = {self.args.optim!r}. Drop them or pick another optimizer."
+                    )
                 optimizer_cls, optimizer_kwargs = SFTTrainer.get_optimizer_cls_and_kwargs(
                     self.args, target_model
                 )
