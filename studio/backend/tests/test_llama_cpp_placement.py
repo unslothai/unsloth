@@ -5454,7 +5454,7 @@ def _cpu_share(cmd):
 
 @pytest.fixture
 def _slow_link(monkeypatch):
-    monkeypatch.setattr(LlamaCppBackend, "_nvidia_max_link_gbps", staticmethod(lambda: 15.75))
+    monkeypatch.setattr(LlamaCppBackend, "_nvidia_host_link", staticmethod(lambda: (15.76, 3)))
 
 
 @pytest.mark.parametrize(
@@ -5507,11 +5507,16 @@ def test_no_cpu_share_off_discrete_cuda(tmp_path, _moe_cache_host, _slow_link, m
 @pytest.mark.parametrize(
     "link, env, want",
     [
-        (63.0, None, []),
+        ((63.0, 5), None, []),
         (None, None, []),
-        (16.0, None, ["1"]),
-        (63.0, "on", ["1"]),
-        (63.0, "0.5", ["0.5"]),
+        ((15.76, 3), None, ["1"]),
+        ((7.88, 3), None, ["1"]),
+        # PCIe 4 x8 is as fast as PCIe 3 x16 on paper, but share 1 lost decode there on every host measured.
+        ((15.75, 4), None, []),
+        ((7.88, 4), None, []),
+        ((63.0, 5), "on", ["1"]),
+        ((15.75, 4), "on", ["1"]),
+        ((63.0, 5), "0.5", ["0.5"]),
     ],
 )
 def test_cpu_share_default_only_on_slow_links(
@@ -5522,7 +5527,7 @@ def test_cpu_share_default_only_on_slow_links(
         monkeypatch.delenv("UNSLOTH_MOE_CACHE_CPU_SHARE", raising = False)
     else:
         monkeypatch.setenv("UNSLOTH_MOE_CACHE_CPU_SHARE", env)
-    monkeypatch.setattr(LlamaCppBackend, "_nvidia_max_link_gbps", staticmethod(lambda: link))
+    monkeypatch.setattr(LlamaCppBackend, "_nvidia_host_link", staticmethod(lambda: link))
     _, cmd = _cache_launch(tmp_path, caps = dict(_CACHE_CAPS_ON, supports_moe_cache_cpu_share = True))
     assert _has_moe_cache(cmd), cmd
     assert _cpu_share(cmd) == want, cmd
@@ -5531,14 +5536,23 @@ def test_cpu_share_default_only_on_slow_links(
 @pytest.mark.parametrize(
     "rc, stdout, want",
     [
-        (0, "4, 8\n", 1.969 * 8),
-        (0, "3, 16\n5, 16\n", 3.938 * 16),
+        (0, "4, 8\n", (1.969 * 8, 4)),
+        (0, "3, 16\n5, 16\n", (3.938 * 16, 5)),
+        (0, "4, 8, 8\n", (1.969 * 8, 4)),
+        # An RTX 5060 Ti wired x8 reads width.max 16; the link runs x8.
+        (0, "4, 16, 8\n", (1.969 * 8, 4)),
+        (0, "4, 16, 16\n", (1.969 * 16, 4)),
+        # Only the gen downshifts at idle; an unreadable or zero current width keeps the max.
+        (0, "4, 16, [N/A]\n", (1.969 * 16, 4)),
+        (0, "4, 16, 0\n", (1.969 * 16, 4)),
+        (0, "3, 16, 16\n", (0.985 * 16, 3)),
+        (0, "3, 16, 8\n5, 16, 16\n", (3.938 * 16, 5)),
         (0, "[N/A], 16\n", None),
         (0, "", None),
         (9, "", None),
     ],
 )
-def test_nvidia_max_link_gbps(monkeypatch, rc, stdout, want):
+def test_nvidia_host_link(monkeypatch, rc, stdout, want):
     from utils.hardware import gpu_query
 
     monkeypatch.setattr(
@@ -5546,8 +5560,11 @@ def test_nvidia_max_link_gbps(monkeypatch, rc, stdout, want):
         "run_nvidia_smi",
         lambda *a, **k: subprocess.CompletedProcess(a, rc, stdout = stdout, stderr = ""),
     )
-    got = LlamaCppBackend._nvidia_max_link_gbps()
-    assert got == (None if want is None else pytest.approx(want))
+    got = LlamaCppBackend._nvidia_host_link()
+    if want is None:
+        assert got is None
+    else:
+        assert got[0] == pytest.approx(want[0]) and got[1] == want[1]
 
 
 def test_no_cpu_share_without_the_flag_or_without_the_cache(tmp_path, _moe_cache_host, monkeypatch):
