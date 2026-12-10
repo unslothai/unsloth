@@ -1374,13 +1374,11 @@ def auto_block_swap_spans_gpus(device_map, planner_kwargs = None):
 
 
 def _map_swapped_layers(device_map, total, count, placement, device):
-    """Map host RAM layers a multi-GPU swap left out onto `device` (its card) so load_layers_to_host can build them."""
     from unsloth_zoo.block_swap import swap_indices
 
     want = set(swap_indices(total, count, placement))
     seen = {}
     for key in device_map:
-        # The first numbered segment: `model.layers.N`, `transformer.h.N`, `transformer.blocks.N`.
         match = re.match(r"^(.+?)\.(\d+)(?:\.|$)", key)
         if match is not None:
             seen.setdefault(match.group(1), set()).add(int(match.group(2)))
@@ -1389,8 +1387,7 @@ def _map_swapped_layers(device_map, total, count, placement, device):
             out = dict(device_map)
             out.update({f"{prefix}.{i}": device for i in sorted(want)})
             if total - 1 in want:
-                # Post-stack modules (final norm, Qwen4's hyper_connection_mixer, maybe split) also go on `device`:
-                # they are called directly, with no hook to move input across cards. Embeddings keep their card.
+                # Post-stack modules (final norm, mixer) also go on `device`: called directly, no hook moves their input.
                 parent = prefix.rsplit(".", 1)[0] + "." if "." in prefix else ""
                 for key in device_map:
                     top = key[len(parent) :].split(".", 1)[0]

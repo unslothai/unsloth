@@ -12292,9 +12292,7 @@ def begin_block_swap_load(
 
 @contextlib.contextmanager
 def _hold_host_layers_through_dispatch(context):
-    """A map over several cards is dispatched by accelerate after the load, and its AlignDevicesHook.init_hook would
-    move the layers already in host RAM back onto their mapped card (the swap's home card). Skip only that move: the
-    hook still routes their inputs to that card, where the swap streams the weights."""
+    """Stop accelerate's multi-card dispatch from moving held host-RAM layers; their hooks still route inputs."""
     with context as state:
         try:
             from accelerate.hooks import AlignDevicesHook

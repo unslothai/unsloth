@@ -5318,7 +5318,6 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             local_files_only = local_files_only or None,
         )
-        # Multi-GPU auto: block swap plans resident layers on all cards; a load it leaves whole goes to the map planner.
         _auto_offload_multi_gpu = _offload_layers == "auto" and auto_block_swap_spans_gpus(
             requested_device_map(device_map),
             planner_kwargs_with_max_memory(device_map_planner_kwargs, kwargs),
@@ -5350,9 +5349,8 @@ class FastBaseModel:
                 token = token,
                 trust_remote_code = trust_remote_code,
                 **planner_hub_kwargs(kwargs),
-                # The pin the config and weights load from: unpinned, the planner sizes a different checkpoint.
+                # Pin the revision the load uses; unpinned, the planner sizes a different checkpoint.
                 revision = _revision,
-                # Plan the dtype the load is given (from_pretrained overrides config.json), not the checkpoint's own.
                 **add_dtype_kwargs(torch_dtype),
                 # Flags alone would plan 4bit at full precision: loader.py clears them when a caller config is forwarded.
                 **planner_quantization_kwargs(
@@ -5456,7 +5454,7 @@ class FastBaseModel:
         # After the Block Swap decisions: Auto plans only `{"": N}`, and the collapse above would re-cover the CPU-kept table.
         device_map = exclude_no_placement_params(device_map, model_class, auto_config)
         _block_swap_state = None
-        # A block swap over a map that spans GPUs is still a split model: its dispatch hooks need the same repair.
+        # A block swap over a multi-GPU map is still a split model: its dispatch hooks need the same repair.
         _swap_spans_gpus = (
             bool(_offload_layers)
             and _auto_offload_multi_gpu

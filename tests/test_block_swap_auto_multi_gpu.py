@@ -136,7 +136,6 @@ def _meta_llama(layers = 12):
 @pytest.fixture
 def zoo_planner(monkeypatch):
     os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
-    # Other test files leave stub planner modules in sys.modules: import the real ones.
     for name in ("unsloth_zoo.device_map_planner", "unsloth_zoo.block_swap"):
         if getattr(sys.modules.get(name), "__file__", None) is None:
             monkeypatch.delitem(sys.modules, name, raising = False)
@@ -154,7 +153,7 @@ def test_two_gpus_plan_both_cards_and_map_the_host_layers(monkeypatch, zoo_plann
     _, swap_indices = zoo_planner
     ns = _loader_namespace(monkeypatch)
     model = _meta_llama(12)
-    budget = _GiB  # 128 MiB layers on 1 GiB cards: not all of them fit, so some go to host RAM.
+    budget = _GiB
     layers, device_map, _ = ns["resolve_auto_block_swap"](
         "unsloth",
         "m",
@@ -175,7 +174,6 @@ def test_two_gpus_plan_both_cards_and_map_the_host_layers(monkeypatch, zoo_plann
     assert sorted(layer_cards) == list(range(12))
     head_card = device_map["lm_head"]
     assert {layer_cards[i] for i in swapped} == {head_card}
-    # The last layer is always one of them: the final norm after it runs on that card too, the embedding stays.
     assert 11 in swapped and device_map["model.norm"] == head_card
     assert {layer_cards[i] for i in range(12) if i not in swapped} <= {0, 1}
     assert set(device_map.values()) == {0, 1}
@@ -215,7 +213,6 @@ def test_two_gpus_with_room_return_the_request_for_the_map_planner(monkeypatch, 
 
 
 def test_a_tail_plan_still_leaves_its_host_layers_out(monkeypatch, zoo_planner):
-    """FastLanguageModel never builds its tail layers at load (the config is trimmed): the map keeps leaving them out."""
     ns = _loader_namespace(monkeypatch)
     model = _meta_llama(12)
     budget = _GiB
@@ -306,7 +303,6 @@ def test_vision_loader_plans_the_swap_before_resolving_a_multi_gpu_map():
     start = src.index("_auto_offload_multi_gpu = ")
     end = src.index("_block_swap_device = block_swap_load_device(device_map)", start)
     body = src[start:end]
-    # Every load kind: packed GGUF and bnb-4bit go through the same plan.
     assert "_gguf_packed_load" not in body.split("auto_block_swap_spans_gpus(")[0]
     first = body.index(
         "if not _auto_offload_multi_gpu:\n            device_map = _resolve_device_map(device_map)"
@@ -324,7 +320,6 @@ def test_vision_loader_plans_the_swap_before_resolving_a_multi_gpu_map():
 
 
 def test_a_transformer_h_stack_maps_its_host_layers(monkeypatch, zoo_planner):
-    """GPT-2 / Falcon style `transformer.h.N` stacks: host layers join the map, wte / wpe keep their card."""
     _, swap_indices = zoo_planner
     ns = _loader_namespace(monkeypatch)
     assert swap_indices(4, 2, "spread") == [1, 3]
@@ -350,7 +345,6 @@ def test_a_transformer_h_stack_maps_its_host_layers(monkeypatch, zoo_planner):
 
 
 def test_multi_card_dispatch_leaves_host_layers_in_host_ram():
-    """accelerate's dispatch of a map over several cards must not pull the layers already in host RAM back."""
     accelerate_hooks = pytest.importorskip(
         "accelerate.hooks", reason = "the dispatch hooks under test come from accelerate"
     )
@@ -386,7 +380,6 @@ def test_multi_card_dispatch_leaves_host_layers_in_host_ram():
         dispatch()
     assert accelerate_hooks.AlignDevicesHook.init_hook is original
     assert [layer.weight.device.type for layer in layers] == ["meta", "cpu", "meta"]
-    # A one-card map keeps the zoo's own handling: the context is returned as is.
     with ns["begin_block_swap_load"](1, {"": 0}) as got:
         assert got is state
         assert accelerate_hooks.AlignDevicesHook.init_hook is original
