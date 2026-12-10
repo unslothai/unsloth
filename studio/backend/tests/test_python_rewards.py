@@ -1800,3 +1800,52 @@ def test_an_unreadable_or_oversized_reply_is_a_worker_error(
     with pytest.raises(PythonRewardError, match = message):
         worker.score(["t"], [], [[{"content": "x"}]], {})
     assert not os.path.exists(os.path.join(worker._workdir, "res-0.json"))
+
+
+_DYING_HOST = """
+import json, os, sys
+sys.path.insert(0, os.getcwd())
+from core.training import python_rewards
+code = (
+    "import os, threading, time\\n"
+    "def _fresh():\\n"
+    "    while True:\\n"
+    "        os.utime('alive')\\n"
+    "        time.sleep(0.2)\\n"
+    "threading.Thread(target = _fresh, daemon = True).start()\\n"
+    "def reward(completions, **kw):\\n"
+    "    return [0.0] * len(completions)\\n"
+)
+spec = {"name": "fresh", "kind": "python", "entry": "reward", "code": code}
+worker = python_rewards.RewardWorker([spec], mode = sys.argv[1]).start()
+print(json.dumps({"workdir": worker._workdir, "pid": worker._proc.pid}), flush = True)
+os._exit(0)
+"""
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason = "Windows doesn't reparent; the host's job holds the worker"
+)
+@pytest.mark.parametrize("mode", ["full", "sandbox"])
+def test_a_reward_keeping_the_heartbeat_fresh_does_not_outlive_its_host(mode):
+    import subprocess
+
+    if mode == "sandbox" and os.environ.get("UNSLOTH_TEST_OS_SANDBOX") != "1":
+        pytest.skip("set UNSLOTH_TEST_OS_SANDBOX=1 to run under the OS sandbox")
+    backend = Path(python_rewards.__file__).resolve().parents[2]
+    out = subprocess.run(
+        [sys.executable, "-c", _DYING_HOST, "full" if mode == "full" else "auto"],
+        cwd = backend,
+        capture_output = True,
+        text = True,
+        timeout = 120,
+    )
+    started = json.loads(out.stdout.strip().splitlines()[-1])
+    deadline = time.monotonic() + 15
+    while os.path.exists(started["workdir"]) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert not os.path.exists(started["workdir"])
+    with pytest.raises(ProcessLookupError):
+        for _ in range(50):
+            os.kill(started["pid"], 0)
+            time.sleep(0.1)
