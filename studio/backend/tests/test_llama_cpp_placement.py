@@ -7111,6 +7111,12 @@ def test_a_mixed_tensor_launch_prices_the_lazy_table(tmp_path, _moe_cache_host, 
     assert backend.last_load_warning, cmd
 
 
+_VK_ROWS_STRIX_HALO = [
+    {"index": 0, "name": "AMD Radeon RX 7900 XTX (RADV NAVI31)"},
+    {"index": 1, "name": "AMD Radeon 8060S Graphics (RADV GFX1151)"},
+]
+
+
 @pytest.mark.parametrize(
     "model_gib, host_gib, gpu_ids, device, fit",
     [
@@ -7128,6 +7134,7 @@ def test_vulkan_auto_can_use_a_large_integrated_gpu(
         tmp_path, vulkan = True, memory = [(0, 23 * 1024, 24 * 1024), (1, 99 * 1024, 0)]
     )
     backend._gguf_read_bytes = lambda _path, **_kw: model_gib * 1024**3
+    backend._run_vulkan_probe = lambda _binary = None: _VK_ROWS_STRIX_HALO
     monkeypatch.setattr(
         LlamaCppBackend, "_available_system_memory_mib", staticmethod(lambda: host_gib * 1024)
     )
@@ -7139,16 +7146,19 @@ def test_vulkan_auto_can_use_a_large_integrated_gpu(
 
 
 @pytest.mark.parametrize(
-    "second_discrete, host_weights_gib, extra_args",
+    "second_discrete, host_weights_gib, extra_args, igpu_name",
     [
-        (True, 0, []),
-        (False, 16, []),
-        (False, 0, ["--n-cpu-moe", "12"]),
-        (False, 0, ["--device", "Vulkan0"]),
+        (True, 0, [], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 16, [], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["--n-cpu-moe", "12"], "AMD Radeon(TM) 8060S Graphics"),
+        (False, 0, ["--device", "Vulkan0"], "AMD Radeon(TM) 8060S Graphics"),
+        # A desktop CPU's small iGPU reports the same shared RAM but is far slower than a spill.
+        (False, 0, [], "AMD Radeon(TM) Graphics"),
+        (False, 0, [], "Intel(R) UHD Graphics 770"),
     ],
 )
 def test_vulkan_auto_keeps_the_discrete_pool(
-    tmp_path, second_discrete, host_weights_gib, extra_args
+    tmp_path, second_discrete, host_weights_gib, extra_args, igpu_name
 ):
     discrete = [(0, 23 * 1024, 24 * 1024)]
     if second_discrete:
@@ -7156,6 +7166,8 @@ def test_vulkan_auto_keeps_the_discrete_pool(
     rows = [*discrete, (1, 99 * 1024, 0)]
     backend, gguf = _backend(tmp_path, vulkan = True, memory = rows)
     backend._gguf_read_bytes = lambda _path, **_kw: 34 * 1024**3
+    backend._run_vulkan_probe = lambda _binary = None: [{"index": 1, "name": igpu_name}]
+    backend._igpu_backed_usable_mib = lambda free: free
     backend._gguf_tensor_scan = lambda _: (
         "llama",
         {"token_embd.weight": host_weights_gib * 1024**3, "output.weight": 1},

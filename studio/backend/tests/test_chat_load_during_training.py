@@ -780,6 +780,11 @@ class TestChatLoadGuardRoute(unittest.TestCase):
             patch.object(backend, "_gguf_read_bytes", return_value = 34 * 1024**3),
             patch.object(backend, "_gguf_tensor_scan", return_value = None),
             patch.object(backend, "_igpu_backed_usable_mib", return_value = 80 * 1024),
+            patch.object(
+                backend,
+                "_run_vulkan_probe",
+                return_value = [{"index": 1, "name": "AMD Radeon(TM) 8060S Graphics"}],
+            ),
         ):
             self._guard(
                 config = config,

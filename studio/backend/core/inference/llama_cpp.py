@@ -3031,6 +3031,13 @@ _SHARD_FULL_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _SHARD_RE = re.compile(r"^(.*)-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 
 
+# Strix Halo (gfx1151): RADV names it "... 8060S Graphics (RADV GFX1151)", the Windows driver
+# "AMD Radeon(TM) 8060S Graphics".
+_VULKAN_LARGE_APU_NAME_RE = re.compile(
+    r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|gfx1151", re.IGNORECASE
+)
+
+
 def _gguf_set_bytes(path: Path) -> int:
     """Size of a GGUF plus, when it is a split one, its sibling shards: llama-server opens the whole set."""
     total = 0
@@ -18798,6 +18805,7 @@ class LlamaCppBackend:
         gpus: list[tuple[int, int, int]],
         model_path: Optional[str],
         extra_args: Optional[list[str]],
+        binary: Optional[str] = None,
     ) -> list[tuple[int, int, int]]:
         """Prefer discrete cards unless the weights overflow them and fit on one backed iGPU."""
         discrete = [gpu for gpu in gpus if gpu[2] > 0]
@@ -18820,7 +18828,17 @@ class LlamaCppBackend:
 
         # Multiple integrated devices can share the same host RAM. Select a single
         # device using its host-backed budget, then let the planner price KV and scratch.
-        integrated = max((gpu for gpu in gpus if gpu[2] <= 0), key = lambda gpu: gpu[1])
+        # Only a wide, high-bandwidth APU beats discrete + CPU spill; a desktop's 2-CU Radeon or
+        # Intel UHD reports the same shared RAM but would run the whole model far slower.
+        names = {row["index"]: row.get("name") or "" for row in self._run_vulkan_probe(binary)}
+        candidates = [
+            gpu
+            for gpu in gpus
+            if gpu[2] <= 0 and _VULKAN_LARGE_APU_NAME_RE.search(names.get(gpu[0], ""))
+        ]
+        if not candidates:
+            return discrete
+        integrated = max(candidates, key = lambda gpu: gpu[1])
         backed = self._igpu_backed_usable_mib(integrated[1])
         if weights <= _vram_usable_mib(backed, 0, _active_vram_fraction()) * 1024**2:
             return [(integrated[0], backed, 0)]
@@ -31246,6 +31264,7 @@ class LlamaCppBackend:
                             _gpu_mem,
                             None if tensor_parallel or n_cpu_moe else model_path,
                             extra_args,
+                            binary,
                         )
                     gpus = [(idx, free) for idx, free, _t in _gpu_mem]
                     # Fail-open if none match so a stale UI choice can't strand the load on CPU.

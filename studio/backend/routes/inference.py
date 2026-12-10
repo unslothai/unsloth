@@ -19053,7 +19053,7 @@ def _guard_chat_load_against_training(
                 else None
             )
             vulkan_gpu_memory = get_llama_cpp_backend()._vulkan_auto_gpu_memory(
-                vulkan_gpu_memory, auto_model, llama_extra_args
+                vulkan_gpu_memory, auto_model, llama_extra_args, binary
             )
 
     guard_tensor_parallel = _effective_tensor_parallel(
