@@ -3066,6 +3066,8 @@ export const th = {
         noResults: "ไม่มีภาษาที่ตรงกัน",
         spellCheck: "ตรวจการสะกด",
         spellCheckDescription: "ขีดเส้นใต้คำที่สะกดผิดขณะพิมพ์",
+        spellCheckLanguage: "ภาษาตรวจการสะกด",
+        spellCheckLanguageSystem: "ภาษาของระบบ",
       },
       layout: {
         title: "เลย์เอาต์",

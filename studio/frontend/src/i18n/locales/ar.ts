@@ -2983,6 +2983,8 @@ export const ar = {
         noResults: "لا توجد لغات مطابقة",
         spellCheck: "التدقيق الإملائي",
         spellCheckDescription: "وضع خط تحت الكلمات التي بها أخطاء إملائية أثناء الكتابة.",
+        spellCheckLanguage: "لغة التدقيق الإملائي",
+        spellCheckLanguageSystem: "لغة النظام",
       },
       layout: {
         title: "التخطيط",

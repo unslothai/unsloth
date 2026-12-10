@@ -2997,6 +2997,8 @@ export const ptBR = {
         noResults: "Nenhum idioma correspondente",
         spellCheck: "Verificação ortográfica",
         spellCheckDescription: "Sublinhar palavras com erros de ortografia enquanto você digita.",
+        spellCheckLanguage: "Idioma da verificação ortográfica",
+        spellCheckLanguageSystem: "Idioma do sistema",
       },
       layout: {
         title: "Layout",

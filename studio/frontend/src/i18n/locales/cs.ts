@@ -3197,6 +3197,8 @@ export const cs = {
         noResults: "Žádné odpovídající jazyky",
         spellCheck: "Kontrola pravopisu",
         spellCheckDescription: "Podtrhávat chybně napsaná slova při psaní.",
+        spellCheckLanguage: "Jazyk kontroly pravopisu",
+        spellCheckLanguageSystem: "Jazyk systému",
       },
       layout: {
         title: "Rozložení",

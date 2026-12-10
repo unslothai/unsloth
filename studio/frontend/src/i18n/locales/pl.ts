@@ -3216,6 +3216,8 @@ export const pl = {
         spellCheck: "Sprawdzanie pisowni",
         spellCheckDescription:
           "Podkreślaj błędnie napisane słowa podczas pisania.",
+        spellCheckLanguage: "Język sprawdzania pisowni",
+        spellCheckLanguageSystem: "Język systemu",
       },
       layout: {
         title: "Układ",

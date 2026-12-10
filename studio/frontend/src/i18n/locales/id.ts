@@ -3182,6 +3182,8 @@ export const id = {
         spellCheck: "Pemeriksa ejaan",
         spellCheckDescription:
           "Garis bawahi kata yang salah eja saat Anda mengetik.",
+        spellCheckLanguage: "Bahasa pemeriksa ejaan",
+        spellCheckLanguageSystem: "Bahasa sistem",
       },
       layout: {
         title: "Tata letak",

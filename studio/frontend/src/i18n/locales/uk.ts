@@ -3205,6 +3205,8 @@ export const uk = {
         spellCheck: "Перевірка орфографії",
         spellCheckDescription:
           "Підкреслювати слова з помилками під час введення.",
+        spellCheckLanguage: "Мова перевірки орфографії",
+        spellCheckLanguageSystem: "Мова системи",
       },
       layout: {
         title: "Макет",
