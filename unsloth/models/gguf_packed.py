@@ -2471,6 +2471,39 @@ def gguf_dense_load_goes_packed(
 
 
 _AUTO_OFFLOAD_VRAM_SHARE = 0.6
+# ROCm needs more room per GGUF byte: gemma-4-26B-A4B UD-IQ2_XXS (9.2 GiB) peaked at 15.1 GiB in a LoRA step on an
+# R9700, so a 16 GB card (15.6 GiB free, a 59% share) runs out of memory at 0.6.
+_AUTO_OFFLOAD_VRAM_SHARE_ROCM = 0.5
+# AMD APUs: their VRAM is carved from host RAM, so streaming layers to host frees nothing. Matched by
+# arch as well as by is_integrated, which some ROCm builds leave 0 on Strix Halo.
+_ROCM_APU_ARCHS = frozenset(
+    (
+        "gfx90c",
+        "gfx1033",
+        "gfx1035",
+        "gfx1036",
+        "gfx1037",
+        "gfx1103",
+        "gfx1150",
+        "gfx1151",
+        "gfx1152",
+        "gfx1153",
+    )
+)
+
+
+def _rocm_unified_memory_device(device):
+    """True when the HIP device a load goes to shares host RAM (an APU or MI300A), or cannot be read."""
+    try:
+        props = torch.cuda.get_device_properties(device)
+    except Exception:
+        return True
+    if getattr(props, "is_integrated", 0):
+        return True
+    arch = str(getattr(props, "gcnArchName", "") or "").split(":")[0].strip().lower()
+    if not arch or arch in _ROCM_APU_ARCHS:
+        return True
+    return "mi300a" in str(getattr(props, "name", "") or "").lower()
 
 
 def gguf_packed_offload_default(
@@ -2516,9 +2549,12 @@ def gguf_packed_offload_default(
         device = block_swap_load_device(device_map)
         if device is None or is_integrated_unified_memory_gpu():
             return False
-        # ROCm keeps the old default until measured on discrete AMD cards.
+        # ROCm: discrete cards (RDNA3 / RDNA4, CDNA) take the default; APUs keep the old one.
+        share = _AUTO_OFFLOAD_VRAM_SHARE
         if getattr(torch.version, "hip", None):
-            return False
+            if _rocm_unified_memory_device(device):
+                return False
+            share = _AUTO_OFFLOAD_VRAM_SHARE_ROCM
         free = int(torch.cuda.mem_get_info(device)[0])
         hub_kwargs = {"token": token, "revision": revision}
         hub_kwargs.update(
@@ -2528,7 +2564,7 @@ def gguf_packed_offload_default(
         need = sum(os.path.getsize(path) for path in paths)
     except Exception:
         return False
-    if free <= 0 or need <= _AUTO_OFFLOAD_VRAM_SHARE * free:
+    if free <= 0 or need <= share * free:
         return False
     kwargs["offload_layers"] = "auto"
     print(
