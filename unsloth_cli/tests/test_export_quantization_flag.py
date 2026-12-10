@@ -77,11 +77,11 @@ def test_imatrix_quant_fails_before_loading(monkeypatch):
     assert not backend.loaded
 
 
-def test_quantization_without_gguf_is_rejected(monkeypatch):
+def test_quantization_without_gguf_warns_and_still_exports(monkeypatch):
     result, backend = _run(monkeypatch, "merged-16bit", "-q", "q8_0")
-    assert result.exit_code == 2
+    assert result.exit_code == 0, result.output
     assert "only applies to --format gguf" in result.stderr
-    assert not backend.loaded
+    assert backend.loaded and backend.gguf_kwargs is None
 
 
 def test_merged_export_without_quantization_still_works(monkeypatch):

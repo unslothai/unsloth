@@ -18,8 +18,7 @@ def _is_apple_silicon() -> bool:
     return platform.system() == "Darwin" and platform.machine() == "arm64"
 
 
-# Mirrors ALLOWED_QUANTS / IMATRIX_QUANTS in unsloth/save.py, which imports torch, so the names
-# are copied here to check -q before the slow checkpoint load. A test keeps them in step.
+# Copied from unsloth/save.py (importing it pulls in torch); a test keeps them in step.
 GGUF_QUANTS = [
     "not_quantized", "fast_quantized", "quantized", "f32", "bf16", "f16", "q8_0", "q4_k_m",
     "q5_k_m", "q2_k", "q2_k_l", "q3_k_l", "q3_k_m", "q3_k_s", "q4_0", "q4_1", "q4_k_s", "q4_k",
@@ -33,8 +32,7 @@ DEFAULT_GGUF_QUANT = "q4_k_m"
 
 
 def _parse_gguf_quants(values: Optional[List[str]]) -> List[str]:
-    """Lowercased quants from repeated and/or comma-separated -q values, in order, without repeats.
-    Raises ValueError naming the first value the GGUF exporter would reject."""
+    """Lowercased, deduplicated quants from repeated or comma-separated -q values."""
     quants: List[str] = []
     for value in values or [DEFAULT_GGUF_QUANT]:
         for quant in value.split(","):
@@ -144,7 +142,6 @@ def export(
         )
         raise typer.Exit(code = 2)
 
-    # Checked before the checkpoint load, which can take minutes, like --format above.
     gguf_quants: List[str] = []
     if format == "gguf":
         try:
@@ -153,8 +150,7 @@ def export(
             typer.echo(f"Error: {exc}", err = True)
             raise typer.Exit(code = 2)
     elif quantization:
-        typer.echo("Error: --quantization only applies to --format gguf", err = True)
-        raise typer.Exit(code = 2)
+        typer.echo("Warning: --quantization only applies to --format gguf; ignoring it.", err = True)
 
     if push_to_hub and not repo_id:
         typer.echo("Error: --repo-id required when using --push-to-hub", err = True)
@@ -228,7 +224,6 @@ def export(
     elif format == "gguf":
         success, message, output_path = backend.export_gguf(
             save_directory = str(output_dir),
-            # A list makes the backend write one GGUF per quant from this single load.
             quantization_method = (
                 gguf_quants[0].upper()
                 if len(gguf_quants) == 1
