@@ -121,8 +121,15 @@ def _worker(rank, world, port, out, case):
             mesh = init_device_mesh("cpu", (world,))
             placements = [Shard(0)]
         whole = [torch.nn.Parameter(_params()[i].clone()) for i in keep]
+        replicated = case.get("replicated", ())
         shards = [
-            torch.nn.Parameter(distribute_tensor(_params()[i].clone(), mesh, placements))
+            torch.nn.Parameter(
+                distribute_tensor(
+                    _params()[i].clone(),
+                    mesh,
+                    [Replicate()] * len(placements) if SHAPES[i] in replicated else placements,
+                )
+            )
             for i in keep
         ]
         kwargs = dict(lr = LR, weight_decay = WD, momentum = MOMENTUM, nesterov = case["nesterov"])
@@ -136,7 +143,7 @@ def _worker(rank, world, port, out, case):
             for p, g in zip(whole, grads):
                 p.grad = g.clone()
             for p, g in zip(shards, grads):
-                p.grad = distribute_tensor(g.clone(), mesh, placements)
+                p.grad = distribute_tensor(g.clone(), mesh, p.placements)
             reference.step()
             before = dict(M._SHARDED_CALLS)
             versions = [p._version for p in shards]
@@ -289,3 +296,16 @@ def test_reply_tail_guard_and_planner_price():
         del os.environ["UNSLOTH_MUON_FSDP2_OVERLAP"]
     counts = {((16, 24), torch.float32): 2}
     assert M.local_stacks_peak_bytes(counts) == 2 * (16 * 24 * 4 * 3 + 2 * 16 * 16 * 4)
+
+
+def test_reply_overlap_counts_replicated_weights():
+    # A replicated 2-D weight steps beside the in-flight reply too: with no local expert stack, a tight budget
+    # must still apply the reply first.
+    shapes = [s for s in SHAPES if len(s) != 3]
+    case = dict(nesterov = True, shapes = shapes, replicated = [(48, 48)])
+    for free_mb, deferred in [(1e-6, 0), (1e6, STEPS)]:
+        results = _launch(2, dict(case, free_mb = free_mb))
+        for r in results:
+            assert r["calls"]["deferred_replies"] == deferred, (free_mb, r["calls"])
+            for whole, sharded in zip(results[0]["whole"], r["sharded"]):
+                assert torch.equal(whole, sharded)

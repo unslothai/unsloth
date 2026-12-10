@@ -1852,12 +1852,14 @@ class UnslothMuon(torch.optim.Optimizer):
                 # More ranks than experts: nothing here (torch.stack of no matrices raises).
                 drop.add(i)
         if owned and deferred is not None:
+            # Everything but the owned rows steps before the reply lands: local stacks and replicated weights.
             counts = {}
-            for i, spec in specs.items():
-                local = _local_of(params[i]) if _is_dtensor(params[i]) else params[i]
-                if local.ndim == 3 and local.numel():
-                    key = (tuple(local.shape[-2:]), _ns_dtype(local.device, self.ns_dtype))
-                    counts[key] = counts.get(key, 0) + local.shape[0]
+            for i, p in enumerate(params):
+                local = _local_of(p) if _is_dtensor(p) else p
+                if (i in specs and p.ndim == 2) or local.ndim not in (2, 3) or not local.numel():
+                    continue
+                key = (tuple(local.shape[-2:]), _ns_dtype(local.device, self.ns_dtype))
+                counts[key] = counts.get(key, 0) + (1 if local.ndim == 2 else local.shape[0])
             deferred.local_peak = local_stacks_peak_bytes(counts)
         if owned:
             self._owner_ns(group, owned, lr, sr_steps, deferred)
