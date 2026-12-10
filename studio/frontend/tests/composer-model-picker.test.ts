@@ -1279,7 +1279,7 @@ test("Only models that fit judges MLX and safetensors results by the checkpoint 
   );
 });
 
-test("a standalone resident GGUF opens Run settings under its bare path", () => {
+test("a resident with no row of its own: a standalone GGUF keys Run settings by bare path; the Chat MLX model lists and picks as MLX", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
   );
@@ -1287,6 +1287,8 @@ test("a standalone resident GGUF opens Run settings under its bare path", () => 
     picker,
     /isStandaloneGgufPath\(row\.id\)\s*\? \{ \.\.\.residentMeta\(row\), ggufVariant: undefined, isGguf: true \}\s*: residentMeta\(row\);/,
   );
+  assert.match(picker, /loadedIsMlx === true\s*\? servedCheckpoint\(loadedModels, runtimeCheckpoint \?\? "", runtimeVariant\)[\s\S]*format:\s*checkpoint\.toLowerCase\(\) === mlxServedId\s*\? "mlx"\s*: m\.quant\s*\? "gguf"/);
+  assert.match(picker, /isGguf: row\.format !== "mlx" && Boolean\(row\.loadedQuant\)/);
 });
 
 test("an empty Connected tab offers Add connection, ChatGPT and Anthropic", async () => {

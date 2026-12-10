@@ -491,7 +491,7 @@ function residentMeta(row: Row): ModelSelectorChangeMeta {
     source: LOCAL_PATH.test(row.id) ? "local" : "hub",
     isLora: false,
     isDownloaded: true,
-    isGguf: Boolean(row.loadedQuant),
+    isGguf: row.format !== "mlx" && Boolean(row.loadedQuant),
     ...(row.loadedQuant ? { ggufVariant: row.loadedQuant } : {}),
   };
 }
@@ -1834,7 +1834,13 @@ export function ComposerModelPicker({
   const activeVariant = pane ? pane.ggufVariant : runtimeVariant;
   const modelLoading = pane ? pane.loading === true : runtimeLoading;
   const loadedModels = useChatRuntimeStore((s) => s.loadedModels);
+  const loadedIsMlx = useChatRuntimeStore((s) => s.loadedIsMlx);
   const servedId = servedCheckpoint(loadedModels, checkpoint ?? "", activeVariant);
+  // loadedIsMlx describes the Chat model, whichever picker or pane lists it.
+  const mlxServedId =
+    loadedIsMlx === true
+      ? servedCheckpoint(loadedModels, runtimeCheckpoint ?? "", runtimeVariant).toLowerCase()
+      : null;
   const chatModels = useChatRuntimeStore((s) => s.models);
   const pinned = usePinnedModelsStore((s) => s.pinned);
   const togglePinned = usePinnedModelsStore((s) => s.togglePinned);
@@ -2574,7 +2580,12 @@ export function ComposerModelPicker({
         tab: DEVICE_TAB,
         kind: "loaded",
         section: repoSection(m.id),
-        format: m.quant ? "gguf" : "checkpoint",
+        format:
+          checkpoint.toLowerCase() === mlxServedId
+            ? "mlx"
+            : m.quant
+              ? "gguf"
+              : "checkpoint",
         aliases: checkpoint === m.id ? undefined : [m.id],
         loaded: true,
         loadedQuant: m.quant ?? null,
@@ -2641,6 +2652,7 @@ export function ComposerModelPicker({
     npuModels,
     loraModels,
     loadedModels,
+    mlxServedId,
     servedId,
     recommended,
     mlxTaggedHub,
@@ -4302,7 +4314,6 @@ export function ComposerModelPicker({
   };
 
   const chipLabel = chosenName ?? pane?.placeholder ?? "Select model";
-  const loadedIsMlx = useChatRuntimeStore((s) => s.loadedIsMlx);
   const formatDetail =
     activeVariant && chosenLoaded && !pending
       ? `${loadedIsMlx ? "MLX" : "GGUF"} · ${activeVariant}`
