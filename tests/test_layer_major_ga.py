@@ -1662,3 +1662,120 @@ def test_collective_device_follows_the_backend(ga, monkeypatch, backend, cuda, a
     )
     mod, _ = ga
     assert mod._collective_device(None) == expected
+
+
+@pytest.mark.parametrize(
+    "window_s, windows, first_s, eval_s",
+    [
+        (1.3, 3, 1.0, 0.0),
+        (0.9, 6, 1.0, 0.0),
+        (0.5, 8, 1.0, 0.0),
+        (1.3, 3, 3.0, 0.0),
+        (2.0, 3, 1.0, 10.0),
+    ],
+)
+def test_auto_keeps_windows_only_when_they_are_not_slower(
+    ga, tmp_path, monkeypatch, capsys, window_s, windows, first_s, eval_s
+):
+    """auto keeps windows unless clearly slower than standard steps (warm-up and between-step work are not timed)."""
+    import types
+
+    mod, engine = ga
+    _needs_rng_plans(mod)
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 10)
+    clock = [0.0]
+    steps = [0]
+
+    def perf_counter():
+        # A step's time is added at its first training_step return; work between steps at the next step's start.
+        state = _LAST[0].__dict__.get("_unsloth_layer_major_timing") if _LAST else None
+        if sys._getframe(1).f_code.co_name == "_timing_step_begin":
+            steps[0] += 1
+            clock[0] += eval_s if steps[0] > 1 and steps[0] % 2 == 1 else 0.0
+        elif state is not None and state["end"] is None:
+            if state["kind"] == "win":
+                clock[0] += window_s
+            else:
+                clock[0] += first_s if steps[0] == 1 else 1.0
+        return clock[0]
+
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(perf_counter = perf_counter))
+    synced = []
+    monkeypatch.setattr(
+        mod,
+        "_timing_sync",
+        lambda trainer, state: synced.append(state["decided"]),
+    )
+    capsys.readouterr()
+    engine.layer_major_stats(reset = True)
+    run = _train(mod, tmp_path, monkeypatch, "auto", steps = 10, stall = 50.0)
+    out = capsys.readouterr().out
+    assert _windows(engine) == windows, out
+    assert synced and not any(synced), synced  # device syncs only while the decision is open
+    assert ("layer-major steps took" in out) == (window_s > 1.0)
+    _same(base, run)
+
+
+def test_auto_timing_skips_short_remainder_steps(ga, tmp_path, monkeypatch, capsys):
+    """An epoch's last step with one micro-batch (14 rows: 3, 3, then 1 micro-batch) runs standard and fast; timing
+    it beside full steps would make clearly faster windows look slower and turn them off."""
+    import types
+
+    mod, engine = ga
+    _needs_rng_plans(mod)
+    monkeypatch.setattr(_Data.__init__, "__defaults__", (14,))
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 12)
+    clock = [0.0]
+
+    def perf_counter():
+        state = _LAST[0].__dict__.get("_unsloth_layer_major_timing") if _LAST else None
+        if (
+            sys._getframe(1).f_code.co_name != "_timing_step_begin"
+            and state is not None
+            and state["end"] is None
+        ):
+            clock[0] += 0.7 if state["kind"] == "win" else (1.0 if state["full"] else 0.1)
+        return clock[0]
+
+    monkeypatch.setattr(mod, "time", types.SimpleNamespace(perf_counter = perf_counter))
+    capsys.readouterr()
+    engine.layer_major_stats(reset = True)
+    run = _train(mod, tmp_path, monkeypatch, "auto", steps = 12, stall = 50.0)
+    out = capsys.readouterr().out
+    assert "layer-major steps took" not in out, out
+    assert _windows(engine) > 3, out
+    _same(base, run)
+
+
+@pytest.mark.parametrize(
+    "mode, swap, stall, most",
+    [("auto", False, 50.0, 0), ("0", True, 50.0, 0), ("auto", True, None, 4)],
+)
+def test_timing_syncs_only_while_auto_can_decide(
+    ga, tmp_path, monkeypatch, mode, swap, stall, most
+):
+    """No block swap, layer-major off, or auto already off after its probe (copies hide behind compute): the timing
+    boundaries add no device syncs beyond the probe steps (one at each end of steps 1-2, one at step 3's start)."""
+    mod, _ = ga
+    synced = []
+    monkeypatch.setattr(mod, "_timing_sync", lambda trainer, state: synced.append(1))
+    _train(mod, tmp_path, monkeypatch, mode, swap = swap, steps = 8, stall = stall)
+    assert len(synced) <= most, len(synced)
+
+
+def test_timing_sync_targets_only_the_model_devices(ga, monkeypatch):
+    """The sync waits on the model's own accelerator devices, never every visible card (a context on an unused card
+    costs memory on each DDP rank): a CPU model syncs nothing, a model on cuda:1 syncs only cuda:1."""
+    import types
+
+    mod, _ = ga
+    calls = []
+    fake = types.SimpleNamespace(synchronize = lambda device: calls.append(str(device)))
+    monkeypatch.setattr(mod.torch, "cuda", fake, raising = False)
+    trainer = types.SimpleNamespace(model = torch.nn.Linear(2, 2))
+    state = {}
+    mod._timing_sync(trainer, state)
+    assert calls == [] and state["devices"] == ()
+    state = {"devices": (torch.device("cuda", 1),)}
+    mod._timing_sync(trainer, state)
+    assert calls == ["cuda:1"]
