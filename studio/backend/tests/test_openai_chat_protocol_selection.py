@@ -18,7 +18,12 @@ from models.inference import ChatCompletionRequest, ChatMessage
 from routes.inference import _build_external_messages
 
 
-def _client(provider_type: str, base_url: str, api_type: str = "chat_completions", **kwargs):
+def _client(
+    provider_type: str,
+    base_url: str,
+    api_type: str = "chat_completions",
+    **kwargs,
+):
     return ExternalProviderClient(
         provider_type = provider_type,
         base_url = base_url,
@@ -51,9 +56,7 @@ def _exchange(
             )
         else:
             content = b'data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n'
-        return httpx.Response(
-            200, content = content, headers = {"content-type": "text/event-stream"}
-        )
+        return httpx.Response(200, content = content, headers = {"content-type": "text/event-stream"})
 
     async def run() -> None:
         transport = httpx.AsyncClient(transport = httpx.MockTransport(handler))
@@ -322,9 +325,7 @@ def test_unsupported_reasoning_control_surfaces_the_upstream_error():
     lines: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            400, json = {"error": {"message": "unknown field reasoning_effort"}}
-        )
+        return httpx.Response(400, json = {"error": {"message": "unknown field reasoning_effort"}})
 
     async def run() -> None:
         transport = httpx.AsyncClient(transport = httpx.MockTransport(handler))
@@ -349,12 +350,16 @@ def test_unsupported_reasoning_control_surfaces_the_upstream_error():
 
 
 def test_non_streaming_and_custom_requests_do_not_force_usage():
-    assert "stream_options" not in _exchange(
-        "openai", "http://127.0.0.1:8090/v1", stream = False
-    )["body"]
+    assert (
+        "stream_options"
+        not in _exchange("openai", "http://127.0.0.1:8090/v1", stream = False)["body"]
+    )
     # Custom still opts in through request_usage because some gateways reject the field.
-    assert "stream_options" not in _exchange(
-        "custom",
-        "https://gateway.example/v1",
-        client_kwargs = {"request_usage": False},
-    )["body"]
+    assert (
+        "stream_options"
+        not in _exchange(
+            "custom",
+            "https://gateway.example/v1",
+            client_kwargs = {"request_usage": False},
+        )["body"]
+    )

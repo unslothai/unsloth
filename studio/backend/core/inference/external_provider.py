@@ -296,9 +296,7 @@ def resolve_provider_api_type(
     chosen = api_type or "chat_completions"
     if provider_type == "custom":
         return chosen
-    if provider_type == "openai" and (
-        chosen == "responses" or _is_openai_family_cloud(base_url)
-    ):
+    if provider_type == "openai" and (chosen == "responses" or _is_openai_family_cloud(base_url)):
         return "responses"
     return "chat_completions"
 
@@ -1693,7 +1691,9 @@ class ExternalProviderClient:
         # One decision for endpoint, message shape, reasoning and usage.
         self.api_type = resolve_provider_api_type(provider_type, self.base_url, api_type)
         self.request_usage = (
-            bool(request_usage) and provider_type == "custom" and self.api_type == "chat_completions"
+            bool(request_usage)
+            and provider_type == "custom"
+            and self.api_type == "chat_completions"
         )
         validate_provider_reasoning_contract(provider_type, self.api_type, self.reasoning_config)
         # Strip legacy `/openai` suffix from Google bases so pre-switch configs route; custom proxies keep it.

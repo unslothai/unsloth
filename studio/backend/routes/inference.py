@@ -31665,8 +31665,10 @@ def _build_external_messages(
     openai_responses = provider_type == "openai" and (
         resolve_provider_api_type(provider_type, base_url, api_type) == "responses"
     )
-    document_provider = provider_type == "anthropic" or openai_responses or (
-        provider_type == "custom" and api_type == "responses"
+    document_provider = (
+        provider_type == "anthropic"
+        or openai_responses
+        or (provider_type == "custom" and api_type == "responses")
     )
     anthropic = provider_type == "anthropic"
     responses_native_parts = openai_responses or (
