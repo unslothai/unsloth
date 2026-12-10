@@ -13666,6 +13666,17 @@ def test_a_path_named_request_reloads_a_server_engine_gguf_loaded_by_repo_id(mon
     assert len(rec.calls) == 1
 
 
+def test_a_pinned_build_alias_loads_past_a_server_engine_gguf(monkeypatch):
+    rec = _wire_strata(monkeypatch, _StrataOrchestrator(variant = "F16"))
+    monkeypatch.setattr(resolver, "local_gguf_pinned_variant", lambda *_a, **_kw: "F16")
+    monkeypatch.setattr(
+        resolver, "resolve_local_gguf", lambda *_a, **_kw: (_STRATA_SNAPSHOT, "F16", _STRATA_REPO)
+    )
+    monkeypatch.setattr(inference_route, "_reject_unservable_model", _noop_reject)
+    _run_hook(_STRATA_REPO + ":beta-F16")
+    assert len(rec.calls) == 1
+
+
 def test_a_server_engine_gguf_does_not_answer_for_another_root_sharing_its_alias(monkeypatch):
     orchestrator = _StrataOrchestrator(active = "/root1/model")
     orchestrator._openai_advertised_id = "model"

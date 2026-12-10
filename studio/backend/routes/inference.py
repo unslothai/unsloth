@@ -13107,6 +13107,9 @@ async def _maybe_auto_switch_model(
                     return False
             if bare or not variant:
                 return True
+            # A pinned build alias (local/model:beta-F16) only matches a llama.cpp resident: load it.
+            if not looks_like_quant(_requested_variant):
+                return False
             return (entry.get("gguf_variant") or "").lower() == variant.lower()
 
         def _serving_backend():
