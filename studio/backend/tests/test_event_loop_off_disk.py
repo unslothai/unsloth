@@ -138,7 +138,9 @@ def test_health_answers_while_a_log_write_blocks_on_the_disk(session_log):
     while not slow_file.writer_threads and time.monotonic() < deadline:
         time.sleep(0.01)
     assert slow_file.writer_threads, "the access line never reached the session log"
-    assert max(elapsed) < 0.1, f"/api/health waited on the log file: {elapsed}"
+    # A request that waited on the log file takes at least one slow write (2 s); half of that
+    # still tells the two apart and survives a descheduled worker under -n 4.
+    assert max(elapsed) < slow_file.delay / 2, f"/api/health waited on the log file: {elapsed}"
 
 
 def test_log_is_complete_and_in_order_after_shutdown_flush(session_log):
