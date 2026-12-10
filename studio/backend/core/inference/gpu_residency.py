@@ -492,20 +492,27 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
                 return None
             # Already at load width: never widened by the base's float32 factor.
             files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
-        if not any(rel.startswith("text_encoder/") for rel in files):
-            # The loader reads one pre-cast root encoder; other root checkpoints are priced above or unread.
-            te_root = max(
-                (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
-                default = 0,
-            )
-            if te_root and not root_te_files:
-                # A dense request loads the folder encoder, which is not cached here: stay unpriced rather
-                # than pricing the pre-cast root checkpoint this request will not read.
-                logger.info("gpu_residency: %s has no cached dense text encoder; unpriced", repo)
-                return None
+        # The loader reads the resolved pre-cast root encoder whenever one is planned, even when
+        # incomplete folder shards from an earlier download are still on disk: price that root
+        # checkpoint at its own size instead of leaving its file and the stray shards to the
+        # declared-size factors below. Other root checkpoints are priced above or unread.
+        te_root = max(
+            (_root_text_encoder_bytes(fam, d, root_te_files or None) for d in dirs),
+            default = 0,
+        )
+        if root_te_files:
             if te_root:
-                files = {rel: size for rel, size in files.items() if "/" in rel}
+                files = {
+                    rel: size
+                    for rel, size in files.items()
+                    if "/" in rel and not rel.startswith("text_encoder/")
+                }
                 prequant += te_root
+        elif te_root and not any(rel.startswith("text_encoder/") for rel in files):
+            # A dense request loads the folder encoder, which is not cached here: stay unpriced rather
+            # than pricing the pre-cast root checkpoint this request will not read.
+            logger.info("gpu_residency: %s has no cached dense text encoder; unpriced", repo)
+            return None
         weights = (
             resident_bytes_from_declared(repo, files.items(), prequant_bytes = prequant) or 0
         ) // mib
