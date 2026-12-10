@@ -39,8 +39,7 @@ _HELP = (
 
 
 def _names_a_file(path: str) -> bool:
-    # os.path.exists, not Path.exists: it returns False for a name the OS refuses (e.g. over
-    # 255 bytes) instead of raising, which would end the chat.
+    # Not Path.exists: it raises on names over 255 bytes, ending the chat.
     return os.path.exists(os.path.expanduser(path))
 
 
@@ -52,9 +51,7 @@ def _image_path(argument: str) -> str:
         path = path[1:-1]
     if _names_a_file(path):
         return path
-    # Terminal.app and iTerm2 escape spaces with backslashes instead, and GNOME Terminal writes
-    # an apostrophe inside its quotes as '\''. input() leaves that shell quoting in place, so
-    # undo it, but only when the text as typed names no file.
+    # Or shell-escaped (Terminal.app / iTerm2 `\ `, GNOME `'\''`), which input() leaves in place.
     try:
         words = shlex.split(argument)
     except ValueError:
