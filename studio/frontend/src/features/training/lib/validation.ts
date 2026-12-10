@@ -287,6 +287,14 @@ export function validateTrainingConfig(
     ) {
       return { ok: false, errorKey: "rl.prompt.warmupContextStart" };
     }
+    // The backend keeps half the context for the warm-up's answers, so the prompt gets the rest.
+    if (config.grpoReasoningFormat && config.grpoFormatWarmupSteps > 0) {
+      const answers = Math.floor(Math.max(config.contextLength || 2048, 64) / 2);
+      const prompt = config.rlMaxPromptLength || Math.floor(config.contextLength / 4);
+      if (prompt + answers > config.contextLength) {
+        return { ok: false, errorKey: "rl.prompt.warmupPromptStart" };
+      }
+    }
   }
   if (
     config.trainingMethod === "cpt" &&

@@ -6199,6 +6199,7 @@ export const ptBR = {
       warmupStepsHint: "Uma passada curta de SFT com exemplos de matemática formatados antes do GRPO, um exemplo por passo como nos notebooks, para o modelo já escrever as tags. 0 pula; os notebooks usam cerca de 100.",
       warmupContext: "Precisa de um comprimento máximo de sequência de {n} ou mais: os exemplos de aquecimento são longos.",
       warmupContextStart: "O aquecimento de formato precisa de um comprimento máximo de sequência de 2048 ou mais. Aumente-o ou defina os passos de aquecimento como 0.",
+      warmupPromptStart: "O aquecimento de formato reserva metade do comprimento máximo da sequência para as respostas, então o comprimento máximo do prompt pode ser no máximo a metade. Diminua-o, aumente o comprimento máximo da sequência ou defina os passos de aquecimento como 0.",
       warmupBeta: "O beta de KL está acima de 0: em uma execução LoRA, o termo KL puxa de volta para o modelo de antes do aquecimento. Os notebooks usam beta 0.",
       warmupCompletion: "Com o aquecimento ativo, o comprimento máximo de conclusão é de pelo menos {n} (metade do contexto), para que as respostas longas não sejam cortadas.",
     },

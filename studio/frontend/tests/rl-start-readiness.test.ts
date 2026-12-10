@@ -128,3 +128,19 @@ test("a format warm-up below its context floor keeps Start off with the reason",
     assert.equal(deriveTrainingReadiness(fixed, "cuda", true, []).isReady, true);
   }
 });
+
+test("a warm-up whose prompt cap leaves its answers too little room keeps Start off", () => {
+  const warm = { ...readyConfig("grpo"), grpoReasoningFormat: true, grpoFormatWarmupSteps: 20, contextLength: 2048 };
+  for (const rlMaxPromptLength of [1025, 1536]) {
+    const r = deriveTrainingReadiness({ ...warm, rlMaxPromptLength }, "cuda", true, []);
+    assert.equal(r.configValidation.errorKey, "rl.prompt.warmupPromptStart");
+  }
+  for (const fixed of [
+    { ...warm, rlMaxPromptLength: 1024 },
+    { ...warm, rlMaxPromptLength: null },
+    { ...warm, rlMaxPromptLength: 1536, contextLength: 4096 },
+    { ...warm, rlMaxPromptLength: 1536, grpoFormatWarmupSteps: 0 },
+  ]) {
+    assert.equal(deriveTrainingReadiness(fixed, "cuda", true, []).isReady, true);
+  }
+});

@@ -6553,6 +6553,7 @@ export const id = {
       warmupStepsHint: "Tahap SFT singkat pada contoh matematika yang sudah diformat sebelum GRPO, satu contoh per langkah seperti di notebook, agar model sudah bisa menulis tag tersebut. 0 melewatinya; notebook memakai sekitar 100.",
       warmupContext: "Membutuhkan panjang sequence maksimum {n} atau lebih: contoh pemanasan ini panjang.",
       warmupContextStart: "Pemanasan format membutuhkan panjang sequence maksimum 2048 atau lebih. Naikkan, atau atur langkah pemanasan ke 0.",
+      warmupPromptStart: "Pemanasan format menyisakan setengah panjang urutan maksimum untuk jawaban, jadi panjang prompt maksimum paling banyak setengahnya. Turunkan, naikkan panjang urutan maksimum, atau atur langkah pemanasan ke 0.",
       warmupBeta: "KL beta di atas 0: pada run LoRA, suku KL menarik kembali ke model sebelum pemanasan. Notebook memakai beta 0.",
       warmupCompletion: "Saat pemanasan aktif, panjang completion maksimum minimal {n} (setengah konteks), agar jawaban panjangnya tidak terpotong.",
     },
