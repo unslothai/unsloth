@@ -614,10 +614,24 @@ def test_source_rewritten_after_planning_falls_back(tmp_path):
 
 def test_row_chunks_do_not_change_the_bytes(tmp_path, monkeypatch):
     model = _packed_lora(tmp_path)
+    # A float32 `B @ A` over 3 rows and over all rows may take different BLAS kernels and sum the
+    # rank in a different order (MKL's AVX2 path does), and one ulp can move a quantized byte.
+    # On multiples of 2**-8 every product and every rank-4 sum is exact in float32, so any order
+    # gives the same bits and a byte that differs can only be a row the chunking misplaced.
+    with torch.no_grad():
+        for name, parameter in model.named_parameters():
+            if "lora_A" in name or "lora_B" in name:
+                parameter.copy_((parameter * 256).round() / 256)
+    assert any(bool(p.abs().sum()) for n, p in model.named_parameters() if "lora_B" in n)
     plan, _ = sm.plan_stream_merge(model, None, "q4_k_m")
+    calls = []
+    delta = sm._lora_delta
+    monkeypatch.setattr(sm, "_lora_delta", lambda *a, **k: calls.append(1) or delta(*a, **k))
     whole = _write(plan, tmp_path / "whole.gguf")
+    whole_calls = len(calls)
     monkeypatch.setattr(sm, "_MERGE_CHUNK_ELEMENTS", 3 * _HIDDEN)
     assert _write(plan, tmp_path / "chunked.gguf") == whole
+    assert len(calls) - whole_calls > whole_calls, "the small chunk did not split any tensor"
 
 
 def test_empty_imatrix_takes_the_16bit_route(tmp_path):
