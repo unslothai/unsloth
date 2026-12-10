@@ -682,6 +682,9 @@ test("english titles are formatted in title case, other languages keep their cas
     ["HOW TO INVERT A MATRIX", "HOW to INVERT a MATRIX"],
     ["café menu planning", "café menu planning"],
     ["recette des crêpes à l'orange", "recette des crêpes à l'orange"],
+    ["Recette de tarte aux pommes", "Recette de tarte aux pommes"],
+    ["Fragen und Antworten", "Fragen und Antworten"],
+    ["guia de instalacion con fotos", "guia de instalacion con fotos"],
     ["привет мир", "привет мир"],
     ["行列の逆行列の求め方", "行列の逆行列の求め方"],
   ] as const) {

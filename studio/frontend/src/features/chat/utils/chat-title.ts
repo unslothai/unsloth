@@ -650,9 +650,28 @@ function titleCaseSegment(segment: string): string {
   );
 }
 
+// Words that give away a non-English title written in plain ASCII letters.
+const NON_ENGLISH_TITLE_WORDS = new Set([
+  "aux", "les", "des", "une", "est", "pour", "avec", "dans", "chez", "que", "qui", "sur", "entre", "cette", "sont", "leur", "leurs", "nous", "vous",
+  "und", "der", "die", "das", "den", "dem", "von", "zu", "ist", "ein", "eine", "nicht", "auch", "vom", "zum", "zur", "ans", "ins", "wird", "werden", "sein", "ihre", "ihren",
+  "los", "las", "una", "unos", "unas", "con", "para", "por", "del", "es", "como", "sobre", "hasta", "desde", "donde", "cuando", "este", "esta", "esto", "ese", "esa",
+  "che", "gli", "delle", "degli", "uno", "sono", "anche", "tra", "fra", "sul", "nel", "nella", "questo", "questa", "dove", "quando",
+  "uma", "uns", "umas", "dos", "das", "onde",
+  "het", "een", "van", "naar", "ook", "zijn", "wordt", "worden", "heeft", "deze", "dit", "waar", "wanneer", "tussen", "door",
+  "och", "att", "det", "som", "til", "med", "hvor", "denne", "dette",
+]);
+
 export function toTitleCase(title: string): string {
-  // Only plain ASCII titles are reformatted. Other scripts keep the casing already chosen.
+  // Only plain ASCII titles are reformatted, and only when no word gives away another
+  // language. Other scripts and languages keep the casing the model chose.
   if (/[\u0080-\uFFFF]/u.test(title)) return title;
+  if (
+    (title.toLowerCase().match(/[a-z]+/g) ?? []).some((word) =>
+      NON_ENGLISH_TITLE_WORDS.has(word),
+    )
+  ) {
+    return title;
+  }
   const words = title.split(" ");
   return words
     .map((word, index) => {
