@@ -510,8 +510,9 @@ def _amd_apu(monkeypatch, present):
 def _fresh_head_cache(monkeypatch):
     monkeypatch.delenv(lc._QWEN4_MTP_NEW_HEAD_ENV, raising = False)
     monkeypatch.setenv(lc._QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV, str(NEW_N))
-    # A discrete CUDA card unless a test names another GPU family, and no AMD APU whatever the host has.
+    # A discrete CUDA card unless a test names another GPU family, and no AMD APU or Apple Silicon whatever the host has.
     _draft_on(monkeypatch, "cuda")
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: False)
     _amd_apu(monkeypatch, False)
     _vulkan_rows(monkeypatch)
     cached = lc._qwen4_mtp_head_sha256
@@ -900,6 +901,21 @@ def test_memory_estimate_prices_the_new_head_depth(monkeypatch, gpu_count, expec
     assert est(Q4, new_head = True) == expected
     assert est(Q4) == QWEN4_N
     assert est(FLASH, new_head = True) == (2 if gpu_count else 3)
+
+
+def test_memory_estimate_prices_the_new_head_depth_on_metal(monkeypatch):
+    """Apple Silicon counts no GPU, yet the estimate prices the depth a Metal launch drafts at."""
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: True)
+    monkeypatch.setattr(ri.LlamaCppBackend, "_effective_gpu_count", classmethod(lambda cls: 0))
+    config = SimpleNamespace(gguf_dspark_file = None)
+    est = lambda model_id, **kw: ri._estimate_draft_n_max(
+        config, "/tmp/m.gguf", requested = None, extras = [], model_names = (model_id,), **kw
+    )
+    assert est(Q4, new_head = True) == NEW_N
+    assert est(Q4) == QWEN4_N
+    # Only the Qwen4 new head reads Metal as a GPU: other models keep the no-GPU depth.
+    assert est(FLASH, new_head = True) == 3
+    assert est("org/llama-test-gguf", new_head = True) == 3
 
 
 # The deeper depth is per GPU family: discrete CUDA, ROCm and Metal (plus AMD APUs, tested below).
@@ -1303,3 +1319,57 @@ def test_spilled_moe_draft_depth_env_override(monkeypatch, raw, expected):
     else:
         monkeypatch.setenv(lc._SPILLED_MOE_MTP_DRAFT_N_MAX_ENV, raw)
     assert lc._spilled_moe_mtp_draft_n_max_from_env() == expected
+
+
+def _metal_mtp_load(tmp_path, monkeypatch, model_id):
+    """A full load_model on Apple Silicon (no GPU enumerated) with Studio's MTP sidecar:
+    the launched --spec-draft-n-max and every depth the fit priced."""
+    import _sidecar_fit_helpers as h  # noqa: PLC0415
+
+    drafter = _head_gguf(tmp_path / "mtp-Qwen4-test-Q8_0.gguf")
+    real_init = h.GgufLoadIntent.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs["model_identifier"] = model_id
+        kwargs.setdefault("mtp_draft_path", drafter)
+        kwargs.setdefault("speculative_type", "mtp")
+        real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(h.GgufLoadIntent, "__init__", init)
+    monkeypatch.setattr(
+        h.LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(
+            lambda cls, binary = None: {**h.CAPS, "mtp_token": "draft-mtp", "supports_mtp": True}
+        ),
+    )
+    monkeypatch.setattr(lc, "_metal_capable_host", lambda: True)
+    monkeypatch.setattr(lc, "_mtp_drafter_loads_standalone", lambda _path: True)
+    _head_digests(monkeypatch, lc._QWEN4_NEW_MTP_HEAD_SHA256)
+    priced = _priced_depths(monkeypatch)
+    cmd = h.metal_guard._launch(
+        tmp_path,
+        monkeypatch,
+        n_ctx = 0,
+        backend = h.LlamaCppBackend(),
+        real_fit = True,
+        budget_bytes = 24 * 1024**3,
+        wired_bytes = 24 * 1024**3,
+        weights_bytes = 4 * 1024**3,
+    )["cmd"]
+    assert "draft-mtp" in cmd[cmd.index("--spec-type") + 1], cmd
+    return int(cmd[len(cmd) - 1 - cmd[::-1].index("--spec-draft-n-max") + 1]), priced
+
+
+def test_a_real_metal_load_launches_and_prices_the_new_head_depth(tmp_path, monkeypatch):
+    """Apple Silicon enumerates no GPU, so the depth must not hinge on gpus being non-empty."""
+    depth, priced = _metal_mtp_load(tmp_path, monkeypatch, Q4)
+    assert depth == NEW_N
+    assert priced and set(priced) == {NEW_N}, priced
+
+
+def test_a_real_metal_load_keeps_two_without_the_new_head(tmp_path, monkeypatch):
+    monkeypatch.setenv(lc._QWEN4_MTP_NEW_HEAD_ENV, "off")
+    depth, priced = _metal_mtp_load(tmp_path, monkeypatch, Q4)
+    assert depth == QWEN4_N
+    assert priced and set(priced) == {QWEN4_N}, priced
