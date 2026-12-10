@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """`load_in_fp8 = True` on a checkpoint that is already quantized to a non-FP8 format (NVFP4, MXFP4, int4
 compressed-tensors, bitsandbytes) used to load it in its own format, or with NVFP4 / MXFP4 experts dequantized to
-16 bit, with no FP8 anywhere and no message. It now refuses and says what to load instead. An FP8 checkpoint still
-loads as it is. Only a tiny config is written; nothing is downloaded or loaded."""
+16 bit, with no FP8 anywhere and no message. It still loads, now with one warning naming the format and what to
+load instead. An FP8 checkpoint still loads as it is, quietly. Only a tiny config is written; nothing is downloaded or loaded."""
 
 from __future__ import annotations
 
@@ -95,62 +95,66 @@ def _isolate(monkeypatch):
     monkeypatch.setattr(loader, "_offline_quantize_to_fp8", check)
 
 
+_WARNING = "load_in_fp8 was NOT applied"
+
+
+def _load(capsys, entry, path, **kwargs):
+    """Run the load past the gate (it fails later: no weights) and return what it printed."""
+    try:
+        getattr(loader, entry).from_pretrained(
+            path, load_in_4bit = False, fast_inference = False, **kwargs
+        )
+    except _Reached:
+        pytest.fail("the checkpoint was sent to the fp8 quantizer")
+    except Exception:
+        pass  # No weights here: the load fails later, past the gate.
+    return capsys.readouterr().out
+
+
 @pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
 @pytest.mark.parametrize("fmt", sorted(_NON_FP8))
-def test_load_in_fp8_on_a_non_fp8_checkpoint_refuses(monkeypatch, tmp_path, entry, fmt):
+def test_load_in_fp8_on_a_non_fp8_checkpoint_warns(monkeypatch, tmp_path, capsys, entry, fmt):
     _isolate(monkeypatch)
-    with pytest.raises(ValueError, match = "load_in_fp8 cannot apply") as info:
-        getattr(loader, entry).from_pretrained(
-            _checkpoint(tmp_path, _NON_FP8[fmt]),
-            load_in_4bit = False,
-            load_in_fp8 = True,
-            fast_inference = False,
-        )
-    assert "16-bit (bf16) checkpoint" in str(info.value)
+    out = _load(capsys, entry, _checkpoint(tmp_path, _NON_FP8[fmt]), load_in_fp8 = True)
+    assert out.count(_WARNING) == 1, out
+    assert "16-bit (bf16) checkpoint with load_in_fp8 = True" in out
+    assert "loads in its own format" in out
 
 
 @pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
-def test_nvfp4_on_text_config_refuses(monkeypatch, tmp_path, entry):
+def test_nvfp4_on_text_config_warns(monkeypatch, tmp_path, capsys, entry):
     _isolate(monkeypatch)
-    with pytest.raises(ValueError, match = r"modelopt \(NVFP4\)"):
-        getattr(loader, entry).from_pretrained(
-            _checkpoint(tmp_path, _NVFP4, on_text_config = True),
-            load_in_4bit = False,
-            load_in_fp8 = "block",
-            fast_inference = False,
-        )
+    out = _load(
+        capsys, entry, _checkpoint(tmp_path, _NVFP4, on_text_config = True), load_in_fp8 = "block"
+    )
+    assert out.count(_WARNING) == 1, out
+    assert "modelopt (NVFP4)" in out
+
+
+@pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
+def test_every_load_warns_again(monkeypatch, tmp_path, capsys, entry):
+    _isolate(monkeypatch)
+    path = _checkpoint(tmp_path, _NVFP4)
+    for _ in range(2):
+        out = _load(capsys, entry, path, load_in_fp8 = True)
+        assert out.count(_WARNING) == 1, out
 
 
 @pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
 @pytest.mark.parametrize("fmt", sorted(_FP8))
-def test_load_in_fp8_on_an_fp8_checkpoint_loads_as_is(monkeypatch, tmp_path, entry, fmt):
+def test_load_in_fp8_on_an_fp8_checkpoint_loads_quietly(monkeypatch, tmp_path, capsys, entry, fmt):
     _isolate(monkeypatch)
-    try:
-        getattr(loader, entry).from_pretrained(
-            _checkpoint(tmp_path, _FP8[fmt]),
-            load_in_4bit = False,
-            load_in_fp8 = True,
-            fast_inference = False,
-        )
-    except _Reached:
-        pytest.fail("an FP8 checkpoint was sent to the fp8 quantizer")
-    except ValueError as error:
-        assert "load_in_fp8 cannot apply" not in str(error)
-    except Exception:
-        pass  # No weights here: the load fails later, past the gate.
+    out = _load(capsys, entry, _checkpoint(tmp_path, _FP8[fmt]), load_in_fp8 = True)
+    assert _WARNING not in out
 
 
 @pytest.mark.parametrize("entry", ["FastLanguageModel", "FastModel"])
-def test_without_load_in_fp8_a_non_fp8_checkpoint_is_untouched(monkeypatch, tmp_path, entry):
+def test_without_load_in_fp8_a_non_fp8_checkpoint_is_untouched(
+    monkeypatch, tmp_path, capsys, entry
+):
     _isolate(monkeypatch)
-    try:
-        getattr(loader, entry).from_pretrained(
-            _checkpoint(tmp_path, _NVFP4), load_in_4bit = False, fast_inference = False
-        )
-    except ValueError as error:
-        assert "load_in_fp8 cannot apply" not in str(error)
-    except Exception:
-        pass
+    out = _load(capsys, entry, _checkpoint(tmp_path, _NVFP4))
+    assert _WARNING not in out
 
 
 def test_fp8_classifier():

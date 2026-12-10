@@ -2902,17 +2902,32 @@ def _fp8_load_as_is(
     quant = getattr(config, "quantization_config", None) or getattr(
         text_config, "quantization_config", None
     )
-    if quant and not _is_fp8_weight_quant_config(quant):
-        # Nothing converts these to FP8: the load ran in their own format (NVFP4 / MXFP4 experts dequantized to
-        # 16 bit) and load_in_fp8 silently did nothing.
-        raise ValueError(
-            f"Unsloth: load_in_fp8 cannot apply to `{model_name}`: it is already quantized as "
-            f"{_describe_quant_config(quant)}, and only 16-bit checkpoints are converted to FP8, so it would load "
-            "in its own format (or dequantized to 16 bit) with no FP8 at all.\n"
-            "Load its 16-bit (bf16) checkpoint with load_in_fp8 = True for FP8, or drop load_in_fp8 to load "
-            "this checkpoint as it is."
+    if (
+        quant
+        and not _is_fp8_weight_quant_config(quant)
+        and _first_fp8_notice_of_this_load(model_name)
+    ):
+        # Nothing converts these to FP8: the load runs in their own format (NVFP4 / MXFP4 experts dequantized to
+        # 16 bit), so say so once instead of ignoring load_in_fp8 without a word.
+        print(
+            f"Unsloth: WARNING: load_in_fp8 was NOT applied to `{model_name}`: it is already quantized as "
+            f"{_describe_quant_config(quant)}, and only 16-bit checkpoints are converted to FP8. It loads in its "
+            "own format instead (NVFP4 / MXFP4 weights may be dequantized to 16 bit), with no FP8 at all.\n"
+            "Unsloth: For FP8, load its 16-bit (bf16) checkpoint with load_in_fp8 = True."
         )
     return bool(quant)
+
+
+def _first_fp8_notice_of_this_load(model_name):
+    """FastLanguageModel can hand a load to FastModel, which runs the same gate again: one notice per load."""
+    memo = _LOAD_PROBE_MEMO.get()
+    if memo is None:
+        return True
+    key = ("fp8_not_applied_notice", str(model_name))
+    if key in memo:
+        return False
+    memo[key] = None
+    return True
 
 
 def _quant_config_dict(quant):
