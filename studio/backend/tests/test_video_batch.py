@@ -477,9 +477,11 @@ def test_a_rider_from_another_account_is_persisted_as_that_account(monkeypatch, 
     assert backend.generate_outcome("ride", "acct-bob")["phase"] == "completed"
 
 
-def test_a_compiled_and_graphed_denoiser_batches_eager_without_compiling_or_capturing(
+def test_a_forced_batch_on_a_compiled_and_graphed_wan_load_renders_each_clip_alone(
     monkeypatch, saved
 ):
+    """An eager batch drops the load's compiled fusions (L4: 163 s for 2 clips vs 75 s one at a time, 0.14-0.26
+    LPIPS from the solo renders): forced clips render one at a time on the compiled, graphed path instead."""
     pytest.importorskip("torch")
     backend = _backend(monkeypatch)
     pipe = backend._state.pipe
@@ -507,17 +509,21 @@ def test_a_compiled_and_graphed_denoiser_batches_eager_without_compiling_or_capt
     _solo(backend, "a dog", 2, "solo-dog")
     compiled_before = len(compiles)
     assert compiled_before > 0
-    bypassed_during: list = []
+    rows: list = []
     pipe.transformer.register_forward_pre_hook(
-        lambda module, args: bypassed_during.append(
-            (int(args[0].shape[0]) if args else None, graphs.bypassed)
-        )
+        lambda module, args, kwargs: rows.append(
+            int(kwargs.get("hidden_states", args[0] if args else None).shape[0])
+        ),
+        with_kwargs = True,
     )
-    _batch(backend, [("a cat", 1, "b-cat"), ("a dog", 2, "b-dog")])
-    # No compile for the batch shape; the graphs are bypassed while the batch denoises, restored after.
+    backend.begin_generate(prompt = "a cat", seed = 1, video_id = "b-cat", batch_open = True, **_SHAPE)
+    with pytest.raises(RuntimeError, match = VIDEO_GENERATION_BUSY_MSG):
+        backend.begin_generate(prompt = "a dog", seed = 2, video_id = "b-dog", join = True, **_SHAPE)
+    _wait_idle(backend)
+    _solo(backend, "a dog", 2, "b-dog")
+    assert set(rows) == {1}
     assert len(compiles) == compiled_before
-    assert bypassed_during and all(on for _, on in bypassed_during)
-    assert graphs.bypassed is False
+    assert True not in graphs.seen and graphs.bypassed is False
     assert (_frames(saved, "b-cat") == _frames(saved, "solo-cat")).all()
     assert (_frames(saved, "b-dog") == _frames(saved, "solo-dog")).all()
 
@@ -928,8 +934,15 @@ def test_a_compiled_denoiser_or_whole_call_activation_scales_render_alone(monkey
         _state(pipe = types.SimpleNamespace(transformer = compiled))
     )
     monkeypatch.setattr(video_batch, "eager_batch_available", lambda: True)
+    # Forced, a compiled Wan load still renders one clip at a time (an eager batch is slower and off its solo
+    # renders); another batch family's compiled load batches eager.
+    assert "compiled" in video_batch.load_decline_reason(
+        _state(pipe = types.SimpleNamespace(transformer = compiled))
+    )
     assert (
-        video_batch.load_decline_reason(_state(pipe = types.SimpleNamespace(transformer = compiled)))
+        video_batch.load_decline_reason(
+            _state(family = _LTX25, pipe = types.SimpleNamespace(transformer = compiled))
+        )
         is None
     )
     monkeypatch.delenv(video_batch.ENV)
