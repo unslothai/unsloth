@@ -291,7 +291,7 @@ def test_vision_loader_plans_the_swap_before_resolving_a_multi_gpu_map():
     """FastModel: with the multi-GPU flag the map planner runs only after resolve_auto_block_swap found nothing to
     move, and the one-card refusal is skipped; without it both run exactly as before."""
     src = open(VISION, encoding = "utf-8").read()
-    start = src.index("_auto_offload_multi_gpu = (")
+    start = src.index("_auto_offload_multi_gpu = ")
     end = src.index("_block_swap_device = block_swap_load_device(device_map)", start)
     body = src[start:end]
     # Every load kind: packed GGUF and bnb-4bit go through the same plan.
@@ -308,3 +308,5 @@ def test_vision_loader_plans_the_swap_before_resolving_a_multi_gpu_map():
     )
     assert first < refusal < swap < later
     assert body.count("= _resolve_device_map(device_map)") == 2
+    # A swap whose map spans GPUs is a split model: the dispatch hook repair runs for it too.
+    assert src.count("_block_swap_state is None or _swap_spans_gpus") == 2
