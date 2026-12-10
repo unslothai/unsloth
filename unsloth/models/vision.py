@@ -2854,13 +2854,11 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
 
 
 def _generate_restoring_training_mode(generate):
-    """Run generate, then restore the training state (gradient checkpointing included) that for_inference clears."""
-
     @functools.wraps(generate)
     def restoring(self, *args, **kwargs):
         if getattr(self, "training", False) is not True:
             return generate(self, *args, **kwargs)
-        # Read before for_inference clears it, as unsloth_fast_generate does.
+        # Read before generate(): for_inference clears it.
         use_gradient_checkpointing = next(
             (v for v in (getattr(m, "gradient_checkpointing", False) for m in self.modules()) if v),
             False,
