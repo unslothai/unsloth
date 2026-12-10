@@ -790,6 +790,11 @@ def _linear_master_bytes(model, from_fp8 = False):
     return total
 
 
+# offload_layers packed the host-loaded layers one block at a time (where one buffer for all of them would not fit,
+# on Windows). The automatic int8 base then fails its first checkpointed step at long sequences, so it stays off.
+INT8_LORA_AUTO_PER_BLOCK_SWAP = "offload_layers packed the layers in host RAM one block at a time, where the int8 base is not supported yet"
+
+
 def int8_lora_auto_reason(
     model,
     full_finetuning = False,
@@ -802,6 +807,8 @@ def int8_lora_auto_reason(
         return "no model"
     if int8_lora_disabled():
         return "UNSLOTH_LORA_BASE_INT8=0"
+    if _model_attr(model, "_unsloth_block_swap_per_block", bool):
+        return INT8_LORA_AUTO_PER_BLOCK_SWAP
     if not torch.cuda.is_available() or _is_rocm_torch(torch):
         return "not an NVIDIA GPU"
     if full_finetuning:
@@ -1444,6 +1451,11 @@ def int8_lora_from_env(
             )
         except Exception:
             why = "probe failed"
+        if why == INT8_LORA_AUTO_PER_BLOCK_SWAP:
+            print(
+                f"Unsloth: the automatic int8 LoRA base is off: {why}; training stays in 16 bit. "
+                "UNSLOTH_LORA_BASE_INT8=1 turns it on anyway."
+            )
         if why is not None:
             return None
         try:
