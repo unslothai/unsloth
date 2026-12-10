@@ -33039,7 +33039,28 @@ async def _proxy_to_external_provider(
             status_code = 400,
             detail = "Either provider_id or provider_type is required for external provider routing.",
         )
-    # Resolve once so routing, message shape, reasoning and usage all agree with the client.
+    _provider_info_entry = get_provider_info(provider_type)
+    if _provider_info_entry is None or (managed is None and _provider_info_entry.get("managed")):
+        raise HTTPException(
+            status_code = 400,
+            detail = f"Unknown provider type: {provider_type}",
+        )
+    if not base_url:
+        base_url = get_base_url(provider_type)
+    if not base_url:
+        raise HTTPException(
+            status_code = 400,
+            detail = f"Base URL is required for provider type: {provider_type}",
+        )
+    # Validate the proxy destination before the API key is decrypted, so a
+    # refused target never sees a credential. A managed upstream is Unsloth's own loopback.
+    if managed is None:
+        try:
+            base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code = 400, detail = str(exc)) from None
+    # Resolve once, from the effective URL (registry default applied, validated), so routing,
+    # message shape, reasoning and usage all agree with the client.
     api_type = resolve_provider_api_type(provider_type, base_url, api_type)
     if api_type == "chat_completions" and provider_type == "openai":
         # Chat Completions has no portable document part. Fail loudly instead of silently
@@ -33128,26 +33149,6 @@ async def _proxy_to_external_provider(
                 param = "confirm_tool_calls",
             ),
         )
-    _provider_info_entry = get_provider_info(provider_type)
-    if _provider_info_entry is None or (managed is None and _provider_info_entry.get("managed")):
-        raise HTTPException(
-            status_code = 400,
-            detail = f"Unknown provider type: {provider_type}",
-        )
-    if not base_url:
-        base_url = get_base_url(provider_type)
-    if not base_url:
-        raise HTTPException(
-            status_code = 400,
-            detail = f"Base URL is required for provider type: {provider_type}",
-        )
-    # Validate the proxy destination before the API key is decrypted, so a
-    # refused target never sees a credential. A managed upstream is Unsloth's own loopback.
-    if managed is None:
-        try:
-            base_url = await asyncio.to_thread(validate_provider_base_url, base_url)
-        except ValueError as exc:
-            raise HTTPException(status_code = 400, detail = str(exc)) from None
 
     if provider_type == "openai_codex":
         from core.inference.openai_codex_auth import (

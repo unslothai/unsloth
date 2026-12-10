@@ -675,3 +675,229 @@ def test_non_streaming_openai_chat_keeps_the_sse_contract():
     assert json.loads(events[0].removeprefix("data: "))["choices"][0]["delta"]["content"] == "ok"
     assert events[-1] == "data: [DONE]"
     assert not body.lstrip().startswith("{")
+
+
+# Route-level configuration matrix: the provider type, effective base URL and protocol must
+# be settled before any protocol-dependent guard, message build or credential lookup runs.
+def _tool_turn_with_document() -> list[ChatMessage]:
+    return [
+        _user_with_document(),
+        _assistant_with_reasoning_part(),
+        ChatMessage(role = "tool", tool_call_id = "call_1", content = "42"),
+    ]
+
+
+def _route_capture(
+    monkeypatch,
+    *,
+    messages = None,
+    stream = True,
+    **routing,
+):
+    """Run the real external proxy route; return (captured upstream requests, key lookups, body)."""
+    from routes import inference
+
+    requests: list = []
+    key_lookups: list = []
+
+    def lookup_key(*args, **kwargs):
+        key_lookups.append(args)
+        return "sk-route-test"
+
+    monkeypatch.setattr(inference, "resolve_provider_api_key_or_400", lookup_key)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(
+            {
+                "url": str(request.url),
+                "auth": request.headers.get("authorization"),
+                "body": json.loads(request.content.decode("utf-8")),
+            }
+        )
+        if request.url.path.endswith("/responses"):
+            content = (
+                b"event: response.completed\n"
+                b'data: {"type":"response.completed","response":{"output":[],'
+                b'"usage":{"input_tokens":1,"output_tokens":1}}}\n\n'
+            )
+        else:
+            content = TEXT_CHUNK_SSE + b"data: [DONE]\n\n"
+        return httpx.Response(200, content = content, headers = {"content-type": "text/event-stream"})
+
+    payload = ChatCompletionRequest(
+        messages = messages or [ChatMessage(role = "user", content = "hi")],
+        stream = stream,
+        external_model = "qwen4",
+        **routing,
+    )
+
+    async def run():
+        transport = httpx.AsyncClient(transport = httpx.MockTransport(handler))
+        previous = ep._http_client
+        ep._http_client = transport
+        try:
+            response = await inference._proxy_to_external_provider(payload, _route_request())
+            chunks = [chunk async for chunk in response.body_iterator]
+            return "".join(c if isinstance(c, str) else c.decode("utf-8") for c in chunks)
+        finally:
+            await transport.aclose()
+            ep._http_client = previous
+
+    body = asyncio.run(run())
+    return requests, key_lookups, body
+
+
+def _assert_responses_turn_keeps_documents_reasoning_and_tools(requests, url):
+    assert [r["url"] for r in requests] == [url]
+    sent = requests[0]["body"]
+    assert "messages" not in sent and sent["stream"] is True
+    items = sent["input"]
+    user_parts = items[0]["content"]
+    assert [part["type"] for part in user_parts] == ["input_text", "input_file"]
+    assert user_parts[1]["filename"] == "paper.pdf"
+    # Reasoning parts are replayed only for image-generation turns; never as message content.
+    assert all(
+        part.get("type") != "reasoning" for item in items for part in item.get("content") or []
+    )
+    call = next(item for item in items if item.get("type") == "function_call")
+    output = next(item for item in items if item.get("type") == "function_call_output")
+    assert call["call_id"] == output["call_id"] == "call_1"
+    assert output["output"] == "42"
+
+
+@pytest.mark.parametrize(
+    "routing, url",
+    [
+        # Ad-hoc preset without a URL: the registry default is the official Responses host.
+        ({"provider_type": "openai"}, "https://api.openai.com/v1/responses"),
+        (
+            {"provider_type": "openai", "provider_base_url": ""},
+            "https://api.openai.com/v1/responses",
+        ),
+        (
+            {"provider_type": "openai", "provider_base_url": "https://api.openai.com/v1"},
+            "https://api.openai.com/v1/responses",
+        ),
+        (
+            {"provider_type": "openai", "provider_base_url": " https://api.openai.com/v1/ "},
+            "https://api.openai.com/v1/responses",
+        ),
+        (
+            {"provider_type": "openai", "provider_base_url": "https://eu.api.openai.com/v1"},
+            "https://eu.api.openai.com/v1/responses",
+        ),
+        (
+            {
+                "provider_type": "openai",
+                "provider_base_url": "http://127.0.0.1:8090/v1",
+                "provider_api_type": "responses",
+            },
+            "http://127.0.0.1:8090/v1/responses",
+        ),
+    ],
+)
+def test_responses_routes_carry_documents_after_url_defaults(monkeypatch, routing, url):
+    requests, key_lookups, body = _route_capture(
+        monkeypatch, messages = _tool_turn_with_document(), **routing
+    )
+    _assert_responses_turn_keeps_documents_reasoning_and_tools(requests, url)
+    assert requests[0]["auth"] == "Bearer sk-route-test"
+    assert len(key_lookups) == 1
+    assert body.rstrip().endswith("data: [DONE]")
+
+
+def test_self_hosted_route_uses_chat_completions_and_keeps_tool_history(monkeypatch):
+    messages = _tool_turn_with_document()[1:]
+    requests, _, body = _route_capture(
+        monkeypatch,
+        messages = messages,
+        provider_type = "openai",
+        provider_base_url = "http://127.0.0.1:8090/v1",
+    )
+    assert [r["url"] for r in requests] == ["http://127.0.0.1:8090/v1/chat/completions"]
+    sent = requests[0]["body"]
+    assert sent["stream"] is True and sent["stream_options"] == {"include_usage": True}
+    assistant, tool = [m for m in sent["messages"] if m["role"] != "system"]
+    # Chat Completions carries no Responses reasoning items; the tool exchange stays paired.
+    assert assistant["content"] == [{"type": "text", "text": "checking"}]
+    assert assistant["tool_calls"][0]["id"] == tool["tool_call_id"] == "call_1"
+    assert tool["content"] == "42"
+    assert body.rstrip().endswith("data: [DONE]")
+
+
+@pytest.mark.parametrize(
+    "routing, status, detail",
+    [
+        (
+            {"provider_type": "openai", "provider_base_url": "http://127.0.0.1:8090/v1"},
+            400,
+            "cannot carry document parts",
+        ),
+        ({"provider_type": "custom"}, 400, "Base URL is required for provider type: custom"),
+        ({"provider_type": "vllm", "provider_base_url": ""}, 400, "Base URL is required"),
+        ({"provider_type": "no_such_provider"}, 400, "Unknown provider type: no_such_provider"),
+        (
+            {"provider_type": "openai", "provider_base_url": "ftp://api.openai.com/v1"},
+            400,
+            "",
+        ),
+        (
+            {"provider_type": "openai", "provider_base_url": "http://169.254.169.254/v1"},
+            400,
+            "",
+        ),
+        ({"provider_type": "openai", "provider_base_url": "http://"}, 400, ""),
+    ],
+)
+def test_rejected_routes_never_reach_upstream_or_credentials(monkeypatch, routing, status, detail):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        _route_capture(monkeypatch, messages = [_user_with_document()], **routing)
+    assert exc.value.status_code == status
+    assert detail in str(exc.value.detail)
+
+
+def test_rejected_route_skips_upstream_and_key_lookup(monkeypatch):
+    from fastapi import HTTPException
+    from routes import inference
+
+    calls: list = []
+    monkeypatch.setattr(
+        inference, "resolve_provider_api_key_or_400", lambda *a, **k: calls.append(a) or "sk"
+    )
+    payload = ChatCompletionRequest(
+        messages = [ChatMessage(role = "user", content = "hi")],
+        stream = True,
+        provider_type = "openai",
+        provider_base_url = "http://169.254.169.254/v1",
+        external_model = "qwen4",
+    )
+    with pytest.raises(HTTPException):
+        asyncio.run(inference._proxy_to_external_provider(payload, _route_request()))
+    assert calls == []
+
+
+def test_saved_official_openai_preset_routes_documents_to_responses(tmp_path, monkeypatch):
+    from models.providers import ProviderCreate
+    from routes import inference
+    from storage import providers_db
+
+    monkeypatch.setattr(providers_db, "studio_db_path", lambda: tmp_path / "studio.db")
+    providers_db.reset_schema_state_for_tests()
+    monkeypatch.setattr(inference, "_request_may_use_saved_provider_key", lambda request: True)
+    # Saved rows always store a URL; the UI persists the preset default.
+    saved = ProviderCreate(
+        provider_type = "openai", display_name = "OpenAI", base_url = "https://api.openai.com/v1"
+    )
+    providers_db.create_provider(id = "saved", **saved.model_dump(exclude = {"encrypted_api_key"}))
+    try:
+        requests, key_lookups, _ = _route_capture(
+            monkeypatch, messages = _tool_turn_with_document(), provider_id = "saved"
+        )
+    finally:
+        providers_db.reset_schema_state_for_tests()
+    _assert_responses_turn_keeps_documents_reasoning_and_tools(
+        requests, "https://api.openai.com/v1/responses"
+    )
+    assert len(key_lookups) == 1
