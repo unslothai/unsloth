@@ -249,6 +249,8 @@ def state_bytes_fn(
             # the owner gather or with rows not whole 256-value blocks, keep full momentum.
             if rounding and p.dtype == torch.bfloat16 and p.requires_grad:
                 return False
+            if muon._is_dtensor(p) and muon._row_sharded(p, p, p) is None:
+                return False  # placed other than Shard(0) (a custom shard_placement_fn)
             return len(shape) != 2 or (owner_2d and shape[-1] % 256 == 0)
 
         def per_shard(p, shape, n):

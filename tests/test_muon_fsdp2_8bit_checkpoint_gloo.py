@@ -9,6 +9,7 @@ if multiprocessing.parent_process() is not None or getattr(
 ):
     os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
+import copy  # noqa: E402
 import datetime  # noqa: E402
 import importlib.util  # noqa: E402
 import sys  # noqa: E402
@@ -158,6 +159,12 @@ def _worker(rank, world, port, out, case):
             elif route == "per_rank":
                 state = torch.load(os.path.join(ckpt, f"rank{rank}.pt"), weights_only = False)
                 set_optimizer_state_dict(model, opt, state)
+            elif route == "legacy_native":
+                # One GPU's state from before row-blocked absmax (one absmax row per weight), resumed sharded.
+                native = _load_native_with_optimizers()
+                setattr(model, native._NATIVE_FLAG, True)
+                full = _legacy_layout(torch.load(os.path.join(ckpt, "full.pt")))
+                native.native_load_optimizer(model, opt, full)
             else:
                 full = torch.load(os.path.join(ckpt, "full.pt")) if rank == 0 else {}
                 set_optimizer_state_dict(
@@ -172,6 +179,31 @@ def _worker(rank, world, port, out, case):
     except BaseException:
         Path(os.path.join(out, f"r{rank}.err")).write_text(traceback.format_exc())
         raise
+
+
+def _legacy_layout(state):
+    # The absmax layout of 2-D weights whose rows are whole 256-value blocks before row-blocked absmax: one row.
+    state = dict(state)
+    state["state"] = {
+        k: (
+            {**e, "momentum_absmax": e["momentum_absmax"].reshape(1, -1)}
+            if isinstance(e, dict) and "momentum_absmax" in e and e["momentum_q"].ndim == 2
+            else e
+        )
+        for k, e in state["state"].items()
+    }
+    return state
+
+
+def _load_native_with_optimizers():
+    from test_fsdp2_native_units import _load_native
+
+    native = _load_native()
+    if "unsloth.optimizers" not in sys.modules:
+        pkg = types.ModuleType("unsloth.optimizers")
+        pkg.__path__ = [os.path.join(ROOT, "unsloth", "optimizers")]
+        sys.modules["unsloth.optimizers"] = pkg
+    return native
 
 
 def _launch(world, case):
@@ -217,6 +249,7 @@ def saved():
         (4, "full", "all"),
         (1, "dcp", "aligned"),
         (1, "full", "aligned"),
+        (2, "legacy_native", "all"),
     ],
 )
 def test_sharded_8bit_state_resumes_bit_for_bit(saved, world, route, label):
@@ -230,3 +263,32 @@ def test_sharded_8bit_state_resumes_bit_for_bit(saved, world, route, label):
         assert r["kinds"] == kinds
         for k, w in uninterrupted["weights"].items():
             assert torch.equal(r["weights"][k], w), k
+
+
+def test_one_process_resume_lays_out_legacy_absmax_by_row():
+    # A one-process checkpoint from before row-blocked absmax holds one absmax row per 2-D weight; loading it lays
+    # it out one row per weight row (the layout FSDP2 shards tile), and the next step matches the uninterrupted one.
+    os.environ["UNSLOTH_MUON_8BIT_MIN_NUMEL"] = "0"
+    os.environ["UNSLOTH_MUON_8BIT_SR"] = "0"
+    try:
+        M = _load()
+        _NAMES[:] = [k for k in SHAPES if k != "e"]
+        model, opt = _setup(M, 1, _initial())
+        for step in range(SAVE_AT):
+            _step(M, model, opt, step)
+        legacy = _legacy_layout(
+            copy.deepcopy(opt.state_dict())
+        )  # load_state_dict may alias saved tensors
+        assert legacy["state"][0]["momentum_absmax"].shape == (1, 48)
+        resumed, opt2 = _setup(M, 1, _full(M, model))
+        opt2.load_state_dict(legacy)
+        absmax = opt2.state[dict(resumed.named_parameters())["a"]]["momentum_absmax"]
+        assert tuple(absmax.shape) == (48, 1)
+        _step(M, model, opt, SAVE_AT)
+        _step(M, resumed, opt2, SAVE_AT)
+        for k, w in _full(M, model).items():
+            assert torch.equal(_full(M, resumed)[k], w), k
+    finally:
+        _NAMES[:] = list(SHAPES)
+        os.environ.pop("UNSLOTH_MUON_8BIT_MIN_NUMEL", None)
+        os.environ.pop("UNSLOTH_MUON_8BIT_SR", None)

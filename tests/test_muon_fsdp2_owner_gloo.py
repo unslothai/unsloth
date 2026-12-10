@@ -271,14 +271,13 @@ def test_reply_overlap_only_when_the_local_step_fits(free_mb, deferred):
             assert torch.equal(whole, sharded)
 
 
-def test_reply_tail_guard_and_planner_price():
+def test_reply_tail_guard_and_planner_price(monkeypatch):
     M = _load()
-    os.environ["UNSLOTH_MUON_FSDP2_FREE_MB"] = "1"
-    try:
-        assert M._reply_tail_fits(torch.device("cpu"), 1 << 19)
-        assert not M._reply_tail_fits(torch.device("cpu"), 2 << 20)
-    finally:
-        del os.environ["UNSLOTH_MUON_FSDP2_FREE_MB"]
+    monkeypatch.delenv("UNSLOTH_MUON_FSDP2_OVERLAP", raising = False)
+    monkeypatch.setenv("UNSLOTH_MUON_FSDP2_FREE_MB", "1")
+    assert M._reply_tail_fits(torch.device("cpu"), 1 << 19)
+    assert not M._reply_tail_fits(torch.device("cpu"), 2 << 20)
+    monkeypatch.delenv("UNSLOTH_MUON_FSDP2_FREE_MB")
     assert M._reply_tail_fits(torch.device("cpu"), 1 << 40)  # no budget on CPU: no guard
     shapes = [s for s in SHAPES if len(s) == 2]
     tail = M.owner_gather_peak_bytes(shapes, 2, "cpu", reply_tail = True)
@@ -291,11 +290,8 @@ def test_reply_tail_guard_and_planner_price():
         for r in range(2)
     )  # fmt: skip
     assert tail == expected > 0
-    os.environ["UNSLOTH_MUON_FSDP2_OVERLAP"] = "0"
-    try:
-        assert M.owner_gather_peak_bytes(shapes, 2, "cpu", reply_tail = True) == 0
-    finally:
-        del os.environ["UNSLOTH_MUON_FSDP2_OVERLAP"]
+    monkeypatch.setenv("UNSLOTH_MUON_FSDP2_OVERLAP", "0")
+    assert M.owner_gather_peak_bytes(shapes, 2, "cpu", reply_tail = True) == 0
     counts = {((16, 24), torch.float32): 2}
     assert M.local_stacks_peak_bytes(counts) == max(
         2 * (16 * 24 * 4 * 3 + 2 * 16 * 16 * 4), M._ns_stack_bytes(2, 16, 24, 4, 4)[0]

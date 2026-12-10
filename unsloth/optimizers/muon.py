@@ -1544,6 +1544,11 @@ class UnslothMuon(torch.optim.Optimizer):
             for key in _Q8_KEYS:
                 value = saved.get(key)
                 if torch.is_tensor(value):
+                    if key == "momentum_absmax":
+                        from .muon_8bit import q8_row_absmax
+
+                        # Saved before row-blocked absmax: the same blocks, one row per weight row.
+                        value = q8_row_absmax(saved.get("momentum_q"), value)
                     state = self.state[p]
                     # Via torch's state policy (offload may move it); a saved-dtype stand-in keeps codes int8.
                     policy = torch.optim.Optimizer._process_value_according_to_param_policy
@@ -1643,8 +1648,13 @@ class UnslothMuon(torch.optim.Optimizer):
         # Owner Newton-Schulz of 2-D row shards leaves its last reply all_to_all in flight while the local expert
         # stacks and replicated weights step, then applies it (UNSLOTH_MUON_FSDP2_OVERLAP=0 applies it first).
         # Unbatched steps stack whole expert outputs (no chunk cap) and distributed_ns gathers world-sized buffers,
-        # so both keep the serial order.
-        overlap = _overlap_local_on() and self.batched and not self.distributed_ns
+        # so both keep the serial order. A compiled step skips the row-shard path, so it never defers (Dynamo on
+        # torch 2.10 / 2.11 cannot trace the empty flush).
+        compiling = _compiling()
+        if compiling and eight and any(_is_dtensor(p) for p in members):
+            # Sharded 8-bit momentum steps only through the row-shard path, which tracing skips: run it eagerly.
+            return _muon_params_eager(self, group, members, eight)
+        overlap = not compiling and _overlap_local_on() and self.batched and not self.distributed_ns
         deferred = _Deferred() if overlap else None
         self._muon_params_body(group, members, eight, deferred)
         if deferred is not None:
@@ -2820,6 +2830,11 @@ def _compiler_disable(fn):
     return disable(fn) if disable is not None else fn
 
 
+@_compiler_disable
+def _muon_params_eager(optimizer, group, members, eight):
+    return optimizer._muon_params(group, members, eight)
+
+
 class _Q8Momentum(tuple):
     """(codes, absmax, seed, first block) of one weight or a slice of an expert stack."""
 
@@ -2840,11 +2855,27 @@ def _q8_eligible(p, floor, sr):
     return p.ndim == 3 or (p.ndim == 2 and p.shape[1] % BLOCK == 0)
 
 
+def _dtensor_from_local(local, mesh, placements, shape, stride):
+    """DTensor.from_local, except a local shard off the mesh's device type (FSDP2 CPUOffloadPolicy keeps weights and
+    gradients on the host) stays where it is, as FSDP2's own shards do; from_local would move it to the mesh device."""
+    from torch.distributed.tensor import DTensor
+
+    if local.device.type == mesh.device_type:
+        return DTensor.from_local(local, mesh, placements, shape = shape, stride = stride)
+    from torch.distributed.tensor._dtensor_spec import DTensorSpec, TensorMeta
+
+    spec = DTensorSpec(
+        mesh,
+        tuple(placements),
+        tensor_meta = TensorMeta(torch.Size(shape), tuple(stride), local.dtype),
+    )
+    return DTensor(local, spec, requires_grad = False)
+
+
 def _q8_momentum_sharded(optimizer, state, p):
     """8-bit momentum of a row-sharded DTensor: each rank quantizes its own rows (or experts), in the same 256-value
     blocks as the whole matrix. The codes and absmax are DTensors placed like the weight; absmax is one row per
     matrix (expert stacks) or per weight row (2-D, rows a multiple of 256 wide), so the shards tile it."""
-    from torch.distributed.tensor import DTensor
     from .muon_8bit import BLOCK, q8_blocks, q8_quantize_
 
     mesh, dim = _row_sharded(p, p, p)
@@ -2863,10 +2894,8 @@ def _q8_momentum_sharded(optimizer, state, p):
         full = state.pop("momentum_buffer", None)
         if _is_dtensor(full) and full.shape == p.shape and local.numel():
             q8_quantize_(lc, la, _local_of(full).to(local.device))
-        codes = DTensor.from_local(lc, mesh, p.placements, shape = p.shape, stride = p.stride())
-        absmax = DTensor.from_local(
-            la, mesh, p.placements, shape = torch.Size((p.shape[0], nb)), stride = (nb, 1)
-        )
+        codes = _dtensor_from_local(lc, mesh, p.placements, p.shape, p.stride())
+        absmax = _dtensor_from_local(la, mesh, p.placements, torch.Size((p.shape[0], nb)), (nb, 1))
         state["momentum_q"], state["momentum_absmax"] = codes, absmax
     step = state["momentum_8bit_step"] = int(state.get("momentum_8bit_step", 0)) + 1
     if "momentum_8bit_index" not in state:
@@ -2876,7 +2905,8 @@ def _q8_momentum_sharded(optimizer, state, p):
         )
     index = state["momentum_8bit_index"]
     seed = (0x5EED + step * 2654435761 + index * 0x9E3779B97F4A7C15) & 0x7FFFFFFFFFFFFFFF
-    # Rounding keys by global block index, so each shard draws what the whole matrix would.
+    # Rounding keys by global block index, so each shard draws what the whole matrix would (the Triton kernel; the
+    # PyTorch fallback draws per call, so its stochastic rounding follows the shard split).
     start = _row_spans(p.shape[0], mesh.size(dim))[mesh.get_local_rank(dim)][0]
     return _Q8Momentum((_local_of(codes), _local_of(absmax), seed, start * nb))
 
@@ -2912,7 +2942,6 @@ def _full_momentum(state, grad):
     state.pop("momentum_8bit_index", None)
     if _is_dtensor(grad):
         if _is_dtensor(codes) and codes.shape == grad.shape and _is_dtensor(absmax):
-            from torch.distributed.tensor import DTensor
             from .muon_8bit import q8_dequantize
 
             lg = _local_of(grad)
@@ -2923,8 +2952,8 @@ def _full_momentum(state, grad):
                 if lg.numel()
                 else torch.zeros_like(lg)
             )
-            return DTensor.from_local(
-                values, grad.device_mesh, grad.placements, shape = grad.shape, stride = grad.stride()
+            return _dtensor_from_local(
+                values, grad.device_mesh, grad.placements, grad.shape, grad.stride()
             )
         return torch.zeros_like(grad, memory_format = torch.preserve_format)
     if torch.is_tensor(codes) and codes.shape == grad.shape:
