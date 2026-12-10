@@ -1209,11 +1209,24 @@ def test_each_saved_tool_call_keeps_its_round_provenance():
     def round_(n):
         provenance = {"source": "local", "round_id": n}
         return [
-            {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_0",
-             "provenance": {**provenance, "provisional": True}},
-            {"type": "tool_start", "tool_name": "web_search", "tool_call_id": "call_0",
-             "provenance": provenance},
-            {"type": "tool_end", "tool_name": "web_search", "tool_call_id": "call_0", "result": "r"},
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "provenance": {**provenance, "provisional": True},
+            },
+            {
+                "type": "tool_start",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "provenance": provenance,
+            },
+            {
+                "type": "tool_end",
+                "tool_name": "web_search",
+                "tool_call_id": "call_0",
+                "result": "r",
+            },
         ]
 
     first, second = _relayed_steps(round_(1) + round_(2)).parts
