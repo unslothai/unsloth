@@ -48694,6 +48694,7 @@ class LlamaCppBackend:
             return worker
 
         while True:
+            conversation = tool_controller.prepare_messages(conversation)
             iteration += 1
             while _model_note_events:
                 yield _model_note_events.pop(0)

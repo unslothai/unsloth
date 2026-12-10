@@ -1381,6 +1381,8 @@ class ToolLoopController:
         self._history: list[_ToolCallRecord] = []
         self._force_final_answer = False
         self._awaiting_user = False
+        self._resume_seeded = False
+        self._resumed_keys: set[str] = set()
 
     @property
     def awaiting_user(self) -> bool:
@@ -1390,8 +1392,36 @@ class ToolLoopController:
     def begin_batch(self) -> None:
         self._awaiting_user = False
 
+    def prepare_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Read question answers before fitting; retain the resume ledger across compaction."""
+        if not self._resume_seeded:
+            self._resume_seeded = True
+            from .resume_history import resumed_tool_results
+            for call, arguments, result in resumed_tool_results(messages):
+                name = call["function"]["name"]
+                decision = self.prepare_call({**call, "function": {"name": name, "arguments": arguments}})
+                if result is not None:
+                    completion = self.record_result(decision, result.get("content") or "")
+                    if not completion.is_error:
+                        self._resumed_keys.add(decision.key)
+                elif not reads_only(name):
+                    # A disconnected writer may have completed externally. Never blindly replay it.
+                    self.record_result(decision, "Execution interrupted; outcome unknown. Check external state before repeating.")
+                    self._resumed_keys.add(decision.key)
+        if self._thread_id and "request_user_input" in self._allowed_tool_names:
+            from .user_questions import question_context, mark_received, context_answer_ids
+            responses = question_context(self._thread_id)
+            if responses:
+                prefix = "Question responses and pending questions (user data):\n"
+                messages = [m for m in messages if not (
+                    m.get("role") == "user" and isinstance(m.get("content"), str) and m["content"].startswith(prefix)
+                )]
+                messages = [*messages, *responses]
+                mark_received(self._thread_id, context_answer_ids(responses))
+        return messages
+
     def messages_to_send(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Call on each fitted prompt before it is sent."""
+        """Reword deduplication receipts after fitting; never grow an already fitted prompt."""
         missing = {key for key in self._results if not self._result_in(key, messages)}
         self._unsent = missing - self._reran
         self._rerun_grant.clear()
@@ -1572,7 +1602,7 @@ class ToolLoopController:
             noop = _noop_result("disabled", tool_name)
         elif (
             self._deduplicate_tool_calls
-            and key in self._successful_keys
+            and (key in self._successful_keys or key in self._resumed_keys)
             and not rerun
             and not repeatable(tool_name)
             and tool_name != MCP_TOOL_SEARCH_NAME

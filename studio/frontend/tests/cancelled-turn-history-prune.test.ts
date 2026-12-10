@@ -131,10 +131,10 @@ test("a trailing abandoned turn keeps the prompt it followed", () => {
 test("the send and token-count paths prune through the same helper", () => {
   assert.match(
     adapter,
-    /const survivingMessages = pruneOutboundHistory\(messages, true\)/,
+    /const survivingMessages = pruneOutboundHistory\(withResumeToolReceipts\(messages\), true\)/,
   );
   assert.match(
     adapter,
-    /const survivingMessages = pruneOutboundHistory\(\s*messages,\s*replayReasoning\);/,
+    /const survivingMessages = pruneOutboundHistory\(\s*withResumeToolReceipts\(messages\),\s*replayReasoning\);/,
   );
 });

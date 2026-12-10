@@ -6767,6 +6767,9 @@ async def _select_request_tools(
     else:
         # Copy so the shared module-global tool list can't be mutated by callers.
         tools = list(ALL_TOOLS)
+    # Interactive questions need a Studio subscriber and a saved conversation.
+    if not ui_events or not getattr(payload, "thread_id", None):
+        tools = [t for t in tools if t["function"]["name"] != "request_user_input"]
     if tools_on and ui_events and payload.enabled_tools is not None:
         # Never in the default catalog: only a chat tab with the browser panel can run them, and it
         # asks by name. Without UI frames the action never reaches a tab, so the tool would only
@@ -35839,6 +35842,15 @@ async def produce_openai_chat_completions(
         raise HTTPException(status_code = 403, detail = "An image generator requires local owner chat.")
     request_image_model.set(payload.image_generator)
     _ui_events = _ui_stream_events_enabled(request)
+    if _ui_events and payload.thread_id:
+        from core.inference.user_questions import question_context, mark_received, context_answer_ids
+        from core.inference.resume_history import _is_resume
+        last_user = next((m for m in reversed(payload.messages) if m.role == "user"), None)
+        recovering = last_user is not None and _is_resume(last_user.model_dump())
+        answers = await asyncio.to_thread(question_context, payload.thread_id, recovering)
+        if answers:
+            payload.messages = [*payload.messages, *[ChatMessage(**message) for message in answers]]
+            await asyncio.to_thread(mark_received, payload.thread_id, context_answer_ids(answers))
     # Seeded at stream start, so a tool already chatty past the window still gets a keepalive.
     _drop_keepalive = _DroppedFrameKeepalive()
 

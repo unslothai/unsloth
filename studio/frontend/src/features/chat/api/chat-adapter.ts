@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { RESUME_INSTRUCTION, WORK_RESUME_KEY, withResumeToolReceipts } from "../utils/resume-conversation";
+
 import { hasChatFullAccess, withChatFullAccess } from "../utils/chat-full-access";
 import { notifyChatImageToolSettled } from "./chat-image-tool-events";
 
@@ -2360,7 +2362,7 @@ export async function buildLocalTokenCountHistory(
     localMarkers: activeModel?.isGguf === false,
     uncapped: compactingLlamaCppChat(runtimeState),
   });
-  const survivingMessages = pruneOutboundHistory(messages, true);
+  const survivingMessages = pruneOutboundHistory(withResumeToolReceipts(messages), true);
   const outboundMessages = survivingMessages
     .flatMap((message) => toOpenAIMessages(message, true))
     .filter((message): message is NonNullable<typeof message> =>
@@ -2514,10 +2516,12 @@ export async function buildLocalTokenCountExtras(
   const browserTools = browserAgentToolsForTurn();
   const computerTools = computerUseToolsForTurn();
   const localMediaTools = localMediaToolsForTurn(state);
+  const questionTools = threadId && !isThreadIncognito(threadId) ? ["request_user_input"] : [];
   if (
     !toolsEnabled &&
     !codeToolsEnabled &&
     !mcpEnabledForChat &&
+    questionTools.length === 0 &&
     !ragOn &&
     !deepResearchEnabled &&
     browserTools.length === 0 &&
@@ -2547,6 +2551,7 @@ export async function buildLocalTokenCountExtras(
     // Full access changes tool descriptions and adds a nudge, so the count needs the flag.
     bypass_permissions: bypassPermissions,
     enabled_tools: [
+      ...questionTools,
       ...(ragOn ? ["search_knowledge_base"] : []),
       ...(toolsEnabled ? ["web_search"] : []),
       ...(codeToolsEnabled ? ["python", "terminal", "edit_file", "view_image"] : []),
@@ -5311,6 +5316,7 @@ export function createOpenAIStreamAdapter(
       };
       const deepResearchHandoff = newDeepResearchHandoff();
       const continuation = readContinuationRequest(runConfig);
+      const workResume = (runConfig as { custom?: Record<string, unknown> } | undefined)?.custom?.[WORK_RESUME_KEY] === true;
       let deepResearchArmed =
         runtime.deepResearchEnabled &&
         !options.pairId &&
@@ -5518,6 +5524,7 @@ export function createOpenAIStreamAdapter(
         ragAutoInjectMinScore,
       } = runtime;
       const codeToolsEnabled = codeToolsOn(runtime);
+      const questionTools = resolvedThreadId && !isThreadIncognito(resolvedThreadId) ? ["request_user_input"] : [];
       if (
         deepResearchArmed &&
         !supportsTools &&
@@ -5680,7 +5687,7 @@ export function createOpenAIStreamAdapter(
         externalProvider?.providerType,
         externalSelection?.modelId,
       );
-      const survivingMessages = pruneOutboundHistory(messages, replayReasoning);
+      const survivingMessages = pruneOutboundHistory(withResumeToolReceipts(messages, workResume), replayReasoning);
       const isGgufForCompaction = isServedByLlamaCpp({
         loadedIsGguf: runtime.loadedIsGguf,
         activeGgufVariant: runtime.activeGgufVariant,
@@ -5769,6 +5776,11 @@ export function createOpenAIStreamAdapter(
           0,
           referenceMessage as unknown as SerializedMessage,
         );
+      }
+
+      if (workResume) {
+        // Request-only control turn: it is not appended to the visible or stored user history.
+        outboundMessages.push({ role: "user", content: RESUME_INSTRUCTION });
       }
 
       // Carry reasoning only to a backend that can resume it.
@@ -6113,7 +6125,7 @@ export function createOpenAIStreamAdapter(
         // Turn-scoped, not thread-scoped: see currentTurnCarriesMedia above.
         turnCarriesMedia: currentTurnCarriesMedia,
         // Yield the partial first so autosave lands before admission, which 409s substantive placeholders.
-        continuation,
+        continuation: continuation || workResume,
         threadId: resolvedThreadId,
         incognito: resolvedThreadId ? isThreadIncognito(resolvedThreadId) : false,
         assistantMessageId: unstable_assistantMessageId,
@@ -7292,7 +7304,7 @@ export function createOpenAIStreamAdapter(
               // studioLocalCodeTools, not codeToolsEnabled: a Tools pill that resolved to the provider's
               // sandbox is a hosted request and belongs below, where this body would 400 on permission_mode.
               ...(supportsStudioToolsForThisTurn &&
-              (toolsEnabled ||
+              (questionTools.length > 0 || toolsEnabled ||
                 studioLocalCodeTools.length > 0 ||
                 mcpEnabledForChat ||
                 ragEnabled ||
@@ -7306,6 +7318,7 @@ export function createOpenAIStreamAdapter(
                 ? {
                     enable_tools: true,
                     enabled_tools: [
+                      ...questionTools,
                       ...(ragEnabled || projectRagEnabled
                         ? ["search_knowledge_base"]
                         : []),
@@ -7539,7 +7552,7 @@ export function createOpenAIStreamAdapter(
             bypass_permissions: bypassPermissions,
             ...(deepResearchArmed ? { deep_research_armed: true } : {}),
             ...(supportsTools &&
-              (toolsEnabled ||
+              (questionTools.length > 0 || toolsEnabled ||
                 codeToolsEnabled ||
                 mcpEnabledForChat ||
                 ragEnabled ||
@@ -7551,6 +7564,7 @@ export function createOpenAIStreamAdapter(
               ? {
                   enable_tools: true,
                   enabled_tools: [
+                    ...questionTools,
                     // First so retrieval is the primary tool when Docs is on.
                     ...(ragEnabled || projectRagEnabled
                       ? ["search_knowledge_base"]

@@ -782,6 +782,7 @@ def run_safetensors_tool_loop(
         else 0
     )
     for iteration in range(max_tool_iterations + _extra_iters + 1):
+        conversation = tool_controller.prepare_messages(conversation)
         if cancel_event is not None and cancel_event.is_set():
             return
         # Whether this turn ran a tool; a no-op-only turn stays False and doesn't consume budget.

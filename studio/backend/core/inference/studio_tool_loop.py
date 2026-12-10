@@ -1682,6 +1682,7 @@ async def _stream_with_studio_tools(
         if executed_any and turn_tool_choice not in ("auto", "none"):
             turn_tool_choice = "auto"
 
+        conversation = controller.prepare_messages(conversation)
         sent_messages = list(conversation)
         generator = transport.stream(
             messages = _with_openai_compaction(conversation, openai_compaction),
