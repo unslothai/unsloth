@@ -252,7 +252,6 @@ def _packed_oracle(model, batch):
     """The one-process reference itself keeps documents apart: each document's logits in the packed row equal
     the same document alone (eager, so no compiled graph is added to the reference's counters)."""
     lengths = batch["packed_seq_lengths"].tolist()
-    # Where the Trainer puts its batches: the model's device (the collator builds them on the CPU).
     batch = {k: v.to(next(model.parameters()).device) for k, v in batch.items()}
     ids = batch["input_ids"]
     was = model.training
@@ -896,9 +895,7 @@ def _case_train(
         from torch.profiler import ProfilerActivity, profile
         with profile(activities = [ProfilerActivity.CPU]) as prof:
             trainer.train()
-        exchanges = sum(
-            1 for e in prof.events() if e.name.endswith(":all_to_all")
-        )  # gloo / nccl / xccl
+        exchanges = sum(1 for e in prof.events() if e.name.endswith(":all_to_all"))
     else:
         trainer.train()
     compile_used = compile_counters.since(before)
