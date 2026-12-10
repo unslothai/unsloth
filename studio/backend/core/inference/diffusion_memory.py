@@ -3163,7 +3163,39 @@ _UNPRICED_REFERENCE_RESIDENT_REASON = (
 )
 
 
+FAST_FELL_BACK_TO_AUTO = "fast_fell_back_to_auto"
+
+
 def plan_diffusion_memory(
+    *,
+    target: Any,
+    device_memory: DeviceMemory,
+    requested_mode: Optional[str] = None,
+    **kwargs: Any,
+) -> MemoryPlan:
+    """The memory plan for one load. A ``fast`` that does not fit resident on one card takes ``auto``'s plan, so it
+    also gets ``auto``'s measured placement after load (whole groups resident) instead of a fully streamed denoiser:
+    an explicit ``fast`` is never placed slower than ``auto`` (RTX 3060 12 GB FLUX.3 klein int8: 44 of 44 groups
+    resident under ``auto`` vs none under ``fast``, 14.7 vs 12.0 s/img). A resident ``fast`` and a resident multi-card
+    split are kept as planned; every other mode is unchanged."""
+    plan = _plan_diffusion_memory_one(
+        target = target, device_memory = device_memory, requested_mode = requested_mode, **kwargs
+    )
+    if plan.requested_mode != MEMORY_MODE_FAST or plan.offload_policy == OFFLOAD_NONE:
+        return plan
+    auto = _plan_diffusion_memory_one(
+        target = target, device_memory = device_memory, requested_mode = MEMORY_MODE_AUTO, **kwargs
+    )
+    fast_reasons = tuple(r for r in plan.reasons if r.startswith("fast requested"))
+    return replace(
+        auto,
+        # only a marker: every sizing estimate stays auto's, so the later auto-only steps price it the same way
+        estimates = {**auto.estimates, FAST_FELL_BACK_TO_AUTO: 1},
+        reasons = fast_reasons + ("fast falls back to the automatic placement",) + auto.reasons,
+    )
+
+
+def _plan_diffusion_memory_one(
     *,
     target: Any,
     device_memory: DeviceMemory,

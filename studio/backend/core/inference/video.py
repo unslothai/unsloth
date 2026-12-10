@@ -162,6 +162,7 @@ from .diffusion_memory import (
     DEFAULT_GROUP_BLOCKS,
     MEMORY_MODE_AUTO,
     MEMORY_MODE_FAST,
+    FAST_FELL_BACK_TO_AUTO,
     OFFLOAD_GROUP,
     OFFLOAD_MODEL,
     OFFLOAD_NONE,
@@ -1217,7 +1218,10 @@ def _decodes_untiled_when_fits(family: str, offload_policy: str, device: str, sp
 
 def _memory_mode_resolved(memory_mode: Any, plan: Any, offload_policy: str) -> tuple:
     """A ``fast`` that had to offload is a fallback valued at the engaged policy ("FAST -> GROUP", not "FAST -> FAST")."""
-    if plan.requested_mode == MEMORY_MODE_FAST and offload_policy != OFFLOAD_NONE:
+    fast = plan.requested_mode == MEMORY_MODE_FAST or bool(
+        (getattr(plan, "estimates", None) or {}).get(FAST_FELL_BACK_TO_AUTO)
+    )
+    if fast and offload_policy != OFFLOAD_NONE:
         return (memory_mode, offload_policy, "; ".join(plan.reasons), RESOLVED_FELL_BACK)
     return (
         memory_mode,
