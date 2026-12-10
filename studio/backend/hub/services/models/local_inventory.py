@@ -669,6 +669,7 @@ _HF_METADATA_ONLY_FILENAMES = frozenset(
         "tokenizer.json",
         "tokenizer.model",
         "tokenizer_config.json",
+        "video_preprocessor_config.json",
         "vocab.json",
         "vocab.txt",
     }
@@ -676,12 +677,12 @@ _HF_METADATA_ONLY_FILENAMES = frozenset(
 
 
 def _hf_cache_contains_only_metadata(repo_dir: Path) -> bool:
-    """Prove every cached revision holds metadata only. Unknown or unreadable entries stay visible."""
+    """Prove every cached revision and blob holds metadata only. Unknown or unreadable entries stay visible."""
     if hf_cache_scan._repo_has_a_dangling_ref(repo_dir):
         return False
     pending = [repo_dir / "snapshots"]
     seen = 0
-    has_metadata = False
+    linked: set[str] = set()
     try:
         while pending:
             with os.scandir(pending.pop()) as entries:
@@ -689,7 +690,9 @@ def _hf_cache_contains_only_metadata(repo_dir: Path) -> bool:
                     seen += 1
                     if seen > model_common._HF_CACHE_MODEL_FILE_PROBE_LIMIT:
                         return False
-                    if entry.name in hf_cache_scan._CACHE_ENTRIES_TO_IGNORE:
+                    if entry.name in hf_cache_scan._CACHE_ENTRIES_TO_IGNORE or (
+                        is_appledouble_metadata(Path(entry.path))
+                    ):
                         continue
                     if entry.is_dir(follow_symlinks = False):
                         pending.append(Path(entry.path))
@@ -698,12 +701,22 @@ def _hf_cache_contains_only_metadata(repo_dir: Path) -> bool:
                         and entry.is_file()
                         and entry.stat().st_size > 0
                     ):
-                        has_metadata = True
+                        linked.add(os.path.realpath(entry.path))
                     else:
+                        return False
+        # A blob no snapshot links to (killed between rename and symlink, or a pruned revision) may be weights.
+        blobs = repo_dir / "blobs"
+        if blobs.is_dir():
+            with os.scandir(blobs) as entries:
+                for entry in entries:
+                    seen += 1
+                    if seen > model_common._HF_CACHE_MODEL_FILE_PROBE_LIMIT:
+                        return False
+                    if os.path.realpath(entry.path) not in linked:
                         return False
     except OSError:
         return False
-    return has_metadata
+    return bool(linked)
 
 
 def _scan_hf_cache(

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import os
+
 import pytest
 
 from hub.services.models import local_inventory
@@ -38,6 +40,7 @@ def test_hf_inventory_omits_metadata_only_cache(tmp_path, direct_files, extra):
     elif extra == "sentencepiece-card":
         (snapshot / "spiece.model").write_bytes(b"sp")
         (snapshot / "README.md").write_text("# card", encoding = "utf-8")
+        (snapshot / "._tokenizer.json").write_bytes(b"\x00\x05\x16\x07" + bytes(28))
 
     assert local_inventory._scan_hf_cache(tmp_path) == []
     assert (snapshot / "tokenizer.json").is_file()
@@ -56,6 +59,7 @@ def test_hf_inventory_omits_metadata_only_cache(tmp_path, direct_files, extra):
         "broken-link",
         "unknown-file",
         "older-weights",
+        "orphan-blob",
         "dangling-ref",
     ],
 )
@@ -89,11 +93,16 @@ def test_hf_inventory_preserves_metadata_with_possible_model_download(tmp_path, 
         older = snapshot.with_name("b" * 40)
         older.mkdir()
         (older / "model.safetensors").write_bytes(b"weights")
+        os.utime(older, (1, 1))
+    elif evidence == "orphan-blob":
+        (repo / "blobs" / ("d" * 64)).write_bytes(b"weights")
     else:
         (repo / "refs" / "other").write_text("c" * 40, encoding = "utf-8")
 
     rows = local_inventory._scan_hf_cache(tmp_path)
 
     assert any(row.model_id == REPO_ID for row in rows)
+    if evidence not in {"cancel-marker", "manifest", "variant"}:
+        assert not local_inventory._hf_cache_contains_only_metadata(repo)
     if evidence in {"incomplete", "cancel-marker", "manifest", "variant"}:
         assert any(row.partial and not row.companion_prefetch for row in rows)
