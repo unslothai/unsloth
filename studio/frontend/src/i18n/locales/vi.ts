@@ -6552,6 +6552,7 @@ export const vi = {
       warmupStepsHint: "Một lượt SFT ngắn trên các ví dụ toán đã được định dạng trước khi chạy GRPO, mỗi bước một ví dụ như trong các notebook, để model đã biết viết các tag từ đầu. 0 sẽ bỏ qua bước này; các notebook dùng khoảng 100.",
       warmupContext: "Cần độ dài sequence tối đa từ {n} trở lên: các ví dụ làm nóng khá dài.",
       warmupContextStart: "Bước làm nóng định dạng cần độ dài sequence tối đa từ 2048 trở lên. Hãy tăng giá trị này, hoặc đặt số bước làm nóng về 0.",
+      warmupPromptStart: "Bước khởi động định dạng giữ một nửa độ dài chuỗi tối đa cho câu trả lời, nên độ dài prompt tối đa chỉ được tối đa một nửa. Hãy giảm nó, tăng độ dài chuỗi tối đa, hoặc đặt số bước khởi động là 0.",
       warmupBeta: "KL beta lớn hơn 0: khi chạy LoRA, số hạng KL kéo model về trạng thái trước bước làm nóng. Các notebook dùng beta 0.",
       warmupCompletion: "Khi bật làm nóng, độ dài completion tối đa ít nhất là {n} (một nửa ngữ cảnh), để các câu trả lời dài không bị cắt.",
     },

@@ -6248,6 +6248,7 @@ export const de = {
       warmupStepsHint: "Kurzer SFT-Durchlauf mit formatierten Mathe-Beispielen vor GRPO, ein Beispiel pro Schritt wie in den Notebooks, damit das Modell die Tags schon schreibt. 0 überspringt ihn; die Notebooks nutzen etwa 100.",
       warmupContext: "Braucht eine maximale Sequenzlänge von {n} oder mehr: die Aufwärmbeispiele sind lang.",
       warmupContextStart: "Das Format-Aufwärmen braucht eine maximale Sequenzlänge von 2048 oder mehr. Erhöhe sie oder setze die Aufwärmschritte auf 0.",
+      warmupPromptStart: "Das Format-Aufwärmen hält die Hälfte der maximalen Sequenzlänge für Antworten frei, daher darf die maximale Prompt-Länge höchstens die Hälfte davon sein. Senke sie, erhöhe die maximale Sequenzlänge oder setze die Aufwärmschritte auf 0.",
       warmupBeta: "KL-Beta ist größer als 0: Bei einem LoRA-Lauf zieht der KL-Term zurück zum Modell vor dem Aufwärmen. Die Notebooks nutzen Beta 0.",
       warmupCompletion: "Mit Aufwärmen ist die maximale Completion-Länge mindestens {n} (die Hälfte des Kontexts), damit seine langen Antworten nicht abgeschnitten werden.",
     },

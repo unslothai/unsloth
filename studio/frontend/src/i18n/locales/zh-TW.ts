@@ -6233,6 +6233,7 @@ export const zhTW = {
       warmupStepsHint: "在 GRPO 之前，先用格式化的數學範例做一小段 SFT，和筆記本一樣每步一個範例，讓模型一開始就會寫出這些標籤。0 表示略過；筆記本中大約使用 100。",
       warmupContext: "需要最大序列長度至少為 {n}：暖身範例的長度較長。",
       warmupContextStart: "格式暖身需要最大序列長度至少為 2048。請調高它，或將暖身步數設為 0。",
+      warmupPromptStart: "格式預熱會把最大序列長度的一半留給回答，所以最大提示長度最多為 一半。請調低它、調高最大序列長度，或把預熱步數設為 0。",
       warmupBeta: "KL beta 大於 0：在 LoRA 訓練中，KL 項會把模型拉回暖身之前的狀態。筆記本使用 beta 0。",
       warmupCompletion: "開啟暖身時，最大補全長度至少為 {n}（上下文的一半），以免較長的回答被截斷。",
     },

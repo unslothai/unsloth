@@ -6412,6 +6412,7 @@ export const sv = {
       warmupStepsHint: "Ett kort SFT-pass på formaterade matteexempel före GRPO, ett exempel per steg som i notebookarna, så att modellen redan skriver taggarna. 0 hoppar över det; notebookarna använder ungefär 100.",
       warmupContext: "Kräver en maximal sekvenslängd på {n} eller mer: uppvärmningsexemplen är långa.",
       warmupContextStart: "Formatuppvärmningen kräver en maximal sekvenslängd på 2048 eller mer. Höj den, eller sätt uppvärmningsstegen till 0.",
+      warmupPromptStart: "Formatuppvärmningen reserverar halva den maximala sekvenslängden för svar, så den maximala promptlängden får vara högst hälften. Sänk den, höj den maximala sekvenslängden eller sätt uppvärmningsstegen till 0.",
       warmupBeta: "KL-beta är över 0: i en LoRA-körning drar KL-termen tillbaka mot modellen från före uppvärmningen. Notebookarna använder beta 0.",
       warmupCompletion: "Med uppvärmningen på är den maximala completion-längden minst {n} (halva kontexten), så att dess långa svar inte klipps av.",
     },

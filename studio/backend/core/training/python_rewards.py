@@ -248,6 +248,7 @@ REWARD_FSIZE_BYTES = 100 * 1024 * 1024
 REWARD_WORKDIR_BYTES = 1024 * 1024 * 1024
 REWARD_WORKDIR_ENTRIES = 100_000
 _QUOTA_CHECK_SECONDS = 1.0
+_REPLY_LIMIT_BYTES = 16 * 1024 * 1024
 # Memory is polled faster during a batch: on macOS this is the only memory cap there is.
 _MEMORY_CHECK_SECONDS = 0.25
 # CPU the worker tree may use per heartbeat with no batch running: a reward's leftover thread or
@@ -767,7 +768,15 @@ class RewardWorker:
             if time.monotonic() > deadline:
                 raise PythonRewardError(f"The reward worker did not answer within {timeout:.0f} s.")
             time.sleep(_POLL_SECONDS)
-        return _worker_io.take(path)
+        # The reward can write this file itself: bound the read and keep a bad one its own error.
+        try:
+            return _worker_io.take(path, limit = _REPLY_LIMIT_BYTES)
+        except (OSError, ValueError) as exc:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            raise PythonRewardError(f"The reward worker wrote an unreadable {filename}: {exc}") from None
 
     def log_tail(self, limit: int = 2000) -> str:
         try:

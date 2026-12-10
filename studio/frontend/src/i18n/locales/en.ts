@@ -6215,6 +6215,7 @@ export const en = {
       warmupStepsHint: "Short SFT pass on formatted math examples before GRPO, one example per step as in the notebooks, so the model already writes the tags. 0 skips it; the notebooks use about 100.",
       warmupContext: "Needs a max sequence length of {n} or more: the warm-up examples are long.",
       warmupContextStart: "The format warm-up needs a max sequence length of 2048 or more. Raise it, or set the warm-up steps to 0.",
+      warmupPromptStart: "The format warm-up keeps half the max sequence length for answers, so the max prompt length can be at most half of it. Lower it, raise the max sequence length, or set the warm-up steps to 0.",
       warmupBeta: "KL beta is above 0: on a LoRA run the KL term pulls back toward the model before the warm-up. The notebooks use beta 0.",
       warmupCompletion: "With the warm-up on, the max completion length is at least {n} (half the context), so its long answers aren't cut off.",
     },

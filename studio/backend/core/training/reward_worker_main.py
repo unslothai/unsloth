@@ -65,7 +65,7 @@ def put(path, payload):
     _retry(lambda: os.replace(tmp, path))
 
 
-def read_text(path, tail = None):
+def read_text(path, tail = None, limit = None):
     # Non-blocking, then regular files only: a FIFO the reward put there would hang the reader.
     fd = os.open(path, os.O_RDONLY | _NO_FOLLOW | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, "rb") as f:
@@ -74,11 +74,15 @@ def read_text(path, tail = None):
             raise OSError(f"{os.path.basename(path)} is not a regular file.")
         if tail is not None:
             f.seek(max(0, info.st_size - tail))
-        return f.read().decode("utf-8", errors = "replace")
+        # Read one past the limit, not st_size: the file can still grow after the fstat.
+        data = f.read() if limit is None else f.read(limit + 1)
+        if limit is not None and len(data) > limit:
+            raise OSError(f"{os.path.basename(path)} is over {limit} bytes.")
+        return data.decode("utf-8", errors = "replace")
 
 
-def take(path):
-    data = _retry(lambda: json.loads(read_text(path)))
+def take(path, limit = None):
+    data = _retry(lambda: json.loads(read_text(path, limit = limit)))
     _retry(lambda: os.remove(path))
     return data
 

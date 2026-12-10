@@ -6646,6 +6646,7 @@ export const es419 = {
       warmupStepsHint: "Una pasada corta de SFT con ejemplos de matemáticas formateados antes de GRPO, un ejemplo por paso como en los notebooks, para que el modelo ya escriba las etiquetas desde el inicio. 0 la omite; los notebooks usan alrededor de 100.",
       warmupContext: "Necesita una longitud máxima de secuencia de {n} o más: los ejemplos de calentamiento son largos.",
       warmupContextStart: "El calentamiento de formato necesita una longitud máxima de secuencia de 2048 o más. Auméntala o pon los pasos de calentamiento en 0.",
+      warmupPromptStart: "El calentamiento de formato reserva la mitad de la longitud máxima de secuencia para las respuestas, así que la longitud máxima del prompt puede ser como mucho la mitad. Bájala, sube la longitud máxima de secuencia o pon los pasos de calentamiento en 0.",
       warmupBeta: "El beta de KL es mayor que 0: en una ejecución LoRA, el término KL tira de vuelta hacia el modelo de antes del calentamiento. Los notebooks usan beta 0.",
       warmupCompletion: "Con el calentamiento activo, la longitud máxima de completado es al menos {n} (la mitad del contexto), para que sus respuestas largas no se corten.",
     },
