@@ -1917,8 +1917,13 @@ class ExternalProviderClient:
                 yield line
             return
 
-        # gpt-5.x 404 on /v1/chat/completions, so all OpenAI traffic goes via /v1/responses.
-        if self.provider_type == "openai" or self.api_type == "responses":
+        # gpt-5.x 404 on /v1/chat/completions, so official OpenAI traffic goes via /v1/responses.
+        # A self-hosted OpenAI-compatible server (llama.cpp, vLLM, LM Studio) saved under the OpenAI
+        # preset keeps Chat Completions unless the connection explicitly asks for Responses. Its
+        # Responses shim rejects replayed reasoning/tool items ("item['content'] is not an array"),
+        # which broke every turn after a tool call.
+        openai_cloud = self.provider_type == "openai" and _is_openai_family_cloud(self.base_url)
+        if openai_cloud or self.api_type == "responses":
             async for line in self._stream_openai_responses(
                 messages,
                 model,

@@ -52,7 +52,7 @@ def test_invalid_api_type_is_rejected(schema):
         ("custom", "responses", "responses", "?api-version=2025-04-01-preview"),
         ("custom", "chat_completions", "chat/completions", ""),
         ("custom", "chat_completions", "chat/completions", "?api-version=2025-04-01-preview"),
-        ("openai", "chat_completions", "responses", ""),
+        ("openai", "chat_completions", "chat/completions", ""),
     ],
 )
 def test_selected_endpoint_and_payload(monkeypatch, provider_type, api_type, endpoint, query):
