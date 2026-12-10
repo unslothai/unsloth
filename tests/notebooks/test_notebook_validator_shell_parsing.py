@@ -5628,3 +5628,57 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(nested_suffix, "torchao") == "0.16.0"
     assert nv.rule_inst_003_peft_torchao(nested_suffix, colab, "nb.ipynb", 0) == []
+
+    # A guard written inside a loop body is not settled by its pre-loop value.
+    loop_guard = "\n".join(
+        [
+            "legacy = False",
+            "for _ in [1]:",
+            "    legacy = True",
+            "if legacy:",
+            '    !pip install --no-deps "torchao==0.10.0"',
+            "else:",
+            '    !pip install --no-deps "torchao>=0.16.0"',
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(loop_guard, colab, "nb.ipynb", 0) != []
+
+    # Closing a nested decision keeps the outer decision's base for its other branch.
+    nested_outer_else = "\n".join(
+        [
+            '!pip install --no-deps "torchao>=0.16.0"',
+            "if outer:",
+            "    if inner:",
+            '        !pip install --no-deps "torchao==0.10.0"',
+            "    else:",
+            '        !pip install --no-deps "torchao==0.11.0"',
+            '    !pip install --no-deps "torchao>=0.16.0"',
+            "else:",
+            "    !pip install --no-deps tqdm",
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(nested_outer_else, colab, "nb.ipynb", 0) == []
+
+    # A global-writing helper called only from a helper nothing calls never runs.
+    uncalled_setter = "\n".join(
+        [
+            '!pip install --no-deps "torchao>=0.16.0"',
+            'req = "tqdm"',
+            "def setter():",
+            "    global req",
+            '    req = "torchao==0.10.0"',
+            "def unused():",
+            "    setter()",
+            '!pip install --no-deps "{req}"',
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(uncalled_setter, colab, "nb.ipynb", 0) == []
+
+    # A bare name whose marker excludes this environment discards no floor, even forced.
+    skipped_forced = "\n".join(
+        [
+            '!pip install --no-deps "torchao>=0.16.0"',
+            "!pip install --force-reinstall \"torchao ; python_version < '3.10'\"",
+        ]
+    )
+    assert nv.rule_inst_003_peft_torchao(skipped_forced, colab, "nb.ipynb", 0) == []

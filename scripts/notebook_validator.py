@@ -2515,6 +2515,9 @@ def _dead_code_lines(install_cell: str) -> set[int]:
         if isinstance(stmt, (ast.For, ast.AsyncFor)):
             invalidate(stmt.target, env)  # the loop variable holds the last item, if any ran
             visit_block(stmt.body, dict(env))
+            for sub in stmt.body:
+                # A write in the body may run, so no cached value for it survives the loop.
+                invalidate(sub, env)
             visit_block(stmt.orelse, dict(env))
             return
         if isinstance(stmt, try_types):
@@ -2854,13 +2857,14 @@ def _install_cell_lower_bound(
             elif _closes_nested_guard(branch_guard or frozenset(), entry_guard):
                 # Leaving an inner decision for the shared suffix after it: merge the
                 # inner outcomes first, so the suffix supersedes them on this path.
+                # The outer decision's base stays in place: entering its other branch
+                # still restores the installation the outer decision started from.
                 outcomes = branch_outcomes + [best]
                 best = (
                     None
                     if any(outcome is None for outcome in outcomes)
                     else min(outcomes, key = functools.cmp_to_key(cmp_versions))
                 )
-                branch_base = best
                 branch_outcomes = []
                 branch_guard = entry_guard
             else:
@@ -3040,6 +3044,8 @@ def _install_cell_lower_bound(
                         outcomes.append(inv_best)
                 alt_outcomes.append(outcomes)
                 continue
+            if not _requirement_applies(raw, environment):
+                continue  # pip skips this requirement, so nothing here touches the floor
             bare = parse_spec(raw)
             if (
                 bare is not None
@@ -3584,6 +3590,34 @@ def _interpolated_literals(
     reaching_line = max(
         [before_line, at_line] if at_line is not None else [before_line] + call_lines
     )
+    # A call reaches a helper's global write only when the call itself can run: at module
+    # level, or inside a helper some reachable call invokes. A call parked in a helper
+    # nothing calls never executes, so it invalidates nothing.
+    def _call_sites(node) -> list:
+        sites: list = []
+
+        def visit_call(n, scope) -> None:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for stmt in n.body:
+                    visit_call(stmt, n.name)
+                return
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
+                sites.append((n.func.id, scope, n.lineno))
+            for child in ast.iter_child_nodes(n):
+                visit_call(child, scope)
+
+        visit_call(node, None)
+        return sites
+
+    call_sites = _call_sites(tree)
+    reachable_helpers = {name for name, scope, _line in call_sites if scope is None}
+    settled_helpers = False
+    while not settled_helpers:
+        settled_helpers = True
+        for name, scope, _line in call_sites:
+            if scope in reachable_helpers and name not in reachable_helpers:
+                reachable_helpers.add(name)
+                settled_helpers = False
     # A helper called before the install that writes the variable as a global replaces its
     # value with one no literal here names.
     for node in ast.walk(tree):
@@ -3601,12 +3635,11 @@ def _interpolated_literals(
         ):
             continue
         if any(
-            isinstance(inner, ast.Call)
-            and isinstance(inner.func, ast.Name)
-            and inner.func.id == node.name
-            and inner.lineno <= reaching_line
-            and not (node.lineno <= inner.lineno <= (node.end_lineno or node.lineno))
-            for inner in ast.walk(tree)
+            called == node.name
+            and line <= reaching_line
+            and scope != node.name
+            and (scope is None or scope in reachable_helpers)
+            for called, scope, line in call_sites
         ):
             return None
     guaranteed = [line for _, guards, install_guards, line in values if guards <= install_guards]
