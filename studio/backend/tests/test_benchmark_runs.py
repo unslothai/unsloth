@@ -141,6 +141,23 @@ def test_row_mean_is_total_tokens_over_total_decode_time():
     assert run["rowMeans"] == {"MTP 2": round(272 / 13.0, 3)}
 
 
+def test_list_carries_each_rows_per_rep_range():
+    db.upsert_run(
+        _run(
+            results = [
+                _result("MTP 2", 0, 5.0, warmup = True),
+                _result("MTP 2", 1, 110.0),
+                _result("MTP 2", 2, 118.0),
+                _result("MTP 2", 3, 121.0),
+                _result("Speculation off", 1, 70.0),
+            ]
+        )
+    )
+    [run] = db.list_runs()
+    # Per measured rep, the warm-up left out; one rep gives a zero-width range.
+    assert run["rowRanges"] == {"MTP 2": [110.0, 121.0], "Speculation off": [70.0, 70.0]}
+
+
 def test_delete_cascades_to_results():
     db.upsert_run(_run())
     assert db.delete_run("run-1") is True

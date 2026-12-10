@@ -11,6 +11,8 @@ export type BenchRunSummary = Omit<BenchRun, "results"> & {
   resultCount: number;
   /** Mean measured tok/s per row, so the history can show what won without the results. */
   rowMeans?: Record<string, number>;
+  /** Each row's slowest and fastest measured rep, so a tie reads as one. */
+  rowRanges?: Record<string, [number, number]>;
 };
 
 async function parse<T>(res: Response, what: string): Promise<T> {

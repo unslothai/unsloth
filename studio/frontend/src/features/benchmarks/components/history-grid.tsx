@@ -31,6 +31,7 @@ import {
   SWEEP_TITLE,
   familyOf,
   ctxNote,
+  simplestTied,
   inSentence,
   modelShort,
   ranToEnd,
@@ -52,6 +53,9 @@ interface Scored {
   family: Family;
   tps: number;
   isBase: boolean;
+  mean: number;
+  min: number;
+  max: number;
 }
 
 /** Rows fastest first with the baseline kept apart, from the list's per-row means. */
@@ -68,6 +72,10 @@ function scoreRun(run: BenchRunSummary): {
     .map(([label, tps]) => ({
       label,
       tps,
+      mean: tps,
+      // Older servers send no ranges; a zero-width one ties only within the margin.
+      min: run.rowRanges?.[label]?.[0] ?? tps,
+      max: run.rowRanges?.[label]?.[1] ?? tps,
       family: families.get(label) ?? ("other" as Family),
       isBase: label === run.config.baseline,
     }))
@@ -80,11 +88,9 @@ function scoreRun(run: BenchRunSummary): {
   const ranked = rows.filter((r) => done.has(r.label));
   const base = ranked.find((r) => r.isBase) ?? null;
   const challenger = ranked.find((r) => !r.isBase) ?? null;
-  // Fastest row overall wins the card, which can be the baseline (an offload sweep's Auto fit).
-  const best =
-    base && (!challenger || base.tps >= challenger.tps)
-      ? base
-      : (challenger ?? base);
+  // Fastest row overall wins the card, which can be the baseline (an offload sweep's Auto fit),
+  // or the simplest row tied with it.
+  const best = simplestTied(ranked, run.config.variants)?.pick ?? null;
   // The best challenger measured against the baseline, below 1× when nothing beat it.
   const speedup =
     challenger && base && base.tps > 0 ? challenger.tps / base.tps : null;

@@ -51,8 +51,9 @@ import {
   familyOf,
   fmtMs,
   acceptText,
-  fmtPct,
   fmtRate,
+  ngramIdle,
+  ngramIdleNote,
   servedNote,
   footerLines,
   headline,
@@ -63,6 +64,7 @@ import {
   runSeries,
   toCsv,
   toMarkdown,
+  vsBaselineText,
 } from "../lib/bench-math";
 import { BENCH_CARD } from "./bench-ui";
 import { BenchChart, type ChartKind, type PendingRow } from "./bench-chart";
@@ -143,6 +145,14 @@ function ResultsTable({
                     client-timed
                   </span>
                 )}
+                {r.draftNote && (
+                  <span
+                    className="text-ui-10 text-muted-foreground"
+                    title={r.draftNote}
+                  >
+                    {ngramIdle(rows) ? "ngram drafted 0" : "both drafters"}
+                  </span>
+                )}
               </td>
               <td className="text-muted-foreground">{served[r.label] || "—"}</td>
               <td className="text-right font-semibold text-foreground">
@@ -154,12 +164,12 @@ function ResultsTable({
               <td
                 className={cn(
                   "text-right",
-                  r.pct !== null && r.pct > 0
+                  r.pct !== null && r.pct > 0 && !r.tie
                     ? "text-foreground"
                     : "text-muted-foreground",
                 )}
               >
-                {r.isBaseline ? "baseline" : fmtPct(r.pct) || "—"}
+                {vsBaselineText(r) || "—"}
               </td>
               <td className="text-right text-muted-foreground">
                 {fmtMs(r.ttftMs) || "—"}
@@ -315,7 +325,8 @@ export function RunResults({
     run.outcomes.filter((o) => o.state === "done").map((o) => o.label),
   );
   const ranked = rows.filter((r) => done.has(r.label));
-  const hl = highlights(ranked);
+  const hl = highlights(ranked, run.config.variants);
+  const idleNote = ngramIdleNote(run, rows);
   const ramping = rampingRows(rows);
   const skipped = run.outcomes.filter(
     (o) => (o.state === "skipped" || o.state === "error") && o.reason,
@@ -469,7 +480,13 @@ export function RunResults({
         <StatTile
           label="Fastest"
           value={hl.best ? fmtRate(hl.best.mean) : "—"}
-          detail={hl.best?.label ?? "Waiting on the first row"}
+          detail={
+            !hl.best
+              ? "Waiting on the first row"
+              : hl.fastest
+                ? `${hl.best.label} · ties ${inSentence(hl.fastest.label)} (${fmtRate(hl.fastest.mean)}), so the simpler setting wins`
+                : hl.best.label
+          }
         />
         <StatTile
           label="Speedup"
@@ -483,6 +500,8 @@ export function RunResults({
               ? "Star a row to compare against it"
               : hl.speedup !== null && hl.speedup < 1
                 ? `nothing beat ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
+                : ranked.find((r) => !r.isBaseline)?.tie
+                  ? `within the run-to-run spread of ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
                 : `vs ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
           }
         />
@@ -527,6 +546,15 @@ export function RunResults({
               the average.
               {!run.config.rotatePrompts &&
                 " Turning on Rotate prompts makes this much smaller."}
+            </NoteChip>
+          )}
+          {idleNote && (
+            <NoteChip
+              tone="info"
+              label="ngram idle"
+              title="ngram drafted nothing"
+            >
+              {idleNote}
             </NoteChip>
           )}
           {skipped.length > 0 && (

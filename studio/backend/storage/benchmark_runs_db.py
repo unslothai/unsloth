@@ -203,8 +203,8 @@ def _row_rate(rows: list[sqlite3.Row], concurrent: bool) -> float | None:
 
 def list_runs(limit: int = 100) -> list[dict[str, Any]]:
     """Newest first, results left out: the list is for picking a run, not reading it. Each
-    run carries its per-row mean throughput so the history can say what won without the
-    measurements."""
+    run carries its per-row mean throughput and per-rep range so the history can say what won,
+    or that the top rows tie, without the measurements."""
     conn = get_connection()
     try:
         ensure_schema(conn)
@@ -213,6 +213,7 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
         ).fetchall()
         counts: dict[str, int] = {}
         means: dict[str, dict[str, float]] = {}
+        ranges: dict[str, dict[str, list[float]]] = {}
         run_ids = [row["id"] for row in rows]
         # The row's rate is total tokens over total decode time, as the page's aggregate; a run with
         # streams in flight together counts every stream's tokens over each run's wall time instead.
@@ -240,11 +241,18 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
                 rate = _row_rate(rows_v, concurrent)
                 if rate is not None:
                     means.setdefault(run_id, {})[variant] = round(rate, 3)
+                by_rep: dict[int, list[sqlite3.Row]] = {}
+                for r in rows_v:
+                    by_rep.setdefault(r["rep"], []).append(r)
+                reps = [x for x in (_row_rate(v, concurrent) for v in by_rep.values()) if x is not None]
+                if reps:
+                    ranges.setdefault(run_id, {})[variant] = [round(min(reps), 3), round(max(reps), 3)]
         out = []
         for row in rows:
             summary = _summary_from_row(row)
             summary["resultCount"] = counts.get(row["id"], 0)
             summary["rowMeans"] = means.get(row["id"], {})
+            summary["rowRanges"] = ranges.get(row["id"], {})
             out.append(summary)
         return out
     finally:

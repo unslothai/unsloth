@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  type AggRow,
   type BenchRun,
   type LoadPayload,
   type RunResult,
@@ -15,6 +16,10 @@ import {
   SESSION_TURNS,
   acceptText,
   chatFeaturesText,
+  drafterNote,
+  ngramIdleNote,
+  tied,
+  vsBaselineText,
   completionTokens,
   generationStop,
   lanePromptIndex,
@@ -912,4 +917,143 @@ test("a generation timeout is a slow stop, a memory error is not", () => {
 test("lanes stay on the first prompt unless prompts rotate", () => {
   assert.deepEqual([0, 1, 2, 3].map((k) => lanePromptIndex(false, 2, k, 4)), [0, 0, 0, 0]);
   assert.deepEqual([0, 1, 2, 3].map((k) => lanePromptIndex(true, 1, k, 4)), [1, 2, 3, 0]);
+});
+
+const NGRAM: Variant = { label: "Ngram", load: { speculative_type: "ngram" } };
+const MTP2: Variant = { label: "MTP · 2 draft tokens", load: { speculative_type: "mtp", spec_draft_n_max: 2 } };
+const PAIR2: Variant = { label: "MTP + ngram · 2 draft tokens", load: { speculative_type: "mtp+ngram", spec_draft_n_max: 2 } };
+
+// The R9700 Chat session shape: MTP and MTP + ngram 3% apart with overlapping reps, ngram never drafting.
+function r9700Results(): RunResult[] {
+  return [
+    ...[71.9, 72.8, 73.7].map((tps, i) => result(OFF.label, i, tps)),
+    ...[72.1, 72.8, 73.5].map((tps, i) => result(NGRAM.label, i, tps)),
+    ...[112.0, 116.5, 121.0].map((tps, i) => result(MTP2.label, i, tps, { draftN: 180, draftAccepted: 150 })),
+    ...[109.0, 113.0, 117.0].map((tps, i) => result(PAIR2.label, i, tps, { draftN: 180, draftAccepted: 149 })),
+  ];
+}
+
+test("rows whose rep ranges overlap tie, and a clear gap with tight reps does not", () => {
+  assert.equal(tied({ mean: 116.5, min: 112, max: 121 }, { mean: 108, min: 104, max: 112.5 }), true);
+  assert.equal(tied({ mean: 116.5, min: 115, max: 118 }, { mean: 108, min: 107, max: 109 }), false);
+  // Single reps have no spread, so only the margin can make them a tie.
+  assert.equal(tied({ mean: 100, min: 100, max: 100 }, { mean: 98, min: 98, max: 98 }), true);
+  assert.equal(tied({ mean: 100, min: 100, max: 100 }, { mean: 90, min: 90, max: 90 }), false);
+});
+
+test("a row inside the baseline's spread reads as a tie, not a win", () => {
+  const rows = aggregate(r9700Results(), [OFF, NGRAM, MTP2, PAIR2], MTP2.label);
+  const pair = rows.find((r) => r.label === PAIR2.label);
+  const off = rows.find((r) => r.label === OFF.label);
+  assert.equal(pair?.tie, true);
+  assert.equal(vsBaselineText(pair as AggRow), "tie (-3%)");
+  assert.equal(off?.tie, false);
+  assert.equal(vsBaselineText(off as AggRow), "-37%");
+});
+
+test("auto-tune and the fastest tile take the simpler row when the faster one is inside its spread", () => {
+  const variants = [OFF, NGRAM, MTP2, PAIR2];
+  // MTP + ngram is nominally fastest here, but its reps overlap MTP alone (8% apart, beyond the margin).
+  const results = [
+    ...[72, 73, 74].map((tps, i) => result(OFF.label, i, tps)),
+    ...[72, 73, 74].map((tps, i) => result(NGRAM.label, i, tps)),
+    ...[100, 110, 120].map((tps, i) => result(MTP2.label, i, tps)),
+    ...[105, 119, 133].map((tps, i) => result(PAIR2.label, i, tps)),
+  ];
+  const rows = aggregate(results, variants, OFF.label);
+  assert.equal(rows[0].label, PAIR2.label);
+  const verdict = tuneVerdict(rows, variants);
+  assert.equal(verdict?.pick.label, MTP2.label);
+  assert.equal(verdict?.fastest?.label, PAIR2.label);
+  const hl = highlights(rows, variants);
+  assert.equal(hl.best?.label, MTP2.label);
+  assert.equal(hl.fastest?.label, PAIR2.label);
+  // Tight reps and a real gap keep the faster, more complex row.
+  const clear = aggregate(
+    [
+      ...[110, 111, 112].map((tps, i) => result(MTP2.label, i, tps)),
+      ...[130, 131, 132].map((tps, i) => result(PAIR2.label, i, tps)),
+    ],
+    variants,
+    null,
+  );
+  assert.equal(tuneVerdict(clear, variants)?.pick.label, PAIR2.label);
+});
+
+test("the headline won't call a win when the fastest row ties the baseline", () => {
+  const rows = aggregate(r9700Results(), [OFF, NGRAM, MTP2, PAIR2], MTP2.label);
+  assert.equal(
+    headline(rows),
+    "Nothing beats MTP · 2 draft tokens on this model.",
+  );
+  const flipped = aggregate(r9700Results(), [OFF, NGRAM, MTP2, PAIR2], PAIR2.label);
+  assert.match(headline(flipped) ?? "", /^Nothing clearly beats/);
+});
+
+test("an idle ngram row turns the combined row's note and the sweep note on", () => {
+  const run = { config: { promptSet: "session" } } as BenchRun;
+  const rows = aggregate(r9700Results(), [OFF, NGRAM, MTP2, PAIR2], OFF.label);
+  const pair = rows.find((r) => r.label === PAIR2.label) as AggRow;
+  // Totals stay as reported: both drafters together.
+  assert.equal(pair.drafted, 540);
+  assert.equal(pair.accepted, 447);
+  assert.equal(
+    drafterNote(pair, rows),
+    "ngram drafted nothing on these prompts; this row measures MTP plus the ngram lookup cost",
+  );
+  assert.equal(drafterNote(rows.find((r) => r.label === MTP2.label) as AggRow, rows), "");
+  // aggregate fills the same note in, so a chart showing only some rows still carries it.
+  assert.equal(pair.draftNote, drafterNote(pair, rows));
+  assert.match(ngramIdleNote(run, rows), /repeats text already in the context.*Code prompt set/);
+});
+
+test("once ngram drafts, the combined row only says its counts are shared", () => {
+  const results = r9700Results().map((r) =>
+    r.variant === NGRAM.label ? { ...r, draftN: 40, draftAccepted: 12 } : r,
+  );
+  const run = { config: { promptSet: "code" } } as BenchRun;
+  const rows = aggregate(results, [OFF, NGRAM, MTP2, PAIR2], OFF.label);
+  const pair = rows.find((r) => r.label === PAIR2.label) as AggRow;
+  assert.match(drafterNote(pair, rows), /count MTP and ngram together/);
+  assert.equal(ngramIdleNote(run, rows), "");
+  // A client-timed ngram row can't prove it drafted nothing.
+  const blind = aggregate(
+    r9700Results().map((r) => (r.variant === NGRAM.label ? { ...r, tps: null, clientTps: 72 } : r)),
+    [OFF, NGRAM, MTP2, PAIR2],
+    OFF.label,
+  );
+  assert.equal(ngramIdleNote(run, blind), "");
+});
+
+test("the markdown export carries the tie, the combined-row note and the idle note", () => {
+  const run: BenchRun = {
+    id: "r",
+    createdAt: 0,
+    finishedAt: 1,
+    model: "m.gguf",
+    ggufVariant: null,
+    kv: null,
+    context: null,
+    config: {
+      sweep: "tune",
+      variants: [OFF, NGRAM, MTP2, PAIR2],
+      baseline: MTP2.label,
+      promptSet: "session",
+      customPrompt: "",
+      rotatePrompts: true,
+      maxTokens: 256,
+      warmup: 0,
+      repetitions: 3,
+      temperature: 0,
+      seed: 0,
+      restoreAfter: true,
+    },
+    meta: {},
+    outcomes: [],
+    results: r9700Results(),
+  };
+  const md = toMarkdown(run, aggregate(run.results, run.config.variants, MTP2.label));
+  assert.match(md, /\| MTP \+ ngram · 2 draft tokens \| [\d.]+ tok\/s \(109\.0–117\.0\) \| tie \(-3%\) \|/);
+  assert.match(md, /this row measures MTP plus the ngram lookup cost/);
+  assert.match(md, /ngram drafted nothing in this sweep/);
 });

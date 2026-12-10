@@ -16,8 +16,8 @@ import {
   FAMILY_LABEL,
   type RunSeries,
   fmtMs,
-  fmtPct,
   fmtRate,
+  vsBaselineText,
 } from "../lib/bench-math";
 import { BarRows, type BarRow, barRowsHeight } from "./bar-chart";
 import {
@@ -109,7 +109,7 @@ export const BenchChart = memo(function BenchChart({
             high: r.max,
             color: palette[r.family],
             quiet: r.isBaseline,
-            tail: r.isBaseline ? "baseline" : fmtPct(r.pct),
+            tail: vsBaselineText(r),
             tip: [
               r.label,
               `${fmtRate(r.mean)}${r.perStream !== null ? " across all streams" : ""}${r.n > 1 ? ` · ${r.min.toFixed(1)}–${r.max.toFixed(1)} over ${r.n} runs` : " · 1 run"}`,
@@ -123,6 +123,7 @@ export const BenchChart = memo(function BenchChart({
                 .filter(Boolean)
                 .join(" · "),
               r.acceptRate !== null ? `draft accept ${acceptText(r)}` : "",
+              r.draftNote,
               r.clientOnly ? "No server timings; timed in the browser" : "",
             ].filter(Boolean),
           }),

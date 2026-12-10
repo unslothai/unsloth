@@ -403,7 +403,7 @@ function complexity(v: Variant | undefined): number {
 export interface TuneVerdict {
   /** The row auto-tune hands to chat. */
   pick: AggRow;
-  /** The raw fastest row, when the pick gave it up for a simpler setting inside the margin. */
+  /** The raw fastest row, when the pick gave it up for a simpler setting inside the noise. */
   fastest: AggRow | null;
   off: AggRow | null;
   /** Percent over speculation off, or null without an off row. */
@@ -413,23 +413,52 @@ export interface TuneVerdict {
 /** Within 3% of the fastest, the simpler setting wins: the difference is noise, the extra work is not. */
 export const TUNE_MARGIN = 0.03;
 
+/** A row's mean and the range of its measured reps. */
+export interface Spread {
+  mean: number;
+  min: number;
+  max: number;
+}
+
+/** Two rows are a tie when their per-rep ranges overlap or their means sit within TUNE_MARGIN. */
+export function tied(a: Spread, b: Spread): boolean {
+  const top = Math.max(a.mean, b.mean);
+  if (top <= 0 || Math.abs(a.mean - b.mean) <= top * TUNE_MARGIN) return true;
+  return a.min <= b.max && b.min <= a.max;
+}
+
+/** The fastest row, or the simplest one tied with it (fewer drafters, then lower depth). */
+export function simplestTied<T extends Spread & { label: string }>(
+  rows: T[],
+  variants: Variant[],
+): { pick: T; fastest: T | null } | null {
+  if (rows.length === 0) return null;
+  const fastest = rows.reduce((a, b) => (b.mean > a.mean ? b : a));
+  const byLabel = new Map(variants.map((v) => [v.label, v]));
+  const pick = rows
+    .filter((r) => r === fastest || tied(r, fastest))
+    .reduce((a, b) => {
+      const ca = complexity(byLabel.get(a.label));
+      const cb = complexity(byLabel.get(b.label));
+      return cb < ca || (cb === ca && b.mean > a.mean) ? b : a;
+    });
+  return { pick, fastest: pick === fastest ? null : fastest };
+}
+
 export function tuneVerdict(
   rows: AggRow[],
   variants: Variant[],
 ): TuneVerdict | null {
-  if (rows.length === 0) return null;
-  const fastest = rows.reduce((a, b) => (b.mean > a.mean ? b : a));
-  const close = rows.filter((r) => r.mean >= fastest.mean * (1 - TUNE_MARGIN));
+  const chosen = simplestTied(rows, variants);
+  if (!chosen) return null;
+  const { pick, fastest } = chosen;
   const byLabel = new Map(variants.map((v) => [v.label, v]));
-  const pick = close.reduce((a, b) =>
-    complexity(byLabel.get(b.label)) < complexity(byLabel.get(a.label)) ? b : a,
-  );
   const off =
     rows.find((r) => familyOf(byLabel.get(r.label)?.load ?? {}) === "off") ??
     null;
   return {
     pick,
-    fastest: pick === fastest ? null : fastest,
+    fastest,
     off,
     gain:
       off && off.mean > 0 ? ((pick.mean - off.mean) / off.mean) * 100 : null,
@@ -1045,6 +1074,10 @@ export interface AggRow {
   n: number;
   /** Percent over the baseline mean; null for the baseline itself or without one. */
   pct: number | null;
+  /** The gap to the baseline is inside the two rows' run-to-run spread (see `tied`). */
+  tie: boolean;
+  /** What this row's draft counts can't say on their own (see `drafterNote`); empty for most rows. */
+  draftNote: string;
   isBaseline: boolean;
   ttftMs: number | null;
   loadMs: number | null;
@@ -1147,6 +1180,8 @@ export function aggregate(
       max: Math.max(...shown),
       n: shown.length,
       pct: null,
+      tie: false,
+      draftNote: "",
       isBaseline: baseline !== null && label === baseline,
       ttftMs: mean(list.filter((r) => !r.tools).map((r) => r.ttftMs).filter(finite)),
       loadMs: mean(
@@ -1169,9 +1204,13 @@ export function aggregate(
   }
   const base = rows.find((r) => r.isBaseline);
   if (base && base.mean > 0) {
-    for (const r of rows)
-      if (!r.isBaseline) r.pct = ((r.mean - base.mean) / base.mean) * 100;
+    for (const r of rows) {
+      if (r.isBaseline) continue;
+      r.pct = ((r.mean - base.mean) / base.mean) * 100;
+      r.tie = tied(r, base);
+    }
   }
+  for (const r of rows) r.draftNote = drafterNote(r, rows);
   rows.sort((a, b) => b.mean - a.mean);
   return rows;
 }
@@ -1185,26 +1224,28 @@ export function headline(rows: AggRow[]): string | undefined {
   if (!base) return `${best.label} is fastest at ${fmtRate(best.mean)}.`;
   if (best.mean <= base.mean)
     return `Nothing beats ${inSentence(base.label)} on this model.`;
-  const beat = others.filter((r) => r.mean > base.mean).length;
+  if (best.tie)
+    return `Nothing clearly beats ${inSentence(base.label)}: the fastest rows are inside its run-to-run spread.`;
+  const beat = others.filter((r) => r.mean > base.mean && !r.tie).length;
   const x = best.mean / base.mean;
   return `${best.label} runs ${x.toFixed(x >= 10 ? 0 : 1)}× ${inSentence(base.label)}. ${beat} of ${others.length} settings beat it.`;
 }
 
 export interface Highlights {
   best: AggRow | null;
+  /** The raw fastest row, when `best` is a simpler setting tied with it. */
+  fastest: AggRow | null;
   baseline: AggRow | null;
   speedup: number | null;
   bestAccept: AggRow | null;
 }
 
-export function highlights(rows: AggRow[]): Highlights {
+export function highlights(rows: AggRow[], variants: Variant[] = []): Highlights {
   const baseline = rows.find((r) => r.isBaseline) ?? null;
   const others = rows.filter((r) => !r.isBaseline);
-  // The fastest row overall, which can be the baseline (an offload sweep's Auto fit).
-  const best =
-    baseline && (!others[0] || baseline.mean >= others[0].mean)
-      ? baseline
-      : (others[0] ?? null);
+  // The fastest row overall, which can be the baseline (an offload sweep's Auto fit), or the
+  // simplest row tied with it.
+  const chosen = simplestTied(rows, variants);
   // The best challenger against the baseline, below 1 when nothing beat it.
   const speedup =
     others[0] && baseline && baseline.mean > 0
@@ -1216,7 +1257,13 @@ export function highlights(rows: AggRow[]): Highlights {
         (b.acceptRate ?? 0) > (a.acceptRate ?? 0) ? b : a,
       )
     : null;
-  return { best, baseline, speedup, bestAccept };
+  return {
+    best: chosen?.pick ?? null,
+    fastest: chosen?.fastest ?? null,
+    baseline,
+    speedup,
+    bestAccept,
+  };
 }
 
 /**
@@ -1493,6 +1540,43 @@ export function acceptText(r: AggRow): string {
   return `${Math.round(r.acceptRate * 100)}% · ${r.accepted}/${r.drafted} drafted, ${r.draftingRuns} of ${r.completions} ${unit}`;
 }
 
+/** "baseline", "+12%", or "tie (+3%)" when the gap is inside the run-to-run spread. */
+export function vsBaselineText(r: AggRow): string {
+  if (r.isBaseline) return "baseline";
+  const pct = fmtPct(r.pct);
+  return r.tie ? `tie (${pct})` : pct;
+}
+
+/** Every ngram-only row drafted nothing. llama-server leaves draft_n out of timings when a request
+ *  drafted no tokens, so a server-timed row with no drafts really drafted none. */
+export function ngramIdle(rows: AggRow[]): boolean {
+  const ngram = rows.filter((r) => r.family === "ngram");
+  return (
+    ngram.length > 0 && ngram.every((r) => !r.clientOnly && r.drafted === 0)
+  );
+}
+
+/**
+ * What a combined row's draft counts can and can't say. llama-server reports one draft_n and
+ * draft_n_accepted per request for every drafter together, so the split is never shown.
+ */
+export function drafterNote(r: AggRow, rows: AggRow[]): string {
+  if (r.family !== "mtp+ngram") return "";
+  if (ngramIdle(rows))
+    return "ngram drafted nothing on these prompts; this row measures MTP plus the ngram lookup cost";
+  return "drafted and accepted count MTP and ngram together; llama-server doesn't split them";
+}
+
+/** The sweep's note when ngram rows ran and never drafted. */
+export function ngramIdleNote(run: Pick<BenchRun, "config">, rows: AggRow[]): string {
+  if (!ngramIdle(rows)) return "";
+  const hint =
+    run.config.promptSet === "code"
+      ? "These code prompts didn't repeat enough for it to fire."
+      : "The Code prompt set shows what it can do.";
+  return `ngram drafted nothing in this sweep. It only helps when the output repeats text already in the context (code edits, quoting, structured output). ${hint}`;
+}
+
 export function chatFeaturesText(f: ChatFeatures): string {
   const parts = [
     f.tools.length ? `tools ${f.tools.join(", ")}` : "tools off",
@@ -1572,11 +1656,13 @@ export function toMarkdown(run: BenchRun, rows: AggRow[]): string {
     const label = r.clientOnly ? `${r.label} *(client-timed)*` : r.label;
     const each = concurrent ? ` ${r.perStream === null ? "" : `${r.perStream.toFixed(1)} tok/s × ${r.streams}`} |` : "";
     lines.push(
-      `| ${label} | ${r.mean.toFixed(1)} tok/s${spread} |${each} ${r.isBaseline ? "baseline" : fmtPct(r.pct)} | ${r.n} | ${fmtMs(r.ttftMs)} | ${fmtMs(r.loadMs)} | ${
-        acceptText(r)
+      `| ${label} | ${r.mean.toFixed(1)} tok/s${spread} |${each} ${vsBaselineText(r)} | ${r.n} | ${fmtMs(r.ttftMs)} | ${fmtMs(r.loadMs)} | ${
+        [acceptText(r), r.draftNote].filter(Boolean).join("; ")
       } |`,
     );
   }
+  const idle = ngramIdleNote(run, rows);
+  if (idle) lines.push("", idle);
   const turns = sessionTurns(run.results);
   if (turns.length) {
     lines.push(
