@@ -227,21 +227,22 @@ queries, 50 context blocks, budget 4096 bytes:
 ```json
 {
   "records": 500,
-  "add_mean_ms": 0.521,
-  "add_p95_ms": 0.245,
-  "retrieve_mean_ms": 1.198,
-  "retrieve_p50_ms": 1.09,
-  "retrieve_p95_ms": 1.681,
+  "add_mean_ms": 0.623,
+  "add_p95_ms": 0.377,
+  "retrieve_mean_ms": 1.485,
+  "retrieve_p50_ms": 1.376,
+  "retrieve_p95_ms": 2.178,
   "retrieve_hit_rate": 1.0,
-  "context_mean_ms": 6.426,
-  "context_p95_ms": 7.779,
+  "context_mean_ms": 9.742,
+  "context_p95_ms": 12.628,
   "context_max_bytes": 3135,
   "fts": true,
-  "database_bytes": 475136
+  "database_bytes": 471040
 }
 ```
 
-Measured, not estimated. This is a local regression baseline, not a claim about
+Measured, not estimated; repeated runs on the same laptop varied by roughly
+1.5x, so treat these as a local regression baseline, not a claim about
 LongMemEval or MemoryAgentBench. Lexical retrieval needs no VRAM; semantic
 retrieval depends on the configured embedding model.
 
