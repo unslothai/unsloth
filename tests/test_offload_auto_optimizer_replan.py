@@ -337,6 +337,8 @@ def test_expert_adapters_re_plan_without_room_to_restore_moves_layers_out_first(
     # One more layer (the one farthest from the swapped ones) leaves before the restore: 5n + 4n covers 8n.
     assert moved == [7] and state.removed == [loaded]
     assert sorted(swapper.indices) == [0, 1, 7]
+    # Layer 7's weights are already in host RAM: the swapper gets its card as their home, not the current one.
+    assert swapper.attach_device == "cuda:0"
     assert "1 -> " not in capsys.readouterr().out
 
 
@@ -346,9 +348,30 @@ def test_host_first_picks_spread_and_keep_a_layer_per_card():
     picks = ns["_host_first_picks"]
     layers = list(range(8))
     # Need 3 layers on one card: spread away from the swapped 0 and 1.
-    assert picks(layers, [0, 1], {"cuda:0": 4}, {"cuda:0": 2}, 0, margin = 0) is not None
+    home = "cuda:0"
+    assert picks(layers, [0, 1], {"cuda:0": 4}, {"cuda:0": 2}, 0, margin = 0, home = home)
     # 3n + 1 bytes to free at n per layer: 4 layers, the farthest from the swapped ones first (7, then 4, ...).
-    got = picks(layers, [0, 1], {"cuda:0": 3 * n + 1}, {"cuda:0": 0}, 0, margin = 0)
+    got = picks(layers, [0, 1], {"cuda:0": 3 * n + 1}, {"cuda:0": 0}, 0, margin = 0, home = home)
     assert len(got) == 4 and 7 in got and not set(got) & {0, 1}
     # Everything resident would have to leave: no plan.
-    assert picks(layers, [0, 1], {"cuda:0": 100 * n}, {"cuda:0": 0}, 0, margin = 0) is None
+    assert picks(layers, [0, 1], {"cuda:0": 100 * n}, {"cuda:0": 0}, 0, margin = 0, home = home) is None
+    # No home card known: no plan.
+    assert picks(layers, [0, 1], {"cuda:0": 4}, {"cuda:0": 2}, 0, margin = 0) is None
+
+
+def test_host_first_picks_only_help_the_swappers_card():
+    # A weight already in host RAM gets the swapper's card as home, so only that card's layers are picked and a
+    # short card other than that one keeps the plan (its layers would run on the wrong card).
+    ns, state, model, loaded, n = _setup()
+    sizes = {i: ("cuda:0" if i < 4 else "cuda:1", n) for i in range(8)}
+    layers = list(range(8))
+    ns["_layer_offload_home_bytes"] = lambda layer: sizes[layer]
+    picks = ns["_host_first_picks"]
+    free = {"cuda:0": 4 * n, "cuda:1": n}
+    one = picks(layers, [3, 7], {"cuda:1": 2 * n}, free, 0, margin = 0, home = "cuda:1")
+    assert one and all(i >= 4 for i in one)
+    both = {"cuda:0": 2 * n, "cuda:1": 2 * n}
+    free = {"cuda:0": n, "cuda:1": n}
+    assert picks(layers, [3, 7], both, free, 0, margin = 0, home = "cuda:1") is None
+    free = {"cuda:0": n, "cuda:1": 4 * n}
+    assert picks(layers, [3, 7], {"cuda:0": 2 * n}, free, 0, margin = 0, home = "cuda:1") is None

@@ -14277,7 +14277,12 @@ def _layer_devices(layers):
     return devices
 
 
-def _attach_block_swap(model, offload_layers, prefetch_depth):
+def _attach_block_swap(
+    model,
+    offload_layers,
+    prefetch_depth,
+    device = None,
+):
     layers = find_decoder_layers(model)
     # The swapper takes over the weights it swaps: GGUF blocks held in host RAM next to int8 codes come back first.
     # Known indices (a re-plan): only those layers, codes freed before their blocks return; the rest stay in host RAM.
@@ -14305,7 +14310,10 @@ def _attach_block_swap(model, offload_layers, prefetch_depth):
         pass
     # Spaced evenly, each copy hides behind several layers of compute instead of one.
     try:
-        swapper = _new_block_swap(layers, offload_layers, prefetch_depth, placement = "spread")
+        extra = {} if device is None else {"device": device}
+        swapper = _new_block_swap(
+            layers, offload_layers, prefetch_depth, placement = "spread", **extra
+        )
     except BaseException:
         if restored:
             # No swap after all (host RAM, a bad index): the restored blocks go back to host RAM.
@@ -14848,11 +14856,14 @@ def _host_first_picks(
     free,
     reserve,
     margin = None,
+    home = None,
 ):
     """Resident layers to move to host RAM before a re-plan brings the old plan's layers back to the cards, when
     the cards have no room for that restore. Per card they free the restore's shortfall and the training reserve's
     (the old layers leave again once the new plan attaches), spread away from the layers already swapped; at least
-    one layer stays on each card. None when no such set exists."""
+    one layer stays on each card. None when no such set exists.
+    `home`: BlockSwap gives a weight already in host RAM its own card, so only layers living there are picked and
+    every other card must fit without help."""
     if margin is None:
         margin = globals().get("_HOST_FIRST_MARGIN", 256 * 1024**2)
     sizes = {
@@ -14863,7 +14874,7 @@ def _host_first_picks(
     for device, f in free.items():
         need[str(device)] = max(restore.get(device, 0) - f, reserve - f, 0)
     need = {d: n + margin for d, n in need.items() if n > 0}
-    if not need:
+    if not need or home is None or set(need) != {str(home)}:
         return None
     swapped, picks = set(old), []
     while need:
@@ -14906,7 +14917,7 @@ def replan_auto_offload_for_trainer(trainer):
     swapper = getattr(model, "_unsloth_block_swap", None)
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
-    picks = None
+    picks = home = None
     if old:
         # Every card with a decoder layer needs the reserve (swapped layers already left it).
         free = {device: usable_cuda_bytes(device) for device in _layer_devices(layers)}
@@ -14917,7 +14928,12 @@ def replan_auto_offload_for_trainer(trainer):
         restore = _offload_restore_bytes(swapper)
         if any(need > free.get(device, 0) for device, need in restore.items()):
             # No room to bring the old layers back first: move more layers to host RAM before they return.
-            picks = _host_first_picks(layers, old, restore, free, reserve) if optim_only else None
+            home = getattr(swapper, "device", None)
+            picks = (
+                _host_first_picks(layers, old, restore, free, reserve, home = home)
+                if optim_only
+                else None
+            )
         if picks is None and any(need > free.get(device, 0) for device, need in restore.items()):
             per_layer = max(1, swapper.host_bytes() // len(old))
             want = min(len(layers) - 1, len(old) + -(-short // per_layer))
@@ -14959,7 +14975,9 @@ def replan_auto_offload_for_trainer(trainer):
             indices = sorted(set(old) | set(indices))
         if not indices:
             return None
-        swapper = _attach_block_swap(model, indices, prefetch_depth)
+        # Picks already in host RAM take the swapper's card as home: the old plan's card, the one they left.
+        extra = {"device": home} if picks else {}
+        swapper = _attach_block_swap(model, indices, prefetch_depth, **extra)
     except Exception:
         # remove() already brought the old plan's layers back: put that plan back before failing.
         if homes:

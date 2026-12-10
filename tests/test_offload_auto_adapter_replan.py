@@ -161,8 +161,14 @@ def _harness(layer_bytes, free_after_load):
             state.free -= self.host_bytes()
             self.indices = []
 
-    def attach(model, indices, depth):
-        swapper = FakeSwap(None, indices, depth)
+    def attach(
+        model,
+        indices,
+        depth,
+        device = None,
+    ):
+        swapper = FakeSwap(None, indices, depth, device = device)
+        swapper.attach_device = device
         _layers(model)._unsloth_block_swap = swapper
         model._unsloth_block_swap = swapper
         return swapper
