@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: source relay authentication from the active profile-scoped session.
 
 /** The adapter and relays take the Unsloth session; a relay forwards the HF token in
  * `X-HF-Authorization`. */
 
+import { getApiTarget } from "@/lib/api-base";
+// eslint-disable-next-line no-restricted-imports -- Leaf storage module; the auth barrel adds unrelated UI.
+import { readProfileSession } from "@/features/auth/profile-sessions";
 import {
   getHfDatasetsServerBase,
   getHfEndpoint,
@@ -53,7 +57,10 @@ function withHubAuth(
   if (hfToken && isProxiedHubUrl(url)) headers.set("X-HF-Authorization", hfToken);
   let token: string | null = null;
   try {
-    token = localStorage.getItem("unsloth_auth_token");
+    const target = getApiTarget();
+    token = readProfileSession(
+      target.kind === "remote" ? target.profileId : null,
+    ).accessToken;
   } catch {
     token = null;
   }

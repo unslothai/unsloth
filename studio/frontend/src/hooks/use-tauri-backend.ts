@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: hydrate remote profiles before startup and isolate local backend lifecycle.
+// Modified 2026-11-27: close switch races, synchronize selected origins, and accept settings profile selection.
+// Modified 2026-11-27: verify stored hubs natively, retry mirror sync, and settle managed starts across switches.
 
 import {
   useEffect,
@@ -8,7 +11,12 @@ import {
   useRef,
   useSyncExternalStore,
 } from "react";
-import { isTauri, setApiBase } from "@/lib/api-base";
+import {
+  getApiTarget,
+  isTauri,
+  setApiBase,
+} from "@/lib/api-base";
+import { setRemoteApiBase } from "@/lib/api-target";
 import { toast } from "@/lib/toast";
 import { invalidateHardwareInfo } from "@/hooks/use-hardware-info";
 import {
@@ -29,8 +37,16 @@ import {
 } from "@/lib/tauri-diagnostics";
 import {
   clearTauriAuthFailure,
+  CONNECTION_PROFILE_SELECTED_EVENT,
   getTauriAuthFailure,
+  loadConnectionProfiles,
+  readProfileSession,
+  selectConnectionProfile,
+  sessionAccount,
+  verifyStudioHub,
+  type ConnectionProfile,
 } from "@/features/auth";
+import { switchBrowserAccountProfile } from "@/lib/account-transition";
 import {
   APP_CLOSING_CANCELLED_EVENT,
   APP_CLOSING_EVENT,
@@ -97,7 +113,50 @@ const MANAGED_ENVIRONMENT_POLL_MS = 5_000;
 // Five minutes; bounds only a gate held outside this app, e.g. a terminal update at a prompt.
 const MANAGED_ENVIRONMENT_WAIT_POLLS = 60;
 
-type TauriInvoke = typeof import("@tauri-apps/api/core").invoke;
+/** Settings announces a verified profile; this hook owns the live target switch. */
+const OWNER_LOCAL_USERNAME = "unsloth";
+
+type StartupProfile =
+  | { kind: "local" }
+  | { kind: "remote"; profile: ConnectionProfile };
+
+type RemoteProfileSync = {
+  reloadRequired: boolean;
+};
+
+/** Native health check: works before a newly added origin is in the webview's CSP. */
+async function verifyRemoteHubNatively(hubUrl: string): Promise<void> {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("verify_remote_hub", { baseUrl: hubUrl });
+}
+
+async function verifiedStoredHubUrls(
+  profiles: readonly ConnectionProfile[],
+): Promise<string[]> {
+  const results = await Promise.all(
+    profiles.map(async (profile) => {
+      try {
+        await verifyRemoteHubNatively(profile.hubUrl);
+        return profile.hubUrl;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return results.filter((hubUrl): hubUrl is string => hubUrl !== null);
+}
+
+/** Mirrors only origins whose hubs answered health in this process; unverified URLs are excluded. */
+async function synchronizeVerifiedProfiles(
+  profiles: readonly ConnectionProfile[],
+): Promise<RemoteProfileSync> {
+  const verified = await verifiedStoredHubUrls(profiles);
+  if (verified.length === 0) return { reloadRequired: false };
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<RemoteProfileSync>("sync_remote_profiles", {
+    hubUrls: verified,
+  });
+}
 
 function externalConflictMessage(preflight: DesktopPreflightResult) {
   if (preflight.reason === "desktop_owned_backend_active") {
@@ -169,6 +228,13 @@ export function useTauriBackend() {
   const preflightInFlightRef = useRef(false);
   const repairInFlightRef = useRef(false);
   const [tauriEventsReady, setTauriEventsReady] = useState(!isTauri);
+  // Null is deliberately unhydrated: no native lifecycle may run until the persisted choice is read.
+  const [startupProfile, setStartupProfile] = useState<StartupProfile | null>(null);
+  const startupProfileRef = useRef<StartupProfile | null>(null);
+  const [profileHydrationError, setProfileHydrationError] = useState<string | null>(null);
+  const remoteGenerationRef = useRef(0);
+  // Bumped only when a remote profile becomes the active target, never by a benign local port refresh.
+  const remoteActivationRef = useRef(0);
   // Read through: the listener lives in an effect that cannot reach this render's setState.
   const closing = useSyncExternalStore(subscribeAppClosing, isAppClosing);
 
@@ -218,6 +284,144 @@ export function useTauriBackend() {
     clearTauriAuthFailure();
   }
 
+  function isRemoteProfileActive(): boolean {
+    return startupProfileRef.current?.kind === "remote";
+  }
+
+  function activateStartupProfile(profile: StartupProfile) {
+    startupProfileRef.current = profile;
+    setStartupProfile(profile);
+  }
+
+  /** The destination hub's own signed-in name, so its keyed browser data survives the switch. */
+  function accountUsernameForProfile(profileId: string | null): string {
+    if (profileId === null) return OWNER_LOCAL_USERNAME;
+    try {
+      return (
+        sessionAccount(readProfileSession(profileId).accessToken, profileId)
+          ?.username ?? OWNER_LOCAL_USERNAME
+      );
+    } catch {
+      return OWNER_LOCAL_USERNAME;
+    }
+  }
+
+  async function connectRemote(profile: ConnectionProfile) {
+    const generation = ++remoteGenerationRef.current;
+    // Effects schedule async connection work; a profile switch before that work runs wins.
+    await Promise.resolve();
+    if (
+      generation !== remoteGenerationRef.current ||
+      startupProfileRef.current?.kind !== "remote" ||
+      startupProfileRef.current.profile.id !== profile.id
+    ) {
+      return;
+    }
+    // Retry and the startup effect can both request the same reconnect; the first one owns it.
+    const currentTarget = getApiTarget();
+    if (
+      (statusRef.current === "running" || statusRef.current === "checking") &&
+      currentTarget.kind === "remote" &&
+      currentTarget.profileId === profile.id
+    ) {
+      return;
+    }
+    stopExternalServerPoll();
+    stopManagedEnvironmentWait();
+    setError(null);
+    clearAuthFailure();
+    // Keep the failed target remote as well: an unhealthy hub must never fall back to loopback.
+    ++remoteActivationRef.current;
+    setRemoteApiBase(profile.id, profile.hubUrl);
+    setBackendStatus("checking");
+    try {
+      await verifyStudioHub(profile.hubUrl);
+      if (
+        generation !== remoteGenerationRef.current ||
+        startupProfileRef.current?.kind !== "remote" ||
+        startupProfileRef.current.profile.id !== profile.id
+      ) {
+        return;
+      }
+      setRunningStatus();
+    } catch (cause) {
+      if (generation !== remoteGenerationRef.current) return;
+      setBackendError(String(cause));
+    }
+  }
+
+  async function signInRemote(profile: ConnectionProfile) {
+    ++remoteGenerationRef.current;
+    ++remoteActivationRef.current;
+    setRemoteApiBase(profile.id, profile.hubUrl);
+    setError(null);
+    clearAuthFailure();
+    // The remote-aware auth bootstrap routes to this profile's login, never desktop_auth.
+    setRunningStatus();
+  }
+
+  async function switchToLocal() {
+    if (!isRemoteProfileActive()) return;
+    // Fence the old target before the browser-account reset can await native page closing.
+    ++remoteGenerationRef.current;
+    // Persist first: the reset reloads before this function can continue.
+    selectConnectionProfile(null);
+    stopExternalServerPoll();
+    stopManagedEnvironmentWait();
+    try {
+      if (
+        await switchBrowserAccountProfile(
+          null,
+          OWNER_LOCAL_USERNAME,
+          "/login",
+        )
+      ) {
+        // The reset navigates into local sign-in with the already-saved selection.
+        return;
+      }
+    } catch (cause) {
+      // Do not show the previous hub's account data under local credentials.
+      setBackendError(String(cause));
+      return;
+    }
+    setApiBase(0);
+    setError(null);
+    setProfileHydrationError(null);
+    clearAuthFailure();
+    clearServerStopIntent();
+    mountedRef.current = false;
+    setBackendStatus("checking");
+    activateStartupProfile({ kind: "local" });
+    // The marker was already local (a hub that never signed in), so no account reset
+    // reload occurred. Reload into local startup so the old hub's login UI is retired.
+    if (typeof window !== "undefined" && typeof window.location?.assign === "function") {
+      window.location.assign("/login");
+    }
+  }
+
+  /** Another hub needs the old account-scoped state gone before its first request. */
+  async function activateRemoteProfile(profile: ConnectionProfile) {
+    mountedRef.current = false;
+    setProfileHydrationError(null);
+    setError(null);
+    try {
+      if (
+        await switchBrowserAccountProfile(
+          profile.id,
+          accountUsernameForProfile(profile.id),
+          "/login",
+        )
+      ) {
+        // The reset navigates; startup hydration reconnects the selected hub.
+        return;
+      }
+    } catch (cause) {
+      setBackendError(String(cause));
+      return;
+    }
+    activateStartupProfile({ kind: "remote", profile });
+  }
+
   function stopExternalServerPoll() {
     externalPollAbortedRef.current = true;
     if (externalPollRef.current) {
@@ -227,6 +431,7 @@ export function useTauriBackend() {
   }
 
   function startExternalServerPoll(port: number) {
+    if (isRemoteProfileActive()) return;
     stopExternalServerPoll();
     externalPollAbortedRef.current = false;
     let failures = 0;
@@ -292,7 +497,13 @@ export function useTauriBackend() {
       return;
     }
     if (preflightInFlightRef.current) return;
+    if (getApiTarget().kind !== "local") return;
     preflightInFlightRef.current = true;
+    // Remote activation, not an ordinary local target mutation, invalidates a local probe.
+    const remoteActivation = remoteActivationRef.current;
+    let probeDiscarded = false;
+    const localProbeIsCurrent = () =>
+      !isRemoteProfileActive() && getApiTarget().kind === "local";
     const allowHeldRuntimeRepair = allowHeldRuntimeRepairRef.current;
     allowHeldRuntimeRepairRef.current = false;
     // A later call may hold the flag by the finally; clearing it unowned lets a third preflight in.
@@ -304,8 +515,18 @@ export function useTauriBackend() {
     };
     try {
       const { invoke } = await import("@tauri-apps/api/core");
+      if (!localProbeIsCurrent()) {
+        return;
+      }
 
       const preflight = await invoke<DesktopPreflightResult>("desktop_preflight");
+      // The target can change while the native probe is in flight; a stale answer must not adopt,
+      // publish loopback, or replace a remote status. A benign local port refresh keeps the probe:
+      // only remote activation or a non-local target discards it.
+      if (!localProbeIsCurrent() || remoteActivationRef.current !== remoteActivation) {
+        probeDiscarded = true;
+        return;
+      }
       // Held longer, it swallows the Retry server-start-timeout offers.
       releasePreflight();
       switch (preflight.disposition) {
@@ -374,19 +595,42 @@ export function useTauriBackend() {
           return;
       }
     } catch (e) {
-      setBackendError(String(e));
+      if (!localProbeIsCurrent() || remoteActivationRef.current !== remoteActivation) {
+        probeDiscarded = true;
+      } else {
+        setBackendError(String(e));
+      }
     } finally {
       releasePreflight();
+      // A probe suppressed while a remote target held the app must not strand a later local
+      // selection at "checking": run the local preflight again once local owns the target.
+      if (probeDiscarded && !isRemoteProfileActive() && getApiTarget().kind === "local") {
+        void checkInstallAndStart();
+      }
     }
   }
 
   async function startManagedServer() {
+    if (isRemoteProfileActive()) return;
     // Before the re-entry guard: a requested start retires the earlier stop.
     clearServerStopIntent();
     if (startingRef.current) {
       return;
     }
     startingRef.current = true;
+    const remoteActivation = remoteActivationRef.current;
+    const localStartIsCurrent = () =>
+      !isRemoteProfileActive() &&
+      getApiTarget().kind === "local" &&
+      remoteActivationRef.current === remoteActivation;
+    const discardLocalStart = () => {
+      startingRef.current = false;
+      // A start superseded by a remote round trip must be retried once local owns the target,
+      // or switchToLocal would wait forever behind the abandoned start.
+      if (!isRemoteProfileActive() && getApiTarget().kind === "local") {
+        void checkInstallAndStart();
+      }
+    };
     setStartupMessage(INITIAL_STARTUP_MESSAGE);
     portRef.current = null;
     startTimedOutRef.current = false;
@@ -395,6 +639,11 @@ export function useTauriBackend() {
       const { invoke } = await import("@tauri-apps/api/core");
       // backend/run.py keeps the 8888-8908 fallback via server-port/TAURI_PORT.
       await invoke("start_managed_server", { port: 8888 });
+      // A start already in flight must not publish over a newer remote target.
+      if (!localStartIsCurrent()) {
+        discardLocalStart();
+        return;
+      }
 
       // Rust emits server-port only after validating the process; no second health poll needed.
       const startupResult = await waitForManagedServerPort(
@@ -402,6 +651,11 @@ export function useTauriBackend() {
         () => startingRef.current,
         portWakeRef.current.wait,
       );
+
+      if (!localStartIsCurrent()) {
+        discardLocalStart();
+        return;
+      }
 
       if (startupResult.status === "ready") {
         setApiBase(startupResult.port);
@@ -415,6 +669,10 @@ export function useTauriBackend() {
       }
 
     } catch (e) {
+      if (!localStartIsCurrent()) {
+        discardLocalStart();
+        return;
+      }
       const msg = String(e);
       if (msg.includes("already running")) {
         startingRef.current = false;
@@ -431,6 +689,7 @@ export function useTauriBackend() {
   // `forceInstaller` skips `studio update`, which would keep a CPU-only PyTorch; only manual repair
   // sets it.
   async function startRepair(options?: { forceInstaller?: boolean; preflightReason?: string | null }) {
+    if (isRemoteProfileActive()) return;
     if (repairInFlightRef.current) return;
     repairInFlightRef.current = true;
     let ownsRepair = true;
@@ -491,6 +750,7 @@ export function useTauriBackend() {
   }
 
   async function startServer() {
+    if (isRemoteProfileActive()) return;
     setBackendStatus("starting");
     await startManagedServer();
   }
@@ -552,6 +812,7 @@ export function useTauriBackend() {
 
   // statusRef stays "running" until the invoke resolves, so a second tray Stop would double-shutdown.
   async function stopServer() {
+    if (isRemoteProfileActive()) return;
     if (stoppingRef.current) return;
     stoppingRef.current = true;
     try {
@@ -642,6 +903,7 @@ export function useTauriBackend() {
   }, []);
 
   const retryInstall = useCallback(async () => {
+    if (isRemoteProfileActive()) return;
     const resume = elevationResumeRef.current;
     if (resume) {
       try {
@@ -663,6 +925,7 @@ export function useTauriBackend() {
   }, []);
 
   const approveElevation = useCallback(async () => {
+    if (isRemoteProfileActive()) return;
     const resume = elevationResumeRef.current ?? "install";
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -682,6 +945,47 @@ export function useTauriBackend() {
       setBackendError(String(e), resume === "repair" ? "repair-error" : "install-error");
     }
   }, [elevationPackages]);
+
+  async function retryActiveProfile() {
+    const active = startupProfileRef.current;
+    if (active?.kind === "remote") {
+      setProfileHydrationError(null);
+      setError(null);
+      try {
+        if (isTauri) {
+          const stored = loadConnectionProfiles();
+          if (stored.profiles.length > 0) {
+            const sync = await synchronizeVerifiedProfiles(stored.profiles);
+            if (sync.reloadRequired) {
+              const { invoke } = await import("@tauri-apps/api/core");
+              await invoke("mark_in_app_relaunch");
+              const { relaunch } = await import("@tauri-apps/plugin-process");
+              await relaunch();
+              return;
+            }
+          }
+        }
+      } catch (cause) {
+        // A still-failing mirror must surface as recovery, not reconnect against a stale CSP.
+        if (startupProfileRef.current?.kind === "remote") {
+          setBackendError(String(cause));
+        }
+        return;
+      }
+      // Re-activating the profile lets the startup effect own exactly one reconnect.
+      activateStartupProfile({ kind: "remote", profile: active.profile });
+      return;
+    }
+    retry();
+  }
+
+  async function startInstallActiveProfile(options?: {
+    skipLongPaths?: boolean;
+    chatOnly?: boolean;
+  }) {
+    if (isRemoteProfileActive()) return;
+    await startInstall(options);
+  }
 
   const copyDiagnostics = useCallback((): Promise<CopySupportDiagnosticsResult> => {
     const currentStatus = statusRef.current;
@@ -708,22 +1012,110 @@ export function useTauriBackend() {
     });
   }, [currentStepIndex, elevationPackages, error, logs, progressDetail]);
 
-  // After the Tauri listeners are registered.
+  // Hydration includes the native public-origin mirror. A new origin takes effect only in the
+  // relaunched native process; setting a JS environment lookalike cannot change this webview's CSP.
   useEffect(() => {
-    if (!tauriEventsReady || mountedRef.current) return;
-    mountedRef.current = true;
+    let disposed = false;
 
+    async function hydrate() {
+      const stored = loadConnectionProfiles();
+      const selected = stored.profiles.find(
+        (profile) => profile.id === stored.selectedProfileId,
+      );
+      const profile: StartupProfile = selected
+        ? { kind: "remote", profile: selected }
+        : { kind: "local" };
+      try {
+        // Verify every stored hub natively (native HTTP is not bound by this webview's CSP),
+        // then mirror only the origins that answered; every verified hub stays selectable.
+        if (isTauri && stored.profiles.length > 0) {
+          const { invoke } = await import("@tauri-apps/api/core");
+          const sync = await synchronizeVerifiedProfiles(stored.profiles);
+          if (sync.reloadRequired) {
+            await invoke("mark_in_app_relaunch");
+            const { relaunch } = await import("@tauri-apps/plugin-process");
+            await relaunch();
+            return;
+          }
+        }
+      } catch (cause) {
+        // Local startup retains its existing behavior. Remote startup fails closed with recovery.
+        if (profile.kind === "remote") {
+          setProfileHydrationError(String(cause));
+        }
+      }
+      if (disposed) return;
+      activateStartupProfile(profile);
+    }
+
+    void hydrate();
+    return () => {
+      disposed = true;
+      remoteGenerationRef.current += 1;
+    };
+  }, []);
+
+  // After the Tauri listeners are registered and the persisted profile choice has hydrated.
+  useEffect(() => {
+    if (!tauriEventsReady || !startupProfile) return;
+
+    if (startupProfile.kind === "remote") {
+      mountedRef.current = false;
+      if (profileHydrationError) {
+        setBackendError(profileHydrationError);
+        return;
+      }
+      void connectRemote(startupProfile.profile);
+      return;
+    }
+
+    if (mountedRef.current) return;
+    mountedRef.current = true;
     if (!isTauri) {
       setRunningStatus();
       return;
     }
     checkInstallAndStart();
-  }, [tauriEventsReady]);
+  }, [tauriEventsReady, startupProfile, profileHydrationError]);
 
   useEffect(() => {
     if (!isTauri) return;
     const cleanup: (() => void)[] = [];
     let disposed = false;
+
+    // Settings already verified the hub and synchronized its public origin. This moves the
+    // live target only after account-scoped browser state is retired for the new profile.
+    function onConnectionProfileSelected(event: Event) {
+      const detail = (event as CustomEvent<{ profileId?: unknown }>).detail;
+      const profileId =
+        typeof detail?.profileId === "string" ? detail.profileId : null;
+      // Fence any in-flight hub connection or local publication before awaiting the reset.
+      ++remoteGenerationRef.current;
+      stopExternalServerPoll();
+      stopManagedEnvironmentWait();
+      if (profileId === null) {
+        void switchToLocal();
+        return;
+      }
+      const stored = loadConnectionProfiles();
+      const profile = stored.profiles.find(
+        (candidate) => candidate.id === profileId,
+      );
+      if (!profile) return;
+      void activateRemoteProfile(profile);
+    }
+    window.addEventListener(
+      CONNECTION_PROFILE_SELECTED_EVENT,
+      onConnectionProfileSelected,
+    );
+    cleanup.push(() => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener(
+          CONNECTION_PROFILE_SELECTED_EVENT,
+          onConnectionProfileSelected,
+        );
+      }
+    });
 
     import("@tauri-apps/api/event").then(({ listen }) => {
       const registrations: Promise<void>[] = [];
@@ -760,6 +1152,7 @@ export function useTauriBackend() {
       });
 
       register<string[]>("install-needs-elevation", (e) => {
+        if (isRemoteProfileActive()) return;
         elevationResumeRef.current = "install";
         setElevationPackages(e.payload);
         setBackendStatus("needs-elevation");
@@ -770,6 +1163,8 @@ export function useTauriBackend() {
       });
 
       register<{ message: string; diskFull: boolean }>("install-failed", (e) => {
+        // A local install outliving a remote switch must not replace the hub status.
+        if (isRemoteProfileActive()) return;
         setBackendError(e.payload.message, "install-error", e.payload.diskFull);
       });
 
@@ -778,6 +1173,7 @@ export function useTauriBackend() {
       });
 
       register<string[]>("repair-needs-elevation", (e) => {
+        if (isRemoteProfileActive()) return;
         elevationResumeRef.current = "repair";
         setElevationPackages(e.payload);
         setBackendStatus("needs-elevation");
@@ -789,6 +1185,7 @@ export function useTauriBackend() {
       });
 
       register<string>("repair-failed", (e) => {
+        if (isRemoteProfileActive()) return;
         if (statusRef.current !== "repairing") return;
         setBackendError(
           isLlamaRuntimeReason(repairReasonRef.current)
@@ -799,15 +1196,19 @@ export function useTauriBackend() {
       });
 
       register<number>("server-port", (e) => {
+        // Record and wake waiters even for a remote target: a start that was already running
+        // must settle instead of stranding `startingRef` across a switch back to local.
         portRef.current = e.payload;
         // A validated port means startup finished, so later crashes get the generic message.
         startTimedOutRef.current = false;
-        setApiBase(e.payload);
         portWakeRef.current.notify();
+        if (isRemoteProfileActive()) return;
+        setApiBase(e.payload);
       });
 
       register<void>("server-crashed", () => {
         startingRef.current = false;
+        if (isRemoteProfileActive()) return;
         // The timeout message with the backend's output is more actionable than this one.
         if (startTimedOutRef.current) return;
         setBackendError("Server stopped unexpectedly");
@@ -815,7 +1216,9 @@ export function useTauriBackend() {
 
       // A hung backend never closes stdout, so server-crashed never fires; payload carries its tail.
       register<string>("server-start-timeout", (e) => {
+        // Release the start before the remote guard; otherwise a discarded start stays "starting".
         startingRef.current = false;
+        if (isRemoteProfileActive()) return;
         startTimedOutRef.current = true;
         setBackendError(e.payload || "The Unsloth backend did not start in time");
       });
@@ -835,6 +1238,11 @@ export function useTauriBackend() {
       });
 
       register<void>("tray-toggle-server", () => {
+        if (isRemoteProfileActive()) {
+          // A healthy remote session must keep its mounted tree; only a visible failure retries.
+          if (statusRef.current === "error") retryActiveProfile();
+          return;
+        }
         if (statusRef.current === "running") {
           stopServer().catch((e) => {
             toast.error("Could not stop the server", { description: String(e) });
@@ -867,10 +1275,16 @@ export function useTauriBackend() {
     };
     window.addEventListener("tauri-auth-failed", onAuthFailed);
     const authFailure = getTauriAuthFailure();
-    if (authFailure) setAuthFailure(authFailure);
-    cleanup.push(() =>
-      window.removeEventListener("tauri-auth-failed", onAuthFailed),
-    );
+    if (authFailure) {
+      queueMicrotask(() => {
+        if (!disposed) setAuthFailure(authFailure);
+      });
+    }
+    cleanup.push(() => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("tauri-auth-failed", onAuthFailed);
+      }
+    });
 
     return () => {
       disposed = true;
@@ -880,13 +1294,26 @@ export function useTauriBackend() {
     };
   }, []);
 
+  const remoteRecovery =
+    startupProfile?.kind === "remote" && status === "error"
+      ? {
+          retry: retryActiveProfile,
+          signIn: () => signInRemote(startupProfile.profile),
+          useLocal: switchToLocal,
+          profileName: startupProfile.profile.name,
+          hubUrl: startupProfile.profile.hubUrl,
+        }
+      : null;
+
   return {
     status, logs, error, installDiskFull, isExternalServer, closing,
     externalServerPort,
     currentStepIndex, progressDetail, startupMessage, elevationPackages,
-    startServer, stopServer, startInstall, stopAttachedServerAndUpdate, takeUpdateIntent,
-    retry, retryInstall, approveElevation, copyDiagnostics,
+    startServer, stopServer, startInstall: startInstallActiveProfile,
+    stopAttachedServerAndUpdate, takeUpdateIntent,
+    retry: retryActiveProfile, retryInstall, approveElevation, copyDiagnostics,
     // Same function as startup, so manual repair shows the same screen and restarts the backend.
     startRepair,
+    remoteRecovery,
   };
 }

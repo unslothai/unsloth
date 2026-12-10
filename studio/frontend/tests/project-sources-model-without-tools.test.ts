@@ -31,6 +31,7 @@ const gate = loadWithStubs<typeof GateModule>(
       parseExternalModelId: () => null,
       providerModelSupportsStudioTools: () => null,
     },
+    "../remote-plain-chat": { useRemotePlainChat: () => false },
     "../stores/external-providers-store": {
       useExternalProvidersStore: selectorStore({ providers: [] }),
     },

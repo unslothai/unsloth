@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-26: add MLX and managed Studio connection presets.
 
 import type {
   ConnectionApiType,
@@ -507,6 +508,18 @@ export const CUSTOM_PROVIDER_PRESETS = [
   },
   // An OpenAI-compatible server like any custom one; the preset only fills in its defaults.
   {
+    providerType: "mlx",
+    displayName: "MLX",
+    baseUrlPlaceholder: "http://localhost:11234/v1",
+    modelIdsPlaceholder: "mlx-community/Qwen3-8B-4bit",
+  },
+  {
+    providerType: "unsloth",
+    displayName: "Unsloth Studio",
+    baseUrlPlaceholder: "http://studio-node:8888",
+    modelIdsPlaceholder: "unsloth/Qwen3-8B",
+  },
+  {
     providerType: "sglang",
     displayName: "SGLang",
     baseUrlPlaceholder: "http://localhost:30000/v1",
@@ -645,6 +658,8 @@ export function isCustomProviderType(
 
 const REMOTE_MODEL_CATALOG_CUSTOM_PROVIDER_TYPES = new Set([
   LEGACY_CUSTOM_PROVIDER_TYPE,
+  "mlx",
+  "unsloth",
   "ollama",
   "vllm",
   "sglang",
@@ -718,7 +733,9 @@ export function toExternalBackendProviderType(
   if (providerType === REMOTE_UNSLOTH_PROVIDER_TYPE) return providerType;
   if (providerType === "azure" || providerType === "bedrock") return providerType;
   // A plain OpenAI-compatible server: "openai" would send it to /v1/responses.
-  if (providerType === "sglang") return LEGACY_CUSTOM_PROVIDER_TYPE;
+  if (["sglang", "mlx", "unsloth"].includes(providerType)) {
+    return LEGACY_CUSTOM_PROVIDER_TYPE;
+  }
   // Vertex speaks the native Gemini API at another host.
   if (providerType === "vertex") return "gemini";
   if (providerType === LEGACY_CUSTOM_PROVIDER_TYPE) {

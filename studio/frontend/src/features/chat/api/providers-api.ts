@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-26: add managed Studio-node registration.
 
 import type forge from "node-forge";
 import { authFetch } from "@/features/auth/api";
@@ -66,6 +67,7 @@ export interface ProviderConfig {
   shared?: boolean;
   request_usage?: boolean;
   shared_by_owner?: boolean;
+  mesh_node_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -117,6 +119,13 @@ export interface ProviderTestResult {
   models_count?: number | null;
   /** Absent on older backends. */
   error_kind?: ProviderTestErrorKind | null;
+}
+
+export interface MeshNodeRegistration {
+  id: string;
+  provider_id: string;
+  remote_id?: string;
+  health: string;
 }
 
 async function parseJsonOrThrow<T>(response: Response): Promise<T> {
@@ -297,6 +306,48 @@ export async function createProviderConfig(payload: {
     });
     return parseJsonOrThrow<ProviderConfig>(response);
   });
+}
+
+export async function registerMeshNode(payload: {
+  displayName: string;
+  baseUrl: string;
+  models: string[];
+  shared?: boolean;
+  apiKey?: string;
+}): Promise<MeshNodeRegistration> {
+  return withApiKeyEncryptionRetry(payload.apiKey ?? "", async (encryptedApiKey) => {
+    const response = await authFetch("/api/mesh/nodes/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        display_name: payload.displayName,
+        base_url: payload.baseUrl,
+        models: payload.models,
+        shared: payload.shared ?? false,
+        encrypted_api_key: encryptedApiKey,
+      }),
+    });
+    return parseJsonOrThrow<MeshNodeRegistration>(response);
+  });
+}
+
+export async function manageMeshModel(
+  nodeId: string,
+  action: "load" | "unload",
+  modelId: string,
+): Promise<void> {
+  const response = await authFetch(
+    `/api/mesh/nodes/${encodeURIComponent(nodeId)}/models/${action}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: modelId }),
+    },
+  );
+  const result = await parseJsonOrThrow<{ success: boolean }>(response);
+  if (!result.success) {
+    throw new Error("The Studio node did not confirm the model action.");
+  }
 }
 
 export async function deleteProviderConfig(providerId: string): Promise<void> {

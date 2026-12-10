@@ -1,8 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// Modified 2026-11-27: fence refresh promises and responses by profile and target generation.
+// Modified 2026-11-27: pin credential requests to the selected target and refuse foreign URLs.
+// Modified 2026-11-27: fence authenticated retries by profile generation and realm-independent URLs.
 
 import { accountTransitionPending } from "@/lib/account-transition";
-import { apiUrl, getApiPort, isTauri } from "@/lib/api-base";
+import {
+  apiUrl,
+  getApiPort,
+  getApiTarget,
+  getApiTargetGeneration,
+  isTauri,
+} from "@/lib/api-base";
 import {
   clearAuthTokens,
   ensureAuthSessionMark,
@@ -28,8 +37,17 @@ type AuthFetchOptions = {
 
 let isRedirecting = false;
 let refreshInflight: Promise<RefreshOutcome> | null = null;
-let refreshInflightToken: string | null = null;
+let refreshInflightIdentity: RefreshIdentity | null = null;
 let logoutGeneration = 0;
+
+type TargetIdentity = {
+  profileId: string | null;
+  targetGeneration: number;
+};
+
+type RefreshIdentity = TargetIdentity & {
+  refreshToken: string;
+};
 
 // Sums to 10.5s, just past the launcher's 10s HEALTH_PROBE_TIMEOUT. Guarded by
 // `the_frontend_retry_ladder_outlives_one_probe_budget` in src-tauri/src/commands.rs.
@@ -270,12 +288,42 @@ async function asTransportFailure(err: unknown): Promise<unknown> {
   });
 }
 
+function assertActiveTargetOrigin(input: RequestInfo | URL): void {
+  const page =
+    typeof window !== "undefined" && window.location?.href
+      ? window.location.href
+      : "http://localhost/";
+  let sameOrigin = false;
+  try {
+    const target = new URL(apiUrl("/"), page);
+    const value =
+      typeof input === "string"
+        ? input
+        : typeof (input as Request).url === "string"
+          ? (input as Request).url
+          : String(input);
+    sameOrigin = new URL(value, target).origin === target.origin;
+  } catch {
+    // Malformed and non-HTTP requests fail closed below.
+  }
+  if (!sameOrigin) {
+    throw new Error(
+      "authFetch refused a URL from a different origin than the selected Studio hub.",
+    );
+  }
+}
+
 async function retryWithCurrentToken(
   input: RequestInfo | URL,
   init?: RequestInit,
   retryNetworkErrors = true,
   beforeRetry?: () => void,
+  expectedIdentity?: TargetIdentity,
 ): Promise<Response> {
+  assertActiveTargetOrigin(input);
+  if (expectedIdentity && !isCurrentTargetIdentity(expectedIdentity)) {
+    throw new Error("The active Studio profile changed before the request could be retried.");
+  }
   beforeRetry?.();
   const retryHeaders = new Headers(init?.headers);
   addBrowserTimezoneHeaders(retryHeaders);
@@ -299,11 +347,22 @@ async function retryWithTauriAutoAuth(
   init?: RequestInit,
   retryNetworkErrors = true,
   beforeRetry?: () => void,
+  expectedIdentity?: TargetIdentity,
 ): Promise<Response | null> {
+  // The desktop shell secret authenticates only its own local backend.
+  if (getApiTarget().kind !== "local") return null;
+  if (expectedIdentity && !isCurrentTargetIdentity(expectedIdentity)) return null;
   clearAuthTokens();
   const { tauriAutoAuth } = await import("./tauri-auto-auth");
   if (await tauriAutoAuth()) {
-    return retryWithCurrentToken(input, init, retryNetworkErrors, beforeRetry);
+    if (expectedIdentity && !isCurrentTargetIdentity(expectedIdentity)) return null;
+    return retryWithCurrentToken(
+      input,
+      init,
+      retryNetworkErrors,
+      beforeRetry,
+      expectedIdentity,
+    );
   }
   return null;
 }
@@ -333,9 +392,46 @@ function refreshRetryDelay(response: Response): number {
   );
 }
 
+function currentTargetIdentity(): TargetIdentity {
+  const target = getApiTarget?.();
+  return {
+    profileId: target?.kind === "remote" ? target.profileId : null,
+    targetGeneration: getApiTargetGeneration?.() ?? -1,
+  };
+}
+
+function isCurrentTargetIdentity(identity: TargetIdentity): boolean {
+  const current = currentTargetIdentity();
+  return (
+    identity.targetGeneration === current.targetGeneration &&
+    identity.profileId === current.profileId
+  );
+}
+
+function currentRefreshIdentity(refreshToken: string): RefreshIdentity {
+  return { ...currentTargetIdentity(), refreshToken };
+}
+
+function isCurrentRefreshIdentity(identity: RefreshIdentity): boolean {
+  return isCurrentTargetIdentity(identity);
+}
+
+function isSameRefreshIdentity(
+  left: RefreshIdentity | null,
+  right: RefreshIdentity,
+): boolean {
+  return (
+    left !== null &&
+    left.profileId === right.profileId &&
+    left.targetGeneration === right.targetGeneration &&
+    left.refreshToken === right.refreshToken
+  );
+}
+
 /** The winner's 200 committed before this 401 was sent, so its pair lands here within moments. */
 async function peerRotated(
   refreshToken: string,
+  identity: RefreshIdentity,
   startGeneration: number,
   sessionMark: string,
 ): Promise<boolean> {
@@ -343,6 +439,7 @@ async function peerRotated(
   for (;;) {
     if (
       startGeneration !== logoutGeneration ||
+      !isCurrentRefreshIdentity(identity) ||
       accountTransitionPending() ||
       getAuthSessionMark() !== sessionMark
     )
@@ -356,35 +453,44 @@ async function peerRotated(
 
 async function runRefresh(
   refreshToken: string,
+  identity: RefreshIdentity,
   preserveSessionMark = false,
   // No Web Locks: a peer tab may spend this token first. Only a rotation under this mark is theirs.
   peerSessionMark?: string,
 ): Promise<RefreshOutcome> {
   const startGeneration = logoutGeneration;
   const startedAt = Date.now();
+  // Keep every attempt on the hub that owned this refresh identity.
+  const refreshUrl = apiUrl("/api/auth/refresh");
   const superseded = (): RefreshOutcome | null => {
+    if (!isCurrentRefreshIdentity(identity)) return "unavailable";
     if (startGeneration !== logoutGeneration) return "rejected";
     if (getRefreshToken() !== refreshToken) return "unavailable";
     return null;
   };
   for (let attempt = 1; ; attempt++) {
+    if (!isCurrentRefreshIdentity(identity)) return "unavailable";
     let response: Response;
     try {
-      response = await fetchWithTauriNetworkRetry(apiUrl("/api/auth/refresh"), {
+      response = await fetchWithTauriNetworkRetry(refreshUrl, {
         method: "POST",
+        redirect: "manual",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refresh_token: refreshToken }),
       });
     } catch {
       return "unavailable";
     }
+    // A profile switch retires this result even if the next profile has the same opaque token.
+    if (!isCurrentRefreshIdentity(identity)) return "unavailable";
     // Only a 401 rejects the token; a 5xx, 429 or proxy error says nothing about the session.
     if (response.status === 401) {
       if (
         peerSessionMark !== undefined &&
-        (await peerRotated(refreshToken, startGeneration, peerSessionMark))
+        (await peerRotated(refreshToken, identity, startGeneration, peerSessionMark))
       )
         return "ok";
+      if (!isCurrentRefreshIdentity(identity)) return "unavailable";
       clearAuthTokensIfCurrent(refreshToken);
       return "rejected";
     }
@@ -400,7 +506,7 @@ async function runRefresh(
       if (
         stale === "unavailable" &&
         peerSessionMark !== undefined &&
-        (await peerRotated(refreshToken, startGeneration, peerSessionMark))
+        (await peerRotated(refreshToken, identity, startGeneration, peerSessionMark))
       )
         return "ok";
       if (stale) return stale;
@@ -427,7 +533,8 @@ async function runRefresh(
 export async function refreshSessionOutcome(): Promise<RefreshOutcome> {
   const refreshToken = getRefreshToken();
   if (!refreshToken) return "rejected";
-  if (refreshInflight && refreshInflightToken === refreshToken) {
+  const identity = currentRefreshIdentity(refreshToken);
+  if (isSameRefreshIdentity(refreshInflightIdentity, identity) && refreshInflight) {
     return refreshInflight;
   }
 
@@ -435,7 +542,11 @@ export async function refreshSessionOutcome(): Promise<RefreshOutcome> {
   const locks = typeof window !== "undefined" ? window.navigator?.locks : undefined;
   // Without a mark at refresh start, a peer's backfill cannot be told from a logout and sign-in.
   const sessionMark = locks ? ensureAuthSessionMark() : getAuthSessionMark();
-  if (getRefreshToken() !== refreshToken) return "unavailable";
+  if (
+    !isCurrentRefreshIdentity(identity) ||
+    getRefreshToken() !== refreshToken
+  )
+    return "unavailable";
   const promise = locks
     ? (async (): Promise<RefreshOutcome> => {
         const controller = new AbortController();
@@ -448,12 +559,13 @@ export async function refreshSessionOutcome(): Promise<RefreshOutcome> {
               // Only bound the queue; a submitted POST may already have rotated.
               clearTimeout(timer);
               if (generation !== logoutGeneration) return "rejected";
+              if (!isCurrentRefreshIdentity(identity)) return "unavailable";
               const current = getRefreshToken();
               if (!current) return "rejected";
               if (accountTransitionPending() || getAuthSessionMark() !== sessionMark)
                 return "unavailable";
               if (current !== refreshToken) return "ok";
-              return runRefresh(current, true);
+              return runRefresh(current, identity, true);
             },
           );
         } catch {
@@ -462,15 +574,15 @@ export async function refreshSessionOutcome(): Promise<RefreshOutcome> {
           clearTimeout(timer);
         }
       })()
-    : runRefresh(refreshToken, false, sessionMark ?? undefined);
+    : runRefresh(refreshToken, identity, false, sessionMark ?? undefined);
   refreshInflight = promise;
-  refreshInflightToken = refreshToken;
+  refreshInflightIdentity = identity;
   try {
     return await promise;
   } finally {
     if (refreshInflight === promise) {
       refreshInflight = null;
-      refreshInflightToken = null;
+      refreshInflightIdentity = null;
     }
   }
 }
@@ -488,7 +600,9 @@ export async function authFetch(
   // next account's credentials.
   if (accountTransitionPending())
     throw new Error("Another tab is switching accounts; this tab will reload.");
+  const requestIdentity = currentTargetIdentity();
   const resolvedInput = typeof input === "string" ? apiUrl(input) : input;
+  assertActiveTargetOrigin(resolvedInput);
   const headers = new Headers(init?.headers);
   addBrowserTimezoneHeaders(headers);
   const accessToken = getAuthToken();
@@ -511,14 +625,23 @@ export async function authFetch(
     throw await asTransportFailure(err);
   }
 
+  if (!isCurrentTargetIdentity(requestIdentity)) return response;
   if (await isPasswordChangeRequiredResponse(response)) {
+    if (!isCurrentTargetIdentity(requestIdentity)) return response;
     if (isTauri) {
+      if (getApiTarget().kind !== "local") {
+        // The desktop shell secret cannot authenticate a hub; send the user to the
+        // hub's password-change page instead of leaving chat on repeated 403s.
+        void redirectToAuth(true);
+        return response;
+      }
       return (
         (await retryWithTauriAutoAuth(
           resolvedInput,
           init,
           options?.retryNetworkErrors ?? true,
           options?.beforeRetry,
+          requestIdentity,
         )) ?? response
       );
     }
@@ -532,12 +655,21 @@ export async function authFetch(
   if (outcome === "unavailable") return response;
   if (outcome === "rejected") {
     if (isTauri) {
+      if (getApiTarget().kind !== "local") {
+        // A rejected remote refresh leaves no usable token; the hub's sign-in page
+        // is the only recovery that can issue a new one.
+        clearAuthTokensIfCurrent(refreshToken);
+        if (!isCurrentTargetIdentity(requestIdentity)) return response;
+        void redirectToAuth();
+        return response;
+      }
       return (
         (await retryWithTauriAutoAuth(
           resolvedInput,
           init,
           options?.retryNetworkErrors ?? true,
           options?.beforeRetry,
+          requestIdentity,
         )) ?? response
       );
     }
@@ -548,12 +680,17 @@ export async function authFetch(
 
   if (mustChangePassword()) {
     if (isTauri) {
+      if (getApiTarget().kind !== "local") {
+        void redirectToAuth(true);
+        return response;
+      }
       return (
         (await retryWithTauriAutoAuth(
           resolvedInput,
           init,
           options?.retryNetworkErrors ?? true,
           options?.beforeRetry,
+          requestIdentity,
         )) ?? response
       );
     }
@@ -561,12 +698,14 @@ export async function authFetch(
     return response;
   }
 
+  if (!isCurrentTargetIdentity(requestIdentity)) return response;
   if (!getAuthToken()) clearAuthTokens();
   return retryWithCurrentToken(
     resolvedInput,
     init,
     options?.retryNetworkErrors ?? true,
     options?.beforeRetry,
+    requestIdentity,
   );
 }
 

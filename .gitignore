@@ -274,3 +274,6 @@ studio/backend/requirements/.*-filtered-*.txt
 tests/security/fixtures/malicious_wheel.whl
 tests/security/fixtures/malicious_sdist.tar.gz
 tests/security/fixtures/clean_wheel.whl
+
+# Codebase Memory MCP index: a local tooling cache, never part of the repo.
+.codebase-memory/

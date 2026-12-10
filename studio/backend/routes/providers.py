@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+# Modified 2026-11-26: expose managed mesh-node identity on saved connections.
 
 """External LLM provider routes: types, saved configs; API keys RSA-encrypted; tests, model listing."""
 
@@ -87,6 +88,7 @@ from models.providers import (
 )
 from storage import credential_secrets, providers_db
 from hub.services.models import account_access
+from mesh import nodes_db
 from utils.paths.storage_roots import cache_root
 from utils.utils import safe_curated_detail, log_and_http_error
 
@@ -258,6 +260,11 @@ def _provider_response(row: dict, *, hide_headers: bool = False) -> ProviderResp
         shared = bool(row.get("shared")),
         request_usage = bool(row.get("request_usage")),
         shared_by_owner = bool(row.get("shared_by_owner")),
+        mesh_node_id = (
+            f"studio-node:{row['id']}"
+            if nodes_db.get_registration(row["id"]) is not None
+            else None
+        ),
         created_at = row["created_at"],
         updated_at = row["updated_at"],
     )

@@ -20,7 +20,8 @@ export const OWNER_USERNAME = "unsloth";
 
 export function sessionAccount(
   token: string | null,
-): { username: string; isOwner: boolean } | null {
+  profileId: string | null = null,
+): { username: string; isOwner: boolean; profileId: string | null } | null {
   if (!token) return null;
   try {
     const payload = JSON.parse(
@@ -32,6 +33,7 @@ export function sessionAccount(
       isOwner: payload.role
         ? payload.role === "owner"
         : payload.sub === OWNER_USERNAME,
+      profileId,
     };
   } catch {
     return null;
