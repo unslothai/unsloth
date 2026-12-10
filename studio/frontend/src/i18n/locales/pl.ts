@@ -5341,6 +5341,7 @@ export const pl = {
       uploadConfigTooltip: "Wczytaj zapisaną konfigurację YAML",
       saveConfigTooltip: "Pobierz bieżącą konfigurację jako YAML",
       resetConfigTooltip: "Przywróć domyślne ustawienia modelu",
+      rlObjectiveDropped: "Trenowanie {objective} nie dotyczy tego modelu, więc plik został wczytany jako SFT ze współczynnikiem uczenia SFT.",
       rlLoadedAsSft:
         "Trening {objective} nie jest jeszcze dostępny na Apple Silicon, więc wczytano go jako SFT ze współczynnikiem uczenia SFT.",
       configLoaded: "Wczytano konfigurację",
