@@ -170,14 +170,18 @@ def adam_32bit_torch(
     weight_decay,
     gnorm_scale = 1.0,
     compute_dtype = torch.float32,
+    update_scale = None,
 ):
-    """bitsandbytes optimizer_update_32bit("adam", ...) in place (no max_unorm, no skip_zeros)."""
+    """bitsandbytes optimizer_update_32bit("adam", ...) in place (no skip_zeros). update_scale: a 0-d
+    tensor multiplying the step size, max_unorm's scale (optimizer.py _clipping_scales)."""
     if p.numel() == 0:
         return
     cd = compute_dtype
     beta1, beta2, correction2, step_size, decay = _scalars(
         step, lr, beta1, beta2, weight_decay, cd, p.device
     )
+    if update_scale is not None:
+        step_size = update_scale.to(cd) * step_size
     eps = torch.as_tensor(eps, dtype = torch.float32).to(cd)
     gv = g.to(cd) * gnorm_scale
     s1 = state1.to(cd) * beta1 + (1.0 - beta1) * gv

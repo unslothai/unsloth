@@ -200,6 +200,7 @@ def _train(
     collate = None,
     model_hook = None,
     reentrant = True,
+    ga = 3,
     **extra_args,
 ):
     if mode is None:
@@ -217,7 +218,7 @@ def _train(
     args = transformers.TrainingArguments(
         output_dir = str(tmp_path / str(mode)),
         per_device_train_batch_size = 2,
-        gradient_accumulation_steps = 3,
+        gradient_accumulation_steps = ga,
         max_steps = steps,
         learning_rate = 1e-2,
         logging_steps = 1,
@@ -1779,3 +1780,125 @@ def test_timing_sync_targets_only_the_model_devices(ga, monkeypatch):
     state = {"devices": (torch.device("cuda", 1),)}
     mod._timing_sync(trainer, state)
     assert calls == ["cuda:1"]
+
+
+def test_fitting_group_picks_the_largest_group_whose_inputs_fit(ga, monkeypatch):
+    mod, _ = ga
+
+    def fits_up_to(limit):
+        return lambda model, layers, samples, peak = None, router = False: (
+            (True, len(samples)) if len(samples) <= limit else (False, "too long")
+        )
+
+    monkeypatch.setattr(mod, "_fits", fits_up_to(2))
+    assert mod._fitting_group(None, None, list(range(4)), None, False) == (2, 2)
+    monkeypatch.setattr(mod, "_fits", fits_up_to(3))
+    assert mod._fitting_group(None, None, list(range(4)), None, False) == (3, 3)
+    monkeypatch.setattr(mod, "_fits", fits_up_to(1))
+    assert mod._fitting_group(None, None, list(range(4)), None, False) is None
+
+
+def test_steps_whose_inputs_do_not_fit_together_window_over_groups(
+    ga, tmp_path, monkeypatch, capsys
+):
+    mod, engine = ga
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 2)
+    real = mod._fits
+    monkeypatch.setattr(
+        mod,
+        "_fits",
+        lambda model, layers, samples, peak = None, router = False: (
+            real(model, layers, samples, peak, router) if len(samples) <= 2 else (False, "too long")
+        ),
+    )
+    engine.layer_major_stats(reset = True)
+    capsys.readouterr()
+    run = _train(mod, tmp_path, monkeypatch, "1", steps = 2)
+    stats = engine.layer_major_stats()
+    assert stats["windows"] == 2 and stats["micro_batches"] == 4, stats
+    _same(base, run)
+
+
+def test_groups_with_dropout_continue_the_generators_bitwise(ga, tmp_path, monkeypatch):
+    mod, engine = ga
+    _needs_rng_plans(mod)
+    kw = {"collate": _fixed_collate, "steps": 3, "ga": 4, "dropout": 0.1}
+    w0, l0, _ = _train(mod, tmp_path, monkeypatch, "0", **kw)
+    real = mod._fits
+    monkeypatch.setattr(
+        mod,
+        "_fits",
+        lambda model, layers, samples, peak = None, router = False: (
+            real(model, layers, samples, peak, router) if len(samples) <= 2 else (False, "too long")
+        ),
+    )
+    engine.layer_major_stats(reset = True)
+    w1, l1, _ = _train(mod, tmp_path, monkeypatch, "1", **kw)
+    stats = engine.layer_major_stats()
+    assert stats["windows"] == 4 and stats["micro_batches"] == 8, stats
+    assert stats["rng_mismatches"] == 0
+    _assert_bitwise((w0, l0), (w1, l1))
+
+
+def _later_group_rolls_back(mod, monkeypatch, why):
+    monkeypatch.setattr(mod, "_fitting_group", lambda *a: (2, 0))
+    real_fits = mod._fits
+    monkeypatch.setattr(
+        mod,
+        "_fits",
+        lambda model, layers, samples, peak = None, router = False: (
+            real_fits(model, layers, samples, peak, router)
+            if len(samples) <= 2
+            else (False, "too long")
+        ),
+    )
+    real_run = mod.run_layer_major
+    calls = []
+
+    def second_group_rolls_back(layers, fns, **kwargs):
+        calls.append(len(fns))
+        if len(calls) % 2 == 0:
+            return None, why
+        return real_run(layers, fns, **kwargs)
+
+    monkeypatch.setattr(mod, "run_layer_major", second_group_rolls_back)
+    return calls
+
+
+def test_a_later_group_that_stops_windows_keeps_the_earlier_group_and_stops_later_steps(
+    ga, tmp_path, monkeypatch, capsys
+):
+    mod, engine = ga
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 3, ga = 4)
+    calls = _later_group_rolls_back(mod, monkeypatch, "a test protocol break")
+    engine.layer_major_stats(reset = True)
+    capsys.readouterr()
+    run = _train(mod, tmp_path, monkeypatch, "1", steps = 3, ga = 4)
+    assert calls == [2, 2], calls
+    assert engine.layer_major_stats()["windows"] == 1
+    assert "stopped (a test protocol break)" in capsys.readouterr().out
+    _same(base, run)
+
+
+def test_a_later_group_that_rolls_back_leaves_the_earlier_group_and_runs_the_rest_standard(
+    ga, tmp_path, monkeypatch
+):
+    mod, engine = ga
+    base = _train(mod, tmp_path, monkeypatch, "0", steps = 2, ga = 4)
+    calls = _later_group_rolls_back(mod, monkeypatch, "another layer-major window is running")
+    real_begin = mod._timing_step_begin
+    filed = []
+
+    def begin(trainer, samples = None):
+        state = trainer.__dict__.get("_unsloth_layer_major_timing")
+        if state is not None and state["t"] is not None:
+            filed.append(state["full"])
+        return real_begin(trainer, samples)
+
+    monkeypatch.setattr(mod, "_timing_step_begin", begin)
+    engine.layer_major_stats(reset = True)
+    run = _train(mod, tmp_path, monkeypatch, "1", steps = 2, ga = 4)
+    assert calls == [2, 2, 2, 2], calls
+    assert engine.layer_major_stats()["windows"] == 2
+    assert filed and not any(filed), filed
+    _same(base, run)
