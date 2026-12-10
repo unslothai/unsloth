@@ -226,3 +226,21 @@ def test_non_dumpable_process_falls_back_to_per_mapping_check(tmp_path, forced):
     assert _mapping_perms(edited.table.data_ptr())[3] == "p"
     assert float(edited.weight[7]) == -1.0
     assert torch.equal(clean.table, torch.from_numpy(data[4096:8192].copy()))
+
+
+def test_dirty_ranges_match_by_overlap_not_start(tmp_path):
+    from core.inference.rocm_shared_mapping import _dirty_ranges, _overlaps
+
+    smaps = tmp_path / "smaps"
+    smaps.write_text(
+        "1000-3000 r--p 00000000 08:01 7 /w.bin\nAnonymous:             0 kB\nSwap:                  0 kB\n"
+        "3000-5000 r--p 00002000 08:01 7 /w.bin\nAnonymous:             4 kB\nVmFlags: rd mr mw me\n"
+        "6000-7000 rw-p 00000000 00:00 0\nSwap:                  8 kB\n"
+    )
+    dirty = _dirty_ranges(str(smaps))
+    assert dirty == [(0x3000, 0x5000), (0x6000, 0x7000)]
+    # A tensor read from /proc/self/maps as one mapping 1000-5000 before it split still sees the dirty half.
+    assert _overlaps(dirty, 0x1000, 0x5000)
+    assert not _overlaps(dirty, 0x1000, 0x3000)
+    assert not _overlaps(dirty, 0x5000, 0x6000)
+    assert _dirty_ranges(str(tmp_path / "missing")) is None

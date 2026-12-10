@@ -104,25 +104,36 @@ def _pages_clean(fd: int, start: int, end: int) -> bool:
     return True
 
 
-def _dirty_map_starts(smaps_path: str = "/proc/self/smaps") -> Optional[set]:
-    """Start addresses of the mappings holding any anonymous (written copy-on-write) or swapped-out page, or None.
+def _dirty_ranges(smaps_path: str = "/proc/self/smaps") -> Optional[list]:
+    """Sorted ``(start, end)`` of the mappings holding any anonymous (written copy-on-write) or swapped-out page, or None.
 
-    The per-mapping fallback for an unreadable ``/proc/self/pagemap``: coarser (one written page keeps the whole
-    mapping private) but never moves a page that may differ from the file."""
-    dirty: set = set()
-    start = None
+    The per-mapping fallback for an unreadable ``/proc/self/pagemap``: coarser (one written page keeps every tensor of
+    that mapping private) but never moves a page that may differ from the file. Matched by overlap, not by start
+    address, so a mapping split or merged after ``/proc/self/maps`` was read cannot hide its dirty pages."""
+    dirty: list = []
+    span = None
     try:
         with open(smaps_path, "r", encoding = "utf-8", errors = "replace") as fh:
             for line in fh:
                 key, _, rest = line.partition(" ")
                 if "-" in key and not key.endswith(":"):
-                    start = int(key.partition("-")[0], 16)
-                elif key in ("Anonymous:", "Swap:") and start is not None:
-                    if int(rest.split()[0]) != 0:
-                        dirty.add(start)
+                    lo, _, hi = key.partition("-")
+                    span = (int(lo, 16), int(hi, 16))
+                elif key in ("Anonymous:", "Swap:") and span is not None:
+                    if int(rest.split()[0]) != 0 and (not dirty or dirty[-1] != span):
+                        dirty.append(span)
     except (OSError, ValueError, IndexError):
         return None
+    dirty.sort()
     return dirty
+
+
+def _overlaps(ranges: list, start: int, end: int) -> bool:
+    """Whether ``[start, end)`` meets any of the sorted, disjoint ``ranges`` (the last one starting below ``end``)."""
+    import bisect
+
+    i = bisect.bisect_left(ranges, (end,))
+    return i > 0 and ranges[i - 1][1] > start
 
 
 def _shared_file(path: str, inode: int, cache: dict) -> Optional[Any]:
@@ -160,7 +171,7 @@ def _shared_view(
     maps: list,
     fd: Optional[int],
     cache: dict,
-    dirty: Optional[set] = None,
+    dirty: Optional[list] = None,
 ) -> Optional[Any]:
     """A read-only shared-mapping tensor equal to ``t`` (same dtype, shape, strides), or None."""
     if t.device.type != "cpu" or t.is_pinned() or t.is_sparse:
@@ -179,7 +190,7 @@ def _shared_view(
     if fd is not None:
         if not _pages_clean(fd, start, start + span):
             return None
-    elif dirty is None or lo in dirty:
+    elif dirty is None or _overlaps(dirty, start, start + span):
         return None
     base = _shared_file(path, inode, cache)
     if base is None or offset + span > base.numel():
@@ -212,13 +223,13 @@ def share_mapped_weights(
         if not maps:
             return 0, 0
         fd: Optional[int] = None
-        dirty: Optional[set] = None
+        dirty: Optional[list] = None
         try:
             fd = os.open("/proc/self/pagemap", os.O_RDONLY)
         except OSError:
             # A non-dumpable process (tools.py clears PR_SET_DUMPABLE before the first tool call) owns /proc/self as
             # root and pagemap is 0400, so this is EACCES for the rest of the server's life; smaps stays readable.
-            dirty = _dirty_map_starts()
+            dirty = _dirty_ranges()
             if dirty is None:
                 return 0, 0
     except Exception:  # noqa: BLE001
