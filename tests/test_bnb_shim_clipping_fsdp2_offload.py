@@ -158,7 +158,9 @@ def _out(proc):
 def fsdp2(tmp_path_factory):
     dist = pytest.importorskip("torch.distributed")
     if not dist.is_available() or not dist.is_gloo_available():
-        pytest.skip("needs torch.distributed with Gloo")
+        pytest.skip(
+            reason = "the FSDP2 cases spawn 2 CPU ranks, which need torch.distributed with Gloo"
+        )
     script = tmp_path_factory.mktemp("fsdp2_clip") / "worker.py"
     script.write_text(textwrap.dedent(FSDP2))
     proc = subprocess.run(
