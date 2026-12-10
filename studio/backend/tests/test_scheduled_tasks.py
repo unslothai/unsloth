@@ -16,6 +16,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from models.inference import ChatCompletionRequest
 from pydantic import ValidationError
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
@@ -3644,6 +3645,243 @@ def test_a_run_in_a_chat_ignores_a_system_prompt_chat_cannot_read(monkeypatch, s
 
     generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
 
+    assert producer.payload.messages[0].content == note
+
+
+def _chat_snapshot(settings):
+    make_chat()
+    studio_db.upsert_chat_thread(
+        {
+            "id": "chat-1",
+            "title": "Sheet export",
+            "modelType": "base",
+            "modelId": "m",
+            "createdAt": 1,
+            "settings": settings,
+        }
+    )
+
+
+def test_a_run_in_a_chat_without_its_own_system_prompt_uses_the_one_chat_inherits(monkeypatch):
+    _chat_snapshot({"temperature": 0.3})
+    studio_db.upsert_chat_settings_merge(
+        {
+            "inferenceParams": {
+                "systemPrompt": "Always answer in Spanish. Team {{team}}.",
+                "systemVariables": '{"team": "Ops"}',
+            }
+        }
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "UTC"}, db.now_ms())
+    producer = FakeProducer(completion("Hecho."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.messages[0].content == (
+        "Always answer in Spanish. Team Ops.\n\n" + note
+    )
+
+
+def test_a_run_in_a_chat_samples_with_that_chats_settings(monkeypatch):
+    _chat_snapshot(
+        {
+            "temperature": 0.1,
+            "temperatureEdited": True,
+            "topP": 0.5,
+            "topK": 7,
+            "minP": 0.2,
+            "repetitionPenalty": 1.3,
+            "presencePenalty": 0.4,
+            "seed": 7,
+        }
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    payload = producer.payload
+    assert (payload.temperature, payload.top_p, payload.top_k, payload.min_p) == (0.1, 0.5, 7, 0.2)
+    assert (payload.repetition_penalty, payload.presence_penalty) == (1.3, 0.4)
+    assert payload.seed is None and payload._scheduled_seed == 7
+
+
+def test_a_run_in_a_chat_samples_with_what_chat_remembers_for_the_model(monkeypatch):
+    _chat_snapshot({"topP": 0.5, "seed": None})
+    studio_db.upsert_chat_settings_merge(
+        {
+            "inferenceParams": {"temperature": 1.5, "systemPrompt": "Be brief."},
+            "inferenceParamsByModel": {
+                "unsloth/Qwen3.5-0.8B-GGUF": {"temperature": 0.1, "topP": 0.9, "seed": 3}
+            },
+        }
+    )
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: "unsloth/Qwen3.5-0.8B-GGUF")
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    payload = producer.payload
+    assert (payload.temperature, payload.top_p, payload._scheduled_seed) == (0.1, 0.5, None)
+    assert {"top_k", "min_p", "seed"}.isdisjoint(payload.model_fields_set)
+    assert payload.messages[0].content.startswith("Be brief.\n\n")
+
+
+@pytest.mark.parametrize(
+    ("model", "remembered"),
+    [
+        ("unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M", "unsloth/Qwen3.5-0.8B-GGUF"),
+        ("/models/qwen:Q4_K_M", "/models/qwen"),
+        ("unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M", "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M"),
+    ],
+)
+def test_a_run_on_a_picked_quant_samples_with_what_chat_remembers_for_its_checkpoint(
+    monkeypatch, model, remembered
+):
+    _chat_snapshot({})
+    studio_db.upsert_chat_settings_merge(
+        {
+            "inferenceParamsByModel": {
+                remembered: {"temperature": 0.1, "seed": 3, "systemPrompt": "Be brief."}
+            }
+        }
+    )
+    monkeypatch.setattr(scheduler_module, "_model_is_loaded", lambda _: True)
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1", model = model))
+
+    payload = producer.payload
+    assert (payload.temperature, payload._scheduled_seed) == (0.1, 3)
+    assert payload.messages[0].content.startswith("Be brief.\n\n")
+
+
+def test_an_unpinned_run_after_idle_unload_samples_with_the_model_it_reloads(monkeypatch):
+    _chat_snapshot({})
+    studio_db.upsert_chat_settings_merge(
+        {"inferenceParamsByModel": {"unsloth/Qwen3.5-0.8B-GGUF": {"temperature": 0.1}}}
+    )
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: None)
+    monkeypatch.setattr(
+        llama_keepwarm,
+        "get_last_unloaded_model",
+        lambda: ("unsloth/Qwen3.5-0.8B-GGUF", "Q4_K_M", "unsloth/Qwen3.5-0.8B-GGUF"),
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.temperature == 0.1
+
+
+def test_an_unpinned_run_on_a_native_load_samples_with_its_chat_label(monkeypatch):
+    _chat_snapshot({})
+    studio_db.upsert_chat_settings_merge(
+        {"inferenceParamsByModel": {"A-Q4_K_M.gguf": {"temperature": 0.1}}}
+    )
+    path = "/models/private/A-Q4_K_M.gguf"
+    llama = SimpleNamespace(
+        is_loaded = True,
+        model_identifier = path,
+        _native_grant_backed = True,
+        _native_display_label = "A-Q4_K_M.gguf",
+    )
+    monkeypatch.setattr(inference_routes, "_loaded_slot_ident", lambda: path)
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", lambda: llama)
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.temperature == 0.1
+
+
+def test_a_run_in_a_chat_reads_its_settings_off_the_event_loop(monkeypatch):
+    _chat_snapshot({"temperature": 0.3})
+    loop_threads = []
+    read = studio_db.list_chat_settings
+
+    def recording():
+        loop_threads.append(threading.current_thread() is threading.main_thread())
+        return read()
+
+    monkeypatch.setattr(studio_db, "list_chat_settings", recording)
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert producer.payload.temperature == 0.3
+    assert loop_threads and not any(loop_threads)
+
+
+@pytest.mark.parametrize("on_npu", [False, True])
+def test_a_scheduled_seed_reaches_only_a_model_that_takes_one(monkeypatch, on_npu):
+    from core.inference import npu_backend
+
+    npu = SimpleNamespace(is_loaded = on_npu, loaded_context_length = 4096)
+    monkeypatch.setattr(npu_backend, "peek_npu_backend", lambda: npu)
+    monkeypatch.setattr(inference_routes, "_monitor_context_length", lambda: 4096)
+    monkeypatch.setattr(inference_routes, "_should_validate_before_switch", lambda: False)
+
+    async def no_switch(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(inference_routes, "_maybe_auto_switch_model", no_switch)
+    seen = []
+
+    class Captured(Exception):
+        pass
+
+    async def npu_chat(payload, *args):
+        seen.append(payload.seed)
+        raise Captured()
+
+    def local_chat(payload):
+        seen.append(payload.seed)
+        raise Captured()
+
+    monkeypatch.setattr(inference_routes, "_npu_chat_completions", npu_chat)
+    monkeypatch.setattr(inference_routes, "_normalize_chat_reasoning_controls", local_chat)
+    payload = ChatCompletionRequest(stream = True, messages = [{"role": "user", "content": "Hi"}])
+    payload._scheduled_seed = 7
+    request = SimpleNamespace(headers = {}, scope = {}, state = SimpleNamespace())
+    with pytest.raises(Captured):
+        asyncio.run(
+            inference_routes.produce_openai_chat_completions(
+                payload, request, "t", cancel_on_disconnect = False
+            )
+        )
+    assert seen == [None if on_npu else 7]
+
+
+def test_a_run_in_a_chat_samples_with_the_shared_settings_when_not_remembered_per_model(
+    monkeypatch,
+):
+    _chat_snapshot({})
+    studio_db.upsert_chat_settings_merge(
+        {"rememberParamsPerModel": False, "inferenceParams": {"temperature": 0.2, "topK": 5.0}}
+    )
+    producer = FakeProducer(completion("Done."))
+
+    generate(monkeypatch, producer, task = make_task(threadId = "chat-1"))
+
+    assert (producer.payload.temperature, producer.payload.top_k) == (0.2, 5)
+
+
+def test_runs_with_no_saved_sampling_leave_it_to_the_model(monkeypatch):
+    studio_db.upsert_chat_settings_merge(
+        {"inferenceParams": {"temperature": 0.1, "systemPrompt": "Always answer in Spanish."}}
+    )
+    monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T06:00:00+00:00"))
+    note = scheduler_module.system_prompt({"timezone": "UTC"}, db.now_ms())
+    for task in (make_task(), make_task(id = "task-2", threadId = make_chat())):
+        producer = FakeProducer(completion("Done."))
+
+        generate(monkeypatch, producer, task = task)
+
+        sampling = {"temperature", "top_p", "top_k", "min_p", "repetition_penalty", "seed"}
+        assert sampling.isdisjoint(producer.payload.model_fields_set)
+    assert producer.payload.messages[0].content.startswith("Always answer in Spanish.")
+    generate(monkeypatch, producer, task = make_task(id = "task-3"))
     assert producer.payload.messages[0].content == note
 
 
