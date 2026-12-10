@@ -1160,10 +1160,14 @@ def _resumed_read_key(key: str) -> bool:
         return False
     # Only simple read commands with literal, unquoted operands. Shell substitutions,
     # redirection, pipelines, and ambiguous programs stay protected as possible writes.
-    return isinstance(command, str) and re.fullmatch(
-        r"(?:cat|head|tail|wc|ls|pwd|stat)(?:[ \t]+(?:--|[A-Za-z0-9_./][A-Za-z0-9_./:-]*))*[ \t]*",
-        command.strip(" \t"),
-    ) is not None
+    return (
+        isinstance(command, str)
+        and re.fullmatch(
+            r"(?:cat|head|tail|wc|ls|pwd|stat)(?:[ \t]+(?:--|[A-Za-z0-9_./][A-Za-z0-9_./:-]*))*[ \t]*",
+            command.strip(" \t"),
+        )
+        is not None
+    )
 
 
 # Cached in the clear for CLI reuse; masked before the model; mask has no prefix to re-match.
@@ -1705,7 +1709,8 @@ class ToolLoopController:
             }
             self._successful_keys -= stale
             stale_resumed_reads = {
-                key for key in self._resumed_keys
+                key
+                for key in self._resumed_keys
                 if _reruns_after_new_work(key.partition(":")[0])
                 and self._workspace_novel_at.get(key, 0) < self._workspace_novel
                 and _resumed_read_key(key)

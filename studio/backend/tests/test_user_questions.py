@@ -295,7 +295,8 @@ def test_refresh_keeps_already_received_answers_while_other_questions_are_pendin
     refreshed = controller.prepare_messages(refreshed)
     entries = json.loads(refreshed[-1]["content"].split("\n", 1)[1])
     assert {entry["id"]: entry["answer"] for entry in entries} == {
-        first["id"]: "Blue", second["id"]: "Red",
+        first["id"]: "Blue",
+        second["id"]: "Red",
     }
 
 
@@ -303,7 +304,10 @@ def test_resume_reads_are_invalidated_but_writes_remain_protected():
     from core.inference.tool_loop_controller import ToolLoopController
 
     def call(id, command):
-        return {"id": id, "function": {"name": "terminal", "arguments": json.dumps({"command": command})}}
+        return {
+            "id": id,
+            "function": {"name": "terminal", "arguments": json.dumps({"command": command})},
+        }
 
     write = call("write", "mkdir scene")
     read = call("read", "cat scene.txt")

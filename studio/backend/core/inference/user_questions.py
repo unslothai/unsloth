@@ -184,27 +184,30 @@ def merge_question_context(messages, responses):
             and content.startswith(QUESTION_CONTEXT_PREFIX)
         ):
             try:
-                previous = json.loads(content[len(QUESTION_CONTEXT_PREFIX):])
+                previous = json.loads(content[len(QUESTION_CONTEXT_PREFIX) :])
             except ValueError:
                 remaining.append(message)
                 continue
             if isinstance(previous, list) and all(
-                isinstance(entry, dict) and isinstance(entry.get("id"), str)
-                for entry in previous
+                isinstance(entry, dict) and isinstance(entry.get("id"), str) for entry in previous
             ):
                 # Pending entries are a snapshot; only retain the prior answers.
                 entries.update((entry["id"], entry) for entry in previous if "answer" in entry)
                 continue
         remaining.append(message)
     for response in responses:
-        for entry in json.loads(response["content"][len(QUESTION_CONTEXT_PREFIX):]):
+        for entry in json.loads(response["content"][len(QUESTION_CONTEXT_PREFIX) :]):
             entries[entry["id"]] = entry
     context = {
         "role": "user",
         "content": QUESTION_CONTEXT_PREFIX + json.dumps(list(entries.values()), ensure_ascii = False),
     }
     # Native continuation requires the unfinished assistant message to stay last.
-    if remaining and remaining[-1].get("role") == "assistant" and not remaining[-1].get("tool_calls"):
+    if (
+        remaining
+        and remaining[-1].get("role") == "assistant"
+        and not remaining[-1].get("tool_calls")
+    ):
         return [*remaining[:-1], context, remaining[-1]]
     return [*remaining, context]
 
