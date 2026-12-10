@@ -41,6 +41,7 @@ export function DownloadSection({
   isMlx = false,
   foldersOnly = false,
   onRunPrecision,
+  loadId,
 }: {
   repoId: string;
   isGguf: boolean;
@@ -75,6 +76,8 @@ export function DownloadSection({
   /** Only precision folders are downloaded: the repo card's root checkpoint is not. */
   foldersOnly?: boolean;
   onRunPrecision?: (selection: HubModelRunSelection) => void;
+  /** The cached copy's load id: a root update check judges that copy. */
+  loadId?: string | null;
 }) {
   if (isGguf || preferredGgufFile) {
     return (
@@ -119,6 +122,8 @@ export function DownloadSection({
       onRunCheckpoint={onRunCheckpoint}
       runPending={runPending}
       onChange={onChange}
+      checkMlxUpdate={isMlx}
+      loadId={loadId}
     />
   );
   if (!isMlx) return repoCard;
@@ -128,6 +133,9 @@ export function DownloadSection({
         repoId={repoId}
         onRun={onRunPrecision}
         runPending={runPending}
+        cachePath={cachePath}
+        activeQuant={activeQuant}
+        isLoadingThisModel={isLoadingThisModel}
       />
       {repoCard}
     </div>
