@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test, { type TestContext } from "node:test";
 import type * as chatRuntime from "../src/features/chat/stores/chat-runtime-store.ts";
-import { installLocalStorageFake } from "./helpers/kit.ts";
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 
 const { store: storage } = installLocalStorageFake();
 register("./thread-sampling-resolver.mjs", import.meta.url);
@@ -151,4 +151,32 @@ test("a chosen Max Tokens is kept, and only comes down to fit", async (t) => {
   assert.equal(maxTokens(), 8192);
   learnServedWindows(conn, [{ id: MODEL, context_length: 4096 }]);
   assert.equal(maxTokens(), 4096);
+});
+
+test("a window learned before the model is selected still keeps Max as Max", async (t) => {
+  const runtime = await boot(t, "learned-before");
+  const store = runtime.useChatRuntimeStore;
+  const conn = { id: "learned-before", baseUrl: "http://gpu:8000/v1" };
+  learnServedWindows(conn, [{ id: MODEL, context_length: 120000 }]);
+  store.setState({ params: { ...store.getState().params, checkpoint: "", maxTokens: 32768 } });
+
+  select(runtime, conn.id, EXTERNAL_MAX_OUTPUT_TOKENS);
+  assert.equal(store.getState().params.maxTokens, 120000);
+  assert.equal(
+    externalRequestMaxTokens("vllm", MODEL, null, store.getState().params.maxTokens, conn),
+    null,
+  );
+
+  // A value only the wider range offers was chosen, so it is kept.
+  store.setState({ params: { ...store.getState().params, checkpoint: "" } });
+  select(runtime, conn.id, 40000);
+  assert.equal(store.getState().params.maxTokens, 40000);
+});
+
+test("opening run settings reads the window again", () => {
+  const sheet = readSrc("features/chat/chat-settings-sheet.tsx");
+  assert.match(
+    sheet,
+    /if \(open && isExternalModel\) ensureServedWindow\(activeExternalProvider\);\s*\}, \[activeExternalProvider, isExternalModel, open\]\);/,
+  );
 });

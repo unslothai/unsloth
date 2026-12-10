@@ -175,6 +175,7 @@ import { useExternalProvidersStore } from "./external-providers-store";
 import {
   type ServedWindowChange,
   servedWindowBaseUrl,
+  servedWindowFor,
   subscribeServedWindows,
 } from "../served-windows";
 import {
@@ -7514,7 +7515,45 @@ export function followServedWindow(changes: readonly ServedWindowChange[]): void
   }
 }
 
+/** A window learned while another model was selected: the old top of the range was Max, so it
+ *  stays Max on selection. Only that exact value, since anything above it was chosen on this range. */
+function maxOnSelectedServedWindow(state: ChatRuntimeStore, prev: ChatRuntimeStore): void {
+  const selected =
+    state.params.checkpoint !== prev.params.checkpoint ||
+    (state.settingsHydrated && !prev.settingsHydrated);
+  if (!selected) return;
+  const selection = parseExternalModelId(state.params.checkpoint);
+  if (!selection) return;
+  const provider = useExternalProvidersStore
+    .getState()
+    .providers.find((candidate) => candidate.id === selection.providerId);
+  if (!provider) return;
+  const window = servedWindowFor(provider, selection.modelId);
+  if (
+    window === undefined ||
+    !externalMaxTokensUnboundedAtMax(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+    )
+  ) {
+    return;
+  }
+  const capAt = (served: number | null) =>
+    externalMaxOutputTokensAtWindow(
+      provider.providerType,
+      selection.modelId,
+      provider.maxOutputTokens,
+      served,
+    );
+  const maxTokens = capAt(window);
+  if (state.params.maxTokens === capAt(null) && maxTokens !== state.params.maxTokens) {
+    state.setParams({ ...state.params, maxTokens }, { persist: false });
+  }
+}
+
 const unsubscribeServedWindows = subscribeServedWindows(followServedWindow);
+const unsubscribeServedWindowMax = useChatRuntimeStore.subscribe(maxOnSelectedServedWindow);
 const unsubscribeHfTokenMirror = mirrorHfTokenInto(useChatRuntimeStore);
 const unsubscribeMcpToolCallCap = useChatRuntimeStore.subscribe(
   reconcileMcpToolCallCap,
@@ -7522,6 +7561,7 @@ const unsubscribeMcpToolCallCap = useChatRuntimeStore.subscribe(
 const unsubscribeModelPills = useChatRuntimeStore.subscribe(reconcileModelPills);
 if (import.meta.hot) {
   import.meta.hot.dispose(unsubscribeServedWindows);
+  import.meta.hot.dispose(unsubscribeServedWindowMax);
   import.meta.hot.dispose(unsubscribeHfTokenMirror);
   import.meta.hot.dispose(unsubscribeMcpToolCallCap);
   import.meta.hot.dispose(unsubscribeModelPills);
