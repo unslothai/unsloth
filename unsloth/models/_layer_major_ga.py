@@ -1424,7 +1424,6 @@ def _plan(trainer, model, ddp, samples, mode):
 
 
 def _fitting_group(model, layers, samples, peak, router):
-    """(size, bytes) of the largest group size (>= 2) where every group of that size fits; None if no pair fits."""
     for size in range(len(samples) - 1, 1, -1):
         need = 0
         for i in range(0, len(samples), size):
@@ -1504,16 +1503,14 @@ def _plan_fsdp2(trainer, model, samples, mode):
 
 
 def _after_rollback(trainer, why, rolled, ddp, fsdp, vetoed):
-    """Acts on why a window over the micro-batches `rolled` rolled back (pause, relearn or stop windows)."""
     if why.startswith("another layer-major window"):
-        return None  # transient: another trainer in this process holds the window
+        return None
     if (
         (ddp is not None or fsdp is not None)
         and why.startswith("another rank stopped")
         and not vetoed
     ):
-        # Another rank rolled back (often a recoverable reason such as a compile or a draw plan); it decides
-        # for itself whether to stop for the run, and the next step's agreement follows it.
+        # Another rank decides for itself whether to stop windows for the run; the next step's agreement follows it.
         return None
     if compile_epoch is not None and why.startswith(COMPILED_IN_WINDOW):
         # Not a protocol break: this step's standard retry compiles in standard order, later steps can window.
@@ -1530,13 +1527,9 @@ def _after_rollback(trainer, why, rolled, ddp, fsdp, vetoed):
         _compile_abort(trainer, state, why)
         return None
     if why.startswith("random draws"):
-        # The plan was wrong for this step (data-dependent draws, or a shape seen with other draws): this step's
-        # standard retry is recorded and corrects it; twice turns windows off.
         state = _rng_state(trainer)
         for sample in rolled:
-            state["ledger"].pop(
-                _signature(sample), None
-            )  # relearned from the retry, not counted twice
+            state["ledger"].pop(_signature(sample), None)
         state["volatile"] += 1
         if state["volatile"] >= _RNG_VOLATILE_MAX:
             _rng_off(
@@ -1706,7 +1699,6 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
         try:
             vote = {"agree": agree} if agree is not None else {}
             if rng_plan is not None:
-                # Each group starts where the previous one ended, as standard accumulation would.
                 vote.update(
                     rng_plan = rng_plan[start : end - 1],
                     rng_trace = rng_trace if end == len(fns) else [],
@@ -1731,7 +1723,7 @@ def _layer_major_step(trainer, model, inputs, num_items_in_batch, args, kwargs):
     if losses and len(losses) < len(fns):
         timing = trainer.__dict__.get("_unsloth_layer_major_timing")
         if timing is not None:
-            timing["full"] = False  # part windowed, part standard: neither timing sample
+            timing["full"] = False
         trainer._unsloth_layer_major_window = (samples[: len(losses)], losses, 1)
         return losses[0]
     if not losses:

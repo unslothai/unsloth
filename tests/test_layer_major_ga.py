@@ -1868,7 +1868,6 @@ def _later_group_rolls_back(mod, monkeypatch, why):
 def test_a_later_group_that_stops_windows_keeps_the_earlier_group_and_stops_later_steps(
     ga, tmp_path, monkeypatch, capsys
 ):
-    """A later group's rollback reason is acted on like a first group's: here it stops windows for the run."""
     mod, engine = ga
     base = _train(mod, tmp_path, monkeypatch, "0", steps = 3, ga = 4)
     calls = _later_group_rolls_back(mod, monkeypatch, "a test protocol break")
@@ -1886,7 +1885,6 @@ def test_a_later_group_that_rolls_back_leaves_the_earlier_group_and_runs_the_res
 ):
     mod, engine = ga
     base = _train(mod, tmp_path, monkeypatch, "0", steps = 2, ga = 4)
-    # A transient reason (another window holds the engine) leaves later steps free to window again.
     calls = _later_group_rolls_back(mod, monkeypatch, "another layer-major window is running")
     real_begin = mod._timing_step_begin
     filed = []
