@@ -1157,7 +1157,7 @@ def test_a_web_search_run_saves_the_searches_it_made_with_the_answer(monkeypatch
 
 
 def _relayed_steps(events):
-    steps = scheduler_module._ToolSteps("run-1")
+    steps = scheduler_module._ToolSteps()
 
     async def lines():
         for event in events:
@@ -1202,6 +1202,10 @@ def test_tool_rounds_reusing_a_backend_id_get_distinct_saved_ids():
 
     first, second = steps.parts
     assert first["toolCallId"] != second["toolCallId"]
+    from routes.inference import _live_tool_call_ids
+
+    replayed = _live_tool_call_ids([{"tool_call_id": first["toolCallId"]}])
+    assert replayed == [{"tool_call_id": "call_0"}]
     assert first["result"] == second["result"] == "r"
 
 

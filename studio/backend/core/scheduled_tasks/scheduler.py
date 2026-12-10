@@ -818,12 +818,10 @@ async def _stamping_progress(
 
 
 class _ToolSteps:
-    def __init__(self, run_id: str) -> None:
-        self.run_id = run_id
+    def __init__(self) -> None:
         self.parts: list[dict] = []
         self.text = ""
         self._active: dict[Any, dict] = {}
-        self._count = 0
 
     async def relay(self, lines: Any):
         async for line in lines:
@@ -864,11 +862,10 @@ class _ToolSteps:
         if self.text.strip():
             self.parts.append({"type": "text", "text": self.text})
         self.text = ""
-        self._count += 1
-        # Backend ids like call_0 restart each round.
+        # Backend ids like call_0 restart each round; GGUF replay strips the uuid back off.
         call = {
             "type": "tool-call",
-            "toolCallId": f"{call_id or name}:{self.run_id}:{self._count}",
+            "toolCallId": f"{call_id or name}:{uuid.uuid4()}",
             **fields,
         }
         _merge_provenance(call, event.get("provenance"))
@@ -1129,7 +1126,7 @@ async def generate_answer(
                 payload.thread_id = mcp_thread = run["id"]
 
             serving: dict = {}
-            steps = _ToolSteps(run["id"])
+            steps = _ToolSteps()
 
             async def produce() -> Any:
                 # Settled in this task: slot routing lives in its context, which the caller never sees.
