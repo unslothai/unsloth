@@ -40,6 +40,7 @@ loading: Optional[tuple[ExtraSlot, str]] = None
 # Out of routing with a server not yet stopped (saving first, or failed to stop): still priced for
 # VRAM and retried by every drop.
 stuck: list[ExtraSlot] = []
+_claimed: list[ExtraSlot] = []
 primary_last_used = 0.0
 
 
@@ -232,13 +233,24 @@ def drop(slot: ExtraSlot, save_kv: Optional[Callable] = None) -> None:
     with suppress(ValueError):
         slots.remove(slot)
     with lock:
-        # Already stuck: another teardown is saving it, or its teardown failed.
-        saves = save_kv is not None and slot not in stuck
-        if saves:
+        # Already stuck and not claimed: another teardown is saving it, or its teardown failed.
+        saves = save_kv is not None and (slot not in stuck or slot in _claimed)
+        with suppress(ValueError):
+            _claimed.remove(slot)
+        if saves and slot not in stuck:
             stuck.append(slot)
     if saves:
         save_kv(slot)
     _tear_down(slot)
+
+
+def claim_to_save(victims) -> list[ExtraSlot]:
+    """``claim_victim`` each victim, listed as stuck (still priced) until its ``drop``."""
+    claimed = [victim for victim in victims if claim_victim(victim)]
+    with lock:
+        stuck.extend(claimed)
+        _claimed.extend(claimed)
+    return claimed
 
 
 def _tear_down(slot: ExtraSlot) -> None:

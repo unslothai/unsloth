@@ -29,6 +29,8 @@ _MEDIA_KIND = {arb.DIFFUSION: "image", arb.VIDEO: "video"}
 image_swap_owns_chat_load_gate: ContextVar[bool] = ContextVar(
     "image_swap_owns_chat_load_gate", default = False
 )
+# Set by a chat load: kept chat models it evicts are claimed into it, to save off the arbiter lock.
+kept_to_save: ContextVar[Optional[list]] = ContextVar("kept_to_save", default = None)
 
 
 class MediaNeed(dict):
@@ -1619,7 +1621,12 @@ def _free_steps(
         if victims:
             reports = {id(victim): _kept_slot_report(victim) for victim in victims}
             # A slot a request reached since it was picked stays loaded, so it isn't reported.
-            dropped = model_slots.evict_these(victims) or []
+            to_save = kept_to_save.get()
+            if to_save is None:
+                dropped = model_slots.evict_these(victims) or []
+            else:
+                dropped = model_slots.claim_to_save(victims)
+                to_save += dropped
             _record_evicted([reports[id(victim)] for victim in dropped], evicted, freed)
             if dropped and done():
                 return freed

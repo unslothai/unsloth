@@ -23,7 +23,7 @@ import core.inference.orchestrator as orchestrator
 import routes.inference as inf
 from auth import policy
 from auth.authentication import get_current_subject
-from core.inference import gpu_arbiter
+from core.inference import gpu_arbiter, gpu_residency
 from core.inference.llama_cpp import GpuMemoryShortError
 from hub.services.models import deletion
 from models.inference import (
@@ -91,6 +91,7 @@ def backends(monkeypatch):
     monkeypatch.setattr(inf, "_raise_if_sidecar_swap_in_progress", lambda: None)
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: True)
     monkeypatch.setattr(model_slots, "stuck", [])
+    monkeypatch.setattr(model_slots, "_claimed", [])
     return primary, extra
 
 
@@ -275,6 +276,20 @@ def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch, kept
     assert _selected(LoadRequest(model_path = "org/D-GGUF")) is None
     assert model_slots.slots == [] and not extra.llama.is_active
     assert kept_saves == [(extra, inf.current_account_id(), True)]
+
+
+def test_a_chat_load_saves_and_drops_the_kept_models_it_claimed(backends, kept_saves, monkeypatch):
+    _, extra = backends
+
+    def free_for(*args, **kwargs):
+        gpu_residency.kept_to_save.get().extend(model_slots.claim_to_save([extra]))
+        raise RuntimeError(f"failed; priced until its teardown: {model_slots.holds_vram()}")
+
+    monkeypatch.setattr("core.inference.gpu_residency.free_for", free_for)
+    with pytest.raises(RuntimeError, match = "teardown: True"):  # claimed models go even so
+        asyncio.run(inf._free_for_chat(GpuMemoryShortError("short", gpu_indices = (0,)), []))
+    assert kept_saves == [(extra, inf.current_account_id(), True)] and not extra.llama.is_loaded
+    assert model_slots.stuck == model_slots._claimed == []
 
 
 def test_a_kept_model_with_no_gpu_layers_does_not_hold_the_gpu(backends):

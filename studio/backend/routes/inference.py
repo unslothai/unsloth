@@ -15297,6 +15297,7 @@ async def _free_for_chat(
     slots: list = sink if sink is not None else []
     before = len(slots)
     freed = await asyncio.to_thread(
+        chat_swap_kv.saving_claimed_kept,
         gpu_residency.free_for,
         gpu_arbiter.CHAT,
         exc.gpu_indices,

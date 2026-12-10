@@ -422,6 +422,21 @@ async def save_chat_kv_before_unload(
         logger.debug("chat KV save before unload failed: %s", exc)
 
 
+def saving_claimed_kept(free: Callable, *args, **kwargs):
+    """Run ``free`` for a chat load, then save and drop the kept models it claimed."""
+    from core.inference import gpu_residency, model_slots
+
+    claimed: list = []
+    token = gpu_residency.kept_to_save.set(claimed)
+    try:
+        return free(*args, **kwargs)
+    finally:
+        gpu_residency.kept_to_save.reset(token)
+        saver = kept_kv_saver(_account_id())
+        for slot in claimed:
+            model_slots.drop(slot, saver)
+
+
 def kept_kv_saver(account: Optional[str] = None, cancelled: Callable[[], bool] = lambda: False):
     """``model_slots.drop``'s ``save_kv`` for one teardown of kept models: they share one budget.
     A request's ``account`` must own each model it saves, as for the active one."""
