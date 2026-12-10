@@ -6921,7 +6921,8 @@ _QWEN4_NEW_HEAD_MTP_DRAFT_N_MAX = 3
 _QWEN4_NEW_HEAD_SHORT_CTX_MAX = 8192
 _QWEN4_NEW_HEAD_SHORT_CTX_DRAFT_N_MAX = 3
 _QWEN4_NEW_HEAD_DRAFT_N_MAX_ENV = "UNSLOTH_QWEN4_MTP_NEW_HEAD_DRAFT_N_MAX"
-_QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm"})
+# Metal measured on an M5 Max: depth 3 beats 2 on decode, as on CUDA / ROCm (#22619).
+_QWEN4_NEW_HEAD_DEEPER_BACKENDS = frozenset({"cuda", "rocm", "metal"})
 # AMD APUs draft deeper on ROCm and Vulkan (#22613); an integrated CUDA SoC (RTX Spark) stays at 2, where 3 lost.
 # CUDA / ROCm split across GPUs: each verify crosses the cards, so only the first draft pays (Vulkan unmeasured).
 _QWEN4_SPLIT_MTP_DRAFT_N_MAX = 1
@@ -7126,9 +7127,10 @@ def _mtp_default_draft_n_max(
     new_head: bool = False,
     planned_ctx: Optional[int] = None,
 ) -> int:
-    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU or an AMD APU)."""
+    """Qwen4 drafts 2, or _qwen4_new_head_draft_n_max with new_head (the 12-07 head on a discrete CUDA / ROCm GPU,
+    Metal or an AMD APU). Apple Silicon enumerates no GPU, so Metal counts as one here only."""
     if _is_qwen4_family(model_names, header_names):
-        if new_head and has_gpu:
+        if new_head and (has_gpu or _metal_capable_host()):
             return _qwen4_new_head_draft_n_max(planned_ctx)
         return _QWEN4_MTP_DRAFT_N_MAX
     return 2 if has_gpu else 3
@@ -43259,7 +43261,7 @@ class LlamaCppBackend:
                 return _QWEN4_SPLIT_MTP_DRAFT_N_MAX
             names = (model_identifier, model_path)
             headers = getattr(self, "_gguf_general_names", ())
-            new_head = bool(gpus) and not spilled and _qwen4_new_head()
+            new_head = (bool(gpus) or _metal_capable_host()) and not spilled and _qwen4_new_head()
             return _note_new_head(
                 _mtp_default_draft_n_max(
                     bool(gpus), names, headers, new_head = new_head, planned_ctx = planned_ctx
