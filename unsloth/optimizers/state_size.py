@@ -241,7 +241,9 @@ def state_bytes_fn(
 
         def per_shard(p, shape, n):
             if p.ndim in (2, 3) and id(p) not in adamw_ids:
-                if eight_bit and p.numel() >= floor:
+                # Sharded 2-D weights quantize per shard only when rows are whole 256-value blocks.
+                aligned = world == 1 or len(shape) != 2 or shape[-1] % 256 == 0
+                if eight_bit and p.numel() >= floor and aligned:
                     matrices = shape[0] if len(shape) == 3 else 1
                     per = n // max(1, matrices)
                     return n + 4 * matrices * (-(-per // 256))

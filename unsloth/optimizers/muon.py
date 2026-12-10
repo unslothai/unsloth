@@ -1627,10 +1627,11 @@ class UnslothMuon(torch.optim.Optimizer):
         if not self.__dict__.get("momentum_8bit", False):
             return self._muon_params(group, group["params"], False)
         floor = _muon_8bit_min_numel()
-        small = [p for p in group["params"] if p.numel() < floor]
+        sr = self.__dict__.get("_unsloth_sr_muon")
+        small = [p for p in group["params"] if not _q8_eligible(p, floor, sr)]
         if not small:
             return self._muon_params(group, group["params"], True)
-        large = [p for p in group["params"] if p.numel() >= floor]
+        large = [p for p in group["params"] if _q8_eligible(p, floor, sr)]
         depth = getattr(_HALF_GRAM_PAUSED, "depth", 0)
         self._muon_params(group, small, False)
         # The small weights' graph fallback pauses half-Gram; the 8-bit weights never graph, so they keep it.
@@ -1693,7 +1694,7 @@ class UnslothMuon(torch.optim.Optimizer):
         adjust_lr_fn = group["adjust_lr_fn"]
 
         fp16_acc = self.ns_fp16_accumulate
-        if not eight and not _compiling():
+        if not _compiling():
             rows = self._row_shards(group, params, grads, bufs, sr_steps, lr, deferred)
             if rows is not None:
                 params, grads, bufs = rows
@@ -1833,7 +1834,9 @@ class UnslothMuon(torch.optim.Optimizer):
         local tensors (DTensor.to_local() makes a new wrapper each call, which would defeat the CUDA graph cache)."""
         specs = {}
         for i, p in enumerate(params):
-            spec = _row_sharded(p, grads[i], bufs[i])
+            # 8-bit momentum: (codes, absmax, seed, first block) of the local shard; its DTensor state matches p.
+            q8 = isinstance(bufs[i], _Q8Momentum)
+            spec = _row_sharded(p, grads[i], p if q8 else bufs[i])
             if spec is not None:
                 specs[i] = spec
         if not specs:
@@ -1850,7 +1853,12 @@ class UnslothMuon(torch.optim.Optimizer):
             if id(params[i]) in sr_steps:
                 rounded.append((params[i], grads[i], bufs[i], spec))
                 continue
-            params[i], grads[i], bufs[i] = (_local_of(t) for t in (params[i], grads[i], bufs[i]))
+            if isinstance(bufs[i], _Q8Momentum):
+                params[i], grads[i] = _local_of(params[i]), _local_of(grads[i])
+            else:
+                params[i], grads[i], bufs[i] = (
+                    _local_of(t) for t in (params[i], grads[i], bufs[i])
+                )
             if params[i].numel() == 0:
                 # More ranks than experts: nothing here (torch.stack of no matrices raises).
                 drop.add(i)
@@ -1995,7 +2003,8 @@ class UnslothMuon(torch.optim.Optimizer):
         shapes = [tuple(p.shape) for p, _, _ in items]
         lp = [_local_of(p) for p, _, _ in items]
         lg = [_local_of(g) for _, g, _ in items]
-        lb = [_local_of(buf) for _, _, buf in items]
+        eight = isinstance(items[0][2], _Q8Momentum)
+        lb = [buf if eight else _local_of(buf) for _, _, buf in items]
         sr = self.__dict__.get("_unsloth_sr_muon")
         # HSDP: each replica group runs the same owner Newton-Schulz, so the replicas' half-Gram rule applies there
         # (only stacks every replica agreed on); one shard group alone has a single owner per weight.
@@ -2016,10 +2025,13 @@ class UnslothMuon(torch.optim.Optimizer):
                     f"Unsloth: Muon expected rows {lo}:{hi} of a {m} x {n} weight, "
                     f"got a local shard of shape {tuple(t.shape)}."
                 )
-        torch._foreach_lerp_(lb, lg, 1 - momentum)
+        if not eight:
+            torch._foreach_lerp_(lb, lg, 1 - momentum)
         owners = _assign_owners(shapes, world)
         gather_temp = 0
-        if nesterov and host == device and any(g.dtype != stack_dtype for g in lg):
+        if eight and host != device:
+            gather_temp = 4  # the float32 update made on the host, then copied over
+        elif not eight and nesterov and host == device and any(g.dtype != stack_dtype for g in lg):
             gather_temp = max(g.element_size() for g in lg)
         rounds = self._fit_rounds(
             shapes, owners, world, pg, device, stack_dtype, dtype, gather_temp
@@ -2051,7 +2063,16 @@ class UnslothMuon(torch.optim.Optimizer):
                 views.append(send[offset : offset + lp[i].numel()].view(lp[i].shape))
                 offset += lp[i].numel()
             g_, b_ = [lg[i] for i in order], [lb[i] for i in order]
-            if views:
+            if eight:
+                # The momentum steps here, once per weight: the update goes straight into the send rows.
+                for v, g, b in zip(views, g_, b_):
+                    if v.numel() == 0:
+                        continue
+                    if host == device:
+                        _q8_update(g, b, momentum, nesterov, out = v)
+                    else:
+                        v.copy_(_q8_update(g, b, momentum, nesterov))
+            elif views:
                 if not nesterov:
                     torch._foreach_copy_(views, b_)
                 elif host == device and all(g.dtype == stack_dtype for g in g_):
@@ -2798,10 +2819,69 @@ class _Q8Momentum(tuple):
     """(codes, absmax, seed, first block) of one weight or a slice of an expert stack."""
 
 
+def _q8_eligible(p, floor, sr):
+    """8-bit momentum for this weight: large enough, and for a DTensor only row shards whose 256-value blocks are
+    the whole matrix's blocks (expert stacks, or 2-D rows a multiple of 256 wide), not stochastically rounded."""
+    if p.numel() < floor:
+        return False
+    if not _is_dtensor(p):
+        return True
+    from .muon_8bit import BLOCK
+
+    if sr is not None and sr.covers(p):
+        return False
+    if _row_sharded(p, p, p) is None:
+        return False
+    return p.ndim == 3 or (p.ndim == 2 and p.shape[1] % BLOCK == 0)
+
+
+def _q8_momentum_sharded(optimizer, state, p):
+    """8-bit momentum of a row-sharded DTensor: each rank quantizes its own rows (or experts), in the same 256-value
+    blocks as the whole matrix. The codes and absmax are DTensors placed like the weight; absmax is one row per
+    matrix (expert stacks) or per weight row (2-D, rows a multiple of 256 wide), so the shards tile it."""
+    from torch.distributed.tensor import DTensor
+    from .muon_8bit import BLOCK, q8_blocks, q8_quantize_
+
+    mesh, dim = _row_sharded(p, p, p)
+    local = _local_of(p.grad)
+    nb = q8_blocks(p.shape[-2] * p.shape[-1]) if p.ndim == 3 else p.shape[1] // BLOCK
+    codes, absmax = state.get("momentum_q"), state.get("momentum_absmax")
+    if not (
+        _is_dtensor(codes)
+        and codes.shape == p.shape
+        and _local_of(codes).shape == local.shape
+        and _is_dtensor(absmax)
+        and tuple(absmax.shape) == (p.shape[0], nb)
+    ):
+        lc = torch.zeros(local.shape, dtype = torch.int8, device = local.device)
+        la = torch.zeros((local.shape[0], nb), dtype = torch.float32, device = local.device)
+        full = state.pop("momentum_buffer", None)
+        if _is_dtensor(full) and full.shape == p.shape and local.numel():
+            q8_quantize_(lc, la, _local_of(full).to(local.device))
+        codes = DTensor.from_local(lc, mesh, p.placements, shape = p.shape, stride = p.stride())
+        absmax = DTensor.from_local(
+            la, mesh, p.placements, shape = torch.Size((p.shape[0], nb)), stride = (nb, 1)
+        )
+        state["momentum_q"], state["momentum_absmax"] = codes, absmax
+    step = state["momentum_8bit_step"] = int(state.get("momentum_8bit_step", 0)) + 1
+    if "momentum_8bit_index" not in state:
+        positions = [id(q) for group in optimizer.param_groups for q in group["params"]]
+        state["momentum_8bit_index"] = (
+            positions.index(id(p)) if id(p) in positions else len(positions)
+        )
+    index = state["momentum_8bit_index"]
+    seed = (0x5EED + step * 2654435761 + index * 0x9E3779B97F4A7C15) & 0x7FFFFFFFFFFFFFFF
+    # Rounding keys by global block index, so each shard draws what the whole matrix would.
+    start = _row_spans(p.shape[0], mesh.size(dim))[mesh.get_local_rank(dim)][0]
+    return _Q8Momentum((_local_of(codes), _local_of(absmax), seed, start * nb))
+
+
 @_compiler_disable
 def _q8_momentum(optimizer, state, p):
     from .muon_8bit import q8_quantize_, q8_state
 
+    if _is_dtensor(p):
+        return _q8_momentum_sharded(optimizer, state, p)
     grad = p.grad
     codes = state.get("momentum_q")
     if codes is None or codes.shape != grad.shape:
@@ -2825,6 +2905,23 @@ def _full_momentum(state, grad):
     codes, absmax = state.pop("momentum_q", None), state.pop("momentum_absmax", None)
     state.pop("momentum_8bit_step", None)
     state.pop("momentum_8bit_index", None)
+    if _is_dtensor(grad):
+        if _is_dtensor(codes) and codes.shape == grad.shape and _is_dtensor(absmax):
+            from torch.distributed.tensor import DTensor
+            from .muon_8bit import q8_dequantize
+
+            lg = _local_of(grad)
+            values = (
+                q8_dequantize(
+                    _local_of(codes).to(lg.device), _local_of(absmax).to(lg.device), lg.dtype
+                )
+                if lg.numel()
+                else torch.zeros_like(lg)
+            )
+            return DTensor.from_local(
+                values, grad.device_mesh, grad.placements, shape = grad.shape, stride = grad.stride()
+            )
+        return torch.zeros_like(grad, memory_format = torch.preserve_format)
     if torch.is_tensor(codes) and codes.shape == grad.shape:
         from .muon_8bit import q8_dequantize
         return q8_dequantize(codes.to(grad.device), absmax.to(grad.device), grad.dtype)
