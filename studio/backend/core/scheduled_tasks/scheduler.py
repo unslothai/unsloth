@@ -905,7 +905,6 @@ def _tool_fields(task: dict, run: dict) -> dict:
         "enable_tools": True,
         "enabled_tools": enabled,
         "mcp_enabled": mcp_enabled,
-        "confirm_tool_calls": False,
         # Studio's search, not a provider's hosted one, as Chat sends it.
         "run_tools_locally": True,
         "nudge_tool_calls": False,
@@ -915,7 +914,8 @@ def _tool_fields(task: dict, run: dict) -> dict:
     if task.get("access") == "full" and tools & {"code", "computer"}:
         fields.update({"permission_mode": "full", "bypass_permissions": True})
     else:
-        # With confirm_tool_calls off nothing prompts; a risky call outside the OS sandbox runs in the software one.
+        # confirm_tool_calls is left unset, as Chat sends Off: an explicit False opts out of the gate that
+        # holds a risky call outside the OS sandbox, and that held call is refused, not run, when unattended.
         fields.update(
             {"permission_mode": "off", "sandbox_level": task.get("sandboxLevel") or "high"}
         )
