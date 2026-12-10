@@ -276,7 +276,6 @@ def _swap(
     monkeypatch.setattr(g8, "_op", lambda: "op")
     g8._UNLISTED_CARDS.add(0)
     if not gemm:
-        # the verdict a lost latency check leaves behind (probe passed, Triton slower than cuBLAS)
         g8._UNLISTED_PROBE[0] = True
         g8._UNLISTED_TIMING[0] = {"fused": 6086.0, "stock": 5956.0}
     count = g8._swap_on(lins, None, 0)
@@ -308,16 +307,13 @@ def test_swap_unlisted_slower_gemm_swaps_nothing(monkeypatch):
 
 
 def test_slower_gemm_keeps_the_fused_rotation_where_the_family_opts_in(monkeypatch):
-    """RTX 3060, MiniMax-H3-Image: the Triton GEMM lost its latency check by 2% (6086 vs 5956 us), which also turned
-    off the rotation + act quant kernel (its own probe and check passed), so every rotated Linear paid a separate
-    Hadamard pass: 3.78 s/step against 2.79 where the check passed. An opted-in family keeps the rotation on and runs
-    the GEMM after it on cuBLAS (or the CUTLASS race winner); the plain Linear stays stock."""
+    """A lost GEMM latency check must not turn off the rotation kernel for an opted-in family."""
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
     count, recs = _swap(monkeypatch, gemm = False, rot = True, opt_in = True)
     assert count == 2
     assert recs[0] is None
-    assert [r[2] for r in recs[1:]] == [True, True]  # rotation fused into the act quant
-    assert not any(r[4] for r in recs[1:])  # no Triton GEMM: cuBLAS after the fused act quant
+    assert [r[2] for r in recs[1:]] == [True, True]
+    assert not any(r[4] for r in recs[1:])
 
 
 def test_slower_gemm_without_the_rotation_kernel_still_swaps_nothing(monkeypatch):
@@ -327,7 +323,6 @@ def test_slower_gemm_without_the_rotation_kernel_still_swaps_nothing(monkeypatch
 
 @pytest.mark.parametrize("raw", ["0", "off"])
 def test_rotation_without_gemm_kill_switch(monkeypatch, raw):
-    """``UNSLOTH_DIFFUSION_INT8_ROTQ_WITHOUT_GEMM=0`` restores the old route (separate Hadamard pass)."""
     monkeypatch.setenv(g8.ROTQ_WITHOUT_GEMM_ENV, raw)
     count, recs = _swap(monkeypatch, gemm = False, rot = True, opt_in = True)
     assert count == 0 and recs == [None, None, None]
@@ -335,7 +330,7 @@ def test_rotation_without_gemm_kill_switch(monkeypatch, raw):
 
 @pytest.mark.parametrize("cap", [(10, 0), (10, 3)])
 def test_rotation_without_gemm_never_reaches_an_arch_the_gemm_skips(monkeypatch, cap):
-    """B200-class cards skip the Triton GEMM on purpose (``_UNLISTED_SKIP``): no latency check lost, nothing new."""
+    """B200-class cards skip the Triton GEMM on purpose (``_UNLISTED_SKIP``), so no lost check can arm it."""
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
     lins, groups = _model()
     lins.__dict__[g8.ROTQ_WITHOUT_GEMM_ATTR] = True
@@ -359,7 +354,6 @@ def test_rotation_without_gemm_never_reaches_an_arch_the_gemm_skips(monkeypatch,
 
 
 def test_rotation_without_gemm_archs_are_the_measured_ones():
-    """Only sm86 was measured (RTX 3060 and 3090); widening this set needs a measurement on the new arch."""
     assert g8.ROTQ_WITHOUT_GEMM_ARCHS == frozenset({(8, 6)})
 
 
@@ -368,7 +362,6 @@ def test_rotation_without_gemm_archs_are_the_measured_ones():
     [((8, 6), True), ((8, 7), False), ((9, 0), False), ((12, 1), False), ((10, 0), False)],
 )
 def test_rotation_without_gemm_reaches_only_sm86(monkeypatch, cap, armed):
-    """sm87 / sm90 / sm121 race the Triton GEMM too but keep today's route (unmeasured); sm100 skips the race."""
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
     lins, groups = _model()
     lins.__dict__[g8.ROTQ_WITHOUT_GEMM_ATTR] = True
@@ -403,8 +396,6 @@ def test_rotation_without_gemm_reaches_only_sm86(monkeypatch, cap, armed):
 def test_rotation_without_gemm_needs_a_lost_latency_verdict(
     monkeypatch, label, probe, timing, armed
 ):
-    """Through the real ``device_config`` / ``unlisted_config``: only a completed latency loss arms the rotation; a
-    failed probe or a timer that raised keeps the old route (``device_config`` is None in all three)."""
     monkeypatch.delenv(g8.ROTQ_WITHOUT_GEMM_ENV, raising = False)
     _Fake(monkeypatch, (8, 6), probe = probe, timing = timing)
     cfg = g8.device_config(0)

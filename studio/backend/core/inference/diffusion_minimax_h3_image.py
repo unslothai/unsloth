@@ -6112,8 +6112,7 @@ def demote_dit_blocks(
     if gemm:
         from .diffusion_int8_gemm import fused_gemm_state
 
-        # rotation-only swaps (sm86 with a lost GEMM check and no CUTLASS winner) run cuBLAS and need no pinned
-        # streaming: they take the pageable fallback exactly as a load with no int8 GEMM lever
+        # Rotation-only swaps need no pinned streaming: they take the pageable fallback, as with no int8 GEMM lever.
         gemm = fused_gemm_state(transformer) is not False
     pageable = isinstance(old, ModuleListStreamer)
     if pageable and int(getattr(old, "streamed", 0) or 0) > 0:

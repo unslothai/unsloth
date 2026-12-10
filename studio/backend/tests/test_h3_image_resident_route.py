@@ -408,9 +408,7 @@ def test_a_pin_failure_under_the_gemm_keeps_every_block_resident(
 def test_a_pin_failure_with_rotation_only_swaps_falls_back_as_without_the_gemm(
     h3i, speed, tmp_path, monkeypatch, pin_failure, arm
 ):
-    """sm86 with a lost Triton GEMM check and no CUTLASS winner swaps rotation-only Linears (cuBLAS after the fused
-    act quant) and still publishes ``h3_int8_gemm_streamed``. Those need no pinned streaming, so a pin failure takes
-    the pageable fallback exactly as a load without the lever; a Linear on the fused GEMM keeps the blocks resident."""
+    """Rotation-only swaps need no pinned streaming (pageable fallback); a fused-GEMM Linear keeps blocks resident."""
     import torch
 
     from core.inference import diffusion_int8_gemm as g8
