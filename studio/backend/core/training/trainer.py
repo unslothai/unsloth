@@ -200,12 +200,13 @@ def _embedding_module_path(model, name: str):
 
 def _block_swap_engaged(trainer) -> Any:
     """The run's offload_layers as the fork veto reads it. "auto" offloads nothing when the model fits, so it
-    counts only once a swapper is attached; a fixed count stands as asked."""
+    counts only once a swapper is attached; a fixed count stands as asked. Core attaches one on its own too: a
+    packed GGUF too big for the card defaults to auto (discrete ROCm included) when the run resolved Off."""
     layers = getattr(trainer, "_offload_layers", 0)
-    if layers != "auto":
+    if layers and layers != "auto":
         return layers
     swapper = getattr(getattr(trainer, "model", None), "_unsloth_block_swap", None)
-    return layers if swapper is not None else 0
+    return "auto" if swapper is not None else 0
 
 
 def _tokenizer_blocks_map_workers(tokenizer) -> bool:
