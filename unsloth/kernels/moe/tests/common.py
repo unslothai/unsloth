@@ -29,6 +29,14 @@ def delimiter_context():
     print_delimiter()
 
 
+# The GPU the tests run on: Intel XPU when present (and no CUDA), else CUDA (also ROCm).
+DEVICE = (
+    "xpu"
+    if not torch.cuda.is_available() and hasattr(torch, "xpu") and torch.xpu.is_available()
+    else "cuda"
+)
+
+
 def make_inputs(
     M,
     N,
@@ -38,11 +46,11 @@ def make_inputs(
     dtype,
     requires_grad = False,
 ):
-    X1 = torch.randn((M, K), device = "cuda", dtype = dtype, requires_grad = requires_grad) / 10
-    X2 = torch.randn((M * topk, N), device = "cuda", dtype = dtype, requires_grad = requires_grad) / 10
-    W1 = torch.randn((E, 2 * N, K), device = "cuda", dtype = dtype, requires_grad = requires_grad) / 10
-    W2 = torch.randn((E, K, N), device = "cuda", dtype = dtype, requires_grad = requires_grad) / 10
-    score = torch.randn((M, E), device = "cuda", dtype = dtype, requires_grad = requires_grad)
+    X1 = torch.randn((M, K), device = DEVICE, dtype = dtype, requires_grad = requires_grad) / 10
+    X2 = torch.randn((M * topk, N), device = DEVICE, dtype = dtype, requires_grad = requires_grad) / 10
+    W1 = torch.randn((E, 2 * N, K), device = DEVICE, dtype = dtype, requires_grad = requires_grad) / 10
+    W2 = torch.randn((E, K, N), device = DEVICE, dtype = dtype, requires_grad = requires_grad) / 10
+    score = torch.randn((M, E), device = DEVICE, dtype = dtype, requires_grad = requires_grad)
     if requires_grad:
         X1.retain_grad()
         X2.retain_grad()
@@ -56,7 +64,7 @@ def make_inputs(
 class DataConfig:
     seq_len: int
     dtype: torch.dtype
-    device: str = "cuda"
+    device: str = DEVICE
     bs: int = 1
 
 
@@ -87,6 +95,13 @@ TOLERANCE = {
     torch.float16: (1e-4, 1e-4),
     torch.float32: (1e-5, 1e-5),
 }
+# On XPU the Triton kernels sum in a different order from the CUDA build, so a few elements per bf16
+# output land 1-2 bf16 steps off torch's bf16 reference. 1e-3 is tighter than one bf16 step (2^-8 relative),
+# and torch's own bf16 result misses it against a float64 reference too. Checked against float64: the XPU
+# kernels' relative error is <= 5.3e-5 (as accurate as torch's bf16 matmul), so bf16 uses the 1e-2 of
+# test_llama4_moe.py there. CUDA keeps 1e-3.
+if DEVICE == "xpu":
+    TOLERANCE[torch.bfloat16] = (1e-2, 1e-2)
 
 
 def assert_equal(ref, tri):
