@@ -933,6 +933,8 @@ def _wrap_cpu_offload_hook(
                     pinned / 2**30,
                     type(mod).__name__,
                 )
+            if pinned:
+                trim_host_heap_after_pin(pinned, type(mod).__name__, logger)
         layout = state.get("pin_layout") if onload and _fast_upload_enabled() else None
         prior_to = mod.__dict__.get("to")
         if layout and prior_to is not None and not getattr(prior_to, _DTYPE_ONLY_TO_ATTR, False):
@@ -1098,6 +1100,55 @@ def _rss_anon_mib() -> Optional[int]:
     except Exception:  # noqa: BLE001 - not Linux, or no procfs
         return None
     return None
+
+
+def _is_denoiser_class(name: str) -> bool:
+    """A diffusers denoiser class name (``WanTransformer3DModel``, ``UNet2DConditionModel``); encoders and VAEs not."""
+    name = str(name or "")
+    return name.startswith("UNet") or ("Transformer" in name and name.endswith("Model"))
+
+
+# "0": the pageable copies a first-onload pin replaced stay in the heap until the render's end trim.
+PIN_HEAP_TRIM_ENV = "UNSLOTH_DIFFUSION_PIN_HEAP_TRIM"
+# Below this a pin freed too little heap to be worth a trim inside the render.
+_PIN_HEAP_TRIM_MIN_BYTES = 256 << 20
+
+
+def trim_host_heap_after_pin(
+    pinned_bytes: int,
+    label: str,
+    logger: Any = None,
+) -> bool:
+    """Return the pageable host copies a first-onload pin just replaced to the OS. glibc keeps them (most weights
+    are under its mmap threshold) until the render's end trim: Wan 2.2 5B held its 4.6 GiB int8 DiT twice, pageable and
+    pinned, beside Inductor's workers through the first render. Tensors untouched; never raises."""
+    if _env_off(PIN_HEAP_TRIM_ENV) or int(pinned_bytes or 0) < _PIN_HEAP_TRIM_MIN_BYTES:
+        return False
+    if _is_denoiser_class(label):
+        # Its first onload opens the first step, where the CUDA-graph race times eager against replay; its large
+        # weights were mmapped chunks glibc already returned (a trim there freed 4-6 MiB on Wan 2.2 5B).
+        return False
+    try:
+        reclaim = _resolve_host_memory_reclaimer()
+        if reclaim is None:
+            return False
+        import time
+
+        before = _rss_anon_mib()
+        began = time.perf_counter()
+        reclaim()
+        took = time.perf_counter() - began
+        after = _rss_anon_mib()
+        if logger is not None and before is not None and after is not None:
+            logger.info(
+                "diffusion.memory: returned %d MiB of heap to the OS after pinning %s (%.0f ms)",
+                before - after,
+                label,
+                took * 1000,
+            )
+        return True
+    except Exception:  # noqa: BLE001 - a trim never fails a render
+        return False
 
 
 def trim_host_heap_after_load(logger: Any = None) -> bool:
@@ -8046,6 +8097,10 @@ def apply_memory_plan(
         pipe._unsloth_applied_plan = None
     except Exception:  # noqa: BLE001
         pass
+    # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
+    from .rocm_shared_mapping import share_pipeline_mapped_weights
+
+    share_pipeline_mapped_weights(pipe, logger)
     tiling_engaged = False
     if plan.vae_tiling:
         tiling_engaged = _enable_vae_saver(pipe, "enable_vae_tiling", "enable_tiling", logger)

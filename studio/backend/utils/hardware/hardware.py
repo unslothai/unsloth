@@ -8550,6 +8550,12 @@ def _probe_backend_visible_gpu_info(device) -> Dict[str, Any]:
                 }
                 for td in torch_devices
             ]
+            if IS_ROCM:
+                # For the UI: training already skips these GPUs (#8792).
+                uncovered = rocm_gpu_ids_without_torch_kernels()
+                for dev in devices:
+                    if dev["index"] in uncovered:
+                        dev["no_torch_kernels"] = True
             if unrepaired_smi_result is not None and len(devices) < len(
                 unrepaired_smi_result.get("devices") or []
             ):

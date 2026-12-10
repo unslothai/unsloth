@@ -3,6 +3,7 @@ and nothing resets it, so every later model generated under bfloat16 autocast. E
 own answer, and the env var only decides for models Unsloth never loaded."""
 
 import ast
+import copy
 import inspect
 import os
 from contextlib import nullcontext
@@ -19,12 +20,16 @@ ENV = "UNSLOTH_BFLOAT16_MIXED_PRECISION"
 STAMP = "_unsloth_bfloat16_mixed_precision"
 
 
-def _load_function(name, namespace):
-    tree = ast.parse(VISION_PATH.read_text(encoding = "utf-8"))
+def _load_function(
+    name,
+    namespace,
+    path = VISION_PATH,
+):
+    tree = ast.parse(path.read_text(encoding = "utf-8"))
     function = next(
         node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name
     )
-    exec(compile(ast.Module(body = [function], type_ignores = []), str(VISION_PATH), "exec"), namespace)
+    exec(compile(ast.Module(body = [function], type_ignores = []), str(path), "exec"), namespace)
     return namespace[name]
 
 
@@ -58,6 +63,9 @@ def _fast_generate(autocasts):
         # The FlashAttention fallback enters the autocast and returns _old_generate at once.
         "_uses_flash_attention_for_generation": lambda config: True,
         "_clear_generation_caches": lambda model: None,
+        "_set_generate_param": _load_function(
+            "_set_generate_param", {"copy": copy}, VISION_PATH.with_name("_utils.py")
+        ),
         "_is_text_seq2seq_config": lambda config: False,
     }
     return _load_function("unsloth_base_fast_generate", namespace), fake_torch

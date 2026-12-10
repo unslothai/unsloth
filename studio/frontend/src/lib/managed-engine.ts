@@ -10,6 +10,17 @@ const FALLBACK_NAMES: Record<string, string> = {
   sglang: "SGLang",
 };
 
+const ENGINE_STAGES: Record<string, "alpha" | "beta"> = {
+  strata: "alpha",
+  tabbyapi: "alpha",
+  vllm: "beta",
+  sglang: "beta",
+};
+
+export function engineStage(id: ManagedEngineId): "alpha" | "beta" | undefined {
+  return Object.hasOwn(ENGINE_STAGES, id) ? ENGINE_STAGES[id] : undefined;
+}
+
 export function isManagedEngineId(value: unknown): value is ManagedEngineId {
   return typeof value === "string" && value.trim() !== "" && value !== "auto";
 }
