@@ -11,8 +11,6 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Torch ports of ggml's reference quantizers (no imatrix), for requantizing merged weights without llama-quantize."""
-
 import torch
 
 __all__ = ["REQUANT_TYPES", "quantize_rows"]
@@ -23,12 +21,12 @@ _GROUP_MAX_EPS = 1e-15
 
 
 def _nearest_int(x):
-    """Round half to even, as ggml's nearest_int (its float-add trick) does."""
+    """Round half to even, as ggml's nearest_int float-add trick does."""
     return torch.round(x)
 
 
 def _sum(x):
-    """Left-to-right sum over the last dim, as ggml's loops do: a pairwise sum flips a few percent of Q5_K blocks."""
+    """Left-to-right sum, as ggml's loops do: a pairwise sum flips a few percent of Q5_K blocks."""
     total = x[..., 0].clone()
     for i in range(1, x.shape[-1]):
         total += x[..., i]
@@ -36,7 +34,7 @@ def _sum(x):
 
 
 def _rdiv(numerator, t):
-    """`numerator / t` as a float32 division: torch's `scalar / tensor` uses a reciprocal, one ulp off that can flip a rounding."""
+    """float32 `numerator / t`: torch's `scalar / tensor` uses a reciprocal, 1 ulp off, which can flip a rounding."""
     return torch.full_like(t, numerator) / t
 
 
@@ -67,7 +65,7 @@ def _make_qkx2_quants(x, weights, nmax, rmin, rdelta, nstep):
     best_error = _sum(weights * (diff * diff))
     lo_best = lo.clone()
     for step in range(nstep + 1):
-        # ggml searches from the best min so far: each step re-centres on it.
+        # As ggml: re-centre each step on the best min so far.
         span = torch.where(flat, torch.ones_like(hi), hi - lo_best)
         shifted = x - lo_best[:, None]
         numerator = _f32(_f32(rmin + _f32(_f32(rdelta) * step)) + nmax)
@@ -99,7 +97,7 @@ def _make_qkx2_quants(x, weights, nmax, rmin, rdelta, nstep):
 
 
 def _make_qx_quants_rmse1(x, nmax):
-    """ggml's make_qx_quants with rmse_type = 1, over rows of x; L holds l + nmax."""
+    """ggml's make_qx_quants (rmse_type = 1) per row; L holds l + nmax."""
     absx = x.abs()
     amax, index = absx.max(dim = -1)
     signed_max = torch.gather(x, -1, index[:, None]).squeeze(-1)
@@ -150,7 +148,7 @@ def _quantize_qk_min(x, nmax, rmin, rdelta, nstep):
     weights = av_x[:, None] + sub.abs()
     scales, mins, L = _make_qkx2_quants(sub, weights, nmax, rmin, rdelta, nstep)
     scales, mins, L = scales.reshape(nb, 8), mins.reshape(nb, 8), L.reshape(nb, 8, 32)
-    # As ggml's running max from +0: a block of -0 mins keeps +0 (clamp would keep the sign bit of -0).
+    # As ggml's running max from +0: -0 mins become +0 (clamp would keep the sign bit).
     max_scale = scales.max(dim = -1).values
     max_scale = torch.where(max_scale > 0, max_scale, 0.0)
     max_min = mins.max(dim = -1).values

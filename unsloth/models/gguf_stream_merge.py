@@ -25,7 +25,7 @@ __all__ = [
 
 STREAM_MERGE_ENV = "UNSLOTH_GGUF_STREAM_MERGE"
 
-# llama.cpp's LLAMA_FTYPE for each quantization_method name save_pretrained_gguf takes.
+# llama.cpp LLAMA_FTYPE per quantization_method name.
 _METHOD_FTYPE = {
     "f32": 0,
     "f16": 1,
@@ -255,7 +255,7 @@ def _lora_layers(model):
 
 
 def _llama_row_orders(rows, config):
-    """Candidate row orders: None, or llama.cpp's rotary permutation. order[r] is the model row GGUF row r stores."""
+    """None or llama.cpp's rotary row permutation; order[r] is the model row stored at GGUF row r."""
     orders = [None]
     text = config.get_text_config() if hasattr(config, "get_text_config") else config
     for heads in {
@@ -275,7 +275,7 @@ def _tokenizer_mismatch(tokenizer, values):
     """Why the tokenizer differs from the GGUF's vocabulary, or None; renames keep the size, so compare tokens."""
     for owner in (tokenizer, getattr(tokenizer, "tokenizer", None)):
         template = getattr(owner, "chat_template", None)
-        # Named variants (default, tool_use) need their own header keys; only one string is rewritten here.
+        # Named variants need their own header keys; only one string is rewritten here.
         if template is not None and not isinstance(template, str):
             return "the chat template has named variants"
     tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
@@ -289,7 +289,7 @@ def _tokenizer_mismatch(tokenizer, values):
         live = tokenizer.convert_ids_to_tokens(list(range(n)))
     except Exception as error:
         return f"the tokenizer's vocabulary could not be read ({type(error).__name__})"
-    # SentencePiece pieces: the GGUF may spell the word boundary "\u2581" as a space (Gemma's runs of spaces).
+    # The GGUF may spell SentencePiece's "\u2581" as a space (Gemma's runs of spaces).
     if [str(t).replace("\u2581", " ") for t in live] != [
         t.replace("\u2581", " ") for t in tokens[:n]
     ]:
@@ -445,7 +445,7 @@ def plan_stream_merge(
             return None, "modules_to_save / trainable tokens"
         if getattr(config, "use_dora", False) or getattr(config, "lora_bias", False):
             return None, "DoRA / LoRA bias"
-        # bias = "all" / "lora_only" trains the base biases, frozen or not later; the copied GGUF biases would drop it.
+        # bias = "all" / "lora_only" trains base biases, which the copied GGUF would not carry.
         if str(getattr(config, "bias", "none") or "none") != "none":
             return None, f"bias = {config.bias!r} trains the base biases"
     for name, parameter in model.named_parameters():
@@ -536,7 +536,7 @@ def _copy_range(src, dst, offset, count):
                 remaining -= done
         except OSError:
             pass
-        # copy_file_range leaves both file positions alone, so seek to where it stopped.
+        # copy_file_range leaves file positions alone; sync them to where it stopped.
         dst.seek(out_position)
         src.seek(offset)
     while remaining:
@@ -603,7 +603,7 @@ def write_stream_merged_gguf(
     with open(layout["path"], "rb") as src, open(output_path, "wb") as dst:
         dst.write(header)
         dst.write(b"\0" * (data_start - len(header)))
-        cursor = 0  # relative to the source's data section
+        cursor = 0
         data_size = layout["file_size"] - layout["data_start"]
         with torch.no_grad():
             for info, name, layer, adapters in plan["targets"]:

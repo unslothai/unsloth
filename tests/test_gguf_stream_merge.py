@@ -13,12 +13,12 @@ from unsloth.models import gguf_packed as gp
 from unsloth.models import gguf_requant as rq
 from unsloth.models import gguf_stream_merge as sm
 
-# sha256 of ggml_quantize_chunk's output (llama.cpp CPU build, no imatrix) for `_golden_input()`.
+# llama.cpp ggml_quantize_chunk sha256s (CPU build, no imatrix) for `_golden_input()`.
 _GGML_GOLDEN = {
-    8: "b7f6a5b378254898cd481831563a42da18b7f44ef5dee531021a8370a758b914",  # Q8_0
-    12: "83c37f4179be9bf072a2f8ea53d406c87b799be4c27dc3748e492165a7e4ac69",  # Q4_K
-    13: "4b80818c589f13268e28bcbc1f5f3c560830ae33f6c2d1cf2d9a6cf8f18d81de",  # Q5_K
-    14: "bd83ce6278a5a4f5866666353028f86e7106c92a214c6cceb7a9d123a5175312",  # Q6_K
+    8: "b7f6a5b378254898cd481831563a42da18b7f44ef5dee531021a8370a758b914",
+    12: "83c37f4179be9bf072a2f8ea53d406c87b799be4c27dc3748e492165a7e4ac69",
+    13: "4b80818c589f13268e28bcbc1f5f3c560830ae33f6c2d1cf2d9a6cf8f18d81de",
+    14: "bd83ce6278a5a4f5866666353028f86e7106c92a214c6cceb7a9d123a5175312",
 }
 
 
@@ -156,9 +156,7 @@ def _packed_lora(tmp_path, file_type = 15):
     with torch.no_grad():
         for name, parameter in model.named_parameters():
             if "lora_B" in name:
-                parameter.normal_(
-                    0, 0.05
-                )  # well above the quantization step, so a dropped delta shows
+                parameter.normal_(0, 0.05)
     return model
 
 
@@ -235,7 +233,7 @@ def test_stream_merge_output_runs_the_merged_model(tmp_path):
         lora = model(input_ids = ids).logits
         with model.disable_adapter():
             plain = model(input_ids = ids).logits
-    # The merged file follows the LoRA model, not the base (requantization error is far below the LoRA change).
+    # Follows the LoRA model, not the base: requantization error is far below the LoRA change.
     assert (merged - lora).abs().max() < 0.25 * (lora - plain).abs().max()
 
 
@@ -296,7 +294,6 @@ def test_tokenizer_edits_take_the_16bit_route(tmp_path):
     model = _packed_lora(tmp_path)
     tokens = [f"t{i}" for i in range(_VOCAB)]
     assert sm.plan_stream_merge(model, _Tokenizer(tokens), "q4_k_m")[0] is not None
-    # A chat template mapping its end of turn onto an existing id renames that token: same length, new vocabulary.
     renamed = list(tokens)
     renamed[7] = "<|im_end|>"
     plan, reason = sm.plan_stream_merge(model, _Tokenizer(renamed), "q4_k_m")
@@ -418,8 +415,6 @@ def test_gguf_export_passes_no_stray_local_to_the_merge():
 
 
 def test_kept_merge_takes_the_16bit_route():
-    """merge_is_disposable = False (SentenceTransformer export) keeps the 16-bit merge, which the streamed route
-    never writes."""
     import ast
     import inspect
 

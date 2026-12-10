@@ -5602,7 +5602,7 @@ def unsloth_save_pretrained_gguf(
         )
         if streamed is not None:
             return streamed
-        # `arguments` below snapshots locals() as save kwargs, so `streamed` is dropped first.
+        # `arguments` snapshots locals() as save kwargs, so drop `streamed` first.
         del streamed
 
     # Will this fit? Ask before the merge. Runs here because `arguments` below snapshots locals(), so a redirected save_directory must be in place first. gpt-oss takes the mxfp4 route, not the merge/convert/quantize one this sizes.
@@ -5952,7 +5952,6 @@ def _stream_merged_gguf_export(
     model_name,
     base_model_name,
 ):
-    """Streamed merged GGUF for a packed GGUF LoRA (gguf_stream_merge.py), or None to take the 16-bit route."""
     from unsloth.models.gguf_packed import is_gguf_packed_model
 
     if not is_gguf_packed_model(model):
@@ -5981,7 +5980,7 @@ def _stream_merged_gguf_export(
     os.makedirs(gguf_directory, exist_ok = True)
     output = os.path.join(gguf_directory, f"{model_name}.{plan['method'].upper()}.gguf")
     partial = _partial_gguf_path(output)
-    # The chat template the converter would write: the tokenizer's, BOS-deduplicated, then restored.
+    # The template the converter would write (BOS-deduplicated); the tokenizer is restored below.
     old_chat_templates = [
         (obj, getattr(obj, "chat_template", None)) for obj in _tokenizer_objects(tokenizer)
     ]

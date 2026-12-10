@@ -3396,7 +3396,7 @@ def _record_gguf_base(
     except Exception:
         return
     model._unsloth_gguf_base = identity
-    # The file for the streamed merge; not part of the identity written into exported LoRA metadata.
+    # Streamed-merge source; not part of the identity written into exported LoRA metadata.
     model._unsloth_gguf_source = os.path.abspath(os.fspath(path))
 
 
