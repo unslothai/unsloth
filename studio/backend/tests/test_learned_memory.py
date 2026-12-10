@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
 import sqlite3
 import pytest
 from core import chat_memory as memory
@@ -79,6 +80,73 @@ def test_tool_writes_follow_the_snapshot_it_was_offered(db):
     memory.clear(None, 2)
     assert _write("language", "Rust", "project-chat").startswith("Error:")
     assert memory.read()["entries"] == {}
+
+
+def test_forgetting_a_key_that_is_not_saved_is_not_reported_as_forgotten(db):
+    key = "note_0f1e2d3c4b5a6978"
+    memory.update(None, key, "I am vegetarian.", 0)
+    assert f"personal.{key}" in memory.context("chat")["text"]
+    tool = memory.offer("chat")[0]["function"]
+    assert (
+        "To forget, use the exact scope and key shown in remembered_facts and never guess."
+        in (tool["parameters"]["properties"]["key"]["description"])
+    )
+    result = _write("dietary_preference", None)
+    assert result.startswith("Memory unchanged: no personal memory has the key dietary_preference")
+    assert "nothing was forgotten" in result
+    assert "Settings > Personalization > Memory" in result
+    assert "without calling update_memory again" in result
+    assert memory.read()["entries"][key]["value"] == "I am vegetarian."
+
+
+def test_repeating_a_forget_keeps_the_loop_breaker(db):
+    memory.update(None, "editor", "Neovim", 0)
+
+    def start_reply():
+        memory.apply_to_request(
+            ChatCompletionRequest(
+                model = "test",
+                thread_id = "project-chat",
+                messages = [ChatMessage(role = "user", content = "Forget my preferred editor")],
+            )
+        )
+        memory.offer("project-chat")
+
+    async def check():
+        start_reply()
+        assert await asyncio.to_thread(_write, "editor", None, "project-chat") == (
+            "Memory updated: personal.editor"
+        )
+        project_miss = await asyncio.to_thread(
+            memory.execute, {"scope": "project", "key": "editor", "value": None}, "project-chat"
+        )
+        assert project_miss.startswith("Memory unchanged: no project memory")
+        memory.offer("project-chat")
+        assert await asyncio.to_thread(_write, "editor", None, "project-chat") == (
+            "Memory unchanged: personal.editor. Requested state already holds; "
+            "answer the user without repeating this call."
+        )
+        start_reply()
+        next_reply = await asyncio.to_thread(_write, "editor", None, "project-chat")
+        assert next_reply.startswith("Memory unchanged: no personal memory")
+
+    asyncio.run(check())
+
+
+def test_forget_miss_reveals_no_saved_facts(db):
+    revision = 0
+    for index in range(30):
+        value = f"secret {index:02d} " + "x" * 40
+        revision = memory.update(None, f"fact_{index:02d}", value, revision)
+    budget = memory.context("chat", 4096)
+    assert budget["omitted"]
+    key = "x" * 64
+    result = _write(key, None)
+    assert result.startswith(f"Memory unchanged: no personal memory has the key {key},")
+    assert "secret" not in result and "fact_" not in result
+    assert len(result.encode()) < 512
+    for invalid_key in (key + "x", "invalid\nkey"):
+        assert _write(invalid_key, None) == "Error: Use a short lowercase key with underscores."
 
 
 def test_opted_out_chats_get_no_memory(db):

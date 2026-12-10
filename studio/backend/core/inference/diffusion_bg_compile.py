@@ -1910,7 +1910,12 @@ def select_module(
         modules = _denoiser_modules(pipe)
     except Exception:  # noqa: BLE001
         return None
-    return modules[0] if len(modules) == 1 else None
+    if len(modules) != 1:
+        return None
+    from .diffusion_tp2 import is_installed
+
+    # replays rebuild the prefix KV cache objects TPStack keys its per-card caches on, and share its comm buffers
+    return None if is_installed(modules[0]) else modules[0]
 
 
 def arm(

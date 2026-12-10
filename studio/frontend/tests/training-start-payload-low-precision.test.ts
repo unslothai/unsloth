@@ -14,6 +14,7 @@ const {
   buildTrainingStartPayload,
   int8FullFinetuningSupported,
   lowPrecisionPayload,
+  loraPrecisionRefusal,
   lowPrecisionSupported,
 } = await import("../src/features/training/api/mappers.ts");
 const { initialTrainingConfigState } = await import(
@@ -206,4 +207,25 @@ test("INT8 full finetuning is sent only for a full finetune on a host that repor
     buildTrainingStartPayload({ ...int8, qatScheme: "int4" }, null, CUDA).qat_scheme,
     "int4",
   );
+});
+
+test("FP8 LoRA and the GGUF int8 base follow Core's verdict for this GPU", () => {
+  const reason = "Unsloth: fp8_lora_tensorwise is refused on rocm: not wired.";
+  const rocm = {
+    ...system("rocm"),
+    lora_precision_support: {
+      fp8_lora: { supported: false, reason },
+      gguf_int8_base: { supported: true, reason: null },
+    },
+  } as SystemInfoResponse;
+  assert.equal(loraPrecisionRefusal(rocm, "fp8_lora"), reason);
+  // A ROCm GPU Core runs it on (gfx12 once Core enables it) keeps the choice.
+  assert.equal(loraPrecisionRefusal(rocm, "gguf_int8_base"), null);
+  // Older backends and pending detection say nothing: the choice stays, the backend refuses at start.
+  assert.equal(loraPrecisionRefusal(system("rocm"), "fp8_lora"), null);
+  assert.equal(
+    loraPrecisionRefusal({ ...CUDA, lora_precision_support: null } as SystemInfoResponse, "fp8_lora"),
+    null,
+  );
+  assert.equal(loraPrecisionRefusal(null, "gguf_int8_base"), null);
 });

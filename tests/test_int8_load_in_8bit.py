@@ -351,8 +351,12 @@ def test_rocm_true_stays_bitsandbytes_and_int8_refuses(wrapped):
     assert wrapped("m", load_in_8bit = True, load_in_4bit = False) == (False, True, False, None)
     from unsloth import precision as P
 
-    with pytest.raises(P.PrecisionRefused):
-        f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16)
+    if P.current_gpu_class() == "rocm_gfx12":
+        # RDNA4 runs the explicit int8 LoRA base (the torch._int_mm route); every other ROCm GPU refuses it.
+        assert f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16) == "int8_lora_rotated"
+    else:
+        with pytest.raises(P.PrecisionRefused):
+            f8t.resolve_fp8_lora("int8_lora", dtype = torch.bfloat16)
 
 
 @pytest.mark.skipif(not _ROCM, reason = "needs a ROCm GPU")

@@ -30,6 +30,8 @@ export interface GpuDevice {
   unified_memory?: boolean;
   /** Host-backed part of the shared pool; the rest is reserved GPU memory. */
   shared_memory_host_backed_gb?: number | null;
+  no_torch_kernels?: boolean;
+  no_llama_kernels?: boolean;
   /** Apple only (MLX, or the "metal" GGUF inventory): Metal's recommendedMaxWorkingSetSize. Absent elsewhere and on older backends. */
   metal_working_set_gb?: number | null;
   /** Live readings from the same probe as vram_used_gb; absent where the backend has none. */
@@ -77,6 +79,10 @@ export interface SystemInfoResponse {
   checkpoint_quant_dequant_only?: string[];
   /** Full Finetuning can train in int8 here (NVIDIA 8.0+ and a Core with it). Absent on older backends. */
   int8_full_finetuning?: boolean;
+  /** Core's verdict per LoRA precision choice on this host; null while pending, {} when nothing is gated. */
+  lora_precision_support?: Partial<
+    Record<"fp8_lora" | "gguf_int8_base", { supported: boolean; reason: string | null }>
+  > | null;
   /** Windows: an existing home older than the managed torch. Null or absent otherwise. */
   repair_recommendation?: RepairRecommendation | null;
   /** Whether group offload can stream torchao weights. Absent on older backends. */

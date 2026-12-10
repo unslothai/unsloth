@@ -103,20 +103,179 @@ function salvageLines(region: string, proven: boolean): Salvage {
   return { records, damaged };
 }
 
+const QUOTE = 34; // "
+const BACKSLASH = 92; // \
+const OPEN_BRACE = 123; // {
+const CLOSE_BRACE = 125; // }
+const OPEN_BRACKET = 91; // [
+const CLOSE_BRACKET = 93; // ]
+const COMMA = 44;
+const COLON = 58;
+const SPACE = 32;
+const TAB = 9;
+const NEWLINE = 10;
+const RETURN = 13;
+
+const TOO_LARGE =
+  "One chat in this export is too large to read in a single piece. " +
+  "Split the export and import the pieces separately.";
+const STUDIO_BACKUP_START = /^\s*\{\s*\n\s*"(?:exportedAt|version)"\s*:/;
+
+function isSpace(code: number): boolean {
+  return code === SPACE || code === TAB || code === NEWLINE || code === RETURN;
+}
+
+async function* replay(
+  head: TextChunk[],
+  rest: AsyncIterator<TextChunk>,
+): AsyncGenerator<TextChunk> {
+  try {
+    yield* head;
+    for (let next = await rest.next(); !next.done; next = await rest.next()) {
+      yield next.value;
+    }
+  } finally {
+    // Closing the file's reader is what for-await did before the head was peeked.
+    await rest.return?.();
+  }
+}
+
+// A Studio backup is one object that can outgrow the longest string, so it is parsed member by member.
+async function* studioBackupRecords(
+  chunks: AsyncIterator<TextChunk>,
+  options: StreamJsonOptions,
+): AsyncGenerator<unknown> {
+  let text = "";
+  let at = 0;
+  const pull = async () => {
+    const next = await chunks.next();
+    if (next.done) return false;
+    options.onBytes?.(next.value.bytes);
+    text = text.slice(at) + next.value.text;
+    at = 0;
+    return true;
+  };
+  const peek = async () => {
+    for (;;) {
+      while (at < text.length && isSpace(text.charCodeAt(at))) at++;
+      if (at < text.length) return text.charCodeAt(at);
+      if (!(await pull())) return -1;
+    }
+  };
+  const take = async (...expected: number[]) => {
+    const code = await peek();
+    if (!expected.includes(code)) throw new SyntaxError("The backup is damaged.");
+    at++;
+    return code;
+  };
+  const value = async (): Promise<unknown> => {
+    await peek();
+    const pieces: string[] = [];
+    let start = at;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    scan: for (;;) {
+      for (; at < text.length; at++) {
+        const code = text.charCodeAt(at);
+        if (inString) {
+          if (escaped) escaped = false;
+          else if (code === BACKSLASH) escaped = true;
+          else if (code === QUOTE) {
+            inString = false;
+            if (depth === 0) {
+              at++;
+              break scan;
+            }
+          }
+        } else if (code === QUOTE) inString = true;
+        else if (code === OPEN_BRACE || code === OPEN_BRACKET) depth++;
+        else if (code === CLOSE_BRACE || code === CLOSE_BRACKET) {
+          if (depth === 0) break scan;
+          if (--depth === 0) {
+            at++;
+            break scan;
+          }
+        } else if (depth === 0 && (code === COMMA || isSpace(code))) break scan;
+      }
+      pieces.push(text.slice(start));
+      at = text.length;
+      start = at;
+      if (!(await pull())) break;
+      start = 0;
+    }
+    pieces.push(text.slice(start, at));
+    return JSON.parse(pieces.join(""));
+  };
+  const members = async (read: () => Promise<unknown>) => {
+    const entries: [string, unknown][] = [];
+    if ((await peek()) === CLOSE_BRACE) {
+      at++;
+      return entries;
+    }
+    do {
+      const key = await value();
+      if (typeof key !== "string") throw new SyntaxError("The backup is damaged.");
+      await take(COLON);
+      entries.push([key, await read()]);
+    } while ((await take(COMMA, CLOSE_BRACE)) === COMMA);
+    return entries;
+  };
+  const member = async (): Promise<unknown> => {
+    const code = await peek();
+    if (code === OPEN_BRACE) {
+      at++;
+      return Object.fromEntries(await members(value));
+    }
+    if (code !== OPEN_BRACKET) return value();
+    at++;
+    const items: unknown[] = [];
+    if ((await peek()) === CLOSE_BRACKET) {
+      at++;
+      return items;
+    }
+    do items.push(await value());
+    while ((await take(COMMA, CLOSE_BRACKET)) === COMMA);
+    return items;
+  };
+
+  let record: unknown;
+  try {
+    await take(OPEN_BRACE);
+    record = Object.fromEntries(await members(member));
+  } catch (error) {
+    if (error instanceof RangeError) throw new RangeError(TOO_LARGE);
+    if (!(error instanceof SyntaxError)) throw error;
+    options.onMalformed?.(text.slice(at).trim());
+    return;
+  }
+  yield record;
+  yield* streamJsonRecords(replay([{ text: text.slice(at), bytes: 0 }], chunks), options);
+}
+
 export async function* streamJsonRecords(
   chunks: AsyncIterable<TextChunk>,
   options: StreamJsonOptions = {},
 ): AsyncGenerator<unknown> {
-  const QUOTE = 34; // "
-  const BACKSLASH = 92; // \
-  const OPEN_BRACE = 123; // {
-  const CLOSE_BRACE = 125; // }
-  const OPEN_BRACKET = 91; // [
-  const CLOSE_BRACKET = 93; // ]
-  const SPACE = 32;
-  const TAB = 9;
-  const NEWLINE = 10;
-  const RETURN = 13;
+  const source = chunks[Symbol.asyncIterator]();
+  const head: TextChunk[] = [];
+  let opening = "";
+  while (opening.length < 64) {
+    const next = await source.next();
+    if (next.done) break;
+    head.push(next.value);
+    opening += next.value.text;
+  }
+  if (STUDIO_BACKUP_START.test(opening)) {
+    const rest = replay(head, source);
+    try {
+      yield* studioBackupRecords(rest, options);
+    } finally {
+      await rest.return(undefined);
+    }
+    return;
+  }
+  chunks = replay(head, source);
 
   let buffer = "";
   let scan = 0;
@@ -142,12 +301,7 @@ export async function* streamJsonRecords(
       buffer = consumed > 0 ? buffer.slice(consumed) + chunk.text : buffer + chunk.text;
     } catch (error) {
       // Only a single huge record can hit the engine's max string length; translate the RangeError.
-      if (error instanceof RangeError) {
-        throw new RangeError(
-          "One chat in this export is too large to read in a single piece. " +
-            "Split the export and import the pieces separately.",
-        );
-      }
+      if (error instanceof RangeError) throw new RangeError(TOO_LARGE);
       throw error;
     }
     scan -= consumed;

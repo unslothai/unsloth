@@ -231,12 +231,12 @@ function MemoryEstimateHeader({
       onClick={() => onExpandedChange(!expanded)}
       aria-expanded={expanded}
       aria-controls={contentId}
-      aria-label={`Estimated Memory Usage: ${expanded ? "Hide" : "Show"} breakdown`}
+      aria-label={`Max Memory Usage: ${expanded ? "Hide" : "Show"} breakdown`}
       className="group flex min-h-8 w-full items-center justify-between gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       <span className="flex min-w-0 items-center gap-2">
         <span className="min-w-0 text-ui-13 font-medium leading-[1.25] tracking-nav text-foreground">
-          Estimated Memory Usage
+          Max Memory Usage
         </span>
         <span className="shrink-0 rounded-md bg-[rgb(0_0_0_/_calc(0.04*var(--contrast-wash-gain,1)))] px-1.5 py-0.5 text-ui-10 font-medium uppercase tracking-wide text-muted-foreground dark:bg-muted">
           Beta

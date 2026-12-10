@@ -42,6 +42,7 @@ import { KeylessApiAccessLink } from "../components/keyless-api-access-link";
 import { ModelAliasesSection } from "../components/model-aliases-section";
 import { ModelAutoSwitchSection } from "../components/model-auto-switch-section";
 import { ModelMemorySection } from "../components/model-memory-section";
+import { RemoteAccessSection } from "../components/remote-access-section";
 import { MonitorLink } from "../components/monitor-link";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { SettingsSection } from "../components/settings-section";
@@ -327,6 +328,8 @@ export function ApiKeysTab() {
 
       {isOwner ? (
         <>
+          <RemoteAccessSection title="Cloudflare HTTPS" inline={true} />
+
           <ModelMemorySection variant="api" />
 
           <ModelAutoSwitchSection />

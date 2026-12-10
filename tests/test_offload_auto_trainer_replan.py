@@ -19,11 +19,15 @@ NAMES = (
     "_replan_auto_offload_safely",
     "_trainer_offload_replan_skip",
     "replan_auto_offload_for_trainer",
+    "_replan_load_auto_offload_for_adapters",
+    "_wrapper_chain",
     "_optimizer_state_bytes_per_param",
     "_auto_offload_host_bytes",
     "_auto_offload_too_big_message",
     "AutoOffloadDoesNotFit",
     "_reserve_is_measured",
+    "_trainer_batch",
+    "_promote_disk_layers_for_trainer",
 )
 GIB = 2**30
 SRC = open(UTILS, encoding = "utf-8").read()

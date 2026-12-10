@@ -1137,7 +1137,204 @@ def _case_teardown_abort(rank, world, tmp):
     return {"rank": rank}
 
 
+def _case_coalesced_adapter_gather(rank, world, tmp, arch):
+    """Adapter gathers (tp_full_state_dict, save_tp_adapter's selection, gather_replica "adapters") make one
+    coalesced all_gather instead of one per sharded tensor, bitwise equal to UNSLOTH_COALESCED_GATHER=0."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor
+
+    from unsloth.models import tp_replica
+
+    repo, overrides = ARCHS[arch]
+    model = build(repo, overrides)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    _train(model, _batch(model), 1, tpn.tp_clip_grad_norm_)
+    calls = {"gather": 0, "full_tensor": 0}
+    orig_gather, orig_full = dist.all_gather_into_tensor, DTensor.full_tensor
+
+    def gather(*a, **k):
+        calls["gather"] += 1
+        return orig_gather(*a, **k)
+
+    def full_tensor(self, *a, **k):
+        calls["full_tensor"] += 1
+        return orig_full(self, *a, **k)
+
+    def replica_adapters():
+        tp_replica.gather_replica(model, select = "adapters")
+        out = {n: p.detach().clone() for n, p in model.named_parameters() if "lora_" in n}
+        tp_replica.release_replica(model)
+        return out
+
+    def run():
+        out = {}
+        for name, fn in (
+            ("state", lambda: tpn.tp_full_state_dict(model, adapters_only = True)),
+            ("peft", lambda: tpn._peft_state_dict(model)),
+            ("replica", replica_adapters),
+        ):
+            calls.update(gather = 0, full_tensor = 0)
+            out[name] = ({k: v.detach().clone() for k, v in fn().items()}, dict(calls))
+        return out
+
+    dist.all_gather_into_tensor, DTensor.full_tensor = gather, full_tensor
+    try:
+        os.environ.pop("UNSLOTH_COALESCED_GATHER", None)
+        os.environ.pop("UNSLOTH_COALESCED_GATHER_BUCKET_MB", None)
+        head = run()
+        os.environ["UNSLOTH_COALESCED_GATHER"] = "0"
+        base = run()
+    finally:
+        os.environ.pop("UNSLOTH_COALESCED_GATHER", None)
+        dist.all_gather_into_tensor, DTensor.full_tensor = orig_gather, orig_full
+    sharded = sum(
+        1
+        for n, p in model.named_parameters()
+        if "lora_" in n and isinstance(p, DTensor) and any(pl.is_shard() for pl in p.placements)
+    )
+    return {"head": head, "base": base, "sharded": sharded}
+
+
+def _case_replica_adapters_tight_memory(rank, world, tmp):
+    """A rank without room for every adapter at once (the non-writer of a save too) makes all ranks gather
+    per tensor: same collectives everywhere, same result."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor
+
+    from unsloth.models import tp_replica
+
+    os.environ.pop("UNSLOTH_COALESCED_GATHER", None)
+    os.environ.pop("UNSLOTH_COALESCED_GATHER_BUCKET_MB", None)
+    repo, overrides = ARCHS["llama"]
+    model = build(repo, overrides)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    calls = {"gather": 0, "full_tensor": 0}
+    orig_gather, orig_full, orig_room = (
+        dist.all_gather_into_tensor,
+        DTensor.full_tensor,
+        tp_replica._room,
+    )
+    squeeze = []
+
+    def gather(*a, **k):
+        calls["gather"] += 1
+        return orig_gather(*a, **k)
+
+    def full_tensor(self, *a, **k):
+        calls["full_tensor"] += 1
+        return orig_full(self, *a, **k)
+
+    def room(need, free, device):
+        if squeeze:  # rank 1 refuses the first (coalesced) budget only
+            squeeze.pop()
+            free = 0
+        return orig_room(need, free, device)
+
+    def adapters(tight):
+        squeeze[:] = [True] if tight and rank == 1 else []
+        calls.update(gather = 0, full_tensor = 0)
+        tp_replica.gather_replica(model, select = "adapters", keep = rank == 0)
+        out = {n: p.detach().clone() for n, p in model.named_parameters() if "lora_" in n}
+        if rank == 0:
+            tp_replica.release_replica(model)
+        return out, dict(calls)
+
+    dist.all_gather_into_tensor, DTensor.full_tensor, tp_replica._room = gather, full_tensor, room
+    try:
+        roomy, roomy_calls = adapters(False)
+        tight, tight_calls = adapters(True)
+    finally:
+        dist.all_gather_into_tensor, DTensor.full_tensor, tp_replica._room = (
+            orig_gather,
+            orig_full,
+            orig_room,
+        )
+    same = rank != 0 or (
+        list(roomy) == list(tight) and all(torch.equal(roomy[k], tight[k]) for k in roomy)
+    )
+    return {"roomy": roomy_calls, "tight": tight_calls, "same": same}
+
+
+def _case_coalesce_disagreement(rank, world, tmp):
+    """Rank-local kill switch, bucket cap or memory differing across ranks: every rank gathers per tensor,
+    so the collective sequences match and nothing aborts."""
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor
+
+    from unsloth.models import tp_replica
+
+    os.environ.pop("UNSLOTH_COALESCED_GATHER", None)
+    os.environ.pop("UNSLOTH_COALESCED_GATHER_BUCKET_MB", None)
+    repo, overrides = ARCHS["llama"]
+    model = build(repo, overrides)
+    mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("tp",))
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    calls = {"gather": 0}
+    orig_gather, orig_free = dist.all_gather_into_tensor, tpn._local_free_bytes
+
+    def gather(*a, **k):
+        calls["gather"] += 1
+        return orig_gather(*a, **k)
+
+    def paths():
+        out = {}
+        for name, fn in (
+            ("state", lambda: tpn.tp_full_state_dict(model, adapters_only = True)),
+            ("peft", lambda: tpn._peft_state_dict(model)),
+        ):
+            calls["gather"] = 0
+            out[name] = ({k: v.detach().clone() for k, v in fn().items()}, calls["gather"])
+        calls["gather"] = 0
+        tp_replica.gather_replica(model, select = "adapters")
+        out["replica"] = (
+            {n: p.detach().clone() for n, p in model.named_parameters() if "lora_" in n},
+            calls["gather"],
+        )
+        tp_replica.release_replica(model)
+        return out
+
+    res = {}
+    dist.all_gather_into_tensor = gather
+    try:
+        ref = paths()
+        for name, env, free in (
+            ("kill_switch", {"UNSLOTH_COALESCED_GATHER": "0"}, None),
+            ("bucket_cap", {"UNSLOTH_COALESCED_GATHER_BUCKET_MB": "8"}, None),
+            ("memory", {}, 0),
+        ):
+            mine = env if rank == 0 else {}
+            os.environ.update(mine)
+            if free is not None and rank == 1:
+                tpn._local_free_bytes = lambda device: free
+            try:
+                got = paths()
+            finally:
+                for key in mine:
+                    os.environ.pop(key, None)
+                tpn._local_free_bytes = orig_free
+            res[name] = {
+                k: [
+                    n,
+                    list(got[k][0]) == list(ref[k][0])
+                    and all(torch.equal(got[k][0][x], ref[k][0][x]) for x in ref[k][0]),
+                ]
+                for k, (_, n) in got.items()
+            }
+    finally:
+        dist.all_gather_into_tensor = orig_gather
+    res["ref"] = {k: n for k, (_, n) in ref.items()}
+    return res
+
+
 CASES = {
+    "coalesced_adapter_gather": _case_coalesced_adapter_gather,
+    "coalesce_disagreement": _case_coalesce_disagreement,
+    "replica_adapters_tight_memory": _case_replica_adapters_tight_memory,
     "parity": _case_parity,
     "save_subgroup": _case_save_subgroup,
     "fused": _case_fused,
@@ -1737,3 +1934,44 @@ def test_trainer_length_samplers_resume_like_an_uninterrupted_run(dp, strategy):
 def test_a_rank_that_finished_is_not_failed_by_an_abort_in_teardown():
     # The sampler-resume ranks finished and then died with -6 in interpreter teardown.
     assert _spawn("teardown_abort", 2) == [{"rank": 0}, {"rank": 1}]
+
+
+@pytest.mark.parametrize("arch", ["llama", "phi3"])
+def test_tp2_adapter_gathers_coalesced_bitwise(arch):
+    """phi3: fused qkv / gate_up adapters, so the coalesced gather also goes through the part unpermute."""
+    skip_unsupported(arch)
+    for res in _spawn("coalesced_adapter_gather", 2, arch = arch):
+        assert res["sharded"] > 4, res["sharded"]
+        for name in ("state", "peft", "replica"):
+            head, head_calls = res["head"][name]
+            base, base_calls = res["base"][name]
+            assert head_calls == {"gather": 1, "full_tensor": 0}, (name, head_calls)
+            assert base_calls["gather"] == 0 and base_calls["full_tensor"] >= res["sharded"], (
+                name,
+                base_calls,
+            )
+            assert list(head) == list(base) and any("lora_" in k for k in head), name
+            for key in base:
+                assert (
+                    head[key].dtype == base[key].dtype and head[key].shape == base[key].shape
+                ), key
+                assert torch.equal(
+                    head[key].view(-1).view(torch.uint8), base[key].view(-1).view(torch.uint8)
+                ), (name, key)
+
+
+def test_replica_adapters_fall_back_per_tensor_when_a_rank_lacks_room():
+    for res in _spawn("replica_adapters_tight_memory", 2):
+        assert res["roomy"] == {"gather": 1, "full_tensor": 0}, res
+        assert res["tight"]["gather"] == 0 and res["tight"]["full_tensor"] > 4, res
+        assert res["same"], res
+
+
+def test_ranks_that_disagree_on_coalescing_all_gather_per_tensor():
+    for res in _spawn("coalesce_disagreement", 2):
+        assert res["ref"] == {"state": 1, "peft": 1, "replica": 1}, res
+        for case in ("kill_switch", "bucket_cap", "memory"):
+            assert res[case] == {"state": [0, True], "peft": [0, True], "replica": [0, True]}, (
+                case,
+                res,
+            )

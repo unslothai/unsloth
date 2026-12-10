@@ -754,6 +754,18 @@ async def video_load_progress(
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
+    # Off the loop: load_progress() walks the Hub cache (a stat per blob) and the first call builds the
+    # backend; on a busy disk or under host-memory pressure either takes seconds and would stall every request.
+    answer = await asyncio.to_thread(_video_load_progress_answer)
+    if not isinstance(answer, dict):
+        return answer
+    from hub.utils.host_paths import redact_load_progress
+
+    return VideoLoadProgressResponse(**redact_load_progress(answer, via_api_key = via_api_key))
+
+
+def _video_load_progress_answer():
+    """A ready response (saving, preparing, hidden), or the engine's raw progress dict for the route to redact."""
     from core.inference.chat_swap_kv import saving_progress
 
     saving = saving_progress("video")
@@ -770,9 +782,7 @@ async def video_load_progress(
     progress = get_video_backend().load_progress()
     fraction = byte_fraction(progress.get("downloaded_bytes"), progress.get("expected_bytes"))
     log_media_load_progress("video", progress.get("phase"), fraction)
-    from hub.utils.host_paths import redact_load_progress
-
-    return VideoLoadProgressResponse(**redact_load_progress(progress, via_api_key = via_api_key))
+    return progress
 
 
 _generation_account: Optional[str] = None
@@ -3177,11 +3187,13 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
         )
     fam = None
     pinned = None
+    h3_task = None
     if resident_renders and status.get("loaded"):
         if account_access.managed_account():
             account_access.require_media_generation_access(status, "video")
         snapshot, state = backend.generation_snapshot()
         fam = getattr(state, "family", None)
+        h3_task = getattr(state, "h3_task", None)
         # Judged on this resident: the start refuses another one rather than render on it.
         pinned = _resident_identity(snapshot, state) if state is not None else None
         if fam is not None:
@@ -3197,6 +3209,16 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
     resident = status.get("repo_id") if fam is not None else None
     model = public_model_id(str(resident or request.model or "video"))
     width, height = request.width, request.height
+    if fam is not None and request.first_frame and not (width and height):
+        # The canvas the start frame resolves to, as /v1/videos judges it (LTX-2.5 matches the source's aspect,
+        # an i2v pipeline the nearest preset), so the queue's size and batch key are the clip's own.
+        try:
+            canvas = _keyframe_canvas(
+                fam, h3_task, request.first_frame, request.last_frame, (width, height)
+            )
+            width, height = int(canvas[2]), int(canvas[3])
+        except Exception:  # noqa: BLE001 -- the start refuses an unreadable frame; here it keeps the preset
+            pass
     presets = defaults.get("resolution_presets") or []
     if not (width and height) and presets:
         width, height = int(presets[0][0]), int(presets[0][1])
@@ -3750,7 +3772,7 @@ def _batch_shape(entry: _QueuedVideo) -> Optional[tuple]:
     family = entry.clip_key[0] if entry.clip_key else None
     if family not in video_batch.BATCH_FAMILIES:
         return None
-    first_frame_ok = family in video_batch.FIRST_FRAME_FAMILIES
+    first_frame_ok = video_batch.first_frame_batches(family)
     resolved = getattr(entry, "batch_guidance", None)
     resolved_fps = getattr(entry, "batch_fps", None)
     if entry.kind == "page":

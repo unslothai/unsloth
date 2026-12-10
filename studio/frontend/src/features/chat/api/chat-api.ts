@@ -25,7 +25,7 @@ import { dismissCarveoutAdviceForModel, showCarveoutAdvice } from "@/features/ig
 import { consumeNativePathToken } from "@/features/native-intents/api";
 // eslint-disable-next-line no-restricted-imports
 import { checkDiskSpace } from "@/features/settings/low-disk-check";
-import { formatApiErrorBody } from "@/lib/format-fastapi-error";
+import { formatApiErrorBody, readFastApiError } from "@/lib/format-fastapi-error";
 import {
   type ModelRuntime,
   withModelLoadNotice,
@@ -929,6 +929,24 @@ export function advertisedThreadPatchGuards(): boolean | null {
   return advertisedPatchGuards;
 }
 
+let chatSleepSupport = false;
+const chatSleepSupportListeners = new Set<() => void>();
+
+export function chatSleepSupported(): boolean {
+  return chatSleepSupport;
+}
+
+export function subscribeChatSleepSupport(listener: () => void): () => void {
+  chatSleepSupportListeners.add(listener);
+  return () => chatSleepSupportListeners.delete(listener);
+}
+
+function noteChatSleepSupport(supported: boolean): void {
+  if (chatSleepSupport === supported) return;
+  chatSleepSupport = supported;
+  for (const listener of chatSleepSupportListeners) listener();
+}
+
 function noteAdvertisedPatchGuards(data: unknown): void {
   const advertised = readAdvertisedPatchGuards(data);
   if (advertised !== null) advertisedPatchGuards = advertised;
@@ -971,10 +989,14 @@ export interface SidebarRowRecord {
   /** Compare rows: each pane's own title, by `threadIds` position. */
   threadTitles?: string[] | null;
   projectId?: string | null;
+  sleepUntil?: number | null;
+  sleepEvent?: string | null;
+  wokeAt?: number | null;
 }
 
 export interface SidebarRowsRequest {
   archived: boolean;
+  sleeping: boolean;
   projectId: string | null;
   unfiledOnly: boolean;
   includeIds: string[] | null;
@@ -1009,6 +1031,7 @@ export async function fetchSidebarRows(
   }
   const body: SidebarRowsRequest = {
     archived: request.archived,
+    sleeping: request.sleeping,
     projectId: request.projectId,
     unfiledOnly: request.unfiledOnly,
     includeIds: request.includeIds,
@@ -1018,15 +1041,18 @@ export async function fetchSidebarRows(
     limit: request.limit,
     cursor: request.cursor,
   };
+  // Only when asked for: a server without sleep rejects a field it does not know.
+  const sent = request.sleeping ? body : { ...body, sleeping: undefined };
   const response = await authFetch("/api/chat/sidebar/rows", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify(sent),
   });
   if (response.status === 404 || response.status === 405) return null;
   if (response.status === 400 && request.cursor) throw new SidebarCursorRejectedError();
-  const data = await parseJsonOrThrow<SidebarRowsPage>(response);
+  const data = await parseJsonOrThrow<SidebarRowsPage & { sleep?: boolean }>(response);
   noteAdvertisedPatchGuards(data);
+  noteChatSleepSupport(data.sleep === true);
   return {
     rows: Array.isArray(data.rows) ? data.rows : [],
     nextCursor: data.nextCursor ?? null,
@@ -2391,13 +2417,34 @@ export async function* streamChatCompletions(
   }
 }
 
+/** One non-streamed local completion's text; a failure throws the server's message, else `${failure} (status)`. */
+export async function completeChat(
+  payload: Omit<OpenAIChatCompletionsRequest, "stream">,
+  options: { signal?: AbortSignal; failure: string },
+): Promise<string> {
+  const response = await authFetch("/api/inference/chat/completions", {
+    method: "POST",
+    signal: options.signal,
+    // A speech model would echo the prompt back as content; refuse instead.
+    headers: { "Content-Type": "application/json", "X-Unsloth-Require-Text": "1" },
+    body: JSON.stringify({ ...payload, stream: false }),
+  });
+  if (!response.ok) throw new Error(await readFastApiError(response, options.failure));
+  const data = (await response.json()) as { choices?: { message?: { content?: string | null } }[] };
+  return data.choices?.[0]?.message?.content ?? "";
+}
+
 export async function generateAudio(
   payload: OpenAIChatCompletionsRequest,
   signal: AbortSignal,
+  options: { requireText?: boolean } = {},
 ): Promise<AudioGenerationResponse> {
   const response = await authFetch("/api/inference/chat/completions", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.requireText ? { "X-Unsloth-Require-Text": "1" } : {}),
+    },
     body: JSON.stringify({ ...payload, stream: false }),
     signal,
   });

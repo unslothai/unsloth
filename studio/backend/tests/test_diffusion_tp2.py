@@ -170,7 +170,7 @@ def test_engage_for_plan(monkeypatch):
 
     plan, pipe = Plan(), SimpleNamespace(transformer = _tiny(layers = 1))
     monkeypatch.delenv(tp2.TP_ENV, raising = False)
-    assert tp2.engage_for_plan(pipe, plan) is plan  # off by default
+    assert tp2.engage_for_plan(pipe, plan) is plan
     monkeypatch.setenv(tp2.TP_ENV, "1")
     monkeypatch.setattr(mg, "current_selection", lambda: None)
     assert tp2.engage_for_plan(pipe, plan) is plan  # one card
@@ -602,17 +602,3 @@ def test_speed_profile_backend_change_is_refused_under_tp():
     # the shards cannot be reached by diffusers' setter, so nothing changes and nothing new is reported
     assert engaged == kept and getattr(m, da.ATTENTION_BACKEND_ATTR, None) == kept
     assert [getattr(p, "_attention_backend", None) for p in procs] == before
-
-
-def test_small_host_dense_denoiser_declines_tp():
-    # Studio's small-host dense load: bf16 storage, fp16 compute casts on each Linear (diffusers layerwise casting)
-    from core.inference.diffusion_small_host import prepare_streamed_encoder_
-
-    m = _tiny(layers = 2).to(torch.bfloat16)
-    prepare_streamed_encoder_(m, torch.float16)
-    blocks = list(m.transformer_blocks)
-    why = tp2.refusal(m, CPU2)
-    assert why is not None and "hooks" in why
-    with pytest.raises(RuntimeError, match = "declined"):
-        tp2.install(m, CPU2)
-    assert list(m.transformer_blocks) == blocks

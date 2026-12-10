@@ -245,7 +245,7 @@ test("sandbox results retain files, images and the run's session", () => {
   });
 });
 
-test("an edit_file result is wrapped only when it created a file", () => {
+test("edit_file records its session for both creates and edits, with a file chip only for creates", () => {
   const carried: Carried[] = [];
   const replay = createGenerationToolRecovery(carried, "run").apply;
   replay(start("a"), 0, 1);
@@ -259,17 +259,19 @@ test("an edit_file result is wrapped only when it created a file", () => {
     "saved-session",
   );
   replay(start("b"), 0, 3);
-  replay({ ...end("b"), result: "Edited index.html (1 replacement)" }, 0, 4, "saved-session");
+  replay({ ...end("b"), result: "Edited ./site/index.html (1 replacement)" }, 0, 4, "saved-session");
   assert.deepEqual((carried[0].part as Record<string, unknown>).result, {
     text: "Created index.html (2 lines)",
     files: [{ name: "index.html", size: 12 }],
     images: [],
     sessionId: "saved-session",
   });
-  assert.equal(
-    (carried[1].part as Record<string, unknown>).result,
-    "Edited index.html (1 replacement)",
-  );
+  assert.deepEqual((carried[1].part as Record<string, unknown>).result, {
+    text: "Edited ./site/index.html (1 replacement)",
+    files: [],
+    images: [],
+    sessionId: "saved-session",
+  });
 });
 
 test("MCP image results remain structured and malformed envelopes remain readable", () => {

@@ -2320,10 +2320,8 @@ _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
     (IMAGES_PAGE, "@[50rem]:", "pt", "60px", 1),
     (DIFFUSION_TRAIN_PANEL, "@[50rem]:", "pt", "42px", 1),
     (DIFFUSION_TRAIN_PANEL, "", "pt", "42px", 1),
-    # Hand-set sidebar lengths stay put as labels grow, so rows clip their text; seven 30px rows
-    # (ref 11589 drop-cue row, ref 12016 second section header, ref 12927 pinned-pages label) and
-    # ref 13575 removed the inline rename input (one 30px, one 39px indent).
-    (APP_SIDEBAR, "", "h", "30px", 7),
+    # Hand-set sidebar row heights stay put as labels grow, so rows clip; this counts the eight 30px ones.
+    (APP_SIDEBAR, "", "h", "30px", 8),
     (APP_SIDEBAR, "", "gap", "8.5px", 6),
     (APP_SIDEBAR, "", "pl", "39px", 1),
     # The 34px pill controls in the media headers are checked in all three spellings, since a
@@ -2336,7 +2334,7 @@ _LENGTHS_THAT_MUST_KEEP_THE_SCALE = (
     (AUDIO_PAGE, "[&>button]:", "h", "34px", 1),
     (VIDEO_PAGE, "!", "h", "34px", 1),
     (CHAT_PAGE, "!", "size", "30px", 1),
-    (CHAT_PAGE, "", "size", "30px", 2),
+    (CHAT_PAGE, "", "size", "30px", 3),
     (CHAT_HEADER_MENU, "", "size", "30px", 2),
     (BROWSER_TOGGLE, "", "size", "30px", 1),
 )

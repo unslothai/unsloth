@@ -186,6 +186,32 @@ def test_sanitize_query_redacts_bearer_token():
     assert token not in cleaned
     assert "summarize" in cleaned
     assert "bearer of bad news" in _sanitize_public_query("write about the bearer of bad news")
+    for prose in ("how does bearer authentication work", "Bearer Authentication vs Basic"):
+        assert _sanitize_public_query(prose) == prose
+    for value in ("kzvqmtprxwjyhfn", "authentication.Ab9", "authentication\\/Ab9"):
+        assert _sanitize_public_query(f"debug bearer {value} 401") == "debug 401"
+
+
+def test_sanitize_query_keeps_public_token_labels():
+    assert _sanitize_public_query("splunk SPLUNK_TOKEN=0123abcd-89ab hec") == "splunk SPLUNK_ hec"
+    for query in (
+        'figma {"design_token":"color.primary"} example',
+        "css design_token=blue",
+        "dotnet cancellation-token: ct",
+        "Authorization: Basic",
+        '"Authorization: Bearer" header syntax',
+        "tokenizer.pad_token = tokenizer.eos_token",
+        "unk_token=<unk> cls-token: [CLS]",
+    ):
+        assert _sanitize_public_query(query) == query
+    for nested in (
+        "url=https://example.com/?SPLUNK_TOKEN=Hunter2b",
+        "see https://example.com/?a=1&keypad_token=Hunter2b",
+        "url=https://example.com/?redesign_token=Hunter2b",
+    ):
+        assert "Hunter2b" not in _sanitize_public_query(nested)
+    cleaned = _sanitize_public_query("pad_token=x api_token=Hunter2b")
+    assert "pad_token=x" in cleaned and "Hunter2b" not in cleaned
 
 
 def test_sanitize_query_redacts_scheme_and_credential_in_authorization_header():

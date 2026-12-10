@@ -401,7 +401,7 @@ def optimizer_state_bytes(
         return None
     name = str(getattr(optim, "value", optim)).strip().lower()
     # None keeps the float32 AdamW charge; _static_bytes multiplies by numel, so return bytes per element.
-    total = _state_size_module().state_bytes_fn(name, model, world = world)
+    total = _state_size_module().state_bytes_fn(name, model, world = world, sharded = True)
     if total is None:
         return None
     return lambda p: total(p) / max(1, p.numel())

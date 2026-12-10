@@ -33,14 +33,38 @@ def _extract(
     path,
     functions,
     assigns = (),
+    provided = None,
 ):
     src = open(path, encoding = "utf-8").read()
-    out = []
-    for node in ast.parse(src).body:
+    body = ast.parse(src).body
+    module_names = {
+        target.id
+        for node in body
+        if isinstance(node, ast.Assign)
+        for target in node.targets
+        if isinstance(target, ast.Name)
+    } | {node.name for node in body if isinstance(node, ast.FunctionDef)}
+    out, read = [], set()
+    for node in body:
         if isinstance(node, ast.FunctionDef) and node.name in functions:
             out.append(ast.get_source_segment(src, node))
+            read |= {
+                n.id
+                for n in ast.walk(node)
+                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
+            }
         elif isinstance(node, ast.Assign) and getattr(node.targets[0], "id", None) in assigns:
             out.append(ast.get_source_segment(src, node))
+    # With `provided` (the names the exec namespace supplies), a module constant or helper the extracted code
+    # reads but these lists leave out fails here by name instead of as a NameError deep in a test.
+    missing = (
+        []
+        if provided is None
+        else sorted((read & module_names) - set(functions) - set(assigns) - set(provided))
+    )
+    assert (
+        not missing
+    ), f"the extracted functions read module globals not extracted with them: {missing}"
     return "\n\n".join(out)
 
 
@@ -132,6 +156,8 @@ def resolve(monkeypatch):
                 "ddp_auto_block_swap_launch",
                 "auto_offload_for_launch",
                 "_as_bytes",
+                "expert_lora_shortfall_note",
+                "_placement_report",
             ),
             (
                 "_TRUTHY",
@@ -141,7 +167,10 @@ def resolve(monkeypatch):
                 "_PLANNED_DEVICE_MAPS",
                 "TRANSFORMERS_PLACEMENT_STRATEGIES",
                 "_BLOCK_SWAP_PLANNER_KEYS",
+                "_LAST_AUTO_PLAN",
+                "AUTOMATIC_DEVICE_MAPS",
             ),
+            provided = ns,
         ),
         ns,
     )

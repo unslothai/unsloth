@@ -459,3 +459,45 @@ def test_wrapped_hip_oom_does_not_mark_the_int8_gemm_broken(monkeypatch):
     with pytest.raises(torch.cuda.OutOfMemoryError):
         rdna._mm_launch(xq, xs, wq, ws, None, torch.bfloat16)
     assert rdna._STATE["broken"] is None
+
+
+def test_preraced_keys_keep_today_without_a_race(env, monkeypatch):
+    # gfx1151 ships "today's tile" verdicts for the FLUX.3 Klein shapes: no candidate runs, nothing is stored
+    monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
+    monkeypatch.setitem(race.PRERACED_TODAY, "gfx1151", frozenset({KEY}))
+    env["ms"] = {"today": 10.0, FAST: 5.0}
+    assert _call(env) is None
+    assert env["launches"] == [] and env["store"].puts == []
+    rep = race.report()
+    assert rep["races"] == 0 and rep["keys"]["cuda:0|" + KEY]["source"] == "preraced"
+
+
+def test_preraced_keys_are_per_arch_and_per_key(env, monkeypatch):
+    monkeypatch.setitem(race.PRERACED_TODAY, "gfx1151", frozenset({KEY}))
+    env["ms"] = {"today": 10.0, FAST: 5.0}
+    monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1201")
+    assert _call(env) == FAST  # another arch races
+    race.reset()
+    monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
+    assert _call(env, n = 512) == FAST  # another shape races
+
+
+def test_forced_race_ignores_the_preraced_table(env, monkeypatch):
+    monkeypatch.setattr(race, "_card_arch", lambda index: "gfx1151")
+    monkeypatch.setitem(race.PRERACED_TODAY, "gfx1151", frozenset({KEY}))
+    monkeypatch.setenv(race.TILE_RACE_ENV, "1")
+    env["ms"] = {"today": 10.0, FAST: 5.0}
+    assert _call(env) == FAST
+
+
+def test_shipped_preraced_keys_name_todays_gfx1151_tile():
+    # each shipped key carries the tile gfx1151 builds today for its shape, so the verdict keeps the default build
+    keys = race.PRERACED_TODAY["gfx1151"]
+    assert len(keys) == 6
+    for skey in keys:
+        nk, mb, dt, b, today = skey.split("|")
+        n, k = (int(v) for v in nk.split("x"))
+        assert (n, k) in ((3072, 3072), (18432, 3072), (3072, 9216)) and mb in ("m4096", "m8192")
+        assert dt == "torch.bfloat16" and b == "bias0"
+        cfg = rdna._mm_cfg(int(mb[1:]), k, "gfx1151")
+        assert race._skey((0, n, k, int(mb[1:]), "torch.bfloat16", False), cfg) == skey

@@ -262,6 +262,7 @@ try:
         _is_big_endian_gguf_path,
         _is_imatrix_path,
         _is_mtp_drafter,
+        has_nested_export,
         is_audio_input_type,
         decision_layout,
         is_decision_model,
@@ -296,6 +297,7 @@ except ImportError:
         _is_big_endian_gguf_path,
         _is_imatrix_path,
         _is_mtp_drafter,
+        has_nested_export,
         is_audio_input_type,
         decision_layout,
         is_decision_model,
@@ -1826,6 +1828,7 @@ async def get_model_config(
 
             selected_snapshot = prefer_local_cache and inspection_target != model_name
             bnb_4bit = False
+            config_read = False
             # Raw config.json of the target the worker loads: declarative fields only, never a repo's auto_map.
             try:
                 from utils.transformers_version import _load_config_json
@@ -1833,6 +1836,7 @@ async def get_model_config(
 
                 _cfg = _load_config_json(inspection_target, hf_token = hf_token)
                 if isinstance(_cfg, dict):
+                    config_read = True
                     quant = _cfg.get("quantization_config")
                     bnb_4bit = (
                         isinstance(quant, dict)
@@ -1859,8 +1863,19 @@ async def get_model_config(
                 is_decision, layout = True, "llm"
                 config_dict = load_llm_decision_defaults()
 
-            from utils.models.training_defaults import model_training_recommendations
+            from utils.models.training_defaults import (
+                model_training_recommendations,
+                non_text_fallback_defaults,
+            )
 
+            if config_dict == load_model_defaults("default"):
+                config_dict = non_text_fallback_defaults(
+                    config_dict,
+                    is_vision = is_vision,
+                    is_audio = audio_type is not None,
+                    is_embedding = is_embedding,
+                    modality_known = config_read,
+                )
             config_dict = model_training_recommendations(
                 config_dict,
                 is_vision = is_vision,
@@ -3057,6 +3072,11 @@ async def delete_finetuned_model(
         if target_path.is_symlink() or target_path.is_file():
             target_path.unlink()
         else:
+            if source == "exported" and has_nested_export(target_path):
+                raise HTTPException(
+                    status_code = 409,
+                    detail = "This folder holds another exported model; delete that one first",
+                )
             shutil.rmtree(target_path)
 
         if target_path.exists() or target_path.is_symlink():
@@ -3738,14 +3758,14 @@ async def get_kv_cache_estimate(
                     # Import here: these names are local to _resolve_mtp_drafter.
                     from core.inference.llama_cpp import (
                         _companion_snapshot_sibling,
-                        _is_dflash_drafter_path,
+                        _pick_dflash_sidecar,
                         _pick_dspark,
                         _snapshot_dir_of,
                     )
 
+                    # Same pick as the launch (root, or MTP/ for Qwen4, Q8_0 first), so estimate and load agree.
                     def _pick_dflash(candidates: list[str]) -> Optional[str]:
-                        hits = sorted(f for f in candidates if _is_dflash_drafter_path(f))
-                        return hits[0] if hits else None
+                        return _pick_dflash_sidecar(candidates, Path(path).name, [repo_id, path])
 
                     _caps = be.probe_server_capabilities() or {}
                     if _snapshot_dir_of(path) is not None:

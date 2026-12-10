@@ -23,6 +23,12 @@ bf16 / fp16, channels-last input, and only once both hold for this process:
 The transformed input is built per band of tile rows, so the workspace stays under ``WORKSPACE_MIB`` at any resolution
 or tile size; a call that cannot get its workspace falls back to cuDNN.
 
+Seeded replay: Winograd and cuDNN round differently, so a load's routing is fixed at its first decode. The verdicts
+bound and the warm state at that moment hold for the life of the load; a race that lands later is persisted and
+binds from the next load, and a warm-up that lands later serves the next load too. A returning process (every
+verdict stored, kernels cached) waits up to ``LATCH_WARM_WAIT_S`` at its first decode for the cached warm-up, so it
+routes the same as every other returning process.
+
 ``UNSLOTH_VAE_WINOGRAD_CUDA``: ``0`` off (cuDNN everywhere), ``1`` every eligible conv once warm (no race), unset = the
 raced verdict. ``UNSLOTH_VAE_WINOGRAD_CUDA_WORKSPACE_MIB`` caps the workspace (default 256)."""
 
@@ -81,6 +87,15 @@ _ATTR = "_unsloth_wino_cuda"
 # conv -> (weight key, (36, K) filter scales); outside the module so a deep copy never carries a source-card tensor
 _SCALES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _LAST_CALL: list = [0.0]
+# Per-load routing latch (seeded replay): bind_at_load stamps each planned conv with a load number; the first call of
+# that load snapshots the warm set, and each conv keeps the verdict it had at its first call of the load.
+_LOAD_ATTR = "_unsloth_wino_load"
+_LATCH_ATTR = "_unsloth_wino_latch"
+_LOADS: list = [0]
+_LOAD_WARM: dict = {}  # load number -> frozenset of (device index, dtype name) warm at the load's first decode
+_LOAD_WARM_KEEP = 64
+# A returning process's cached warm-up takes 0.3-1.8 s and starts at load: the first decode waits at most this long.
+LATCH_WARM_WAIT_S = 10.0
 
 
 def mode() -> str:
@@ -359,9 +374,67 @@ def bind(
 
 
 def unbind(conv: Any) -> None:
-    if hasattr(conv, _ATTR):
-        delattr(conv, _ATTR)
+    for attr in (_ATTR, _LOAD_ATTR, _LATCH_ATTR):
+        if hasattr(conv, attr):
+            delattr(conv, attr)
     _SCALES.pop(conv, None)
+
+
+def _new_load(convs: Any) -> int:
+    """Stamp a load's convs with a fresh load number (their routing latches again at its first decode)."""
+    with _LOCK:
+        _LOADS[0] += 1
+        load = _LOADS[0]
+    for conv in convs:
+        try:
+            setattr(conv, _LOAD_ATTR, load)
+            if hasattr(conv, _LATCH_ATTR):
+                delattr(conv, _LATCH_ATTR)
+        except AttributeError:
+            pass
+    return load
+
+
+def _await_cached_warm(key: tuple) -> None:
+    """A returning process's cached warm-up still in flight at the first decode: wait for it (bounded), so this load
+    routes like every other returning process instead of on how long the denoise took."""
+    job = _JOB[0]
+    if job is None or not job.fast or key in _WARM:
+        return
+    deadline = time.monotonic() + LATCH_WARM_WAIT_S
+    while (
+        key not in _WARM
+        and _JOB[0] is job
+        and job.fast
+        and not job.cancelled
+        and _STATE["failed"] is None
+        and time.monotonic() < deadline
+    ):
+        time.sleep(0.02)
+
+
+def _latched(conv: Any, load: int, verdict: Any, key: Optional[tuple]) -> tuple:
+    """(verdict, warm set) this conv routes on for the rest of load ``load``: frozen at its first call of the load."""
+    latch = getattr(conv, _LATCH_ATTR, None)
+    if latch is not None and latch[0] == load:
+        return latch[1], latch[2]
+    with _LOCK:
+        warm = _LOAD_WARM.get(load)
+    if warm is None:
+        if key is not None:
+            _await_cached_warm(key)
+        with _LOCK:
+            warm = _LOAD_WARM.get(load)
+            if warm is None:
+                warm = _LOAD_WARM[load] = frozenset(_WARM)
+                _STATS["latched_loads"] = _STATS.get("latched_loads", 0) + 1
+                while len(_LOAD_WARM) > _LOAD_WARM_KEEP:
+                    _LOAD_WARM.pop(next(iter(_LOAD_WARM)))
+    try:
+        setattr(conv, _LATCH_ATTR, (load, verdict, warm))
+    except AttributeError:
+        pass
+    return verdict, warm
 
 
 def _scale_for(conv: Any, weight: Any, bound: float) -> Any:
@@ -387,7 +460,8 @@ def maybe_conv(
     """The Winograd conv of ``x`` (already causally padded in time) when this conv's verdict, warm kernels, shape and
     memory allow it; else None and the caller runs cuDNN. Never raises."""
     bound_verdict = getattr(conv, _ATTR, None)
-    if bound_verdict is None:
+    load = getattr(conv, _LOAD_ATTR, None)
+    if bound_verdict is None and load is None:
         return None
     torch = _torch()
     if _compiling_or_capturing(torch):
@@ -396,6 +470,20 @@ def maybe_conv(
     m = mode()
     if m == "off" or _STATE["failed"] is not None:
         return None
+    warm = _WARM
+    if load is not None:
+        # the routing this load's first decode saw (verdicts raced or kernels warmed later serve the next load)
+        try:
+            key = (
+                (_index(x.device), _dtype_name(x.dtype))
+                if getattr(x.device, "type", None) == "cuda"
+                else None
+            )
+        except Exception:  # noqa: BLE001
+            key = None
+        bound_verdict, warm = _latched(conv, load, bound_verdict, key)
+        if bound_verdict is None:
+            return None
     try:
         index, dname, min_hw, bound, min_d = bound_verdict[:5]
         if x.shape[2] < min_d:
@@ -427,7 +515,7 @@ def maybe_conv(
         ):
             COUNTS["fallback_shape"] += 1
             return None
-        if (index, dname) not in _WARM:
+        if (index, dname) not in warm:
             COUNTS["fallback_cold"] += 1
             return None
         weight = conv.weight
@@ -507,6 +595,7 @@ _STATS: dict = {
     "warmed": 0,
     "fast_warms": 0,
     "warm_ms": None,
+    "latched_loads": 0,
     "last": {},
 }
 
@@ -826,6 +915,7 @@ def bind_at_load(
                 unbind(conv)
             return out
         device, dtype, card, plan = planned
+        _new_load({id(conv): conv for _, pairs, _ in plan.values() for conv, _ in pairs}.values())
         records: dict = {}
         missing = []
         for skey in plan:
@@ -1243,6 +1333,7 @@ def reset() -> None:
     cancel_idle()
     with _LOCK:
         _WARM.clear()
+        _LOAD_WARM.clear()
         _STATE["failed"] = None
         _STATS.update(
             races = 0,
@@ -1253,6 +1344,7 @@ def reset() -> None:
             warmed = 0,
             fast_warms = 0,
             warm_ms = None,
+            latched_loads = 0,
             last = {},
         )
         _STORE[0] = None

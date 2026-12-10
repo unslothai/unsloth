@@ -352,7 +352,14 @@ if _assume_constant is not None:
 
 
 @torch.no_grad()
-def factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype):
+def factored_dora_weight_norm(
+    weight,
+    lora_A_weight,
+    lora_B_weight,
+    scaling,
+    dtype,
+    base_norm = None,
+):
     """Row norm of weight + scaling * lora_B_weight @ lora_A_weight, without forming the product.
 
     weight: (d_out, d_in), float16 / bfloat16. lora_A_weight: (r, d_in). lora_B_weight: (d_out, r).
@@ -365,7 +372,10 @@ def factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dty
         A = lora_A_weight.to(acc)
         B = lora_B_weight.to(acc)
         WA = _cross_term_fp32(weight, lora_A_weight).to(acc)
-        base = torch.linalg.vector_norm(weight, ord = 2, dim = 1, dtype = torch.float32).to(acc).square_()
+        if base_norm is None:
+            base_norm = torch.linalg.vector_norm(weight, ord = 2, dim = 1, dtype = torch.float32)
+        # Out of place: base_norm may be a cached tensor.
+        base = base_norm.to(acc).square()
         cross = (WA.t() * B).sum(1).mul_(2.0 * scaling)
         quad = ((B @ (A @ A.t())) * B).sum(1).mul_(scaling * scaling)
         norm_sq = base + cross + quad
@@ -390,8 +400,10 @@ if _NORM_CACHE:
         _NORM_CACHE = False
 
 _PEEK_BEFORE_DEQUANT = os.environ.get("UNSLOTH_DORA_PEEK_NORM_CACHE", "1") != "0"
+_BASE_NORM_CACHE = os.environ.get("UNSLOTH_DORA_BASE_NORM_CACHE", "1") != "0"
 
 _NORM_ENTRIES = {}
+_BASE_NORM_ENTRIES = {}
 _NORM_EPOCH = 0
 
 
@@ -530,6 +542,53 @@ def _peek_cached_norm(
     return entry[5]
 
 
+def _cached_base_norm(weight, base_weight, scales):
+    # Row norm of a frozen base, kept across optimizer steps; a trainable base can change without a version bump.
+    if base_weight.requires_grad:
+        _BASE_NORM_ENTRIES.pop(id(base_weight), None)
+        return None
+    if (
+        not _BASE_NORM_CACHE
+        or base_weight.is_inference()
+        or any(t.is_inference() for t in scales)
+        or _uncacheable(weight.device)
+    ):
+        return None
+    try:
+        key = (
+            _NORM_EPOCH,
+            _version_key(base_weight),
+            tuple(_version_key(t) for t in scales),
+            tuple(weight.shape),
+            weight.dtype,
+            weight.device,
+            getattr(getattr(base_weight, "quant_state", None), "dtype", None),
+        )
+    except RuntimeError:
+        return None
+    bw_id = id(base_weight)
+    entry = _BASE_NORM_ENTRIES.get(bw_id)
+    if (
+        entry is not None
+        and entry[0] == key
+        and entry[1]() is base_weight
+        and len(entry[2]) == len(scales)
+        and all(ref() is t for ref, t in zip(entry[2], scales))
+        and (torch.is_inference_mode_enabled() or not entry[3].is_inference())
+    ):
+        return entry[3]
+    base_norm = torch.linalg.vector_norm(weight, ord = 2, dim = 1, dtype = torch.float32)
+    if entry is None or entry[1]() is not base_weight:
+        weakref.finalize(base_weight, _BASE_NORM_ENTRIES.pop, bw_id, None)
+    _BASE_NORM_ENTRIES[bw_id] = (
+        key,
+        weakref.ref(base_weight),
+        tuple(weakref.ref(t) for t in scales),
+        base_norm,
+    )
+    return base_norm
+
+
 def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scaling, dtype):
     # Entries are replaced, never written in place, so a saved graph stays valid.
     key = _norm_cache_key(
@@ -553,7 +612,10 @@ def _cached_norm(weight, lora_A_weight, lora_B_weight, base_weight, scales, scal
         STATS["norm_cached"] += 1
         return hit[5]
     STATS["norm"] += 1
-    norm = factored_dora_weight_norm(weight, lora_A_weight, lora_B_weight, scaling, dtype)
+    base_norm = _cached_base_norm(weight, base_weight, scales)
+    norm = factored_dora_weight_norm(
+        weight, lora_A_weight, lora_B_weight, scaling, dtype, base_norm = base_norm
+    )
     if entry is None or entry[1]() is not lora_A_weight:
         weakref.finalize(lora_A_weight, _NORM_ENTRIES.pop, a_id, None)
     _NORM_ENTRIES[a_id] = (
