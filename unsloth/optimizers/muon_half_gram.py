@@ -228,15 +228,25 @@ _GRAM_SCALE = 512.0
 # (exact) to norm ~1 in float16, each R = Y Y^T is scaled back by 1 / kappa^2 in the Gram kernel's epilogue (its float16 rounding then drops only
 # the cross terms such a matrix's iteration does not see: the iteration is linear there), and the result by
 # 1 / kappa. Normalized matrices (norm within a factor 1.41 of 1) get kappa = 1 exactly: unchanged.
+# Below norm 1 the iteration grows a matrix by up to |a| per step until its singular values saturate near 1, so kappa
+# is capped to keep the scaled iterate's spectral norm (which bounds every entry) under _GRAM_SCALE * _KAPPA_HEADROOM:
+# a single-entry 1e-3 matrix lifted to norm 1 would otherwise reach 512 * 487 in float16 and overflow.
 _KAPPA_LOG2_MAX = 100
+_KAPPA_HEADROOM = 64.0
+_KAPPA_SATURATION = 1.25  # bound on the iterate's spectral norm once a singular value has saturated
 
 
-def _kappa(X):
-    """(B, 1, 1) float32 powers of two, 1 for a normalized matrix, up to 2^_KAPPA_LOG2_MAX for a near-zero one."""
+def _kappa(X, growth = 1.0):
+    """(B, 1, 1) float32 powers of two, 1 for a normalized matrix, up to 2^_KAPPA_LOG2_MAX for a near-zero one.
+    growth: the iteration's gain on a tiny singular value (|a| ** steps)."""
     acc = torch.float64 if X.dtype == torch.float64 else torch.float32
     norm = torch.linalg.vector_norm(X, dim = (-2, -1), keepdim = True, dtype = acc)
-    log2 = torch.round(-torch.log2(norm.clamp(min = 2.0**-_KAPPA_LOG2_MAX)))
-    return torch.exp2(log2.clamp(min = 0, max = _KAPPA_LOG2_MAX))
+    norm = norm.clamp(min = 2.0**-_KAPPA_LOG2_MAX)
+    peak = torch.clamp(norm * growth, max = _KAPPA_SATURATION)
+    log2 = torch.minimum(
+        torch.round(-torch.log2(norm)), torch.floor(torch.log2(_KAPPA_HEADROOM / peak))
+    )
+    return torch.exp2(log2.clamp(min = 0, max = _KAPPA_LOG2_MAX)).float()
 
 
 # The m x m matrices (R, B, T, Q) are held times this power of two, so their small cross terms stay out of float16's
@@ -266,7 +276,7 @@ def gram_newton_schulz_sym(
         # Row-major like newton_schulz_sym: a tall (transposed) input would otherwise tune and compile the first
         # Gram on a column-major layout and the later blocks on another, after the input is gone.
         # Scaled before the cast: X's small entries reach float16 intact.
-        kappa = _kappa(X)
+        kappa = _kappa(X, max(abs(a), 1.0) ** sum(blocks))
         Y = torch.empty(X.shape, dtype = inner, device = X.device)
         torch.mul(X, kappa * _GRAM_SCALE, out = Y)
         inv_kappa2 = ((1.0 / kappa) ** 2).reshape(-1).contiguous()

@@ -816,7 +816,7 @@ def test_float16_gram_keeps_near_zero_matrices(monkeypatch, norm):
             err,
         )  # float16 Gram: ~4e-3 on gaussians, the direct bfloat16 path ~1e-2
     # kappa = 1 for the normalized matrix: identical to scaling by the constant alone
-    monkeypatch.setattr(kernel, "_kappa", lambda X: torch.ones(X.size(0), 1, 1))
+    monkeypatch.setattr(kernel, "_kappa", lambda X, growth = 1.0: torch.ones(X.size(0), 1, 1))
     plain = kernel.gram_newton_schulz_sym([Xb.clone()], CO, (2, 2, 1)).double()
     assert torch.equal(plain[0], out[0])
 
@@ -833,3 +833,33 @@ def test_kappa_is_one_for_normalized_and_a_power_of_two_otherwise():
     assert k[1] == 2.0 ** round(-torch.log2(torch.tensor(1e-20)).item())
     assert k[2] == 2.0**kernel._KAPPA_LOG2_MAX  # zero matrix: capped, result stays 0
     assert torch.equal(torch.log2(k), torch.round(torch.log2(k)))
+
+
+@pytest.mark.parametrize("norm", [1e-2, 3e-3, 1e-3, 1e-4, 1e-9, 1e-30])
+@pytest.mark.parametrize("kind", ["single_entry", "outlier_column"])
+def test_float16_gram_keeps_concentrated_near_zero_matrices_finite(monkeypatch, norm, kind):
+    """A near-zero matrix grows by |a| per step until it saturates: lifted to norm 1 with its mass in one entry (or
+    one column, an outlier channel's gradient) it overflowed float16 to inf. kappa is capped by that growth."""
+    kernel = _kernel_module()
+    monkeypatch.setattr(kernel, "sym_gram", _torch_sym_gram)
+    g = torch.Generator().manual_seed(0)
+    X = torch.zeros(64, 160, dtype = torch.float64)
+    if kind == "single_entry":
+        X[3, 7] = 1.0
+    else:
+        X[:, 5] = torch.randn(64, generator = g, dtype = torch.float64)
+    Xb = (X / X.norm() * norm).to(torch.bfloat16)[None]
+    out = kernel.gram_newton_schulz_sym([Xb.clone()], CO, (2, 2, 1)).double()
+    assert torch.isfinite(out).all()
+    ref = _ns64_raw(Xb)
+    assert ((out - ref).norm() / ref.norm()).item() < 2e-2
+
+
+def test_kappa_cap_follows_the_iteration_growth():
+    kernel = _kernel_module()
+    X = torch.zeros(3, 8, 16, dtype = torch.float32)
+    X[:, 0, 0] = torch.tensor([1.0, 1e-2, 1e-30])
+    k = kernel._kappa(X, 3.4445**5).view(-1)
+    assert k[0] == 1  # normalized: unchanged
+    peak = torch.clamp(X.flatten(1).norm(dim = 1) * k * 3.4445**5, max = kernel._KAPPA_SATURATION * k)
+    assert (peak <= kernel._KAPPA_HEADROOM).all(), peak
