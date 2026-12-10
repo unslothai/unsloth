@@ -4785,3 +4785,47 @@ def test_torchao_floor_reads_an_interpolated_literal():
     )
     assert nv._install_cell_lower_bound(imported, "torchao") is None
     assert nv.rule_inst_003_peft_torchao(imported, colab, "nb.ipynb", 0) != []
+
+    # The merged stream keeps Python-only cells (see cmd_lint), so a rebinding between two
+    # install cells wins over the earlier assignment instead of being invisible to the scan.
+    spanning = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '_torchao = "torchao==0.10.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(spanning, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(spanning, colab, "nb.ipynb", 0) != []
+    spanning_high = spanning.replace('"torchao==0.10.0"', '"torchao>=0.17.0"')
+    assert nv._install_cell_lower_bound(spanning_high, "torchao") == "0.17.0"
+    obscured = spanning.replace('"torchao==0.10.0"', "pick()")
+    assert nv._install_cell_lower_bound(obscured, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(obscured, colab, "nb.ipynb", 0) != []
+
+    # A later upper bound that excludes the credited floor caps the version below it, so the
+    # earlier floor no longer holds; a cap above the floor leaves it in place.
+    capped = "\n".join(
+        [
+            '_torchao = "torchao>=0.16.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+            '!pip install --no-deps --force-reinstall "torchao<=0.15.0"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(capped, "torchao") is None
+    assert nv.rule_inst_003_peft_torchao(capped, colab, "nb.ipynb", 0) != []
+    capped_interp = "\n".join(
+        [
+            '!pip install "torchao>=0.16.0"',
+            '_torchao = "torchao<=0.15.0"',
+            '!uv pip install -qqq --no-deps --upgrade "{_torchao}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(capped_interp, "torchao") is None
+    assert (
+        nv._install_cell_lower_bound(
+            '!pip install "torchao>=0.16.0"\n!pip install "torchao<=0.20.0"', "torchao"
+        )
+        == "0.16.0"
+    )

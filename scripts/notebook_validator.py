@@ -2338,21 +2338,43 @@ def _install_cell_lower_bound(
         for raw in inv.packages:
             variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}", raw.strip())
             if variable is not None and _placeholder_is_quoted(inv.raw, variable.group(1)):
-                interpolated = _interpolated_lower_bound(
-                    install_cell, variable.group(1), target, environment, inv.line_no
-                )
-                ver, exact = interpolated if interpolated is not None else (None, False)
-            else:
-                ver = _spec_lower_bound(raw, target, environment)
-                exact = ver is not None and _spec_is_exact_pin(raw, target, environment)
-            if ver is None:
+                literals = _interpolated_literals(install_cell, variable.group(1), inv.line_no)
+                if literals is None:
+                    # The binding cannot be read, so this line installs the target as an
+                    # unknown spec and replaces whatever an earlier line installed.
+                    best = None
+                    continue
+                if literals and not any(
+                    (sp := parse_spec(literal)) is not None and sp.name == target
+                    for literal in literals
+                ):
+                    continue  # the interpolated packages are not the target
+                floored = _literal_floor(literals, target, environment)
+                if floored is not None:
+                    ver, exact = floored
+                    if exact:
+                        best = ver
+                    elif best is None or cmp_versions(ver, best) > 0:
+                        best = ver
+                    continue
+                cap = _literal_cap(literals, target, environment)
+                if cap is not None and best is not None and _cap_excludes(cap, best):
+                    best = None
+                elif not literals:
+                    best = None  # no binding reaches this install; it installs an unknown spec
                 continue
-            if exact:
-                # A later exact pin replaces whatever an earlier line installed, so it
-                # floors the cell on its own instead of feeding the maximum so far.
-                best = ver
-            elif best is None or cmp_versions(ver, best) > 0:
-                best = ver
+            ver = _spec_lower_bound(raw, target, environment)
+            if ver is not None:
+                if _spec_is_exact_pin(raw, target, environment):
+                    # A later exact pin replaces whatever an earlier line installed, so it
+                    # floors the cell on its own instead of feeding the maximum so far.
+                    best = ver
+                elif best is None or cmp_versions(ver, best) > 0:
+                    best = ver
+                continue
+            cap = _spec_upper_bound(raw, target, environment)
+            if cap is not None and best is not None and _cap_excludes(cap, best):
+                best = None
     return best
 
 
@@ -2374,6 +2396,32 @@ def _spec_is_exact_pin(raw: str, target: str, environment: dict[str, str] | None
     )
 
 
+def _spec_upper_bound(
+    raw: str, target: str, environment: dict[str, str] | None
+) -> tuple[str, bool] | None:
+    """The most restrictive cap a spec places on `target`, as (version, inclusive), or None."""
+    sp = parse_spec(raw)
+    if sp is None or sp.name != target or not _requirement_applies(raw, environment):
+        return None
+    caps = [(ver, op == "<=") for op, ver in sp.pins if op in ("<=", "<")]
+    if not caps:
+        return None
+
+    def by_restrictiveness(left: tuple[str, bool], right: tuple[str, bool]) -> int:
+        by_version = cmp_versions(left[0], right[0])
+        if by_version:
+            return by_version
+        return (left[1] > right[1]) - (left[1] < right[1])  # on a tie, `<` restricts more
+
+    return min(caps, key = functools.cmp_to_key(by_restrictiveness))
+
+
+def _cap_excludes(cap: tuple[str, bool], floor: str) -> bool:
+    """Whether no version at or above `floor` satisfies the cap (version, inclusive)."""
+    version, inclusive = cap
+    return cmp_versions(version, floor) < 0 if inclusive else cmp_versions(version, floor) <= 0
+
+
 def _placeholder_is_quoted(raw_line: str, variable: str) -> bool:
     """Whether every `{variable}` in the shell line sits inside quotes, so `>` in its value cannot redirect."""
     occurrences = list(re.finditer(r"\{\s*" + re.escape(variable) + r"\s*\}", raw_line))
@@ -2387,20 +2435,15 @@ def _placeholder_is_quoted(raw_line: str, variable: str) -> bool:
     return True
 
 
-def _interpolated_lower_bound(
-    install_cell: str,
-    variable: str,
-    target: str,
-    environment: dict[str, str] | None,
-    before_line: int,
-) -> tuple[str, bool] | None:
-    """Floor of `pip install "{_torchao}"`: the lowest floor among the literals assigned to it before the install.
+def _interpolated_literals(install_cell: str, variable: str, before_line: int) -> list[str] | None:
+    """The string literals `pip install "{_torchao}"` can expand to, or None when they cannot be read.
 
     Every binding before the install must be a plain assignment of a string literal, or a conditional choosing
-    between literals, that floors `target`; anything else, a parameter or import binding included, could hold
-    any value, so it guarantees nothing. At least one binding must be guaranteed to reach the install (a skipped
-    conditional assignment leaves whatever an earlier cell bound). Returns the floor and whether every literal
-    is an exact pin, so a later interpolated pin can replace an earlier floor like a literal one."""
+    between literals; anything else, a parameter or import binding included, could hold any value, so it
+    guarantees nothing. At least one binding must be guaranteed to reach the install (a skipped conditional
+    assignment leaves whatever an earlier cell bound), and only bindings from the last guaranteed assignment
+    onward can reach it, since that assignment overwrites every earlier one. An empty list means no binding
+    in the merged stream reaches the install at all."""
     python, continued = [], False
     for line in install_cell.splitlines():
         # Shell and magic lines become `pass` at their indent; their continuations disappear.
@@ -2481,7 +2524,7 @@ def _interpolated_lower_bound(
                 and isinstance(node.targets[0], ast.Name)
                 and node.targets[0].id == variable
             ):
-                found.append((node.value, guards, install_guards))
+                found.append((node.value, guards, install_guards, node.lineno))
             if (
                 isinstance(node, ast.Name)
                 and node.id == variable
@@ -2548,10 +2591,12 @@ def _interpolated_lower_bound(
         stores += function_stores
     if stores != len(values):
         return None  # bound some other way too, such as `+=`, a loop or an unpacking
-    if values and not any(guards <= install_guards for _, guards, install_guards in values):
+    guaranteed = [line for _, guards, install_guards, line in values if guards <= install_guards]
+    if values and not guaranteed:
         return None  # every known binding can be skipped, so an earlier cell's value may reach the install
+    cutoff = max(guaranteed) if guaranteed else 0
     literals: list[str] = []
-    pending = [entry[0] for entry in values]
+    pending = [value for value, _, _, line in values if line >= cutoff]
     while pending:
         node = pending.pop()
         if isinstance(node, ast.IfExp):
@@ -2564,6 +2609,13 @@ def _interpolated_lower_bound(
         head = literal.split(";", 1)[0].strip().strip('"').strip("'")
         if len(head.split()) != 1:
             return None  # expands to several requirements; a later pin may not belong to the target
+    return literals
+
+
+def _literal_floor(
+    literals: list[str], target: str, environment: dict[str, str] | None
+) -> tuple[str, bool] | None:
+    """(Floor, all-exact-pins) over interpolated literals, or None when any literal floors nothing."""
     floors = [_spec_lower_bound(literal, target, environment) for literal in literals]
     if not floors or None in floors:
         return None
@@ -2575,6 +2627,27 @@ def _interpolated_lower_bound(
         for literal in literals
     )
     return min(floors, key = functools.cmp_to_key(cmp_versions)), exact
+
+
+def _literal_cap(
+    literals: list[str], target: str, environment: dict[str, str] | None
+) -> tuple[str, bool] | None:
+    """The ceiling every interpolated literal guarantees, as (version, inclusive), or None.
+
+    The install expands to one literal, so the version sits under that literal's cap; the loosest
+    such cap (the highest version, inclusive when any literal at that version is inclusive) bounds
+    every outcome."""
+    if not literals:
+        return None
+    caps = []
+    for literal in literals:
+        cap = _spec_upper_bound(literal, target, environment)
+        if cap is None:
+            return None
+        caps.append(cap)
+    version = max((ver for ver, _ in caps), key = functools.cmp_to_key(cmp_versions))
+    inclusive = any(inc for ver, inc in caps if cmp_versions(ver, version) == 0)
+    return version, inclusive
 
 
 def _compatible_release_ceiling(version: str) -> str | None:
@@ -3329,8 +3402,9 @@ def cmd_lint(args: argparse.Namespace) -> int:
         for idx, cell in cells:
             findings += rule_inst_001_git_plus(cell, rel, idx)
             findings += rule_inst_006_double_bang(cell, rel, idx)
-        # Install steps may span cells, so merge before resolving.
-        merged = "\n".join(c for _, c in cells)
+        # Install steps may span cells, so merge before resolving. Every code cell joins the
+        # merge, so a rebinding in a Python-only cell between install cells resolves too.
+        merged = "\n".join(c for _, c in code_cells(nb))
         # Compat rules replay only unconditional invocations; R-INST-001 already saw conditional ones.
         if not any(True for _ in unconditional_pip_invocations(merged)):
             merged = ""
