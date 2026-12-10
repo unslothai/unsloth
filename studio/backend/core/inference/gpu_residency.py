@@ -257,12 +257,46 @@ def _pipeline_complete(
     from core.inference.diffusion import _base_manifest_name, _fixed_component_folders
     from core.inference.diffusion_families import local_pipeline_components_are_complete
 
+    excluded = ("transformer",) if without_transformer else ()
+    # Pricing only: a pre-cast root encoder stands in for the text_encoder/ shards its download skips.
+    if _root_text_encoder_bytes(fam, root):
+        excluded += ("text_encoder",)
     return local_pipeline_components_are_complete(
         root,
         _base_manifest_name(fam),
-        excluded_components = ("transformer",) if without_transformer else (),
+        excluded_components = excluded,
         fixed_component_folders = _fixed_component_folders(fam),
     )
+
+
+def _root_text_encoder_bytes(fam: Any, root: Any) -> int:
+    """Size of the largest pre-cast text encoder checkpoint at the root of ``root`` (FP8 repos ship
+    <Model>-text_encoder-<SCHEME> beside text_encoder/), 0 when none is cached."""
+    from pathlib import Path
+
+    from core.inference.diffusion_te_prequant import TE_INT8_CONVROT_FILES, te_prequant_repo_stem
+
+    names = {
+        f"{te_prequant_repo_stem(str(row[2]), 'text_encoder', scheme)}{ext}".lower()
+        for row in getattr(fam, "te_prequant_repos", ()) or ()
+        if len(row) >= 3 and row[1] == "text_encoder"
+        for scheme in ("fp8", "int8")
+        for ext in (".safetensors", ".pt")
+    }
+    convrot = TE_INT8_CONVROT_FILES.get(getattr(fam, "name", None), {}).get("text_encoder")
+    if convrot:
+        names.add(str(convrot[1]).lower())
+    try:
+        return max(
+            (
+                f.stat().st_size
+                for f in Path(root).iterdir()
+                if f.name.lower() in names and f.is_file()
+            ),
+            default = 0,
+        )
+    except OSError:
+        return 0
 
 
 def _prequant_transformer_bytes(fam: Any, request: Any, dirs: list) -> Optional[int]:
@@ -381,9 +415,16 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
         if not any(_pipeline_complete(fam, d) for d in dirs):
             prequant = _prequant_transformer_bytes(fam, request, dirs)
             if prequant is None:
+                logger.info("gpu_residency: %s is not a complete cached pipeline; unpriced", repo)
                 return None
             # Already at load width: never widened by the base's float32 factor.
             files = {rel: size for rel, size in files.items() if not rel.startswith("transformer/")}
+        if not any(rel.startswith("text_encoder/") for rel in files):
+            # The loader reads one pre-cast root encoder; other root checkpoints are priced above or unread.
+            te_root = max((_root_text_encoder_bytes(fam, d) for d in dirs), default = 0)
+            if te_root:
+                files = {rel: size for rel, size in files.items() if "/" in rel}
+                prequant += te_root
         weights = (
             resident_bytes_from_declared(repo, files.items(), prequant_bytes = prequant) or 0
         ) // mib

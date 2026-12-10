@@ -818,6 +818,55 @@ class TestPipelineNeed(_GpuCacheResetMixin, unittest.TestCase):
         self.assertTrue(seen)
         self.assertTrue(all(entry == (FLUX3_INDEX, FLUX3_COMPONENT_FOLDERS) for entry in seen))
 
+    def _flux3_snapshot(self, text_encoder_weights):
+        import json
+
+        root = Path(self._tmp.name) / "flux-3-image-klein-FP8"
+        (root / "modular_model_index.json").parent.mkdir(parents = True)
+        (root / "modular_model_index.json").write_text(
+            json.dumps({"_class_name": "Flux3DistilledModularPipeline"})
+        )
+        for name, stem, mib in (
+            ("transformer", "diffusion_pytorch_model", 6000),
+            ("vae", "diffusion_pytorch_model", 100),
+        ):
+            (root / name).mkdir()
+            (root / name / "config.json").write_text("{}")
+            _sparse(root / name / f"{stem}.safetensors", mib)
+        # The download keeps text_encoder/ configs and tokenizer but skips its dense shards.
+        (root / "text_encoder").mkdir()
+        for asset in (
+            "config.json",
+            "tokenizer_config.json",
+            "tokenizer.json",
+            "preprocessor_config.json",
+        ):
+            (root / "text_encoder" / asset).write_text("{}")
+        if text_encoder_weights:
+            _sparse(root / "text_encoder" / "model.safetensors", 8000)
+        _sparse(root / "flux-3-image-klein-text_encoder-INT8-ConvRot.safetensors", 4000)
+        self.root = root
+        return SimpleNamespace(
+            name = "flux.3-klein",
+            prequant_repos = (),
+            te_prequant_repos = (("fp8", "text_encoder", "unsloth/flux-3-image-klein-FP8"),),
+        )
+
+    def test_a_flux3_fp8_repo_with_a_root_text_encoder_is_priced(self):
+        fam = self._flux3_snapshot(text_encoder_weights = False)
+        with patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam):
+            need = self._need()
+        self.assertIsNotNone(need)
+        self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 4000)
+        self.assertLess(need.weights_mib, 6000 + 100 + 4000 + 8000)
+
+    def test_a_flux3_folder_text_encoder_is_still_priced_from_its_folder(self):
+        fam = self._flux3_snapshot(text_encoder_weights = True)
+        with patch("core.inference.diffusion_families.detect_family_for_pick", return_value = fam):
+            need = self._need()
+        self.assertIsNotNone(need)
+        self.assertGreaterEqual(need.weights_mib, 6000 + 100 + 8000)
+
 
 class TestFailedLoadPrice(_ArbiterResetMixin, unittest.TestCase):
     def test_a_price_counts_only_while_its_model_is_loaded_or_loading(self):
