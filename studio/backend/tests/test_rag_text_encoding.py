@@ -4,6 +4,9 @@
 from __future__ import annotations
 
 import codecs
+import ctypes
+import sys
+import types
 
 import pytest
 
@@ -169,6 +172,84 @@ def test_a_chinese_japanese_korean_or_russian_text_file_is_read_in_its_own_encod
         ("cp1256", "سياسة الإرجاع: يمكنك إرجاع المنتج خلال ثلاثين يومًا.\n"),
     ):
         assert _text(tmp_path, f"{codec}.txt", text.encode(codec)) == text, codec
+
+
+@pytest.mark.parametrize(
+    "code_page, text",
+    [
+        ("cp1250", "Zamówienie zostało wysłane w środę. Proszę potwierdzić odbiór.\n"),
+        # Read in cp1252 its only letter is "ê", which is French; "wzros³y" gives it away.
+        ("cp1250", "Ceny wzrosły w zeszłym miesiącu, więc firma ograniczyła zużycie.\n"),
+        # "ü" is no Polish letter, yet "odby³o" still gives the cp1252 reading away.
+        ("cp1250", "Spotkanie z dr. Müllerem odbyło się w środę i zostało nagrane.\n"),
+        ("cp1250", "Objednávka byla odeslána ve středu. Potvrďte přijetí zásilky.\n"),
+        ("cp1250", "A csomagot szerdán küldtük el. Kérjük, erősítse meg az átvételt.\n"),
+        ("cp1254", "Sipariş çarşamba günü gönderildi. Teslim aldığınızı onaylayın.\n"),
+        ("cp1257", "Užsakymas buvo išsiųstas trečiadienį. Prašome patvirtinti gavimą.\n"),
+        ("cp1257", "Pasūtījums tika nosūtīts trešdien. Lūdzu, apstipriniet saņemšanu.\n"),
+        # cp1252 leaves "ť" (0x9D) and "Ź" (0x8F) undefined, so neither file can be Western.
+        ("cp1250", "Chcel by som to vedieť skôr.\n"),
+        ("cp1250", "Źródło: Wikipedia.\n"),
+    ],
+)
+def test_an_ansi_file_on_a_central_european_turkish_or_baltic_windows_is_read_in_its_code_page(
+    tmp_path, monkeypatch, code_page, text
+):
+    monkeypatch.setattr(parsers, "_ansi_code_page", lambda: code_page)
+    assert _text(tmp_path, "note.txt", text.encode(code_page)) == text
+    assert _text(tmp_path, "note_utf8.txt", text.encode("utf-8")) == text
+
+
+@pytest.mark.parametrize("code_page", ["cp1250", "cp1254", "cp1257"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        GREETING,
+        # Each also reads as one Czech or Slovak alphabet in cp1250 ("mercoledě", "pĺ").
+        "L'ordine è stato spedito mercoledì.\n",
+        "Beställningen skickades på onsdagen.\n",
+        "La pièce a été expédiée à Lyon.\n",
+        # cp1257 leaves "œ" (0x9C) undefined; without it, "ö" alone would pass for Estonian.
+        "This is Björk's œuvre.\n",
+        # Exponents between one-letter names read as "xły" in cp1250, but they sit in no word.
+        "# Factoring\nThe polynomial x³y + x³z factors to x³(y + z).\n",
+        "# Trig\nWe have sin³x + cos³x, and log³n grows slowly.\n",
+        "NºCliente,NºFactura,1ªFecha\n1,2,3\n",
+    ],
+)
+def test_a_western_ansi_file_still_reads_as_windows_1252_on_a_central_european_windows(
+    tmp_path, monkeypatch, code_page, text
+):
+    monkeypatch.setattr(parsers, "_ansi_code_page", lambda: code_page)
+    assert _text(tmp_path, "letter.txt", text.encode("cp1252")) == text
+
+
+@pytest.mark.parametrize(
+    "platform, acp, expected",
+    [
+        ("win32", 1250, "cp1250"),
+        ("win32", 1254, "cp1254"),
+        ("win32", 1257, "cp1257"),
+        ("win32", 1252, "cp1252"),
+        # Cyrillic, Greek and East Asian files are told apart by their bytes, before this fallback.
+        ("win32", 1251, "cp1252"),
+        ("win32", 932, "cp1252"),
+        ("win32", 65001, "cp1252"),
+        ("linux", 1250, "cp1252"),
+        ("darwin", 1250, "cp1252"),
+    ],
+)
+def test_only_a_latin_windows_ansi_code_page_replaces_windows_1252(
+    monkeypatch, platform, acp, expected
+):
+    windll = types.SimpleNamespace(kernel32 = types.SimpleNamespace(GetACP = lambda: acp))
+    monkeypatch.setattr(ctypes, "windll", windll, raising = False)
+    monkeypatch.setattr(sys, "platform", platform)
+    parsers._ansi_code_page.cache_clear()
+    try:
+        assert parsers._ansi_code_page() == expected
+    finally:
+        parsers._ansi_code_page.cache_clear()
 
 
 def test_a_chinese_japanese_korean_or_russian_file_with_code_in_it_is_read_in_its_own_encoding(

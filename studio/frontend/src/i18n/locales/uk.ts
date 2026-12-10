@@ -1154,6 +1154,7 @@ export const uk = {
       reset: "Скинути",
       announce: "Масштаб {percent}%",
     },
+    alpha: "АЛЬФА",
     beta: "БЕТА",
     brand: "unsloth",
     product: "Unsloth",
@@ -3205,6 +3206,8 @@ export const uk = {
         spellCheck: "Перевірка орфографії",
         spellCheckDescription:
           "Підкреслювати слова з помилками під час введення.",
+        spellCheckLanguage: "Мова перевірки орфографії",
+        spellCheckLanguageSystem: "Мова системи",
       },
       layout: {
         title: "Макет",

@@ -1052,6 +1052,7 @@ export const de = {
       reset: "Zurücksetzen",
       announce: "Zoom {percent} %",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
@@ -3017,6 +3018,8 @@ export const de = {
         noResults: "Keine passenden Sprachen",
         spellCheck: "Rechtschreibprüfung",
         spellCheckDescription: "Falsch geschriebene Wörter beim Tippen unterstreichen.",
+        spellCheckLanguage: "Sprache der Rechtschreibprüfung",
+        spellCheckLanguageSystem: "Systemsprache",
       },
       layout: {
         title: "Layout",

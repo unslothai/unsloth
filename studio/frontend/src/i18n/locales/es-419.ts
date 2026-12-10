@@ -1154,6 +1154,7 @@ export const es419 = {
       reset: "Restablecer",
       announce: "Zoom {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
@@ -3222,6 +3223,8 @@ export const es419 = {
         spellCheck: "Corrector ortográfico",
         spellCheckDescription:
           "Subraya las palabras mal escritas mientras escribes.",
+        spellCheckLanguage: "Idioma del corrector ortográfico",
+        spellCheckLanguageSystem: "Idioma del sistema",
       },
       layout: {
         title: "Diseño",

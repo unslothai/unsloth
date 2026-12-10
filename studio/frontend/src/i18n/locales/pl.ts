@@ -1155,6 +1155,7 @@ export const pl = {
       reset: "Resetuj",
       announce: "Powiększenie {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
@@ -3216,6 +3217,8 @@ export const pl = {
         spellCheck: "Sprawdzanie pisowni",
         spellCheckDescription:
           "Podkreślaj błędnie napisane słowa podczas pisania.",
+        spellCheckLanguage: "Język sprawdzania pisowni",
+        spellCheckLanguageSystem: "Język systemu",
       },
       layout: {
         title: "Układ",

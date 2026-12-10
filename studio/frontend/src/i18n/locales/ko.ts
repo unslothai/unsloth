@@ -1045,6 +1045,7 @@ export const ko = {
       reset: "재설정",
       announce: "확대/축소 {percent}%",
     },
+    alpha: "ALPHA",
     beta: "BETA",
     brand: "unsloth",
     product: "Unsloth",
@@ -2963,6 +2964,8 @@ export const ko = {
         noResults: "일치하는 언어가 없습니다",
         spellCheck: "맞춤법 검사",
         spellCheckDescription: "입력하는 동안 맞춤법이 틀린 단어에 밑줄을 표시합니다.",
+        spellCheckLanguage: "맞춤법 검사 언어",
+        spellCheckLanguageSystem: "시스템 언어",
       },
       layout: {
         title: "레이아웃",

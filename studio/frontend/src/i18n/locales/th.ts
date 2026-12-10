@@ -1095,6 +1095,7 @@ export const th = {
       reset: "รีเซ็ต",
       announce: "ซูม {percent}%",
     },
+    alpha: "อัลฟ่า",
     beta: "เบต้า",
     brand: "unsloth",
     product: "Unsloth",
@@ -3066,6 +3067,8 @@ export const th = {
         noResults: "ไม่มีภาษาที่ตรงกัน",
         spellCheck: "ตรวจการสะกด",
         spellCheckDescription: "ขีดเส้นใต้คำที่สะกดผิดขณะพิมพ์",
+        spellCheckLanguage: "ภาษาตรวจการสะกด",
+        spellCheckLanguageSystem: "ภาษาของระบบ",
       },
       layout: {
         title: "เลย์เอาต์",

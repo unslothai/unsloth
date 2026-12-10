@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import bisect
+import functools
 import itertools
 import json
+import operator
 import re
 
 # Bare calls read as quoted prose, so these and mcp__* need a wrapper. Must cover _LOCAL_CODE_TOOLS.
@@ -193,14 +195,21 @@ _TC_FUNC_START_RE = re.compile(r"<function=([\w-]+)>\s*")
 _TC_END_TAG_RE = re.compile(r"</tool_call>|<\|end_message\|>")
 _EXAMPLE_TAG_RE = re.compile(r"(<parameter=[\w-]+>)|(</parameter>)|(</function>)")
 _EXAMPLE_CLOSE_RE = re.compile(r"\s*(?:</tool_call>|<\|end_message\|>)")
+_SIMPLE_EXAMPLE_RE = re.compile(
+    r"<function=[\w-]+>[^<]*(?:<parameter=[\w-]+>[^<]*</parameter>[^<]*)*</function>"
+    r"(?:\s*(?:</tool_call>|<\|end_message\|>))?"
+)
 _CALL_CLOSE_RE = re.compile(r"</function>|</tool_call>|<\|end_message\|>")
 _TC_GEMMA_END_TAG_RE = re.compile(r"<tool_call\|>")
 _TC_FUNC_CLOSE_RE = re.compile(r"\s*</function>\s*$")
 # Horizontal-whitespace trailing class keeps the wrapping newline; _trim_param_value trims it.
 _TC_PARAM_START_RE = re.compile(r"<parameter=([\w-]+)>[^\S\n]*")
+_LINE_START_PARAM_RE = re.compile(r"^[ \t]*<parameter=", re.MULTILINE)
+_match_start = re.Match.start
 _GEMMA_QUOTE = '<|"|>'
 _PARAM_CLOSE_TAG = "</parameter>"
 _FUNC_CLOSE_TAG = "</function>"
+_FUNC_CLOSE_TAG_RE = re.compile(re.escape(_FUNC_CLOSE_TAG))
 _WRAP_OPEN_RE = re.compile(r"<tool_call>\s*$")
 _WRAP_CLOSE_RE = re.compile(r"\s*</tool_call>")
 # A comma not followed by a key token is part of a bare Gemma value (New York, NY).
@@ -792,6 +801,13 @@ class _OpenParameterIndex:
                 at = content.find(tag, at + 1)
         return sorted(found)
 
+    def param_tags(self) -> tuple[list[int], list[int]]:
+        assert self._param_start_re is _TC_PARAM_START_RE
+        assert self._param_closer_tags == (_PARAM_CLOSE_TAG,)
+        if self._param_starts is None:
+            self._build()
+        return self._param_closers, self._param_starts
+
     def inside(self, pos: int) -> bool:
         if self._param_starts is None:
             if self._scans < _OPEN_PARAMETER_SCAN_LIMIT:
@@ -844,7 +860,7 @@ class _Nesting:
             if content.find(_PARAM_CLOSE_TAG, prev, nxt) < 0:
                 break
             prev = nxt
-        opens = [m.start() for m in _TC_PARAM_START_RE.finditer(content, start, end)]
+        opens = list(map(_match_start, _TC_PARAM_START_RE.finditer(content, start, end)))
         if len(opens) < 2:
             return None
         closes = []
@@ -859,21 +875,18 @@ class _Nesting:
             return None
         return cls(opens, closes)
 
-    @staticmethod
-    def at_line_start(text: str, pos: int) -> bool:
-        """Only spaces or tabs between pos and the previous newline (bounded by that run, not the line)."""
-        j = pos - 1
-        while j >= 0 and text[j] in " \t":
-            j -= 1
-        return j < 0 or text[j] == "\n"
+    def _counts(self, positions: list) -> tuple:
+        closes = map(functools.partial(bisect.bisect_left, self._closes), positions)
+        opens = map(functools.partial(bisect.bisect_left, self._opens), positions)
+        return closes, opens
 
-    def depth(self, pos: int) -> int:
-        return bisect.bisect_left(self._opens, pos) - bisect.bisect_left(self._closes, pos)
+    def deeper(self, positions: list) -> list:
+        return list(map(operator.lt, *self._counts(positions)))
 
-    def literal(self, pos: int, limit: int) -> bool:
-        d = self.depth(pos)
-        closes = self._closes
-        return d > 0 and bisect.bisect_left(closes, limit) - bisect.bisect_left(closes, pos) >= d
+    def literal(self, positions: list, limit: int) -> list:
+        """Per position: depth d > 0 and at least d closers in [pos, limit)."""
+        limit_closes = bisect.bisect_left(self._closes, limit)
+        return [c < o <= limit_closes for c, o in zip(*self._counts(positions))]
 
 
 class _GapInside:
@@ -912,6 +925,7 @@ class _QuotedTags:
 
     __slots__ = (
         "_content",
+        "_index",
         "_inside",
         "_param_tags",
         "_walk_budget",
@@ -933,9 +947,10 @@ class _QuotedTags:
         opener = content.rfind("<parameter=", lo, pos)
         return opener >= 0 and content.find(_PARAM_CLOSE_TAG, opener, pos) >= 0
 
-    def __init__(self, content: str, inside) -> None:
+    def __init__(self, content: str, index: _OpenParameterIndex) -> None:
         self._content = content
-        self._inside = inside
+        self._index = index
+        self._inside = index.inside
         self._param_tags = None
         self._walk_budget = _QUOTED_WALK_BUDGET
         # Positions in [from, until) are known to sit in a value that closes later.
@@ -950,14 +965,8 @@ class _QuotedTags:
         self.call_closed = False
 
     def _build(self) -> None:
-        content = self._content
-        closes = []
-        at = content.find(_PARAM_CLOSE_TAG)
-        while at >= 0:
-            closes.append(at)
-            at = content.find(_PARAM_CLOSE_TAG, at + 1)
-        tags = [m.start() for m in _TC_PARAM_START_RE.finditer(content)]
-        tags += closes
+        closes, opens = self._index.param_tags()
+        tags = opens + closes
         tags.sort()
         close_at = set(closes)
         self._param_tags = tags
@@ -1017,6 +1026,10 @@ class _QuotedTags:
     def note_opener(self, start: int, scan_from: int) -> None:
         """A quoted ``<function=`` at start; sets call_closed if a real closer since scan_from ended the call."""
         content = self._content
+        ends = self.example_ends
+        if ends and self.example_starts[-1] <= scan_from < ends[-1]:
+            # Closers inside the last quoted example are its data, so none can end the call.
+            scan_from = ends[-1]
         self.call_closed = any(
             map(self._closes_call, _CALL_CLOSE_RE.finditer(content, scan_from, start))
         )
@@ -1037,12 +1050,18 @@ class _QuotedTags:
         if self._param_tags is None:
             self._build()
         content = self._content
+        simple = _SIMPLE_EXAMPLE_RE.match(content, start)
+        if simple is not None:
+            self.example_starts.append(start)
+            self.example_ends.append(simple.end())
+            return
         depth = 0
         m = None
         for m in _EXAMPLE_TAG_RE.finditer(content, start):
-            if m.group(1):
+            kind = m.lastindex
+            if kind == 1:
                 depth += 1
-            elif m.group(2):
+            elif kind == 2:
                 if not depth:
                     break
                 depth -= 1
@@ -1112,6 +1131,8 @@ def _json_object_body(body: str) -> dict | None:
 
 def _marker_coverage(content: str, markers) -> list[tuple[int, int]]:
     """Unbalanced braces cover to EOF; a closeless balanced call covers only braces, so siblings survive."""
+    if not markers:
+        return []
     n = len(content)
     brace_regions = sorted((s, be) for (s, be, _k, _m) in markers if be >= 0)
     brace_starts = []
@@ -1387,10 +1408,11 @@ def parse_tool_calls_from_text(
             continue
         parsed_items.append((start, span_end, name, arguments))
 
-    inside = _OpenParameterIndex(
+    index = _OpenParameterIndex(
         content,
         func_closers = (_FUNC_CLOSE_TAG, "</tool_call>", "<|end_message|>"),
-    ).inside
+    )
+    inside = index.inside
     # Coverage is start-sorted: a running max of ends answers each opener by bisect.
     coverage_starts = [s for s, _e in coverage]
     coverage_max_ends = list(itertools.accumulate((e for _s, e in coverage), max))
@@ -1406,19 +1428,20 @@ def parse_tool_calls_from_text(
     func_starts = []
     open_scan = None
     for fm in _TC_FUNC_START_RE.finditer(content):
-        if inside(fm.start()) or (quoted is not None and quoted.in_example(fm.start())):
+        pos = fm.start()
+        if inside(pos) or (quoted is not None and quoted.in_example(pos)):
             if open_scan is not None:
                 if quoted is None:
-                    quoted = _QuotedTags(content, inside)
-                quoted.note_opener(fm.start(), open_scan)
-                open_scan = None if quoted.call_closed else fm.start()
+                    quoted = _QuotedTags(content, index)
+                quoted.note_opener(pos, open_scan)
+                open_scan = None if quoted.call_closed else pos
             continue
         if (
             # `<function=NAME>` alone in backticks names the format; the display keeps it, so it must not run.
-            in_tag_mention(mention_spans, fm.start())
-            or _in_think(fm.start())
-            or _in_blocked(fm.start())
-            or _covered(fm.start())
+            in_tag_mention(mention_spans, pos)
+            or _in_think(pos)
+            or _in_blocked(pos)
+            or _covered(pos)
         ):
             continue
         func_starts.append(fm)
@@ -1440,15 +1463,18 @@ def parse_tool_calls_from_text(
         ):
             end_tag = None
             gap_inside = _GapInside(content, body_start, inside)
-            for cm in _TC_END_TAG_RE.finditer(content, body_start, next_func):
+            closers = _TC_END_TAG_RE.finditer(content, body_start, next_func)
+            if nest is not None:
+                closers = list(closers)
+                literal = nest.literal(list(map(_match_start, closers)), next_func)
+                closers = itertools.compress(closers, map(operator.not_, literal))
+            for cm in closers:
                 pos = cm.start()
-                if (quoted is not None and quoted.in_example(pos)) or (
-                    nest is not None and nest.literal(pos, next_func)
-                ):
+                if quoted is not None and quoted.in_example(pos):
                     continue
                 if gap_inside(pos):
                     if quoted is None:
-                        quoted = _QuotedTags(content, inside)
+                        quoted = _QuotedTags(content, index)
                     if quoted.value_closes_later(pos):
                         continue
                 end_tag = cm
@@ -1467,11 +1493,19 @@ def parse_tool_calls_from_text(
                 if quoted.example_starts
                 else gap
             )
-        if nest is not None:
-            func_inside = lambda pos, f = func_inside, n = nest, lim = body_end: n.literal(  # noqa: E731
-                pos, lim
-            ) or f(pos)
-        close_idx = _func_close_index(content, body_start, body, inside = func_inside)
+        if nest is None:
+            close_idx = _func_close_index(content, body_start, body, inside = func_inside)
+        else:
+            offsets = list(map(_match_start, _FUNC_CLOSE_TAG_RE.finditer(body)))
+            literal = nest.literal([body_start + at for at in offsets], body_end)
+            close_idx = next(
+                (
+                    at
+                    for at, is_literal in zip(offsets, literal)
+                    if not is_literal and not func_inside(body_start + at)
+                ),
+                -1,
+            )
         if close_idx >= 0:
             span_end = body_start + close_idx + len(_FUNC_CLOSE_TAG)
             body = body[:close_idx]
@@ -1505,16 +1539,25 @@ def parse_tool_calls_from_text(
             outer = param_starts
         else:
             body_inside = _OpenParameterIndex(body).inside
+            in_example = quoted.in_example if quoted is not None and quoted.example_starts else None
+            candidates = param_starts
+            if nest is not None:
+                starts = list(map(_match_start, param_starts))
+                deeper = nest.deeper([body_start + at for at in starts])
+                if any(deeper):
+                    # A mid-line opener deeper than the call's own values is quoted; line-start ones stay peers.
+                    line_starts = {
+                        m.end() - len("<parameter=") for m in _LINE_START_PARAM_RE.finditer(body)
+                    }
+                    candidates = [
+                        pm
+                        for pm, at, deep in zip(param_starts, starts, deeper)
+                        if not deep or at in line_starts
+                    ]
             outer = [
                 pm
-                for pm in param_starts
-                if not (quoted is not None and quoted.in_example(body_start + pm.start()))
-                # A mid-line opener deeper than the call's own values is quoted; line-start ones stay peers.
-                and not (
-                    nest is not None
-                    and nest.depth(body_start + pm.start()) > 0
-                    and not _Nesting.at_line_start(body, pm.start())
-                )
+                for pm in candidates
+                if not (in_example is not None and in_example(body_start + pm.start()))
                 and not body_inside(pm.start())
             ]
         if len(outer) < len(param_starts):
@@ -1720,6 +1763,27 @@ def _tool_call_markup_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
+def _remember_last(fn):
+    """One-entry cache for a pure span helper, keyed on text identity and set-argument contents."""
+    last = None
+
+    @functools.wraps(fn)
+    def wrapper(text, *args, **kwargs):
+        nonlocal last
+        if kwargs or not all(a is None or isinstance(a, (set, frozenset)) for a in args):
+            return fn(text, *args, **kwargs)
+        key = tuple(None if a is None else frozenset(a) for a in args)
+        hit = last
+        if hit is not None and hit[0] is text and hit[1] == key:
+            return list(hit[2])
+        result = fn(text, *args)
+        last = (text, key, result)
+        return list(result)
+
+    return wrapper
+
+
+@_remember_last
 def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
     """A think tag opening inside a tool-call span is argument data, so it is not a reasoning block."""
     think_spans = (
@@ -1727,9 +1791,11 @@ def _think_spans_outside_tool_markup(text: str) -> list[tuple[int, int]]:
         if "<think>" in text or "[THINK]" in text
         else []
     )
-    call_spans = _tool_call_markup_spans(text)
     # Prefilled reasoning: the template opens <think> in the prompt, so a leading span skips calls rehearsed there.
     close = _THINK_CLOSE_RE.search(text) if "</think>" in text or "[/THINK]" in text else None
+    if not think_spans and close is None:
+        return think_spans
+    call_spans = _tool_call_markup_spans(text)
     if close is not None:
         opener = _THINK_OPEN_RE.search(text)
         if (

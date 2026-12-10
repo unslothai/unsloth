@@ -8097,6 +8097,10 @@ def apply_memory_plan(
         pipe._unsloth_applied_plan = None
     except Exception:  # noqa: BLE001
         pass
+    # Before any hook keeps a host copy: ROCm turns copies from private file mappings into anonymous memory.
+    from .rocm_shared_mapping import share_pipeline_mapped_weights
+
+    share_pipeline_mapped_weights(pipe, logger)
     tiling_engaged = False
     if plan.vae_tiling:
         tiling_engaged = _enable_vae_saver(pipe, "enable_vae_tiling", "enable_tiling", logger)
@@ -8782,13 +8786,19 @@ def _pin_available_mib(available_mib: int) -> int:
         "no",
     ):
         return available_mib
+    limit = _cgroup_memory_limit_mib()
+    if limit is None:
+        # No enforcing limit: the caller's reading already is MemAvailable, which counts this page cache.
+        return available_mib
     try:
         from utils import host_memory
 
         headroom = host_memory.credited_cgroup_headroom_mib()
         if headroom is None:
             return available_mib
-        return int(host_memory.usable_mib(host_memory.system_available_mib(), headroom))
+        # Never above the limit the capacity reads (a looser ancestor level cannot lend more than that).
+        headroom = min(int(headroom), int(limit))
+        return int(host_memory.usable_mib(_system_memory_mib()[1], headroom))
     except Exception:  # noqa: BLE001 - the uncredited reading still stands
         return available_mib
 

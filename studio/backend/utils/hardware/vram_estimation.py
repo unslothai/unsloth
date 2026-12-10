@@ -235,7 +235,12 @@ def _compute_dense_layer_indices(text_config, total_layers: int) -> tuple:
 
 def extract_arch_config(hf_config) -> Optional[ModelArchConfig]:
     text_config = getattr(hf_config, "text_config", None) or hf_config
-    quantization_config = getattr(hf_config, "quantization_config", None) or {}
+    # Some multimodal checkpoints keep it under text_config only.
+    quantization_config = (
+        getattr(hf_config, "quantization_config", None)
+        or getattr(text_config, "quantization_config", None)
+        or {}
+    )
     if not isinstance(quantization_config, dict):
         to_dict = getattr(quantization_config, "to_dict", None)
         quantization_config = to_dict() if to_dict else getattr(quantization_config, "__dict__", {})

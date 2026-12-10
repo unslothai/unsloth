@@ -327,10 +327,53 @@ def _fit_pools_to_cpu_quota(environ: MutableMapping[str, str]) -> Optional[int]:
     return quota
 
 
+# rocm-sdk-core 7.13.0's DYNAMIC_ARCH OpenBLAS has AVX2 in its pre-Haswell kernels (SIGILL on the first CPU GEMM
+# without AVX2); only PRESCOTT is AVX2-free. OpenBLAS reads OPENBLAS_CORETYPE once, at library load.
+_ROCM_HOST_OPENBLAS = ("lib", "host-math", "lib", "librocm-openblas.so.0")
+_ROCM_OPENBLAS_SAFE_CORE = "Prescott"
+
+
+def _rocm_host_openblas_present() -> bool:
+    """Whether the Linux ROCm wheels' host-math OpenBLAS is installed (found without importing anything)."""
+    try:
+        spec = importlib.util.find_spec("_rocm_sdk_core")
+    except (ImportError, ValueError):
+        return False
+    for root in getattr(spec, "submodule_search_locations", None) or ():
+        if os.path.isfile(os.path.join(root, *_ROCM_HOST_OPENBLAS)):
+            return True
+    return False
+
+
+def _cpu_lacks_avx2(cpuinfo: str = "/proc/cpuinfo") -> bool:
+    """True only when the first ``flags`` line is read and has no avx2; unreadable means False."""
+    try:
+        with open(cpuinfo, encoding = "utf-8", errors = "replace") as handle:
+            for line in handle:
+                key, sep, value = line.partition(":")
+                if sep and key.strip() == "flags":
+                    return "avx2" not in value.split()
+    except OSError:
+        pass
+    return False
+
+
+def pin_rocm_openblas_core(environ: MutableMapping[str, str]) -> bool:
+    """Pins ROCm's OpenBLAS to its AVX2-free kernels on an x86 Linux CPU without AVX2; a user's
+    OPENBLAS_CORETYPE wins. Must run before torch loads the library."""
+    if not sys.platform.startswith("linux") or environ.get("OPENBLAS_CORETYPE", "").strip():
+        return False
+    if not _rocm_host_openblas_present() or not _cpu_lacks_avx2():
+        return False
+    environ["OPENBLAS_CORETYPE"] = _ROCM_OPENBLAS_SAFE_CORE
+    return True
+
+
 def configure_cpu_threads(env: Optional[MutableMapping[str, str]] = None) -> None:
     """Applies UNSLOTH_CPU_THREADS to CPU pools when set, else caps OpenBLAS and fits OpenMP / MKL to a cgroup CPU
     quota; must run before OpenMP or BLAS imports."""
     environ = os.environ if env is None else env
+    pin_rocm_openblas_core(environ)
     configured = environ.get("UNSLOTH_CPU_THREADS", "").strip()
     if not configured:
         quota = _fit_pools_to_cpu_quota(environ)
