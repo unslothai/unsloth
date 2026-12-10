@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import struct
+import sys
 import threading
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -1847,8 +1848,10 @@ def _docx_mark_notes(document):
 
 
 _HIGH_BYTES = bytes(range(0x80, 0x100))
+_ASCII_BYTES = bytes(range(0x80))
 _ASCII_LETTERS = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 _HIGH_RUN = re.compile(rb"[\x80-\xff]+")
+_HIGH_IN_WORD = re.compile(rb"(?<=[A-Za-z])[\x80-\xff](?=[A-Za-z])")
 _CONTROL_CHARS = re.compile(r"[\x00-\x08\x0e-\x1f\x7f-\x9f]")
 
 
@@ -1856,6 +1859,87 @@ def _declared_charset(data: bytes) -> str | None:
     # Lazy: tools is heavy, and only HTML that is not UTF-8 gets here.
     from ..inference.tools import _META_CHARSET_SCAN_BYTES, _sniff_meta_charset
     return _sniff_meta_charset(data[:_META_CHARSET_SCAN_BYTES], "text/html")
+
+
+def _alphabets(*languages: str) -> tuple[frozenset[str], ...]:
+    return tuple(frozenset(letters + letters.upper()) for letters in languages)
+
+
+# Accented letters of the languages each Latin-script Windows "ANSI" code page serves. Files in
+# the non-Latin code pages (Cyrillic, Greek, East Asian) are told apart by their bytes instead.
+_LATIN_ALPHABETS = {
+    "cp1252": _alphabets(
+        "äöüßé",  # German
+        "àâæçéèêëîïôœùûüÿ",  # French
+        "áéíñóúü",  # Spanish
+        "áâãàçéêíóôõú",  # Portuguese
+        "àèéìíîòóùú",  # Italian
+        "àçéèíïóòúü",  # Catalan
+        "áäèéêëíîïóôöúûü",  # Dutch, Afrikaans
+        "æøåéèêóòô",  # Danish, Norwegian
+        "åäöéü",  # Swedish
+        "äöåšž",  # Finnish
+        "áðéíóúýþæö",  # Icelandic
+        "áðíóúýæø",  # Faroese
+    ),
+    "cp1250": _alphabets(
+        "ąćęłńóśźż",  # Polish
+        "áčďéěíňóřšťúůýž",  # Czech
+        "áäčďéíĺľňóôŕšťúýž",  # Slovak
+        "áéíóöőúüű",  # Hungarian
+        "čćđšž",  # Croatian, Bosnian, Serbian, Slovenian
+        "ăâîşţ",  # Romanian
+        "çë",  # Albanian
+    ),
+    "cp1254": _alphabets("çğıİöşüâîû"),  # Turkish
+    "cp1257": _alphabets(
+        "ąčęėįšųūž",  # Lithuanian
+        "āčēģīķļņšūž",  # Latvian
+        "õäöüšž",  # Estonian
+    ),
+}
+# Ordinal, micro and florin signs pass str.isalpha() but are no language's letters.
+_SIGNS_LIKE_LETTERS = frozenset("ªºµƒ")
+
+
+@functools.lru_cache(maxsize = None)
+def _ansi_code_page() -> str:
+    """Notepad's "ANSI" code page on this machine when it is a Latin one, else cp1252."""
+    if sys.platform != "win32":
+        return "cp1252"
+    try:
+        import ctypes
+        name = codecs.lookup(f"cp{ctypes.windll.kernel32.GetACP()}").name
+    except Exception:  # noqa: BLE001 - keep the cp1252 default
+        return "cp1252"
+    return name if name in _LATIN_ALPHABETS else "cp1252"
+
+
+def _latin_letter(byte: int, code_page: str) -> str | None:
+    ch = bytes((byte,)).decode(code_page, "replace")
+    return ch if ch.isalpha() and ch not in _SIGNS_LIKE_LETTERS else None
+
+
+def _spells_one_language(high: set[int], code_page: str) -> bool:
+    """Whether the accented letters, read in this code page, all belong to one of its languages."""
+    letters = {ch for byte in high if (ch := _latin_letter(byte, code_page))}
+    return any(letters <= alphabet for alphabet in _LATIN_ALPHABETS[code_page])
+
+
+def _in_machine_code_page(data: bytes, code_page: str) -> bool:
+    """Whether a Latin file reads as one of this code page's languages, not one of cp1252's."""
+    high = set(data.translate(None, _ASCII_BYTES))
+    if not _spells_one_language(high, code_page):
+        return False
+    if not _spells_one_language(high, "cp1252"):
+        return True
+    # Both readings fit a language; cp1252 putting signs inside words ("zosta³o") settles it.
+    signs = sum(
+        1
+        for match in _HIGH_IN_WORD.findall(data)
+        if _latin_letter(match[0], code_page) and not _latin_letter(match[0], "cp1252")
+    )
+    return signs >= 2
 
 
 def _decode_text(data: bytes, *, html: bool = False) -> str:
@@ -1944,6 +2028,10 @@ def _decode_text(data: bytes, *, html: bool = False) -> str:
                 plausible = len(guess) < len(data)
             if not tied and plausible:
                 return guess
+    # A Polish, Czech, Turkish or Baltic Windows saves "ANSI" text in its own Latin code page.
+    code_page = _ansi_code_page()
+    if code_page != "cp1252" and _in_machine_code_page(data, code_page):
+        return data.decode(code_page, errors = "replace")
     return data.decode("cp1252", errors = "replace")
 
 
