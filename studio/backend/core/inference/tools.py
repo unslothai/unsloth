@@ -133,6 +133,7 @@ from utils import sandbox_file_size_limit, sandbox_memory_limit, tool_result_lim
 from utils.child_stdio import console_output_encoding
 from core.inference import tool_facts
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
+from core.research.redaction import _sanitize_public_query
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
 from integrations.unreal import mcp_adapter as unreal_mcp_adapter
 from pathlib import Path
@@ -19760,6 +19761,15 @@ def _web_search(
         )
 
     subjects = _clean_image_queries(image_queries)
+    if query and len(query) > SEARCH_QUERY_MAX_CHARS:
+        return SEARCH_QUERY_TOO_LONG
+    if query and query.strip():
+        try:
+            query = _sanitize_public_query(query, credentials_only = True)
+        except ValueError:
+            if not subjects:
+                return PRIVATE_SEARCH_QUERY
+            query = ""
     if subjects and not (query and query.strip()):
         if not include_images:
             return IMAGE_SEARCH_DISABLED
@@ -19942,6 +19952,16 @@ def _web_search(
         return failure
 
 
+# Bounds the credential scan; no search engine uses a query this long.
+SEARCH_QUERY_MAX_CHARS = 2000
+SEARCH_QUERY_TOO_LONG = (
+    f"Search skipped: the query is over {SEARCH_QUERY_MAX_CHARS} characters. "
+    "Search again with only the key terms."
+)
+PRIVATE_SEARCH_QUERY = (
+    "Search skipped: the query held a key, token or password, which is never sent to search "
+    "engines. Search again without it."
+)
 IMAGE_SEARCH_MAX_QUERIES = 5
 IMAGE_SEARCH_PER_QUERY = 2
 IMAGE_SEARCH_DISABLED = (
@@ -19957,9 +19977,13 @@ def _clean_image_queries(queries) -> list[str]:
         return []
     cleaned: list[str] = []
     for raw in queries:
-        if not isinstance(raw, (str, int, float)):
+        if not isinstance(raw, (str, int, float)) or len(str(raw)) > SEARCH_QUERY_MAX_CHARS:
             continue
-        subject = " ".join(str(raw).split())[:80]
+        try:
+            subject = _sanitize_public_query(str(raw), credentials_only = True)
+        except ValueError:
+            continue
+        subject = " ".join(subject.split())[:80]
         if subject and subject.lower() not in {c.lower() for c in cleaned}:
             cleaned.append(subject)
         if len(cleaned) >= IMAGE_SEARCH_MAX_QUERIES:
