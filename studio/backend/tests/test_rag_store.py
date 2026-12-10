@@ -184,7 +184,6 @@ def test_an_nfd_kana_query_ranks_like_its_nfc_spelling(rag_conn):
 
 
 def test_equivalent_spellings_are_one_phrase():
-    # NFC and NFD Tamil o-sign index as the same fragments; two clauses would double the word's bm25.
     word = "\u0b95\u0bcb\u0bb5\u0bc8"
     assert store._spellings(word) == [word]
     assert store._match_query(unicodedata.normalize("NFD", word)).count(" OR ") == 0
