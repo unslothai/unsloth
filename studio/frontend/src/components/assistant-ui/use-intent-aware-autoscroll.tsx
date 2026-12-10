@@ -236,15 +236,15 @@ export function useIntentAwareAutoScroll(): {
       let stabilizerPx = 0;
       let maxContentHeight = 0;
       // The spacer thread.tsx renders last: scroller padding would shrink the sticky area under the turn rail.
-      const stabilizerStyle = (): CSSStyleDeclaration =>
-        (el.querySelector<HTMLElement>(":scope > .aui-scroll-stabilizer") ?? el).style;
+      const stabilizerStyle = (): CSSStyleDeclaration | undefined =>
+        el.querySelector<HTMLElement>(":scope > .aui-scroll-stabilizer")?.style;
 
       const releaseStabilizer = (): void => {
         if (stabilizerPx === 0) {
           return;
         }
         stabilizerPx = 0;
-        stabilizerStyle().removeProperty("--aui-scroll-stabilizer");
+        stabilizerStyle()?.removeProperty("--aui-scroll-stabilizer");
       };
 
       const extendFollow = (): void => {
@@ -583,14 +583,14 @@ export function useIntentAwareAutoScroll(): {
           maxContentHeight = currentContent;
           if (stabilizerPx !== 0) {
             stabilizerPx = 0;
-            stabilizerStyle().removeProperty("--aui-scroll-stabilizer");
+            stabilizerStyle()?.removeProperty("--aui-scroll-stabilizer");
           }
           return currentContent;
         }
         const needed = Math.max(0, shrink);
         if (needed !== stabilizerPx) {
           stabilizerPx = needed;
-          stabilizerStyle().setProperty("--aui-scroll-stabilizer", `${stabilizerPx}px`);
+          stabilizerStyle()?.setProperty("--aui-scroll-stabilizer", `${stabilizerPx}px`);
         }
         return currentContent + stabilizerPx;
       };

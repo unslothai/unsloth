@@ -6141,11 +6141,9 @@ html.dark .translate-page .hub-tab-toggle-pill {
 }
 
 /* useIntentAwareAutoScroll writes --aui-scroll-stabilizer on the spacer below,
-   a leaf, so a write restyles one element. Without a spacer it falls back to
-   the scroll container, where an unregistered (always inherited) property
-   would dirty every descendant: over a 51,608-element thread, 20 writes
-   restyle 51,601 elements each (3,466 ms) without this rule and 1 element each
-   (2.1 ms) with it.
+   a leaf, so a write restyles one element. Written on the scroll container, an
+   inherited property restyled every descendant: over a 51,608-element thread,
+   20 writes cost 3,466 ms there against 2.1 ms on one element.
 
    initial-value 0px reproduces the `var(..., 0px)` fallback, so an unset
    property still computes to 0px and removeProperty() still releases the
@@ -6155,8 +6153,8 @@ html.dark .translate-page .hub-tab-toggle-pill {
    mostly at stream finalisation), but those writes are most of the cost of
    ending a stream in a long thread.
 
-   Engines without @property (Firefox below 128) ignore this block and keep the
-   inherited behaviour: slower, still correct. */
+   Engines without @property (Firefox below 128) ignore this block; the spacer
+   reads the same value either way. */
 @property --aui-scroll-stabilizer {
 	syntax: "<length>";
 	inherits: false;
