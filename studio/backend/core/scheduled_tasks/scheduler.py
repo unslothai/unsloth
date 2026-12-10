@@ -49,7 +49,6 @@ _CANCEL_GRACE_SECONDS = 10.0
 _COMPUTER_AWAY_SECONDS = 300
 # Chat's Code group (features/chat/api/chat-adapter.ts).
 _CODE_TOOLS = ("python", "terminal", "edit_file", "view_image")
-_TASK_SESSION_PREFIX = "scheduled-task-"
 _STOP_GRACE_SECONDS = 5.0
 _SETTLE_ATTEMPTS = 3
 _SETTLE_RETRY_SECONDS = 1.0
@@ -862,41 +861,19 @@ async def _restore_after_swap(swap: _Swap, app: Any) -> None:
         )
 
 
-def task_session_id(task: dict) -> str:
-    """A project's sandbox, shared with its chats, else the task's own."""
+def task_session_id(task: dict, run: dict) -> str:
+    """The folder Chat opens for the answer's chat: its project's, else the chat's own."""
     from core.inference.tools import project_session_id
 
-    # A deleted project's folder is not this task's to write: fall back to its own.
-    project_id = _project_or_none(task.get("projectId"))
+    target = _target_chat(task)
+    # A deleted project's folder is not this task's to write.
+    project_id = _project_or_none((target or task).get("projectId"))
     if project_id:
         return project_session_id(project_id)
-    return f"{_TASK_SESSION_PREFIX}{task['id']}"
+    return target["id"] if target is not None else db.chat_id_for_run(run["id"])
 
 
-def remove_task_folder_when_idle(task_id: str, timeout: float = 600.0) -> threading.Thread:
-    """Waits until no tool call uses the folder; a failure is logged, not retried."""
-    from core.inference.tools import remove_session_sandbox, wait_for_sessions_idle
-    from utils.account_context import account_thread
-
-    session = f"{_TASK_SESSION_PREFIX}{task_id}"
-
-    def _wait_and_remove() -> None:
-        try:
-            wait_for_sessions_idle([session], timeout = timeout)
-            remove_session_sandbox(session, delete_files = True)
-        except Exception:  # noqa: BLE001
-            logger.warning(
-                "Could not remove the folder of scheduled task %s", task_id, exc_info = True
-            )
-
-    thread = account_thread(
-        target = _wait_and_remove, name = "scheduled-task-folder-delete", daemon = True
-    )
-    thread.start()
-    return thread
-
-
-def _tool_fields(task: dict) -> dict:
+def _tool_fields(task: dict, run: dict) -> dict:
     from core.inference.computer_use.tool import COMPUTER_TOOL_NAME
     from state.tool_policy import TOOL_CALLS_PAUSED_MESSAGE, get_tool_policy, tool_calls_paused
 
@@ -938,12 +915,12 @@ def _tool_fields(task: dict) -> dict:
     if task.get("access") == "full" and tools & {"code", "computer"}:
         fields.update({"permission_mode": "full", "bypass_permissions": True})
     else:
-        # "off" asks only for a risky call outside the OS sandbox, which an unattended run denies.
+        # With confirm_tool_calls off nothing prompts; a risky call outside the OS sandbox runs in the software one.
         fields.update(
             {"permission_mode": "off", "sandbox_level": task.get("sandboxLevel") or "high"}
         )
     if tools & {"code", "computer"}:
-        fields["session_id"] = task_session_id(task)
+        fields["session_id"] = task_session_id(task, run)
     return fields
 
 
@@ -1401,7 +1378,7 @@ async def generate_answer(
             except TimeoutError:
                 raise RunFailed(budget()[1]) from None
             mcp_server_ids = frozenset(task.get("mcpServerIds", ()))
-            tool_fields = _tool_fields(task)
+            tool_fields = _tool_fields(task, run)
             if tool_fields.get("tool_choice") != "none":
                 request.state.ui_stream_events = True
             computer_since = _check_computer(task)

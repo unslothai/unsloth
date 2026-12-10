@@ -423,16 +423,11 @@ def delete_scheduled_task(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     _require_ui_session(via_api_key)
-    stored = db.get_task(task_id)
     if not db.delete_task(task_id):
         raise HTTPException(status_code = 404, detail = _NOT_FOUND)
     scheduler = getattr(request.app.state, "scheduled_task_scheduler", None)
     if scheduler is not None:
         scheduler.cancel_task_run(task_id)
-    if stored is not None:
-        # Also with a projectId: a deleted project leaves its id and runs fall back to this folder.
-        from core.scheduled_tasks.scheduler import remove_task_folder_when_idle
-        remove_task_folder_when_idle(task_id)
     return Response(status_code = 204)
 
 

@@ -4842,16 +4842,30 @@ def test_run_tools_skills_offer_read_skill_and_scope_a_list(monkeypatch, skills,
 
 
 @pytest.mark.usefixtures("projects_home")
-def test_run_tools_working_folder_is_the_projects_or_the_tasks_own(monkeypatch):
+def test_run_tools_work_in_the_folder_chat_opens_for_the_answer(monkeypatch):
     from core.inference.tools import project_session_id
 
     _project_with("")
     with_project = _sent(monkeypatch, id = "task-p", tools = ["code"], projectId = "proj-1")
     assert with_project.session_id == project_session_id("proj-1")
-    # A deleted project's kept files are not the task's to write.
+    # A deleted project's kept files are not the task's to write; its run's chat has no project.
     gone = _sent(monkeypatch, id = "task-g", tools = ["code"], projectId = "proj-gone")
-    assert gone.session_id == "scheduled-task-task-g"
-    assert _sent(monkeypatch, id = "task-o", tools = ["code"]).session_id == "scheduled-task-task-o"
+    assert gone.session_id == db.chat_id_for_run("run-1")
+    make_chat()
+    assert _sent(monkeypatch, id = "task-c", tools = ["code"], threadId = "chat-1").session_id == "chat-1"
+
+
+def test_run_tools_a_run_chat_opens_the_folder_its_tools_wrote(monkeypatch):
+    task, run = claim_manual_run(tools = ["code"])
+    producer = FakeProducer(completion("Saved [report](report.csv)."))
+    monkeypatch.setattr(inference_routes, "produce_openai_chat_completions", producer)
+    app = SimpleNamespace(state = SimpleNamespace())
+
+    answer = asyncio.run(generate_answer(app, task, run, threading.Event()))
+    thread_id = scheduler_module.save_chat(task, run, answer, 1_000, 2_000)
+
+    # Chat resolves a reply's file links in its own folder (sandboxSessionIdFor).
+    assert producer.payload.session_id == thread_id
 
 
 @pytest.mark.parametrize("task", [{"tools": ["code"]}, {"skills": "*"}, COMPUTER])
@@ -4921,17 +4935,6 @@ def test_run_tools_list_survives_a_stored_skill_list_the_request_rule_refuses(cl
     response = client.get("/api/scheduled-tasks")
     assert response.status_code == 200
     assert [task["skills"] for task in response.json()["tasks"] if task["id"] == "task-old"] == [[]]
-
-
-def test_run_tools_deleting_a_task_removes_its_own_folder(client, monkeypatch):
-    removed = []
-    monkeypatch.setattr(scheduler_module, "remove_task_folder_when_idle", removed.append)
-    own = make_task(id = "task-own")
-    # proj-1 does not exist, so this task's runs used its own folder.
-    in_project = make_task(id = "task-proj", projectId = "proj-1")
-    for task in (own, in_project):
-        assert client.delete(f"/api/scheduled-tasks/{task['id']}").status_code == 204
-    assert removed == ["task-own", "task-proj"]
 
 
 def test_a_decoded_object_arguments_delta_does_not_fail_the_run():

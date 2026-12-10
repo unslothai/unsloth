@@ -5825,7 +5825,7 @@ export const en = {
       mcpServersLoadError: "Could not load MCP servers.",
       mcpServerUnavailable: "{name} (unavailable)",
       code: "Code",
-      codeHint: "Python, Terminal and file edits. Runs work in the project's folder, or in a folder of the task's own.",
+      codeHint: "Python, Terminal and file edits. Runs work in the folder of the project, or else of the chat it answers in.",
       skills: "Skills",
       skillsHint: "Each run can read your enabled skills, and loads the ones you @mention in the instructions.",
       skillsWhich: "Which skills",
