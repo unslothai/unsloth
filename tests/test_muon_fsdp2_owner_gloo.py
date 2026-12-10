@@ -98,6 +98,8 @@ def _worker(rank, world, port, out, case):
             os.environ["UNSLOTH_MUON_FSDP2_ROUND_MB"] = str(case["round_mb"])
         if case.get("off"):
             os.environ["UNSLOTH_MUON_FSDP2_OWNER"] = "0"
+        if case.get("free_mb") is not None:
+            os.environ["UNSLOTH_MUON_FSDP2_FREE_MB"] = str(case["free_mb"])
         if case.get("serial"):
             os.environ["UNSLOTH_MUON_FSDP2_OVERLAP"] = "0"
         torch.set_num_threads(1)
@@ -243,6 +245,47 @@ def test_overlapped_reply_matches_serial(world, case):
     overlapped = _launch(world, case)
     serial = _launch(world, dict(case, serial = True))
     for a, b in zip(overlapped, serial):
+        assert a["calls"].pop("deferred_replies") > 0 and b["calls"].pop("deferred_replies") == 0
         assert a["calls"] == b["calls"]
         for x, y in zip(a["sharded"], b["sharded"]):
             assert torch.equal(x, y)
+
+
+@pytest.mark.parametrize("free_mb, deferred", [(1e-6, False), (1e6, True)])
+def test_reply_overlap_only_when_the_local_step_fits(free_mb, deferred):
+    # A tight budget applies the last owner reply before the local expert stacks step (freeing it first); an
+    # ample one overlaps them. Same weights either way.
+    results = _launch(2, dict(nesterov = True, free_mb = free_mb))
+    for r in results:
+        assert r["calls"]["deferred_replies"] == (STEPS if deferred else 0), r["calls"]
+        for whole, sharded in zip(results[0]["whole"], r["sharded"]):
+            assert torch.equal(whole, sharded)
+
+
+def test_reply_tail_guard_and_planner_price():
+    M = _load()
+    os.environ["UNSLOTH_MUON_FSDP2_FREE_MB"] = "1"
+    try:
+        assert M._reply_tail_fits(torch.device("cpu"), 1 << 19)
+        assert not M._reply_tail_fits(torch.device("cpu"), 2 << 20)
+    finally:
+        del os.environ["UNSLOTH_MUON_FSDP2_FREE_MB"]
+    assert M._reply_tail_fits(torch.device("cpu"), 1 << 40)  # no budget on CPU: no guard
+    shapes = [s for s in SHAPES if len(s) == 2]
+    tail = M.owner_gather_peak_bytes(shapes, 2, "cpu", reply_tail = True)
+    owners = M._assign_owners(shapes, 2)
+    rounds = M._owner_rounds(shapes, owners, 2, torch.float32)
+    expected = max(
+        sum((M._row_spans(shapes[i][0], 2)[r][1] - M._row_spans(shapes[i][0], 2)[r][0]) * shapes[i][1]
+            for o in rounds[-1] for i in o) * 4
+        + sum(shapes[i][0] * shapes[i][1] for i in rounds[-1][r]) * 4
+        for r in range(2)
+    )  # fmt: skip
+    assert tail == expected > 0
+    os.environ["UNSLOTH_MUON_FSDP2_OVERLAP"] = "0"
+    try:
+        assert M.owner_gather_peak_bytes(shapes, 2, "cpu", reply_tail = True) == 0
+    finally:
+        del os.environ["UNSLOTH_MUON_FSDP2_OVERLAP"]
+    counts = {((16, 24), torch.float32): 2}
+    assert M.local_stacks_peak_bytes(counts) == 2 * (16 * 24 * 4 * 3 + 2 * 16 * 16 * 4)
