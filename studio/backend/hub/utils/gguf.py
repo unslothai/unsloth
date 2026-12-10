@@ -1037,7 +1037,10 @@ def _apply_gguf_display_labels(
     """Fill ``display_label`` where the key alone does not say which checkpoint a row is."""
     root_label = gguf_root_label(*repo_ids) if repo_ids else None
     unknown_variants = [
-        variant for variant in variants if extract_quant_token(variant.filename) is None
+        variant
+        for variant in variants
+        if extract_quant_token(variant.filename) is None
+        and not is_strata_filename(variant.filename)
     ]
     ambiguous = len(unknown_variants) > 1
     unknown_tails = _distinct_name_tails(unknown_variants) if ambiguous and name_tails else {}
@@ -1057,6 +1060,11 @@ def _apply_gguf_display_labels(
         scope = _variant_scope_label(variant.filename).lower()
         scopes[scope] = scopes.get(scope, 0) + 1
     for variant in variants:
+        if is_strata_filename(variant.filename):
+            # A pack row reads as its pack name (Balanced, SQ-20), not "GGUF · <file>".
+            label = extract_strata_variant_label(variant.filename)
+            variant.display_label = None if label.lower() == variant.quant.lower() else label
+            continue
         token = extract_quant_token(variant.filename)
         h3_name = Path(variant.filename).name.lower()
         h3_partition = next(

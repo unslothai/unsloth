@@ -125,6 +125,8 @@ def test_hub_listing_and_plans_show_strata_packs_and_hide_ple_tables(monkeypatch
         "Qwen4-35B-A3B-Balanced.strata",
         "Qwen4-35B-A3B-Compact.strata",
     ]
+    # The row reads as the pack name, not "GGUF · Qwen4-35B-A3B-Ultra.strata".
+    assert [v.display_label for v in variants] == [None, None, None]
 
     mc_variants, mc_vision = model_config.list_gguf_variants("strata-engine/Qwen4-35B-A3B-Strata")
     assert mc_vision is True
