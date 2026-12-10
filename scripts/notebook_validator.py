@@ -2384,6 +2384,83 @@ def _string_literal_lines(install_cell: str) -> set[int]:
     return covered
 
 
+def _execution_order_by_line(install_cell: str, lines: list[int]) -> dict[int, int | None]:
+    """The execution line each pip line runs at, or None when it never runs.
+
+    A module-level line runs at its own line. A line inside a helper body runs at the
+    helper's reaching call site (the outermost module-level call, for nested helpers),
+    so replaying invocations in this order matches runtime order; a helper nothing
+    calls never runs its installs at all. Unparseable cells keep source order.
+    """
+    python = _python_stream(install_cell)
+    tree = None
+    for candidate in ("\n".join(python), "\n".join(python[: max(lines, default = 0)])):
+        try:
+            tree = ast.parse(candidate)
+            break
+        except SyntaxError:
+            continue
+    if tree is None:
+        return {line: line for line in lines}
+
+    def call_sites(stmts: list) -> list[tuple[str, int]]:
+        sites: list[tuple[str, int]] = []
+
+        def visit(node) -> None:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                return
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                sites.append((node.func.id, node.lineno))
+            for child in ast.iter_child_nodes(node):
+                visit(child)
+
+        for stmt in stmts:
+            visit(stmt)
+        return sites
+
+    exec_lines: dict[str, list[int]] = {}
+    for name, line in call_sites(tree.body):
+        exec_lines.setdefault(name, []).append(line)
+    seen_defs: set[int] = set()
+    queue = list(exec_lines)
+    while queue:
+        callee = queue.pop()
+        for node in ast.walk(tree):
+            if (
+                not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                or node.name != callee
+                or id(node) in seen_defs
+            ):
+                continue
+            seen_defs.add(id(node))
+            for name, _line in call_sites(node.body):
+                if name not in exec_lines:
+                    exec_lines[name] = list(exec_lines.get(callee, []))
+                    queue.append(name)
+                else:
+                    exec_lines[name] = list(exec_lines[name]) + list(exec_lines.get(callee, []))
+    functions = [
+        node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    orders: dict[int, int | None] = {}
+    for line in lines:
+        enclosing = None
+        for node in functions:
+            if node.lineno <= line <= (node.end_lineno or node.lineno) and (
+                enclosing is None
+                or (node.end_lineno or node.lineno) - node.lineno
+                < (enclosing.end_lineno or enclosing.lineno) - enclosing.lineno
+            ):
+                enclosing = node
+        if enclosing is None:
+            orders[line] = line
+        elif enclosing.name in exec_lines:
+            orders[line] = max(exec_lines[enclosing.name])
+        else:
+            orders[line] = None
+    return orders
+
+
 def _install_cell_lower_bound(
     install_cell: str,
     target: str,
@@ -2394,7 +2471,17 @@ def _install_cell_lower_bound(
     covered_by_string = _string_literal_lines(install_cell)
     dead_lines = _dead_code_lines(install_cell)
     source_lines = install_cell.splitlines()
-    for inv in unconditional_pip_invocations(install_cell):
+    invocations = list(unconditional_pip_invocations(install_cell))
+    orders = _execution_order_by_line(install_cell, [inv.line_no for inv in invocations])
+    sequenced = sorted(
+        (
+            (orders.get(inv.line_no, inv.line_no), inv.line_no, inv)
+            for inv in invocations
+            if orders.get(inv.line_no, inv.line_no) is not None
+        ),
+        key = lambda item: (item[0], item[1]),
+    )
+    for _order, _line, inv in sequenced:
         if inv.line_no in dead_lines:
             continue  # Python always skips this branch, so the install never executes
         if inv.line_no in covered_by_string and not source_lines[
@@ -2433,6 +2520,8 @@ def _install_cell_lower_bound(
         exacts: list[str] = []
         caps: list[tuple[str, bool]] = []
         unknown = False
+        inv_best = best
+        alt_outcomes: list[list[str | None]] = []
         for raw in inv.packages:
             # The closing brace is optional: the tokeniser eats it as brace expansion when unquoted.
             variable = re.fullmatch(r"\{\s*([A-Za-z_]\w*)\s*\}?", raw.strip())
@@ -2445,24 +2534,79 @@ def _install_cell_lower_bound(
                 if literals is None or not literals:
                     unknown = True  # installs an unknown spec, which may be the target
                     continue
-                if not any(
-                    (sp := parse_spec(literal)) is not None and sp.name == target
-                    for literal in literals
-                ):
+
+                def _is_target_literal(literal: str) -> bool:
+                    if (sp := parse_spec(literal)) is not None and sp.name == target:
+                        return True
+                    archived = _archive_requirement(literal)
+                    return archived is not None and _canonical_project(archived[0]) == (
+                        _canonical_project(target)
+                    )
+
+                if not any(_is_target_literal(literal) for literal in literals):
                     continue  # the interpolated packages are not the target
-                # Replay each alternative against the previous installation, then merge: an
-                # exact-pin branch replaces the old floor on its path even when a sibling
-                # branch only floors it, and a branch installing something else (or nothing,
-                # by marker) leaves the previous installation standing.
-                outcomes: list[str | None] = []
-                for literal in literals:
+                if len(literals) == 1:
+                    # One readable spec: aggregate it with the invocation's other
+                    # arguments instead of replaying it against the floor on its own,
+                    # so a bare sibling cannot clear a floor this spec establishes.
+                    literal = literals[0]
+                    archived = _archive_requirement(literal)
+                    if archived is not None and _canonical_project(archived[0]) == (
+                        _canonical_project(target)
+                    ):
+                        if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
+                            unknown = True
+                        elif archived[1] is not None:
+                            exacts.append(archived[1])
+                        else:
+                            unknown = True
+                        continue
                     sp = parse_spec(literal)
                     if (
                         sp is None
                         or sp.name != target
                         or not _requirement_applies(literal, environment)
                     ):
-                        outcomes.append(best)
+                        continue
+                    if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
+                        unknown = True  # unquoted, the shell redirects or splits it
+                        continue
+                    if not sp.pins and _forces_resolution(inv.flags):
+                        unknown = True  # unbounded forced reinstall resolves elsewhere
+                        continue
+                    exact_ver = explicit_pin(sp)
+                    if exact_ver is not None:
+                        exacts.append(exact_ver)
+                        continue
+                    floor_ver = _spec_lower_bound(literal, target, environment)
+                    if floor_ver is not None:
+                        floors.append(floor_ver)
+                    cap = _spec_upper_bound(literal, target, environment)
+                    if cap is not None:
+                        caps.append(cap)
+                    continue
+                # Replay each alternative against the previous installation, then merge: an
+                # exact-pin branch replaces the old floor on its path even when a sibling
+                # branch only floors it, and a branch installing something else (or nothing,
+                # by marker) leaves the previous installation standing.
+                outcomes: list[str | None] = []
+                for literal in literals:
+                    archived = _archive_requirement(literal)
+                    if archived is not None and _canonical_project(archived[0]) == (
+                        _canonical_project(target)
+                    ):
+                        if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
+                            outcomes.append(None)
+                        else:
+                            outcomes.append(archived[1])
+                        continue
+                    sp = parse_spec(literal)
+                    if (
+                        sp is None
+                        or sp.name != target
+                        or not _requirement_applies(literal, environment)
+                    ):
+                        outcomes.append(inv_best)
                         continue
                     if not quoted and any(char in literal for char in "<>&|;$`'\" \t\n(){}"):
                         outcomes.append(None)  # unquoted, the shell redirects or splits it
@@ -2481,26 +2625,26 @@ def _install_cell_lower_bound(
                             # A forced resolution re-picks from wherever pip looks now, so
                             # only this spec's own floor is guaranteed, not an earlier one.
                             outcomes.append(floor_ver)
-                        elif cap is not None and best is not None and _cap_excludes(cap, best):
+                        elif (
+                            cap is not None
+                            and inv_best is not None
+                            and _cap_excludes(cap, inv_best)
+                        ):
                             outcomes.append(floor_ver)
-                        elif best is None or cmp_versions(floor_ver, best) > 0:
+                        elif inv_best is None or cmp_versions(floor_ver, inv_best) > 0:
                             outcomes.append(floor_ver)
                         else:
-                            outcomes.append(best)
+                            outcomes.append(inv_best)
                     elif cap is not None:
                         outcomes.append(
                             None
                             if _forces_resolution(inv.flags)
-                            or (best is not None and _cap_excludes(cap, best))
-                            else best
+                            or (inv_best is not None and _cap_excludes(cap, inv_best))
+                            else inv_best
                         )
                     else:
-                        outcomes.append(best)
-                best = (
-                    None
-                    if any(outcome is None for outcome in outcomes)
-                    else min(outcomes, key = functools.cmp_to_key(cmp_versions))
-                )
+                        outcomes.append(inv_best)
+                alt_outcomes.append(outcomes)
                 continue
             bare = parse_spec(raw)
             if (
@@ -2529,20 +2673,39 @@ def _install_cell_lower_bound(
                     unknown = True
         if exacts:
             # An exact pin in this resolution replaces whatever an earlier line installed.
-            best = exacts[-1]
+            aggregated = exacts[-1]
         elif floors or caps:
             if _forces_resolution(inv.flags):
                 # A forced resolution re-picks from wherever pip looks now (e.g. a
                 # --no-index wheelhouse), so an earlier floor no longer stands.
-                best = max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
-            elif best is not None and any(_cap_excludes(cap, best) for cap in caps):
-                best = max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
+                aggregated = max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
+            elif inv_best is not None and any(_cap_excludes(cap, inv_best) for cap in caps):
+                aggregated = max(floors, key = functools.cmp_to_key(cmp_versions)) if floors else None
             elif floors:
                 ver = max(floors, key = functools.cmp_to_key(cmp_versions))
-                if best is None or cmp_versions(ver, best) > 0:
-                    best = ver
+                aggregated = (
+                    ver if inv_best is None or cmp_versions(ver, inv_best) > 0 else inv_best
+                )
+            else:
+                aggregated = inv_best
         elif unknown:
-            best = None
+            aggregated = None
+        else:
+            aggregated = inv_best
+        for outcomes in alt_outcomes:
+            if aggregated == inv_best:
+                aggregated = (
+                    None
+                    if any(outcome is None for outcome in outcomes)
+                    else min(outcomes, key = functools.cmp_to_key(cmp_versions))
+                )
+            elif any(outcome is None for outcome in outcomes):
+                aggregated = None
+            else:
+                candidate = min(outcomes, key = functools.cmp_to_key(cmp_versions))
+                if aggregated is None or cmp_versions(candidate, aggregated) < 0:
+                    aggregated = candidate
+        best = aggregated
     return best
 
 
@@ -3126,7 +3289,13 @@ def _effective_version(
     version at or above it gives the same answer."""
     current = resolved
     exact_known = True
+    covered_by_string = _string_literal_lines(install_cell)
+    source_lines = install_cell.splitlines()
     for inv in unconditional_pip_invocations(install_cell):
+        if inv.line_no in covered_by_string and not source_lines[
+            inv.line_no - 1
+        ].lstrip().startswith(("!", "%")):
+            continue  # the "command" sits inside a Python string; nothing executed it
         if "--dry-run" in inv.flags:
             # A resolution probe leaves the environment unchanged.
             continue

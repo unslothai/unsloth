@@ -5186,3 +5186,70 @@ def test_torchao_floor_reads_an_interpolated_literal():
         ]
     )
     assert nv._install_cell_lower_bound(bounded_forced_interp, "torchao") == "0.10.0"
+
+    # String contents are filtered from the effective-version replay too, not only resolved_set.
+    string_effective = "\n".join(
+        [
+            '!pip install --no-deps "torch==2.12.0" "torchcodec==0.11.0"',
+            "setup_script = '''",
+            "true; pip install torchcodec==0.12.0",
+            "'''",
+        ]
+    )
+    assert nv._effective_version(
+        string_effective,
+        "torchcodec",
+        nv.resolved_set(string_effective, {}).get("torchcodec"),
+    ) == ("0.11.0", True)
+
+    # Readable interpolations in one invocation aggregate: a bare sibling cannot clear
+    # the floor another argument in the same command establishes, in either order.
+    aggregated_interp = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            'req = "torchao>=0.16.0"',
+            'name = "torchao"',
+            '!pip install --force-reinstall "{req}" "{name}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(aggregated_interp, "torchao") == "0.16.0"
+    assert nv.rule_inst_003_peft_torchao(aggregated_interp, colab, "nb.ipynb", 0) == []
+    aggregated_reversed = aggregated_interp.replace('"{req}" "{name}"', '"{name}" "{req}"')
+    assert nv._install_cell_lower_bound(aggregated_reversed, "torchao") == "0.16.0"
+
+    # An archive resolved from a placeholder installs its own version like a literal wheel.
+    archive_interp = "\n".join(
+        [
+            'req = "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "{req}"',
+            'wheel = "./torchao-0.10.0-py3-none-any.whl"',
+            '!pip install --no-deps "{wheel}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(archive_interp, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(archive_interp, colab, "nb.ipynb", 0) != []
+
+    # A reachable helper install replays at its call site, after the installs before the call.
+    helper_order = "\n".join(
+        [
+            'legacy = "torchao==0.10.0"',
+            "def downgrade():",
+            '    !pip install --no-deps "{legacy}"',
+            'good = "torchao>=0.16.0"',
+            '!pip install --no-deps --upgrade "{good}"',
+            "downgrade()",
+        ]
+    )
+    assert nv._install_cell_lower_bound(helper_order, "torchao") == "0.10.0"
+    assert nv.rule_inst_003_peft_torchao(helper_order, colab, "nb.ipynb", 0) != []
+
+    # An uncalled helper install replays nowhere, so an earlier floor stands.
+    uncalled_after_floor = "\n".join(
+        [
+            '!pip install --no-deps --upgrade "torchao>=0.16.0"',
+            'good = "torchao>=0.16.0"',
+            "def setup():",
+            '    !pip install --no-deps "{good}"',
+        ]
+    )
+    assert nv._install_cell_lower_bound(uncalled_after_floor, "torchao") == "0.16.0"
