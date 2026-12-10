@@ -116,3 +116,19 @@ test("only a video asks for segment timings, and timed segments load as SRT", ()
     /if \(options\.onSegments\) params\.set\("timestamps", "true"\);/,
   );
 });
+
+test("regional speech tags keep the system language behind a Windows spell check language", () => {
+  const saved = new Map([["unsloth_system_languages", '["en-GB"]']]);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: { getItem: (key: string) => saved.get(key) ?? null },
+  });
+  try {
+    assert.equal(translateSpeechTag("en"), "en-GB");
+    assert.equal(translateTranscriptionTag("en"), "en-GB");
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});

@@ -170,6 +170,8 @@ test("switch removes every content prefix and preserves only listed chrome and u
   assert.deepEqual(b.removed.sort(), [...content, BROWSER_ACCOUNT_FENCE_KEY].sort());
   for (const key of ACCOUNT_CHROME_KEYS)
     assert.equal(b.data.get(key), "chrome");
+  // A Windows spell check language outlives the account, so its saved system languages do too.
+  assert.ok(ACCOUNT_CHROME_KEYS.has("unsloth_system_languages"));
   assert.equal(b.data.get("unrelated"), "keep");
   assert.equal(b.data.get("unsloth_web_update_dismissed:pip:1"), "keep");
   for (const prefix of [SEEN_KEY_PREFIX, UNSEEN_KEY_PREFIX]) {

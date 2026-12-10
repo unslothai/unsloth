@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { systemLanguages } from "../../i18n/system-languages.ts";
+
 export type TranslateLanguage = {
   code: string;
   name: string;
@@ -119,9 +121,7 @@ const SPEECH_REGIONS: Record<string, string> = {
 
 export function translateSpeechTag(
   code: string,
-  preferred: readonly string[] = typeof navigator === "undefined"
-    ? []
-    : (navigator.languages ?? []),
+  preferred: readonly string[] = systemLanguages(),
 ): string {
   const fixed = SPEECH_TAGS[code];
   if (fixed) {
