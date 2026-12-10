@@ -3031,8 +3031,6 @@ _SHARD_FULL_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _SHARD_RE = re.compile(r"^(.*)-\d{5}-of-\d{5}\.gguf$", re.IGNORECASE)
 
 
-# Strix Halo (gfx1151): RADV names it "... 8060S Graphics (RADV GFX1151)", the Windows driver
-# "AMD Radeon(TM) 8060S Graphics".
 _VULKAN_LARGE_APU_NAME_RE = re.compile(
     r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|gfx1151", re.IGNORECASE
 )
@@ -18807,7 +18805,6 @@ class LlamaCppBackend:
         extra_args: Optional[list[str]],
         binary: Optional[str] = None,
     ) -> list[tuple[int, int, int]]:
-        """Prefer discrete cards unless the weights overflow them and fit on one backed iGPU."""
         discrete = [gpu for gpu in gpus if gpu[2] > 0]
         if not discrete or len(discrete) == len(gpus) or not model_path:
             return discrete or gpus
@@ -18817,21 +18814,17 @@ class LlamaCppBackend:
         ) or _expert_spill_places_tensors_on_cpu(extra_args):
             return discrete
 
-        # Capacity, not free memory: evicting the resident model between the training guard and
-        # the load raises free memory, and the pool must not flip between the two.
+        # Capacity, not free memory: evicting the resident model before load would flip the pool.
         discrete_bytes = sum(total for _, _, total in discrete) * 1024**2
         weights = self._gguf_read_bytes(model_path, lenient = True)
         if weights <= discrete_bytes:
             return discrete
-        # A GGUF can contain large lookup tables that stay on the host on a dGPU.
         host_bytes = _host_pinned_input_bytes(self._gguf_tensor_scan(model_path), lazy_mode = "on")
         if weights - host_bytes <= discrete_bytes:
             return discrete
 
-        # Multiple integrated devices can share the same host RAM. Select a single
-        # device using its host-backed budget, then let the planner price KV and scratch.
-        # Only a wide, high-bandwidth APU beats discrete + CPU spill; a desktop's 2-CU Radeon or
-        # Intel UHD reports the same shared RAM but would run the whole model far slower.
+        # Gate iGPUs by name: desktop ones share host RAM but run slower than discrete + CPU spill.
+        # Pick one iGPU by its host-backed budget; the planner prices KV and scratch after this.
         names = {row["index"]: row.get("name") or "" for row in self._run_vulkan_probe(binary)}
         candidates = [
             gpu
@@ -31361,7 +31354,6 @@ class LlamaCppBackend:
                         n_parallel = 1  # allow-slot-clamp: weights spill to host RAM
                         _effective_ubatch = _ubatch_for_slots(n_parallel)
                         planned_kv_unified = _kv_unified_from_args(extra_args, default = False)
-                    # Auto placement only; Vulkan already chose its device pool above.
                     if not gpu_ids and not is_vulkan_backend and len(gpus) > 1:
                         _unified = self._rocm_unified_memory_gpu_ids()
                         # CUDA ids are ordinals; nvidia-smi rows are PCI indices. Join only
