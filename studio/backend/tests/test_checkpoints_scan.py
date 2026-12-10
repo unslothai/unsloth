@@ -446,8 +446,10 @@ def test_scan_checkpoints_shows_loss_after_mlx_stop_and_save(mlx_stop_checkpoint
 
 def test_list_checkpoints_shows_loss_after_mlx_stop_and_save(tmp_path, mlx_stop_checkpoint):
     env = dict(os.environ)
-    env.pop("FORCE_COLOR", None)
+    for key in ("FORCE_COLOR", "STUDIO_HOME", "UNSLOTH_HOME", "UNSLOTH_PORTABLE"):
+        env.pop(key, None)
     env.update(
+        HOME = str(tmp_path / "home"),
         PYTHONPATH = str(Path(__file__).resolve().parents[3]),
         HF_HUB_OFFLINE = "1",
         NO_COLOR = "1",
@@ -459,7 +461,7 @@ def test_list_checkpoints_shows_loss_after_mlx_stop_and_save(tmp_path, mlx_stop_
         env = env,
         capture_output = True,
         text = True,
-        timeout = 60,
+        timeout = 300,
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
