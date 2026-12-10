@@ -531,6 +531,11 @@ def _bnb_triton_ok(device):
     return _BNB_OK[key]
 
 
+def _clipping_on(percentile):
+    """percentile_clipping 0 clips at the history's minimum: only None / 100 mean off."""
+    return percentile is not None and float(percentile) < 100
+
+
 def _bnb_fused_step(
     optimizer,
     group,
@@ -591,7 +596,7 @@ def _bnb_fused_step(
         len(config["betas"]) != 2
         or config.get("skip_zeros")
         or float(config.get("max_unorm", 0.0) or 0.0) > 0.0
-        or float(config.get("percentile_clipping", 100) or 100) < 100
+        or _clipping_on(config.get("percentile_clipping"))
     ):
         return False
     if not (_triton_ok(p.device) and _decay_order_known(p.device) and _bnb_triton_ok(p.device)):

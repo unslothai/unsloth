@@ -404,6 +404,60 @@ def test_a_pin_failure_under_the_gemm_keeps_every_block_resident(
         pipe.release()
 
 
+@pytest.mark.parametrize("arm", ["base_no_lever", "rotation_only", "fused_gemm"])
+def test_a_pin_failure_with_rotation_only_swaps_falls_back_as_without_the_gemm(
+    h3i, speed, tmp_path, monkeypatch, pin_failure, arm
+):
+    """Rotation-only swaps need no pinned streaming (pageable fallback); a fused-GEMM Linear keeps blocks resident."""
+    import torch
+
+    from core.inference import diffusion_int8_gemm as g8
+
+    root, te = _tiny(h3i, tmp_path, monkeypatch, resident = 2)
+    pipe = h3i.load_minimax_h3_image_pipeline(
+        str(root), device = "cpu", text_encoder = copy.deepcopy(te)
+    )
+    try:
+        want = _image(pipe)
+        old = _dit_streamer(pipe)
+        assert isinstance(old, h3i.ModuleListStreamer) and old.streamed == 0
+        lins = [
+            m
+            for m in pipe.transformer.transformer_blocks.modules()
+            if isinstance(m, torch.nn.Linear)
+        ]
+        assert lins
+        if arm != "base_no_lever":
+            _fake_gemm(pipe, speed)
+            for lin in lins:
+                lin.__dict__[g8._REC] = ("v2", 256, True, lin.weight, arm == "fused_gemm")
+        changed = h3i.demote_dit_blocks(pipe, 0, "pin failure")
+        new = _dit_streamer(pipe)
+        if arm == "fused_gemm":
+            assert not changed and new is old and pipe._unsloth_h3_plan.dit_resident_blocks == 2
+        else:
+            assert changed and isinstance(new, h3i.ModuleListStreamer) and new is not old
+            assert new._unsloth_resident == 0 and pipe._unsloth_h3_plan.dit_resident_blocks == 0
+        for lin in lins:
+            lin.__dict__.pop(g8._REC, None)
+        assert torch.equal(want, _image(pipe))
+    finally:
+        pipe.release()
+
+
+def test_fused_gemm_state_reads_the_swap_records():
+    import torch
+
+    from core.inference import diffusion_int8_gemm as g8
+
+    mods = torch.nn.ModuleList([torch.nn.Linear(4, 4), torch.nn.Linear(4, 4)])
+    assert g8.fused_gemm_state(mods) is None
+    mods[0].__dict__[g8._REC] = ("v2", 256, True, mods[0].weight, False)
+    assert g8.fused_gemm_state(mods) is False
+    mods[1].__dict__[g8._REC] = ("v2", None, False, mods[1].weight, True)
+    assert g8.fused_gemm_state(mods) is True
+
+
 def test_a_pin_failure_after_detaching_a_prefetch_streamer_rebuilds_the_old_split(
     h3i, speed, tmp_path, monkeypatch, pin_failure
 ):

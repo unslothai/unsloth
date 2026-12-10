@@ -549,6 +549,10 @@ def _route_8bit_blockwise(original):
     return optimizer_update_8bit_blockwise
 
 
+def _unit_scale(scale):
+    return type(scale) in (int, float) and scale == 1.0
+
+
 def _route_32bit(original):
     bind = _binder(original)
     if not _ORIGINAL_32BIT:
@@ -561,6 +565,8 @@ def _route_32bit(original):
             a is not None
             and not a.get("skip_zeros", False)
             and (a.get("unorm_vec") is None or not a.get("max_unorm", 0.0) > 0.0)
+            # half-precision grads: unit scale only (bnb rounds clipped ones); tensor scales are never read on host
+            and (a["g"].dtype is torch.float32 or _unit_scale(a.get("gnorm_scale", 1.0)))
         ):
             step, counter = _ROUTES_32BIT.get(a.get("optimizer_name"), (None, None))
             if step is not None and step(a):

@@ -4588,11 +4588,7 @@ def device_budgets(device: Any) -> tuple[Optional[float], Optional[float]]:
     if os.environ.get(HOST_BUDGET_ENV):
         host = float(os.environ[HOST_BUDGET_ENV])
     else:
-        try:
-            import psutil
-            host = psutil.virtual_memory().available / 1e9
-        except Exception:  # noqa: BLE001 - psutil missing
-            host = None
+        host = _host_available_gb()
     return vram, host
 
 
@@ -6029,11 +6025,21 @@ def _place_streamed_dit(
 
 
 def _host_available_gb() -> Optional[float]:
+    """Available host RAM in GB, capped by an enforcing cgroup's headroom: a container's limit, not the host's free RAM.
+    The headroom credits clean mapped page cache as the pin budget does, so the plan and its pins read alike."""
     try:
         import psutil
-        return psutil.virtual_memory().available / 1e9
+        available = int(psutil.virtual_memory().available)
     except Exception:  # noqa: BLE001 - psutil missing: the plan's own budget still applies
         return None
+    try:
+        from utils import host_memory
+        headroom_mib = host_memory.credited_cgroup_headroom_mib()
+        if headroom_mib is not None:
+            available = min(available, int(headroom_mib) << 20)
+    except Exception:  # noqa: BLE001 - no readable limit is the same answer as none
+        pass
+    return available / 1e9
 
 
 def demotion_host_refusal(
@@ -6103,6 +6109,11 @@ def demote_dit_blocks(
     from .diffusion_minimax_h3_image_speed import speed_levers
 
     gemm = any(str(name).startswith("h3_int8_gemm") for name in speed_levers(pipe) or ())
+    if gemm:
+        from .diffusion_int8_gemm import fused_gemm_state
+
+        # Rotation-only swaps need no pinned streaming: they take the pageable fallback, as with no int8 GEMM lever.
+        gemm = fused_gemm_state(transformer) is not False
     pageable = isinstance(old, ModuleListStreamer)
     if pageable and int(getattr(old, "streamed", 0) or 0) > 0:
         old.remove()

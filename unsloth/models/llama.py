@@ -21,7 +21,7 @@ from typing import Optional, Tuple, List, Union
 from ._utils import *
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
-from ._utils import _ignore_block_swap_params_for_ddp
+from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
@@ -3455,9 +3455,9 @@ def unsloth_fast_generate(self, *args, **kwargs):
                 del module.paged_attention_K, module.paged_attention_V, module.paged_attention
         # A user StaticCache triggers CUDA-graph auto-compile, which overwrites the decode buffers.
         if hasattr(getattr(self, "generation_config", None), "disable_compile"):
-            kwargs.setdefault("disable_compile", True)
+            _set_generate_param(kwargs, "disable_compile", kwargs.get("disable_compile", True))
     else:
-        kwargs["cache_implementation"] = "dynamic"
+        _set_generate_param(kwargs, "cache_implementation", "dynamic", force = True)
     # transformers 4.50 renamed num_logits_to_keep to logits_to_keep; re-emit the spelling forward() accepts.
     _provided_num = kwargs.pop("num_logits_to_keep", None)
     _provided_logits = kwargs.pop("logits_to_keep", None)
@@ -3481,7 +3481,9 @@ def unsloth_fast_generate(self, *args, **kwargs):
     if model_eos_token_id is not None and hasattr(model_eos_token_id, "__iter__"):
         model_eos_token_id = model_eos_token_id[0]
 
-    kwargs["pad_token_id"] = kwargs.pop("pad_token_id", model_eos_token_id)
+    _set_generate_param(
+        kwargs, "pad_token_id", kwargs.get("pad_token_id", model_eos_token_id), overwrite = False
+    )
 
     # Decided once per call so the prefill and every decode step agree.
     with _decode_graphs.generate_scope():
@@ -6138,11 +6140,13 @@ class FastLlamaModel:
         lora_dropout = model.peft_config[active_adapter].lora_dropout
         bias = model.peft_config[active_adapter].bias
 
-        # QKV is not inplace-edited for Cohere.
+        # Parallel blocks feed one normed input to two branches. The branch that runs later in the forward
+        # has its backward first, so it must not write dX into the input: Cohere's MLP uses inplace = False.
+        # FalconH1's QKV gets _QKV_INPUT_SHARED. Prefix match as IS_COHERE: Cohere2 shares the input too.
+        _parallel_mlp = model_type.startswith("cohere")
+        _qkv_input_shared = model_type.startswith("falcon_h1")
         _apply_lora_mlp = (
-            functools.partial(apply_lora_mlp, inplace = False)
-            if model_type == "cohere"
-            else apply_lora_mlp
+            functools.partial(apply_lora_mlp, inplace = False) if _parallel_mlp else apply_lora_mlp
         )
 
         # float32 bases fuse only under bfloat16 autocast, with X and the bases cast as autocast would; float32
@@ -6215,6 +6219,8 @@ class FastLlamaModel:
                     and not _fast_lora.lora_bias_blocks_fused(v_proj)
                 ):
                     layer.self_attn.apply_qkv = apply_lora_qkv
+                    if _qkv_input_shared:
+                        layer.self_attn.__dict__[_fast_lora._QKV_INPUT_SHARED] = True
                     if float32_base:
                         layer.self_attn.__dict__[_fast_lora._BF16_AUTOCAST_ONLY] = True
                     n_qkv += 1

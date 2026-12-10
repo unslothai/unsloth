@@ -78,6 +78,8 @@ def _streams_denoiser(plan: Any, denoiser_mib: Optional[int] = None) -> bool:
     set counts as resident."""
     if (getattr(plan, "requested_mode", None) or "auto") != "auto":
         return False  # an explicit memory mode is the user's call
+    if (getattr(plan, "estimates", None) or {}).get("fast_fell_back_to_auto"):
+        return False
     if getattr(plan, "layer_split", None) is not None:
         return False
     policy = getattr(plan, "offload_policy", "none")
