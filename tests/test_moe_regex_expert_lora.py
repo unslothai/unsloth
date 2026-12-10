@@ -196,3 +196,19 @@ def test_regex_excluding_the_expert_block_reaches_no_expert():
     ]
     # The experts live under mixer: a regex excluding mixer must not train them.
     assert get_moe_target_parameters(model, r"^(?!.*mixer).*\.(q_proj|up_proj|down_proj)$") is None
+
+
+@pytest.mark.parametrize("repo", TINY_MOE_REPOS)
+def test_layer_scoped_regex_warns_only_when_peft_reaches_no_expert(repo, caplog):
+    from unsloth.models import _utils
+
+    model = _tiny_moe(repo)
+    regex = r"^model\.layers\.0\..*\.(gate_proj|down_proj)$"
+    # transformers 4.x per-expert Linears in layer 0 are matched by PEFT directly: no warning there.
+    reached = any(
+        re.fullmatch(regex, name) for name, _ in model.named_modules() if "experts" in name
+    )
+    _utils.logger.propagate = True
+    with caplog.at_level(logging.WARNING):
+        _utils.get_moe_target_parameters(model, regex)
+    assert ("will NOT be trained" in caplog.text) == (not reached)

@@ -15073,6 +15073,8 @@ def get_moe_target_parameters(
         not target_set
         and _moe_regex_names_mlp_leaf(target_modules)
         and target_modules not in _MOE_BROAD_MLP_TARGETS
+        # transformers 4.x per-expert Linears: PEFT itself fullmatches the regex against them.
+        and not _moe_experts_reachable_by_module_name(model, target_set, target_modules)
     ):
         logger.warning(
             f"Unsloth: MoE model regex {target_modules = } names MLP projections but does not match "
