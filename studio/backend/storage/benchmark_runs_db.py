@@ -244,9 +244,14 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
                 by_rep: dict[int, list[sqlite3.Row]] = {}
                 for r in rows_v:
                     by_rep.setdefault(r["rep"], []).append(r)
-                reps = [x for x in (_row_rate(v, concurrent) for v in by_rep.values()) if x is not None]
+                reps = [
+                    x for x in (_row_rate(v, concurrent) for v in by_rep.values()) if x is not None
+                ]
                 if reps:
-                    ranges.setdefault(run_id, {})[variant] = [round(min(reps), 3), round(max(reps), 3)]
+                    ranges.setdefault(run_id, {})[variant] = [
+                        round(min(reps), 3),
+                        round(max(reps), 3),
+                    ]
         out = []
         for row in rows:
             summary = _summary_from_row(row)
