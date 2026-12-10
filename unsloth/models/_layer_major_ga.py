@@ -420,7 +420,6 @@ def _compile_paused(trainer):
 
 
 def _compile_abort(trainer, state, why):
-    """Count compile rollbacks: _COMPILE_ABORT_MAX in a row pause windows; a rollback after the pause turns them off."""
     if state.get("retry"):
         _say_once(
             trainer,
