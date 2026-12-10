@@ -235,6 +235,8 @@ def test_a_loading_decision_checkpoint_answers_503(monkeypatch):
         raise RuntimeError("something else")
 
     fake = SimpleNamespace(
+        release_generation = 0,
+        fenced = lambda since, fn, *args: fn(*args),
         note_voice_user = lambda account: None,
         available = lambda name: True,
         reason = lambda name: "",
@@ -525,3 +527,52 @@ def test_ending_voice_mode_unloads_only_the_voice_pick_and_only_when_no_one_else
     monkeypatch.setattr(laya_runtime, "_loaded", other)
     assert client.post("/api/inference/voice/decision/release").json() == {"released": False}
     assert laya_runtime._loaded == other
+
+
+def test_a_decision_that_outlives_ending_voice_mode_leaves_nothing_loaded(
+    checkpoints, monkeypatch, tmp_path
+):
+    """A request past available() when voice mode ends must not load the pick, or must unload what it loaded."""
+    from core.inference import voice_models as vm
+    from core.systemone import catalog, laya_runtime
+
+    pick = catalog.resolve("laya-ft:v4")
+    monkeypatch.setattr(laya_runtime, "_agent", None)
+    monkeypatch.setattr(laya_runtime, "_loaded", None)
+    monkeypatch.setattr(laya_runtime, "_loading", None)
+    monkeypatch.setattr(laya_runtime, "_close", lambda agent: None)
+    monkeypatch.setattr(laya_runtime, "_release_memory", lambda: None)
+    models = vm.VoiceModels(root = tmp_path)
+    loads = []
+
+    def ask(self, state, question):
+        # What laya_runtime.decide does on a cold pick: load it, then answer.
+        hook = loads.pop(0) if loads else None
+        if hook:
+            hook()
+        laya_runtime._agent, laya_runtime._loaded = object(), pick
+        return {"type": "noul", "noul": 0.9, "confidence": 0.9}
+
+    monkeypatch.setattr(vd.DecisionVoice, "ask", ask)
+
+    # Released between available() and the decision: it stands down before loading.
+    since = models.release_generation
+    models.note_voice_user("alice")
+    assert models.available("judge")
+    assert models.release_decision("alice") is False
+    with pytest.raises(vd.DecisionUnavailable, match = "Voice mode ended"):
+        models.fenced(since, models.judge, "hi")
+    assert laya_runtime._loaded is None and laya_runtime._agent is None
+
+    # Released after its check but before the runtime load: what it loaded is unloaded again.
+    since = models.release_generation
+    models.note_voice_user("alice")
+    loads.append(lambda: models.release_decision("alice"))
+    assert models.fenced(since, models.judge, "hi") == 0.9
+    assert laya_runtime._loaded is None and laya_runtime._agent is None
+
+    # A new voice session since the release keeps the model it loaded.
+    since = models.release_generation
+    loads.append(lambda: (models.release_decision("alice"), models.note_voice_user("bob")))
+    models.fenced(since, models.judge, "hi")
+    assert laya_runtime._loaded == pick

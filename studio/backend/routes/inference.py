@@ -29817,21 +29817,23 @@ class VoiceOutcomeRequest(BaseModel):
 
 
 def _voice_model_or_503(name: str):
+    """The voice models and the release generation this request began at."""
     from core.inference.voice_models import get_voice_models
 
     models = get_voice_models()
+    since = models.release_generation
     models.note_voice_user(current_account_id())
     if not models.available(name):
         raise HTTPException(
             status_code = 503, detail = f"Voice {name} model is unavailable: {models.reason(name)}"
         )
-    return models
+    return models, since
 
 
-async def _voice_decide(fn, *args):
+async def _voice_decide(models, since: int, fn, *args):
     from core.inference.voice_decisions import DecisionUnavailable
     try:
-        return await asyncio.to_thread(fn, *args)
+        return await asyncio.to_thread(models.fenced, since, fn, *args)
     except DecisionUnavailable as exc:
         headers = {"Retry-After": str(int(exc.retry_after))} if exc.retry_after else None
         raise HTTPException(status_code = 503, detail = str(exc), headers = headers) from exc
@@ -30064,9 +30066,9 @@ async def voice_judge(
     """``{p_complete, ms, id}``: P(the user has finished the turn) for the transcript so far."""
     from core.inference.voice_log import judge_verdict
 
-    models = await asyncio.to_thread(_voice_model_or_503, "judge")
+    models, since = await asyncio.to_thread(_voice_model_or_503, "judge")
     t0 = time.perf_counter()
-    p = await _voice_decide(models.judge, payload.text)
+    p = await _voice_decide(models, since, models.judge, payload.text)
     ms = round((time.perf_counter() - t0) * 1000, 2)
     row_id = await _voice_log_row(
         request, payload, "judge", {"text": payload.text}, judge_verdict(p), p, ms
@@ -30081,8 +30083,8 @@ async def voice_filler(
     current_subject: str = Depends(get_current_subject),
 ):
     """``{say, class, confidence, phrase, slot, echo, ms, id}``: the filler to speak while the reply is generated."""
-    models = await asyncio.to_thread(_voice_model_or_503, "filler")
-    result = await _voice_decide(models.filler, payload.text, payload.prev_q)
+    models, since = await asyncio.to_thread(_voice_model_or_503, "filler")
+    result = await _voice_decide(models, since, models.filler, payload.text, payload.prev_q)
     inputs = {"text": payload.text, "prev_q": payload.prev_q, "class": result.get("class")}
     result["id"] = await _voice_log_row(
         request,
@@ -30103,10 +30105,10 @@ async def voice_interject(
     current_subject: str = Depends(get_current_subject),
 ):
     """``{action, confidence, probs, merged_prompt, ms, id}``: restart, ignore or queue an utterance mid-reply."""
-    models = await asyncio.to_thread(_voice_model_or_503, "interject")
+    models, since = await asyncio.to_thread(_voice_model_or_503, "interject")
     t0 = time.perf_counter()
     result = await _voice_decide(
-        models.interject, payload.prompt, payload.utterance, payload.elapsed_s
+        models, since, models.interject, payload.prompt, payload.utterance, payload.elapsed_s
     )
     # Timed here for both backends, as the judge is: the tfidf one does not time itself.
     result["ms"] = round((time.perf_counter() - t0) * 1000, 2)

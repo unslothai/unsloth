@@ -903,6 +903,8 @@ class VoiceModels:
         self._dirs: dict[str, Path] = {}
         self._decision_error: Optional[tuple[str, str]] = None
         self._voice_users: dict[str, float] = {}
+        # Bumped when voice mode's release unloads the pick, so a decision already past available() stands down.
+        self.release_generation = 0
 
     _loaders = {"judge": _load_judge, "filler": _Filler, "interject": _Interject}
 
@@ -928,18 +930,37 @@ class VoiceModels:
     def note_voice_user(self, account: str) -> None:
         self._voice_users[account] = time.monotonic()
 
-    def release_decision(self, account: str) -> bool:
-        """Voice mode ended for this account: unload the Decision pick unless another account still uses voice."""
+    def _voice_in_use(self) -> bool:
+        now = time.monotonic()
+        return any(now - seen < VOICE_USER_WINDOW_S for seen in self._voice_users.values())
+
+    def _unload_pick(self) -> bool:
         from core.inference import voice_decisions
         from core.systemone import laya_runtime
 
-        self._voice_users.pop(account, None)
-        now = time.monotonic()
-        if any(now - seen < VOICE_USER_WINDOW_S for seen in self._voice_users.values()):
-            return False
         name = voice_decisions.checkpoint_name()
         # Only the voice pick: a different resident model is System One's, not voice mode's.
         return bool(name) and laya_runtime.unload(only = name)
+
+    def release_decision(self, account: str) -> bool:
+        """Voice mode ended for this account: unload the Decision pick unless another account still uses voice."""
+        self._voice_users.pop(account, None)
+        if self._voice_in_use():
+            return False
+        self.release_generation += 1
+        return self._unload_pick()
+
+    def fenced(self, since: int, fn, *args):
+        """Run a decision begun at release generation ``since``; one that outlived a release leaves nothing loaded."""
+        from core.inference.voice_decisions import DecisionUnavailable
+
+        if self.release_generation != since:
+            raise DecisionUnavailable("Voice mode ended")
+        try:
+            return fn(*args)
+        finally:
+            if self.release_generation != since and not self._voice_in_use():
+                self._unload_pick()
 
     def note_decision_error(self, message: str) -> None:
         from core.inference import voice_decisions
