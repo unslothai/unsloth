@@ -58,8 +58,10 @@ def _shared_card_backend(device):
     """Process-group backend when every rank shares one card: gloo takes CUDA tensors but not XPU ones."""
     import torch.distributed as dist
 
-    default = "gloo" if device == "cuda" else dist.get_default_backend_for_device(device)
-    return os.environ.get("UNSLOTH_TEST_SHARED_GPU_BACKEND", default)
+    override = os.environ.get("UNSLOTH_TEST_SHARED_GPU_BACKEND")
+    if override:
+        return override
+    return "gloo" if device == "cuda" else dist.get_default_backend_for_device(device)
 
 
 _LINEAR_HYBRID = dict(
@@ -529,7 +531,7 @@ def _case_train(
     cpm.patch_sft_trainer()
     if device == "cpu":
         cpm.DEVICE_TYPE_TORCH = "cpu"
-    else:  # NCCL / XCCL ranks under torchrun (scripts/local_correctness.py): one GPU each
+    else:  # UNSLOTH_TEST_RANKS_ON_GPU=1: NCCL / XCCL ranks, one card each
         if torch.get_device_module(device).device_count() < world:
             # Correctness only: every rank shares the one card (a one-GPU cloud VM). NCCL >= 2.32 takes that with
             # NCCL_MULTI_RANK_GPU_ENABLE=1 (the driver probes it), else gloo on CUDA tensors; XCCL on XPU.
