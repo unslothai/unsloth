@@ -1613,9 +1613,6 @@ def test_cached_visual_features_count_as_images_for_deepstack(ga):
 
 
 def test_windows_that_always_need_a_new_graph_stop_after_a_pause(ga, tmp_path, monkeypatch, capsys):
-    """A window that rolls back on every step because it would compile a graph standard steps never build (its
-    recompute guards on state only standard checkpointing sets) must not redo every step: two rollbacks in a row
-    pause windows, one more try after the pause, then off for the run. The losses stay those of standard steps."""
     mod, engine = ga
     if getattr(mod, "compile_epoch", None) is None:
         pytest.skip("unsloth_zoo without compile watching")

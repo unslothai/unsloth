@@ -87,9 +87,6 @@ _DEFAULT_MODE = "auto"
 _TRUSTED_HOOK_PACKAGES = ("unsloth", "unsloth_zoo", "transformers", "peft", "accelerate", "torch")
 _AUTO_STALL = 0.05
 _AUTO_PROBE_STEPS = 2
-# Windows that roll back because they would compile, in a row: after this many, windows pause, then get one more try
-# after _COMPILE_RETRY_STEPS steps; another rollback then turns them off for the run. A window that needs a graph
-# standard steps never build would otherwise roll back (and redo the step) on every step.
 _COMPILE_ABORT_MAX = 2
 _COMPILE_RETRY_STEPS = 50
 _DROPOUT_KEYS = (
@@ -418,15 +415,12 @@ def _compile_step_begin(trainer):
 
 
 def _compile_paused(trainer):
-    """True while windows wait out a run of compile rollbacks (_compile_abort)."""
     state = trainer.__dict__.get("_unsloth_layer_major_compile")
     return state is not None and state.get("steps", 0) <= state.get("pause_until", -1)
 
 
 def _compile_abort(trainer, state, why):
-    """Count a window that rolled back because it would compile. _COMPILE_ABORT_MAX in a row pause windows for
-    _COMPILE_RETRY_STEPS steps; the one window after the pause rolling back as well turns them off for the run, so a
-    window that needs a graph standard steps never build does not redo every step."""
+    """Count compile rollbacks: _COMPILE_ABORT_MAX in a row pause windows; a rollback after the pause turns them off."""
     if state.get("retry"):
         _say_once(
             trainer,
