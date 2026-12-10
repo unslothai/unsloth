@@ -7,6 +7,6 @@ type: exact_match
 extract: {between: ['<SOLUTION>', '</SOLUTION>']}
 compare_to: answer
 reference_extract: {regex: '####\s*(.+?)\s*$'}
-normalize: [strip, remove_commas, lower]
+normalize: [remove_currency, remove_commas, strip, lower]
 score: {match: 3.0, miss: 0.0}
 missing: 0.0

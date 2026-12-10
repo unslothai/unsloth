@@ -2962,6 +2962,14 @@ def _mlx_local_dataset_loader_for_files(files: list[str]) -> str:
 _MLX_WORKER_COMPLETE = "_mlx_worker_complete"
 
 
+def _register_sample_callback(trainer, event_queue) -> None:
+    # The MLX adapter has no sample callback; GRPO samples are a CUDA/ROCm trainer feature.
+    if hasattr(trainer, "add_sample_callback"):
+        trainer.add_sample_callback(
+            lambda samples: event_queue.put({"type": "samples", **samples, "ts": time.time()})
+        )
+
+
 def _start_worker_stop_poller(
     stop_queue,
     on_stop: Callable[[bool], None],
@@ -5372,11 +5380,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     trainer.full_finetuning_precision = config.get("full_finetuning_precision") or "default"
 
     trainer.add_progress_callback(_create_trainer_progress_callback(event_queue))
-    # The MLX adapter has no sample callback; GRPO samples are a CUDA/ROCm trainer feature.
-    if hasattr(trainer, "add_sample_callback"):
-        trainer.add_sample_callback(
-            lambda samples: event_queue.put({"type": "samples", **samples, "ts": time.time()})
-        )
+    _register_sample_callback(trainer, event_queue)
 
     def _apply_stop(save: bool) -> None:
         trainer.should_stop = True

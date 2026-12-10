@@ -113,6 +113,11 @@ export function rewardDraftMarkdown(draft: RewardDraft): string {
       Object.entries(rule.score).map(([k, v]) => [k, numeric(v)]),
     );
   }
+  const schema = rule.schema as { type?: unknown } | undefined;
+  if (schema && typeof schema === "object" && schema.type !== "object") {
+    // Kept in the draft for a switch back to object; only an object can have keys.
+    rule.schema = { ...schema, required: [] };
+  }
   if (Array.isArray(rule.bands)) {
     rule.bands = rule.bands.map((band: Record<string, unknown>) => ({
       within: numeric(band.within),
@@ -126,6 +131,14 @@ export function rewardDraftMarkdown(draft: RewardDraft): string {
     description: draft.description,
   };
   return `---\n${yaml.dump(head, options)}---\n${yaml.dump(rule, options)}`;
+}
+
+/** A JSON schema switched to ``type``; required keys survive a detour through another type. */
+export function withJsonType<T extends { type: string; required: string[] }>(
+  schema: T,
+  type: string,
+): T {
+  return { ...schema, type };
 }
 
 export function parseKeyList(text: string): string[] {

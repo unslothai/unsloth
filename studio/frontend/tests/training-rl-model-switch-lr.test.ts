@@ -13,7 +13,7 @@ registerStoreStubResolver();
 installLocalStorageFake();
 
 const { setAuthFetchHandler } = await import("./helpers/store-stubs/auth.ts");
-const { useTrainingConfigStore } =
+const { loadYamlTrainingConfig, useTrainingConfigStore } =
   await import("../src/features/training/stores/training-config-store.ts");
 
 const MODEL_LR = 3e-4;
@@ -121,4 +121,35 @@ test("a stored RL choice an embedding model cannot use leaves method switches on
   });
   store.getState().setTrainingMethod("full");
   assert.notEqual(store.getState().learningRate, 5e-6);
+});
+
+test("a YAML rl section an embedding model cannot train loads as SFT without its RL settings", () => {
+  const store = useTrainingConfigStore;
+  store.getState().reset();
+  store.setState({ modelType: "embeddings", isEmbeddingModel: true });
+  const outcome = loadYamlTrainingConfig(
+    { training: { learning_rate: 5e-6 } },
+    { trainingObjective: "grpo", grpoNumGenerations: 12 },
+    false,
+  );
+  assert.equal(outcome, "objectiveDropped");
+  const s = store.getState();
+  assert.equal(s.trainingObjective, "sft");
+  assert.notEqual(s.grpoNumGenerations, 12);
+  assert.notEqual(s.learningRate, 5e-6);
+});
+
+test("a YAML rl section a text model can train applies its RL settings", () => {
+  const store = useTrainingConfigStore;
+  store.getState().reset();
+  const outcome = loadYamlTrainingConfig(
+    { training: { learning_rate: 5e-6 } },
+    { trainingObjective: "grpo", grpoNumGenerations: 12 },
+    false,
+  );
+  assert.equal(outcome, "loaded");
+  const s = store.getState();
+  assert.equal(s.trainingObjective, "grpo");
+  assert.equal(s.grpoNumGenerations, 12);
+  assert.equal(s.learningRate, 5e-6);
 });

@@ -2,7 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { validateHubResourceId } from "@/components/resource-picker/hub-resource-id";
-import { CPT_EMBEDDING_MODULES } from "@/config/training";
+import {
+  CPT_EMBEDDING_MODULES,
+  GRPO_FORMAT_WARMUP_MIN_CONTEXT,
+} from "@/config/training";
 import type { TranslationKey } from "@/i18n";
 import { isAdapterMethod } from "@/types/training";
 import type { TrainingConfigState } from "../types/config";
@@ -275,6 +278,22 @@ export function validateTrainingConfig(
     // Matches the backend's max_length on rl_system_prompt.
     if (config.grpoSystemPrompt.length > RL_SYSTEM_PROMPT_MAX_CHARS) {
       return { ok: false, errorKey: "rl.prompt.systemPromptTooLong" };
+    }
+    // The backend refuses a warm-up whose long examples don't fit the context.
+    if (
+      config.grpoReasoningFormat &&
+      config.grpoFormatWarmupSteps > 0 &&
+      config.contextLength < GRPO_FORMAT_WARMUP_MIN_CONTEXT
+    ) {
+      return { ok: false, errorKey: "rl.prompt.warmupContextStart" };
+    }
+    // The backend keeps half the context for the warm-up's answers, so the prompt gets the rest.
+    if (config.grpoReasoningFormat && config.grpoFormatWarmupSteps > 0) {
+      const answers = Math.floor(Math.max(config.contextLength || 2048, 64) / 2);
+      const prompt = config.rlMaxPromptLength || Math.floor(config.contextLength / 4);
+      if (prompt + answers > config.contextLength) {
+        return { ok: false, errorKey: "rl.prompt.warmupPromptStart" };
+      }
     }
   }
   if (

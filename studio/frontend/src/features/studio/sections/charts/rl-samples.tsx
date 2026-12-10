@@ -9,9 +9,21 @@ import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { ArrowLeft01Icon, ArrowRight01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactElement, useEffect, useRef, useState } from "react";
+import {
+  type ReactElement,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { RL_PANEL_CLASS } from "../rl/rl-panel";
-import { keepNewest, shownIndex } from "./rl-sample-groups";
+import {
+  emptySamples,
+  newestSeq,
+  oneAtATime,
+  samplesReducer,
+  shownIndex,
+} from "./rl-sample-groups";
 
 const POLL_MS = 5000;
 
@@ -102,21 +114,18 @@ export function RlSamplesCard({
   isTraining: boolean;
 }): ReactElement | null {
   const t = useT();
-  const [groups, setGroups] = useState<RlSampleGroup[]>([]);
-  const [selectedSeq, setSelectedSeq] = useState<number | null>(null);
-  const [loaded, setLoaded] = useState(false);
-  const [pollError, setPollError] = useState<string | null>(null);
+  const [view, dispatch] = useReducer(
+    samplesReducer<RlSampleGroup>,
+    undefined,
+    emptySamples<RlSampleGroup>,
+  );
+  const { groups, selectedSeq, loaded, error: pollError } = view;
   const lastSeq = useRef(0);
-  // Read by the poll, which outlives renders.
-  const selectedSeqRef = useRef<number | null>(null);
-  selectedSeqRef.current = selectedSeq;
+  const setSelectedSeq = (seq: number | null) =>
+    dispatch({ type: "select", seq });
 
-  // A new run starts empty; a run ending keeps what was being read.
   useEffect(() => {
-    setGroups([]);
-    setSelectedSeq(null);
-    setLoaded(false);
-    setPollError(null);
+    dispatch({ type: "newRun" });
     lastSeq.current = 0;
   }, [jobId]);
 
@@ -125,24 +134,22 @@ export function RlSamplesCard({
       return;
     }
     let stopped = false;
-    const poll = async () => {
+    const poll = oneAtATime(async () => {
       try {
         const fresh = await getRlSamples(jobId, lastSeq.current);
         if (stopped) return;
-        setLoaded(true);
-        setPollError(null);
-        if (fresh.length > 0) {
-          lastSeq.current = fresh[fresh.length - 1].seq;
-          setGroups((prev) => keepNewest(prev, fresh, selectedSeqRef.current));
-        }
+        lastSeq.current = newestSeq(fresh, lastSeq.current);
+        dispatch({ type: "polled", fresh });
       } catch (err) {
         // Shown, and retried on the next tick while training.
         if (!stopped) {
-          setLoaded(true);
-          setPollError(err instanceof Error ? err.message : String(err));
+          dispatch({
+            type: "failed",
+            error: err instanceof Error ? err.message : String(err),
+          });
         }
       }
-    };
+    });
     poll();
     if (!isTraining) {
       return () => {

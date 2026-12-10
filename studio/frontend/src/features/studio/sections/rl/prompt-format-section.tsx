@@ -12,6 +12,7 @@ import {
   GRPO_FORMAT_WARMUP_MIN_CONTEXT,
   GRPO_REASONING_SYSTEM_PROMPT,
   grpoWarmupCompletionFloor,
+  grpoWarmupFightsKl,
 } from "@/config/training";
 import {
   configuredSystemPrompt,
@@ -54,6 +55,7 @@ export function PromptFormatSection(): ReactElement {
       contextLength: state.contextLength,
       completionCap: state.grpoMaxCompletionLength,
       setWarmupSteps: state.setGrpoFormatWarmupSteps,
+      fightsKl: grpoWarmupFightsKl(state),
       rewards: state.grpoRewards,
       mapping: state.rlRoleMapping,
     })),
@@ -163,6 +165,12 @@ export function PromptFormatSection(): ReactElement {
               })}
             </p>
           )}
+        {s.fightsKl && (
+          <p className="flex items-start gap-1.5 text-ui-11p5 leading-ui-15 text-amber-700 dark:text-amber-300">
+            <HugeiconsIcon icon={Alert02Icon} className="size-3.5 shrink-0" />
+            {t("rl.prompt.warmupBeta")}
+          </p>
+        )}
         {s.reasoning &&
           s.warmupSteps > 0 &&
           s.completionCap !== null &&

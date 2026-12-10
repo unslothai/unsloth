@@ -841,10 +841,15 @@ def test_long_prompts_are_dropped_when_trl_has_no_prompt_budget():
             {"prompt": "x " * 2},
         ]
     )
-    assert drop_long_prompts(rows, _Tok(), 3)["prompt"] == ["one two three", "x x "]
+    warnings = []
+    kept = drop_long_prompts(rows, _Tok(), 3, on_warning = warnings.append)
+    assert kept["prompt"] == ["one two three", "x x "]
+    assert warnings == [
+        "Skipped 1 of 3 training rows whose prompt is longer than the prompt budget (3 tokens)."
+    ]
     chat = Dataset.from_list([{"prompt": [{"role": "user", "content": "a b c d"}]}])
-    with pytest.raises(ValueError, match = "prompt budget"):
-        drop_long_prompts(chat, _Tok(), 3)
+    with pytest.raises(ValueError, match = "Every eval prompt is longer"):
+        drop_long_prompts(chat, _Tok(), 3, "eval")
 
 
 def test_system_turn_is_folded_for_templates_that_reject_it():
@@ -2257,6 +2262,15 @@ def test_an_unscored_step_warns_once_from_the_log_callback():
 @pytest.mark.parametrize("optim", ["adamw_4bit_unsloth", "muon"])
 def test_unsloth_optimizers_reach_an_rl_config(optim):
     # TRL's own configs reject these names; SFT builds its args through the same helper.
+    pytest.importorskip("trl")
+    try:
+        import unsloth.optimizers.muon  # noqa: F401
+    except NotImplementedError as exc:  # unsloth refuses to import with no accelerator
+        pytest.skip(str(exc))
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("unsloth", "unsloth_zoo"):
+            raise
+        pytest.skip(str(exc))
     from trl.trainer.dpo_config import DPOConfig
 
     from core.training.rl import _build_config

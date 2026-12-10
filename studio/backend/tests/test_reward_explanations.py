@@ -197,6 +197,14 @@ def test_a_retry_that_matches_after_a_timeout_is_reported_as_a_match(monkeypatch
     assert result["explanation"]["reason"] == "matched"
 
 
+def test_a_fullmatch_on_the_trimmed_reply_explains_the_trimmed_text():
+    reward = spec("type: regex\npattern: 'a+'\nscore: {match: 1, miss: -1}")
+    [hit], _ = rewards.preview_scores([reward], " aa \n", explain = True)
+    assert (hit["score"], hit["explanation"]["response"]) == (1, "aa")
+    [miss], _ = rewards.preview_scores([reward], " ab ", explain = True)
+    assert (miss["score"], miss["explanation"]["response"]) == (-1, " ab ")
+
+
 def test_a_reference_extract_timeout_falls_back_without_a_timeout_reason(monkeypatch):
     reward = spec(
         "type: exact_match\ncompare_to: answer\nreference_extract: {regex: '#### (.*)'}\n"
