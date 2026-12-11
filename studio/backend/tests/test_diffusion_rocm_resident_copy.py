@@ -1,12 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resident groups copy through a transient host clone on ROCm, so the copy does not lock the checkpoint pages.
-
-ROCm keeps the host pages of a pageable host-to-device copy locked while their mapping lives. Krea-2-Turbo group
-offload on a 30 GB R9700 host made 22.8 GB of the transformer resident straight from the checkpoint mapping, then
-every render failed in ``pin_memory`` ("out of memory" at 192 MiB with 21.9 GB MemAvailable).
-"""
+"""On ROCm resident groups copy through a transient host clone, so the copy does not lock the checkpoint pages."""
 
 from __future__ import annotations
 
@@ -57,14 +52,13 @@ def _offloaded():
 def test_resident_groups_copy_through_a_clone_only_on_rocm(rocm, monkeypatch):
     _rocm(monkeypatch, rocm)
     model, host = _offloaded()
-    # host and device are both the CPU here: treat every tensor as not yet on the device, so each one is copied
+    # host and device are both the CPU: treat every tensor as not yet on the device
     monkeypatch.setattr(dm, "_placed_on", lambda *args, **kwargs: False)
     dm._keep_groups_resident(model, 1 << 20, "cpu")
     groups = dm._offload_groups(model)
     assert len(groups) > 1 and all(getattr(g, "_unsloth_resident", False) for g in groups)
     for name, p in model.named_parameters():
         assert torch.equal(p.data, host[name]), name
-        # ROCm: the copy came from a transient clone, never the host (checkpoint) storage; elsewhere: straight copy
         assert (p.data.data_ptr() != host[name].data_ptr()) is rocm, name
 
 
@@ -84,3 +78,22 @@ def test_pinned_sources_are_not_cloned(monkeypatch):
     src = torch.arange(8.0)
     monkeypatch.setattr(torch.Tensor, "is_pinned", lambda self: True)
     assert dm._resident_device_copy(src, "cpu").data_ptr() == src.data_ptr()
+
+
+def test_stream_group_sources_come_from_cpu_param_dict(monkeypatch):
+    _rocm(monkeypatch, True)
+    model, _ = _offloaded()
+    monkeypatch.setattr(dm, "_placed_on", lambda *args, **kwargs: False)
+    group = dm._offload_groups(model)[0]
+    params = dm._resident_tensors(group)
+    assert len(params) >= 2
+    pageable, pinned = params[0], params[1]
+    entries = {pageable: pageable.data.clone() + 1, pinned: pinned.data.clone() + 2}
+    group.cpu_param_dict = entries
+    pinned_ptr = entries[pinned].data_ptr()
+    monkeypatch.setattr(torch.Tensor, "is_pinned", lambda self: self.data_ptr() == pinned_ptr)
+    dm._keep_groups_resident(model, 1 << 20, "cpu")
+    for t in (pageable, pinned):
+        assert torch.equal(t.data, entries[t])
+    assert pageable.data.data_ptr() != entries[pageable].data_ptr()
+    assert pinned.data.data_ptr() == pinned_ptr

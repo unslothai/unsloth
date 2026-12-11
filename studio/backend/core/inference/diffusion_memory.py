@@ -6206,22 +6206,17 @@ def _resident_copy_staged() -> bool:
 
 
 def _resident_device_copy(src: Any, device: Any) -> Any:
-    """``src.to(device)`` for a group made resident; on ROCm through a transient anonymous copy of a pageable source.
-
-    ROCm leaves the host pages behind a pageable host-to-device copy locked while their mapping lives. A group made
-    resident keeps its host tensors (a view of the checkpoint mapping) for a later release, so the copy pins those
-    pages for good while MemAvailable still counts them as reclaimable page cache. R9700, 30 GB host: after 20 GiB
-    copied from a read-only file mapping only 7 GiB could be pinned (21.8 GB available; MADV_DONTNEED does not
-    unlock them), so Krea-2 group offload with 22.8 GB resident failed every render in ``pin_memory``. A clone is
-    freed right after its copy, and its lock with it: 26 GiB pinned after the same 20 GiB, at the same copy speed."""
+    """``src.to(device)``; on ROCm a pageable source goes through a transient clone. ROCm keeps the host pages of a
+    pageable copy locked while their mapping lives, and resident groups keep their checkpoint-mapping host tensors,
+    so later ``pin_memory`` calls fail while MemAvailable still counts those pages (MADV_DONTNEED does not unlock)."""
     import torch
 
     if (
         getattr(src, "device", None) is not None
         and src.device.type == "cpu"
         and type(src) in (torch.Tensor, torch.nn.Parameter)
-        and not src.is_pinned()
         and _resident_copy_staged()
+        and not src.is_pinned()
     ):
         return src.detach().clone().to(device)
     return src.to(device)
