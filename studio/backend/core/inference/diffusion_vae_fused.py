@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Triton GroupNorm/RMS norm for eager VAE decode (NVIDIA CUDA, Triton>=3.3); patches instances
-never classes; falls back to stock on new exception; UNSLOTH_VAE_FUSED=0 off"""
+"""Triton GroupNorm/RMS norm for eager VAE decode (NVIDIA CUDA, Triton>=3.3; on ROCm only the layout-preserving RMS
+norm pass, measured archs and VAEs); patches instances never classes; falls back to stock on new exception;
+UNSLOTH_VAE_FUSED=0 off (UNSLOTH_VAE_FUSED_ROCM=0: the ROCm pass only)"""
 
 from __future__ import annotations
 
@@ -63,6 +64,7 @@ _SHAPE_ARGS = {
     "_gn_apply": ("T", "HW", "W"),
     "_softmax_rows": ("S",),
     "_dcae_up_add": ("F", "H", "W", "Fo"),
+    "_rms_nchw": ("C", "S"),
 }
 
 
@@ -481,6 +483,38 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         o_off = (bt.to(tl.int64) * (4 * H * W) + p.to(tl.int64))[:, None] * C + c[None, :]
         tl.store(out_ptr + o_off, v, mask = m)
 
+    @triton.jit(do_not_specialize = _SHAPE_ARGS["_rms_nchw"])
+    def _rms_nchw(
+        x_ptr, out_ptr, g_ptr, b_ptr, C, S, scale,
+        HAS_BIAS: tl.constexpr, ACT: tl.constexpr, BLOCK_S: tl.constexpr, BLOCK_C: tl.constexpr  # HAS_BIAS bias present, ACT apply silu, BLOCK_S pixels per program, BLOCK_C channels per loop step
+    ):  # fmt: skip
+        # Channel-first RMS norm on a contiguous (N, C, S) tensor, output in the same layout: two passes over C
+        # (sum of squares, then scale + SiLU), every load coalesced along the contiguous pixel axis; fp32 math.
+        s = tl.program_id(0) * BLOCK_S + tl.arange(0, BLOCK_S)
+        smask = s < S
+        base = tl.program_id(1).to(tl.int64) * C * S
+        acc = tl.zeros([BLOCK_S], dtype = tl.float32)
+        for c0 in range(0, C, BLOCK_C):
+            c = c0 + tl.arange(0, BLOCK_C)
+            off = base + c.to(tl.int64)[:, None] * S + s[None, :]
+            v = tl.load(x_ptr + off, mask = (c < C)[:, None] & smask[None, :], other = 0.0).to(
+                tl.float32
+            )
+            acc += tl.sum(v * v, axis = 0)
+        inv = scale / tl.maximum(tl.sqrt(acc), 1e-12)  # F.normalize: x / max(||x||_2, 1e-12)
+        for c0 in range(0, C, BLOCK_C):
+            c = c0 + tl.arange(0, BLOCK_C)
+            cm = c < C
+            m = cm[:, None] & smask[None, :]
+            off = base + c.to(tl.int64)[:, None] * S + s[None, :]
+            v = tl.load(x_ptr + off, mask = m, other = 0.0).to(tl.float32)
+            y = v * inv[None, :] * tl.load(g_ptr + c, mask = cm, other = 0.0).to(tl.float32)[:, None]
+            if HAS_BIAS:
+                y += tl.load(b_ptr + c, mask = cm, other = 0.0).to(tl.float32)[:, None]
+            if ACT:
+                y = y / (1.0 + tl.exp(-y))
+            tl.store(out_ptr + off, y.to(out_ptr.dtype.element_ty), mask = m)
+
     return types.SimpleNamespace(
         gn_partials = _gn_partials,
         gn_combine = _gn_combine,
@@ -491,6 +525,7 @@ def _kernels() -> Optional[types.SimpleNamespace]:
         softmax_rows = _softmax_rows,
         dup_up_add = _dup_up_add,
         up_nearest2x = _up_nearest2x,
+        rms_nchw = _rms_nchw,
     )
 
 
@@ -509,6 +544,154 @@ def runtime_ok() -> bool:
     if not torch.cuda.is_available() or is_rocm_torch(torch):
         return False
     return _triton_version_ok() and _toolchain_ok() and _kernels() is not None
+
+
+# ROCm: only the layout-preserving RMS norm (+ SiLU) pass, only on the archs and VAE classes where it was measured
+# faster at Studio's decode with the output inside the VAE gate. The NVIDIA kernels write channels-last, which MIOpen's
+# convs then run slower than the whole fused saving (gfx1151: decode 2.1-2.7x slower), so they stay off here.
+ROCM_ENV = "UNSLOTH_VAE_FUSED_ROCM"
+_ROCM_ARCHS = frozenset({"gfx1151"})
+_ROCM_VAES = frozenset({"AutoencoderKLQwenImage21", "AutoencoderKLQwenImage"})
+_ROCM_BLOCK_S = 128
+_ROCM_BLOCK_C = 16
+
+
+def _gfx_arch(torch: Any) -> str:
+    try:
+        props = torch.cuda.get_device_properties(torch.cuda.current_device())
+        return str(getattr(props, "gcnArchName", "") or "").split(":", 1)[0].strip().lower()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def rocm_runtime_ok() -> bool:
+    """ROCm torch on a measured arch + a usable Triton, unless UNSLOTH_VAE_FUSED=0 or UNSLOTH_VAE_FUSED_ROCM=0."""
+    if fused_vae_disabled() or os.environ.get(ROCM_ENV, "").strip().lower() in _FALSE:
+        return False
+    try:
+        import torch
+    except Exception:  # noqa: BLE001
+        return False
+    if (
+        not torch.cuda.is_available()
+        or not is_rocm_torch(torch)
+        or _gfx_arch(torch) not in _ROCM_ARCHS
+    ):
+        return False
+    return _triton_version_ok() and _toolchain_ok() and _kernels() is not None
+
+
+def _rms_nchw_fusable(x: Any, norm: Any) -> bool:
+    return x.is_cuda and _rms_nchw_shape_ok(x, norm)
+
+
+def _rms_nchw_shape_ok(x: Any, norm: Any) -> bool:
+    torch = _torch()
+    return (
+        x.dim() in (4, 5)
+        and x.is_contiguous()
+        and x.dtype in (torch.float16, torch.bfloat16, torch.float32)
+        and x.numel() > 0
+        and x.shape[1] <= _MAX_C
+        and norm is not None
+        and getattr(norm, "channel_first", False)
+        and not _is_pixel_norm(norm)
+        and _rms_params(norm) is not None
+    )
+
+
+def rms_norm_act_nchw(
+    x: Any,
+    norm: Any,
+    act: bool = True,
+) -> Any:
+    """``silu?(norm(x))`` for a channel-first Wan-style RMS norm, output in ``x``'s own contiguous layout.
+    Any other input runs the stock module and is counted (``rocm_rms_stock``), never silently."""
+    if not _rms_nchw_fusable(x, norm):
+        _count("rocm_rms_stock")
+        y = type(norm).forward(norm, x)  # the class forward: this module's own is the patched one
+        return _torch().nn.functional.silu(y) if act else y
+    torch = _torch()
+    gamma, bias, has_bias, scale = _rms_params(norm)
+    n, c = x.shape[0], x.shape[1]
+    s = x.numel() // (n * c)
+    out = torch.empty_like(x)
+    grid = ((s + _ROCM_BLOCK_S - 1) // _ROCM_BLOCK_S, n)
+    with _on_card(x):
+        _kernels().rms_nchw[grid](
+            x, out, gamma, bias, c, s, scale,
+            HAS_BIAS = has_bias, ACT = bool(act), BLOCK_S = _ROCM_BLOCK_S, BLOCK_C = _ROCM_BLOCK_C, num_warps = 4,
+        )  # fmt: skip
+    _count("rocm_rms_act" if act else "rocm_rms")
+    return out
+
+
+def rocm_will_install(vae: Any) -> bool:
+    return vae is not None and type(vae).__name__ in _ROCM_VAES and rocm_runtime_ok()
+
+
+def install_rocm(vae: Any, logger: Any = None) -> int:
+    """Decoder only: each residual block's norm1 / norm2 and the head's norm_out with the SiLU that follows them (the
+    block's own SiLU module, called nowhere else, becomes a pass-through); any other RMS norm without the SiLU."""
+    torch = _torch()
+    if not rocm_will_install(vae):
+        return 0
+    done = getattr(vae, "_unsloth_vae_fused_rocm", 0)
+    if done:
+        return done
+    dec = getattr(vae, "decoder", None)
+    if dec is None:
+        return 0
+    owners: dict = {}
+    for m in dec.modules():
+        a = getattr(m, "nonlinearity", None)
+        if isinstance(a, torch.nn.Module):
+            owners[id(a)] = owners.get(id(a), 0) + 1
+    fused = set()
+    n = 0
+
+    def patch(norm: Any, act: bool, label: str) -> None:
+        nonlocal n
+        stock = _stock_forward(norm)
+        _guard(
+            norm,
+            lambda x, _n = norm, _a = act: rms_norm_act_nchw(x, _n, _a),
+            (lambda x, _s = stock: torch.nn.functional.silu(_s(x))) if act else stock,
+            label,
+            logger,
+        )
+        fused.add(id(norm))
+        n += 1
+
+    for owner in [dec, *dec.modules()]:
+        names = (
+            ("norm1", "norm2") if hasattr(owner, "norm1") else ("norm_out",) if owner is dec else ()
+        )
+        norms = [getattr(owner, k, None) for k in names]
+        act = getattr(owner, "nonlinearity", None)
+        if (
+            not names
+            or not all(_is_rms(m) and id(m) not in fused for m in norms)
+            or type(act) is not torch.nn.SiLU
+            or owners.get(id(act)) != 1
+        ):
+            continue
+        for m in norms:
+            patch(m, True, "rocm RMS norm + SiLU")
+        act.forward = lambda x: x
+        act._unsloth_vae_fused = True
+    for m in dec.modules():
+        if _is_rms(m) and id(m) not in fused and getattr(m, "channel_first", False):
+            patch(m, False, "rocm RMS norm")
+    if n:
+        vae._unsloth_vae_fused_rocm = n
+        if logger is not None:
+            logger.info(
+                "diffusion.vae_fused: ROCm RMS norm pass on %d decoder norms of %s",
+                n,
+                type(vae).__name__,
+            )
+    return n
 
 
 def _as5d(x: Any) -> tuple:
@@ -1490,6 +1673,7 @@ def uninstall(vae: Any) -> None:
     vae.__dict__.pop("_unsloth_vae_structural", None)
     vae.__dict__.pop("_unsloth_vae_fused_structural", None)
     vae.__dict__.pop("_unsloth_vae_fused_installed", None)
+    vae.__dict__.pop("_unsloth_vae_fused_rocm", None)
     vae.__dict__.pop("_unsloth_vae_fused_cl_weights", None)
     vae.__dict__.pop("_unsloth_vae_strips", None)
     for m in vae.modules():
@@ -2967,6 +3151,8 @@ def install(
 
     ``encoder=False`` patches the decoder only, for a family whose denoising attends to the encoded conditioning clip at
     every step, which amplifies the fused passes' rounding into a different sample (video_families.vae_fused_encoder)."""
+    if rocm_will_install(vae):
+        return install_rocm(vae, logger)
     if vae is None or not will_install(vae):
         return 0
     done = getattr(vae, "_unsloth_vae_fused_installed", 0)
