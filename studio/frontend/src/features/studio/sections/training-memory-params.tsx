@@ -368,7 +368,7 @@ export function TrainingMemoryParams(): ReactElement {
                 store.setLoraBasePrecision(value as LoraBasePrecision)
               }
             >
-              <SelectTrigger className="w-32" data-testid="lora-base-precision">
+              <SelectTrigger className="w-40" data-testid="lora-base-precision">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
