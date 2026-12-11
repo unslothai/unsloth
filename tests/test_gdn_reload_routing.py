@@ -13,6 +13,9 @@ import sys
 import types
 
 import pytest
+from gdn_op_fake_surface import (
+    fake_surface_gaps,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 torch = pytest.importorskip("torch")
 
@@ -46,6 +49,8 @@ def _install_fakes(monkeypatch):
     gdn_op.varlen_ok = lambda: False
     gdn_op.dense_ok = lambda make_inputs = None: True
     gdn_op.dense_pending = lambda: False
+    # A fake behind the real surface makes _prepare_gdn's catch-all turn routing off; say which name instead.
+    assert not fake_surface_gaps(gdn_op), fake_surface_gaps(gdn_op)
     fla = types.ModuleType("_ugdn_fake.fla.ops.gated_delta_rule.chunk")
 
     def chunk_gated_delta_rule(
