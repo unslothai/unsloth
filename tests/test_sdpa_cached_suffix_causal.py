@@ -94,7 +94,6 @@ def cpu_kernels(monkeypatch):
     monkeypatch.setattr(qwen3_module, "fast_rope_embedding", _rope_ref)
     monkeypatch.setattr(qwen3_module, "fast_rms_layernorm", _rms_ref)
     monkeypatch.setattr(qwen3_module._qk_norm_rope, "QK_NORM_ROPE_ENABLED", False)
-    # Pin SDPA: flash-attn or xformers would otherwise take this call.
     monkeypatch.setattr(llama_module, "select_attention_backend", lambda *a, **k: SDPA)
     monkeypatch.setattr(qwen3_module, "select_attention_backend", lambda *a, **k: SDPA)
     ad._WINDOW_MASK_CACHE.clear()
@@ -231,7 +230,6 @@ def test_window_mask_cache_keys_on_the_offset():
     b = ad._windowed_causal_mask(2, 8, 3, cpu, 4)
     assert a is not b and not torch.equal(a, b)
     assert ad._windowed_causal_mask(2, 8, 3, cpu, 4) is b
-    # Default offset: k_len - q_len = 6.
     assert torch.equal(
         ad._windowed_causal_mask(2, 8, 3, cpu), ad._windowed_causal_mask(2, 8, 3, cpu, 6)
     )

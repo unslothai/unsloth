@@ -2918,8 +2918,7 @@ def _run_attention(
                         local_mask = local_mask | no_allowed
 
             if local_mask is None and context.is_causal:
-                # SDPA's is_causal is top-left aligned and has no window, so only square prefill or
-                # one-token decode over all keys can skip the mask.
+                # SDPA's is_causal is top-left and windowless: only square prefill or 1-token decode needs no mask.
                 windowed = sliding_window is not None and k_len_local > sliding_window
                 native = q_offset_local + q_len_local == k_len_local and (
                     q_offset_local == 0 or q_len_local == 1
