@@ -312,8 +312,18 @@ def _amd_compile(rocm_variant: bool, cache_dir, monkeypatch):
 _F32_FMA = re.compile(r"\bv_(?:pk_)?fma(?:c|mk|ak)?_f32|\bv_(?:mac|mad)_f32")
 
 
+def _skip_without_amd_linker(exc):
+    # Triton wheels without a bundled ld.lld (e.g. 3.2 on Linux) name TRITON_HIP_LLD_PATH when the lookup fails
+    if "TRITON_HIP_LLD_PATH" in str(exc):
+        pytest.skip(f"no AMD linker for the offline build: {exc}")
+
+
 def test_rocm_kernels_build_for_gfx1151_without_fused_multiply_add(tmp_path, monkeypatch):
-    asm = _amd_compile(True, tmp_path, monkeypatch)
+    try:
+        asm = _amd_compile(True, tmp_path, monkeypatch)
+    except Exception as exc:  # noqa: BLE001
+        _skip_without_amd_linker(exc)
+        raise
     # stock rounds every multiply and add separately (separate PyTorch ops): no contraction may appear
     for name in ("modnorm", "gate_residual", "rope"):
         assert not _F32_FMA.search(asm[name]), name
@@ -324,8 +334,9 @@ def test_rocm_kernels_build_for_gfx1151_without_fused_multiply_add(tmp_path, mon
 
 def test_nvidia_kernels_keep_the_ptx_multiply(tmp_path, monkeypatch):
     # the CUDA build is unchanged: its inline PTX multiply cannot target AMDGPU, which is why ROCm needs its own
-    with pytest.raises(Exception, match = "LLD|mul.rn|invalid instruction"):
+    with pytest.raises(Exception, match = "LLD|mul.rn|invalid instruction") as info:
         _amd_compile(False, tmp_path, monkeypatch)
+    _skip_without_amd_linker(info.value)
 
 
 def test_nvidia_and_rocm_kernels_hash_apart():
