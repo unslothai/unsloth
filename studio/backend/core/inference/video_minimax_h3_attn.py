@@ -1031,7 +1031,7 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
     fused = 0
     for module in _h3_attention_modules(transformer):
         # release what an unfused previous module still holds
-        spec = to_q = to_k = to_v = linear = None
+        spec = to_q = to_k = to_v = linear = part = None
         try:
             spec = _fusable_parts(module)
         except Exception:  # noqa: BLE001 -- not this layout
@@ -1066,9 +1066,12 @@ def fuse_h3_qkv_(transformer: Any, logger: Any = None) -> int:
         module.fused_projections = True
         for name in ("to_q", "to_k", "to_v"):
             delattr(module, name)
+        # torchao's quantize_ binds extra_repr to the module, a cycle only a full GC frees
+        for part in (to_q, to_k, to_v):
+            part.__dict__.pop("extra_repr", None)
         fused += 1
         # free now: as allocator cache these blocks cannot hold the next, 3x larger fused weight (+3.5 GB peak)
-        spec = to_q = to_k = to_v = linear = None
+        spec = to_q = to_k = to_v = linear = part = None
         _empty_cuda_cache()
     if fused:
         # The freed per-projection blocks are fragments the larger fused weights cannot reuse (~5.8 GB on G4).

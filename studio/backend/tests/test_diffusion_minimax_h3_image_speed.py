@@ -471,17 +471,18 @@ def test_int8_qkv_fusion_frees_each_block_before_the_next():
     orig = A._self_check
 
     def check(parts, fused):
-        gc.collect()
         alive.append(sum(1 for refs in sources if any(r() is not None for r in refs)))
         return orig(parts, fused)
 
+    # refcounting alone: torchao's bound extra_repr cycle would otherwise wait for a full GC
+    gc.disable()
     A._self_check = check
     try:
         assert S._fuse_qkv(model, None) == 2
     finally:
         A._self_check = orig
+        gc.enable()
     del check
-    gc.collect()
     assert alive == [2, 1]
     assert all(r() is None for refs in sources for r in refs)
 
