@@ -454,6 +454,27 @@ def test_spare_vram_also_serves_host_ram_layers(monkeypatch):
     assert len(state.host_promoted) == 2
 
 
+def test_host_promotion_at_step_stays_under_the_load_max_memory(monkeypatch):
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    keep = _reserve(ns, model, 2) + 2 * GiB
+    allocated = GiB
+    cap = keep + allocated + GiB
+    ns["torch"].cuda.memory_allocated = lambda device = None: allocated
+    model.base_model.model.__dict__["_unsloth_offload_max_memory"] = {0: cap}
+    trainer = _trainer(model, batch_size = 2)
+    ns["_replan_auto_offload_safely"](trainer)
+    assert state.promoted == [{"cuda:0": GiB}]
+    ns["_promote_host_layers_at_step"](trainer)
+    assert state.host_promoted == [{"cuda:0": GiB}]
+    ns, state, model = _too_big_for_the_card(monkeypatch, 10 * GiB)
+    ns["torch"].cuda.memory_allocated = lambda device = None: allocated
+    model.base_model.model.__dict__["_unsloth_offload_max_memory"] = {0: allocated}
+    trainer = _trainer(model, batch_size = 2)
+    ns["_replan_auto_offload_safely"](trainer)
+    ns["_promote_host_layers_at_step"](trainer)
+    assert state.promoted == [] and state.host_promoted == []
+
+
 class GKDTrainer(SFTTrainer):
     pass
 
