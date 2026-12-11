@@ -44,11 +44,22 @@ export function windowLabel(ms: number): string {
   return `${minutes}m`;
 }
 
+export const PAGE_REFRESH_OPTIONS_MS = [1000, 2000, 5000] as const;
+export const DEFAULT_PAGE_REFRESH_MS = PAGE_REFRESH_OPTIONS_MS[0];
+
+export function pageRefreshMs(value: unknown): number {
+  return PAGE_REFRESH_OPTIONS_MS.includes(value as never)
+    ? (value as number)
+    : DEFAULT_PAGE_REFRESH_MS;
+}
+
 type MonitorWindowState = {
   customMinutes: number | null;
   windowMs: number;
+  refreshMs: number;
   setCustomMinutes: (minutes: number | null) => void;
   setWindowMs: (windowMs: number) => void;
+  setRefreshMs: (refreshMs: number) => void;
 };
 
 export const useMonitorWindowStore = create<MonitorWindowState>()(
@@ -56,6 +67,7 @@ export const useMonitorWindowStore = create<MonitorWindowState>()(
     (set) => ({
       customMinutes: null,
       windowMs: DEFAULT_WINDOW_MS,
+      refreshMs: DEFAULT_PAGE_REFRESH_MS,
       setCustomMinutes: (minutes) => {
         const customMinutes = normalizeCustomMinutes(minutes);
         set((state) => ({
@@ -69,6 +81,7 @@ export const useMonitorWindowStore = create<MonitorWindowState>()(
         }));
       },
       setWindowMs: (windowMs) => set({ windowMs }),
+      setRefreshMs: (refreshMs) => set({ refreshMs: pageRefreshMs(refreshMs) }),
     }),
     { name: "unsloth_monitor_window", version: 1 },
   ),

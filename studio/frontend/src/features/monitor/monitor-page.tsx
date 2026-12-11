@@ -98,12 +98,12 @@ import {
 } from "./use-live-monitor";
 import {
   monitorWindows,
+  pageRefreshMs,
   selectedWindowMs,
   useMonitorWindowStore,
   windowLabel,
 } from "./window-store";
 
-const POLL_MS = 1000;
 const VIEW_OPTIONS = [
   { value: "overview", label: "Overview" },
   { value: "detailed", label: "Detailed" },
@@ -1435,7 +1435,10 @@ export function MonitorPage(): ReactElement {
     value,
     label: windowLabel(value),
   }));
-  useLiveMonitorPolling(POLL_MS, paused);
+  useLiveMonitorPolling(
+    pageRefreshMs(useMonitorWindowStore((state) => state.refreshMs)),
+    paused,
+  );
   const {
     samples: allSamples,
     system,

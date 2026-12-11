@@ -61,7 +61,10 @@ import { DeveloperModeSection } from "../components/developer-mode-section";
 import { EngineVersionsSection } from "../components/engine-versions-section";
 import { LlamaBackendSection } from "../components/llama-backend-section";
 import { ModelMemorySection } from "../components/model-memory-section";
-import { MonitorWindowSetting } from "../components/monitor-window-setting";
+import {
+  MonitorRefreshSetting,
+  MonitorWindowSetting,
+} from "../components/monitor-window-setting";
 import { ProjectsHomeSetting } from "../components/projects-home-setting";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
@@ -972,7 +975,6 @@ export function ResourcesTab() {
             onCheckedChange={setShowModelBreakdown}
           />
         </SettingsRow>
-        <MonitorWindowSetting />
       </SettingsSection>
 
       <SettingsSection title={t("settings.resources.gpu.title")}>
@@ -1472,6 +1474,11 @@ export function ResourcesTab() {
         confirmLabel={t("settings.resources.storage.chooseAction")}
         showModelHints={false}
       />
+
+      <SettingsSection title={t("settings.resources.monitorPage")}>
+        <MonitorRefreshSetting />
+        <MonitorWindowSetting />
+      </SettingsSection>
 
       {isOwner ? <DeveloperModeSection /> : null}
 

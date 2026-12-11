@@ -12,6 +12,7 @@ import {
 import {
   monitorWindows,
   normalizeCustomMinutes,
+  pageRefreshMs,
   retainWindowMs,
   selectedWindowMs,
   windowLabel,
@@ -82,4 +83,10 @@ test("thinning keeps the newest reading and the peak token rate", () => {
   assert.equal(thinned[thinned.length - 1].t, 9000);
   assert.equal(Math.max(...thinned.map((s) => s.decode ?? 0)), 50);
   assert.equal(thinSamples(samples, 20).length, 10);
+});
+
+test("the page refresh rate only takes the offered intervals", () => {
+  assert.equal(pageRefreshMs(5000), 5000);
+  assert.equal(pageRefreshMs(3000), 1000);
+  assert.equal(pageRefreshMs(undefined), 1000);
 });

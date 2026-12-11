@@ -3,9 +3,18 @@
 
 import { Input } from "@/components/ui/input";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   CUSTOM_WINDOW_MAX_MINUTES,
   CUSTOM_WINDOW_MIN_MINUTES,
+  PAGE_REFRESH_OPTIONS_MS,
   normalizeCustomMinutes,
+  pageRefreshMs,
   useMonitorWindowStore,
 } from "@/features/monitor/window-store";
 import { useT } from "@/i18n";
@@ -30,9 +39,7 @@ export function MonitorWindowSetting(): ReactElement {
   return (
     <SettingsRow
       label={t("settings.resources.monitorWindow")}
-      description={t("settings.resources.monitorWindowDescription", {
-        max: CUSTOM_WINDOW_MAX_MINUTES,
-      })}
+      description={t("settings.resources.monitorWindowDescription")}
     >
       <div className="flex items-center gap-1.5">
         <Input
@@ -57,6 +64,39 @@ export function MonitorWindowSetting(): ReactElement {
           {t("settings.resources.monitorWindowUnit")}
         </span>
       </div>
+    </SettingsRow>
+  );
+}
+
+export function MonitorRefreshSetting(): ReactElement {
+  const t = useT();
+  const refreshMs = useMonitorWindowStore((state) => state.refreshMs);
+  const setRefreshMs = useMonitorWindowStore((state) => state.setRefreshMs);
+  return (
+    <SettingsRow
+      label={t("settings.resources.monitorRefresh")}
+      description={t("settings.resources.monitorRefreshDescription")}
+    >
+      <Select
+        value={String(pageRefreshMs(refreshMs))}
+        onValueChange={(value) => setRefreshMs(Number(value))}
+      >
+        <SelectTrigger
+          className="w-28"
+          aria-label={t("settings.resources.monitorRefresh")}
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {PAGE_REFRESH_OPTIONS_MS.map((ms) => (
+            <SelectItem key={ms} value={String(ms)}>
+              {t("settings.resources.liveMonitor.refreshEvery", {
+                seconds: ms / 1000,
+              })}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </SettingsRow>
   );
 }
