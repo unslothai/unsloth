@@ -736,14 +736,21 @@ def _single_cuda_device(model):
     return device
 
 
-def _host_ram_available():
-    """Host bytes this process can still allocate (cgroup limit, Windows commit headroom)."""
+def _host_ram_bytes():
+    """(total, available) host bytes for this process (cgroup limit, Windows commit headroom)."""
     try:
         from unsloth_zoo.memory_budget import host_memory_bytes
-        return int(host_memory_bytes()[1])
+        total, available = host_memory_bytes()
     except Exception:
         import psutil
-        return int(psutil.virtual_memory().available)
+        memory = psutil.virtual_memory()
+        total, available = memory.total, memory.available
+    return int(total or 0), int(available)
+
+
+def _host_ram_available():
+    """Host bytes this process can still allocate (cgroup limit, Windows commit headroom)."""
+    return _host_ram_bytes()[1]
 
 
 def _cuda_free_bytes(index):
@@ -2472,11 +2479,10 @@ def _host_ram_fits(nbytes) -> bool:
     if nbytes <= 0:
         return True
     try:
-        import psutil
-        memory = psutil.virtual_memory()
+        total, available = _host_ram_bytes()  # the container's quota, not the host's /proc/meminfo
     except Exception:
         return False
-    return nbytes + max(2 << 30, memory.total // 10) <= memory.available
+    return nbytes + max(2 << 30, total // 10) <= available
 
 
 # Left free for the rollout (KV cache, decode graphs, logits) once the masters are back beside the codes.
@@ -2484,16 +2490,25 @@ _ROLLOUT_ROOM_FRACTION = 0.25
 _ROLLOUT_ROOM_MIN = 4 << 30
 
 
-def _rollout_room_for_codes(bases, masters) -> bool:
-    device = getattr(bases[0].__dict__.get("_unsloth_fp8_lora"), "device", None) if bases else None
-    if not isinstance(device, torch.device) or device.type != "cuda":
+def _rollout_room_for_codes(bases, master_bytes) -> bool:
+    """Each GPU keeps room for the rollout once its own layers' masters are back (a split model: every card)."""
+    masters = {}
+    for module in bases:
+        device = getattr(module.__dict__.get("_unsloth_fp8_lora"), "device", None)
+        if not isinstance(device, torch.device) or device.type != "cuda":
+            return False
+        masters[device] = masters.get(device, 0) + master_bytes(module)
+    if not masters:
         return False
-    try:
-        free, total = torch.cuda.mem_get_info(device)
-        free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
-    except Exception:
-        return False
-    return free - masters >= max(_ROLLOUT_ROOM_MIN, int(total * _ROLLOUT_ROOM_FRACTION))
+    for device, nbytes in masters.items():
+        try:
+            free, total = torch.cuda.mem_get_info(device)
+            free += torch.cuda.memory_reserved(device) - torch.cuda.memory_allocated(device)
+        except Exception:
+            return False
+        if free - nbytes < max(_ROLLOUT_ROOM_MIN, int(total * _ROLLOUT_ROOM_FRACTION)):
+            return False
+    return True
 
 
 def _in_rollout() -> bool:
@@ -2557,8 +2572,7 @@ def restore_fp8_lora_for_inference(model):
     codes_to = None
     if mode is not None:
         codes = sum(kernels.parked_code_bytes(m) for m in bases)
-        masters = sum(kernels.parked_master_bytes(m) for m in bases)
-        if mode == "gpu" and _rollout_room_for_codes(bases, masters):
+        if mode == "gpu" and _rollout_room_for_codes(bases, kernels.parked_master_bytes):
             codes_to = "gpu"
         elif _host_ram_fits(codes):
             codes_to = "host"
