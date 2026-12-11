@@ -79,7 +79,8 @@ def test_decode_linear_for_state_writes_out_and_rejects():
     state = int8_lora.attach_int8_lora_base(layer, offload = True)
     X = torch.randn(8, 1, 2560, device = "cuda", dtype = _dtype())
     out = torch.empty(8, 1, 1024, device = "cuda", dtype = _dtype())
-    got = int8_decode.decode_linear_for_state(state, X, None, None, 1.0, out)
+    # Disabled adapters: no LoRA weights and no scale (None).
+    got = int8_decode.decode_linear_for_state(state, X, None, None, None, out)
     assert got is out
     ref = _reference(X.view(8, 2560), state.wq, state.ws)
     assert ((out.view(8, 1024).float() - ref).norm() / ref.norm()).item() < 4e-3

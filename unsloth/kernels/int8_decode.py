@@ -247,7 +247,9 @@ def int8_decode_linear(
     block_r = max(16, triton.next_power_of_2(R)) if has_lora else 16
     block_m = max(16, triton.next_power_of_2(M))
     if not has_lora:
+        # Disabled or merged adapters pass no LoRA scale (None).
         A = B = X
+        scale = 0.0
     groups = K // GROUP
     k_per_split = -(-groups // sk) * GROUP
     sk = -(-K // k_per_split)
